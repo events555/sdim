@@ -347,6 +347,31 @@ def test_all_counted_mechanisms_firing_and_extreme_probabilities():
     assert sum(s == (2, 5) for s in sets) > 19_900
 
 
+def test_rejection_and_sequential_draws_agree_on_a_wide_model(monkeypatch):
+    """300 counted mechanisms and k = 30: both draws give sorted sets with the same inclusion rates."""
+    dem = _wide_model()
+    k, shots = 30, 40_000
+    counts = []
+    for sequential in (False, True):
+        if sequential:
+            monkeypatch.setattr(fc, "_MAX_EXPECTED_TRIES", 0)
+        sampler = dem.compile_sampler(seed=21)
+        offsets, index = sampler._fault_count.draw(sampler._arrays, k, shots, fire=False)
+        assert sampler._fault_count._plan.sequential == sequential
+        rows = index.reshape(shots, k + 1)
+        assert np.all(np.diff(rows, axis=1) > 0) and np.all(rows[:, -1] == 300)  # 300 is the pi = 1 mechanism
+        assert np.array_equal(offsets, np.arange(shots + 1) * (k + 1))
+        counts.append(np.bincount(rows[:, :-1].ravel(), minlength=300)[:300])
+    a, b = counts
+    assert a.min() > 500
+    # Two independent samples of the same inclusion probabilities.
+    z = (a - b) / np.sqrt(a + b)
+    assert np.abs(z).max() < 4.5 and abs(z.mean()) < 0.3
+    # Odds ratios between mechanisms of different probability show in the inclusion rates.
+    probs = np.array([m.probability for m in dem.mechanisms[:300]])
+    assert a[probs > 0.1].mean() > 2.5 * a[probs < 0.03].mean()
+
+
 def test_rows_only_move_the_targets_of_the_fired_mechanisms():
     """Mechanism i owns detector i, so a row's support lies in the fired set of the same blocks."""
     n = 40

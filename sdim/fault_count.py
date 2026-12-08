@@ -754,7 +754,7 @@ class FaultCountEstimate:
         probabilities (np.ndarray): P(K = k), exact.
         shots (np.ndarray): Shots decoded with K = k. 0 for a stratum that
             was not sampled: one with P(K = k) = 0, or one the caller gave
-            0 shots.
+            0 shots. 1 for the exact K = 0 stratum.
         failures (np.ndarray): How many of them failed.
         rates (np.ndarray): f_k = failures / shots, and 0 where shots is 0.
         rate_errors (np.ndarray): Binomial standard error of f_k,
