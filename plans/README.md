@@ -46,6 +46,12 @@ Never write a model name in a commit, a pull request, code, or any file that is 
 - Five leads push to `test`. Before each push run `git fetch origin test && git merge --no-edit
   FETCH_HEAD`, run both test suites on the result, then push. If the push is rejected, repeat.
 - A task that depends on another task starts from a `test` that already contains it.
+- The merge commit subject is `Merge test-wp<N>-<K>-<slug> into test`. A lead that waits on a task
+  of another work package finds it with `git fetch origin test && git log FETCH_HEAD --merges
+  --format=%s`.
+- Before a lead merges a task branch, one review session on the other model (A reviews B's work, B
+  reviews A's) reads the diff against `test`, runs the tests, tries to break the new feature against
+  its oracle, and reports findings to the lead. The task session fixes what the lead accepts.
 - Nothing goes to `main` until every work package is merged into `test`, both test suites pass
   there, and the user says to open the pull request.
 
