@@ -182,3 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the documentation workflow
 
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
+
+## Unreleased
+
+### Added
+- Add fault-count sampling for detector error models. `DetectorErrorModel.fault_count_distribution(kmax)` (also on `CompiledDemSampler`) returns the exact P(K = k) for k <= kmax and the tail P(K > kmax), where K is the number of mechanisms with 0 < pi < 1 that fire in a shot. `CompiledDemSampler.sample_with_fault_count(k, shots)` draws shots in which exactly k of them fire, from the exact conditional law, on a random stream of its own that leaves the values of `sample` unchanged. `sdim.fault_count.stratified_logical_error_rate` decodes shots for each k and returns the estimate sum_k P(K = k) f_k with its standard error, the per-k statistics, and P(K > kmax) as a bound on the strata it left out
