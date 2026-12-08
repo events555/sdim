@@ -182,3 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the documentation workflow
 
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
+
+## Unreleased
+
+### Added
+- Add `benchmarks/bench_sampling.py`, which prints the DEM build time and the speed of the DEM sampler, the frame simulator and shepherd's union-find and pymatching decoders on surface-code memory circuits, one table with a column per (q, L). `benchmarks/README.md` says what each row measures, how to add a row, and the measured baselines
