@@ -1540,6 +1540,44 @@ def simulate_frame(ir_array: np.ndarray, reference_results: np.ndarray,
         out['measurement_value'] = (reference_results[q, m]['measurement_value'] + run.records[r].astype(np.int64)) % dimension
     return frame_results, run.detector_results
 
+
+@dataclass
+class _ShotRecords:
+    """
+    The records of the shots after the reference shot, for Program.sample_detectors and
+    Program.sample_measurements.  Records are the M, M_X and RESET outcomes in circuit order.
+    """
+    shifts: np.ndarray                  # (num_records, shots): (value - reference value) mod d
+    reference: np.ndarray               # (num_records,) int64: the reference shot's value of each record
+    detector_results: DetectorResults   # detector and observable values, each indexed as (index, shot)
+    dimension: int
+
+
+_RECORD_TILE = 64
+
+
+@_kernel
+def _records_by_shot(shifts, reference, d, out):
+    """
+    out[s, r] = (reference[r] + shifts[r, s]) mod d, for entries of both inputs in [0, d).
+
+    The sum is below 2 * d, so one conditional subtraction reduces it.  Shots go in tiles of
+    _RECORD_TILE, so a tile's rows of out stay in cache while every record is written into them.
+    """
+    num_records = shifts.shape[0]
+    shots = shifts.shape[1]
+    for start in range(0, shots, _RECORD_TILE):
+        stop = min(start + _RECORD_TILE, shots)
+        for r in range(num_records):
+            base = reference[r]
+            row = shifts[r]
+            for s in range(start, stop):
+                value = base + np.int64(row[s])
+                if value >= d:
+                    value -= d
+                out[s, r] = value
+
+
 @dataclass
 class SimulationOptions:
     shots: int = 1
@@ -1702,6 +1740,180 @@ class Program:
             return measurements, self._combine_detector_results(detector_info, frame_run.detector_results, options.raw_detector_output)
         else:
             return self._simulate_tableau(options)
+
+    def sample_detectors(self, shots: int) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Samples detector and observable values with the Pauli frame simulator, as arrays.
+
+        The method runs the noiseless reference shot on the tableau and then `shots` noisy
+        shots in the frame simulator, and evaluates the detectors and observables on the frame
+        shots.  It builds no `MeasurementResult` objects, which is where `simulate` spends
+        nearly all of its time for many shots.  The arrays have the layout of
+        `sdim.dem.DetectorErrorModel.sample`.
+
+        `shots` counts the noisy shots only, and the reference shot is not returned.  Row s
+        holds the values of column s of the arrays that
+        `simulate(shots=shots + 1, raw_detector_output=True)` returns.  The method makes the
+        same random draws, in the same order, as that call.  The reference shot draws its random
+        outcomes from Python's `random` module, and one draw from NumPy's global generator seeds
+        the frame simulator.  So `random.seed` and `np.random.seed` before the call make the
+        output reproducible, and with the same seeds it equals simulate's arrays transposed.
+
+        A program whose initial tableau is not a computational basis state cannot use the frame
+        simulator.  As in `simulate`, its shots then run on the tableau, which is as slow as
+        `force_tableau=True`, and detectors are evaluated on each outcome's shift from the
+        reference shot, (value - reference value) mod d.
+
+        Afterwards `measurement_results` holds the reference shot alone, and
+        `stabilizer_tableau` the reference shot's final state.
+
+        Args:
+            shots (int): Number of noisy shots, a Python or NumPy integer.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors)
+                and observable values with shape (shots, num_observables), as C-contiguous
+                int64 residues mod d.  Columns follow the order of the DETECTOR and
+                LOGICAL_OBSERVABLE gates in the circuits.
+
+        Raises:
+            TypeError: If shots is not an integer.
+            ValueError: If shots is negative, or the program has a problem that `simulate`
+                refuses with a ValueError when it uses the frame simulator, such as a detector
+                that refers to a measurement record that does not exist.
+        """
+        sample = self._sample_shot_records(shots)
+        return (np.ascontiguousarray(sample.detector_results.detection_events.T),
+                np.ascontiguousarray(sample.detector_results.logical_operator_shifts.T))
+
+    def sample_measurements(self, shots: int) -> np.ndarray:
+        """
+        Samples measurement outcomes with the Pauli frame simulator, as one array.
+
+        The method runs the noiseless reference shot on the tableau and then `shots` noisy
+        shots in the frame simulator, and builds no `MeasurementResult` objects.  Each
+        outcome is (reference value + frame shift) mod d, as in `simulate`.
+
+        Column r is the r-th M, M_X or RESET of the program in circuit order, over the
+        program's circuits in the order they were added.  A RESET has a column because it is
+        applied as a measurement followed by a correction, as in `simulate`.  The detector
+        record rec[k] counts only M and M_X, so in a program with RESET the column of rec[k]
+        is not k.  If column r measures qudit q, and m earlier columns measure q, then
+
+            sample_measurements(shots)[s, r] == measurements[q][m][s + 1].measurement_value
+
+        where `measurements` is the first element that `simulate(shots=shots + 1)` returns
+        under the same seeds.  Index 0 of its last axis is the noiseless reference shot, which
+        this array does not include.  The `deterministic` flags of `MeasurementResult` are
+        not returned.
+
+        The method makes the same random draws, in the same order, as
+        `simulate(shots=shots + 1)`.  The reference shot draws its random outcomes from
+        Python's `random` module, and one draw from NumPy's global generator seeds the frame
+        simulator.  So `random.seed` and `np.random.seed` before the call make the output
+        reproducible.  A program whose initial tableau is not a computational basis state runs
+        its shots on the tableau, as in `simulate`.
+
+        Afterwards `measurement_results` holds the reference shot alone, and
+        `stabilizer_tableau` the reference shot's final state.
+
+        Args:
+            shots (int): Number of noisy shots, a Python or NumPy integer.
+
+        Returns:
+            np.ndarray: The outcomes with shape (shots, number of M, M_X and RESET gates), as
+                C-contiguous int64 residues mod d.
+
+        Raises:
+            TypeError: If shots is not an integer.
+            ValueError: If shots is negative, or the program has a problem that `simulate`
+                refuses with a ValueError when it uses the frame simulator, such as a detector
+                that refers to a measurement record that does not exist.
+        """
+        sample = self._sample_shot_records(shots)
+        num_records, num_shots = sample.shifts.shape
+        values = np.empty((num_shots, num_records), dtype=np.int64)
+        if values.size:
+            _records_by_shot(sample.shifts, sample.reference, sample.dimension, values)
+        return values
+
+    def _sample_shot_records(self, shots) -> _ShotRecords:
+        """
+        Runs the noiseless reference shot and `shots` noisy shots, as `simulate(shots=shots + 1)`
+        does with the same random draws, and returns their records without building result objects.
+        """
+        shots = operator.index(shots)
+        if shots < 0:
+            raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
+        # Every mode checks the detector record references up front, before simulating anything.
+        _check_record_references(self.circuits)
+        if not self._starts_in_basis_state():
+            return self._sample_shot_records_with_tableau(shots)
+
+        self._tableau_noise_enabled = False
+        try:
+            self._simulate_tableau(SimulationOptions(shots=1))
+        finally:
+            self._tableau_noise_enabled = True
+        reference_array = self._results_to_array(self.measurement_results)
+        num_qudits = self.stabilizer_tableau.num_qudits
+        dimension = self.stabilizer_tableau.dimension
+        ir_array, noise, detector_info, noise_model = self._build_ir(
+            self.circuits, shots, sample_noise=False, num_qudits=num_qudits)
+        frame_run = _run_frame(ir_array, reference_array, num_qudits, dimension, shots,
+                               noise, detector_info, noise_model)
+        # Read from the reference shot's result objects, so every record must have one.
+        reference = np.array(
+            [self.measurement_results[q][m][0].measurement_value % dimension
+             for q, m in zip(frame_run.record_qudit.tolist(), frame_run.record_round.tolist())],
+            dtype=np.int64)
+        return _ShotRecords(frame_run.records, reference, frame_run.detector_results, dimension)
+
+    def _sample_shot_records_with_tableau(self, shots: int) -> _ShotRecords:
+        """
+        `_sample_shot_records` for an initial state that is not a computational basis state.
+
+        Makes the same random draws as `_sample_with_tableau`: the noiseless reference shot,
+        then `shots` noisy shots, all on the tableau.  Detectors are evaluated on the shift of
+        each M and M_X outcome from the reference shot, (value - reference value) mod d.
+        """
+        self._tableau_noise_enabled = False
+        try:
+            self._simulate_tableau(SimulationOptions(shots=1))
+        finally:
+            self._tableau_noise_enabled = True
+        reference_results, reference_tableau = self.measurement_results, self.stabilizer_tableau
+        dimension = reference_tableau.dimension
+        # Compiles the detectors before the slow shots, so a bad expression fails right away.
+        ir_array, _, detector_info, _ = self._build_ir(self.circuits, shots, sample_noise=False)
+        try:
+            self._simulate_tableau(SimulationOptions(shots=shots))
+            shot_results = self.measurement_results
+        finally:
+            # The program's state is the reference shot's, as after the frame simulator.
+            self.measurement_results, self.stabilizer_tableau = reference_results, reference_tableau
+
+        # The M, M_X and RESET outcomes in circuit order.  Detectors read only M and M_X.
+        rounds_seen = [0] * len(reference_results)
+        reference, values, measurement_rows = [], [], []
+        for circuit in self.circuits:
+            for instruction in circuit.operations:
+                if instruction.gate_id in (14, 15, 16):
+                    q = instruction.qudit_index
+                    m = rounds_seen[q]
+                    rounds_seen[q] += 1
+                    if instruction.gate_id != 16:
+                        measurement_rows.append(len(reference))
+                    reference.append(reference_results[q][m][0].measurement_value)
+                    if shots:
+                        values.append([r.measurement_value for r in shot_results[q][m]])
+        reference = np.array(reference, dtype=np.int64) % dimension
+        values = np.array(values, dtype=np.int64).reshape(len(reference), shots)
+        shifts = (values - reference[:, None]) % dimension
+        detector_results = _evaluate_detectors(ir_array['gate_id'], shifts,
+                                               np.array(measurement_rows, dtype=np.int64),
+                                               detector_info, shots)
+        return _ShotRecords(shifts, reference, detector_results, dimension)
 
     def _simulate_tableau(self, options: SimulationOptions) -> list:
         """
