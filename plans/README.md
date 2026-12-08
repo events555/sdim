@@ -49,6 +49,11 @@ Never write a model name in a commit, a pull request, code, or any file that is 
 - The merge commit subject is `Merge test-wp<N>-<K>-<slug> into test`. A lead that waits on a task
   of another work package finds it with `git fetch origin test && git log FETCH_HEAD --merges
   --format=%s`.
+- Scaling is a merge gate (see "Scaling requirement"). A branch does not go into `test` unless its
+  tests at q = 65537, 1000003 and 2147483629 pass, its report states the complexity, and the review
+  session ran the new code at large q and at the largest distance that fits the machine and saw no
+  cost in q and no worse than near-linear growth in circuit size. A change that cannot meet this
+  goes back to the task session or to the planner. It is not merged with a note.
 - Before a lead merges a task branch, one review session on the other model (A reviews B's work, B
   reviews A's) reads the diff against `test`, runs the tests, tries to break the new feature against
   its oracle, and reports findings to the lead. The task session fixes what the lead accepts.
@@ -76,6 +81,13 @@ any default attribution guidance a session receives.
   `gh` already uses in these sessions.
 - Commit subjects follow the existing history: one short imperative line, for example
   "Seed DEM sampler blocks from SplitMix64".
+- Commit regularly (the user asked for this on 2026-12-08). A task session commits and pushes to its
+  task branch after every step that works: a function with its test, a fixed bug, a measured
+  benchmark. It never holds more than about 30 minutes of work uncommitted, and it pushes before
+  every long test or benchmark run and before it ends a turn. Small commits with a clear subject
+  are right. A step that is not finished can go in as a commit on the task branch whose subject
+  says what is missing. Only `test` must always pass both suites.
+- A lead pushes `test` right after each merge and does not batch merges.
 - The root `.gitignore` is a whitelist. Files under `sdim/`, `tests/`, `examples/` and `shepherd/`
   are tracked. A new top-level folder needs its own `!/name/**` line. WP1 task 1.3 adds
   `!/benchmarks/**`.
