@@ -1,0 +1,1009 @@
+"""
+Exact joint laws of detectors and observables, for tests.
+
+This is a helper module, not a test file. It computes the probability of every
+outcome vector in Z_d^(num_detectors + num_observables) of a small model in
+two independent ways.
+
+1. `dem_law` reads a `sdim.dem.DetectorErrorModel`. Each mechanism is turned
+   into a list of (probability, shift) alternatives by `mechanism_alternatives`
+   and the lists are convolved.
+2. `circuit_law` reads a `sdim.Circuit` and does not import `sdim.dem`. Each
+   noise gate is turned into a list of (probability, Pauli exponents)
+   alternatives by `channel_alternatives`. Every Pauli is pushed through the
+   rest of the circuit by `propagate_fault`, a small pure Python frame
+   propagator that follows the frame rules of `sdim.program._frame_ops`, and
+   the per-gate lists are convolved.
+
+Both end in `law_from_alternatives`, which convolves independent
+distributions on Z_d^n. Nothing here draws a sample.
+
+A law is a dense float64 array of shape `(d,) * n`, with n = num_detectors +
+num_observables. Axis k < num_detectors is detector k and axis
+num_detectors + k is observable k, the target numbering of
+`sdim.dem.ErrorMechanism`. `law[v]` is the probability of outcome vector v.
+With n = 0 the law is the 0-dimensional array 1.0. Laws are refused above
+`MAX_OUTCOMES` outcomes unless the caller raises the limit.
+
+The other helpers compare laws: `total_variation`, `marginal`, and
+`chi_square_test` for sampled detector and observable arrays.
+
+Table mechanisms (work package 2) need two additions, one in each function
+that lists alternatives. Both places carry a comment that starts with
+"Table support".
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import re
+from dataclasses import dataclass
+
+import numpy as np
+
+# Largest number of outcomes d**n a law may have by default. One convolution
+# costs at most d**n array rolls of d**n entries each.
+MAX_OUTCOMES = 4096
+
+# Largest number of alternatives one mechanism or one noise gate may have.
+MAX_ALTERNATIVES = 1 << 16
+
+# The total of a complete list of alternatives may miss 1 by this much.
+_TOTAL_TOLERANCE = 1e-9
+
+
+# --------------------------------------------------------------------------
+# Convolution
+
+def _check_size(dimension: int, num_targets: int, max_outcomes: int) -> None:
+    """
+    Refuses laws that are too large to enumerate.
+
+    Args:
+        dimension (int): Qudit dimension d.
+        num_targets (int): Number of detectors plus observables, n.
+        max_outcomes (int): Largest allowed d**n.
+
+    Raises:
+        ValueError: If d < 2, n < 0 or d**n > max_outcomes.
+    """
+    if dimension < 2:
+        raise ValueError(f"The dimension must be at least 2, not {dimension}.")
+    if num_targets < 0:
+        raise ValueError(f"The number of targets must not be negative, not {num_targets}.")
+    if dimension ** num_targets > max_outcomes:
+        raise ValueError(
+            f"A law over {num_targets} targets at d = {dimension} has {dimension}**{num_targets} outcomes, "
+            f"above the limit of {max_outcomes}. Use a smaller model or pass a larger max_outcomes."
+        )
+
+
+def _grouped(alternatives, dimension: int, num_targets: int) -> dict:
+    """
+    Adds up the probabilities of alternatives with the same shift.
+
+    Args:
+        alternatives: Iterable of (probability, shift) pairs. A shift is a
+            sequence of num_targets integers, read mod d.
+        dimension (int): Qudit dimension d.
+        num_targets (int): Length of every shift.
+
+    Returns:
+        dict[tuple[int, ...], float]: Probability of each distinct shift,
+            summed with math.fsum. Shifts of probability zero are dropped.
+
+    Raises:
+        ValueError: If a shift has the wrong length, a probability is
+            negative or NaN, or the probabilities do not sum to 1.
+    """
+    parts = {}
+    for probability, shift in alternatives:
+        probability = float(probability)
+        if not probability >= 0.0:
+            raise ValueError(f"An alternative has probability {probability}, which is not a probability.")
+        shift = tuple(int(v) % dimension for v in shift)
+        if len(shift) != num_targets:
+            raise ValueError(f"The shift {shift} has {len(shift)} entries instead of {num_targets}.")
+        parts.setdefault(shift, []).append(probability)
+    grouped = {shift: math.fsum(values) for shift, values in parts.items()}
+    total = math.fsum(grouped.values())
+    if abs(total - 1.0) > _TOTAL_TOLERANCE:
+        raise ValueError(f"The alternatives of one distribution sum to {total!r} instead of 1.")
+    return {shift: p for shift, p in grouped.items() if p > 0.0}
+
+
+def law_from_alternatives(dimension: int, num_targets: int, distributions,
+                          max_outcomes: int = MAX_OUTCOMES) -> np.ndarray:
+    """
+    The law of a sum of independent random shifts in Z_d^n.
+
+    Each distribution is a complete list of alternatives: exactly one of them
+    happens, and the outcome vector moves by its shift. The distributions are
+    independent, and the outcome is the sum mod d of the chosen shifts, so
+    the law is the convolution of the distributions on the group Z_d^n.
+
+    Args:
+        dimension (int): Qudit dimension d.
+        num_targets (int): Number of targets n.
+        distributions: Iterable of lists of (probability, shift) pairs. Each
+            list sums to 1, so the alternative "nothing happens" must be
+            listed with a zero shift.
+        max_outcomes (int): Largest allowed d**n.
+
+    Returns:
+        np.ndarray: float64 array of shape (d,) * n that sums to 1.
+
+    Raises:
+        ValueError: If d**n > max_outcomes, or a distribution is not a
+            probability distribution over shifts of length n.
+    """
+    dimension = int(dimension)
+    num_targets = int(num_targets)
+    _check_size(dimension, num_targets, max_outcomes)
+    law = np.zeros((dimension,) * num_targets, dtype=np.float64)
+    law[(0,) * num_targets] = 1.0
+    axes = tuple(range(num_targets))
+    for alternatives in distributions:
+        grouped = _grouped(alternatives, dimension, num_targets)
+        if num_targets == 0:
+            continue
+        # np.roll by s moves the mass at v to v + s mod d.
+        law = sum(p * np.roll(law, shift, axis=axes) for shift, p in grouped.items())
+    return law
+
+
+# --------------------------------------------------------------------------
+# The law of a detector error model
+
+def mechanism_alternatives(mechanism, dimension: int, num_targets: int) -> list:
+    """
+    The complete outcome distribution of one DEM mechanism.
+
+    A subgroup mechanism with probability pi and generators g_1, ..., g_k
+    does nothing with probability 1 - pi. With probability pi it adds
+    a_1 g_1 + ... + a_k g_k mod d with each a_j uniform on Z_d, zero
+    included, so each of the d**k coefficient tuples has probability
+    pi / d**k.
+
+    Args:
+        mechanism: A `sdim.dem.ErrorMechanism`. Only its `probability` and
+            `generators` (sparse dicts {target: coefficient}) are read.
+        dimension (int): Qudit dimension d.
+        num_targets (int): Number of detectors plus observables.
+
+    Returns:
+        list[tuple[float, tuple[int, ...]]]: (probability, shift) pairs that
+            sum to 1. The first entry is the alternative "does not fire".
+
+    Raises:
+        ValueError: If the probability is outside [0, 1], a generator names a
+            target outside 0 .. num_targets - 1, or the mechanism has more
+            than MAX_ALTERNATIVES alternatives.
+    """
+    pi = float(mechanism.probability)
+    if not 0.0 <= pi <= 1.0:
+        raise ValueError(f"The mechanism {mechanism.source!r} has probability {pi}, outside [0, 1].")
+    generators = []
+    for generator in mechanism.generators:
+        dense = [0] * num_targets
+        for target, coefficient in generator.items():
+            if not 0 <= int(target) < num_targets:
+                raise ValueError(f"The mechanism {mechanism.source!r} names target {target}, "
+                                 f"but the model has {num_targets} targets.")
+            dense[int(target)] = int(coefficient) % dimension
+        generators.append(dense)
+
+    zero = (0,) * num_targets
+    alternatives = [(1.0 - pi, zero)]
+
+    # Table support goes here. A mechanism with a table fires with the table's
+    # total probability and applies sum_j c_j g_j for the alternative
+    # (c_1, ..., c_k) with that alternative's probability. So for it, the loop
+    # below runs over the rows of mechanism.table.coefficients with their own
+    # probabilities instead of all d**k coefficient tuples with pi / d**k.
+    count = dimension ** len(generators)
+    if count > MAX_ALTERNATIVES:
+        raise ValueError(f"The mechanism {mechanism.source!r} has {dimension}**{len(generators)} alternatives, "
+                         f"above the limit of {MAX_ALTERNATIVES}.")
+    for coefficients in itertools.product(range(dimension), repeat=len(generators)):
+        alternatives.append((pi / count, _combination(coefficients, generators, dimension, num_targets)))
+    return alternatives
+
+
+def _combination(coefficients, generators, dimension: int, num_targets: int) -> tuple:
+    """
+    The shift sum_j coefficients[j] * generators[j] mod d.
+
+    Args:
+        coefficients: One integer per generator.
+        generators: Dense generators, each a list of num_targets integers.
+        dimension (int): Qudit dimension d.
+        num_targets (int): Length of each generator.
+
+    Returns:
+        tuple[int, ...]: The combined shift, reduced mod d.
+    """
+    return tuple(sum(c * g[t] for c, g in zip(coefficients, generators)) % dimension for t in range(num_targets))
+
+
+def dem_law(dem, max_outcomes: int = MAX_OUTCOMES) -> np.ndarray:
+    """
+    The exact law of a detector error model, by enumeration.
+
+    The mechanisms are independent, so the law is the convolution of their
+    outcome distributions. The DEM sampler is not used.
+
+    Args:
+        dem: A `sdim.dem.DetectorErrorModel`. Its `dimension`,
+            `num_detectors`, `num_observables` and `mechanisms` are read.
+        max_outcomes (int): Largest allowed number of outcomes
+            d**(num_detectors + num_observables).
+
+    Returns:
+        np.ndarray: The law, of shape (d,) * (num_detectors + num_observables).
+
+    Raises:
+        ValueError: If the law would have more than max_outcomes outcomes, or
+            a mechanism is not valid (see `mechanism_alternatives`).
+    """
+    dimension = int(dem.dimension)
+    num_targets = int(dem.num_detectors) + int(dem.num_observables)
+    _check_size(dimension, num_targets, max_outcomes)
+    return law_from_alternatives(
+        dimension, num_targets,
+        (mechanism_alternatives(mechanism, dimension, num_targets) for mechanism in dem.mechanisms),
+        max_outcomes,
+    )
+
+
+# --------------------------------------------------------------------------
+# The law of a circuit
+
+# Canonical gate names with no effect on a Pauli frame.
+_FRAME_NO_OPS = frozenset(["I", "X", "X_INV", "Z", "Z_INV", "TICK", "N1", "N2", "DETECTOR", "LOGICAL_OBSERVABLE"])
+
+_TWO_QUDIT_GATES = frozenset(["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP", "N2"])
+
+_RECORD_INDEXING = re.compile(r"\brec\s*\[")
+_RECORD_REFERENCE = re.compile(r"\brec\s*\[\s*[+-]?\s*\d+\s*\]")
+
+
+@dataclass
+class _Op:
+    """
+    One circuit operation, as the propagator reads it.
+
+    Attributes:
+        name (str): Canonical gate name.
+        a (int): First qudit, or -1.
+        b (int): Second qudit, or -1.
+        scalar (int): The multiplier of MUL mod d, else 0.
+        records_before (int): Number of M and M_X records made before this operation.
+    """
+    name: str
+    a: int
+    b: int
+    scalar: int
+    records_before: int
+
+
+@dataclass
+class _Walk:
+    """
+    A circuit prepared for fault propagation.
+
+    Attributes:
+        dimension (int): Qudit dimension d.
+        num_qudits (int): Number of qudits.
+        ops (list[_Op]): The operations in circuit order.
+        rows (list[dict[int, int]]): One sparse row {record: coefficient} per
+            detector, followed by one per observable.
+        num_detectors (int): Number of detectors.
+        num_observables (int): Number of observables.
+    """
+    dimension: int
+    num_qudits: int
+    ops: list
+    rows: list
+    num_detectors: int
+    num_observables: int
+
+
+def _qudit(index, num_qudits: int, name: str) -> int:
+    """
+    A qudit index with negative values counted from the end.
+
+    Args:
+        index: The index stored on the instruction.
+        num_qudits (int): Number of qudits of the circuit.
+        name (str): Gate name, for the error message.
+
+    Returns:
+        int: The index in 0 .. num_qudits - 1.
+
+    Raises:
+        ValueError: If the index is missing or out of range.
+    """
+    if index is None or not -num_qudits <= index < num_qudits:
+        raise ValueError(f"{name} acts on qudit {index}, but the circuit has {num_qudits} qudits.")
+    return int(index) % num_qudits
+
+
+def _expression_row(source: str, num_records: int, dimension: int, name: str) -> dict:
+    """
+    The coefficients of a linear detector expression.
+
+    The frame simulator evaluates a detector expression on the shifts of the
+    measurement records, with `rec` indexed like a Python list of the records
+    made so far, and reduces the value mod d. This function evaluates the
+    expression the same way on unit vectors and checks that it is linear with
+    no constant term on a few more inputs.
+
+    Args:
+        source (str): The expression, for example "rec[-1] - rec[-2]".
+        num_records (int): Number of M and M_X records before the detector.
+        dimension (int): Qudit dimension d.
+        name (str): Name of the detector, for error messages.
+
+    Returns:
+        dict[int, int]: Non-zero coefficient mod d of each record.
+
+    Raises:
+        ValueError: If the expression indexes rec with something other than an
+            integer literal, refers to a record that does not exist, has a
+            constant term, or fails a linearity check.
+    """
+    for match in _RECORD_INDEXING.finditer(source):
+        if not _RECORD_REFERENCE.match(source, match.start()):
+            raise ValueError(f"{name} indexes rec with something other than an integer: {source!r}.")
+    function = eval("lambda rec: (" + source + ")", {"__builtins__": {}})
+
+    def value(records):
+        try:
+            return int(function(list(records))) % dimension
+        except IndexError:
+            raise ValueError(f"{name} refers to a record that does not exist: {source!r} "
+                             f"with {num_records} records before it.") from None
+
+    zero = [0] * num_records
+    if value(zero) != 0:
+        raise ValueError(f"{name} has a constant term: {source!r}. The oracle needs a linear expression.")
+    row = {}
+    for r in range(num_records):
+        unit = list(zero)
+        unit[r] = 1
+        coefficient = value(unit)
+        if coefficient:
+            row[r] = coefficient
+    # Linearity checks on inputs that are not unit vectors.
+    checks = [[1] * num_records, [(3 * r + 2) % dimension for r in range(num_records)],
+              [(r * r + 1) % dimension for r in range(num_records)]]
+    for records in checks:
+        if value(records) != sum(c * records[r] for r, c in row.items()) % dimension:
+            raise ValueError(f"{name} is not linear in its records: {source!r}.")
+    return row
+
+
+def _walk(circuit) -> _Walk:
+    """
+    Prepares a circuit for fault propagation.
+
+    Args:
+        circuit: A `sdim.Circuit`.
+
+    Returns:
+        _Walk: The operations with resolved qudits and the record
+            coefficients of every detector and observable.
+
+    Raises:
+        ValueError: If a gate is not known to the propagator, a qudit index is
+            out of range, or a detector expression is not usable (see
+            `_expression_row`).
+    """
+    dimension = int(circuit.dimension)
+    num_qudits = int(circuit.num_qudits)
+    ops = []
+    detector_rows = []
+    observable_rows = []
+    records = 0
+    for instruction in circuit.operations:
+        name = instruction.name
+        a = b = -1
+        scalar = 0
+        if name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+            rows = detector_rows if name == "DETECTOR" else observable_rows
+            rows.append(_expression_row(str(instruction.params["expr"]), records, dimension, f"{name} {len(rows)}"))
+        elif name not in ("I", "TICK"):
+            a = _qudit(instruction.qudit_index, num_qudits, name)
+            if name in _TWO_QUDIT_GATES:
+                b = _qudit(instruction.target_index, num_qudits, name)
+            if name == "MUL":
+                scalar = int(instruction.params.get("a", instruction.params.get("scalar"))) % dimension
+                if math.gcd(scalar, dimension) != 1:
+                    raise ValueError(f"MUL scalar {scalar} is not coprime with the dimension {dimension}.")
+            elif name not in _FRAME_NO_OPS and name not in _FRAME_RULES:
+                raise ValueError(f"The oracle does not know the gate {name}.")
+        ops.append(_Op(name, a, b, scalar, records))
+        if name in ("M", "M_X"):
+            records += 1
+    return _Walk(dimension, num_qudits, ops, detector_rows + observable_rows,
+                 len(detector_rows), len(observable_rows))
+
+
+# Frame rules of the unitary gates, written as in sdim.program._frame_ops.
+# Each takes the X and Z frame lists, the two qudits and d, and updates in place.
+
+def _h(x, z, a, b, d):
+    x[a], z[a] = -z[a] % d, x[a]
+
+
+def _h_inv(x, z, a, b, d):
+    x[a], z[a] = z[a], -x[a] % d
+
+
+def _p(x, z, a, b, d):
+    z[a] = (z[a] + x[a]) % d
+
+
+def _p_inv(x, z, a, b, d):
+    z[a] = (z[a] - x[a]) % d
+
+
+def _cnot(x, z, a, b, d):
+    x[b] = (x[b] + x[a]) % d
+    z[a] = (z[a] - z[b]) % d
+
+
+def _cnot_inv(x, z, a, b, d):
+    x[b] = (x[b] - x[a]) % d
+    z[a] = (z[a] + z[b]) % d
+
+
+def _cz(x, z, a, b, d):
+    z[b] = (z[b] + x[a]) % d
+    z[a] = (z[a] + x[b]) % d
+
+
+def _cz_inv(x, z, a, b, d):
+    z[b] = (z[b] - x[a]) % d
+    z[a] = (z[a] - x[b]) % d
+
+
+def _swap(x, z, a, b, d):
+    x[a], x[b] = x[b], x[a]
+    z[a], z[b] = z[b], z[a]
+
+
+_FRAME_RULES = {
+    "H": _h, "H_INV": _h_inv, "P": _p, "P_INV": _p_inv, "CNOT": _cnot, "CNOT_INV": _cnot_inv,
+    "CZ": _cz, "CZ_INV": _cz_inv, "SWAP": _swap,
+    # Handled in _propagate, listed here so _walk accepts them.
+    "MUL": None, "M": None, "M_X": None, "RESET": None,
+}
+
+
+def _propagate(walk: _Walk, start: int, fault: dict) -> tuple:
+    """
+    Pushes a Pauli fault through operations start, start + 1, ... of a walk.
+
+    Args:
+        walk (_Walk): The prepared circuit.
+        start (int): Index of the first operation the fault passes through.
+        fault (dict[int, tuple[int, int]]): Exponents (x, z) of the fault on
+            each qudit it acts on.
+
+    Returns:
+        tuple[int, ...]: Change of each detector, then of each observable, mod d.
+    """
+    d = walk.dimension
+    x = [0] * walk.num_qudits
+    z = [0] * walk.num_qudits
+    for qudit, (fx, fz) in fault.items():
+        x[qudit] = int(fx) % d
+        z[qudit] = int(fz) % d
+    shifts = {}
+    for op in walk.ops[start:]:
+        name = op.name
+        if name in _FRAME_NO_OPS:
+            continue
+        a = op.a
+        if name == "M":
+            # The outcome moves by the X part. The Z part is then replaced by a fresh uniform
+            # value in every shot, so the fault's Z part is forgotten.
+            shifts[op.records_before] = x[a]
+            z[a] = 0
+        elif name == "M_X":
+            # The outcome moves by the Z part, and the X part is replaced.
+            shifts[op.records_before] = z[a]
+            x[a] = 0
+        elif name == "RESET":
+            # A measurement with no record, followed by a correction back to |0>.
+            x[a] = 0
+            z[a] = 0
+        elif name == "MUL":
+            x[a] = x[a] * op.scalar % d
+            z[a] = z[a] * pow(op.scalar, -1, d) % d
+        else:
+            _FRAME_RULES[name](x, z, a, op.b, d)
+    return tuple(sum(c * shifts.get(r, 0) for r, c in row.items()) % d for row in walk.rows)
+
+
+def propagate_fault(circuit, position: int, fault: dict) -> tuple:
+    """
+    The change of every detector and observable caused by one Pauli fault.
+
+    The fault X^x Z^z on each listed qudit is inserted just before operation
+    `position` of the circuit (so `position = k + 1` puts it right after
+    operation k) and pushed through the remaining operations with the frame
+    rules of `sdim.program`:
+
+        H: (x, z) -> (-z, x)          H_INV: (x, z) -> (z, -x)
+        P: z += x                     P_INV: z -= x
+        CNOT a b: x_b += x_a, z_a -= z_b    (CNOT_INV with the signs swapped)
+        CZ a b: z_b += x_a, z_a += x_b      (CZ_INV with minus signs)
+        SWAP: exchanges the two qudits
+        MUL by s: x *= s, z *= s^-1
+        M: records x, then forgets z        M_X: records z, then forgets x
+        RESET: forgets x and z, makes no record
+
+    "Forgets" stands for the fresh uniform value the frame simulator writes
+    there. It removes the fault's component, and it cannot reach a detector
+    that is deterministic without noise. Pauli gates, TICK and noise gates do
+    not move a frame. A detector changes by its expression evaluated on the
+    record shifts, mod d.
+
+    Args:
+        circuit: A `sdim.Circuit`.
+        position (int): Index into `circuit.operations` of the first operation
+            the fault passes through, from 0 to len(circuit.operations).
+        fault (dict[int, tuple[int, int]]): Exponents (x, z) for each qudit
+            the fault acts on. Qudit indices are 0 .. num_qudits - 1.
+
+    Returns:
+        tuple[int, ...]: The change mod d of each detector, then of each
+            observable.
+
+    Raises:
+        ValueError: If the position or a qudit is out of range, or the circuit
+            cannot be read (see `circuit_law`).
+    """
+    walk = _walk(circuit)
+    if not 0 <= position <= len(walk.ops):
+        raise ValueError(f"The position {position} is outside 0 .. {len(walk.ops)}.")
+    for qudit in fault:
+        if not 0 <= qudit < walk.num_qudits:
+            raise ValueError(f"The fault acts on qudit {qudit}, but the circuit has {walk.num_qudits} qudits.")
+    return _propagate(walk, position, fault)
+
+
+def channel_alternatives(instruction, dimension: int) -> list:
+    """
+    The non-identity Paulis one noise gate can apply, with their probabilities.
+
+    These follow `sdim.program` (`_apply_sampled_pauli`, `_apply_lazy_noise`
+    and the pre-sampled path of `Program._build_ir`):
+
+        N1 'd', prob p: a uniformly random non-identity X^x Z^z, so each of
+            the d**2 - 1 pairs (x, z) has probability p / (d**2 - 1).
+        N1 'f', prob p: X^x with x uniform on 1 .. d - 1, each p / (d - 1).
+        N1 'p', prob p: Z^z with z uniform on 1 .. d - 1, each p / (d - 1).
+        N2, prob p: a uniformly random non-identity two-qudit Pauli, each of
+            the d**4 - 1 tuples with probability p / (d**4 - 1).
+        N2, prob_dist: entry i is the probability of the i-th tuple
+            (x1, z1, x2, z2) in lexicographic order, z2 fastest. Entry 0 is
+            the identity and is left out.
+
+    The lists come in the order `Program.simulate(building_error_mechanism=True)`
+    enumerates them: (x, z) with z fastest for N1 'd', and (x1, z1, x2, z2)
+    with z2 fastest for N2.
+
+    Args:
+        instruction: A noise `CircuitInstruction` (N1 or N2).
+        dimension (int): Qudit dimension d.
+
+    Returns:
+        list[tuple[float, tuple[int, ...]]]: (probability, exponents) pairs.
+            Exponents are (x, z) for N1 and (x1, z1, x2, z2) for N2. The
+            identity is not listed. Its probability is 1 minus the total.
+
+    Raises:
+        ValueError: If the instruction is not N1 or N2, its parameters are not
+            understood, or it has more than MAX_ALTERNATIVES alternatives.
+    """
+    name = instruction.name
+    params = instruction.params or {}
+    d = int(dimension)
+
+    # Table support goes here. A gate with params["pauli_probs"] lists its
+    # entries directly: one (probability, exponents) pair per key, with the
+    # key parsed to (x, z) or (x1, z1, x2, z2).
+    if name == "N1":
+        channel = params.get("noise_channel", params.get("channel", "d"))
+        p = float(params["prob"])
+        if channel == "d":
+            paulis = [(x, z) for x in range(d) for z in range(d)][1:]
+        elif channel == "f":
+            paulis = [(x, 0) for x in range(1, d)]
+        elif channel == "p":
+            paulis = [(0, z) for z in range(1, d)]
+        else:
+            raise ValueError(f"N1 noise_channel must be 'd', 'f' or 'p', not {channel!r}.")
+        _check_alternative_count(len(paulis), name)
+        return [(p / len(paulis), pauli) for pauli in paulis]
+    if name == "N2":
+        _check_alternative_count(d ** 4 - 1, name)
+        paulis = list(itertools.product(range(d), repeat=4))[1:]
+        distribution = params.get("prob_dist")
+        if distribution is None:
+            p = float(params["prob"])
+            return [(p / len(paulis), pauli) for pauli in paulis]
+        distribution = np.asarray(distribution, dtype=np.float64).reshape(-1)
+        if distribution.shape[0] != d ** 4:
+            raise ValueError(f"N2 prob_dist has length {distribution.shape[0]} instead of the required {d ** 4}.")
+        return [(float(distribution[i + 1]), pauli) for i, pauli in enumerate(paulis) if distribution[i + 1] > 0.0]
+    raise ValueError(f"{name} is not a noise gate.")
+
+
+def _check_alternative_count(count: int, name: str) -> None:
+    """
+    Refuses channels with too many Paulis to enumerate.
+
+    Args:
+        count (int): Number of non-identity Paulis of the channel.
+        name (str): Gate name, for the error message.
+
+    Raises:
+        ValueError: If count > MAX_ALTERNATIVES.
+    """
+    if count > MAX_ALTERNATIVES:
+        raise ValueError(f"{name} has {count} alternatives, above the limit of {MAX_ALTERNATIVES}.")
+
+
+def _check_deterministic(walk: _Walk) -> None:
+    """
+    Checks that no detector or observable depends on a random frame value.
+
+    The frame simulator starts every qudit with a uniform Z frame, writes a
+    fresh uniform Z after M and RESET, and a fresh uniform X after M_X. A
+    detector is deterministic without noise exactly when none of these values
+    reaches it, which this function tests by propagating a unit of each.
+
+    Args:
+        walk (_Walk): The prepared circuit.
+
+    Raises:
+        ValueError: If a detector or observable is not deterministic.
+    """
+    sites = [(0, q, (0, 1), "the initial state") for q in range(walk.num_qudits)]
+    for i, op in enumerate(walk.ops):
+        if op.name in ("M", "RESET"):
+            sites.append((i + 1, op.a, (0, 1), f"{op.name} (operation {i})"))
+        elif op.name == "M_X":
+            sites.append((i + 1, op.a, (1, 0), f"M_X (operation {i})"))
+    for start, qudit, unit, where in sites:
+        change = _propagate(walk, start, {qudit: unit})
+        if any(change):
+            target = next(t for t, v in enumerate(change) if v)
+            kind, index = ("detector", target) if target < walk.num_detectors else \
+                ("observable", target - walk.num_detectors)
+            raise ValueError(f"The {kind} {index} is not deterministic without noise: it depends on the "
+                             f"random frame of qudit {qudit} after {where}.")
+
+
+def circuit_fault_table(circuit) -> list:
+    """
+    Every Pauli of every noise gate, with its probability and its effect.
+
+    Each Pauli of each channel is pushed through the rest of the circuit on
+    its own. Linearity of the frame rules is not used.
+
+    Args:
+        circuit: A `sdim.Circuit` with RESET, Clifford gates, MUL, N1, N2, M,
+            M_X, DETECTOR and LOGICAL_OBSERVABLE.
+
+    Returns:
+        list[tuple[int, list[tuple[float, tuple, tuple]]]]: One entry per
+            noise gate in circuit order: its index in `circuit.operations`
+            and a list of (probability, exponents, shift) for each
+            non-identity Pauli of its channel, in the order of
+            `channel_alternatives`. A shift lists the change of each
+            detector, then of each observable.
+
+    Raises:
+        ValueError: As for `circuit_law`, except for the size limit.
+    """
+    walk = _walk(circuit)
+    _check_deterministic(walk)
+    table = []
+    for i, instruction in enumerate(circuit.operations):
+        if instruction.name not in ("N1", "N2"):
+            continue
+        op = walk.ops[i]
+        entries = []
+        for probability, exponents in channel_alternatives(instruction, walk.dimension):
+            fault = {op.a: exponents[:2]}
+            if instruction.name == "N2":
+                fault[op.b] = exponents[2:]
+            entries.append((probability, exponents, _propagate(walk, i + 1, fault)))
+        table.append((i, entries))
+    return table
+
+
+def circuit_law(circuit, max_outcomes: int = MAX_OUTCOMES) -> np.ndarray:
+    """
+    The exact law of a circuit's detectors and observables, without `sdim.dem`.
+
+    Noise gates are independent. Each one applies at most one Pauli, so its
+    outcome distribution is the list of its Paulis' detector changes with the
+    channel's probabilities, plus "no change" with the remaining probability.
+    The law is the convolution of these distributions.
+
+    Args:
+        circuit: A `sdim.Circuit` with RESET, Clifford gates, MUL, N1, N2, M,
+            M_X, DETECTOR and LOGICAL_OBSERVABLE.
+        max_outcomes (int): Largest allowed number of outcomes
+            d**(num_detectors + num_observables).
+
+    Returns:
+        np.ndarray: The law, of shape (d,) * (num_detectors + num_observables).
+
+    Raises:
+        ValueError: If the law would have more than max_outcomes outcomes, a
+            gate is unknown, a detector expression is not linear in its
+            records or has a constant term, a detector or observable is not
+            deterministic without noise, or a channel's probabilities sum to
+            more than 1.
+    """
+    walk = _walk(circuit)
+    num_targets = walk.num_detectors + walk.num_observables
+    _check_size(walk.dimension, num_targets, max_outcomes)
+    zero = (0,) * num_targets
+    distributions = []
+    for position, entries in circuit_fault_table(circuit):
+        total = math.fsum(probability for probability, _, _ in entries)
+        if total > 1.0 + _TOTAL_TOLERANCE:
+            raise ValueError(f"The noise gate at operation {position} has total probability {total!r}, above 1.")
+        distribution = [(max(0.0, 1.0 - total), zero)]
+        distribution.extend((probability, shift) for probability, _, shift in entries)
+        distributions.append(distribution)
+    return law_from_alternatives(walk.dimension, num_targets, distributions, max_outcomes)
+
+
+# --------------------------------------------------------------------------
+# Comparing laws
+
+def total_variation(law_a, law_b) -> float:
+    """
+    The total variation distance between two laws.
+
+    Args:
+        law_a (np.ndarray): A law.
+        law_b (np.ndarray): A law of the same shape.
+
+    Returns:
+        float: Half the sum of |law_a - law_b| over all outcomes, summed with
+            math.fsum.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
+    law_a = np.asarray(law_a, dtype=np.float64)
+    law_b = np.asarray(law_b, dtype=np.float64)
+    if law_a.shape != law_b.shape:
+        raise ValueError(f"The laws have different shapes: {law_a.shape} and {law_b.shape}.")
+    return 0.5 * math.fsum(np.abs(law_a - law_b).ravel().tolist())
+
+
+def marginal(law, targets) -> np.ndarray:
+    """
+    The marginal law of chosen targets.
+
+    Args:
+        law (np.ndarray): A law of shape (d,) * n.
+        targets: Distinct target indices in 0 .. n - 1 (detector k is k,
+            observable k is num_detectors + k). The result's axes follow the
+            order given here.
+
+    Returns:
+        np.ndarray: The law of the chosen targets, of shape (d,) * len(targets).
+
+    Raises:
+        ValueError: If a target is out of range or listed twice.
+    """
+    law = np.asarray(law, dtype=np.float64)
+    targets = [int(t) for t in targets]
+    if len(set(targets)) != len(targets):
+        raise ValueError(f"The targets {targets} repeat an entry.")
+    for target in targets:
+        if not 0 <= target < law.ndim:
+            raise ValueError(f"The target {target} is outside 0 .. {law.ndim - 1}.")
+    dropped = tuple(axis for axis in range(law.ndim) if axis not in targets)
+    kept = law.sum(axis=dropped) if dropped else law
+    # The kept axes are in increasing order. Move them into the requested order.
+    order = sorted(targets)
+    return np.transpose(kept, [order.index(t) for t in targets]) if targets else kept
+
+
+def _upper_gamma_fraction(s: float, x: float) -> float:
+    """
+    The regularized upper incomplete gamma function Q(s, x).
+
+    Uses the series for P(s, x) when x < s + 1 and Lentz's continued fraction
+    for Q(s, x) otherwise (Numerical Recipes, section 6.2).
+
+    Args:
+        s (float): Shape, positive.
+        x (float): Argument, not negative.
+
+    Returns:
+        float: Q(s, x) in [0, 1].
+    """
+    if x <= 0.0:
+        return 1.0
+    log_prefactor = -x + s * math.log(x) - math.lgamma(s)
+    if x < s + 1.0:
+        term = total = 1.0 / s
+        k = s
+        while abs(term) > abs(total) * 1e-16:
+            k += 1.0
+            term *= x / k
+            total += term
+        return max(0.0, 1.0 - total * math.exp(log_prefactor))
+    tiny = 1e-300
+    b = x + 1.0 - s
+    c = 1.0 / tiny
+    dd = 1.0 / b
+    h = dd
+    for i in range(1, 100000):
+        an = -i * (i - s)
+        b += 2.0
+        dd = an * dd + b
+        dd = tiny if abs(dd) < tiny else dd
+        c = b + an / c
+        c = tiny if abs(c) < tiny else c
+        dd = 1.0 / dd
+        delta = dd * c
+        h *= delta
+        if abs(delta - 1.0) < 1e-16:
+            break
+    return min(1.0, h * math.exp(log_prefactor))
+
+
+def chi_square_survival(statistic: float, dof: int) -> float:
+    """
+    The probability that a chi-square variable exceeds a value.
+
+    Args:
+        statistic (float): The value, not negative.
+        dof (int): Degrees of freedom, at least 1.
+
+    Returns:
+        float: P(X >= statistic) for X chi-square with `dof` degrees of freedom.
+
+    Raises:
+        ValueError: If dof < 1 or the statistic is negative or NaN.
+    """
+    if dof < 1:
+        raise ValueError(f"A chi-square distribution needs at least 1 degree of freedom, not {dof}.")
+    if not statistic >= 0.0:
+        raise ValueError(f"A chi-square statistic is not negative, got {statistic}.")
+    return _upper_gamma_fraction(0.5 * dof, 0.5 * statistic)
+
+
+@dataclass
+class ChiSquareResult:
+    """
+    The result of `chi_square_test`.
+
+    Attributes:
+        passed (bool): True when the samples are consistent with the law at
+            the stated significance level.
+        statistic (float): Pearson's chi-square statistic over the bins.
+        dof (int): Degrees of freedom, the number of bins minus 1.
+        p_value (float): Probability of a statistic at least this large under
+            the law. 0.0 when a sample hit an outcome of probability zero,
+            and 1.0 when there is a single bin.
+        num_bins (int): Number of bins after pooling.
+        impossible (int): Number of samples on outcomes the law gives
+            probability zero.
+    """
+    passed: bool
+    statistic: float
+    dof: int
+    p_value: float
+    num_bins: int
+    impossible: int
+
+
+def chi_square_test(detectors, observables, law, significance: float = 1e-6,
+                    min_expected: float = 5.0) -> ChiSquareResult:
+    """
+    Compares sampled detector and observable arrays with a law.
+
+    Each shot is one outcome vector (its detectors, then its observables).
+    Outcomes of probability zero form no bin: a single sample on one of them
+    fails the test. Among the others, every outcome with expected count below
+    `min_expected` is pooled into one bin. If that bin is still below
+    `min_expected` it is merged with the smallest remaining bin. Pearson's
+    statistic over the bins is compared with the chi-square distribution with
+    (bins - 1) degrees of freedom.
+
+    The test passes when the p-value is at least `significance`. With the
+    default of 1e-6, a correct sampler fails one run in a million, and a test
+    that also fixes the sampler's seed never changes its answer.
+
+    Args:
+        detectors (np.ndarray): Integer array of shape (shots, num_detectors).
+        observables (np.ndarray): Integer array of shape
+            (shots, num_observables). None stands for no observables.
+        law (np.ndarray): The expected law, of shape
+            (d,) * (num_detectors + num_observables), with at least one target.
+        significance (float): Significance level of the test.
+        min_expected (float): Smallest expected count of a bin.
+
+    Returns:
+        ChiSquareResult: The verdict with the statistic, the degrees of
+            freedom and the p-value.
+
+    Raises:
+        ValueError: If an array is not 2-dimensional, the arrays do not
+            match each other or the law's shape, a value is outside
+            0 .. d - 1, there are no shots, or the law does not sum to 1.
+    """
+    law = np.asarray(law, dtype=np.float64)
+    if law.ndim == 0:
+        raise ValueError("The law has no targets, so there is nothing to compare.")
+    dimension = law.shape[0]
+    detectors = np.asarray(detectors)
+    if detectors.ndim != 2:
+        raise ValueError(f"The detector samples must have shape (shots, num_detectors), not {detectors.shape}.")
+    shots = detectors.shape[0]
+    columns = [detectors]
+    if observables is not None:
+        observables = np.asarray(observables)
+        if observables.ndim != 2 or observables.shape[0] != shots:
+            raise ValueError(f"The observable samples must have shape ({shots}, num_observables), "
+                             f"not {observables.shape}.")
+        columns.append(observables)
+    samples = np.concatenate(columns, axis=1).astype(np.int64)
+    if samples.shape[1] != law.ndim:
+        raise ValueError(f"The samples have {samples.shape[1]} targets, but the law has {law.ndim}.")
+    if shots == 0:
+        raise ValueError("There are no shots to compare.")
+    if samples.min() < 0 or samples.max() >= dimension:
+        raise ValueError(f"A sampled value is outside 0 .. {dimension - 1}.")
+    probabilities = law.ravel()
+    if abs(math.fsum(probabilities.tolist()) - 1.0) > _TOTAL_TOLERANCE:
+        raise ValueError("The law does not sum to 1.")
+
+    counts = np.bincount(np.ravel_multi_index(samples.T, law.shape), minlength=probabilities.shape[0])
+    impossible = int(counts[probabilities <= 0.0].sum())
+    possible = probabilities > 0.0
+    expected = probabilities[possible] * shots
+    observed = counts[possible].astype(np.float64)
+
+    small = expected < min_expected
+    bin_expected = expected[~small].tolist()
+    bin_observed = observed[~small].tolist()
+    if small.any():
+        pooled_expected = math.fsum(expected[small].tolist())
+        pooled_observed = float(observed[small].sum())
+        if pooled_expected < min_expected and bin_expected:
+            smallest = min(range(len(bin_expected)), key=bin_expected.__getitem__)
+            bin_expected[smallest] += pooled_expected
+            bin_observed[smallest] += pooled_observed
+        else:
+            bin_expected.append(pooled_expected)
+            bin_observed.append(pooled_observed)
+
+    statistic = math.fsum((o - e) ** 2 / e for o, e in zip(bin_observed, bin_expected))
+    dof = len(bin_expected) - 1
+    if impossible:
+        p_value = 0.0
+    elif dof == 0:
+        p_value = 1.0
+    else:
+        p_value = chi_square_survival(statistic, dof)
+    return ChiSquareResult(passed=p_value >= significance, statistic=statistic, dof=dof, p_value=p_value,
+                           num_bins=len(bin_expected), impossible=impossible)
