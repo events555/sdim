@@ -332,7 +332,9 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
     eigenstate) and RESET (the pre-reset outcome, then cirq.ResetChannel).  The k-th instance of
     key f"m_{q}" in Cirq's records is then measurement round k of qudit q in sdim's results.
     With measurement=False, M and M_X are left out and RESET is only the reset channel.
-    TICK, DETECTOR and LOGICAL_OBSERVABLE do not act on the state and are skipped.
+    TICK, DETECTOR and LOGICAL_OBSERVABLE do not act on the state and are skipped.  T and T_INV
+    become the gates of sdim.unitary (see t_phase_exponents), so Cirq can simulate circuits that
+    sdim's stabilizer simulators refuse.
     The noise gates N1 and N2 are left out as well, so the result is the noiseless circuit,
     unless ignore_noise=False.
 
@@ -348,6 +350,7 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
 
     Raises:
         NotImplementedError: For a noise gate (N1, N2) when ignore_noise=False.
+        ValueError: For T or T_INV when d is not an odd prime (add_gate refuses those already).
     """
     d = circuit.dimension
     # Create a list of qudits.
@@ -400,6 +403,9 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
         # Choose the appropriate gate.
         if op.name in gate_map:
             gate = gate_map[op.name]
+        elif op.name in ("T", "T_INV"):
+            # Built on first use: the T gates exist only for odd prime d (the constructors check).
+            gate = gate_map[op.name] = (GeneralizedTGate if op.name == "T" else GeneralizedTGateInverse)(d)
         elif op.name == "MUL":
             if op.params is None:
                 raise ValueError("Multiplication gate requires an 'a' parameter.")

@@ -3,6 +3,47 @@ import numpy as np
 from .tableau.dataclasses import Tableau
 from typing import Optional
 
+# The non-Clifford gates, by name and by the id GateData gives them.  The stabilizer tableau, the
+# Pauli frame simulator and sdim.dem cannot simulate them and raise _non_clifford_gate_error.
+NON_CLIFFORD_GATES = ("T", "T_INV")
+NON_CLIFFORD_GATE_IDS = (23, 24)
+
+
+def _non_clifford_gate_error(name: str, where: str, index: Optional[int] = None) -> ValueError:
+    """
+    The error that the stabilizer simulators and sdim.dem raise on a T or T_INV gate.
+
+    Args:
+        name (str): The gate's name, T or T_INV.
+        where (str): The part of sdim that refuses the gate, for example "sdim.dem".
+        index (int, optional): The position of the gate in the circuit's operations, or in the
+            program's operations over all of its circuits.  Left out of the message when None.
+
+    Returns:
+        ValueError: The error to raise.  Its message names the gate and points to sdim.magic.
+    """
+    at = "" if index is None else f" (instruction {index})"
+    return ValueError(f"{where} does not support {name}{at}: T and T_INV are not Clifford gates. "
+                      "Use sdim.magic for circuits with T gates.")
+
+
+def _check_t_dimension(dimension: int, name: str = "T") -> None:
+    """
+    Raises unless T and T_INV are defined at this dimension: an odd prime d >= 3.
+
+    Args:
+        dimension (int): The qudit dimension d.
+        name (str): The gate to name in the message. Defaults to "T".
+
+    Raises:
+        ValueError: If d is 2 or not prime.  The message names the gate and the dimension.
+    """
+    from sympy import isprime  # loaded with sdim anyway (sdim.program and sdim.unitary use it)
+    if dimension == 2 or not isprime(dimension):
+        raise ValueError(f"{name} is defined only for an odd prime dimension (d = 3, 5, 7, ...), not d = {dimension}. "
+                         "At d = 2 and at composite d sdim has no T gate.")
+
+
 @dataclass
 class Gate:
     """
@@ -51,6 +92,8 @@ class GateData:
         self.add_gate_detectors(dimension)
         # MUL is registered after the detector gates so DETECTOR/LOGICAL_OBSERVABLE/TICK keep ids 19-21.
         self.add_gate_multiplication(dimension)
+        # T and T_INV come last, so every gate above keeps its id (MUL stays 22).
+        self.add_gate_magic(dimension)
 
     def __str__(self):
         return "\n".join(str(gate) for gate in self.gateMap.values())
@@ -128,6 +171,18 @@ class GateData:
     def add_gate_multiplication(self, d):
         self.add_gate("MUL", 1)
         self.add_gate_alias("MUL", ["MULT", "MULTIPLY"])
+
+    def add_gate_magic(self, d):
+        """
+        Registers the non-Clifford phase gates T (id 23) and T_INV (id 24, alias T_DAG).
+
+        They are registered for every dimension so that gate ids do not depend on d.
+        `Circuit.add_gate` accepts them only for odd prime d (see `sdim.unitary.t_phase_exponents`
+        for the definition), and the stabilizer simulators and `sdim.dem` refuse them.
+        """
+        self.add_gate("T", 1)
+        self.add_gate("T_INV", 1)
+        self.add_gate_alias("T_INV", ["T_DAG"])
 
     def get_gate_id(self, gate_name):
         if gate_name in self.gateMap:
