@@ -31,9 +31,12 @@ Target: at least 20x. Report the measured number whatever it is.
 
 ## Task 3.2 Matching lift (model A)
 
-`pymatching_binarized_qudit_syndromes.py` and `pymatching_keppens.py` loop over shots in Python and
-peel in `_lift`. Port `_lift` to numba, keep predictions identical, and measure. If PyMatching's
-per-shot call dominates after that, say so in the report and stop.
+`pymatching_binarized_qudit_syndromes.py` (decoder name `pymatching`) loops over shots in Python and
+peels in `_lift`. Port `_lift` and that loop to numba, keep predictions identical, and measure. If
+PyMatching's per-shot call dominates after that, say so in the report and stop.
+`pymatching_keppens.py` has no `_lift` and decodes a batch in one call. It loops per shot only in
+the fallback after PyMatching raises. Measure both paths, and change it only if predictions stay
+identical and the gain is measured.
 
 ## Task 3.3 Benchmarks (model A)
 
