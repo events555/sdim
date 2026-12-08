@@ -3,6 +3,7 @@ import cirq
 import operator
 from itertools import product
 from sympy import isprime
+from .gatedata import _check_t_dimension
 
 def generate_tau(d):
     """
@@ -124,6 +125,151 @@ def generate_cnot_matrix(d):
     CNOT = CNOT.reshape(d**2, d**2)
     CNOT = CNOT.transpose()
     return CNOT
+
+
+def t_phase_exponents(d):
+    """
+    The exact phases of the qudit T gate: T|k> = exp(2 pi i t_k / m) |k> for k = 0, ..., d - 1.
+
+    sdim's T is diagonal in the computational basis, and its phases are roots of unity of order m:
+        - d >= 5 prime: m = d and t_k = k^3 * 6^-1 mod d, so T = diag(w^(k^3 / 6)) with
+          w = exp(2 pi i / d) and 1/6 taken mod d.
+        - d = 3: 6 has no inverse mod 3, so m = 9 and t = (0, 1, 8), that is T = diag(1, xi, xi^-1)
+          with xi = exp(2 pi i / 9).  Equivalently t_k = k^3 mod 9.
+    T_INV is the inverse of T, with exponents -t_k mod m.
+
+    With sdim's X|k> = |k + 1>, Z = diag(w^k) and P = diag(w^(k (k - 1) / 2)):
+        - d >= 5: T^d = I, and T X T^dag = w^(1/6) X P Z.
+        - d = 3: T^3 = Z and T^9 = I, and T X T^dag = xi X diag(1, w^-1, 1) = xi X (P Z)^-1.
+          diag(1, w^-1, 1) = w^(k^2 + k) is Clifford.  Note the inverse of P Z here, where d >= 5
+          has P Z itself.
+        - T Z T^dag = Z.  So T maps every Pauli to a Clifford gate: T is in the third level of
+          the Clifford hierarchy, and it is not Clifford.
+
+    Other qudit T gates in the literature, up to a global phase:
+        - Howard and Vala, "Qudit versions of the qubit pi-over-eight gate" (arXiv:1206.1598): for
+          d >= 5, T is their U_v(z', gamma', eps') of Eq. (24) with z' = 2^-1, gamma' = 1 and
+          eps' = -12^-1 mod d.  At d = 3, T is their Eq. (29), U_v = diag(1, zeta, zeta^8) with
+          (z', gamma', eps') = (1, 2, 0).
+        - Campbell, Anwar and Browne, "Magic state distillation in all prime dimensions using
+          quantum Reed-Muller codes" (arXiv:1205.3104): their canonical M_d gate (Eqs. 6 and 7,
+          with m = 1 for d >= 5 and m = 2 for d = 3) is T P^-1 Z^(-1/2) for d >= 5 and
+          T^-1 P^-1 at d = 3.
+        - Watson, Campbell, Anwar and Browne, "Qudit color codes and gauge color codes in all
+          spatial dimensions" (arXiv:1503.08800): their T = diag(w^(k^3)) (Eq. 6) is T^6 for
+          d >= 5, and their qutrit gate diag(gamma^(k^3)) with gamma = exp(2 pi i / 9) (Eq. 7) is
+          T at d = 3.
+    tests/test_t_gates.py checks each of these relations numerically.
+
+    Args:
+        d (int): The qudit dimension, an odd prime.
+
+    Returns:
+        tuple[list[int], int]: The exponents (t_0, ..., t_{d-1}), each in [0, m), and the order m
+            of the roots of unity (9 at d = 3, d otherwise).
+
+    Raises:
+        ValueError: If d is 2 or not prime.
+    """
+    d = operator.index(d)
+    _check_t_dimension(d)
+    if d == 3:
+        return [0, 1, 8], 9
+    inverse_six = pow(6, -1, d)
+    return [k * k * k * inverse_six % d for k in range(d)], d
+
+
+def generate_t_matrix(d):
+    """
+    Generates the qudit T gate, diag(exp(2 pi i t_k / m)), for an odd prime dimension d.
+
+    See t_phase_exponents for the convention: T = diag(w^(k^3 / 6)) for d >= 5, and
+    T = diag(1, xi, xi^-1) with xi = exp(2 pi i / 9) at d = 3.
+
+    Args:
+        d: The dimension of the T gate, an odd prime.
+    Returns:
+        The T matrix of dimension d
+    Raises:
+        ValueError: If d is 2 or not prime.
+    """
+    exponents, order = t_phase_exponents(d)
+    return np.diag(np.exp(2j * np.pi * np.array(exponents, dtype=np.float64) / order))
+
+
+def generate_t_inv_matrix(d):
+    """
+    Generates T_INV, the inverse (and conjugate transpose) of the qudit T gate.
+
+    Args:
+        d: The dimension of the gate, an odd prime.
+    Returns:
+        The T_INV matrix of dimension d
+    Raises:
+        ValueError: If d is 2 or not prime.
+    """
+    exponents, order = t_phase_exponents(d)
+    return np.diag(np.exp(-2j * np.pi * np.array(exponents, dtype=np.float64) / order))
+
+
+class GeneralizedTGate(cirq.Gate):
+    """The qudit T gate of t_phase_exponents, for an odd prime dimension d."""
+
+    def __init__(self, d):
+        super(GeneralizedTGate, self).__init__()
+        _check_t_dimension(d)
+        self.d = d
+
+    def _qid_shape_(self):
+        return (self.d,)
+
+    def _has_unitary_(self):
+        return True
+
+    def _unitary_(self):
+        return generate_t_matrix(self.d)
+
+    def __pow__(self, exponent):
+        if exponent == 0:
+            return IdentityGate(self.d)
+        if exponent == 1:
+            return self
+        if exponent == -1:
+            return GeneralizedTGateInverse(self.d)
+        return NotImplemented
+
+    def _circuit_diagram_info_(self, args):
+        return f"T_{self.d}"
+
+
+class GeneralizedTGateInverse(cirq.Gate):
+    """T_INV, the inverse of the qudit T gate, for an odd prime dimension d."""
+
+    def __init__(self, d):
+        super(GeneralizedTGateInverse, self).__init__()
+        _check_t_dimension(d, "T_INV")
+        self.d = d
+
+    def _qid_shape_(self):
+        return (self.d,)
+
+    def _has_unitary_(self):
+        return True
+
+    def _unitary_(self):
+        return generate_t_inv_matrix(self.d)
+
+    def __pow__(self, exponent):
+        if exponent == 0:
+            return IdentityGate(self.d)
+        if exponent == 1:
+            return self
+        if exponent == -1:
+            return GeneralizedTGate(self.d)
+        return NotImplemented
+
+    def _circuit_diagram_info_(self, args):
+        return f"T_{self.d}†"
 
 
 class GeneralizedHadamardGate(cirq.Gate):

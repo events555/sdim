@@ -10,7 +10,7 @@ for N2 gates with a custom prob_dist.
 """
 
 from .circuit import Circuit
-from .program import Program
+from .program import Program, _refuse_non_clifford_gates
 from enum import Enum
 from dataclasses import dataclass, field
 from typing import Optional, Tuple, Union
@@ -362,6 +362,13 @@ class DetectorErrorModel:
     
     @classmethod
     def from_circuit(cls, circuit : Circuit, merge_initial_errors : bool = True):
+        """
+        Builds the legacy DEM of a noisy circuit, one mechanism per Pauli error value.
+
+        Raises:
+            ValueError: If the circuit holds T or T_INV, which are not Clifford gates (see sdim.magic).
+        """
+        _refuse_non_clifford_gates([circuit], "sdim.dem_legacy")
         dimension = circuit.dimension
         noise_probabilities = []
 
