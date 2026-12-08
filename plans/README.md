@@ -15,10 +15,10 @@ Sources: xtim (https://github.com/ikim-quantum/xtim, MIT) and "Extended detector
 
 | WP | File | What | Depends on |
 |---|---|---|---|
-| 1 | `wp1-fast-paths.md` | frame simulator array output, narrow sampler dtype, benchmarks | none |
+| 1 | `wp1-fast-paths.md` | frame simulator array output, narrow sampler dtype, benchmarks, large-distance fixes | none |
 | 2 | `wp2-pauli-channels.md` | general per-Pauli noise channels, exact through the DEM | WP1 task 2 (same kernel) |
-| 3 | `wp3-decoder-speed.md` | numba union-find, faster matching lift | none |
-| 4 | `wp4-fired-and-rare-events.md` | fired-mechanism output, fault-count sampling, post-selection | WP2 task 4 (same kernel) |
+| 3 | `wp3-decoder-speed.md` | numba union-find, faster matching lift, decoders that do not cost q | none |
+| 4 | `wp4-fired-and-rare-events.md` | fired-mechanism output, sparse output, fault-count sampling, post-selection | WP2 task 4 (same kernel) |
 | 5 | `wp5-qudit-t-gates.md` | qudit T gates from d = 3 up (extended DEM for qudits) | none for stages 1 to 3 |
 
 ## Roles
@@ -87,6 +87,48 @@ any default attribution guidance a session receives.
   is taken from it.
 - Paper: `curl -L https://arxiv.org/pdf/2612.09313 -o paper.pdf` (the host is allowed in this
   environment), then extract the text with `pypdf`. Do not commit the paper or its text.
+
+## Scaling requirement (added by the user on 2026-12-08, applies to every task)
+
+Everything in this plan must work well at asymptotically large q and at asymptotically large code
+distance. This is a hard requirement with the same weight as correctness. In practice:
+
+1. No cost in q. Time and memory do not grow with q, apart from the size of what the user wrote
+   down (the listed entries of a `pauli_probs` table, say). No loop over residues, no table indexed
+   by a residue, no expansion of a subgroup into its lines or its elements, no d x d matrix outside
+   a small-d test oracle. The supported range stays every prime q below 2**31. A product of two
+   residues needs 62 bits, so use the uint64 and Montgomery patterns already in `sdim/dem.py`.
+   Invert with `pow(a, -1, q)` or extended Euclid, never with a table.
+2. Near-linear in circuit size. A compile step costs at most about (gates + mechanisms + detectors +
+   non-zeros) times a log. No dense array with two circuit-sized dimensions. Per shot, the cost
+   follows the number of fired mechanisms or defects, and not the number of detectors, wherever the
+   output format allows it.
+3. Bounded memory. Anything that returns shots x detectors offers a chunked or sparse form, so a
+   distance 51 run does not need a gigabyte per thousand shots.
+4. A method that is O(q) or worse by its nature refuses above a stated size with a named
+   `ValueError` that says which option to use instead. It is never silently slow.
+5. Tests. Every feature has a test at q = 65537, 1000003 and 2147483629 that finishes in seconds,
+   and a distance sweep in `benchmarks/bench_sampling.py`. Small-q oracles (enumeration,
+   statevector) cover correctness. Large-q tests cover the same code path with checks that do not
+   enumerate: fixed-seed agreement between two implementations, exact laws of single mechanisms,
+   conservation checks.
+6. Reports state the time and memory complexity of what was built, in q, detectors, mechanisms,
+   non-zeros and shots, and give the measured exponent from a sweep.
+
+### Where the code stands today (q = 3 unless noted, surface code memory, p = 0.003)
+
+| Step | Distance scaling | q scaling |
+|---|---|---|
+| `DetectorErrorModel.from_circuit` | linear in gates: 0.46 s at L = 21, 7.1 s at L = 51 (2.2 million gates) | flat up to 2147483629 |
+| DEM sampler, dense int64 | follows the detector count: 0.5 us/shot at L = 7, 17 at L = 21, 494 at L = 51. Only 4% of the entries are non-zero. 6.6 GB at L = 51 | flat |
+| `Program.simulate`, reference tableau shot | about L**6.5: 0.6 s at L = 15, 5.2 s at L = 21 | flat |
+| shepherd circuit construction | about gates**3: 1.3 s at L = 21, 40 s at L = 41, 272 s at L = 51. Dense `gf_q.quotient_basis` in `CSS.logical_matrices`, then per-gate overhead in `Circuit.add_gate` | flat |
+| `dem.to_lines()` (every decoder calls it) | linear | (q**r - 1)/(q - 1) lines per rank r mechanism: MemoryError at q = 65537, refuses at q = 1000003 |
+| union-find decoder | linear in volume, 1.0 ms/shot at L = 7, 35 ms at L = 21 | 0.4 ms/shot at q = 3, 10 ms at q = 17, over 60 s at q = 257 (`for a in range(1, q)` in `min_weight_solution`) |
+| `pymatching_keppens` | about L**3.5 | one node per (detector, value): O(q) by design |
+| `pymatching` (binarized syndromes) | about L**3.8, 5.7 ms/shot at L = 21 | blocked only by `to_lines` |
+
+Scripts: `plans/prototypes/scale_L.py`, `scale_q.py`, `scale_sim.py`, `prof_circ.py`.
 
 ## Tests and quality bar
 

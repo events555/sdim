@@ -14,10 +14,19 @@ Do:
   an array union-find with epoch-stamped scratch buffers so no shot allocates, cluster validity and
   the final solve by Gaussian elimination mod q in preallocated buffers, and the same
   `min_weight_solution` rule with the same tie-breaking.
+- No loop over q anywhere. The greedy branch of `min_weight_solution` scans `for a in range(1, q)`
+  today. Only the values a = -x_i / k_i for i in the support of k can lower the weight, so scan
+  those in increasing order. That returns the same vector. Make this change in the Python reference
+  first, prove it equal to the old loop on random inputs at q = 3, 5, 7, 17, and then the reference
+  is a usable oracle at large q.
+- The kernel's native input is sparse: per shot, the list of non-zero detectors and their values. The
+  dense entry point converts. Per-shot work follows the number of defects, not the detector count.
 - `decode_shots` runs the kernel over the whole batch. Bump `version`.
 
 Tests: identical predictions to the reference on 100,000 random syndromes for each of a repetition
 code, a surface code and a LaCross code at q = 2, 3, 5, including syndromes with invalid clusters.
+Identical predictions on 2,000 syndromes at q = 257 and q = 1000003 with the edges of task 3.4 (or a
+hand-built edge list until 3.4 lands). A distance sweep to L = 21 with the fitted exponent.
 Target: at least 20x. Report the measured number whatever it is.
 
 ## Task 3.2 Matching lift (model A)
@@ -29,3 +38,37 @@ per-shot call dominates after that, say so in the report and stop.
 ## Task 3.3 Benchmarks (model A)
 
 Add decoder rows to `benchmarks/bench_sampling.py` (from WP1 task 1.3).
+
+## Task 3.4 Decoder input that does not cost q (model B)
+
+Every decoder starts from `dem.to_lines()`. A rank r subgroup mechanism has (q**r - 1)/(q - 1) lines,
+so a circuit-level surface code DEM (about half of its mechanisms have rank 2) fails with a
+MemoryError at q = 65537 and is refused at q = 1000003 (`plans/prototypes/scale_q.py`). No decoder
+runs at large q today.
+
+Do:
+- `DetectorErrorModel.to_generator_lines()` in `sdim/dem.py`: for each subgroup mechanism, a reduced
+  basis of its subgroup with small supports (prefer vectors that touch at most two detectors when
+  the subgroup has them), one line per basis vector, and a first-order probability per line. Derive
+  the probability rule and write it in the docstring. The result is marked approximate. Its size
+  does not depend on q.
+- A decoder option `edges="lines" | "generators" | "auto"` on union-find and `pymatching`. `"auto"`
+  keeps `"lines"`, and with it today's predictions, while the line count is under a cap, and uses
+  `"generators"` above it. The choice is recorded in the results.
+- For union-find, generators lose nothing in cluster validity: every line of a subgroup is a
+  combination of its basis over GF(q). Say in the docs what changes in growth and in the solution
+  chosen.
+Tests: at q = 3, 5, 7, 17 the logical error rates with `"generators"` and with `"lines"` on a surface
+code, both in the report. Compile and decode at q = 65537, 1000003 and 2147483629 in seconds.
+
+## Scaling requirements for this work package (added 2026-12-08)
+
+Read "Scaling requirement" in `plans/README.md`. For this work package it means:
+
+- Task 3.1 has no loop over q and no table indexed by a residue (see the items added to it).
+- Task 3.2: `_lift` in numba with `pow`-style inverses and no residue loops. `pymatching_keppens`
+  has one node per (detector, value), which is O(q) by design. It refuses above a node cap with a
+  named `ValueError` that points to `pymatching` and union-find. Say so in its docstring.
+- Task 3.3: decoder rows in both sweeps of the benchmark script (distance and q).
+- `shepherd/src/shepherd/gf_q.py` is dense. Work package 1 task 1.5 owns the code-construction
+  side. Decoders call it only on clusters, which stay small.
