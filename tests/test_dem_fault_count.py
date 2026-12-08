@@ -1,0 +1,628 @@
+"""Tests for fault-count sampling: `DetectorErrorModel.fault_count_distribution`,
+`CompiledDemSampler.sample_with_fault_count` and `sdim.fault_count.stratified_logical_error_rate`.
+
+The oracles are brute force. The law of K is summed over all fired sets with exact fractions, the
+conditional law of a shot is summed over all fired sets of size k and all their coefficients, and the
+stratified estimate is compared with direct sampling under a maximum-likelihood lookup decoder.
+"""
+
+from fractions import Fraction
+import itertools
+import math
+
+import numpy as np
+import pytest
+
+import sdim.fault_count as fc
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+from sdim.fault_count import FaultCountEstimate, stratified_logical_error_rate
+from tests.test_dem_fast_paths import _exact_distribution
+
+stats = pytest.importorskip("scipy.stats")
+
+# Probabilities that stress the recursion: tiny, a half, close to 1, exactly 1 and exactly 0.
+_HARD = [1e-9, 0.5, 0.999, 1.0, 0.0, 0.25, 1e-9, 0.999, 0.03, 0.5, 0.7, 1e-3, 0.999, 0.11]
+
+
+def _hard_model(n):
+    """n mechanisms with the probabilities of _HARD, one of them (index 5, pi = 0.25) without entries."""
+    mechs = [ErrorMechanism(_HARD[i], [{i % 3: 1 + i % 2}], f"m{i}") for i in range(n)]
+    mechs[5] = ErrorMechanism(0.25, [{}], "empty")
+    return DetectorErrorModel(3, 3, 0, mechs)
+
+
+def _counted(dem):
+    """Indices of the mechanisms K counts, by the definition in the docstrings."""
+    return [i for i, m in enumerate(dem.mechanisms)
+            if 0.0 < m.probability < 1.0 and any(len(g) for g in m.generators)]
+
+
+def _brute_force_counts(dem):
+    """P(K = k) for every k as exact fractions, summed over all 2**n fired sets of the counted mechanisms."""
+    probs = [Fraction(dem.mechanisms[i].probability) for i in _counted(dem)]
+    out = [Fraction(0)] * (len(probs) + 1)
+    for fired in itertools.product((0, 1), repeat=len(probs)):
+        weight = Fraction(1)
+        for f, p in zip(fired, probs):
+            weight *= p if f else 1 - p
+        out[sum(fired)] += weight
+    return out
+
+
+@pytest.mark.parametrize("n", [10, 11, 12, 13, 14])
+def test_distribution_matches_enumeration_of_all_fired_sets(n):
+    dem = _hard_model(n)
+    exact = _brute_force_counts(dem)
+    n_counted = len(exact) - 1
+    assert n_counted == n - 3  # pi = 1, pi = 0 and the mechanism without entries are not counted
+    for kmax in (0, 1, 3, n_counted - 1, n_counted, n_counted + 4):
+        for source in (dem, dem.compile_sampler(seed=1)):
+            dist, tail = source.fault_count_distribution(kmax)
+            assert dist.shape == (kmax + 1,) and dist.dtype == np.float64
+            for k in range(kmax + 1):
+                want = exact[k] if k <= n_counted else Fraction(0)
+                assert abs(Fraction(float(dist[k])) - want) <= Fraction(1, 10 ** 12) * want, (kmax, k)
+            want_tail = sum(exact[kmax + 1:], Fraction(0))
+            assert abs(Fraction(tail) - want_tail) <= Fraction(1, 10 ** 12) * want_tail, kmax
+
+
+def test_distribution_is_stable_for_many_mechanisms_close_to_one():
+    """300 mechanisms, a third of them within 1e-3 of 1, against the same recursion in exact fractions."""
+    probs = [1.0 - 10.0 ** -(3 + i % 4) if i % 3 == 0 else (0.02 + 0.001 * (i % 17) if i % 3 == 1 else 0.6)
+             for i in range(300)]
+    dem = DetectorErrorModel(5, 2, 1, [ErrorMechanism(p, [{i % 3: 1}], "") for i, p in enumerate(probs)])
+    kmax = 110
+    exact = [Fraction(1)] + [Fraction(0)] * kmax
+    exact_tail = Fraction(0)
+    for p in map(Fraction, probs):
+        exact_tail += exact[kmax] * p
+        for k in range(kmax, 0, -1):
+            exact[k] = exact[k] * (1 - p) + exact[k - 1] * p
+        exact[0] *= 1 - p
+    dist, tail = dem.fault_count_distribution(kmax)
+    assert sum(exact) + exact_tail == 1
+    for k in range(kmax + 1):
+        if exact[k] > Fraction(1, 10 ** 300):
+            assert abs(Fraction(float(dist[k])) - exact[k]) <= Fraction(1, 10 ** 11) * exact[k], k
+        else:
+            assert dist[k] < 1e-299
+    assert abs(Fraction(tail) - exact_tail) <= Fraction(1, 10 ** 11) * exact_tail
+    assert np.all(dist >= 0.0) and 0.0 <= tail <= 1.0
+
+
+def test_distribution_with_thousands_of_mechanisms_close_to_one_has_no_overflow():
+    probs = [1.0 - 2.0 ** -40] * 4000 + [0.999] * 4000 + [1e-12] * 2000
+    dem = DetectorErrorModel(3, 1, 0, [ErrorMechanism(p, [{0: 1}], "") for p in probs])
+    dist, tail = dem.fault_count_distribution(7990)
+    assert np.all(np.isfinite(dist)) and np.all(dist >= 0.0)
+    # K is 8000 minus the misses of the 0.999 mechanisms, a Binomial(4000, 0.001), up to about 6e-9
+    # from the other two groups. K > 7990 means at most 9 misses.
+    assert abs(tail - stats.binom.cdf(9, 4000, 0.001)) < 1e-7
+    for misses in (10, 12, 20):
+        assert dist[8000 - misses] == pytest.approx(stats.binom.pmf(misses, 4000, 0.001), rel=1e-6)
+    assert dist[:3000].max() == 0.0  # true values far below the smallest double
+    full, full_tail = dem.fault_count_distribution(10_000)
+    assert full_tail == 0.0
+    assert abs(full.sum() - 1.0) < 1e-9
+    assert abs(full[7991:].sum() - tail) < 1e-9
+
+
+def test_distribution_of_models_without_counted_mechanisms():
+    for mechs in ([], [ErrorMechanism(1.0, [{0: 1}], ""), ErrorMechanism(0.0, [{0: 1}], ""),
+                       ErrorMechanism(0.4, [{}], "")]):
+        dem = DetectorErrorModel(3, 1, 0, mechs)
+        for source in (dem, dem.compile_sampler(seed=0)):
+            dist, tail = source.fault_count_distribution(2)
+            assert dist.tolist() == [1.0, 0.0, 0.0] and tail == 0.0
+
+
+def test_distribution_refusals():
+    dem = _hard_model(10)
+    for source in (dem, dem.compile_sampler(seed=0)):
+        with pytest.raises(ValueError, match="kmax must be at least 0"):
+            source.fault_count_distribution(-1)
+        with pytest.raises(TypeError):
+            source.fault_count_distribution(1.5)
+    bad = DetectorErrorModel(3, 1, 0, [ErrorMechanism(float("nan"), [{0: 1}], "")])
+    with pytest.raises(ValueError, match="NaN"):
+        bad.fault_count_distribution(1)
+
+
+# ---------------------------------------------------------------------------
+# The conditional law
+
+def _ten_mechanisms(with_always=False):
+    """Ten counted mechanisms at d = 3, ranks 1 and 2, on 3 detectors and 1 observable.
+
+    With `with_always`, a pi = 1 mechanism, a pi = 0 mechanism and one without entries are mixed in,
+    so indices into `dem.mechanisms` differ from positions among the counted mechanisms.
+    """
+    probs = [0.05, 0.3, 0.12, 0.6, 0.02, 0.45, 0.2, 0.08, 0.33, 0.15]
+    mechs = []
+    for i, p in enumerate(probs):
+        gens = [{i % 4: 1 + i % 2, (i + 1) % 4: 1}]
+        if i % 3 == 0:
+            gens.append({(i + 2) % 4: 2, (2 * i + 1) % 4: 1})
+        mechs.append(ErrorMechanism(p, gens, f"m{i}"))
+    if with_always:
+        mechs.insert(2, ErrorMechanism(1.0, [{0: 1, 3: 2}, {1: 1}], "always"))
+        mechs.insert(5, ErrorMechanism(0.0, [{1: 1}], "never"))
+        mechs.insert(9, ErrorMechanism(0.4, [{}], "empty"))
+    return DetectorErrorModel(3, 3, 1, mechs)
+
+
+def _set_law(dem, k):
+    """{fired set (tuple of indices into dem.mechanisms): probability given K = k}, by enumeration."""
+    counted = _counted(dem)
+    weights = {}
+    for chosen in itertools.combinations(counted, k):
+        w = 1.0
+        for i in chosen:
+            p = dem.mechanisms[i].probability
+            w *= p / (1.0 - p)
+        weights[chosen] = w
+    total = sum(weights.values())
+    return {chosen: w / total for chosen, w in weights.items()}
+
+
+def _fired_distribution(dem, mech):
+    """The law of what one fired mechanism adds, over all its coefficients, as a (d,) * n array."""
+    d, n = dem.dimension, dem.num_detectors + dem.num_observables
+    out = np.zeros((d,) * n)
+    for coeffs in itertools.product(range(d), repeat=len(mech.generators)):
+        v = [0] * n
+        for a, g in zip(coeffs, mech.generators):
+            for t, c in g.items():
+                v[t] = (v[t] + a * c) % d
+        out[tuple(v)] += 1.0 / d ** len(mech.generators)
+    return out
+
+
+def _conditional_law(dem, k):
+    """The law of (detectors, observables) given K = k, summed over fired sets and coefficients."""
+    d, n = dem.dimension, dem.num_detectors + dem.num_observables
+    transforms = [np.fft.fftn(_fired_distribution(dem, m)) for m in dem.mechanisms]
+    always = [i for i, m in enumerate(dem.mechanisms)
+              if m.probability >= 1.0 and any(len(g) for g in m.generators)]
+    total = np.zeros((d,) * n, dtype=complex)
+    for chosen, weight in _set_law(dem, k).items():
+        product = np.ones((d,) * n, dtype=complex)
+        for i in itertools.chain(chosen, always):
+            product = product * transforms[i]
+        total += weight * product
+    return np.clip(np.real(np.fft.ifftn(total)), 0.0, None).ravel()
+
+
+def _chi2_p(counts, expected):
+    """p-value of observed counts against expected counts, after checking that impossible outcomes have none."""
+    counts, expected = np.asarray(counts, dtype=float), np.asarray(expected, dtype=float)
+    assert counts[expected < 1e-9].sum() == 0
+    big = expected >= 5
+    assert big.sum() >= 2
+    chi2 = ((counts[big] - expected[big]) ** 2 / expected[big]).sum()
+    return stats.chi2.sf(chi2, big.sum() - 1)
+
+
+def _fired_sets(sampler, k, shots):
+    """The fired sets of `shots` shots with fault count k, through the internal selection step."""
+    offsets, index = sampler._fault_count.draw(sampler._arrays, k, shots, fire=False)
+    assert offsets.dtype == np.int64 and index.dtype == np.int64
+    assert offsets.shape == (shots + 1,) and offsets[0] == 0 and offsets[-1] == len(index)
+    return [tuple(index[a:b].tolist()) for a, b in zip(offsets[:-1].tolist(), offsets[1:].tolist())]
+
+
+def _check_fired_sets(dem, sampler, k, shots):
+    counted = set(_counted(dem))
+    always = tuple(i for i, m in enumerate(dem.mechanisms)
+                   if m.probability >= 1.0 and any(len(g) for g in m.generators))
+    law = _set_law(dem, k)
+    tally = dict.fromkeys(law, 0)
+    for fired in _fired_sets(sampler, k, shots):
+        # Increasing indices into dem.mechanisms: the k chosen ones and every always-on mechanism.
+        assert list(fired) == sorted(set(fired))
+        assert tuple(i for i in fired if i not in counted) == always
+        tally[tuple(i for i in fired if i in counted)] += 1
+    if len(law) == 1:
+        assert list(tally.values()) == [shots]
+        return
+    keys = list(law)
+    assert _chi2_p([tally[key] for key in keys], [law[key] * shots for key in keys]) > 1e-4
+
+
+@pytest.mark.parametrize("with_always", [False, True])
+@pytest.mark.parametrize("k", [0, 1, 2, 3, 4])
+def test_fired_sets_follow_the_conditional_law(with_always, k):
+    dem = _ten_mechanisms(with_always)
+    sampler = dem.compile_sampler(seed=100 + k)
+    _check_fired_sets(dem, sampler, k, 200_000)
+    assert not (sampler._fault_count._plan is not None and sampler._fault_count._plan.sequential)
+
+
+@pytest.mark.parametrize("with_always", [False, True])
+@pytest.mark.parametrize("k", [0, 1, 2, 3, 4])
+def test_shots_follow_the_conditional_law(with_always, k):
+    dem = _ten_mechanisms(with_always)
+    d, n = dem.dimension, dem.num_detectors + dem.num_observables
+    shots = 300_000
+    det, obs = dem.compile_sampler(seed=200 + k).sample_with_fault_count(k, shots)
+    assert det.shape == (shots, 3) and obs.shape == (shots, 1) and det.dtype == obs.dtype == np.int64
+    values = np.concatenate([det, obs], axis=1)
+    assert values.min() >= 0 and values.max() < d
+    counts = np.bincount(np.ravel_multi_index(tuple(values.T), (d,) * n), minlength=d ** n)
+    expected = _conditional_law(dem, k) * shots
+    if k == 0 and not with_always:
+        assert counts[0] == shots
+        return
+    assert _chi2_p(counts, expected) > 1e-4
+
+
+def test_conditional_laws_add_up_to_the_law_of_sample():
+    """sum_k P(K = k) * (law given K = k) is the model's law, which checks the oracle and what K counts."""
+    for with_always in (False, True):
+        dem = _ten_mechanisms(with_always)
+        dist, tail = dem.fault_count_distribution(10)
+        assert tail == 0.0
+        mixed = sum(dist[k] * _conditional_law(dem, k) for k in range(11))
+        np.testing.assert_allclose(mixed, _exact_distribution(dem), atol=1e-12)
+
+
+@pytest.mark.parametrize("k", [1, 2, 3, 4, 9, 10])
+def test_sequential_draw_follows_the_conditional_law(monkeypatch, k):
+    """With the rejection step switched off, every k > 0 takes the sequential draw."""
+    monkeypatch.setattr(fc, "_MAX_EXPECTED_TRIES", 0)
+    for with_always in (False, True):
+        dem = _ten_mechanisms(with_always)
+        sampler = dem.compile_sampler(seed=300 + k)
+        _check_fired_sets(dem, sampler, k, 200_000)
+        assert sampler._fault_count._plan.sequential
+        d, n = dem.dimension, dem.num_detectors + dem.num_observables
+        det, obs = sampler.sample_with_fault_count(k, 200_000)
+        values = np.concatenate([det, obs], axis=1)
+        counts = np.bincount(np.ravel_multi_index(tuple(values.T), (d,) * n), minlength=d ** n)
+        assert _chi2_p(counts, _conditional_law(dem, k) * 200_000) > 1e-4
+
+
+def _lopsided_model():
+    """One mechanism holds almost all of the odds, so two independent draws nearly always coincide."""
+    probs = [1.0 - 1e-9, 0.3, 0.2, 0.25, 0.1, 0.35, 0.15, 0.4, 0.05, 0.45]
+    return DetectorErrorModel(3, 3, 1, [ErrorMechanism(p, [{i % 4: 1, (i + 1) % 4: 2}], "")
+                                         for i, p in enumerate(probs)])
+
+
+@pytest.mark.parametrize("k", [2, 3])
+def test_tiny_acceptance_probability_takes_the_exact_sequential_draw(k):
+    dem = _lopsided_model()
+    sampler = dem.compile_sampler(seed=7)
+    _check_fired_sets(dem, sampler, k, 200_000)
+    draws = sampler._fault_count
+    assert draws._plan.sequential
+    # The acceptance probability is k! e_k(q), here by enumeration.
+    odds = [m.probability / (1.0 - m.probability) for m in dem.mechanisms]
+    q = [w / sum(odds) for w in odds]
+    exact = math.factorial(k) * sum(math.prod(c) for c in itertools.combinations(q, k))
+    assert draws.acceptance(k) == pytest.approx(exact, rel=1e-9)
+    assert draws.acceptance(k) < 1.0 / fc._MAX_EXPECTED_TRIES
+    # Almost every shot has the heavy mechanism among its k.
+    det, obs = sampler.sample_with_fault_count(k, 1000)
+    assert det.shape == (1000, 3)
+
+
+def test_acceptance_probability_matches_enumeration():
+    dem = _ten_mechanisms()
+    draws = dem.compile_sampler(seed=0)._fault_count
+    draws.draw(dem.compile_sampler(seed=0)._arrays, 1, 1)
+    odds = [m.probability / (1.0 - m.probability) for m in dem.mechanisms]
+    q = [w / sum(odds) for w in odds]
+    for k in range(11):
+        exact = math.factorial(k) * sum(math.prod(c) for c in itertools.combinations(q, k))
+        assert draws.acceptance(k) == pytest.approx(exact, rel=1e-12)
+
+
+def test_too_large_a_sequential_table_is_refused_with_the_acceptance_probability(monkeypatch):
+    dem = _lopsided_model()
+    sampler = dem.compile_sampler(seed=7)
+    monkeypatch.setattr(fc, "_MAX_TABLE_ENTRIES", 20)
+    before = sampler.sample_with_fault_count(1, 4)
+    with pytest.raises(ValueError, match=r"accepted with\s+probability [0-9.e-]+, below 1/64"):
+        sampler.sample_with_fault_count(2, 10)
+    # The refused call left the stream where it was.
+    again = dem.compile_sampler(seed=7)
+    again.sample_with_fault_count(1, 4)
+    for a, b in zip(sampler.sample_with_fault_count(1, 300), again.sample_with_fault_count(1, 300)):
+        assert np.array_equal(a, b)
+    assert before[0].shape == (4, 3)
+
+
+def test_all_counted_mechanisms_firing_and_extreme_probabilities():
+    """k = n needs no table, and odds from 1e-300 to 1e15 neither overflow nor leave the support."""
+    probs = [1e-300, 2.0 ** -1000, 1.0 - 1e-15, 0.5, 1e-12, 0.999999]
+    dem = DetectorErrorModel(2, 6, 0, [ErrorMechanism(p, [{i: 1}], "") for i, p in enumerate(probs)])
+    sampler = dem.compile_sampler(seed=3)
+    for k in range(7):
+        sets = _fired_sets(sampler, k, 2000)
+        assert all(len(s) == k and list(s) == sorted(set(s)) for s in sets)
+    assert set(_fired_sets(sampler, 6, 10)) == {(0, 1, 2, 3, 4, 5)}
+    # Given K = 2, the two heaviest mechanisms (indices 2 and 5) fire in all but about 1e-6 of the shots.
+    sets = _fired_sets(sampler, 2, 20_000)
+    assert sum(s == (2, 5) for s in sets) > 19_900
+
+
+def test_rows_only_move_the_targets_of_the_fired_mechanisms():
+    """Mechanism i owns detector i, so a row's support lies in the fired set of the same blocks."""
+    n = 40
+    dem = DetectorErrorModel(5, n, 0, [ErrorMechanism(0.01 + 0.002 * i, [{i: 1 + i % 4}], "") for i in range(n)])
+    for k in (1, 3, 7):
+        det, _ = dem.compile_sampler(seed=11).sample_with_fault_count(k, 5000)
+        sets = _fired_sets(dem.compile_sampler(seed=11), k, 5000)
+        fired = np.zeros((5000, n), dtype=bool)
+        for s, chosen in enumerate(sets):
+            fired[s, list(chosen)] = True
+        assert not det[~fired].any()
+        # A fired mechanism draws a uniform coefficient on Z_5, so it shows in 4/5 of its shots.
+        share = np.count_nonzero(det[fired]) / (5000 * k)
+        assert abs(share - 0.8) < 5 * math.sqrt(0.16 / (5000 * k))
+
+
+def test_sampling_refusals():
+    dem = _ten_mechanisms(with_always=True)
+    sampler = dem.compile_sampler(seed=0)
+    with pytest.raises(ValueError, match="at least 0"):
+        sampler.sample_with_fault_count(-1, 10)
+    with pytest.raises(ValueError, match="cannot make 11 mechanisms fire: the model has 10 mechanisms"):
+        sampler.sample_with_fault_count(11, 10)
+    with pytest.raises(ValueError, match="cannot draw -1 shots"):
+        sampler.sample_with_fault_count(1, -1)
+    with pytest.raises(TypeError):
+        sampler.sample_with_fault_count(1.0, 10)
+    with pytest.raises(TypeError):
+        sampler.sample_with_fault_count(1, 2.5)
+    det, obs = sampler.sample_with_fault_count(np.int64(3), np.int32(0))
+    assert det.shape == (0, 3) and obs.shape == (0, 1)
+    empty = DetectorErrorModel(3, 2, 1).compile_sampler(seed=0)
+    det, obs = empty.sample_with_fault_count(0, 5)
+    assert not det.any() and det.shape == (5, 2) and obs.shape == (5, 1)
+    with pytest.raises(ValueError, match="cannot make 1 mechanisms fire"):
+        empty.sample_with_fault_count(1, 5)
+
+
+# ---------------------------------------------------------------------------
+# The random stream
+
+def _wide_model():
+    probs = [0.02 + 0.004 * (i % 23) for i in range(300)] + [1.0, 0.0]
+    return DetectorErrorModel(7, 12, 2, [ErrorMechanism(p, [{i % 14: 1 + i % 6, (3 * i + 1) % 14: 2}] +
+                                                        ([{(5 * i) % 14: 3}] if i % 4 == 0 else []), "")
+                                         for i, p in enumerate(probs)])
+
+
+def test_sample_rows_do_not_change_when_fault_count_calls_come_in_between():
+    dem = _wide_model()
+    want = dem.sample(3000, seed=42)
+    sampler = dem.compile_sampler(seed=42)
+    parts = []
+    for i, shots in enumerate((1, 255, 300, 1000, 1444)):
+        sampler.sample_with_fault_count(i % 5, 100 * i + 1)
+        parts.append(sampler.sample(shots))
+        sampler.fault_count_distribution(4)
+    assert np.array_equal(np.concatenate([p[0] for p in parts]), want[0])
+    assert np.array_equal(np.concatenate([p[1] for p in parts]), want[1])
+
+
+def test_fault_count_rows_do_not_depend_on_sample_calls():
+    dem = _wide_model()
+    plain = dem.compile_sampler(seed=9)
+    mixed = dem.compile_sampler(seed=9)
+    for k, shots in ((2, 700), (0, 10), (5, 256), (1, 1)):
+        mixed.sample(shots + 3)
+        a, b = plain.sample_with_fault_count(k, shots), mixed.sample_with_fault_count(k, shots)
+        assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+
+
+def test_fault_count_rows_differ_between_calls_seeds_and_from_sample():
+    dem = _wide_model()
+    sampler = dem.compile_sampler(seed=9)
+    first, second = sampler.sample_with_fault_count(4, 512), sampler.sample_with_fault_count(4, 512)
+    assert not np.array_equal(first[0], second[0])
+    other = dem.compile_sampler(seed=10).sample_with_fault_count(4, 512)
+    assert not np.array_equal(first[0], other[0])
+    # A call of n shots takes whole blocks: 300 shots are the first 300 of 512.
+    again = dem.compile_sampler(seed=9).sample_with_fault_count(4, 300)
+    assert np.array_equal(again[0], first[0][:300]) and np.array_equal(again[1], first[1][:300])
+
+
+@pytest.mark.parametrize("threads", [2, 3, 16])
+def test_fault_count_rows_do_not_depend_on_thread_count(monkeypatch, threads):
+    dem = _wide_model()
+
+    def rows(sequential):
+        sampler = dem.compile_sampler(seed=77)
+        out = [sampler.sample_with_fault_count(k, shots) for k, shots in ((3, 5000), (0, 300), (12, 2500))]
+        assert sampler._fault_count._plan.sequential == sequential
+        fired = sampler._fault_count.draw(sampler._arrays, 6, 3000, fire=False)
+        return [x for pair in out for x in pair] + list(fired)
+
+    for sequential in (False, True):
+        if sequential:
+            monkeypatch.setattr(fc, "_MAX_EXPECTED_TRIES", 0)
+        monkeypatch.setattr(fc, "_thread_count", lambda: 1)
+        monkeypatch.setattr(fc, "_SAMPLE_PARALLEL_WORK", 200_000)
+        monkeypatch.setattr(fc, "_SAMPLE_TASKS_PER_THREAD", 8)
+        want = rows(sequential)
+        monkeypatch.setattr(fc, "_thread_count", lambda: threads)
+        monkeypatch.setattr(fc, "_SAMPLE_PARALLEL_WORK", 0)
+        for tasks_per_thread in (1, 3, 100):
+            monkeypatch.setattr(fc, "_SAMPLE_TASKS_PER_THREAD", tasks_per_thread)
+            for batch in (1, 5, 64):
+                monkeypatch.setattr(fc, "_BATCH_BLOCKS", batch)
+                for a, b in zip(rows(sequential), want):
+                    assert np.array_equal(a, b)
+
+
+def test_both_streams_come_from_the_seed_and_the_callers_seed_sequence_is_not_changed():
+    dem = _wide_model()
+    seq = np.random.SeedSequence(123, spawn_key=(4,))
+    a = dem.compile_sampler(seed=seq)
+    rows = a.sample_with_fault_count(3, 400)
+    assert seq.n_children_spawned == 0
+    b = dem.compile_sampler(seed=np.random.SeedSequence(123, spawn_key=(4,)))
+    assert np.array_equal(rows[0], b.sample_with_fault_count(3, 400)[0])
+    assert np.array_equal(a.sample(100)[0], b.sample(100)[0])
+    # A seed given as an int and as its SeedSequence are the same seed, for both streams.
+    c, e = dem.compile_sampler(seed=5), dem.compile_sampler(seed=np.random.SeedSequence(5))
+    assert np.array_equal(c.sample_with_fault_count(2, 300)[0], e.sample_with_fault_count(2, 300)[0])
+    # The fault-count seed is a child of the sampler's seed that `spawn` would not hand out soon.
+    child = fc._fault_count_seed(seq)
+    assert child.entropy == seq.entropy and child.spawn_key == (4, fc._FAULT_COUNT_SPAWN_WORD)
+    assert child.pool_size == seq.pool_size
+    # With seed=None both streams hang off one fresh entropy value.
+    fresh = dem.compile_sampler()
+    entropy = fresh._fault_count._seed.entropy
+    replay = dem.compile_sampler(seed=np.random.SeedSequence(entropy))
+    assert np.array_equal(fresh.sample(300)[0], replay.sample(300)[0])
+    assert np.array_equal(fresh.sample_with_fault_count(3, 300)[0], replay.sample_with_fault_count(3, 300)[0])
+    assert dem.compile_sampler()._fault_count._seed.entropy != entropy
+
+
+def test_fixed_seed_values_of_sample_with_fault_count():
+    """The rows for a fixed seed, so that a change to the fault-count stream shows up."""
+    dem = DetectorErrorModel(3, 3, 1, [ErrorMechanism(0.1 + 0.05 * i, [{i % 4: 1, (i + 1) % 4: 2}], "")
+                                       for i in range(6)])
+    det, obs = dem.compile_sampler(seed=2024).sample_with_fault_count(2, 4)
+    again = dem.compile_sampler(seed=2024).sample_with_fault_count(2, 4)
+    assert np.array_equal(det, again[0]) and np.array_equal(obs, again[1])
+    assert np.concatenate([det, obs], axis=1).tolist() == [[2, 1, 2, 1], [0, 2, 2, 2], [2, 0, 1, 0], [2, 2, 2, 0]]
+
+
+# ---------------------------------------------------------------------------
+# The stratified estimator
+
+def _code_model(p, with_always=False):
+    """A small d = 3 model: 4 detectors, 1 observable, 14 mechanisms of ranks 1 and 2."""
+    mechs = []
+    for i in range(5):
+        # A chain of data errors, each seen by two neighbouring detectors (one at the ends).
+        gen = {t: v for t, v in ((i - 1, 2), (i, 1)) if 0 <= t < 4}
+        if i == 0:
+            gen[4] = 1
+        mechs.append(ErrorMechanism(p * (1 + 0.2 * i), [dict(sorted(gen.items()))], f"data{i}"))
+    for i in range(4):
+        mechs.append(ErrorMechanism(p * 0.7, [{i: 1}], f"meas{i}"))
+    for i in range(3):
+        mechs.append(ErrorMechanism(p * 0.5, [{i: 1, i + 1: 1}, {i + 1: 2, 4: 1}], f"pair{i}"))
+    mechs.append(ErrorMechanism(p * 0.3, [{0: 1, 3: 1, 4: 2}], "long"))
+    mechs.append(ErrorMechanism(p * 0.4, [{1: 1, 2: 2}, {4: 1}], "obs"))
+    if with_always:
+        mechs.insert(3, ErrorMechanism(1.0, [{2: 1, 4: 1}], "always"))
+    return DetectorErrorModel(3, 4, 1, mechs)
+
+
+def _lookup_decoder(dem):
+    """Maximum-likelihood decoding by table: the most likely observable value for each syndrome."""
+    d, nd = dem.dimension, dem.num_detectors
+    joint = _exact_distribution(dem).reshape((d,) * (nd + dem.num_observables))
+    best = joint.reshape(d ** nd, d).argmax(axis=1)
+    calls = []
+
+    def decode(detections):
+        calls.append(len(detections))
+        flat = np.ravel_multi_index(tuple(np.asarray(detections).T), (d,) * nd)
+        return best[flat].reshape(-1, 1)
+
+    decode.calls = calls
+    return decode
+
+
+@pytest.mark.parametrize("with_always", [False, True])
+def test_stratified_estimate_agrees_with_direct_sampling(with_always):
+    dem = _code_model(0.04, with_always)
+    decode = _lookup_decoder(dem)
+    shots = 400_000
+    det, obs = dem.sample(shots, seed=1)
+    direct = np.count_nonzero((decode(det) != obs).any(axis=1)) / shots
+    direct_error = math.sqrt(direct * (1 - direct) / shots)
+    assert 0.005 < direct < 0.2
+    # Every stratum: the tail is 0 and the estimate is unbiased.
+    decode.calls.clear()
+    full = stratified_logical_error_rate(dem, decode, 14, 60_000, seed=2)
+    assert isinstance(full, FaultCountEstimate)
+    assert full.tail == 0.0 and full.unsampled == 0.0 and full.upper_bound == full.estimate
+    z = (full.estimate - direct) / math.hypot(full.standard_error, direct_error)
+    assert abs(z) < 4, (full.estimate, direct, z)
+    dist, _ = dem.fault_count_distribution(14)
+    assert np.array_equal(full.probabilities, dist)
+    assert full.rates.tolist() == (full.failures / full.shots).tolist()
+    assert full.estimate == pytest.approx(float((dist * full.rates).sum()), rel=1e-12)
+    if with_always:
+        assert full.shots.tolist() == [60_000] * 15
+    else:
+        # K = 0 is the zero shot: one decoded shot gives f_0 exactly.
+        assert full.shots.tolist() == [1] + [60_000] * 14
+        assert full.failures[0] == 0 and full.rate_errors[0] == 0.0 and decode.calls[0] == 1
+    # A truncated sum brackets the direct estimate.
+    cut = stratified_logical_error_rate(dem.compile_sampler(seed=3), decode, 3, [1000, 50_000, 50_000, 50_000])
+    assert cut.tail == pytest.approx(float(dist[4:].sum()), rel=1e-9)
+    assert cut.estimate - 4 * math.hypot(cut.standard_error, direct_error) < direct
+    assert direct < cut.upper_bound + 4 * math.hypot(cut.standard_error, direct_error)
+    assert cut.upper_bound == cut.estimate + cut.tail
+    assert 0 < cut.tail < 0.05
+
+
+def test_stratified_estimate_does_not_assume_the_zero_syndrome_decodes_to_zero():
+    dem = _code_model(0.04)
+    good = _lookup_decoder(dem)
+
+    def bad(detections):
+        out = good(detections).copy()
+        out[~np.asarray(detections).any(axis=1)] = 1
+        return out
+
+    result = stratified_logical_error_rate(dem, bad, 2, 2000, seed=0)
+    assert result.shots[0] == 1 and result.failures[0] == 1 and result.rates[0] == 1.0
+    assert result.estimate >= result.probabilities[0]
+
+
+def test_stratified_estimate_bookkeeping():
+    dem = _code_model(0.04)
+    decode = _lookup_decoder(dem)
+    # Strata above the number of counted mechanisms have probability 0 and are not sampled.
+    result = stratified_logical_error_rate(dem, decode, 16, 300, seed=0)
+    assert result.probabilities[15:].tolist() == [0.0, 0.0] and result.shots[15:].tolist() == [0, 0]
+    assert result.unsampled == 0.0 and result.tail == 0.0
+    # A stratum given 0 shots is reported as unsampled mass.
+    skipped = stratified_logical_error_rate(dem, decode, 3, [5, 0, 400, 400], seed=0)
+    assert skipped.shots.tolist() == [1, 0, 400, 400] and skipped.rates[1] == 0.0
+    assert skipped.unsampled == skipped.probabilities[1]
+    assert skipped.upper_bound == skipped.estimate + skipped.tail + skipped.unsampled
+    # Batches that are multiples of 256 draw the same shots as one batch.
+    one = stratified_logical_error_rate(dem, decode, 4, 3000, seed=8)
+    decode.calls.clear()
+    many = stratified_logical_error_rate(dem, decode, 4, 3000, seed=8, batch_size=512)
+    assert many.failures.tolist() == one.failures.tolist() and max(decode.calls) == 512
+    # Predictions may be any representatives mod d, in any integer dtype.
+    shifted = stratified_logical_error_rate(dem, lambda x: (decode(x) + 3).astype(np.int16), 4, 3000, seed=8)
+    assert shifted.failures.tolist() == one.failures.tolist()
+    # A compiled sampler goes on with its own fault-count stream.
+    sampler = dem.compile_sampler(seed=8)
+    assert stratified_logical_error_rate(sampler, decode, 4, 3000).failures.tolist() == one.failures.tolist()
+    assert stratified_logical_error_rate(sampler, decode, 4, 3000).failures.tolist() != one.failures.tolist()
+
+
+def test_stratified_estimate_refusals():
+    dem = _code_model(0.04)
+    decode = _lookup_decoder(dem)
+    with pytest.raises(ValueError, match="kmax must be at least 0"):
+        stratified_logical_error_rate(dem, decode, -1, 10)
+    with pytest.raises(ValueError, match="shots has 2 entries, but kmax = 2 needs 3"):
+        stratified_logical_error_rate(dem, decode, 2, [10, 10])
+    with pytest.raises(ValueError, match="cannot draw -5 shots"):
+        stratified_logical_error_rate(dem, decode, 1, [10, -5])
+    with pytest.raises(ValueError, match="batch_size must be positive"):
+        stratified_logical_error_rate(dem, decode, 1, 10, batch_size=0)
+    with pytest.raises(ValueError, match="a compiled sampler has its own seed"):
+        stratified_logical_error_rate(dem.compile_sampler(seed=1), decode, 1, 10, seed=1)
+    with pytest.raises(ValueError, match="decode returned an array of shape"):
+        stratified_logical_error_rate(dem, lambda x: np.zeros(len(x), dtype=np.int64), 1, 10)
+    with pytest.raises(TypeError):
+        stratified_logical_error_rate(dem, decode, 1.5, 10)
+    with pytest.raises(TypeError):
+        stratified_logical_error_rate(dem, decode, 1, 10.0)
