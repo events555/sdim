@@ -1,0 +1,94 @@
+# WP5. Qudit T gates, from d = 3 up
+
+Lead: model B. Read `plans/README.md` first, then the paper (arXiv 2612.09313, sections 3, 4 and
+appendix A) and xtim's `docs/xdem.md` sections 1 to 3 and `docs/xtim_simulable_class.md`.
+
+Goal: sample detectors and observables of noisy qudit Clifford+T circuits exactly, for every prime
+d >= 3, when the T-type rotations commute and every detector and observable is deterministic without
+noise. The user requires d = 3 from the first stage. d = 2 is out of scope (xtim does it).
+
+## What is already checked
+
+`plans/prototypes/qudit_xdem_check.py` (statevector, no sdim):
+- T (X^a Z^b) T^dag is Clifford for all a, b at d = 3, 5, 7. CCZ X_1 CCZ^dag is Clifford at d = 5.
+- On a two-qudit magic state with a (T X T^dag)^2 check, a Z check and an observable, the joint law
+  was uniform on a coset of a subgroup of Z_d^3 for 592 fault sets at d = 3 and 726 at d = 5.
+- With non-commuting rotations the law failed to be uniform on a coset in 25 and 31 fault sets.
+
+`plans/prototypes/wigner_check.py`: for odd d a phase-space point per shot samples Clifford circuits
+exactly; sign-weighted sampling of clean T states costs 2.5x (d = 3), 3.6x (d = 5), 5.1x (d = 7) in
+shots per T state. Use it as a second oracle on small circuits. It is not a feature.
+
+## Gate definitions
+
+- d = 3: T = diag(1, xi, xi^-1), xi = exp(2 pi i / 9). Then T X T^dag = xi X diag(1, w^-1, 1) with
+  w = exp(2 pi i / 3), and diag(1, w^-1, 1) = w^(k^2 + k) is Clifford.
+- d >= 5: T = diag(w^(k^3 / 6)), 1/6 taken mod d.
+- State the convention in the docs, and how it relates to other qutrit T gates in the literature.
+
+## Known differences from the qubit paper
+
+- The rotation left behind by a fault has an exponent in Z_d, linear in the fault coefficient c.
+- The Pauli left behind is quadratic in c: T X^c T^dag is X^c times Z^(c^2 / 2) times a quadratic
+  phase gate, up to convention. sdim's current mechanisms are linear in their coefficients, so
+  magic mechanisms need a quadratic term.
+- For odd d an X part does not negate later rotation exponents. It adds a Pauli. So the composite of
+  the fired faults is: exponents add mod d, plus bilinear Pauli corrections that depend on order.
+- At d = 3 the T phases live in Z_9. Check every formula at d = 3 separately.
+All four statements are to be derived and tested in task 5.2 before any product code depends on them.
+
+## Tasks
+
+### 5.1 Gates and statevector oracle (model A)
+`T`, `T_INV` in `sdim/gatedata.py` and `sdim/unitary.py` for prime d >= 3. The tableau simulator, the
+frame simulator and `sdim.dem` raise a named error on them that points to `sdim.magic`.
+`tests/_statevector.py`: a dense simulator for small qudit circuits (all sdim gates, T, mid-circuit
+M / M_X / RESET, forced Pauli faults at any location) that returns the exact joint law of the
+circuit's detectors and observables. Port `Sim` from the prototype.
+
+### 5.2 Theory note with numerical proof (model B), blocks 5.3 to 5.6
+Write `sdim/tableau/MAGIC.md` (same spirit as `COMPOSITE.md`): the qudit version of the paper's
+equations (5), (6), (9), (10), (11), Theorem 1 and appendix A, for d = 3 and for d >= 5. It must give,
+as formulas an implementer can code: the pushed-through fault, the composite of an ordered fault
+set, the model state (readout, gauge, hidden qudits), the law of a composite (offset and coin
+space over F_d), and the determinism test. Every formula is checked against the statevector oracle
+in a test file at d = 3, 5, 7. If a statement fails at d = 3, stop and report to the lead.
+
+### 5.3 Analysis (model B), after 5.1 and 5.2
+`sdim/magic.py`:
+- normalize: every RESET gives its qudit a fresh index so each measurement is terminal; refuse a
+  measured qudit that is gated again without RESET;
+- run the existing prime tableau on the circuit without its T gates;
+- push each T gate's Z forward through the later gates with the frame rules to get its axis Q_g;
+- refuse by name when two axes do not commute (wording as in `xtim_simulable_class.md`);
+- the determinism test of 5.2 on the real circuit; refuse by name with the offending detector.
+Tests: accepted and refused circuits, each confirmed by the statevector oracle.
+
+### 5.4 Fault table (model B), after 5.3
+Extend the unit-fault machinery (`_probe_kernel` / `_backward_kernel` in `sdim/dem.py`, or a separate
+pass if that is cleaner) to give, per unit fault: its linear detector response (as today), the
+exponent it leaves on each later axis, and the quadratic Pauli term. Build the model of 5.2.
+
+### 5.5 Exact sampler (model B), after 5.4
+`MagicSampler.sample(shots, seed)`. Per shot: draw the fired faults with the existing binned
+geometric walk; add up responses and exponents; if every exponent is zero the shot is a plain
+shift; otherwise compute the coset law over F_d and draw the coins. Per-block seeding as
+`CompiledDemSampler`.
+Tests: for every single fault and for random multi-fault sets, the sampler's law equals the
+statevector law (exact comparison of the computed law, then chi-square on samples), at d = 3, 5, 7.
+
+### 5.6 First-order DEM for decoders (model A), after 5.4
+`ErrorMechanism` gains an optional offset: when it fires it adds offset + a uniform element of its
+subgroup (xtim's `erasure=True` mode). `magic.to_dem()` writes one such mechanism per rotating fault.
+Mark the model first-order. Tests: agreement with the exact sampler at first order in p.
+
+### 5.7 Showcase (model A), after 5.5 and WP4 task 4.4
+A qudit magic-state distillation or verification circuit at d = 3 and d = 5 under circuit-level
+noise, run with post-selection through shepherd: acceptance and output error against p. An example
+notebook in `examples/`.
+
+### 5.8 Docs (model A), last
+README section, CHANGELOG, the class of circuits accepted and every refusal.
+
+## Later, not in this plan
+CS and CCZ (they need 1/6 mod d, so d >= 5), classically controlled Paulis, Clifford corrections.
