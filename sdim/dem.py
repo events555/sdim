@@ -1963,7 +1963,12 @@ def _plain_noise_gate(instr) -> bool:
 
     Such gates only add to the IR's noise samples, which the DEM does not use,
     so `_compile` can leave them out of the circuit it hands to `_build_ir`.
+
+    Raises:
+        ValueError: For a gate with pauli_probs, which the DEM does not support yet.
     """
+    if instr.params and instr.params.get("pauli_probs") is not None:
+        raise ValueError(f"{instr.name} with pauli_probs is not supported by sdim.dem yet.")
     try:
         params = instr.params
         if instr.gate_id == _N1:

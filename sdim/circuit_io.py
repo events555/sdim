@@ -1,4 +1,5 @@
 from .circuit import Circuit
+from .pauli_channel import format_pauli_key as _format_pauli_key
 from .unitary import *
 import cirq
 import numpy as np
@@ -12,11 +13,25 @@ import shlex
 #   - None, booleans and numbers:    key=value, unquoted, the repr of the plain Python value (also for
 #                                    NumPy scalars and subclasses of int and float);
 #   - an N2 prob_dist (any sequence): key="[p0, p1, ...]", read back as a float64 array;
+#   - an N1 or N2 pauli_probs:       key="X:0.001 X2Z:0.0005" on N1 and key="I,Z3:0.0001 Z,Z:0.002" on
+#                                    N2, one entry per Pauli, read back as a dict that add_gate checks
+#                                    and stores (see below);
 #   - anything else:                 key="str(value)", read back as text.
 # Older versions wrote every value as key="str(value)".  For those files (and quoted values in
 # general), prob, a and scalar are read as numbers and prob_dist as an array; the rest stays text.
+#
+# A pauli_probs value holds one entry word:probability per Pauli, separated by single spaces, in the
+# order of the stored dict, which is sorted by exponents.  word is the shortest string key of
+# sdim.pauli_channel (format_pauli_key: X2Z for (2, 1), I,Z3 for (0, 0, 0, 3)) and probability is
+# the repr of the float.  A channel without entries is written pauli_probs="".  read_circuit turns
+# the entries into a dict from word to float and add_gate parses the words, so the reader accepts
+# every key that add_gate accepts, and writing what it read gives the same text again.
 _NUMBER_PARAMS = {"prob", "a", "scalar"}
 _FLOAT_LIST_PARAMS = {"prob_dist"}
+_PAULI_PROBS_PARAMS = {"pauli_probs"}
+# One probability of a pauli_probs entry: a plain decimal or exponent float literal, as repr writes
+# it (float() would also take underscores, "inf" and "nan").
+_PROBABILITY = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", re.ASCII)
 _LITERALS = {"None": None, "True": True, "False": False}
 
 # One whitespace-separated token of a gate line as write_circuit writes it: a word (gate name or
@@ -31,11 +46,15 @@ def _format_param(key, value) -> str:
     Floats are written with repr, which reads back as the same float.  A prob_dist is written as
     a bracketed, comma-separated list on one line, like str() of a list of floats.  Subclasses of
     int and float (an IntEnum, ...) are written as the plain int or float, since their own repr
-    need not read back as a number.
+    need not read back as a number.  A pauli_probs dict is written as its word:probability
+    entries, with each exponent tuple as its shortest word.
     """
     if isinstance(value, np.generic):
         value = value.item()
-    if key in _FLOAT_LIST_PARAMS and value is not None and not isinstance(value, str):
+    if key in _PAULI_PROBS_PARAMS and isinstance(value, dict):
+        text = " ".join(f"{_format_pauli_key(pauli) if isinstance(pauli, tuple) else pauli}:{float(probability)!r}"
+                        for pauli, probability in value.items())
+    elif key in _FLOAT_LIST_PARAMS and value is not None and not isinstance(value, str):
         text = "[" + ", ".join(repr(float(v)) for v in np.asarray(value, dtype=float).reshape(-1)) + "]"
     elif value is None or isinstance(value, bool):  # bool cannot be subclassed
         return f"{key}={value!r}"
@@ -106,6 +125,26 @@ def _parse_float_list(text: str):
     return np.array([float(item) for item in items], dtype=np.float64)
 
 
+def _parse_pauli_probs(text: str) -> dict:
+    """
+    Reads a pauli_probs value written by _format_param: entries word:probability separated by
+    whitespace, into a dict from word to float.  add_gate then checks the words and the sum.
+
+    Raises:
+        ValueError: If an entry is not word:probability, a probability is not a decimal number, or
+            a word appears twice.
+    """
+    probabilities = {}
+    for entry in text.split():
+        word, colon, number = entry.partition(":")
+        if not colon or not word or _PROBABILITY.fullmatch(number) is None:
+            raise ValueError(f"pauli_probs entry {entry!r} is not word:probability, such as X2Z:0.001.")
+        if word in probabilities:
+            raise ValueError(f"pauli_probs lists {word} twice.")
+        probabilities[word] = float(number)
+    return probabilities
+
+
 def _parse_param(key: str, text: str, quoted: bool, cache: dict):
     """
     Converts the text of a gate parameter back to its value (see the table above).
@@ -114,7 +153,13 @@ def _parse_param(key: str, text: str, quoted: bool, cache: dict):
     otherwise.  A quoted value is text, except that prob, a and scalar become numbers and
     prob_dist a float array (None for "None").  Text that does not convert is returned as it
     is, so the gate reports it the same way it did before.  Equal prob_dist texts share one array.
+    pauli_probs, quoted or not, becomes a dict from word to float (None for "None").
+
+    Raises:
+        ValueError: If a pauli_probs value is not a list of word:probability entries.
     """
+    if key in _PAULI_PROBS_PARAMS:
+        return None if text == "None" else _parse_pauli_probs(text)
     if key in _FLOAT_LIST_PARAMS:
         if text == "None":
             return None
@@ -144,7 +189,10 @@ def read_circuit(filename):
     the gate name, its qudit indices (negative ones count back from the end), and its parameters
     as key="text" or key=value (see write_circuit for which values come back with which type).
     Files written by older versions hold only key="text": prob, a / scalar and prob_dist are read
-    from them as numbers, and the other parameters as text.  The file is read as UTF-8.
+    from them as numbers, and the other parameters as text.  A pauli_probs value lists one
+    word:probability entry per Pauli, such as pauli_probs="X:0.001 X2Z:0.0005" on N1 or
+    pauli_probs="I,Z3:0.0001 Z,Z:0.002" on N2, and add_gate reads the words as Pauli keys (see
+    sdim.pauli_channel.parse_pauli_key).  The file is read as UTF-8.
 
     Args:
         filename (str): Path to the file, absolute or relative to the current working directory.
@@ -157,7 +205,8 @@ def read_circuit(filename):
     Raises:
         FileNotFoundError: If the file exists in neither place.
         ValueError: If the file has no line with only '#', a gate has more than two qudit indices,
-            or a gate line is not a valid gate (Circuit.add_gate rejects it).
+            a pauli_probs value is not a list of word:probability entries, or a gate line is not
+            a valid gate (Circuit.add_gate rejects it).
     """
     path = filename
     if not os.path.exists(path):
@@ -211,7 +260,10 @@ def read_circuit(filename):
                 raise ValueError("Extra parameter doesn't have the correct format.")
             if params_dict is None:
                 params_dict = dict()
-            params_dict[key] = _parse_param(key, value, quoted, prob_dist_cache)
+            try:
+                params_dict[key] = _parse_param(key, value, quoted, prob_dist_cache)
+            except ValueError as error:
+                raise ValueError(f"{filename}: gate line {line.strip()!r}: {error}") from error
         gates.append((gate_name, gate_qubits, params_dict, line.strip()))
 
     # Negative indices count back from the end, so they leave a declared count as it is; without one, -k needs k qudits.
@@ -238,9 +290,11 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     Every gate parameter is written, and read_circuit reads the circuit back with the same
     gates and qudit count.  Parameters that are numbers, booleans or None come back with the
     same value and type (a NumPy scalar, or a subclass of int or float such as an IntEnum, as
-    the matching Python int, float or bool), and an N2 prob_dist as a float64 array with the same
-    entries.  Text comes back as the same text, except under the keys prob, a and scalar, where
-    text that reads as a number comes back as that number (prob="0.1" as the float 0.1, a="2"
+    the matching Python int, float or bool), an N2 prob_dist as a float64 array with the same
+    entries, and a pauli_probs channel as the same dict, with the same keys and the same floats in
+    the same order, written again as the same text.  Text comes back as the same text, except
+    under the keys prob, a and scalar, where text that reads as a number comes back as that
+    number (prob="0.1" as the float 0.1, a="2"
     as the int 2), the way files of older versions are read; the simulators convert these
     parameters to numbers anyway.  A value of any other type is written as its str() and comes
     back as that text (under prob, a and scalar, as a number when the text reads as one).
