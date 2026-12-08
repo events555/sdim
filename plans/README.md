@@ -54,6 +54,12 @@ Never write a model name in a commit, a pull request, code, or any file that is 
   session ran the new code at large q and at the largest distance that fits the machine and saw no
   cost in q and no worse than near-linear growth in circuit size. A change that cannot meet this
   goes back to the task session or to the planner. It is not merged with a note.
+- The gate applies to what a change adds. When new code must call an existing step that does not
+  scale yet (the reference tableau shot, `to_lines()`, circuit construction), the review measures
+  the new part apart from that step, the report names the step and the task that owns it, and the
+  end-to-end sweep is run again after the owning task merges.
+- A change never slows an existing default path. A fixed-seed benchmark of the path before and
+  after is part of the report.
 - Before a lead merges a task branch, one review session on the other model (A reviews B's work, B
   reviews A's) reads the diff against `test`, runs the tests, tries to break the new feature against
   its oracle, and reports findings to the lead. The task session fixes what the lead accepts.
