@@ -69,7 +69,19 @@ Noise gates take these parameters:
 
 The dimension has to be prime, every detector and observable must be deterministic without noise, and noise can go up to full mixing (for example `prob <= 1 - 1/d` for flip errors). `from_circuit` checks all three and raises a `ValueError` otherwise. For small d, `dem.to_lines()` splits every mechanism into independent line mechanisms, each adding a uniformly random multiple of a single vector. At d = 2 these match stim's error models for `DEPOLARIZE1` and `DEPOLARIZE2` up to a factor of two: a line adds a uniformly random multiple of its vector, zero included, so a line printed with probability p flips its detectors with probability p/2, which is the number stim prints. The docstring at the top of [`sdim/dem.py`](https://github.com/events555/sdim/blob/main/sdim/dem.py) explains the math and the file format.
 
-`Program(circuit).simulate(shots=n, raw_detector_output=True)` samples detectors with the Pauli frame simulator instead. Its arrays are indexed the other way round, (detector, shot), and cover the n - 1 shots after the noiseless reference shot.
+`Program(circuit).sample_detectors(shots)` samples detectors with the Pauli frame simulator instead. It returns `(detectors, observables)` in the layout of `dem.sample`, int64 arrays of values mod d with shape (shots, detectors) and (shots, observables). The simulator first runs one noiseless reference shot, which `shots` does not count and the arrays do not include. `Program(circuit).sample_measurements(shots)` returns the measurement outcomes as one int64 array of shape (shots, records), with one column for each M, M_X and RESET in circuit order. The reference shot draws from Python's `random` module and the frame simulator from NumPy's global generator, so seed both to reproduce a sample:
+```python
+import random
+import numpy as np
+from sdim import Program
+
+random.seed(1)
+np.random.seed(1)
+detectors, observables = Program(circuit).sample_detectors(10_000)
+outcomes = Program(circuit).sample_measurements(10_000) # Shape (10_000, 6): the three RESETs, then M on qudits 2, 0 and 1
+```
+
+Under the same seeds both give the values that `Program(circuit).simulate(shots=shots + 1, raw_detector_output=True)` returns for the shots after its reference shot. `simulate` also builds a `MeasurementResult` for every outcome, which makes it about 20 to 30 times slower, and its detector arrays are indexed the other way round, (detector, shot).
 
 ## shepherd: large-scale studies
 shepherd is sdim's large-scale study tool. It builds qudit error-correction experiments for codes over a prime dimension q, turns them into detector error models with `sdim.dem`, samples and decodes them in parallel, keeps the statistics in resumable results files, and turns those into threshold plots and crossing estimates. It lives in [`shepherd/`](https://github.com/events555/sdim/tree/main/shepherd), next to the `sdim` package, as its own project: sdim is the core simulator, shepherd the task automation on top of it.
