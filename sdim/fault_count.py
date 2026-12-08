@@ -79,9 +79,12 @@ listed mechanisms, which draws their coefficients, is a second kernel
 
 Fault-count draws use their own stream of blocks, a child of the sampler's
 seed (see `_fault_count_seed`), so they never move or change the stream of
-`CompiledDemSampler.sample`. Shots come in blocks of 256 with one
-xoshiro256** state per block, as for `sample`, so for a fixed seed the
-output does not depend on the number of threads.
+`CompiledDemSampler.sample`. Shots come in blocks of 256, as for `sample`.
+Each block of shots takes two xoshiro256** states from the stream, one for
+choosing the mechanisms and one for firing them, so for a fixed seed the
+output does not depend on the number of threads, and a call for fewer shots
+returns the first rows of a call for more. A call takes whole blocks: the
+next call starts at a new block whatever the number of shots was.
 """
 
 from __future__ import annotations
@@ -283,8 +286,9 @@ def _select_by_rejection(c_lo, c_hi, shots, chunk, states, k, accept, alias, thr
     Chooses the fired mechanisms of blocks c_lo .. c_hi - 1 by rejection.
 
     Block c is shots c * chunk onwards (of `shots` in all) and draws from
-    the xoshiro256** state states[c], which is left where the block stopped
-    so that `_fire_listed` goes on from there. For each shot the kernel
+    the xoshiro256** state states[c]. Each shot is finished before the
+    next, so a last block of fewer shots gets the first shots of the whole
+    block. For each shot the kernel
     draws k counted mechanisms from the alias table (accept, alias) and
     starts the shot's draw again if two coincide. A draw takes a uniform
     index by Lemire's method (thresh is 2**32 mod the number of counted
@@ -352,10 +356,6 @@ def _select_by_rejection(c_lo, c_hi, shots, chunk, states, k, accept, alias, thr
                     out[row + j] = buf[ib]
                     ib += 1
             row += per
-        states[c, 0] = s0
-        states[c, 1] = s1
-        states[c, 2] = s2
-        states[c, 3] = s3
 
 
 @_kernel(nogil=True)
@@ -408,10 +408,6 @@ def _select_sequential(c_lo, c_hi, shots, chunk, states, k, p, table, counted, a
                 ia += 1
                 j += 1
             row += per
-        states[c, 0] = s0
-        states[c, 1] = s1
-        states[c, 2] = s2
-        states[c, 3] = s3
 
 
 # ---------------------------------------------------------------------------
@@ -484,10 +480,6 @@ def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, 
                             y = obs[shot, t - nd] + inc
                             obs[shot, t - nd] = y - d if y >= d else y
                         kk += 2
-        states[c, 0] = s0
-        states[c, 1] = s1
-        states[c, 2] = s2
-        states[c, 3] = s3
 
 
 def _mechanism_blocks(prob: np.ndarray, counted: np.ndarray, always: np.ndarray, info: np.ndarray,
@@ -684,8 +676,9 @@ class _FaultCountDraws:
         fired list (offsets, mechanism_index) in CSR form: the mechanisms
         of shot s are mechanism_index[offsets[s]:offsets[s + 1]], indices
         into `dem.mechanisms` in increasing order, always-on mechanisms
-        included. Both use the same blocks, so for the same seed and the
-        same earlier calls the list is the one behind the rows.
+        included. Both take the same blocks of the stream, and choosing
+        and firing draw from different blocks, so for the same seed and
+        the same earlier calls the list is the one behind the rows.
 
         Raises:
             TypeError: If k or shots is not an integer.
@@ -703,16 +696,17 @@ class _FaultCountDraws:
                 self._setup(arrays)
                 plan = self._plan_for(k)
                 n_chunks = -(-shots // _SAMPLE_CHUNK)
-                # The kernels move the states on, so they work on a copy of the stream's.
-                states = self._stream.states(self._next_block, n_chunks).copy()
-                self._run(plan, states, det, obs, index)
+                # Block c of the call chooses with stream block 2c and fires with stream block 2c + 1.
+                states = self._stream.states(self._next_block, 2 * n_chunks)
+                self._run(plan, np.ascontiguousarray(states[0::2]), np.ascontiguousarray(states[1::2]), det, obs,
+                          index)
                 # As in `CompiledDemSampler.sample`, the stream moves on only after a call that did not raise.
-                self._next_block += n_chunks
+                self._next_block += 2 * n_chunks
         if fire:
             return det, obs
         return np.arange(shots + 1, dtype=np.int64) * per, index
 
-    def _run(self, plan: _SelectionPlan, states, det, obs, index) -> None:
+    def _run(self, plan: _SelectionPlan, states, fire_states, det, obs, index) -> None:
         """Selects and (unless `index` is given) fires every block, in batches spread over the threads."""
         block_of, pack, d, thresh, nprime, _, accept, alias, _ = self._tables
         k = plan.k
@@ -739,7 +733,7 @@ class _FaultCountDraws:
                                      counted, always, chosen)
             if index is None:
                 offsets = np.arange(last - first + 1, dtype=np.int64) * per
-                _fire_listed(c_lo, c_hi, det, obs, _SAMPLE_CHUNK, states, offsets, chosen, block_of, pack, d,
+                _fire_listed(c_lo, c_hi, det, obs, _SAMPLE_CHUNK, fire_states, offsets, chosen, block_of, pack, d,
                              thresh, nprime)
 
         _run_tasks(task, n_tasks, n_threads)

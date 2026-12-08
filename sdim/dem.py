@@ -1357,10 +1357,11 @@ class CompiledDemSampler:
 
         These shots come from a stream of their own, derived from the
         sampler's seed. `sample` returns the same rows whether or not this
-        method is called between its calls. Each call here takes the next
-        ceil(shots / 256) blocks of that stream, so for a fixed seed the
+        method is called between its calls. Each call here starts at a
+        new block of 256 shots of that stream, so for a fixed seed the
         same sequence of calls returns the same rows, whatever the number
-        of threads. A call that raises leaves the stream where it was.
+        of threads, and a call for fewer shots returns the first rows of
+        a call for more. A call that raises leaves the stream where it was.
 
         Args:
             k (int): Number of counted mechanisms that fire in each shot.
