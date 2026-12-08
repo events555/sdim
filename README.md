@@ -69,6 +69,19 @@ Noise gates take these parameters:
 
 The dimension has to be prime, every detector and observable must be deterministic without noise, and noise can go up to full mixing (for example `prob <= 1 - 1/d` for flip errors). `from_circuit` checks all three and raises a `ValueError` otherwise. For small d, `dem.to_lines()` splits every mechanism into independent line mechanisms, each adding a uniformly random multiple of a single vector. At d = 2 these match stim's error models for `DEPOLARIZE1` and `DEPOLARIZE2` up to a factor of two: a line adds a uniformly random multiple of its vector, zero included, so a line printed with probability p flips its detectors with probability p/2, which is the number stim prints. The docstring at the top of [`sdim/dem.py`](https://github.com/events555/sdim/blob/main/sdim/dem.py) explains the math and the file format.
 
+At low noise most shots have few faults and tell little about the logical error rate. `sdim.fault_count` samples by the number K of mechanisms that fire in a shot instead. K counts the mechanisms with a probability strictly between 0 and 1. A mechanism with probability 1 fires in every shot and is not counted.
+```python
+from sdim.fault_count import stratified_logical_error_rate
+
+probabilities, tail = dem.fault_count_distribution(kmax=3) # Exact P(K = k) for k = 0 .. 3, and P(K > 3)
+detectors, observables = sampler.sample_with_fault_count(2, 1000) # Shots in which exactly 2 mechanisms fire
+
+decode = lambda detectors: detectors[:, :1] * 0 # Any function from detector values to predicted observables
+result = stratified_logical_error_rate(dem, decode, kmax=3, shots=10_000, seed=7)
+print(result.estimate, result.standard_error, result.tail) # sum_k P(K = k) f_k, its error, and P(K > 3)
+```
+`sample_with_fault_count` draws from the exact law of a shot given K = k, on its own random stream, so `sampler.sample` returns the same values with or without it. `stratified_logical_error_rate` takes a model or a compiled sampler and a `decode(detections)` function such as the `decode_shots` method of a shepherd decoder. It returns the failure rate f_k of every k up to `kmax` with its shots, failures and standard error. The true logical error rate lies between `result.estimate` and `result.upper_bound`, up to sampling error, since the strata above `kmax` add at most P(K > kmax).
+
 `Program(circuit).simulate(shots=n, raw_detector_output=True)` samples detectors with the Pauli frame simulator instead. Its arrays are indexed the other way round, (detector, shot), and cover the n - 1 shots after the noiseless reference shot.
 
 ## shepherd: large-scale studies
