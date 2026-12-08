@@ -182,3 +182,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the documentation workflow
 
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
+
+## [Unreleased]
+
+### Added
+- Add general Pauli noise channels to `N1` and `N2` with `pauli_probs`, which gives one probability per non-identity Pauli, such as `add_gate("N1", 0, pauli_probs={"X": 1e-3, "X2": 1e-3, "Z": 1e-2, "X2Z": 5e-4})` or `add_gate("N2", 0, 1, pauli_probs={"Z,Z": 2e-3, "X2Z,I": 1e-4, "I,Z3": 1e-4})`. A key is a word `X^a Z^b` (`X`, `Z3`, `XZ4`, `X^2Z`), two words joined by a comma on `N2` with `I` for the identity on one qudit, or a tuple of exponents `(a, b)` or `(a1, b1, a2, b2)`. The entries are disjoint outcomes, and their sum, the probability that the gate applies a non-identity Pauli, must not exceed 1. `pauli_probs` replaces the other parameters of the channel and cannot be combined with them. `add_gate` stores the channel as a dict from exponent tuples to floats in sorted order, and `write_circuit` and `read_circuit` keep it exactly, written as `pauli_probs="Z:0.01 X:0.001 X2:0.001 X2Z:0.0005"`. `Program.simulate`, `sdim.dem` and `sdim.dem_legacy` do not support these channels yet and raise a ValueError for them
+- Add `sdim.pauli_channel` with `parse_pauli_key`, which reads one Pauli key into its exponents and refuses a key it would have to guess at (an exponent of 0 or at least d, the identity, Z before X, whitespace, the wrong number of words or exponents), `format_pauli_key`, which writes exponents as the shortest key, and `canonical_pauli_probs`, which checks a whole mapping

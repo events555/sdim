@@ -1,4 +1,5 @@
 from .gatedata import GateData
+from .pauli_channel import canonical_pauli_probs
 from dataclasses import dataclass
 from typing import Union, Optional, List
 import math
@@ -8,8 +9,8 @@ import operator
 # Keyword parameters accepted by gates that take any.  Catches typos such as probability=0.1,
 # which would otherwise be stored silently while the default prob is used.
 _GATE_PARAMS = {
-    "N1": {"noise_channel", "prob"},
-    "N2": {"prob", "prob_dist"},
+    "N1": {"noise_channel", "prob", "pauli_probs"},
+    "N2": {"prob", "prob_dist", "pauli_probs"},
     "MUL": {"a", "scalar"},
 }
 
@@ -144,9 +145,10 @@ class Circuit:
             target (int, List[int], or None, optional): The index or indices of the target qudit(s).  Only for two-qudit gates.
 
         Optional parameters:
-            noise_channel (str): Channel type for N1.  Valid channels are "f", "p", and "d" for flip errors, phase errors, and depolarizing noise, respectively.  Defaults to "d".  The older key `channel` is still accepted.
-            prob (float): Error probability for N1, and for N2 when no prob_dist is given.  For N2 it is two-qudit depolarizing: with probability prob, a uniformly random non-identity two-qudit Pauli is applied.  Defaults to 0.01.
+            noise_channel (str): Channel type for N1.  Valid channels are "f", "p", and "d" for flip errors, phase errors, and depolarizing noise, respectively.  Defaults to "d", except with pauli_probs.  The older key `channel` is still accepted.
+            prob (float): Error probability for N1, and for N2 when no prob_dist is given.  For N2 it is two-qudit depolarizing: with probability prob, a uniformly random non-identity two-qudit Pauli is applied.  Defaults to 0.01, except with pauli_probs.
             prob_dist (List[float]): Probability distribution for a general two-qudit Pauli channel on N2, used instead of prob.  An n-qudit Pauli channel applies powers of Pauli X and Pauli Z to n distinct qudits, which can be written as a tuple of powers (x_1, z_1,   x_2, z_2,   ...,  x_n, z_n).  The j-th entry in the distribution is the probability that the channel applies an n-qudit Pauli corresponding to the j-th tuple in lexicographic order of n-qudit tuples of Pauli powers.  It has d**4 entries, so it is only practical for small d, and sdim.dem.DetectorErrorModel does not accept it (use sdim.dem_legacy).
+            pauli_probs (Mapping): A general Pauli channel for N1 or N2, with one probability per Pauli.  It replaces noise_channel and prob on N1 and prob and prob_dist on N2, which cannot be given with it, and those parameters then get no default.  Each key names one non-identity Pauli.  For N1 a key is a word X^a Z^b such as "X", "X2", "Z3", "XZ", "X2Z" or "X^2Z" (an omitted exponent is 1), or the tuple of exponents (a, b).  For N2 it is two words joined by a comma, with I for the identity on one qudit, such as "Z,Z", "X2Z,I" or "I,Z3", or the tuple (a1, b1, a2, b2) in the (x1, z1, x2, z2) order of prob_dist.  Exponents run from 1 to d - 1 in words and from 0 to d - 1 in tuples, and are never reduced mod d.  sdim.pauli_channel.parse_pauli_key reads the keys and lists the ones it refuses.  The entries are disjoint outcomes: the gate applies the Pauli of a key with the probability given for it and the identity otherwise.  The probabilities must be finite and not negative, and their sum (math.fsum), the probability that the gate applies a non-identity Pauli, must not exceed 1.  Two keys for the same Pauli, such as "X" and (1, 0), are refused.  The gate stores the channel as params["pauli_probs"], a new dict that maps each Pauli's exponent tuple (a, b) or (a1, b1, a2, b2), as Python ints, to its probability as a Python float, with the keys in sorted order and the zero entries left out.  params holds no other key, and all the gates of one call share it.  pauli_probs=None is the same as leaving it out.  Program.simulate, sdim.dem and sdim.dem_legacy do not support these channels yet and raise a ValueError for them.
             a (int): The scalar of MUL, which maps |j> to |a j mod d>.  Required.  It must be an integer coprime to the dimension d; only a mod d matters, so negative values and values of at least d are fine.  scalar is another name for it.
 
         Returns:
@@ -155,8 +157,9 @@ class Circuit:
         Raises:
             ValueError: If the input combination is invalid: a two-qudit gate without both a control
                 and a target, a one-qudit gate without a qudit or with a target, the same qudit
-                twice, None in a list of qudits, an unknown parameter, or an invalid parameter value
-                (such as a MUL scalar that is not an integer coprime to d).
+                twice, None in a list of qudits, an unknown parameter, an invalid parameter value
+                (such as a MUL scalar that is not an integer coprime to d or an invalid pauli_probs),
+                or pauli_probs together with another parameter of the channel.
             TypeError: If a qudit index is not an integer.
         """
         # Lists of Python ints for uniform processing (see _qudit_list)
@@ -190,7 +193,21 @@ class Circuit:
         if primary_name == "N1" and "channel" in kwargs and "noise_channel" not in kwargs:
             kwargs["noise_channel"] = kwargs.pop("channel")
 
-        if gate and gate.defaults:
+        # pauli_probs gives the whole channel of N1 or N2, so the defaults of the other channel
+        # parameters are not filled in, and giving one of them too is an error.
+        pauli_probs = None
+        if primary_name in ("N1", "N2") and "pauli_probs" in kwargs:
+            if kwargs["pauli_probs"] is None:
+                del kwargs["pauli_probs"]
+            else:
+                pauli_probs = kwargs["pauli_probs"]
+                others = sorted(_GATE_PARAMS[primary_name] - {"pauli_probs"})
+                conflicts = [key for key in others if key in kwargs]
+                if conflicts:
+                    raise ValueError(f"{primary_name} pauli_probs cannot be combined with {' or '.join(conflicts)}. "
+                                     f"pauli_probs gives the whole channel, so leave out {' and '.join(others)}.")
+
+        if gate and gate.defaults and pauli_probs is None:
             for key, value in gate.defaults.items():
                 kwargs.setdefault(key, value)
 
@@ -199,7 +216,11 @@ class Circuit:
             raise ValueError(f"{primary_name} does not take {sorted(set(kwargs) - allowed)}; "
                              f"its parameters are {sorted(allowed)}.")
 
-        if primary_name == "N1":
+        if pauli_probs is not None:
+            # The stored form described in the docstring, which the simulators and sdim.dem read.
+            kwargs["pauli_probs"] = canonical_pauli_probs(pauli_probs, self.dimension, gate.arg_count,
+                                                          f"{primary_name} pauli_probs")
+        elif primary_name == "N1":
             if kwargs["noise_channel"] not in ("d", "f", "p"):
                 raise ValueError(f"N1 noise_channel must be 'd', 'f' or 'p', not {kwargs['noise_channel']!r}.")
             if not 0.0 <= float(kwargs["prob"]) <= 1.0:

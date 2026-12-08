@@ -457,7 +457,12 @@ def apply_single_qudit_noise(tableau : Tableau, qudit_index: int, _, params: dic
 
     Returns:
         None  
+
+    Raises:
+        ValueError: If params holds pauli_probs, which the tableau does not support yet.
     """
+    if params.get('pauli_probs') is not None:
+        raise ValueError("N1 with pauli_probs is not supported by Program.simulate yet.")
     prob = float(params.get('prob', 0.5))
     noise_channel = _get_noise_channel(params)
 
@@ -511,10 +516,13 @@ def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int,
         params (dict): Must contain 'prob_dist' or 'prob'.
 
     Raises:
-        ValueError: If neither 'prob_dist' nor 'prob' is given, or prob_dist has the wrong length.
+        ValueError: If neither 'prob_dist' nor 'prob' is given, or prob_dist has the wrong length,
+            or params holds pauli_probs, which the tableau does not support yet.
     """
     if params is None:
         params = {}
+    if params.get('pauli_probs') is not None:
+        raise ValueError("N2 with pauli_probs is not supported by Program.simulate yet.")
 
     if params.get('prob_dist') is not None:
         distribution = np.asarray(params['prob_dist'], dtype=float).reshape(-1)
