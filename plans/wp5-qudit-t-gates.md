@@ -92,3 +92,27 @@ README section, CHANGELOG, the class of circuits accepted and every refusal.
 
 ## Later, not in this plan
 CS and CCZ (they need 1/6 mod d, so d >= 5), classically controlled Paulis, Clifford corrections.
+
+## Scaling requirements for this work package (added 2026-12-08)
+
+Read "Scaling requirement" in `plans/README.md`. For this work package it means:
+
+- Large q. Phases are integers mod d (mod 9 at d = 3), never complex numbers, outside the test
+  oracle. No d x d matrix is built in `sdim/magic.py`. `sdim/unitary.py` builds matrices for cirq
+  and stays a small-d tool. The law of a composite is an offset and a basis over F_d, found by
+  elimination with modular inverses. Nothing enumerates F_d or d**k outcomes. The sampler runs at
+  d = 65537, 1000003 and 2147483629 with tests that need no statevector: zero-exponent shots equal
+  the Clifford sampler shot for shot, and single-fault laws equal the closed form of the theory
+  note.
+- Large distance. Task 5.3 as first written gives every RESET a fresh qudit index and runs the
+  dense tableau. A distance L memory circuit then has about L**3 qudits, the tableau needs L**6
+  memory, and the tableau reference shot already costs L**6.5 on L**2 qudits (5.2 s at L = 21).
+  That does not scale. Task 5.2 must give a formulation built from sparse objects: detectors and
+  observables propagated backward, as `_backward_kernel` in `sdim/dem.py` does it, T axes as sparse
+  Paulis, and commutation between them. State the cost of every object in the note. The target is
+  an analysis that is near-linear in the gate count plus the pairs (axis, fault) that meet, and a
+  per-shot cost that is polynomial in the number of fired rotating faults and independent of the
+  circuit size. If the dense tableau is needed for a first version, say why in the note, keep it
+  behind one function, and report the largest L it reaches.
+- The fault table of task 5.4 is sparse (CSR): a fault lists only the axes it rotates.
+- The showcase of task 5.7 includes one run at a large prime d and a sweep in circuit size.

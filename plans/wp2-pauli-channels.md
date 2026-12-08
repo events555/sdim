@@ -106,13 +106,13 @@ probabilities q, and emits a line with pi = min(1, q d / (d - 1)). The result ca
 `approximate = True`. shepherd's union-find and both pymatching decoders call it that way and record
 it. Tests: first-order agreement of the line model's law with the exact law at small p.
 
-### 2.6 shepherd noise models (model A), after 2.2 and 2.4
+### 2.6 shepherd noise models (model A), after 2.2, 2.4 and 2.7
 `shepherd/src/shepherd/noise_model.py`: a `"pauli"` channel kind whose JSON carries the
 `pauli_probs` mapping; `_emit` passes it to N1 or N2; `NoiseModel.biased_circuit_level(q, p, bias)`
 builds a Z-biased model from per-Pauli tables; a `surface_biased` study in `studies.py`.
 Tests in `shepherd/tests`.
 
-### 2.7 Uniform shorthand for large d (model B), optional, after 2.4
+### 2.7 Uniform shorthand for large d (model B), required, after 2.4
 Keys with a `*` exponent (`"X*"`, `"Z*"`, `"X*Z*"`, `"Z*,Z*"`) give a total probability spread
 uniformly over the non-zero exponents. Such a channel is class-uniform, and its exact split into
 ordinary `ERROR(pi)` subgroup lines exists whenever every pi is non-negative:
@@ -122,3 +122,23 @@ the gate. This is the only biased form that works at d = 1000003.
 
 ### 2.8 Docs (model A), last
 README section on noise gates, the `sdim/dem.py` module docstring, CHANGELOG.
+
+## Scaling requirements for this work package (added 2026-12-08)
+
+Read "Scaling requirement" in `plans/README.md`. For this work package it means:
+
+- A table holds the entries the user listed and nothing else. Its cost is the number of listed
+  entries, whatever d is. Nothing builds an array of d**2 or d**4 Paulis. The `'d'`, `'f'`, `'p'`
+  and N2 `prob` forms never become tables.
+- `sdim/circuit_io.py` near line 312 and `sdim/program.py` near line 2248 loop over all residues
+  today. Any path this work package touches loses those loops. Report the ones left elsewhere.
+- Task 2.7 is no longer optional. A listed table cannot express "every X power" at d = 1000003, so
+  the `*` shorthand is the biased-noise form for large d. The class solve costs 2**2 or 2**4 terms
+  whatever d is. Use `log1p` and `expm1`, since 1/(d - 1) is tiny. Test it at d = 1000003 and
+  d = 2147483629 against the exact law of one gate.
+- `NoiseModel.biased_circuit_level(q, p, bias)` in task 2.6 is built from the `*` shorthand, so the
+  same call works at q = 3 and at q = 1000003.
+- Task 2.5: a table mechanism gives at most one line per listed alternative. Work package 3 task
+  3.4 adds `to_generator_lines()`, the form decoders use at large d. Whichever of 2.5 and 3.4 merges
+  second makes table mechanisms work in it, with the same grouping rule.
+- Every task has a test at d = 65537, 1000003 and 2147483629.
