@@ -835,8 +835,10 @@ class CompiledUnionFind(CompiledDecoder):
             if detections[r].any():
                 edges, powers, _ = self.decode_correction(detections[r])
                 if edges:
-                    out[r] = powers @ self.edge_obs[edges] % self.dimension
-        return out
+                    # Each product is reduced before the sum: at q near 2**31 a sum of three
+                    # products of residues no longer fits int64.
+                    out[r] = (powers[:, None] * self._edge_obs[edges] % self.dimension).sum(axis=0)
+        return out % self.dimension
 
     def _as_detections(self, detections: np.ndarray) -> np.ndarray:
         """The batch as a C-contiguous int64 array, after the shape check of `decode_shots`."""

@@ -85,7 +85,8 @@ def _fault_syndromes(vectors, q, rng, count):
     for w, n in zip(FAULT_WEIGHTS, _split(count, len(FAULT_WEIGHTS))):
         idx = rng.integers(0, len(vectors), size=(n, w))
         powers = rng.integers(1, q, size=(n, w))
-        parts.append(np.einsum("nw,nwd->nd", powers, vectors[idx]) % q)
+        # Reduced before the sum: at q near 2**31 one product of residues takes 62 bits.
+        parts.append((powers[:, :, None] * vectors[idx] % q).sum(axis=1) % q)
     return np.vstack(parts)
 
 
@@ -96,6 +97,24 @@ def _random_syndromes(num_detectors, q, rng, count):
         mask = rng.random((n, num_detectors)) < density
         parts.append(rng.integers(0, q, size=(n, num_detectors)) * mask)
     return np.vstack(parts)
+
+
+def _open_syndromes(opened: CompiledUnionFind, rng, count):
+    """
+    Syndromes for a decoder made by `_without_boundary`: a third are faults on its edges, a
+    third are faults plus a value on one or both of the detectors without edges, and a third are
+    random.
+    """
+    q, nd = opened.dimension, opened.num_detectors - 2
+    thirds = _split(count, 3)
+    faults = np.zeros((thirds[0] + thirds[1], nd + 2), dtype=np.int64)
+    faults[:, :nd] = _fault_syndromes(_edge_vectors(opened)[:, :nd], q, rng, len(faults))
+    extra = rng.integers(0, q, size=(thirds[1], 2))
+    extra[extra.sum(axis=1) == 0, 0] = 1
+    faults[thirds[0]:, nd:] = extra
+    det = np.vstack([faults, _random_syndromes(nd + 2, q, rng, thirds[2])])
+    assert det.shape == (count, nd + 2)
+    return det
 
 
 def _split(count, parts):
@@ -182,15 +201,7 @@ def test_kernel_matches_reference(name, q, monkeypatch):
     # 30% on the decoder without boundary edges and with two isolated detectors.
     opened = _without_boundary(compiled)
     assert 0 < opened.num_edges < compiled.num_edges
-    thirds = _split(n_open, 3)
-    faults = np.zeros((thirds[0] + thirds[1], nd + 2), dtype=np.int64)
-    faults[:, :nd] = _fault_syndromes(_edge_vectors(opened)[:, :nd], q, rng, len(faults))
-    # The second third also fires one or both of the detectors without edges.
-    extra = rng.integers(0, q, size=(thirds[1], 2))
-    extra[extra.sum(axis=1) == 0, 0] = 1
-    faults[thirds[0]:, nd:] = extra
-    det_open = np.vstack([faults, _random_syndromes(nd + 2, q, rng, thirds[2])])
-    assert det_open.shape == (n_open, nd + 2)
+    det_open = _open_syndromes(opened, rng, n_open)
     open_ = _compare(opened, det_open, monkeypatch)
 
     total = {k: closed[k] + open_[k] for k in closed}
@@ -203,6 +214,135 @@ def test_kernel_matches_reference(name, q, monkeypatch):
     assert total["incomplete"] > 0 and total["nonzero_incomplete"] > 0
     assert closed["incomplete"] == 0          # with boundary edges every syndrome is producible
     assert total["enumerated"] > 0 and total["greedy"] > 0
+
+
+# -- large q -----------------------------------------------------------------------------------------
+
+LARGE_QS = (257, 65537, 1000003, 2147483629)   # primes. The last is just below 2**31.
+
+
+def _hand_built(kind: str, q: int, rng) -> CompiledUnionFind:
+    """
+    A decoder from a hand-built edge list with random non-zero coefficients mod q.
+    `dem.to_lines()` lists (q**r - 1) / (q - 1) lines for a rank r mechanism, so it cannot give
+    the edges at large q.
+
+    "repetition": 3 rounds of the 5 checks of a length 6 chain. Edges join neighbours in space
+    and in time, and the two ends of each round have a boundary edge.
+    "surface": a 4 x 5 grid of detectors. Edges join neighbours, the left and right columns have
+    boundary edges, and every second cell has a hyperedge on three of its corners.
+    """
+    rows, cols = (3, 5) if kind == "repetition" else (4, 5)
+    edges = []
+    for r in range(rows):
+        edges += [(r * cols,), (r * cols + cols - 1,)]
+        edges += [(r * cols + c, r * cols + c + 1) for c in range(cols - 1)]
+        if r + 1 < rows:
+            edges += [(r * cols + c, (r + 1) * cols + c) for c in range(cols)]
+    if kind == "surface":
+        edges += [(r * cols + c, r * cols + c + 1, (r + 1) * cols + c)
+                  for r in range(rows - 1) for c in range(cols - 1) if (r + c) % 2 == 0]
+    return CompiledUnionFind(
+        dimension=q, num_detectors=rows * cols, num_observables=2, edge_dets=edges,
+        edge_coefs=[tuple(int(v) for v in rng.integers(1, q, size=len(e))) for e in edges],
+        edge_obs=rng.integers(0, q, size=(len(edges), 2)), edge_prob=np.full(len(edges), 0.01))
+
+
+@pytest.mark.parametrize("q", LARGE_QS)
+@pytest.mark.parametrize("kind", ("repetition", "surface"))
+def test_kernel_matches_reference_at_large_q(kind, q, monkeypatch):
+    rng = np.random.default_rng([q, len(kind)])
+    compiled = _hand_built(kind, q, rng)
+    nd = compiled.num_detectors
+    det = np.vstack([_fault_syndromes(_edge_vectors(compiled), q, rng, 450),
+                     _random_syndromes(nd, q, rng, 250)])
+    closed = _compare(compiled, det, monkeypatch)
+    opened = _without_boundary(compiled)
+    open_ = _compare(opened, _open_syndromes(opened, rng, 300), monkeypatch)
+    total = {k: closed[k] + open_[k] for k in closed}
+    assert total["distinct"] > 900
+    assert total["invalid_during_growth"] > 0 and total["nonzero_incomplete"] > 0
+    assert closed["incomplete"] == 0
+    assert total["greedy"] > 0
+    assert (total["enumerated"] > 0) == (q == 257)      # q**1 > ENUM_CAP for the larger q
+
+    # An exact law that needs no oracle: one fault on an edge between two or three detectors
+    # grows to a cluster of that edge alone, and the prediction is power * (its observables).
+    inner = [e for e, dets in enumerate(compiled.edge_dets) if len(dets) > 1]
+    powers = rng.integers(1, q, size=len(inner))
+    single = powers[:, None] * _edge_vectors(compiled)[inner] % q
+    expected = powers[:, None] * compiled.edge_obs[inner] % q
+    assert np.array_equal(compiled.decode_shots(single), expected)
+    assert np.array_equal(compiled.decode_shots_reference(single), expected)
+
+
+def test_large_q_costs_no_more_than_small_q():
+    # The same graph and the same fault positions at q = 5 and at q = 2147483629. A loop over
+    # the residues would make the second run take hours. The bound is loose on purpose.
+    import time
+    times = {}
+    for q in (5, 2147483629):
+        rng = np.random.default_rng(77)
+        compiled = _hand_built("surface", q, rng)
+        det = _fault_syndromes(_edge_vectors(compiled), q, np.random.default_rng(78), 3000)
+        compiled.decode_shots(det[:10])
+        start = time.perf_counter()
+        compiled.decode_shots(det)
+        times[q] = time.perf_counter() - start
+    assert times[2147483629] < 20 * times[5] + 1.0, times
+
+
+# -- sparse input ------------------------------------------------------------------------------------
+
+def _to_sparse(det, q):
+    rows, cols = np.nonzero(det % q)
+    ptr = np.zeros(det.shape[0] + 1, dtype=np.int64)
+    ptr[1:] = np.cumsum(np.bincount(rows, minlength=det.shape[0]))
+    return ptr, cols, det[rows, cols]
+
+
+@pytest.mark.parametrize("q", (3, 2147483629))
+def test_sparse_input_matches_dense(q):
+    rng = np.random.default_rng(q)
+    compiled = _hand_built("surface", q, rng)
+    nd = compiled.num_detectors
+    det = np.vstack([_fault_syndromes(_edge_vectors(compiled), q, rng, 600),
+                     np.zeros((3, nd), dtype=np.int64),
+                     _random_syndromes(nd, q, rng, 300)])
+    expected = compiled.decode_shots(det)
+    assert expected.any()
+    ptr, idx, val = _to_sparse(det, q)
+    assert np.array_equal(compiled.decode_shots_sparse(ptr, idx, val), expected)
+    # Other dtypes, values that are not reduced, and listed defects whose value is 0 mod q.
+    assert np.array_equal(compiled.decode_shots_sparse(ptr.astype(np.int32), idx.astype(np.uint16),
+                                                       val - q), expected)
+    full_ptr = np.arange(len(det) + 1) * nd
+    full_idx = np.tile(np.arange(nd), len(det))
+    assert np.array_equal(compiled.decode_shots_sparse(full_ptr, full_idx, det.reshape(-1)),
+                          expected)
+    assert compiled.decode_shots_sparse([0], [], []).shape == (0, 2)
+    assert not compiled.decode_shots_sparse([0, 0, 0], [], []).any()
+
+
+def test_sparse_input_is_checked():
+    compiled = _hand_built("repetition", 3, np.random.default_rng(1))
+    nd = compiled.num_detectors
+    good = ([0, 2, 3], [1, 4, 0], [1, 2, 1])
+    assert compiled.decode_shots_sparse(*good).shape == (2, 2)
+    for ptr, idx, val, message in [
+        ([0, 2, 3], [4, 1, 0], [1, 2, 1], "strictly increasing"),
+        ([0, 2, 3], [1, 1, 0], [1, 2, 1], "strictly increasing"),
+        ([0, 2, 3], [1, nd, 0], [1, 2, 1], "detector indices"),
+        ([0, 2, 3], [-1, 4, 0], [1, 2, 1], "detector indices"),
+        ([1, 2, 3], [1, 4, 0], [1, 2, 1], "shot_ptr"),
+        ([0, 2, 2], [1, 4, 0], [1, 2, 1], "shot_ptr"),
+        ([0, 3, 2, 3], [1, 4, 5], [1, 2, 1], "shot_ptr"),
+        ([], [], [], "shot_ptr"),
+        ([0, 2, 3], [1, 4, 0], [1, 2], "values has"),
+        ([[0, 2, 3]], [1, 4, 0], [1, 2, 1], "1-D"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            compiled.decode_shots_sparse(ptr, idx, val)
 
 
 # -- the linear algebra of the kernel against gf_q and min_weight_solution -------------------------
