@@ -76,6 +76,28 @@ def mid_measure(d: int) -> Circuit:
     return Circuit(d, 4, ops, [{0: 1}, {0: -1, 1: 1}, {2: 1, 3: 1}], name=f"mid_measure(d={d})")
 
 
+def reset_reuse(d: int) -> Circuit:
+    """
+    `mid_measure` with one ancilla that is reset and used again.
+
+    M_X followed by RESET reads the ancilla in X and prepares |0> again. This circuit is not in
+    normal form. `normalize` gives its normal form with one more qudit.
+    """
+    ops = [("H", 0), ("CNOT", 0, 1), ("T", 0), ("T", 1)]
+    for _ in range(2):
+        ops += [("H", 2), ("T_INV", 0), ("T_INV", 1), ("CNOT", 2, 0), ("CNOT", 2, 1),
+                ("M_X", 2), ("RESET", 2), ("T", 0), ("T", 1)]
+    ops += [("T_INV", 0), ("T_INV", 1), ("M_X", 0), ("M_X", 1)]
+    return Circuit(d, 3, ops, [{0: 1}, {0: -1, 1: 1}, {2: 1, 3: 1}], name=f"reset_reuse(d={d})")
+
+
+def worked_example(d: int) -> Circuit:
+    """The two-qudit circuit of the worked example of the note (section 10)."""
+    ops = [("H", 0), ("H", 1), ("T", 0), ("T_INV", 0), ("CNOT", 1, 0), ("T", 0), ("M_X", 1),
+           ("T_INV", 0), ("M_X", 0)]
+    return Circuit(d, 2, ops, [{0: 1}, {1: 1}], name=f"worked_example(d={d})")
+
+
 def phase_axis(d: int) -> Circuit:
     """
     A circuit whose axes carry phases b_g != 0.

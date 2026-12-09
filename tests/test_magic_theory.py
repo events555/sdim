@@ -16,9 +16,11 @@ from sdim.tableau.tableau_prime import ExtendedTableau
 
 from . import _magic_circuits as circuits
 from . import _magic_reference as ref
+from . import _magic_sparse as sparse
 from ._magic_reference import Circuit, Pauli
 
 DIMS = (3, 5, 7)
+LARGE_DIMS = (65537, 1000003, 2147483629)
 #            single faults, multi-fault sets, random circuits
 LAW_BUDGET = {3: (None, 80, 6), 5: (130, 40, 3), 7: (45, 14, 1)}
 OPERATOR_BUDGET = {3: (None, 60), 5: (60, 20), 7: (10, 4)}
@@ -471,8 +473,8 @@ def test_s7_determinism_fixed_cases(d):
     assert ref.determinism(ref.analyze(skeleton), 0)[0]
     assert ref.determinism(ref.analyze(circ), 0) == (False, None, "phase")
     assert oracle_marginal(circ, 0).max() < 1 - 1e-6
-    # Clifford-induced randomness: no product of axes completes Z to a stabilizer.
-    circ = Circuit(d, 2, [("H", 0), ("CNOT", 0, 1), ("T", 0), ("M", 0), ("M_X", 1)], [{0: 1}, {1: 1}])
+    # Clifford-induced randomness: no product of axes completes Z_0 or X_1^-1 to a stabilizer.
+    circ = Circuit(d, 3, [("H", 0), ("CNOT", 0, 1), ("T", 2), ("M", 0), ("M_X", 1), ("M", 2)], [{0: 1}, {1: 1}])
     an = ref.analyze(circ)
     for j in (0, 1):
         assert ref.determinism(an, j) == (False, None, "no stabilizer")
@@ -624,43 +626,306 @@ def test_s9_lambda_is_the_only_change_in_the_fault_table():
     assert (ref.lam(3), ref.lam(5), ref.lam(7)) == (2, 1, 1)
 
 
+# ============================================================================== section 5: sparse formulation
+def sparse_analysis(circ):
+    return sparse.analyze(circ.d, circ.n, circ.ops, circ.detectors)
+
+
+def sparse_points(an, faults, reference):
+    """Support of the sparse law as absolute outcomes. Enumerates the span, so small d only."""
+    d, n = an.d, an.n_det
+    offset, basis = sparse.law(an, faults)
+    base = [(reference[j] + offset.get(j, 0)) % d for j in range(n)]
+    rows = [[row.get(j, 0) for j in range(n)] for row in basis]
+    return {tuple(int((a + b) % d) for a, b in zip(base, c)) for c in ref.span_points(rows, d, n)}
+
+
+def sparse_circuits(d):
+    return circuits.accepted_circuits(d) + [circuits.reset_reuse(d), circuits.worked_example(d),
+                                            circuits.compute_uncompute(d, 0), circuits.compute_uncompute(d, 2)]
+
+
+@pytest.mark.parametrize("d", DIMS)
+def test_s5_sparse_law_matches_statevector(d):
+    """
+    The tableau-free formulation (backward propagated detectors and axes, gauge rows at the
+    initialization events, Weyl phases b_g) gives the statevector law, also through a RESET.
+    """
+    n_single, n_multi = {3: (150, 60), 5: (70, 30), 7: (30, 12)}[d]
+    rng = np.random.default_rng(900 + d)
+    for circ in sparse_circuits(d):
+        an = sparse_analysis(circ)
+        assert sparse.accepted(an) == (True, "accepted"), circ.name
+        normal, map_faults = ref.normalize(circ)
+        reference = tuple(sparse.determinism(an, j)[1] for j in range(an.n_det))
+        assert ref.law_support(ref.oracle_law(normal))[0] == {reference}, circ.name
+        for fs in single_faults(circ, rng, n_single) + multi_faults(circ, rng, n_multi):
+            support, flat = ref.law_support(ref.oracle_law(normal, map_faults(fs)))
+            assert flat and support == sparse_points(an, fs, reference), (circ.name, fs)
+            if len(fs) == 1:
+                assert sparse.single_fault_law(an, *fs[0]) == sparse.law(an, fs)
+
+
+@pytest.mark.parametrize("d", DIMS)
+def test_s5_sparse_and_tableau_formulations_agree(d):
+    """
+    The sparse objects equal the ones computed from the stabilizer tableau: the same axes order and
+    signs, the same img, the same commutation verdict, and laws that are equal as sets.
+    """
+    rng = np.random.default_rng(950 + d)
+    for circ in circuits.accepted_circuits(d) + [circuits.prototype(d, commuting=False)]:
+        an, dense = sparse_analysis(circ), ref.analyze(circ)
+        assert an.axis_pos == dense.axis_pos and an.axis_sign == dense.axis_sign
+        assert an.commuting == dense.commuting
+        for g in range(an.N):
+            assert [an.img[g].get(j, 0) for j in range(an.n_det)] == dense.img[g].tolist()
+        if not an.commuting:
+            assert all(ref.sym(dense.axes[g], dense.axes[h]) != 0 for (g, h) in an.clashes)
+            n_clash = sum(ref.sym(dense.axes[g], dense.axes[h]) != 0 for g in range(an.N) for h in range(g + 1, an.N))
+            assert len(an.clashes) == n_clash
+            continue
+        table = ref.unit_fault_table(dense)
+        for (pos, q), ((fx, tx), (fz, tz)) in table.items():
+            (sfx, stx), (sfz, stz) = sparse.unit_rows(an, pos, q)
+            assert [sfx.get(j, 0) for j in range(an.n_det)] == fx.tolist()
+            assert [sfz.get(j, 0) for j in range(an.n_det)] == fz.tolist()
+            later = [g for g in range(an.N) if an.axis_pos[g] >= pos]
+            assert {g: int(tx[g]) for g in later if tx[g]} == stx
+            assert {g: int(tz[g]) for g in later if tz[g]} == stz
+        reference = ref.reference_outcome(dense)
+        assert reference == tuple(sparse.determinism(an, j)[1] for j in range(an.n_det))
+        for fs in multi_faults(circ, rng, 40):
+            assert sparse_points(an, fs, reference) == ref.predicted_points(dense, fs, reference)
+
+
+@pytest.mark.parametrize("d", DIMS)
+def test_s7_sparse_determinism_random_circuits(d):
+    """Conditions (D1) and (D2) and the value formula against the statevector."""
+    seen = {True: 0, False: 0}
+    for seed in range({3: 120, 5: 60, 7: 30}[d]):
+        circ = random_diagonal_circuit(d, seed)
+        an = sparse_analysis(circ)
+        dense = ref.analyze(circ)
+        for j in range(an.n_det):
+            ok, value = sparse.determinism(an, j)
+            marginal = oracle_marginal(circ, j)
+            seen[ok] += 1
+            assert ok == (marginal.max() > 1 - 1e-6), (circ.name, j)
+            assert ok == ref.determinism(dense, j)[0]
+            if ok:
+                assert abs(marginal[value] - 1) < 1e-9, (circ.name, j)
+    assert seen[True] > 20 and seen[False] > 20
+
+
+@pytest.mark.parametrize("d", DIMS)
+def test_s6_sampling_formula(d):
+    """x = F + sum_g (M_g + eta_g (b_g + kappa_g . u)) img_g with uniform u covers exactly the law."""
+    rng = np.random.default_rng(980 + d)
+    circ = circuits.shared_gauge(d)
+    an = sparse_analysis(circ)
+    for fs in multi_faults(circ, rng, 6):
+        support = ref.law_support(ref.oracle_law(circ, fs))[0]
+        events = sorted({k for row in an.kappa for k in row})
+        drawn = set()
+        for values in itertools.product(range(d), repeat=len(events)):
+            u = dict(zip(events, values))
+            x = sparse.sample_shift(an, fs, u.get)
+            drawn.add(tuple(x.get(j, 0) for j in range(an.n_det)))
+        assert drawn == support          # the noiseless outcome of this circuit is 0
+
+
+# ============================================================================== section 9: large d
+def large_circuits(d):
+    return [circuits.prototype(d), circuits.shared_gauge(d), circuits.hidden(d), circuits.phase_axis(d),
+            circuits.reset_reuse(d), circuits.compute_uncompute(d, 2)]
+
+
+def random_fault(circ, rng):
+    sites = circ.fault_sites()
+    pos, q = sites[int(rng.integers(len(sites)))]
+    return (pos, q, int(rng.integers(1, circ.d)), int(rng.integers(circ.d)))
+
+
+@pytest.mark.parametrize("d", LARGE_DIMS)
+def test_s9_large_d_acceptance_and_determinism(d):
+    """
+    The analysis runs in integers mod d at large primes. The accepted circuits stay accepted with
+    the noiseless outcomes they have at d = 5 and 7, and the rejections stay rejections.
+    """
+    for build in (circuits.prototype, circuits.shared_gauge, circuits.hidden, circuits.mid_measure,
+                  circuits.phase_axis, circuits.reset_reuse, circuits.worked_example):
+        an = sparse_analysis(build(d))
+        assert sparse.accepted(an) == (True, "accepted")
+        small = sparse_analysis(build(7))
+        assert [sparse.determinism(an, j)[1] for j in range(an.n_det)] == \
+               [sparse.determinism(small, j)[1] for j in range(small.n_det)]
+    assert sparse.accepted(sparse_analysis(circuits.prototype(d, commuting=False)))[1].endswith("do not commute")
+    assert sparse.accepted(sparse_analysis(Circuit(d, 1, [("H", 0), ("T", 0), ("M_X", 0)], [{0: 1}]))) == \
+        (False, "detector 0 is not deterministic")
+    # H, T, X, T_INV, P, M_X: deterministic with value 0, from b = (0, 1) and c = 1/2.
+    an = sparse_analysis(Circuit(d, 1, [("H", 0), ("T", 0), ("X", 0), ("T_INV", 0), ("P", 0), ("M_X", 0)], [{0: 1}]))
+    assert an.b == [0, 1] and an.c_det == [(d + 1) // 2]
+    assert sparse.determinism(an, 0) == (True, 0)
+
+
+@pytest.mark.parametrize("d", LARGE_DIMS)
+def test_s9_large_d_single_fault_closed_form(d):
+    """
+    Closed forms of single-fault laws at large d, with no statevector.
+
+    On the worked example the law of X^a Z^b before the T_INV gate is known by hand for every odd
+    prime (section 10) and was checked by statevector at d = 3, 5, 7: for a != 0 it is uniform on
+    the line spanned by (1, -1), for a = 0 it is the plain shift (-b, b). On the other circuits the
+    closed form of section 6.2 equals the general composite formula.
+    """
+    rng = np.random.default_rng(d % 1000)
+    an = sparse_analysis(circuits.worked_example(d))
+    for _ in range(20):
+        a, b = int(rng.integers(1, d)), int(rng.integers(d))
+        assert sparse.law(an, [(3, 0, a, b)]) == ({}, [{0: 1, 1: d - 1}])
+        assert sparse.law(an, [(3, 0, 0, b)]) == ({j: v for j, v in ((0, -b % d), (1, b)) if v}, [])
+        assert sparse.law(an, [(5, 0, a, 0)]) == ({}, [])
+    for circ in large_circuits(d):
+        an = sparse_analysis(circ)
+        for _ in range(40):
+            fault = random_fault(circ, rng)
+            assert sparse.single_fault_law(an, *fault) == sparse.law(an, [fault])
+
+
+@pytest.mark.parametrize("d", LARGE_DIMS + DIMS)
+def test_s9_composite_identities(d):
+    """
+    Identities that the composite formula must satisfy, checked by algebra on canonical laws:
+    X^a then X^c at one place is X^(a+c). A fault followed by its inverse is nothing. Z^b then X^a
+    at one place is X^a Z^b. A Z fault commutes with a T gate. A fault before H or CNOT is its
+    conjugate after the gate. A sample of the law reduces to the offset modulo the coin basis.
+    """
+    rng = np.random.default_rng(d % 1000 + 1)
+    for circ in large_circuits(d):
+        an = sparse_analysis(circ)
+        for _ in range(25):
+            pos, q, a, b = random_fault(circ, rng)
+            c = int(rng.integers(1, d))
+            assert sparse.law(an, [(pos, q, a, 0), (pos, q, c, 0)]) == sparse.law(an, [(pos, q, (a + c) % d, 0)])
+            assert sparse.law(an, [(pos, q, a, b), (pos, q, -a % d, -b % d)]) == ({}, [])
+            assert sparse.law(an, [(pos, q, 0, b), (pos, q, a, 0)]) == sparse.law(an, [(pos, q, a, b)])
+            other = random_fault(circ, rng)
+            if pos < len(circ.ops):
+                op = circ.ops[pos]
+                if op[0] in ref.MAGIC and op[1] == q:
+                    assert sparse.law(an, [(pos, q, 0, b), other]) == sparse.law(an, [(pos + 1, q, 0, b), other])
+                if op[0] == "H" and op[1] == q:
+                    assert sparse.law(an, [(pos, q, a, b), other]) == sparse.law(an, [(pos + 1, q, -b % d, a), other])
+                if op[0] == "CNOT" and op[1] == q:
+                    moved = [(pos + 1, q, a, 0), (pos + 1, op[2], a, 0)]
+                    assert sparse.law(an, [(pos, q, a, 0), other]) == sparse.law(an, moved + [other])
+            fs = [(pos, q, a, b), other, random_fault(circ, rng)]
+            offset, basis = sparse.law(an, fs)
+            u = {}
+            x = sparse.sample_shift(an, fs, lambda k: u.setdefault(k, int(rng.integers(d))))
+            for row in basis:
+                piv = min(row)
+                if x.get(piv):
+                    sparse.dict_add(x, row, -x[piv], d)
+            assert x == offset
+
+
+@pytest.mark.parametrize("d", LARGE_DIMS + DIMS)
+def test_s9_zero_exponent_faults_are_plain_clifford_shifts(d):
+    """
+    A fault that rotates no axis has the law of a Clifford circuit: the plain shift f. Its f equals
+    the unit fault response that sdim.dem computes on the T-free circuit, at every dimension.
+    """
+    from sdim import Circuit as SdimCircuit
+    from sdim.dem import compile_unit_responses
+    checked = plain = 0
+    for circ in (circuits.prototype(d), circuits.shared_gauge(d), circuits.reset_reuse(d), circuits.compute_uncompute(d, 2)):
+        an = sparse_analysis(circ)
+        sd = SdimCircuit(circ.n, d)
+        sites = []
+        n_records = sum(op[0] in ("M", "M_X") for op in circ.ops)
+        measured = set()
+        for pos, op in enumerate(circ.ops):
+            live = [q for q in range(circ.n) if q not in measured]
+            sd.add_gate("N1", live, noise_channel="d", prob=0.001)
+            sites += [(pos, q) for q in live]
+            if op[0] in ref.MAGIC:
+                continue
+            if op[0] in ("M", "M_X"):
+                measured.add(op[1])
+            if op[0] == "RESET":
+                measured.discard(op[1])
+            if op[0] == "MUL":
+                sd.add_gate("MUL", op[1], a=op[2])
+            else:
+                sd.add_gate(op[0], *op[1:])
+        for det in circ.detectors:
+            sd.add_gate("DETECTOR", expr=" + ".join(f"{c % d}*rec[{r - n_records}]" for r, c in det.items()))
+        locations = compile_unit_responses(sd).locations
+        assert len(locations) == len(sites)
+        for (pos, q), loc in zip(sites, locations):
+            (fx, tx), (fz, tz) = sparse.unit_rows(an, pos, q)
+            assert [fx, fz] == [dict(r) for r in loc.responses]
+            checked += 1
+            for (f, tau, a, b) in ((fx, tx, 1, 0), (fz, tz, 0, 1)):
+                if not tau:
+                    assert sparse.law(an, [(pos, q, a, b)]) == (f, [])
+                    plain += 1
+    assert checked > 50 and plain > 50
+
+
+def test_s9_large_d_is_as_fast_as_small_d():
+    """The reference formulas do the same number of integer operations at every d."""
+    import time
+    times = {}
+    for d in (5, 2147483629):
+        start = time.perf_counter()
+        circ = circuits.mid_measure(d)
+        an = sparse_analysis(circ)
+        rng = np.random.default_rng(1)
+        for _ in range(200):
+            sparse.law(an, [random_fault(circ, rng), random_fault(circ, rng)])
+        times[d] = time.perf_counter() - start
+    assert times[2147483629] < 5 * times[5] + 0.5
+
+
 # ============================================================================== section 10: worked example
 def test_s10_worked_example():
     """The numbers of the worked example of the note, at d = 3."""
     d = 3
-    circ = Circuit(d, 2, [("H", 0), ("H", 1), ("T", 0), ("T_INV", 0), ("CNOT", 1, 0), ("T", 0), ("M_X", 1),
-                          ("T_INV", 0), ("M_X", 0)], [{0: 1}, {1: 1}], name="worked example")
-    an = ref.analyze(circ)
-    assert [(q.x, q.z, q.phase) for q in an.axes] == [((0, 0), (1, 2), 0), ((0, 0), (1, 2), 0),
-                                                     ((0, 0), (1, 0), 0), ((0, 0), (1, 0), 0)]
-    assert an.axis_sign == [1, -1, 1, -1]
-    assert an.img.tolist() == [[2, 1], [2, 1], [0, 1], [0, 1]]
-    assert an.pivots == [0, 2] and an.kappa.tolist() == [[1, 0], [1, 0], [0, 1], [0, 1]]
-    assert an.b.tolist() == [0, 0, 0, 0] and an.m == 0
-    assert ref.accepted(an) == (True, "accepted")
-    assert ref.reference_outcome(an) == (0, 0)
+    circ = circuits.worked_example(d)
+    an = sparse_analysis(circ)
+    q0, q1 = ("start", 0), ("start", 1)
+    assert an.axis_pos == [2, 3, 5, 7] and an.axis_sign == [1, -1, 1, -1]
+    assert an.img == [{0: 2, 1: 1}, {0: 2, 1: 1}, {1: 1}, {1: 1}]
+    assert an.kappa == [{q0: 2}, {q0: 2}, {q0: 2, q1: 2}, {q0: 2, q1: 2}]
+    assert an.b == [0, 0, 0, 0] and an.zeta == [{}, {}] and an.c_det == [0, 0]
+    assert sparse.accepted(an) == (True, "accepted")
+    assert [sparse.determinism(an, j) for j in (0, 1)] == [(True, 0), (True, 0)]
+    line = {(0, 0), (1, 2), (2, 1)}
     # Fault A: X on qudit 0 between T and T_INV.
     A = (3, 0, 1, 0)
-    fd = ref.fault_data(an, A)
-    assert fd.f.tolist() == [0, 0] and fd.tau.tolist() == [1, 1, 1, 1] and fd.E.tolist() == [0, 1, 2, 1]
-    F, eta, M, _ = ref.composite(an, [A])
-    assert eta.tolist() == [0, 1, 2, 1] and M.tolist() == [0, 2, 1, 2]
-    offset, coins = ref.predicted_law(an, [A])
-    assert offset.tolist() == [1, 2] and coins.tolist() == [[2, 1], [0, 0]]
-    points = {(1, 2), (0, 0), (2, 1)}
-    assert ref.predicted_points(an, [A], (0, 0)) == points
-    assert ref.law_support(ref.oracle_law(circ, [A])) == (points, True)
-    # Fault B: X on qudit 0 after the CNOT. Alone it is a plain shift.
+    assert sparse.fault_rows(an, A) == ({}, {1: 1, 2: 1, 3: 1})
+    F, eta, M = sparse.composite(an, [A])
+    assert (F, eta, M) == ({}, {1: 1, 2: 2, 3: 1}, {1: 2, 2: 1, 3: 2})
+    assert sparse.law(an, [A]) == ({}, [{0: 1, 1: 2}])
+    assert ref.law_support(ref.oracle_law(circ, [A])) == (line, True)
+    # Fault B: X^2 on qudit 0 after the CNOT. Alone it is a plain shift by 0.
     B = (5, 0, 2, 0)
-    fd = ref.fault_data(an, B)
-    assert fd.tau.tolist() == [2, 2, 2, 2] and fd.E.tolist() == [0, 0, 1, 2]
-    assert ref.predicted_law(an, [B])[1].tolist() == [[0, 0], [0, 0]]
-    assert ref.predicted_points(an, [B], (0, 0)) == {(0, 0)}
+    assert sparse.fault_rows(an, B) == ({}, {2: 2, 3: 2})
+    assert sparse.composite(an, [B]) == ({}, {2: 1, 3: 2}, {2: 1, 3: 2})
+    assert sparse.law(an, [B]) == ({}, [])
     assert ref.law_support(ref.oracle_law(circ, [B])) == ({(0, 0)}, True)
-    # A then B.
-    F, eta, M, _ = ref.composite(an, [A, B])
-    assert eta.tolist() == [0, 1, 0, 0] and M.tolist() == [0, 2, 0, 0]
-    offset, coins = ref.predicted_law(an, [A, B])
-    assert offset.tolist() == [1, 2] and coins.tolist() == [[2, 1], [0, 0]]
-    assert ref.law_support(ref.oracle_law(circ, [A, B])) == (points, True)
-    assert np.allclose(ref.model_law(an, [A, B]), ref.oracle_law(circ, [A, B]))
+    # A then B: the exponents on the last two axes cancel.
+    assert sparse.composite(an, [A, B]) == ({}, {1: 1}, {1: 2})
+    assert sparse.law(an, [A, B]) == ({}, [{0: 1, 1: 2}])
+    assert ref.law_support(ref.oracle_law(circ, [A, B])) == (line, True)
+    # The same closed form at d = 5 and 7, by statevector.
+    for dd in (5, 7):
+        c2 = circuits.worked_example(dd)
+        a2 = sparse_analysis(c2)
+        for a in range(1, dd):
+            assert sparse.law(a2, [(3, 0, a, 1)]) == ({}, [{0: 1, 1: dd - 1}])
+            assert ref.law_support(ref.oracle_law(c2, [(3, 0, a, 1)]))[0] == {(t, -t % dd) for t in range(dd)}
+        assert ref.law_support(ref.oracle_law(c2, [(3, 0, 0, 2)]))[0] == {(dd - 2, 2)}
+        assert ref.law_support(ref.oracle_law(c2, [(5, 0, 3, 0)]))[0] == {(0, 0)}
