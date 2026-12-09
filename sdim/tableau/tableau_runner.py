@@ -43,8 +43,8 @@ from .._jit import _kernel
 from .dataclasses import MeasurementResult
 from .tableau_prime import ExtendedTableau
 from .tableau_optimized import (
-    JIT_ENABLED, _canon, _cnot_kernel, _det_measure_kernel, _first_x_kernel, _hadamard_kernel,
-    _mulmod, _multiply_kernel, _pauli_kernel, _phase_kernel,
+    JIT_ENABLED, _addmod, _canon, _det_measure_kernel, _first_x_kernel, _hadamard_kernel,
+    _mulmod, _multiply_kernel, _pauli_kernel, _phase_kernel, _submod,
 )
 
 # Operation codes of the compiled program.  Gate ids are those of `sdim.gatedata` and
@@ -76,6 +76,11 @@ _ONE_QUDIT = {0: _SKIP, 5: _H, 6: _H_INV, 7: _P, 8: _P_INV, 14: _MEASURE, 15: _M
 _TWO_QUDIT = {9: _CNOT, 10: _CNOT_INV, 11: _CZ, 12: _CZ_INV, 13: _SWAP, 18: _NOISE}
 _PAULI_POWERS = {1: (1, 0), 2: (-1, 0), 3: (0, 1), 4: (0, -1)}
 _ANNOTATIONS = (19, 20, 21)
+_MEASUREMENTS = (_MEASURE, _MEASURE_X, _RESET)
+# The gates `compile` takes without a call: one-qudit gates without parameters, and two-qudit gates.
+_FAST_ONE_QUDIT = {0: _SKIP, 5: _H, 6: _H_INV, 7: _P, 8: _P_INV, 14: _MEASURE, 15: _MEASURE_X,
+                   16: _RESET, 17: _NOISE}
+_FAST_TWO_QUDIT = _TWO_QUDIT
 
 
 @_kernel
@@ -111,13 +116,43 @@ def _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, inverse):
 
 @_kernel
 def _cnot_counted(x, z, ph, dx, dz, dph, xcount, c, t, d, order, inverse):
-    """CNOT (or CNOT^-1) with control c and target t.  Only the X row of t changes."""
+    """
+    CNOT (or CNOT^-1) with control c and target t, on a reduced tableau.  Only the X row of t
+    changes zero pattern, and xcount follows it.
+
+    Same arithmetic as `_cnot_kernel`, without its reduction passes, which change nothing on a
+    reduced tableau (the phases do not change at all).
+    """
+    xc = x[c]
     xt = x[t]
-    for i in range(xt.shape[0]):
-        xcount[i] -= _canon(xt[i], d) != 0
-    _cnot_kernel(x, z, ph, dx, dz, dph, c, t, d, order, inverse)
-    for i in range(xt.shape[0]):
-        xcount[i] += xt[i] != 0
+    zc = z[c]
+    zt = z[t]
+    if inverse:
+        for i in range(xt.shape[0]):
+            old = xt[i]
+            new = _submod(old, xc[i], d)    # x_t -= x_c
+            xt[i] = new
+            xcount[i] += (new != 0) - (old != 0)
+            zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (d - 1) z_t
+    else:
+        for i in range(xt.shape[0]):
+            old = xt[i]
+            new = _addmod(old, xc[i], d)    # x_t += x_c
+            xt[i] = new
+            xcount[i] += (new != 0) - (old != 0)
+            zc[i] = _submod(zc[i], zt[i], d)    # z_c += (d - 1) z_t
+    dxc = dx[c]
+    dxt = dx[t]
+    dzc = dz[c]
+    dzt = dz[t]
+    if inverse:
+        for i in range(dxt.shape[0]):
+            dxt[i] = _submod(dxt[i], dxc[i], d)
+            dzc[i] = _addmod(dzc[i], dzt[i], d)
+    else:
+        for i in range(dxt.shape[0]):
+            dxt[i] = _addmod(dxt[i], dxc[i], d)
+            dzc[i] = _submod(dzc[i], dzt[i], d)
 
 
 @_kernel
@@ -302,14 +337,41 @@ class TableauRunner:
             return None
         d = tableau.dimension
         n = tableau.num_qudits
-        count = len(operations)
-        codes = np.empty(count, dtype=np.int64)
-        qs = np.zeros(count, dtype=np.int64)
-        ts = np.zeros(count, dtype=np.int64)
-        args_a = np.zeros(count, dtype=np.int64)
-        args_b = np.zeros(count, dtype=np.int64)
+        codes = []
+        qs = []
+        ts = []
+        args = {}
         measured = {}
+        one_qudit = _FAST_ONE_QUDIT
+        two_qudit = _FAST_TWO_QUDIT
         for i, instruction in enumerate(operations):
+            gate_id = instruction.gate_id
+            qudit_index = instruction.qudit_index
+            target_index = instruction.target_index
+            # The common cases inline: plain int indices in range, as Program.apply_gate passes them.
+            if type(qudit_index) is int and 0 <= qudit_index < n:
+                if target_index is None:
+                    code = one_qudit.get(gate_id)
+                    if code is not None:
+                        codes.append(code)
+                        qs.append(qudit_index)
+                        ts.append(0)
+                        if code in _MEASUREMENTS:
+                            measured[i] = qudit_index
+                        continue
+                elif (type(target_index) is int and 0 <= target_index < n
+                        and qudit_index != target_index):
+                    code = two_qudit.get(gate_id)
+                    if code is not None:
+                        codes.append(code)
+                        qs.append(qudit_index)
+                        ts.append(target_index)
+                        continue
+            elif qudit_index is None and target_index is None and gate_id in _ANNOTATIONS:
+                codes.append(_SKIP)
+                qs.append(0)
+                ts.append(0)
+                continue
             try:
                 compiled = _compile_operation(instruction, d, n, qudit_positions)
             except Exception:
@@ -318,13 +380,21 @@ class TableauRunner:
             if compiled is None:
                 return None
             code, q, t, a, b, measured_index = compiled
-            codes[i] = code
-            qs[i] = q
-            ts[i] = t
-            args_a[i] = a
-            args_b[i] = b
+            codes.append(code)
+            qs.append(q)
+            ts.append(t)
+            if a or b:
+                args[i] = (a, b)
             if measured_index is not None:
                 measured[i] = measured_index
+        codes = np.array(codes, dtype=np.int64)
+        qs = np.array(qs, dtype=np.int64)
+        ts = np.array(ts, dtype=np.int64)
+        args_a = np.zeros(len(codes), dtype=np.int64)
+        args_b = np.zeros(len(codes), dtype=np.int64)
+        for i, (a, b) in args.items():
+            args_a[i] = a
+            args_b[i] = b
         return cls(list(operations), codes, qs, ts, args_a, args_b, measured, d, n)
 
     def run(self, tableau, apply_gate, noise_on):
@@ -455,7 +525,7 @@ def _compile_operation(instruction, d: int, n: int, qudit_positions):
         if a is None:
             return None
         b = pow(a, -1, d)
-    elif code in (_MEASURE, _MEASURE_X, _RESET):
+    elif code in _MEASUREMENTS:
         measured_index = qudit_index
     return code, q, t, a, b, measured_index
 
