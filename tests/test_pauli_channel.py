@@ -563,6 +563,48 @@ def test_reads_hand_written_pauli_probs(tmp_path):
     ]
 
 
+def test_read_parses_each_text_once_and_the_gates_share_it(tmp_path, monkeypatch):
+    """Many gates with the same pauli_probs text cost one parse, and they share one stored dict."""
+    import sdim.circuit_io as circuit_io
+    calls = {"parse": 0, "canonical": 0}
+    parse, canonical = circuit_io._parse_pauli_probs, circuit_io._canonical_pauli_probs
+
+    def counted_parse(text):
+        calls["parse"] += 1
+        return parse(text)
+
+    def counted_canonical(*args):
+        calls["canonical"] += 1
+        return canonical(*args)
+
+    monkeypatch.setattr(circuit_io, "_parse_pauli_probs", counted_parse)
+    monkeypatch.setattr(circuit_io, "_canonical_pauli_probs", counted_canonical)
+    d = 2147483629
+    n1 = f'pauli_probs="Z:0.01 X:0.001 X{d - 1}Z5:0.0005"'
+    n2 = 'pauli_probs="I,Z3:0.0001 Z,Z:0.002"'
+    gates = 3000
+    lines = ["#", f"d {d}"]
+    for i in range(gates):
+        lines.append(f"N1 {i % 40} {n1}" if i % 3 else f"NOISE2 {i % 40} {40 + i % 7} {n2}")
+    # The empty text is valid on both gates: one parse, then one check for each gate.
+    lines += ['N1 0 pauli_probs=""', 'N2 0 1 pauli_probs=""', 'N1 1 pauli_probs=""']
+    path = tmp_path / "many.chp"
+    path.write_text("\n".join(lines) + "\n")
+    c = read_circuit(str(path))
+    assert len(c.operations) == gates + 3
+    tables = {}
+    for op in c.operations[:gates]:
+        tables.setdefault(op.name, set()).add(id(op.params["pauli_probs"]))
+    assert {name: len(ids) for name, ids in tables.items()} == {"N1": 1, "N2": 1}
+    assert c.operations[1].params["pauli_probs"] == {(0, 1): 0.01, (1, 0): 0.001, (d - 1, 5): 0.0005}
+    assert [op.params["pauli_probs"] for op in c.operations[gates:]] == [{}, {}, {}]
+    assert c.operations[gates].params["pauli_probs"] is c.operations[gates + 2].params["pauli_probs"]
+    assert calls == {"parse": 3, "canonical": 4}
+    # Written again, the shared tables give the same lines.
+    _, text = _write(c, tmp_path, "many_again.chp")
+    assert text.splitlines()[3:5] == [f"NOISE2 0 40 {n2}", f"N1 1 {n1}"]
+
+
 @pytest.mark.parametrize("line,message", [
     ('N1 0 pauli_probs="X"', "entry 'X' is not word:probability"),
     ('N1 0 pauli_probs="X:"', "entry 'X:' is not word:probability"),
