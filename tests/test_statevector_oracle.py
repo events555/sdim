@@ -377,6 +377,22 @@ def test_oracle_refuses_what_it_cannot_do():
         record_law(c, [Fault(0, 0, 1, 0)])
 
 
+@pytest.mark.parametrize("d", (65537, 1000003, 2147483629))
+def test_oracle_is_a_small_d_tool(d):
+    """At large d the oracle refuses by name at once, before it allocates anything of size d."""
+    small_d = r"^the statevector oracle is a small-d test tool: "
+    c = Circuit(2, d)
+    c.add_gate("T", 0)
+    c.add_gate("M", 0)
+    with pytest.raises(ValueError, match=small_d + f"the state of 2 qudits at d = {d}"):
+        record_law(c)
+    for name in ("H", "T", "CNOT"):
+        with pytest.raises(ValueError, match=small_d + f"the {name} matrix at d = {d}"):
+            gate_matrix(name, d)
+    with pytest.raises(ValueError, match=small_d):
+        detector_law(c)
+
+
 # --------------------------------------------------------------------------
 # flat_on_coset
 
