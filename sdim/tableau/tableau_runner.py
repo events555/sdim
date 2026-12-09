@@ -445,6 +445,7 @@ class TableauRunner:
         dx, dz, dph = tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector
         xcount = np.zeros(self.num_qudits, dtype=np.int64)
         _count_x_kernel(x, xcount)
+        self._last_xcount = xcount  # for the tests: the counts of the last shot
         out = np.empty((max(self._num_measurements, 1), 2), dtype=np.int64)
         program = self._program
         noise_on = bool(noise_on)

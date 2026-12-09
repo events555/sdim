@@ -182,3 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the documentation workflow
 
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
+
+## [Unreleased]
+
+### Changed
+- Run the tableau shots of `Program.simulate` (the reference shot of the Pauli frame sampler, `shots=1`, and `force_tableau=True`) in one compiled loop over the gates for prime d. It gives the same measurement record, value for value, the same final tableau, and the same draws from `random` and `np.random` for a fixed seed as the gate-by-gate loop. On the distance 21 surface code memory circuit (1261 qudits, 150468 operations, d = 3) the reference shot takes 0.24 s instead of 5.4 s. The gate-by-gate loop reduced the whole tableau every 64 gates, which cost about gates times qudits squared; the compiled loop costs about gates times qudits, and its time does not depend on d. Composite d, `verbose`, `show_gate`, `record_tableau` and circuits below about 64 operations (512 with noise on) keep the gate-by-gate loop
