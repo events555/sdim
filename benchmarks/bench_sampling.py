@@ -1,79 +1,191 @@
 """
-Speed of sdim's samplers and shepherd's decoders on surface-code memory circuits.
+Time and memory of sdim's DEM build, samplers and simulators, and of shepherd's decoders, on
+surface-code memory circuits, as the code distance and the qudit dimension grow.
 
-For each (q, L) pair the script builds the circuit
+For a dimension q and a code size L the circuit is
 
     NoiseModel.circuit_level(q, 0.003, two_qudit="N2").apply(
         LogicalErrorRate(q, rounds="d").build(surface_code(L, q)))
 
-and prints one table, with a column per pair and a row per measurement. The
-rows are the functions registered with `@row`, in the order they are defined.
+The script runs two sweeps of (q, L) points by default:
+
+    distance   q = 3, L = 5, 7, 11, 15, 21, 31
+    dimension  L = 5, q = 3, 5, 17, 257, 65537, 1000003, 2147483629
+
+For each sweep it prints a table of values with the fitted exponent of each row, a table of peak
+memory and a table of shot counts. Each point runs in a new Python process that caps its address
+space, and each row of a point is a stage with a time limit. A stage that times out, runs out of
+memory or raises prints that in its cell, and the sweep goes on.
+
+The rows are the functions registered with `@row`, in the order they are defined.
 benchmarks/README.md says what each row measures and how to add one.
 
 Run it from the repository root, with sdim and shepherd installed:
 
     python benchmarks/bench_sampling.py
     python benchmarks/bench_sampling.py --quick
-    python benchmarks/bench_sampling.py --pairs 3,7 --threads 1 --rows dem_sampler
+    python benchmarks/bench_sampling.py --sweeps distance --distances 5 7 11 --rows dem_sampler frame
 
-sdim, shepherd and numba are imported inside functions. numba reads
-NUMBA_NUM_THREADS once, when it is imported, so `--threads` sets that variable
-before anything imports numba.
+The parent process never imports sdim, shepherd or numba. Each point's process reads
+NUMBA_NUM_THREADS when it imports numba, and `--threads` sets that variable for it.
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
+import gc
+import json
 import math
 import os
 import platform
+import queue
+import signal
 import subprocess
 import sys
+import threading
 import time
 import traceback
-from dataclasses import dataclass, replace
-from functools import cached_property
+from dataclasses import asdict, dataclass, replace
 from typing import Callable
 
 NOISE = 0.003
-DEFAULT_PAIRS = ((3, 7), (3, 11), (5, 11))
+# Canonical names of the gates that add a measurement record to each shot of Program.simulate.
+MEASUREMENT_GATES = frozenset({"M", "M_X", "RESET"})
+# Bytes that Program.simulate keeps per measurement record per frame shot: one MeasurementResult
+# and its list entry, measured at about 125 on CPython 3.13. Sizes the frame simulator's shots.
+FRAME_BYTES_PER_RECORD = 150
+# Prefix of the result lines that a point's process writes to stdout.
+MESSAGE = "@@bench "
+
+
+# ------------------------------------------------------------------ sweeps and settings
+
+@dataclass(frozen=True)
+class Sweep:
+    """
+    A list of (q, L) points measured and printed together.
+
+    Attributes:
+        name (str): Name for `--sweeps`.
+        title (str): Title of the sweep's tables.
+        variable (str): "L" or "q", the variable each row's exponent is fitted
+            against, or "" for no fit.
+        points (tuple of (int, int)): The (q, L) pairs, one column each.
+    """
+    name: str
+    title: str
+    variable: str
+    points: tuple[tuple[int, int], ...]
+
+    def column(self, q: int, L: int) -> str:
+        """The column heading of the point (q, L)."""
+        return {"L": f"L={L}", "q": f"q={q}"}.get(self.variable, f"q={q} L={L}")
+
+
+DISTANCES = (5, 7, 11, 15, 21, 31)
+QUICK_DISTANCES = (5, 7, 11)
+DIMENSIONS = (3, 5, 17, 257, 65537, 1000003, 2147483629)
+
+
+def distance_sweep(q: int, distances: tuple[int, ...]) -> Sweep:
+    """The sweep over the code size L at dimension q."""
+    return Sweep("distance", f"distance sweep, q = {q}, L = {', '.join(map(str, distances))}", "L",
+                 tuple((q, L) for L in distances))
+
+
+def dimension_sweep(L: int, dimensions: tuple[int, ...]) -> Sweep:
+    """The sweep over the dimension q at code size L."""
+    return Sweep("dimension", f"dimension sweep, L = {L}, q = {', '.join(map(str, dimensions))}", "q",
+                 tuple((q, L) for q in dimensions))
+
+
+def _default_memory_limit_gb() -> float:
+    """Half of the machine's physical memory, at most 8 GB, or 8 GB if it cannot be read."""
+    try:
+        physical = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2 ** 30
+    except (AttributeError, ValueError, OSError):
+        return 8.0
+    return round(min(8.0, physical / 2), 1)
 
 
 @dataclass(frozen=True)
 class Settings:
     """
-    Shot counts and repeats of one run.
+    How each stage is measured.
 
     Attributes:
-        sampler_shots (int): Shots per timed call of the DEM sampler.
-        frame_shots (int): Frame shots of the larger timed call of the frame
-            simulator. The smaller call has a fifth of them.
-        decoder_shots (int): Shots each decoder decodes per timed call.
-        repeats (int): Timed calls per measurement. A row reports the fastest.
+        target (float): Seconds that one timed call should take. Rows that
+            measure a cost per shot grow their shot count until a call takes
+            this long, or until the shot count reaches its cap.
+        repeats (int): Most timed calls per value. The value is the fastest.
+            Calls stop early once they have taken repeats * target seconds
+            in all, after at least two, so a slow call runs twice.
+        max_shots (int): Cap on the shots of one timed call.
+        budget_mb (float): Cap on the output of one timed call, in MB. A
+            row turns it into a shot cap from the bytes it keeps per shot.
+        time_limit (float): Seconds a stage may take before it is stopped.
+        memory_limit_gb (float): Address-space cap (RLIMIT_AS) of each
+            point's process, in GB. 0 sets no cap.
     """
-    sampler_shots: int
-    frame_shots: int
-    decoder_shots: int
+    target: float
     repeats: int
+    max_shots: int
+    budget_mb: float
+    time_limit: float
+    memory_limit_gb: float
 
 
-FULL = Settings(sampler_shots=200_000, frame_shots=5_000, decoder_shots=1_000, repeats=3)
-QUICK = Settings(sampler_shots=20_000, frame_shots=1_000, decoder_shots=200, repeats=1)
+FULL = Settings(target=0.5, repeats=3, max_shots=100_000, budget_mb=256, time_limit=60,
+                memory_limit_gb=_default_memory_limit_gb())
+QUICK = replace(FULL, target=0.05, budget_mb=64, time_limit=5)
 
+
+# ------------------------------------------------------------------ measuring
 
 class Skip(Exception):
-    """
-    Raised by a row that cannot be measured in this run.
+    """Raised by a row that has nothing to measure in this run. The cell shows n/a and the message."""
 
-    The table shows n/a in that cell and prints the message under the table.
-    The run still exits with status 0.
+
+class Blocked(Exception):
     """
+    Raised by a row that needs a value whose stage failed earlier in the same point.
+
+    Args:
+        name (str): The value that failed, such as "circuit construction".
+        reason (str): How it failed, such as "timeout after 60 s".
+    """
+
+    def __init__(self, name: str, reason: str):
+        super().__init__(f"needs {name}, which failed in an earlier stage ({reason})")
+        self.name = name
+        self.reason = reason
+
+
+class StageTimeout(BaseException):
+    """
+    Raised by the alarm at the end of a stage's time limit.
+
+    It derives from BaseException, so `except Exception` in the measured
+    code does not catch it.
+    """
+
+
+@dataclass(frozen=True)
+class Measured:
+    """
+    A row's value, and the shots of each timed call when the row has shots.
+
+    Attributes:
+        value (float): The value, in the row's unit.
+        shots (int or None): Shots per timed call.
+    """
+    value: float
+    shots: int | None = None
 
 
 def build_circuit(q: int, L: int):
     """
-    The benchmark circuit for dimension q and surface-code size L.
+    The benchmark circuit for dimension q and code size L.
 
     Args:
         q (int): Qudit dimension.
@@ -89,98 +201,229 @@ def build_circuit(q: int, L: int):
     return NoiseModel.circuit_level(q, NOISE, two_qudit="N2").apply(noiseless)
 
 
-def best_time(call: Callable[[], object], repeats: int) -> float:
+def elapsed(call: Callable, *args) -> float:
     """
-    The shortest wall time of `repeats` calls of `call`, in seconds.
+    Seconds that call(*args) takes.
+
+    A garbage collection runs first, outside the timing, so a collection
+    that the previous call left due does not land in this one. `run_stage`
+    freezes the objects that exist when a stage starts, so this collection
+    and those during the call scan only the objects the stage creates.
+    """
+    gc.collect()
+    start = time.perf_counter()
+    call(*args)
+    return time.perf_counter() - start
+
+
+def best_time(call: Callable[[], object], settings: Settings) -> float:
+    """
+    The fastest of up to `settings.repeats` timed calls of `call`, in seconds.
+
+    The calls stop early once they have taken repeats * target seconds in
+    all, after at least two calls when repeats allows two. So a call much
+    slower than the target runs twice, and one slow outlier does not decide
+    the value.
 
     Args:
-        call (callable): Function of no arguments to time.
-        repeats (int): Number of calls, at least 1.
+        call (callable): Function of no arguments.
+        settings (Settings): The run's settings.
 
     Returns:
-        float: Seconds taken by the fastest call.
+        float: Seconds of the fastest call.
     """
-    best = math.inf
-    for _ in range(repeats):
-        start = time.perf_counter()
-        call()
-        best = min(best, time.perf_counter() - start)
+    best, spent = math.inf, 0.0
+    for calls in range(1, settings.repeats + 1):
+        t = elapsed(call)
+        best, spent = min(best, t), spent + t
+        if calls >= 2 and spent >= settings.repeats * settings.target:
+            break
     return best
+
+
+def shots_in_budget(settings: Settings, bytes_per_shot: float) -> int:
+    """
+    The most shots whose output fits `settings.budget_mb`.
+
+    Args:
+        settings (Settings): The run's settings.
+        bytes_per_shot (float): Output bytes that one shot keeps.
+
+    Returns:
+        int: A shot count between 1 and `settings.max_shots`.
+    """
+    fit = int(settings.budget_mb * 2 ** 20 // max(1.0, bytes_per_shot))
+    return max(1, min(settings.max_shots, fit))
+
+
+def _grow(shots: int, seconds: float, target: float, cap: int) -> int:
+    """The next shot count after `shots` shots took `seconds`: aimed 10% past the target, 2x to 16x larger."""
+    want = 16 * shots if seconds <= 0 else math.ceil(1.1 * shots * target / seconds)
+    return min(cap, max(2 * shots, min(16 * shots, want)))
+
+
+def time_per_shot(run: Callable[[int], object], cap: int, settings: Settings) -> Measured:
+    """
+    Microseconds per shot of `run(shots)`, at a shot count whose call takes about the target time.
+
+    The first call, with min(8, cap) shots, is a warm-up that compiles or
+    loads numba kernels. The shot count then grows until a call takes
+    `settings.target` seconds or the count reaches `cap`. The last of these
+    calls has the final count and is discarded as the full-size warm-up.
+    The value comes from `best_time` at that count.
+
+    Args:
+        run (callable): Takes a shot count and runs that many shots.
+        cap (int): Most shots per call.
+        settings (Settings): The run's settings.
+
+    Returns:
+        Measured: Microseconds per shot, and the shots of each timed call.
+    """
+    shots = min(8, cap)
+    run(shots)
+    seconds = elapsed(run, shots)
+    while shots < cap and seconds < settings.target:
+        shots = _grow(shots, seconds, settings.target, cap)
+        seconds = elapsed(run, shots)
+    return Measured(best_time(lambda: run(shots), settings) / shots * 1e6, shots)
+
+
+def describe(error: BaseException, settings: Settings) -> str:
+    """A one-line description of a stage's exception, for the notes under the tables."""
+    if isinstance(error, StageTimeout):
+        return f"timeout after {settings.time_limit:g} s"
+    if isinstance(error, (Skip, Blocked)):
+        return str(error)
+    text = str(error).strip().splitlines()
+    text = f"{type(error).__name__}: {text[0]}" if text else type(error).__name__
+    return text if len(text) <= 200 else text[:197] + "..."
+
+
+def status_of(error: BaseException) -> str:
+    """The cell text of a stage that raised `error`."""
+    if isinstance(error, StageTimeout):
+        return "timeout"
+    if isinstance(error, Skip):
+        return "n/a"
+    if isinstance(error, Blocked):
+        return "blocked"
+    if isinstance(error, MemoryError):
+        return "MemoryError"
+    if isinstance(error, (ValueError, NotImplementedError)):
+        return "refused"
+    return "error"
 
 
 class Case:
     """
-    One (q, L) pair of a run.
+    One (q, L) point, inside the process that measures it.
 
     Rows read the circuit and the values they share from here. Each value is
-    built the first time a row asks for it and kept for the other rows of the
-    same pair.
+    built the first time a row asks for it and kept for the later rows. A
+    value whose build failed stays failed: later rows that ask for it raise
+    `Blocked` at once.
 
     Attributes:
         q (int): Qudit dimension.
-        L (int): Surface-code size.
-        settings (Settings): Shot counts and repeats.
+        L (int): Code size.
+        settings (Settings): The run's settings.
     """
 
     def __init__(self, q: int, L: int, settings: Settings):
         self.q = q
         self.L = L
         self.settings = settings
+        self._values: dict[str, object] = {}
+        self._failures: dict[str, tuple[str, str]] = {}
 
-    @cached_property
+    def shared(self, name: str, build: Callable[[], object]):
+        """
+        The value called `name`, from `build()` on the first call.
+
+        Args:
+            name (str): Name of the value, used in the messages of the rows
+                that it blocks.
+            build (callable): Function of no arguments that builds the value.
+
+        Returns:
+            The value.
+
+        Raises:
+            Blocked: If building the value failed in an earlier call, or failed
+                because a value it needs failed.
+        """
+        if name in self._failures:
+            raise Blocked(*self._failures[name])
+        if name not in self._values:
+            try:
+                self._values[name] = build()
+            except Blocked as e:
+                self._failures[name] = (e.name, e.reason)
+                raise
+            except BaseException as e:
+                self._failures[name] = (name, describe(e, self.settings))
+                raise
+        return self._values[name]
+
+    def check(self, name: str) -> None:
+        """
+        Raises `Blocked` if the value `name` failed earlier. Does not build it.
+
+        A row that would repeat a failed step, such as a decoder that calls
+        `dem.to_lines()` after the to_lines row failed, calls this first.
+        """
+        if name in self._failures:
+            raise Blocked(*self._failures[name])
+
+    def _timed(self, name: str, build: Callable[[], object]) -> tuple[object, float]:
+        def timed_build():
+            start = time.perf_counter()
+            value = build()
+            return value, time.perf_counter() - start
+        return self.shared(name, timed_build)
+
+    @property
     def circuit(self):
         """The benchmark circuit, from `build_circuit`."""
-        return build_circuit(self.q, self.L)
+        return self._timed("circuit construction", lambda: build_circuit(self.q, self.L))[0]
 
-    @cached_property
+    @property
+    def circuit_seconds(self) -> float:
+        """Seconds that building the circuit took."""
+        return self._timed("circuit construction", lambda: build_circuit(self.q, self.L))[1]
+
+    @property
+    def small_circuit(self):
+        """The L = 3 circuit at the same q, for warm-up calls that load the same numba kernels cheaply."""
+        return self.shared("L = 3 circuit", lambda: build_circuit(self.q, 3))
+
+    @property
     def dem(self):
         """The circuit's `DetectorErrorModel`."""
+        return self._timed("DEM build", self._build_dem)[0]
+
+    @property
+    def dem_seconds(self) -> float:
+        """Seconds of the first `DetectorErrorModel.from_circuit` call of this process."""
+        return self._timed("DEM build", self._build_dem)[1]
+
+    def _build_dem(self):
         from sdim.dem import DetectorErrorModel
         return DetectorErrorModel.from_circuit(self.circuit)
 
-    @cached_property
+    @property
+    def records_per_shot(self) -> int:
+        """Measurement records per shot: the circuit's M, M_X and RESET gates."""
+        return sum(1 for op in self.circuit.operations if op.name in MEASUREMENT_GATES)
+
+    @property
     def decoder_detectors(self):
-        """`settings.decoder_shots` rows of detector values from the DEM, drawn with seed 1."""
-        detectors, _ = self.dem.sample(self.settings.decoder_shots, seed=1)
-        return detectors
-
-    @cached_property
-    def frame_cost(self) -> tuple[float, float]:
-        """
-        Marginal and fixed cost of `Program.simulate(raw_detector_output=True)`.
-
-        The simulator is timed at two frame-shot counts, n and n / 5, where n
-        is `settings.frame_shots`. Each call builds the `Program` and runs
-        `simulate(shots + 1)`, since the first shot is the reference shot and
-        has no frame output. The marginal cost is the time difference over the
-        shot difference, and the fixed cost is what remains of the smaller
-        call. Both calls have the same fixed cost, building the `Program` and
-        running the reference shot, so it cancels in the difference.
-
-        Returns:
-            tuple[float, float]: Seconds per frame shot, and seconds per call
-                that do not depend on the shot count.
-
-        Raises:
-            Skip: If the shot counts are too small to tell the two costs apart.
-        """
-        from sdim import Program
-
-        def run(shots: int) -> None:
-            Program(self.circuit).simulate(shots=shots + 1, raw_detector_output=True)
-
-        large = self.settings.frame_shots
-        small = max(1, large // 5)
-        if large <= small:
-            raise Skip(f"--frame-shots {large} is too small, it needs at least 2 shots")
-        run(min(small, 100))  # warm-up, which compiles or loads the numba kernels
-        t_small = best_time(lambda: run(small), self.settings.repeats)
-        t_large = best_time(lambda: run(large), self.settings.repeats)
-        per_shot = (t_large - t_small) / (large - small)
-        if per_shot <= 0:
-            raise Skip(f"{large} frame shots took no longer than {small}, so the marginal cost is below "
-                       f"the timing noise. Use a larger --frame-shots")
-        return per_shot, t_small - small * per_shot
+        """Detector samples for the decoder rows: as many as the budget allows, drawn from the DEM with seed 1."""
+        def draw():
+            shots = shots_in_budget(self.settings, 8 * self.dem.num_detectors)
+            return self.dem.sample(shots, seed=1)[0]
+        return self.shared("decoder samples", draw)
 
 
 # ------------------------------------------------------------------ rows
@@ -188,22 +431,22 @@ class Case:
 @dataclass(frozen=True)
 class Row:
     """
-    One row of the table.
+    One row of the tables.
 
     Attributes:
         key (str): Short name, for `--rows`.
-        label (str): Text in the table's first column.
-        unit (str): Unit of the values. `format_value` formats "count",
-            "s" and "shots/s" for reading and prints any other unit as a
-            number with four significant digits.
-        measure (callable): Takes a `Case` and returns the cell's value as a
-            number. It raises `Skip` when the value cannot be measured in
-            this run.
+        label (str): Text in the tables' first column.
+        unit (str): Unit of the values. `format_value` formats "count", "s"
+            and "us/shot" for reading and prints any other unit as a number
+            with four significant digits.
+        measure (callable): Takes a `Case` and returns the value as a number
+            or a `Measured`. It raises `Skip` when there is nothing to
+            measure in this run.
     """
     key: str
     label: str
     unit: str
-    measure: Callable[[Case], float]
+    measure: Callable[[Case], "float | Measured"]
 
 
 ROWS: list[Row] = []
@@ -215,7 +458,7 @@ def row(key: str, label: str, unit: str):
 
     Args:
         key (str): Short name for `--rows`, unique among the rows.
-        label (str): Text in the table's first column.
+        label (str): Text in the tables' first column.
         unit (str): Unit of the values (see `Row`).
 
     Returns:
@@ -224,12 +467,29 @@ def row(key: str, label: str, unit: str):
     Raises:
         ValueError: If a row with the same key exists.
     """
-    def register(measure: Callable[[Case], float]) -> Callable[[Case], float]:
+    def register(measure: Callable[[Case], "float | Measured"]):
         if any(r.key == key for r in ROWS):
             raise ValueError(f"a row with key {key!r} is already registered")
         ROWS.append(Row(key, label, unit, measure))
         return measure
     return register
+
+
+@row("circuit", "circuit construction (shepherd)", "s")
+def circuit(case: Case) -> float:
+    return case.circuit_seconds
+
+
+@row("operations", "circuit operations", "count")
+def operations(case: Case) -> float:
+    return len(case.circuit.operations)
+
+
+@row("dem_build_first", "DEM build, first call in the process", "s")
+def dem_build_first(case: Case) -> float:
+    # Each point runs in a new process, so this includes loading sdim's numba kernels from numba's
+    # cache, or compiling them when the cache is empty.
+    return case.dem_seconds
 
 
 @row("detectors", "detectors", "count")
@@ -242,84 +502,329 @@ def mechanisms(case: Case) -> float:
     return len(case.dem.mechanisms)
 
 
-@row("dem_build_first", "DEM build, first call in a new process", "s")
-def dem_build_first(case: Case) -> float:
-    # A new Python process builds the circuit and times its first DetectorErrorModel.from_circuit.
-    # The time includes loading the numba kernels from numba's cache, or compiling them when the
-    # cache is empty. The child uses the same thread count as this process.
-    from sdim.dem import _thread_count
-    env = dict(os.environ, NUMBA_NUM_THREADS=str(_thread_count()))
-    child = subprocess.run([sys.executable, os.path.abspath(__file__), "--first-build", f"{case.q},{case.L}"],
-                           capture_output=True, text=True, env=env)
-    if child.returncode != 0:
-        raise RuntimeError(f"the child process failed with status {child.returncode}:\n{child.stderr.strip()}")
-    return float(child.stdout.split()[-1])
-
-
 @row("dem_build_warm", "DEM build, warm", "s")
 def dem_build_warm(case: Case) -> float:
     from sdim.dem import DetectorErrorModel
-    DetectorErrorModel.from_circuit(case.circuit)  # warm-up
-    return best_time(lambda: DetectorErrorModel.from_circuit(case.circuit), case.settings.repeats)
+    case.dem  # the first build is the warm-up
+    return best_time(lambda: DetectorErrorModel.from_circuit(case.circuit), case.settings)
 
 
-@row("dem_sampler", "DEM sampler (compile_sampler, int64)", "shots/s")
-def dem_sampler(case: Case) -> float:
+@row("dem_sampler", "DEM sampler, compile_sampler (int64)", "us/shot")
+def dem_sampler(case: Case) -> Measured:
     sampler = case.dem.compile_sampler(seed=1)
-    sampler.sample(1024)  # warm-up
-    shots = case.settings.sampler_shots
-    return shots / best_time(lambda: sampler.sample(shots), case.settings.repeats)
+    width = case.dem.num_detectors + case.dem.num_observables
+    return time_per_shot(sampler.sample, shots_in_budget(case.settings, 8 * width), case.settings)
 
 
-@row("frame", "frame simulator, marginal (simulate)", "shots/s")
-def frame(case: Case) -> float:
-    per_shot, _ = case.frame_cost
-    return 1 / per_shot
+@row("tableau_shot", "tableau shot, simulate(shots=1)", "s")
+def tableau_shot(case: Case) -> float:
+    from sdim import Program
+    Program(case.small_circuit).simulate(shots=1)  # warm-up
+    return case.shared("tableau shot",
+                       lambda: best_time(lambda: Program(case.circuit).simulate(shots=1), case.settings))
 
 
-@row("frame_fixed", "frame simulator, fixed cost per call", "s")
-def frame_fixed(case: Case) -> float:
-    _, fixed = case.frame_cost
-    if fixed < 0:
-        raise Skip("the fixed cost of the frame simulator is below the timing noise. Use a larger --frame-shots")
-    return fixed
+@row("frame", "frame simulator, simulate(shots), marginal", "us/shot")
+def frame(case: Case) -> Measured:
+    # Program.simulate(shots=n + 1) runs one tableau reference shot and n frame shots. The marginal
+    # cost of a frame shot is the time difference of two calls over their shot difference. The shot
+    # count grows until the frame shots of a call take the target time and as long as the fixed cost
+    # of a call, whose jitter would otherwise swamp the difference, or until the budget caps it. Then
+    # calls with n / 5 and n frame shots are timed. Each call builds the Program, so its fixed cost
+    # cancels in the difference.
+    from sdim import Program
+    case.check("tableau shot")
+    settings = case.settings
+
+    def run(shots: int) -> None:
+        Program(case.circuit).simulate(shots=shots + 1, raw_detector_output=True)
+
+    cap = shots_in_budget(settings, FRAME_BYTES_PER_RECORD * case.records_per_shot)
+    if cap < 2:
+        raise Skip(f"one frame shot keeps more than the --budget of {settings.budget_mb:g} MB")
+    Program(case.small_circuit).simulate(shots=9, raw_detector_output=True)  # warm-up
+    one = elapsed(run, 1)
+    shots = min(8, cap)
+    seconds = elapsed(run, shots)
+    aim = max(settings.target, one)
+    while shots < cap and seconds - one < aim:
+        shots = _grow(shots, seconds - one, aim, cap)
+        seconds = elapsed(run, shots)
+    small = max(1, shots // 5)
+    if shots <= small:
+        raise Skip("too few frame shots fit the budget to separate the marginal cost from the fixed cost")
+    t_small = best_time(lambda: run(small), settings)
+    t_large = best_time(lambda: run(shots), settings)
+    per_shot = (t_large - t_small) / (shots - small)
+    if per_shot <= 0:
+        raise Skip(f"{shots} frame shots took no longer than {small}, so the marginal cost is below the "
+                   f"timing noise. Raise --budget or --target")
+    return Measured(per_shot * 1e6, shots)
 
 
-def decoder_rate(case: Case, decoder) -> float:
+@row("to_lines", "dem.to_lines()", "s")
+def to_lines(case: Case) -> float:
+    return case.shared("dem.to_lines()", lambda: elapsed(case.dem.to_lines))
+
+
+def decoder_cost(case: Case, decoder) -> Measured:
     """
-    Shots per second that `decoder` decodes on the case's detector samples.
+    Microseconds per shot that `decoder` takes on the point's detector samples.
 
-    The decoder is compiled for the case's DEM outside the timing, and
-    decodes the first 100 shots once before the timed calls.
+    The decoder is compiled for the point's DEM outside the timing. Every
+    decoder of shepherd calls `dem.to_lines()` when it compiles, so a failed
+    to_lines row blocks the decoder rows.
 
     Args:
-        case (Case): The (q, L) pair.
+        case (Case): The point.
         decoder (shepherd.decoder.Decoder): The decoder, with its settings.
 
     Returns:
-        float: Shots per second of the fastest timed call.
+        Measured: Microseconds per shot, and the shots of each timed call.
     """
+    case.check("dem.to_lines()")
     compiled = decoder.compile_decoder_for_dem(case.dem)
-    shots = case.decoder_detectors
-    compiled.decode_shots(shots[:100])  # warm-up
-    return len(shots) / best_time(lambda: compiled.decode_shots(shots), case.settings.repeats)
+    samples = case.decoder_detectors
+    return time_per_shot(lambda shots: compiled.decode_shots(samples[:shots]), len(samples), case.settings)
 
 
-@row("union_find", "union-find decoder", "shots/s")
-def union_find(case: Case) -> float:
+@row("union_find", "union-find decoder", "us/shot")
+def union_find(case: Case) -> Measured:
     from shepherd.decoders.union_find import QuditUnionFindDecoder
-    return decoder_rate(case, QuditUnionFindDecoder())
+    return decoder_cost(case, QuditUnionFindDecoder())
 
 
-@row("pymatching", "pymatching decoder", "shots/s")
-def pymatching(case: Case) -> float:
+@row("pymatching", "pymatching decoder", "us/shot")
+def pymatching(case: Case) -> Measured:
+    import importlib.util
     if importlib.util.find_spec("pymatching") is None:
         raise Skip('pymatching is not installed. Install it with: pip install -e "./shepherd[mwpm]"')
     from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder
-    return decoder_rate(case, MatchingDecoder())
+    return decoder_cost(case, MatchingDecoder())
 
 
-# ------------------------------------------------------------------ output
+# ------------------------------------------------------------------ one point, in its own process
+
+def _on_alarm(signum, frame) -> None:
+    raise StageTimeout()
+
+
+def _set_alarm(seconds: float) -> None:
+    if hasattr(signal, "setitimer"):
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+
+
+def reset_peak_rss() -> bool:
+    """
+    Sets the process's peak RSS back to its current RSS. Linux only.
+
+    Returns:
+        bool: Whether the peak was reset. Without it, `peak_rss_mb` returns
+            the peak since the process started.
+    """
+    try:
+        with open("/proc/self/clear_refs", "w") as f:
+            f.write("5")
+        return True
+    except OSError:
+        return False
+
+
+def peak_rss_mb() -> float:
+    """The process's peak RSS in MB, since the last `reset_peak_rss` where that works."""
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+    import resource
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / 2 ** 20 if sys.platform == "darwin" else peak / 1024
+
+
+def run_stage(r: Row, case: Case) -> dict:
+    """
+    Runs one row on one point under the time limit.
+
+    Args:
+        r (Row): The row.
+        case (Case): The point.
+
+    Returns:
+        dict: The cell: "key", "status" ("ok" or the text of a failed cell),
+            "value" and "shots" when ok, "message" otherwise, "seconds" of
+            the stage and "peak_rss_mb" during it.
+    """
+    # Objects from the imports and from earlier stages, such as the circuit and the DEM, move to
+    # the permanent generation. Garbage collections during this stage then scan only the objects
+    # that the stage creates, and elapsed() can collect before each timed call at little cost.
+    gc.collect()
+    gc.freeze()
+    reset_peak_rss()
+    start = time.perf_counter()
+    cell: dict = {"key": r.key}
+    try:
+        try:
+            _set_alarm(case.settings.time_limit)
+            out = r.measure(case)
+        finally:
+            _set_alarm(0)
+        measured = out if isinstance(out, Measured) else Measured(float(out))
+        cell.update(status="ok", value=measured.value, shots=measured.shots)
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:
+        cell.update(status=status_of(e), message=describe(e, case.settings))
+        if cell["status"] == "error":
+            traceback.print_exc()
+    cell["seconds"] = time.perf_counter() - start
+    cell["peak_rss_mb"] = peak_rss_mb()
+    return cell
+
+
+def _emit(obj: dict) -> None:
+    print(MESSAGE + json.dumps(obj), flush=True)
+
+
+def point_main(q: int, L: int, settings: Settings, keys: list[str]) -> int:
+    """
+    Measures the rows `keys` at the point (q, L) and writes one result line per row to stdout.
+
+    This runs in the point's own process. It caps the address space, installs
+    the stage alarm, writes a first line with the versions and the numba
+    thread count, then one line per stage.
+    """
+    capped = False
+    if settings.memory_limit_gb > 0:
+        try:
+            import resource
+            cap = int(settings.memory_limit_gb * 2 ** 30)
+            resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+            capped = True
+        except (ImportError, ValueError, OSError):
+            pass
+    if hasattr(signal, "SIGALRM"):
+        signal.signal(signal.SIGALRM, _on_alarm)
+
+    from importlib.metadata import version
+
+    import numba
+    import numpy
+    from sdim.dem import _thread_count
+    _emit({"hello": {
+        "sdim": version("sdim"), "shepherd": version("shepherd"), "numba": numba.__version__,
+        "numpy": numpy.__version__, "python": platform.python_version(),
+        "platform": f"{platform.system()} {platform.machine()}",
+        # The count that sdim's DEM build and DEM sampler use.
+        "numba_threads": _thread_count(),
+        "memory_capped": capped, "stage_peak": reset_peak_rss(),
+        "time_limit": hasattr(signal, "setitimer"),
+    }})
+    case = Case(q, L, settings)
+    for r in ROWS:
+        if r.key in keys:
+            _emit(run_stage(r, case))
+    return 0
+
+
+# ------------------------------------------------------------------ the parent
+
+def run_point(q: int, L: int, settings: Settings, rows: list[Row], env: dict, label: str) -> tuple[dict, dict]:
+    """
+    Measures one point in a new process and collects its cells.
+
+    The process gets len(rows) times the stage time limit plus 120 s. If it
+    runs past that, it is killed. The stage that was running gets the cell
+    "killed", or "crashed" if the process ended on its own, and the stages
+    after it get "not run".
+
+    Args:
+        q (int): Dimension.
+        L (int): Code size.
+        settings (Settings): The run's settings.
+        rows (list of Row): The rows to measure.
+        env (dict): Environment of the process.
+        label (str): Text that starts the progress lines on stderr.
+
+    Returns:
+        tuple[dict, dict]: The process's first line (versions, thread count),
+            or {} if it wrote none, and the cells by row key.
+    """
+    command = [sys.executable, os.path.abspath(__file__), "--point", f"{q},{L}",
+               "--point-settings", json.dumps(asdict(settings)), "--rows", *[r.key for r in rows]]
+    limit = len(rows) * settings.time_limit + 120
+    deadline = time.monotonic() + limit
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True, env=env)
+    lines: queue.Queue = queue.Queue()
+
+    def read() -> None:
+        for line in process.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    threading.Thread(target=read, daemon=True).start()
+    hello: dict = {}
+    cells: dict[str, dict] = {}
+    killed = False
+    while True:
+        try:
+            line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
+            process.kill()
+            killed = True
+            break
+        if line is None:
+            break
+        if not line.startswith(MESSAGE):
+            sys.stderr.write(line)
+            continue
+        message = json.loads(line[len(MESSAGE):])
+        if "hello" in message:
+            hello = message["hello"]
+            continue
+        cells[message["key"]] = message
+        text = cell_text(message, next(r for r in rows if r.key == message["key"]))
+        print(f"{label} {message['key']}: {text} ({message['seconds']:.1f} s, peak {message['peak_rss_mb']:.0f} MB)",
+              file=sys.stderr, flush=True)
+    process.wait()
+    ended = False
+    for r in rows:
+        if r.key in cells:
+            continue
+        if not ended:
+            ended = True
+            if killed:
+                cells[r.key] = {"key": r.key, "status": "killed",
+                                "message": f"the point's process ran past its {limit:g} s and was killed in this stage"}
+            else:
+                cells[r.key] = {"key": r.key, "status": "crashed",
+                                "message": f"the point's process ended with status {process.returncode} in this stage"}
+        else:
+            cells[r.key] = {"key": r.key, "status": "not run", "message": "an earlier stage ended the process"}
+    return hello, cells
+
+
+def fit_exponent(xs: list[float], ys: list[float]) -> float | None:
+    """
+    The least-squares slope of log(y) against log(x).
+
+    Args:
+        xs (list of float): Positive values of the swept variable.
+        ys (list of float): Positive values of the row.
+
+    Returns:
+        float or None: The exponent k of y ~ x**k, or None with fewer than two distinct x.
+    """
+    points = [(math.log(x), math.log(y)) for x, y in zip(xs, ys) if x > 0 and y > 0]
+    if len({x for x, _ in points}) < 2:
+        return None
+    mx = sum(x for x, _ in points) / len(points)
+    my = sum(y for _, y in points) / len(points)
+    return (sum((x - mx) * (y - my) for x, y in points)
+            / sum((x - mx) ** 2 for x, _ in points))
+
 
 def three_digits(value: float) -> str:
     """`value` with three significant digits, keeping trailing zeros (1.00, 14.0, 231, 0.0152)."""
@@ -331,100 +836,136 @@ def three_digits(value: float) -> str:
 
 def format_value(value: float, unit: str) -> str:
     """
-    A cell of the table.
+    A value as the tables print it.
 
     Args:
-        value (float): The measured value.
-        unit (str): Its unit. "count" prints an integer, "s" three significant
-            digits, and "shots/s" three significant digits with a k or M
-            suffix. Any other unit prints four significant digits.
+        value (float): The value.
+        unit (str): Its unit. "count" prints an integer with thousands
+            separators, "s" and "us/shot" three significant digits, and any
+            other unit four significant digits.
 
     Returns:
         str: The formatted value.
     """
     if unit == "count":
         return f"{int(value):,}"
-    if unit == "s":
+    if unit in ("s", "us/shot"):
         return three_digits(value)
-    if unit == "shots/s":
-        rounded = float(f"{value:.3g}")  # so that 999.6 prints as 1.00k, not 1000
-        for factor, suffix in ((1e6, "M"), (1e3, "k")):
-            if rounded >= factor:
-                return three_digits(rounded / factor) + suffix
-        return three_digits(rounded)
     return f"{value:.4g}"
 
 
-def header_lines(settings: Settings) -> list[str]:
-    """The lines above the table: versions, cores, numba threads, circuit and shot counts."""
-    from importlib.metadata import version
-
-    import numba
-    import numpy
-    from sdim.dem import _thread_count
-
-    cores = os.cpu_count()
-    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else cores
-    cores_text = f"{cores}" if available == cores else f"{cores} ({available} available to this process)"
-    return [
-        "sdim sampling benchmark",
-        f"sdim {version('sdim')}, shepherd {version('shepherd')}, numba {numba.__version__}, "
-        f"numpy {numpy.__version__}, Python {platform.python_version()}, {platform.system()} {platform.machine()}",
-        f"cores {cores_text}, numba threads {_thread_count()}",
-        f'circuit: surface_code(L, q), NoiseModel.circuit_level(q, {NOISE}, two_qudit="N2"), '
-        f'LogicalErrorRate(q, rounds="d")',
-        f"shots: DEM sampler {settings.sampler_shots}, frame simulator {max(1, settings.frame_shots // 5)} and "
-        f"{settings.frame_shots}, decoders {settings.decoder_shots}. Each value is the best of "
-        f"{settings.repeats} timed call{'s' if settings.repeats != 1 else ''}.",
-    ]
+def cell_text(cell: dict, r: Row) -> str:
+    """The text of a cell in the value table: the value, or the status of a stage that did not finish."""
+    return format_value(cell["value"], r.unit) if cell["status"] == "ok" else cell["status"]
 
 
-def table_lines(rows: list[Row], pairs: list[tuple[int, int]], cells: dict[tuple[str, int], str]) -> list[str]:
-    """The table, one line per row, with a column per (q, L) pair. cells[key, i] is the text of pair i."""
-    head = ["row", "unit"] + [f"q={q} L={L}" for q, L in pairs]
-    body = [[r.label, r.unit] + [cells[r.key, i] for i in range(len(pairs))] for r in rows]
+def table_lines(head: list[str], body: list[list[str]], left: int) -> list[str]:
+    """An aligned text table. The first `left` columns are left-aligned, the others right-aligned."""
     widths = [max(len(line[j]) for line in [head] + body) for j in range(len(head))]
 
     def line(cols: list[str]) -> str:
-        text = [cols[0].ljust(widths[0]), cols[1].ljust(widths[1])]
-        text += [col.rjust(w) for col, w in zip(cols[2:], widths[2:])]
-        return "  ".join(text)
+        return "  ".join(c.ljust(w) if j < left else c.rjust(w)
+                         for j, (c, w) in enumerate(zip(cols, widths))).rstrip()
 
     return [line(head), "  ".join("-" * w for w in widths)] + [line(b) for b in body]
 
 
-# ------------------------------------------------------------------ command line
-
-def set_threads(threads: int | None) -> None:
+def sweep_report(sweep: Sweep, rows: list[Row], cells: list[dict[str, dict]]) -> tuple[list[str], dict]:
     """
-    Makes numba, and through it sdim, use `threads` threads.
-
-    Before numba is imported this sets NUMBA_NUM_THREADS, which is what
-    numba reads. After that it calls `numba.set_num_threads`, which accepts
-    at most the count numba started with.
+    The printed tables of one sweep, and its results for `--json`.
 
     Args:
-        threads (int or None): Thread count. None leaves numba's default.
+        sweep (Sweep): The sweep.
+        rows (list of Row): The rows measured.
+        cells (list of dict): For each point, its cells by row key.
 
-    Raises:
-        SystemExit: If numba is already imported with fewer threads.
+    Returns:
+        tuple[list[str], dict]: The lines to print, and the sweep's results.
     """
-    if threads is None:
-        return
-    if "numba" not in sys.modules:
-        os.environ["NUMBA_NUM_THREADS"] = str(threads)
-        return
-    import numba
-    if threads > numba.config.NUMBA_NUM_THREADS:
-        raise SystemExit(f"--threads {threads}: numba was started with {numba.config.NUMBA_NUM_THREADS} threads "
-                         f"and cannot use more")
-    numba.set_num_threads(threads)
+    columns = [sweep.column(q, L) for q, L in sweep.points]
+    position = {"L": 1, "q": 0}.get(sweep.variable)
+    result = {"name": sweep.name, "title": sweep.title, "variable": sweep.variable,
+              "points": [list(p) for p in sweep.points], "rows": {}}
+    values, memory, shots, notes = [], [], [], []
+    for r in rows:
+        row_cells = [c[r.key] for c in cells]
+        exponent = None
+        if position is not None:
+            done = [(p[position], c["value"]) for p, c in zip(sweep.points, row_cells) if c["status"] == "ok"]
+            exponent = fit_exponent([x for x, _ in done], [y for _, y in done])
+            fit = "-" if exponent is None else f"{exponent:.2f}"
+            if exponent is not None and len(done) < len(row_cells):
+                fit += f" ({len(done)}/{len(row_cells)})"
+            values.append([r.label, r.unit] + [cell_text(c, r) for c in row_cells] + [fit])
+        else:
+            values.append([r.label, r.unit] + [cell_text(c, r) for c in row_cells])
+        memory.append([r.label] + [f"{c['peak_rss_mb']:.0f}" if "peak_rss_mb" in c else "-" for c in row_cells])
+        if any(c.get("shots") for c in row_cells):
+            shots.append([r.label] + [f"{c['shots']:,}" if c.get("shots") else "-" for c in row_cells])
+        for column, c in zip(columns, row_cells):
+            if c["status"] != "ok":
+                notes.append(f"{r.label}, {column}: {c['status']}: {c['message']}")
+        result["rows"][r.key] = {"label": r.label, "unit": r.unit, "exponent": exponent, "cells": row_cells}
 
+    fit_head = [f"exponent in {sweep.variable}"] if position is not None else []
+    lines = [f"== {sweep.title}", ""]
+    lines += table_lines(["row", "unit"] + columns + fit_head, values, 2)
+    lines += ["", "peak RSS per stage (MB)", ""]
+    lines += table_lines(["row"] + columns, memory, 1)
+    if shots:
+        lines += ["", "shots per timed call", ""]
+        lines += table_lines(["row"] + columns, shots, 1)
+    if notes:
+        lines += [""] + notes
+    return lines, result
+
+
+def header_lines(hello: dict, settings: Settings) -> list[str]:
+    """The lines above the tables: versions, cores, numba threads, circuit and settings."""
+    cores = os.cpu_count()
+    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else cores
+    cores_text = f"{cores}" if available == cores else f"{cores} ({available} available to this process)"
+    versions = (f"sdim {hello['sdim']}, shepherd {hello['shepherd']}, numba {hello['numba']}, "
+                f"numpy {hello['numpy']}, Python {hello['python']}, {hello['platform']}") if hello else \
+        "versions unknown: no point's process started"
+    memory = (f"address space capped at {settings.memory_limit_gb:g} GB per point"
+              if hello.get("memory_capped") else "no memory cap")
+    peak = ("peak RSS reset at the start of each stage" if hello.get("stage_peak")
+            else "peak RSS since the point's process started")
+    limit = (f"time limit {settings.time_limit:g} s per stage" if hello.get("time_limit", True)
+             else f"no stage time limit on this platform, {settings.time_limit:g} s per stage for the whole point")
+    return [
+        "sdim sampling benchmark",
+        versions,
+        f"cores {cores_text}, numba threads {hello.get('numba_threads', '?')}",
+        f'circuit: surface_code(L, q), NoiseModel.circuit_level(q, {NOISE}, two_qudit="N2"), '
+        f'LogicalErrorRate(q, rounds="d")',
+        f"each point runs in a new process. {limit}, {memory}, {peak}",
+        f"timed calls aim at {settings.target:g} s, best of up to {settings.repeats}, at most "
+        f"{settings.max_shots:,} shots and {settings.budget_mb:g} MB of output each",
+    ]
+
+
+# ------------------------------------------------------------------ command line
 
 def _positive_int(text: str) -> int:
     value = int(text)
     if value < 1:
         raise argparse.ArgumentTypeError(f"{text} is not a positive integer")
+    return value
+
+
+def _positive_float(text: str) -> float:
+    value = float(text)
+    if not value > 0:
+        raise argparse.ArgumentTypeError(f"{text} is not a positive number")
+    return value
+
+
+def _at_least_2(text: str) -> int:
+    value = int(text)
+    if value < 2:
+        raise argparse.ArgumentTypeError(f"{text} is less than 2")
     return value
 
 
@@ -440,31 +981,49 @@ def _pair(text: str) -> tuple[int, int]:
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Prints DEM build time and the speed of the DEM sampler, the frame simulator and the "
-                    "decoders on surface-code memory circuits.")
+        description="Prints the time and memory of sdim's DEM build, samplers and simulators and of "
+                    "shepherd's decoders on surface-code memory circuits, over a distance sweep and a "
+                    "dimension sweep, with the fitted exponent of each row.")
+    parser.add_argument("--sweeps", nargs="+", choices=("distance", "dimension"),
+                        help="sweeps to run (default: both, or none when --pairs is given)")
+    parser.add_argument("--distances", nargs="+", type=_at_least_2, metavar="L",
+                        help="code sizes of the distance sweep (default: " + " ".join(map(str, DISTANCES))
+                             + ", with --quick " + " ".join(map(str, QUICK_DISTANCES)) + ")")
+    parser.add_argument("--distance-q", type=_at_least_2, default=3, metavar="Q",
+                        help="dimension of the distance sweep (default 3)")
+    parser.add_argument("--dimensions", nargs="+", type=_at_least_2, metavar="Q",
+                        help="dimensions of the dimension sweep (default: " + " ".join(map(str, DIMENSIONS)) + ")")
+    parser.add_argument("--dimension-L", type=_at_least_2, default=5, metavar="L",
+                        help="code size of the dimension sweep (default 5)")
     parser.add_argument("--pairs", nargs="+", type=_pair, metavar="Q,L",
-                        help="(q, L) pairs, such as 3,7 5,11 (default: "
-                             + " ".join(f"{q},{L}" for q, L in DEFAULT_PAIRS) + ")")
+                        help="also print a table of these (q, L) points, without a fit, such as 3,7 5,11")
     parser.add_argument("--quick", action="store_true",
-                        help=f"fewer shots and one timed call per value: DEM sampler {QUICK.sampler_shots}, "
-                             f"frame simulator {QUICK.frame_shots}, decoders {QUICK.decoder_shots}. "
+                        help=f"a run of under a minute: distances {' '.join(map(str, QUICK_DISTANCES))}, "
+                             f"timed calls of {QUICK.target:g} s, "
+                             f"{QUICK.budget_mb:g} MB budget, {QUICK.time_limit:g} s per stage. "
                              f"The options below override it")
-    parser.add_argument("--sampler-shots", type=_positive_int,
-                        help=f"shots per DEM sampler call (default {FULL.sampler_shots})")
-    parser.add_argument("--frame-shots", type=_positive_int,
-                        help=f"frame shots of the larger frame simulator call, the smaller has a fifth "
-                             f"(default {FULL.frame_shots})")
-    parser.add_argument("--decoder-shots", type=_positive_int,
-                        help=f"shots per decoder call (default {FULL.decoder_shots})")
+    parser.add_argument("--target", type=_positive_float,
+                        help=f"seconds one timed call should take (default {FULL.target:g})")
     parser.add_argument("--repeats", type=_positive_int,
-                        help=f"timed calls per value, the fastest is reported (default {FULL.repeats})")
+                        help=f"most timed calls per value, the fastest is reported (default {FULL.repeats})")
+    parser.add_argument("--max-shots", type=_positive_int,
+                        help=f"most shots per timed call (default {FULL.max_shots:,})")
+    parser.add_argument("--budget", type=_positive_float, dest="budget_mb", metavar="MB",
+                        help=f"most output per timed call, in MB (default {FULL.budget_mb:g})")
+    parser.add_argument("--time-limit", type=_positive_float, metavar="SECONDS",
+                        help=f"seconds per stage before it is stopped (default {FULL.time_limit:g})")
+    parser.add_argument("--memory-limit", type=float, dest="memory_limit_gb", metavar="GB",
+                        help=f"address-space cap of each point's process in GB, 0 for none "
+                             f"(default {FULL.memory_limit_gb:g}, half the physical memory up to 8)")
     parser.add_argument("--threads", type=_positive_int,
                         help="numba threads (default: numba's, which is NUMBA_NUM_THREADS or the core count)")
     parser.add_argument("--rows", nargs="+", metavar="KEY",
                         help="measure only these rows, by key (see --list-rows)")
     parser.add_argument("--list-rows", action="store_true", help="print the row keys and exit")
-    # Used by the dem_build_first row: time the first DEM build of one pair in this process.
-    parser.add_argument("--first-build", type=_pair, help=argparse.SUPPRESS)
+    parser.add_argument("--json", metavar="PATH", help="also write the results to this JSON file")
+    # Used by run_point: measure one point in this process and write result lines.
+    parser.add_argument("--point", type=_pair, help=argparse.SUPPRESS)
+    parser.add_argument("--point-settings", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.rows:
         unknown = [k for k in args.rows if k not in {r.key for r in ROWS}]
@@ -474,72 +1033,79 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def settings_from(args: argparse.Namespace) -> Settings:
-    """The run's settings: `QUICK` or `FULL`, with the shot and repeat options given on the command line."""
-    given = {name: getattr(args, name) for name in ("sampler_shots", "frame_shots", "decoder_shots", "repeats")
-             if getattr(args, name) is not None}
+    """The run's settings: `QUICK` or `FULL`, with the options given on the command line."""
+    names = ("target", "repeats", "max_shots", "budget_mb", "time_limit", "memory_limit_gb")
+    given = {name: getattr(args, name) for name in names if getattr(args, name) is not None}
     return replace(QUICK if args.quick else FULL, **given)
 
 
-def first_build(q: int, L: int) -> None:
-    """Prints the seconds that the first `DetectorErrorModel.from_circuit` call of this process takes."""
-    circuit = build_circuit(q, L)
-    from sdim.dem import DetectorErrorModel
-    start = time.perf_counter()
-    DetectorErrorModel.from_circuit(circuit)
-    print(time.perf_counter() - start)
+def sweeps_from(args: argparse.Namespace) -> list[Sweep]:
+    """The sweeps to run, in order, from the command line."""
+    names = args.sweeps if args.sweeps is not None else ([] if args.pairs else ["distance", "dimension"])
+    sweeps = []
+    if "distance" in names:
+        distances = args.distances or (QUICK_DISTANCES if args.quick else DISTANCES)
+        sweeps.append(distance_sweep(args.distance_q, tuple(distances)))
+    if "dimension" in names:
+        sweeps.append(dimension_sweep(args.dimension_L, tuple(args.dimensions or DIMENSIONS)))
+    if args.pairs:
+        title = "pairs, " + ", ".join(f"(q, L) = ({q}, {L})" for q, L in args.pairs)
+        sweeps.append(Sweep("pairs", title, "", tuple(args.pairs)))
+    return sweeps
 
 
 def main(argv: list[str] | None = None) -> int:
     """
-    Runs the benchmark and prints the table.
+    Runs the benchmark and prints the tables.
 
     Args:
         argv (list of str, optional): Command-line arguments. sys.argv[1:] if None.
 
     Returns:
-        int: 0, or 1 if a row raised an error other than `Skip`.
+        int: 0 once the tables are printed. A stage that fails shows that in
+            its cell and does not change the status.
     """
     args = parse_args(argv)
     if args.list_rows:
         for r in ROWS:
             print(f"{r.key:<16} {r.unit:<8} {r.label}")
         return 0
-    set_threads(args.threads)
-    if args.first_build:
-        first_build(*args.first_build)
-        return 0
+    rows = [r for r in ROWS if not args.rows or r.key in args.rows]
+    if args.point:
+        settings = Settings(**json.loads(args.point_settings))
+        return point_main(*args.point, settings, [r.key for r in rows])
 
     settings = settings_from(args)
-    rows = [r for r in ROWS if not args.rows or r.key in args.rows]
-    pairs = list(args.pairs or DEFAULT_PAIRS)
-    cells: dict[tuple[str, int], str] = {}
-    notes: list[str] = []
-    failed = False
-    for i, (q, L) in enumerate(pairs):
-        case = Case(q, L, settings)
-        for r in rows:
-            where = f"{r.label}, q={q} L={L}"
-            start = time.perf_counter()
-            try:
-                cells[r.key, i] = format_value(r.measure(case), r.unit)
-            except Skip as e:
-                cells[r.key, i] = "n/a"
-                notes.append(f"n/a in {where}: {e}")
-            except Exception as e:
-                failed = True
-                cells[r.key, i] = "error"
-                notes.append(f"error in {where}: {type(e).__name__}: {e}")
-                traceback.print_exc()
-            print(f"q={q} L={L} {r.key}: {cells[r.key, i]} ({time.perf_counter() - start:.1f} s)",
-                  file=sys.stderr, flush=True)
+    env = dict(os.environ)
+    if args.threads:
+        env["NUMBA_NUM_THREADS"] = str(args.threads)
+    start = time.perf_counter()
+    hello: dict = {}
+    reports, results = [], []
+    for sweep in sweeps_from(args):
+        sweep_start = time.perf_counter()
+        cells = []
+        for q, L in sweep.points:
+            point_hello, point_cells = run_point(q, L, settings, rows, env, f"[{sweep.name} {sweep.column(q, L)}]")
+            hello = hello or point_hello
+            cells.append(point_cells)
+        lines, result = sweep_report(sweep, rows, cells)
+        result["seconds"] = time.perf_counter() - sweep_start
+        reports.append(lines + ["", f"{sweep.name} sweep took {result['seconds']:.0f} s"])
+        results.append(result)
 
-    print("\n".join(header_lines(settings)))
-    print()
-    print("\n".join(table_lines(rows, pairs, cells)))
-    if notes:
+    print("\n".join(header_lines(hello, settings)))
+    for lines in reports:
         print()
-        print("\n".join(notes))
-    return 1 if failed else 0
+        print("\n".join(lines))
+    total = time.perf_counter() - start
+    print()
+    print(f"whole run took {total:.0f} s")
+    if args.json:
+        with open(args.json, "w") as f:
+            json.dump({"versions": hello, "settings": asdict(settings), "seconds": total, "sweeps": results}, f,
+                      indent=1)
+    return 0
 
 
 if __name__ == "__main__":
