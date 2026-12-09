@@ -66,6 +66,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import hashlib
+import itertools
 import json
 import math
 from dataclasses import dataclass, field
@@ -244,6 +245,25 @@ _N1_CODE = {"flip": "f", "phase": "p", "dep": "d"}
 _MEASUREMENTS = frozenset({"M", "M_X", "RESET"})
 
 
+def _emit(out: Circuit, gate_name: str, noise: GateNoise, qudits: list[int]) -> None:
+    """Appends the noise of one gate entry acting on `qudits` to `out`."""
+    ch = noise.channel
+    if ch.p == 0:
+        return
+    if len(qudits) == 1:
+        out.add_gate("N1", qudits[0], noise_channel=_N1_CODE[ch.kind], prob=ch.p)
+        return
+    if ch.two_qudit:
+        if ch.kind != "dep":
+            raise NoiseModelError(f"gates.{gate_name}: a two-qudit channel becomes sdim's N2, which is "
+                                  f"two-qudit depolarizing; {ch.kind!r} is not available")
+        out.add_gate("N2", qudits[0], qudits[1], prob=ch.p)
+        return
+    picked = {"control": qudits[:1], "target": qudits[1:], "both": qudits}[noise.target]
+    for qd in picked:
+        out.add_gate("N1", qd, noise_channel=_N1_CODE[ch.kind], prob=ch.p)
+
+
 _NO_QUDITS = ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE")
 
 
@@ -297,14 +317,28 @@ def _noise_groups(gate_name: str, noise: GateNoise, controls: list[int],
             for qudits in picked]
 
 
-def _same_params(a, b) -> bool:
-    """Whether two params dicts are equal. Dicts that cannot be compared count as different."""
-    if a is b:
-        return True
-    try:
-        return bool(a == b)
-    except (ValueError, TypeError):          # an array-valued parameter such as prob_dist
-        return False
+_PLAIN_TYPES = (int, float, str, bool, type(None))
+
+
+def _params_key(params: dict):
+    """
+    A hashable key that two params dicts share only if a copy of one is identical to the other.
+
+    The key holds each parameter's name, the type of its value and the value, in the order of the
+    dict. So prob=1 and prob=1.0, a float and a NumPy float, and two key orders all stay apart, and
+    the instructions of a group can share one dict without changing any of them. A dict with a
+    value that is not a plain scalar (a prob_dist array, say) is its own key: such instructions are
+    grouped only when they share the dict object.
+    """
+    key = []
+    for name, value in params.items():
+        kind = type(value)
+        if kind not in _PLAIN_TYPES and not isinstance(value, np.generic):
+            return id(params)
+        if value != value or (value == 0 and kind is float):
+            return id(params)                # nan never equals itself, and 0.0 == -0.0
+        key.append((name, kind, value))
+    return tuple(key)
 
 
 # ---------------------------------------------------------------------------
@@ -463,23 +497,57 @@ class NoiseModel:
             touched.clear()
             measures = False
 
-        def flush(segment: list) -> None:
-            """Copies a stretch of gate instructions, with their noise, in bulk."""
+        def copy_one(op) -> None:
+            """Copies one gate instruction, with its noise, through add_gate."""
             nonlocal measures
+            name, params = op.name, op.params
+            qudits = [op.qudit_index] if op.target_index is None else [op.qudit_index, op.target_index]
+            if name in ("N1", "N2"):                       # noise already in the circuit
+                out.add_gate(name, *qudits, **params)
+                return
+            touched.update(qudits)
+            measures = measures or name in _MEASUREMENTS
+            noise = self.gate(name)
+            if noise is not None and noise.when == "before":
+                _emit(out, name, noise, qudits)
+            out.add_gate(name, *qudits, **params)
+            if noise is not None and noise.when == "after":
+                _emit(out, name, noise, qudits)
+
+        def flush(segment: list) -> None:
+            """Copies a stretch of gate instructions, with their noise."""
+            nonlocal measures
+            # Grouping pays when many gates share their parameters. Both ways give the same
+            # circuit, so this choice is about time only. A short stretch, or one where a
+            # sample of 64 gates has mostly different parameters, is copied gate by gate, which
+            # costs what it did before the bulk path existed.
+            size = len(segment)
+            if size < 16:
+                bulk = False
+            elif 2 * len({id(op.params) for op in segment}) <= size:
+                bulk = True
+            else:
+                sample = segment[::max(1, size // 64)]
+                kinds = {(op.name, op.target_index is None, _params_key(op.params))
+                         for op in sample}
+                bulk = 2 * len(kinds) <= len(sample)
+            if not bulk:
+                for op in segment:
+                    copy_one(op)
+                return
             # Group by gate, arity and parameters. id() finds a shared params dict at once, and
-            # an unseen dict is compared with the ones already met for that gate.
+            # an unseen dict is looked up by its key, so the cost is one dict access per gate.
             by_id: dict[tuple, list] = {}
-            variants: dict[tuple, list] = {}
+            groups: dict[tuple, list] = {}
             for s, op in enumerate(segment):
                 params = op.params
                 key = (op.name, op.target_index is None, id(params))
                 group = by_id.get(key)
                 if group is None:
-                    known = variants.setdefault(key[:2], [])
-                    group = next((g for g in known if _same_params(g[0], params)), None)
+                    full = (key[0], key[1], _params_key(params))
+                    group = groups.get(full)
                     if group is None:
-                        group = [params, [], [], []]
-                        known.append(group)
+                        group = groups[full] = [params, [], [], []]
                     by_id[key] = group
                 group[1].append(s)
                 group[2].append(op.qudit_index)
@@ -487,32 +555,41 @@ class NoiseModel:
 
             # What each group places per gate: noise before, the gate, noise after.
             plans = []
-            width = np.empty(len(segment), dtype=np.int64)
-            for (name, one), known in variants.items():
-                for params, where, controls, targets in known:
-                    if one:
-                        targets = None
-                    parts = [(name, controls, targets, params)]
-                    if name not in ("N1", "N2"):               # not noise already in the circuit
-                        touched.update(controls)
-                        if targets is not None:
-                            touched.update(targets)
-                        measures = measures or name in _MEASUREMENTS
-                        noise = self.gate(name)
-                        if noise is not None:
-                            extra = _noise_groups(name, noise, controls, targets)
-                            parts = extra + parts if noise.when == "before" else parts + extra
-                    where = np.asarray(where, dtype=np.int64)
-                    width[where] = len(parts)
-                    plans.append((where, parts))
-            first = np.cumsum(width) - width                   # output position of each gate's block
-            placed: list = [None] * int(width.sum())
+            width = [0] * len(segment)
+            for (name, one, _), (params, where, controls, targets) in groups.items():
+                if one:
+                    targets = None
+                parts = [(name, controls, targets, params)]
+                if name not in ("N1", "N2"):                   # not noise already in the circuit
+                    touched.update(controls)
+                    if targets is not None:
+                        touched.update(targets)
+                    measures = measures or name in _MEASUREMENTS
+                    noise = self.gate(name)
+                    if noise is not None:
+                        extra = _noise_groups(name, noise, controls, targets)
+                        parts = extra + parts if noise.when == "before" else parts + extra
+                count = len(parts)
+                for s in where:
+                    width[s] = count
+                plans.append((where, parts))
+            first = [0, *itertools.accumulate(width)]          # output position of each gate's block
+            placed: list = [None] * first[-1]
             start = len(out_ops)
             for where, parts in plans:
+                if len(where) == 1:
+                    # One gate goes through add_gate, as it always did. A circuit whose gates all
+                    # differ in their parameters then costs what the per-gate path costs.
+                    slot = first[where[0]]
+                    for k, (name, controls, targets, params) in enumerate(parts):
+                        out.add_gate(name, controls[0], None if targets is None else targets[0],
+                                     **params)
+                        placed[slot + k] = out_ops.pop()
+                    continue
                 for k, (name, controls, targets, params) in enumerate(parts):
                     out.add_gates(name, controls, targets, **params)
-                    for slot, instruction in zip((first[where] + k).tolist(), out_ops[start:]):
-                        placed[slot] = instruction
+                    for s, instruction in zip(where, out_ops[start:]):
+                        placed[first[s] + k] = instruction
                     del out_ops[start:]
             out_ops.extend(placed)
 
