@@ -53,7 +53,7 @@ except ImportError as e:
     ) from e
 
 from sdim._jit import _kernel
-from sdim.dem import merge_subgroup_probabilities
+from sdim.dem import _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
 
@@ -136,14 +136,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self._adj_start = np.zeros(self.num_detectors + 1, dtype=np.int64)
         np.cumsum(np.bincount(ends, minlength=self.num_detectors), out=self._adj_start[1:])
         self._edge_u, self._edge_v = edge_u, edge_v
-        # Coefficients reduced mod d (the same residues as the stored ones, and no int64
-        # overflow in the kernel), and the inverse of each residue, 0 where there is none.
+        # Coefficients reduced mod d (the same residues as the stored ones, so every product in
+        # the kernel is below d**2 < 2**62), and each edge's inverse coefficient at both ends, 0
+        # where there is none (the boundary end, or a coefficient that shares a factor with d).
         self._coef_u = np.ascontiguousarray(np.asarray(self.edge_cu, dtype=np.int64) % d)
         self._coef_v = np.ascontiguousarray(np.asarray(self.edge_cv, dtype=np.int64) % d)
+        self._inv_u = _inverses(self._coef_u, d)
+        self._inv_v = _inverses(self._coef_v, d)
         self._obs = np.ascontiguousarray(
             np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables) % d)
-        self._inverse = np.array([pow(c, -1, d) if math.gcd(c, d) == 1 else 0 for c in range(d)],
-                                 dtype=np.int64)
 
     @staticmethod
     def _key(u: int, v: int) -> tuple[int, int]:
@@ -181,8 +182,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         if self._num_nodes == 0 or self.num_observables == 0:
             return out
-        residuals = np.ascontiguousarray(np.asarray(detections, dtype=np.int64) % self.dimension)
-        self._match_and_lift(residuals, out, self.matching_passes)
+        # Blocks of shots, so that the int64 residuals and the fired masks take about
+        # _BLOCK_ENTRIES entries whatever the batch size.
+        step = max(1, _BLOCK_ENTRIES // max(1, detections.shape[1]))
+        for start in range(0, shots, step):
+            block = detections[start:start + step]
+            residuals = np.ascontiguousarray(np.asarray(block, dtype=np.int64) % self.dimension)
+            self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
         return out
 
     def _match_and_lift(self, residuals: np.ndarray, out: np.ndarray, passes: int) -> None:
@@ -208,13 +214,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         decode = self._matching.decode_to_edges_array
         active = np.arange(residuals.shape[0], dtype=np.int64)
         for _ in range(passes):
-            fired = residuals[active, :self._num_nodes] != 0
-            fired &= self._matchable
-            keep = fired.any(axis=1)
-            active = active[keep]
+            active, fired = _fired_rows(residuals, active, self._matchable)
             if len(active) == 0:
                 return
-            fired = fired[keep].view(np.uint8)
             found = []
             failed = []
             for i, row in enumerate(fired):
@@ -229,7 +231,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             status, x, y = _lift_pass(
                 residuals, out, active, np.concatenate(found), starts, self._adj_start,
                 self._adj_other, self._adj_edge, self._edge_u, self._edge_v, self._coef_u,
-                self._coef_v, self._obs, self._inverse, self.dimension)
+                self._coef_v, self._inv_u, self._inv_v, self._obs, self.dimension)
             if status == _NO_EDGE:
                 raise KeyError(self._key(int(x), int(y)))
             if status == _NOT_INVERTIBLE:
@@ -240,8 +242,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
 
 # Derived attributes: _build makes them, and pickles leave them out.
-_DERIVED = ("_matching", "_num_nodes", "_matchable", "_adj_start", "_adj_other",
-            "_adj_edge", "_edge_u", "_edge_v", "_coef_u", "_coef_v", "_obs", "_inverse")
+_DERIVED = ("_matching", "_num_nodes", "_matchable", "_adj_start", "_adj_other", "_adj_edge",
+            "_edge_u", "_edge_v", "_coef_u", "_coef_v", "_inv_u", "_inv_v", "_obs")
+
+# decode_shots works on blocks of about this many (shot, detector) entries.
+_BLOCK_ENTRIES = 1 << 20
 
 _NO_PAIRS = np.zeros((0, 2), dtype=np.int64)
 
@@ -250,8 +255,58 @@ _OK, _NO_EDGE, _NOT_INVERTIBLE = 0, 1, 2
 
 
 @_kernel
+def _inverses(values, d):
+    """
+    The inverse of each value mod d.
+
+    Args:
+        values: int64 array of residues mod d.
+        d: The dimension.
+
+    Returns:
+        int64 array: values[i] ** -1 mod d by extended Euclid, or 0 if gcd(values[i], d) != 1.
+    """
+    out = np.empty(values.shape[0], dtype=np.int64)
+    for i in range(values.shape[0]):
+        out[i] = max(_mod_inverse(values[i], d), 0)
+    return out
+
+
+@_kernel
+def _fired_rows(residuals, active, matchable):
+    """
+    The shots of `active` that still have a residual on a matchable detector.
+
+    Args:
+        residuals: (shots, num_detectors) int64 values mod d.
+        active: int64 row indices into `residuals`.
+        matchable: (matching nodes,) bool, True for the detectors that have an edge.
+
+    Returns:
+        tuple: (kept, fired). kept lists the rows of `active` with a non-zero residual on a
+            matchable detector, in order, and fired[i] is the uint8 syndrome PyMatching gets for
+            row kept[i]: 1 where the residual is non-zero and the detector is matchable.
+    """
+    n_nodes = matchable.shape[0]
+    fired = np.zeros((active.shape[0], n_nodes), dtype=np.uint8)
+    kept = np.empty(active.shape[0], dtype=np.int64)
+    m = 0
+    for i in range(active.shape[0]):
+        s = active[i]
+        hit = False
+        for t in range(n_nodes):
+            if matchable[t] and residuals[s, t] != 0:
+                fired[m, t] = 1
+                hit = True
+        if hit:
+            kept[m] = s
+            m += 1
+    return kept[:m], fired[:m]
+
+
+@_kernel
 def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_edge,
-               edge_u, edge_v, coef_u, coef_v, obs, inverse, d):
+               edge_u, edge_v, coef_u, coef_v, inv_u, inv_v, obs, d):
     """
     Peels the matched edges of one pass for every shot in `shots`, as described in step 4 of the
     module docstring.
@@ -281,9 +336,12 @@ def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_e
         adj_start, adj_other, adj_edge: The adjacency lists of the matching graph (see _build).
         edge_u, edge_v: The two ends of each edge, edge_v -1 for the boundary.
         coef_u, coef_v: Each edge's coefficient at edge_u and at edge_v, mod d.
+        inv_u, inv_v: Their inverses mod d, 0 where there is none.
         obs: (edges, num_observables) observable coefficients of each edge, mod d.
-        inverse: inverse[c] is the inverse of c mod d, or 0 if c has none.
         d: The dimension.
+
+    Every product is of two values below d < 2**31, so it fits int64, and every sum or
+    difference is reduced before the next product.
 
     Returns:
         tuple: (status, x, y). status is _OK, _NO_EDGE (no edge joins the pair (x, y)), or
@@ -350,7 +408,7 @@ def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_e
             k = edges[j]
             u = edge_u[k]
             v = edge_v[k]
-            inv = inverse[coef_u[k] if n == u else coef_v[k]]
+            inv = inv_u[k] if n == u else inv_v[k]
             if inv == 0:
                 return _NOT_INVERTIBLE, k, n
             a = residuals[s, n] * inv % d
