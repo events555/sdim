@@ -49,21 +49,60 @@ def _brute_force_counts(dem):
     return out
 
 
+def _close(value, want, rel):
+    """Whether the float `value` is within the relative error `rel` (a Fraction) of the exact `want`."""
+    return abs(Fraction(float(value)) - want) <= rel * want
+
+
 @pytest.mark.parametrize("n", [10, 11, 12, 13, 14])
 def test_distribution_matches_enumeration_of_all_fired_sets(n):
     dem = _hard_model(n)
     exact = _brute_force_counts(dem)
     n_counted = len(exact) - 1
     assert n_counted == n - 3  # pi = 1, pi = 0 and the mechanism without entries are not counted
-    for kmax in (0, 1, 3, n_counted - 1, n_counted, n_counted + 4):
+    rel = Fraction(1, 10 ** 12)
+    windows = [(0, kmax) for kmax in (0, 1, 3, n_counted - 1, n_counted, n_counted + 4)]
+    windows += [(1, 1), (2, 5), (3, n_counted), (n_counted, n_counted + 2), (n_counted + 1, n_counted + 3)]
+    for kmin, kmax in windows:
         for source in (dem, dem.compile_sampler(seed=1)):
-            dist, tail = source.fault_count_distribution(kmax)
-            assert dist.shape == (kmax + 1,) and dist.dtype == np.float64
-            for k in range(kmax + 1):
+            result = source.fault_count_distribution(kmin, kmax)
+            dist, below, above = result
+            assert isinstance(result, fc.FaultCountDistribution)
+            assert result.probabilities is dist and result.below == below and result.above == above
+            assert dist.shape == (kmax - kmin + 1,) and dist.dtype == np.float64
+            for k in range(kmin, kmax + 1):
                 want = exact[k] if k <= n_counted else Fraction(0)
-                assert abs(Fraction(float(dist[k])) - want) <= Fraction(1, 10 ** 12) * want, (kmax, k)
-            want_tail = sum(exact[kmax + 1:], Fraction(0))
-            assert abs(Fraction(tail) - want_tail) <= Fraction(1, 10 ** 12) * want_tail, kmax
+                assert _close(dist[k - kmin], want, rel), (kmin, kmax, k)
+            assert _close(below, sum(exact[:kmin], Fraction(0)), rel), (kmin, kmax)
+            assert _close(above, sum(exact[kmax + 1:], Fraction(0)), rel), (kmin, kmax)
+            if kmin == 0:
+                # The one-argument form is the window 0 .. kmax.
+                for short in (source.fault_count_distribution(kmax), source.fault_count_distribution(kmax=kmax)):
+                    assert np.array_equal(short.probabilities, dist) and short[1:] == (0.0, above)
+
+
+def test_distribution_of_groups_matches_the_recursion_over_mechanisms():
+    """About 10**5 mechanisms in five groups against the plain Poisson-binomial update, one mechanism at a time."""
+    sizes = {0.001: 40_000, 0.003: 30_000, 0.0005: 20_000, 0.01: 9_990, 0.4: 10}
+    probs = np.repeat(list(sizes), list(sizes.values()))
+    np.random.default_rng(0).shuffle(probs)
+    dem = DetectorErrorModel(3, 2, 1, [ErrorMechanism(float(p), [{i % 3: 1}], "") for i, p in enumerate(probs)])
+    kmin, kmax = 150, 330
+    plain = np.zeros(kmax + 1)
+    plain[0] = 1.0
+    plain_above = 0.0
+    for p in probs.tolist():
+        plain_above += plain[kmax] * p
+        plain[1:] = plain[1:] * (1.0 - p) + plain[:-1] * p
+        plain[0] *= 1.0 - p
+    for source in (dem, dem.compile_sampler(seed=0)):
+        dist, below, above = source.fault_count_distribution(kmin, kmax)
+        assert plain[kmin:].min() > 1e-30
+        np.testing.assert_allclose(dist, plain[kmin:], rtol=1e-10, atol=0.0)
+        assert below == pytest.approx(plain[:kmin].sum(), rel=1e-10)
+        assert above == pytest.approx(plain_above, rel=1e-10)
+    assert 1e-12 < below < 1e-3 and 1e-12 < above < 1e-3
+    assert len(dem.compile_sampler(seed=0)._fault_count._counted()[3].n) == 5
 
 
 def test_distribution_is_stable_for_many_mechanisms_close_to_one():
@@ -79,8 +118,8 @@ def test_distribution_is_stable_for_many_mechanisms_close_to_one():
         for k in range(kmax, 0, -1):
             exact[k] = exact[k] * (1 - p) + exact[k - 1] * p
         exact[0] *= 1 - p
-    dist, tail = dem.fault_count_distribution(kmax)
-    assert sum(exact) + exact_tail == 1
+    dist, below, tail = dem.fault_count_distribution(kmax)
+    assert sum(exact) + exact_tail == 1 and below == 0.0
     for k in range(kmax + 1):
         if exact[k] > Fraction(1, 10 ** 300):
             assert abs(Fraction(float(dist[k])) - exact[k]) <= Fraction(1, 10 ** 11) * exact[k], k
@@ -93,7 +132,7 @@ def test_distribution_is_stable_for_many_mechanisms_close_to_one():
 def test_distribution_with_thousands_of_mechanisms_close_to_one_has_no_overflow():
     probs = [1.0 - 2.0 ** -40] * 4000 + [0.999] * 4000 + [1e-12] * 2000
     dem = DetectorErrorModel(3, 1, 0, [ErrorMechanism(p, [{0: 1}], "") for p in probs])
-    dist, tail = dem.fault_count_distribution(7990)
+    dist, _, tail = dem.fault_count_distribution(7990)
     assert np.all(np.isfinite(dist)) and np.all(dist >= 0.0)
     # K is 8000 minus the misses of the 0.999 mechanisms, a Binomial(4000, 0.001), up to about 6e-9
     # from the other two groups. K > 7990 means at most 9 misses.
@@ -101,10 +140,14 @@ def test_distribution_with_thousands_of_mechanisms_close_to_one_has_no_overflow(
     for misses in (10, 12, 20):
         assert dist[8000 - misses] == pytest.approx(stats.binom.pmf(misses, 4000, 0.001), rel=1e-6)
     assert dist[:3000].max() == 0.0  # true values far below the smallest double
-    full, full_tail = dem.fault_count_distribution(10_000)
+    full, _, full_tail = dem.fault_count_distribution(10_000)
     assert full_tail == 0.0
     assert abs(full.sum() - 1.0) < 1e-9
     assert abs(full[7991:].sum() - tail) < 1e-9
+    # A window in the bulk: both tails are sums of non-negative terms, not one minus a sum.
+    window, below, above = dem.fault_count_distribution(7994, 7997)
+    assert np.array_equal(window, full[7994:7998])
+    assert below == pytest.approx(full[:7994].sum(), rel=1e-12) and above == pytest.approx(full[7998:].sum(), rel=1e-12)
 
 
 def test_distribution_of_models_without_counted_mechanisms():
@@ -112,8 +155,10 @@ def test_distribution_of_models_without_counted_mechanisms():
                        ErrorMechanism(0.4, [{}], "")]):
         dem = DetectorErrorModel(3, 1, 0, mechs)
         for source in (dem, dem.compile_sampler(seed=0)):
-            dist, tail = source.fault_count_distribution(2)
-            assert dist.tolist() == [1.0, 0.0, 0.0] and tail == 0.0
+            dist, below, tail = source.fault_count_distribution(2)
+            assert dist.tolist() == [1.0, 0.0, 0.0] and tail == 0.0 and below == 0.0
+            dist, below, tail = source.fault_count_distribution(1, 2)
+            assert dist.tolist() == [0.0, 0.0] and below == 1.0 and tail == 0.0
 
 
 def test_distribution_refusals():
@@ -121,8 +166,16 @@ def test_distribution_refusals():
     for source in (dem, dem.compile_sampler(seed=0)):
         with pytest.raises(ValueError, match="kmax must be at least 0"):
             source.fault_count_distribution(-1)
+        with pytest.raises(ValueError, match="kmin must be at least 0"):
+            source.fault_count_distribution(-1, 3)
+        with pytest.raises(ValueError, match="kmin = 4 is above kmax = 3"):
+            source.fault_count_distribution(4, 3)
         with pytest.raises(TypeError):
             source.fault_count_distribution(1.5)
+        with pytest.raises(TypeError):
+            source.fault_count_distribution(1, 2.5)
+        with pytest.raises(TypeError):
+            source.fault_count_distribution()
     bad = DetectorErrorModel(3, 1, 0, [ErrorMechanism(float("nan"), [{0: 1}], "")])
     with pytest.raises(ValueError, match="NaN"):
         bad.fault_count_distribution(1)
@@ -131,13 +184,16 @@ def test_distribution_refusals():
 # ---------------------------------------------------------------------------
 # The conditional law
 
-def _ten_mechanisms(with_always=False):
+def _ten_mechanisms(with_always=False, grouped=False):
     """Ten counted mechanisms at d = 3, ranks 1 and 2, on 3 detectors and 1 observable.
 
     With `with_always`, a pi = 1 mechanism, a pi = 0 mechanism and one without entries are mixed in,
-    so indices into `dem.mechanisms` differ from positions among the counted mechanisms.
+    so indices into `dem.mechanisms` differ from positions among the counted mechanisms. With
+    `grouped` the probabilities repeat, in groups of 4, 3, 2 and 1 mechanisms that are interleaved;
+    otherwise all ten differ and every group is a single mechanism.
     """
-    probs = [0.05, 0.3, 0.12, 0.6, 0.02, 0.45, 0.2, 0.08, 0.33, 0.15]
+    probs = ([0.3, 0.05, 0.3, 0.12, 0.05, 0.3, 0.6, 0.05, 0.12, 0.3] if grouped
+             else [0.05, 0.3, 0.12, 0.6, 0.02, 0.45, 0.2, 0.08, 0.33, 0.15])
     mechs = []
     for i, p in enumerate(probs):
         gens = [{i % 4: 1 + i % 2, (i + 1) % 4: 1}]
@@ -229,57 +285,89 @@ def _check_fired_sets(dem, sampler, k, shots):
     assert _chi2_p([tally[key] for key in keys], [law[key] * shots for key in keys]) > 1e-4
 
 
+_BRANCHES = {"rejection": 0.0, "groups": 2.0}
+
+
+def _force(monkeypatch, branch):
+    """Makes every k > 0 take one branch: rejection is used while the acceptance is at least _MIN_ACCEPTANCE."""
+    monkeypatch.setattr(fc, "_MIN_ACCEPTANCE", _BRANCHES[branch])
+
+
+def _outcome_counts(dem, det, obs):
+    d, n = dem.dimension, dem.num_detectors + dem.num_observables
+    values = np.concatenate([det, obs], axis=1)
+    assert values.min() >= 0 and values.max() < d
+    return np.bincount(np.ravel_multi_index(tuple(values.T), (d,) * n), minlength=d ** n)
+
+
+@pytest.mark.parametrize("branch", ["rejection", "groups"])
+@pytest.mark.parametrize("grouped", [False, True])
 @pytest.mark.parametrize("with_always", [False, True])
-@pytest.mark.parametrize("k", [0, 1, 2, 3, 4])
-def test_fired_sets_follow_the_conditional_law(with_always, k):
-    dem = _ten_mechanisms(with_always)
+@pytest.mark.parametrize("k", [0, 1, 2, 3, 4, 7, 10])
+def test_fired_sets_follow_the_conditional_law(monkeypatch, branch, grouped, with_always, k):
+    if branch == "rejection" and k > 4:
+        pytest.skip("ten distinct draws out of ten are accepted too rarely to force")
+    _force(monkeypatch, branch)
+    dem = _ten_mechanisms(with_always, grouped)
     sampler = dem.compile_sampler(seed=100 + k)
     _check_fired_sets(dem, sampler, k, 200_000)
-    assert not (sampler._fault_count._plan is not None and sampler._fault_count._plan.sequential)
+    plan = sampler._fault_count._plan
+    if k or with_always:
+        assert plan.by_groups == (branch == "groups" and k > 0)
 
 
+@pytest.mark.parametrize("branch", ["rejection", "groups"])
+@pytest.mark.parametrize("grouped", [False, True])
 @pytest.mark.parametrize("with_always", [False, True])
 @pytest.mark.parametrize("k", [0, 1, 2, 3, 4])
-def test_shots_follow_the_conditional_law(with_always, k):
-    dem = _ten_mechanisms(with_always)
-    d, n = dem.dimension, dem.num_detectors + dem.num_observables
+def test_shots_follow_the_conditional_law(monkeypatch, branch, grouped, with_always, k):
+    _force(monkeypatch, branch)
+    dem = _ten_mechanisms(with_always, grouped)
     shots = 300_000
     det, obs = dem.compile_sampler(seed=200 + k).sample_with_fault_count(k, shots)
     assert det.shape == (shots, 3) and obs.shape == (shots, 1) and det.dtype == obs.dtype == np.int64
-    values = np.concatenate([det, obs], axis=1)
-    assert values.min() >= 0 and values.max() < d
-    counts = np.bincount(np.ravel_multi_index(tuple(values.T), (d,) * n), minlength=d ** n)
-    expected = _conditional_law(dem, k) * shots
+    counts = _outcome_counts(dem, det, obs)
     if k == 0 and not with_always:
         assert counts[0] == shots
         return
-    assert _chi2_p(counts, expected) > 1e-4
+    assert _chi2_p(counts, _conditional_law(dem, k) * shots) > 1e-4
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize("k", [1, 2, 3, 4])
+def test_the_two_branches_sample_the_same_law(monkeypatch, grouped, k):
+    """Rejection against the group draw: a two-sample chi-square on the fired sets and on the outcomes."""
+    dem = _ten_mechanisms(True, grouped)
+    shots = 200_000
+    sets, outcomes = [], []
+    for branch in ("rejection", "groups"):
+        _force(monkeypatch, branch)
+        sampler = dem.compile_sampler(seed=400 + k)
+        fired = _fired_sets(sampler, k, shots)
+        assert sampler._fault_count._plan.by_groups == (branch == "groups")
+        tally = {}
+        for chosen in fired:
+            tally[chosen] = tally.get(chosen, 0) + 1
+        sets.append(tally)
+        outcomes.append(_outcome_counts(dem, *sampler.sample_with_fault_count(k, shots)))
+    keys = sorted(set(sets[0]) | set(sets[1]))
+    for a, b in ((np.array([sets[0].get(key, 0) for key in keys]), np.array([sets[1].get(key, 0) for key in keys])),
+                 (outcomes[0], outcomes[1])):
+        both = a + b
+        keep = both >= 10
+        chi2 = ((a[keep] - b[keep]) ** 2 / both[keep]).sum()
+        assert stats.chi2.sf(chi2, keep.sum() - 1) > 1e-4
 
 
 def test_conditional_laws_add_up_to_the_law_of_sample():
     """sum_k P(K = k) * (law given K = k) is the model's law, which checks the oracle and what K counts."""
     for with_always in (False, True):
-        dem = _ten_mechanisms(with_always)
-        dist, tail = dem.fault_count_distribution(10)
-        assert tail == 0.0
-        mixed = sum(dist[k] * _conditional_law(dem, k) for k in range(11))
-        np.testing.assert_allclose(mixed, _exact_distribution(dem), atol=1e-12)
-
-
-@pytest.mark.parametrize("k", [1, 2, 3, 4, 9, 10])
-def test_sequential_draw_follows_the_conditional_law(monkeypatch, k):
-    """With the rejection step switched off, every k > 0 takes the sequential draw."""
-    monkeypatch.setattr(fc, "_MAX_EXPECTED_TRIES", 0)
-    for with_always in (False, True):
-        dem = _ten_mechanisms(with_always)
-        sampler = dem.compile_sampler(seed=300 + k)
-        _check_fired_sets(dem, sampler, k, 200_000)
-        assert sampler._fault_count._plan.sequential
-        d, n = dem.dimension, dem.num_detectors + dem.num_observables
-        det, obs = sampler.sample_with_fault_count(k, 200_000)
-        values = np.concatenate([det, obs], axis=1)
-        counts = np.bincount(np.ravel_multi_index(tuple(values.T), (d,) * n), minlength=d ** n)
-        assert _chi2_p(counts, _conditional_law(dem, k) * 200_000) > 1e-4
+        for grouped in (False, True):
+            dem = _ten_mechanisms(with_always, grouped)
+            dist, below, tail = dem.fault_count_distribution(10)
+            assert tail == 0.0 and below == 0.0
+            mixed = sum(dist[k] * _conditional_law(dem, k) for k in range(11))
+            np.testing.assert_allclose(mixed, _exact_distribution(dem), atol=1e-12)
 
 
 def _lopsided_model():
@@ -290,40 +378,43 @@ def _lopsided_model():
 
 
 @pytest.mark.parametrize("k", [2, 3])
-def test_tiny_acceptance_probability_takes_the_exact_sequential_draw(k):
+def test_low_acceptance_probability_takes_the_exact_group_draw(k):
     dem = _lopsided_model()
     sampler = dem.compile_sampler(seed=7)
     _check_fired_sets(dem, sampler, k, 200_000)
     draws = sampler._fault_count
-    assert draws._plan.sequential
-    # The acceptance probability is k! e_k(q), here by enumeration.
-    odds = [m.probability / (1.0 - m.probability) for m in dem.mechanisms]
-    q = [w / sum(odds) for w in odds]
-    exact = math.factorial(k) * sum(math.prod(c) for c in itertools.combinations(q, k))
-    assert draws.acceptance(k) == pytest.approx(exact, rel=1e-9)
-    assert draws.acceptance(k) < 1.0 / fc._MAX_EXPECTED_TRIES
-    # Almost every shot has the heavy mechanism among its k.
+    assert draws._plan.by_groups
+    assert draws.acceptance(k) < fc._MIN_ACCEPTANCE
     det, obs = sampler.sample_with_fault_count(k, 1000)
     assert det.shape == (1000, 3)
 
 
-def test_acceptance_probability_matches_enumeration():
-    dem = _ten_mechanisms()
+def _acceptance_by_enumeration(dem, k):
+    """k! e_k(q) for the odds q of the counted mechanisms, normalized to sum 1."""
+    odds = [Fraction(m.probability) / (1 - Fraction(m.probability)) for m in dem.mechanisms
+            if 0.0 < m.probability < 1.0 and any(len(g) for g in m.generators)]
+    total = sum(odds)
+    e_k = sum(math.prod(c) for c in itertools.combinations([w / total for w in odds], k))
+    return float(math.factorial(k) * e_k)
+
+
+@pytest.mark.parametrize("model", ["distinct", "grouped", "always", "lopsided"])
+def test_acceptance_probability_matches_enumeration(model):
+    dem = {"distinct": _ten_mechanisms(), "grouped": _ten_mechanisms(grouped=True),
+           "always": _ten_mechanisms(True, True), "lopsided": _lopsided_model()}[model]
     draws = dem.compile_sampler(seed=0)._fault_count
-    draws.draw(dem.compile_sampler(seed=0)._arrays, 1, 1)
-    odds = [m.probability / (1.0 - m.probability) for m in dem.mechanisms]
-    q = [w / sum(odds) for w in odds]
     for k in range(11):
-        exact = math.factorial(k) * sum(math.prod(c) for c in itertools.combinations(q, k))
-        assert draws.acceptance(k) == pytest.approx(exact, rel=1e-12)
+        assert draws.acceptance(k) == pytest.approx(_acceptance_by_enumeration(dem, k), rel=1e-9), k
+    assert draws.acceptance(11) == 0.0
 
 
-def test_too_large_a_sequential_table_is_refused_with_the_acceptance_probability(monkeypatch):
+def test_too_large_a_group_table_is_refused_with_the_acceptance_probability(monkeypatch):
     dem = _lopsided_model()
     sampler = dem.compile_sampler(seed=7)
     monkeypatch.setattr(fc, "_MAX_TABLE_ENTRIES", 20)
     before = sampler.sample_with_fault_count(1, 4)
-    with pytest.raises(ValueError, match=r"accepted with\s+probability [0-9.e-]+, below 1/64"):
+    with pytest.raises(ValueError, match=r"accepted with probability [0-9.e-]+, below 0.5, and the table of the "
+                                         r"group-count draw would need 30 entries \(10 distinct"):
         sampler.sample_with_fault_count(2, 10)
     # The refused call left the stream where it was.
     again = dem.compile_sampler(seed=7)
@@ -345,19 +436,19 @@ def test_all_counted_mechanisms_firing_and_extreme_probabilities():
     # Given K = 2, the two heaviest mechanisms (indices 2 and 5) fire in all but about 1e-6 of the shots.
     sets = _fired_sets(sampler, 2, 20_000)
     assert sum(s == (2, 5) for s in sets) > 19_900
+    assert sampler._fault_count._plan.by_groups
 
 
-def test_rejection_and_sequential_draws_agree_on_a_wide_model(monkeypatch):
-    """300 counted mechanisms and k = 30: both draws give sorted sets with the same inclusion rates."""
+def test_rejection_and_group_draws_agree_on_a_wide_model(monkeypatch):
+    """300 counted mechanisms in 23 groups and k = 30: both draws give sorted sets with the same inclusion rates."""
     dem = _wide_model()
     k, shots = 30, 40_000
     counts = []
-    for sequential in (False, True):
-        if sequential:
-            monkeypatch.setattr(fc, "_MAX_EXPECTED_TRIES", 0)
+    for by_groups in (False, True):
+        _force(monkeypatch, "groups" if by_groups else "rejection")
         sampler = dem.compile_sampler(seed=21)
         offsets, index = sampler._fault_count.draw(sampler._arrays, k, shots, fire=False)
-        assert sampler._fault_count._plan.sequential == sequential
+        assert sampler._fault_count._plan.by_groups == by_groups
         rows = index.reshape(shots, k + 1)
         assert np.all(np.diff(rows, axis=1) > 0) and np.all(rows[:, -1] == 300)  # 300 is the pi = 1 mechanism
         assert np.array_equal(offsets, np.arange(shots + 1) * (k + 1))
@@ -459,27 +550,27 @@ def test_fault_count_rows_differ_between_calls_seeds_and_from_sample():
 def test_fault_count_rows_do_not_depend_on_thread_count(monkeypatch, threads):
     dem = _wide_model()
 
-    def rows(sequential):
+    def rows(by_groups):
         sampler = dem.compile_sampler(seed=77)
-        out = [sampler.sample_with_fault_count(k, shots) for k, shots in ((3, 5000), (0, 300), (12, 2500))]
-        assert sampler._fault_count._plan.sequential == sequential
+        out = [sampler.sample_with_fault_count(k, shots) for k, shots in ((3, 5000), (0, 300), (40, 2500))]
+        assert sampler._fault_count._plan.by_groups == by_groups
         fired = sampler._fault_count.draw(sampler._arrays, 6, 3000, fire=False)
         return [x for pair in out for x in pair] + list(fired)
 
-    for sequential in (False, True):
-        if sequential:
-            monkeypatch.setattr(fc, "_MAX_EXPECTED_TRIES", 0)
+    for by_groups in (False, True):
+        _force(monkeypatch, "groups" if by_groups else "rejection")
         monkeypatch.setattr(fc, "_thread_count", lambda: 1)
         monkeypatch.setattr(fc, "_SAMPLE_PARALLEL_WORK", 200_000)
         monkeypatch.setattr(fc, "_SAMPLE_TASKS_PER_THREAD", 8)
-        want = rows(sequential)
+        monkeypatch.setattr(fc, "_BATCH_BLOCKS", 64)
+        want = rows(by_groups)
         monkeypatch.setattr(fc, "_thread_count", lambda: threads)
         monkeypatch.setattr(fc, "_SAMPLE_PARALLEL_WORK", 0)
         for tasks_per_thread in (1, 3, 100):
             monkeypatch.setattr(fc, "_SAMPLE_TASKS_PER_THREAD", tasks_per_thread)
             for batch in (1, 5, 64):
                 monkeypatch.setattr(fc, "_BATCH_BLOCKS", batch)
-                for a, b in zip(rows(sequential), want):
+                for a, b in zip(rows(by_groups), want):
                     assert np.array_equal(a, b)
 
 
@@ -570,10 +661,11 @@ def test_stratified_estimate_agrees_with_direct_sampling(with_always):
     decode.calls.clear()
     full = stratified_logical_error_rate(dem, decode, 14, 60_000, seed=2)
     assert isinstance(full, FaultCountEstimate)
-    assert full.tail == 0.0 and full.unsampled == 0.0 and full.upper_bound == full.estimate
+    assert full.tail == 0.0 and full.below == 0.0 and full.unsampled == 0.0 and full.kmin == 0
+    assert full.upper_bound == full.estimate
     z = (full.estimate - direct) / math.hypot(full.standard_error, direct_error)
     assert abs(z) < 4, (full.estimate, direct, z)
-    dist, _ = dem.fault_count_distribution(14)
+    dist, _, _ = dem.fault_count_distribution(14)
     assert np.array_equal(full.probabilities, dist)
     assert full.rates.tolist() == (full.failures / full.shots).tolist()
     assert full.estimate == pytest.approx(float((dist * full.rates).sum()), rel=1e-12)
@@ -590,6 +682,15 @@ def test_stratified_estimate_agrees_with_direct_sampling(with_always):
     assert direct < cut.upper_bound + 4 * math.hypot(cut.standard_error, direct_error)
     assert cut.upper_bound == cut.estimate + cut.tail
     assert 0 < cut.tail < 0.05
+    # A window that starts above 0: the strata below it are a second bound.
+    window = stratified_logical_error_rate(dem.compile_sampler(seed=4), decode, 4, 50_000, kmin=1)
+    assert window.kmin == 1 and window.shots.tolist() == [50_000] * 4
+    assert np.array_equal(window.probabilities, dist[1:5])
+    assert window.below == pytest.approx(float(dist[0]), rel=1e-12)
+    assert window.tail == pytest.approx(float(dist[5:].sum()), rel=1e-9)
+    assert window.upper_bound == window.estimate + window.tail + window.below
+    slack = 4 * math.hypot(window.standard_error, direct_error)
+    assert window.estimate - slack < direct < window.upper_bound + slack
 
 
 def test_stratified_estimate_does_not_assume_the_zero_syndrome_decodes_to_zero():
@@ -637,7 +738,9 @@ def test_stratified_estimate_refusals():
     decode = _lookup_decoder(dem)
     with pytest.raises(ValueError, match="kmax must be at least 0"):
         stratified_logical_error_rate(dem, decode, -1, 10)
-    with pytest.raises(ValueError, match="shots has 2 entries, but kmax = 2 needs 3"):
+    with pytest.raises(ValueError, match="kmin = 3 is above kmax = 2"):
+        stratified_logical_error_rate(dem, decode, 2, 10, kmin=3)
+    with pytest.raises(ValueError, match=r"shots has 2 entries, but the window 0 \.\. 2 needs 3"):
         stratified_logical_error_rate(dem, decode, 2, [10, 10])
     with pytest.raises(ValueError, match="cannot draw -5 shots"):
         stratified_logical_error_rate(dem, decode, 1, [10, -5])

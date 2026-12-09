@@ -432,7 +432,8 @@ class _Groups:
         if kmin <= top:
             out[:top - kmin + 1] = row[kmin:]
         below = math.fsum(row[:min(kmin, top + 1)].tolist())
-        return FaultCountDistribution(out, below, float(above))
+        # Rounding can leave a sum of probabilities a few ulps above 1.
+        return FaultCountDistribution(out, min(below, 1.0), min(float(above), 1.0))
 
 
 def _window(kmin, kmax) -> tuple:
