@@ -222,6 +222,14 @@ def mechanism_alternatives(mechanism, dimension: int, num_targets: int) -> list:
     # (c_1, ..., c_k) with that alternative's probability. So for it, the loop
     # below runs over the rows of mechanism.table.coefficients with their own
     # probabilities instead of all d**k coefficient tuples with pi / d**k.
+    # Three points for that branch:
+    #   1. The generators are positional, one per coordinate, so check that
+    #      len(mechanism.generators) == mechanism.table.num_coords.
+    #   2. The non-firing entry above stays 1 - mechanism.probability. The sum
+    #      check in law_from_alternatives then catches a probability that
+    #      disagrees with the total of the table rows.
+    #   3. The count to check against MAX_ALTERNATIVES is the number of rows.
+    #      dem_law's listing cost uses the same count.
     count = dimension ** len(generators)
     if count > MAX_ALTERNATIVES:
         raise ValueError(f"The mechanism {mechanism.source!r} has {dimension}**{len(generators)} alternatives, "
@@ -709,8 +717,14 @@ def channel_alternatives(instruction, dimension: int) -> list:
     count = _checked_alternative_count(instruction, d)
 
     # Table support goes here. A gate with params["pauli_probs"] lists its
-    # entries directly: one (probability, exponents) pair per key, with the
-    # key parsed to (x, z) or (x1, z1, x2, z2).
+    # entries directly: one (probability, exponents) pair per entry, with
+    # exponents (x, z) or (x1, z1, x2, z2). Read them from the canonical
+    # exponent tuples the circuit stores, and do not call the product's
+    # parse_pauli_key, so that the oracle stays independent of it. The "*"
+    # keys of task 2.7 expand here into d - 1 uniform entries ("X*", "Z*") or
+    # (d - 1)**2 uniform entries ("X*Z*", "Z*,Z*"), at small d only:
+    # alternative_count must give the expanded count so that the refusal
+    # still comes before any list is built.
     if name == "N1":
         channel = params.get("noise_channel", params.get("channel", "d"))
         p = float(params["prob"])
@@ -782,7 +796,8 @@ def alternative_count(instruction, dimension: int) -> int:
     name = instruction.name
     params = instruction.params or {}
     d = int(dimension)
-    # Table support: a gate with params["pauli_probs"] counts its listed entries.
+    # Table support: a gate with params["pauli_probs"] counts its listed entries,
+    # with each "*" key of task 2.7 counted as d - 1 or (d - 1)**2.
     if name == "N1":
         channel = params.get("noise_channel", params.get("channel", "d"))
         if channel == "d":
