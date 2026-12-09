@@ -63,6 +63,8 @@ circuit without TICKs gets no idle noise. Zero-probability channels are left out
 
 from __future__ import annotations
 
+import contextlib
+import gc
 import hashlib
 import json
 import math
@@ -245,6 +247,23 @@ _MEASUREMENTS = frozenset({"M", "M_X", "RESET"})
 _NO_QUDITS = ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE")
 
 
+@contextlib.contextmanager
+def _gc_paused():
+    """
+    Switches the cyclic garbage collector off for the block and restores its state afterwards.
+
+    Building a circuit allocates millions of instructions and no reference cycle. The collector
+    still runs every few thousand allocations and, at L = 51, takes two thirds of the build time.
+    """
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if collecting:
+            gc.enable()
+
+
 def _noise_groups(gate_name: str, noise: GateNoise, controls: list[int],
                   targets: list[int] | None) -> list[tuple]:
     """
@@ -421,6 +440,11 @@ class NoiseModel:
         if circuit.dimension != self.dimension:
             raise NoiseModelError(f"model is for dimension {self.dimension}, circuit has "
                                   f"dimension {circuit.dimension}")
+        with _gc_paused():
+            return self._apply(circuit)
+
+    def _apply(self, circuit: Circuit) -> Circuit:
+        """The body of `apply`, which has checked the dimension."""
         n = circuit.num_qudits
         out = Circuit(n, circuit.dimension)
         out_ops = out.operations

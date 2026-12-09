@@ -2,7 +2,7 @@
 ler.py -- the "ler" experiment: logical error rate of a Z-basis memory of a CSS code.
 
     from shepherd.experiment import Experiment
-    from shepherd.noise_model import NoiseModel
+    from shepherd.noise_model import NoiseModel, _gc_paused
     exp = Experiment.create("ler", 3, rounds="d")
     noiseless = exp.build(code)
     noisy = NoiseModel.phenomenological(3, 0.01).apply(noiseless)
@@ -77,7 +77,7 @@ from sdim import Circuit
 
 from shepherd.codes.css import CSSCode
 from shepherd.experiment import Experiment
-from shepherd.noise_model import NoiseModel
+from shepherd.noise_model import NoiseModel, _gc_paused
 
 
 def _signed(c: int, q: int) -> int:
@@ -145,6 +145,11 @@ class LogicalErrorRate(Experiment, name="ler"):
                 rounds is "d", or has a check or a logical operator that is zero.
         """
         self._check(code)
+        with _gc_paused():
+            return self._build(code)
+
+    def _build(self, code: CSSCode) -> Circuit:
+        """The body of `build`, which has checked the code."""
         q, n = code.dimension, code.n
         hz = code.H_Z_sparse
         _, lz = code.logical_matrices()
