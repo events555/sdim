@@ -321,7 +321,9 @@ def branches(circuit, faults=(), with_noise: bool = True, max_branches: int = 20
         faults (iterable of Fault or (after, qudit, x, z)): Forced Pauli faults (see `Fault`).
         with_noise (bool): Enumerate the N1 / N2 gates (True), or leave them out, as sdim's
             noiseless reference shot does (False).  Defaults to True.
-        max_branches (int): Refuse circuits with more leaves than this.  Defaults to 200000.
+        max_branches (int): Refuse circuits with more leaves than this.  Defaults to 200000.  The
+            noise gates alone are checked before anything runs; measurement branches are counted
+            as they happen.
 
     Yields:
         tuple: (probability, record, state) for each leaf: the probability of the branch, the
@@ -340,6 +342,16 @@ def branches(circuit, faults=(), with_noise: bool = True, max_branches: int = 20
     if not _is_prime(d):
         raise ValueError(f"the statevector oracle needs a prime dimension, not {d}")
     steps = _steps(circuit, faults, with_noise)
+    # Every noise term of positive probability makes at least one leaf (some outcome of each later
+    # measurement has probability at least 1/d), so this product is a lower bound on the leaves.
+    # Refuse up front when it is already too many; measurement branching is counted as it happens.
+    noise_terms = 1
+    for step in steps:
+        if step[0] == "NOISE":
+            noise_terms *= len(step[2])
+            if noise_terms > max_branches:
+                raise ValueError(f"the circuit has more than {max_branches} branches; it is too large for the "
+                                 "statevector oracle (raise max_branches, or use fewer measurements and noise gates)")
     h, h_inv = gate_matrix("H", d), gate_matrix("H_INV", d)
     stack = [(0, 1.0, (), Sim(d, n).psi)]
     leaves = 0
