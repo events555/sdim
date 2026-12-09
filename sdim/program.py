@@ -1713,6 +1713,10 @@ def _linear_form(source: str, d: int):
     only % in a ring expression) keeps the value mod d.  A power of a constant is taken mod d, and
     a power of a record expression is linear only for the exponents 0 and 1.  The tree is walked
     with a stack, as sources can nest deeply.
+
+    The caller checks that the source compiled as a complete expression (a function with
+    `compiled_from`, see _compile_detector).  For another source, such as "rec[0]) + (rec[1]",
+    the parse here differs from what the function computes.
     """
     tree = _ring_tree(source, d)
     if tree is None:
