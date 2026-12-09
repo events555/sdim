@@ -299,13 +299,12 @@ def _outcome_counts(dem, det, obs):
     return np.bincount(np.ravel_multi_index(tuple(values.T), (d,) * n), minlength=d ** n)
 
 
-@pytest.mark.parametrize("branch", ["rejection", "groups"])
+# Forced rejection stops at k = 4: seven or ten distinct draws out of ten are accepted too rarely.
+@pytest.mark.parametrize("branch,k", [("rejection", k) for k in (0, 1, 2, 3, 4)]
+                         + [("groups", k) for k in (0, 1, 2, 3, 4, 7, 10)])
 @pytest.mark.parametrize("grouped", [False, True])
 @pytest.mark.parametrize("with_always", [False, True])
-@pytest.mark.parametrize("k", [0, 1, 2, 3, 4, 7, 10])
-def test_fired_sets_follow_the_conditional_law(monkeypatch, branch, grouped, with_always, k):
-    if branch == "rejection" and k > 4:
-        pytest.skip("ten distinct draws out of ten are accepted too rarely to force")
+def test_fired_sets_follow_the_conditional_law(monkeypatch, branch, k, grouped, with_always):
     _force(monkeypatch, branch)
     dem = _ten_mechanisms(with_always, grouped)
     sampler = dem.compile_sampler(seed=100 + k)
