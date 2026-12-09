@@ -1709,9 +1709,8 @@ class Program:
                 exact=exact,
                 raw_detector_output=raw_detector_output
             )
-        # Every mode refuses T and T_INV, and checks the detector record references, up front,
-        # before simulating anything.
-        # The circuits may have changed since the Program was built.
+        # Every mode refuses T and T_INV (again: the circuits may have changed since the Program was
+        # built) and checks the detector record references up front, before simulating anything.
         _refuse_non_clifford_gates(self.circuits, _PROGRAM_REFUSAL)
         _check_record_references(self.circuits)
         if options.shots > 1 and not options.record_tableau and not options.force_tableau:
