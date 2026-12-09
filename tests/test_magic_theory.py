@@ -388,9 +388,9 @@ def test_s6_every_term_of_the_offset_is_needed(d):
     """
     Dropping the quadratic term E tau / 2, the bilinear order term, or the phases b_g from the
     offset changes the predicted law on some fault sets, and on those the statevector agrees with
-    the full formula. So the law tests do exercise each term. The quadratic and the bilinear term
-    show up in the law of fault pairs. No single fault of these circuits shows them (see the note,
-    section 6.3), so they are searched among pairs.
+    the full formula. So the law tests do exercise each term. On these circuits the quadratic and
+    the bilinear term show up in the law of fault pairs only, so they are searched among pairs.
+    `test_s6_single_fault_needs_quadratic_term` shows the quadratic term on single faults.
     """
     inv2 = pow(2, -1, d)
     rng = np.random.default_rng(700 + d)
@@ -428,6 +428,23 @@ def test_s6_every_term_of_the_offset_is_needed(d):
     assert needed(shared, pairs, bilinear=False) > 0
     phase = circuits.phase_axis(d)
     assert needed(phase, single_faults(phase, rng, 150), phases=False) > 0
+
+
+@pytest.mark.parametrize("d, seed, fault", [(3, 111, (16, 1, 1, 0)), (5, 15, (16, 1, 1, 0)), (7, 155, (15, 2, 1, 0))])
+def test_s6_single_fault_needs_quadratic_term(d, seed, fault):
+    """
+    A single X fault whose law is a plain shift that is not its linear response f: the shift is
+    f + sum_g (E_g tau_g / 2 + E_g b_g) img_g, and here the quadratic part does not vanish. A
+    mechanism that stored only f would be wrong for this fault.
+    """
+    circ = circuits.compute_uncompute(d, seed)
+    an = sparse_analysis(circ)
+    f, tau = sparse.fault_rows(an, fault)
+    offset, basis = sparse.law(an, [fault])
+    assert basis == [] and tau and offset != f
+    assert all(b == 0 for b in an.b)                       # the difference is the quadratic term alone
+    shift = tuple(offset.get(j, 0) for j in range(an.n_det))
+    assert ref.law_support(ref.oracle_law(circ, [fault])) == ({shift}, True)
 
 
 @pytest.mark.parametrize("d", DIMS)
@@ -734,7 +751,7 @@ def test_s6_sampling_formula(d):
         assert drawn == support          # the noiseless outcome of this circuit is 0
 
 
-# ============================================================================== section 9: large d
+# ============================================================================== section 11: large d
 def large_circuits(d):
     return [circuits.prototype(d), circuits.shared_gauge(d), circuits.hidden(d), circuits.phase_axis(d),
             circuits.reset_reuse(d), circuits.compute_uncompute(d, 2)]
@@ -747,7 +764,7 @@ def random_fault(circ, rng):
 
 
 @pytest.mark.parametrize("d", LARGE_DIMS)
-def test_s9_large_d_acceptance_and_determinism(d):
+def test_s11_large_d_acceptance_and_determinism(d):
     """
     The analysis runs in integers mod d at large primes. The accepted circuits stay accepted with
     the noiseless outcomes they have at d = 5 and 7, and the rejections stay rejections.
@@ -769,7 +786,7 @@ def test_s9_large_d_acceptance_and_determinism(d):
 
 
 @pytest.mark.parametrize("d", LARGE_DIMS)
-def test_s9_large_d_single_fault_closed_form(d):
+def test_s11_large_d_single_fault_closed_form(d):
     """
     Closed forms of single-fault laws at large d, with no statevector.
 
@@ -793,7 +810,7 @@ def test_s9_large_d_single_fault_closed_form(d):
 
 
 @pytest.mark.parametrize("d", LARGE_DIMS + DIMS)
-def test_s9_composite_identities(d):
+def test_s11_composite_identities(d):
     """
     Identities that the composite formula must satisfy, checked by algebra on canonical laws:
     X^a then X^c at one place is X^(a+c). A fault followed by its inverse is nothing. Z^b then X^a
@@ -831,7 +848,7 @@ def test_s9_composite_identities(d):
 
 
 @pytest.mark.parametrize("d", LARGE_DIMS + DIMS)
-def test_s9_zero_exponent_faults_are_plain_clifford_shifts(d):
+def test_s11_zero_exponent_faults_are_plain_clifford_shifts(d):
     """
     A fault that rotates no axis has the law of a Clifford circuit: the plain shift f. Its f equals
     the unit fault response that sdim.dem computes on the T-free circuit, at every dimension.
@@ -874,7 +891,7 @@ def test_s9_zero_exponent_faults_are_plain_clifford_shifts(d):
     assert checked > 50 and plain > 50
 
 
-def test_s9_large_d_is_as_fast_as_small_d():
+def test_s11_large_d_is_as_fast_as_small_d():
     """The reference formulas do the same number of integer operations at every d."""
     import time
     times = {}
