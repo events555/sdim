@@ -335,8 +335,11 @@ def _params_key(params: dict):
         kind = type(value)
         if kind not in _PLAIN_TYPES and not isinstance(value, np.generic):
             return id(params)
-        if value != value or (value == 0 and kind is float):
-            return id(params)                # nan never equals itself, and 0.0 == -0.0
+        if value != value:
+            return id(params)                # nan never equals itself
+        if value == 0 and isinstance(value, (float, np.floating)):
+            # 0.0 == -0.0, so the sign goes in the key. No other value has a tuple as its kind.
+            value, kind = math.copysign(1.0, value), ("zero", kind)
         key.append((name, kind, value))
     return tuple(key)
 
@@ -455,14 +458,21 @@ class NoiseModel:
         The instructions between two annotations or TICKs are copied together. Those with the
         same gate and equal parameters form a group, each group and each of its noise instructions
         goes in through one `Circuit.add_gates` call, and the results are put back in circuit
-        order. The time and memory are linear in the number of operations.
+        order. A stretch whose gates mostly differ in their parameters is copied gate by gate.
+        The time and memory are linear in the number of operations.
+
+        The cyclic garbage collector is switched off for the call, because the copy allocates
+        millions of objects and no reference cycle. The switch is process-wide. On return the
+        collector is enabled again if it was enabled at the call, so a `gc.disable()` issued by
+        another thread during the call is undone.
 
         Args:
             circuit: The noiseless circuit, of this model's dimension.
 
         Returns:
             The noisy circuit. Its operations equal, one for one, those of copying each
-            instruction with `Circuit.add_gate` and adding its noise next to it. Instructions that
+            instruction with `Circuit.add_gate` and adding its noise next to it, including the
+            types of the parameter values and the order of the parameters. Instructions that
             were added by one `add_gates` call share one params dict.
 
         Raises:

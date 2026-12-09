@@ -14,7 +14,9 @@ LARGE = (65537, 1000003, 2147483629)
 def _ops(circuit):
     """Every field of every instruction, with the types of the qudit indices."""
     return [(op.gate_name, op.name, op.gate_id, op.qudit_index, type(op.qudit_index),
-             op.target_index, type(op.target_index), op.params) for op in circuit.operations]
+             op.target_index, type(op.target_index),
+             [(key, type(value), value) for key, value in op.params.items()])
+            for op in circuit.operations]
 
 
 def _both(d, name, *args, **kwargs):
@@ -52,6 +54,10 @@ CALLS = [
     ("LOGICAL_OBSERVABLE", (), {"expr": "rec[-1] + 2*rec[-2]", "label": "x"}),
     ("TICK", (), {}),
     ("TICK", ([0, 1],), {}),
+    ("NOT_A_GATE", ([],), {}),               # no qudits, so add_gate never looks the name up
+    ("NOT_A_GATE", ([], [3]), {}),
+    ("N1", ([0, 1],), {"prob": 1}),          # an int stays an int
+    ("N1", ([0, 1],), {"prob": np.float64(0.25), "noise_channel": "f"}),
 ]
 
 
@@ -135,6 +141,10 @@ BAD = [
     ("MUL", ([0, 1],), {"a": 0}),
     ("MUL", ([0, 1],), {"a": 2, "b": 3}),
     # Two things wrong: the error is the one add_gate reports first.
+    ("NOT_A_GATE", (0, 0), {}),
+    ("NOT_A_GATE", ([0, 1], [1, 2, 3]), {}),
+    ("NOT_A_GATE", ([0, 1], [2, 1]), {"prob": 2.0}),
+    ("NOT_A_GATE", ([0, None],), {}),
     ("CNOT", ([0, 0, 1], [0, 1]), {}),
     ("N2", ([1, 2], [1, 2, 3]), {"prob": 2.0}),
     ("N1", ([0, None],), {"prob": 2.0}),

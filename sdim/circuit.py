@@ -291,6 +291,11 @@ class Circuit:
 
         All instructions of one call share one params dict, as they do for add_gate with a list.
 
+        The cyclic garbage collector is switched off while the instructions are created, because
+        the loop allocates one object per gate and no reference cycle.  The switch is
+        process-wide.  On return the collector is enabled again if it was enabled at the call, so
+        a gc.disable() issued by another thread during the call is undone.
+
         Args:
             gate_name (str): The name of the gate to add.
             control (int, iterable of int, or None): The control qudits, or the qudits of a
@@ -313,6 +318,13 @@ class Circuit:
         targets = _bulk_qudit_list(target, "target")
         if (controls is not None and not controls) or (targets is not None and not targets):
             # An empty list adds nothing.  add_gate still checks the rest of the call.
+            self.add_gate(gate_name, controls, targets, **kwargs)
+            return
+
+        name_upper = gate_name.upper()
+        if self.gate_data.aliasMap.get(name_upper, name_upper) not in self.gate_data.gateMap:
+            # An unknown gate.  add_gate reports a pairing or repeated-qudit error before it
+            # reports the name, and adds nothing when there are no qudits, so it decides.
             self.add_gate(gate_name, controls, targets, **kwargs)
             return
 

@@ -285,12 +285,37 @@ def test_matmul_is_exact(q):
 
 @pytest.mark.parametrize("q", LARGE)
 def test_quotient_basis_is_exact_at_large_q(q):
-    """quotient_basis summed products of residues in int64, which overflowed at q near 2**31."""
+    """
+    quotient_basis summed products of residues in int64. With four pivots and entries near q - 1
+    the sum passes 2**63 at q = 2147483629, where the old code returned a wrong basis.
+    """
     rng = np.random.default_rng(5)
-    v, w = rng.integers(0, q, size=(4, 6)), rng.integers(0, q, size=(2, 6))
-    v[:2] = w                                           # span(w) inside span(v)
-    expected = _quotient_basis(v.tolist(), w.tolist(), q)
-    assert _same(gf_q.quotient_basis(v, w, q), np.array(expected, dtype=np.int64))
+    for _ in range(5):
+        w = q - 1 - rng.integers(0, 1000, size=(4, 9))
+        v = q - 1 - rng.integers(0, 1000, size=(7, 9))
+        v[:4] = w                                       # span(w) inside span(v)
+        expected = _quotient_basis(v.tolist(), w.tolist(), q)
+        assert _same(gf_q.quotient_basis(v, w, q), np.array(expected, dtype=np.int64))
+
+
+def test_dense_checks_are_read_only():
+    """The code computes from the sparse form, so an edit of the dense array must not pass silently."""
+    given = np.array([[1, 2, 0], [0, 1, 2]])
+    for code in (surface_code(3, 3), CSSCode(3, np.zeros((0, 3), dtype=int), given)):
+        for h in (code.H_X, code.H_Z):
+            with pytest.raises(ValueError, match="read-only"):
+                h[...] = 0
+        assert code.k == 1
+    given[0, 0] = 2                                     # the caller's own array is untouched
+    assert given.flags.writeable and code.H_Z[0, 0] == 1
+
+
+def test_one_sparse_check_matrix_over_another_field():
+    other = SparseMatrix.from_dense(repetition_checks(3, 5), 5)
+    with pytest.raises(ValueError, match="H_Z is over F_5"):
+        CSSCode(3, np.zeros((0, 3), dtype=int), other)
+    with pytest.raises(ValueError, match="H_X is over F_5"):
+        CSSCode(3, other, repetition_checks(3, 3), check=False)
 
 
 # -- cost -------------------------------------------------------------------------------------------
