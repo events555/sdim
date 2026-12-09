@@ -190,6 +190,23 @@ def _parse_param(key: str, text: str, quoted: bool, cache: dict):
     return text
 
 
+def _share_pauli_probs(circuit: Circuit, gate_name: str, params: dict, stored_tables: dict) -> None:
+    """
+    Replaces the pauli_probs read for an N1 or N2 gate by its stored form, made once for each
+    parsed dict and gate kind and kept in stored_tables, so the gates share it.  The parsed dicts
+    stay alive in read_circuit's cache, so their ids are not reused while it runs.
+    """
+    table = params["pauli_probs"]
+    gate = circuit.gate_data.gateMap.get(circuit.gate_data.aliasMap.get(gate_name, gate_name))
+    if type(table) is not dict or gate is None or gate.name not in ("N1", "N2"):
+        return
+    stored = stored_tables.get((id(table), gate.name))
+    if stored is None:
+        stored = _canonical_pauli_probs(table, circuit.dimension, gate.arg_count, f"{gate.name} pauli_probs")
+        stored_tables[(id(table), gate.name)] = stored
+    params["pauli_probs"] = stored
+
+
 def read_circuit(filename):
     """
     Reads a circuit from a file and creates a Circuit object.
@@ -288,15 +305,8 @@ def read_circuit(filename):
     for gate_name, gate_qubits, params_dict, line in gates:
         try:
             if params_dict is not None:
-                table = params_dict.get("pauli_probs")
-                gate = circuit.gate_data.gateMap.get(circuit.gate_data.aliasMap.get(gate_name, gate_name))
-                if type(table) is dict and gate is not None and gate.name in ("N1", "N2"):
-                    # The parsed dicts stay alive in the cache above, so their ids are not reused.
-                    stored = stored_tables.get((id(table), gate.name))
-                    if stored is None:
-                        stored = _canonical_pauli_probs(table, dimension, gate.arg_count, f"{gate.name} pauli_probs")
-                        stored_tables[(id(table), gate.name)] = stored
-                    params_dict["pauli_probs"] = stored
+                if "pauli_probs" in params_dict:
+                    _share_pauli_probs(circuit, gate_name, params_dict, stored_tables)
                 circuit.add_gate(gate_name, *gate_qubits, **params_dict)
             else:
                 circuit.add_gate(gate_name, *gate_qubits)
