@@ -10,6 +10,7 @@ the chi-square helper against the existing DEM sampler.
 
 import math
 import re
+import time
 
 import numpy as np
 import pytest
@@ -529,6 +530,41 @@ def test_refuses_laws_that_are_too_large():
     with pytest.raises(ValueError, match="outcomes"):
         law.circuit_law(small, max_outcomes=26)
     assert law.circuit_law(small, max_outcomes=27).shape == (3, 3, 3)
+
+
+def test_refuses_large_channels_before_building_them():
+    """The count of a channel comes from arithmetic on d, so the refusal costs nothing at any d."""
+    start = time.perf_counter()
+    for d, targets in ((4093, 1), (1000003, 0), (2147483629, 1)):
+        for channel in ("d", "f", "p"):
+            c = Circuit(1, d)
+            c.add_gate("RESET", 0)
+            c.add_gate("N1", 0, noise_channel=channel, prob=0.01)
+            c.add_gate("M", 0)
+            if targets:
+                c.add_gate("DETECTOR", expr="rec[-1]")
+            noise = c.operations[1]
+            assert law.alternative_count(noise, d) == (d * d - 1 if channel == "d" else d - 1)
+            if channel == "d" or d > 65537:
+                with pytest.raises(ValueError, match="alternatives, above the limit"):
+                    law.channel_alternatives(noise, d)
+                with pytest.raises(ValueError, match="alternatives, above the limit"):
+                    law.circuit_fault_table(c)
+                # With a detector the outcome count d**1 is refused first.
+                with pytest.raises(ValueError, match="above the limit"):
+                    law.circuit_law(c)
+    c = Circuit(2, 17)
+    c.add_gate("N2", 0, 1, prob=0.01)
+    assert law.alternative_count(c.operations[0], 17) == 17 ** 4 - 1
+    with pytest.raises(ValueError, match="alternatives, above the limit"):
+        law.channel_alternatives(c.operations[0], 17)
+    assert time.perf_counter() - start < 0.5
+
+    # The largest channels the default limit accepts.
+    assert len(law.channel_alternatives(single_qudit(256, "d", 0.1).operations[1], 256)) == 256 ** 2 - 1
+    c = Circuit(2, 16)
+    c.add_gate("N2", 0, 1, prob=0.01)
+    assert len(law.channel_alternatives(c.operations[0], 16)) == 16 ** 4 - 1
 
 
 def test_refuses_a_detector_that_is_not_deterministic():

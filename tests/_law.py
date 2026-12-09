@@ -614,6 +614,11 @@ def channel_alternatives(instruction, dimension: int) -> list:
     name = instruction.name
     params = instruction.params or {}
     d = int(dimension)
+    # The count is computed and checked before any list is built.
+    count = alternative_count(instruction, d)
+    if count > MAX_ALTERNATIVES:
+        raise ValueError(f"{name} at d = {d} has {count} alternatives, above the limit of {MAX_ALTERNATIVES}. "
+                         "The oracle enumerates every Pauli of a channel and is meant for small d.")
 
     # Table support goes here. A gate with params["pauli_probs"] lists its
     # entries directly: one (probability, exponents) pair per key, with the
@@ -625,39 +630,64 @@ def channel_alternatives(instruction, dimension: int) -> list:
             paulis = [(x, z) for x in range(d) for z in range(d)][1:]
         elif channel == "f":
             paulis = [(x, 0) for x in range(1, d)]
-        elif channel == "p":
-            paulis = [(0, z) for z in range(1, d)]
         else:
-            raise ValueError(f"N1 noise_channel must be 'd', 'f' or 'p', not {channel!r}.")
-        _check_alternative_count(len(paulis), name)
-        return [(p / len(paulis), pauli) for pauli in paulis]
+            paulis = [(0, z) for z in range(1, d)]
+        return [(p / count, pauli) for pauli in paulis]
+    distribution = params.get("prob_dist")
+    if distribution is None:
+        p = float(params["prob"])
+        return [(p / count, pauli) for pauli in itertools.product(range(d), repeat=4) if any(pauli)]
+    distribution = np.asarray(distribution, dtype=np.float64).reshape(-1)
+    alternatives = []
+    for index in np.flatnonzero(distribution[1:] > 0.0).tolist():
+        rest, z2 = divmod(index + 1, d)
+        rest, x2 = divmod(rest, d)
+        x1, z1 = divmod(rest, d)
+        alternatives.append((float(distribution[index + 1]), (x1, z1, x2, z2)))
+    return alternatives
+
+
+def alternative_count(instruction, dimension: int) -> int:
+    """
+    The number of non-identity Paulis one noise gate can apply.
+
+    The count comes from arithmetic on d, or from the entries the user wrote
+    down for a prob_dist. No list of Paulis is built, so the cost does not
+    grow with d.
+
+    Args:
+        instruction: A noise `CircuitInstruction` (N1 or N2).
+        dimension (int): Qudit dimension d.
+
+    Returns:
+        int: d**2 - 1 for N1 'd', d - 1 for N1 'f' and 'p', d**4 - 1 for N2
+            with prob, and the number of positive non-identity entries for N2
+            with prob_dist.
+
+    Raises:
+        ValueError: If the instruction is not N1 or N2, or its parameters are
+            not understood.
+    """
+    name = instruction.name
+    params = instruction.params or {}
+    d = int(dimension)
+    # Table support: a gate with params["pauli_probs"] counts its listed entries.
+    if name == "N1":
+        channel = params.get("noise_channel", params.get("channel", "d"))
+        if channel == "d":
+            return d * d - 1
+        if channel in ("f", "p"):
+            return d - 1
+        raise ValueError(f"N1 noise_channel must be 'd', 'f' or 'p', not {channel!r}.")
     if name == "N2":
-        _check_alternative_count(d ** 4 - 1, name)
-        paulis = list(itertools.product(range(d), repeat=4))[1:]
         distribution = params.get("prob_dist")
         if distribution is None:
-            p = float(params["prob"])
-            return [(p / len(paulis), pauli) for pauli in paulis]
+            return d ** 4 - 1
         distribution = np.asarray(distribution, dtype=np.float64).reshape(-1)
         if distribution.shape[0] != d ** 4:
             raise ValueError(f"N2 prob_dist has length {distribution.shape[0]} instead of the required {d ** 4}.")
-        return [(float(distribution[i + 1]), pauli) for i, pauli in enumerate(paulis) if distribution[i + 1] > 0.0]
+        return int(np.count_nonzero(distribution[1:] > 0.0))
     raise ValueError(f"{name} is not a noise gate.")
-
-
-def _check_alternative_count(count: int, name: str) -> None:
-    """
-    Refuses channels with too many Paulis to enumerate.
-
-    Args:
-        count (int): Number of non-identity Paulis of the channel.
-        name (str): Gate name, for the error message.
-
-    Raises:
-        ValueError: If count > MAX_ALTERNATIVES.
-    """
-    if count > MAX_ALTERNATIVES:
-        raise ValueError(f"{name} has {count} alternatives, above the limit of {MAX_ALTERNATIVES}.")
 
 
 def _check_deterministic(walk: _Walk) -> None:
