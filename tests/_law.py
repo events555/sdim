@@ -778,6 +778,9 @@ def channel_alternatives(instruction, dimension: int) -> list:
     # (d - 1)**2 uniform entries ("X*Z*", "Z*,Z*"), at small d only:
     # alternative_count must give the expanded count so that the refusal
     # still comes before any list is built.
+    table = params.get("pauli_probs")
+    if table is not None:
+        return [(float(probability), tuple(int(e) for e in exponents)) for exponents, probability in table.items()]
     if name == "N1":
         channel = params.get("noise_channel", params.get("channel", "d"))
         p = float(params["prob"])
@@ -851,6 +854,9 @@ def alternative_count(instruction, dimension: int) -> int:
     d = int(dimension)
     # Table support: a gate with params["pauli_probs"] counts its listed entries,
     # with each "*" key of task 2.7 counted as d - 1 or (d - 1)**2.
+    table = params.get("pauli_probs")
+    if table is not None and name in ("N1", "N2"):
+        return len(table)
     if name == "N1":
         channel = params.get("noise_channel", params.get("channel", "d"))
         if channel == "d":
