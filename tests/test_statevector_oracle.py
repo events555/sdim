@@ -143,6 +143,56 @@ def test_record_law_matches_the_tableau_and_frame_samplers(d, seed):
     assert _chi2_p_value(exact, frame) > 1e-4
 
 
+def _random_magic_circuit(d, seed, n=3, count=14):
+    """Clifford and T gates on n qudits with M, M_X and RESET mixed in, and a final M on every qudit."""
+    rng = np.random.default_rng(seed)
+    c = Circuit(n, d)
+    names = ["H", "T", "T_INV", "P", "X", "Z_INV", "H_INV"]
+    for _ in range(count):
+        r = rng.random()
+        if r < 0.25:
+            c.add_gate(["M", "M_X", "RESET"][int(rng.integers(3))], int(rng.integers(n)))
+        elif r < 0.75:
+            c.add_gate(names[int(rng.integers(len(names)))], int(rng.integers(n)))
+        else:
+            a, b = (int(q) for q in rng.choice(n, size=2, replace=False))
+            c.add_gate(["CNOT", "CZ", "CNOT_INV"][int(rng.integers(3))], a, b)
+    c.add_gate("M", list(range(n)))
+    return c
+
+
+@pytest.mark.parametrize("d", (3, 5))
+def test_t_circuits_with_mid_circuit_measurements_match_cirq(d):
+    """
+    Cirq samples sdim's export of a circuit with T gates and mid-circuit M, M_X and RESET (sdim's T
+    matrices, Cirq's simulator); the oracle has its own matrices and branching.  Every M, M_X and
+    RESET of qudit q is the next instance of Cirq's key m_q, and RESET's instance is not a record.
+    """
+    cirq = pytest.importorskip("cirq")
+    from sdim.circuit_io import circuit_to_cirq_circuit
+
+    def has_everything(c):
+        names = {op.name for op in c.operations[:-c.num_qudits]}
+        return {"T", "T_INV"} <= names and {"M", "M_X", "RESET"} <= names
+
+    # The first seed from 7 d whose circuit holds T, T_INV and every kind of mid-circuit measurement.
+    circuit = next(c for c in (_random_magic_circuit(d, seed, count=18) for seed in itertools.count(7 * d))
+                   if has_everything(c))
+    exact = record_law(circuit)
+    repetitions = 1000
+    result = cirq.Simulator(seed=d).run(circuit_to_cirq_circuit(circuit, measurement=True), repetitions=repetitions)
+    instances = [0] * circuit.num_qudits
+    columns = []
+    for op in circuit.operations:
+        if op.name in ("M", "M_X", "RESET"):
+            q = op.qudit_index
+            if op.name != "RESET":
+                columns.append(result.records[f"m_{q}"][:, instances[q], 0])
+            instances[q] += 1
+    samples = [tuple(int(column[s]) for column in columns) for s in range(repetitions)]
+    assert _chi2_p_value(exact, samples) > 1e-4
+
+
 def test_reset_and_m_x_semantics():
     """RESET leaves |0> and records nothing; M_X leaves the X eigenstate it reports (sdim's H_INV, M, H)."""
     d = 3
