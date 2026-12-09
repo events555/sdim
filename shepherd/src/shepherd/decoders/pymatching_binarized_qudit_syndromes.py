@@ -338,7 +338,8 @@ def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_e
 
     Every product is of two values below d < 2**31, so it fits int64, and every sum or difference
     is reduced mod d before the next product. Time is linear in the number of pairs times the
-    largest detector degree (the edge lookup), and scratch space is linear in num_detectors.
+    smaller degree of each pair's two detectors (the edge lookup), and scratch space is linear in
+    num_detectors.
 
     Args:
         residuals: (shots, num_detectors) int64 values mod d, updated in place.
@@ -380,6 +381,9 @@ def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_e
                 a, b = b, a
             k = -1
             if 0 <= a < num_detectors:
+                if 0 <= b < num_detectors and (adj_start[b + 1] - adj_start[b]
+                                               < adj_start[a + 1] - adj_start[a]):
+                    a, b = b, a   # search the shorter adjacency list
                 for t in range(adj_start[a], adj_start[a + 1]):
                     if adj_other[t] == b:
                         k = adj_edge[t]
