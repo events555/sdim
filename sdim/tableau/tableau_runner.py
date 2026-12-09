@@ -77,10 +77,26 @@ _TWO_QUDIT = {9: _CNOT, 10: _CNOT_INV, 11: _CZ, 12: _CZ_INV, 13: _SWAP, 18: _NOI
 _PAULI_POWERS = {1: (1, 0), 2: (-1, 0), 3: (0, 1), 4: (0, -1)}
 _ANNOTATIONS = (19, 20, 21)
 _MEASUREMENTS = (_MEASURE, _MEASURE_X, _RESET)
-# The gates `compile` takes without a call: one-qudit gates without parameters, and two-qudit gates.
-_FAST_ONE_QUDIT = {0: _SKIP, 5: _H, 6: _H_INV, 7: _P, 8: _P_INV, 14: _MEASURE, 15: _MEASURE_X,
-                   16: _RESET, 17: _NOISE}
-_FAST_TWO_QUDIT = _TWO_QUDIT
+
+
+def _code_table(gates: dict) -> np.ndarray:
+    """A lookup table from gate id to code, -1 where the id is not in `gates`."""
+    table = np.full(max(max(_ONE_QUDIT), max(_TWO_QUDIT), max(_ANNOTATIONS)) + 1, -1, dtype=np.int64)
+    for gate_id, code in gates.items():
+        table[gate_id] = code
+    return table
+
+
+# The gates `compile` takes all at once: one-qudit gates without parameters, two-qudit gates, and
+# the annotations.  MUL (parameters) and the Paulis (powers) go one at a time.
+_ONE_QUDIT_TABLE = _code_table({g: c for g, c in _ONE_QUDIT.items() if c != _MULTIPLY})
+_TWO_QUDIT_TABLE = _code_table(_TWO_QUDIT)
+_ANNOTATION_TABLE = _code_table({g: _SKIP for g in _ANNOTATIONS}) >= 0
+_PLAIN = {int, type(None)}
+# Below these numbers of operations times shots the gate-by-gate loop is as fast or faster, measured
+# on random circuits and surface code circuits of 2 to 30 qudits (see `TableauRunner.compile`).
+_MIN_WORK = 64
+_MIN_WORK_NOISY = 512
 
 
 @_kernel
@@ -178,27 +194,28 @@ def _det_phase_counted(x, z, ph, dx, xcount, q, d, order, po):
 
 
 @_kernel
-def _run_kernel(x, z, ph, dx, dz, dph, xcount, codes, qs, ts, args_a, args_b, start,
-                d, order, po, noise_on, out_ops, out_values, n_out):
+def _run_kernel(x, z, ph, dx, dz, dph, xcount, program, start, d, order, po, noise_on, out):
     """
     Runs the compiled operations from position `start` until the end, a random measurement, or a
     noise gate while `noise_on`.
 
-    The tableau must be reduced when it starts, and every kernel leaves it reduced.  Each
-    deterministic measurement writes its position and outcome to out_ops[n_out], out_values[n_out]
-    and increments n_out.  Returns (position, reason, n_out): the position is where it stopped (the
-    number of operations when it reached the end), and the reason is _DONE, _RANDOM or _NOISE_GATE.
-    For _RANDOM the position is the measurement, and an M_X has already had its H^-1.
+    `program` holds one row (code, qudit, target, a, b) per operation.  The tableau must be reduced
+    when it starts, and every kernel leaves it reduced.  The k-th deterministic measurement of this
+    call writes (position, outcome) to out[k].  Returns (position, reason, k): the position is where
+    it stopped (the number of operations when it reached the end), the reason is _DONE, _RANDOM or
+    _NOISE_GATE, and k the number of outcomes written.  For _RANDOM the position is the measurement,
+    and an M_X has already had its H^-1.
     """
-    for i in range(start, codes.shape[0]):
-        code = codes[i]
-        q = qs[i]
+    n_out = 0
+    for i in range(start, program.shape[0]):
+        code = program[i, 0]
+        q = program[i, 1]
         if code == _SKIP:
             continue
         elif code == _CNOT:
-            _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, ts[i], d, order, False)
+            _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, program[i, 2], d, order, False)
         elif code == _CNOT_INV:
-            _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, ts[i], d, order, True)
+            _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, program[i, 2], d, order, True)
         elif code == _MEASURE or code == _RESET or code == _MEASURE_X:
             if code == _MEASURE_X:
                 _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, True)
@@ -207,8 +224,8 @@ def _run_kernel(x, z, ph, dx, dz, dph, xcount, codes, qs, ts, args_a, args_b, st
                 return i, _RANDOM, n_out
             phase = _det_phase_counted(x, z, ph, dx, xcount, q, d, order, po)
             value = (-phase // po) % d
-            out_ops[n_out] = i
-            out_values[n_out] = value
+            out[n_out, 0] = i
+            out[n_out, 1] = value
             n_out += 1
             if code == _RESET and value != 0:
                 _pauli_kernel(x, z, ph, dx, dz, dph, q, d - value, 0, d, order, po)
@@ -218,7 +235,7 @@ def _run_kernel(x, z, ph, dx, dz, dph, xcount, codes, qs, ts, args_a, args_b, st
             if noise_on:
                 return i, _NOISE_GATE, n_out
         elif code == _PAULI:
-            _pauli_kernel(x, z, ph, dx, dz, dph, q, args_a[i], args_b[i], d, order, po)
+            _pauli_kernel(x, z, ph, dx, dz, dph, q, program[i, 3], program[i, 4], d, order, po)
         elif code == _H:
             _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, False)
         elif code == _H_INV:
@@ -229,13 +246,13 @@ def _run_kernel(x, z, ph, dx, dz, dph, xcount, codes, qs, ts, args_a, args_b, st
             _phase_kernel(x, z, ph, dx, dz, dph, q, d, order, po, True)
         elif code == _CZ or code == _CZ_INV:
             # apply_CZ / apply_CZ_inv: H^-1 on the target, CNOT (or CNOT^-1), H on the target.
-            t = ts[i]
+            t = program[i, 2]
             _hadamard_counted(x, z, ph, dx, dz, dph, xcount, t, d, order, po, True)
             _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, t, d, order, code == _CZ_INV)
             _hadamard_counted(x, z, ph, dx, dz, dph, xcount, t, d, order, po, False)
         elif code == _SWAP:
             # apply_SWAP for ExtendedTableau, gate for gate.
-            t = ts[i]
+            t = program[i, 2]
             _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, t, d, order, False)
             _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, False)
             _hadamard_counted(x, z, ph, dx, dz, dph, xcount, t, d, order, po, False)
@@ -247,8 +264,8 @@ def _run_kernel(x, z, ph, dx, dz, dph, xcount, codes, qs, ts, args_a, args_b, st
             _hadamard_counted(x, z, ph, dx, dz, dph, xcount, t, d, order, po, False)
         elif code == _MULTIPLY:
             # An invertible scalar keeps every X power non-zero or zero, so xcount stays.
-            _multiply_kernel(x, z, dx, dz, q, args_a[i], args_b[i], d)
-    return codes.shape[0], _DONE, n_out
+            _multiply_kernel(x, z, dx, dz, q, program[i, 3], program[i, 4], d)
+    return program.shape[0], _DONE, n_out
 
 
 class TableauRunner:
@@ -267,14 +284,14 @@ class TableauRunner:
         self._instructions = instructions
         self._codes = codes
         self._qs = qs
-        self._ts = ts
-        self._args_a = args_a
-        self._args_b = args_b
+        # One row (code, qudit, target, a, b) per operation, for _run_kernel.
+        self._program = np.ascontiguousarray(np.stack((codes, qs, ts, args_a, args_b), axis=1))
         self._measured = measured
         self._num_measurements = int(np.count_nonzero(
             (codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)))
         self.dimension = dimension
         self.num_qudits = num_qudits
+        self._stretches = None
 
     @staticmethod
     def supports(tableau) -> bool:
@@ -313,9 +330,9 @@ class TableauRunner:
                 and tableau._writeable())
 
     @classmethod
-    def compile(cls, operations, tableau, qudit_positions):
+    def compile(cls, circuits, tableau, qudit_positions, noise_on=False, shots=1):
         """
-        Compiles a list of operations for shots that start from `tableau`.
+        Compiles the operations of a list of circuits for shots that start from `tableau`.
 
         The compiled loop must behave exactly like `Program.apply_gate` called gate by gate.  Any
         operation whose effect there is unusual (an unknown gate, a qudit index that is out of
@@ -323,79 +340,79 @@ class TableauRunner:
         two-qudit gate, a MUL whose scalar is missing or not invertible) makes this return None,
         so the caller keeps the gate-by-gate loop, which raises the same error at the same gate.
 
+        Both loops give the same results, so this also returns None where the gate-by-gate loop is
+        the faster one: for fewer than 64 operations times shots, and for fewer than 512 when noise
+        gates apply (each one returns to Python).  Compiling costs about 0.1 ms plus 0.3 us per
+        operation.
+
         Args:
-            operations (list[CircuitInstruction]): The operations of all circuits, in order.
+            circuits (list[Circuit]): The circuits, whose operations run one after the other.
             tableau (ExtendedTableau): The tableau the shots start from.  Only its type, dimension
                 and number of qudits are read.
             qudit_positions (Callable): `Program._qudit_positions`, which turns negative qudit
                 indices into positions and raises on bad ones.
+            noise_on (bool): Whether the shots apply noise gates.  Defaults to False.
+            shots (int): The number of shots that will run.  Defaults to 1.
 
         Returns:
-            TableauRunner | None: The compiled operations, or None if the gate-by-gate loop must run.
+            TableauRunner | None: The compiled operations, or None if the gate-by-gate loop runs.
         """
-        if not cls.supports(tableau):
+        work = sum(len(circuit.operations) for circuit in circuits) * max(int(shots), 1)
+        if work < _MIN_WORK or not cls.supports(tableau):
+            return None
+        operations = [instruction for circuit in circuits for instruction in circuit.operations]
+        if work < _MIN_WORK_NOISY and noise_on and any(
+                instruction.gate_id in (17, 18) for instruction in operations):
             return None
         d = tableau.dimension
         n = tableau.num_qudits
-        codes = []
-        qs = []
-        ts = []
-        args = {}
+        gate_ids = [instruction.gate_id for instruction in operations]
+        qudits = [instruction.qudit_index for instruction in operations]
+        targets = [instruction.target_index for instruction in operations]
+        count = len(operations)
+        codes = np.full(count, -1, dtype=np.int64)
+        qs = np.zeros(count, dtype=np.int64)
+        ts = np.zeros(count, dtype=np.int64)
+        args_a = np.zeros(count, dtype=np.int64)
+        args_b = np.zeros(count, dtype=np.int64)
+        if count and set(map(type, qudits)) <= _PLAIN and set(map(type, targets)) <= _PLAIN \
+                and set(map(type, gate_ids)) <= {int}:
+            # The common case, at once: gates without parameters on plain int indices in range,
+            # which Program.apply_gate passes to the gate as they are.  None becomes NaN.
+            gid = np.array(gate_ids, dtype=np.int64)
+            q = np.array(qudits, dtype=np.float64)
+            t = np.array(targets, dtype=np.float64)
+            known = (gid >= 0) & (gid < _ONE_QUDIT_TABLE.shape[0])
+            gid_known = np.where(known, gid, 0)
+            no_target = np.isnan(t)
+            q_in = (q >= 0) & (q < n)
+            t_in = (t >= 0) & (t < n)
+            one = known & (_ONE_QUDIT_TABLE[gid_known] >= 0) & q_in & no_target
+            two = known & (_TWO_QUDIT_TABLE[gid_known] >= 0) & q_in & t_in & (q != t)
+            skip = known & _ANNOTATION_TABLE[gid_known] & np.isnan(q) & no_target
+            codes[one] = _ONE_QUDIT_TABLE[gid[one]]
+            codes[two] = _TWO_QUDIT_TABLE[gid[two]]
+            codes[skip] = _SKIP
+            qs[one | two] = q[one | two]
+            ts[two] = t[two]
         measured = {}
-        one_qudit = _FAST_ONE_QUDIT
-        two_qudit = _FAST_TWO_QUDIT
-        for i, instruction in enumerate(operations):
-            gate_id = instruction.gate_id
-            qudit_index = instruction.qudit_index
-            target_index = instruction.target_index
-            # The common cases inline: plain int indices in range, as Program.apply_gate passes them.
-            if type(qudit_index) is int and 0 <= qudit_index < n:
-                if target_index is None:
-                    code = one_qudit.get(gate_id)
-                    if code is not None:
-                        codes.append(code)
-                        qs.append(qudit_index)
-                        ts.append(0)
-                        if code in _MEASUREMENTS:
-                            measured[i] = qudit_index
-                        continue
-                elif (type(target_index) is int and 0 <= target_index < n
-                        and qudit_index != target_index):
-                    code = two_qudit.get(gate_id)
-                    if code is not None:
-                        codes.append(code)
-                        qs.append(qudit_index)
-                        ts.append(target_index)
-                        continue
-            elif qudit_index is None and target_index is None and gate_id in _ANNOTATIONS:
-                codes.append(_SKIP)
-                qs.append(0)
-                ts.append(0)
-                continue
+        for i in np.flatnonzero(codes < 0).tolist():
+            # Everything else, one at a time.
             try:
-                compiled = _compile_operation(instruction, d, n, qudit_positions)
+                compiled = _compile_operation(operations[i], d, n, qudit_positions)
             except Exception:
                 # Whatever Program.apply_gate makes of it, the gate-by-gate loop does the same.
                 return None
             if compiled is None:
                 return None
-            code, q, t, a, b, measured_index = compiled
-            codes.append(code)
-            qs.append(q)
-            ts.append(t)
-            if a or b:
-                args[i] = (a, b)
+            codes[i], qs[i], ts[i], args_a[i], args_b[i], measured_index = compiled
             if measured_index is not None:
                 measured[i] = measured_index
-        codes = np.array(codes, dtype=np.int64)
-        qs = np.array(qs, dtype=np.int64)
-        ts = np.array(ts, dtype=np.int64)
-        args_a = np.zeros(len(codes), dtype=np.int64)
-        args_b = np.zeros(len(codes), dtype=np.int64)
-        for i, (a, b) in args.items():
-            args_a[i] = a
-            args_b[i] = b
-        return cls(list(operations), codes, qs, ts, args_a, args_b, measured, d, n)
+        for i in np.flatnonzero((codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)).tolist():
+            if i not in measured:
+                # The index MeasurementResult gets from Program.apply_gate: the instruction's own.
+                measured[i] = qudits[i]
+        return cls(operations, codes, qs, ts, args_a, args_b, measured, d, n)
 
     def run(self, tableau, apply_gate, noise_on):
         """
@@ -428,25 +445,50 @@ class TableauRunner:
         dx, dz, dph = tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector
         xcount = np.zeros(self.num_qudits, dtype=np.int64)
         _count_x_kernel(x, xcount)
-        out_ops = np.empty(max(self._num_measurements, 1), dtype=np.int64)
-        out_values = np.empty_like(out_ops)
+        out = np.empty((max(self._num_measurements, 1), 2), dtype=np.int64)
+        program = self._program
+        noise_on = bool(noise_on)
         instructions = self._instructions
         measured = self._measured
+        is_noise = python_until = None
         position = 0
         total = self._codes.shape[0]
         while position < total:
-            position, reason, n_out = _run_kernel(
-                x, z, ph, dx, dz, dph, xcount, self._codes, self._qs, self._ts, self._args_a,
-                self._args_b, position, d, order, po, bool(noise_on), out_ops, out_values, 0)
-            for op, value in zip(out_ops[:n_out].tolist(), out_values[:n_out].tolist()):
-                yield instructions[op], MeasurementResult(measured[op], True, value)
+            position, reason, n_out = _run_kernel(x, z, ph, dx, dz, dph, xcount, program, position,
+                                                  d, order, po, noise_on, out)
+            if n_out:
+                for op, value in out[:n_out].tolist():
+                    yield instructions[op], MeasurementResult(measured[op], True, value)
             if reason == _RANDOM:
                 yield instructions[position], self._random_measurement(tableau, position, xcount)
             elif reason == _NOISE_GATE:
-                apply_gate(instructions[position])
+                # Noise gates often alternate with gates that do nothing (I, TICK, DETECTOR).  Python
+                # takes the whole stretch, which saves a kernel call per noise gate.
+                if python_until is None:
+                    is_noise, python_until = self._noise_stretches()
+                stop = python_until[position]
+                for i in range(position, stop):
+                    if is_noise[i]:
+                        apply_gate(instructions[i])
+                position = stop
+                continue
             else:
                 break
             position += 1
+
+    def _noise_stretches(self):
+        """
+        Whether each operation is a noise gate, and for each position the end of the stretch of
+        noise gates and gates that do nothing that starts there.  Computed once per runner.
+        """
+        if self._stretches is None:
+            codes = self._codes
+            in_python = (codes == _NOISE) | (codes == _SKIP)
+            # The first operation at or after each position that the kernel runs.
+            kernel_at = np.where(in_python, len(codes), np.arange(len(codes)))
+            python_until = np.minimum.accumulate(kernel_at[::-1])[::-1]
+            self._stretches = ((codes == _NOISE).tolist(), python_until.tolist())
+        return self._stretches
 
     def _random_measurement(self, tableau, position, xcount):
         """
