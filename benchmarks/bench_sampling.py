@@ -39,7 +39,6 @@ import math
 import os
 import platform
 import queue
-import signal
 import subprocess
 import sys
 import threading
@@ -56,6 +55,9 @@ MEASUREMENT_GATES = frozenset({"M", "M_X", "RESET"})
 FRAME_BYTES_PER_RECORD = 150
 # Prefix of the result lines that a point's process writes to stdout.
 MESSAGE = "@@bench "
+# Seconds the parent waits for a point's process to import its modules and write its first line,
+# and between the end of one stage and the start of the next.
+STARTUP_SECONDS = 120
 
 
 # ------------------------------------------------------------------ sweeps and settings
@@ -159,15 +161,6 @@ class Blocked(Exception):
         super().__init__(f"needs {name}, which failed in an earlier stage ({reason})")
         self.name = name
         self.reason = reason
-
-
-class StageTimeout(BaseException):
-    """
-    Raised by the alarm at the end of a stage's time limit.
-
-    It derives from BaseException, so `except Exception` in the measured
-    code does not catch it.
-    """
 
 
 @dataclass(frozen=True)
@@ -290,10 +283,8 @@ def time_per_shot(run: Callable[[int], object], cap: int, settings: Settings) ->
     return Measured(best_time(lambda: run(shots), settings) / shots * 1e6, shots)
 
 
-def describe(error: BaseException, settings: Settings) -> str:
+def describe(error: BaseException) -> str:
     """A one-line description of a stage's exception, for the notes under the tables."""
-    if isinstance(error, StageTimeout):
-        return f"timeout after {settings.time_limit:g} s"
     if isinstance(error, (Skip, Blocked)):
         return str(error)
     text = str(error).strip().splitlines()
@@ -303,8 +294,6 @@ def describe(error: BaseException, settings: Settings) -> str:
 
 def status_of(error: BaseException) -> str:
     """The cell text of a stage that raised `error`."""
-    if isinstance(error, StageTimeout):
-        return "timeout"
     if isinstance(error, Skip):
         return "n/a"
     if isinstance(error, Blocked):
@@ -322,8 +311,19 @@ class Case:
 
     Rows read the circuit and the values they share from here. Each value is
     built the first time a row asks for it and kept for the later rows. A
-    value whose build failed stays failed: later rows that ask for it raise
-    `Blocked` at once.
+    value whose build failed stays failed, and later rows that ask for it
+    raise `Blocked` at once.
+
+    Args:
+        q (int): Qudit dimension.
+        L (int): Code size.
+        settings (Settings): The run's settings.
+        failures (dict, optional): Values that failed in an earlier process
+            of the same point, as name -> (name of the value that failed
+            first, how it failed). Rows that need them are blocked.
+        events (callable, optional): Called as events("building", name)
+            before a value is built and events("built", name) after, so that
+            the parent knows which values a stage it stops was building.
 
     Attributes:
         q (int): Qudit dimension.
@@ -331,12 +331,14 @@ class Case:
         settings (Settings): The run's settings.
     """
 
-    def __init__(self, q: int, L: int, settings: Settings):
+    def __init__(self, q: int, L: int, settings: Settings, failures: dict | None = None,
+                 events: Callable[[str, str], None] | None = None):
         self.q = q
         self.L = L
         self.settings = settings
         self._values: dict[str, object] = {}
-        self._failures: dict[str, tuple[str, str]] = {}
+        self._failures: dict[str, tuple[str, str]] = {name: tuple(f) for name, f in (failures or {}).items()}
+        self._events = events
 
     def shared(self, name: str, build: Callable[[], object]):
         """
@@ -357,14 +359,19 @@ class Case:
         if name in self._failures:
             raise Blocked(*self._failures[name])
         if name not in self._values:
+            if self._events:
+                self._events("building", name)
             try:
                 self._values[name] = build()
             except Blocked as e:
                 self._failures[name] = (e.name, e.reason)
                 raise
             except BaseException as e:
-                self._failures[name] = (name, describe(e, self.settings))
+                self._failures[name] = (name, describe(e))
                 raise
+            finally:
+                if self._events:
+                    self._events("built", name)
         return self._values[name]
 
     def check(self, name: str) -> None:
@@ -609,15 +616,6 @@ def pymatching(case: Case) -> Measured:
 
 # ------------------------------------------------------------------ one point, in its own process
 
-def _on_alarm(signum, frame) -> None:
-    raise StageTimeout()
-
-
-def _set_alarm(seconds: float) -> None:
-    if hasattr(signal, "setitimer"):
-        signal.setitimer(signal.ITIMER_REAL, seconds)
-
-
 def reset_peak_rss() -> bool:
     """
     Sets the process's peak RSS back to its current RSS. Linux only.
@@ -650,7 +648,7 @@ def peak_rss_mb() -> float:
 
 def run_stage(r: Row, case: Case) -> dict:
     """
-    Runs one row on one point under the time limit.
+    Runs one row on one point. The parent enforces the time limit.
 
     Args:
         r (Row): The row.
@@ -670,17 +668,13 @@ def run_stage(r: Row, case: Case) -> dict:
     start = time.perf_counter()
     cell: dict = {"key": r.key}
     try:
-        try:
-            _set_alarm(case.settings.time_limit)
-            out = r.measure(case)
-        finally:
-            _set_alarm(0)
+        out = r.measure(case)
         measured = out if isinstance(out, Measured) else Measured(float(out))
         cell.update(status="ok", value=measured.value, shots=measured.shots)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException as e:
-        cell.update(status=status_of(e), message=describe(e, case.settings))
+        cell.update(status=status_of(e), message=describe(e))
         if cell["status"] == "error":
             traceback.print_exc()
     cell["seconds"] = time.perf_counter() - start
@@ -692,13 +686,25 @@ def _emit(obj: dict) -> None:
     print(MESSAGE + json.dumps(obj), flush=True)
 
 
-def point_main(q: int, L: int, settings: Settings, keys: list[str]) -> int:
+def point_main(q: int, L: int, settings: Settings, keys: list[str], failures: dict) -> int:
     """
-    Measures the rows `keys` at the point (q, L) and writes one result line per row to stdout.
+    Measures the rows `keys` at the point (q, L) and writes result lines to stdout.
 
-    This runs in the point's own process. It caps the address space, installs
-    the stage alarm, writes a first line with the versions and the numba
-    thread count, then one line per stage.
+    This runs in the point's own process. It caps the address space and
+    writes a first line with the versions and the numba thread count. Then,
+    for each stage, it writes a line when the stage starts, a line when the
+    stage starts and finishes building a shared value, and the cell.
+
+    Args:
+        q (int): Dimension.
+        L (int): Code size.
+        settings (Settings): The run's settings.
+        keys (list of str): Keys of the rows to measure.
+        failures (dict): Values that failed in an earlier process of this
+            point (see `Case`).
+
+    Returns:
+        int: 0.
     """
     capped = False
     if settings.memory_limit_gb > 0:
@@ -709,8 +715,6 @@ def point_main(q: int, L: int, settings: Settings, keys: list[str]) -> int:
             capped = True
         except (ImportError, ValueError, OSError):
             pass
-    if hasattr(signal, "SIGALRM"):
-        signal.signal(signal.SIGALRM, _on_alarm)
 
     from importlib.metadata import version
 
@@ -724,42 +728,89 @@ def point_main(q: int, L: int, settings: Settings, keys: list[str]) -> int:
         # The count that sdim's DEM build and DEM sampler use.
         "numba_threads": _thread_count(),
         "memory_capped": capped, "stage_peak": reset_peak_rss(),
-        "time_limit": hasattr(signal, "setitimer"),
     }})
-    case = Case(q, L, settings)
+    case = Case(q, L, settings, failures, events=lambda event, name: _emit({event: name}))
     for r in ROWS:
         if r.key in keys:
+            _emit({"start": r.key})
             _emit(run_stage(r, case))
     return 0
 
 
 # ------------------------------------------------------------------ the parent
 
-def run_point(q: int, L: int, settings: Settings, rows: list[Row], env: dict, label: str) -> tuple[dict, dict]:
-    """
-    Measures one point in a new process and collects its cells.
+def _process_peak_rss_mb(pid: int) -> float | None:
+    """The peak RSS of process `pid` in MB, from /proc, or None where that cannot be read."""
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+    return None
 
-    The process gets len(rows) times the stage time limit plus 120 s. If it
-    runs past that, it is killed. The stage that was running gets the cell
-    "killed", or "crashed" if the process ended on its own, and the stages
-    after it get "not run".
+
+def _progress(label: str, cell: dict, rows: list[Row]) -> None:
+    r = next(r for r in rows if r.key == cell["key"])
+    peak = f", peak {cell['peak_rss_mb']:.0f} MB" if cell.get("peak_rss_mb") is not None else ""
+    print(f"{label} {cell['key']}: {cell_text(cell, r)} ({cell.get('seconds', 0):.1f} s{peak})",
+          file=sys.stderr, flush=True)
+
+
+@dataclass
+class ProcessRun:
+    """
+    What one process of a point did.
+
+    Attributes:
+        hello (dict): Its first line (versions, thread count), or {}.
+        cells (dict): The cells of the stages it finished, by row key.
+        stage (str or None): The row key of the stage that was running when
+            the process ended, or None if it ended outside a stage.
+        building (list of str): The shared values that stage was building,
+            outermost first.
+        timed_out (bool): Whether the parent stopped the process.
+        returncode (int or None): The process's exit status.
+        seconds (float): How long the unfinished stage ran.
+        peak_rss_mb (float or None): The unfinished stage's peak RSS.
+    """
+    hello: dict
+    cells: dict
+    stage: str | None = None
+    building: list = None
+    timed_out: bool = False
+    returncode: int | None = None
+    seconds: float = 0.0
+    peak_rss_mb: float | None = None
+
+
+def run_process(q: int, L: int, settings: Settings, rows: list[Row], failures: dict, env: dict,
+                label: str) -> ProcessRun:
+    """
+    Runs `rows` at the point (q, L) in a new process, and stops it if a stage runs past the time limit.
+
+    The parent kills the process when a stage has run for `settings.time_limit`
+    seconds, or when the process has written nothing for `STARTUP_SECONDS`
+    outside a stage. Killing it stops numba kernels too, which no signal
+    inside the process can interrupt. Just before the kill, the parent reads
+    the process's peak RSS from /proc.
 
     Args:
         q (int): Dimension.
         L (int): Code size.
         settings (Settings): The run's settings.
-        rows (list of Row): The rows to measure.
+        rows (list of Row): The rows to measure, in order.
+        failures (dict): Values that failed in an earlier process of this point.
         env (dict): Environment of the process.
         label (str): Text that starts the progress lines on stderr.
 
     Returns:
-        tuple[dict, dict]: The process's first line (versions, thread count),
-            or {} if it wrote none, and the cells by row key.
+        ProcessRun: What the process did.
     """
     command = [sys.executable, os.path.abspath(__file__), "--point", f"{q},{L}",
-               "--point-settings", json.dumps(asdict(settings)), "--rows", *[r.key for r in rows]]
-    limit = len(rows) * settings.time_limit + 120
-    deadline = time.monotonic() + limit
+               "--point-settings", json.dumps(asdict(settings)), "--point-failures", json.dumps(failures),
+               "--rows", *[r.key for r in rows]]
     process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True, env=env)
     lines: queue.Queue = queue.Queue()
 
@@ -769,15 +820,16 @@ def run_point(q: int, L: int, settings: Settings, rows: list[Row], env: dict, la
         lines.put(None)
 
     threading.Thread(target=read, daemon=True).start()
-    hello: dict = {}
-    cells: dict[str, dict] = {}
-    killed = False
+    run = ProcessRun({}, {}, building=[])
+    deadline = time.monotonic() + STARTUP_SECONDS
+    started = time.monotonic()
     while True:
         try:
             line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
         except queue.Empty:
+            run.timed_out = True
+            run.peak_rss_mb = _process_peak_rss_mb(process.pid)
             process.kill()
-            killed = True
             break
         if line is None:
             break
@@ -786,27 +838,81 @@ def run_point(q: int, L: int, settings: Settings, rows: list[Row], env: dict, la
             continue
         message = json.loads(line[len(MESSAGE):])
         if "hello" in message:
-            hello = message["hello"]
-            continue
-        cells[message["key"]] = message
-        text = cell_text(message, next(r for r in rows if r.key == message["key"]))
-        print(f"{label} {message['key']}: {text} ({message['seconds']:.1f} s, peak {message['peak_rss_mb']:.0f} MB)",
-              file=sys.stderr, flush=True)
-    process.wait()
-    ended = False
-    for r in rows:
-        if r.key in cells:
-            continue
-        if not ended:
-            ended = True
-            if killed:
-                cells[r.key] = {"key": r.key, "status": "killed",
-                                "message": f"the point's process ran past its {limit:g} s and was killed in this stage"}
-            else:
-                cells[r.key] = {"key": r.key, "status": "crashed",
-                                "message": f"the point's process ended with status {process.returncode} in this stage"}
+            run.hello = message["hello"]
+        elif "start" in message:
+            run.stage, run.building = message["start"], []
+            started = time.monotonic()
+            deadline = started + settings.time_limit
+        elif "building" in message:
+            run.building.append(message["building"])
+        elif "built" in message:
+            if run.building and run.building[-1] == message["built"]:
+                run.building.pop()
         else:
-            cells[r.key] = {"key": r.key, "status": "not run", "message": "an earlier stage ended the process"}
+            run.cells[message["key"]] = message
+            run.stage = None
+            deadline = time.monotonic() + STARTUP_SECONDS
+            _progress(label, message, rows)
+    process.wait()
+    run.returncode = process.returncode
+    if run.stage is not None:
+        run.seconds = time.monotonic() - started
+    return run
+
+
+def run_point(q: int, L: int, settings: Settings, rows: list[Row], env: dict, label: str) -> tuple[dict, dict]:
+    """
+    Measures one point and collects its cells.
+
+    The rows run in a new process (see `run_process`). When the parent stops
+    that process because a stage ran past the time limit, the stage gets the
+    cell "timeout". When the process ends on its own inside a stage, the stage
+    gets "crashed". Either way, the shared values the stage was building are
+    recorded as failed, and the rows after it run in another new process
+    that gets this record, so rows that need those values are blocked. When
+    the process ends outside a stage before the last row, as when it fails to
+    start, the rows left get "not run".
+
+    Args:
+        q (int): Dimension.
+        L (int): Code size.
+        settings (Settings): The run's settings.
+        rows (list of Row): The rows to measure.
+        env (dict): Environment of the processes.
+        label (str): Text that starts the progress lines on stderr.
+
+    Returns:
+        tuple[dict, dict]: The first line of the first process (versions,
+            thread count), or {} if none wrote one, and the cells by row key.
+    """
+    hello: dict = {}
+    cells: dict[str, dict] = {}
+    failures: dict[str, list[str]] = {}
+    pending = list(rows)
+    while pending:
+        run = run_process(q, L, settings, pending, failures, env, label)
+        hello = hello or run.hello
+        cells.update(run.cells)
+        if run.stage is None:
+            why = (f"wrote nothing for {STARTUP_SECONDS} s" if run.timed_out
+                   else f"ended with status {run.returncode}")
+            for r in pending:
+                if r.key not in cells:
+                    cells[r.key] = {"key": r.key, "status": "not run",
+                                    "message": f"the point's process {why} before this stage"}
+            break
+        if run.timed_out:
+            status, reason = "timeout", f"timeout after {settings.time_limit:g} s"
+        else:
+            status, reason = "crashed", f"the process ended with status {run.returncode}"
+        cell = {"key": run.stage, "status": status, "message": reason, "seconds": run.seconds}
+        if run.peak_rss_mb is not None:
+            cell["peak_rss_mb"] = run.peak_rss_mb
+        cells[run.stage] = cell
+        _progress(label, cell, rows)
+        for name in run.building:
+            failures[name] = [run.building[-1], reason]
+        pending = [r for r in pending if r.key not in cells]
     return hello, cells
 
 
@@ -936,15 +1042,14 @@ def header_lines(hello: dict, settings: Settings) -> list[str]:
               if hello.get("memory_capped") else "no memory cap")
     peak = ("peak RSS reset at the start of each stage" if hello.get("stage_peak")
             else "peak RSS since the point's process started")
-    limit = (f"time limit {settings.time_limit:g} s per stage" if hello.get("time_limit", True)
-             else f"no stage time limit on this platform, {settings.time_limit:g} s per stage for the whole point")
     return [
         "sdim sampling benchmark",
         versions,
         f"cores {cores_text}, numba threads {hello.get('numba_threads', '?')}",
         f'circuit: surface_code(L, q), NoiseModel.circuit_level(q, {NOISE}, two_qudit="N2"), '
         f'LogicalErrorRate(q, rounds="d")',
-        f"each point runs in a new process. {limit}, {memory}, {peak}",
+        f"each point runs in a new process, {memory}, {peak}. A stage that runs past "
+        f"{settings.time_limit:g} s is stopped with its process, and the later stages run in a new one",
         f"timed calls aim at {settings.target:g} s, best of up to {settings.repeats}, at most "
         f"{settings.max_shots:,} shots and {settings.budget_mb:g} MB of output each",
     ]
@@ -1028,6 +1133,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     # Used by run_point: measure one point in this process and write result lines.
     parser.add_argument("--point", type=_pair, help=argparse.SUPPRESS)
     parser.add_argument("--point-settings", help=argparse.SUPPRESS)
+    parser.add_argument("--point-failures", default="{}", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.rows:
         unknown = [k for k in args.rows if k not in {r.key for r in ROWS}]
@@ -1077,7 +1183,7 @@ def main(argv: list[str] | None = None) -> int:
     rows = [r for r in ROWS if not args.rows or r.key in args.rows]
     if args.point:
         settings = Settings(**json.loads(args.point_settings))
-        return point_main(*args.point, settings, [r.key for r in rows])
+        return point_main(*args.point, settings, [r.key for r in rows], json.loads(args.point_failures))
 
     settings = settings_from(args)
     env = dict(os.environ)

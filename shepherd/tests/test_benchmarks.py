@@ -2,10 +2,10 @@
 Tests for benchmarks/bench_sampling.py.
 
 The script lives in the sdim repository around shepherd/, so these tests skip when shepherd is
-used outside that checkout. One test runs the script in a new process on small points of both
-sweeps, including dimensions where dem.to_lines() refuses. The others load the script as a module
-and check how a stage reports a timeout, a MemoryError, a refusal and a blocked value, and the
-exponent fit.
+used outside that checkout. Two tests run the script in a new process: on small points of both
+sweeps, including dimensions where dem.to_lines() refuses, and on a stage that runs past its time
+limit. The others load the script as a module and check how a stage reports a MemoryError, a
+refusal and a blocked value, how shots are sized, and the exponent fit.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import gc
 import importlib.util
 import json
 import math
-import signal
 import subprocess
 import sys
 import time
@@ -89,32 +88,40 @@ def test_small_sweeps_fill_every_row(tmp_path):
     assert "refused: ValueError" in result.stdout
 
 
+def test_parent_stops_a_slow_stage(tmp_path):
+    # dem.to_lines() at q = 65537 runs for tens of seconds in a numba kernel. The parent stops the
+    # process at the time limit, and the decoder row runs in a new process, blocked by the failure.
+    out = tmp_path / "results.json"
+    start = time.perf_counter()
+    result = _run("--sweeps", "dimension", "--dimensions", "65537", "--dimension-L", "3",
+                  "--rows", "to_lines", "union_find", "--time-limit", "1", "--json", str(out))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert time.perf_counter() - start < 60
+    rows = json.loads(out.read_text())["sweeps"][0]["rows"]
+    (lines,) = rows["to_lines"]["cells"]
+    assert (lines["status"], lines["message"]) == ("timeout", "timeout after 1 s")
+    assert 0.9 < lines["seconds"] < 10
+    (decoder,) = rows["union_find"]["cells"]
+    assert decoder["status"] == "blocked"
+    assert decoder["message"] == "needs dem.to_lines(), which failed in an earlier stage (timeout after 1 s)"
+
+
 @pytest.fixture
-def stage_alarm():
-    """Installs the script's stage alarm for an in-process stage, and undoes the stage's gc.freeze."""
-    if not hasattr(signal, "setitimer"):
-        pytest.skip("needs signal.setitimer")
-    bench = _load_script()
-    previous = signal.signal(signal.SIGALRM, bench._on_alarm)
+def bench():
+    """The script as a module. Undoes the gc.freeze of the stages run in this process."""
     try:
-        yield bench
+        yield _load_script()
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
         gc.unfreeze()
 
 
-def test_stage_statuses(stage_alarm):
-    bench = stage_alarm
-    case = bench.Case(3, 3, replace(bench.QUICK, time_limit=0.3))
+def test_stage_statuses(bench):
+    events = []
+    case = bench.Case(3, 3, bench.QUICK, failures={"old step": ["first step", "timeout after 5 s"]},
+                      events=lambda event, name: events.append((event, name)))
 
     def stage(measure):
         return bench.run_stage(bench.Row("test", "test row", "s", measure), case)
-
-    start = time.perf_counter()
-    cell = stage(lambda c: time.sleep(30))
-    assert time.perf_counter() - start < 5
-    assert cell["status"] == "timeout" and cell["message"] == "timeout after 0.3 s"
 
     def raises(error):
         def measure(c):
@@ -129,18 +136,28 @@ def test_stage_statuses(stage_alarm):
 
     cell = stage(lambda c: bench.Measured(2.5, 64))
     assert (cell["status"], cell["value"], cell["shots"]) == ("ok", 2.5, 64)
-    assert cell["peak_rss_mb"] > 0
+    assert cell["peak_rss_mb"] > 0 and cell["seconds"] >= 0
+    assert stage(lambda c: c.shared("value", lambda: 7.0))["value"] == 7.0
+    assert stage(lambda c: c.shared("value", lambda: 8.0))["value"] == 7.0
 
     # A shared value that failed blocks every later row that needs it, and names the first failure.
-    cell = stage(lambda c: c.shared("slow step", lambda: time.sleep(30)))
-    assert cell["status"] == "timeout"
+    cell = stage(lambda c: c.shared("slow step", lambda: raises(ValueError("too slow"))(c)))
+    assert cell["status"] == "refused"
     for measure in (lambda c: c.shared("slow step", lambda: 1.0),
                     lambda c: c.shared("next step", lambda: c.shared("slow step", lambda: 1.0)),
-                    lambda c: c.check("slow step")):
+                    lambda c: c.check("slow step"),
+                    lambda c: c.check("next step")):
         cell = stage(measure)
         assert cell["status"] == "blocked"
-        assert cell["message"] == "needs slow step, which failed in an earlier stage (timeout after 0.3 s)"
+        assert cell["message"] == "needs slow step, which failed in an earlier stage (ValueError: too slow)"
     assert stage(lambda c: c.check("other step") or 1.0)["status"] == "ok"
+
+    # Failures from an earlier process of the point block in the same way.
+    cell = stage(lambda c: c.shared("old step", lambda: 1.0))
+    assert cell["message"] == "needs first step, which failed in an earlier stage (timeout after 5 s)"
+    # The parent learns from the events which values a stage it stops was building.
+    assert events[:2] == [("building", "value"), ("built", "value")]
+    assert ("building", "next step") in events and ("built", "next step") in events
 
 
 def test_fit_exponent():
