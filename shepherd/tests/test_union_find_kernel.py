@@ -506,7 +506,7 @@ def test_shapes_and_empty_models():
 # -- the cluster size budget -------------------------------------------------------------------------
 
 def test_max_cluster_cells_setting_is_checked():
-    assert QuditUnionFindDecoder().params == {"max_cluster_cells": uf.DEFAULT_MAX_CLUSTER_CELLS}
+    assert QuditUnionFindDecoder().params == {"max_cluster_cells": uf.DEFAULT_MAX_CLUSTER_CELLS, "edges": "auto"}
     assert uf.DEFAULT_MAX_CLUSTER_CELLS * 4 == 1 << 30          # int32 cells: 1 GiB
     assert QuditUnionFindDecoder(max_cluster_cells=7).params == {"max_cluster_cells": 7}
     dem, _ = _compile(repetition_code(3, 3), 0)
