@@ -218,8 +218,9 @@ class MatchingDecoder(Decoder, name="pymatching"):
                 mechanism decompose onto the basis (those lines merge to the mechanism's
                 probability). Edges that only exist as combinations of basis vectors are missing
                 from the graph, so a fault along one is matched as two edges.
-            "auto" (default): "lines" while the model has at most `edges.AUTO_MAX_LINES` lines,
-                "generators" above that.
+            "auto" (default): "lines" when no mechanism makes more than
+                `edges.AUTO_MAX_LINES_PER_MECHANISM` lines, "generators" otherwise. This depends
+                on q and the ranks of the noise model, not on the size of the code.
             The compiled decoder holds the resolved choice in its `edges` attribute.
     """
 

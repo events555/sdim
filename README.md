@@ -146,7 +146,7 @@ shepherd run mystudy.py:S --workers 8
 
 - `"lines"`: `dem.to_lines()`. Exact, with (q^k - 1)/(q - 1) lines for a mechanism with k generators, so it cannot be built at large q.
 - `"generators"`: `dem.to_generator_lines()`, one line per basis vector of each mechanism. Its size does not depend on q. It is an approximation for mechanisms of rank 2 or more.
-- `"auto"` (the default): `"lines"` while the model has at most 10^6 lines, counted from the numbers of generators without expanding anything, and `"generators"` above that. Below the cap the predictions are those of `"lines"`.
+- `"auto"` (the default): decided per mechanism. `"lines"` when no single mechanism makes more than 8 lines, and `"generators"` otherwise. This depends on q and on the ranks the noise model produces, not on the size of the code, so a distance sweep at fixed q uses one edge model from end to end. Rank 2 at q up to 7 stays on `"lines"`, which covers every built-in study (their largest mechanism makes 6 lines), with the predictions of `"lines"`. Rank 2 at q = 11 or rank 3 at q = 3 uses `"generators"`.
 
 For union-find the generators span the same syndromes as the lines, so cluster validity over the whole model loses nothing. Clusters grow along basis vectors only, and a fault along a combination of two basis vectors costs two edges in the solution where it cost one. For `pymatching` an edge that is a basis vector keeps the weight it has with lines, and edges that exist only as combinations are missing from the graph.
 
