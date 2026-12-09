@@ -1753,7 +1753,7 @@ class Program:
         # Iterate over each shot.
         for shot in range(options.shots):
             self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
-            measurement_counts = [0] * num_qudits
+            measurement_counts = [0] * num_qudits  
             if runner is not None and runner.accepts(self.stabilizer_tableau):
                 for gate, measurement_result in runner.run(self.stabilizer_tableau, self.apply_gate,
                                                            self._tableau_noise_enabled):
