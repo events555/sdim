@@ -182,3 +182,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the documentation workflow
 
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
+
+## [Unreleased]
+
+### Added
+- Add the non-Clifford qudit gates `T` and `T_INV` (alias `T_DAG`) for every odd prime dimension, d = 3 included: T = diag(w^(k^3/6)) for d >= 5 and T = diag(1, xi, xi^-1) with xi = exp(2 pi i / 9) at d = 3. `sdim.gatedata.t_phase_exponent` and `t_phase_order` give the phases as exact integers, with the relation to the qudit T gates of Howard and Vala, Campbell, Anwar and Browne, and Watson et al. in the docstring. `Circuit.add_gate` refuses them at d = 2 and at composite d with a `ValueError`. `circuit_io` reads and writes them, and `circuit_to_cirq_circuit` exports them through `sdim.unitary.GeneralizedTGate` and `GeneralizedTGateInverse` (dense matrices, small d only)
+- Add `tests/_statevector.py`, an exact statevector oracle for small circuits (test support, not part of the package), which returns the exact law of the measurement record and of the detectors and observables, with forced Pauli faults and N1 / N2 noise enumerated exactly
+
+### Changed
+- `Program`, the Pauli frame simulator, `sdim.dem` and `sdim.dem_legacy` refuse a circuit with `T` or `T_INV` with a `ValueError` that names the gate and points to `sdim.magic`, before any other work. The check reads each gate id once and does not depend on d. `Program(circuit)` and `append_circuit` refuse such circuits as well as `simulate`
