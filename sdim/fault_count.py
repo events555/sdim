@@ -479,7 +479,8 @@ def _model_distribution(dem, kmin, kmax) -> FaultCountDistribution:
 
 
 @_kernel(nogil=True)
-def _select_by_rejection(c_lo, c_hi, shots, chunk, states, k, accept, alias, thresh, counted, always, out):
+def _select_by_rejection(c_lo, c_hi, shots, chunk, states, k, accept, alias, thresh, counted, always, mark, epoch,
+                         out):
     """
     Chooses the fired mechanisms of blocks c_lo .. c_hi - 1 by rejection.
 
@@ -496,14 +497,18 @@ def _select_by_rejection(c_lo, c_hi, shots, chunk, states, k, accept, alias, thr
     mechanisms and the always-on ones as indices into `dem.mechanisms`
     (`counted` and `always` map to them), in increasing order. Rows are
     numbered from the first shot of block c_lo.
+
+    `mark` has one int64 per counted mechanism and remembers what a try
+    has drawn: entry i holds the stamp of the last try that drew i. The
+    stamps go on from epoch[0], which is updated at the end, so the same
+    array serves every call without being cleared.
     """
     n = accept.shape[0]
     n_always = always.shape[0]
     per = k + n_always
     n_u = np.uint64(n)
     low32 = np.uint64(0xFFFFFFFF)
-    mark = np.zeros(n, dtype=np.int64)
-    stamp = 0
+    stamp = epoch[0]
     buf = np.empty(k, dtype=np.int64)
     for c in range(c_lo, c_hi):
         s0 = states[c, 0]
@@ -554,11 +559,12 @@ def _select_by_rejection(c_lo, c_hi, shots, chunk, states, k, accept, alias, thr
                     out[row + j] = buf[ib]
                     ib += 1
             row += per
+    epoch[0] = stamp
 
 
 @_kernel(nogil=True)
 def _select_by_groups(c_lo, c_hi, shots, chunk, states, k, group_n, group_start, cum_n, members, win_lo, ptr, pmf,
-                      mode, table, always, out):
+                      mode, table, always, mark, epoch, out):
     """
     Chooses the fired mechanisms of blocks c_lo .. c_hi - 1 group by group.
 
@@ -578,16 +584,16 @@ def _select_by_groups(c_lo, c_hi, shots, chunk, states, k, group_n, group_start,
     hold, so a shot ends with exactly k. The c mechanisms of a group are
     chosen uniformly without replacement by Floyd's algorithm: for
     t = n - c .. n - 1 draw r uniform on 0 .. t and take r, or t if r was
-    taken. `mark` remembers what was taken with a stamp per shot, so
-    nothing is cleared between shots.
+    taken. `mark` (one int64 per counted mechanism) remembers what was
+    taken with a stamp per shot, going on from epoch[0] as in
+    `_select_by_rejection`, so nothing is cleared between shots or calls.
     """
     n_groups = group_n.shape[0]
     n_always = always.shape[0]
     per = k + n_always
     low32 = np.uint64(0xFFFFFFFF)
     two32 = np.uint64(0x100000000)
-    mark = np.zeros(members.shape[0], dtype=np.int64)
-    stamp = 0
+    stamp = epoch[0]
     buf = np.empty(k, dtype=np.int64)
     for c in range(c_lo, c_hi):
         s0 = states[c, 0]
@@ -686,6 +692,7 @@ def _select_by_groups(c_lo, c_hi, shots, chunk, states, k, group_n, group_start,
                     out[row + jj] = buf[ib]
                     ib += 1
             row += per
+    epoch[0] = stamp
 
 
 # ---------------------------------------------------------------------------
@@ -854,6 +861,11 @@ class _FaultCountDraws:
         self._acceptance = {}
         # The plan of the last k drawn. A group plan holds a table with k + 1 columns, so only one is kept.
         self._plan = None
+        # Marker arrays of the selection kernels, each with its stamp counter: (mark, epoch) pairs that
+        # no task is using. A task takes one, or makes one, and puts it back, so a sampler ends up with
+        # one per thread and no call pays for an array over all the counted mechanisms again.
+        self._scratch = []
+        self._scratch_lock = threading.Lock()
         self._lock = threading.Lock()
 
     def _counted(self) -> tuple:
@@ -1024,6 +1036,17 @@ class _FaultCountDraws:
         n_thresh = np.uint64((1 << 32) % max(len(counted), 1))
 
         def task(i):
+            with self._scratch_lock:
+                scratch = self._scratch.pop() if self._scratch else None
+            if scratch is None:
+                scratch = (np.zeros(len(counted), dtype=np.int64), np.zeros(1, dtype=np.int64))
+            try:
+                select(i, *scratch)
+            finally:
+                with self._scratch_lock:
+                    self._scratch.append(scratch)
+
+        def select(i, mark, epoch):
             c_lo, c_hi = i * batch, min((i + 1) * batch, n_chunks)
             first, last = c_lo * _SAMPLE_CHUNK, min(c_hi * _SAMPLE_CHUNK, shots)
             chosen = (np.empty((last - first) * per, dtype=np.int64) if index is None
@@ -1031,11 +1054,12 @@ class _FaultCountDraws:
             if plan.by_groups:
                 win_lo, ptr, pmf, mode, table = plan.tables
                 _select_by_groups(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, groups.n, groups.start,
-                                  groups.cum_n, members, win_lo, ptr, pmf, mode, table, always, chosen)
+                                  groups.cum_n, members, win_lo, ptr, pmf, mode, table, always, mark, epoch,
+                                  chosen)
             else:
                 accept, alias = self._alias if k else (np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.int64))
                 _select_by_rejection(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, accept, alias, n_thresh,
-                                     counted, always, chosen)
+                                     counted, always, mark, epoch, chosen)
             if index is None:
                 offsets = np.arange(last - first + 1, dtype=np.int64) * per
                 _fire_listed(c_lo, c_hi, det, obs, _SAMPLE_CHUNK, fire_states, offsets, chosen, block_of, pack, d,
