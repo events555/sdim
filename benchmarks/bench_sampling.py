@@ -118,8 +118,8 @@ class Settings:
             measure a cost per shot grow their shot count until a call takes
             this long, or until the shot count reaches its cap.
         repeats (int): Most timed calls per value. The value is the fastest.
-            Calls stop early once they have taken repeats * target seconds
-            in all, after at least two, so a slow call runs twice.
+            Calls stop once they have taken repeats * target seconds in all,
+            after at least two unless one call alone took that long.
         max_shots (int): Cap on the shots of one timed call.
         budget_mb (float): Cap on the output of one timed call, in MB. A
             row turns it into a shot cap from the bytes it keeps per shot.
@@ -220,10 +220,10 @@ def best_time(call: Callable[[], object], settings: Settings) -> float:
     """
     The fastest of up to `settings.repeats` timed calls of `call`, in seconds.
 
-    The calls stop early once they have taken repeats * target seconds in
-    all, after at least two calls when repeats allows two. So a call much
-    slower than the target runs twice, and one slow outlier does not decide
-    the value.
+    The calls stop once they have taken repeats * target seconds in all.
+    A call that alone takes longer than that runs once. Otherwise at least
+    two calls run when repeats allows two, so one slow outlier does not
+    decide the value.
 
     Args:
         call (callable): Function of no arguments.
@@ -236,7 +236,8 @@ def best_time(call: Callable[[], object], settings: Settings) -> float:
     for calls in range(1, settings.repeats + 1):
         t = elapsed(call)
         best, spent = min(best, t), spent + t
-        if calls >= 2 and spent >= settings.repeats * settings.target:
+        budget = settings.repeats * settings.target
+        if spent >= budget and (calls >= 2 or t >= budget):
             break
     return best
 
@@ -529,9 +530,10 @@ def frame(case: Case) -> Measured:
     # Program.simulate(shots=n + 1) runs one tableau reference shot and n frame shots. The marginal
     # cost of a frame shot is the time difference of two calls over their shot difference. The shot
     # count grows until the frame shots of a call take the target time and as long as the fixed cost
-    # of a call, whose jitter would otherwise swamp the difference, or until the budget caps it. Then
-    # calls with n / 5 and n frame shots are timed. Each call builds the Program, so its fixed cost
-    # cancels in the difference.
+    # of a call, whose jitter would otherwise swamp the difference, or until the budget caps it. When
+    # the fixed cost alone exceeds the target, the count starts at the cap, since the frame shots
+    # then cost little next to it. Then calls with n / 5 and n frame shots are timed. Each call builds
+    # the Program, so its fixed cost cancels in the difference.
     from sdim import Program
     case.check("tableau shot")
     settings = case.settings
@@ -544,22 +546,24 @@ def frame(case: Case) -> Measured:
         raise Skip(f"one frame shot keeps more than the --budget of {settings.budget_mb:g} MB")
     Program(case.small_circuit).simulate(shots=9, raw_detector_output=True)  # warm-up
     one = elapsed(run, 1)
-    shots = min(8, cap)
+    shots = cap if one >= settings.target else min(8, cap)
     seconds = elapsed(run, shots)
     aim = max(settings.target, one)
     while shots < cap and seconds - one < aim:
         shots = _grow(shots, seconds - one, aim, cap)
         seconds = elapsed(run, shots)
+    if seconds - one < 0.25 * one:
+        raise Skip(f"the {shots} frame shots that fit the budget took {seconds - one:.3g} s next to a fixed cost "
+                   f"of {one:.3g} s per call, too little to measure their cost. Raise --budget")
     small = max(1, shots // 5)
     if shots <= small:
         raise Skip("too few frame shots fit the budget to separate the marginal cost from the fixed cost")
     t_small = best_time(lambda: run(small), settings)
     t_large = best_time(lambda: run(shots), settings)
-    per_shot = (t_large - t_small) / (shots - small)
-    if per_shot <= 0:
-        raise Skip(f"{shots} frame shots took no longer than {small}, so the marginal cost is below the "
-                   f"timing noise. Raise --budget or --target")
-    return Measured(per_shot * 1e6, shots)
+    if t_large - t_small < 0.1 * t_small:
+        raise Skip(f"{shots - small} more frame shots added {t_large - t_small:.3g} s to a call of {t_small:.3g} s, "
+                   f"too little to measure their cost next to the jitter of the fixed cost. Raise --budget")
+    return Measured((t_large - t_small) / (shots - small) * 1e6, shots)
 
 
 @row("to_lines", "dem.to_lines()", "s")
