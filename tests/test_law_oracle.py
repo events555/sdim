@@ -567,6 +567,28 @@ def test_refuses_large_channels_before_building_them():
     assert len(law.channel_alternatives(c.operations[0], 16)) == 16 ** 4 - 1
 
 
+def test_refuses_a_long_repetition_code_quickly():
+    """The outcome count is checked before the circuit is prepared."""
+    circuit = repetition_code(3, 3000)  # 6002 detectors and 6003 records
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match="outcomes, above the limit"):
+        law.circuit_law(circuit)
+    assert time.perf_counter() - start < 0.5
+
+
+def test_expression_cost_does_not_grow_with_the_record_count():
+    """A detector late in a long circuit reads a few records. Only those are evaluated."""
+    c = Circuit(1, 3)
+    c.add_gate("RESET", 0)
+    for _ in range(5000):
+        c.add_gate("M", 0)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[0] + 2 * rec[4999] - rec[-2]")
+    start = time.perf_counter()
+    assert law.propagate_fault(c, 1, {0: (1, 0)}) == (1,) * 5000 + (2,)
+    assert time.perf_counter() - start < 1.0
+
+
 def test_refuses_a_detector_that_is_not_deterministic():
     c = Circuit(1, 3)
     c.add_gate("RESET", 0)
