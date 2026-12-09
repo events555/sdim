@@ -25,7 +25,8 @@ from sdim.pauli_channel import canonical_pauli_probs, format_pauli_key, parse_pa
 from sdim.program import Program
 from sdim.tableau.tableau_prime import ExtendedTableau
 
-LARGE_PRIMES = [1000003, 2 ** 31 - 1]
+# The large primes of the plan's scaling requirement, and the largest dimension sdim accepts.
+LARGE_PRIMES = [65537, 1000003, 2147483629, 2 ** 31 - 1]
 DIMENSIONS = [2, 3, 5] + LARGE_PRIMES
 
 
@@ -106,6 +107,54 @@ def test_large_prime_exponents():
         assert parse_pauli_key(f"I,Z{d - 1}", d, 2) == (0, 0, 0, d - 1)
         assert parse_pauli_key((d - 1, 0, 0, d - 1), d, 2) == (d - 1, 0, 0, d - 1)
         assert format_pauli_key((d - 1, 1, 0, 0)) == f"X{d - 1}Z,I"
+
+
+@pytest.mark.parametrize("d", LARGE_PRIMES)
+def test_exponent_range_boundary_at_large_d(d, tmp_path):
+    """Exponent d - 1 is the largest one, d is refused, and nothing here loops over the d residues."""
+    top = d - 1
+    accepted = {
+        f"X{top}": (top, 0), f"Z^{top}": (0, top), f"X{top}Z{top}": (top, top), f"X^{top}Z": (top, 1),
+        (top, top): (top, top),
+    }
+    for key, expected in accepted.items():
+        assert parse_pauli_key(key, d, 1) == expected
+    assert parse_pauli_key(f"X{top}Z{top},X{top}Z{top}", d, 2) == (top, top, top, top)
+    assert parse_pauli_key((top, 0, 0, top), d, 2) == (top, 0, 0, top)
+    for key in [f"X{d}", f"Z^{d}", f"XZ{d}", f"X{d + 1}", f"X{d * 10}", f"X{top}0"]:
+        with pytest.raises(ValueError, match="not reduced mod d"):
+            parse_pauli_key(key, d, 1)
+    for key in [f"I,X{d}", f"Z{d},I"]:
+        with pytest.raises(ValueError, match="not reduced mod d"):
+            parse_pauli_key(key, d, 2)
+    for key in [(d, 0), (0, d), (top, d)]:
+        with pytest.raises(ValueError, match="not reduced mod d"):
+            parse_pauli_key(key, d, 1)
+    with pytest.raises(ValueError, match="not reduced mod d"):
+        parse_pauli_key((0, 0, d, 0), d, 2)
+    # Through add_gate and a circuit file.
+    c = Circuit(2, d)
+    c.add_gate("N1", [0, 1], pauli_probs={f"X{top}Z": 0.25, (1, top): 0.125, "Z": 0.5})
+    c.add_gate("N2", 0, 1, pauli_probs={f"X{top},Z{top}": 0.5, (top, top, top, top): 2.0 ** -60})
+    with pytest.raises(ValueError, match="not reduced mod d"):
+        c.add_gate("N1", 0, pauli_probs={f"X{d}": 0.1})
+    with pytest.raises(ValueError, match="not reduced mod d"):
+        c.add_gate("N2", 0, 1, pauli_probs={(0, 0, 0, d): 0.1})
+    assert c.operations[0].params["pauli_probs"] == {(0, 1): 0.5, (1, top): 0.125, (top, 1): 0.25}
+    path, text = _write(c, tmp_path, "large.chp")
+    assert text.splitlines()[3:] == [
+        f'N1 0 pauli_probs="Z:0.5 XZ{top}:0.125 X{top}Z:0.25"',
+        f'N1 1 pauli_probs="Z:0.5 XZ{top}:0.125 X{top}Z:0.25"',
+        f'N2 0 1 pauli_probs="X{top},Z{top}:0.5 X{top}Z{top},X{top}Z{top}:{2.0 ** -60!r}"',
+    ]
+    read = read_circuit(path)
+    assert [op.params for op in read.operations] == [op.params for op in c.operations]
+    path_again, again = _write(read, tmp_path, "large_again.chp")
+    assert again == text
+    bad = tmp_path / "bad_large.chp"
+    bad.write_text(f'#\nd {d}\nN1 0 pauli_probs="X{d}:0.1"\n')
+    with pytest.raises(ValueError, match="not reduced mod d"):
+        read_circuit(str(bad))
 
 
 def test_results_are_python_ints():
@@ -716,8 +765,8 @@ def test_old_noise_forms_store_the_same_params():
 # noise in frame mode and in sdim.dem, and the other paths raised KeyError('prob').
 
 
-def _guarded_circuit(gate, noise_first=True):
-    c = Circuit(3, 3)
+def _guarded_circuit(gate, noise_first=True, d=3):
+    c = Circuit(3, d)
     if not noise_first:
         c.add_gate("N1", 2, prob=0.1)
         c.add_gate("N2", 1, 2, prob=0.1)
@@ -784,6 +833,17 @@ def test_dem_refuses_pauli_probs_after_a_prob_dist_gate():
 def test_legacy_dem_refuses_pauli_probs(gate):
     with pytest.raises(ValueError, match=f"{gate} with pauli_probs is not supported by sdim.dem_legacy"):
         LegacyDetectorErrorModel.from_circuit(_guarded_circuit(gate))
+
+
+@pytest.mark.parametrize("d", LARGE_PRIMES)
+@pytest.mark.parametrize("gate", ["N1", "N2"])
+def test_guards_at_large_d(d, gate):
+    """The guards refuse before any work that depends on d."""
+    for run in ("tableau", "force_tableau", "frame", "frame_raw", "initial_tableau"):
+        with pytest.raises(ValueError, match=f"{gate} with pauli_probs is not supported by Program.simulate yet"):
+            SIMULATOR_RUNS[run](_guarded_circuit(gate, noise_first=False, d=d))
+    with pytest.raises(ValueError, match=f"{gate} with pauli_probs is not supported by sdim.dem yet"):
+        DetectorErrorModel.from_circuit(_guarded_circuit(gate, noise_first=False, d=d))
 
 
 def test_empty_channel_is_refused_too():
