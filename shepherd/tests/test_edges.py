@@ -300,6 +300,61 @@ def test_union_find_compiles_at_large_q(q, large_dems):
     assert int(compiled.edge_obs.max()) < q
 
 
+def _reproduces(compiled, syndrome, q):
+    """(complete, whether the correction of decode_correction adds up to the syndrome), in Python ints."""
+    found, powers, complete = compiled.decode_correction(syndrome)
+    back = [0] * compiled.num_detectors
+    for k, a in zip(found, powers.tolist()):
+        for t, c in zip(compiled.edge_dets[k], compiled.edge_coefs[k]):
+            back[t] = (back[t] + int(a) * int(c)) % q
+    return complete, back == [int(x) % q for x in syndrome]
+
+
+@pytest.mark.parametrize("q", LARGE)
+def test_union_find_decodes_at_large_q(q, large_dems):
+    dem = large_dems[q]
+    nd = dem.num_detectors
+    compiled = QuditUnionFindDecoder().compile_decoder_for_dem(dem)
+    assert compiled.edges == "generators"
+    shots = 20000
+    det, obs = dem.compile_sampler(seed=7).sample(shots)
+    compiled.decode_shots(det[:8])                               # compile the kernel outside the timing
+    start = time.perf_counter()
+    pred = compiled.decode_shots(det)
+    assert time.perf_counter() - start < 20.0
+    assert pred.shape == obs.shape and int(pred.min()) >= 0 and int(pred.max()) < q
+    rate = float(((pred - obs) % q != 0).any(axis=1).mean())
+    undecoded = float((obs != 0).any(axis=1).mean())
+    assert undecoded > 0.03
+    assert rate < 0.25 * undecoded
+    # The kernel against the Python reference, on the shots that fired.
+    fired = np.flatnonzero(det.any(axis=1))[:400]
+    assert len(fired) >= 200
+    assert np.array_equal(compiled.decode_shots_reference(det[fired]), pred[fired])
+    # Conservation: a complete correction adds up to its syndrome exactly.
+    complete = 0
+    for row in fired[:200].tolist():
+        done, same = _reproduces(compiled, det[row], q)
+        complete += done
+        assert same or not done
+    assert complete == 200
+    # Exact law of one edge: any single edge at any power is decoded to its own observable shift.
+    rng = np.random.default_rng(q % 1000)
+    picks = rng.choice(compiled.num_edges, min(200, compiled.num_edges), replace=False).tolist()
+    powers = rng.integers(1, q, len(picks)).tolist()
+    syndromes = np.zeros((len(picks), nd), dtype=np.int64)
+    expected = np.zeros((len(picks), dem.num_observables), dtype=np.int64)
+    for row, (e, a) in enumerate(zip(picks, powers)):
+        for t, c in zip(compiled.edge_dets[e], compiled.edge_coefs[e]):
+            syndromes[row, t] = a * int(c) % q
+        expected[row] = [a * int(c) % q for c in compiled.edge_obs[e]]
+    assert np.array_equal(compiled.decode_shots(syndromes), expected)
+    # A pickled copy and a second compilation decode the same.
+    assert np.array_equal(pickle.loads(pickle.dumps(compiled)).decode_shots(det[:500]), pred[:500])
+    again = QuditUnionFindDecoder(edges="generators").compile_decoder_for_dem(dem)
+    assert np.array_equal(again.decode_shots(det[:500]), pred[:500])
+
+
 def test_compiled_size_does_not_depend_on_q(large_dems):
     sizes = set()
     for q in LARGE:
