@@ -74,8 +74,10 @@ rounding of double precision probabilities.
    two of them coincide. An accepted draw is a set S with probability
    proportional to prod_{i in S} q_i. One try is accepted with probability
    k! e_k(q), with e_k the elementary symmetric polynomial. This is about
-   exp(-k**2 / (2 n)) for n similar mechanisms, and it is used while it is
-   at least `_MIN_ACCEPTANCE`.
+   exp(-k**2 / (2 n)) for n similar mechanisms. Rejection is used while a
+   shot takes at most `_MAX_EXPECTED_TRIES` tries on average, or at most
+   G / k tries when that is more, since the group draw below costs about
+   one step per group and shot.
 2. Group counts, for every other k. Keep the prefix tables
    T[g, j] = P(the first g + 1 groups have j firings), j <= k, of the tilted
    model. Walk the groups from last to first with j firings still to place.
@@ -133,9 +135,12 @@ from .dem import (_BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TA
 # Extra spawn_key word of the fault-count stream, the ASCII bytes of "FCNT". A SeedSequence gives its
 # own children the words 0, 1, 2, ..., so only its child number 1178029652 would get the same key.
 _FAULT_COUNT_SPAWN_WORD = 0x46434E54
-# The rejection step is used while one try is accepted with at least this probability, so a shot takes
-# at most 1 / this tries on average. Below it the group-count draw takes over.
-_MIN_ACCEPTANCE = 0.5
+# The rejection step is used while a shot takes at most this many tries on average, or at most
+# _GROUP_STEP_TRIES * G / k tries (G groups, k firings) when that is more: the group-count draw walks
+# every group for every shot, which is the price of that many tries of k draws. Otherwise the
+# group-count draw takes over.
+_MAX_EXPECTED_TRIES = 2.0
+_GROUP_STEP_TRIES = 1.0
 # Largest table of the group-count draw, in float64 entries (2**26 entries are 512 MiB).
 _MAX_TABLE_ENTRIES = 1 << 26
 # Blocks of 256 shots that one task selects and fires at a time, which bounds the fired list it holds.
@@ -907,19 +912,20 @@ class _FaultCountDraws:
             return plan
         prob, counted, _, groups, _ = self._counted()
         acceptance = self.acceptance(k)
-        if k == 0 or acceptance >= _MIN_ACCEPTANCE:
+        n_groups = len(groups.n)
+        max_tries = max(_MAX_EXPECTED_TRIES, _GROUP_STEP_TRIES * n_groups / max(k, 1))
+        if k == 0 or acceptance * max_tries >= 1.0:
             if k and self._alias is None:
                 p = prob[counted]
                 odds = p / (1.0 - p)
                 self._alias = _alias_table(odds / odds.sum())
             plan = _SelectionPlan(k, acceptance, False)
         else:
-            n_groups = len(groups.n)
             if n_groups * (k + 1) > _MAX_TABLE_ENTRIES:
                 raise ValueError(
                     f"cannot draw shots with {k} of {groups.total} mechanisms firing: one rejection try is "
-                    f"accepted with probability {acceptance:.6g}, below {_MIN_ACCEPTANCE}, and the table of the "
-                    f"group-count draw would need {n_groups * (k + 1)} entries ({n_groups} distinct "
+                    f"accepted with probability {acceptance:.6g}, too low for the rejection draw, and the table "
+                    f"of the group-count draw would need {n_groups * (k + 1)} entries ({n_groups} distinct "
                     f"probabilities times {k + 1} counts), more than {_MAX_TABLE_ENTRIES}")
             _, (win_lo, ptr, pmf, mode) = self._tilted(k)
             table, _, _ = _convolve_groups(win_lo, ptr, pmf, k, True)
