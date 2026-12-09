@@ -49,6 +49,15 @@ MAX_OUTCOMES = 4096
 # Largest number of alternatives one mechanism or one noise gate may have.
 MAX_ALTERNATIVES = 1 << 16
 
+# Largest number of gate steps circuit_law and circuit_fault_table may spend on
+# propagation. Each fault walks the rest of the circuit, so the cost is the sum
+# over noise gates of (alternatives x operations after the gate).
+MAX_PROPAGATION_STEPS = 10 ** 7
+
+# Largest number of array entries law_from_alternatives may touch. One
+# distribution costs (distinct shifts x d**n) entries.
+MAX_CONVOLUTION_WORK = 10 ** 8
+
 # The total of a complete list of alternatives may miss 1 by this much.
 _TOTAL_TOLERANCE = 1e-9
 
@@ -114,7 +123,7 @@ def _grouped(alternatives, dimension: int, num_targets: int) -> dict:
 
 
 def law_from_alternatives(dimension: int, num_targets: int, distributions,
-                          max_outcomes: int = MAX_OUTCOMES) -> np.ndarray:
+                          max_outcomes: int = MAX_OUTCOMES, max_work: int = MAX_CONVOLUTION_WORK) -> np.ndarray:
     """
     The law of a sum of independent random shifts in Z_d^n.
 
@@ -130,13 +139,17 @@ def law_from_alternatives(dimension: int, num_targets: int, distributions,
             list sums to 1, so the alternative "nothing happens" must be
             listed with a zero shift.
         max_outcomes (int): Largest allowed d**n.
+        max_work (int): Largest number of array entries the convolutions may
+            touch in total. A distribution with s distinct shifts costs
+            s * d**n.
 
     Returns:
         np.ndarray: float64 array of shape (d,) * n that sums to 1.
 
     Raises:
-        ValueError: If d**n > max_outcomes, or a distribution is not a
-            probability distribution over shifts of length n.
+        ValueError: If d**n > max_outcomes, the convolutions would touch more
+            than max_work entries, or a distribution is not a probability
+            distribution over shifts of length n.
     """
     dimension = int(dimension)
     num_targets = int(num_targets)
@@ -144,10 +157,17 @@ def law_from_alternatives(dimension: int, num_targets: int, distributions,
     law = np.zeros((dimension,) * num_targets, dtype=np.float64)
     law[(0,) * num_targets] = 1.0
     axes = tuple(range(num_targets))
-    for alternatives in distributions:
+    work = 0
+    for index, alternatives in enumerate(distributions):
         grouped = _grouped(alternatives, dimension, num_targets)
         if num_targets == 0:
             continue
+        work += len(grouped) * law.size
+        if work > max_work:
+            raise ValueError(
+                f"Convolving distribution {index} would bring the work to {work} array entries, above the "
+                f"limit of {max_work}. The oracle is meant for small models. Pass a larger max_work to go on."
+            )
         # np.roll by s moves the mass at v to v + s mod d.
         law = sum(p * np.roll(law, shift, axis=axes) for shift, p in grouped.items())
     return law
@@ -227,7 +247,7 @@ def _combination(coefficients, generators, dimension: int, num_targets: int) -> 
     return tuple(sum(c * g[t] for c, g in zip(coefficients, generators)) % dimension for t in range(num_targets))
 
 
-def dem_law(dem, max_outcomes: int = MAX_OUTCOMES) -> np.ndarray:
+def dem_law(dem, max_outcomes: int = MAX_OUTCOMES, max_work: int = MAX_CONVOLUTION_WORK) -> np.ndarray:
     """
     The exact law of a detector error model, by enumeration.
 
@@ -239,21 +259,32 @@ def dem_law(dem, max_outcomes: int = MAX_OUTCOMES) -> np.ndarray:
             `num_detectors`, `num_observables` and `mechanisms` are read.
         max_outcomes (int): Largest allowed number of outcomes
             d**(num_detectors + num_observables).
+        max_work (int): Largest total work. Listing the alternatives of a
+            rank k mechanism costs d**k * (n + 1), and convolving them costs
+            (distinct shifts) * d**n.
 
     Returns:
         np.ndarray: The law, of shape (d,) * (num_detectors + num_observables).
 
     Raises:
-        ValueError: If the law would have more than max_outcomes outcomes, or
-            a mechanism is not valid (see `mechanism_alternatives`).
+        ValueError: If the law would have more than max_outcomes outcomes,
+            the work would exceed max_work, or a mechanism is not valid (see
+            `mechanism_alternatives`).
     """
     dimension = int(dem.dimension)
     num_targets = int(dem.num_detectors) + int(dem.num_observables)
     _check_size(dimension, num_targets, max_outcomes)
+    # The cost of listing every alternative is known from the ranks alone, so it is checked first.
+    listing = sum(dimension ** len(mechanism.generators) for mechanism in dem.mechanisms) * (num_targets + 1)
+    if listing > max_work:
+        raise ValueError(
+            f"Listing the alternatives of the {len(dem.mechanisms)} mechanisms costs {listing} steps, above the "
+            f"limit of {max_work}. The oracle is meant for small models. Pass a larger max_work to go on."
+        )
     return law_from_alternatives(
         dimension, num_targets,
         (mechanism_alternatives(mechanism, dimension, num_targets) for mechanism in dem.mechanisms),
-        max_outcomes,
+        max_outcomes, max_work,
     )
 
 
@@ -657,10 +688,7 @@ def channel_alternatives(instruction, dimension: int) -> list:
     params = instruction.params or {}
     d = int(dimension)
     # The count is computed and checked before any list is built.
-    count = alternative_count(instruction, d)
-    if count > MAX_ALTERNATIVES:
-        raise ValueError(f"{name} at d = {d} has {count} alternatives, above the limit of {MAX_ALTERNATIVES}. "
-                         "The oracle enumerates every Pauli of a channel and is meant for small d.")
+    count = _checked_alternative_count(instruction, d)
 
     # Table support goes here. A gate with params["pauli_probs"] lists its
     # entries directly: one (probability, exponents) pair per key, with the
@@ -687,6 +715,29 @@ def channel_alternatives(instruction, dimension: int) -> list:
         x1, z1 = divmod(rest, d)
         alternatives.append((float(distribution[index + 1]), (x1, z1, x2, z2)))
     return alternatives
+
+
+def _checked_alternative_count(instruction, dimension: int) -> int:
+    """
+    The number of Paulis of a noise gate, refused above MAX_ALTERNATIVES.
+
+    Args:
+        instruction: A noise `CircuitInstruction` (N1 or N2).
+        dimension (int): Qudit dimension d.
+
+    Returns:
+        int: The count of `alternative_count`.
+
+    Raises:
+        ValueError: If the count exceeds MAX_ALTERNATIVES, or the gate is not
+            understood (see `alternative_count`).
+    """
+    count = alternative_count(instruction, dimension)
+    if count > MAX_ALTERNATIVES:
+        raise ValueError(f"{instruction.name} at d = {dimension} has {count} alternatives, above the limit of "
+                         f"{MAX_ALTERNATIVES}. The oracle enumerates every Pauli of a channel and is meant for "
+                         "small d.")
+    return count
 
 
 def alternative_count(instruction, dimension: int) -> int:
@@ -763,29 +814,63 @@ def _check_deterministic(walk: _Walk) -> None:
                              f"random frame of qudit {qudit} after {where}.")
 
 
-def circuit_fault_table(circuit) -> list:
+def _check_propagation_steps(walk: _Walk, circuit, max_steps: int) -> None:
     """
-    Every Pauli of every noise gate, with its probability and its effect.
+    Refuses circuits whose fault propagation would take too many steps.
 
-    Each Pauli of each channel is pushed through the rest of the circuit on
-    its own. Linearity of the frame rules is not used.
+    Every fault walks the operations after its gate and then reads every
+    detector row, so one fault inserted before operation i costs
+    (operations from i on) + (non-zeros of the detector rows). The total is
+    summed over every Pauli of every noise gate and over the random frame
+    values of the determinism check, from counts alone, before any fault is
+    propagated. It grows with the square of the circuit length.
 
     Args:
-        circuit: A `sdim.Circuit` with RESET, Clifford gates, MUL, N1, N2, M,
-            M_X, DETECTOR and LOGICAL_OBSERVABLE.
-
-    Returns:
-        list[tuple[int, list[tuple[float, tuple, tuple]]]]: One entry per
-            noise gate in circuit order: its index in `circuit.operations`
-            and a list of (probability, exponents, shift) for each
-            non-identity Pauli of its channel, in the order of
-            `channel_alternatives`. A shift lists the change of each
-            detector, then of each observable.
+        walk (_Walk): The prepared circuit.
+        circuit: The `sdim.Circuit` it came from.
+        max_steps (int): Largest allowed total.
 
     Raises:
-        ValueError: As for `circuit_law`, except for the size limit.
+        ValueError: If the total exceeds max_steps, a channel has more than
+            MAX_ALTERNATIVES Paulis, or a noise gate is not understood (see
+            `alternative_count`).
     """
-    walk = _walk(circuit)
+    num_ops = len(walk.ops)
+    row_entries = sum(len(row) for row in walk.rows)
+    steps = walk.num_qudits * (num_ops + row_entries)
+    for i, instruction in enumerate(circuit.operations):
+        name = instruction.name
+        if name in ("N1", "N2"):
+            faults = _checked_alternative_count(instruction, walk.dimension)
+        elif name in ("M", "M_X", "RESET"):
+            faults = 1
+        else:
+            continue
+        steps += faults * (num_ops - i - 1 + row_entries)
+    if steps > max_steps:
+        raise ValueError(
+            f"Propagating every fault of this circuit takes {steps} steps, above the limit of {max_steps}. "
+            "The oracle pushes each Pauli through the rest of the circuit, which is quadratic in the circuit "
+            "length, and is meant for small circuits. Pass a larger max_steps to go on."
+        )
+
+
+def _fault_table(walk: _Walk, circuit, max_steps: int) -> list:
+    """
+    The table of `circuit_fault_table` for a prepared circuit.
+
+    Args:
+        walk (_Walk): The prepared circuit.
+        circuit: The `sdim.Circuit` it came from.
+        max_steps (int): Largest allowed number of propagation steps.
+
+    Returns:
+        list: See `circuit_fault_table`.
+
+    Raises:
+        ValueError: See `circuit_fault_table`.
+    """
+    _check_propagation_steps(walk, circuit, max_steps)
     _check_deterministic(walk)
     table = []
     for i, instruction in enumerate(circuit.operations):
@@ -802,7 +887,37 @@ def circuit_fault_table(circuit) -> list:
     return table
 
 
-def circuit_law(circuit, max_outcomes: int = MAX_OUTCOMES) -> np.ndarray:
+def circuit_fault_table(circuit, max_steps: int = MAX_PROPAGATION_STEPS) -> list:
+    """
+    Every Pauli of every noise gate, with its probability and its effect.
+
+    Each Pauli of each channel is pushed through the rest of the circuit on
+    its own. Linearity of the frame rules is not used. The cost is the sum
+    over noise gates of (alternatives x operations after the gate), which is
+    quadratic in the circuit length, and it is checked against `max_steps`
+    before the first fault is propagated.
+
+    Args:
+        circuit: A `sdim.Circuit` with RESET, Clifford gates, MUL, N1, N2, M,
+            M_X, DETECTOR and LOGICAL_OBSERVABLE.
+        max_steps (int): Largest allowed number of propagation steps.
+
+    Returns:
+        list[tuple[int, list[tuple[float, tuple, tuple]]]]: One entry per
+            noise gate in circuit order: its index in `circuit.operations`
+            and a list of (probability, exponents, shift) for each
+            non-identity Pauli of its channel, in the order of
+            `channel_alternatives`. A shift lists the change of each
+            detector, then of each observable.
+
+    Raises:
+        ValueError: As for `circuit_law`, except for the limit on outcomes.
+    """
+    return _fault_table(_walk(circuit), circuit, max_steps)
+
+
+def circuit_law(circuit, max_outcomes: int = MAX_OUTCOMES, max_steps: int = MAX_PROPAGATION_STEPS,
+                max_work: int = MAX_CONVOLUTION_WORK) -> np.ndarray:
     """
     The exact law of a circuit's detectors and observables, without `sdim.dem`.
 
@@ -816,12 +931,19 @@ def circuit_law(circuit, max_outcomes: int = MAX_OUTCOMES) -> np.ndarray:
             M_X, DETECTOR and LOGICAL_OBSERVABLE.
         max_outcomes (int): Largest allowed number of outcomes
             d**(num_detectors + num_observables).
+        max_steps (int): Largest allowed number of propagation steps, the sum
+            over noise gates of (alternatives x operations after the gate).
+        max_work (int): Largest number of array entries the convolutions may
+            touch (see `law_from_alternatives`).
 
     Returns:
         np.ndarray: The law, of shape (d,) * (num_detectors + num_observables).
 
     Raises:
-        ValueError: If the law would have more than max_outcomes outcomes, a
+        ValueError: If the law would have more than max_outcomes outcomes,
+            the propagation would take more than max_steps steps, the
+            convolutions would exceed max_work, a channel has more than
+            MAX_ALTERNATIVES Paulis, a
             gate is unknown, a detector expression is not linear in its
             records or has a constant term, a detector or observable is not
             deterministic without noise, or a channel's probabilities sum to
@@ -835,14 +957,14 @@ def circuit_law(circuit, max_outcomes: int = MAX_OUTCOMES) -> np.ndarray:
     num_targets = walk.num_detectors + walk.num_observables
     zero = (0,) * num_targets
     distributions = []
-    for position, entries in circuit_fault_table(circuit):
+    for position, entries in _fault_table(walk, circuit, max_steps):
         total = math.fsum(probability for probability, _, _ in entries)
         if total > 1.0 + _TOTAL_TOLERANCE:
             raise ValueError(f"The noise gate at operation {position} has total probability {total!r}, above 1.")
         distribution = [(max(0.0, 1.0 - total), zero)]
         distribution.extend((probability, shift) for probability, _, shift in entries)
         distributions.append(distribution)
-    return law_from_alternatives(walk.dimension, num_targets, distributions, max_outcomes)
+    return law_from_alternatives(walk.dimension, num_targets, distributions, max_outcomes, max_work)
 
 
 # --------------------------------------------------------------------------
