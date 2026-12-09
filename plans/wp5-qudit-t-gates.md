@@ -33,7 +33,9 @@ shots per T state. Use it as a second oracle on small circuits. It is not a feat
   phase gate, up to convention. sdim's current mechanisms are linear in their coefficients, so
   magic mechanisms need a quadratic term.
 - For odd d an X part does not negate later rotation exponents. It adds a Pauli. So the composite of
-  the fired faults is: exponents add mod d, plus bilinear Pauli corrections that depend on order.
+  the fired faults is: exponents add mod d, plus a Pauli correction. (The 5.2 review showed that the
+  correction does not depend on the order of the faults: it is a function of the summed fault
+  coefficients and the summed exponents only. The first version of this plan said it did.)
 - At d = 3 the T phases live in Z_9. Check every formula at d = 3 separately.
 All four statements are to be derived and tested in task 5.2 before any product code depends on them.
 
