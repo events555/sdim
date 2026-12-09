@@ -36,7 +36,7 @@ $$\lambda = 1 \ \ (d \ge 5), \qquad \lambda = 2 \ \ (d = 3).$$
 
 $\lambda$ is 6 times the cubic coefficient of $t$, which is $1/6$ for $d \ge 5$ and $1/3$ at $d = 3$. All formulas of this note hold for both cases once $\lambda$ is inserted.
 
-Relation to the literature. For $d \ge 5$ our $T$ has the cubic coefficient $1/6$ of the canonical diagonal gate of Howard and Vala (Phys. Rev. A 86, 022316) with $\gamma' = 1$, and differs from it by a diagonal Clifford $Z^aP^b$ and a phase. For $d = 3$ our $T$ is their qutrit gate with exponents $(0, 1, 8)$ in units of $2\pi/9$. Another form that appears for qutrits is $\mathrm{diag}(\xi, 1, \xi^{-1})$, which equals $X\,T^{\dagger}X^{\dagger}$. At $d = 3$ we have $T^3 = Z$. For $d \ge 5$ we have $T^d = 1$.
+Relation to the literature. Howard and Vala (Phys. Rev. A 86, 022316, equation (24)) give the diagonal third-level gates for $d \ge 5$ as $\omega^{\upsilon_k}$ with $\upsilon_k = \frac{1}{12}k(\gamma' + k(6z' + (2k-3)\gamma')) + k\epsilon'$. The cubic coefficient is $\gamma'/6$. So our $T$ is their gate with $\gamma' = 1$ up to a diagonal Clifford $Z^aP^b$ and a phase. For $d = 3$ our $T$ is their example $\upsilon = (0, 1, 8)$ of equation (28), in units of $2\pi/9$. Another form that appears for qutrits is $\mathrm{diag}(\xi, 1, \xi^{-1})$, which equals $X\,T^{\dagger}X^{\dagger}$. At $d = 3$ we have $T^3 = Z$. For $d \ge 5$ we have $T^d = 1$.
 
 #### 1.2 Paulis, labels and the symplectic form
 
