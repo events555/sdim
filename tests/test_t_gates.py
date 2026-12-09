@@ -367,7 +367,7 @@ def test_composite_tableau_refuses_t_built_without_add_gate():
 @pytest.mark.parametrize("d", (3, 5))
 @pytest.mark.parametrize("name", ["T", "T_INV"])
 def test_frame_simulator_refuses_t(d, name):
-    with pytest.raises(ValueError, match=r"^The Pauli frame simulator does not support " + name + ": .*sdim\\.magic"):
+    with pytest.raises(ValueError, match=_refused(name, "The Pauli frame simulator")):
         Program._build_ir([_magic_circuit(d, name)], 2, sample_noise=False)
     # simulate_frame on an IR that holds T anyway (built for a Clifford circuit, then edited).
     clifford = _magic_circuit(d, "H")
@@ -465,7 +465,7 @@ def test_large_dimension_refusals(d):
     for kwargs in ({}, {"shots": 4}, {"shots": 3, "force_tableau": True}, {"shots": 4, "building_error_mechanism": True}):
         with pytest.raises(ValueError, match=_refused("T", PROGRAM)):
             program.simulate(**kwargs)
-    with pytest.raises(ValueError, match="^The Pauli frame simulator does not support T"):
+    with pytest.raises(ValueError, match=_refused("T", "The Pauli frame simulator")):
         Program._build_ir([c], 2, sample_noise=False)
     ir_array, _, detector_info, noise_model = Program._build_ir([_magic_circuit(d, "H")], 2, sample_noise=False)
     ir_array["gate_id"][3] = 23

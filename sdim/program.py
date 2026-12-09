@@ -2162,6 +2162,8 @@ class Program:
             ValueError: If a circuit holds T or T_INV, which the frame simulator cannot simulate
                 (see sdim.magic), or a gate or detector is invalid.
         """
+        # Before any other work: the frame simulator cannot run T or T_INV (see sdim.magic).
+        _refuse_non_clifford_gates(circuits, "The Pauli frame simulator")
         lazy_noise = not sample_noise and not building_error_mechanism
         ir_list  = []
         detector_list = []
@@ -2228,8 +2230,6 @@ class Program:
             for instruction in circuit.operations:
                 if instruction.gate_id == 0:
                     continue
-                if instruction.gate_id in NON_CLIFFORD_GATE_IDS:
-                    raise _non_clifford_gate_error(instruction.name, "The Pauli frame simulator")
                 
                 control_index = instruction.qudit_index
                 target_index = instruction.target_index
