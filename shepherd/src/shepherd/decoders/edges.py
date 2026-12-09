@@ -9,8 +9,10 @@ A decoder that works on independent line mechanisms can read them from two place
 "generators": `dem.to_generator_lines()`. One line per basis vector of each mechanism, each
     with the mechanism's own probability. Its size does not depend on q. It is an approximation
     for every mechanism of rank 2 or more (see that method's docstring for what is kept).
-"auto": "lines" while the model has at most `AUTO_MAX_LINES` lines, counted from the numbers of
-    generators without expanding anything, and "generators" above that.
+"auto": decided per mechanism. "lines" when no single mechanism makes more than
+    `AUTO_MAX_LINES_PER_MECHANISM` lines, (q**k - 1) / (q - 1) for its k generators, and
+    "generators" otherwise. That depends on q and on the ranks the noise model produces, and not
+    on the size of the code, so a distance sweep at fixed q uses one edge model from end to end.
 
 The resolved choice ("lines" or "generators") is written on the compiled decoder as its `edges`
 attribute, and `Decoder.resolved_params(dem)` reports it so that `collect` writes it into every
@@ -26,11 +28,15 @@ if TYPE_CHECKING:
 
 EDGE_MODES = ("auto", "lines", "generators")
 
-# "auto" uses the exact lines up to this many of them. Every study that shipped before the
-# setting existed is far below it (a distance 13 circuit-level surface code at q = 7 has 68,810
-# lines), so "auto" leaves their predictions as they were. It is also the largest number
-# of lines `to_lines` makes from one mechanism before it refuses.
-AUTO_MAX_LINES = 10 ** 6
+# "auto" uses the exact lines while the largest mechanism makes at most this many of them. The
+# largest count over the built-in studies (shepherd/studies.py: q up to 7, every code family and
+# noise model, measured on the two smallest codes of each q) is 6, from the rank-2 mechanisms of
+# surface_circuit_n2 at q = 5. Its other values are 4 at q = 3 and 3 at q = 2, and every other
+# study has rank-1 mechanisms only (1 line each). 8 also keeps a rank-2 mechanism at q = 7
+# ((49 - 1) / 6 = 8 lines), the largest q the studies use. So "auto" leaves every built-in
+# study on "lines", with the predictions it had before the setting existed. A rank-2 mechanism
+# at q = 11 (12 lines) or a rank-3 mechanism at q = 3 (13 lines) is above it.
+AUTO_MAX_LINES_PER_MECHANISM = 8
 
 
 def check_edges(edges: str) -> None:
@@ -39,41 +45,29 @@ def check_edges(edges: str) -> None:
         raise ValueError(f"edges must be one of {EDGE_MODES}, got {edges!r}")
 
 
-def count_lines(dem: DetectorErrorModel, stop_above: int | None = None) -> int:
+def largest_mechanism_lines(dem: DetectorErrorModel) -> int:
     """
-    How many lines `dem.to_lines()` enumerates: the sum of (q**k - 1) / (q - 1) over the
-    mechanisms, k being a mechanism's number of generators. Exact, in Python ints, and nothing is
-    expanded: the cost is one pass over the mechanisms.
-
-    With `stop_above`, counting stops once the total is above it, and that partial total (which
-    is above `stop_above`) is returned.
+    The largest number of lines `dem.to_lines()` enumerates for one mechanism:
+    (q**k - 1) / (q - 1) at the largest number of generators k of any mechanism, 0 for a model
+    without mechanisms. Exact, in Python ints, one pass over the mechanisms.
     """
     q = int(dem.dimension)
-    per_rank: dict[int, int] = {}
-    total = 0
-    for mech in dem.mechanisms:
-        k = len(mech.generators)
-        n = per_rank.get(k)
-        if n is None:
-            n = per_rank[k] = (q ** k - 1) // (q - 1)
-        total += n
-        if stop_above is not None and total > stop_above:
-            break
-    return total
+    k = max((len(mech.generators) for mech in dem.mechanisms), default=0)
+    return (q ** k - 1) // (q - 1)
 
 
-def resolve_edges(edges: str, dem: DetectorErrorModel, max_lines: int | None = None) -> str:
+def resolve_edges(edges: str, dem: DetectorErrorModel, max_lines_per_mechanism: int | None = None) -> str:
     """
     "lines" or "generators": the setting itself unless it is "auto", which gives "lines" when
-    `count_lines(dem) <= max_lines` and "generators" otherwise. `max_lines` defaults to
-    `AUTO_MAX_LINES`.
+    `largest_mechanism_lines(dem) <= max_lines_per_mechanism` and "generators" otherwise.
+    `max_lines_per_mechanism` defaults to `AUTO_MAX_LINES_PER_MECHANISM`.
     """
     check_edges(edges)
     if edges != "auto":
         return edges
-    if max_lines is None:
-        max_lines = AUTO_MAX_LINES
-    return "lines" if count_lines(dem, stop_above=max_lines) <= max_lines else "generators"
+    if max_lines_per_mechanism is None:
+        max_lines_per_mechanism = AUTO_MAX_LINES_PER_MECHANISM
+    return "lines" if largest_mechanism_lines(dem) <= max_lines_per_mechanism else "generators"
 
 
 def edge_model(dem: DetectorErrorModel, resolved: str) -> DetectorErrorModel:

@@ -2,9 +2,10 @@
 Tests for the `edges` setting of the "union_find" and "pymatching" decoders.
 
 "lines" builds edges from `dem.to_lines()`, "generators" from `dem.to_generator_lines()`, and
-"auto" picks "lines" below a cap on the number of lines. The checks:
+"auto" picks "lines" when no mechanism makes more lines than a cap. The checks:
   * "auto" below the cap is "lines", array for array and prediction for prediction,
-  * the number of lines is counted without expanding anything and agrees with an enumeration,
+  * the largest line count of a mechanism is computed without expanding anything, agrees with
+    an enumeration, and does not depend on the distance,
   * with "generators" both decoders still correct every single edge fault exactly, and their
     logical error rate on a surface code stays close to the one with "lines" at q = 3, 5, 7, 17,
   * at q = 65537, 1000003 and 2147483629 the decoders compile in seconds, their size is the same
@@ -30,7 +31,7 @@ from shepherd.codes.css import surface_code  # noqa: E402
 from shepherd.collect import collect  # noqa: E402
 from shepherd.decoder import Decoder  # noqa: E402
 from shepherd.decoders import edges as edges_module  # noqa: E402
-from shepherd.decoders.edges import count_lines, edge_model, resolve_edges  # noqa: E402
+from shepherd.decoders.edges import edge_model, largest_mechanism_lines, resolve_edges  # noqa: E402
 from shepherd.decoders.union_find import QuditUnionFindDecoder  # noqa: E402
 from shepherd.noise_model import NoiseModel  # noqa: E402
 from shepherd.stats import TaskStats, read_stats_file  # noqa: E402
@@ -95,34 +96,32 @@ def test_edges_setting_is_validated(name):
     assert len({cls(edges=m).fingerprint() for m in ("auto", "lines", "generators")}) == 3
 
 
-def test_count_lines_matches_enumeration():
+def test_largest_mechanism_lines_matches_enumeration():
     for q in (2, 3, 5, 7):
-        mechs = [ErrorMechanism(0.01, [{j: 1} for j in range(k)]) for k in (1, 2, 3, 4, 2, 1, 0)]
-        dem = DetectorErrorModel(q, 4, 0, mechs)
-        expected = 0
-        for m in mechs:
-            points = set()
-            for a in itertools.product(range(q), repeat=m.rank):
-                if any(a):
-                    lead = next(x for x in a if x)
-                    inv = pow(lead, -1, q)
-                    points.add(tuple(x * inv % q for x in a))
-            expected += len(points)
-        assert count_lines(dem) == expected
-        assert len(dem.to_lines().mechanisms) <= expected
-    dem = _dem(3)
-    assert count_lines(dem) == sum((3 ** m.rank - 1) // 2 for m in dem.mechanisms)
+        for ranks in ((1,), (1, 2), (2, 3, 1), (4, 1, 0), ()):
+            mechs = [ErrorMechanism(0.01, [{j: 1} for j in range(k)]) for k in ranks]
+            dem = DetectorErrorModel(q, 4, 0, mechs)
+            largest = 0
+            for m in mechs:
+                points = set()
+                for a in itertools.product(range(q), repeat=m.rank):
+                    if any(a):
+                        inv = pow(next(x for x in a if x), -1, q)
+                        points.add(tuple(x * inv % q for x in a))
+                largest = max(largest, len(points))
+                # to_lines makes exactly this many lines from the mechanism alone.
+                assert len(DetectorErrorModel(q, 4, 0, [m]).to_lines().mechanisms) == len(points)
+            assert largest_mechanism_lines(dem) == largest
 
 
-def test_count_lines_does_not_expand_at_large_q():
+def test_largest_mechanism_lines_does_not_expand_at_large_q():
     q = 2147483629
-    mechs = [ErrorMechanism(0.01, [{j: 1} for j in range(4)]) for _ in range(1000)]
+    mechs = [ErrorMechanism(0.01, [{j: 1} for j in range(1 + i % 4)]) for i in range(1000)]
     dem = DetectorErrorModel(q, 4, 0, mechs)
     start = time.perf_counter()
-    total = count_lines(dem)
+    largest = largest_mechanism_lines(dem)
     assert time.perf_counter() - start < 0.5
-    assert total == 1000 * (q ** 3 + q ** 2 + q + 1)          # exact, in Python ints
-    assert count_lines(dem, stop_above=10) == q ** 3 + q ** 2 + q + 1
+    assert largest == q ** 3 + q ** 2 + q + 1                 # exact, in Python ints
     assert resolve_edges("auto", dem) == "generators"
     assert resolve_edges("lines", dem) == "lines"
     with pytest.raises(ValueError, match="edges must be one of"):
@@ -133,15 +132,41 @@ def test_count_lines_does_not_expand_at_large_q():
 
 def test_auto_switches_at_the_cap(monkeypatch):
     dem = _dem(3)
-    n = count_lines(dem)
+    assert max(m.rank for m in dem.mechanisms) == 2
+    assert largest_mechanism_lines(dem) == 4
     assert resolve_edges("auto", dem) == "lines"
-    assert resolve_edges("auto", dem, max_lines=n) == "lines"
-    assert resolve_edges("auto", dem, max_lines=n - 1) == "generators"
-    monkeypatch.setattr(edges_module, "AUTO_MAX_LINES", n - 1)
+    assert resolve_edges("auto", dem, max_lines_per_mechanism=4) == "lines"
+    assert resolve_edges("auto", dem, max_lines_per_mechanism=3) == "generators"
+    monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 3)
     assert resolve_edges("auto", dem) == "generators"
     decoder = QuditUnionFindDecoder()
     assert decoder.resolved_params(dem) == {"edges": "generators"}
     assert decoder.compile_decoder_for_dem(dem).edges == "generators"
+
+
+def test_auto_cap_keeps_the_built_in_studies_on_lines():
+    # Rank 2 is the largest rank the built-in studies produce, and 7 their largest q.
+    assert edges_module.AUTO_MAX_LINES_PER_MECHANISM == 8
+    for q, expected in ((2, "lines"), (3, "lines"), (5, "lines"), (7, "lines"), (11, "generators")):
+        dem = DetectorErrorModel(q, 2, 0, [ErrorMechanism(0.01, [{0: 1}, {1: 1}])])
+        assert resolve_edges("auto", dem) == expected
+    rank3 = DetectorErrorModel(3, 3, 0, [ErrorMechanism(0.01, [{0: 1}, {1: 1}, {2: 1}])])
+    assert resolve_edges("auto", rank3) == "generators"
+    rank1 = DetectorErrorModel(2147483629, 3, 0, [ErrorMechanism(0.01, [{0: 1, 1: 5}])])
+    assert resolve_edges("auto", rank1) == "lines"            # rank 1: the line itself, at any q
+
+
+@pytest.mark.parametrize("q", [3, 5, 7, 17, 257])
+def test_auto_does_not_depend_on_distance(q):
+    # A distance sweep at fixed q must use one edge model from end to end.
+    small, large = _dem(q, L=3), _dem(q, L=21)
+    assert len(large.mechanisms) > 100 * len(small.mechanisms)
+    expected = "lines" if q <= 7 else "generators"
+    for name in ("union_find", "pymatching"):
+        decoder = _decoder(name)
+        assert decoder.resolved_params(small)["edges"] == expected
+        assert decoder.resolved_params(large)["edges"] == expected
+    assert largest_mechanism_lines(small) == largest_mechanism_lines(large) == q + 1
 
 
 # ------------------------------------------------- "auto" below the cap
@@ -298,7 +323,7 @@ def test_collect_records_the_resolved_choice(tmp_path, monkeypatch):
     assert read_stats_file(path)[task.strong_id()].decoder_settings == {"edges": "lines"}
     # Above the cap the same task records "generators". Its id is the same: the id holds the
     # decoder's name and version, not its settings.
-    monkeypatch.setattr(edges_module, "AUTO_MAX_LINES", 10)
+    monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 1)
     other = tmp_path / "other.jsonl"
     stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=other)
     assert stats[0].decoder_settings == {"edges": "generators"}

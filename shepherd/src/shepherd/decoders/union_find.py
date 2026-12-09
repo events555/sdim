@@ -261,8 +261,9 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             "lines": every line of `dem.to_lines()`. Exact, and it grows with q.
             "generators": one edge per basis vector of each mechanism, from
                 `dem.to_generator_lines()`. Its size does not depend on q.
-            "auto" (default): "lines" while the model has at most
-                `edges.AUTO_MAX_LINES` lines, "generators" above that.
+            "auto" (default): "lines" when no mechanism makes more than
+                `edges.AUTO_MAX_LINES_PER_MECHANISM` lines, "generators" otherwise. This depends
+                on q and the ranks of the noise model, not on the size of the code.
             The compiled decoder holds the resolved choice in its `edges` attribute.
 
     What "generators" changes. Cluster validity over the whole model loses nothing: every line of
