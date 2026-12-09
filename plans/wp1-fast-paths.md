@@ -69,3 +69,23 @@ Do:
 - A bulk path for adding many gates of one kind to a `Circuit`, used by `LogicalErrorRate.build` and
   `NoiseModel.apply`. The circuit produced is identical, operation for operation.
 Target: the L = 51 circuit in under 20 s, and time linear in the gate count from L = 21 to L = 51.
+
+## Task 1.6 Check coefficients without O(q) gates (model B), after 1.5
+
+Found by task 1.5. `LogicalErrorRate.build` (`shepherd/src/shepherd/benchmarking/ler.py`, near line
+145) emits |s| SUM or SUM_INV gates for a check coefficient whose signed representative is s. A code
+with coefficients far from 0 mod q gives a circuit with O(q) gates. The surface, repetition and
+LaCross families use only 1 and -1, so today's studies do not hit it.
+
+Do:
+- An option `coefficient_layout="repeat" | "multiply"` on the experiment. `"repeat"` is the default
+  and is today's layout, so every existing circuit stays identical, operation for operation.
+- `"multiply"` uses one SUM between a `MUL` by the coefficient and a `MUL` by its inverse on the
+  data qudit (sdim has the `MUL` gate). The gate count does not depend on q. Check the direction
+  and the inverse against the tableau: the detectors stay deterministic and the logical observable
+  is unchanged without noise, for random coefficients at q = 5, 7, 65537 and 1000003.
+- `"repeat"` refuses with a named `ValueError` when a coefficient would need more than a stated
+  number of gates, and the message names `coefficient_layout="multiply"`.
+- Say in the docs that the two layouts are different circuits under circuit-level noise: the
+  multiply layout has one two-qudit gate per coefficient, and noise on its `MUL` gates follows the
+  noise model's single-qudit rule.
