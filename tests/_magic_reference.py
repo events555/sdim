@@ -859,6 +859,33 @@ def dense_error_formula(an: Analysis, faults) -> np.ndarray:
     return out
 
 
+def fault_phase(an: Analysis, fd: FaultData) -> complex:
+    """
+    The scalar that a fault collects from the T gates it crosses: prod_g t(tau_g)^sigma_g over the
+    gates after the fault. It is w^(sigma_g tau_g^3 / 6) per gate for d >= 5 and
+    xi^(sigma_g tau_g^3) per gate at d = 3, a ninth root of unity.
+    """
+    e, modulus = t_phase_exponents(an.d)
+    total = sum(an.axis_sign[g] * e[int(fd.tau[g])] for g in range(an.N) if fd.E[g])
+    return np.exp(2j * np.pi * total / modulus)
+
+
+def dense_single_fault_formula(an: Analysis, fault) -> np.ndarray:
+    """
+    Section 3 for one fault, with its exact scalar:
+        phase * W(p) * prod_g Q_g^(E_g tau_g / 2) S_Q_g(E_g).
+    """
+    d = an.d
+    inv2 = pow(2, -1, d)
+    fd = fault_data(an, fault)
+    out = fault_phase(an, fd) * fd.p.dense()
+    for g in range(an.N):
+        if fd.E[g]:
+            Q = an.axes[g].dense()
+            out = out @ np.linalg.matrix_power(Q, int(fd.E[g] * fd.tau[g] * inv2 % d)) @ dense_quadratic(Q, d, int(fd.E[g]))
+    return out
+
+
 def equal_up_to_phase(A: np.ndarray, B: np.ndarray, tol: float = 1e-8) -> bool:
     i = np.unravel_index(np.argmax(np.abs(B)), B.shape)
     if abs(B[i]) < tol:
