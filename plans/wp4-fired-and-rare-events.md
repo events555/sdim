@@ -56,13 +56,16 @@ Read "Scaling requirement" in `plans/README.md`. For this work package it means:
 
 - Task 4.2 at large distance. The mean fault count grows with the circuit: about 5,700 at L = 51.
   So `fault_count_distribution` takes a window `(kmin, kmax)`, not only a cap, and returns both
-  tails. Compute it from the sampler's probability bins: mechanisms with equal probability form a
-  binomial, and the bins are convolved. That costs bins times window, not mechanisms times window.
+  tails. Group the mechanisms of exactly equal probability: each group is a binomial, and the groups
+  are convolved. That costs groups times window, not mechanisms times window. Do not use the
+  sampler's own bins for this. A sampler bin mixes probabilities within a factor 9/8, so its count
+  is not binomial. A circuit DEM has few distinct probabilities. A model read from a file can have
+  one group per mechanism, which stays exact and is only slower. The docstring says so.
 - The reject-on-duplicate sampler dies at large k. With k draws among n mechanisms the acceptance
   is about exp(-k**2 / (2 n)), which is exp(-16) at L = 51. Keep it for small k, where it is
-  simplest. For large k draw, bin by bin, how many mechanisms of the bin fire, from the exact
-  conditional law given by the convolution table, then choose that many in the bin uniformly
-  without replacement (Floyd's algorithm). Both branches sample the same law. Test them against
+  simplest. For large k draw, group by group, how many mechanisms of the group fire, from the
+  exact conditional law given by the convolution table, then choose that many in the group
+  uniformly without replacement (Floyd's algorithm). Both branches sample the same law. Test them against
   each other and against brute force.
 - Task 4.1: the fired list is CSR and its size follows the fired count. Nothing in it costs q.
 - Task 4.4: post-selection reads the touched detectors of the sparse form when it is available, and
