@@ -220,6 +220,29 @@ def format_pauli_key(exponents) -> str:
     return ",".join(words)
 
 
+def _is_stored_form(pauli_probs, d: int, num_qudits: int) -> bool:
+    """
+    Whether pauli_probs is already a dict in the form that canonical_pauli_probs returns: exponent
+    tuples of Python ints in 0 to d - 1, not all zero, in increasing order, each with a Python float
+    in (0, 1], and a math.fsum of at most 1.  The cost is linear in the number of entries.
+    """
+    if type(pauli_probs) is not dict:
+        return False
+    width = 2 * num_qudits
+    previous = None
+    for key, value in pauli_probs.items():
+        if (type(key) is not tuple or len(key) != width or type(value) is not float
+                or not 0.0 < value <= 1.0 or (previous is not None and key <= previous)):
+            return False
+        for entry in key:
+            if type(entry) is not int or not 0 <= entry < d:
+                return False
+        if not any(key):
+            return False
+        previous = key
+    return math.fsum(pauli_probs.values()) <= 1.0
+
+
 def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs") -> dict:
     """
     Checks a `pauli_probs` mapping and returns it in the form that `Circuit.add_gate` stores.
@@ -229,6 +252,11 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
     a non-identity Pauli, must not exceed 1.  It is computed with math.fsum, and a sum of exactly
     1 is allowed.
 
+    The cost is linear in the number of entries and does not depend on d: nothing loops over the
+    residues or lists the Paulis that the mapping leaves out.  A mapping that is already in the
+    returned form is returned as it is, without a copy, so the gates that are given one table
+    share it.
+
     Args:
         pauli_probs (Mapping): Pauli keys (see `parse_pauli_key`) to probabilities.  A probability
             is a real number (int, float, a NumPy scalar, Fraction), not text and not a bool.
@@ -237,9 +265,10 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
         name (str): What the error messages call the mapping, such as 'N1 pauli_probs'.
 
     Returns:
-        dict: A new dict that maps each exponent tuple (Python ints, see `parse_pauli_key`) to its
+        dict: A dict that maps each exponent tuple (Python ints, see `parse_pauli_key`) to its
             probability as a Python float, with the keys in sorted order and the zero entries left
-            out.  An empty dict is a channel that never applies a Pauli.
+            out.  An empty dict is a channel that never applies a Pauli.  This is pauli_probs itself
+            when it is already such a dict, and a new dict otherwise.
 
     Raises:
         ValueError: If pauli_probs is not a mapping, if a key is not valid (see `parse_pauli_key`),
@@ -247,6 +276,8 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
             real number or is negative, NaN or infinite, or if the probabilities sum to more than 1.
     """
     d = _check_dimension_and_arity(d, num_qudits)
+    if _is_stored_form(pauli_probs, d, num_qudits):
+        return pauli_probs
     if not isinstance(pauli_probs, Mapping):
         raise ValueError(f"{name} must be a mapping, such as a dict, from Pauli keys to probabilities, "
                          f"not {type(pauli_probs).__name__}.")
