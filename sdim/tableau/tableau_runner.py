@@ -27,15 +27,23 @@ and the exponentiation terms carry an X power as a factor.  When every stabilize
 has `xcount == 0` the phase is that sum, in O(n) time instead of O(n * k) strided reads.  Otherwise
 the runner calls the same kernel as `ExtendedTableau.measure`.
 
-Cost per shot, for n qudits, G gates, M measurements, a dimension d below 2**31 and dense int64
-storage: O(n**2) to copy and reduce the tableau and to count the X powers, O(n) per gate, O(n) per
-deterministic measurement whose stabilizers have no X power, and O(n * k) per other measurement,
-where k is the number of stabilizers involved.  Nothing depends on d.  Memory is the tableau's
-4 n**2 + 2 n entries plus O(G) for the compiled operations.
+Without noise gates to apply (the reference shot of the frame sampler), the loop works on a copy
+of the tableau in the narrowest of int8, int16 and int32 that holds every residue mod the phase
+order, and writes it back at the end.  All arithmetic is still exact in int64; only the storage is
+narrower, so a gate moves 2 to 8 times fewer bytes.  Noise gates go through `Program.apply_gate`,
+which needs the tableau's own int64 arrays, so with noise on the loop works on those.
+
+Cost per shot, for n qudits, G gates, M measurements and a dimension d below 2**31: O(n**2) to copy
+and reduce the tableau and to count the X powers, O(n) per gate, O(n) per deterministic measurement
+whose stabilizers have no X power, and O(n * k) per other measurement, where k is the number of
+stabilizers involved.  Nothing depends on d except the width of the copy (1 byte per entry below
+d = 127, 2 below 32767, 4 above).  Memory is the tableau's 4 n**2 + 2 n entries, the narrow copy,
+and O(G) for the compiled operations.
 """
 
 import math
 import operator
+import random
 
 import numpy as np
 from sympy import isprime
@@ -44,8 +52,9 @@ from .._jit import _kernel
 from .dataclasses import MeasurementResult
 from .tableau_prime import ExtendedTableau
 from .tableau_optimized import (
-    JIT_ENABLED, _addmod, _canon, _det_measure_kernel, _first_x_kernel, _hadamard_kernel,
-    _mulmod, _multiply_kernel, _pauli_kernel, _phase_kernel, _submod,
+    JIT_ENABLED, _addmod, _canon, _det_measure_kernel, _exponentiate_kernel, _first_x_kernel,
+    _hadamard_kernel, _mulmod, _multiply_kernel, _pauli_kernel, _phase_kernel,
+    _random_measure_kernel, _submod,
 )
 
 # Operation codes of the compiled program.  Gate ids are those of `sdim.gatedata` and
@@ -294,6 +303,10 @@ class TableauRunner:
         self.dimension = dimension
         self.num_qudits = num_qudits
         self._stretches = None
+        self._has_noise = bool(np.any(codes == _NOISE))
+        # Every stored value is a residue mod the phase order (d, or 4 for d = 2).
+        order = 4 if dimension == 2 else dimension
+        self._narrow_dtype = next(t for t in (np.int8, np.int16, np.int32) if order - 1 <= np.iinfo(t).max)
 
     @staticmethod
     def supports(tableau) -> bool:
@@ -447,15 +460,31 @@ class TableauRunner:
             raise ValueError("The tableau does not match the compiled operations: it needs the "
                              f"int64 ExtendedTableau of {self.num_qudits} qudits of dimension {self.dimension}.")
         tableau.modulo()
-        d, order, po = tableau._fast_params()
-        x, z, ph = tableau.x_block, tableau.z_block, tableau.phase_vector
-        dx, dz, dph = tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector
+        arrays = (tableau.x_block, tableau.z_block, tableau.phase_vector,
+                  tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector)
+        noise_on = bool(noise_on) and self._has_noise
+        if noise_on:
+            # Program.apply_gate applies the noise to the tableau's own arrays.
+            yield from self._run(arrays, tableau._fast_params(), apply_gate, True)
+            return
+        work = tuple(array.astype(self._narrow_dtype) for array in arrays)
+        try:
+            yield from self._run(work, tableau._fast_params(), apply_gate, False)
+        finally:
+            # Also when the caller stops early or something raises, as the gate loop leaves the
+            # tableau where it stopped.
+            for array, narrow in zip(arrays, work):
+                array[...] = narrow
+
+    def _run(self, arrays, params, apply_gate, noise_on):
+        """The loop of `run` on six reduced arrays, int64 or narrower, with (d, order, po)."""
+        d, order, po = params
+        x, z, ph, dx, dz, dph = arrays
         xcount = np.zeros(self.num_qudits, dtype=np.int64)
         _count_x_kernel(x, xcount)
         self._last_xcount = xcount  # for the tests: the counts of the last shot
         out = np.empty((max(self._num_measurements, 1), 2), dtype=np.int64)
         program = self._program
-        noise_on = bool(noise_on)
         instructions = self._instructions
         measured = self._measured
         is_noise = python_until = None
@@ -468,7 +497,7 @@ class TableauRunner:
                 for op, value in out[:n_out].tolist():
                     yield instructions[op], MeasurementResult(measured[op], True, value)
             if reason == _RANDOM:
-                yield instructions[position], self._random_measurement(tableau, position, xcount)
+                yield instructions[position], self._random_measurement(arrays, params, position, xcount)
             elif reason == _NOISE_GATE:
                 # Noise gates often alternate with gates that do nothing (I, TICK, DETECTOR).  Python
                 # takes the whole stretch, which saves a kernel call per noise gate.
@@ -498,31 +527,32 @@ class TableauRunner:
             self._stretches = ((codes == _NOISE).tolist(), python_until.tolist())
         return self._stretches
 
-    def _random_measurement(self, tableau, position, xcount):
+    def _random_measurement(self, arrays, params, position, xcount):
         """
-        A random measurement at `position`, through `ExtendedTableau.measure`, so the outcome is
-        drawn exactly as before.  Then the RESET correction or the H of an M_X, and xcount again
-        for the stabilizers that the collapse changed (those with an X power on the qudit).
+        A random measurement at `position`: the fast branch of `ExtendedTableau.measure`, kernel for
+        kernel, with the outcome drawn by `random.choice(range(d))` as there.  Then the RESET
+        correction or the H of an M_X, and xcount again for the stabilizers that the collapse
+        changed (those with an X power on the qudit).
         """
+        d, order, po = params
+        x, z, ph, dx, dz, dph = arrays
         q = int(self._qs[position])
         code = self._codes[position]
-        x = tableau.x_block
         changed = np.flatnonzero(x[q])
-        result = tableau.measure(self._measured[position])
+        first, xpow = _first_x_kernel(x, q, d)
+        if xpow != 1:
+            _exponentiate_kernel(x, z, ph, first, pow(int(xpow), -1, d), d, order, po)
+        _random_measure_kernel(x, z, ph, dx, dz, dph, q, first, d, order, po)
+        outcome = random.choice(range(d))
+        ph[first] = (-outcome * po) % order
         _recount_x_kernel(x, xcount, changed)
         if code == _RESET:
-            value = result.measurement_value % self.dimension
+            value = outcome % d
             if value:
-                d, order, po = tableau._fast_params()
-                _pauli_kernel(x, tableau.z_block, tableau.phase_vector, tableau.destab_x_block,
-                              tableau.destab_z_block, tableau.destab_phase_vector, q, d - value, 0,
-                              d, order, po)
+                _pauli_kernel(x, z, ph, dx, dz, dph, q, d - value, 0, d, order, po)
         elif code == _MEASURE_X:
-            d, order, po = tableau._fast_params()
-            _hadamard_counted(x, tableau.z_block, tableau.phase_vector, tableau.destab_x_block,
-                              tableau.destab_z_block, tableau.destab_phase_vector, xcount, q, d,
-                              order, po, False)
-        return result
+            _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, False)
+        return MeasurementResult(self._measured[position], False, outcome)
 
 
 def _compile_operation(instruction, d: int, n: int, qudit_positions):
