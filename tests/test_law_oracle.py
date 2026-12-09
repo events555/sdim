@@ -498,7 +498,7 @@ def test_chi_square_pools_rare_outcomes():
     rng = np.random.default_rng(5)
     samples = rng.choice(4, size=20_000, p=expected).reshape(-1, 1)
     result = law.chi_square_test(samples, None, expected)
-    # Expected counts 18000, 1998, 1 and 1: the two rare outcomes pool to 2, below 5, and join the
+    # Expected counts 18000, 1998, 1 and 1: the two rare outcomes pool to 2, below 20, and join the
     # smallest other bin.
     assert result.num_bins == 2 and result.dof == 1
     assert result.passed

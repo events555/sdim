@@ -1147,7 +1147,7 @@ class ChiSquareResult:
 
 
 def chi_square_test(detectors, observables, law, significance: float = 1e-6,
-                    min_expected: float = 5.0) -> ChiSquareResult:
+                    min_expected: float = 20.0) -> ChiSquareResult:
     """
     Compares sampled detector and observable arrays with a law.
 
@@ -1159,9 +1159,14 @@ def chi_square_test(detectors, observables, law, significance: float = 1e-6,
     statistic over the bins is compared with the chi-square distribution with
     (bins - 1) degrees of freedom.
 
-    The test passes when the p-value is at least `significance`. With the
-    default of 1e-6, a correct sampler fails one run in a million, and a test
-    that also fixes the sampler's seed never changes its answer.
+    The test passes when the p-value is at least `significance`. The p-value
+    comes from the chi-square limit, which is approximate in the far tail
+    when bins have small expected counts. With bins of expected count 5, an
+    exact binomial calculation gives a correct sampler a failure rate of up
+    to about 7e-5 at the nominal level 1e-6. So the stated level is nominal,
+    not exact. The default `min_expected` of 20 keeps the approximation
+    closer, and a test that fixes the sampler's seed never changes its
+    answer in any case.
 
     Args:
         detectors (np.ndarray): Integer array of shape (shots, num_detectors).
@@ -1169,7 +1174,7 @@ def chi_square_test(detectors, observables, law, significance: float = 1e-6,
             (shots, num_observables). None stands for no observables.
         law (np.ndarray): The expected law, of shape
             (d,) * (num_detectors + num_observables), with at least one target.
-        significance (float): Significance level of the test.
+        significance (float): Nominal significance level of the test.
         min_expected (float): Smallest expected count of a bin.
 
     Returns:
