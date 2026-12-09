@@ -32,6 +32,15 @@ two edges at that node, that is two errors that each move detector k by a, which
 for d > 2. So chains of two or more errors through an intermediate detector are not modeled. That
 is fine for a distance-3 code decoded one error at a time, the paper's setting, but limits this
 decoder on larger codes and on many rounds.
+
+The graph has num_detectors * (d - 1) nodes and an edge for every power of every line, so it
+grows linearly with d by design. Compiling costs about 4.3 us and 0.8 kB per node, and PyMatching
+writes one entry per edge for every shot, so a shot costs about 1.5 us per thousand nodes however
+few detectors fire (measured on a chain of rank-1 lines from 2,000 to 3,000,000 nodes: a million
+nodes take 4.3 s and 800 MB to compile and 1.5 ms per shot). `compile_decoder_for_dem` therefore
+refuses graphs above MAX_NODES = 2**20 nodes with a ValueError, before it splits the DEM into
+lines. The cap admits q = 3 up to distance 51 on the surface code memory circuit (265,200 nodes)
+and d up to 101 at distance 21. Use the "pymatching" or "union_find" decoder above it.
 """
 
 from __future__ import annotations
@@ -58,6 +67,13 @@ from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
+
+# The most matching nodes, num_detectors * (d - 1), that compile_decoder_for_dem accepts (see the
+# module docstring).
+MAX_NODES = 1 << 20
+
+# decode_shots works on blocks of shots whose PyMatching output has about this many entries.
+_BLOCK_ENTRIES = 1 << 22
 
 
 class CompiledKeppensMatchingDecoder(CompiledDecoder):
@@ -125,7 +141,9 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """
-        Matches all shots in one PyMatching call, or one shot at a time if that call fails.
+        Matches each block of shots in one PyMatching call, or one shot at a time if that call
+        fails. Blocks keep PyMatching's output, one entry per shot and edge, to about
+        _BLOCK_ENTRIES entries.
 
         Args:
             detections: (shots, num_detectors) array of detector values, of any integer dtype.
@@ -139,22 +157,25 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         if self._num_nodes == 0 or self.num_observables == 0 or shots == 0:
             return out
-        syndromes = self.fired_nodes(detections)
-        try:
-            chosen = self._matching.decode_batch(syndromes)
-        except ValueError:
-            # Some shot has odd parity in a component without a boundary (common for d >= 5,
-            # where the graph splits into components). Decode one at a time, leaving those at 0.
-            chosen = np.zeros((shots, len(self.edge_a)), dtype=np.uint8)
-            for s in range(shots):
-                if syndromes[s].any():
-                    try:
-                        chosen[s] = self._matching.decode(syndromes[s])
-                    except ValueError:
-                        pass
-        # The same sums as (chosen @ edge_obs) % d, without an int64 copy of `chosen`, which has
-        # one column per edge. PyMatching gives one column per fault id, that is per edge.
-        return _observable_shifts(chosen, self._obs, self.dimension)
+        step = max(1, _BLOCK_ENTRIES // max(1, len(self.edge_a), self._num_nodes))
+        for start in range(0, shots, step):
+            syndromes = self.fired_nodes(detections[start:start + step])
+            try:
+                chosen = self._matching.decode_batch(syndromes)
+            except ValueError:
+                # Some shot has odd parity in a component without a boundary (common for d >= 5,
+                # where the graph splits into components). Decode one at a time, leaving those at 0.
+                chosen = np.zeros((len(syndromes), len(self.edge_a)), dtype=np.uint8)
+                for s in range(len(syndromes)):
+                    if syndromes[s].any():
+                        try:
+                            chosen[s] = self._matching.decode(syndromes[s])
+                        except ValueError:
+                            pass
+            # The same sums as (chosen @ edge_obs) % d, without an int64 copy of `chosen`, which
+            # has one column per edge (PyMatching gives one column per fault id).
+            out[start:start + step] = _observable_shifts(chosen, self._obs, self.dimension)
+        return out
 
 
 @_kernel
@@ -201,8 +222,27 @@ class KeppensMatchingDecoder(Decoder, name="pymatching_keppens"):
         self.hyperedges = hyperedges
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledKeppensMatchingDecoder:
+        """
+        Builds the eigenvalue-node graph of `dem` (see the module docstring).
+
+        Args:
+            dem: The detector error model.
+
+        Returns:
+            The compiled decoder.
+
+        Raises:
+            ValueError: the graph would have more than MAX_NODES nodes, or hyperedges="raise" and
+                a line on 3 or more detectors cannot be split into edges.
+        """
         d = dem.dimension
         nd, no = dem.num_detectors, dem.num_observables
+        nodes = nd * (d - 1)
+        if nodes > MAX_NODES:
+            raise ValueError(
+                f"pymatching_keppens needs one matching node per detector and non-zero value, "
+                f"{nd} * ({d} - 1) = {nodes}, which is above its cap of {MAX_NODES}: its graph "
+                f"grows with the dimension. Use the 'pymatching' or 'union_find' decoder instead.")
 
         # Lines on 1 or 2 detectors, with hyperedges split into them (same as "pymatching").
         line_prob: dict[tuple, float] = {}
