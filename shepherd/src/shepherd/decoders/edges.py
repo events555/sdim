@@ -61,6 +61,8 @@ def resolve_edges(edges: str, dem: DetectorErrorModel, max_lines_per_mechanism: 
     "lines" or "generators": the setting itself unless it is "auto", which gives "lines" when
     `largest_mechanism_lines(dem) <= max_lines_per_mechanism` and "generators" otherwise.
     `max_lines_per_mechanism` defaults to `AUTO_MAX_LINES_PER_MECHANISM`.
+
+    Raises a ValueError, through `check_edges`, when `edges` is not one of EDGE_MODES.
     """
     check_edges(edges)
     if edges != "auto":

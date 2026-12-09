@@ -24,6 +24,15 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
+def same_settings(a: Any, b: Any) -> bool:
+    """
+    Whether two decoder settings are equal once both have been through JSON. Settings read
+    back from a results file have lists for tuples and strings for integer keys, so they are
+    compared in that form with the settings a decoder reports in Python.
+    """
+    return json.loads(json.dumps(a, sort_keys=True)) == json.loads(json.dumps(b, sort_keys=True))
+
+
 @dataclass
 class AnonTaskStats:
     """Counts with no task attached, as a worker returns them for one batch."""
@@ -57,7 +66,7 @@ class TaskStats:
             raise ValueError(f"cannot add stats of different tasks ({self.strong_id[:12]}... and "
                              f"{other.strong_id[:12]}...)")
         theirs = getattr(other, "decoder_settings", None)
-        if self.decoder_settings and theirs and self.decoder_settings != theirs:
+        if self.decoder_settings and theirs and not same_settings(self.decoder_settings, theirs):
             raise ValueError(f"cannot add stats of task {self.strong_id[:12]}... decoded with different "
                              f"decoder settings ({self.decoder_settings} and {theirs}): they are "
                              f"different decoders")

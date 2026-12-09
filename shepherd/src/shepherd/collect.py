@@ -27,7 +27,7 @@ from concurrent.futures import FIRST_COMPLETED, Executor, Future, ProcessPoolExe
 from pathlib import Path
 from typing import Any, Iterable
 
-from shepherd.stats import StatsWriter, TaskStats, read_stats_file
+from shepherd.stats import StatsWriter, TaskStats, read_stats_file, same_settings
 from shepherd.task import Task
 from shepherd import decoder_cache
 from shepherd.worker import WorkerTask, init_worker, run_batch, warm_decoder_cache
@@ -119,7 +119,7 @@ def collect(
     totals = {i: previous.get(i) or TaskStats(i, t.decoder, t.json_metadata) for i, t in by_id.items()}
     for i, s in totals.items():
         # Rows from before the key existed have no settings and are taken as they are.
-        if s.decoder_settings and settings[i] and s.decoder_settings != settings[i]:
+        if s.decoder_settings and settings[i] and not same_settings(s.decoder_settings, settings[i]):
             raise ValueError(f"{save_resume_filepath}: task {i[:12]}... ({s.decoder}) was decoded with "
                              f"settings {s.decoder_settings}, and this run would decode it with "
                              f"{settings[i]}; use another results file, or another decoder name")
