@@ -383,3 +383,19 @@ def test_reference_shot_cost_does_not_grow_with_dimension(d):
             best = min(best, time.perf_counter() - start)
         times[q] = best
     assert times[d] < 3 * times[3] + 0.05
+
+
+@pytest.mark.parametrize("d, width", [(2, np.int8), (127, np.int8), (131, np.int16), (32749, np.int16),
+                                      (32771, np.int32), (2147483629, np.int32)])
+def test_narrow_copy_at_each_width(always_compile, d, width):
+    # The noiseless shots run on the narrowest copy that holds every residue, at both edges of
+    # each width, and give what the gate loop gives on the int64 tableau.
+    program = Program(build_circuit(d, 4, 80, d % 1000, noise=False))
+    runner = TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions)
+    assert runner._narrow_dtype is width
+    with counting_runs() as runs:
+        for seed in range(4):
+            circuit = build_circuit(d, 2 + seed, 80, d % 1000 + seed)
+            for mode in (dict(shots=3, raw_detector_output=True), dict(shots=1)):
+                assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
+    assert runs[0] > 0
