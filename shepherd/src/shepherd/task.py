@@ -123,6 +123,12 @@ class Task:
         model, the resolved value is hashed too, so results decoded on generator edges never
         share an id with results decoded on lines. A task on "lines" (the setting itself, or
         "auto" resolving to it) has the id it had before the setting existed.
+
+        The id covers the registered decoder at its default settings, which is what a task's
+        decoder name builds. It cannot see a decoder instance passed to `collect` through
+        `custom_decoders` under its own name, nor that instance's settings. Those are covered by
+        the settings guard: every results row records the resolved settings, and `collect` and
+        `TaskStats.__add__` refuse to combine rows of one id whose settings differ.
         """
         if self._strong_id is None:
             dem = self.dem()
