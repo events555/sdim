@@ -56,7 +56,17 @@ sum. Entries below about 1e-300 can come out as 0.
 
 Time: for each group, the width of the running distribution's non-zero
 window (at most kmax + 1) times the width of the group's pmf window, plus
-kmax. Memory: kmax, or G * kmax when the sampler keeps every prefix (below).
+kmax. A pmf window is at most about 76 standard deviations of the group's
+count, 38 each side of the mode, and so is the running window. The time is
+therefore bounded by about 76**2 * G * (sum of the group variances), which
+is linear in the number of mechanisms at a fixed noise strength. Below a
+group mean of about 1444 (where 38 standard deviations reach 0) the windows
+are cut at 0 and grow faster than that, so over a range of circuit sizes
+that crosses it the measured exponent is above 1: 1.46 to 1.84 in the number
+of mechanisms for surface codes from L = 21 to L = 51 (25 ms at L = 51 with
+910,402 mechanisms), and 1.02 to 1.06 from L = 101 to L = 201 on groups
+scaled to those sizes. Memory: kmax, or G * kmax when the sampler keeps
+every prefix (below).
 
 ## Shots with exactly k firings
 
@@ -66,35 +76,54 @@ every w_i by the same c does not change this law. The sampler picks c so
 that the tilted probabilities c w_i / (1 + c w_i) have k firings on average,
 which keeps every probability it works with away from underflow for any k.
 Mechanisms of equal probability stay equal, so the groups are the same. It
-then draws the set in one of two ways, and both give the exact law up to the
+then draws the set in one of three ways, and all give the exact law up to the
 rounding of double precision probabilities.
 
-1. Rejection, for small k. Draw k mechanisms independently with
-   probabilities q_i = w_i / sum(w), by an alias table, and start again if
-   two of them coincide. An accepted draw is a set S with probability
-   proportional to prod_{i in S} q_i. One try is accepted with probability
-   k! e_k(q), with e_k the elementary symmetric polynomial. This is about
-   exp(-k**2 / (2 n)) for n similar mechanisms. Rejection is used while a
-   shot takes at most `_MAX_EXPECTED_TRIES` tries on average, or at most
-   G / k tries when that is more, since the group draw below costs about
-   one step per group and shot.
-2. Group counts, for every other k. Keep the prefix tables
+1. Rejection. Draw k mechanisms independently with probabilities
+   q_i = w_i / sum(w), by an alias table, and start again if two of them
+   coincide. An accepted draw is a set S with probability proportional to
+   prod_{i in S} q_i. One try is accepted with probability k! e_k(q), with
+   e_k the elementary symmetric polynomial, about exp(-k**2 / (2 n)) for n
+   similar mechanisms. A shot costs about k / acceptance draws.
+2. Group counts. Keep the prefix tables
    T[g, j] = P(the first g + 1 groups have j firings), j <= k, of the tilted
    model. Walk the groups from last to first with j firings still to place.
    The count c of group g has probability
    b_g(c) * T[g - 1, j - c] / T[g, j], and the first group takes what is
    left. Then choose c of the group's n_g mechanisms uniformly without
    replacement by Floyd's algorithm, with a marker array stamped per shot
-   in place of a set. A shot costs about one pass over each group's pmf
-   window (the scan starts at the mode, so it usually stops after a few
-   standard deviations) plus k, whatever the number of mechanisms. The
-   tables hold G * (k + 1) numbers. Above `_MAX_TABLE_ENTRIES`, which can
-   only happen with very many distinct probabilities, the sampler refuses
-   with a ValueError.
+   in place of a set. A shot costs k draws plus a scan per group that
+   starts at the mode of its pmf and usually stops within a few standard
+   deviations, whatever the number of mechanisms. The tables hold
+   G * (k + 1) numbers, so this branch is left out above
+   `_MAX_TABLE_ENTRIES`, which only happens with very many distinct
+   probabilities.
+3. Conditional Poisson rejection. Fire every counted mechanism
+   independently with its tilted probability, by the bins and geometric
+   skips of `sdim.dem._sample_chunks`, and keep the try when exactly k
+   fired. A try stops as soon as it passes k. The kept set has probability
+   proportional to the product of its odds. One try is accepted with
+   probability P_c(K = k), about 1 / sqrt(2 pi Var_c(K)), which is at least
+   about 1 / sqrt(2 pi k), and costs about k draws plus one per bin. It
+   needs no table, so it serves the models with many distinct probabilities
+   at a large k.
 
-The acceptance probability of the rejection step comes from the same
-convolution: with the tilt c, k! e_k(q) is
-k! * P_c(K = k) * prod_i (1 + c w_i) / (c * sum(w))**k, computed in logs.
+For each k the sampler estimates the draws per shot of each branch,
+k / acceptance for rejection, k + sum over the groups of
+min(pmf window, 2 + 4 standard deviations) for the group counts, and
+(k + 2 * bins) / P_c(K = k) for Poisson rejection, and uses the cheapest
+(`_FaultCountDraws._plan_for`). Both acceptance probabilities come from the
+convolution of the tilted group pmfs: P_c(K = k) is its entry k, and
+k! e_k(q) is k! * P_c(K = k) * prod_i (1 + c w_i) / (c * sum(w))**k,
+computed in logs.
+
+No shot loops without bound. When one shot has taken `_RETRY_FACTOR` (1000)
+times the expected tries of its branch, the kernel stops and the whole block
+of 256 shots is drawn again, from its own random state, by the next cheapest
+branch. The set that a rejection draw accepts is independent of the number
+of tries it took, so the blocks that the first branch finishes and the
+blocks that the next one draws both follow the exact law. The group-count
+draw always ends, and it closes the chain whenever its table fits.
 
 Choosing the mechanisms is one kernel per branch, and its output is a CSR
 list per shot of indices into `dem.mechanisms`, in increasing order
@@ -104,6 +133,15 @@ mechanisms, which draws their coefficients, is a second kernel
 `sdim.dem._sample_chunks` does. Nothing here depends on the dimension d
 except the coefficient arithmetic, which is the sampler's (any d below
 2**31, Montgomery products for odd d).
+
+A call costs the tables of a new k once (time about G * k * w for a pmf
+window w, and for Poisson rejection one pass over the counted mechanisms),
+then per shot the choosing above, a sort of the k indices, the firing of
+the k mechanisms, and one row of num_detectors + num_observables int64
+values. The marker arrays over the counted mechanisms are kept by the
+sampler, one per thread, so a call for one shot does not pay for the size
+of the model. A task holds the fired list of at most `_BATCH_BYTES` (32 MiB)
+at a time.
 
 ## Random stream
 
@@ -1348,6 +1386,12 @@ class FaultCountEstimate:
         below (float): P(K < kmin), exact. 0 when kmin is 0.
         unsampled (float): Total P(K = k) of the strata in the window that
             have P(K = k) > 0 and got no shots.
+        zero_failure_bound (float): What the sampled strata without a
+            failure can still hide. Such a stratum has rate_errors 0, so
+            `standard_error` says nothing about it. With n shots and no
+            failure, f_k is below 3 / n at 95% confidence (the rule of
+            three). This field is the sum of P(K = k) * min(1, 3 / n_k)
+            over those strata. The exact K = 0 stratum is not in it.
     """
 
     kmin: int
@@ -1361,16 +1405,20 @@ class FaultCountEstimate:
     tail: float
     below: float
     unsampled: float
+    zero_failure_bound: float
 
     @property
     def upper_bound(self) -> float:
         """
-        `estimate + tail + below + unsampled`.
+        `estimate + tail + below + unsampled + zero_failure_bound`.
 
-        The strata that were not sampled fail at a rate between 0 and 1, so
-        up to sampling error the true rate lies between `estimate` and this.
+        The strata that were not sampled fail at a rate between 0 and 1,
+        and a sampled stratum without failures fails at a rate below 3 / n
+        at 95% confidence. So the true rate lies between `estimate` and
+        this, up to the sampling error `standard_error` of the strata that
+        did show failures.
         """
-        return self.estimate + self.tail + self.below + self.unsampled
+        return self.estimate + self.tail + self.below + self.unsampled + self.zero_failure_bound
 
 
 def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequence[int],
@@ -1386,7 +1434,10 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
     failed. A shot fails when any predicted observable differs from the
     sampled one mod d. The strata outside the window are not sampled: they
     add between 0 and P(K < kmin) + P(K > kmax) to the true rate, which the
-    result reports as `below` and `tail`. For a large circuit, whose K is
+    result reports as `below` and `tail`. A sampled stratum without a
+    failure has standard error 0, so the result also gives
+    `zero_failure_bound`, the rule-of-three bound P(K = k) * 3 / n_k summed
+    over those strata, and `upper_bound` includes it. For a large circuit, whose K is
     in the thousands, put the window around the mean of K
     (`fault_count_distribution` gives the mass outside any window).
 
@@ -1490,5 +1541,10 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
     estimate = math.fsum((probabilities * rates).tolist())
     standard_error = math.sqrt(math.fsum(((probabilities * rate_errors) ** 2).tolist()))
     unsampled = math.fsum(probabilities[~sampled].tolist())
+    # Sampled strata without a failure, apart from the K = 0 stratum when one shot gives it exactly.
+    clean = sampled & (failures == 0)
+    if kmin == 0 and len(draws.always) == 0:
+        clean[0] = False
+    zero_failure_bound = math.fsum((probabilities[clean] * np.minimum(1.0, 3.0 / n_shots[clean])).tolist())
     return FaultCountEstimate(kmin, probabilities, n_shots, failures, rates, rate_errors, estimate, standard_error,
-                              float(tail), float(below), unsampled)
+                              float(tail), float(below), unsampled, zero_failure_bound)

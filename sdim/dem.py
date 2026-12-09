@@ -994,11 +994,18 @@ class DetectorErrorModel:
 
         With G groups the time is about G * (kmax + 1) * w, w being the
         width of a group's binomial (about 76 standard deviations, at most
-        n + 1), and the memory about kmax. A model built from a circuit
-        has few distinct probabilities. In the worst case, a model whose
-        mechanisms all have different probabilities, G is the number of
-        mechanisms and w is 2, which is the cost of the plain recursion
-        over the mechanisms.
+        n + 1), and the memory about kmax. The running distribution is
+        also only about 76 standard deviations wide, so the time is
+        bounded by about 76**2 * G * (sum of the group variances), linear
+        in the number of mechanisms at a fixed noise strength. Measured on
+        surface codes the exponent in the number of mechanisms is 1.46 to
+        1.84 from L = 21 to 51, where the windows still grow from 38 to 76
+        standard deviations as the group means pass 1444, and 1.02 to 1.06
+        from L = 101 to 201 on groups scaled to those sizes. A model built
+        from a circuit has few distinct probabilities. In the worst case, a
+        model whose mechanisms all have different probabilities, G is the
+        number of mechanisms and w is 2, which is the cost of the plain
+        recursion over the mechanisms.
 
         Args:
             *window (int): kmax, or kmin and kmax, by position.
@@ -1382,31 +1389,39 @@ class CompiledDemSampler:
         coefficients as in `sample`, each uniform on Z_d, so it may add
         nothing.
 
-        For small k the set is drawn by rejection: k independent draws
-        from an alias table of the odds, started again when two of them
-        coincide. One try is accepted with probability k! e_k(q), where q
-        holds the odds divided by their sum, about exp(-k**2 / (2 n)) for
-        n similar mechanisms. When a shot would take more than 2 tries on
-        average (more than G / k, if that is larger) the sampler draws
-        group by group instead. The counted mechanisms are split into G
-        groups of exactly equal probability. The sampler draws how many
-        mechanisms of each group fire, from the exact law of the group
-        counts given their sum k, and then that many of the group
-        uniformly without replacement. Both give the same law (see
-        `sdim.fault_count`).
+        The set is drawn in one of three ways that give the same law, and
+        the sampler takes the one it estimates to be cheapest for this k
+        (see `sdim.fault_count`). Rejection: k independent draws from an
+        alias table of the odds, started again when two coincide, accepted
+        with probability about exp(-k**2 / (2 n)) for n similar
+        mechanisms. Group counts: the counted mechanisms are split into G
+        groups of exactly equal probability, the sampler draws how many of
+        each group fire from the exact law of the group counts given their
+        sum k, and then that many of the group uniformly without
+        replacement. Poisson rejection: every mechanism fires
+        independently at probabilities tilted to k firings on average, and
+        the try is kept when exactly k fired, which takes about
+        sqrt(2 pi k) tries at most. A block of shots that has taken 1000
+        times the expected tries on one shot is drawn again by the next
+        way, so no call loops without bound.
 
-        A shot costs about k draws for the set, a sort of the k indices
-        and the firing of the k mechanisms, plus for the group draw a
-        pass over each group's binomial window. It does not grow with the
-        number of mechanisms or with d. The first call for a new k builds
-        its tables, in time about G * k * w (w the width of a group's
-        binomial, at most its size + 1) and memory G * (k + 1) numbers.
-        In the worst case, a model whose mechanisms all have different
-        probabilities, G is the number of mechanisms. The result is still
-        exact, but the tables are large, and above 2**26 entries the call
-        is refused. The rows returned take shots * (num_detectors +
-        num_observables) int64 values, so draw a large model in several
-        calls.
+        Cost. Choosing the k mechanisms of a shot takes about k draws and
+        a sort of k indices for the group counts (plus a few steps per
+        group), k / acceptance draws for rejection, and about
+        sqrt(2 pi k) * k draws for Poisson rejection. It does not grow
+        with the number of mechanisms or with d. Firing them costs their
+        generator entries. Each shot also fills one row of
+        num_detectors + num_observables int64 values, which is the larger
+        part for a big circuit, so draw a large model in several calls.
+        The first call for a new k builds its tables: time about G * k * w
+        (w the width of a group's binomial, at most its size + 1) and
+        G * (k + 1) numbers for the group counts, or one pass over the
+        mechanisms for Poisson rejection. A later call costs its shots
+        only: what the sampler needs per mechanism is kept between calls.
+        A model whose mechanisms all have different probabilities has one
+        group per mechanism. It is still exact: the group table is then
+        not used above 2**26 entries, and rejection or Poisson rejection
+        draws instead.
 
         These shots come from a stream of their own, derived from the
         sampler's seed. `sample` returns the same rows whether or not this
@@ -1427,12 +1442,8 @@ class CompiledDemSampler:
 
         Raises:
             TypeError: If k or shots is not an integer.
-            ValueError: If shots is negative, k is negative or above the
-                number of counted mechanisms, or the rejection step is too
-                slow and the table of the group draw would have more than
-                2**26 entries (G * (k + 1), only possible with very many
-                distinct probabilities). The message then gives the
-                acceptance probability.
+            ValueError: If shots is negative, or k is negative or above
+                the number of counted mechanisms.
         """
         return self._fault_count.draw(self._arrays, k, shots)
 
