@@ -35,10 +35,18 @@ class CompiledDecoder(ABC):
     # avoid carrying state from one shot to the next.
     deduplicate_syndromes: ClassVar[bool] = True
 
+    # True if decode_shots takes detections of any integer dtype, such as the uint8 arrays the
+    # worker samples for d <= 256 (see worker.sample_dtype). The worker then hands them on as they
+    # are, instead of converting them to int64 first. Set it only for a decoder that ignores the
+    # values or converts them to a signed dtype before any subtraction, since unsigned arithmetic
+    # wraps around: in uint8, (0 - 1) % 3 is 255 % 3 = 0.
+    takes_narrow_detections: ClassVar[bool] = False
+
     @abstractmethod
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """
-        detections: (shots, num_detectors) int64 array of detector values mod d.
+        detections: (shots, num_detectors) int64 array of detector values mod d (any integer
+                    dtype if `takes_narrow_detections` is True).
         returns:    (shots, num_observables) integer array of predicted observable shifts mod d.
 
         Must not modify the compiled decoder (see the class docstring). Per-shot work that adapts
