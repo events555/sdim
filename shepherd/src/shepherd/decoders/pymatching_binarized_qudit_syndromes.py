@@ -327,6 +327,10 @@ def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_e
     the list. Edges left when the stack is empty would form a cycle, which a minimum-weight
     matching with positive weights does not contain, so they are ignored.
 
+    Every product is of two values below d < 2**31, so it fits int64, and every sum or difference
+    is reduced mod d before the next product. Time is linear in the number of pairs times the
+    largest detector degree (the edge lookup), and scratch space is linear in num_detectors.
+
     Args:
         residuals: (shots, num_detectors) int64 values mod d, updated in place.
         out: (shots, num_observables) int64 predictions mod d, updated in place.
@@ -339,9 +343,6 @@ def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_e
         inv_u, inv_v: Their inverses mod d, 0 where there is none.
         obs: (edges, num_observables) observable coefficients of each edge, mod d.
         d: The dimension.
-
-    Every product is of two values below d < 2**31, so it fits int64, and every sum or
-    difference is reduced before the next product.
 
     Returns:
         tuple: (status, x, y). status is _OK, _NO_EDGE (no edge joins the pair (x, y)), or
