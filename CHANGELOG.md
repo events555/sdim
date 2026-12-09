@@ -182,3 +182,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the documentation workflow
 
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
+
+## Unreleased
+
+### Added
+- Add `DetectorErrorModel.to_generator_lines()`: one line per basis vector of each mechanism, with the mechanism's probability, as decoder input whose size does not depend on the dimension. The basis has as many vectors on at most two detectors as the subgroup allows. The result is a `GeneratorLineModel` whose `approximate` attribute is True when a mechanism has rank 2 or more (each line has the exact law of its coordinate, the joint law of a mechanism's lines is not kept), and whose `line_mechanism` gives the source mechanism of each line
+- shepherd: add the `edges` setting ("auto", "lines", "generators") to the `union_find` and `pymatching` decoders. "generators" builds edges from `to_generator_lines()`, so both decoders compile at any prime dimension below 2**31. "auto", the default, keeps the exact lines of `to_lines()` and their predictions while the model has at most 10**6 lines and uses generators above that. The compiled decoder holds the resolved choice in `edges`
+- shepherd: add `Decoder.resolved_params(dem)`, and write its result into every results row as `decoder_settings`. Rows of decoders without settings are unchanged, and older results files still load
+
+### Changed
+- shepherd: `union_find` is at version 3 and `pymatching` at version 2. Task ids contain the decoder version, so results files written by the earlier versions of these two decoders are not resumed
