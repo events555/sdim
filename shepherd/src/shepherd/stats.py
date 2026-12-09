@@ -6,6 +6,10 @@ Every finished batch is appended to the results file as one JSON object on its o
     {"strong_id": "...", "decoder": "...", "json_metadata": {...},
      "shots": 1024, "errors": 3, "discards": 0, "seconds": 0.41}
 
+A row also has "decoder_settings" when the decoder has settings: the settings as they resolved
+for the task's model (for "union_find" and "pymatching", `edges` is there as "lines" or
+"generators", never "auto"). Rows written before that key existed read back without it.
+
 Rows with the same strong_id are summed to get a task's totals, so a file can be appended to by
 any number of runs, and resuming a run is just reading the file back.
 """
@@ -44,6 +48,8 @@ class TaskStats:
     errors: int = 0
     discards: int = 0
     seconds: float = 0.0
+    # The decoder's settings as resolved for this task's model, or None when it has none.
+    decoder_settings: dict | None = None
 
     def __add__(self, other: TaskStats | AnonTaskStats) -> TaskStats:
         if isinstance(other, TaskStats) and other.strong_id != self.strong_id:
@@ -51,7 +57,8 @@ class TaskStats:
                              f"{other.strong_id[:12]}...)")
         return TaskStats(self.strong_id, self.decoder, self.json_metadata,
                          self.shots + other.shots, self.errors + other.errors,
-                         self.discards + other.discards, self.seconds + other.seconds)
+                         self.discards + other.discards, self.seconds + other.seconds,
+                         self.decoder_settings or getattr(other, "decoder_settings", None))
 
     @property
     def kept(self) -> int:
@@ -72,14 +79,18 @@ class TaskStats:
         return wilson_interval(self.errors, self.kept, z)
 
     def to_row(self) -> dict:
-        return asdict(self)
+        row = asdict(self)
+        if not row["decoder_settings"]:
+            del row["decoder_settings"]       # rows of decoders without settings stay as they were
+        return row
 
     @classmethod
     def from_row(cls, row: dict) -> TaskStats:
         return cls(strong_id=row["strong_id"], decoder=row["decoder"],
                    json_metadata=row.get("json_metadata"), shots=int(row["shots"]),
                    errors=int(row["errors"]), discards=int(row.get("discards", 0)),
-                   seconds=float(row.get("seconds", 0.0)))
+                   seconds=float(row.get("seconds", 0.0)),
+                   decoder_settings=row.get("decoder_settings") or None)
 
 
 def wilson_interval(errors: int, trials: int, z: float = 1.96) -> tuple[float, float]:

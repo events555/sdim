@@ -8,7 +8,8 @@ qudits and for hypergraphs alike.
 
 The model
 ---------
-Every line of `dem.to_lines()` is an edge: when it fires it adds a * v to the detectors and
+Every line of `dem.to_lines()` is an edge (or, with the `edges` setting, every line of
+`dem.to_generator_lines()`: see `QuditUnionFindDecoder`): when it fires it adds a * v to the detectors and
 observables, a uniform on Z_q. An edge may touch 1 detector (a boundary edge), 2, or more (a
 hyperedge). Lines that move the same detectors by the same vector but the observables
 differently are the same edge to the decoder; the most likely one is kept (`num_ambiguous` counts
@@ -56,6 +57,7 @@ import numpy as np
 
 from shepherd import gf_q
 from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoders.edges import check_edges, edge_model, resolve_edges
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -251,19 +253,52 @@ class CompiledUnionFind(CompiledDecoder):
 
 
 class QuditUnionFindDecoder(Decoder, name="union_find"):
-    """Union-find over Z_q with linear-algebra cluster validity. Takes no settings."""
+    """
+    Union-find over Z_q with linear-algebra cluster validity.
+
+    Settings:
+        edges: Where the edges come from (see decoders/edges.py).
+            "lines": every line of `dem.to_lines()`. Exact, and it grows with q.
+            "generators": one edge per basis vector of each mechanism, from
+                `dem.to_generator_lines()`. Its size does not depend on q.
+            "auto" (default): "lines" while the model has at most
+                `edges.AUTO_MAX_LINES` lines, "generators" above that.
+            The compiled decoder holds the resolved choice in its `edges` attribute.
+
+    What "generators" changes. Cluster validity over the whole model loses nothing: every line of
+    a mechanism is a combination over Z_q of its basis vectors, so the edges span the same
+    syndromes and a syndrome the lines can explain is one the generators can explain. Growth
+    changes. A line a * b_1 + c * b_2 is one edge that joins every detector of b_1 and b_2 when it
+    is fully grown. With generators a cluster reaches the detectors of b_2 only through b_1 and
+    then b_2, one growth step later when they share no detector, so clusters merge later and the
+    grown edge sets differ. The solution changes too. `min_weight_solution` counts edges, and a
+    fault a * b_1 + c * b_2 that was one edge now costs two. A fault of weight w in mechanisms can
+    cost up to w times the largest rank in edges, so the weight up to which correction is
+    guaranteed on a topological code falls by that factor in the worst case. At small q the
+    logical error rate with generators is therefore higher than with lines. At large q almost
+    every fired mechanism of rank 2 moves both of its basis vectors, and "lines" cannot be built
+    at all.
+    """
 
     # 2: minimum-weight solution inside each cluster (see the module docstring, step 4).
-    version = 2
+    # 3: the `edges` setting; edges can come from dem.to_generator_lines().
+    version = 3
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, edges: str = "auto"):
+        check_edges(edges)
+        super().__init__(edges=edges)
+        self.edges = edges
+
+    def resolved_params(self, dem: DetectorErrorModel) -> dict:
+        """The settings with `edges` resolved for this model ("auto" becomes what it picks)."""
+        return {**self.params, "edges": resolve_edges(self.edges, dem)}
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledUnionFind:
         q, nd, no = dem.dimension, dem.num_detectors, dem.num_observables
+        resolved = resolve_edges(self.edges, dem)
         best: dict[tuple, tuple[float, tuple, np.ndarray]] = {}
         invisible = ambiguous = 0
-        for mech in dem.to_lines().mechanisms:
+        for mech in edge_model(dem, resolved).mechanisms:
             g = {t: v % q for t, v in mech.generators[0].items() if v % q}
             dets = sorted((t, v) for t, v in g.items() if t < nd)
             if not dets:
@@ -283,10 +318,12 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
                 if not np.array_equal(prev[2], obs) and mech.probability > prev[0]:
                     best[key] = (mech.probability, key, obs)
         items = list(best.values())
-        return CompiledUnionFind(
+        compiled = CompiledUnionFind(
             dimension=q, num_detectors=nd, num_observables=no,
             edge_dets=[tuple(t for t, _ in key) for _, key, _ in items],
             edge_coefs=[tuple(c for _, c in key) for _, key, _ in items],
             edge_obs=(np.array([obs for _, _, obs in items], dtype=np.int64).reshape(len(items), no)),
             edge_prob=np.array([p for p, _, _ in items], dtype=np.float64),
             num_ambiguous=ambiguous, num_invisible=invisible)
+        compiled.edges = resolved              # "lines" or "generators": what the edges were built from
+        return compiled
