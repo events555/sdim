@@ -425,6 +425,14 @@ def test_oracle_refuses_what_it_cannot_do():
     c = Circuit(1, 3)
     with pytest.raises(ValueError, match="placed after instruction 0"):
         record_law(c, [Fault(0, 0, 1, 0)])
+    # 625**6 noise branches: refused before any state is simulated, instead of after 200000 leaves.
+    c = Circuit(2, 5)
+    c.add_gate("N2", [0] * 6, [1] * 6, prob=0.5)
+    with pytest.raises(ValueError, match="more than 200000 branches"):
+        next(branches(c))
+    c = Circuit(2, 5)
+    c.add_gate("N2", 0, 1, prob=0.0)  # only the identity term: one branch
+    assert record_law(c) == {(): pytest.approx(1.0)}
 
 
 @pytest.mark.parametrize("d", (65537, 1000003, 2147483629))
