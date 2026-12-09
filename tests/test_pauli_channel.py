@@ -89,6 +89,24 @@ def test_two_qudit_keys_name_the_right_exponents(d):
             assert parse_pauli_key(format_pauli_key(expected), d, 2) == expected
 
 
+@pytest.mark.parametrize("d", [2, 3, 7, 11, 101, 65537, 2147483629])
+def test_fast_and_slow_word_parsers_agree(d):
+    """_parse_word reads valid words with a regular expression and hands the rest to the character loop."""
+    from sdim.pauli_channel import _parse_word, _parse_word_slowly
+    rng = random.Random(d)
+    alphabet = ["X", "Z", "I", "^", "0", "1", "2", "9", "Y", "x", "z", "-", "_"] + [str(d - 1), str(d), str(d + 1)]
+    for _ in range(4000):
+        word = "".join(rng.choice(alphabet) for _ in range(rng.randrange(6)))
+        try:
+            expected = _parse_word_slowly(word, d, word)
+        except ValueError as error:
+            with pytest.raises(ValueError) as fast_error:
+                _parse_word(word, d, word)
+            assert str(fast_error.value) == str(error)
+            continue
+        assert _parse_word(word, d, word) == expected, word
+
+
 def test_the_documented_examples():
     d = 5
     assert [parse_pauli_key(word, d, 1) for word in ["X", "X2", "Z", "Z3", "XZ", "X2Z", "XZ4", "X2Z3", "X^2Z"]] == [
