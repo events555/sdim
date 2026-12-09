@@ -968,12 +968,20 @@ def _detector_name(instruction: CircuitInstruction, index: int) -> str:
     return f"{instruction.name} {index} (label {label!r})"
 
 
+# Who refuses T and T_INV when a Program is built or run.
+_PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulator)"
+_NON_CLIFFORD_ID_SET = frozenset(NON_CLIFFORD_GATE_IDS)
+_GATE_ID = operator.attrgetter("gate_id")
+
+
 def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     """
     Raises the named error of sdim.gatedata on the first T or T_INV gate of the circuits.
 
     The stabilizer tableau, the Pauli frame simulator and sdim.dem cannot simulate these gates,
-    so every entry point checks for them before it simulates anything (see sdim.magic).
+    so every entry point checks for them before it does any other work (see sdim.magic).  The
+    check reads each gate id once, stops at the first T, and does not depend on the dimension:
+    O(gates) time and O(1) memory.
 
     Args:
         circuits (list): The circuits of a program, in order.
@@ -983,12 +991,14 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         ValueError: On the first T or T_INV, naming the gate and its position over all the
             circuits' operations, and pointing to sdim.magic.
     """
-    index = 0
+    offset = 0
     for circuit in circuits:
-        for instruction in circuit.operations:
-            if instruction.gate_id in NON_CLIFFORD_GATE_IDS:
-                raise _non_clifford_gate_error(instruction.name, where, index)
-            index += 1
+        operations = circuit.operations
+        if not _NON_CLIFFORD_ID_SET.isdisjoint(map(_GATE_ID, operations)):
+            for index, instruction in enumerate(operations):
+                if instruction.gate_id in _NON_CLIFFORD_ID_SET:
+                    raise _non_clifford_gate_error(instruction.name, where, offset + index)
+        offset += len(operations)
 
 
 def _check_record_references(circuits: list) -> None:
@@ -1605,8 +1615,14 @@ class Program:
         circuit (Circuit): A Circuit object representing the quantum circuit.
         tableau (Optional[Tableau]): An optional stabilizer tableau. If not provided,
             the default is the all zero computational basis.
+
+    Raises:
+        ValueError: If the circuit holds T or T_INV, which are not Clifford gates (see sdim.magic).
+            append_circuit and simulate refuse them as well.
     """
     def __init__(self, circuit: Circuit, tableau=None):
+        # Before the tableau is allocated: a circuit with T can never run here (see sdim.magic).
+        _refuse_non_clifford_gates([circuit], _PROGRAM_REFUSAL)
         if tableau is None:
             if isprime(circuit.dimension):
                 self.stabilizer_tableau = ExtendedTableau(circuit.num_qudits, circuit.dimension)
@@ -1695,7 +1711,8 @@ class Program:
             )
         # Every mode refuses T and T_INV, and checks the detector record references, up front,
         # before simulating anything.
-        _refuse_non_clifford_gates(self.circuits, "Program.simulate (the stabilizer tableau and the Pauli frame simulator)")
+        # The circuits may have changed since the Program was built.
+        _refuse_non_clifford_gates(self.circuits, _PROGRAM_REFUSAL)
         _check_record_references(self.circuits)
         if options.shots > 1 and not options.record_tableau and not options.force_tableau:
             if not self._starts_in_basis_state():
@@ -2445,10 +2462,12 @@ class Program:
             circuit (Circuit): The Circuit object to append.
 
         Raises:
-            ValueError: If the circuits have different dimensions.
+            ValueError: If the circuits have different dimensions, or a circuit holds T or T_INV
+                (not Clifford gates; see sdim.magic).
         """
         if self.circuits[-1].dimension != circuit.dimension:
             raise ValueError("Circuits must have the same dimension")
+        _refuse_non_clifford_gates(self.circuits + [circuit], _PROGRAM_REFUSAL)
         initial_tableau = self._with_zero_qudits(self.initial_tableau, circuit.num_qudits)
         stabilizer_tableau = self._with_zero_qudits(self.stabilizer_tableau, circuit.num_qudits)
         self.initial_tableau, self.stabilizer_tableau = initial_tableau, stabilizer_tableau

@@ -15,11 +15,11 @@ from sdim import Circuit, Program, cirq_statevector_from_circuit, read_circuit, 
 from sdim.circuit import CircuitInstruction
 from sdim.dem import DetectorErrorModel, _compile, compile_unit_responses
 from sdim.dem_legacy import DetectorErrorModel as LegacyDetectorErrorModel
-from sdim.gatedata import GateData
+from sdim.gatedata import GateData, _is_odd_prime, t_phase_exponent, t_phase_order
 from sdim.program import MEASUREMENT_DTYPE, simulate_frame
 from sdim.random_circuit import generate_random_clifford_circuit
 from sdim.unitary import (GeneralizedTGate, GeneralizedTGateInverse, generate_p_matrix, generate_t_inv_matrix,
-                          generate_t_matrix, generate_x_matrix, generate_z_matrix, t_phase_exponents)
+                          generate_t_matrix, generate_x_matrix, generate_z_matrix)
 from tests._statevector import branches, gate_matrix, pauli_matrix
 
 PRIMES = (3, 5, 7, 11)
@@ -64,7 +64,9 @@ def test_t_is_unitary_with_the_stated_phases(d):
     assert np.allclose(t @ t.conj().T, np.eye(d))
     assert np.allclose(t @ generate_t_inv_matrix(d), np.eye(d))
     assert np.allclose(generate_t_inv_matrix(d), t.conj().T)
-    exponents, order = t_phase_exponents(d)
+    exponents, order = [t_phase_exponent(k, d) for k in range(d)], t_phase_order(d)
+    assert [t_phase_exponent(k, d, inverse=True) for k in range(d)] == [-e % order for e in exponents]
+    assert [t_phase_exponent(k + d, d) for k in range(d)] == exponents == [t_phase_exponent(k - d, d) for k in range(d)]
     if d == 3:
         assert (exponents, order) == ([0, 1, 8], 9)
         xi = np.exp(2j * np.pi / 9)
@@ -250,7 +252,9 @@ def test_no_t_gate_at_two_or_composite_dimensions(d, name):
     with pytest.raises(ValueError, match="odd prime dimension"):
         generate_t_matrix(d)
     with pytest.raises(ValueError, match="odd prime dimension"):
-        t_phase_exponents(d)
+        t_phase_exponent(1, d)
+    with pytest.raises(ValueError, match="odd prime dimension"):
+        t_phase_order(d)
     with pytest.raises(ValueError, match="odd prime dimension"):
         (GeneralizedTGate if name == "T" else GeneralizedTGateInverse)(d)
 
@@ -285,54 +289,79 @@ def _refused(name, where, index=3):
            r"Use sdim\.magic for circuits with T gates\.$"
 
 
+PROGRAM = r"Program \(the stabilizer tableau and the Pauli frame simulator\)"
+
+
+@pytest.mark.parametrize("d", (3, 5))
+@pytest.mark.parametrize("name", ["T", "T_INV"])
+def test_program_refuses_t_before_it_builds_a_tableau(d, name):
+    with pytest.raises(ValueError, match=_refused(name, PROGRAM)):
+        Program(_magic_circuit(d, name))
+    # Also with a starting tableau of its own.
+    start = Circuit(3, d)
+    start.add_gate("H", 0)
+    prep = Program(start)
+    prep.simulate()
+    with pytest.raises(ValueError, match=_refused(name, PROGRAM)):
+        Program(_magic_circuit(d, name), tableau=prep.stabilizer_tableau)
+
+
 @pytest.mark.parametrize("d", (3, 5))
 @pytest.mark.parametrize("name", ["T", "T_INV"])
 @pytest.mark.parametrize("kwargs", [{}, {"shots": 1}, {"shots": 4}, {"shots": 3, "force_tableau": True},
                                     {"shots": 3, "record_tableau": True}, {"shots": 4, "raw_detector_output": True},
                                     {"shots": 4, "building_error_mechanism": True}])
-def test_program_simulate_refuses_t(d, name, kwargs):
-    where = r"Program\.simulate \(the stabilizer tableau and the Pauli frame simulator\)"
-    with pytest.raises(ValueError, match=_refused(name, where)):
-        Program(_magic_circuit(d, name)).simulate(**kwargs)
+def test_program_simulate_refuses_t_added_after_construction(d, name, kwargs):
+    """A Program holds its circuits by reference, so simulate checks them again in every mode."""
+    circuit = _magic_circuit(d, "H")
+    program = Program(circuit)
+    circuit.operations[3] = CircuitInstruction(circuit.gate_data, name, 0)
+    with pytest.raises(ValueError, match=_refused(name, PROGRAM)):
+        program.simulate(**kwargs)
 
 
 @pytest.mark.parametrize("d", (3, 5))
 def test_program_refuses_t_from_any_start_and_in_appended_circuits(d):
-    where = r"Program\.simulate \(the stabilizer tableau and the Pauli frame simulator\)"
     # A start that is not a computational basis state takes the tableau path for every shot.
     start = Circuit(3, d)
     start.add_gate("H", 0)
     prep = Program(start)
     prep.simulate()
-    with pytest.raises(ValueError, match=_refused("T", where)):
-        Program(_magic_circuit(d, "T"), tableau=prep.stabilizer_tableau).simulate(shots=3)
-    # In a second circuit the index counts over all the program's instructions.
+    circuit = _magic_circuit(d, "H")
+    program = Program(circuit, tableau=prep.stabilizer_tableau)
+    circuit.operations[3] = CircuitInstruction(circuit.gate_data, "T", 0)
+    with pytest.raises(ValueError, match=_refused("T", PROGRAM)):
+        program.simulate(shots=3)
+    # In an appended circuit the index counts over all the program's instructions.
     first = Circuit(3, d)
     first.add_gate("H", [0, 1])
     program = Program(first)
-    program.append_circuit(_magic_circuit(d, "T_INV"))
-    with pytest.raises(ValueError, match=_refused("T_INV", where, index=5)):
-        program.simulate(shots=2)
+    with pytest.raises(ValueError, match=_refused("T_INV", PROGRAM, index=5)):
+        program.append_circuit(_magic_circuit(d, "T_INV"))
+    assert len(program.circuits) == 1
 
 
 @pytest.mark.parametrize("d", (3, 5))
 def test_tableau_apply_gate_refuses_t(d):
     c = _magic_circuit(d, "T")
     with pytest.raises(ValueError, match=r"^The stabilizer tableau simulator does not support T: .*sdim\.magic"):
-        Program(c).apply_gate(c.operations[3])
+        Program(_magic_circuit(d, "H")).apply_gate(c.operations[3])
 
 
 def test_composite_tableau_refuses_t_built_without_add_gate():
     """add_gate refuses T at d = 4, but an instruction built by hand still reaches no simulator."""
     c = Circuit(2, 4)
     c.add_gate("H", 0)
-    c.operations.append(CircuitInstruction(c.gate_data, "T", 0))
-    where = r"Program\.simulate \(the stabilizer tableau and the Pauli frame simulator\)"
-    for kwargs in ({}, {"shots": 3}, {"shots": 3, "force_tableau": True}):
-        with pytest.raises(ValueError, match=_refused("T", where, index=1)):
-            Program(c).simulate(**kwargs)
+    instruction = CircuitInstruction(c.gate_data, "T", 0)
+    program = Program(c)
     with pytest.raises(ValueError, match="sdim.magic"):
-        Program(c).apply_gate(c.operations[1])
+        program.apply_gate(instruction)
+    c.operations.append(instruction)
+    for kwargs in ({}, {"shots": 3}, {"shots": 3, "force_tableau": True}):
+        with pytest.raises(ValueError, match=_refused("T", PROGRAM, index=1)):
+            program.simulate(**kwargs)
+    with pytest.raises(ValueError, match=_refused("T", PROGRAM, index=1)):
+        Program(c)
 
 
 @pytest.mark.parametrize("d", (3, 5))
