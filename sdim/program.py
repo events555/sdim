@@ -1741,10 +1741,32 @@ class Program:
         if isinstance(self.stabilizer_tableau, WeylTableau) and options.exact:
             self.stabilizer_tableau.exact = True
 
+        # The compiled gate loop (sdim/tableau/tableau_runner.py) gives the same tableau and the same
+        # record, with the same draws, without a Python call per gate or the periodic modulo.  It
+        # does not print, so it only runs without verbose, show_gate and record_tableau.
+        runner = None
+        if not (options.verbose or options.show_gate or options.record_tableau):
+            from .tableau.tableau_runner import TableauRunner
+            operations = [gate for circuit in self.circuits for gate in circuit.operations]
+            runner = TableauRunner.compile(operations, self.initial_tableau, self._qudit_positions)
+
         # Iterate over each shot.
         for shot in range(options.shots):
             self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
-            measurement_counts = [0] * num_qudits  
+            measurement_counts = [0] * num_qudits
+            if runner is not None and runner.accepts(self.stabilizer_tableau):
+                for gate, measurement_result in runner.run(self.stabilizer_tableau, self.apply_gate,
+                                                           self._tableau_noise_enabled):
+                    qudit_index = measurement_result.qudit_index
+                    measurement_number = measurement_counts[qudit_index]
+                    measurement_counts[qudit_index] += 1
+                    if len(self.measurement_results[qudit_index]) <= measurement_number:
+                        self.measurement_results[qudit_index].append([])
+                    self.measurement_results[qudit_index][measurement_number].append(measurement_result)
+                self.stabilizer_tableau.modulo()
+                if options.show_measurement:
+                    self._print_shot(shot)
+                continue
             for circuit in self.circuits:
                 for time, gate in enumerate(circuit.operations):
                     if time == 0 and options.verbose:
