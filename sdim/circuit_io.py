@@ -1,4 +1,5 @@
 from .circuit import Circuit
+from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import format_pauli_key as _format_pauli_key
 from .unitary import *
 import cirq
@@ -24,8 +25,10 @@ import shlex
 # order of the stored dict, which is sorted by exponents.  word is the shortest string key of
 # sdim.pauli_channel (format_pauli_key: X2Z for (2, 1), I,Z3 for (0, 0, 0, 3)) and probability is
 # the repr of the float.  A channel without entries is written pauli_probs="".  read_circuit turns
-# the entries into a dict from word to float and add_gate parses the words, so the reader accepts
-# every key that add_gate accepts, and writing what it read gives the same text again.
+# the entries into a dict from word to float and checks it with canonical_pauli_probs, as add_gate
+# does, so the reader accepts every key that add_gate accepts, and writing what it read gives the
+# same text again.  Each distinct text is parsed once, and all its gates of one kind (N1 or N2)
+# share one stored dict, so the cost is the number of gates plus the entries of distinct texts.
 _NUMBER_PARAMS = {"prob", "a", "scalar"}
 _FLOAT_LIST_PARAMS = {"prob_dist"}
 _PAULI_PROBS_PARAMS = {"pauli_probs"}
@@ -153,13 +156,20 @@ def _parse_param(key: str, text: str, quoted: bool, cache: dict):
     otherwise.  A quoted value is text, except that prob, a and scalar become numbers and
     prob_dist a float array (None for "None").  Text that does not convert is returned as it
     is, so the gate reports it the same way it did before.  Equal prob_dist texts share one array.
-    pauli_probs, quoted or not, becomes a dict from word to float (None for "None").
+    pauli_probs, quoted or not, becomes a dict from word to float (None for "None"), and equal
+    pauli_probs texts share one dict, which is parsed once.
 
     Raises:
         ValueError: If a pauli_probs value is not a list of word:probability entries.
     """
     if key in _PAULI_PROBS_PARAMS:
-        return None if text == "None" else _parse_pauli_probs(text)
+        if text == "None":
+            return None
+        # Keyed apart from the prob_dist texts, which are plain strings.
+        cache_key = (key, text)
+        if cache_key not in cache:
+            cache[cache_key] = _parse_pauli_probs(text)
+        return cache[cache_key]
     if key in _FLOAT_LIST_PARAMS:
         if text == "None":
             return None
@@ -271,10 +281,22 @@ def read_circuit(filename):
                                              for _, qubits, _, _ in gates for q in qubits])
     circuit = Circuit(num_qudits, dimension)
 
-    # Append the gates to the circuit
+    # Append the gates to the circuit.  The gates whose pauli_probs have the same text share one
+    # parsed dict (see _parse_param), which becomes one stored table here, checked once per gate
+    # kind.  add_gate then keeps that table as it is, so all these gates share it.
+    stored_tables = {}
     for gate_name, gate_qubits, params_dict, line in gates:
         try:
             if params_dict is not None:
+                table = params_dict.get("pauli_probs")
+                gate = circuit.gate_data.gateMap.get(circuit.gate_data.aliasMap.get(gate_name, gate_name))
+                if type(table) is dict and gate is not None and gate.name in ("N1", "N2"):
+                    # The parsed dicts stay alive in the cache above, so their ids are not reused.
+                    stored = stored_tables.get((id(table), gate.name))
+                    if stored is None:
+                        stored = _canonical_pauli_probs(table, dimension, gate.arg_count, f"{gate.name} pauli_probs")
+                        stored_tables[(id(table), gate.name)] = stored
+                    params_dict["pauli_probs"] = stored
                 circuit.add_gate(gate_name, *gate_qubits, **params_dict)
             else:
                 circuit.add_gate(gate_name, *gate_qubits)
