@@ -248,6 +248,58 @@ def test_elimination_and_min_weight_match_reference(q, cap):
     assert solvable > 100 and unsolvable > 20
 
 
+# -- the greedy descent of the reference against the loop over every a it replaced ----------------
+
+def _greedy_by_full_scan(x0, kernel, q):
+    """The greedy branch of `min_weight_solution` as it was: every a in 1..q-1 for every row."""
+    x = x0 % q
+    weight = int(np.count_nonzero(x))
+    steps_per_row = []
+    improved = True
+    while improved:
+        improved = False
+        for k in kernel:
+            accepted = 0
+            for a in range(1, q):
+                y = (x + a * k) % q
+                wy = int(np.count_nonzero(y))
+                if wy < weight:
+                    x, weight, improved = y, wy, True
+                    accepted += 1
+            steps_per_row.append(accepted)
+    return x, max(steps_per_row, default=0)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 7, 17))
+def test_greedy_descent_matches_full_scan(q):
+    # cap = 0 sends every kernel to the greedy branch. Half of the inputs come from a linear
+    # system, as in the decoder. The other half are arbitrary x0 and kernel rows, dense and
+    # sparse, where one row often accepts several steps one after another.
+    rng = np.random.default_rng(900 + q)
+    most_steps = several_rows = 0
+    for trial in range(1500):
+        n = int(rng.integers(1, 14))
+        if trial % 2:
+            m = int(rng.integers(1, 6))
+            a = rng.integers(0, q, size=(m, n)) * (rng.random((m, n)) < 0.5)
+            x0, kernel = gf_q.solve_with_kernel(a, a @ rng.integers(0, q, size=n) % q, q)
+        else:
+            rows = int(rng.integers(1, 6))
+            kernel = rng.integers(0, q, size=(rows, n)) * (rng.random((rows, n)) < rng.choice([0.3, 0.7, 1.0]))
+            x0 = rng.integers(0, q, size=n) * (rng.random(n) < rng.choice([0.5, 1.0]))
+        expected, steps = _greedy_by_full_scan(x0, kernel, q)
+        most_steps = max(most_steps, steps)
+        several_rows += kernel.shape[0] > 1
+        got = uf.min_weight_solution(x0, kernel, q, cap=0)
+        if kernel.shape[0]:
+            assert np.array_equal(got, expected), (x0, kernel)
+    assert several_rows > 500
+    # Some row accepted more than one step in a pass. At q = 3 none can: a second step at a = 2
+    # after one at a = 1 would return to the x the first step improved on.
+    if q > 3:
+        assert most_steps > 1
+
+
 # -- the entry point --------------------------------------------------------------------------------
 
 def test_input_dtypes_and_unreduced_values():
