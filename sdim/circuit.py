@@ -1,6 +1,7 @@
 from .gatedata import GateData
 from dataclasses import dataclass
 from typing import Union, Optional, List
+import gc
 import math
 import numpy as np
 import operator
@@ -343,13 +344,21 @@ class Circuit:
         new = CircuitInstruction.__new__
         operations = []
         append = operations.append
-        for c, t in zip(controls, targets):
-            instruction = new(CircuitInstruction)
-            fields = base.copy()
-            fields["qudit_index"] = c
-            fields["target_index"] = t
-            instruction.__dict__ = fields
-            append(instruction)
+        # The cyclic garbage collector runs every few thousand allocations and finds nothing to
+        # free here.  With it on, this loop takes about seven times as long.
+        collecting = gc.isenabled()
+        gc.disable()
+        try:
+            for c, t in zip(controls, targets):
+                instruction = new(CircuitInstruction)
+                fields = base.copy()
+                fields["qudit_index"] = c
+                fields["target_index"] = t
+                instruction.__dict__ = fields
+                append(instruction)
+        finally:
+            if collecting:
+                gc.enable()
         self.operations.extend(operations)
 
     def __mul__(self, repetitions:int):
