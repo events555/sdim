@@ -165,7 +165,7 @@ from numba import njit
 
 from ._jit import _kernel
 from .circuit import Circuit
-from .program import Program, _detector_mod
+from .program import Program, _detector_mod, _refuse_non_clifford_gates
 
 # Gate ids, in the order GateData registers the gates.
 _X, _X_INV, _Z, _Z_INV = 1, 2, 3, 4
@@ -684,7 +684,8 @@ class DetectorErrorModel:
                 targets in increasing order.
 
         Raises:
-            ValueError: If the dimension is not prime, an N1 gate has an
+            ValueError: If the circuit holds T or T_INV (not Clifford gates;
+                see sdim.magic), the dimension is not prime, an N1 gate has an
                 unknown noise channel, an N2 gate uses `prob_dist`, a noise
                 probability is above the fully mixing value, a two-qudit gate
                 acts on one qudit twice, or a detector or observable has a
@@ -2339,6 +2340,8 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     when that does not change what it returns or raises, since it would
     otherwise draw a noise sample for each of them.
     """
+    # Before any other work: T and T_INV are not Clifford gates (see sdim.magic).
+    _refuse_non_clifford_gates([circuit], "sdim.dem")
     if backward is None:
         backward = _BACKWARD
     # A NumPy integer dimension would overflow in the coefficient arithmetic below.
@@ -2552,7 +2555,8 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
             per noise gate.
 
     Raises:
-        ValueError: If an N1 gate has an unknown noise channel, an N2 gate
+        ValueError: If the circuit holds T or T_INV (not Clifford gates; see
+            sdim.magic), an N1 gate has an unknown noise channel, an N2 gate
             uses `prob_dist`, a noise probability is above the fully mixing
             value, a two-qudit gate acts on one qudit twice, a detector or
             observable expression has a non-zero constant term, is found not

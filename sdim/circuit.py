@@ -1,4 +1,4 @@
-from .gatedata import GateData
+from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension
 from .pauli_channel import canonical_pauli_probs
 from dataclasses import dataclass
 from typing import Union, Optional, List
@@ -133,7 +133,9 @@ class Circuit:
         """
         Adds gate operation(s) to the circuit.
 
-        A one-qudit gate takes only control, and a list there adds the gate to each qudit.  A
+        A one-qudit gate takes only control, and a list there adds the gate to each qudit.  The
+        non-Clifford gates T and T_INV (see sdim.gatedata.t_phase_exponent) need an odd prime d;
+        the stabilizer simulators and sdim.dem refuse them, and sdim.magic handles them.  A
         two-qudit gate (CNOT, CNOT_INV, CZ, CZ_INV, SWAP, N2) takes both control and target.  When
         one of them is a list, the other qudit is paired with each entry; two lists of the same
         length are paired up in order.  DETECTOR, LOGICAL_OBSERVABLE and TICK take no qudits.
@@ -159,7 +161,8 @@ class Circuit:
                 and a target, a one-qudit gate without a qudit or with a target, the same qudit
                 twice, None in a list of qudits, an unknown parameter, an invalid parameter value
                 (such as a MUL scalar that is not an integer coprime to d or an invalid pauli_probs),
-                or pauli_probs together with another parameter of the channel.
+                or pauli_probs together with another parameter of the channel.  Also for T or T_INV
+                (alias T_DAG) unless d is an odd prime.
             TypeError: If a qudit index is not an integer.
         """
         # Lists of Python ints for uniform processing (see _qudit_list)
@@ -187,6 +190,10 @@ class Circuit:
                 raise ValueError(f"{primary_name} acts on one qudit: give its qudit, or a list of qudits.")
         elif gate and gate.arg_count == 2 and (control is None or target is None):
             raise ValueError(f"{primary_name} acts on two qudits: give both a control and a target qudit.")
+
+        # T and T_INV exist only for odd prime d (see sdim.gatedata.t_phase_exponent).
+        if primary_name in NON_CLIFFORD_GATES:
+            _check_t_dimension(self.dimension, primary_name)
 
         # Accept the older N1 parameter name.  This has to happen before the defaults are filled in,
         # otherwise the default noise_channel would shadow it.
