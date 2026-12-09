@@ -182,3 +182,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the documentation workflow
 
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
+
+## Unreleased
+
+### Changed
+- **Breaking:** shepherd's `pymatching_keppens` decoder refuses a DEM whose graph would have more than 2**20 matching nodes (num_detectors * (q - 1)) with a ValueError that points to `pymatching` and `union_find`, before it splits the DEM into lines. Its graph grows linearly with q: a million nodes took 4.3 s and 800 MB to compile and 1.5 ms per shot
+- shepherd's `pymatching` decoder peels its matchings in a numba kernel instead of in Python, with the same predictions bit for bit. PyMatching is still called once per shot and pass, and one kernel call lifts all shots of a block for each pass. The kernel reads one inverse per edge coefficient, computed by extended Euclid, so no part of the lift grows with q. On the q = 3, distance 7 surface code memory circuit with circuit-level noise p = 0.003 it decodes 3.0x faster (13,300 to 39,700 shots/s), and PyMatching's call now takes 83% of the time
+- shepherd's `pymatching_keppens` decoder sums the observable shifts of the matched edges in a numba kernel instead of an int64 matrix product, and matches the shots in blocks, with the same predictions. It decodes 1.4x to 1.7x faster, and the peak memory for 20,000 shots drops from 579 MB to 10 MB at q = 3 and from 1.3 GB to 9 MB at q = 5. A batch with an unmatchable shot falls back to one shot at a time only in that shot's block
