@@ -5,7 +5,8 @@ from .circuit import CircuitInstruction, Circuit
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau
 from .tableau.tableau_gates import *
-from .tableau.tableau_gates import _apply_pauli_powers
+from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
+from .pauli_channel import pauli_table_sampler
 from ._jit import _kernel
 from itertools import product, repeat
 from sympy import isprime
@@ -100,19 +101,32 @@ class NoiseModel:
     takes O(shots) memory per gate instead of O(noise gates x shots) in total.
 
     Entry j describes the j-th noise gate (N1 or N2) of the IR, in circuit order:
-        kind[j]: 0 = N1 'd', 1 = N1 'f', 2 = N1 'p', 3 = N2 with prob, 4 = N2 with prob_dist.
+        kind[j]: 0 = N1 'd', 1 = N1 'f', 2 = N1 'p', 3 = N2 with prob, 4 = N2 with prob_dist,
+            5 = N1 or N2 with pauli_probs.
         mode[j]: 0 = never fires, 1 = fires on every shot, 2 = fires with probability p
             (sampled by geometric skipping with log_q[j] = log(1 - p)), 3 = prob_dist draw per shot.
+            For kind 5, p is the table's total probability.
         log_q[j]: log(1 - p) when mode[j] == 2.
         cdf_offset[j]: start of this gate's cumulative distribution in cdf_data (kind 4 only, else -1).
+        table_offset[j]: start of this gate's table in table_cdf and table_exponents (kind 5 only,
+            else -1).
+        table_size[j]: the number of entries of this gate's table (kind 5 only, else 0).
     cdf_data holds the normalized cumulative distributions over the d**4 two-qudit Paulis, each
     computed exactly as np.random.choice computes it.
+    table_cdf holds, for each distinct pauli_probs table, the cumulative distribution of its entry
+    given that the gate fires, ending in 1.0, and table_exponents (shape (entries, 4)) holds the
+    exponents (x1, z1, x2, z2) of each entry, with x2 = z2 = 0 for N1.  Gates whose tables have
+    equal content share one copy.  The table fields may be left out (None) when no gate has kind 5.
     """
     kind: np.ndarray
     mode: np.ndarray
     log_q: np.ndarray
     cdf_offset: np.ndarray
     cdf_data: np.ndarray
+    table_offset: np.ndarray | None = None
+    table_size: np.ndarray | None = None
+    table_cdf: np.ndarray | None = None
+    table_exponents: np.ndarray | None = None
 
 
 # Noise kinds in NoiseModel.kind
@@ -121,6 +135,7 @@ _NOISE_N1_F = 1
 _NOISE_N1_P = 2
 _NOISE_N2_UNIFORM = 3
 _NOISE_N2_DIST = 4
+_NOISE_PAULI_TABLE = 5
 
 # Noise modes in NoiseModel.mode
 _NOISE_NEVER = 0
@@ -414,8 +429,15 @@ def _add_one(row, s, value, d):
 
 
 @_kernel
-def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng):
-    """Draws the non-identity Pauli of an N1 / N2-with-prob gate and applies it on shot s."""
+def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng, table_start, table_len,
+                         table_cdf, table_exponents):
+    """
+    Draws the non-identity Pauli of an N1 / N2-with-prob / pauli_probs gate and applies it on shot s.
+
+    A pauli_probs gate (kind 5) picks its entry with one draw and a binary search of its
+    conditional cumulative distribution, table_cdf[table_start:table_start + table_len], so the
+    cost is logarithmic in the number of entries and does not depend on d.
+    """
     if kind == _NOISE_N1_D:
         r = 1 + _rng_below(rng, d * d - 1)  # uniform non-identity (a, b), r = a + d * b
         _add_one(x[a], s, r % d, d)
@@ -427,6 +449,28 @@ def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng):
         v = 1 + _rng_below(rng, d - 1)
         if za_live:
             _add_one(z[a], s, v, d)
+    elif kind == _NOISE_PAULI_TABLE:
+        u = _rng_double(rng)
+        lo = table_start
+        hi = table_start + table_len - 1
+        while lo < hi:  # smallest index with cdf > u; the last entry is 1.0 > u
+            mid = (lo + hi) >> 1
+            if table_cdf[mid] > u:
+                hi = mid
+            else:
+                lo = mid + 1
+        x1 = table_exponents[lo, 0]
+        z1 = table_exponents[lo, 1]
+        x2 = table_exponents[lo, 2]
+        z2 = table_exponents[lo, 3]
+        if x1 != 0:
+            _add_one(x[a], s, x1, d)
+        if za_live and z1 != 0:
+            _add_one(z[a], s, z1, d)
+        if x2 != 0:
+            _add_one(x[b], s, x2, d)
+        if zb_live and z2 != 0:
+            _add_one(z[b], s, z2, d)
     else:
         # N2 with prob: uniform non-identity (x1, z1, x2, z2), redrawing the identity.
         while True:
@@ -446,7 +490,8 @@ def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng):
 
 @_kernel
 def _apply_lazy_noise(k, a, b, f, x, z, d, width, col0, shots, kinds, modes, log_q, next_hit,
-                      cdf_offset, cdf_data, cdf_len, rng):
+                      cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf, table_exponents,
+                      rng):
     """Samples and applies noise gate k (on qudits a and b) to the shots col0..col0+width-1."""
     kind = kinds[k]
     mode = modes[k]
@@ -489,8 +534,11 @@ def _apply_lazy_noise(k, a, b, f, x, z, d, width, col0, shots, kinds, modes, log
         end = col0 + width
         h = next_hit[k] if geometric else col0
         lq = log_q[k]
+        table_start = table_offset[k]
+        table_len = table_size[k]
         while h < end:
-            _apply_sampled_pauli(kind, a, b, h - col0, za_live, zb_live, x, z, d, rng)
+            _apply_sampled_pauli(kind, a, b, h - col0, za_live, zb_live, x, z, d, rng, table_start, table_len,
+                                 table_cdf, table_exponents)
             if geometric:
                 h = _rng_next_hit(rng, lq, h, shots)
             else:
@@ -517,7 +565,8 @@ def _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
 
 @_kernel
 def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, records, shots,
-               noise, kinds, modes, log_q, next_hit, cdf_offset, cdf_data, cdf_len, rng, lazy):
+               noise, kinds, modes, log_q, next_hit, cdf_offset, cdf_data, cdf_len,
+               table_offset, table_size, table_cdf, table_exponents, rng, lazy):
     """
     Applies frame ops start..end-1 to all the shots.
 
@@ -563,7 +612,8 @@ def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, reco
                     if mode == _NOISE_NEVER or (mode == _NOISE_GEOMETRIC and next_hit[k] >= col0 + width):
                         continue
                     _apply_lazy_noise(k, a, b, f, x, z, d, width, col0, shots, kinds, modes, log_q, next_hit,
-                                      cdf_offset, cdf_data, cdf_len, rng)
+                                      cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf,
+                                      table_exponents, rng)
                 else:
                     _add_injected_noise(x, z, a, b, f, g == 18, noise, k, d, width)
             elif g == 15:  # M_X: the outcome is the Z part, which stays; the X part becomes random
@@ -671,6 +721,48 @@ def _frame_block_size(n_qudits: int, z_used: bool) -> int:
     return block
 
 
+def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray, d: int) -> tuple:
+    """
+    The pauli_probs table arrays of a NoiseModel for the frame kernel, checked against kinds and
+    modes, since the kernel does not bounds-check: (table_offset, table_size, table_cdf,
+    table_exponents), with -1 and 0 for the gates that have no table.
+
+    Raises:
+        ValueError: If a gate of kind 5 that can fire has no table, a table reaches outside
+            table_cdf, table_exponents is not of shape (len(table_cdf), 4), or an exponent is
+            outside 0 .. d - 1.
+    """
+    num = kinds.shape[0]
+    fields = (noise_model.table_offset, noise_model.table_size, noise_model.table_cdf,
+              noise_model.table_exponents)
+    if any(field is None for field in fields):
+        table_offset = np.full(num, -1, dtype=np.int64)
+        table_size = np.zeros(num, dtype=np.int64)
+        table_cdf = np.zeros(0, dtype=np.float64)
+        table_exponents = np.zeros((0, 4), dtype=np.int64)
+    else:
+        table_offset = np.ascontiguousarray(noise_model.table_offset, dtype=np.int64)
+        table_size = np.ascontiguousarray(noise_model.table_size, dtype=np.int64)
+        table_cdf = np.ascontiguousarray(noise_model.table_cdf, dtype=np.float64)
+        table_exponents = np.ascontiguousarray(noise_model.table_exponents, dtype=np.int64)
+        if table_offset.shape != (num,) or table_size.shape != (num,):
+            raise ValueError(f"The noise model's table_offset and table_size need one entry per noise gate ({num}).")
+        if table_exponents.shape != (table_cdf.shape[0], 4):
+            raise ValueError(f"The noise model's table_exponents has shape {table_exponents.shape}, "
+                             f"not ({table_cdf.shape[0]}, 4).")
+        if table_exponents.size and (table_exponents.min() < 0 or table_exponents.max() >= d):
+            raise ValueError(f"The noise model's table_exponents must be in 0 .. {d - 1}.")
+    used = (kinds == _NOISE_PAULI_TABLE) & (modes != _NOISE_NEVER)
+    if used.any():
+        start = table_offset[used]
+        size = table_size[used]
+        if (size < 1).any() or (start < 0).any() or (start + size > table_cdf.shape[0]).any():
+            k = int(np.flatnonzero(used)[np.argmax((size < 1) | (start < 0) | (start + size > table_cdf.shape[0]))])
+            raise ValueError(f"Noise gate {k} has a pauli_probs table that is empty or outside the "
+                             "noise model's table arrays, but it can fire.")
+    return table_offset, table_size, table_cdf, table_exponents
+
+
 @dataclass
 class _FrameRun:
     """Raw output of the frame simulation, before it is turned into result objects."""
@@ -752,6 +844,7 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
 
     empty_i = np.zeros(0, dtype=np.int64)
     empty_f = np.zeros(0, dtype=np.float64)
+    empty_table = np.zeros((0, 4), dtype=np.int64)
     if noise_array is None:
         if num_noise and noise_model is None:
             raise ValueError("The circuit has noise gates, so simulate_frame needs a noise_array or a noise_model.")
@@ -767,8 +860,10 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
             cdf_offset = np.ascontiguousarray(noise_model.cdf_offset, dtype=np.int64)
             cdf_data = np.ascontiguousarray(noise_model.cdf_data, dtype=np.float64)
             cdf_len = d ** 4 if cdf_data.shape[0] else 0
+            table_offset, table_size, table_cdf, table_exponents = _table_arrays(noise_model, kinds, modes, d)
         else:
             kinds, modes, log_q, cdf_offset, cdf_data, cdf_len = empty_i, empty_i, empty_f, empty_i, empty_f, 0
+            table_offset, table_size, table_cdf, table_exponents = empty_i, empty_i, empty_f, empty_table
         # One draw from NumPy's global generator seeds the kernel's generator.
         seed = np.uint64(np.random.randint(0, 2 ** 64, dtype=np.uint64))
         if shots:
@@ -781,7 +876,8 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
             _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit)
             _frame_ops(op, qa, qb, pa, pb, zf, 0, num_ops, d, x, z, z_live0, block, records, shots,
                        np.zeros((0, 0, 4), dtype=np.int64), kinds, modes, log_q, next_hit,
-                       cdf_offset, cdf_data, cdf_len, rng, True)
+                       cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf, table_exponents,
+                       rng, True)
     else:
         # Injected noise: same random draws, in the same order, as the previous sampler.
         if num_noise:
@@ -806,7 +902,8 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
         start = 0
         for pos in record_ops.tolist():
             _frame_ops(op, qa, qb, pa, pb, zf, start, pos + 1, d, x, z, z_live0, shots, records, shots,
-                       noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0, rng, False)
+                       noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0,
+                       empty_i, empty_i, empty_f, empty_table, rng, False)
             row = np.random.randint(0, d, size=shots)
             if op[pos] == 15:   # M_X is H_INV, M, then H: the random Z row ends up as -row in X
                 x[qa[pos]] = (d - row) % d
@@ -814,7 +911,8 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
                 z[qa[pos]] = row
             start = pos + 1
         _frame_ops(op, qa, qb, pa, pb, zf, start, num_ops, d, x, z, z_live0, shots, records, shots,
-                   noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0, rng, False)
+                   noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0,
+                   empty_i, empty_i, empty_f, empty_table, rng, False)
 
     detector_results = _evaluate_detectors(gate_ids, records, measurement_rows, detector_info, shots)
     return _FrameRun(records, record_qudit, record_round, detector_results)
@@ -1591,6 +1689,9 @@ class Program:
         self.measurement_results = []
         self.initial_tableau = copy.copy(self.stabilizer_tableau)
         self._tableau_noise_enabled = True
+        # The sampling forms of the pauli_probs tables met while a tableau simulation runs (see
+        # _simulate_tableau), or None outside one.
+        self._pauli_samplers = None
 
     # def enumerate_detector_shifts(self) -> dict[str, dict[str, str | np.ndarray]]:
 
@@ -1704,6 +1805,21 @@ class Program:
             return self._simulate_tableau(options)
 
     def _simulate_tableau(self, options: SimulationOptions) -> list:
+        """
+        Runs _run_tableau(options) with a cache of the sampling forms of the pauli_probs tables.
+
+        No caller code runs during the simulation, so a table cannot change, and each table object
+        is checked and prepared once (see _apply_pauli_table) instead of at every gate of every
+        shot.  The cache holds each table object, which keeps its id unique, and is dropped when
+        the simulation ends, so a table changed between two simulations is checked again.
+        """
+        self._pauli_samplers = {}
+        try:
+            return self._run_tableau(options)
+        finally:
+            self._pauli_samplers = None
+
+    def _run_tableau(self, options: SimulationOptions) -> list:
         """
         Simulates the circuit using the stabilizer tableau method.
         
@@ -1893,9 +2009,39 @@ class Program:
         # as the other shots.
         if not (qudit_index is None or 0 <= qudit_index < n) or not (target_index is None or 0 <= target_index < n):
             qudit_index, target_index = self._qudit_positions(instruc, n)
-        if not self._tableau_noise_enabled and instruc.gate_id in (17, 18):
-            return None
+        if instruc.gate_id == 17 or instruc.gate_id == 18:
+            if not self._tableau_noise_enabled:
+                return None
+            params = instruc.params
+            if params and params.get('pauli_probs') is not None:
+                self._apply_pauli_table(tableau, instruc, qudit_index, target_index)
+                return None
         return gate_function(tableau, qudit_index, target_index, instruc.params)
+
+    def _apply_pauli_table(self, tableau, instruc: CircuitInstruction, qudit_index: int, target_index) -> None:
+        """
+        Applies an N1 or N2 gate with pauli_probs to the tableau (see apply_pauli_table_noise).
+
+        During a tableau simulation the table's sampling form comes from the simulation's cache, so
+        the gate costs one draw and a binary search over the table's entries.  Outside one, the
+        table is checked and prepared for this call alone.
+
+        Raises:
+            ValueError: If the table is not valid (see sdim.pauli_channel.pauli_table_sampler).
+        """
+        table = instruc.params['pauli_probs']
+        num_table_qudits = 1 if instruc.gate_id == 17 else 2
+        name = f"N{num_table_qudits} pauli_probs"
+        cache = getattr(self, '_pauli_samplers', None)
+        if cache is None:
+            sampler = pauli_table_sampler(table, tableau.dimension, num_table_qudits, name)
+        else:
+            memo = (id(table), num_table_qudits)
+            entry = cache.get(memo)
+            if entry is None:
+                entry = cache[memo] = (table, pauli_table_sampler(table, tableau.dimension, num_table_qudits, name))
+            sampler = entry[1]
+        apply_pauli_table_noise(tableau, qudit_index, target_index, sampler)
 
     @staticmethod
     def _qudit_positions(instruc: CircuitInstruction, num_qudits: int) -> tuple:
@@ -2130,6 +2276,79 @@ class Program:
         cdf_parts = []
         cdf_offsets_by_distribution = {}
         cdf_size = 0
+        noise_table_offset = []
+        noise_table_size = []
+
+        # pauli_probs tables.  Each table object seen in this build is checked once and turned into
+        # its sampling form, kept with the object (which keeps its id unique while the build runs)
+        # and with its place in the NoiseModel's table arrays.  The arrays hold each distinct table
+        # content once, found by the content key of the sampling form.  Everything here costs time
+        # and memory in the number of listed entries, never in d.
+        table_samplers = {}
+        table_offsets_by_content = {}
+        table_cdf_parts = []
+        table_exponent_parts = []
+        table_entries = 0
+
+        def _table_entry(instruction, num_table_qudits):
+            # [table, sampling form, offset in the table arrays or None until the lazy path asks]
+            table = instruction.params['pauli_probs']
+            memo = (id(table), num_table_qudits)
+            entry = table_samplers.get(memo)
+            if entry is None:
+                name = "N1" if num_table_qudits == 1 else "N2"
+                sampler = pauli_table_sampler(table, dimension, num_table_qudits, f"{name} pauli_probs")
+                entry = table_samplers[memo] = [table, sampler, None]
+            return entry
+
+        def _table_offset(entry):
+            nonlocal table_entries
+            if entry[2] is None:
+                sampler = entry[1]
+                content = (sampler.num_qudits, sampler.key)
+                offset = table_offsets_by_content.get(content)
+                if offset is None:
+                    offset = table_offsets_by_content[content] = table_entries
+                    exponents = np.zeros((len(sampler), 4), dtype=np.int64)
+                    exponents[:, :sampler.exponents.shape[1]] = sampler.exponents
+                    table_cdf_parts.append(sampler.conditional)
+                    table_exponent_parts.append(exponents)
+                    table_entries += len(sampler)
+                entry[2] = offset
+            return entry[2]
+
+        def _pauli_table_noise(instruction, num_table_qudits):
+            # One N1 or N2 gate with pauli_probs, in whichever of the three modes this build runs.
+            nonlocal error_skip_offset
+            entry = _table_entry(instruction, num_table_qudits)
+            sampler = entry[1]
+            width = 2 * num_table_qudits
+            if lazy_noise:
+                # The gate fires with the table's total probability, and the kernel then picks the
+                # entry from its conditional cumulative distribution.
+                mode, log_q = _event_probability_mode(sampler.total)
+                noise_kind.append(_NOISE_PAULI_TABLE)
+                noise_mode.append(mode)
+                noise_log_q.append(log_q)
+                noise_cdf_offset.append(-1)
+                noise_table_offset.append(_table_offset(entry))
+                noise_table_size.append(len(sampler))
+            elif not building_error_mechanism:
+                # One uniform draw per shot picks the entry, or the identity when it is at least
+                # the table's total.
+                draws = np.random.uniform(0.0, 1.0, size=extra_shots)
+                index = np.searchsorted(sampler.cumulative, draws, side='right')
+                fired = index < len(sampler)
+                noise_array[noise_counter][fired, :width] = sampler.exponents[index[fired]]
+            else:
+                # One shot for each listed entry, in the table's order.
+                count = len(sampler)
+                if error_skip_offset + count > extra_shots:
+                    raise ValueError(f"Building error mechanisms needs a shot for each noise event, but "
+                                     f"{extra_shots} shots run out at the N{num_table_qudits} pauli_probs gate "
+                                     f"after {error_skip_offset} events.")
+                noise_array[noise_counter, error_skip_offset:error_skip_offset + count, :width] = sampler.exponents
+                error_skip_offset += count
 
         # Common arrays used and re-used during computation.  The list of all d**4
         # two-qudit Pauli powers is only built when something needs it: building
@@ -2197,9 +2416,11 @@ class Program:
                 if (instruction.gate_id == 14 or instruction.gate_id == 15):
                     seen_measurements += 1
 
-                if instruction.gate_id == 17:
-                    if instruction.params.get('pauli_probs') is not None:
-                        raise ValueError("N1 with pauli_probs is not supported by Program.simulate yet.")
+                if instruction.gate_id == 17 and instruction.params.get('pauli_probs') is not None:
+                    _pauli_table_noise(instruction, 1)
+                    noise_counter += 1
+
+                elif instruction.gate_id == 17:
                     # Always add a noise sample, but only actually sample non-identity with some probability.
                     channel = instruction.params.get('noise_channel', instruction.params.get('channel', 'd'))
                     if channel not in ('d', 'f', 'p'):
@@ -2212,6 +2433,8 @@ class Program:
                         noise_mode.append(mode)
                         noise_log_q.append(log_q)
                         noise_cdf_offset.append(-1)
+                        noise_table_offset.append(-1)
+                        noise_table_size.append(0)
 
                     elif not building_error_mechanism:
                         if channel == 'd':
@@ -2272,9 +2495,11 @@ class Program:
                     noise_counter += 1
 
 
-                if instruction.gate_id == 18:
-                    if instruction.params.get('pauli_probs') is not None:
-                        raise ValueError("N2 with pauli_probs is not supported by Program.simulate yet.")
+                if instruction.gate_id == 18 and instruction.params.get('pauli_probs') is not None:
+                    _pauli_table_noise(instruction, 2)
+                    noise_counter += 1
+
+                elif instruction.gate_id == 18:
                     distribution = instruction.params.get('prob_dist', None)
 
                     if lazy_noise:
@@ -2286,6 +2511,8 @@ class Program:
                             noise_mode.append(mode)
                             noise_log_q.append(log_q)
                             noise_cdf_offset.append(-1)
+                            noise_table_offset.append(-1)
+                            noise_table_size.append(0)
                         else:
                             offset = cdf_offsets_by_distribution.get(id(distribution))
                             if offset is None:
@@ -2298,6 +2525,8 @@ class Program:
                             noise_mode.append(_NOISE_PER_SHOT)
                             noise_log_q.append(0.0)
                             noise_cdf_offset.append(offset)
+                            noise_table_offset.append(-1)
+                            noise_table_size.append(0)
 
                     elif not building_error_mechanism:
 
@@ -2381,6 +2610,12 @@ class Program:
                 log_q=np.array(noise_log_q, dtype=np.float64),
                 cdf_offset=np.array(noise_cdf_offset, dtype=np.int64),
                 cdf_data=np.concatenate(cdf_parts) if cdf_parts else np.zeros(0, dtype=np.float64),
+                table_offset=np.array(noise_table_offset, dtype=np.int64),
+                table_size=np.array(noise_table_size, dtype=np.int64),
+                table_cdf=(np.concatenate(table_cdf_parts) if table_cdf_parts
+                           else np.zeros(0, dtype=np.float64)),
+                table_exponents=(np.concatenate(table_exponent_parts) if table_exponent_parts
+                                 else np.zeros((0, 4), dtype=np.int64)),
             )
             return ir_array, None, detection_info, noise_model
 

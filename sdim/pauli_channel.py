@@ -20,6 +20,7 @@ Every key names one Pauli, and nothing is guessed: a key that could mean somethi
 leaves the range is refused with a ValueError (see `parse_pauli_key`).
 """
 
+import bisect
 import itertools
 import math
 import numbers
@@ -28,7 +29,8 @@ from collections.abc import Mapping
 
 import numpy as np
 
-__all__ = ["parse_pauli_key", "format_pauli_key", "canonical_pauli_probs"]
+__all__ = ["parse_pauli_key", "format_pauli_key", "canonical_pauli_probs", "PauliTableSampler",
+           "pauli_table_sampler"]
 
 _DIGITS = "0123456789"
 # A valid word other than I: X, then Z, each with an optional caret and exponent without a leading
@@ -349,3 +351,101 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
         raise ValueError(f"{name} sums to {total!r}, which is more than 1 by {excess!r}. The entries are disjoint "
                          "outcomes, and their sum is the probability that the gate applies a non-identity Pauli.")
     return {exponents: probabilities[exponents] for exponents in sorted(probabilities)}
+
+
+class PauliTableSampler:
+    """
+    The sampling form of one `pauli_probs` table, built by `pauli_table_sampler`.
+
+    The gate applies the Pauli of entry i with probability probabilities[i] and the identity with
+    the remaining probability 1 - total.  One uniform draw u in [0, 1) picks the outcome: entry i
+    for cumulative[i - 1] <= u < cumulative[i], and the identity for u >= total (see `pick`).
+    A simulator that decides first whether the gate fires, with probability total, picks the entry
+    with `conditional` instead.
+
+    Every array holds one row per listed entry, so the memory is linear in the number of entries
+    and does not depend on d.
+
+    Attributes:
+        num_qudits (int): 1 for N1, 2 for N2.
+        key (tuple): The table's (exponents, probability) pairs in its order.  Two tables with
+            equal content have equal keys, so the key can deduplicate tables by content.
+        paulis (list): The exponent tuples (a, b) or (a1, b1, a2, b2) of the entries, as Python ints.
+        exponents (np.ndarray): The same exponents as an int64 array of shape
+            (entries, 2 * num_qudits).
+        probabilities (np.ndarray): The entries' probabilities, float64.
+        total (float): The exactly rounded sum of the probabilities (math.fsum), the probability
+            that the gate applies a non-identity Pauli.  It is at most 1.
+        cumulative (np.ndarray): Running sums of the probabilities, float64, non-decreasing and
+            capped at total, with the last one equal to total.
+        conditional (np.ndarray): cumulative / total with the last entry 1.0: the cumulative
+            distribution of the entry given that the gate fires.
+    """
+
+    __slots__ = ("num_qudits", "key", "paulis", "exponents", "probabilities", "total", "cumulative",
+                 "conditional", "_cumulative_list")
+
+    def __init__(self, table: dict, num_qudits: int):
+        """Builds the arrays of a table in the stored form of `canonical_pauli_probs`."""
+        self.num_qudits = num_qudits
+        self.key = tuple(table.items())
+        self.paulis = list(table)
+        width = 2 * num_qudits
+        self.exponents = np.array(self.paulis, dtype=np.int64).reshape(len(self.paulis), width)
+        self.probabilities = np.array(list(table.values()), dtype=np.float64)
+        self.total = math.fsum(table.values())
+        if self.paulis:
+            cumulative = np.minimum(np.cumsum(self.probabilities), self.total)
+            cumulative[-1] = self.total
+            conditional = cumulative / self.total
+            conditional[-1] = 1.0
+        else:
+            cumulative = conditional = np.zeros(0, dtype=np.float64)
+        self.cumulative = cumulative
+        self.conditional = conditional
+        self._cumulative_list = cumulative.tolist()
+
+    def __len__(self) -> int:
+        return len(self.paulis)
+
+    def pick(self, u: float) -> int:
+        """
+        The outcome of the uniform draw u in [0, 1): the index of the entry the gate applies, or
+        -1 for the identity.  The cost is a binary search, logarithmic in the number of entries.
+
+        Args:
+            u (float): A uniform draw in [0, 1).
+
+        Returns:
+            int: The smallest i with u < cumulative[i], or -1 when u >= total.
+        """
+        if u >= self.total:
+            return -1
+        return bisect.bisect_right(self._cumulative_list, u)
+
+
+def pauli_table_sampler(pauli_probs, d, num_qudits, name: str = "pauli_probs") -> PauliTableSampler:
+    """
+    Checks a `pauli_probs` table again and returns its sampling form.
+
+    `Circuit.add_gate` stores the table without a copy when it is given one in the stored form,
+    so the caller can still change it afterwards.  The check is therefore repeated here, with
+    `canonical_pauli_probs`: a table that is no longer valid is refused, and one that left the
+    stored form but is still a valid mapping is read as `add_gate` would read it.  The cost is
+    linear in the number of entries and does not depend on d.
+
+    Args:
+        pauli_probs (Mapping): The table, normally params["pauli_probs"] of an N1 or N2 gate.
+        d (int): The qudit dimension, at least 2.
+        num_qudits (int): 1 for N1, 2 for N2.
+        name (str): What the error messages call the table, such as 'N1 pauli_probs'.
+
+    Returns:
+        PauliTableSampler: The entries with their cumulative probabilities.
+
+    Raises:
+        ValueError: If the table is not valid for this d and qudit count (see
+            `canonical_pauli_probs`), in particular if its exact sum exceeds 1.
+    """
+    table = canonical_pauli_probs(pauli_probs, d, num_qudits, name)
+    return PauliTableSampler(table, num_qudits)
