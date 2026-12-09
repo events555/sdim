@@ -55,18 +55,26 @@ option. The process caps its address space with `RLIMIT_AS` at `--memory-limit`,
 would use more memory raises MemoryError instead of exhausting the machine. It then runs the rows in
 order. Each row is a stage, as follows:
 
-1. The objects that exist so far (imports, the circuit, the DEM) move to the permanent garbage
+1. The process tells the parent that the stage starts.
+2. The objects that exist so far (imports, the circuit, the DEM) move to the permanent garbage
    collector generation with `gc.freeze()`, and the peak RSS is reset through
    `/proc/self/clear_refs`.
-2. An alarm (`SIGALRM`) stops the stage at `--time-limit`.
 3. The stage builds what it needs that earlier stages did not, warms up, and times its calls. A
-   garbage collection runs before each timed call, outside the timing.
+   garbage collection runs before each timed call, outside the timing. The process tells the
+   parent when it starts and finishes building a value that rows share, such as the circuit, the
+   DEM or `dem.to_lines()`.
 4. The process writes the cell to the parent: the value or the failure, the shots of each timed
    call, the stage's seconds and its peak RSS (`VmHWM`).
 
-The parent gives the process its stage count times `--time-limit` plus 120 s. A process that runs
-past that is killed. Its running stage gets the cell `killed`, or `crashed` if the process ended on
-its own, and the stages after it get `not run`.
+The parent enforces the time limit. When a stage runs past `--time-limit`, the parent reads the
+process's peak RSS from /proc and kills the process. The stage gets the cell `timeout`, and the
+shared values it was building are recorded as failed. The rows after it run in a new process that
+gets this record, so a row that needs one of those values is `blocked` at once and does not repeat
+the slow step. A process that ends on its own inside a stage is handled the same way, with the cell
+`crashed`. Killing the process also stops a numba kernel, which nothing inside the process can stop
+cleanly. An exception raised in the process while sdim's `dem.to_lines()` kernel runs at
+q = 65537, by a signal handler or from another thread, crashes the process with a segmentation
+fault (exit status 139). A Ctrl-C there does the same.
 
 Rows that measure a cost per shot size their shot count per cell. The first call, with 8 shots,
 is a warm-up. The count then grows until one call takes `--target` seconds, or until it reaches
@@ -80,13 +88,14 @@ A cell shows the value, or one of these:
 
 | Cell | Meaning |
 |---|---|
-| `timeout` | The stage ran past `--time-limit`. |
+| `timeout` | The stage ran past `--time-limit`, and the parent stopped its process. |
 | `MemoryError` | The stage ran out of memory under the address-space cap. |
 | `refused` | The stage raised ValueError or NotImplementedError, as sdim does for an unsupported case. |
 | `blocked` | The stage needs a value whose stage failed earlier in the same point, so it did not run. |
 | `n/a` | The row has nothing to measure in this run, such as pymatching not installed. |
 | `error` | The stage raised another exception. Its traceback goes to stderr. |
-| `killed`, `crashed`, `not run` | The point's process was killed or ended during this stage, or before it. |
+| `crashed` | The point's process ended on its own during this stage. |
+| `not run` | The point's process failed to start or ended between stages, before this one. |
 
 Every cell that is not a value has a note under its sweep's tables. The run exits with status 0
 once the tables are printed.
