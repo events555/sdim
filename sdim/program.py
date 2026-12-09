@@ -1747,8 +1747,8 @@ class Program:
         runner = None
         if not (options.verbose or options.show_gate or options.record_tableau):
             from .tableau.tableau_runner import TableauRunner
-            operations = [gate for circuit in self.circuits for gate in circuit.operations]
-            runner = TableauRunner.compile(operations, self.initial_tableau, self._qudit_positions)
+            runner = TableauRunner.compile(self.circuits, self.initial_tableau, self._qudit_positions,
+                                           self._tableau_noise_enabled, options.shots)
 
         # Iterate over each shot.
         for shot in range(options.shots):
