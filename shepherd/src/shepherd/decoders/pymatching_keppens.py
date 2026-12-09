@@ -33,14 +33,21 @@ for d > 2. So chains of two or more errors through an intermediate detector are 
 is fine for a distance-3 code decoded one error at a time, the paper's setting, but limits this
 decoder on larger codes and on many rounds.
 
-The graph has num_detectors * (d - 1) nodes and an edge for every power of every line, so it
-grows linearly with d by design. Compiling costs about 4.3 us and 0.8 kB per node, and PyMatching
-writes one entry per edge for every shot, so a shot costs about 1.5 us per thousand nodes however
-few detectors fire (measured on a chain of rank-1 lines from 2,000 to 3,000,000 nodes: a million
-nodes take 4.3 s and 800 MB to compile and 1.5 ms per shot). `compile_decoder_for_dem` therefore
-refuses graphs above MAX_NODES = 2**20 nodes with a ValueError, before it splits the DEM into
-lines. The cap admits q = 3 up to distance 51 on the surface code memory circuit (265,200 nodes)
-and d up to 101 at distance 21. Use the "pymatching" or "union_find" decoder above it.
+The graph has num_detectors * (d - 1) nodes and an edge for every non-zero power of every line,
+so it grows linearly with d by design. A mechanism of rank r splits into (d**r - 1) / (d - 1)
+lines with d - 1 powers each, d**r - 1 (line, power) pairs. Compiling costs about 5 us per pair
+and up to 0.8 kB per edge kept (measured from 1,000,000 to 3,000,000 pairs on chains of rank-1
+lines, where every pair is an edge, and on the q = 3 surface code memory circuit from distance 11
+to 21, which has 4.4 to 5.3 edges per node and 3.7 pairs per edge). A shot costs time in
+proportion to the nodes and edges however few detectors fire, because its syndrome has a byte per
+node and PyMatching's output an entry per edge: about 1.5 us per thousand nodes on a chain.
+
+`compile_decoder_for_dem` therefore refuses, with a ValueError and before it splits the DEM into
+lines, a graph with more than MAX_NODES = 2**20 nodes or more than MAX_EDGES = 2**21 (line, power)
+pairs, the sum over mechanisms of d**rank - 1. A graph at the pair cap takes about 10 s and at
+most 1.7 GB to compile. On the surface code memory circuit the caps admit q = 3 up to about
+distance 38, primes q up to 43 at distance 7, and up to 7 at distance 21. Use the "pymatching" or
+"union_find" decoder beyond them.
 """
 
 from __future__ import annotations
@@ -68,9 +75,10 @@ from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
 
-# The most matching nodes, num_detectors * (d - 1), that compile_decoder_for_dem accepts (see the
-# module docstring).
+# The largest graph compile_decoder_for_dem accepts (see the module docstring): matching nodes,
+# num_detectors * (d - 1), and (line, power) pairs, the sum over mechanisms of d**rank - 1.
 MAX_NODES = 1 << 20
+MAX_EDGES = 1 << 21
 
 # decode_shots works on blocks of shots whose PyMatching output has about this many entries.
 _BLOCK_ENTRIES = 1 << 22
@@ -236,8 +244,9 @@ class KeppensMatchingDecoder(Decoder, name="pymatching_keppens"):
             The compiled decoder.
 
         Raises:
-            ValueError: the graph would have more than MAX_NODES nodes, or hyperedges="raise" and
-                a line on 3 or more detectors cannot be split into edges.
+            ValueError: the graph would have more than MAX_NODES nodes or MAX_EDGES (line, power)
+                pairs, or hyperedges="raise" and a line on 3 or more detectors cannot be split
+                into edges.
         """
         d = dem.dimension
         nd, no = dem.num_detectors, dem.num_observables
@@ -247,6 +256,15 @@ class KeppensMatchingDecoder(Decoder, name="pymatching_keppens"):
                 f"pymatching_keppens needs one matching node per detector and non-zero value, "
                 f"{nd} * ({d} - 1) = {nodes}, which is above its cap of {MAX_NODES}: its graph "
                 f"grows with the dimension. Use the 'pymatching' or 'union_find' decoder instead.")
+        pairs = 0
+        for mech in dem.mechanisms:
+            pairs += d ** mech.rank - 1
+            if pairs > MAX_EDGES:
+                raise ValueError(
+                    f"pymatching_keppens needs one edge per line and non-zero power, more than "
+                    f"its cap of {MAX_EDGES} here (the sum over mechanisms of {d}**rank - 1): its "
+                    f"graph grows with the dimension. Use the 'pymatching' or 'union_find' decoder "
+                    f"instead.")
 
         # Lines on 1 or 2 detectors, with hyperedges split into them (same as "pymatching").
         line_prob: dict[tuple, float] = {}
