@@ -142,65 +142,114 @@ def _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, inverse):
 
 
 @_kernel
+def _any_nonzero(row):
+    """Whether a row of a reduced array has a non-zero entry.  Branch-free, so it vectorizes."""
+    acc = 0
+    for i in range(row.shape[0]):
+        acc |= row[i]
+    return acc != 0
+
+
+@_kernel
+def _first_nonzero(row):
+    """The index of the first non-zero entry of a row of a reduced array, or -1."""
+    n = row.shape[0]
+    for start in range(0, n, 256):
+        stop = min(start + 256, n)
+        acc = 0
+        for i in range(start, stop):
+            acc |= row[i]
+        if acc != 0:
+            for i in range(start, stop):
+                if row[i] != 0:
+                    return i
+    return -1
+
+
+@_kernel
 def _cnot_counted(x, z, ph, dx, dz, dph, xcount, c, t, d, order, inverse):
     """
     CNOT (or CNOT^-1) with control c and target t, on a reduced tableau.  Only the X row of t
     changes zero pattern, and xcount follows it.
 
     Same arithmetic as `_cnot_kernel`, without its reduction passes, which change nothing on a
-    reduced tableau (the phases do not change at all).
+    reduced tableau (the phases do not change at all).  Each of the four row updates adds a
+    multiple of another row, and is skipped when that row is zero, since adding zero changes nothing.
     """
     xc = x[c]
     xt = x[t]
     zc = z[c]
     zt = z[t]
-    if inverse:
-        for i in range(xt.shape[0]):
-            old = xt[i]
-            new = _submod(old, xc[i], d)    # x_t -= x_c
-            xt[i] = new
-            xcount[i] += (new != 0) - (old != 0)
-            zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (d - 1) z_t
-    else:
-        for i in range(xt.shape[0]):
-            old = xt[i]
-            new = _addmod(old, xc[i], d)    # x_t += x_c
-            xt[i] = new
-            xcount[i] += (new != 0) - (old != 0)
-            zc[i] = _submod(zc[i], zt[i], d)    # z_c += (d - 1) z_t
+    if _any_nonzero(xc):
+        if inverse:
+            for i in range(xt.shape[0]):
+                old = xt[i]
+                new = _submod(old, xc[i], d)    # x_t -= x_c
+                xt[i] = new
+                xcount[i] += (new != 0) - (old != 0)
+        else:
+            for i in range(xt.shape[0]):
+                old = xt[i]
+                new = _addmod(old, xc[i], d)    # x_t += x_c
+                xt[i] = new
+                xcount[i] += (new != 0) - (old != 0)
+    if _any_nonzero(zt):
+        if inverse:
+            for i in range(zc.shape[0]):
+                zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (d - 1) z_t
+        else:
+            for i in range(zc.shape[0]):
+                zc[i] = _submod(zc[i], zt[i], d)    # z_c += (d - 1) z_t
     dxc = dx[c]
     dxt = dx[t]
     dzc = dz[c]
     dzt = dz[t]
-    if inverse:
-        for i in range(dxt.shape[0]):
-            dxt[i] = _submod(dxt[i], dxc[i], d)
-            dzc[i] = _addmod(dzc[i], dzt[i], d)
-    else:
-        for i in range(dxt.shape[0]):
-            dxt[i] = _addmod(dxt[i], dxc[i], d)
-            dzc[i] = _submod(dzc[i], dzt[i], d)
+    if _any_nonzero(dxc):
+        if inverse:
+            for i in range(dxt.shape[0]):
+                dxt[i] = _submod(dxt[i], dxc[i], d)
+        else:
+            for i in range(dxt.shape[0]):
+                dxt[i] = _addmod(dxt[i], dxc[i], d)
+    if _any_nonzero(dzt):
+        if inverse:
+            for i in range(dzc.shape[0]):
+                dzc[i] = _addmod(dzc[i], dzt[i], d)
+        else:
+            for i in range(dzc.shape[0]):
+                dzc[i] = _submod(dzc[i], dzt[i], d)
 
 
 @_kernel
 def _det_phase_counted(x, z, ph, dx, xcount, q, d, order, po):
     """
-    The phase that `_det_measure_kernel` returns, for a deterministic Z measurement of qudit q.
+    The phase that `_det_measure_kernel` returns, for a deterministic Z measurement of qudit q, on
+    a reduced tableau.
 
     Stabilizer i enters the product with the power dx[q, i].  If none of those stabilizers has a
     non-zero X power, the commutation and exponentiation terms of `_det_measure_kernel` are zero and
     the phase is the sum of power times phase, mod the order.  Otherwise this calls that kernel.
+    The row is read in blocks, and a block of zeros is skipped after one branch-free pass.
     """
     oinv = 1.0 / order
+    row = dx[q]
+    n = row.shape[0]
     phase = 0
-    for i in range(dx.shape[1]):
-        fac = _canon(dx[q, i], d)
-        if fac != 0:
-            if xcount[i] != 0:
-                return _det_measure_kernel(x, z, ph, dx, q, d, order, po)
-            phase += _mulmod(fac, _canon(ph[i], order), order, oinv)
-            if phase >= order:
-                phase -= order
+    for start in range(0, n, 256):
+        stop = min(start + 256, n)
+        acc = 0
+        for i in range(start, stop):
+            acc |= row[i]
+        if acc == 0:
+            continue
+        for i in range(start, stop):
+            fac = row[i]
+            if fac != 0:
+                if xcount[i] != 0:
+                    return _det_measure_kernel(x, z, ph, dx, q, d, order, po)
+                phase += _mulmod(fac, ph[i], order, oinv)
+                if phase >= order:
+                    phase -= order
     return phase
 
 
@@ -230,8 +279,7 @@ def _run_kernel(x, z, ph, dx, dz, dph, xcount, program, start, d, order, po, noi
         elif code == _MEASURE or code == _RESET or code == _MEASURE_X:
             if code == _MEASURE_X:
                 _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, True)
-            first, _ = _first_x_kernel(x, q, d)
-            if first >= 0:
+            if _first_nonzero(x[q]) >= 0:
                 return i, _RANDOM, n_out
             phase = _det_phase_counted(x, z, ph, dx, xcount, q, d, order, po)
             value = (-phase // po) % d
