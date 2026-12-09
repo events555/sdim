@@ -196,7 +196,7 @@ class Circuit:
         # pauli_probs gives the whole channel of N1 or N2, so the defaults of the other channel
         # parameters are not filled in, and giving one of them too is an error.
         pauli_probs = None
-        if primary_name in ("N1", "N2") and "pauli_probs" in kwargs:
+        if "pauli_probs" in kwargs and primary_name in ("N1", "N2"):
             if kwargs["pauli_probs"] is None:
                 del kwargs["pauli_probs"]
             else:
