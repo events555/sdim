@@ -928,8 +928,9 @@ class DetectorErrorModel:
             seed (int, sequence of ints or np.random.SeedSequence, optional):
                 Seed for the sampler. Fresh entropy is used if None.
             dtype (optional): Integer dtype of the arrays (anything
-                np.dtype reads as one, such as np.uint8, "int32" or int).
-                Defaults to np.int64. It must hold d - 1.
+                np.dtype reads as one, such as np.uint8, "int32" or int),
+                which must hold d - 1, or "auto" for the narrowest of
+                uint8, uint16 and uint32 that does. Defaults to np.int64.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
@@ -938,11 +939,12 @@ class DetectorErrorModel:
                 dtype.
 
         Raises:
-            ValueError: If dtype is not an integer dtype in native byte
-                order or cannot hold d - 1, the dimension is not between 1
-                and 2**31 - 1, a mechanism probability is NaN, a target or
-                coefficient is not an integer, or a generator refers to a
-                target outside 0 .. num_detectors + num_observables - 1.
+            ValueError: If dtype is not "auto" or an integer dtype in
+                native byte order, or cannot hold d - 1, the dimension is
+                not between 1 and 2**31 - 1, a mechanism probability is
+                NaN, a target or coefficient is not an integer, or a
+                generator refers to a target outside
+                0 .. num_detectors + num_observables - 1.
         """
         dtype = _sample_dtype(dtype, int(self.dimension))
         nd = self.num_detectors
@@ -970,15 +972,15 @@ class DetectorErrorModel:
                 Seed of the sampler's stream, as for `sample`. Fresh entropy
                 is used if None.
             dtype (optional): Integer dtype of the arrays the sampler
-                returns, as for `sample`. Defaults to np.int64.
+                returns, or "auto", as for `sample`. Defaults to np.int64.
 
         Returns:
             CompiledDemSampler: The sampler.
 
         Raises:
-            ValueError: If dtype is not an integer dtype in native byte
-                order or cannot hold d - 1, and as `sample` if the model has
-                a mechanism and cannot be sampled.
+            ValueError: If dtype is not "auto" or an integer dtype in
+                native byte order, or cannot hold d - 1, and as `sample` if
+                the model has a mechanism and cannot be sampled.
         """
         return CompiledDemSampler(self, seed, dtype)
 
@@ -1198,8 +1200,8 @@ class CompiledDemSampler:
         seed (int, sequence of ints or np.random.SeedSequence, optional):
             Seed of the stream, as for `DetectorErrorModel.sample`. Fresh
             entropy is used if None.
-        dtype (optional): Integer dtype of the arrays `sample` returns, as
-            for `DetectorErrorModel.sample`. Defaults to np.int64.
+        dtype (optional): Integer dtype of the arrays `sample` returns, or
+            "auto", as for `DetectorErrorModel.sample`. Defaults to np.int64.
 
     Attributes:
         num_detectors (int): Number of detectors of the model (read-only).
@@ -1293,30 +1295,54 @@ class CompiledDemSampler:
         return det, obs
 
 
+# The dtypes dtype="auto" picks from, narrowest first. uint32 holds every residue the sampler draws (d < 2**31).
+_AUTO_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32))
+
+
 def _sample_dtype(dtype, d: int) -> np.dtype:
     """
-    Checks the output dtype of the sampler for dimension d and returns it as a np.dtype.
+    The dtype of arrays of sampled residues mod d: checks a given dtype, or picks one for "auto".
 
-    The sampler writes residues mod d, so the dtype must be an integer dtype
-    whose largest value is at least d - 1. The check applies to the
-    dimensions the sampler draws from, 1 to 2**31 - 1. A model of another
-    dimension either has no mechanism, and every row is 0, or fails the
-    dimension check of `_sampler_arrays`, so any integer dtype passes here.
+    This is the one dtype rule of every sampler that returns residues mod d.
+    A dtype must be an integer dtype in native byte order whose largest value
+    is at least d - 1. "auto" gives the narrowest of uint8, uint16 and uint32
+    that holds d - 1: uint8 up to d = 256, uint16 up to 65536 and uint32
+    above, which covers every dimension up to 2**31 - 1.
+
+    The check applies to the dimensions the sampler draws from, 1 to
+    2**31 - 1. A model of another dimension either has no mechanism, so
+    every value is 0, or fails the dimension check of `_sampler_arrays`, so
+    any integer dtype passes here, and "auto" gives int64, the default, when
+    d - 1 does not fit uint32.
+
+    Args:
+        dtype: "auto", or anything np.dtype reads as an integer dtype (np.uint8,
+            "int32", int, ...).
+        d (int): The dimension.
+
+    Returns:
+        np.dtype: The dtype.
 
     Raises:
-        ValueError: If dtype is not an integer dtype in native byte order
-            (bool, float, complex, object, str, a structured dtype or a
+        ValueError: If dtype is not "auto" or an integer dtype in native byte
+            order (bool, float, complex, object, str, a structured dtype or a
             value NumPy does not read as a dtype, None included), or if it
             cannot hold d - 1.
     """
+    if isinstance(dtype, str) and dtype == "auto":
+        for dt in _AUTO_DTYPES:
+            if d - 1 <= np.iinfo(dt).max:
+                return dt
+        return np.dtype(np.int64)
     if dtype is None:
-        raise ValueError("dtype must be an integer dtype, such as np.int64 or np.uint8, not None")
+        raise ValueError('dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, not None')
     try:
         dt = np.dtype(dtype)
     except TypeError as error:
-        raise ValueError(f"dtype must be an integer dtype, such as np.int64 or np.uint8, not {dtype!r}") from error
+        raise ValueError(f'dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, '
+                         f'not {dtype!r}') from error
     if dt.kind not in "iu":
-        raise ValueError(f"dtype must be an integer dtype, such as np.int64 or np.uint8, not {dt}")
+        raise ValueError(f'dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, not {dt}')
     if not dt.isnative:
         raise ValueError(f"dtype must be in the machine's byte order, not {dt.str}")
     if 1 <= d <= _MAX_SAMPLE_DIMENSION and d - 1 > np.iinfo(dt).max:

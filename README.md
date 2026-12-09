@@ -62,10 +62,10 @@ dem.write_to_file('model.qdem')
 sampler = dem.compile_sampler(seed=7) # Packs the model once, for drawing many small batches
 detectors, observables = sampler.sample(256)
 
-detectors, observables = dem.sample(100_000, seed=7, dtype='uint32') # Same values as int64, half the memory
+detectors, observables = dem.sample(100_000, seed=7, dtype='auto') # Same values as int64 in uint32, half the memory
 ```
 
-`sample` and `compile_sampler` take `dtype=`, any integer dtype that holds d - 1 (`np.uint8` up to d = 256). For a fixed seed every dtype gives the same values, and a narrow one samples faster. NumPy subtraction on unsigned arrays wraps around (in `np.uint8`, `(0 - 1) % 3` is 0), so convert to a signed dtype before you subtract.
+`sample` and `compile_sampler` take `dtype=`, any integer dtype that holds d - 1, or `'auto'` for the narrowest of uint8, uint16 and uint32 that does (uint8 up to d = 256, uint16 up to 65536). For a fixed seed every dtype gives the same values, and a narrow one samples faster. NumPy subtraction on unsigned arrays wraps around (in `np.uint8`, `(0 - 1) % 3` is 0), so convert to a signed dtype before you subtract.
 
 Noise gates take these parameters:
 - `N1`: `noise_channel` (`'d'` depolarizing, `'f'` flip, `'p'` phase) and `prob`.

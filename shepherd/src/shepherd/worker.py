@@ -26,9 +26,6 @@ from shepherd.stats import AnonTaskStats
 # Compiled (sampler, decoder) pairs kept per worker. Older ones are dropped beyond this.
 MAX_COMPILED_TASKS = 8
 
-# Unsigned dtypes the sampler may write into, narrowest first.
-_SAMPLE_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32))
-
 
 @dataclass(frozen=True)
 class WorkerTask:
@@ -67,22 +64,6 @@ def init_worker(tasks: dict[str, WorkerTask], custom_decoders: dict[str, Any],
     _cache_dir = decoder_cache_dir
 
 
-def sample_dtype(dimension: int) -> np.dtype:
-    """
-    The narrowest dtype that holds every residue mod `dimension`: uint8 up to d = 256, uint16 up
-    to 65536, uint32 up to 2**32, and int64 above (where the sampler refuses the model anyway).
-
-    Narrow arrays make sampling, postselection and finding the distinct syndromes faster. The
-    worker converts the syndromes it hands a decoder to int64 (unless the decoder sets
-    `takes_narrow_detections`, see `decode_batch`) and counts errors in int64 (see `run_batch`),
-    since unsigned arithmetic wraps around: in uint8, (0 - 1) % 3 is 255 % 3 = 0.
-    """
-    for dtype in _SAMPLE_DTYPES:
-        if dimension - 1 <= np.iinfo(dtype).max:
-            return dtype
-    return np.dtype(np.int64)
-
-
 def _resolve_decoder(name: str) -> Any:
     if name in _decoders:
         return _decoders[name]
@@ -104,8 +85,11 @@ def _get_compiled(strong_id: str) -> _Compiled:
     else:
         compiled_decoder = decoder.compile_decoder_for_dem(task.dem)
     compiled = _Compiled(
-        # seed=None: fresh entropy, so every worker draws its own stream.
-        sampler=task.dem.compile_sampler(seed=None, dtype=sample_dtype(task.dem.dimension)),
+        # seed=None: fresh entropy, so every worker draws its own stream. dtype="auto": the narrowest
+        # unsigned dtype that holds d - 1 (uint8 up to d = 256), which makes sampling, postselection
+        # and finding the distinct syndromes faster. decode_batch and run_batch widen to int64 where
+        # unsigned arithmetic would wrap around: in uint8, (0 - 1) % 3 is 255 % 3 = 0.
+        sampler=task.dem.compile_sampler(seed=None, dtype="auto"),
         decoder=compiled_decoder,
         postselection=np.asarray(task.postselection, dtype=np.int64),
         dimension=task.dimension,
@@ -125,7 +109,7 @@ def decode_batch(decoder: Any, detections: np.ndarray, num_observables: int) -> 
     """
     Runs the decoder, decoding each distinct syndrome once when the decoder allows it.
 
-    `detections` may have any integer dtype (the sampler's, see `sample_dtype`). The decoder gets
+    `detections` may have any integer dtype (the sampler's, uint8 for d <= 256). The decoder gets
     them as int64, as `CompiledDecoder.decode_shots` promises, unless it sets
     `takes_narrow_detections`. With deduplication the distinct syndromes are found in the given
     dtype, which is faster for a narrow one, and only those are converted.
