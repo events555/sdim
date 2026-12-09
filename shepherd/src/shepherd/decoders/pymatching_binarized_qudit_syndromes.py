@@ -30,13 +30,18 @@ Limitations:
 - Not the decoder for large d. Use "union_find" there. Binarizing keeps which detectors fired and
   drops their values, and at large d almost every fired mechanism of rank 2 lights three
   detectors whose values add to zero, which matching cannot pair. This decoder compiles and
-  decodes at any prime d below 2**31 (see the `edges` setting), but gains little over not
-  decoding. On circuit-level surface codes at p = 0.003 (200,000 shots, lines), the logical error
-  rate at distance 5 is 0.037 at d = 3, 0.072 at d = 5, 0.092 at d = 7 and 0.121 at d = 17,
-  against 0.112, 0.127, 0.134 and 0.145 without decoding. Union-find on the same model gives
-  0.0004, 0.0013, 0.0002 and 0.003 (1,000 to 10,000 shots). At d = 65537 and d = 2147483629
-  (generators, 20,000 shots) this decoder gives 0.146 and 0.147 against 0.155 and 0.151 without
-  decoding.
+  decodes at any prime d below 2**31 (see the `edges` setting), but from distance 7 on it is
+  worse than not decoding at large d. Logical error rates on circuit-level surface codes at
+  p = 0.003:
+    distance 5, lines, 200,000 shots: 0.037 at d = 3, 0.072 at d = 5, 0.092 at d = 7 and 0.121
+      at d = 17, against 0.112, 0.127, 0.134 and 0.145 without decoding. Union-find on the same
+      model gives 0.0004, 0.0013, 0.0002 and 0.003 (1,000 to 10,000 shots).
+    distance 5, generators, 20,000 shots: 0.146 at d = 65537 and 0.147 at d = 2147483629,
+      against 0.155 and 0.151 without decoding.
+    distance 7, large d: 0.29 to 0.30, against 0.25 to 0.275 without decoding.
+    distance 11, large d: 0.69 to 0.77, against 0.49 to 0.54 without decoding.
+    distance 7, d = 257, 2,000 shots: 596 errors on lines and 577 on generators, against 547
+      without decoding.
 - Even with re-matching, this is a baseline, not an optimal qudit decoder. Detection events
   whose values add to zero mod d (D0=D1=D2=1 at d = 3) need no boundary, but their binarized
   count is odd, so matching sends one of them to the boundary anyway.
