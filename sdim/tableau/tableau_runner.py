@@ -1,0 +1,490 @@
+"""
+A compiled gate loop for the tableau shots of `Program`, on the prime-dimension `ExtendedTableau`.
+
+`Program._simulate_tableau` used to apply one gate at a time from Python and reduce the whole
+tableau mod d every 64 gates.  On a surface code memory circuit with n qudits and G gates that
+reduction costs about G * n**2 / 64, and it dominated the reference shot of the frame sampler:
+4.5 s of 5.4 s at distance 21 (n = 1261, G = 150468).  The numba gate kernels in
+`tableau_optimized` already leave every entry they touch reduced, so after one reduction at the
+start of a shot the periodic one never changes anything.
+
+`TableauRunner` compiles the operations of a program into integer arrays once, and runs them in
+one numba loop per stretch of gates.  It calls the same gate kernels as `ExtendedTableau`, in the
+same order, so the tableau and the measurement record are exactly those of the gate-by-gate loop.
+It returns to Python only where Python must act:
+
+* a random measurement, which draws its outcome with `random.choice(range(d))` through
+  `ExtendedTableau.measure`, exactly as before, so the draws from Python's `random` module keep
+  their number and order;
+* a noise gate while the tableau's noise is on, which `Program.apply_gate` applies as before.
+
+Deterministic measurements need the phase of the product of stabilizers that equals Z_q.  The
+gate-by-gate code reads every qudit row of those stabilizer columns.  The runner keeps the number
+of qudits on which each stabilizer has a non-zero X power (`xcount`).  A stabilizer without X
+powers contributes only its own phase times its power to the product, since both the commutation
+and the exponentiation terms carry an X power as a factor.  When every stabilizer of the product
+has `xcount == 0` the phase is that sum, in O(n) time instead of O(n * k) strided reads.  Otherwise
+the runner calls the same kernel as `ExtendedTableau.measure`.
+
+Cost per shot, for n qudits, G gates, M measurements, a dimension d below 2**31 and dense int64
+storage: O(n**2) to copy and reduce the tableau and to count the X powers, O(n) per gate, O(n) per
+deterministic measurement whose stabilizers have no X power, and O(n * k) per other measurement,
+where k is the number of stabilizers involved.  Nothing depends on d.  Memory is the tableau's
+4 n**2 + 2 n entries plus O(G) for the compiled operations.
+"""
+
+import math
+import operator
+
+import numpy as np
+from sympy import isprime
+
+from .._jit import _kernel
+from .dataclasses import MeasurementResult
+from .tableau_prime import ExtendedTableau
+from .tableau_optimized import (
+    JIT_ENABLED, _canon, _cnot_kernel, _det_measure_kernel, _first_x_kernel, _hadamard_kernel,
+    _mulmod, _multiply_kernel, _pauli_kernel, _phase_kernel,
+)
+
+# Operation codes of the compiled program.  Gate ids are those of `sdim.gatedata` and
+# `Program`'s GATE_FUNCTIONS; the codes only have to be distinct.
+_SKIP = 0          # I, DETECTOR, LOGICAL_OBSERVABLE, TICK
+_PAULI = 1         # X, X_INV, Z, Z_INV: X^a Z^b with (a, b) in the argument arrays
+_H = 2
+_H_INV = 3
+_P = 4
+_P_INV = 5
+_CNOT = 6
+_CNOT_INV = 7
+_CZ = 8
+_CZ_INV = 9
+_SWAP = 10
+_MEASURE = 11
+_MEASURE_X = 12
+_RESET = 13
+_NOISE = 14        # N1, N2: skipped while noise is off, applied by Python while it is on
+_MULTIPLY = 15     # MUL: scalar and its inverse in the argument arrays
+
+# Why `_run_kernel` stopped.
+_DONE = 0
+_RANDOM = 1        # a random measurement at the returned position, rotated into the Z basis
+_NOISE_GATE = 2    # a noise gate at the returned position, while noise is on
+
+_ONE_QUDIT = {0: _SKIP, 5: _H, 6: _H_INV, 7: _P, 8: _P_INV, 14: _MEASURE, 15: _MEASURE_X,
+              16: _RESET, 17: _NOISE, 22: _MULTIPLY}
+_TWO_QUDIT = {9: _CNOT, 10: _CNOT_INV, 11: _CZ, 12: _CZ_INV, 13: _SWAP, 18: _NOISE}
+_PAULI_POWERS = {1: (1, 0), 2: (-1, 0), 3: (0, 1), 4: (0, -1)}
+_ANNOTATIONS = (19, 20, 21)
+
+
+@_kernel
+def _count_x_kernel(x, xcount):
+    """xcount[i] = the number of qudits on which stabilizer i has a non-zero X power (x is reduced)."""
+    xcount[:] = 0
+    for r in range(x.shape[0]):
+        row = x[r]
+        for i in range(x.shape[1]):
+            xcount[i] += row[i] != 0
+
+
+@_kernel
+def _recount_x_kernel(x, xcount, cols):
+    """Counts the non-zero X powers of the stabilizers in `cols` again."""
+    for k in range(cols.shape[0]):
+        i = cols[k]
+        c = 0
+        for r in range(x.shape[0]):
+            c += x[r, i] != 0
+        xcount[i] = c
+
+
+@_kernel
+def _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, inverse):
+    """H (or H^-1) on qudit q.  The new X row is +-(old Z row), so xcount follows the Z row."""
+    xr = x[q]
+    zr = z[q]
+    for i in range(xr.shape[0]):
+        xcount[i] += (_canon(zr[i], d) != 0) - (_canon(xr[i], d) != 0)
+    _hadamard_kernel(x, z, ph, dx, dz, dph, q, d, order, po, inverse)
+
+
+@_kernel
+def _cnot_counted(x, z, ph, dx, dz, dph, xcount, c, t, d, order, inverse):
+    """CNOT (or CNOT^-1) with control c and target t.  Only the X row of t changes."""
+    xt = x[t]
+    for i in range(xt.shape[0]):
+        xcount[i] -= _canon(xt[i], d) != 0
+    _cnot_kernel(x, z, ph, dx, dz, dph, c, t, d, order, inverse)
+    for i in range(xt.shape[0]):
+        xcount[i] += xt[i] != 0
+
+
+@_kernel
+def _det_phase_counted(x, z, ph, dx, xcount, q, d, order, po):
+    """
+    The phase that `_det_measure_kernel` returns, for a deterministic Z measurement of qudit q.
+
+    Stabilizer i enters the product with the power dx[q, i].  If none of those stabilizers has a
+    non-zero X power, the commutation and exponentiation terms of `_det_measure_kernel` are zero and
+    the phase is the sum of power times phase, mod the order.  Otherwise this calls that kernel.
+    """
+    oinv = 1.0 / order
+    phase = 0
+    for i in range(dx.shape[1]):
+        fac = _canon(dx[q, i], d)
+        if fac != 0:
+            if xcount[i] != 0:
+                return _det_measure_kernel(x, z, ph, dx, q, d, order, po)
+            phase += _mulmod(fac, _canon(ph[i], order), order, oinv)
+            if phase >= order:
+                phase -= order
+    return phase
+
+
+@_kernel
+def _run_kernel(x, z, ph, dx, dz, dph, xcount, codes, qs, ts, args_a, args_b, start,
+                d, order, po, noise_on, out_ops, out_values, n_out):
+    """
+    Runs the compiled operations from position `start` until the end, a random measurement, or a
+    noise gate while `noise_on`.
+
+    The tableau must be reduced when it starts, and every kernel leaves it reduced.  Each
+    deterministic measurement writes its position and outcome to out_ops[n_out], out_values[n_out]
+    and increments n_out.  Returns (position, reason, n_out): the position is where it stopped (the
+    number of operations when it reached the end), and the reason is _DONE, _RANDOM or _NOISE_GATE.
+    For _RANDOM the position is the measurement, and an M_X has already had its H^-1.
+    """
+    for i in range(start, codes.shape[0]):
+        code = codes[i]
+        q = qs[i]
+        if code == _SKIP:
+            continue
+        elif code == _CNOT:
+            _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, ts[i], d, order, False)
+        elif code == _CNOT_INV:
+            _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, ts[i], d, order, True)
+        elif code == _MEASURE or code == _RESET or code == _MEASURE_X:
+            if code == _MEASURE_X:
+                _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, True)
+            first, _ = _first_x_kernel(x, q, d)
+            if first >= 0:
+                return i, _RANDOM, n_out
+            phase = _det_phase_counted(x, z, ph, dx, xcount, q, d, order, po)
+            value = (-phase // po) % d
+            out_ops[n_out] = i
+            out_values[n_out] = value
+            n_out += 1
+            if code == _RESET and value != 0:
+                _pauli_kernel(x, z, ph, dx, dz, dph, q, d - value, 0, d, order, po)
+            elif code == _MEASURE_X:
+                _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, False)
+        elif code == _NOISE:
+            if noise_on:
+                return i, _NOISE_GATE, n_out
+        elif code == _PAULI:
+            _pauli_kernel(x, z, ph, dx, dz, dph, q, args_a[i], args_b[i], d, order, po)
+        elif code == _H:
+            _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, False)
+        elif code == _H_INV:
+            _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, True)
+        elif code == _P:
+            _phase_kernel(x, z, ph, dx, dz, dph, q, d, order, po, False)
+        elif code == _P_INV:
+            _phase_kernel(x, z, ph, dx, dz, dph, q, d, order, po, True)
+        elif code == _CZ or code == _CZ_INV:
+            # apply_CZ / apply_CZ_inv: H^-1 on the target, CNOT (or CNOT^-1), H on the target.
+            t = ts[i]
+            _hadamard_counted(x, z, ph, dx, dz, dph, xcount, t, d, order, po, True)
+            _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, t, d, order, code == _CZ_INV)
+            _hadamard_counted(x, z, ph, dx, dz, dph, xcount, t, d, order, po, False)
+        elif code == _SWAP:
+            # apply_SWAP for ExtendedTableau, gate for gate.
+            t = ts[i]
+            _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, t, d, order, False)
+            _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, False)
+            _hadamard_counted(x, z, ph, dx, dz, dph, xcount, t, d, order, po, False)
+            _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, t, d, order, False)
+            _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, False)
+            _hadamard_counted(x, z, ph, dx, dz, dph, xcount, t, d, order, po, False)
+            _cnot_counted(x, z, ph, dx, dz, dph, xcount, q, t, d, order, False)
+            _hadamard_counted(x, z, ph, dx, dz, dph, xcount, t, d, order, po, False)
+            _hadamard_counted(x, z, ph, dx, dz, dph, xcount, t, d, order, po, False)
+        elif code == _MULTIPLY:
+            # An invertible scalar keeps every X power non-zero or zero, so xcount stays.
+            _multiply_kernel(x, z, dx, dz, q, args_a[i], args_b[i], d)
+    return codes.shape[0], _DONE, n_out
+
+
+class TableauRunner:
+    """
+    The operations of a program, compiled for `ExtendedTableau` shots with the numba kernels.
+
+    Build one with `TableauRunner.compile`, which returns None when the compiled loop does not
+    apply, and run a shot with `run`.
+
+    Attributes:
+        dimension (int): The prime qudit dimension d.
+        num_qudits (int): The number of qudits n.
+    """
+
+    def __init__(self, instructions, codes, qs, ts, args_a, args_b, measured, dimension, num_qudits):
+        self._instructions = instructions
+        self._codes = codes
+        self._qs = qs
+        self._ts = ts
+        self._args_a = args_a
+        self._args_b = args_b
+        self._measured = measured
+        self._num_measurements = int(np.count_nonzero(
+            (codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)))
+        self.dimension = dimension
+        self.num_qudits = num_qudits
+
+    @staticmethod
+    def supports(tableau) -> bool:
+        """
+        Whether shots on this kind of tableau can use the compiled loop.
+
+        It needs an `ExtendedTableau` itself (not a subclass, whose gates may differ), numba's JIT
+        and a prime dimension below 2**31.  `accepts` also checks the arrays of one tableau.
+
+        Args:
+            tableau: The tableau the shots start from.
+
+        Returns:
+            bool: True if `compile` may be used for this tableau.
+        """
+        if type(tableau) is not ExtendedTableau or not JIT_ENABLED:
+            return False
+        d = tableau.dimension
+        if type(d) is not int or not 2 <= d < 2**31 or type(tableau.num_qudits) is not int:
+            return False
+        return bool(isprime(d))
+
+    def accepts(self, tableau) -> bool:
+        """
+        Whether `run` can run a shot on this tableau: one of the dimension and size compiled for,
+        whose arrays the numba kernels take (C-contiguous, writeable int64 of the right shapes).
+
+        Args:
+            tableau: The tableau of the shot.
+
+        Returns:
+            bool: True if `run` accepts the tableau.
+        """
+        return (self.supports(tableau) and tableau.dimension == self.dimension
+                and tableau.num_qudits == self.num_qudits and tableau._fast_params() is not None
+                and tableau._writeable())
+
+    @classmethod
+    def compile(cls, operations, tableau, qudit_positions):
+        """
+        Compiles a list of operations for shots that start from `tableau`.
+
+        The compiled loop must behave exactly like `Program.apply_gate` called gate by gate.  Any
+        operation whose effect there is unusual (an unknown gate, a qudit index that is out of
+        range, not an integer, or None where the gate needs one, the same qudit twice in a
+        two-qudit gate, a MUL whose scalar is missing or not invertible) makes this return None,
+        so the caller keeps the gate-by-gate loop, which raises the same error at the same gate.
+
+        Args:
+            operations (list[CircuitInstruction]): The operations of all circuits, in order.
+            tableau (ExtendedTableau): The tableau the shots start from.  Only its type, dimension
+                and number of qudits are read.
+            qudit_positions (Callable): `Program._qudit_positions`, which turns negative qudit
+                indices into positions and raises on bad ones.
+
+        Returns:
+            TableauRunner | None: The compiled operations, or None if the gate-by-gate loop must run.
+        """
+        if not cls.supports(tableau):
+            return None
+        d = tableau.dimension
+        n = tableau.num_qudits
+        count = len(operations)
+        codes = np.empty(count, dtype=np.int64)
+        qs = np.zeros(count, dtype=np.int64)
+        ts = np.zeros(count, dtype=np.int64)
+        args_a = np.zeros(count, dtype=np.int64)
+        args_b = np.zeros(count, dtype=np.int64)
+        measured = {}
+        for i, instruction in enumerate(operations):
+            try:
+                compiled = _compile_operation(instruction, d, n, qudit_positions)
+            except Exception:
+                # Whatever Program.apply_gate makes of it, the gate-by-gate loop does the same.
+                return None
+            if compiled is None:
+                return None
+            code, q, t, a, b, measured_index = compiled
+            codes[i] = code
+            qs[i] = q
+            ts[i] = t
+            args_a[i] = a
+            args_b[i] = b
+            if measured_index is not None:
+                measured[i] = measured_index
+        return cls(list(operations), codes, qs, ts, args_a, args_b, measured, d, n)
+
+    def run(self, tableau, apply_gate, noise_on):
+        """
+        Runs one shot on `tableau` and yields its measurement results in circuit order.
+
+        The tableau is reduced first, as the gate-by-gate loop does at its first gate.  A RESET is
+        followed by its correction, a single power of X that takes the outcome back to 0, as in
+        `Program._simulate_tableau`.
+
+        Args:
+            tableau (ExtendedTableau): The tableau to run on, of the dimension, size and layout this
+                runner was compiled for.  It is changed in place.
+            apply_gate (Callable): `Program.apply_gate`, used for noise gates while noise is on.
+            noise_on (bool): Whether noise gates apply.  If False they are skipped.
+
+        Yields:
+            tuple[CircuitInstruction, MeasurementResult]: Each measurement (M, M_X and RESET) with
+                its result, in the order of the operations.
+
+        Raises:
+            ValueError: If the tableau does not match the compiled dimension or size, or does not
+                allow the numba kernels.  Also anything a noise gate raises in `apply_gate`.
+        """
+        if not self.accepts(tableau):
+            raise ValueError("The tableau does not match the compiled operations: it needs the "
+                             f"int64 ExtendedTableau of {self.num_qudits} qudits of dimension {self.dimension}.")
+        tableau.modulo()
+        d, order, po = tableau._fast_params()
+        x, z, ph = tableau.x_block, tableau.z_block, tableau.phase_vector
+        dx, dz, dph = tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector
+        xcount = np.zeros(self.num_qudits, dtype=np.int64)
+        _count_x_kernel(x, xcount)
+        out_ops = np.empty(max(self._num_measurements, 1), dtype=np.int64)
+        out_values = np.empty_like(out_ops)
+        instructions = self._instructions
+        measured = self._measured
+        position = 0
+        total = self._codes.shape[0]
+        while position < total:
+            position, reason, n_out = _run_kernel(
+                x, z, ph, dx, dz, dph, xcount, self._codes, self._qs, self._ts, self._args_a,
+                self._args_b, position, d, order, po, bool(noise_on), out_ops, out_values, 0)
+            for op, value in zip(out_ops[:n_out].tolist(), out_values[:n_out].tolist()):
+                yield instructions[op], MeasurementResult(measured[op], True, value)
+            if reason == _RANDOM:
+                yield instructions[position], self._random_measurement(tableau, position, xcount)
+            elif reason == _NOISE_GATE:
+                apply_gate(instructions[position])
+            else:
+                break
+            position += 1
+
+    def _random_measurement(self, tableau, position, xcount):
+        """
+        A random measurement at `position`, through `ExtendedTableau.measure`, so the outcome is
+        drawn exactly as before.  Then the RESET correction or the H of an M_X, and xcount again
+        for the stabilizers that the collapse changed (those with an X power on the qudit).
+        """
+        q = int(self._qs[position])
+        code = self._codes[position]
+        x = tableau.x_block
+        changed = np.flatnonzero(x[q])
+        result = tableau.measure(self._measured[position])
+        _recount_x_kernel(x, xcount, changed)
+        if code == _RESET:
+            value = result.measurement_value % self.dimension
+            if value:
+                d, order, po = tableau._fast_params()
+                _pauli_kernel(x, tableau.z_block, tableau.phase_vector, tableau.destab_x_block,
+                              tableau.destab_z_block, tableau.destab_phase_vector, q, d - value, 0,
+                              d, order, po)
+        elif code == _MEASURE_X:
+            d, order, po = tableau._fast_params()
+            _hadamard_counted(x, tableau.z_block, tableau.phase_vector, tableau.destab_x_block,
+                              tableau.destab_z_block, tableau.destab_phase_vector, xcount, q, d,
+                              order, po, False)
+        return result
+
+
+def _compile_operation(instruction, d: int, n: int, qudit_positions):
+    """
+    One operation for the compiled loop: (code, qudit, target, a, b, measured index), or None if
+    the gate-by-gate loop must run it.  The measured index is the qudit index that
+    `Program.apply_gate` hands to the measurement, so MeasurementResult gets the same object.
+    """
+    gate_id = instruction.gate_id
+    qudit_index, target_index = instruction.qudit_index, instruction.target_index
+    two_qudit = gate_id in _TWO_QUDIT
+    if gate_id in _ANNOTATIONS:
+        # Program.apply_gate compares the indices with the number of qudits and ignores them.
+        if not (qudit_index is None or _is_index(qudit_index)) or not (target_index is None or _is_index(target_index)):
+            return None
+        return _SKIP, 0, 0, 0, 0, None
+    if two_qudit:
+        code = _TWO_QUDIT[gate_id]
+    elif gate_id in _ONE_QUDIT:
+        code = _ONE_QUDIT[gate_id]
+    elif gate_id in _PAULI_POWERS:
+        code = _PAULI
+    else:
+        return None
+    if not _is_index(qudit_index):
+        return None
+    if two_qudit and not _is_index(target_index):
+        return None
+    if not two_qudit and not (target_index is None or _is_index(target_index)):
+        return None
+    # Program.apply_gate passes indices in range to the gate as they are, and the others through
+    # _qudit_positions, which counts negative ones from the end and raises on bad ones.
+    if not (0 <= qudit_index < n) or not (target_index is None or 0 <= target_index < n):
+        try:
+            qudit_index, target_index = qudit_positions(instruction, n)
+        except (IndexError, ValueError):
+            return None
+    q = operator.index(qudit_index)
+    t = operator.index(target_index) if two_qudit else 0
+    if not 0 <= q < n or not 0 <= t < n or (two_qudit and q == t):
+        return None
+    a = b = 0
+    measured_index = None
+    if code == _PAULI:
+        a, b = _PAULI_POWERS[gate_id]
+        a %= d
+        b %= d
+    elif code == _MULTIPLY:
+        a = _multiplication_scalar(instruction.params, d)
+        if a is None:
+            return None
+        b = pow(a, -1, d)
+    elif code in (_MEASURE, _MEASURE_X, _RESET):
+        measured_index = qudit_index
+    return code, q, t, a, b, measured_index
+
+
+def _is_index(value) -> bool:
+    """Whether value is an integer qudit index the kernels take (not a bool, not None)."""
+    if isinstance(value, (bool, np.bool_)):
+        return False
+    try:
+        operator.index(value)
+    except TypeError:
+        return False
+    return True
+
+
+def _multiplication_scalar(params, d: int):
+    """
+    The scalar of a MUL gate reduced mod d, as `apply_multiplication` and `ExtendedTableau.multiply`
+    read it, or None where those raise (no scalar, or one that is not invertible mod d).
+    """
+    if params is None:
+        return None
+    scalar = params.get('a', params.get('scalar'))
+    if scalar is None:
+        return None
+    try:
+        scalar = int(scalar) % d
+    except (TypeError, ValueError):
+        return None
+    if math.gcd(scalar, d) != 1:
+        return None
+    return scalar
