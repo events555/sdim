@@ -70,6 +70,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+import numpy as np
 from sdim import Circuit
 from sdim.gatedata import GateData
 
@@ -241,6 +242,9 @@ _N1_CODE = {"flip": "f", "phase": "p", "dep": "d"}
 _MEASUREMENTS = frozenset({"M", "M_X", "RESET"})
 
 
+_NO_QUDITS = ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE")
+
+
 def _noise_groups(gate_name: str, noise: GateNoise, controls: list[int],
                   targets: list[int] | None) -> list[tuple]:
     """
@@ -395,22 +399,24 @@ class NoiseModel:
         is not changed. Measurement records are untouched, so DETECTOR and LOGICAL_OBSERVABLE
         expressions keep their meaning.
 
-        Consecutive instructions with the same gate and equal parameters are copied as one run:
-        the gates and each of their noise instructions go in through `Circuit.add_gates` and are
-        then interleaved. The time and memory are linear in the number of operations.
+        The instructions between two annotations or TICKs are copied together. Those with the
+        same gate and equal parameters form a group, each group and each of its noise instructions
+        goes in through one `Circuit.add_gates` call, and the results are put back in circuit
+        order. The time and memory are linear in the number of operations.
 
         Args:
             circuit: The noiseless circuit, of this model's dimension.
 
         Returns:
             The noisy circuit. Its operations equal, one for one, those of copying each
-            instruction with `Circuit.add_gate` and adding its noise next to it. The instructions
-            of one run share one params dict.
+            instruction with `Circuit.add_gate` and adding its noise next to it. Instructions that
+            were added by one `add_gates` call share one params dict.
 
         Raises:
             NoiseModelError: If the dimensions differ, or an entry asks for a two-qudit channel
                 that is not depolarizing.
-            ValueError: If an instruction of `circuit` is one `Circuit.add_gate` refuses.
+            ValueError: If an instruction of `circuit` is one `Circuit.add_gate` refuses. When a
+                circuit has several such instructions, the one reported need not be the first.
         """
         if circuit.dimension != self.dimension:
             raise NoiseModelError(f"model is for dimension {self.dimension}, circuit has "
@@ -433,62 +439,78 @@ class NoiseModel:
             touched.clear()
             measures = False
 
-        pos, total = 0, len(ops)
-        while pos < total:
-            op = ops[pos]
-            name, params = op.name, op.params
+        def flush(segment: list) -> None:
+            """Copies a stretch of gate instructions, with their noise, in bulk."""
+            nonlocal measures
+            # Group by gate, arity and parameters. id() finds a shared params dict at once, and
+            # an unseen dict is compared with the ones already met for that gate.
+            by_id: dict[tuple, list] = {}
+            variants: dict[tuple, list] = {}
+            for s, op in enumerate(segment):
+                params = op.params
+                key = (op.name, op.target_index is None, id(params))
+                group = by_id.get(key)
+                if group is None:
+                    known = variants.setdefault(key[:2], [])
+                    group = next((g for g in known if _same_params(g[0], params)), None)
+                    if group is None:
+                        group = [params, [], [], []]
+                        known.append(group)
+                    by_id[key] = group
+                group[1].append(s)
+                group[2].append(op.qudit_index)
+                group[3].append(op.target_index)
+
+            # What each group places per gate: noise before, the gate, noise after.
+            plans = []
+            width = np.empty(len(segment), dtype=np.int64)
+            for (name, one), known in variants.items():
+                for params, where, controls, targets in known:
+                    if one:
+                        targets = None
+                    parts = [(name, controls, targets, params)]
+                    if name not in ("N1", "N2"):               # not noise already in the circuit
+                        touched.update(controls)
+                        if targets is not None:
+                            touched.update(targets)
+                        measures = measures or name in _MEASUREMENTS
+                        noise = self.gate(name)
+                        if noise is not None:
+                            extra = _noise_groups(name, noise, controls, targets)
+                            parts = extra + parts if noise.when == "before" else parts + extra
+                    where = np.asarray(where, dtype=np.int64)
+                    width[where] = len(parts)
+                    plans.append((where, parts))
+            first = np.cumsum(width) - width                   # output position of each gate's block
+            placed: list = [None] * int(width.sum())
+            start = len(out_ops)
+            for where, parts in plans:
+                for k, (name, controls, targets, params) in enumerate(parts):
+                    out.add_gates(name, controls, targets, **params)
+                    for slot, instruction in zip((first[where] + k).tolist(), out_ops[start:]):
+                        placed[slot] = instruction
+                    del out_ops[start:]
+            out_ops.extend(placed)
+
+        segment: list = []
+        for op in ops:
+            name = op.name
+            if op.qudit_index is not None and name not in _NO_QUDITS:
+                segment.append(op)
+                continue
+            if segment:
+                flush(segment)
+                segment = []
             if name == "TICK":
                 end_layer()
                 out.add_gate("TICK")
-                pos += 1
-                continue
-            if name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
-                out.add_gate(name, **params)
-                pos += 1
-                continue
-            # The run of instructions with this gate, these parameters and the same arity.
-            two = op.target_index is not None
-            end = pos + 1
-            while end < total:
-                nxt = ops[end]
-                if (nxt.name != name or (nxt.target_index is not None) != two
-                        or nxt.qudit_index is None or not _same_params(nxt.params, params)):
-                    break
-                end += 1
-            run = ops[pos:end]
-            pos = end
-            controls = [o.qudit_index for o in run]
-            targets = [o.target_index for o in run] if two else None
-            if name in ("N1", "N2"):                       # noise already in the circuit
-                if len(run) == 1:
-                    out.add_gate(name, controls[0], targets[0] if two else None, **params)
-                else:
-                    out.add_gates(name, controls, targets, **params)
-                continue
-            touched.update(controls)
-            if two:
-                touched.update(targets)
-            measures = measures or name in _MEASUREMENTS
-            noise = self.gate(name)
-            groups = [(name, controls, targets, params)]
-            if noise is not None:
-                extra = _noise_groups(name, noise, controls, targets)
-                groups = extra + groups if noise.when == "before" else groups + extra
-            start = len(out_ops)
-            width, count = len(groups), len(run)
-            for g_name, g_controls, g_targets, g_params in groups:
-                if count == 1:
-                    # One gate goes through add_gate, which also words the error for an
-                    # instruction that lacks its qudit.
-                    out.add_gate(g_name, g_controls[0], None if g_targets is None else g_targets[0],
-                                 **g_params)
-                else:
-                    out.add_gates(g_name, g_controls, g_targets, **g_params)
-            if width > 1 and count > 1:
-                # Each group was added as one block. Put them gate by gate.
-                block = out_ops[start:]
-                for g in range(width):
-                    out_ops[start + g::width] = block[g * count:(g + 1) * count]
+            elif name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+                out.add_gate(name, **dict(op.params))
+            else:
+                # A gate instruction without its qudit. add_gate refuses it and words the error.
+                out.add_gate(name, None, op.target_index, **dict(op.params))
+        if segment:
+            flush(segment)
         end_layer()
         return out
 
