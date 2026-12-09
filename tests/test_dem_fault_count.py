@@ -740,6 +740,35 @@ def test_fault_count_rows_do_not_depend_on_thread_count(monkeypatch, threads):
                     assert np.array_equal(a, b)
 
 
+def test_fired_list_buffer_of_a_task_is_bounded_in_bytes(monkeypatch):
+    """A task holds the fired list of its batch of blocks: at most _BATCH_BYTES, or one block if that is more."""
+    for per in (1, 7, 100, 4000, 16_384, 10 ** 6):
+        for n_chunks in (1, 3, 64, 2048, 10 ** 6):
+            for n_threads in (1, 4, 64):
+                batch = fc._batch_blocks(n_chunks, n_threads, per)
+                assert 1 <= batch <= fc._BATCH_BLOCKS
+                assert batch == 1 or batch * 256 * per * 8 <= fc._BATCH_BYTES
+                assert batch == 1 or batch * n_threads * fc._SAMPLE_TASKS_PER_THREAD <= n_chunks
+    assert fc._batch_blocks(10 ** 6, 1, 4000) == fc._BATCH_BYTES // (256 * 8 * 4000) == 4
+    # Measured: 300 fired mechanisms per shot and 32768 shots on one thread, with a budget of 1 MiB.
+    import tracemalloc
+    dem = DetectorErrorModel(3, 4, 1, [ErrorMechanism(0.02, [{i % 5: 1}], "") for i in range(20_000)])
+    monkeypatch.setattr(fc, "_thread_count", lambda: 1)
+    sampler = dem.compile_sampler(seed=1)
+    sampler.sample_with_fault_count(300, 256)
+    want = dem.compile_sampler(seed=1)
+    want.sample_with_fault_count(300, 256)
+    want = want.sample_with_fault_count(300, 32_768)
+    monkeypatch.setattr(fc, "_BATCH_BYTES", 1 << 20)
+    tracemalloc.start()
+    det, obs = sampler.sample_with_fault_count(300, 32_768)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert np.array_equal(det, want[0]) and np.array_equal(obs, want[1])  # the batch size changes no value
+    # The rows, one fired list of at most 1 MiB, the block states and small change. Uncapped it is 39 MiB.
+    assert peak - det.nbytes - obs.nbytes < 3 * (1 << 20)
+
+
 def test_both_streams_come_from_the_seed_and_the_callers_seed_sequence_is_not_changed():
     dem = _wide_model()
     seq = np.random.SeedSequence(123, spawn_key=(4,))
