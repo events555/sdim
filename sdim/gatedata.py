@@ -29,8 +29,9 @@ def _non_clifford_gate_error(name: str, where: str, index: Optional[int] = None)
                       "Use sdim.magic for circuits with T gates.")
 
 
-# Bases of a Miller-Rabin test that is exact for every n < 3.3 * 10**24, far above the 2**31 that
-# Circuit allows (Sorenson and Webster, 2015).
+# Bases of a Miller-Rabin test that is exact for every n < 3.18 * 10**23 (the first strong pseudoprime
+# to all of them is 318665857834031151167461; Sorenson and Webster, 2015), far above the 2**31 that
+# Circuit allows.
 _MILLER_RABIN_BASES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
 
 
@@ -96,9 +97,11 @@ def t_phase_order(d: int) -> int:
 
     Raises:
         ValueError: If d is 2 or not prime.
+        TypeError: If d is not an integer (NumPy integers are fine).
     """
+    d = operator.index(d)
     _check_t_dimension(d)
-    return 9 if d == 3 else int(d)
+    return 9 if d == 3 else d
 
 
 def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
@@ -140,16 +143,18 @@ def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
     It costs O(log d) multiplications mod d (one modular inverse), with no table over residues.
 
     Args:
-        k (int): The basis state, any integer (only k mod d matters).
-        d (int): The qudit dimension, an odd prime.
+        k (int): The basis state, any integer, NumPy integers included (only k mod d matters).
+        d (int): The qudit dimension, an odd prime, NumPy integers included.
         inverse (bool): Give the phase of T_INV instead. Defaults to False.
 
     Returns:
-        int: The exponent e, in [0, t_phase_order(d)).
+        int: The exponent e, a Python int in [0, t_phase_order(d)).
 
     Raises:
         ValueError: If d is 2 or not prime.
+        TypeError: If k or d is not an integer.
     """
+    d = operator.index(d)
     _check_t_dimension(d)
     k = operator.index(k) % d
     if d == 3:
