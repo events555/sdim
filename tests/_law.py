@@ -266,7 +266,7 @@ _FRAME_NO_OPS = frozenset(["I", "X", "X_INV", "Z", "Z_INV", "TICK", "N1", "N2", 
 _TWO_QUDIT_GATES = frozenset(["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP", "N2"])
 
 _RECORD_INDEXING = re.compile(r"\brec\s*\[")
-_RECORD_REFERENCE = re.compile(r"\brec\s*\[\s*[+-]?\s*\d+\s*\]")
+_RECORD_REFERENCE = re.compile(r"\brec\s*\[\s*([+-]?\s*\d+)\s*\]")
 
 
 @dataclass
@@ -330,6 +330,44 @@ def _qudit(index, num_qudits: int, name: str) -> int:
     return int(index) % num_qudits
 
 
+class _SparseRecords:
+    """
+    The record shifts a detector expression reads, stored sparsely.
+
+    It stands for a list of `num_records` shifts that are zero except on a
+    few records, and supports `rec[k]` with Python's index rules. Evaluating
+    an expression on it costs time in the number of references, whatever the
+    number of records.
+    """
+
+    def __init__(self, num_records: int, values: dict):
+        """
+        Args:
+            num_records (int): Number of records before the detector.
+            values (dict[int, int]): Shift of each non-zero record, by absolute index.
+        """
+        self.num_records = num_records
+        self.values = values
+
+    def __getitem__(self, k):
+        """
+        Args:
+            k (int): Record index, negative values count from the end.
+
+        Returns:
+            int: The shift of that record.
+
+        Raises:
+            IndexError: If the record does not exist.
+            TypeError: If k is not an integer.
+        """
+        if not isinstance(k, int):
+            raise TypeError("rec indices must be integers")
+        if not -self.num_records <= k < self.num_records:
+            raise IndexError(k)
+        return self.values.get(k % self.num_records, 0)
+
+
 def _expression_row(source: str, num_records: int, dimension: int, name: str) -> dict:
     """
     The coefficients of a linear detector expression.
@@ -337,8 +375,10 @@ def _expression_row(source: str, num_records: int, dimension: int, name: str) ->
     The frame simulator evaluates a detector expression on the shifts of the
     measurement records, with `rec` indexed like a Python list of the records
     made so far, and reduces the value mod d. This function evaluates the
-    expression the same way on unit vectors and checks that it is linear with
-    no constant term on a few more inputs.
+    expression the same way on the unit vector of each record it references
+    and checks that it is linear with no constant term on a few more inputs.
+    The cost is quadratic in the number of references and does not depend on
+    the number of records.
 
     Args:
         source (str): The expression, for example "rec[-1] - rec[-2]".
@@ -354,33 +394,35 @@ def _expression_row(source: str, num_records: int, dimension: int, name: str) ->
             integer literal, refers to a record that does not exist, has a
             constant term, or fails a linearity check.
     """
+    referenced = []
     for match in _RECORD_INDEXING.finditer(source):
-        if not _RECORD_REFERENCE.match(source, match.start()):
+        reference = _RECORD_REFERENCE.match(source, match.start())
+        if not reference:
             raise ValueError(f"{name} indexes rec with something other than an integer: {source!r}.")
+        k = int(reference.group(1).replace(" ", "") or "0")
+        if not -num_records <= k < num_records:
+            raise ValueError(f"{name} refers to a record that does not exist: {source!r} "
+                             f"with {num_records} records before it.")
+        if k % num_records not in referenced:
+            referenced.append(k % num_records)
     function = eval("lambda rec: (" + source + ")", {"__builtins__": {}})
 
-    def value(records):
-        try:
-            return int(function(list(records))) % dimension
-        except IndexError:
-            raise ValueError(f"{name} refers to a record that does not exist: {source!r} "
-                             f"with {num_records} records before it.") from None
+    def value(values):
+        return int(function(_SparseRecords(num_records, values))) % dimension
 
-    zero = [0] * num_records
-    if value(zero) != 0:
+    if value({}) != 0:
         raise ValueError(f"{name} has a constant term: {source!r}. The oracle needs a linear expression.")
     row = {}
-    for r in range(num_records):
-        unit = list(zero)
-        unit[r] = 1
-        coefficient = value(unit)
+    for r in referenced:
+        coefficient = value({r: 1})
         if coefficient:
             row[r] = coefficient
     # Linearity checks on inputs that are not unit vectors.
-    checks = [[1] * num_records, [(3 * r + 2) % dimension for r in range(num_records)],
-              [(r * r + 1) % dimension for r in range(num_records)]]
-    for records in checks:
-        if value(records) != sum(c * records[r] for r, c in row.items()) % dimension:
+    checks = [{r: 1 for r in referenced},
+              {r: (3 * j + 2) % dimension for j, r in enumerate(referenced)},
+              {r: (j * j + 1) % dimension for j, r in enumerate(referenced)}]
+    for values in checks:
+        if value(values) != sum(c * values[r] for r, c in row.items()) % dimension:
             raise ValueError(f"{name} is not linear in its records: {source!r}.")
     return row
 
@@ -785,9 +827,12 @@ def circuit_law(circuit, max_outcomes: int = MAX_OUTCOMES) -> np.ndarray:
             deterministic without noise, or a channel's probabilities sum to
             more than 1.
     """
+    # The size is checked from a count of the instructions, before anything is prepared.
+    _check_size(int(circuit.dimension),
+                sum(1 for instruction in circuit.operations if instruction.name in ("DETECTOR", "LOGICAL_OBSERVABLE")),
+                max_outcomes)
     walk = _walk(circuit)
     num_targets = walk.num_detectors + walk.num_observables
-    _check_size(walk.dimension, num_targets, max_outcomes)
     zero = (0,) * num_targets
     distributions = []
     for position, entries in circuit_fault_table(circuit):
