@@ -56,9 +56,10 @@ class SparsePauli:
             self.xz.pop(q, None)
 
     def times_single(self, q, x, z):
-        """Multiplies by What(x, z) on a qudit where this operator has no component."""
-        assert q not in self.xz, "a measured qudit must be reset before it is used again"
-        self.put(q, x, z)
+        """Multiplies by What(x, z) on qudit q, for a factor that commutes with the component there."""
+        x0, z0 = self.get(q)
+        assert (z0 * x - x0 * z) % self.d == 0
+        self.put(q, x0 + x, z0 + z)
 
     def conjugate(self, op):
         """self <- U self U^dagger for the Clifford gate `op`, in Weyl form."""
@@ -148,15 +149,21 @@ class SparseAnalysis:
         return not self.clashes
 
 
-def analyze(d: int, n: int, ops: list, detectors: list) -> SparseAnalysis:
+def analyze(d: int, n: int, ops: list, detectors: list, compress: bool = True) -> SparseAnalysis:
     """
     One backward sweep over the circuit (section 5 of the note).
 
     Detector j is switched on at its measurement records. Axis g is switched on at its T gate as Z
     on that qudit. Both are conjugated backward by every Clifford gate. At a RESET and at the start
     of the circuit the X part on the qudit is written to the gauge row and the component is
-    dropped. The tables `det_at` and `axis_at` keep every component at every position, which a
-    product implementation would read once per noise gate and not store.
+    dropped. At a measurement the non-commuting part is written to the gauge row and the
+    component is kept. With `compress` the gauge rows are then restricted to a column basis
+    (section 5.3 of the note).
+
+    This reference has no cost in d, but it is quadratic in the circuit size by design: every gate
+    loops over all detectors and all live axes, and `det_at` and `axis_at` store every component
+    at every position. A product implementation keeps per-qudit operator lists, as
+    `_backward_kernel` in sdim/dem.py does, and reads each row once at its noise gate.
     """
     records = [i for i, op in enumerate(ops) if op[0] in ("M", "M_X")]
     rec_of_op = {i: r for r, i in enumerate(records)}
@@ -209,6 +216,18 @@ def analyze(d: int, n: int, ops: list, detectors: list) -> SparseAnalysis:
         elif name == "RESET":
             initialize(q, ("reset", i))
         elif name in ("M", "M_X"):
+            # The record is an initialization event of its own: an operator that does not commute
+            # with the measured Pauli writes its X component (M) or Z component (M_X) to its gauge
+            # row and keeps the component. This is the M rule of sdim's _backward_kernel.
+            event = ("record", i)
+            for j, o in enumerate(dets):
+                v = o.get(q)[0 if name == "M" else 1]
+                if v:
+                    an.zeta[j][event] = v
+            for g, a in axes.items():
+                v = a.get(q)[0 if name == "M" else 1]
+                if v:
+                    rev_kappa[g][event] = v
             for j, c in by_record.get(rec_of_op[i], ()):
                 if name == "M_X":
                     dets[j].times_single(q, -c, 0)    # M_X measures X^-1
@@ -237,7 +256,54 @@ def analyze(d: int, n: int, ops: list, detectors: list) -> SparseAnalysis:
     an.b = rev_b[::-1]
     an.clashes = sorted((flip(g), flip(h)) for (g, h) in an.clashes)
     an.axis_at = {site: {flip(g): comp for g, comp in row.items()} for site, row in an.axis_at.items()}
+    if compress:
+        compress_gauge(an)
     return an
+
+
+def compress_gauge(an: SparseAnalysis):
+    """
+    Section 5.3: restricts every gauge row kappa_g and zeta_j to a column basis of the stacked
+    matrix [kappa; zeta] (rows are axes and detectors, columns are initialization events).
+
+    Columns that equal an earlier column up to a scalar are dropped first, with one hash per
+    column. The remaining columns are kept when they are independent of the ones kept before,
+    by elimination with modular inverses. The law and the determinism test do not change.
+    """
+    d = an.d
+    columns = {}
+    for g, row in enumerate(an.kappa):
+        for k, v in row.items():
+            columns.setdefault(k, {})[("axis", g)] = v
+    for j, row in enumerate(an.zeta):
+        for k, v in row.items():
+            columns.setdefault(k, {})[("det", j)] = v
+    seen, basis, kept = set(), {}, []
+    for k in sorted(columns, key=repr):
+        col = columns[k]
+        lead = min(col)
+        scale = pow(col[lead], -1, d)
+        key = tuple(sorted((r, v * scale % d) for r, v in col.items()))
+        if key in seen:
+            continue
+        seen.add(key)
+        rest = dict(col)
+        for piv in sorted(basis):
+            if rest.get(piv):
+                dict_add(rest, basis[piv], -rest[piv], d)
+        if not rest:
+            continue
+        piv = min(rest)
+        scale = pow(rest[piv], -1, d)
+        rest = {r: v * scale % d for r, v in rest.items()}
+        for p2 in basis:
+            if basis[p2].get(piv):
+                dict_add(basis[p2], rest, -basis[p2][piv], d)
+        basis[piv] = rest
+        kept.append(k)
+    keep = set(kept)
+    an.kappa = [{k: v for k, v in row.items() if k in keep} for row in an.kappa]
+    an.zeta = [{k: v for k, v in row.items() if k in keep} for row in an.zeta]
 
 
 # ----------------------------------------------------------------------------- faults and composites
@@ -271,7 +337,8 @@ def fault_rows(an: SparseAnalysis, fault):
 
 def composite(an: SparseAnalysis, faults):
     """
-    Section 4: (F, eta, M) of an ordered fault set, as sparse dicts.
+    Section 4: (F, eta, M) of a fault set from the ordered product, as sparse dicts. The result
+    equals eta_g = lam sigma_g T_g and M_g = eta_g T_g / 2 with T = sum_i tau_i.
 
         E_ig  = lam sigma_g tau_ig
         eta_g = sum_i E_ig
@@ -311,15 +378,54 @@ def row_reduce(rows: list, d: int) -> list:
     return [basis[p] for p in sorted(basis)]
 
 
-def law(an: SparseAnalysis, faults):
-    """
-    Section 6: the law of a composite as (offset, basis of the coin space), in canonical form.
+def totals(an: SparseAnalysis, faults):
+    """(F, T) of a fault set: the sums of the rows f_i and tau_i. The order of the faults does not enter."""
+    F, T = {}, {}
+    for fault in faults:
+        f, tau = fault_rows(an, fault)
+        dict_add(F, f, 1, an.d)
+        dict_add(T, tau, 1, an.d)
+    return F, T
 
-        offset  = F + sum_g (M_g + eta_g b_g) img_g
-        coin_k  = sum_g eta_g kappa_gk img_g       for every initialization event k
+
+def law_from_totals(an: SparseAnalysis, F: dict, T: dict):
+    """
+    Section 6: the law of a fault set from its totals, as (offset, basis of the coin space) in
+    canonical form.
+
+        offset  = F + lam sum_g sigma_g T_g (T_g / 2 + b_g) img_g
+        coin_k  = sum_g sigma_g T_g kappa_gk img_g       for every gauge column k
 
     The basis is the reduced row echelon form of the coin rows and the offset is reduced modulo
     it, so two equal laws give equal results. The sums run over the rotated axes only.
+    """
+    d = an.d
+    L, inv2 = lam(d), (d + 1) // 2
+    offset = dict(F)
+    coin = {}
+    for g, t in T.items():
+        sg = an.axis_sign[g]
+        dict_add(offset, an.img[g], L * sg * t * (t * inv2 + an.b[g]) % d, d)
+        for k, kap in an.kappa[g].items():
+            dict_add(coin.setdefault(k, {}), an.img[g], sg * t * kap % d, d)
+    basis = row_reduce([row for row in coin.values() if row], d)
+    for row in basis:
+        piv = min(row)
+        if offset.get(piv):
+            dict_add(offset, row, -offset[piv], d)
+    return offset, basis
+
+
+def law(an: SparseAnalysis, faults):
+    """The law of a fault set: `law_from_totals` at (sum of f, sum of tau)."""
+    return law_from_totals(an, *totals(an, faults))
+
+
+def law_ordered(an: SparseAnalysis, faults):
+    """
+    The same law from the ordered product of section 4 (the proof of the composite formula):
+    offset = F + sum_g (M_g + eta_g b_g) img_g and coin_k = sum_g eta_g kappa_gk img_g with
+    (F, eta, M) of `composite`.
     """
     d = an.d
     F, eta, M = composite(an, faults)
@@ -340,15 +446,16 @@ def law(an: SparseAnalysis, faults):
 
 def sample_shift(an: SparseAnalysis, faults, u) -> dict:
     """
-    One sample of the outcome shifts, given a gauge value u(k) in Z_d for each initialization
-    event: F + sum_g (M_g + eta_g (b_g + kappa_g . u)) img_g. With u uniform this samples the law.
+    One sample of the outcome shifts, given a gauge value u(k) in Z_d for each gauge column:
+    F + lam sum_g sigma_g T_g (T_g / 2 + b_g + kappa_g . u) img_g. With u uniform this samples the law.
     """
     d = an.d
-    F, eta, M = composite(an, faults)
+    L, inv2 = lam(d), (d + 1) // 2
+    F, T = totals(an, faults)
     out = dict(F)
-    for g in set(eta) | set(M):
+    for g, t in T.items():
         value = (an.b[g] + sum(kap * u(k) for k, kap in an.kappa[g].items())) % d
-        dict_add(out, an.img[g], (M.get(g, 0) + eta.get(g, 0) * value) % d, d)
+        dict_add(out, an.img[g], L * an.axis_sign[g] * t * (t * inv2 + value) % d, d)
     return out
 
 
@@ -398,28 +505,14 @@ def accepted(an: SparseAnalysis):
 
 def single_fault_law(an: SparseAnalysis, pos: int, q: int, a: int, b: int):
     """
-    Section 6.2: the closed form of the law of the single fault X^a Z^b at (pos, q), written out
-    from the unit rows without `composite`:
-
-        tau_g  = a tau_Xg + b tau_Zg
-        offset = a f_X + b f_Z + lam sum_g sigma_g tau_g (tau_g / 2 + b_g) img_g
-        coin_k = sum_g sigma_g tau_g kappa_gk img_g
+    Section 6.2: the law of the single fault X^a Z^b at (pos, q), written out from the unit rows:
+    f = a f_X + b f_Z and tau = a tau_X + b tau_Z inserted in the closed form.
     """
     d = an.d
-    L, inv2 = lam(d), (d + 1) // 2
     (fx, tx), (fz, tz) = unit_rows(an, pos, q)
-    offset, coin = {}, {}
-    dict_add(offset, fx, a, d)
-    dict_add(offset, fz, b, d)
-    for g in set(tx) | set(tz):
-        tau = (a * tx.get(g, 0) + b * tz.get(g, 0)) % d
-        sg = an.axis_sign[g]
-        dict_add(offset, an.img[g], L * sg * tau * (tau * inv2 + an.b[g]) % d, d)
-        for k, kap in an.kappa[g].items():
-            dict_add(coin.setdefault(k, {}), an.img[g], sg * tau * kap % d, d)
-    basis = row_reduce([row for row in coin.values() if row], d)
-    for row in basis:
-        piv = min(row)
-        if offset.get(piv):
-            dict_add(offset, row, -offset[piv], d)
-    return offset, basis
+    f, tau = {}, {}
+    dict_add(f, fx, a, d)
+    dict_add(f, fz, b, d)
+    dict_add(tau, tx, a, d)
+    dict_add(tau, tz, b, d)
+    return law_from_totals(an, f, tau)
