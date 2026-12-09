@@ -165,8 +165,7 @@ from numba import njit
 
 from ._jit import _kernel
 from .circuit import Circuit
-from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
-from .program import Program, _detector_mod
+from .program import Program, _detector_mod, _refuse_non_clifford_gates
 
 # Gate ids, in the order GateData registers the gates.
 _X, _X_INV, _Z, _Z_INV = 1, 2, 3, 4
@@ -2336,6 +2335,8 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     when that does not change what it returns or raises, since it would
     otherwise draw a noise sample for each of them.
     """
+    # Before any other work: T and T_INV are not Clifford gates (see sdim.magic).
+    _refuse_non_clifford_gates([circuit], "sdim.dem")
     if backward is None:
         backward = _BACKWARD
     # A NumPy integer dimension would overflow in the coefficient arithmetic below.
@@ -2373,9 +2374,6 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
                 plain = _plain_noise_gate(instr)
                 checked, checked_gate = instr.params, g
         else:
-            if g in NON_CLIFFORD_GATE_IDS:
-                index = next(i for i, op in enumerate(circuit.operations) if op is instr)
-                raise _non_clifford_gate_error(instr.name, "sdim.dem", index)
             keep(instr)
 
     # _build_ir also samples one shot of noise; keep the caller's global RNG state untouched.
