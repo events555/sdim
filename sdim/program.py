@@ -41,8 +41,8 @@ GATE_FUNCTIONS: dict[int, Callable] = {
     14: apply_measure, # Measure gate in computational basis
     15: apply_measure_x, # Measure gate in X basis
     16: apply_reset, # Reset gate
-    17: apply_single_qudit_noise, # Single qudit Pauli noise gate, skipped in the noiseless reference tableau shot of the frame sampler
-    18: apply_two_qudit_noise, # 2 qudit Pauli noise gate, uniform non-identity with probability 'prob', or an explicit 'prob_dist' over the d**4 Paulis; skipped in the noiseless reference shot
+    17: apply_single_qudit_noise, # Single qudit Pauli noise gate ('d', 'f', 'p' or a 'pauli_probs' table), skipped in the noiseless reference tableau shot of the frame sampler
+    18: apply_two_qudit_noise, # 2 qudit Pauli noise gate, uniform non-identity with probability 'prob', an explicit 'prob_dist' over the d**4 Paulis, or a 'pauli_probs' table; skipped in the noiseless reference shot
     19: apply_I, # Generic detectors
     20: apply_I, # Logical operator detectors
     21: apply_I, # TICK, do nothing.
@@ -728,9 +728,9 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
     table_exponents), with -1 and 0 for the gates that have no table.
 
     Raises:
-        ValueError: If a gate of kind 5 that can fire has no table, a table reaches outside
-            table_cdf, table_exponents is not of shape (len(table_cdf), 4), or an exponent is
-            outside 0 .. d - 1.
+        ValueError: If a gate of kind 5 has mode 3 (a prob_dist draw), a gate of kind 5 that can
+            fire has no table, a table reaches outside table_cdf, table_exponents is not of shape
+            (len(table_cdf), 4), or an exponent is outside 0 .. d - 1.
     """
     num = kinds.shape[0]
     fields = (noise_model.table_offset, noise_model.table_size, noise_model.table_cdf,
@@ -752,7 +752,12 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
                              f"not ({table_cdf.shape[0]}, 4).")
         if table_exponents.size and (table_exponents.min() < 0 or table_exponents.max() >= d):
             raise ValueError(f"The noise model's table_exponents must be in 0 .. {d - 1}.")
-    used = (kinds == _NOISE_PAULI_TABLE) & (modes != _NOISE_NEVER)
+    tables = kinds == _NOISE_PAULI_TABLE
+    if (tables & (modes == _NOISE_PER_SHOT)).any():
+        k = int(np.argmax(tables & (modes == _NOISE_PER_SHOT)))
+        raise ValueError(f"Noise gate {k} has a pauli_probs table and mode {_NOISE_PER_SHOT}, which is for "
+                         "prob_dist. A table gate never fires, fires on every shot, or fires by geometric skipping.")
+    used = tables & (modes != _NOISE_NEVER)
     if used.any():
         start = table_offset[used]
         size = table_size[used]

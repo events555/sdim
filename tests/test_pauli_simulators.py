@@ -434,6 +434,7 @@ def test_noise_model_tables_are_checked_before_the_kernel():
         (dict(table_exponents=np.array([[3, 0, 0, 0]])), "table_exponents must be in 0 .. 2"),
         (dict(table_exponents=np.zeros((2, 4), dtype=np.int64)), "has shape"),
         (dict(table_size=np.array([1, 1])), "one entry per noise gate"),
+        (dict(mode=np.array([3])), "which is for prob_dist"),
     ]
     for change, message in bad:
         fields = dict(model.__dict__, **change)
