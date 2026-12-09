@@ -184,3 +184,11 @@ def test_blocks_give_the_same_predictions_as_one_batch(monkeypatch):
     whole = former_decode_shots(compiled, det)
     monkeypatch.setattr(keppens, "_BLOCK_ENTRIES", 7 * len(compiled.edge_a))   # blocks of 7 shots
     np.testing.assert_array_equal(compiled.decode_shots(det), whole)
+
+
+def test_detections_of_the_wrong_shape_are_refused():
+    compiled, dem = compiled_for(d=3)
+    nd = dem.num_detectors
+    for shape in [(5, nd - 1), (5, nd + 1), (5,)]:
+        with pytest.raises(ValueError, match=f"shape \\(shots, {nd}\\)"):
+            compiled.decode_shots(np.zeros(shape, dtype=np.int64))

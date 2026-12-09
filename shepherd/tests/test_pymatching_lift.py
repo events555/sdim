@@ -342,3 +342,16 @@ def test_a_coefficient_without_an_inverse_raises_value_error():
         edge_obs=np.array([[1]]), edge_weight=np.array([1.0]))
     with pytest.raises(ValueError, match="no inverse mod 4"):
         compiled.decode_shots(np.array([[2]]))
+
+
+@pytest.mark.parametrize("shape", [(5, 3), (5, 5), (5,), (5, 4, 1)])
+def test_detections_of_the_wrong_shape_are_refused(shape):
+    # The kernels index without bounds checks, so a narrow array must never reach them.
+    compiled = CompiledMatchingDecoder(
+        dimension=3, num_detectors=4, num_observables=1,
+        edge_u=np.array([0, 1, 2]), edge_cu=np.array([1, 1, 1]), edge_v=np.array([1, 2, 3]),
+        edge_cv=np.array([2, 2, 2]), edge_obs=np.array([[1], [0], [0]]),
+        edge_weight=np.array([1.0, 1.0, 1.0]))
+    with pytest.raises(ValueError, match=r"shape \(shots, 4\)"):
+        compiled.decode_shots(np.ones(shape, dtype=np.int64))
+    assert compiled.decode_shots(np.ones((5, 4), dtype=np.int64)).shape == (5, 1)
