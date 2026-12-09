@@ -188,10 +188,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Add `Circuit.add_gates`, the bulk form of `add_gate` for many gates of one kind. It appends the same operations and raises the same errors, checks the gate and its parameters once per call, and costs about 0.3 microseconds per gate
 - shepherd: add `shepherd.gf_q_sparse` (sparse matrices over F_q, pivot columns, kernel bases, a commutation test) and `gf_q.matmul`, an exact matrix product for every q below 2**31
-- shepherd: add `CSSCode.H_X_sparse` and `CSSCode.H_Z_sparse`. `CSSCode` also accepts its check matrices in sparse form
+- shepherd: add `CSSCode.H_X_sparse`, `CSSCode.H_Z_sparse` and `CSSCode.logical_z_matrix`, which gives L_Z without the cost of L_X. `CSSCode` also accepts its check matrices in sparse form
 
 ### Changed
-- shepherd: `CSSCode` computes its commutation test, `k` and `logical_matrices` by sparse elimination. The matrices are the same, entry for entry. `H_X` and `H_Z` are now properties that build the dense array on first use
+- shepherd: `CSSCode` computes its commutation test, `k` and `logical_matrices` by sparse elimination. The matrices are the same, entry for entry. `H_X` and `H_Z` are now properties that build the dense array on first use and return it read-only, because the code computes from the sparse form: an in-place edit raises instead of being ignored
 - shepherd: `hgp` builds the hypergraph product in sparse form, and `LogicalErrorRate.build` and `NoiseModel.apply` add their gates through `Circuit.add_gates`. The circuits are the same, operation for operation. The distance 51 surface code memory circuit with circuit-level noise (2.2 million operations) builds in 3 s where it took over 270 s, and the time is linear in the number of operations
 
 ### Fixed

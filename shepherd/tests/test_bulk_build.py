@@ -134,9 +134,10 @@ def _param(value):
 
 
 def _ops(circuit):
+    """Every field of every instruction, with the parameters in their order and with their types."""
     return [(op.gate_name, op.name, op.gate_id, op.qudit_index, type(op.qudit_index),
              op.target_index, type(op.target_index),
-             sorted((k, _param(v)) for k, v in op.params.items())) for op in circuit.operations]
+             [(k, type(v), _param(v)) for k, v in op.params.items()]) for op in circuit.operations]
 
 
 def _assert_same(got: Circuit, expected: Circuit):
@@ -258,6 +259,96 @@ def test_apply_on_a_mixed_circuit(q):
     flat.operations = [op for op in c.operations if op.name != "TICK"]
     model = NoiseModel(q, gates=gates, idle=IdleNoise({"default": Channel("dep", 0.001)}))
     _assert_same(model.apply(flat), _reference_apply(model, flat))
+
+
+def _variants_circuit(q, repeats):
+    """Parameters that are equal under == but not identical, each many times, so they get grouped."""
+    variants = [("N1", {"prob": 0.1}), ("N1", {"noise_channel": "d", "prob": 0.1}),
+                ("N1", {"prob": np.float64(0.1)}), ("N1", {"prob": 1}), ("N1", {"prob": 1.0}),
+                ("N1", {"prob": True}), ("N1", {"prob": 0}), ("N1", {"prob": 0.0}),
+                ("N1", {"prob": -0.0}), ("N1", {"prob": np.float64(-0.0)}),
+                ("N1", {"prob": np.float64(0.0)}), ("N1", {"prob": np.float32(0.5)}), ("N1", {"prob": 0.5}),
+                ("MUL", {"a": 1}), ("MUL", {"scalar": 1}), ("MUL", {"a": "1"}), ("MUL", {"a": 1.0}),
+                ("MUL", {"a": np.int64(1)}), ("H", {}), ("H", {"label": (1, 2)}),
+                ("H", {"label": (1.0, 2)}), ("H", {"label": None}), ("H", {"label": float("nan")})]
+    c = Circuit(4, q)
+    for r in range(repeats):
+        for i, (name, params) in enumerate(variants):
+            c.add_gate(name, (i + r) % 4, **params)
+    return c
+
+
+@pytest.mark.parametrize("q", (3, 5) + LARGE)
+def test_apply_keeps_value_types_and_key_order(q):
+    c = _variants_circuit(q, 30)
+    assert [list(op.params.items()) for op in c.operations[:3]] == [
+        [("prob", 0.1), ("noise_channel", "d")], [("noise_channel", "d"), ("prob", 0.1)],
+        [("prob", 0.1), ("noise_channel", "d")]]
+    for model in (NoiseModel(q), NoiseModel.code_capacity(q, 0.0),
+                  NoiseModel(q, gates={"H": GateNoise(Channel("dep", 0.01), "after"),
+                                       "MUL": GateNoise(Channel("flip", 0.02), "before")})):
+        got, expected = model.apply(c), _reference_apply(model, c)
+        _assert_same(got, expected)
+        # The grouped route was taken: instructions share their params dicts.
+        assert len({id(op.params) for op in got.operations}) < len(got.operations) / 3
+        # -0.0 and nan are kept as they are.
+        zeros = lambda circuit: [(type(op.params["prob"]), str(op.params["prob"]))
+                                 for op in circuit.operations
+                                 if isinstance(op.params.get("prob"), (float, np.floating))
+                                 and op.params["prob"] == 0]
+        assert zeros(got) == zeros(expected)
+        assert {(float, "-0.0"), (float, "0.0"), (np.float64, "-0.0"), (np.float64, "0.0")} <= set(zeros(got))
+    # The reviewer's three instructions, which take the gate by gate route.
+    small = Circuit(3, q)
+    small.add_gate("N1", 0, prob=0.1)
+    small.add_gate("N1", 1, noise_channel="d", prob=0.1)
+    small.add_gate("N1", 2, prob=np.float64(0.1))
+    _assert_same(NoiseModel.code_capacity(q, 0.0).apply(small),
+                 _reference_apply(NoiseModel.code_capacity(q, 0.0), small))
+
+
+@pytest.mark.parametrize("q", (3, 2147483629))
+def test_apply_with_all_different_params_costs_what_the_per_gate_path_costs(q):
+    """Grouping once compared every new params dict with all earlier ones: 50 times slower here."""
+    n = 4000
+    p = np.random.default_rng(0).uniform(1e-4, 1e-2, n)
+    c = Circuit(n, q)
+    for _ in range(3):
+        for i in range(n):
+            c.add_gate("N1", i, prob=float(p[i]))
+        c.add_gate("TICK")
+    for i in range(n):                                 # the same again with gates that get noise
+        c.add_gate("H", i, label=i)
+    model = NoiseModel.circuit_level(q, 0.003, two_qudit="N2")
+    model.gates["H"] = GateNoise(Channel("dep", 0.01), "after")
+
+    def best(f):
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            result = f()
+            times.append(time.perf_counter() - start)
+        return min(times), result
+
+    reference_time, expected = best(lambda: _reference_apply(model, c))
+    apply_time, got = best(lambda: model.apply(c))
+    _assert_same(got, expected)
+    assert apply_time < 2.5 * reference_time + 0.05
+
+
+def test_build_needs_only_the_z_logicals():
+    q = 5
+    for code in _codes(q):
+        lz = code.logical_z_matrix()
+        assert code._logicals is None                  # L_X was not computed
+        assert lz is code.logical_z_matrix()
+        LogicalErrorRate(q, rounds=1).build(code)
+        assert code._logicals is None
+        lx, lz_again = code.logical_matrices()
+        assert lz_again is lz and lz.dtype == np.int64 and lz.shape == (code.k, code.n)
+    # A code asked for both first gives the same L_Z afterwards.
+    code = surface_code(4, q)
+    assert code.logical_matrices()[1] is code.logical_z_matrix()
 
 
 def test_apply_keeps_a_shared_prob_dist():

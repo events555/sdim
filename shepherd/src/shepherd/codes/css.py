@@ -53,10 +53,10 @@ class CSSCode(QECC, name="css"):
         q = dimension
         self._dense: dict[str, np.ndarray] = {}
         self._pivots: dict[str, list[int]] = {}
+        for name, h in (("H_X", H_X), ("H_Z", H_Z)):
+            if isinstance(h, SparseMatrix) and h.q != q:
+                raise ValueError(f"{name} is over F_{h.q} but the code has q = {q}")
         if isinstance(H_X, SparseMatrix) and isinstance(H_Z, SparseMatrix):
-            for name, h in (("H_X", H_X), ("H_Z", H_Z)):
-                if h.q != q:
-                    raise ValueError(f"{name} is over F_{h.q} but the code has q = {q}")
             sx, sz = H_X, H_Z
         else:
             hx = (H_X.to_dense() if isinstance(H_X, SparseMatrix)
@@ -66,6 +66,8 @@ class CSSCode(QECC, name="css"):
             n = hx.shape[1] if hx.ndim == 2 and hx.size else hz.shape[1]
             dx = (hx.reshape(-1, n) if hx.size else np.zeros((0, n), dtype=np.int64)) % q
             dz = (hz.reshape(-1, n) if hz.size else np.zeros((0, n), dtype=np.int64)) % q
+            dx.flags.writeable = False
+            dz.flags.writeable = False
             self._dense = {"X": dx, "Z": dz}
             sx, sz = SparseMatrix.from_dense(dx, q), SparseMatrix.from_dense(dz, q)
         if sx.shape[1] != sz.shape[1]:
@@ -78,28 +80,35 @@ class CSSCode(QECC, name="css"):
         self.label = label
         self.family = family
         self._logicals: tuple[np.ndarray, np.ndarray] | None = None
+        self._logical_z: np.ndarray | None = None
 
     # -- check matrices -------------------------------------------------------------------------
 
     def _dense_checks(self, which: str) -> np.ndarray:
         if which not in self._dense:
             sparse = self.H_X_sparse if which == "X" else self.H_Z_sparse
-            self._dense[which] = sparse.to_dense()
+            dense = sparse.to_dense()
+            dense.flags.writeable = False
+            self._dense[which] = dense
         return self._dense[which]
 
     @property
     def H_X(self) -> np.ndarray:
         """
-        The X checks as a dense int64 array with entries in [0, q), one row per check.
+        The X checks as a dense, read-only int64 array with entries in [0, q), one row per check.
 
         The array has checks * n entries and is built on first use. Code that only needs the
         non-zero entries should read `H_X_sparse`.
+
+        The array is read-only. The code computes from the sparse form, so an edit of the dense
+        array would not reach `k` or the logical operators. To change the checks, copy the array
+        and build a new CSSCode.
         """
         return self._dense_checks("X")
 
     @property
     def H_Z(self) -> np.ndarray:
-        """The Z checks as a dense int64 array with entries in [0, q). See `H_X`."""
+        """The Z checks as a dense, read-only int64 array with entries in [0, q). See `H_X`."""
         return self._dense_checks("Z")
 
     def _pivot_columns(self, which: str) -> list[int]:
@@ -126,6 +135,22 @@ class CSSCode(QECC, name="css"):
 
     # -- logical operators ----------------------------------------------------------------------
 
+    def logical_z_matrix(self) -> np.ndarray:
+        """
+        L_Z alone: the second matrix of `logical_matrices`, without computing L_X.
+
+        A Z-basis memory circuit needs only the Z logicals. The change of basis on the X side
+        costs k**2 * n operations on dense arrays, which is the larger part for a code whose k
+        grows with n.
+
+        Returns:
+            An int64 array of shape (k, n) with entries in [0, q), equal to
+            `logical_matrices()[1]`. It is computed once.
+        """
+        if self._logical_z is None:
+            self._logical_z = kernel_rref(self.H_X_sparse, self._pivot_columns("Z"))
+        return self._logical_z
+
     def logical_matrices(self) -> tuple[np.ndarray, np.ndarray]:
         """
         The logical operators, by sparse elimination on the checks.
@@ -148,7 +173,7 @@ class CSSCode(QECC, name="css"):
         """
         if self._logicals is None:
             q = self.dimension
-            lz = kernel_rref(self.H_X_sparse, self._pivot_columns("Z"))
+            lz = self.logical_z_matrix()
             lx0 = kernel_rref(self.H_Z_sparse, self._pivot_columns("X"))
             if lz.shape[0] != lx0.shape[0]:
                 raise AssertionError(f"found {lx0.shape[0]} X-logicals but {lz.shape[0]} Z-logicals")

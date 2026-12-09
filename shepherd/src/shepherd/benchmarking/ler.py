@@ -132,6 +132,11 @@ class LogicalErrorRate(Experiment, name="ler"):
         The checks are read in sparse form and the gates of a round are added in bulk, so the time
         and memory are linear in the number of operations of the circuit.
 
+        The cyclic garbage collector is switched off while the circuit is built, because the
+        build allocates millions of objects and no reference cycle. The switch is process-wide.
+        On return the collector is enabled again if it was enabled at the call, so a
+        `gc.disable()` issued by another thread during the call is undone.
+
         Args:
             code: The CSS code, over the dimension of this experiment.
 
@@ -152,7 +157,7 @@ class LogicalErrorRate(Experiment, name="ler"):
         """The body of `build`, which has checked the code."""
         q, n = code.dimension, code.n
         hz = code.H_Z_sparse
-        _, lz = code.logical_matrices()
+        lz = code.logical_z_matrix()         # L_X is not needed here
         m = hz.shape[0]
         rounds = self.rounds_for(code)
         data = list(range(n))
