@@ -963,7 +963,7 @@ def test_stratified_estimate_agrees_with_direct_sampling(with_always):
     full = stratified_logical_error_rate(dem, decode, 14, 60_000, seed=2)
     assert isinstance(full, FaultCountEstimate)
     assert full.tail == 0.0 and full.below == 0.0 and full.unsampled == 0.0 and full.kmin == 0
-    assert full.upper_bound == full.estimate
+    assert full.upper_bound == full.estimate + full.zero_failure_bound
     z = (full.estimate - direct) / math.hypot(full.standard_error, direct_error)
     assert abs(z) < 4, (full.estimate, direct, z)
     dist, _, _ = dem.fault_count_distribution(14)
@@ -981,7 +981,7 @@ def test_stratified_estimate_agrees_with_direct_sampling(with_always):
     assert cut.tail == pytest.approx(float(dist[4:].sum()), rel=1e-9)
     assert cut.estimate - 4 * math.hypot(cut.standard_error, direct_error) < direct
     assert direct < cut.upper_bound + 4 * math.hypot(cut.standard_error, direct_error)
-    assert cut.upper_bound == cut.estimate + cut.tail
+    assert cut.upper_bound == cut.estimate + cut.tail + cut.zero_failure_bound
     assert 0 < cut.tail < 0.05
     # A window that starts above 0: the strata below it are a second bound.
     window = stratified_logical_error_rate(dem.compile_sampler(seed=4), decode, 4, 50_000, kmin=1)
@@ -989,7 +989,7 @@ def test_stratified_estimate_agrees_with_direct_sampling(with_always):
     assert np.array_equal(window.probabilities, dist[1:5])
     assert window.below == pytest.approx(float(dist[0]), rel=1e-12)
     assert window.tail == pytest.approx(float(dist[5:].sum()), rel=1e-9)
-    assert window.upper_bound == window.estimate + window.tail + window.below
+    assert window.upper_bound == window.estimate + window.tail + window.below + window.zero_failure_bound
     slack = 4 * math.hypot(window.standard_error, direct_error)
     assert window.estimate - slack < direct < window.upper_bound + slack
 
@@ -1019,7 +1019,23 @@ def test_stratified_estimate_bookkeeping():
     skipped = stratified_logical_error_rate(dem, decode, 3, [5, 0, 400, 400], seed=0)
     assert skipped.shots.tolist() == [1, 0, 400, 400] and skipped.rates[1] == 0.0
     assert skipped.unsampled == skipped.probabilities[1]
-    assert skipped.upper_bound == skipped.estimate + skipped.tail + skipped.unsampled
+    assert skipped.upper_bound == (skipped.estimate + skipped.tail + skipped.unsampled
+                                   + skipped.zero_failure_bound)
+    # Strata without a failure add the rule-of-three bound P(K = k) * 3 / shots. The exact K = 0 stratum adds none.
+    quiet = DetectorErrorModel(3, 6, 1, [ErrorMechanism(0.1, [{i: 1}], "") for i in range(6)])
+    never = stratified_logical_error_rate(quiet, lambda x: x[:, :1] * 0, 3, [7, 2, 40, 1000], seed=1)
+    assert never.failures.tolist() == [0, 0, 0, 0] and never.shots.tolist() == [1, 2, 40, 1000]
+    assert never.estimate == 0.0 and never.standard_error == 0.0
+    want = never.probabilities[1] * 1.0 + never.probabilities[2] * 3 / 40 + never.probabilities[3] * 3 / 1000
+    assert never.zero_failure_bound == pytest.approx(want, rel=1e-12)
+    assert never.upper_bound == pytest.approx(want + never.tail, rel=1e-12)
+    always_wrong = stratified_logical_error_rate(quiet, lambda x: x[:, :1] * 0 + 1, 3, 50, seed=1)
+    assert always_wrong.zero_failure_bound == 0.0 and always_wrong.estimate == pytest.approx(1 - always_wrong.tail)
+    # With a pi = 1 mechanism the K = 0 stratum is sampled like the others, so it counts.
+    quiet.mechanisms.append(ErrorMechanism(1.0, [{0: 1}], ""))
+    sampled = stratified_logical_error_rate(quiet, lambda x: x[:, :1] * 0, 1, 50, seed=1)
+    assert sampled.shots.tolist() == [50, 50]
+    assert sampled.zero_failure_bound == pytest.approx(sampled.probabilities.sum() * 3 / 50, rel=1e-12)
     # Batches that are multiples of 256 draw the same shots as one batch.
     one = stratified_logical_error_rate(dem, decode, 4, 3000, seed=8)
     decode.calls.clear()
