@@ -2993,6 +2993,8 @@ class Program:
                     seen_measurements += 1
 
                 if instruction.gate_id == 17:
+                    if instruction.params.get('pauli_probs') is not None:
+                        raise ValueError("N1 with pauli_probs is not supported by Program.simulate yet.")
                     # Always add a noise sample, but only actually sample non-identity with some probability.
                     channel = instruction.params.get('noise_channel', instruction.params.get('channel', 'd'))
                     if channel not in ('d', 'f', 'p'):
@@ -3066,6 +3068,8 @@ class Program:
 
 
                 if instruction.gate_id == 18:
+                    if instruction.params.get('pauli_probs') is not None:
+                        raise ValueError("N2 with pauli_probs is not supported by Program.simulate yet.")
                     distribution = instruction.params.get('prob_dist', None)
 
                     if lazy_noise:
