@@ -46,6 +46,7 @@ Measured qudit (3) as (1) and was deterministic
 - **dem**: Compact detector error models (DEMs) for noisy qudit circuits.
 - **fault_count**: Sampling a DEM by the number of mechanisms that fire, and the stratified logical error rate.
 - **dem_legacy**: The original DEM, which lists every Pauli error explicitly. Small dimensions only.
+- **pauli_channel**: The Pauli keys of the per-Pauli noise channels of N1 and N2 (`pauli_probs`): `parse_pauli_key`, `format_pauli_key` and `canonical_pauli_probs`.
 
 ## Classes
 
