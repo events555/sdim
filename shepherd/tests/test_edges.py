@@ -1,0 +1,326 @@
+"""
+Tests for the `edges` setting of the "union_find" and "pymatching" decoders.
+
+"lines" builds edges from `dem.to_lines()`, "generators" from `dem.to_generator_lines()`, and
+"auto" picks "lines" below a cap on the number of lines. The checks:
+  * "auto" below the cap is "lines", array for array and prediction for prediction,
+  * the number of lines is counted without expanding anything and agrees with an enumeration,
+  * with "generators" both decoders still correct every single edge fault exactly, and their
+    logical error rate on a surface code stays close to the one with "lines" at q = 3, 5, 7, 17,
+  * at q = 65537, 1000003 and 2147483629 the decoders compile in seconds, their size is the same
+    at all three, and "pymatching" decodes in seconds,
+  * the resolved choice is written on the compiled decoder and into every results row.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import pickle
+import time
+
+import numpy as np
+import pytest
+
+pytest.importorskip("sdim.dem")
+from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
+
+from shepherd.benchmarking.ler import LogicalErrorRate  # noqa: E402
+from shepherd.codes.css import surface_code  # noqa: E402
+from shepherd.collect import collect  # noqa: E402
+from shepherd.decoder import Decoder  # noqa: E402
+from shepherd.decoders import edges as edges_module  # noqa: E402
+from shepherd.decoders.edges import count_lines, edge_model, resolve_edges  # noqa: E402
+from shepherd.decoders.union_find import QuditUnionFindDecoder  # noqa: E402
+from shepherd.noise_model import NoiseModel  # noqa: E402
+from shepherd.stats import TaskStats, read_stats_file  # noqa: E402
+from shepherd.task import Task  # noqa: E402
+
+try:
+    from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder
+except ImportError:
+    MatchingDecoder = None
+
+needs_pymatching = pytest.mark.skipif(MatchingDecoder is None, reason="PyMatching is not installed")
+
+LARGE = (65537, 1000003, 2147483629)
+_circuits: dict = {}
+_dems: dict = {}
+
+
+def _circuit(q, L=3, p=0.003):
+    key = (q, L, p)
+    if key not in _circuits:
+        clean = LogicalErrorRate(q, rounds="d").build(surface_code(L, q))
+        _circuits[key] = NoiseModel.circuit_level(q, p, two_qudit="N2").apply(clean)
+    return _circuits[key]
+
+
+def _dem(q, L=3, p=0.003):
+    key = (q, L, p)
+    if key not in _dems:
+        _dems[key] = DetectorErrorModel.from_circuit(_circuit(q, L, p))
+    return _dems[key]
+
+
+def _decoder(name, **settings):
+    if name == "pymatching" and MatchingDecoder is None:
+        pytest.skip("PyMatching is not installed")
+    return Decoder.create(name, **settings)
+
+
+def _arrays(compiled):
+    """Everything a compiled decoder was built with, as comparable values."""
+    state = compiled.__getstate__()
+    return {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in state.items()}
+
+
+def _error_rate(compiled, dem, shots, seed):
+    det, obs = dem.compile_sampler(seed=seed).sample(shots)
+    pred = np.asarray(compiled.decode_shots(det))
+    return float(((pred - obs) % dem.dimension != 0).any(axis=1).mean())
+
+
+# ------------------------------------------------------------------ setting
+@pytest.mark.parametrize("name", ["union_find", "pymatching"])
+def test_edges_setting_is_validated(name):
+    cls = type(_decoder(name))
+    for bad in ("line", "", None, 3, "AUTO"):
+        with pytest.raises(ValueError, match="edges must be one of"):
+            cls(edges=bad)
+    assert cls().edges == "auto" and cls().params["edges"] == "auto"
+    for mode in ("auto", "lines", "generators"):
+        assert cls(edges=mode).params["edges"] == mode
+    # The setting is part of the fingerprint, so each choice has its own cache entries.
+    assert len({cls(edges=m).fingerprint() for m in ("auto", "lines", "generators")}) == 3
+
+
+def test_count_lines_matches_enumeration():
+    for q in (2, 3, 5, 7):
+        mechs = [ErrorMechanism(0.01, [{j: 1} for j in range(k)]) for k in (1, 2, 3, 4, 2, 1, 0)]
+        dem = DetectorErrorModel(q, 4, 0, mechs)
+        expected = 0
+        for m in mechs:
+            points = set()
+            for a in itertools.product(range(q), repeat=m.rank):
+                if any(a):
+                    lead = next(x for x in a if x)
+                    inv = pow(lead, -1, q)
+                    points.add(tuple(x * inv % q for x in a))
+            expected += len(points)
+        assert count_lines(dem) == expected
+        assert len(dem.to_lines().mechanisms) <= expected
+    dem = _dem(3)
+    assert count_lines(dem) == sum((3 ** m.rank - 1) // 2 for m in dem.mechanisms)
+
+
+def test_count_lines_does_not_expand_at_large_q():
+    q = 2147483629
+    mechs = [ErrorMechanism(0.01, [{j: 1} for j in range(4)]) for _ in range(1000)]
+    dem = DetectorErrorModel(q, 4, 0, mechs)
+    start = time.perf_counter()
+    total = count_lines(dem)
+    assert time.perf_counter() - start < 0.5
+    assert total == 1000 * (q ** 3 + q ** 2 + q + 1)          # exact, in Python ints
+    assert count_lines(dem, stop_above=10) == q ** 3 + q ** 2 + q + 1
+    assert resolve_edges("auto", dem) == "generators"
+    assert resolve_edges("lines", dem) == "lines"
+    with pytest.raises(ValueError, match="edges must be one of"):
+        resolve_edges("both", dem)
+    with pytest.raises(ValueError, match="edges must resolve"):
+        edge_model(dem, "auto")
+
+
+def test_auto_switches_at_the_cap(monkeypatch):
+    dem = _dem(3)
+    n = count_lines(dem)
+    assert resolve_edges("auto", dem) == "lines"
+    assert resolve_edges("auto", dem, max_lines=n) == "lines"
+    assert resolve_edges("auto", dem, max_lines=n - 1) == "generators"
+    monkeypatch.setattr(edges_module, "AUTO_MAX_LINES", n - 1)
+    assert resolve_edges("auto", dem) == "generators"
+    decoder = QuditUnionFindDecoder()
+    assert decoder.resolved_params(dem) == {"edges": "generators"}
+    assert decoder.compile_decoder_for_dem(dem).edges == "generators"
+
+
+# ------------------------------------------------- "auto" below the cap
+@pytest.mark.parametrize("name", ["union_find", "pymatching"])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_auto_is_lines_below_the_cap(name, q):
+    dem = _dem(q)
+    auto = _decoder(name).compile_decoder_for_dem(dem)
+    lines = _decoder(name, edges="lines").compile_decoder_for_dem(dem)
+    assert auto.edges == lines.edges == "lines"
+    assert _arrays(auto) == _arrays(lines)
+    det, _ = dem.compile_sampler(seed=11).sample(300)
+    assert np.array_equal(auto.decode_shots(det), lines.decode_shots(det))
+    generators = _decoder(name, edges="generators").compile_decoder_for_dem(dem)
+    assert generators.edges == "generators"
+    assert _arrays(generators) != _arrays(lines)
+    restored = pickle.loads(pickle.dumps(generators))
+    assert restored.edges == "generators"
+    assert np.array_equal(restored.decode_shots(det), generators.decode_shots(det))
+
+
+# ------------------------------------------------- "generators", small q
+@pytest.mark.parametrize("q", [3, 5, 7])
+def test_union_find_generator_edges_are_the_basis(q):
+    dem = _dem(q)
+    nd = dem.num_detectors
+    compiled = QuditUnionFindDecoder(edges="generators").compile_decoder_for_dem(dem)
+    keys = set()
+    for m in dem.to_generator_lines().mechanisms:
+        dets = sorted((t, v) for t, v in m.generators[0].items() if t < nd)
+        if dets:
+            inv = pow(dets[0][1], -1, q)
+            keys.add(tuple((t, v * inv % q) for t, v in dets))
+    built = {tuple(zip(d, c)) for d, c in zip(compiled.edge_dets, compiled.edge_coefs)}
+    assert built == keys
+    lines = QuditUnionFindDecoder(edges="lines").compile_decoder_for_dem(dem)
+    assert compiled.num_edges < lines.num_edges
+    # Every edge alone is decoded to a correction that reproduces its syndrome.
+    rng = np.random.default_rng(q)
+    for e in rng.choice(compiled.num_edges, 60, replace=False).tolist():
+        a = int(rng.integers(1, q))
+        s = np.zeros(nd, dtype=np.int64)
+        for t, c in zip(compiled.edge_dets[e], compiled.edge_coefs[e]):
+            s[t] = a * c % q
+        found, powers, complete = compiled.decode_correction(s)
+        assert complete
+        back = np.zeros(nd, dtype=np.int64)
+        for k, pw in zip(found, powers.tolist()):
+            for t, c in zip(compiled.edge_dets[k], compiled.edge_coefs[k]):
+                back[t] = (back[t] + pw * c) % q
+        assert np.array_equal(back, s)
+
+
+@pytest.mark.parametrize("name", ["union_find", "pymatching"])
+@pytest.mark.parametrize("q", [3, 5, 7, 17])
+def test_generators_logical_error_rate_is_close_to_lines(name, q):
+    dem = _dem(q)
+    shots = 1500 if name == "union_find" else 10000        # union-find is slow at q = 17
+    rates = {}
+    for mode in ("lines", "generators"):
+        compiled = _decoder(name, edges=mode).compile_decoder_for_dem(dem)
+        rates[mode] = _error_rate(compiled, dem, shots, seed=5)
+    undecoded = float((dem.compile_sampler(seed=5).sample(shots)[1] != 0).any(axis=1).mean())
+    assert rates["lines"] < undecoded
+    assert rates["generators"] < undecoded
+    # Generators may lose to lines (fewer edges), but not by much on the same shots.
+    assert rates["generators"] <= 2.0 * rates["lines"] + 0.02
+
+
+# ------------------------------------------------------------------ large q
+@pytest.fixture(scope="module")
+def large_dems():
+    return {q: _dem(q) for q in LARGE}
+
+
+@needs_pymatching
+@pytest.mark.parametrize("q", LARGE)
+def test_pymatching_compiles_and_decodes_at_large_q(q, large_dems):
+    dem = large_dems[q]
+    nd = dem.num_detectors
+    decoder = MatchingDecoder()
+    assert decoder.resolved_params(dem)["edges"] == "generators"
+    start = time.perf_counter()
+    compiled = decoder.compile_decoder_for_dem(dem)
+    compile_seconds = time.perf_counter() - start
+    assert compiled.edges == "generators"
+    assert compile_seconds < 10.0
+    shots = 20000
+    det, obs = dem.compile_sampler(seed=7).sample(shots)
+    start = time.perf_counter()
+    pred = compiled.decode_shots(det)
+    assert time.perf_counter() - start < 20.0
+    # Matching on binarized syndromes gains little at large q (see the decoder's limitations),
+    # with lines as with generators. It must still beat no decoding.
+    rate = float(((pred - obs) % q != 0).any(axis=1).mean())
+    undecoded = float((obs != 0).any(axis=1).mean())
+    assert rate < undecoded
+    # Exact law of one edge: a single edge at any power is decoded to its own observable shift.
+    rng = np.random.default_rng(1)
+    picks = rng.choice(len(compiled.edge_u), min(200, len(compiled.edge_u)), replace=False)
+    powers = rng.integers(1, q, len(picks))
+    syndromes = np.zeros((len(picks), nd), dtype=np.int64)
+    expected = np.zeros((len(picks), dem.num_observables), dtype=np.int64)
+    for row, (k, a) in enumerate(zip(picks.tolist(), powers.tolist())):
+        syndromes[row, compiled.edge_u[k]] = a * int(compiled.edge_cu[k]) % q
+        if compiled.edge_v[k] >= 0:
+            syndromes[row, compiled.edge_v[k]] = a * int(compiled.edge_cv[k]) % q
+        expected[row] = [a * int(c) % q for c in compiled.edge_obs[k]]
+    assert np.array_equal(compiled.decode_shots(syndromes) % q, expected)
+    # Two compilations agree on a fixed seed, and so does a pickled copy.
+    again = MatchingDecoder(edges="generators").compile_decoder_for_dem(dem)
+    assert _arrays(again) == _arrays(compiled)
+    assert np.array_equal(pickle.loads(pickle.dumps(compiled)).decode_shots(det[:200]), pred[:200])
+    if q == 2147483629:
+        # "lines" is refused by to_lines here, which is why "auto" does not pick it.
+        with pytest.raises(ValueError, match="lines for one mechanism"):
+            MatchingDecoder(edges="lines").compile_decoder_for_dem(dem)
+
+
+@pytest.mark.parametrize("q", LARGE)
+def test_union_find_compiles_at_large_q(q, large_dems):
+    dem = large_dems[q]
+    decoder = QuditUnionFindDecoder()
+    start = time.perf_counter()
+    compiled = decoder.compile_decoder_for_dem(dem)
+    assert time.perf_counter() - start < 10.0
+    assert compiled.edges == "generators"
+    assert decoder.resolved_params(dem) == {"edges": "generators"}
+    assert compiled.num_edges <= sum(m.rank for m in dem.mechanisms)
+    assert all(0 < c < q for coefs in compiled.edge_coefs for c in coefs)
+    assert int(compiled.edge_obs.max()) < q
+
+
+def test_compiled_size_does_not_depend_on_q(large_dems):
+    sizes = set()
+    for q in LARGE:
+        compiled = QuditUnionFindDecoder().compile_decoder_for_dem(large_dems[q])
+        sizes.add((compiled.num_edges, sum(map(len, compiled.edge_dets))))
+    assert len(sizes) == 1
+    if MatchingDecoder is not None:
+        counts = {len(MatchingDecoder().compile_decoder_for_dem(large_dems[q]).edge_u) for q in LARGE}
+        assert len(counts) == 1
+
+
+# ------------------------------------------------------------------ results
+def test_collect_records_the_resolved_choice(tmp_path, monkeypatch):
+    circuit = _circuit(3)
+    path = tmp_path / "results.jsonl"
+    task = Task(circuit, "union_find", json_metadata={"q": 3})
+    stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=path)
+    assert stats[0].decoder_settings == {"edges": "lines"}
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert rows and all(r["decoder_settings"] == {"edges": "lines"} for r in rows)
+    assert read_stats_file(path)[task.strong_id()].decoder_settings == {"edges": "lines"}
+    # Above the cap the same task records "generators". Its id is the same: the id holds the
+    # decoder's name and version, not its settings.
+    monkeypatch.setattr(edges_module, "AUTO_MAX_LINES", 10)
+    other = tmp_path / "other.jsonl"
+    stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=other)
+    assert stats[0].decoder_settings == {"edges": "generators"}
+    assert all(json.loads(line)["decoder_settings"] == {"edges": "generators"}
+               for line in other.read_text().splitlines())
+    # A custom decoder object records its own settings.
+    custom = QuditUnionFindDecoder(edges="generators")
+    task2 = Task(circuit, "mine", json_metadata={"q": 3})
+    stats = collect(tasks=[task2], num_workers=0, max_shots=64, custom_decoders={"mine": custom})
+    assert stats[0].decoder_settings == {"edges": "generators"}
+
+
+def test_rows_without_settings_still_read_and_resume(tmp_path):
+    circuit = _circuit(3)
+    task = Task(circuit, "none", json_metadata={"q": 3})
+    path = tmp_path / "results.jsonl"
+    old_row = {"strong_id": task.strong_id(), "decoder": "none", "json_metadata": {"q": 3},
+               "shots": 32, "errors": 1, "discards": 0, "seconds": 0.1}
+    path.write_text(json.dumps(old_row, sort_keys=True) + "\n")
+    assert TaskStats.from_row(old_row).to_row() == old_row      # no new key for a decoder without settings
+    stats = collect(tasks=[task], num_workers=0, max_shots=96, save_resume_filepath=path)
+    assert stats[0].shots == 96 and stats[0].decoder_settings is None
+    assert all("decoder_settings" not in json.loads(line) for line in path.read_text().splitlines())
+    total = TaskStats("x", "union_find", decoder_settings={"edges": "lines"}) + TaskStats("x", "union_find", shots=3)
+    assert total.decoder_settings == {"edges": "lines"} and total.shots == 3

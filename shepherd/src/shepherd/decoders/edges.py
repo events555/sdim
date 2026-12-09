@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 EDGE_MODES = ("auto", "lines", "generators")
 
 # "auto" uses the exact lines up to this many of them. Every study that shipped before the
-# setting existed is far below it (a distance 13 circuit-level surface code at q = 7 has about
-# 70,000 lines), so "auto" leaves their predictions as they were. It is also the largest number
+# setting existed is far below it (a distance 13 circuit-level surface code at q = 7 has 68,810
+# lines), so "auto" leaves their predictions as they were. It is also the largest number
 # of lines `to_lines` makes from one mechanism before it refuses.
 AUTO_MAX_LINES = 10 ** 6
 
