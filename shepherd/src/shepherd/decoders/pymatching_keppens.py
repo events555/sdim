@@ -49,6 +49,7 @@ except ImportError as e:
         "The 'pymatching_keppens' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\""
     ) from e
 
+from sdim._jit import _kernel
 from sdim.dem import merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
@@ -92,10 +93,14 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         has_edge[self.edge_a] = True
         has_edge[self.edge_b[self.edge_b >= 0]] = True
         self._matchable = has_edge[:self._num_nodes]
+        # The observable shifts as the int64 (edges, num_observables) array that
+        # _observable_shifts reads.
+        self._obs = np.ascontiguousarray(np.asarray(self.edge_obs, dtype=np.int64)
+                                         .reshape(len(self.edge_a), self.num_observables))
 
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()
-        for k in ("_matching", "_num_nodes", "_matchable"):
+        for k in ("_matching", "_num_nodes", "_matchable", "_obs"):
             state.pop(k, None)
         return state
 
@@ -119,6 +124,17 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         return nodes
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
+        """
+        Matches all shots in one PyMatching call, or one shot at a time if that call fails.
+
+        Args:
+            detections: (shots, num_detectors) array of detector values, of any integer dtype.
+                Values are taken mod d.
+
+        Returns:
+            (shots, num_observables) int64 array of predicted observable shifts mod d. A shot
+            that cannot be matched (odd parity in a component without a boundary) predicts 0.
+        """
         shots = detections.shape[0]
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         if self._num_nodes == 0 or self.num_observables == 0 or shots == 0:
@@ -136,7 +152,37 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
                         chosen[s] = self._matching.decode(syndromes[s])
                     except ValueError:
                         pass
-        return (chosen.astype(np.int64) @ self.edge_obs) % self.dimension
+        # The same sums as (chosen @ edge_obs) % d, without an int64 copy of `chosen`, which has
+        # one column per edge. PyMatching gives one column per fault id, that is per edge.
+        return _observable_shifts(chosen, self._obs, self.dimension)
+
+
+@_kernel
+def _observable_shifts(chosen, edge_obs, d):
+    """
+    The observable shifts of the matched edges of every shot.
+
+    Args:
+        chosen: (shots, edges) uint8 array, 1 where the shot's matching uses the edge.
+        edge_obs: (edges, num_observables) int64 observable shift of each edge.
+        d: The dimension.
+
+    Returns:
+        (shots, num_observables) int64 array: (chosen @ edge_obs) % d, accumulated in int64
+        like the matrix product.
+    """
+    shots, edges = chosen.shape
+    num_observables = edge_obs.shape[1]
+    out = np.zeros((shots, num_observables), dtype=np.int64)
+    for s in range(shots):
+        for j in range(edges):
+            c = np.int64(chosen[s, j])
+            if c != 0:
+                for o in range(num_observables):
+                    out[s, o] += c * edge_obs[j, o]
+        for o in range(num_observables):
+            out[s, o] %= d
+    return out
 
 
 class KeppensMatchingDecoder(Decoder, name="pymatching_keppens"):

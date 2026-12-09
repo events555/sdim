@@ -1,0 +1,239 @@
+"""
+The numba lift of the "pymatching" decoder against the Python lift it replaced.
+
+`reference_decode` and `reference_lift` are the decoder's former `decode_shots` and `_lift`,
+unchanged except that the edge lookup dict they read is built here. They decode one shot at a
+time and record the residuals and predictions after every pass, which the kernel must reproduce
+bit for bit.
+"""
+
+from __future__ import annotations
+
+import pickle
+import re
+from collections import defaultdict
+
+import numpy as np
+import pytest
+
+pytest.importorskip("pymatching")
+
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+from shepherd.benchmarking.ler import LogicalErrorRate
+from shepherd.codes.css import surface_code
+from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
+    CompiledMatchingDecoder, MatchingDecoder)
+from shepherd.noise_model import NoiseModel
+
+from test_collect import repetition_circuit
+
+SHOTS = 100_000
+PASSES = 4
+
+
+# -- the Python reference --------------------------------------------------------------------------
+
+def reference_lift(self: CompiledMatchingDecoder, index: dict, residual: np.ndarray,
+                   pairs: np.ndarray) -> np.ndarray:
+    """The former CompiledMatchingDecoder._lift, with self._index passed in as `index`."""
+    d = self.dimension
+    edges = [index[self._key(int(u), int(v))] for u, v in pairs]
+    incident: dict[int, set[int]] = defaultdict(set)
+    for pos, k in enumerate(edges):
+        incident[int(self.edge_u[k])].add(pos)
+        if self.edge_v[k] >= 0:
+            incident[int(self.edge_v[k])].add(pos)
+    prediction = np.zeros(self.num_observables, dtype=np.int64)
+    leaves = [n for n, es in incident.items() if len(es) == 1]
+    while leaves:
+        n = leaves.pop()
+        if len(incident[n]) != 1:
+            continue
+        pos = incident[n].pop()
+        k = edges[pos]
+        u, v = int(self.edge_u[k]), int(self.edge_v[k])
+        coef_here = int(self.edge_cu[k] if n == u else self.edge_cv[k])
+        a = int(residual[n]) * pow(coef_here, -1, d) % d
+        if a:
+            residual[u] = (residual[u] - a * int(self.edge_cu[k])) % d
+            if v >= 0:
+                residual[v] = (residual[v] - a * int(self.edge_cv[k])) % d
+            prediction = (prediction + a * self.edge_obs[k]) % d
+        other = v if n == u else u
+        if other >= 0:
+            incident[other].discard(pos)
+            if len(incident[other]) == 1:
+                leaves.append(other)
+    return prediction
+
+
+def reference_decode(self: CompiledMatchingDecoder, detections: np.ndarray, passes: int):
+    """
+    The former decode_shots with `passes` passes, one shot at a time.
+
+    Returns:
+        tuple: (predictions, residuals, counts). predictions[p] and residuals[p] hold every shot's
+            prediction and residual after pass p + 1 (a shot that stopped earlier keeps its last
+            values). counts["matched", p] is the number of shots matched in pass p + 1, and
+            counts["ValueError", p] the number of those for which matching raised ValueError.
+    """
+    index = {self._key(int(u), int(v)): k for k, (u, v) in enumerate(zip(self.edge_u, self.edge_v))}
+    shots = detections.shape[0]
+    d = self.dimension
+    predictions = np.zeros((passes, shots, self.num_observables), dtype=np.int8)
+    residual_after = np.zeros((passes, shots, self.num_detectors), dtype=np.int8)
+    counts = defaultdict(int)
+    out = np.zeros((shots, self.num_observables), dtype=np.int64)
+    residuals = np.asarray(detections, dtype=np.int64) % d
+    for s in range(shots):
+        residual = residuals[s]
+        p = 0
+        for p in range(passes):
+            fired = ((residual[:self._num_nodes] != 0) & self._matchable).astype(np.uint8)
+            if not fired.any():
+                break
+            counts["matched", p] += 1
+            try:
+                pairs = self._matching.decode_to_edges_array(fired)
+            except ValueError:
+                counts["ValueError", p] += 1
+                break
+            out[s] = (out[s] + reference_lift(self, index, residual, pairs)) % d
+            predictions[p, s] = out[s]
+            residual_after[p, s] = residual
+        else:
+            p = passes
+        predictions[p:, s] = out[s]
+        residual_after[p:, s] = residual
+    return predictions, residual_after, counts
+
+
+# -- the cases -------------------------------------------------------------------------------------
+
+def with_unbounded_component(dem: DetectorErrorModel) -> DetectorErrorModel:
+    """
+    `dem` plus three detectors A - B - C joined by two lines and no boundary edge. When their
+    binarized parity is odd (A = B = C = 1 at d = 3, or a single value injected on one of them),
+    PyMatching raises ValueError for the shot.
+    """
+    nd, d = dem.num_detectors, dem.dimension
+
+    def shifted(gen: dict[int, int]) -> dict[int, int]:
+        return {(t if t < nd else t + 3): c for t, c in gen.items()}
+
+    mechanisms = [ErrorMechanism(m.probability, [shifted(g) for g in m.generators], m.source)
+                  for m in dem.mechanisms]
+    a, b, c, obs = nd, nd + 1, nd + 2, nd + 3
+    mechanisms.append(ErrorMechanism(0.3, [{a: 1, b: 1}]))
+    mechanisms.append(ErrorMechanism(0.3, [{b: 1, c: d - 1, obs: 1}]))
+    return DetectorErrorModel(d, nd + 3, dem.num_observables, mechanisms)
+
+
+_DECODERS: dict = {}
+
+
+def decoder_for(code: str, d: int) -> tuple[CompiledMatchingDecoder, DetectorErrorModel]:
+    if (code, d) not in _DECODERS:
+        if code == "repetition":
+            circuit = repetition_circuit(d=d, p=0.03, rounds=5)
+        else:
+            noise = NoiseModel.circuit_level(d, 0.01, two_qudit="N2")
+            circuit = noise.apply(LogicalErrorRate(d, rounds=3).build(surface_code(3, d)))
+        dem = with_unbounded_component(DetectorErrorModel.from_circuit(circuit))
+        compiled = MatchingDecoder(matching_passes=PASSES).compile_decoder_for_dem(dem)
+        _DECODERS[code, d] = compiled, dem
+    return _DECODERS[code, d]
+
+
+def injected_faults(dem: DetectorErrorModel, shots: int, seed: int) -> np.ndarray:
+    """
+    Syndromes of 1 to 6 lines of `dem.to_lines()` (hyperedges included), each at a random
+    non-zero power. One shot in 20 also gets a random non-zero value on one of the last three
+    detectors, which no fault makes on its own, so that matching raises ValueError at every d.
+    """
+    rng = np.random.default_rng(seed)
+    d, nd = dem.dimension, dem.num_detectors
+    lines = dem.to_lines().mechanisms
+    rows = np.zeros((len(lines), nd), dtype=np.int64)
+    for i, line in enumerate(lines):
+        for t, c in line.generators[0].items():
+            if t < nd:
+                rows[i, t] = c % d
+    count = rng.integers(1, 7, size=shots)
+    syndromes = np.zeros((shots, nd), dtype=np.int64)
+    for j in range(6):
+        power = rng.integers(1, d, size=shots) * (j < count)
+        syndromes += power[:, None] * rows[rng.integers(0, len(lines), size=shots)]
+    stray = np.flatnonzero(rng.random(shots) < 0.05)
+    syndromes[stray, nd - 1 - rng.integers(0, 3, size=len(stray))] += rng.integers(1, d, size=len(stray))
+    return syndromes % d
+
+
+# -- the tests -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("source", ["sampled", "injected"])
+@pytest.mark.parametrize("d", [2, 3, 5])
+@pytest.mark.parametrize("code", ["repetition", "surface"])
+def test_kernel_lift_matches_the_python_lift(code, d, source):
+    compiled, dem = decoder_for(code, d)
+    seed = 1000 * d + (code == "surface") * 10 + (source == "injected")
+    if source == "sampled":
+        detections, _ = dem.sample(SHOTS, seed=seed)
+    else:
+        detections = injected_faults(dem, SHOTS, seed)
+    predictions, residual_after, counts = reference_decode(compiled, detections, PASSES)
+
+    # The cases reach what the kernel has to get right: second and third passes (only for d > 2:
+    # over Z_2 one pass always explains the syndrome) and ValueError in the first pass and, for
+    # injected values, in the second. Measured counts per 100,000 shots: 7,800 to 86,000 second
+    # passes, 270 to 36,000 third, 1,900 to 5,100 first-pass and 66 to 261 second-pass ValueErrors.
+    assert counts["matched", 0] > SHOTS // 3
+    if d > 2:
+        assert counts["matched", 1] > 1000 and counts["matched", 2] > 100
+    if d > 2 or source == "injected":
+        assert counts["ValueError", 0] > 1000
+    if d > 2 and source == "injected":
+        assert counts["ValueError", 1] > 20
+
+    # One pass at a time: the residual and the prediction after every pass.
+    residuals = np.asarray(detections, dtype=np.int64) % d
+    out = np.zeros((SHOTS, compiled.num_observables), dtype=np.int64)
+    for p in range(PASSES):
+        compiled._match_and_lift(residuals, out, 1)
+        np.testing.assert_array_equal(residuals, residual_after[p], err_msg=f"residual, pass {p + 1}")
+        np.testing.assert_array_equal(out, predictions[p], err_msg=f"prediction, pass {p + 1}")
+
+    # The public entry point with matching_passes 4 and 1, the second on a pickled copy, and with
+    # a narrow input dtype.
+    np.testing.assert_array_equal(compiled.decode_shots(detections), predictions[PASSES - 1])
+    single = pickle.loads(pickle.dumps(compiled))
+    single.matching_passes = 1
+    np.testing.assert_array_equal(single.decode_shots(detections.astype(np.uint8)), predictions[0])
+
+
+def test_a_pair_without_an_edge_raises_key_error():
+    compiled, dem = decoder_for("repetition", 3)
+
+    class Stub:
+        num_detectors = compiled._num_nodes
+
+        def decode_to_edges_array(self, fired):
+            return np.array([[0, dem.num_detectors - 1]], dtype=np.int64)   # no such edge
+
+    compiled = pickle.loads(pickle.dumps(compiled))
+    compiled._matching = Stub()
+    syndrome = np.zeros((1, dem.num_detectors), dtype=np.int64)
+    syndrome[0, 0] = 1
+    with pytest.raises(KeyError, match=re.escape(str((0, dem.num_detectors - 1)))):
+        compiled.decode_shots(syndrome)
+
+
+def test_a_coefficient_without_an_inverse_raises_value_error():
+    # d = 4 is not prime: the edge's coefficient 2 at detector 0 has no inverse.
+    compiled = CompiledMatchingDecoder(
+        dimension=4, num_detectors=1, num_observables=1,
+        edge_u=np.array([0]), edge_cu=np.array([2]), edge_v=np.array([-1]), edge_cv=np.array([0]),
+        edge_obs=np.array([[1]]), edge_weight=np.array([1.0]))
+    with pytest.raises(ValueError, match="no inverse mod 4"):
+        compiled.decode_shots(np.array([[2]]))
