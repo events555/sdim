@@ -284,15 +284,38 @@ def test_stored_form_types_and_dropped_zeros():
     assert stored == {(0, 1): 0.125, (1, 0): float(np.float32(0.25)), (2, 2): 0.5}
 
 
-def test_stored_form_is_a_new_dict_and_the_input_is_left_alone():
-    table = {(0, 1): 0.25, (1, 0): 0.5}  # already in the stored form
-    original = dict(table)
-    c = Circuit(1, 3)
-    c.add_gate("N1", 0, pauli_probs=table)
-    stored = c.operations[0].params["pauli_probs"]
-    assert stored == table and stored is not table
-    table[(1, 1)] = 0.25
-    assert stored == original
+def test_other_input_gives_a_new_dict_and_is_left_alone():
+    for table in [{"Z": 0.25, "X": 0.5}, {(1, 0): 0.5, (0, 1): 0.25}, {(0, 1): 0.25, (1, 0): 0.5, (1, 1): 0.0},
+                  {(0, 1): 0.25, (1, 0): np.float64(0.5)}, {(0, 1): 0.25, (np.int64(1), 0): 0.5}, {(0, 1): 1}]:
+        original = dict(table)
+        c = Circuit(1, 3)
+        c.add_gate("N1", 0, pauli_probs=table)
+        stored = c.operations[0].params["pauli_probs"]
+        assert stored is not table and table == original
+        assert all(type(value) is float for value in stored.values())
+        assert all(type(entry) is int for key in stored for entry in key)
+
+
+def test_a_stored_table_is_shared_across_calls():
+    """A table already in the stored form is kept as it is, so the gates of many calls share one dict."""
+    c = Circuit(3, 5)
+    c.add_gate("N1", 0, pauli_probs={"X": 0.1, "Z2": 0.2})
+    table = c.operations[0].params["pauli_probs"]
+    c.add_gate("N1", [1, 2], pauli_probs=table)
+    c.add_gate("NOISE1", 2, pauli_probs=table)
+    assert all(op.params["pauli_probs"] is table for op in c.operations)
+    assert c.operations[1].params is c.operations[2].params
+    assert c.operations[0].params is not c.operations[1].params
+    pair = {(0, 1, 0, 1): 0.5}
+    c.add_gate("N2", 0, [1, 2], pauli_probs=pair)
+    assert all(op.params["pauli_probs"] is pair for op in c.operations[4:])
+    # The same dict at another dimension, or for the other gate, is checked again and copied or refused.
+    other = Circuit(2, 3)
+    other.add_gate("N1", 0, pauli_probs=table)
+    with pytest.raises(ValueError, match="has 2 exponents"):
+        other.add_gate("N2", 0, 1, pauli_probs=table)
+    with pytest.raises(ValueError, match="not reduced mod d"):
+        Circuit(1, 2).add_gate("N1", 0, pauli_probs=table)
 
 
 def test_other_mappings_are_accepted():
