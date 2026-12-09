@@ -143,8 +143,11 @@ _MAX_EXPECTED_TRIES = 2.0
 _GROUP_STEP_TRIES = 1.0
 # Largest table of the group-count draw, in float64 entries (2**26 entries are 512 MiB).
 _MAX_TABLE_ENTRIES = 1 << 26
-# Blocks of 256 shots that one task selects and fires at a time, which bounds the fired list it holds.
+# Blocks of 256 shots that one task selects and fires at a time, at most, and the most bytes of fired
+# list (int64 indices) it holds for them. A task always takes at least one block, so a single block
+# of 256 shots with more than _BATCH_BYTES / 2048 fired mechanisms per shot goes over.
 _BATCH_BLOCKS = 64
+_BATCH_BYTES = 1 << 25
 # Up to this many chosen mechanisms are sorted by insertion.
 _INSERTION_SORT_MAX = 24
 # A binomial pmf is kept down to this fraction of its value at the mode.
@@ -797,6 +800,18 @@ def _fault_count_seed(seed: np.random.SeedSequence) -> np.random.SeedSequence:
                                   pool_size=seed.pool_size)
 
 
+def _batch_blocks(n_chunks: int, n_threads: int, per: int) -> int:
+    """
+    How many blocks of 256 shots one task takes, for a call of n_chunks blocks with `per` fired mechanisms per shot.
+
+    At most `_BATCH_BLOCKS`, at most what keeps the task's fired list within
+    `_BATCH_BYTES`, and few enough that every thread gets
+    `_SAMPLE_TASKS_PER_THREAD` tasks, but at least one block.
+    """
+    by_bytes = _BATCH_BYTES // (_SAMPLE_CHUNK * 8 * max(per, 1))
+    return max(1, min(_BATCH_BLOCKS, by_bytes, n_chunks // (n_threads * _SAMPLE_TASKS_PER_THREAD)))
+
+
 class _SelectionPlan:
     """
     How shots with one value of k choose their mechanisms.
@@ -1004,7 +1019,7 @@ class _FaultCountDraws:
         n_chunks = len(states)
         work = shots * 8 * (per + (len(groups.n) if plan.by_groups else 0))
         n_threads = _thread_count() if n_chunks > 1 and work > _SAMPLE_PARALLEL_WORK else 1
-        batch = max(1, min(_BATCH_BLOCKS, n_chunks // (n_threads * _SAMPLE_TASKS_PER_THREAD)))
+        batch = _batch_blocks(n_chunks, n_threads, per)
         n_tasks = -(-n_chunks // batch)
         n_thresh = np.uint64((1 << 32) % max(len(counted), 1))
 
