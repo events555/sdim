@@ -22,6 +22,7 @@ leaves the range is refused with a ValueError (see `parse_pauli_key`).
 
 import math
 import numbers
+import re
 from collections.abc import Mapping
 
 import numpy as np
@@ -29,6 +30,11 @@ import numpy as np
 __all__ = ["parse_pauli_key", "format_pauli_key", "canonical_pauli_probs"]
 
 _DIGITS = "0123456789"
+# A valid word other than I: X, then Z, each with an optional caret and exponent without a leading
+# zero.  It also matches the empty string, which _parse_word refuses.  _parse_word uses it to read
+# valid words fast and leaves every other word to _parse_word_slowly, which names the problem.
+_WHITESPACE = re.compile(r"\s")
+_WORD = re.compile(r"(X(?:\^?([1-9][0-9]*))?)?(Z(?:\^?([1-9][0-9]*))?)?", re.ASCII)
 
 
 def _check_dimension_and_arity(d, num_qudits) -> int:
@@ -78,6 +84,23 @@ def _parse_word(word: str, d: int, key) -> tuple:
     """The exponents (a, b) of one word X^a Z^b, or of I."""
     if word == "I":
         return 0, 0
+    match = _WORD.fullmatch(word)
+    if match is not None and word:
+        x, a, z, b = match.groups()
+        # A digit string longer than d - 1 is too large, and int() refuses more than 4300 digits.
+        width = len(str(d - 1))
+        if (a is None or len(a) <= width) and (b is None or len(b) <= width):
+            a = (int(a) if a else 1) if x else 0
+            b = (int(b) if b else 1) if z else 0
+            if a < d and b < d:
+                return a, b
+    return _parse_word_slowly(word, d, key)
+
+
+def _parse_word_slowly(word: str, d: int, key) -> tuple:
+    """_parse_word one character at a time, which explains why a word is refused."""
+    if word == "I":
+        return 0, 0
     if not word:
         raise ValueError(f"Pauli key {key!r} has an empty word. Write I for the identity on a qudit.")
     exponents = {}
@@ -109,7 +132,7 @@ def _parse_word(word: str, d: int, key) -> tuple:
 
 def _parse_string_key(key: str, d: int, num_qudits: int) -> tuple:
     """The exponents of a string key (see parse_pauli_key)."""
-    if any(char.isspace() for char in key):
+    if _WHITESPACE.search(key) is not None:
         raise ValueError(f"Pauli key {key!r} holds whitespace. Write it without spaces, such as "
                          + ("'X2Z'." if num_qudits == 1 else "'X2Z,I'."))
     words = key.split(",")
@@ -177,7 +200,11 @@ def parse_pauli_key(key, d, num_qudits) -> tuple:
             if it is neither a string nor a tuple, if d is not an integer of at least 2, or if
             num_qudits is not 1 or 2.
     """
-    d = _check_dimension_and_arity(d, num_qudits)
+    return _parse_key(key, _check_dimension_and_arity(d, num_qudits), num_qudits)
+
+
+def _parse_key(key, d: int, num_qudits: int) -> tuple:
+    """parse_pauli_key for a d and num_qudits that are already checked."""
     if isinstance(key, str):
         exponents = _parse_string_key(key, d, num_qudits)
     elif isinstance(key, tuple):
@@ -285,14 +312,15 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
     probabilities = {}
     for key, value in pauli_probs.items():
         try:
-            exponents = parse_pauli_key(key, d, num_qudits)
+            exponents = _parse_key(key, d, num_qudits)
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from None
         if exponents in keys:
             raise ValueError(f"{name} names the Pauli {format_pauli_key(exponents)} twice, as {keys[exponents]!r} "
                              f"and as {key!r}.")
         keys[exponents] = key
-        if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real):
+        # type() first: the isinstance test against the numbers ABCs is slow.
+        if type(value) is not float and (isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real)):
             raise ValueError(f"{name}[{key!r}] is {value!r}, which is not a real number.")
         try:
             probability = float(value)
