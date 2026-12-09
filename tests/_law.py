@@ -22,15 +22,64 @@ A law is a dense float64 array of shape `(d,) * n`, with n = num_detectors +
 num_observables. Axis k < num_detectors is detector k and axis
 num_detectors + k is observable k, the target numbering of
 `sdim.dem.ErrorMechanism`. `law[v]` is the probability of outcome vector v.
-With n = 0 the law is the 0-dimensional array 1.0. Laws are refused above
-`MAX_OUTCOMES` outcomes unless the caller raises the limit.
+With n = 0 the law is the 0-dimensional array 1.0.
 
 The other helpers compare laws: `total_variation`, `marginal`, and
 `chi_square_test` for sampled detector and observable arrays.
 
+## Scope: small d and small circuits only
+
+This is a test tool for small d. It enumerates on purpose: every outcome in
+Z_d^n, every element of a mechanism's subgroup, every Pauli of a channel, and
+every fault through the rest of its circuit. That is what makes it an
+independent check, and it is why the oracle is exempt from the large-q tests
+of the plan. Tests at large q do not use it. They use checks that do not
+enumerate: fixed-seed agreement between two implementations, exact laws of
+single mechanisms, and conservation checks.
+
+Everything too large is refused with a ValueError before memory is allocated
+or a loop is entered. Every limit is checked from counts and arithmetic on d.
+The limits are as follows:
+
+    MAX_OUTCOMES = 4096            d**n, the size of a law. This allows
+                                   n <= 12 at d = 2, 7 at d = 3, 5 at d = 5.
+                                   Argument: max_outcomes.
+    MAX_ALTERNATIVES = 65536       alternatives of one mechanism (d**rank) or
+                                   Paulis of one channel. This allows N1 'd'
+                                   up to d = 256, N1 'f' and 'p' up to
+                                   d = 65537, and N2 with prob up to d = 16.
+    MAX_PROPAGATION_STEPS = 10**7  gate steps of fault propagation in
+                                   circuit_law and circuit_fault_table.
+                                   Argument: max_steps.
+    MAX_CONVOLUTION_WORK = 10**8   array entries touched by the convolutions,
+                                   and steps spent listing mechanism
+                                   alternatives. Argument: max_work.
+
+Cost, with d the dimension, n the number of targets, M the number of
+mechanisms or noise gates, A_m the alternatives of mechanism or gate m
+(d**rank, or the Paulis of the channel), s_m <= min(A_m, d**n) its distinct
+shifts, G the number of operations and R the non-zeros of the detector rows:
+
+    dem_law      time   sum_m A_m * (n + 1)  +  sum_m s_m * d**n
+                 memory d**n  +  max_m A_m * n
+    circuit_law  time   G + R  +  sum_m A_m * (G_after_m + R + 16)  +  sum_m s_m * d**n
+                 memory d**n  +  max_m A_m * n  +  G + R
+    circuit_fault_table: the first two time terms of circuit_law, and
+                 memory n * sum_m A_m  +  G + R
+
+`G_after_m` is the number of operations after noise gate m, so the middle
+term of circuit_law is quadratic in the circuit length. It is the quantity
+`max_steps` bounds. The determinism check adds (qudits + measurements +
+resets) faults to that term. Nothing depends on d except through d**n and
+A_m. At the default limits a call takes a few seconds at most (a chain of
+3000 N1 gates, 9 million steps, takes 0.4 s), and a fault table has at most
+625000 entries.
+
+## Table mechanisms
+
 Table mechanisms (work package 2) need two additions, one in each function
-that lists alternatives. Both places carry a comment that starts with
-"Table support".
+that lists alternatives, plus the count in `alternative_count`. The places
+carry a comment that starts with "Table support".
 """
 
 from __future__ import annotations
@@ -53,6 +102,10 @@ MAX_ALTERNATIVES = 1 << 16
 # propagation. Each fault walks the rest of the circuit, so the cost is the sum
 # over noise gates of (alternatives x operations after the gate).
 MAX_PROPAGATION_STEPS = 10 ** 7
+
+# Steps charged to every fault on top of the operations it walks, for building
+# its table entry. It bounds the number of faults by max_steps / 16.
+_FAULT_OVERHEAD = 16
 
 # Largest number of array entries law_from_alternatives may touch. One
 # distribution costs (distinct shifts x d**n) entries.
@@ -853,7 +906,10 @@ def _check_propagation_steps(walk: _Walk, circuit, max_steps: int) -> None:
 
     Every fault walks the operations after its gate and then reads every
     detector row, so one fault inserted before operation i costs
-    (operations from i on) + (non-zeros of the detector rows). The total is
+    (operations from i on) + (non-zeros of the detector rows) + 16. The fixed
+    16 stands for building the fault's table entry, and it bounds the number
+    of faults, and so the memory of the table, when the noise sits at the end
+    of the circuit. The total is
     summed over every Pauli of every noise gate and over the random frame
     values of the determinism check, from counts alone, before any fault is
     propagated. It grows with the square of the circuit length.
@@ -870,7 +926,7 @@ def _check_propagation_steps(walk: _Walk, circuit, max_steps: int) -> None:
     """
     num_ops = len(walk.ops)
     row_entries = sum(len(row) for row in walk.rows)
-    steps = walk.num_qudits * (num_ops + row_entries)
+    steps = walk.num_qudits * (num_ops + row_entries + _FAULT_OVERHEAD)
     for i, instruction in enumerate(circuit.operations):
         name = instruction.name
         if name in ("N1", "N2"):
@@ -879,7 +935,7 @@ def _check_propagation_steps(walk: _Walk, circuit, max_steps: int) -> None:
             faults = 1
         else:
             continue
-        steps += faults * (num_ops - i - 1 + row_entries)
+        steps += faults * (num_ops - i - 1 + row_entries + _FAULT_OVERHEAD)
     if steps > max_steps:
         raise ValueError(
             f"Propagating every fault of this circuit takes {steps} steps, above the limit of {max_steps}. "
@@ -888,9 +944,14 @@ def _check_propagation_steps(walk: _Walk, circuit, max_steps: int) -> None:
         )
 
 
-def _fault_table(walk: _Walk, circuit, max_steps: int) -> list:
+def _fault_table(walk: _Walk, circuit, max_steps: int):
     """
-    The table of `circuit_fault_table` for a prepared circuit.
+    The entries of `circuit_fault_table` for a prepared circuit, one gate at a time.
+
+    The step limit and the determinism check run when this function is
+    called. The entries of each noise gate are built only when the returned
+    iterator reaches it, so a caller that reads gate by gate holds one gate's
+    alternatives at a time.
 
     Args:
         walk (_Walk): The prepared circuit.
@@ -898,26 +959,28 @@ def _fault_table(walk: _Walk, circuit, max_steps: int) -> list:
         max_steps (int): Largest allowed number of propagation steps.
 
     Returns:
-        list: See `circuit_fault_table`.
+        Iterator[tuple[int, list]]: See `circuit_fault_table`.
 
     Raises:
         ValueError: See `circuit_fault_table`.
     """
     _check_propagation_steps(walk, circuit, max_steps)
     _check_deterministic(walk)
-    table = []
-    for i, instruction in enumerate(circuit.operations):
-        if instruction.name not in ("N1", "N2"):
-            continue
-        op = walk.ops[i]
-        entries = []
-        for probability, exponents in channel_alternatives(instruction, walk.dimension):
-            fault = {op.a: exponents[:2]}
-            if instruction.name == "N2":
-                fault[op.b] = exponents[2:]
-            entries.append((probability, exponents, _propagate(walk, i + 1, fault)))
-        table.append((i, entries))
-    return table
+
+    def gates():
+        for i, instruction in enumerate(circuit.operations):
+            if instruction.name not in ("N1", "N2"):
+                continue
+            op = walk.ops[i]
+            entries = []
+            for probability, exponents in channel_alternatives(instruction, walk.dimension):
+                fault = {op.a: exponents[:2]}
+                if instruction.name == "N2":
+                    fault[op.b] = exponents[2:]
+                entries.append((probability, exponents, _propagate(walk, i + 1, fault)))
+            yield i, entries
+
+    return gates()
 
 
 def circuit_fault_table(circuit, max_steps: int = MAX_PROPAGATION_STEPS) -> list:
@@ -928,7 +991,8 @@ def circuit_fault_table(circuit, max_steps: int = MAX_PROPAGATION_STEPS) -> list
     its own. Linearity of the frame rules is not used. The cost is the sum
     over noise gates of (alternatives x operations after the gate), which is
     quadratic in the circuit length, and it is checked against `max_steps`
-    before the first fault is propagated.
+    before the first fault is propagated. The table holds one entry per
+    fault, at most max_steps / 16 of them.
 
     Args:
         circuit: A `sdim.Circuit` with RESET, Clifford gates, MUL, N1, N2, M,
@@ -946,7 +1010,7 @@ def circuit_fault_table(circuit, max_steps: int = MAX_PROPAGATION_STEPS) -> list
     Raises:
         ValueError: As for `circuit_law`, except for the limit on outcomes.
     """
-    return _fault_table(_walk(circuit), circuit, max_steps)
+    return list(_fault_table(_walk(circuit), circuit, max_steps))
 
 
 def circuit_law(circuit, max_outcomes: int = MAX_OUTCOMES, max_steps: int = MAX_PROPAGATION_STEPS,
@@ -989,15 +1053,19 @@ def circuit_law(circuit, max_outcomes: int = MAX_OUTCOMES, max_steps: int = MAX_
     walk = _walk(circuit)
     num_targets = walk.num_detectors + walk.num_observables
     zero = (0,) * num_targets
-    distributions = []
-    for position, entries in _fault_table(walk, circuit, max_steps):
-        total = math.fsum(probability for probability, _, _ in entries)
-        if total > 1.0 + _TOTAL_TOLERANCE:
-            raise ValueError(f"The noise gate at operation {position} has total probability {total!r}, above 1.")
-        distribution = [(max(0.0, 1.0 - total), zero)]
-        distribution.extend((probability, shift) for probability, _, shift in entries)
-        distributions.append(distribution)
-    return law_from_alternatives(walk.dimension, num_targets, distributions, max_outcomes, max_work)
+
+    def distributions():
+        # One gate at a time, so only one gate's alternatives are held.
+        for position, entries in _fault_table(walk, circuit, max_steps):
+            total = math.fsum(probability for probability, _, _ in entries)
+            if total > 1.0 + _TOTAL_TOLERANCE:
+                raise ValueError(f"The noise gate at operation {position} has total probability {total!r}, "
+                                 "above 1.")
+            distribution = [(max(0.0, 1.0 - total), zero)]
+            distribution.extend((probability, shift) for probability, _, shift in entries)
+            yield distribution
+
+    return law_from_alternatives(walk.dimension, num_targets, distributions(), max_outcomes, max_work)
 
 
 # --------------------------------------------------------------------------

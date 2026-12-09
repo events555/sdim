@@ -604,6 +604,18 @@ def test_refuses_a_long_noise_chain_before_propagating():
         law.circuit_fault_table(c)
     assert time.perf_counter() - start < 0.5
 
+    # Noise at the end of a circuit walks nothing, but every fault is still charged, so the
+    # table cannot grow without bound: 1000 N1 'd' gates at d = 256 are 65 million faults.
+    late = Circuit(1, 256)
+    for _ in range(1000):
+        late.add_gate("N1", 0, noise_channel="d", prob=1e-4)
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match="steps, above the limit"):
+        law.circuit_fault_table(late)
+    with pytest.raises(ValueError, match="steps, above the limit"):
+        law.circuit_law(late)
+    assert time.perf_counter() - start < 0.5
+
     # A shorter chain is under the limit, and a lower limit refuses it.
     short = Circuit(1, 3, c.operations[:201] + c.operations[-2:])
     with pytest.raises(ValueError, match="above the limit of 1000"):
