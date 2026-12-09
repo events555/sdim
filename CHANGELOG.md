@@ -181,4 +181,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix `pip install sdim` failing on Python 3.15, and package metadata that named only the first author and listed contradictory GPL classifiers
 - Fix the documentation workflow
 
+## Unreleased
+
+### Added
+- Add `dtype=` to `DetectorErrorModel.sample`, `compile_sampler` and `CompiledDemSampler` (with a read-only `CompiledDemSampler.dtype`). The default stays int64. Any integer dtype that holds d - 1 gives, for a fixed seed, the values that int64 gives. `np.uint8` (up to d = 256) samples about 2x faster. A dtype that is not an integer dtype in native byte order, or that cannot hold d - 1, raises ValueError
+- shepherd's worker samples in the narrowest unsigned dtype for the task's dimension (`shepherd.worker.sample_dtype`) and counts errors in int64. Decoders still get int64 detections, unless their compiled decoder sets the new `takes_narrow_detections`, as the `none` decoder does
+
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
