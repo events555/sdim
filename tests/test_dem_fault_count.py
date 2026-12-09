@@ -13,6 +13,7 @@ import math
 import numpy as np
 import pytest
 
+import sdim.dem as dem_module
 import sdim.fault_count as fc
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 from sdim.fault_count import FaultCountEstimate, stratified_logical_error_rate
@@ -477,6 +478,136 @@ def test_rows_only_move_the_targets_of_the_fired_mechanisms():
         # A fired mechanism draws a uniform coefficient on Z_5, so it shows in 4/5 of its shots.
         share = np.count_nonzero(det[fired]) / (5000 * k)
         assert abs(share - 0.8) < 5 * math.sqrt(0.16 / (5000 * k))
+
+
+# ---------------------------------------------------------------------------
+# Large dimensions: no enumeration, checks that hold for any d
+
+_LARGE_DIMENSIONS = [65537, 1000003, 2147483629]
+_MASK64 = (1 << 64) - 1
+
+
+def _xoshiro_next(state):
+    """One step of xoshiro256** on a list of four Python ints. Returns the output and updates the list."""
+    s0, s1, s2, s3 = state
+    x = (s1 * 5) & _MASK64
+    result = ((((x << 7) | (x >> 57)) & _MASK64) * 9) & _MASK64
+    t = (s1 << 17) & _MASK64
+    s2 ^= s0
+    s3 ^= s1
+    s1 ^= s2
+    s0 ^= s3
+    s2 ^= t
+    s3 = ((s3 << 45) | (s3 >> 19)) & _MASK64
+    state[:] = [s0, s1, s2, s3]
+    return result
+
+
+def _reference_rows(dem, offsets, index, states, shots):
+    """Fires a fired list in plain Python integers: the rows `sample_with_fault_count` must return.
+
+    Block c of 256 shots draws from states[c]. Each generator of each listed mechanism takes one
+    coefficient, the top 32 bits of a draw times d shifted down by 32, after rejecting draws whose
+    low half falls below 2**32 mod d (Lemire's method). The products are exact Python integers.
+    """
+    d = dem.dimension
+    width = dem.num_detectors + dem.num_observables
+    reject_below = (1 << 32) % d
+    rows = np.zeros((shots, width), dtype=np.int64)
+    for c in range(-(-shots // 256)):
+        state = [int(x) for x in states[c]]
+        for s in range(c * 256, min((c + 1) * 256, shots)):
+            row = [0] * width
+            for e in range(int(offsets[s]), int(offsets[s + 1])):
+                for gen in dem.mechanisms[int(index[e])].generators:
+                    while True:
+                        prod = (_xoshiro_next(state) >> 32) * d
+                        if prod & 0xFFFFFFFF >= reject_below:
+                            break
+                    a = prod >> 32
+                    for t, v in gen.items():
+                        row[t] = (row[t] + a * v) % d
+            rows[s] = row
+    return rows
+
+
+def _large_model(d):
+    """60 mechanisms of ranks 1 to 3 with coefficients up to d - 1, in a few probability groups."""
+    mechs = []
+    for i in range(60):
+        gens = [{(3 * i + 5 * j + 7 * t) % 22: (d - 1 - 977 * i - 31 * j - t) % d or 1 for t in range(1 + (i + j) % 4)}
+                for j in range(1 + i % 3)]
+        mechs.append(ErrorMechanism([0.02, 0.05, 0.02, 0.3, 1.0, 0.05, 0.0][i % 7], gens, f"m{i}"))
+    return DetectorErrorModel(d, 20, 2, mechs)
+
+
+@pytest.mark.parametrize("d", _LARGE_DIMENSIONS)
+@pytest.mark.parametrize("branch", ["rejection", "groups"])
+def test_large_dimension_rows_match_a_python_reference_on_the_same_stream(monkeypatch, d, branch):
+    _force(monkeypatch, branch)
+    dem = _large_model(d)
+    stream = dem_module._BlockStream(fc._fault_count_seed(np.random.SeedSequence(31)))
+    first_block = 0
+    sampler, twin = dem.compile_sampler(seed=31), dem.compile_sampler(seed=31)
+    # Forced rejection only suits a small k: 24 distinct draws among 43 mechanisms are almost never accepted.
+    for k, shots in ((5, 600), (0, 10), (24 if branch == "groups" else 3, 300)):
+        det, obs = sampler.sample_with_fault_count(k, shots)
+        offsets, index = twin._fault_count.draw(twin._arrays, k, shots, fire=False)
+        assert sampler._fault_count._plan.by_groups == (branch == "groups" and k > 0)
+        n_blocks = -(-shots // 256)
+        # A call takes two stream blocks per block of shots: the even ones choose, the odd ones fire.
+        states = stream.states(first_block, 2 * n_blocks)[1::2]
+        first_block += 2 * n_blocks
+        want = _reference_rows(dem, offsets, index, states, shots)
+        assert np.array_equal(np.concatenate([det, obs], axis=1), want)
+        assert want.max() > d // 2  # the values use the whole range
+
+
+@pytest.mark.parametrize("d", _LARGE_DIMENSIONS)
+def test_large_dimension_law_of_a_single_mechanism(d):
+    """With one mechanism and k = 1, every row is a uniform multiple of its generator (or pair of generators)."""
+    shots = 40_000
+    gen = {0: d - 2, 1: 12345 % d, 3: d // 3}
+    det, obs = DetectorErrorModel(d, 3, 1, [ErrorMechanism(0.01, [gen], "")]).compile_sampler(
+        seed=d).sample_with_fault_count(1, shots)
+    rows = np.concatenate([det, obs], axis=1)
+    assert rows.min() >= 0 and rows.max() < d and not rows[:, 2].any()
+    # row = a * gen, so a = row[0] / gen[0], and the other entries follow from it.
+    a = [int(x) * pow(gen[0], -1, d) % d for x in rows[:, 0].tolist()]
+    assert rows[:, 1].tolist() == [x * gen[1] % d for x in a]
+    assert rows[:, 3].tolist() == [x * gen[3] % d for x in a]
+    # a is uniform on Z_d: sixteen equal ranges get equal shares.
+    counts = np.bincount(np.array(a) * 16 // d, minlength=16)
+    assert stats.chisquare(counts).pvalue > 1e-4
+    # Two generators on separate targets get independent uniform coefficients.
+    pair = DetectorErrorModel(d, 2, 0, [ErrorMechanism(0.5, [{0: 1}, {1: d - 1}], "")])
+    det, _ = pair.compile_sampler(seed=d + 1).sample_with_fault_count(1, shots)
+    table = np.zeros((4, 4))
+    np.add.at(table, (det[:, 0] * 4 // d, (-det[:, 1] % d) * 4 // d), 1)
+    assert stats.chisquare(table.ravel()).pvalue > 1e-4
+
+
+@pytest.mark.parametrize("d", _LARGE_DIMENSIONS)
+@pytest.mark.parametrize("branch", ["rejection", "groups"])
+def test_large_dimension_rows_keep_to_the_fired_mechanisms(monkeypatch, d, branch):
+    """Mechanism i owns detector i: a row has a non-zero entry exactly where a fired coefficient is non-zero."""
+    _force(monkeypatch, branch)
+    n, k, shots = 400, 12, 3000
+    dem = DetectorErrorModel(d, n, 0, [ErrorMechanism([0.01, 0.02, 0.05][i % 3], [{i: d - 1 - i}], "")
+                                       for i in range(n)])
+    det, _ = dem.compile_sampler(seed=3).sample_with_fault_count(k, shots)
+    twin = dem.compile_sampler(seed=3)
+    offsets, index = twin._fault_count.draw(twin._arrays, k, shots, fire=False)
+    assert np.array_equal(offsets, np.arange(shots + 1) * k)
+    fired = np.zeros((shots, n), dtype=bool)
+    fired[np.repeat(np.arange(shots), k), index] = True
+    assert fired.sum() == shots * k  # k different mechanisms in every shot
+    assert det.min() >= 0 and det.max() < d and not det[~fired].any()
+    # A coefficient is 0 with probability 1/d, so at most a handful of the 36000 fired entries are 0.
+    assert shots * k - np.count_nonzero(det) <= 5 + 10 * shots * k // d
+    # Mechanisms of probability 0.05 are chosen about five times as often as those of 0.01.
+    per_class = [fired[:, c::3].sum() for c in range(3)]
+    assert 4.0 < per_class[2] / per_class[0] < 6.5
 
 
 def test_sampling_refusals():
