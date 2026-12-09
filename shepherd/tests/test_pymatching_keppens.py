@@ -162,6 +162,34 @@ def test_large_dimensions_are_refused_before_splitting_into_lines(d):
     assert time.perf_counter() - t < 1.0
 
 
+@pytest.mark.parametrize("d", [65537, 2147483629])
+def test_many_line_powers_are_refused_under_the_node_cap(d):
+    import time
+
+    # 8 * (d - 1) nodes is under the node cap at 65537, but the rank-2 mechanism splits into d + 1
+    # lines of d - 1 powers each: about 4.3e9 (line, power) pairs at 65537.
+    nd = 8
+    mechs = [ErrorMechanism(0.01, [{0: 1, nd: 1}, {1: 1}])]
+    mechs += [ErrorMechanism(0.01, [{t: 1, t + 1: 1}]) for t in range(nd - 1)]
+    dem = DetectorErrorModel(d, nd, 1, mechs)
+    t = time.perf_counter()
+    with pytest.raises(ValueError, match=r"(above|more than) its cap .*'pymatching' or 'union_find'"):
+        KeppensMatchingDecoder().compile_decoder_for_dem(dem)
+    assert time.perf_counter() - t < 0.5
+
+
+def test_the_cap_admits_exactly_max_edges(monkeypatch):
+    import shepherd.decoders.pymatching_keppens as keppens
+
+    compiled, dem = compiled_for(d=5)
+    pairs = sum(5 ** m.rank - 1 for m in dem.mechanisms)
+    monkeypatch.setattr(keppens, "MAX_EDGES", pairs)
+    KeppensMatchingDecoder().compile_decoder_for_dem(dem)
+    monkeypatch.setattr(keppens, "MAX_EDGES", pairs - 1)
+    with pytest.raises(ValueError, match="more than its cap of"):
+        KeppensMatchingDecoder().compile_decoder_for_dem(dem)
+
+
 def test_the_cap_admits_exactly_max_nodes(monkeypatch):
     import shepherd.decoders.pymatching_keppens as keppens
 
