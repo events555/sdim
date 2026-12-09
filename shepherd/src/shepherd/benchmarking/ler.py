@@ -126,30 +126,71 @@ class LogicalErrorRate(Experiment, name="ler"):
             raise ValueError(f"experiment is for q = {self.dimension}, code has q = {code.dimension}")
 
     def build(self, code: CSSCode) -> Circuit:
+        """
+        The noiseless memory circuit of `code` (see the module docstring for its layout).
+
+        The checks are read in sparse form and the gates of a round are added in bulk, so the time
+        and memory are linear in the number of operations of the circuit.
+
+        Args:
+            code: The CSS code, over the dimension of this experiment.
+
+        Returns:
+            The circuit. Its operations equal, one for one, those of adding each gate with
+            `Circuit.add_gate`.
+
+        Raises:
+            TypeError: If `code` is not a CSSCode.
+            ValueError: If the code is over another dimension, has no finite distance while
+                rounds is "d", or has a check or a logical operator that is zero.
+        """
         self._check(code)
-        q, n, hz = code.dimension, code.n, code.H_Z
+        q, n = code.dimension, code.n
+        hz = code.H_Z_sparse
         _, lz = code.logical_matrices()
         m = hz.shape[0]
         rounds = self.rounds_for(code)
         data = list(range(n))
         anc = list(range(n, n + m))
         c = Circuit(n + (m if rounds else 0), q)
+        ops = c.operations
         num_meas = 0
         prev: list[int] | None = None       # absolute index of each check's last ancilla outcome
 
+        if rounds:
+            # The SUM layer of a round, check by check and qudit by qudit: |s| gates for a
+            # coefficient with signed representative s, SUM for s > 0 and SUM_INV for s < 0.
+            # The gates of each kind are added in one call and then put in this order.
+            signed = np.where(hz.vals > q // 2, hz.vals - q, hz.vals)
+            reps = np.abs(signed)
+            inverse = np.repeat(signed < 0, reps)
+            controls = np.repeat(hz.cols, reps)
+            targets = np.repeat(hz.row_indices() + n, reps)
+            plain = ~inverse
+            sums = (controls[plain], targets[plain])
+            sum_invs = (controls[inverse], targets[inverse])
+            num_plain = int(plain.sum())
+            mixed = 0 < num_plain < inverse.size
+            if mixed:
+                order = np.where(inverse, num_plain + np.cumsum(inverse) - 1,
+                                 np.cumsum(plain) - 1).tolist()
+
         for _ in range(rounds):
-            c.add_gate("I", data)
+            c.add_gates("I", data)
             c.add_gate("TICK")
-            for i in range(m):
-                for j in np.nonzero(hz[i])[0]:
-                    s = _signed(int(hz[i, j]), q)
-                    for _ in range(abs(s)):
-                        c.add_gate("CNOT" if s > 0 else "CNOT_INV", int(j), anc[i])
+            start = len(ops)
+            if num_plain:
+                c.add_gates("CNOT", *sums)
+            if num_plain < inverse.size:
+                c.add_gates("CNOT_INV", *sum_invs)
+            if mixed:
+                block = ops[start:]
+                ops[start:] = [block[k] for k in order]
             c.add_gate("TICK")
-            c.add_gate("M", anc)
+            c.add_gates("M", anc)
             cur = list(range(num_meas, num_meas + m))
             num_meas += m
-            c.add_gate("RESET", anc)
+            c.add_gates("RESET", anc)
             for i in range(m):
                 terms = [(1, cur[i])] if prev is None else [(1, cur[i]), (q - 1, prev[i])]
                 c.add_gate("DETECTOR", expr=_expr(terms, q, num_meas))
@@ -157,13 +198,13 @@ class LogicalErrorRate(Experiment, name="ler"):
             prev = cur
 
         if rounds == 0:
-            c.add_gate("I", data)
+            c.add_gates("I", data)
             c.add_gate("TICK")
-        c.add_gate("M", data)
+        c.add_gates("M", data)
         first = num_meas
         num_meas += n
-        for i in range(m):
-            terms = [(int(hz[i, j]), first + int(j)) for j in np.nonzero(hz[i])[0]]
+        for i, (cols, vals) in enumerate(hz.rows()):
+            terms = [(v, first + j) for j, v in zip(cols, vals)]
             if prev is not None:
                 terms.append((q - 1, prev[i]))
             c.add_gate("DETECTOR", expr=_expr(terms, q, num_meas))

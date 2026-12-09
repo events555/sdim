@@ -241,23 +241,47 @@ _N1_CODE = {"flip": "f", "phase": "p", "dep": "d"}
 _MEASUREMENTS = frozenset({"M", "M_X", "RESET"})
 
 
-def _emit(out: Circuit, gate_name: str, noise: GateNoise, qudits: list[int]) -> None:
-    """Appends the noise of one gate entry acting on `qudits` to `out`."""
+def _noise_groups(gate_name: str, noise: GateNoise, controls: list[int],
+                  targets: list[int] | None) -> list[tuple]:
+    """
+    The noise of one gate entry on a run of gates, as arguments for `Circuit.add_gates`.
+
+    Args:
+        gate_name: The gate the entry belongs to (for the error message).
+        noise: The entry.
+        controls: The first qudit of each gate of the run.
+        targets: The second qudit of each gate, or None for one-qudit gates.
+
+    Returns:
+        A list of (name, controls, targets, params) groups, each with one noise instruction per
+        gate. For one gate the groups come in the order the instructions are placed.
+
+    Raises:
+        NoiseModelError: If the entry asks for a two-qudit channel that is not depolarizing.
+    """
     ch = noise.channel
     if ch.p == 0:
-        return
-    if len(qudits) == 1:
-        out.add_gate("N1", qudits[0], noise_channel=_N1_CODE[ch.kind], prob=ch.p)
-        return
+        return []
+    if targets is None:
+        return [("N1", controls, None, {"noise_channel": _N1_CODE[ch.kind], "prob": ch.p})]
     if ch.two_qudit:
         if ch.kind != "dep":
             raise NoiseModelError(f"gates.{gate_name}: a two-qudit channel becomes sdim's N2, which is "
                                   f"two-qudit depolarizing; {ch.kind!r} is not available")
-        out.add_gate("N2", qudits[0], qudits[1], prob=ch.p)
-        return
-    picked = {"control": qudits[:1], "target": qudits[1:], "both": qudits}[noise.target]
-    for qd in picked:
-        out.add_gate("N1", qd, noise_channel=_N1_CODE[ch.kind], prob=ch.p)
+        return [("N2", controls, targets, {"prob": ch.p})]
+    picked = {"control": [controls], "target": [targets], "both": [controls, targets]}[noise.target]
+    return [("N1", qudits, None, {"noise_channel": _N1_CODE[ch.kind], "prob": ch.p})
+            for qudits in picked]
+
+
+def _same_params(a, b) -> bool:
+    """Whether two params dicts are equal. Dicts that cannot be compared count as different."""
+    if a is b:
+        return True
+    try:
+        return bool(a == b)
+    except (ValueError, TypeError):          # an array-valued parameter such as prob_dist
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -370,13 +394,32 @@ class NoiseModel:
         A noisy copy of `circuit` (see "Applying a model" in the module docstring). The input
         is not changed. Measurement records are untouched, so DETECTOR and LOGICAL_OBSERVABLE
         expressions keep their meaning.
+
+        Consecutive instructions with the same gate and equal parameters are copied as one run:
+        the gates and each of their noise instructions go in through `Circuit.add_gates` and are
+        then interleaved. The time and memory are linear in the number of operations.
+
+        Args:
+            circuit: The noiseless circuit, of this model's dimension.
+
+        Returns:
+            The noisy circuit. Its operations equal, one for one, those of copying each
+            instruction with `Circuit.add_gate` and adding its noise next to it. The instructions
+            of one run share one params dict.
+
+        Raises:
+            NoiseModelError: If the dimensions differ, or an entry asks for a two-qudit channel
+                that is not depolarizing.
+            ValueError: If an instruction of `circuit` is one `Circuit.add_gate` refuses.
         """
         if circuit.dimension != self.dimension:
             raise NoiseModelError(f"model is for dimension {self.dimension}, circuit has "
                                   f"dimension {circuit.dimension}")
         n = circuit.num_qudits
         out = Circuit(n, circuit.dimension)
-        use_idle = bool(self.idle.contexts) and any(op.name == "TICK" for op in circuit.operations)
+        out_ops = out.operations
+        ops = circuit.operations
+        use_idle = bool(self.idle.contexts) and any(op.name == "TICK" for op in ops)
         touched: set[int] = set()
         measures = False
 
@@ -386,31 +429,66 @@ class NoiseModel:
                 ch = self.idle_channel("measurement" if measures else "default")
                 idle = [i for i in range(n) if i not in touched]
                 if ch is not None and ch.p > 0 and idle:
-                    out.add_gate("N1", idle, noise_channel=_N1_CODE[ch.kind], prob=ch.p)
+                    out.add_gates("N1", idle, noise_channel=_N1_CODE[ch.kind], prob=ch.p)
             touched.clear()
             measures = False
 
-        for op in circuit.operations:
-            name, params = op.name, dict(op.params)
+        pos, total = 0, len(ops)
+        while pos < total:
+            op = ops[pos]
+            name, params = op.name, op.params
             if name == "TICK":
                 end_layer()
                 out.add_gate("TICK")
+                pos += 1
                 continue
             if name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
                 out.add_gate(name, **params)
+                pos += 1
                 continue
-            qudits = [op.qudit_index] if op.target_index is None else [op.qudit_index, op.target_index]
+            # The run of instructions with this gate, these parameters and the same arity.
+            two = op.target_index is not None
+            end = pos + 1
+            while end < total:
+                nxt = ops[end]
+                if (nxt.name != name or (nxt.target_index is not None) != two
+                        or nxt.qudit_index is None or not _same_params(nxt.params, params)):
+                    break
+                end += 1
+            run = ops[pos:end]
+            pos = end
+            controls = [o.qudit_index for o in run]
+            targets = [o.target_index for o in run] if two else None
             if name in ("N1", "N2"):                       # noise already in the circuit
-                out.add_gate(name, *qudits, **params)
+                if len(run) == 1:
+                    out.add_gate(name, controls[0], targets[0] if two else None, **params)
+                else:
+                    out.add_gates(name, controls, targets, **params)
                 continue
-            touched.update(qudits)
+            touched.update(controls)
+            if two:
+                touched.update(targets)
             measures = measures or name in _MEASUREMENTS
             noise = self.gate(name)
-            if noise is not None and noise.when == "before":
-                _emit(out, name, noise, qudits)
-            out.add_gate(name, *qudits, **params)
-            if noise is not None and noise.when == "after":
-                _emit(out, name, noise, qudits)
+            groups = [(name, controls, targets, params)]
+            if noise is not None:
+                extra = _noise_groups(name, noise, controls, targets)
+                groups = extra + groups if noise.when == "before" else groups + extra
+            start = len(out_ops)
+            width, count = len(groups), len(run)
+            for g_name, g_controls, g_targets, g_params in groups:
+                if count == 1:
+                    # One gate goes through add_gate, which also words the error for an
+                    # instruction that lacks its qudit.
+                    out.add_gate(g_name, g_controls[0], None if g_targets is None else g_targets[0],
+                                 **g_params)
+                else:
+                    out.add_gates(g_name, g_controls, g_targets, **g_params)
+            if width > 1 and count > 1:
+                # Each group was added as one block. Put them gate by gate.
+                block = out_ops[start:]
+                for g in range(width):
+                    out_ops[start + g::width] = block[g * count:(g + 1) * count]
         end_layer()
         return out
 
