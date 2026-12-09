@@ -407,3 +407,39 @@ def test_rows_with_different_settings_are_not_mixed(tmp_path):
         f.write(json.dumps({**row, "decoder_settings": {"edges": "generators"}}, sort_keys=True) + "\n")
     with pytest.raises(ValueError, match="different decoder settings"):
         read_stats_file(path)
+
+
+class _TupleSettings:
+    """A custom decoder whose settings hold a tuple and an integer key, which JSON changes."""
+
+    def __init__(self, passes):
+        self.passes = passes
+        self._inner = QuditUnionFindDecoder(edges="lines")
+
+    def resolved_params(self, dem):
+        return {"passes": self.passes, "weights": {1: 0.5}}
+
+    def compile_decoder_for_dem(self, dem):
+        return self._inner.compile_decoder_for_dem(dem)
+
+
+def test_settings_are_compared_as_json(tmp_path):
+    circuit = _circuit(3)
+    path = tmp_path / "results.jsonl"
+    task = Task(circuit, "tuples", json_metadata={"q": 3})
+    collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=path,
+            custom_decoders={"tuples": _TupleSettings((2, 3))})
+    row = json.loads(path.read_text().splitlines()[0])
+    assert row["decoder_settings"] == {"passes": [2, 3], "weights": {"1": 0.5}}
+    # The file holds a list and a string key. The same settings must still resume.
+    stats = collect(tasks=[task], num_workers=0, max_shots=128, save_resume_filepath=path,
+                    custom_decoders={"tuples": _TupleSettings((2, 3))})
+    assert stats[0].shots == 128
+    assert read_stats_file(path)[task.strong_id()].shots == 128
+    a = TaskStats("x", "d", decoder_settings={"passes": (2, 3)}, shots=1)
+    b = TaskStats("x", "d", decoder_settings={"passes": [2, 3]}, shots=2)
+    assert (a + b).shots == 3
+    # Settings that really differ are still refused.
+    with pytest.raises(ValueError, match="was decoded with settings"):
+        collect(tasks=[task], num_workers=0, max_shots=256, save_resume_filepath=path,
+                custom_decoders={"tuples": _TupleSettings((2, 4))})
