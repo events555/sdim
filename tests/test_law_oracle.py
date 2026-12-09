@@ -589,6 +589,47 @@ def test_expression_cost_does_not_grow_with_the_record_count():
     assert time.perf_counter() - start < 1.0
 
 
+def test_refuses_a_long_noise_chain_before_propagating():
+    """Fault propagation is quadratic in the circuit length, so its step count is checked first."""
+    c = Circuit(1, 3)
+    c.add_gate("RESET", 0)
+    for _ in range(5000):
+        c.add_gate("N1", 0, noise_channel="f", prob=1e-4)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match="steps, above the limit of 10000000.*max_steps"):
+        law.circuit_law(c)
+    with pytest.raises(ValueError, match="steps, above the limit of 10000000.*max_steps"):
+        law.circuit_fault_table(c)
+    assert time.perf_counter() - start < 0.5
+
+    # A shorter chain is under the limit, and a lower limit refuses it.
+    short = Circuit(1, 3, c.operations[:201] + c.operations[-2:])
+    with pytest.raises(ValueError, match="above the limit of 1000"):
+        law.circuit_law(short, max_steps=1000)
+    dem = DetectorErrorModel.from_circuit(short)
+    assert law.total_variation(law.circuit_law(short), law.dem_law(dem)) < TOLERANCE
+
+
+def test_refuses_convolutions_that_cost_too_much():
+    dem = DetectorErrorModel(3, 2, 0, [ErrorMechanism(0.1, [{0: 1}, {1: 1}])] * 50)
+    assert law.dem_law(dem).shape == (3, 3)
+    # Listing costs 50 mechanisms * 9 alternatives * 3 = 1350 steps.
+    with pytest.raises(ValueError, match="1350 steps, above the limit of 1000.*max_work"):
+        law.dem_law(dem, max_work=1000)
+    # Each convolution touches 9 shifts * 9 outcomes = 81 entries, so the 50 need 4050.
+    with pytest.raises(ValueError, match="array entries, above the limit of 4000.*max_work"):
+        law.dem_law(dem, max_work=4000)
+    assert law.dem_law(dem, max_work=4050).shape == (3, 3)
+
+    many = DetectorErrorModel(3, 1, 0, [ErrorMechanism(1e-9, [{0: 1}] * 9)] * 3000)
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match="above the limit of 100000000"):
+        law.dem_law(many)
+    assert time.perf_counter() - start < 0.5
+
+
 def test_refuses_a_detector_that_is_not_deterministic():
     c = Circuit(1, 3)
     c.add_gate("RESET", 0)
