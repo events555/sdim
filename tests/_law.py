@@ -422,8 +422,10 @@ def _expression_row(source: str, num_records: int, dimension: int, name: str) ->
 
     Raises:
         ValueError: If the expression indexes rec with something other than an
-            integer literal, refers to a record that does not exist, has a
-            constant term, or fails a linearity check.
+            integer literal, refers to a record that does not exist, is not
+            valid Python, cannot be evaluated (an unknown name, a value that
+            is not an integer), has a constant term, or fails a linearity
+            check.
     """
     referenced = []
     for match in _RECORD_INDEXING.finditer(source):
@@ -436,10 +438,17 @@ def _expression_row(source: str, num_records: int, dimension: int, name: str) ->
                              f"with {num_records} records before it.")
         if k % num_records not in referenced:
             referenced.append(k % num_records)
-    function = eval("lambda rec: (" + source + ")", {"__builtins__": {}})
+    try:
+        function = eval("lambda rec: (" + source + ")", {"__builtins__": {}})
+    except SyntaxError as error:
+        raise ValueError(f"{name} has an expression that is not valid Python: {source!r} ({error.msg}).") from None
 
     def value(values):
-        return int(function(_SparseRecords(num_records, values))) % dimension
+        try:
+            return int(function(_SparseRecords(num_records, values))) % dimension
+        except Exception as error:
+            raise ValueError(f"{name} has an expression the oracle cannot evaluate: {source!r} "
+                             f"({type(error).__name__}: {error}).") from None
 
     if value({}) != 0:
         raise ValueError(f"{name} has a constant term: {source!r}. The oracle needs a linear expression.")
@@ -508,42 +517,51 @@ def _walk(circuit) -> _Walk:
 # Each takes the X and Z frame lists, the two qudits and d, and updates in place.
 
 def _h(x, z, a, b, d):
+    """H: (x, z) -> (-z, x)."""
     x[a], z[a] = -z[a] % d, x[a]
 
 
 def _h_inv(x, z, a, b, d):
+    """H_INV: (x, z) -> (z, -x)."""
     x[a], z[a] = z[a], -x[a] % d
 
 
 def _p(x, z, a, b, d):
+    """P: z += x."""
     z[a] = (z[a] + x[a]) % d
 
 
 def _p_inv(x, z, a, b, d):
+    """P_INV: z -= x."""
     z[a] = (z[a] - x[a]) % d
 
 
 def _cnot(x, z, a, b, d):
+    """CNOT a b: x_b += x_a and z_a -= z_b."""
     x[b] = (x[b] + x[a]) % d
     z[a] = (z[a] - z[b]) % d
 
 
 def _cnot_inv(x, z, a, b, d):
+    """CNOT_INV a b: x_b -= x_a and z_a += z_b."""
     x[b] = (x[b] - x[a]) % d
     z[a] = (z[a] + z[b]) % d
 
 
 def _cz(x, z, a, b, d):
+    """CZ a b: z_b += x_a and z_a += x_b."""
     z[b] = (z[b] + x[a]) % d
     z[a] = (z[a] + x[b]) % d
 
 
 def _cz_inv(x, z, a, b, d):
+    """CZ_INV a b: z_b -= x_a and z_a -= x_b."""
     z[b] = (z[b] - x[a]) % d
     z[a] = (z[a] - x[b]) % d
 
 
 def _swap(x, z, a, b, d):
+    """SWAP a b: exchanges the frames of the two qudits."""
     x[a], x[b] = x[b], x[a]
     z[a], z[b] = z[b], z[a]
 

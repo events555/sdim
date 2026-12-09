@@ -652,7 +652,9 @@ def test_refuses_a_detector_that_is_not_deterministic():
 def test_refuses_expressions_that_are_not_linear():
     for expr, message in (("rec[-1] + 1", "constant term"), ("rec[-1] * rec[-2]", "not linear"),
                           ("rec[-1] ** 2", "not linear"), ("rec[-3]", "does not exist"),
-                          ("rec[0 - 1]", "other than an integer")):
+                          ("rec[0 - 1]", "other than an integer"), ("rec[-1] +", "DETECTOR 0.*not valid Python"),
+                          ("rec[-1] + shift", "DETECTOR 0.*NameError"), ("rec[-1] + 'a'", "DETECTOR 0.*TypeError"),
+                          ("rec[-1] * 0.5", "not linear"), ("len(rec)", "DETECTOR 0.*cannot evaluate")):
         c = Circuit(2, 5)
         c.add_gate("RESET", [0, 1])
         c.add_gate("M", [0, 1])
