@@ -64,6 +64,27 @@ Do:
 Tests: at q = 3, 5, 7, 17 the logical error rates with `"generators"` and with `"lines"` on a surface
 code, both in the report. Compile and decode at q = 65537, 1000003 and 2147483629 in seconds.
 
+## Task 3.5 Clusters that span the model (model B), after 3.1
+
+Found by task 3.1. Cluster validity and the final solve use a dense elimination over the detectors
+and the grown edges of one cluster. Below threshold clusters are small and the cost is near linear.
+A cluster that spans the model needs up to detectors x edges cells, 5.8 GB at L = 21, and cubic
+time. The Python reference does the same. Threshold studies sample above threshold on purpose, so
+large distances reach this.
+
+Task 3.1 merges with a budget `max_cluster_cells` (default about 1 GiB of cells) and a named
+`ValueError` above it that names the parameter. Inside the budget the predictions stay identical to
+the reference. This task replaces that error:
+- A sparse elimination mod q for a cluster above the budget, with memory that follows the cluster's
+  non-zeros plus fill-in, and a stated cost. Above the budget the reference cannot run, so the
+  solution chosen may differ from the dense rule. Say so in the docs and record in the results how
+  many shots took the sparse path.
+- Inside the budget nothing changes.
+Tests: on clusters small enough for both paths, the sparse path returns a valid correction (it
+reproduces the syndrome) and the same observable prediction as the dense path in at least the
+cases where the kernel is trivial. At L = 21 and p = 0.02 and 0.05 a batch decodes within the
+machine's memory. Report peak memory and time against L at fixed p above threshold.
+
 ## Scaling requirements for this work package (added 2026-12-08)
 
 Read "Scaling requirement" in `plans/README.md`. For this work package it means:
