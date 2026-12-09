@@ -184,7 +184,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Added
-- Add `dtype=` to `DetectorErrorModel.sample`, `compile_sampler` and `CompiledDemSampler` (with a read-only `CompiledDemSampler.dtype`). The default stays int64. Any integer dtype that holds d - 1 gives, for a fixed seed, the values that int64 gives, and `dtype="auto"` picks the narrowest of uint8, uint16 and uint32 that does (uint8 up to d = 256, uint16 up to 65536). A narrow dtype samples faster, by 1.2x to 2.9x depending on the circuit size and the thread count. A dtype that is not "auto" or an integer dtype in native byte order, or that cannot hold d - 1, raises ValueError
+- Add `dtype=` to `DetectorErrorModel.sample`, `compile_sampler` and `CompiledDemSampler` (with a read-only `CompiledDemSampler.dtype`). The default stays int64. Any integer dtype that holds d - 1 gives, for a fixed seed, the values that int64 gives, and `dtype="auto"` picks the narrowest of uint8, uint16 and uint32 that does (uint8 up to d = 256, uint16 up to 65536). A narrow dtype samples faster. On surface-code models at q = 3 and 5 from L = 7 to L = 15, uint8 takes 2.1x to 3.2x less time per shot than int64 on 4 cores, and uint32 about 1.5x less. A dtype that is not "auto" or an integer dtype in native byte order, or that cannot hold d - 1, raises ValueError
 - shepherd's worker samples with `dtype="auto"` and counts errors in int64. Decoders still get int64 detections, unless their compiled decoder sets the new `takes_narrow_detections`, as the `none` decoder does
 
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
