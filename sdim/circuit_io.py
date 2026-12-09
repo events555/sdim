@@ -57,8 +57,17 @@ def _format_param(key, value, pauli_texts: dict = None) -> str:
     """
     if isinstance(value, np.generic):
         value = value.item()
-    if key in _PAULI_PROBS_PARAMS and isinstance(value, dict):
-        # The cache holds the dict too, so its id is not reused while the cache lives.
+    if key in _FLOAT_LIST_PARAMS and value is not None and not isinstance(value, str):
+        text = "[" + ", ".join(repr(float(v)) for v in np.asarray(value, dtype=float).reshape(-1)) + "]"
+    elif value is None or isinstance(value, bool):  # bool cannot be subclassed
+        return f"{key}={value!r}"
+    elif isinstance(value, int):
+        return f"{key}={int(value)!r}"
+    elif isinstance(value, float):
+        return f"{key}={float(value)!r}"
+    elif key in _PAULI_PROBS_PARAMS and isinstance(value, dict):
+        # Tested after the numbers, so other parameters do not pay for it.  The cache holds the dict
+        # too, so its id is not reused while the cache lives.
         known = pauli_texts.get(id(value)) if pauli_texts is not None else None
         if known is not None and known[0] is value:
             text = known[1]
@@ -67,14 +76,6 @@ def _format_param(key, value, pauli_texts: dict = None) -> str:
                             for pauli, probability in value.items())
             if pauli_texts is not None:
                 pauli_texts[id(value)] = (value, text)
-    elif key in _FLOAT_LIST_PARAMS and value is not None and not isinstance(value, str):
-        text = "[" + ", ".join(repr(float(v)) for v in np.asarray(value, dtype=float).reshape(-1)) + "]"
-    elif value is None or isinstance(value, bool):  # bool cannot be subclassed
-        return f"{key}={value!r}"
-    elif isinstance(value, int):
-        return f"{key}={int(value)!r}"
-    elif isinstance(value, float):
-        return f"{key}={float(value)!r}"
     else:
         text = str(value)
     if "\n" in text or "\r" in text:
