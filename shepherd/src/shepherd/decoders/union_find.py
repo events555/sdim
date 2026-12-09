@@ -61,7 +61,8 @@ in CSR form, a union-find forest in arrays, the detectors and the grown edges of
 linked lists, and one dense buffer for Gaussian elimination mod q. Its scratch arrays are
 allocated once per call and marked with an epoch number per shot, so no shot allocates and no
 state passes from one shot to the next. Only the elimination buffer is replaced by a larger one
-when a cluster needs more room than any cluster before it in the batch.
+when a cluster needs more room than any cluster before it in the batch. Its cells are int32
+(residues are below 2**31) and every product is taken in int64.
 
 The kernel returns the predictions of the reference exactly, ties included. The solution inside a
 cluster depends on the column order of H_c, so the kernel visits clusters, detectors and edges
@@ -87,8 +88,16 @@ scratch memory is O(detectors + edges) per call, plus the elimination buffer. A 
 sum over its clusters of the elimination work: a cluster of m detectors and n grown edges takes
 O(m n) memory and O(m n min(m, n)) time per validity test, with one test per growth step that
 changes it. Below threshold the clusters stay small, and the time per shot follows the number
-of defects. A syndrome whose clusters span the model (far above threshold, or one that no
-fault set produces) costs up to detectors * edges memory. The reference has the same limit.
+of defects.
+
+The elimination is dense. A syndrome whose clusters span the model (above threshold, or one that
+no fault set produces) needs up to detectors * (edges + 1) cells, 2.9 GB for a distance 21
+surface code memory experiment, and cubic time. The setting `max_cluster_cells` of the decoder
+bounds this: the kernel never allocates more cells than that (default 2**28 cells of 4 bytes,
+1 GiB), and `decode_shots` raises a ValueError that names the setting, the shot and the cluster
+size when a cluster needs more. Inside the budget the predictions are those of the reference.
+The reference itself has no budget. A sparse elimination for clusters above the budget is
+planned (task 3.5 of the sdim improvement plan) and will replace the error.
 """
 
 from __future__ import annotations
@@ -105,6 +114,17 @@ if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
 
 ENUM_CAP = 4096     # enumerate every solution of a cluster when there are at most this many
+
+# Default of the `max_cluster_cells` setting: the largest matrix [H_c | s_c] of one cluster, in
+# cells, that the kernel eliminates. A cell is an int32, so this is 1 GiB.
+DEFAULT_MAX_CLUSTER_CELLS = 1 << 28
+
+
+def _checked_max_cluster_cells(value) -> int:
+    """The `max_cluster_cells` setting as an int. Raises ValueError unless it is a positive int."""
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
+        raise ValueError(f"max_cluster_cells must be a positive int, got {value!r}")
+    return int(value)
 
 
 def min_weight_solution(x0: np.ndarray, kernel: np.ndarray, q: int,
@@ -204,7 +224,7 @@ def _eliminate(a, m, n, q, pivots, reduce):
     Gaussian elimination mod q of the augmented matrix [H | s], in place.
 
     Args:
-        a: Flat int64 buffer. Entry (i, j) of the m x (n + 1) matrix is a[i * (n + 1) + j], with
+        a: Flat integer buffer (int32 in the decoder). Entry (i, j) of the m x (n + 1) matrix is a[i * (n + 1) + j], with
             values in [0, q). Column n is the right-hand side.
         m: Number of rows.
         n: Number of columns of H.
@@ -240,19 +260,20 @@ def _eliminate(a, m, n, q, pivots, reduce):
                 tmp = a[rw + j]
                 a[rw + j] = a[pw + j]
                 a[pw + j] = tmp
-        v = a[rw + c]
+        # Cells are read into int64 before any product: two residues multiply to 62 bits.
+        v = np.int64(a[rw + c])
         if v != 1:
             inv = _inverse_mod(v, q)
             for j in range(c, w):
-                a[rw + j] = a[rw + j] * inv % q
+                a[rw + j] = np.int64(a[rw + j]) * inv % q
         for i in range(0 if reduce else r + 1, m):
             if i == r:
                 continue
             iw = i * w
-            f = a[iw + c]
+            f = np.int64(a[iw + c])
             if f != 0:
                 for j in range(c, w):
-                    a[iw + j] = (a[iw + j] - f * a[rw + j]) % q
+                    a[iw + j] = (np.int64(a[iw + j]) - f * np.int64(a[rw + j])) % q
         pivots[r] = c
         r += 1
     return r
@@ -286,7 +307,7 @@ def _min_weight_from_rref(a, n, rank, q, pivots, cap, x, best, free, digits, ste
     for j in range(n):
         x[j] = 0
     for i in range(rank):
-        v = a[i * w + n]
+        v = np.int64(a[i * w + n])
         x[pivots[i]] = v
         if v != 0:
             weight += 1
@@ -329,7 +350,7 @@ def _min_weight_from_rref(a, n, rank, q, pivots, cap, x, best, free, digits, ste
                 x[f] = new
                 weight += int(new != 0) - int(old != 0)
                 for i in range(rank):
-                    v = a[i * w + f]
+                    v = np.int64(a[i * w + f])
                     if v != 0:
                         pc = pivots[i]
                         old = x[pc]
@@ -359,7 +380,7 @@ def _min_weight_from_rref(a, n, rank, q, pivots, cap, x, best, free, digits, ste
         for k in range(nf):
             f = free[k]
             for i in range(rank):
-                v = a[i * w + f]
+                v = np.int64(a[i * w + f])
                 inverse[i] = _inverse_mod(v, q) if v != 0 else 0
             last = 0
             while True:
@@ -383,7 +404,7 @@ def _min_weight_from_rref(a, n, rank, q, pivots, cap, x, best, free, digits, ste
                     new = (old + mult) % q
                     wy = weight + int(new != 0) - int(old != 0)
                     for i in range(rank):
-                        v = a[i * w + f]
+                        v = np.int64(a[i * w + f])
                         if v != 0:
                             old = x[pivots[i]]
                             new = (old - mult * v) % q
@@ -391,7 +412,7 @@ def _min_weight_from_rref(a, n, rank, q, pivots, cap, x, best, free, digits, ste
                     if wy < weight:
                         x[f] = (x[f] + mult) % q
                         for i in range(rank):
-                            v = a[i * w + f]
+                            v = np.int64(a[i * w + f])
                             if v != 0:
                                 pc = pivots[i]
                                 x[pc] = (x[pc] - mult * v) % q
@@ -469,7 +490,7 @@ def _dense_to_sparse(det, q):
 
 @_kernel
 def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, edge_ptr, edge_det,
-                  edge_coef, edge_obs, cap, out):
+                  edge_coef, edge_obs, cap, max_cells, out):
     """
     Union-find decoding of a batch, with the predictions of `decode_correction` (see the module
     docstring, "Two implementations").
@@ -487,7 +508,15 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
             in the order of `edge_dets` and `edge_coefs`.
         edge_obs: (num_edges, num_observables) int64, C-contiguous, entries in [0, q).
         cap: `ENUM_CAP`, passed on to `_min_weight_from_rref`.
+        max_cells: The `max_cluster_cells` setting. The elimination buffer never holds more
+            cells than this.
         out: (shots, num_observables) int64 of zeros. Receives the predictions, in [0, q).
+
+    Returns:
+        (-1, 0, 0) when every shot was decoded. Otherwise (shot, m, n): the cluster matrix of
+        m detectors and n grown edges in that shot needs m * (n + 1) cells, more than
+        max_cells. Decoding stopped there, and the rows of `out` from that shot on are not
+        predictions.
 
     The scratch arrays take O(detectors + edges) and are allocated once per call. A shot touches
     only the entries of its own clusters, so its cost follows its defects and the size of its
@@ -532,7 +561,7 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
     steps = np.empty(ne + 1, dtype=np.int64)
     inverse = np.empty(ne, dtype=np.int64)
 
-    buf = np.empty(4096, dtype=np.int64)
+    buf = np.empty(min(4096, max_cells), dtype=np.int32)
     stamp = 0
 
     for shot in range(shots):
@@ -651,8 +680,10 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
                 checked[root] = step
                 n = gcount[root]
                 need = size[root] * (n + 1)
+                if need > max_cells:
+                    return shot, size[root], n
                 if need > buf.size:
-                    buf = np.empty(max(need, 2 * buf.size), dtype=np.int64)
+                    buf = np.empty(min(max(need, 2 * buf.size), max_cells), dtype=np.int32)
                 m = _fill_cluster(buf, root, n, mnext, sval, row_of, ghead, gnext, edge_ptr,
                                   edge_det, edge_coef, col_edge)
                 valid[root] = _eliminate(buf, m, n, q, pivots, False) >= 0
@@ -663,8 +694,10 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
                 continue
             n = gcount[root]
             need = size[root] * (n + 1)
+            if need > max_cells:
+                return shot, size[root], n
             if need > buf.size:
-                buf = np.empty(max(need, 2 * buf.size), dtype=np.int64)
+                buf = np.empty(min(max(need, 2 * buf.size), max_cells), dtype=np.int32)
             m = _fill_cluster(buf, root, n, mnext, sval, row_of, ghead, gnext, edge_ptr,
                               edge_det, edge_coef, col_edge)
             rank = _eliminate(buf, m, n, q, pivots, True)
@@ -676,6 +709,7 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
                     e = col_edge[j]
                     for o in range(no):
                         out[shot, o] = (out[shot, o] + xj * edge_obs[e, o]) % q
+    return -1, 0, 0
 
 
 class CompiledUnionFind(CompiledDecoder):
@@ -687,7 +721,7 @@ class CompiledUnionFind(CompiledDecoder):
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_dets: list[tuple[int, ...]], edge_coefs: list[tuple[int, ...]],
                  edge_obs: np.ndarray, edge_prob: np.ndarray, num_ambiguous: int = 0,
-                 num_invisible: int = 0):
+                 num_invisible: int = 0, max_cluster_cells: int = DEFAULT_MAX_CLUSTER_CELLS):
         self.dimension = dimension
         self.num_detectors = num_detectors
         self.num_observables = num_observables
@@ -697,6 +731,8 @@ class CompiledUnionFind(CompiledDecoder):
         self.edge_prob = edge_prob
         self.num_ambiguous = num_ambiguous     # lines dropped for a likelier one with equal detectors
         self.num_invisible = num_invisible     # lines that touch no detector
+        # The kernel refuses a cluster whose matrix has more cells (see the module docstring).
+        self.max_cluster_cells = _checked_max_cluster_cells(max_cluster_cells)
         self._build()
 
     def _build(self) -> None:
@@ -735,6 +771,7 @@ class CompiledUnionFind(CompiledDecoder):
 
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)
+        self.__dict__.setdefault("max_cluster_cells", DEFAULT_MAX_CLUSTER_CELLS)
         self._build()
 
     @property
@@ -761,7 +798,8 @@ class CompiledUnionFind(CompiledDecoder):
             (shots, num_observables) int64 array of predicted observable shifts in [0, dimension).
 
         Raises:
-            ValueError: detections is not 2-D with num_detectors columns.
+            ValueError: detections is not 2-D with num_detectors columns, or a cluster of some
+                shot needs more than `max_cluster_cells` cells. The message names the shot.
         """
         det = self._as_detections(detections)
         return self._decode_sparse(*_dense_to_sparse(det, self.dimension))
@@ -787,7 +825,8 @@ class CompiledUnionFind(CompiledDecoder):
             ValueError: the three arrays are not a valid CSR description: wrong dimensions or
                 lengths, shot_ptr that decreases or does not span the defects, a detector index
                 outside [0, num_detectors), or detectors of a shot that are not strictly
-                increasing.
+                increasing. Also when a cluster of some shot needs more than
+                `max_cluster_cells` cells. The message names the shot.
         """
         ptr = np.ascontiguousarray(shot_ptr, dtype=np.int64)
         idx = np.ascontiguousarray(detectors, dtype=np.int64)
@@ -810,15 +849,25 @@ class CompiledUnionFind(CompiledDecoder):
     def _decode_sparse(self, shot_ptr: np.ndarray, defect_det: np.ndarray,
                        defect_val: np.ndarray) -> np.ndarray:
         out = np.zeros((shot_ptr.size - 1, self.num_observables), dtype=np.int64)
-        _decode_batch(shot_ptr, defect_det, defect_val, self.num_detectors, self.dimension,
-                      self._det_ptr, self._det_edge, self._edge_ptr, self._edge_det,
-                      self._edge_coef, self._edge_obs, ENUM_CAP, out)
+        shot, m, n = _decode_batch(
+            shot_ptr, defect_det, defect_val, self.num_detectors, self.dimension, self._det_ptr,
+            self._det_edge, self._edge_ptr, self._edge_det, self._edge_coef, self._edge_obs,
+            ENUM_CAP, self.max_cluster_cells, out)
+        if shot >= 0:
+            raise ValueError(
+                f"shot {shot}: a cluster of {m} detectors and {n} grown edges needs "
+                f"{m * (n + 1)} cells for its dense elimination, more than max_cluster_cells = "
+                f"{self.max_cluster_cells}. Raise the max_cluster_cells setting of the union_find "
+                f"decoder (a cell takes 4 bytes) or decode at a lower error rate. A sparse "
+                f"elimination for such clusters is planned (task 3.5 of the sdim improvement "
+                f"plan) and will replace this error.")
         return out
 
     def decode_shots_reference(self, detections: np.ndarray) -> np.ndarray:
         """
         Predictions for a batch, from the Python reference (`decode_correction` on each shot).
-        Slow. It is the oracle that the tests hold `decode_shots` against.
+        Slow. It is the oracle that the tests hold `decode_shots` against. The reference has
+        no `max_cluster_cells` limit: it allocates whatever a cluster needs.
 
         Args:
             detections: As for `decode_shots`.
@@ -954,14 +1003,26 @@ class CompiledUnionFind(CompiledDecoder):
 
 
 class QuditUnionFindDecoder(Decoder, name="union_find"):
-    """Union-find over Z_q with linear-algebra cluster validity. Takes no settings."""
+    """
+    Union-find over Z_q with linear-algebra cluster validity.
+
+    Settings:
+        max_cluster_cells: The largest cluster matrix, in cells, that `decode_shots` eliminates:
+            (detectors of the cluster) * (grown edges + 1). A cell takes 4 bytes, and the
+            default of 2**28 cells is 1 GiB. A shot with a larger cluster raises ValueError
+            (see the module docstring, "Cost"). The setting changes no prediction.
+    """
 
     # 2: minimum-weight solution inside each cluster (see the module docstring, step 4).
     # 3: decode_shots runs the numba kernel. Predictions are those of version 2.
     version = 3
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, max_cluster_cells: int = DEFAULT_MAX_CLUSTER_CELLS):
+        """
+        Raises:
+            ValueError: max_cluster_cells is not a positive int.
+        """
+        super().__init__(max_cluster_cells=_checked_max_cluster_cells(max_cluster_cells))
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledUnionFind:
         q, nd, no = dem.dimension, dem.num_detectors, dem.num_observables
@@ -993,4 +1054,5 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             edge_coefs=[tuple(c for _, c in key) for _, key, _ in items],
             edge_obs=(np.array([obs for _, _, obs in items], dtype=np.int64).reshape(len(items), no)),
             edge_prob=np.array([p for p, _, _ in items], dtype=np.float64),
-            num_ambiguous=ambiguous, num_invisible=invisible)
+            num_ambiguous=ambiguous, num_invisible=invisible,
+            max_cluster_cells=self.params["max_cluster_cells"])
