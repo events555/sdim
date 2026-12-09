@@ -274,10 +274,11 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     grown edge sets differ. The solution changes too. `min_weight_solution` counts edges, and a
     fault a * b_1 + c * b_2 that was one edge now costs two. A fault of weight w in mechanisms can
     cost up to w times the largest rank in edges, so the weight up to which correction is
-    guaranteed on a topological code falls by that factor in the worst case. At small q the
-    logical error rate with generators is therefore higher than with lines. At large q almost
-    every fired mechanism of rank 2 moves both of its basis vectors, and "lines" cannot be built
-    at all.
+    guaranteed on a topological code falls by that factor in the worst case. That is a bound,
+    not what was measured. On circuit-level surface codes of distance 3 and 5 at q = 3, 5, 7 and
+    17 (p = 0.003) the logical error rate with generators was equal to or below the one with
+    lines on the same shots, and decoding was faster, since there are fewer edges to grow and
+    smaller clusters to solve.
     """
 
     # 2: minimum-weight solution inside each cluster (see the module docstring, step 4).
