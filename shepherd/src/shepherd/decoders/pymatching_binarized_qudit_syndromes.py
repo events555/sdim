@@ -33,7 +33,8 @@ Limitations:
 - A shot whose fired detectors have odd parity in a component with no boundary cannot be matched.
   It is predicted as "no logical shift" (and will usually count as an error).
 - to_lines makes (d**k - 1) / (d - 1) lines from a rank-k mechanism, and an N2 mechanism has rank
-  up to 4, so compiling gets slow for large d.
+  up to 4, so compiling from lines gets slow for large d. The `edges` setting switches step 1 to
+  `dem.to_generator_lines()`, whose size does not depend on d (see `MatchingDecoder`).
 """
 
 from __future__ import annotations
@@ -54,6 +55,7 @@ except ImportError as e:
 from sdim.dem import merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoders.edges import check_edges, edge_model, resolve_edges
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -206,21 +208,44 @@ class MatchingDecoder(Decoder, name="pymatching"):
         matching_passes: How many times to match and peel each shot (at least 1). Every pass
             after the first works on the residual the passes before it left (see the module
             docstring).
+        edges: Where the lines come from (see decoders/edges.py).
+            "lines": `dem.to_lines()`. Exact, and it grows with q.
+            "generators": `dem.to_generator_lines()`, one line per basis vector of each
+                mechanism, with the mechanism's probability. Its size does not depend on q. The
+                basis prefers vectors on one or two detectors, so most of its lines are edges,
+                and the rest go through `hyperedges` like any other line. An edge that is a
+                basis vector gets the weight "lines" would give it when the other lines of its
+                mechanism decompose onto the basis (those lines merge to the mechanism's
+                probability). Edges that only exist as combinations of basis vectors are missing
+                from the graph, so a fault along one is matched as two edges.
+            "auto" (default): "lines" while the model has at most `edges.AUTO_MAX_LINES` lines,
+                "generators" above that.
+            The compiled decoder holds the resolved choice in its `edges` attribute.
     """
 
-    def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4):
+    # 2: the `edges` setting; lines can come from dem.to_generator_lines().
+    version = 2
+
+    def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4, edges: str = "auto"):
+        check_edges(edges)
         if hyperedges not in HYPEREDGE_MODES:
             raise ValueError(f"hyperedges must be one of {HYPEREDGE_MODES}, got {hyperedges!r}")
         if not isinstance(matching_passes, int) or isinstance(matching_passes, bool) or matching_passes < 1:
             raise ValueError(f"matching_passes must be an integer >= 1, got {matching_passes!r}")
-        super().__init__(hyperedges=hyperedges, matching_passes=matching_passes)
+        super().__init__(hyperedges=hyperedges, matching_passes=matching_passes, edges=edges)
         self.hyperedges = hyperedges
         self.matching_passes = matching_passes
+        self.edges = edges
+
+    def resolved_params(self, dem: DetectorErrorModel) -> dict:
+        """The settings with `edges` resolved for this model ("auto" becomes what it picks)."""
+        return {**self.params, "edges": resolve_edges(self.edges, dem)}
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledMatchingDecoder:
         d = dem.dimension
         nd, no = dem.num_detectors, dem.num_observables
-        lines = dem.to_lines()
+        resolved = resolve_edges(self.edges, dem)
+        lines = edge_model(dem, resolved)
 
         # 1. Edges (lines on 1 or 2 detectors), merged by line.
         edge_prob: dict[tuple, float] = {}
@@ -285,12 +310,14 @@ class MatchingDecoder(Decoder, name="pymatching"):
             q = min(max(q, _MIN_Q), 0.5)
             edge_weight[k] = math.log((1.0 - q) / q)
 
-        return CompiledMatchingDecoder(
+        compiled = CompiledMatchingDecoder(
             dimension=d, num_detectors=nd, num_observables=no,
             edge_u=edge_u, edge_cu=edge_cu, edge_v=edge_v, edge_cv=edge_cv,
             edge_obs=edge_obs, edge_weight=edge_weight, num_dropped_hyperedges=dropped,
             matching_passes=self.matching_passes)
 
+        compiled.edges = resolved              # "lines" or "generators": what the lines were built from
+        return compiled
 
 def _decompose(vec: dict[int, int], nd: int, d: int,
                by_detector: dict[int, list[tuple]]) -> list[tuple] | None:
