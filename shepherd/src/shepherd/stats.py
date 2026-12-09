@@ -8,7 +8,8 @@ Every finished batch is appended to the results file as one JSON object on its o
 
 A row also has "decoder_settings" when the decoder has settings: the settings as they resolved
 for the task's model (for "union_find" and "pymatching", `edges` is there as "lines" or
-"generators", never "auto"). Rows written before that key existed read back without it.
+"generators", never "auto"). Rows written before that key existed read back without it. Rows
+of one strong_id whose settings differ are refused with a ValueError when they are summed.
 
 Rows with the same strong_id are summed to get a task's totals, so a file can be appended to by
 any number of runs, and resuming a run is just reading the file back.
@@ -55,10 +56,15 @@ class TaskStats:
         if isinstance(other, TaskStats) and other.strong_id != self.strong_id:
             raise ValueError(f"cannot add stats of different tasks ({self.strong_id[:12]}... and "
                              f"{other.strong_id[:12]}...)")
+        theirs = getattr(other, "decoder_settings", None)
+        if self.decoder_settings and theirs and self.decoder_settings != theirs:
+            raise ValueError(f"cannot add stats of task {self.strong_id[:12]}... decoded with different "
+                             f"decoder settings ({self.decoder_settings} and {theirs}): they are "
+                             f"different decoders")
         return TaskStats(self.strong_id, self.decoder, self.json_metadata,
                          self.shots + other.shots, self.errors + other.errors,
                          self.discards + other.discards, self.seconds + other.seconds,
-                         self.decoder_settings or getattr(other, "decoder_settings", None))
+                         self.decoder_settings or theirs)
 
     @property
     def kept(self) -> int:

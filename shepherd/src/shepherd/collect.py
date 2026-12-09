@@ -118,6 +118,11 @@ def collect(
     settings = _resolved_settings(by_id, custom_decoders)
     totals = {i: previous.get(i) or TaskStats(i, t.decoder, t.json_metadata) for i, t in by_id.items()}
     for i, s in totals.items():
+        # Rows from before the key existed have no settings and are taken as they are.
+        if s.decoder_settings and settings[i] and s.decoder_settings != settings[i]:
+            raise ValueError(f"{save_resume_filepath}: task {i[:12]}... ({s.decoder}) was decoded with "
+                             f"settings {s.decoder_settings}, and this run would decode it with "
+                             f"{settings[i]}; use another results file, or another decoder name")
         s.decoder_settings = settings[i]
     in_flight = defaultdict(int)          # strong_id -> shots submitted but not finished
     run_seconds = defaultdict(float)      # this run's measured time per task, for batch sizing
