@@ -81,8 +81,9 @@ def reference_decode(self: CompiledMatchingDecoder, detections: np.ndarray, pass
     index = {self._key(int(u), int(v)): k for k, (u, v) in enumerate(zip(self.edge_u, self.edge_v))}
     shots = detections.shape[0]
     d = self.dimension
-    predictions = np.zeros((passes, shots, self.num_observables), dtype=np.int8)
-    residual_after = np.zeros((passes, shots, self.num_detectors), dtype=np.int8)
+    small = np.int8 if d < 128 else np.int64
+    predictions = np.zeros((passes, shots, self.num_observables), dtype=small)
+    residual_after = np.zeros((passes, shots, self.num_detectors), dtype=small)
     counts = defaultdict(int)
     out = np.zeros((shots, self.num_observables), dtype=np.int64)
     residuals = np.asarray(detections, dtype=np.int64) % d
@@ -210,6 +211,110 @@ def test_kernel_lift_matches_the_python_lift(code, d, source):
     single = pickle.loads(pickle.dumps(compiled))
     single.matching_passes = 1
     np.testing.assert_array_equal(single.decode_shots(detections.astype(np.uint8)), predictions[0])
+
+
+def hand_built(code: str, d: int, seed: int) -> CompiledMatchingDecoder:
+    """
+    A decoder on the matching graph of a repetition code (a line of checks) or a surface code (a
+    grid of checks), repeated over rounds, with random non-zero coefficients. It is built from
+    edge arrays, without a DEM, because `dem.to_lines()` does not reach large d.
+
+    Checks next to each other in space or in time share an edge, the first and last column have
+    boundary edges, and the left boundary edges carry observable 0. Observable 1 sits on a random
+    tenth of the edges. Inner edges are written in either order, and the integer weights tie
+    often. Three more detectors in a chain with no boundary make PyMatching raise ValueError when
+    their binarized parity is odd.
+    """
+    rng = np.random.default_rng(seed)
+    rows, cols, rounds = (1, 8, 6) if code == "repetition" else (4, 5, 5)
+
+    def node(r, i, j):
+        return (r * rows + i) * cols + j
+
+    pairs, left = [], []
+    for r in range(rounds):
+        for i in range(rows):
+            for j in range(cols):
+                n = node(r, i, j)
+                if j + 1 < cols:
+                    pairs.append((n, node(r, i, j + 1)))
+                if i + 1 < rows:
+                    pairs.append((n, node(r, i + 1, j)))
+                if r + 1 < rounds:
+                    pairs.append((n, node(r + 1, i, j)))
+                if j in (0, cols - 1):
+                    left.append(j == 0)
+                    pairs.append((n, -1))
+    nd = rounds * rows * cols
+    pairs += [(nd, nd + 1), (nd + 1, nd + 2)]
+    uv = np.array(pairs, dtype=np.int64)
+    m = len(uv)
+    swap = (uv[:, 1] >= 0) & (rng.random(m) < 0.5)
+    uv[swap] = uv[swap][:, ::-1]
+    cu = rng.integers(1, d, size=m)
+    cv = np.where(uv[:, 1] >= 0, rng.integers(1, d, size=m), 0)
+    obs = np.zeros((m, 2), dtype=np.int64)
+    boundary = np.flatnonzero(uv[:, 1] < 0)
+    obs[boundary[np.array(left)], 0] = rng.integers(1, d, size=int(np.sum(left)))
+    tenth = rng.random(m) < 0.1
+    obs[tenth, 1] = rng.integers(1, d, size=int(tenth.sum()))
+    return CompiledMatchingDecoder(
+        dimension=d, num_detectors=nd + 3, num_observables=2, edge_u=uv[:, 0], edge_cu=cu,
+        edge_v=uv[:, 1], edge_cv=cv, edge_obs=obs,
+        edge_weight=rng.integers(1, 6, size=m).astype(np.float64), matching_passes=PASSES)
+
+
+def hand_built_faults(compiled: CompiledMatchingDecoder, shots: int, seed: int) -> np.ndarray:
+    """
+    Syndromes of 1 to 6 random edges, each at a random non-zero power. One shot in ten also gets
+    one of the two edges of the chain without a boundary, and one in five a random value on one
+    detector, which no edge makes on its own. Half of those values land on the chain.
+    """
+    rng = np.random.default_rng(seed)
+    d, nd = compiled.dimension, compiled.num_detectors
+    m = len(compiled.edge_u)
+    syndromes = np.zeros((shots, nd), dtype=np.int64)
+    rows = np.arange(shots)
+    count = rng.integers(1, 7, size=shots)
+    for j in range(7):
+        if j < 6:
+            k = rng.integers(0, m, size=shots)
+            a = rng.integers(1, d, size=shots) * (j < count)
+        else:
+            k = m - 1 - rng.integers(0, 2, size=shots)   # the chain's edges are the last two
+            a = rng.integers(1, d, size=shots) * (rng.random(shots) < 0.1)
+        u, v = compiled.edge_u[k], compiled.edge_v[k]
+        np.add.at(syndromes, (rows, u), a * compiled.edge_cu[k] % d)
+        inner = v >= 0
+        np.add.at(syndromes, (rows[inner], v[inner]), a[inner] * compiled.edge_cv[k][inner] % d)
+        syndromes %= d
+    stray = np.flatnonzero(rng.random(shots) < 0.2)
+    where = np.where(rng.random(len(stray)) < 0.5, rng.integers(0, nd, size=len(stray)),
+                     nd - 1 - rng.integers(0, 3, size=len(stray)))
+    syndromes[stray, where] += rng.integers(1, d, size=len(stray))
+    return syndromes % d
+
+
+@pytest.mark.parametrize("d", [65537, 1000003, 2147483629])
+@pytest.mark.parametrize("code", ["repetition", "surface"])
+def test_kernel_lift_matches_the_python_lift_at_large_d(code, d):
+    shots = 20_000
+    compiled = hand_built(code, d, seed=d % 1000 + (code == "surface"))
+    detections = hand_built_faults(compiled, shots, seed=d % 997)
+    predictions, residual_after, counts = reference_decode(compiled, detections, PASSES)
+    assert counts["matched", 1] > 1000 and counts["matched", 2] > 100
+    assert counts["ValueError", 0] > 500 and counts["ValueError", 1] > 50
+    assert np.count_nonzero(predictions[PASSES - 1]) > shots // 2   # predictions are not all zero
+
+    residuals = detections.copy()
+    out = np.zeros((shots, compiled.num_observables), dtype=np.int64)
+    for p in range(PASSES):
+        compiled._match_and_lift(residuals, out, 1)
+        np.testing.assert_array_equal(residuals, residual_after[p], err_msg=f"residual, pass {p + 1}")
+        np.testing.assert_array_equal(out, predictions[p], err_msg=f"prediction, pass {p + 1}")
+    np.testing.assert_array_equal(compiled.decode_shots(detections), predictions[PASSES - 1])
+    again = pickle.loads(pickle.dumps(compiled))
+    np.testing.assert_array_equal(again.decode_shots(detections.astype(np.int32)), predictions[PASSES - 1])
 
 
 def test_a_pair_without_an_edge_raises_key_error():
