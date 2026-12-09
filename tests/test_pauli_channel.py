@@ -672,6 +672,24 @@ def test_read_parses_each_text_once_and_the_gates_share_it(tmp_path, monkeypatch
     assert text.splitlines()[3:5] == [f"NOISE2 0 40 {n2}", f"N1 1 {n1}"]
 
 
+def test_write_formats_a_shared_table_once(tmp_path, monkeypatch):
+    import sdim.circuit_io as circuit_io
+    calls = []
+    format_key = circuit_io._format_pauli_key
+    monkeypatch.setattr(circuit_io, "_format_pauli_key", lambda key: calls.append(key) or format_key(key))
+    d = 65537
+    c = Circuit(50, d)
+    c.add_gate("N1", list(range(50)), pauli_probs={"X": 0.1, f"Z{d - 1}": 0.2})
+    table = c.operations[0].params["pauli_probs"]
+    for q in range(49):
+        c.add_gate("N1", q, pauli_probs=table)
+    c.add_gate("N2", 0, 1, pauli_probs={"X,X": 0.3})
+    _, text = _write(c, tmp_path, "shared.chp")
+    assert len(calls) == 3
+    assert text.splitlines()[3] == f'N1 0 pauli_probs="Z{d - 1}:0.2 X:0.1"'
+    assert text.count(f'pauli_probs="Z{d - 1}:0.2 X:0.1"') == 99
+
+
 @pytest.mark.parametrize("line,message", [
     ('N1 0 pauli_probs="X"', "entry 'X' is not word:probability"),
     ('N1 0 pauli_probs="X:"', "entry 'X:' is not word:probability"),

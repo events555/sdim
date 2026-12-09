@@ -38,11 +38,13 @@ _PROBABILITY = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)
 _LITERALS = {"None": None, "True": True, "False": False}
 
 # One whitespace-separated token of a gate line as write_circuit writes it: a word (gate name or
-# qudit index), key="text" (only \\ and \" escaped, as shlex reads them) or key=text.
-_TOKEN = re.compile(r'([^\s"\'\\=]+)(?:=(?:"((?:[^"\\]|\\.)*)"|([^\s"\'\\]*)))?(?=\s|$)')
+# qudit index), key="text" (only \\ and \" escaped, as shlex reads them) or key=text.  The quoted text
+# is matched as runs of plain characters between escapes, which takes one step per run instead of
+# one per character, so long values such as a pauli_probs table or a prob_dist read fast.
+_TOKEN = re.compile(r'([^\s"\'\\=]+)(?:=(?:"([^"\\]*(?:\\.[^"\\]*)*)"|([^\s"\'\\]*)))?(?=\s|$)')
 
 
-def _format_param(key, value) -> str:
+def _format_param(key, value, pauli_texts: dict = None) -> str:
     """
     Formats one gate parameter for a .chp line (see the table above).
 
@@ -50,13 +52,21 @@ def _format_param(key, value) -> str:
     a bracketed, comma-separated list on one line, like str() of a list of floats.  Subclasses of
     int and float (an IntEnum, ...) are written as the plain int or float, since their own repr
     need not read back as a number.  A pauli_probs dict is written as its word:probability
-    entries, with each exponent tuple as its shortest word.
+    entries, with each exponent tuple as its shortest word.  pauli_texts, when given, keeps the
+    text of each pauli_probs dict by id, so a table that many gates share is formatted once.
     """
     if isinstance(value, np.generic):
         value = value.item()
     if key in _PAULI_PROBS_PARAMS and isinstance(value, dict):
-        text = " ".join(f"{_format_pauli_key(pauli) if isinstance(pauli, tuple) else pauli}:{float(probability)!r}"
-                        for pauli, probability in value.items())
+        # The cache holds the dict too, so its id is not reused while the cache lives.
+        known = pauli_texts.get(id(value)) if pauli_texts is not None else None
+        if known is not None and known[0] is value:
+            text = known[1]
+        else:
+            text = " ".join(f"{_format_pauli_key(pauli) if isinstance(pauli, tuple) else pauli}:{float(probability)!r}"
+                            for pauli, probability in value.items())
+            if pauli_texts is not None:
+                pauli_texts[id(value)] = (value, text)
     elif key in _FLOAT_LIST_PARAMS and value is not None and not isinstance(value, str):
         text = "[" + ", ".join(repr(float(v)) for v in np.asarray(value, dtype=float).reshape(-1)) + "]"
     elif value is None or isinstance(value, bool):  # bool cannot be subclassed
@@ -352,6 +362,7 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     # Older readers take the dimension from the second token and ignore the rest of the line.
     chp_content += f"d {circuit.dimension} qudits={circuit.num_qudits}\n"
 
+    pauli_texts = {}
     for gate in circuit.operations:
         gate_str = gate.gate_name
         if gate.target_index is not None:
@@ -361,7 +372,7 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
         # Writing extra parameters
         if not (gate.params is None):
             for key, value in gate.params.items():
-                gate_str += " " + _format_param(key, value)
+                gate_str += " " + _format_param(key, value, pauli_texts)
 
         chp_content += f"{gate_str}\n"
 

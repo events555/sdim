@@ -236,8 +236,10 @@ def format_pauli_key(exponents) -> str:
         ValueError: If there are not 2 or 4 exponents, or one is not a non-negative integer.
     """
     exponents = tuple(exponents)
-    if len(exponents) not in (2, 4) or any(isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Integral)
-                                           or value < 0 for value in exponents):
+    # type() first: the isinstance test against the numbers ABCs is slow.
+    if len(exponents) not in (2, 4) or any(
+            type(value) is not int and (isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Integral))
+            or value < 0 for value in exponents):
         raise ValueError(f"Cannot write {exponents!r} as a Pauli key: give (a, b) or (a1, b1, a2, b2), "
                          "non-negative integers.")
     words = []
