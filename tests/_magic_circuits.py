@@ -144,6 +144,58 @@ def compute_uncompute(d: int, seed: int, n: int = 3, n_clifford: int = 6, n_diag
     return Circuit(d, n, ops, [{q: 1} for q in range(n)], name=f"compute_uncompute(d={d}, seed={seed})")
 
 
+def measure_reuse(d: int, seed: int, n: int = 2) -> Circuit:
+    """
+    A random accepted circuit that keeps using measured qudits without a RESET.
+
+    Every qudit is read in Z (a random outcome), turned by H into the X^-1 eigenstate of that
+    outcome, and read in X after each of two random blocks D, D^-1 of Clifford and T gates. The
+    detectors compare consecutive records of a qudit. The T axes do not commute with the earlier
+    measurements, so the records are gauge columns.
+    """
+    rng = np.random.default_rng(seed)
+    inverse = {"P": "P_INV", "P_INV": "P", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT", "CZ": "CZ_INV",
+               "CZ_INV": "CZ", "T": "T_INV", "T_INV": "T"}
+    ops = []
+    for q in range(n):
+        ops += [("H", q), ("M", q), ("H", q)]
+    for _ in range(2):
+        D = []
+        for _ in range(int(rng.integers(3, 6))):
+            kind = str(rng.choice(["T", "T_INV", "T", "CNOT", "CZ", "P"]))
+            if kind in ("CNOT", "CZ"):
+                a, b = (int(v) for v in rng.choice(n, size=2, replace=False))
+                D.append((kind, a, b))
+            else:
+                D.append((kind, int(rng.integers(n))))
+        ops += D + [(inverse[op[0]],) + op[1:] for op in reversed(D)]
+        ops += [("M_X", q) for q in range(n)]
+    dets = [{q: -1, n + q: 1} for q in range(n)] + [{n + q: -1, 2 * n + q: 1} for q in range(n)]
+    return Circuit(d, n, ops, dets, name=f"measure_reuse(d={d}, seed={seed})")
+
+
+def x_repetition(d: int, rounds: int, length: int = 3) -> Circuit:
+    """
+    An X-basis repetition memory with a T layer in the middle.
+
+    `length` data qudits start in |+>. Each round measures X_i X_(i+1)^-1 with an ancilla that is
+    read in X and reset. A T gate acts on every data qudit after half of the rounds. The backward
+    cone of each axis crosses one ancilla reset and one record per earlier round.
+    """
+    data = list(range(length))
+    anc = list(range(length, 2 * length - 1))
+    ops = [("H", q) for q in data]
+    for r in range(rounds):
+        for i, a in enumerate(anc):
+            ops += [("H", a), ("CNOT", a, i), ("CNOT_INV", a, i + 1), ("M_X", a), ("RESET", a)]
+        if r == rounds // 2 - 1:
+            ops += [("T", q) for q in data]
+    ops += [("M_X", q) for q in data]
+    n_rec = rounds * len(anc)
+    dets = [{r: 1} for r in range(n_rec)]
+    return Circuit(d, 2 * length - 1, ops, dets, name=f"x_repetition(d={d}, rounds={rounds})")
+
+
 def accepted_circuits(d: int) -> list:
     """The fixed accepted circuits used by the law tests."""
     return [prototype(d), shared_gauge(d), hidden(d), mid_measure(d), phase_axis(d)]

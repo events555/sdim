@@ -386,11 +386,12 @@ def test_s5_structure_of_the_fixed_circuits(d):
 @pytest.mark.parametrize("d", DIMS)
 def test_s6_every_term_of_the_offset_is_needed(d):
     """
-    Dropping the quadratic term E tau / 2, the bilinear order term, or the phases b_g from the
-    offset changes the predicted law on some fault sets, and on those the statevector agrees with
-    the full formula. So the law tests do exercise each term. On these circuits the quadratic and
-    the bilinear term show up in the law of fault pairs only, so they are searched among pairs.
-    `test_s6_single_fault_needs_quadratic_term` shows the quadratic term on single faults.
+    Dropping from the offset the quadratic term E tau / 2 of each fault, the cross terms between
+    different faults, or the phases b_g changes the predicted law on some fault sets, and on those
+    the statevector agrees with the full formula. Quadratic and cross terms together are
+    eta_g T_g / 2 with T the summed tau rows. On these circuits they show up for fault pairs, so
+    they are searched among pairs. `test_s6_single_fault_needs_quadratic_term` shows the quadratic
+    term on single faults.
     """
     inv2 = pow(2, -1, d)
     rng = np.random.default_rng(700 + d)
@@ -448,8 +449,12 @@ def test_s6_single_fault_needs_quadratic_term(d, seed, fault):
 
 
 @pytest.mark.parametrize("d", DIMS)
-def test_s6_order_of_faults_matters(d):
-    """Two Paulis at two places give a different law when their places are exchanged."""
+def test_s6_swapping_paulis_between_places_changes_the_law(d):
+    """
+    Two Paulis at two places give a different law when the Paulis are exchanged. This is a
+    different fault set with different rows. The law of one fault set does not depend on any
+    order of its faults (see `test_s11_law_depends_on_the_summed_rows_only`).
+    """
     circ = circuits.prototype(d)
     an = ref.analyze(circ)
     reference = ref.reference_outcome(an)
@@ -751,6 +756,68 @@ def test_s6_sampling_formula(d):
         assert drawn == support          # the noiseless outcome of this circuit is 0
 
 
+@pytest.mark.parametrize("d", DIMS)
+def test_s5_measured_qudit_is_used_again(d):
+    """
+    A qudit can be used after M or M_X without a RESET. The record is then a gauge column: an
+    operator that does not commute with the measured Pauli writes its component there and keeps
+    it. Without this rule the sweep would call the second record of H, M, H, M deterministic.
+    """
+    circ = Circuit(d, 1, [("H", 0), ("M", 0), ("H", 0), ("M", 0)], [{1: 1}])
+    normal, _ = ref.normalize(circ)
+    assert sparse.determinism(sparse_analysis(circ), 0) == (False, None)
+    assert np.allclose(ref.oracle_law(normal), 1 / d)
+    circ = Circuit(d, 1, [("H", 0), ("M_X", 0), ("H", 0), ("M_X", 0), ("M_X", 0)], [{0: 1}, {1: 1}, {1: -1, 2: 1}])
+    normal, _ = ref.normalize(circ)
+    an = sparse_analysis(circ)
+    assert [sparse.determinism(an, j)[0] for j in range(3)] == [True, False, True]
+    law = ref.oracle_law(normal)
+    assert np.allclose(law.sum(axis=(1, 2)), np.eye(d)[0]) and np.allclose(law.sum(axis=(0, 2)), 1 / d)
+    assert np.allclose(law.sum(axis=(0, 1)), np.eye(d)[0])
+    rng = np.random.default_rng(990 + d)
+    n_seeds, n_single, n_multi = {3: (8, 50, 25), 5: (4, 30, 15), 7: (1, 10, 6)}[d]
+    with_records = 0
+    for seed in range(n_seeds):
+        circ = circuits.measure_reuse(d, seed)
+        an = sparse_analysis(circ)
+        assert sparse.accepted(an) == (True, "accepted"), circ.name
+        with_records += any(k[0] == "record" for row in an.kappa for k in row)
+        normal, map_faults = ref.normalize(circ)
+        reference = tuple(sparse.determinism(an, j)[1] for j in range(an.n_det))
+        assert ref.law_support(ref.oracle_law(normal))[0] == {reference}
+        for fs in single_faults(circ, rng, n_single) + multi_faults(circ, rng, n_multi):
+            support, flat = ref.law_support(ref.oracle_law(normal, map_faults(fs)))
+            assert flat and support == sparse_points(an, fs, reference), (circ.name, fs)
+    assert with_records > 0
+
+
+@pytest.mark.parametrize("d", DIMS + LARGE_DIMS)
+def test_s5_gauge_compression_changes_nothing(d):
+    """
+    Restricting the gauge rows to a column basis of [kappa; zeta] leaves the acceptance verdict,
+    the noiseless values and every law unchanged, and never makes a row longer.
+    """
+    rng = np.random.default_rng(d % 1000 + 7)
+    builders = [circuits.prototype, circuits.shared_gauge, circuits.hidden, circuits.mid_measure,
+                circuits.phase_axis, circuits.reset_reuse, lambda dd: circuits.measure_reuse(dd, 1),
+                lambda dd: circuits.compute_uncompute(dd, 2), lambda dd: circuits.x_repetition(dd, 6),
+                lambda dd: random_diagonal_circuit(dd, 3), lambda dd: random_diagonal_circuit(dd, 8)]
+    shorter = 0
+    for build in builders:
+        circ = build(d)
+        full = sparse.analyze(d, circ.n, circ.ops, circ.detectors, compress=False)
+        small = sparse.analyze(d, circ.n, circ.ops, circ.detectors)
+        assert all(len(a) <= len(b) for a, b in zip(small.kappa + small.zeta, full.kappa + full.zeta))
+        shorter += sum(map(len, small.kappa)) < sum(map(len, full.kappa))
+        assert sparse.accepted(small) == sparse.accepted(full)
+        assert [sparse.determinism(small, j) for j in range(small.n_det)] == \
+               [sparse.determinism(full, j) for j in range(full.n_det)]
+        for _ in range(25):
+            fs = [random_fault(circ, rng) for _ in range(int(rng.integers(1, 4)))]
+            assert sparse.law(small, fs) == sparse.law(full, fs)
+    assert shorter > 0
+
+
 # ============================================================================== section 11: large d
 def large_circuits(d):
     return [circuits.prototype(d), circuits.shared_gauge(d), circuits.hidden(d), circuits.phase_axis(d),
@@ -889,6 +956,49 @@ def test_s11_zero_exponent_faults_are_plain_clifford_shifts(d):
                     assert sparse.law(an, [(pos, q, a, b)]) == (f, [])
                     plain += 1
     assert checked > 50 and plain > 50
+
+
+@pytest.mark.parametrize("d", LARGE_DIMS + DIMS)
+def test_s11_law_depends_on_the_summed_rows_only(d):
+    """
+    The law of a fault set is the single-fault closed form at (sum of f, sum of tau). The ordered
+    product of section 4 gives eta_g = lam sigma_g T_g and M_g = eta_g T_g / 2 and the same law,
+    whatever the order of the faults.
+    """
+    rng = np.random.default_rng(d % 1000 + 3)
+    inv2 = (d + 1) // 2
+    for circ in large_circuits(d) + [circuits.measure_reuse(d, 1)]:
+        an = sparse_analysis(circ)
+        for _ in range(30):
+            fs = [random_fault(circ, rng) for _ in range(int(rng.integers(2, 6)))]
+            F, T = sparse.totals(an, fs)
+            F2, eta, M = sparse.composite(an, fs)
+            assert F2 == F
+            assert eta == {g: sparse.lam(d) * an.axis_sign[g] * t % d for g, t in T.items()}
+            assert M == {g: v for g, v in ((g, eta[g] * t * inv2 % d) for g, t in T.items()) if v}
+            assert sparse.law_ordered(an, fs) == sparse.law_from_totals(an, F, T) == sparse.law(an, fs[::-1])
+
+
+@pytest.mark.parametrize("d", (5, 2147483629))
+def test_s11_repetition_memory_gauge_rows_stay_short(d):
+    """
+    On an X-basis repetition memory with a T layer in the middle, the raw gauge row of an axis has
+    one entry per earlier round. After compression its length does not depend on the number of
+    rounds.
+    """
+    raw, compressed = [], []
+    for rounds in (4, 8, 16):
+        circ = circuits.x_repetition(d, rounds)
+        full = sparse.analyze(d, circ.n, circ.ops, circ.detectors, compress=False)
+        small = sparse.analyze(d, circ.n, circ.ops, circ.detectors)
+        raw.append(max(map(len, full.kappa)))
+        compressed.append(max(map(len, small.kappa)))
+        rng = np.random.default_rng(rounds)
+        for _ in range(20):
+            fs = [random_fault(circ, rng), random_fault(circ, rng)]
+            assert sparse.law(small, fs) == sparse.law(full, fs)
+    assert raw[0] < raw[1] < raw[2]
+    assert compressed[0] == compressed[1] == compressed[2] <= 2
 
 
 def test_s11_large_d_is_as_fast_as_small_d():
