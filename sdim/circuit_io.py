@@ -1,5 +1,6 @@
 from .circuit import Circuit
 from .unitary import *
+from .gatedata import _check_t_dimension
 import cirq
 import numpy as np
 import os
@@ -323,6 +324,72 @@ class GeneralizedSwapGate(cirq.Gate):
         return (f"SWAP_{self.d}", f"SWAP_{self.d}")
 
 
+class GeneralizedTGate(cirq.Gate):
+    """
+    The qudit T gate (see sdim.gatedata.t_phase_exponent), for an odd prime dimension d.
+
+    It lives here rather than in sdim.unitary, whose gates exist at every dimension: the
+    constructor refuses d = 2 and composite d with a ValueError.  Its matrix is
+    sdim.unitary.generate_t_matrix.
+    """
+
+    def __init__(self, d):
+        super(GeneralizedTGate, self).__init__()
+        _check_t_dimension(d)
+        self.d = d
+
+    def _qid_shape_(self):
+        return (self.d,)
+
+    def _has_unitary_(self):
+        return True
+
+    def _unitary_(self):
+        return generate_t_matrix(self.d)
+
+    def __pow__(self, exponent):
+        if exponent == 0:
+            return IdentityGate(self.d)
+        if exponent == 1:
+            return self
+        if exponent == -1:
+            return GeneralizedTGateInverse(self.d)
+        return NotImplemented
+
+    def _circuit_diagram_info_(self, args):
+        return f"T_{self.d}"
+
+
+class GeneralizedTGateInverse(cirq.Gate):
+    """T_INV, the inverse of the qudit T gate, for an odd prime dimension d."""
+
+    def __init__(self, d):
+        super(GeneralizedTGateInverse, self).__init__()
+        _check_t_dimension(d, "T_INV")
+        self.d = d
+
+    def _qid_shape_(self):
+        return (self.d,)
+
+    def _has_unitary_(self):
+        return True
+
+    def _unitary_(self):
+        return generate_t_inv_matrix(self.d)
+
+    def __pow__(self, exponent):
+        if exponent == 0:
+            return IdentityGate(self.d)
+        if exponent == 1:
+            return self
+        if exponent == -1:
+            return GeneralizedTGate(self.d)
+        return NotImplemented
+
+    def _circuit_diagram_info_(self, args):
+        return f"T_{self.d}†"
+
+
 def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ignore_noise=True):
     """
     Converts a Circuit object to a Cirq Circuit object.
@@ -333,8 +400,8 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
     key f"m_{q}" in Cirq's records is then measurement round k of qudit q in sdim's results.
     With measurement=False, M and M_X are left out and RESET is only the reset channel.
     TICK, DETECTOR and LOGICAL_OBSERVABLE do not act on the state and are skipped.  T and T_INV
-    become the gates of sdim.unitary (see sdim.gatedata.t_phase_exponent), so Cirq can simulate
-    circuits that sdim's stabilizer simulators refuse.
+    become GeneralizedTGate and GeneralizedTGateInverse (see sdim.gatedata.t_phase_exponent), so
+    Cirq can simulate circuits that sdim's stabilizer simulators refuse.
     The noise gates N1 and N2 are left out as well, so the result is the noiseless circuit,
     unless ignore_noise=False.
 
