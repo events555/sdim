@@ -182,3 +182,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the documentation workflow
 
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
+
+## Unreleased
+
+### Changed
+- shepherd: the `union_find` decoder decodes a batch in a numba kernel over flat arrays (`CompiledUnionFind.decode_shots`). Predictions are unchanged, ties included. The Python decoder stays as the reference (`decode_correction`, and `decode_shots_reference` for a batch), and a test holds the kernel to it on 100,000 syndromes each for a repetition, a surface and a LaCross code at q = 2, 3 and 5. On a q = 3, L = 7 surface code with circuit-level noise at p = 0.003 the kernel decodes about 43,000 shots/s against about 740 for the reference. The decoder version is now 3, so cached compiled decoders are built again
+- shepherd: `CompiledUnionFind.decode_shots` raises ValueError for a batch that is not 2-D with `num_detectors` columns

@@ -46,6 +46,32 @@ produce) contributes no correction; `decode_correction` reports it as incomplete
 
 Growth is uniform: edge probabilities are not used. Every compiled structure is fixed after
 compilation, and equal syndromes always give equal predictions.
+
+Two implementations
+-------------------
+The reference is the Python code of `CompiledUnionFind.decode_correction`, with
+`min_weight_solution` and `gf_q.solve_with_kernel`. It builds dicts and lists for every syndrome.
+`CompiledUnionFind.decode_shots_reference` runs it over a batch.
+
+`CompiledUnionFind.decode_shots` runs a numba kernel (`_decode_batch`) over the whole batch. The
+kernel works on flat arrays: the detector-to-edges and edge-to-(detectors, coefficients) tables
+in CSR form, a union-find forest in arrays, the detectors and the grown edges of each cluster as
+linked lists, and one dense buffer for Gaussian elimination mod q. Its scratch arrays are
+allocated once per call and marked with an epoch number per shot, so no shot allocates and no
+state passes from one shot to the next. Only the elimination buffer is replaced by a larger one
+when a cluster needs more room than any cluster before it in the batch.
+
+The kernel returns the predictions of the reference exactly, ties included. The solution inside a
+cluster depends on the column order of H_c, so the kernel visits clusters, detectors and edges
+in the order the reference does:
+  * clusters in the order in which their root detector entered a cluster (fired detectors by
+    index, then absorbed detectors in the order of absorption),
+  * the detectors and the grown edges of a cluster in list order, where a merge keeps the larger
+    cluster as the root (the first one on a tie) and appends the lists of the smaller one,
+  * the edges of a growth step in the order in which the invalid clusters first touch them.
+The reduced row echelon form of [H_c | s_c] is unique, so the row order does not matter. The
+kernel does not store the kernel basis K. Row k of K is 1 on the k-th free column f and
+-R[i, f] on the i-th pivot column, where R is the reduced form, and the kernel reads it from R.
 """
 
 from __future__ import annotations
@@ -53,6 +79,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+from sdim._jit import _kernel
 
 from shepherd import gf_q
 from shepherd.decoder import CompiledDecoder, Decoder
@@ -92,6 +119,436 @@ def min_weight_solution(x0: np.ndarray, kernel: np.ndarray, q: int,
     return x
 
 
+# -- the numba kernel ------------------------------------------------------------------------------
+
+@_kernel
+def _find(parent, x):
+    """Root of x in the union-find forest `parent`, with path compression."""
+    root = x
+    while parent[root] != root:
+        root = parent[root]
+    while parent[x] != root:
+        nxt = parent[x]
+        parent[x] = root
+        x = nxt
+    return root
+
+
+@_kernel
+def _inverse_mod(a, q):
+    """Inverse of a mod the prime q, for 0 < a < q, by the extended Euclidean algorithm."""
+    t, new_t = 0, 1
+    r, new_r = q, a
+    while new_r != 0:
+        k = r // new_r
+        t, new_t = new_t, t - k * new_t
+        r, new_r = new_r, r - k * new_r
+    return t % q
+
+
+@_kernel
+def _eliminate(a, m, n, q, pivots, reduce):
+    """
+    Gaussian elimination mod q of the augmented matrix [H | s], in place.
+
+    Args:
+        a: Flat int64 buffer. Entry (i, j) of the m x (n + 1) matrix is a[i * (n + 1) + j], with
+            values in [0, q). Column n is the right-hand side.
+        m: Number of rows.
+        n: Number of columns of H.
+        q: The prime modulus.
+        pivots: Output. pivots[i] is the pivot column of row i, for i below the rank.
+        reduce: True for the reduced row echelon form (each pivot column is zero outside its
+            pivot row, as `gf_q.rref` returns). False to clear only the rows below each pivot,
+            which is enough to tell whether a solution exists.
+
+    Returns:
+        The rank of H, or -1 when H x == s has no solution (the right-hand side holds a pivot).
+        The buffer is left partly eliminated in that case.
+    """
+    w = n + 1
+    r = 0
+    for c in range(w):
+        if r == m:
+            break
+        p = -1
+        for i in range(r, m):
+            if a[i * w + c] != 0:
+                p = i
+                break
+        if p < 0:
+            continue
+        if c == n:
+            return -1
+        # Rows r and below are zero left of column c, so every row operation starts at c.
+        rw = r * w
+        if p != r:
+            pw = p * w
+            for j in range(c, w):
+                tmp = a[rw + j]
+                a[rw + j] = a[pw + j]
+                a[pw + j] = tmp
+        v = a[rw + c]
+        if v != 1:
+            inv = _inverse_mod(v, q)
+            for j in range(c, w):
+                a[rw + j] = a[rw + j] * inv % q
+        for i in range(0 if reduce else r + 1, m):
+            if i == r:
+                continue
+            iw = i * w
+            f = a[iw + c]
+            if f != 0:
+                for j in range(c, w):
+                    a[iw + j] = (a[iw + j] - f * a[rw + j]) % q
+        pivots[r] = c
+        r += 1
+    return r
+
+
+@_kernel
+def _min_weight_from_rref(a, n, rank, q, pivots, cap, x, best, free, digits):
+    """
+    `min_weight_solution(x0, K, q, cap)` for the (x0, K) that `gf_q.solve_with_kernel` returns,
+    read from the reduced row echelon form instead of from stored arrays.
+
+    Row k of K is 1 on the k-th free column f, (-R[i, f]) % q on the pivot column of row i, and
+    0 elsewhere. Adding it to x therefore changes x[f] and the pivot entries only.
+
+    Args:
+        a: The buffer `_eliminate(..., reduce=True)` left, with n + 1 columns.
+        n: Number of columns of H.
+        rank: The rank `_eliminate` returned (not -1).
+        q: The prime modulus.
+        pivots: The pivot columns `_eliminate` wrote.
+        cap: Every solution is tried when q**(n - rank) <= cap, as in `min_weight_solution`.
+        x: Output, length at least n. x[:n] is the chosen solution.
+        best, free, digits: Scratch, each of length at least n.
+    """
+    w = n + 1
+    weight = 0
+    for j in range(n):
+        x[j] = 0
+    for i in range(rank):
+        v = a[i * w + n]
+        x[pivots[i]] = v
+        if v != 0:
+            weight += 1
+    nf = 0
+    i = 0
+    for j in range(n):
+        if i < rank and pivots[i] == j:
+            i += 1
+        else:
+            free[nf] = j
+            nf += 1
+    if nf == 0:
+        return
+
+    exact = True
+    total = 1
+    for _ in range(nf):
+        total *= q
+        if total > cap:
+            exact = False
+            break
+
+    if exact:
+        # Every c in lexicographic order, c[0] slowest, as an odometer. One step of digit k adds
+        # row k of K. The q-th step of a digit returns it to 0 and x to where it was (q K = 0),
+        # so a carry needs no reset. The first minimum wins.
+        best_weight = weight
+        for j in range(n):
+            best[j] = x[j]
+        for k in range(nf):
+            digits[k] = 0
+        while True:
+            k = nf - 1
+            while k >= 0:
+                f = free[k]
+                old = x[f]
+                new = old + 1
+                if new == q:
+                    new = 0
+                x[f] = new
+                weight += int(new != 0) - int(old != 0)
+                for i in range(rank):
+                    v = a[i * w + f]
+                    if v != 0:
+                        pc = pivots[i]
+                        old = x[pc]
+                        new = (old - v) % q
+                        x[pc] = new
+                        weight += int(new != 0) - int(old != 0)
+                digits[k] += 1
+                if digits[k] < q:
+                    break
+                digits[k] = 0
+                k -= 1
+            if k < 0:
+                break
+            if weight < best_weight:
+                best_weight = weight
+                for j in range(n):
+                    best[j] = x[j]
+        for j in range(n):
+            x[j] = best[j]
+        return
+
+    improved = True
+    while improved:
+        improved = False
+        for k in range(nf):
+            f = free[k]
+            for mult in range(1, q):
+                old = x[f]
+                new = (old + mult) % q
+                wy = weight + int(new != 0) - int(old != 0)
+                for i in range(rank):
+                    v = a[i * w + f]
+                    if v != 0:
+                        old = x[pivots[i]]
+                        new = (old - mult * v) % q
+                        wy += int(new != 0) - int(old != 0)
+                if wy < weight:
+                    x[f] = (x[f] + mult) % q
+                    for i in range(rank):
+                        v = a[i * w + f]
+                        if v != 0:
+                            pc = pivots[i]
+                            x[pc] = (x[pc] - mult * v) % q
+                    weight = wy
+                    improved = True
+
+
+@_kernel
+def _fill_cluster(a, root, n, mnext, sval, row_of, ghead, gnext, edge_ptr, edge_det, edge_coef,
+                  col_edge):
+    """
+    Writes [H_c | s_c] of the cluster with root `root` into the buffer `a`, with n + 1 columns.
+    Rows follow the cluster's detector list and columns its grown-edge list. col_edge[j] is set
+    to the edge of column j. Returns the number of rows.
+    """
+    w = n + 1
+    m = 0
+    t = root
+    while t >= 0:
+        row_of[t] = m
+        base = m * w
+        for j in range(n):
+            a[base + j] = 0
+        a[base + n] = sval[t]
+        m += 1
+        t = mnext[t]
+    j = 0
+    e = ghead[root]
+    while e >= 0:
+        col_edge[j] = e
+        for k in range(edge_ptr[e], edge_ptr[e + 1]):
+            a[row_of[edge_det[k]] * w + j] = edge_coef[k]
+        j += 1
+        e = gnext[e]
+    return m
+
+
+@_kernel
+def _decode_batch(det, q, det_ptr, det_edge, edge_ptr, edge_det, edge_coef, edge_obs, cap, out):
+    """
+    Union-find decoding of a batch, with the predictions of `decode_correction` (see the module
+    docstring, "Two implementations").
+
+    Args:
+        det: (shots, num_detectors) int64, C-contiguous. Any values. They are reduced mod q.
+        q: The prime dimension.
+        det_ptr, det_edge: CSR table from a detector to its edges. The edges of detector t are
+            det_edge[det_ptr[t]:det_ptr[t + 1]], by increasing index.
+        edge_ptr, edge_det, edge_coef: CSR table from an edge to its detectors and coefficients,
+            in the order of `edge_dets` and `edge_coefs`.
+        edge_obs: (num_edges, num_observables) int64, C-contiguous, entries in [0, q).
+        cap: `ENUM_CAP`, passed on to `_min_weight_from_rref`.
+        out: (shots, num_observables) int64 of zeros. Receives the predictions, in [0, q).
+    """
+    shots, nd = det.shape
+    ne = edge_ptr.size - 1
+    no = out.shape[1]
+
+    # Per detector. An entry is current when det_epoch[t] == epoch.
+    det_epoch = np.zeros(nd, dtype=np.int64)
+    parent = np.empty(nd, dtype=np.int64)
+    size = np.empty(nd, dtype=np.int64)       # root -> number of detectors
+    mnext = np.empty(nd, dtype=np.int64)      # detector list of a cluster. Its head is the root.
+    mtail = np.empty(nd, dtype=np.int64)
+    ghead = np.empty(nd, dtype=np.int64)      # root -> grown-edge list
+    gtail = np.empty(nd, dtype=np.int64)
+    gcount = np.empty(nd, dtype=np.int64)
+    valid = np.empty(nd, dtype=np.bool_)
+    sval = np.empty(nd, dtype=np.int64)       # syndrome value, 0 for an absorbed detector
+    created = np.empty(nd, dtype=np.int64)    # detectors in the order they entered a cluster
+    checked = np.zeros(nd, dtype=np.int64)    # stamp of the last validity test of a root
+    row_of = np.empty(nd, dtype=np.int64)
+    pivots = np.empty(nd + 1, dtype=np.int64)
+
+    # Per edge. growth[e] is current when growth_epoch[e] == epoch, and 0 otherwise.
+    growth_epoch = np.zeros(ne, dtype=np.int64)
+    growth = np.empty(ne, dtype=np.int64)
+    touched = np.zeros(ne, dtype=np.int64)    # stamp of the last invalid cluster that touched e
+    inc_stamp = np.zeros(ne, dtype=np.int64)  # stamp of the last growth step that touched e
+    inc = np.empty(ne, dtype=np.int64)
+    inc_list = np.empty(ne, dtype=np.int64)
+    changed = np.empty(ne, dtype=np.int64)
+    gnext = np.empty(ne, dtype=np.int64)
+    col_edge = np.empty(ne, dtype=np.int64)
+    x = np.empty(ne, dtype=np.int64)
+    best = np.empty(ne, dtype=np.int64)
+    free = np.empty(ne, dtype=np.int64)
+    digits = np.empty(ne, dtype=np.int64)
+
+    buf = np.empty(4096, dtype=np.int64)
+    stamp = 0
+
+    for shot in range(shots):
+        epoch = shot + 1
+        ncreated = 0
+        for t in range(nd):
+            v = det[shot, t]
+            if v != 0:
+                v %= q
+                if v != 0:
+                    det_epoch[t] = epoch
+                    parent[t] = t
+                    size[t] = 1
+                    mnext[t] = -1
+                    mtail[t] = t
+                    ghead[t] = -1
+                    gtail[t] = -1
+                    gcount[t] = 0
+                    valid[t] = False
+                    sval[t] = v
+                    created[ncreated] = t
+                    ncreated += 1
+        if ncreated == 0:
+            continue
+
+        while True:
+            # How many distinct invalid clusters touch each edge that is not fully grown.
+            stamp += 1
+            step = stamp
+            ninc = 0
+            for ci in range(ncreated):
+                root = created[ci]
+                if parent[root] != root or valid[root]:
+                    continue
+                stamp += 1
+                t = root
+                while t >= 0:
+                    for k in range(det_ptr[t], det_ptr[t + 1]):
+                        e = det_edge[k]
+                        if touched[e] != stamp and (growth_epoch[e] != epoch or growth[e] < 2):
+                            touched[e] = stamp
+                            if inc_stamp[e] != step:
+                                inc_stamp[e] = step
+                                inc[e] = 1
+                                inc_list[ninc] = e
+                                ninc += 1
+                            else:
+                                inc[e] += 1
+                    t = mnext[t]
+            if ninc == 0:
+                break                          # every cluster is valid, or none can grow
+
+            nchanged = 0
+            for ii in range(ninc):
+                e = inc_list[ii]
+                g = inc[e]
+                if growth_epoch[e] == epoch:
+                    g += growth[e]
+                if g > 2:
+                    g = 2
+                growth[e] = g
+                growth_epoch[e] = epoch
+                if g < 2:
+                    continue
+                root = -1
+                for k in range(edge_ptr[e], edge_ptr[e + 1]):
+                    t = edge_det[k]
+                    if det_epoch[t] != epoch:  # a detector that did not fire: valid on its own
+                        det_epoch[t] = epoch
+                        parent[t] = t
+                        size[t] = 1
+                        mnext[t] = -1
+                        mtail[t] = t
+                        ghead[t] = -1
+                        gtail[t] = -1
+                        gcount[t] = 0
+                        valid[t] = True
+                        sval[t] = 0
+                        created[ncreated] = t
+                        ncreated += 1
+                    rt = _find(parent, t)
+                    if root < 0:
+                        root = rt
+                    elif root != rt:
+                        # root is a root here. The larger cluster stays, the first on a tie.
+                        big, small = root, rt
+                        if size[big] < size[small]:
+                            big, small = small, big
+                        parent[small] = big
+                        size[big] += size[small]
+                        mnext[mtail[big]] = small
+                        mtail[big] = mtail[small]
+                        if gcount[small] > 0:
+                            if gcount[big] == 0:
+                                ghead[big] = ghead[small]
+                            else:
+                                gnext[gtail[big]] = ghead[small]
+                            gtail[big] = gtail[small]
+                            gcount[big] += gcount[small]
+                        root = big
+                if root < 0:
+                    continue                   # an edge without detectors never gets here
+                gnext[e] = -1
+                if gcount[root] == 0:
+                    ghead[root] = e
+                else:
+                    gnext[gtail[root]] = e
+                gtail[root] = e
+                gcount[root] += 1
+                changed[nchanged] = root
+                nchanged += 1
+
+            for ii in range(nchanged):
+                root = _find(parent, changed[ii])
+                if checked[root] == step:
+                    continue
+                checked[root] = step
+                n = gcount[root]
+                need = size[root] * (n + 1)
+                if need > buf.size:
+                    buf = np.empty(max(need, 2 * buf.size), dtype=np.int64)
+                m = _fill_cluster(buf, root, n, mnext, sval, row_of, ghead, gnext, edge_ptr,
+                                  edge_det, edge_coef, col_edge)
+                valid[root] = _eliminate(buf, m, n, q, pivots, False) >= 0
+
+        for ci in range(ncreated):
+            root = created[ci]
+            if parent[root] != root or not valid[root] or gcount[root] == 0:
+                continue
+            n = gcount[root]
+            need = size[root] * (n + 1)
+            if need > buf.size:
+                buf = np.empty(max(need, 2 * buf.size), dtype=np.int64)
+            m = _fill_cluster(buf, root, n, mnext, sval, row_of, ghead, gnext, edge_ptr,
+                              edge_det, edge_coef, col_edge)
+            rank = _eliminate(buf, m, n, q, pivots, True)
+            _min_weight_from_rref(buf, n, rank, q, pivots, cap, x, best, free, digits)
+            for j in range(n):
+                xj = x[j]
+                if xj != 0:
+                    e = col_edge[j]
+                    for o in range(no):
+                        out[shot, o] = (out[shot, o] + xj * edge_obs[e, o]) % q
+
+
 class CompiledUnionFind(CompiledDecoder):
     """
     Edge e touches detectors edge_dets[e] with coefficients edge_coefs[e] (both tuples), and shifts
@@ -114,15 +571,37 @@ class CompiledUnionFind(CompiledDecoder):
         self._build()
 
     def _build(self) -> None:
+        """
+        Builds what decoding needs from the edge lists: `_det_edges` for the reference, and the
+        flat int64 arrays of the kernel (`_det_ptr`, `_det_edge`, `_edge_ptr`, `_edge_det`,
+        `_edge_coef`, `_edge_obs`). None of them is pickled. `__setstate__` builds them again.
+        """
         det_edges: list[list[int]] = [[] for _ in range(self.num_detectors)]
         for e, dets in enumerate(self.edge_dets):
             for t in dets:
                 det_edges[t].append(e)
         self._det_edges = det_edges
 
+        def csr(rows) -> tuple[np.ndarray, np.ndarray]:
+            ptr = np.zeros(len(rows) + 1, dtype=np.int64)
+            ptr[1:] = np.cumsum([len(row) for row in rows], dtype=np.int64)
+            return ptr, np.array([v for row in rows for v in row], dtype=np.int64)
+
+        self._det_ptr, self._det_edge = csr(det_edges)
+        self._edge_ptr, self._edge_det = csr(self.edge_dets)
+        self._edge_coef = csr(self.edge_coefs)[1] % self.dimension
+        self._edge_obs = np.ascontiguousarray(
+            np.asarray(self.edge_obs, dtype=np.int64).reshape(len(self.edge_dets),
+                                                             self.num_observables)
+            % self.dimension)
+
+    _DERIVED = ("_det_edges", "_det_ptr", "_det_edge", "_edge_ptr", "_edge_det", "_edge_coef",
+                "_edge_obs")
+
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()
-        state.pop("_det_edges", None)
+        for name in self._DERIVED:
+            state.pop(name, None)
         return state
 
     def __setstate__(self, state: dict) -> None:
@@ -136,7 +615,41 @@ class CompiledUnionFind(CompiledDecoder):
     # -- decoding -------------------------------------------------------------------------------
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
-        detections = np.asarray(detections, dtype=np.int64) % self.dimension
+        """
+        Predictions for a batch, from the numba kernel. They equal those of
+        `decode_shots_reference` exactly.
+
+        Args:
+            detections: (shots, num_detectors) array of detector values, of any integer or
+                boolean dtype. Values are reduced mod the dimension.
+
+        Returns:
+            (shots, num_observables) int64 array of predicted observable shifts in [0, dimension).
+
+        Raises:
+            ValueError: detections is not 2-D with num_detectors columns.
+        """
+        det = self._as_detections(detections)
+        out = np.zeros((det.shape[0], self.num_observables), dtype=np.int64)
+        _decode_batch(det, self.dimension, self._det_ptr, self._det_edge, self._edge_ptr,
+                      self._edge_det, self._edge_coef, self._edge_obs, ENUM_CAP, out)
+        return out
+
+    def decode_shots_reference(self, detections: np.ndarray) -> np.ndarray:
+        """
+        Predictions for a batch, from the Python reference (`decode_correction` on each shot).
+        Slow. It is the oracle that the tests hold `decode_shots` against.
+
+        Args:
+            detections: As for `decode_shots`.
+
+        Returns:
+            (shots, num_observables) int64 array of predicted observable shifts in [0, dimension).
+
+        Raises:
+            ValueError: detections is not 2-D with num_detectors columns.
+        """
+        detections = self._as_detections(detections) % self.dimension
         out = np.zeros((detections.shape[0], self.num_observables), dtype=np.int64)
         for r in range(detections.shape[0]):
             if detections[r].any():
@@ -144,6 +657,14 @@ class CompiledUnionFind(CompiledDecoder):
                 if edges:
                     out[r] = powers @ self.edge_obs[edges] % self.dimension
         return out
+
+    def _as_detections(self, detections: np.ndarray) -> np.ndarray:
+        """The batch as a C-contiguous int64 array, after the shape check of `decode_shots`."""
+        det = np.ascontiguousarray(detections, dtype=np.int64)
+        if det.ndim != 2 or det.shape[1] != self.num_detectors:
+            raise ValueError(f"detections has shape {det.shape}, expected "
+                             f"(shots, {self.num_detectors})")
+        return det
 
     def decode_correction(self, syndrome: np.ndarray) -> tuple[list[int], np.ndarray, bool]:
         """
@@ -254,7 +775,8 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     """Union-find over Z_q with linear-algebra cluster validity. Takes no settings."""
 
     # 2: minimum-weight solution inside each cluster (see the module docstring, step 4).
-    version = 2
+    # 3: decode_shots runs the numba kernel. Predictions are those of version 2.
+    version = 3
 
     def __init__(self):
         super().__init__()
