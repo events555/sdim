@@ -97,6 +97,26 @@ def min_weight_solution(x0: np.ndarray, kernel: np.ndarray, q: int,
     ties to the first c in lexicographic order) when q**len(kernel) <= cap; otherwise a greedy
     descent that adds a * kernel[i], in a fixed order, whenever that lowers the weight. Never
     heavier than x0, and deterministic.
+
+    The greedy descent visits the rows k of the kernel in order, again and again until a full
+    pass changes nothing. For one row it goes through a = 1, ..., q - 1 in increasing order and
+    replaces x by x + a * k whenever that has fewer non-zero entries, then carries on from a + 1
+    with the new x. It does not loop over all a. x + a * k can only be lighter than x when it
+    is zero somewhere x is not, that is when a == -x[i] / k[i] mod q for some i with x[i] != 0
+    and k[i] != 0: for every other a != 0 each entry on the support of k is non-zero. So only
+    these values are tried, in increasing order, and after each accepted step they are computed
+    again from the new x and only the ones above the accepted a are kept. The cost of a row is
+    its support size squared at most, whatever q is.
+
+    Args:
+        x0: One solution, length n. Any integers. They are reduced mod q.
+        kernel: (m, n) integer array whose rows span the differences between solutions.
+        q: The prime modulus, below 2**31.
+        cap: The largest number of solutions that is enumerated.
+
+    Returns:
+        The chosen solution as an int64 array with entries in [0, q). When m == 0 this is x0
+        itself, unchanged.
     """
     m = kernel.shape[0]
     if m == 0:
@@ -105,17 +125,32 @@ def min_weight_solution(x0: np.ndarray, kernel: np.ndarray, q: int,
         coeffs = np.stack(np.meshgrid(*([np.arange(q)] * m), indexing="ij"), axis=-1).reshape(-1, m)
         candidates = (x0 + coeffs @ kernel) % q
         return candidates[int(np.argmin(np.count_nonzero(candidates, axis=1)))]
-    x = x0 % q
+    x = np.asarray(x0, dtype=np.int64) % q
     weight = int(np.count_nonzero(x))
+    rows = []                                  # per row: support, entries, -1 / entries mod q
+    for k in np.asarray(kernel, dtype=np.int64) % q:
+        support = np.nonzero(k)[0]
+        entries = k[support]
+        minus_inverse = np.array([-pow(int(v), -1, q) % q for v in entries], dtype=np.int64)
+        rows.append((support, entries, minus_inverse))
     improved = True
     while improved:
         improved = False
-        for k in kernel:
-            for a in range(1, q):
-                y = (x + a * k) % q
-                wy = int(np.count_nonzero(y))
-                if wy < weight:
-                    x, weight, improved = y, wy, True
+        for support, entries, minus_inverse in rows:
+            last = 0                           # the last accepted a of this row in this pass
+            while True:
+                xs = x[support]
+                steps = np.unique((xs * minus_inverse % q)[xs != 0])
+                accepted = False
+                for a in steps[steps > last].tolist():
+                    ys = (xs + a * entries) % q
+                    wy = weight - int(np.count_nonzero(xs)) + int(np.count_nonzero(ys))
+                    if wy < weight:
+                        x[support] = ys
+                        weight, improved, accepted, last = wy, True, True, a
+                        break
+                if not accepted:
+                    break
     return x
 
 
