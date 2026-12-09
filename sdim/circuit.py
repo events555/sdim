@@ -133,7 +133,7 @@ class Circuit:
         Adds gate operation(s) to the circuit.
 
         A one-qudit gate takes only control, and a list there adds the gate to each qudit.  The
-        non-Clifford gates T and T_INV (see sdim.unitary.t_phase_exponents) need an odd prime d;
+        non-Clifford gates T and T_INV (see sdim.gatedata.t_phase_exponent) need an odd prime d;
         the stabilizer simulators and sdim.dem refuse them, and sdim.magic handles them.  A
         two-qudit gate (CNOT, CNOT_INV, CZ, CZ_INV, SWAP, N2) takes both control and target.  When
         one of them is a list, the other qudit is paired with each entry; two lists of the same
@@ -188,7 +188,7 @@ class Circuit:
         elif gate and gate.arg_count == 2 and (control is None or target is None):
             raise ValueError(f"{primary_name} acts on two qudits: give both a control and a target qudit.")
 
-        # T and T_INV exist only for odd prime d (see sdim.unitary.t_phase_exponents).
+        # T and T_INV exist only for odd prime d (see sdim.gatedata.t_phase_exponent).
         if primary_name in NON_CLIFFORD_GATES:
             _check_t_dimension(self.dimension, primary_name)
 
