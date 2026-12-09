@@ -180,6 +180,19 @@ def test_single_shot_tableau_pauli_distribution(gate):
     assert law.chi_square_test(np.array(readout), None, expected).passed
 
 
+@pytest.mark.parametrize("d", [4, 6])
+@pytest.mark.parametrize("gate", ["N1", "N2"])
+def test_composite_dimension(d, gate):
+    """At a composite d the tableau is a WeylTableau, and every path still follows the table."""
+    width = 2 if gate == "N1" else 4
+    table = _table(d, gate)
+    circuit = _bell_readout(d, gate, table)
+    expected = _law_of_table(d, table, width)
+    for run, shots in ((_frame_detectors, 50_000), (_presampled_detectors, 50_000), (_tableau_readout, 5000)):
+        result = law.chi_square_test(run(circuit, shots, seed=6), None, expected)
+        assert result.passed, (run.__name__, result)
+
+
 def test_full_probability_and_a_single_entry():
     """With a total of exactly 1 the gate fires on every shot and never applies the identity."""
     table = {(1, 2): 0.25, (2, 0): 0.75}
