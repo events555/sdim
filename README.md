@@ -83,7 +83,7 @@ for detectors, observables in Program(circuit).iter_detectors(1_000_000, chunk_s
     pass # 20 chunks of 50_000 shots
 ```
 
-Under the same seeds these give the values that `Program(circuit).simulate(shots=shots + 1, raw_detector_output=True)` returns for the shots after its reference shot, whatever `chunk_size` and `dtype` are. `simulate` also builds a `MeasurementResult` for every outcome, which makes it about 20 to 30 times slower, and its detector arrays are indexed the other way round, (detector, shot).
+Under the same seeds these give the values that `Program(circuit).simulate(shots=shots + 1, raw_detector_output=True)` returns for the shots after its reference shot, whatever `chunk_size` and `dtype` are. `simulate` also builds a `MeasurementResult` for every outcome, which makes it about 50 times slower on a distance-7 surface code at d = 3, and its detector arrays are indexed the other way round, (detector, shot).
 
 ## shepherd: large-scale studies
 shepherd is sdim's large-scale study tool. It builds qudit error-correction experiments for codes over a prime dimension q, turns them into detector error models with `sdim.dem`, samples and decodes them in parallel, keeps the statistics in resumable results files, and turns those into threshold plots and crossing estimates. It lives in [`shepherd/`](https://github.com/events555/sdim/tree/main/shepherd), next to the `sdim` package, as its own project: sdim is the core simulator, shepherd the task automation on top of it.
