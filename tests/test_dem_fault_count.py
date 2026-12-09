@@ -286,12 +286,10 @@ def _check_fired_sets(dem, sampler, k, shots):
     assert _chi2_p([tally[key] for key in keys], [law[key] * shots for key in keys]) > 1e-4
 
 
-_BRANCHES = {"rejection": 0.0, "groups": 2.0}
-
-
 def _force(monkeypatch, branch):
-    """Makes every k > 0 take one branch: rejection is used while the acceptance is at least _MIN_ACCEPTANCE."""
-    monkeypatch.setattr(fc, "_MIN_ACCEPTANCE", _BRANCHES[branch])
+    """Makes every k > 0 take one branch, by the number of tries per shot that rejection is allowed."""
+    monkeypatch.setattr(fc, "_MAX_EXPECTED_TRIES", math.inf if branch == "rejection" else 0.5)
+    monkeypatch.setattr(fc, "_GROUP_STEP_TRIES", 0.0)
 
 
 def _outcome_counts(dem, det, obs):
@@ -385,7 +383,7 @@ def test_low_acceptance_probability_takes_the_exact_group_draw(k):
     _check_fired_sets(dem, sampler, k, 200_000)
     draws = sampler._fault_count
     assert draws._plan.by_groups
-    assert draws.acceptance(k) < fc._MIN_ACCEPTANCE
+    assert draws.acceptance(k) < 1e-6
     det, obs = sampler.sample_with_fault_count(k, 1000)
     assert det.shape == (1000, 3)
 
@@ -414,8 +412,8 @@ def test_too_large_a_group_table_is_refused_with_the_acceptance_probability(monk
     sampler = dem.compile_sampler(seed=7)
     monkeypatch.setattr(fc, "_MAX_TABLE_ENTRIES", 20)
     before = sampler.sample_with_fault_count(1, 4)
-    with pytest.raises(ValueError, match=r"accepted with probability [0-9.e-]+, below 0.5, and the table of the "
-                                         r"group-count draw would need 30 entries \(10 distinct"):
+    with pytest.raises(ValueError, match=r"accepted with probability [0-9.e-]+, too low for the rejection draw, "
+                                         r"and the table of the group-count draw would need 30 entries \(10 distinct"):
         sampler.sample_with_fault_count(2, 10)
     # The refused call left the stream where it was.
     again = dem.compile_sampler(seed=7)
@@ -423,6 +421,44 @@ def test_too_large_a_group_table_is_refused_with_the_acceptance_probability(monk
     for a, b in zip(sampler.sample_with_fault_count(1, 300), again.sample_with_fault_count(1, 300)):
         assert np.array_equal(a, b)
     assert before[0].shape == (4, 3)
+
+
+def test_rejection_is_kept_when_the_group_draw_would_cost_more():
+    """With one group per mechanism the group draw walks every group, so rejection may take up to G / k tries."""
+    n = 3000
+    dem = DetectorErrorModel(5, 4, 0, [ErrorMechanism(0.001 + 1e-7 * i, [{i % 4: 1}], "") for i in range(n)])
+    sampler = dem.compile_sampler(seed=1)
+    draws = sampler._fault_count
+    sampler.sample_with_fault_count(100, 300)       # about exp(-100**2 / 6000) = 0.19, and G / k = 30 tries
+    assert 0.1 < draws.acceptance(100) < 0.3 and not draws._plan.by_groups
+    sampler.sample_with_fault_count(300, 300)       # about exp(-15), and G / k = 10 tries
+    assert draws.acceptance(300) < 1e-5 and draws._plan.by_groups
+    # The same counts in one group: the group draw costs a step, so rejection stops at 2 tries.
+    same = DetectorErrorModel(5, 4, 0, [ErrorMechanism(0.001, [{i % 4: 1}], "") for i in range(n)])
+    sampler = same.compile_sampler(seed=1)
+    sampler.sample_with_fault_count(100, 300)
+    assert sampler._fault_count._plan.by_groups
+    sampler.sample_with_fault_count(20, 300)
+    assert not sampler._fault_count._plan.by_groups
+
+
+def test_rejection_is_kept_when_the_group_draw_would_cost_more():
+    """With one group per mechanism the group draw walks every group, so rejection may take up to G / k tries."""
+    n = 3000
+    dem = DetectorErrorModel(5, 4, 0, [ErrorMechanism(0.001 + 1e-7 * i, [{i % 4: 1}], "") for i in range(n)])
+    sampler = dem.compile_sampler(seed=1)
+    draws = sampler._fault_count
+    sampler.sample_with_fault_count(100, 300)       # about exp(-100**2 / 6000) = 0.19, and G / k = 30 tries
+    assert 0.1 < draws.acceptance(100) < 0.3 and not draws._plan.by_groups
+    sampler.sample_with_fault_count(300, 300)       # about exp(-15), and G / k = 10 tries
+    assert draws.acceptance(300) < 1e-5 and draws._plan.by_groups
+    # The same counts in one group: the group draw costs a step, so rejection stops at 2 tries.
+    same = DetectorErrorModel(5, 4, 0, [ErrorMechanism(0.001, [{i % 4: 1}], "") for i in range(n)])
+    sampler = same.compile_sampler(seed=1)
+    sampler.sample_with_fault_count(100, 300)
+    assert sampler._fault_count._plan.by_groups
+    sampler.sample_with_fault_count(20, 300)
+    assert not sampler._fault_count._plan.by_groups
 
 
 def test_all_counted_mechanisms_firing_and_extreme_probabilities():

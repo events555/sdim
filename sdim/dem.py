@@ -1380,7 +1380,8 @@ class CompiledDemSampler:
         from an alias table of the odds, started again when two of them
         coincide. One try is accepted with probability k! e_k(q), where q
         holds the odds divided by their sum, about exp(-k**2 / (2 n)) for
-        n similar mechanisms. When that is below 1/2 the sampler draws
+        n similar mechanisms. When a shot would take more than 2 tries on
+        average (more than G / k, if that is larger) the sampler draws
         group by group instead. The counted mechanisms are split into G
         groups of exactly equal probability. The sampler draws how many
         mechanisms of each group fire, from the exact law of the group
