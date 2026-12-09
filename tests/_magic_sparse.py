@@ -7,8 +7,9 @@ unchanged at d = 2147483629. The objects are those of section 5 of the note:
 
 - every detector, observable and T axis is a sparse Pauli that is propagated backward through the
   circuit, in Weyl form, with its phase;
-- an initialization event is the start of a qudit or a RESET. The X part that a backward
-  propagated Pauli has at an initialization event is its gauge row;
+- a gauge event is the start of a qudit, a RESET or a measurement record. What a backward
+  propagated Pauli writes at the gauge events is its gauge row, which is then restricted to a
+  column basis;
 - a fault lists its linear response f and the shifts tau of the axes of the later T gates only.
 
 Circuits use the op list of tests/_magic_reference.py plus ("RESET", q), which discards the qudit
@@ -158,7 +159,7 @@ def analyze(d: int, n: int, ops: list, detectors: list, compress: bool = True) -
     of the circuit the X part on the qudit is written to the gauge row and the component is
     dropped. At a measurement the non-commuting part is written to the gauge row and the
     component is kept. With `compress` the gauge rows are then restricted to a column basis
-    (section 5.3 of the note).
+    (section 5.5 of the note).
 
     This reference has no cost in d, but it is quadratic in the circuit size by design: every gate
     loops over all detectors and all live axes, and `det_at` and `axis_at` store every component
@@ -216,7 +217,7 @@ def analyze(d: int, n: int, ops: list, detectors: list, compress: bool = True) -
         elif name == "RESET":
             initialize(q, ("reset", i))
         elif name in ("M", "M_X"):
-            # The record is an initialization event of its own: an operator that does not commute
+            # The record is a gauge event of its own: an operator that does not commute
             # with the measured Pauli writes its X component (M) or Z component (M_X) to its gauge
             # row and keeps the component. This is the M rule of sdim's _backward_kernel.
             event = ("record", i)
@@ -263,8 +264,8 @@ def analyze(d: int, n: int, ops: list, detectors: list, compress: bool = True) -
 
 def compress_gauge(an: SparseAnalysis):
     """
-    Section 5.3: restricts every gauge row kappa_g and zeta_j to a column basis of the stacked
-    matrix [kappa; zeta] (rows are axes and detectors, columns are initialization events).
+    Section 5.5: restricts every gauge row kappa_g and zeta_j to a column basis of the stacked
+    matrix [kappa; zeta] (rows are axes and detectors, columns are gauge events).
 
     Columns that equal an earlier column up to a scalar are dropped first, with one hash per
     column. The remaining columns are kept when they are independent of the ones kept before,
