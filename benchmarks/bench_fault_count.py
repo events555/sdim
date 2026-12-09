@@ -6,7 +6,8 @@ For a surface code memory experiment of each distance L and dimension q
 and peak memory of `fault_count_distribution` on a window of six standard
 deviations around the mean of K, and of `sample_with_fault_count` at k near
 the mean: the first call, which builds the tables for that k, and the time
-per shot after it, for choosing the mechanisms alone and for whole shots.
+per shot after it, for choosing the mechanisms alone and for whole shots,
+and the time of a call for a single shot.
 
     python benchmarks/bench_fault_count.py --distances 7 11 21 31 --q 3
     python benchmarks/bench_fault_count.py --distances 7 --q 3 65537 1000003 2147483629
@@ -86,18 +87,26 @@ def main():
             select_seconds, select_peak = measured(lambda: draws.draw(sampler._arrays, k, shots, fire=False))
             shot_seconds, shot_peak = measured(lambda: sampler.sample_with_fault_count(k, shots))
             plain_seconds, _ = measured(lambda: sampler.sample(shots))
+            # One-shot calls: choosing alone at k near the mean, and at a fixed small k.
+            one_seconds, _ = measured(lambda: [draws.draw(sampler._arrays, k, 1, fire=False) for _ in range(50)])
+            small = min(k, 20)
+            draws.draw(sampler._arrays, small, 1, fire=False)
+            small_seconds, _ = measured(lambda: [draws.draw(sampler._arrays, small, 1, fire=False) for _ in range(50)])
+            draws.draw(sampler._arrays, k, 1, fire=False)
             plan = draws._plan
-            table = plan.tables[4].nbytes + plan.tables[2].nbytes if plan.by_groups else 0
+            table = sum(a.nbytes for a in plan.data(plan.branch))
             print(f"q={q} L={distance}: build {build_seconds:.1f} s, mechanisms {len(dem.mechanisms)}, "
                   f"groups {len(draws._counted()[3].n)}, detectors {dem.num_detectors}, mean K {mean:.1f} "
                   f"(sigma {sigma:.1f})")
             print(f"    distribution on {kmin} .. {kmax}: {dist_seconds * 1e3:.1f} ms, peak {dist_peak / 1e6:.2f} MB, "
                   f"mass inside {dist.sum():.9f}, below {below:.2e}, above {above:.2e}")
-            print(f"    k = {k}: {'group draw' if plan.by_groups else 'rejection'}, acceptance of rejection "
-                  f"{plan.acceptance:.3g}, first call {first_seconds * 1e3:.1f} ms (tables {table / 1e6:.2f} MB)")
+            print(f"    k = {k}: {plan.branch}, acceptance of rejection {plan.acceptance:.3g}, P_c(K = k) "
+                  f"{plan.count_probability:.3g}, first call {first_seconds * 1e3:.1f} ms (tables {table / 1e6:.2f} MB)")
             print(f"    choosing: {select_seconds / shots * 1e6:.1f} us/shot (peak {select_peak / 1e6:.1f} MB for "
                   f"{shots} shots); whole shots: {shot_seconds / shots * 1e6:.1f} us/shot (peak "
                   f"{shot_peak / 1e6:.1f} MB); sample(): {plain_seconds / shots * 1e6:.1f} us/shot")
+            print(f"    one-shot choosing call: {one_seconds / 50 * 1e6:.1f} us at k = {k}, "
+                  f"{small_seconds / 50 * 1e6:.1f} us at k = {small}")
 
 
 if __name__ == "__main__":

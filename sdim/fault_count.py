@@ -883,7 +883,9 @@ def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, 
     Z_d, drawn and multiplied exactly as in `sdim.dem._sample_chunks`
     (Lemire's method with thresh = 2**32 mod d, and for odd d a Montgomery
     product with nprime = -d^-1 mod 2**32 on values packed as v * 2**32
-    mod d).
+    mod d). det and obs may have any integer dtype that holds d - 1: each
+    entry is read into an int64, added to and reduced there, and stored
+    back.
     """
     shots = det.shape[0]
     nd = det.shape[1]
@@ -925,10 +927,10 @@ def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, 
                         else:
                             inc = (np.int64(a) * np.int64(pack[kk + 1])) % d
                         if t < nd:
-                            y = det[shot, t] + inc
+                            y = np.int64(det[shot, t]) + inc
                             det[shot, t] = y - d if y >= d else y
                         else:
-                            y = obs[shot, t - nd] + inc
+                            y = np.int64(obs[shot, t - nd]) + inc
                             obs[shot, t - nd] = y - d if y >= d else y
                         kk += 2
 
@@ -1039,8 +1041,10 @@ class _FaultCountDraws:
     one pass over the packed arrays for it.
     """
 
-    def __init__(self, dimension, num_detectors, num_observables, flat, seed: np.random.SeedSequence):
+    def __init__(self, dimension, num_detectors, num_observables, flat, seed: np.random.SeedSequence,
+                 dtype=np.int64):
         self.dimension = int(dimension)
+        self.dtype = np.dtype(dtype)
         self.num_detectors = num_detectors
         self.num_observables = num_observables
         # Only the probabilities and which mechanisms have an entry are kept, not the arrays of `_flatten`.
@@ -1256,8 +1260,8 @@ class _FaultCountDraws:
         k, shots = self._checked(k, shots)
         per = k + len(self.always)
         if fire:
-            det = np.zeros((shots, self.num_detectors), dtype=np.int64)
-            obs = np.zeros((shots, self.num_observables), dtype=np.int64)
+            det = np.zeros((shots, self.num_detectors), dtype=self.dtype)
+            obs = np.zeros((shots, self.num_observables), dtype=self.dtype)
             index = None
         else:
             det = obs = None
@@ -1509,7 +1513,7 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
     draws = sampler._fault_count
     d = draws.dimension
     if batch_size is None:
-        row_bytes = 8 * max(1, draws.num_detectors + draws.num_observables)
+        row_bytes = draws.dtype.itemsize * max(1, draws.num_detectors + draws.num_observables)
         batch_size = min(max(_ESTIMATE_BATCH_BYTES // row_bytes // _SAMPLE_CHUNK, 1), 256) * _SAMPLE_CHUNK
     batch_size = operator.index(batch_size)
     if batch_size <= 0:
@@ -1531,7 +1535,9 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
             if predicted.shape != obs.shape:
                 raise ValueError(f"decode returned an array of shape {predicted.shape} for {n} shots, not "
                                  f"{obs.shape}")
-            failures[i] += int(np.count_nonzero(((predicted - obs) % d != 0).any(axis=1)))
+            # In int64, since an unsigned dtype would wrap the difference around.
+            wrong = (predicted.astype(np.int64) - obs.astype(np.int64)) % d != 0
+            failures[i] += int(np.count_nonzero(wrong.any(axis=1)))
             todo -= n
     sampled = n_shots > 0
     rates = np.zeros(n_strata, dtype=np.float64)

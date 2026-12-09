@@ -721,6 +721,28 @@ def test_large_dimension_rows_keep_to_the_fired_mechanisms(monkeypatch, d, branc
     assert 4.0 < per_class[2] / per_class[0] < 6.5
 
 
+@pytest.mark.parametrize("d,dtypes", [(3, [np.uint8, np.int16, "auto", np.uint64]), (65537, [np.uint32, "auto"]),
+                                      (2147483629, [np.uint32, "auto", np.int64])])
+def test_rows_come_in_the_dtype_of_the_sampler_with_the_same_values(monkeypatch, d, dtypes):
+    dem = _large_model(d)
+    for branch in _BRANCHES:
+        _force(monkeypatch, branch)
+        want = dem.compile_sampler(seed=8).sample_with_fault_count(4, 700)
+        assert want[0].dtype == want[1].dtype == np.int64
+        for dtype in dtypes:
+            sampler = dem.compile_sampler(seed=8, dtype=dtype)
+            det, obs = sampler.sample_with_fault_count(4, 700)
+            assert det.dtype == obs.dtype == sampler.dtype
+            assert np.array_equal(det, want[0]) and np.array_equal(obs, want[1])
+    # The estimator compares in int64, whatever the dtype of the rows and of the predictions.
+    small = _code_model(0.04)
+    decode = _lookup_decoder(small)
+    plain = stratified_logical_error_rate(small, decode, 4, 2000, seed=3)
+    narrow = stratified_logical_error_rate(small.compile_sampler(seed=3, dtype=np.uint8),
+                                           lambda x: decode(x).astype(np.uint8), 4, 2000)
+    assert narrow.failures.tolist() == plain.failures.tolist()
+
+
 def test_sampling_refusals():
     dem = _ten_mechanisms(with_always=True)
     sampler = dem.compile_sampler(seed=0)
