@@ -769,6 +769,32 @@ def test_fired_list_buffer_of_a_task_is_bounded_in_bytes(monkeypatch):
     assert peak - det.nbytes - obs.nbytes < 3 * (1 << 20)
 
 
+def test_marker_arrays_are_kept_by_the_sampler(monkeypatch):
+    """The arrays over all counted mechanisms are made once per thread, not once per call."""
+    dem = _wide_model()
+    for branch in ("rejection", "groups"):
+        _force(monkeypatch, branch)
+        monkeypatch.setattr(fc, "_thread_count", lambda: 1)
+        sampler = dem.compile_sampler(seed=5)
+        draws = sampler._fault_count
+        assert draws._scratch == []
+        sampler.sample_with_fault_count(5, 1)
+        (mark, epoch), = draws._scratch
+        assert mark.shape == (300,) and mark.dtype == np.int64 and epoch[0] >= 1
+        before = int(epoch[0])
+        for k, shots in ((5, 1), (9, 700), (0, 3), (5, 1)):
+            sampler.sample_with_fault_count(k, shots)
+        assert len(draws._scratch) == 1 and draws._scratch[0][0] is mark
+        # The stamps go on: one per try (rejection) or per shot (groups), and none for k = 0.
+        assert int(epoch[0]) >= before + 702 and int(mark.max()) <= int(epoch[0])
+        # With several threads there is one array per thread at most.
+        monkeypatch.setattr(fc, "_thread_count", lambda: 3)
+        monkeypatch.setattr(fc, "_SAMPLE_PARALLEL_WORK", 0)
+        for _ in range(4):
+            sampler.sample_with_fault_count(9, 5000)
+        assert 1 <= len(draws._scratch) <= 3 and any(m is mark for m, _ in draws._scratch)
+
+
 def test_both_streams_come_from_the_seed_and_the_callers_seed_sequence_is_not_changed():
     dem = _wide_model()
     seq = np.random.SeedSequence(123, spawn_key=(4,))
