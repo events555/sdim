@@ -283,8 +283,9 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     """
 
     # 2: minimum-weight solution inside each cluster (see the module docstring, step 4).
-    # 3: the `edges` setting; edges can come from dem.to_generator_lines().
-    version = 3
+    # The `edges` setting did not bump the version: on "lines" the decoder builds what it built
+    # before, and a task on "generators" has its edge model in its id (see Task.strong_id).
+    version = 2
 
     def __init__(self, edges: str = "auto"):
         check_edges(edges)

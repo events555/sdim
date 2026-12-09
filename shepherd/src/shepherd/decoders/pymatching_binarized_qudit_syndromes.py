@@ -234,9 +234,6 @@ class MatchingDecoder(Decoder, name="pymatching"):
             The compiled decoder holds the resolved choice in its `edges` attribute.
     """
 
-    # 2: the `edges` setting; lines can come from dem.to_generator_lines().
-    version = 2
-
     def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4, edges: str = "auto"):
         check_edges(edges)
         if hyperedges not in HYPEREDGE_MODES:
