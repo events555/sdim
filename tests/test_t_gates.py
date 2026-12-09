@@ -18,8 +18,9 @@ from sdim.dem_legacy import DetectorErrorModel as LegacyDetectorErrorModel
 from sdim.gatedata import GateData, _is_odd_prime, t_phase_exponent, t_phase_order
 from sdim.program import MEASUREMENT_DTYPE, simulate_frame
 from sdim.random_circuit import generate_random_clifford_circuit
-from sdim.unitary import (GeneralizedTGate, GeneralizedTGateInverse, generate_p_matrix, generate_t_inv_matrix,
-                          generate_t_matrix, generate_x_matrix, generate_z_matrix)
+from sdim.circuit_io import GeneralizedTGate, GeneralizedTGateInverse
+from sdim.unitary import (generate_p_matrix, generate_t_inv_matrix, generate_t_matrix, generate_x_matrix,
+                          generate_z_matrix)
 from tests._statevector import branches, gate_matrix, pauli_matrix
 
 PRIMES = (3, 5, 7, 11)
@@ -168,12 +169,41 @@ def test_relation_to_watson_campbell_anwar_browne(d):
         assert np.allclose(t, mp(watson, pow(6, -1, d)))
 
 
-@pytest.mark.parametrize("d", (3, 5))
+# The checks tests/test_unitary_protocols.py runs on the gates of sdim.unitary, which exist at every d.
+_CIRQ_CHECKS = [getattr(cirq.testing, name) for name in (
+    "assert_specifies_has_unitary_if_unitary",
+    "assert_has_consistent_qid_shape",
+    "assert_has_consistent_apply_unitary",
+    "assert_all_implemented_act_on_effects_match_unitary",
+    "assert_decompose_is_consistent_with_unitary",
+    "assert_unitary_is_consistent",
+    "assert_controlled_and_controlled_by_identical",
+    "assert_controlled_unitary_consistent",
+) if hasattr(cirq.testing, name)]
+
+
+@pytest.mark.parametrize("d", (3, 5, 7))
 def test_cirq_gates(d):
     assert np.allclose(cirq.unitary(GeneralizedTGate(d)), generate_t_matrix(d))
     assert np.allclose(cirq.unitary(GeneralizedTGateInverse(d)), generate_t_inv_matrix(d))
     assert isinstance(GeneralizedTGate(d) ** -1, GeneralizedTGateInverse)
     assert isinstance(GeneralizedTGateInverse(d) ** -1, GeneralizedTGate)
+    unhandled = object()
+    for gate in (GeneralizedTGate(d), GeneralizedTGateInverse(d)):
+        u = cirq.unitary(gate)
+        for k in (-1, 0, 1, 2, -2, 3):
+            power = cirq.pow(gate, k, unhandled)
+            if power is unhandled:
+                assert k not in (-1, 1)
+                with pytest.raises(TypeError):
+                    gate ** k
+                continue
+            assert cirq.has_unitary(power) is True
+            np.testing.assert_allclose(cirq.unitary(power), np.linalg.matrix_power(u, k), atol=1e-9)
+            if abs(k) <= 1:
+                for check in _CIRQ_CHECKS:
+                    check(power)
+        assert cirq.pow(gate, 0.5, unhandled) is unhandled
 
 
 # --------------------------------------------------------------------------
