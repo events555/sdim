@@ -468,8 +468,6 @@ def test_result_is_a_detector_error_model():
     assert out.approximate and out.line_mechanism == [0, 0, 1]
     assert out.detector_labels == ["a", "b", "c"] and out.observable_labels == ["o"]
     assert "ERROR(0.1) D0=1 D1=4 # x" in str(out)
-    det, obs = out.sample(64, seed=1)
-    assert det.shape == (64, 3) and obs.shape == (64, 1)
     # Lines of different mechanisms that coincide stay apart until merge_lines is called.
     assert len(out.mechanisms) == 3
     out.merge_lines()
@@ -477,3 +475,27 @@ def test_result_is_a_detector_error_model():
     assert math.isclose(out.mechanisms[0].probability, merge_subgroup_probabilities(0.1, 0.2))
     # The plain model does not carry the mark.
     assert not hasattr(dem, "approximate")
+
+
+def test_approximate_model_refuses_to_sample():
+    d = 5
+    dem = DetectorErrorModel(d, 3, 1, [ErrorMechanism(0.1, [{0: 1, 1: 4}, {1: 1, 2: 4}], "x")])
+    out = dem.to_generator_lines()
+    assert out.approximate
+    with pytest.raises(ValueError, match="sample refuses an approximate GeneratorLineModel"):
+        out.sample(16, seed=1)
+    with pytest.raises(ValueError, match="compile_sampler refuses an approximate GeneratorLineModel"):
+        out.compile_sampler(seed=1)
+    out.merge_lines()                       # still approximate after merging
+    with pytest.raises(ValueError, match="Sample the model that to_generator_lines was called on"):
+        out.sample(16)
+    # An exact result (rank 1 only) is the same channel, and samples like its source.
+    exact_source = DetectorErrorModel(d, 3, 1, [ErrorMechanism(0.3, [{0: 1, 1: 4}], "y"),
+                                                ErrorMechanism(0.2, [{2: 1, 3: 1}], "z")])
+    exact = exact_source.to_generator_lines()
+    assert not exact.approximate
+    det, obs = exact.sample(512, seed=3)
+    ref_det, ref_obs = exact_source.sample(512, seed=3)
+    assert np.array_equal(det, ref_det) and np.array_equal(obs, ref_obs)
+    sampler = exact.compile_sampler(seed=3)
+    assert np.array_equal(sampler.sample(256)[0], ref_det[:256])
