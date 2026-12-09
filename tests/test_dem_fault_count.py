@@ -175,8 +175,17 @@ def test_distribution_refusals():
             source.fault_count_distribution(1.5)
         with pytest.raises(TypeError):
             source.fault_count_distribution(1, 2.5)
-        with pytest.raises(TypeError):
+        with pytest.raises(TypeError, match="needs kmax"):
             source.fault_count_distribution()
+        # kmin alone is not read as kmax.
+        with pytest.raises(ValueError, match="kmin = 2 was given without kmax"):
+            source.fault_count_distribution(kmin=2)
+        with pytest.raises(TypeError, match="either by position or by keyword"):
+            source.fault_count_distribution(1, kmax=3)
+        with pytest.raises(TypeError, match="either by position or by keyword"):
+            source.fault_count_distribution(1, 2, 3)
+        by_keyword = source.fault_count_distribution(kmin=1, kmax=3)
+        assert np.array_equal(by_keyword.probabilities, source.fault_count_distribution(1, 3).probabilities)
     bad = DetectorErrorModel(3, 1, 0, [ErrorMechanism(float("nan"), [{0: 1}], "")])
     with pytest.raises(ValueError, match="NaN"):
         bad.fault_count_distribution(1)
@@ -286,10 +295,12 @@ def _check_fired_sets(dem, sampler, k, shots):
     assert _chi2_p([tally[key] for key in keys], [law[key] * shots for key in keys]) > 1e-4
 
 
+_BRANCHES = ["rejection", "groups", "poisson"]
+
+
 def _force(monkeypatch, branch):
-    """Makes every k > 0 take one branch, by the number of tries per shot that rejection is allowed."""
-    monkeypatch.setattr(fc, "_MAX_EXPECTED_TRIES", math.inf if branch == "rejection" else 0.5)
-    monkeypatch.setattr(fc, "_GROUP_STEP_TRIES", 0.0)
+    """Makes every k > 0 start on one branch."""
+    monkeypatch.setattr(fc, "_FORCE_BRANCH", branch)
 
 
 def _outcome_counts(dem, det, obs):
@@ -301,7 +312,8 @@ def _outcome_counts(dem, det, obs):
 
 # Forced rejection stops at k = 4: seven or ten distinct draws out of ten are accepted too rarely.
 @pytest.mark.parametrize("branch,k", [("rejection", k) for k in (0, 1, 2, 3, 4)]
-                         + [("groups", k) for k in (0, 1, 2, 3, 4, 7, 10)])
+                         + [("groups", k) for k in (0, 1, 2, 3, 4, 7, 10)]
+                         + [("poisson", k) for k in (0, 1, 2, 3, 4, 7, 10)])
 @pytest.mark.parametrize("grouped", [False, True])
 @pytest.mark.parametrize("with_always", [False, True])
 def test_fired_sets_follow_the_conditional_law(monkeypatch, branch, k, grouped, with_always):
@@ -311,10 +323,10 @@ def test_fired_sets_follow_the_conditional_law(monkeypatch, branch, k, grouped, 
     _check_fired_sets(dem, sampler, k, 200_000)
     plan = sampler._fault_count._plan
     if k or with_always:
-        assert plan.by_groups == (branch == "groups" and k > 0)
+        assert plan.branch == (branch if k else "rejection")
 
 
-@pytest.mark.parametrize("branch", ["rejection", "groups"])
+@pytest.mark.parametrize("branch", _BRANCHES)
 @pytest.mark.parametrize("grouped", [False, True])
 @pytest.mark.parametrize("with_always", [False, True])
 @pytest.mark.parametrize("k", [0, 1, 2, 3, 4])
@@ -333,28 +345,29 @@ def test_shots_follow_the_conditional_law(monkeypatch, branch, grouped, with_alw
 
 @pytest.mark.parametrize("grouped", [False, True])
 @pytest.mark.parametrize("k", [1, 2, 3, 4])
-def test_the_two_branches_sample_the_same_law(monkeypatch, grouped, k):
-    """Rejection against the group draw: a two-sample chi-square on the fired sets and on the outcomes."""
+def test_the_three_branches_sample_the_same_law(monkeypatch, grouped, k):
+    """Each pair of branches: a two-sample chi-square on the fired sets and on the outcomes."""
     dem = _ten_mechanisms(True, grouped)
     shots = 200_000
-    sets, outcomes = [], []
-    for branch in ("rejection", "groups"):
+    sets, outcomes = {}, {}
+    for branch in _BRANCHES:
         _force(monkeypatch, branch)
         sampler = dem.compile_sampler(seed=400 + k)
         fired = _fired_sets(sampler, k, shots)
-        assert sampler._fault_count._plan.by_groups == (branch == "groups")
+        assert sampler._fault_count._plan.branch == branch
         tally = {}
         for chosen in fired:
             tally[chosen] = tally.get(chosen, 0) + 1
-        sets.append(tally)
-        outcomes.append(_outcome_counts(dem, *sampler.sample_with_fault_count(k, shots)))
-    keys = sorted(set(sets[0]) | set(sets[1]))
-    for a, b in ((np.array([sets[0].get(key, 0) for key in keys]), np.array([sets[1].get(key, 0) for key in keys])),
-                 (outcomes[0], outcomes[1])):
-        both = a + b
-        keep = both >= 10
-        chi2 = ((a[keep] - b[keep]) ** 2 / both[keep]).sum()
-        assert stats.chi2.sf(chi2, keep.sum() - 1) > 1e-4
+        sets[branch] = tally
+        outcomes[branch] = _outcome_counts(dem, *sampler.sample_with_fault_count(k, shots))
+    for one, two in itertools.combinations(_BRANCHES, 2):
+        keys = sorted(set(sets[one]) | set(sets[two]))
+        for a, b in ((np.array([sets[one].get(key, 0) for key in keys]),
+                      np.array([sets[two].get(key, 0) for key in keys])), (outcomes[one], outcomes[two])):
+            both = a + b
+            keep = both >= 10
+            chi2 = ((a[keep] - b[keep]) ** 2 / both[keep]).sum()
+            assert stats.chi2.sf(chi2, keep.sum() - 1) > 1e-4, (one, two)
 
 
 def test_conditional_laws_add_up_to_the_law_of_sample():
@@ -381,7 +394,7 @@ def test_low_acceptance_probability_takes_the_exact_group_draw(k):
     sampler = dem.compile_sampler(seed=7)
     _check_fired_sets(dem, sampler, k, 200_000)
     draws = sampler._fault_count
-    assert draws._plan.by_groups
+    assert draws._plan.branch in ("groups", "poisson") and "rejection" not in draws._plan.order
     assert draws.acceptance(k) < 1e-6
     det, obs = sampler.sample_with_fault_count(k, 1000)
     assert det.shape == (1000, 3)
@@ -406,58 +419,120 @@ def test_acceptance_probability_matches_enumeration(model):
     assert draws.acceptance(11) == 0.0
 
 
-def test_too_large_a_group_table_is_refused_with_the_acceptance_probability(monkeypatch):
+def test_too_large_a_group_table_leaves_the_poisson_draw(monkeypatch):
+    """Nothing is refused: without the group table, Poisson rejection draws the same law."""
     dem = _lopsided_model()
-    sampler = dem.compile_sampler(seed=7)
     monkeypatch.setattr(fc, "_MAX_TABLE_ENTRIES", 20)
-    before = sampler.sample_with_fault_count(1, 4)
-    with pytest.raises(ValueError, match=r"accepted with probability [0-9.e-]+, too low for the rejection draw, "
-                                         r"and the table of the group-count draw would need 30 entries \(10 distinct"):
-        sampler.sample_with_fault_count(2, 10)
-    # The refused call left the stream where it was.
-    again = dem.compile_sampler(seed=7)
-    again.sample_with_fault_count(1, 4)
-    for a, b in zip(sampler.sample_with_fault_count(1, 300), again.sample_with_fault_count(1, 300)):
-        assert np.array_equal(a, b)
-    assert before[0].shape == (4, 3)
+    for k in (2, 3):
+        sampler = dem.compile_sampler(seed=7)
+        _check_fired_sets(dem, sampler, k, 200_000)
+        plan = sampler._fault_count._plan
+        # 10 distinct probabilities times k + 1 counts is more than 20 entries.
+        assert plan.branch == "poisson" and "groups" not in plan.order and "groups" not in plan.costs
+        assert plan.count_probability == pytest.approx(1.0 / plan.costs["poisson"] * (k + 2 * 10), rel=0.5)
+    monkeypatch.setattr(fc, "_FORCE_BRANCH", "groups")
+    with pytest.raises(ValueError, match="the groups branch cannot draw 2 of 10 mechanisms"):
+        dem.compile_sampler(seed=7).sample_with_fault_count(2, 10)
 
 
-def test_rejection_is_kept_when_the_group_draw_would_cost_more():
-    """With one group per mechanism the group draw walks every group, so rejection may take up to G / k tries."""
+def test_the_cheapest_branch_is_chosen():
+    """Draws per shot: rejection k / acceptance, groups k plus a few steps per group, Poisson (k + 2 bins) / P_c."""
     n = 3000
+    # One group per mechanism: the group draw walks 3000 groups per shot.
     dem = DetectorErrorModel(5, 4, 0, [ErrorMechanism(0.001 + 1e-7 * i, [{i % 4: 1}], "") for i in range(n)])
     sampler = dem.compile_sampler(seed=1)
     draws = sampler._fault_count
-    sampler.sample_with_fault_count(100, 300)       # about exp(-100**2 / 6000) = 0.19, and G / k = 30 tries
-    assert 0.1 < draws.acceptance(100) < 0.3 and not draws._plan.by_groups
-    sampler.sample_with_fault_count(300, 300)       # about exp(-15), and G / k = 10 tries
-    assert draws.acceptance(300) < 1e-5 and draws._plan.by_groups
-    # The same counts in one group: the group draw costs a step, so rejection stops at 2 tries.
+    sampler.sample_with_fault_count(100, 300)       # acceptance about exp(-100**2 / 6000) = 0.19
+    plan = draws._plan
+    assert 0.1 < plan.acceptance < 0.3 and plan.branch == "rejection"
+    assert plan.costs["rejection"] == pytest.approx(100 / plan.acceptance)
+    assert plan.costs["groups"] > n and plan.costs["poisson"] == pytest.approx(
+        (100 + 2 * len(draws._plan.data("poisson")[1])) / plan.count_probability)
+    # P_c(K = k) is about 1 / sqrt(2 pi k) at the tilt whose mean is k.
+    assert plan.count_probability == pytest.approx(1 / math.sqrt(2 * math.pi * 100), rel=0.05)
+    sampler.sample_with_fault_count(300, 300)       # acceptance about exp(-15)
+    assert draws._plan.acceptance < 1e-5 and draws._plan.branch != "rejection"
+    assert draws._plan.branch == min(draws._plan.costs, key=draws._plan.costs.get)
+    # The same counts in one group: the group draw costs k and a few steps.
     same = DetectorErrorModel(5, 4, 0, [ErrorMechanism(0.001, [{i % 4: 1}], "") for i in range(n)])
     sampler = same.compile_sampler(seed=1)
     sampler.sample_with_fault_count(100, 300)
-    assert sampler._fault_count._plan.by_groups
-    sampler.sample_with_fault_count(20, 300)
-    assert not sampler._fault_count._plan.by_groups
+    assert sampler._fault_count._plan.branch == "groups"
+    assert sampler._fault_count._plan.costs["groups"] < 100 + 50
+    sampler.sample_with_fault_count(2, 300)
+    assert sampler._fault_count._plan.branch == "rejection"
+    # A block that gives up on a branch goes to the next cheapest, and the group draw ends every chain.
+    assert sampler._fault_count._plan.order[-1] == "groups"
+    assert sampler._fault_count._plan.limits["groups"] == fc._NO_LIMIT
 
 
-def test_rejection_is_kept_when_the_group_draw_would_cost_more():
-    """With one group per mechanism the group draw walks every group, so rejection may take up to G / k tries."""
-    n = 3000
-    dem = DetectorErrorModel(5, 4, 0, [ErrorMechanism(0.001 + 1e-7 * i, [{i % 4: 1}], "") for i in range(n)])
-    sampler = dem.compile_sampler(seed=1)
+def test_many_distinct_probabilities_draw_at_the_mean_by_poisson_rejection():
+    """40,000 distinct small probabilities and 100 at 0.3: no refusal, and no table of groups times counts."""
+    rng = np.random.default_rng(3)
+    probs = np.concatenate([rng.uniform(1e-4, 2e-4, 40_000), np.full(100, 0.3)])
+    dem = DetectorErrorModel(3, 50, 1, [ErrorMechanism(float(p), [{i % 51: 1 + i % 2}], "")
+                                        for i, p in enumerate(probs)])
+    sampler = dem.compile_sampler(seed=2)
     draws = sampler._fault_count
-    sampler.sample_with_fault_count(100, 300)       # about exp(-100**2 / 6000) = 0.19, and G / k = 30 tries
-    assert 0.1 < draws.acceptance(100) < 0.3 and not draws._plan.by_groups
-    sampler.sample_with_fault_count(300, 300)       # about exp(-15), and G / k = 10 tries
-    assert draws.acceptance(300) < 1e-5 and draws._plan.by_groups
-    # The same counts in one group: the group draw costs a step, so rejection stops at 2 tries.
-    same = DetectorErrorModel(5, 4, 0, [ErrorMechanism(0.001, [{i % 4: 1}], "") for i in range(n)])
-    sampler = same.compile_sampler(seed=1)
-    sampler.sample_with_fault_count(100, 300)
-    assert sampler._fault_count._plan.by_groups
-    sampler.sample_with_fault_count(20, 300)
-    assert not sampler._fault_count._plan.by_groups
+    mean = round(float(probs.sum()))
+    assert mean == 36
+    for k in (20, mean, 60, 90):
+        offsets, index = draws.draw(sampler._arrays, k, 4000, fire=False)
+        plan = draws._plan
+        # Below the mean the heavy mechanisms rarely repeat and plain rejection is cheapest. From the
+        # mean on it is Poisson rejection, at about sqrt(2 pi Var) tries per shot.
+        assert plan.branch == ("rejection" if k == 20 else "poisson") and "groups" not in plan._data
+        assert plan.costs["groups"] > 40_000 and 0.04 < plan.count_probability < 0.12
+        rows = index.reshape(4000, k)
+        assert np.all(np.diff(rows, axis=1) > 0) and rows.min() >= 0 and rows.max() < len(probs)
+        # Given K = k the 100 heavy mechanisms hold most of the firings; the tilted model gives the mean.
+        heavy = (rows >= 40_000).sum(axis=1).mean()
+        shift = draws._analysis(k)["shift"]
+        tilted = 1.0 / (1.0 + np.exp(-(shift + np.log(probs / (1.0 - probs)))))
+        # The count of heavy firings given K = k is close to its tilted mean (they differ by O(1/k)).
+        assert abs(heavy - tilted[40_000:].sum()) < 0.5
+        det, obs = sampler.sample_with_fault_count(k, 500)
+        assert det.shape == (500, 50)
+
+
+@pytest.mark.parametrize("branch,k", [("rejection", 3), ("rejection", 4), ("rejection", 7), ("poisson", 3),
+                                      ("poisson", 7)])
+@pytest.mark.parametrize("factor", [1e-9, "half"])
+def test_a_block_that_runs_out_of_tries_is_drawn_by_the_next_branch(monkeypatch, branch, k, factor):
+    """With the retry limit cut down, blocks leave the forced branch for the next one, and the law still holds."""
+    dem = _ten_mechanisms(True, True)
+    _force(monkeypatch, branch)
+    probe = dem.compile_sampler(seed=0)
+    probe.sample_with_fault_count(k, 1)
+    plan = probe._fault_count._plan
+    accept = plan.acceptance if branch == "rejection" else plan.count_probability
+    if factor == "half":
+        # A limit of t tries per shot: a block of 256 shots survives with probability (1 - (1 - a)**t)**256.
+        tries = math.log(1 - 0.5 ** (1 / 256)) / math.log(1 - accept)
+        factor = tries * accept
+    monkeypatch.setattr(fc, "_RETRY_FACTOR", factor)
+    sampler = dem.compile_sampler(seed=500 + k)
+    plan_limit = max(1, math.ceil(factor / accept))
+    _check_fired_sets(dem, sampler, k, 200_000)
+    plan = sampler._fault_count._plan
+    assert plan.branch == branch and plan.limits[branch] == plan_limit and len(plan.order) >= 2
+    # The fallback was needed: its arrays were built.
+    assert plan.order[1] in plan._data
+    det, obs = sampler.sample_with_fault_count(k, 200_000)
+    assert _chi2_p(_outcome_counts(dem, det, obs), _conditional_law(dem, k) * 200_000) > 1e-4
+
+
+def test_forced_rejection_at_a_tiny_acceptance_finishes(monkeypatch):
+    """Ten distinct draws out of ten: about 3e-5 per try. The default guard hands the blocks to the group draw."""
+    dem = _ten_mechanisms()
+    _force(monkeypatch, "rejection")
+    monkeypatch.setattr(fc, "_RETRY_FACTOR", 0.01)
+    sampler = dem.compile_sampler(seed=9)
+    sets = _fired_sets(sampler, 10, 3000)
+    assert set(sets) == {tuple(range(10))}
+    plan = sampler._fault_count._plan
+    assert plan.acceptance < 1e-3 and plan.order[:1] == ["rejection"] and plan.order[-1] == "groups"
+    _check_fired_sets(dem, sampler, 7, 100_000)
 
 
 def test_all_counted_mechanisms_firing_and_extreme_probabilities():
@@ -472,28 +547,29 @@ def test_all_counted_mechanisms_firing_and_extreme_probabilities():
     # Given K = 2, the two heaviest mechanisms (indices 2 and 5) fire in all but about 1e-6 of the shots.
     sets = _fired_sets(sampler, 2, 20_000)
     assert sum(s == (2, 5) for s in sets) > 19_900
-    assert sampler._fault_count._plan.by_groups
+    assert sampler._fault_count._plan.branch != "rejection"
 
 
-def test_rejection_and_group_draws_agree_on_a_wide_model(monkeypatch):
-    """300 counted mechanisms in 23 groups and k = 30: both draws give sorted sets with the same inclusion rates."""
+def test_the_branches_agree_on_a_wide_model(monkeypatch):
+    """300 counted mechanisms in 23 groups and k = 30: all draws give sorted sets with the same inclusion rates."""
     dem = _wide_model()
     k, shots = 30, 40_000
     counts = []
-    for by_groups in (False, True):
-        _force(monkeypatch, "groups" if by_groups else "rejection")
+    for branch in _BRANCHES:
+        _force(monkeypatch, branch)
         sampler = dem.compile_sampler(seed=21)
         offsets, index = sampler._fault_count.draw(sampler._arrays, k, shots, fire=False)
-        assert sampler._fault_count._plan.by_groups == by_groups
+        assert sampler._fault_count._plan.branch == branch
         rows = index.reshape(shots, k + 1)
         assert np.all(np.diff(rows, axis=1) > 0) and np.all(rows[:, -1] == 300)  # 300 is the pi = 1 mechanism
         assert np.array_equal(offsets, np.arange(shots + 1) * (k + 1))
         counts.append(np.bincount(rows[:, :-1].ravel(), minlength=300)[:300])
-    a, b = counts
+    a = counts[0]
     assert a.min() > 500
-    # Two independent samples of the same inclusion probabilities.
-    z = (a - b) / np.sqrt(a + b)
-    assert np.abs(z).max() < 4.5 and abs(z.mean()) < 0.3
+    for b in counts[1:]:
+        # Two independent samples of the same inclusion probabilities.
+        z = (a - b) / np.sqrt(a + b)
+        assert np.abs(z).max() < 4.5 and abs(z.mean()) < 0.3
     # Odds ratios between mechanisms of different probability show in the inclusion rates.
     probs = np.array([m.probability for m in dem.mechanisms[:300]])
     assert a[probs > 0.1].mean() > 2.5 * a[probs < 0.03].mean()
@@ -577,7 +653,7 @@ def _large_model(d):
 
 
 @pytest.mark.parametrize("d", _LARGE_DIMENSIONS)
-@pytest.mark.parametrize("branch", ["rejection", "groups"])
+@pytest.mark.parametrize("branch", _BRANCHES)
 def test_large_dimension_rows_match_a_python_reference_on_the_same_stream(monkeypatch, d, branch):
     _force(monkeypatch, branch)
     dem = _large_model(d)
@@ -585,10 +661,10 @@ def test_large_dimension_rows_match_a_python_reference_on_the_same_stream(monkey
     first_block = 0
     sampler, twin = dem.compile_sampler(seed=31), dem.compile_sampler(seed=31)
     # Forced rejection only suits a small k: 24 distinct draws among 43 mechanisms are almost never accepted.
-    for k, shots in ((5, 600), (0, 10), (24 if branch == "groups" else 3, 300)):
+    for k, shots in ((5, 600), (0, 10), (3 if branch == "rejection" else 24, 300)):
         det, obs = sampler.sample_with_fault_count(k, shots)
         offsets, index = twin._fault_count.draw(twin._arrays, k, shots, fire=False)
-        assert sampler._fault_count._plan.by_groups == (branch == "groups" and k > 0)
+        assert sampler._fault_count._plan.branch == (branch if k else "rejection")
         n_blocks = -(-shots // 256)
         # A call takes two stream blocks per block of shots: the even ones choose, the odd ones fire.
         states = stream.states(first_block, 2 * n_blocks)[1::2]
@@ -623,7 +699,7 @@ def test_large_dimension_law_of_a_single_mechanism(d):
 
 
 @pytest.mark.parametrize("d", _LARGE_DIMENSIONS)
-@pytest.mark.parametrize("branch", ["rejection", "groups"])
+@pytest.mark.parametrize("branch", _BRANCHES)
 def test_large_dimension_rows_keep_to_the_fired_mechanisms(monkeypatch, d, branch):
     """Mechanism i owns detector i: a row has a non-zero entry exactly where a fired coefficient is non-zero."""
     _force(monkeypatch, branch)
@@ -716,28 +792,31 @@ def test_fault_count_rows_differ_between_calls_seeds_and_from_sample():
 def test_fault_count_rows_do_not_depend_on_thread_count(monkeypatch, threads):
     dem = _wide_model()
 
-    def rows(by_groups):
+    def rows(branch):
         sampler = dem.compile_sampler(seed=77)
         out = [sampler.sample_with_fault_count(k, shots) for k, shots in ((3, 5000), (0, 300), (40, 2500))]
-        assert sampler._fault_count._plan.by_groups == by_groups
+        assert sampler._fault_count._plan.branch == branch
         fired = sampler._fault_count.draw(sampler._arrays, 6, 3000, fire=False)
         return [x for pair in out for x in pair] + list(fired)
 
-    for by_groups in (False, True):
-        _force(monkeypatch, "groups" if by_groups else "rejection")
-        monkeypatch.setattr(fc, "_thread_count", lambda: 1)
-        monkeypatch.setattr(fc, "_SAMPLE_PARALLEL_WORK", 200_000)
-        monkeypatch.setattr(fc, "_SAMPLE_TASKS_PER_THREAD", 8)
-        monkeypatch.setattr(fc, "_BATCH_BLOCKS", 64)
-        want = rows(by_groups)
-        monkeypatch.setattr(fc, "_thread_count", lambda: threads)
-        monkeypatch.setattr(fc, "_SAMPLE_PARALLEL_WORK", 0)
-        for tasks_per_thread in (1, 3, 100):
-            monkeypatch.setattr(fc, "_SAMPLE_TASKS_PER_THREAD", tasks_per_thread)
-            for batch in (1, 5, 64):
-                monkeypatch.setattr(fc, "_BATCH_BLOCKS", batch)
-                for a, b in zip(rows(by_groups), want):
-                    assert np.array_equal(a, b)
+    for branch in _BRANCHES:
+        _force(monkeypatch, branch)
+        # A low retry limit on the last pass, so that blocks change branch in the middle of a batch.
+        for factor in (1000.0, 2.0):
+            monkeypatch.setattr(fc, "_RETRY_FACTOR", factor)
+            monkeypatch.setattr(fc, "_thread_count", lambda: 1)
+            monkeypatch.setattr(fc, "_SAMPLE_PARALLEL_WORK", 200_000)
+            monkeypatch.setattr(fc, "_SAMPLE_TASKS_PER_THREAD", 8)
+            monkeypatch.setattr(fc, "_BATCH_BLOCKS", 64)
+            want = rows(branch)
+            monkeypatch.setattr(fc, "_thread_count", lambda: threads)
+            monkeypatch.setattr(fc, "_SAMPLE_PARALLEL_WORK", 0)
+            for tasks_per_thread in (1, 3, 100):
+                monkeypatch.setattr(fc, "_SAMPLE_TASKS_PER_THREAD", tasks_per_thread)
+                for batch in (1, 5, 64):
+                    monkeypatch.setattr(fc, "_BATCH_BLOCKS", batch)
+                    for a, b in zip(rows(branch), want):
+                        assert np.array_equal(a, b)
 
 
 def test_fired_list_buffer_of_a_task_is_bounded_in_bytes(monkeypatch):
@@ -774,6 +853,7 @@ def test_marker_arrays_are_kept_by_the_sampler(monkeypatch):
     dem = _wide_model()
     for branch in ("rejection", "groups"):
         _force(monkeypatch, branch)
+        monkeypatch.setattr(fc, "_SAMPLE_PARALLEL_WORK", 200_000)
         monkeypatch.setattr(fc, "_thread_count", lambda: 1)
         sampler = dem.compile_sampler(seed=5)
         draws = sampler._fault_count

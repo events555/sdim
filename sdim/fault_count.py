@@ -452,17 +452,28 @@ class _Groups:
         return FaultCountDistribution(out, min(below, 1.0), min(float(above), 1.0))
 
 
-def _window(kmin, kmax) -> tuple:
+def _window(window: tuple, kmin=None, kmax=None) -> tuple:
     """
-    The window of `fault_count_distribution(kmax)` or `fault_count_distribution(kmin, kmax)` as two ints.
+    The window of a `fault_count_distribution` call as two ints.
+
+    `window` holds the positional arguments, (kmax,) or (kmin, kmax), and
+    kmin and kmax the keyword arguments. A lone keyword kmax means
+    0 .. kmax.
 
     Raises:
-        TypeError: If no bound is given or one is not an integer.
-        ValueError: If kmin is negative or above kmax.
+        TypeError: If the bounds are given both by position and by keyword,
+            more than two are given, kmax is missing, or one is not an integer.
+        ValueError: If kmin is given without kmax, or kmin is negative or
+            above kmax.
     """
-    if kmax is None:
-        kmin, kmax = 0, kmin
-    if kmax is None:
+    if window:
+        if kmin is not None or kmax is not None or len(window) > 2:
+            raise TypeError("fault_count_distribution takes kmax, or kmin and kmax, either by position or by keyword")
+        kmin, kmax = (0, window[0]) if len(window) == 1 else window
+    elif kmax is None:
+        if kmin is not None:
+            raise ValueError(f"kmin = {kmin!r} was given without kmax; pass both, as "
+                             "fault_count_distribution(kmin, kmax)")
         raise TypeError("fault_count_distribution needs kmax, or kmin and kmax")
     kmin = operator.index(0 if kmin is None else kmin)
     kmax = operator.index(kmax)
@@ -475,9 +486,9 @@ def _window(kmin, kmax) -> tuple:
     return kmin, kmax
 
 
-def _model_distribution(dem, kmin, kmax) -> FaultCountDistribution:
+def _model_distribution(dem, window, kmin, kmax) -> FaultCountDistribution:
     """`DetectorErrorModel.fault_count_distribution`, see there."""
-    kmin, kmax = _window(kmin, kmax)
+    kmin, kmax = _window(window, kmin, kmax)
     prob, counted, _ = _counted_mechanisms(dem)
     return _Groups(prob[counted]).distribution(kmin, kmax)
 
@@ -1037,8 +1048,9 @@ class _FaultCountDraws:
         """Indices of the mechanisms that fire in every shot."""
         return self._counted()[2]
 
-    def distribution(self, kmin, kmax) -> FaultCountDistribution:
+    def distribution(self, window, kmin=None, kmax=None) -> FaultCountDistribution:
         """`CompiledDemSampler.fault_count_distribution`, see there."""
+        kmin, kmax = _window(window, kmin, kmax)
         return self._counted()[3].distribution(kmin, kmax)
 
     def _analysis(self, k: int) -> dict:
@@ -1426,7 +1438,7 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
             or a stratum cannot be drawn (see
             `CompiledDemSampler.sample_with_fault_count`).
     """
-    kmin, kmax = _window(kmin, kmax)
+    kmin, kmax = _window((), kmin, kmax)
     n_strata = kmax - kmin + 1
     if isinstance(shots, (Sequence, np.ndarray)):
         per_k = [operator.index(n) for n in shots]
@@ -1451,7 +1463,7 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
     batch_size = operator.index(batch_size)
     if batch_size <= 0:
         raise ValueError(f"batch_size must be positive, not {batch_size}")
-    probabilities, below, tail = sampler.fault_count_distribution(kmin, kmax)
+    probabilities, below, tail = draws.distribution((kmin, kmax))
     n_shots = np.zeros(n_strata, dtype=np.int64)
     failures = np.zeros(n_strata, dtype=np.int64)
     for i in range(n_strata):
