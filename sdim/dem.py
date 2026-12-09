@@ -891,8 +891,9 @@ class DetectorErrorModel:
         observables only) is kept, since it is part of the subgroup.
 
         Use this as the input of a decoder at large d, where `to_lines` cannot
-        be built. Do not use it to sample: `sample` on the result draws the
-        lines independently, which is the approximation described above.
+        be built. It is not for sampling: `sample` and `compile_sampler` of an
+        approximate result raise a ValueError, since they would draw the lines
+        independently. Sample this model instead.
 
         Returns:
             GeneratorLineModel: A new model in which every mechanism has rank
@@ -3744,6 +3745,8 @@ class GeneratorLineModel(DetectorErrorModel):
     everything that reads line mechanisms reads it. Unlike the result of
     `to_lines` it is not the same channel as the model it came from when
     `approximate` is True (see `to_generator_lines` for what is kept).
+    `sample` and `compile_sampler` then raise a ValueError. With `approximate`
+    False they work as on any model.
     `str` and `write_to_file` write the mechanisms only, so a file read back
     with `read_from_file` is a plain `DetectorErrorModel` without the mark.
 
@@ -3768,6 +3771,36 @@ class GeneratorLineModel(DetectorErrorModel):
         """
         super().merge_lines()
         self.line_mechanism = []
+
+    def _refuse_sampling(self, method: str) -> None:
+        if self.approximate:
+            raise ValueError(f"{method} refuses an approximate GeneratorLineModel: its lines are independent, "
+                             "while the mechanisms of rank 2 or more they came from fire their lines together, "
+                             "so the samples would follow another distribution. Sample the model that "
+                             "to_generator_lines was called on")
+
+    def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None):
+        """
+        `DetectorErrorModel.sample`, for an exact model only.
+
+        Raises:
+            ValueError: If `approximate` is True. Sample the source model
+                instead. Otherwise as `DetectorErrorModel.sample`.
+        """
+        self._refuse_sampling("sample")
+        return super().sample(shots, seed)
+
+    def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None) -> "CompiledDemSampler":
+        """
+        `DetectorErrorModel.compile_sampler`, for an exact model only.
+
+        Raises:
+            ValueError: If `approximate` is True. Compile a sampler from
+                the source model instead. Otherwise as
+                `DetectorErrorModel.compile_sampler`.
+        """
+        self._refuse_sampling("compile_sampler")
+        return super().compile_sampler(seed)
 
 
 def _insert_reduced(rref: dict, vec: dict, d: int) -> bool:
