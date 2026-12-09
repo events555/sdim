@@ -444,21 +444,73 @@ def test_sum_of_exactly_one_is_allowed():
     assert c.operations[1].params["pauli_probs"] == {(0, 1): 1.0}
 
 
-def test_sum_check_uses_fsum():
-    """Ten entries of 0.1 and one of 2**-53: adding left to right gives exactly 1, the true sum is more."""
+def test_sum_check_is_exact():
+    """
+    Ten entries of 0.1 and one of 2**-53: adding left to right gives exactly 1, but the exact sum of
+    these floats is 1 + 1.5 * 2**-53.  The ten entries of 0.1 alone sum to 1 + 2**-54, which math.fsum
+    rounds to 1.0, and they are refused too.
+    """
     keys = sorted((x1, z1, x2, z2) for x1 in (0, 1) for z1 in (0, 1) for x2 in (0, 1) for z2 in (0, 1))[1:]
     tiny = 2.0 ** -53
     table = {key: 0.1 for key in keys[:10]}
     table[keys[-1]] = tiny
     assert functools.reduce(operator.add, table.values(), 0.0) == 1.0
-    assert math.fsum(table.values()) > 1.0
+    assert sum(map(fractions.Fraction, table.values())) > 1
     c = Circuit(2, 2)
-    with pytest.raises(ValueError, match=r"N2 pauli_probs sums to 1\.0000000000000002, which is more than 1"):
+    with pytest.raises(ValueError, match=r"N2 pauli_probs sums to 1\.0000000000000002, which is more than 1 by "):
         c.add_gate("N2", 0, 1, pauli_probs=table)
-    # Without the tiny entry, the fsum of the ten entries is 1.0, although adding them left to right gives less.
     del table[keys[-1]]
-    c.add_gate("N2", 0, 1, pauli_probs=table)
-    assert len(c.operations[0].params["pauli_probs"]) == 10
+    assert math.fsum(table.values()) == 1.0 and sum(map(fractions.Fraction, table.values())) == 1 + fractions.Fraction(1, 2 ** 54)
+    with pytest.raises(ValueError, match=r"N2 pauli_probs sums to 1\.0, which is more than 1 by 5\.551115123125783e-17"):
+        c.add_gate("N2", 0, 1, pauli_probs=table)
+    assert c.operations == []
+
+
+@pytest.mark.parametrize("table", [
+    {"X": 1.0, "Z": 5e-324},
+    {"X": 0.5, "Z": 0.5000000000000001},
+    {"X": 0.1, "Z": 0.2, "XZ": 0.7000000000000001},
+])
+def test_sum_above_one_by_less_than_half_an_ulp_is_refused(table):
+    """math.fsum rounds each of these sums to 1.0, but each exceeds 1."""
+    assert math.fsum(table.values()) == 1.0
+    assert sum(map(fractions.Fraction, table.values())) > 1
+    with pytest.raises(ValueError, match="which is more than 1 by"):
+        canonical_pauli_probs(table, 3, 1)
+    with pytest.raises(ValueError, match="which is more than 1 by"):
+        Circuit(1, 3).add_gate("N1", 0, pauli_probs=table)
+    # The same table in the stored form does not slip through the stored-form shortcut.
+    stored = dict(sorted((parse_pauli_key(key, 3, 1), value) for key, value in table.items()))
+    with pytest.raises(ValueError, match="which is more than 1 by"):
+        canonical_pauli_probs(stored, 3, 1)
+
+
+def test_sum_check_agrees_with_exact_fractions():
+    """The table is accepted exactly when the exact sum of its floats is at most 1."""
+    rng = random.Random(7)
+    keys = [(a, b) for a in range(5) for b in range(5)][1:]
+    for _ in range(3000):
+        k = rng.randrange(1, 6)
+        values = [rng.random() for _ in range(k)]
+        scale = math.fsum(values)
+        values = [v / scale for v in values]  # sums to 1 up to rounding, on either side
+        for i in range(k):
+            values[i] = rng.choice([values[i], math.nextafter(values[i], 0.0), math.nextafter(values[i], 1.0)])
+        table = dict(zip(rng.sample(keys, k), values))
+        exact_ok = sum(map(fractions.Fraction, values)) <= 1
+        try:
+            canonical_pauli_probs(table, 5, 1)
+            accepted = True
+        except ValueError:
+            accepted = False
+        assert accepted == exact_ok, values
+        # The stored-form shortcut decides the same way.
+        stored = dict(sorted(table.items()))
+        if exact_ok:
+            assert canonical_pauli_probs(stored, 5, 1) is stored
+        else:
+            with pytest.raises(ValueError, match="which is more than 1 by"):
+                canonical_pauli_probs(stored, 5, 1)
 
 
 @pytest.mark.parametrize("gate,qudits,table,message", [
