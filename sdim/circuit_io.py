@@ -333,8 +333,8 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
     key f"m_{q}" in Cirq's records is then measurement round k of qudit q in sdim's results.
     With measurement=False, M and M_X are left out and RESET is only the reset channel.
     TICK, DETECTOR and LOGICAL_OBSERVABLE do not act on the state and are skipped.  T and T_INV
-    become the gates of sdim.unitary (see sdim.gatedata.t_phase_exponent), so Cirq can simulate circuits that
-    sdim's stabilizer simulators refuse.
+    become the gates of sdim.unitary (see sdim.gatedata.t_phase_exponent), so Cirq can simulate
+    circuits that sdim's stabilizer simulators refuse.
     The noise gates N1 and N2 are left out as well, so the result is the noiseless circuit,
     unless ignore_noise=False.
 
