@@ -401,3 +401,118 @@ def test_the_same_circuit_without_t_still_runs():
     random.seed(1)
     Program(c).simulate(shots=4)
     assert DetectorErrorModel.from_circuit(c).num_detectors == 1
+
+
+# --------------------------------------------------------------------------
+# Large dimensions: nothing here costs anything in d
+
+LARGE_PRIMES = (65537, 1000003, 2147483629)
+# Composites that a weak primality test could take for primes: strong pseudoprimes to the first bases
+# (2047, 1373653, 25326001) and a product of two primes near sqrt(2**31).
+LARGE_COMPOSITES = (65535, 1000001, 2047, 1373653, 25326001, 46327 * 46337)
+
+
+def test_prime_test_is_exact_below_two_to_the_31():
+    rng = random.Random(5)
+    from sympy import isprime
+    for n in [rng.randrange(2 ** 31) for _ in range(3000)] + list(LARGE_PRIMES) + list(LARGE_COMPOSITES) + [2, 3, 9]:
+        assert _is_odd_prime(n) == (isprime(n) and n != 2), n
+
+
+@pytest.mark.parametrize("d", LARGE_PRIMES)
+def test_large_dimension_t_circuit_builds_and_round_trips(d, tmp_path):
+    gate_data = GateData(d)
+    assert gate_data.get_gate_id("T") == 23 and gate_data.get_gate_id("T_DAG") == 24
+    assert t_phase_order(d) == d
+    assert (6 * t_phase_exponent(d - 2, d) - (d - 2) ** 3) % d == 0
+    assert (t_phase_exponent(5, d) + t_phase_exponent(5, d, inverse=True)) % d == 0
+    c = Circuit(4, d)
+    for q in range(4):
+        c.add_gate("T", q)
+        c.add_gate("H", q)
+        c.add_gate("T_INV", q)
+        c.add_gate("T_DAG", q)
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    back = read_circuit(write_circuit(c, "large.chp", directory=str(tmp_path)))
+    assert back.dimension == d
+    assert [(op.name, op.qudit_index, op.target_index) for op in back.operations] == \
+           [(op.name, op.qudit_index, op.target_index) for op in c.operations]
+    # The Cirq gate objects need no matrix to exist either.
+    assert GeneralizedTGate(d).d == d and (GeneralizedTGate(d) ** -1).d == d
+
+
+@pytest.mark.parametrize("d", LARGE_COMPOSITES)
+def test_large_composite_dimensions_have_no_t(d):
+    c = Circuit(1, d)
+    with pytest.raises(ValueError, match=f"T is defined only for an odd prime dimension .* not d = {d}"):
+        c.add_gate("T", 0)
+    with pytest.raises(ValueError, match="odd prime dimension"):
+        t_phase_exponent(1, d)
+
+
+@pytest.mark.parametrize("d", LARGE_PRIMES)
+def test_large_dimension_refusals(d):
+    c = _magic_circuit(d, "T")
+    with pytest.raises(ValueError, match=_refused("T", PROGRAM)):
+        Program(c)
+    clifford = _magic_circuit(d, "H")
+    program = Program(clifford)
+    with pytest.raises(ValueError, match="sdim.magic"):
+        program.apply_gate(c.operations[3])
+    clifford.operations[3] = c.operations[3]
+    for kwargs in ({}, {"shots": 4}, {"shots": 3, "force_tableau": True}, {"shots": 4, "building_error_mechanism": True}):
+        with pytest.raises(ValueError, match=_refused("T", PROGRAM)):
+            program.simulate(**kwargs)
+    with pytest.raises(ValueError, match="^The Pauli frame simulator does not support T"):
+        Program._build_ir([c], 2, sample_noise=False)
+    ir_array, _, detector_info, noise_model = Program._build_ir([_magic_circuit(d, "H")], 2, sample_noise=False)
+    ir_array["gate_id"][3] = 23
+    with pytest.raises(ValueError, match=_refused("T", r"The Pauli frame simulator \(simulate_frame\)")):
+        simulate_frame(ir_array, np.zeros((3, 1), dtype=MEASUREMENT_DTYPE), 3, d, 2, None, detector_info, noise_model)
+    for build in (DetectorErrorModel.from_circuit, compile_unit_responses, lambda x: _compile(x, backward=False)):
+        with pytest.raises(ValueError, match=_refused("T", r"sdim\.dem")):
+            build(c)
+    # The legacy DEM lists d**2 - 1 errors per N1 gate; the refusal comes before that.
+    with pytest.raises(ValueError, match=_refused("T", r"sdim\.dem_legacy")):
+        LegacyDetectorErrorModel.from_circuit(c)
+
+
+def _large_t_circuit(d, num_qudits=50, layers=400):
+    c = Circuit(num_qudits, d)
+    for layer in range(layers):
+        c.add_gate("T" if layer % 2 else "T_INV", list(range(num_qudits)))
+        c.add_gate("CNOT", list(range(0, num_qudits, 2)), list(range(1, num_qudits, 2)))
+        c.add_gate("N1", 0, prob=0.01)
+    c.add_gate("M", list(range(num_qudits)))
+    return c
+
+
+def test_memory_and_refusals_do_not_depend_on_d():
+    """
+    A circuit of 30,450 gates, 20,000 of them T or T_INV, takes the same memory at d = 5 and
+    d = 2147483629, and the refusals finish in well under a second at both.  The last refusals
+    scan the whole circuit, since its only T_INV comes last.
+    """
+    import time
+    import tracemalloc
+    peaks = {}
+    for d in (5, 2147483629):
+        tracemalloc.start()
+        c = _large_t_circuit(d)
+        peaks[d] = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        start = time.perf_counter()
+        with pytest.raises(ValueError, match="sdim.magic"):
+            Program(c)
+        with pytest.raises(ValueError, match="sdim.magic"):
+            DetectorErrorModel.from_circuit(c)
+        tail = _large_t_circuit(d, layers=0)
+        tail.operations = [op for op in c.operations if op.name not in ("T", "T_INV")] + [c.operations[0]]
+        with pytest.raises(ValueError, match=r"T_INV \(instruction 10450\): T and T_INV"):
+            Program(tail)
+        with pytest.raises(ValueError, match=r"T_INV \(instruction 10450\): T and T_INV"):
+            DetectorErrorModel.from_circuit(tail)
+        assert time.perf_counter() - start < 2.0
+    assert peaks[2147483629] < 1.1 * peaks[5] + 65536
