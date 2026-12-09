@@ -135,13 +135,18 @@ from .dem import (_BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TA
 # Extra spawn_key word of the fault-count stream, the ASCII bytes of "FCNT". A SeedSequence gives its
 # own children the words 0, 1, 2, ..., so only its child number 1178029652 would get the same key.
 _FAULT_COUNT_SPAWN_WORD = 0x46434E54
-# The rejection step is used while a shot takes at most this many tries on average, or at most
-# _GROUP_STEP_TRIES * G / k tries (G groups, k firings) when that is more: the group-count draw walks
-# every group for every shot, which is the price of that many tries of k draws. Otherwise the
-# group-count draw takes over.
-_MAX_EXPECTED_TRIES = 2.0
-_GROUP_STEP_TRIES = 1.0
-# Largest table of the group-count draw, in float64 entries (2**26 entries are 512 MiB).
+# Tests set this to "rejection", "groups" or "poisson" to make every k > 0 start on that branch.
+_FORCE_BRANCH = None
+# A block of shots leaves a rejection branch for the next one when a shot has taken this many times
+# the expected number of tries (see `_FaultCountDraws._run`).
+_RETRY_FACTOR = 1000.0
+# The limit of tries of a branch with no other to fall back to.
+_NO_LIMIT = 1 << 62
+# Up to this many entries, the group table is built by the convolution that gives the acceptance
+# probabilities, whichever branch then draws (2**21 entries are 16 MiB).
+_EAGER_TABLE_ENTRIES = 1 << 21
+# Largest table of the group-count draw, in float64 entries (2**26 entries are 512 MiB). Above it
+# the group-count draw is not used.
 _MAX_TABLE_ENTRIES = 1 << 26
 # Blocks of 256 shots that one task selects and fires at a time, at most, and the most bytes of fired
 # list (int64 indices) it holds for them. A task always takes at least one block, so a single block
@@ -365,17 +370,20 @@ def _counted_mechanisms(dem) -> tuple:
     return prob, counted, always
 
 
-def _counted_from_flat(flat) -> tuple:
-    """`_counted_mechanisms` from the (mech_prob, n_gens, sizes) arrays of `DetectorErrorModel._flatten`."""
+def _probabilities_and_entries(flat) -> tuple:
+    """
+    (probability, whether it has a generator entry) of every mechanism.
+
+    `flat` is (mech_prob, n_gens, sizes) of `DetectorErrorModel._flatten`.
+    The result is all that fault-count sampling keeps of it: 9 bytes per
+    mechanism.
+    """
     prob, n_gens, sizes = flat
     gen_ptr = np.zeros(len(prob) + 1, dtype=np.int64)
     np.cumsum(n_gens, out=gen_ptr[1:])
     ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
     np.cumsum(sizes, out=ent_ptr[1:])
-    has_entries = ent_ptr[gen_ptr[1:]] > ent_ptr[gen_ptr[:-1]]
-    counted = np.flatnonzero(has_entries & (prob > 0.0) & (prob < 1.0))
-    always = np.flatnonzero(has_entries & (prob >= 1.0))
-    return prob, counted, always
+    return np.array(prob, dtype=np.float64), ent_ptr[gen_ptr[1:]] > ent_ptr[gen_ptr[:-1]]
 
 
 class _Groups:
@@ -479,8 +487,8 @@ def _model_distribution(dem, kmin, kmax) -> FaultCountDistribution:
 
 
 @_kernel(nogil=True)
-def _select_by_rejection(c_lo, c_hi, shots, chunk, states, k, accept, alias, thresh, counted, always, mark, epoch,
-                         out):
+def _select_by_rejection(c_lo, c_hi, shots, chunk, states, k, accept, alias, thresh, counted, always, max_tries, mark,
+                         epoch, out):
     """
     Chooses the fired mechanisms of blocks c_lo .. c_hi - 1 by rejection.
 
@@ -502,6 +510,10 @@ def _select_by_rejection(c_lo, c_hi, shots, chunk, states, k, accept, alias, thr
     has drawn: entry i holds the stamp of the last try that drew i. The
     stamps go on from epoch[0], which is updated at the end, so the same
     array serves every call without being cleared.
+
+    Returns:
+        int: -1, or the first block in which a shot took more than
+            max_tries tries. That block and the later ones are not done.
     """
     n = accept.shape[0]
     n_always = always.shape[0]
@@ -518,7 +530,12 @@ def _select_by_rejection(c_lo, c_hi, shots, chunk, states, k, accept, alias, thr
         n_shots = min(chunk, shots - c * chunk)
         row = (c - c_lo) * chunk * per
         for _ in range(n_shots):
+            tries = 0
             while True:
+                tries += 1
+                if tries > max_tries:
+                    epoch[0] = stamp
+                    return c
                 stamp += 1
                 distinct = True
                 for j in range(k):
@@ -560,6 +577,7 @@ def _select_by_rejection(c_lo, c_hi, shots, chunk, states, k, accept, alias, thr
                     ib += 1
             row += per
     epoch[0] = stamp
+    return -1
 
 
 @_kernel(nogil=True)
@@ -587,6 +605,10 @@ def _select_by_groups(c_lo, c_hi, shots, chunk, states, k, group_n, group_start,
     taken. `mark` (one int64 per counted mechanism) remembers what was
     taken with a stamp per shot, going on from epoch[0] as in
     `_select_by_rejection`, so nothing is cleared between shots or calls.
+
+    Returns:
+        int: Always -1, as every shot ends (the other selection kernels
+            return the block they gave up on).
     """
     n_groups = group_n.shape[0]
     n_always = always.shape[0]
@@ -693,6 +715,101 @@ def _select_by_groups(c_lo, c_hi, shots, chunk, states, k, group_n, group_start,
                     ib += 1
             row += per
     epoch[0] = stamp
+    return -1
+
+
+@_kernel(nogil=True)
+def _select_by_poisson(c_lo, c_hi, shots, chunk, states, k, bin_ptr, bin_pmax, bin_log_keep, bin_prob, bin_member,
+                       always, max_tries, out):
+    """
+    Chooses the fired mechanisms of blocks c_lo .. c_hi - 1 by conditional Poisson rejection.
+
+    The blocks, states and rows of `out` are as in `_select_by_rejection`.
+    A try fires every counted mechanism independently with its tilted
+    probability, and is kept when exactly k fired. The kept set then has
+    probability proportional to the product of its odds, which is the law
+    given K = k. A try is dropped as soon as a (k + 1)-th mechanism fires.
+
+    The mechanisms are in bins of similar probability, as in
+    `sdim.dem._sample_chunks`: bin b holds bin_member[bin_ptr[b]:bin_ptr[b + 1]]
+    (indices into `dem.mechanisms`) with the probabilities bin_prob, all
+    within a factor 9/8 below bin_pmax[b], and bin_log_keep[b] is
+    log(1 - bin_pmax[b]). Within a bin the kernel jumps from one candidate
+    to the next by a geometric skip, floor(log(u) / log(1 - pmax)), and a
+    candidate with probability p below pmax fires with probability
+    p / pmax. A try costs one skip per bin and one or two draws per
+    candidate, about k of them.
+
+    Returns:
+        int: -1, or the first block in which a shot took more than
+            max_tries tries. That block and the later ones are not done.
+    """
+    n_bins = bin_pmax.shape[0]
+    n_always = always.shape[0]
+    per = k + n_always
+    buf = np.empty(k, dtype=np.int64)
+    for c in range(c_lo, c_hi):
+        s0 = states[c, 0]
+        s1 = states[c, 1]
+        s2 = states[c, 2]
+        s3 = states[c, 3]
+        n_shots = min(chunk, shots - c * chunk)
+        row = (c - c_lo) * chunk * per
+        for _ in range(n_shots):
+            tries = 0
+            while True:
+                tries += 1
+                if tries > max_tries:
+                    return c
+                count = 0
+                over = False
+                for b in range(n_bins):
+                    first = bin_ptr[b]
+                    n_b = bin_ptr[b + 1] - first
+                    pmax = bin_pmax[b]
+                    pos = -1
+                    while True:
+                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                        skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+                        # Also ends the bin when the skip is too large for an int64.
+                        if not skip < n_b - 1 - pos:
+                            break
+                        pos += 1 + np.int64(skip)
+                        pm = bin_prob[first + pos]
+                        if pm < pmax:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            if not _open_unit(r) * pmax < pm:
+                                continue
+                        if count == k:
+                            over = True
+                            break
+                        buf[count] = bin_member[first + pos]
+                        count += 1
+                    if over:
+                        break
+                if count == k and not over:
+                    break
+            if k <= _INSERTION_SORT_MAX:
+                for jj in range(1, k):
+                    x = buf[jj]
+                    m = jj - 1
+                    while m >= 0 and buf[m] > x:
+                        buf[m + 1] = buf[m]
+                        m -= 1
+                    buf[m + 1] = x
+            else:
+                buf.sort()
+            ia = 0
+            ib = 0
+            for jj in range(per):
+                if ib >= k or (ia < n_always and always[ia] < buf[ib]):
+                    out[row + jj] = always[ia]
+                    ia += 1
+                else:
+                    out[row + jj] = buf[ib]
+                    ib += 1
+            row += per
+    return -1
 
 
 # ---------------------------------------------------------------------------
@@ -825,33 +942,60 @@ class _SelectionPlan:
 
     Attributes:
         k (int): The fault count.
-        acceptance (float): Probability that one rejection try is accepted, k! e_k(q).
-        by_groups (bool): Whether the group-count draw is used instead of rejection.
-        tables (tuple or None): (win_lo, ptr, pmf, mode, table) of the group-count draw.
+        acceptance (float): Probability that one try of the rejection draw is accepted, k! e_k(q).
+        count_probability (float): P_c(K = k) at the tilted probabilities, the
+            probability that one try of the Poisson rejection draw is accepted.
+        order (list[str]): The branches, "rejection", "groups" or "poisson":
+            the one the shots use first, then the ones a block falls back to.
+        costs (dict): Estimated draws per shot of every branch that can be used.
+        limits (dict): Most tries per shot of each branch before a block falls back.
     """
 
-    def __init__(self, k: int, acceptance: float, by_groups: bool, tables=None):
+    def __init__(self, k, acceptance, count_probability, order, costs, limits, build):
         self.k = k
         self.acceptance = acceptance
-        self.by_groups = by_groups
-        self.tables = tables
+        self.count_probability = count_probability
+        self.order = order
+        self.costs = costs
+        self.limits = limits
+        self._build = build
+        self._data = {}
+        self._lock = threading.Lock()
+
+    @property
+    def branch(self) -> str:
+        """The branch the shots use first."""
+        return self.order[0]
+
+    @property
+    def by_groups(self) -> bool:
+        """Whether the shots use the group-count draw first."""
+        return self.order[0] == "groups"
+
+    def data(self, name: str) -> tuple:
+        """The arrays of a branch, built on first use. Several tasks may ask at once."""
+        with self._lock:
+            if name not in self._data:
+                self._data[name] = self._build(name)
+            return self._data[name]
 
 
 class _FaultCountDraws:
     """
     The fault-count side of a `CompiledDemSampler`: the law of K and the shots with K = k.
 
-    It is made with the arrays `DetectorErrorModel._flatten` gave the
-    sampler and builds everything else (the groups, the block offsets, the
-    stream, the alias table, the plan for each k) on first use, so compiling
-    a sampler costs nothing extra.
+    It keeps one probability and one flag per mechanism and builds
+    everything else (the groups, the block offsets, the stream, the alias
+    table, the plan for each k) on first use, so compiling a sampler costs
+    one pass over the packed arrays for it.
     """
 
     def __init__(self, dimension, num_detectors, num_observables, flat, seed: np.random.SeedSequence):
         self.dimension = int(dimension)
         self.num_detectors = num_detectors
         self.num_observables = num_observables
-        self._flat = flat
+        # Only the probabilities and which mechanisms have an entry are kept, not the arrays of `_flatten`.
+        self._flat = None if flat is None else _probabilities_and_entries(flat)
         self._seed = seed
         self._model = None
         self._stream = None
@@ -876,7 +1020,9 @@ class _FaultCountDraws:
                 prob = np.zeros(0, dtype=np.float64)
                 counted = always = np.zeros(0, dtype=np.int64)
             else:
-                prob, counted, always = _counted_from_flat(self._flat)
+                prob, has_entries = self._flat
+                counted = np.flatnonzero(has_entries & (prob > 0.0) & (prob < 1.0))
+                always = np.flatnonzero(has_entries & (prob >= 1.0))
             groups = _Groups(prob[counted])
             model = self._model = (prob, counted, always, groups, np.ascontiguousarray(counted[groups.order]))
         return model
@@ -893,70 +1039,136 @@ class _FaultCountDraws:
 
     def distribution(self, kmin, kmax) -> FaultCountDistribution:
         """`CompiledDemSampler.fault_count_distribution`, see there."""
-        kmin, kmax = _window(kmin, kmax)
         return self._counted()[3].distribution(kmin, kmax)
 
-    def _tilted(self, k: int) -> tuple:
-        """The shift for k firings on average (k - 1/2 when every mechanism fires) and the group pmfs there."""
+    def _analysis(self, k: int) -> dict:
+        """
+        The tilted model for k firings, 0 < k <= num_counted, and what its convolution tells.
+
+        Returns a dict with the shift of the log odds (k firings on
+        average, k - 1/2 when every mechanism fires), the group pmfs there,
+        P_c(K = k), the acceptance probability of the rejection draw and,
+        when the group table is small (`_EAGER_TABLE_ENTRIES`), the table,
+        so that one convolution serves both.
+
+        The acceptance k! e_k(q) is
+        k! * P_c(K = k) * prod_i (1 + c w_i) / (c * sum(w))**k with
+        c = exp(shift), computed in logs, to about 1e-12 absolute error in
+        the log.
+        """
         groups = self._counted()[3]
         shift = groups.tilt(k if k < groups.total else k - 0.5)
-        return shift, groups.pmfs(shift)
+        pmfs = groups.pmfs(shift)
+        win_lo, ptr, pmf, _ = pmfs
+        eager = len(groups.n) * (k + 1) <= _EAGER_TABLE_ENTRIES
+        table, row, _ = _convolve_groups(win_lo, ptr, pmf, k, eager)
+        count_probability = float(row[k])
+        acceptance = 0.0
+        if count_probability > 0.0:
+            # The odds are at most about 9e15 (pi one ulp below 1), so their sum is finite.
+            log_sum_odds = math.log(math.fsum((groups.n * (groups.p / (1.0 - groups.p))).tolist()))
+            log_norm = math.fsum((groups.n * np.logaddexp(0.0, shift + groups.log_odds)).tolist())
+            log_value = math.lgamma(k + 1.0) + math.log(count_probability) + log_norm - k * (shift + log_sum_odds)
+            acceptance = math.exp(min(log_value, 0.0))
+        self._acceptance[k] = acceptance
+        return {"shift": shift, "pmfs": pmfs, "count_probability": count_probability, "acceptance": acceptance,
+                "table": table if eager else None}
 
     def acceptance(self, k: int) -> float:
-        """
-        The probability that k independent draws from the odds hit k different mechanisms, k! e_k(q).
-
-        With the shift t of `_tilted` and c = exp(t), this is
-        k! * P_c(K = k) * prod_i (1 + c w_i) / (c * sum(w))**k, where P_c
-        is the law of K at the tilted probabilities. It is computed in
-        logs, to about 1e-12 absolute error in the log.
-        """
+        """The probability that k independent draws from the odds hit k different mechanisms, k! e_k(q)."""
         value = self._acceptance.get(k)
         if value is None:
-            groups = self._counted()[3]
             if k == 0:
-                value = 1.0
-            elif k > groups.total:
-                value = 0.0
+                value = self._acceptance[k] = 1.0
+            elif k > self.num_counted:
+                value = self._acceptance[k] = 0.0
             else:
-                shift, (win_lo, ptr, pmf, _) = self._tilted(k)
-                _, row, _ = _convolve_groups(win_lo, ptr, pmf, k, False)
-                # The odds are at most about 9e15 (pi one ulp below 1), so their sum is finite.
-                log_sum_odds = math.log(math.fsum((groups.n * (groups.p / (1.0 - groups.p))).tolist()))
-                log_norm = math.fsum((groups.n * np.logaddexp(0.0, shift + groups.log_odds)).tolist())
-                if row[k] > 0.0:
-                    log_value = math.lgamma(k + 1.0) + math.log(row[k]) + log_norm - k * (shift + log_sum_odds)
-                    value = math.exp(min(log_value, 0.0))
-                else:
-                    value = 0.0
-            self._acceptance[k] = value
+                value = self._analysis(k)["acceptance"]
         return value
 
     def _plan_for(self, k: int) -> _SelectionPlan:
-        """The plan for k, 0 <= k <= num_counted. Called with the lock held."""
+        """
+        The plan for k, 0 <= k <= num_counted. Called with the lock held.
+
+        The three branches are costed in draws per shot: rejection
+        k / acceptance, the group-count draw k plus a few steps per group
+        (two plus four standard deviations of its count, at most its pmf
+        window), and Poisson rejection (k + 2 * bins) / P_c(K = k). The
+        cheapest comes first. The group-count draw is left out when its
+        table would pass `_MAX_TABLE_ENTRIES`, and a branch that can never
+        accept is left out too. `_FORCE_BRANCH` puts one branch first.
+        """
         plan = self._plan
         if plan is not None and plan.k == k:
             return plan
-        prob, counted, _, groups, _ = self._counted()
-        acceptance = self.acceptance(k)
+        prob, counted, _, groups, members = self._counted()
+        if k == 0:
+            # Nothing to choose: the rejection kernel writes the always-on mechanisms.
+            plan = _SelectionPlan(0, 1.0, 1.0, ["rejection"], {"rejection": 0.0}, {"rejection": _NO_LIMIT},
+                                  lambda name: (np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.int64)))
+            self._plan = plan
+            return plan
+        analysis = self._analysis(k)
+        shift = analysis["shift"]
+        win_lo, ptr, pmf, mode = analysis["pmfs"]
+        acceptance, count_probability = analysis["acceptance"], analysis["count_probability"]
         n_groups = len(groups.n)
-        max_tries = max(_MAX_EXPECTED_TRIES, _GROUP_STEP_TRIES * n_groups / max(k, 1))
-        if k == 0 or acceptance * max_tries >= 1.0:
-            if k and self._alias is None:
-                p = prob[counted]
-                odds = p / (1.0 - p)
-                self._alias = _alias_table(odds / odds.sum())
-            plan = _SelectionPlan(k, acceptance, False)
-        else:
-            if n_groups * (k + 1) > _MAX_TABLE_ENTRIES:
-                raise ValueError(
-                    f"cannot draw shots with {k} of {groups.total} mechanisms firing: one rejection try is "
-                    f"accepted with probability {acceptance:.6g}, too low for the rejection draw, and the table "
-                    f"of the group-count draw would need {n_groups * (k + 1)} entries ({n_groups} distinct "
-                    f"probabilities times {k + 1} counts), more than {_MAX_TABLE_ENTRIES}")
-            _, (win_lo, ptr, pmf, mode) = self._tilted(k)
-            table, _, _ = _convolve_groups(win_lo, ptr, pmf, k, True)
-            plan = _SelectionPlan(k, acceptance, True, (win_lo, ptr, pmf, mode, table))
+        x = shift + groups.log_odds
+        with np.errstate(over="ignore"):
+            tilted, tilted_keep = 1.0 / (1.0 + np.exp(-x)), 1.0 / (1.0 + np.exp(x))
+        keys = tilted.view(np.int64) >> 49
+        live = tilted > 0.0
+        n_bins = len(np.unique(keys[live]))
+        costs, tries = {}, {}
+        if acceptance > 0.0:
+            costs["rejection"], tries["rejection"] = k / acceptance, 1.0 / acceptance
+        if n_groups * (k + 1) <= _MAX_TABLE_ENTRIES:
+            steps = np.minimum(np.diff(ptr), 2.0 + 4.0 * np.sqrt(groups.n * tilted * tilted_keep))
+            costs["groups"], tries["groups"] = k + float(steps.sum()), 1.0
+        if count_probability > 0.0:
+            costs["poisson"], tries["poisson"] = (k + 2.0 * n_bins) / count_probability, 1.0 / count_probability
+        order = sorted(costs, key=costs.get)
+        if _FORCE_BRANCH is not None:
+            if _FORCE_BRANCH not in costs:
+                raise ValueError(f"the {_FORCE_BRANCH} branch cannot draw {k} of {groups.total} mechanisms")
+            order.remove(_FORCE_BRANCH)
+            order.insert(0, _FORCE_BRANCH)
+        # A block leaves a branch after _RETRY_FACTOR times its expected tries on one shot. The last
+        # branch has nowhere to go. The group-count draw always ends, so nothing comes after it.
+        if "groups" in order:
+            order = order[:order.index("groups") + 1]
+        limits = {name: max(1, math.ceil(min(_RETRY_FACTOR * tries[name], 1e18))) for name in order}
+        limits[order[-1]] = _NO_LIMIT
+
+        def build(name):
+            if name == "rejection":
+                if self._alias is None:
+                    p = prob[counted]
+                    odds = p / (1.0 - p)
+                    self._alias = _alias_table(odds / odds.sum())
+                return self._alias
+            if name == "groups":
+                table = analysis["table"]
+                if table is None:
+                    table, _, _ = _convolve_groups(win_lo, ptr, pmf, k, True)
+                return win_lo, ptr, pmf, mode, table
+            # Poisson rejection: the groups that can fire, in bins of similar tilted probability.
+            by_key = np.flatnonzero(live)
+            by_key = by_key[np.argsort(keys[by_key], kind="stable")]
+            sizes = groups.n[by_key]
+            starts = np.flatnonzero(np.concatenate(([True], keys[by_key][1:] != keys[by_key][:-1])))
+            bin_ptr = np.append(np.concatenate(([0], np.cumsum(sizes)))[starts], sizes.sum()).astype(np.int64)
+            pmax = np.maximum.reduceat(tilted[by_key], starts)
+            keep = np.minimum.reduceat(tilted_keep[by_key], starts)
+            with np.errstate(divide="ignore"):
+                # log(1 - pmax): log1p keeps it non-zero for a tiny pmax, and 1 - p computed apart
+                # keeps it accurate for pmax close to 1 (minus infinity when every candidate fires).
+                log_keep = np.where(pmax < 0.5, np.log1p(-pmax), np.log(keep))
+            positions = np.concatenate([np.arange(groups.start[g], groups.start[g] + groups.n[g]) for g in by_key])
+            return (bin_ptr, np.ascontiguousarray(pmax), np.ascontiguousarray(log_keep),
+                    np.repeat(tilted[by_key], sizes), np.ascontiguousarray(members[positions]))
+
+        plan = _SelectionPlan(k, acceptance, count_probability, order, costs, limits, build)
         self._plan = plan
         return plan
 
@@ -988,9 +1200,8 @@ class _FaultCountDraws:
 
         Raises:
             TypeError: If k or shots is not an integer.
-            ValueError: If shots or k is negative, k is above the number of
-                counted mechanisms, or the group-count draw needs too large
-                a table (see `CompiledDemSampler.sample_with_fault_count`).
+            ValueError: If shots or k is negative or k is above the number
+                of counted mechanisms.
         """
         k, shots = self._checked(k, shots)
         per = k + len(self.always)
@@ -1023,17 +1234,43 @@ class _FaultCountDraws:
         return np.arange(shots + 1, dtype=np.int64) * per, index
 
     def _run(self, plan: _SelectionPlan, shots, states, fire_states, det, obs, index) -> None:
-        """Selects and (unless `index` is given) fires every block, in batches spread over the threads."""
+        """
+        Selects and (unless `index` is given) fires every block, in batches spread over the threads.
+
+        A batch runs on the plan's first branch. When a shot of a block
+        passes the branch's limit of tries, the kernel stops there and the
+        whole block is drawn again from its own state by the next branch.
+        The set a rejection draw accepts does not depend on how many tries
+        it took, so the blocks the first branch finishes and the blocks
+        the next one draws both follow the exact law.
+        """
         block_of, pack, d, thresh, nprime = self._blocks
         _, counted, always, groups, members = self._counted()
         k = plan.k
         per = k + len(always)
         n_chunks = len(states)
-        work = shots * 8 * (per + (len(groups.n) if plan.by_groups else 0))
+        work = shots * 8 * (per + plan.costs[plan.order[0]])
         n_threads = _thread_count() if n_chunks > 1 and work > _SAMPLE_PARALLEL_WORK else 1
         batch = _batch_blocks(n_chunks, n_threads, per)
         n_tasks = -(-n_chunks // batch)
         n_thresh = np.uint64((1 << 32) % max(len(counted), 1))
+        row_size = _SAMPLE_CHUNK * per
+
+        def choose(name, c_lo, c_hi, mark, epoch, out):
+            """Runs one branch on blocks c_lo .. c_hi - 1. Returns the block it gave up on, or -1."""
+            limit = plan.limits[name]
+            if name == "groups":
+                win_lo, ptr, pmf, mode, table = plan.data(name)
+                return _select_by_groups(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, groups.n, groups.start,
+                                         groups.cum_n, members, win_lo, ptr, pmf, mode, table, always, mark, epoch,
+                                         out)
+            if name == "poisson":
+                bin_ptr, bin_pmax, bin_log_keep, bin_prob, bin_member = plan.data(name)
+                return _select_by_poisson(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, bin_ptr, bin_pmax,
+                                          bin_log_keep, bin_prob, bin_member, always, limit, out)
+            accept, alias = plan.data(name)
+            return _select_by_rejection(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, accept, alias, n_thresh,
+                                        counted, always, limit, mark, epoch, out)
 
         def task(i):
             with self._scratch_lock:
@@ -1051,15 +1288,15 @@ class _FaultCountDraws:
             first, last = c_lo * _SAMPLE_CHUNK, min(c_hi * _SAMPLE_CHUNK, shots)
             chosen = (np.empty((last - first) * per, dtype=np.int64) if index is None
                       else index[first * per:last * per])
-            if plan.by_groups:
-                win_lo, ptr, pmf, mode, table = plan.tables
-                _select_by_groups(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, groups.n, groups.start,
-                                  groups.cum_n, members, win_lo, ptr, pmf, mode, table, always, mark, epoch,
-                                  chosen)
-            else:
-                accept, alias = self._alias if k else (np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.int64))
-                _select_by_rejection(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, accept, alias, n_thresh,
-                                     counted, always, mark, epoch, chosen)
+            c = c_lo
+            while c < c_hi:
+                failed = choose(plan.order[0], c, c_hi, mark, epoch, chosen[(c - c_lo) * row_size:])
+                if failed < 0:
+                    break
+                for name in plan.order[1:]:
+                    if choose(name, failed, failed + 1, mark, epoch, chosen[(failed - c_lo) * row_size:]) < 0:
+                        break
+                c = failed + 1
             if index is None:
                 offsets = np.arange(last - first + 1, dtype=np.int64) * per
                 _fire_listed(c_lo, c_hi, det, obs, _SAMPLE_CHUNK, fire_states, offsets, chosen, block_of, pack, d,
