@@ -11,8 +11,8 @@ unchanged at d = 2147483629. The objects are those of section 5 of the note:
   propagated Pauli has at an initialization event is its gauge row;
 - a fault lists its linear response f and the shifts tau of the axes of the later T gates only.
 
-Circuits use the op list of tests/_magic_reference.py plus ("RESET", q), which records a Z
-measurement and leaves the qudit in |0>, as in sdim.
+Circuits use the op list of tests/_magic_reference.py plus ("RESET", q), which discards the qudit
+and prepares |0>. As in sdim, a RESET is not a measurement record.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 MAGIC = ("T", "T_INV")
 INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "X": "X_INV", "X_INV": "X",
            "Z": "Z_INV", "Z_INV": "Z", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT", "CZ": "CZ_INV",
-           "CZ_INV": "CZ", "SWAP": "SWAP", "MUL": "MUL"}
+           "CZ_INV": "CZ", "SWAP": "SWAP", "MUL": "MUL", "I": "I"}
 
 
 def lam(d: int) -> int:
@@ -82,7 +82,7 @@ class SparsePauli:
             self.put(q, xc, zc)
             self.put(t, xt, zt)
             return
-        if q not in self.xz:
+        if q not in self.xz or name == "I":
             return
         x, z = self.xz[q]
         inv2 = (d + 1) // 2
@@ -158,7 +158,7 @@ def analyze(d: int, n: int, ops: list, detectors: list) -> SparseAnalysis:
     dropped. The tables `det_at` and `axis_at` keep every component at every position, which a
     product implementation would read once per noise gate and not store.
     """
-    records = [i for i, op in enumerate(ops) if op[0] in ("M", "M_X", "RESET")]
+    records = [i for i, op in enumerate(ops) if op[0] in ("M", "M_X")]
     rec_of_op = {i: r for r, i in enumerate(records)}
     by_record = {}
     for j, det in enumerate(detectors):
@@ -206,14 +206,14 @@ def analyze(d: int, n: int, ops: list, detectors: list) -> SparseAnalysis:
             rev_kappa.append({})
             rev_b.append(0)
             axes[g] = SparsePauli(d, 0, {q: (0, 1)})
-        elif name in ("M", "M_X", "RESET"):
-            if name == "RESET":
-                initialize(q, ("reset", i))
+        elif name == "RESET":
+            initialize(q, ("reset", i))
+        elif name in ("M", "M_X"):
             for j, c in by_record.get(rec_of_op[i], ()):
                 if name == "M_X":
                     dets[j].times_single(q, -c, 0)    # M_X measures X^-1
                 else:
-                    dets[j].times_single(q, 0, c)     # M and RESET measure Z
+                    dets[j].times_single(q, 0, c)     # M measures Z
         else:
             for o in dets:
                 o.conjugate_back(op)

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-CLIFFORD_1 = ("H", "H_INV", "P", "P_INV", "X", "X_INV", "Z", "Z_INV", "MUL")
+CLIFFORD_1 = ("I", "H", "H_INV", "P", "P_INV", "X", "X_INV", "Z", "Z_INV", "MUL")
 CLIFFORD_2 = ("CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP")
 MAGIC = ("T", "T_INV")
 MEASURE = ("M", "M_X")
@@ -75,6 +75,8 @@ def mul_matrix(d: int, a: int) -> np.ndarray:
 def one_qudit_matrix(d: int, op: tuple) -> np.ndarray:
     m = matrices(d)
     name = op[0]
+    if name == "I":
+        return m["I"]
     if name == "H":
         return m["H"]
     if name == "H_INV":
@@ -183,13 +185,42 @@ class Circuit:
                 done.add(op[1])
 
     def fault_sites(self) -> list:
-        """Every (pos, q) where a fault can act: q is not yet measured before ops[pos]."""
+        """Every (pos, q) where a fault can act: q is not measured (without a RESET) before ops[pos]."""
         sites, done = [], set()
         for pos in range(len(self.ops) + 1):
             sites += [(pos, q) for q in range(self.n) if q not in done]
             if pos < len(self.ops) and self.ops[pos][0] in MEASURE:
                 done.add(self.ops[pos][1])
+            if pos < len(self.ops) and self.ops[pos][0] == "RESET":
+                done.discard(self.ops[pos][1])
         return sites
+
+
+def normalize(circ: Circuit):
+    """
+    The normal form of a circuit with RESET gates (section 1.4 of the note).
+
+    A RESET discards the qudit and prepares |0>, as in sdim, where it is not a measurement
+    record. It becomes an identity gate, and the qudit continues on a fresh index. Returns the new
+    circuit and a function that maps faults of the old circuit to faults of the new one. Op
+    positions do not change.
+    """
+    cur = list(range(circ.n))
+    nxt = circ.n
+    ops, at = [], []
+    for op in circ.ops:
+        at.append(list(cur))
+        if op[0] == "RESET":
+            cur[op[1]] = nxt
+            nxt += 1
+            ops.append(("I", cur[op[1]]))
+        elif op[0] in CLIFFORD_2:
+            ops.append((op[0], cur[op[1]], cur[op[2]]))
+        else:
+            ops.append((op[0], cur[op[1]]) + tuple(op[2:]))
+    at.append(list(cur))
+    out = Circuit(circ.d, nxt, ops, circ.detectors, circ.name + " normalized")
+    return out, lambda faults: [(pos, at[pos][q], a, b) for (pos, q, a, b) in faults]
 
 
 def sort_faults(faults) -> list:
@@ -373,6 +404,8 @@ def conjugate(p: Pauli, op: tuple) -> Pauli:
     x, z, ph = list(p.x), list(p.z), p.phase
     name = op[0]
     q = op[1]
+    if name == "I":
+        return p
     if name == "H":                     # X -> Z, Z -> X^-1
         x[q], z[q] = (-z[q]) % d, x[q]
         ph += x[q] * z[q]
