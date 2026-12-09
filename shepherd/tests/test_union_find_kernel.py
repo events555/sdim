@@ -350,7 +350,7 @@ def test_sparse_input_is_checked():
 def _kernel_solution(a, b, q, cap):
     """What the kernel computes for H = a, s = b: the chosen solution, or None."""
     m, n = a.shape
-    buf = np.hstack([a % q, (b % q).reshape(-1, 1)]).astype(np.int64).reshape(-1).copy()
+    buf = np.hstack([a % q, (b % q).reshape(-1, 1)]).astype(np.int32).reshape(-1).copy()
     pivots = np.empty(m + 1, dtype=np.int64)
     forward = uf._eliminate(buf.copy(), m, n, q, pivots, False)
     rank = uf._eliminate(buf, m, n, q, pivots, True)
@@ -501,6 +501,73 @@ def test_shapes_and_empty_models():
                               edge_dets=[(0, 1), (0,)], edge_coefs=[(1, 2), (1,)],
                               edge_obs=np.zeros((2, 0), dtype=np.int64), edge_prob=np.ones(2))
     assert blind.decode_shots(np.array([[1, 1], [0, 2]])).shape == (2, 0)
+
+
+# -- the cluster size budget -------------------------------------------------------------------------
+
+def test_max_cluster_cells_setting_is_checked():
+    assert QuditUnionFindDecoder().params == {"max_cluster_cells": uf.DEFAULT_MAX_CLUSTER_CELLS}
+    assert uf.DEFAULT_MAX_CLUSTER_CELLS * 4 == 1 << 30          # int32 cells: 1 GiB
+    assert QuditUnionFindDecoder(max_cluster_cells=7).params == {"max_cluster_cells": 7}
+    dem, _ = _compile(repetition_code(3, 3), 0)
+    compiled = QuditUnionFindDecoder(max_cluster_cells=7).compile_decoder_for_dem(dem)
+    assert compiled.max_cluster_cells == 7
+    assert pickle.loads(pickle.dumps(compiled)).max_cluster_cells == 7
+    for bad in (0, -1, 2.5, "8", None, True):
+        with pytest.raises(ValueError, match="max_cluster_cells must be a positive int"):
+            QuditUnionFindDecoder(max_cluster_cells=bad)
+        with pytest.raises(ValueError, match="max_cluster_cells must be a positive int"):
+            _hand_built_with_budget(bad)
+
+
+def _hand_built_with_budget(budget, q=3, seed=3):
+    base = _hand_built("surface", q, np.random.default_rng(seed))
+    return CompiledUnionFind(
+        dimension=q, num_detectors=base.num_detectors, num_observables=base.num_observables,
+        edge_dets=base.edge_dets, edge_coefs=base.edge_coefs, edge_obs=base.edge_obs,
+        edge_prob=base.edge_prob, max_cluster_cells=budget)
+
+
+@pytest.mark.parametrize("q", (3, 2147483629))
+def test_cluster_above_the_budget_is_refused(q):
+    default = _hand_built_with_budget(uf.DEFAULT_MAX_CLUSTER_CELLS, q)
+    nd, ne = default.num_detectors, default.num_edges
+    rng = np.random.default_rng(q)
+    spanning = rng.integers(1, q, size=(1, nd))                 # every detector fires
+    # 60 single faults. Their clusters need 35 cells at most.
+    sparse = (rng.integers(1, q, size=(60, 1))
+              * _edge_vectors(default)[rng.integers(0, ne, size=60)] % q)
+    det = np.vstack([sparse[:40], spanning, sparse[40:]])
+    expected = default.decode_shots_reference(det)
+    assert np.array_equal(default.decode_shots(det), expected)
+
+    # The largest matrix the reference builds for the spanning syndrome, in cells.
+    sizes = []
+    cluster_matrix = default._cluster_matrix
+    default._cluster_matrix = lambda dets, edges: (sizes.append(len(dets) * (len(edges) + 1)),
+                                                   cluster_matrix(dets, edges))[1]
+    assert default.decode_correction(spanning[0])[2]
+    del default._cluster_matrix
+    cells = max(sizes)
+    assert cells > nd * ne // 2
+    exact = _hand_built_with_budget(cells, q)
+    assert np.array_equal(exact.decode_shots(det), expected)   # the budget itself is allowed
+
+    tiny = _hand_built_with_budget(200, q)
+    with pytest.raises(ValueError) as error:
+        tiny.decode_shots(det)
+    message = str(error.value)
+    assert "max_cluster_cells = 200" in message and "shot 40:" in message and "task 3.5" in message
+    m, n, need = (int(v) for v in __import__("re").search(
+        r"cluster of (\d+) detectors and (\d+) grown edges needs (\d+) cells", message).groups())
+    assert need == m * (n + 1) > 200 and m <= nd and n <= ne
+    with pytest.raises(ValueError, match="shot 0: .*max_cluster_cells = 200"):
+        tiny.decode_shots_sparse([0, nd], np.arange(nd), spanning[0])
+    # Shots whose clusters fit decode as before, and one cell below the need of the spanning
+    # cluster is refused.
+    assert np.array_equal(tiny.decode_shots(sparse), default.decode_shots(sparse))
+    with pytest.raises(ValueError, match="shot 40: .*max_cluster_cells"):
+        _hand_built_with_budget(cells - 1, q).decode_shots(det)
 
 
 def test_version_is_3():
