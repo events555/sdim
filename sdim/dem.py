@@ -965,7 +965,7 @@ class DetectorErrorModel:
         _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs)
         return det, obs
 
-    def fault_count_distribution(self, kmin: int | None = None, kmax: int | None = None):
+    def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
         """
         The exact distribution of the number K of mechanisms that fire in a shot, on a window of counts.
 
@@ -1001,9 +1001,10 @@ class DetectorErrorModel:
         over the mechanisms.
 
         Args:
-            kmin (int): Smallest fault count to report, or the largest when
-                it is the only argument.
-            kmax (int, optional): Largest fault count to report.
+            *window (int): kmax, or kmin and kmax, by position.
+            kmin (int, optional): Smallest fault count to report, by
+                keyword and together with kmax.
+            kmax (int, optional): Largest fault count to report, by keyword.
 
         Returns:
             FaultCountDistribution: A named tuple (probabilities, below,
@@ -1012,12 +1013,14 @@ class DetectorErrorModel:
                 P(K < kmin) and P(K > kmax).
 
         Raises:
-            TypeError: If no bound is given or one is not an integer.
-            ValueError: If a bound is negative, kmin is above kmax, or a
-                mechanism probability is NaN.
+            TypeError: If kmax is missing, the bounds are given both by
+                position and by keyword, or one is not an integer.
+            ValueError: If a bound is negative, kmin is above kmax, kmin is
+                given by keyword without kmax, or a mechanism probability
+                is NaN.
         """
         from .fault_count import _model_distribution
-        return _model_distribution(self, kmin, kmax)
+        return _model_distribution(self, window, kmin, kmax)
 
     def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None) -> "CompiledDemSampler":
         """
@@ -1338,7 +1341,7 @@ class CompiledDemSampler:
             self._next_block, self._rest = block, rest
         return det, obs
 
-    def fault_count_distribution(self, kmin: int | None = None, kmax: int | None = None):
+    def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
         """
         The exact distribution of the number K of mechanisms that fire in a shot, on a window of counts.
 
@@ -1348,9 +1351,10 @@ class CompiledDemSampler:
         `fault_count_distribution(kmin, kmax)`.
 
         Args:
-            kmin (int): Smallest fault count to report, or the largest when
-                it is the only argument.
-            kmax (int, optional): Largest fault count to report.
+            *window (int): kmax, or kmin and kmax, by position.
+            kmin (int, optional): Smallest fault count to report, by
+                keyword and together with kmax.
+            kmax (int, optional): Largest fault count to report, by keyword.
 
         Returns:
             FaultCountDistribution: A named tuple (probabilities, below,
@@ -1358,10 +1362,12 @@ class CompiledDemSampler:
                 P(K > kmax).
 
         Raises:
-            TypeError: If no bound is given or one is not an integer.
-            ValueError: If a bound is negative or kmin is above kmax.
+            TypeError: If kmax is missing, the bounds are given both by
+                position and by keyword, or one is not an integer.
+            ValueError: If a bound is negative, kmin is above kmax, or kmin
+                is given by keyword without kmax.
         """
-        return self._fault_count.distribution(kmin, kmax)
+        return self._fault_count.distribution(window, kmin, kmax)
 
     def sample_with_fault_count(self, k: int, shots: int):
         """
