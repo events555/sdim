@@ -2,7 +2,9 @@
 
 The sampler writes residues mod d into arrays of the given integer dtype. For a fixed seed every dtype must
 return the values that the default int64 returns, also at the largest d each dtype holds, where the sums the
-sampler forms before it reduces mod d do not fit the dtype. Every other dtype is refused with a ValueError.
+sampler forms before it reduces mod d do not fit the dtype. dtype="auto" picks the narrowest of uint8, uint16 and
+uint32 that holds d - 1. Every other dtype is refused with a ValueError. The tests at q = 65537, 1000003 and
+2147483629 compare the narrow dtypes with int64 for fixed seeds, which needs no enumeration over Z_q.
 """
 
 import hashlib
@@ -12,6 +14,7 @@ import sys
 
 import numpy as np
 import pytest
+import sympy
 
 import sdim
 import sdim.dem as dem_module
@@ -159,6 +162,85 @@ def test_zero_shots_and_models_without_mechanisms_keep_the_dtype():
 
 
 # --------------------------------------------------------------------------
+# dtype="auto" and large dimensions
+
+_LARGE_Q = (65537, 1000003, 2147483629)
+
+
+@pytest.mark.parametrize("d, dtype", [(1, np.uint8), (2, np.uint8), (3, np.uint8), (251, np.uint8), (256, np.uint8),
+                                      (257, np.uint16), (65521, np.uint16), (65536, np.uint16), (65537, np.uint32),
+                                      (1000003, np.uint32), (2147483629, np.uint32), (2 ** 31 - 1, np.uint32)])
+def test_auto_picks_the_narrowest_unsigned_dtype(d, dtype):
+    assert dem_module._sample_dtype("auto", d) == np.dtype(dtype)
+    dem = DetectorErrorModel(d, 2, 1)
+    assert dem.compile_sampler(1, dtype="auto").dtype == np.dtype(dtype)
+    assert dem.sample(3, dtype="auto")[0].dtype == np.dtype(dtype)
+
+
+def test_auto_rule_for_primes_across_the_range():
+    """For random primes of every size below 2**31, "auto" holds d - 1 and the next narrower dtype does not."""
+    rng = np.random.default_rng(5)
+    widths = [np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32)]
+    for bits in range(2, 32):
+        for _ in range(4):
+            d = sympy.prevprime(int(rng.integers(2 ** (bits - 1), 2 ** bits)) + 1)
+            dt = dem_module._sample_dtype("auto", d)
+            assert np.iinfo(dt).max >= d - 1
+            i = widths.index(dt)
+            assert i == 0 or np.iinfo(widths[i - 1]).max < d - 1, d
+
+
+def test_auto_outside_the_sampler_range():
+    # Only models without mechanisms get this far: their rows are 0.
+    assert dem_module._sample_dtype("auto", 0) == np.uint8
+    assert dem_module._sample_dtype("auto", 2 ** 31) == np.uint32
+    assert dem_module._sample_dtype("auto", 2 ** 32 + 1) == np.int64
+    det, obs = DetectorErrorModel(2 ** 40, 2, 1).sample(4, dtype="auto")
+    assert det.dtype == np.int64 and not det.any() and not obs.any()
+
+
+@pytest.mark.parametrize("d", _LARGE_Q)
+def test_large_dimensions_give_the_int64_values_in_every_dtype(d):
+    dem = _overflowing_model(d)
+    det, obs = dem.sample(3000, seed=21)
+    assert det[:, 0].max() > 0.99 * (d - 1)
+    for dtype in ["auto"] + [t for t in _INTEGER_DTYPES if _holds(t, d)]:
+        got = dem.sample(3000, seed=21, dtype=dtype)
+        np.testing.assert_array_equal(got[0], det)
+        np.testing.assert_array_equal(got[1], obs)
+        sampler = dem.compile_sampler(21, dtype=dtype)
+        got = _calls(sampler, (1, 300, 255, 2, 1000, 1442))
+        assert got[0].dtype == sampler.dtype and got[1].dtype == sampler.dtype
+        np.testing.assert_array_equal(got[0], det)
+        np.testing.assert_array_equal(got[1], obs)
+    assert dem.compile_sampler(0, dtype="auto").dtype == np.uint32
+    for dtype in (np.int8, np.uint8, np.int16, np.uint16):
+        with pytest.raises(ValueError, match=f"cannot hold the residues mod {d}"):
+            dem.compile_sampler(1, dtype=dtype)
+
+
+@pytest.mark.parametrize("d", _LARGE_Q)
+def test_large_dimensions_from_a_circuit(d):
+    """A DEM built from a circuit at large q, sampled with "auto" and with int64."""
+    circuit = sdim.Circuit(3, d)
+    circuit.add_gate("N1", [0, 1], noise_channel="d", prob=0.2)
+    circuit.add_gate("CNOT", 0, 2)
+    circuit.add_gate("CNOT_INV", 1, 2)
+    circuit.add_gate("N2", 1, 2, prob=0.1)
+    circuit.add_gate("M", [2, 0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-3]")
+    circuit.add_gate("DETECTOR", expr="rec[-3] - rec[-2] + rec[-1]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    dem = DetectorErrorModel.from_circuit(circuit)
+    det, obs = dem.sample(2000, seed=3)
+    got = _calls(dem.compile_sampler(3, dtype="auto"), (999, 1001))
+    assert got[0].dtype == np.uint32
+    np.testing.assert_array_equal(got[0], det)
+    np.testing.assert_array_equal(got[1], obs)
+    assert det.any() and obs.any()
+
+
+# --------------------------------------------------------------------------
 # Refusals
 
 
@@ -176,7 +258,7 @@ def _refusals(dem, dtype):
 
 @pytest.mark.parametrize("dtype", [float, np.float32, np.float64, np.float16, bool, np.bool_, object, complex,
                                    np.complex64, str, "U3", "S2", "M8[s]", "m8[s]", [("a", np.int64)],
-                                   np.dtype((np.int64, (2,))), None, "not a dtype", 3])
+                                   np.dtype((np.int64, (2,))), None, "not a dtype", "Auto", "AUTO", 3])
 def test_non_integer_dtypes_are_refused(dtype):
     for dem in (_reference_models()["d3"], DetectorErrorModel(3, 2, 1)):
         assert "integer dtype" in _refusals(dem, dtype)

@@ -1,4 +1,5 @@
-"""The worker samples in the narrowest dtype for the task's dimension and must count exactly what int64 counts.
+"""The worker samples with dtype="auto", the narrowest unsigned dtype for the task's dimension, and must count
+exactly what int64 counts.
 
 Each test runs the worker's own functions (`run_batch`, `decode_batch`) twice on the same seeded stream, once
 with a narrow sampler and once with an int64 sampler, and compares errors, discards and predictions.
@@ -14,17 +15,12 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism
 from shepherd import worker
 from shepherd.benchmarking.ler import z_memory_circuit
 from shepherd.codes.css import surface_code
-from shepherd.worker import WorkerTask, decode_batch, run_batch, sample_dtype
+from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.worker import WorkerTask, decode_batch, run_batch
 
 from test_collect import DECODERS, repetition_circuit
 
-
-@pytest.mark.parametrize("dimension, dtype", [
-    (1, np.uint8), (2, np.uint8), (3, np.uint8), (256, np.uint8), (257, np.uint16), (65536, np.uint16),
-    (65537, np.uint32), (2 ** 31 - 1, np.uint32), (2 ** 32, np.uint32), (2 ** 32 + 1, np.int64)])
-def test_sample_dtype_is_the_narrowest_that_holds_d_minus_1(dimension, dtype):
-    assert sample_dtype(dimension) == np.dtype(dtype)
-    assert np.iinfo(sample_dtype(dimension)).max >= dimension - 1
+_LARGE_Q = (65537, 1000003, 2147483629)
 
 
 class _RecordingCompiled:
@@ -71,18 +67,51 @@ class _UnsignedZeroDecoder:
         return _UnsignedZeroCompiled(dem.num_observables)
 
 
+class _CachedRecordingCompiled(CompiledDecoder):
+    """`_RecordingCompiled` as a CompiledDecoder, so the decoder cache can store and load it."""
+
+    def __init__(self, num_observables, dimension):
+        self.recording = _RecordingCompiled(num_observables, dimension, True)
+
+    def decode_shots(self, detections):
+        return self.recording.decode_shots(detections)
+
+
+class _CachedRecordingDecoder(Decoder):
+    cacheable = True
+
+    def __init__(self):
+        super().__init__()
+
+    def compile_decoder_for_dem(self, dem):
+        return _CachedRecordingCompiled(dem.num_observables, dem.dimension)
+
+
 _DECODERS = dict(DECODERS, recording_dedup=_RecordingDecoder(True), recording_all=_RecordingDecoder(False),
-                 unsigned_zero=_UnsignedZeroDecoder())
+                 unsigned_zero=_UnsignedZeroDecoder(), cached_recording=_CachedRecordingDecoder())
 
 
-def _run(dem, decoder, dtype, shots, seed, postselection=()):
+def _run(dem, decoder, dtype, shots, seed, postselection=(), cache_dir=None):
     """run_batch on a sampler with the given dtype and seed, in place of the worker's own fresh-entropy one."""
-    worker.init_worker({"t": WorkerTask("t", dem.dimension, dem, decoder, tuple(postselection))}, _DECODERS)
+    worker.init_worker({"t": WorkerTask("t", dem.dimension, dem, decoder, tuple(postselection))}, _DECODERS,
+                       cache_dir)
     compiled = worker._get_compiled("t")
-    assert compiled.sampler.dtype == sample_dtype(dem.dimension)
+    assert compiled.sampler.dtype == dem.compile_sampler(0, dtype="auto").dtype
     compiled.sampler = dem.compile_sampler(seed, dtype=dtype)
     _, stats = run_batch("t", shots)
     return stats, compiled.decoder
+
+
+@pytest.mark.parametrize("d, dtype", [(2, np.uint8), (3, np.uint8), (251, np.uint8), (257, np.uint16),
+                                      (65521, np.uint16), (65537, np.uint32), (1000003, np.uint32),
+                                      (2147483629, np.uint32), (2147483647, np.uint32)])
+def test_the_worker_samples_in_the_narrowest_unsigned_dtype(d, dtype):
+    dem = DetectorErrorModel.from_circuit(repetition_circuit(d=d, p=0.05))
+    worker.init_worker({"t": WorkerTask("t", d, dem, "none", ())}, {})
+    sampler = worker._get_compiled("t").sampler
+    assert sampler.dtype == np.dtype(dtype)
+    det, obs = sampler.sample(300)
+    assert det.dtype == np.dtype(dtype) and obs.dtype == np.dtype(dtype)
 
 
 def _models():
@@ -102,8 +131,8 @@ def test_run_batch_counts_the_same_with_a_narrow_sampler(name, decoder):
     dem = _models()[name]
     if decoder == "lookup" and dem.num_detectors > 12:
         pytest.skip("the lookup decoder's table is only useful for small models")
-    narrow = sample_dtype(dem.dimension)
-    assert narrow == np.uint8
+    narrow = "auto"
+    assert dem.compile_sampler(0, dtype=narrow).dtype == np.uint8
     for postselection in ((), (0, dem.num_detectors - 1)):
         wide, _ = _run(dem, decoder, np.int64, 3000, 11, postselection)
         got, compiled = _run(dem, decoder, narrow, 3000, 11, postselection)
@@ -113,6 +142,35 @@ def test_run_batch_counts_the_same_with_a_narrow_sampler(name, decoder):
             assert 0 < got.discards < got.shots
         if decoder.startswith("recording"):
             assert compiled.dtypes and set(compiled.dtypes) == {np.dtype(np.int64)}
+
+
+@pytest.mark.parametrize("q", (257,) + _LARGE_Q)
+@pytest.mark.parametrize("decoder", ["none", "recording_dedup", "recording_all", "unsigned_zero"])
+def test_run_batch_counts_the_same_with_a_narrow_sampler_at_large_q(q, decoder):
+    """uint16 at q = 257 and uint32 above. The registered decoders other than "none" are O(q) or expand lines."""
+    dem = DetectorErrorModel.from_circuit(repetition_circuit(d=q, p=0.05))
+    assert dem.compile_sampler(0, dtype="auto").dtype == (np.uint16 if q < 65536 else np.uint32)
+    for postselection in ((), (0, dem.num_detectors - 1)):
+        wide, _ = _run(dem, decoder, np.int64, 3000, 13, postselection)
+        got, compiled = _run(dem, decoder, "auto", 3000, 13, postselection)
+        assert (got.shots, got.errors, got.discards) == (wide.shots, wide.errors, wide.discards)
+        assert got.errors > 0
+        if postselection:
+            assert 0 < got.discards < got.shots
+        if decoder.startswith("recording"):
+            assert compiled.dtypes and set(compiled.dtypes) == {np.dtype(np.int64)}
+
+
+def test_decoder_cache_with_a_narrow_sampler(tmp_path):
+    """The cache keys on the decoder and the DEM, so a decoder stored by an int64 run serves a narrow one."""
+    dem = DetectorErrorModel.from_circuit(repetition_circuit(d=3, p=0.05))
+    wide, first = _run(dem, "cached_recording", np.int64, 3000, 11, cache_dir=tmp_path)
+    assert len([p for p in tmp_path.iterdir() if p.is_dir()]) == 1
+    got, loaded = _run(dem, "cached_recording", "auto", 3000, 11, cache_dir=tmp_path)
+    assert loaded is not first and isinstance(loaded, _CachedRecordingCompiled)
+    assert len([p for p in tmp_path.iterdir() if p.is_dir()]) == 1
+    assert (got.shots, got.errors, got.discards) == (wide.shots, wide.errors, wide.discards) and got.errors > 0
+    assert set(loaded.recording.dtypes) == {np.dtype(np.int64)}
 
 
 def test_unsigned_predictions_do_not_hide_errors():

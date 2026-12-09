@@ -36,7 +36,7 @@ class CompiledDecoder(ABC):
     deduplicate_syndromes: ClassVar[bool] = True
 
     # True if decode_shots takes detections of any integer dtype, such as the uint8 arrays the
-    # worker samples for d <= 256 (see worker.sample_dtype). The worker then hands them on as they
+    # worker samples for d <= 256 (dtype="auto" in sdim). The worker then hands them on as they
     # are, instead of converting them to int64 first. Set it only for a decoder that ignores the
     # values or converts them to a signed dtype before any subtraction, since unsigned arithmetic
     # wraps around: in uint8, (0 - 1) % 3 is 255 % 3 = 0.
