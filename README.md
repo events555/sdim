@@ -67,7 +67,7 @@ Noise gates take these parameters:
 - `N1`: `noise_channel` (`'d'` depolarizing, `'f'` flip, `'p'` phase) and `prob`.
 - `N2`: `prob` for two-qudit depolarizing. A full `prob_dist` over all d^4 Paulis also works for small d, but `sdim.dem` rejects it. Use the older `sdim.dem_legacy` model for those circuits.
 
-The dimension has to be prime, every detector and observable must be deterministic without noise, and noise can go up to full mixing (for example `prob <= 1 - 1/d` for flip errors). `from_circuit` checks all three and raises a `ValueError` otherwise. For small d, `dem.to_lines()` splits every mechanism into independent line mechanisms, each adding a uniformly random multiple of a single vector. At d = 2 these match stim's error models for `DEPOLARIZE1` and `DEPOLARIZE2` up to a factor of two: a line adds a uniformly random multiple of its vector, zero included, so a line printed with probability p flips its detectors with probability p/2, which is the number stim prints. The docstring at the top of [`sdim/dem.py`](https://github.com/events555/sdim/blob/main/sdim/dem.py) explains the math and the file format.
+The dimension has to be prime, every detector and observable must be deterministic without noise, and noise can go up to full mixing (for example `prob <= 1 - 1/d` for flip errors). `from_circuit` checks all three and raises a `ValueError` otherwise. For small d, `dem.to_lines()` splits every mechanism into independent line mechanisms, each adding a uniformly random multiple of a single vector. At d = 2 these match stim's error models for `DEPOLARIZE1` and `DEPOLARIZE2` up to a factor of two: a line adds a uniformly random multiple of its vector, zero included, so a line printed with probability p flips its detectors with probability p/2, which is the number stim prints. At large d that expansion cannot be built, since a mechanism with k generators has (d^k - 1)/(d - 1) lines. `dem.to_generator_lines()` returns one line per basis vector of each mechanism instead, each with the mechanism's own probability, so its size does not depend on d. The basis prefers vectors that touch at most two detectors. The result is an approximation for every mechanism of rank 2 or more: each line alone has the exact law of its coordinate, but the lines of one mechanism fire independently where the mechanism fires them together. The returned `GeneratorLineModel` has `approximate` set to `True` when that is the case, and `line_mechanism` maps each line to its source mechanism. It is meant as decoder input, not for sampling. The docstring at the top of [`sdim/dem.py`](https://github.com/events555/sdim/blob/main/sdim/dem.py) explains the math and the file format.
 
 `Program(circuit).simulate(shots=n, raw_detector_output=True)` samples detectors with the Pauli frame simulator instead. Its arrays are indexed the other way round, (detector, shot), and cover the n - 1 shots after the noiseless reference shot.
 
@@ -140,6 +140,17 @@ shepherd run mystudy.py:S --workers 8
 ```
 
 `noise` can be any function returning a `NoiseModel`, including one loaded from JSON (`NoiseModel.load("model.json")`). Each task's metadata records the noise model's name and fingerprint, so results from different models never mix.
+
+### Decoders at large q
+`union_find` and `pymatching` read independent line mechanisms, and take an `edges` setting that says where those come from:
+
+- `"lines"`: `dem.to_lines()`. Exact, with (q^k - 1)/(q - 1) lines for a mechanism with k generators, so it cannot be built at large q.
+- `"generators"`: `dem.to_generator_lines()`, one line per basis vector of each mechanism. Its size does not depend on q. It is an approximation for mechanisms of rank 2 or more.
+- `"auto"` (the default): `"lines"` while the model has at most 10^6 lines, counted from the numbers of generators without expanding anything, and `"generators"` above that. Below the cap the predictions are those of `"lines"`.
+
+For union-find the generators span the same syndromes as the lines, so cluster validity over the whole model loses nothing. Clusters grow along basis vectors only, and a fault along a combination of two basis vectors costs two edges in the solution where it cost one. For `pymatching` an edge that is a basis vector keeps the weight it has with lines, and edges that exist only as combinations are missing from the graph.
+
+The compiled decoder holds the resolved choice in its `edges` attribute, and every results row of a decoder with settings has a `decoder_settings` entry with the settings as they resolved for that task (`{"edges": "generators"}`, never `"auto"`). A task names its decoder by a string, which builds it with default settings. To pick a setting, pass an instance under its own name: `collect(..., custom_decoders={"uf_gen": QuditUnionFindDecoder(edges="generators")})`. Settings are not part of a task's id, so give decoders with different settings different names.
 
 ### Results that must not be mixed
 A task's id (its `strong_id`) hashes its detector error model, its decoder and the decoder's `version`, its postselection and its metadata. Results are added together only when all of these match, so:
