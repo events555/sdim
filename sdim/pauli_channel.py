@@ -20,6 +20,7 @@ Every key names one Pauli, and nothing is guessed: a key that could mean somethi
 leaves the range is refused with a ValueError (see `parse_pauli_key`).
 """
 
+import itertools
 import math
 import numbers
 import re
@@ -253,7 +254,7 @@ def _is_stored_form(pauli_probs, d: int, num_qudits: int) -> bool:
     """
     Whether pauli_probs is already a dict in the form that canonical_pauli_probs returns: exponent
     tuples of Python ints in 0 to d - 1, not all zero, in increasing order, each with a Python float
-    in (0, 1], and a math.fsum of at most 1.  The cost is linear in the number of entries.
+    in (0, 1], and an exact sum of at most 1.  The cost is linear in the number of entries.
     """
     if type(pauli_probs) is not dict:
         return False
@@ -269,7 +270,17 @@ def _is_stored_form(pauli_probs, d: int, num_qudits: int) -> bool:
         if not any(key):
             return False
         previous = key
-    return math.fsum(pauli_probs.values()) <= 1.0
+    return _excess_over_one(pauli_probs.values()) <= 0.0
+
+
+def _excess_over_one(probabilities) -> float:
+    """
+    The sum of the probabilities minus 1, correctly rounded.  math.fsum adds the floats exactly
+    before it rounds, and a positive difference of floats is at least 2**-1074, so the sign of the
+    result is the sign of the exact excess.  math.fsum of the probabilities alone rounds an excess
+    below half an ulp of 1 away and returns 1.0.
+    """
+    return math.fsum(itertools.chain(probabilities, (-1.0,)))
 
 
 def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs") -> dict:
@@ -278,8 +289,8 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
 
     The entries are disjoint outcomes: the gate applies the Pauli of a key with the probability
     given for that key, and the identity otherwise.  Their sum, the probability that the gate applies
-    a non-identity Pauli, must not exceed 1.  It is computed with math.fsum, and a sum of exactly
-    1 is allowed.
+    a non-identity Pauli, must not exceed 1.  The check is exact: a sum of exactly 1 is allowed and
+    any larger sum is refused, however small the excess (1.0 and 5e-324, say).
 
     The cost is linear in the number of entries and does not depend on d: nothing loops over the
     residues or lists the Paulis that the mapping leaves out.  A mapping that is already in the
@@ -332,8 +343,9 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
             raise ValueError(f"{name}[{key!r}] is {value!r}. A probability must be finite and not negative.")
         if probability != 0.0:
             probabilities[exponents] = probability
-    total = math.fsum(probabilities.values())
-    if total > 1.0:
-        raise ValueError(f"{name} sums to {total!r}, which is more than 1. The entries are disjoint outcomes, "
-                         "and their sum is the probability that the gate applies a non-identity Pauli.")
+    excess = _excess_over_one(probabilities.values())
+    if excess > 0.0:
+        total = math.fsum(probabilities.values())
+        raise ValueError(f"{name} sums to {total!r}, which is more than 1 by {excess!r}. The entries are disjoint "
+                         "outcomes, and their sum is the probability that the gate applies a non-identity Pauli.")
     return {exponents: probabilities[exponents] for exponents in sorted(probabilities)}
