@@ -25,6 +25,13 @@ The gate matrices below are written out here and do not come from sdim.  The ans
 the Circuit container (gate names, qudits and parameters), not on sdim's tableau, frame simulator or
 detector code.  Prime dimensions only (d = 2 included, without T).
 
+This is a small-d test tool and is dense by design: a state of n qudits holds d**n amplitudes and a
+gate matrix d**2 (two-qudit: d**4) entries, and each measurement multiplies the work by up to d.
+It is exempt from sdim's large-d scaling requirement, and it refuses by name instead of running
+slowly: a ValueError that starts with "the statevector oracle is a small-d test tool" whenever a
+state or a gate matrix would hold more than 2**22 entries (`MAX_ENTRIES`), and when the branch
+tree has more than `max_branches` leaves.
+
 The `Sim` class is ported from the prototype plans/prototypes/qudit_xdem_check.py of the sdim
 improvement plan.
 """
@@ -45,7 +52,14 @@ _ONE_QUDIT = {"I", "X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "MUL"
 _TWO_QUDIT = {"CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"}
 _NO_STATE = {"TICK", "DETECTOR", "LOGICAL_OBSERVABLE"}
 _PRUNE = 1e-12            # outcome probabilities below this (relative to the branch) are dropped
-_MAX_AMPLITUDES = 2 ** 22  # largest statevector
+MAX_ENTRIES = 2 ** 22     # largest statevector or gate matrix, in complex entries (64 MiB)
+
+
+def _check_size(entries: int, what: str) -> None:
+    """Refuses a dense object with more than MAX_ENTRIES entries, by name."""
+    if entries > MAX_ENTRIES:
+        raise ValueError(f"the statevector oracle is a small-d test tool: {what} would hold {entries} entries, "
+                         f"above its limit of {MAX_ENTRIES} (2**22)")
 
 
 def _is_prime(n: int) -> bool:
@@ -62,6 +76,7 @@ def t_matrix(d: int) -> np.ndarray:
     Raises:
         ValueError: If d is not an odd prime.
     """
+    _check_size(d * d, f"the T matrix at d = {d}")
     if d == 2 or not _is_prime(d):
         raise ValueError(f"the oracle's T needs an odd prime dimension, not {d}")
     if d == 3:
@@ -92,8 +107,10 @@ def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
         np.ndarray: The complex matrix.
 
     Raises:
-        ValueError: For an unknown gate, a MUL scalar that is not invertible mod d, or T at d = 2.
+        ValueError: For an unknown gate, a MUL scalar that is not invertible mod d, T at d = 2, or a
+            matrix above MAX_ENTRIES entries.
     """
+    _check_size(d ** (4 if name in _TWO_QUDIT else 2), f"the {name} matrix at d = {d}")
     w = np.exp(2j * np.pi / d)
     k = np.arange(d)
     if name == "I":
@@ -140,6 +157,7 @@ def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
 
 def pauli_matrix(d: int, x: int, z: int) -> np.ndarray:
     """X^x Z^z at dimension d (Z acts first)."""
+    _check_size(d * d, f"a Pauli matrix at d = {d}")
     k = np.arange(d)
     m = np.zeros((d, d), dtype=complex)
     m[(k + x) % d, k] = np.exp(2j * np.pi * (z * k % d) / d)
@@ -212,6 +230,7 @@ def _noise_terms(instruction, d: int) -> list:
     itertools.product(range(d), repeat=4).
     """
     params = instruction.params or {}
+    _check_size(d ** (2 if instruction.name == "N1" else 4), f"the Pauli list of {instruction.name} at d = {d}")
     if instruction.name == "N1":
         channel = params.get("noise_channel", params.get("channel", "d"))
         p = float(params.get("prob", 0.0))
@@ -310,15 +329,16 @@ def branches(circuit, faults=(), with_noise: bool = True, max_branches: int = 20
             statevector as a tensor of shape (d,) * n.
 
     Raises:
-        ValueError: If d is not prime, the state has more than 2**22 amplitudes, the tree has more
-            than max_branches leaves, a fault or gate is invalid, or the circuit holds a gate the
-            oracle does not know.
+        ValueError: If the state or a two-qudit gate matrix has more than MAX_ENTRIES entries, d is
+            not prime, the tree has more than max_branches leaves, a fault or gate is invalid, or
+            the circuit holds a gate the oracle does not know.
     """
     d, n = circuit.dimension, circuit.num_qudits
+    _check_size(d ** n, f"the state of {n} qudits at d = {d}")
+    if any(op.name in _TWO_QUDIT for op in circuit.operations):
+        _check_size(d ** 4, f"a two-qudit gate matrix at d = {d}")
     if not _is_prime(d):
         raise ValueError(f"the statevector oracle needs a prime dimension, not {d}")
-    if d ** n > _MAX_AMPLITUDES:
-        raise ValueError(f"{n} qudits of dimension {d} are too many for the statevector oracle")
     steps = _steps(circuit, faults, with_noise)
     h, h_inv = gate_matrix("H", d), gate_matrix("H_INV", d)
     stack = [(0, 1.0, (), Sim(d, n).psi)]
