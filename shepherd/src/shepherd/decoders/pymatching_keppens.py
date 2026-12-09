@@ -63,7 +63,7 @@ from sdim.dem import merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
-    HYPEREDGE_MODES, _MIN_Q, _canonical, _decompose)
+    HYPEREDGE_MODES, _MIN_Q, _canonical, _check_shape, _decompose)
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -152,7 +152,11 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         Returns:
             (shots, num_observables) int64 array of predicted observable shifts mod d. A shot
             that cannot be matched (odd parity in a component without a boundary) predicts 0.
+
+        Raises:
+            ValueError: `detections` is not (shots, num_detectors).
         """
+        _check_shape(detections, self.num_detectors)
         shots = detections.shape[0]
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         if self._num_nodes == 0 or self.num_observables == 0 or shots == 0:

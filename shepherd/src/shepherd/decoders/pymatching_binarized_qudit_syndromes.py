@@ -176,8 +176,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
         Raises:
             KeyError: PyMatching matched a pair of nodes that no edge joins.
-            ValueError: an edge coefficient has no inverse mod d (d is not prime).
+            ValueError: `detections` is not (shots, num_detectors), or an edge coefficient has
+                no inverse mod d (d is not prime).
         """
+        _check_shape(detections, self.num_detectors)
         shots = detections.shape[0]
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         if self._num_nodes == 0 or self.num_observables == 0:
@@ -239,6 +241,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
                                  f"mod {self.dimension}")
             if failed:
                 active = np.delete(active, failed)
+
+
+def _check_shape(detections: np.ndarray, num_detectors: int) -> None:
+    """Raises ValueError unless `detections` is a (shots, num_detectors) array."""
+    shape = np.shape(detections)
+    if len(shape) != 2 or shape[1] != num_detectors:
+        raise ValueError(f"detections must have shape (shots, {num_detectors}), not {shape}")
 
 
 # Derived attributes: _build makes them, and pickles leave them out.
