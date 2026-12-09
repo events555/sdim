@@ -142,3 +142,45 @@ def test_observable_shifts_wrap_like_the_int64_matrix_product():
     for d in (2, 3, 7, 2**31 - 1):
         np.testing.assert_array_equal(_observable_shifts(chosen, edge_obs, d),
                                       (chosen.astype(np.int64) @ edge_obs) % d)
+
+
+# -- the node cap ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("d", [65537, 2147483629])
+def test_large_dimensions_are_refused_before_splitting_into_lines(d):
+    import time
+
+    # One rank-4 mechanism: to_lines() would need about d**3 lines (MemoryError at 65537), so the
+    # refusal has to come before it.
+    nd = 64
+    mechs = [ErrorMechanism(0.01, [{0: 1}, {1: 1}, {2: 1}, {3: 1}])]
+    mechs += [ErrorMechanism(0.01, [{t: 1, t + 1: 1}]) for t in range(nd - 1)]
+    dem = DetectorErrorModel(d, nd, 1, mechs)
+    t = time.perf_counter()
+    with pytest.raises(ValueError, match=r"above its cap .*'pymatching' or 'union_find'"):
+        KeppensMatchingDecoder().compile_decoder_for_dem(dem)
+    assert time.perf_counter() - t < 1.0
+
+
+def test_the_cap_admits_exactly_max_nodes(monkeypatch):
+    import shepherd.decoders.pymatching_keppens as keppens
+
+    compiled, dem = compiled_for(d=5)
+    nodes = dem.num_detectors * 4
+    monkeypatch.setattr(keppens, "MAX_NODES", nodes)
+    KeppensMatchingDecoder().compile_decoder_for_dem(dem)
+    monkeypatch.setattr(keppens, "MAX_NODES", nodes - 1)
+    with pytest.raises(ValueError, match=f"{dem.num_detectors} \\* \\(5 - 1\\) = {nodes}"):
+        KeppensMatchingDecoder().compile_decoder_for_dem(dem)
+
+
+def test_blocks_give_the_same_predictions_as_one_batch(monkeypatch):
+    import shepherd.decoders.pymatching_keppens as keppens
+    from test_pymatching_lift import with_unbounded_component
+
+    dem = with_unbounded_component(DetectorErrorModel.from_circuit(repetition_circuit(d=5, p=0.05)))
+    compiled = KeppensMatchingDecoder().compile_decoder_for_dem(dem)
+    det, _ = dem.sample(5_000, seed=11)
+    whole = former_decode_shots(compiled, det)
+    monkeypatch.setattr(keppens, "_BLOCK_ENTRIES", 7 * len(compiled.edge_a))   # blocks of 7 shots
+    np.testing.assert_array_equal(compiled.decode_shots(det), whole)
