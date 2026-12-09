@@ -10,8 +10,9 @@ start of a shot the periodic one never changes anything.
 
 `TableauRunner` compiles the operations of a program into integer arrays once, and runs them in
 one numba loop per stretch of gates.  It calls the same gate kernels as `ExtendedTableau`, in the
-same order, so the tableau and the measurement record are exactly those of the gate-by-gate loop.
-It returns to Python only where Python must act:
+same order, except for CNOT, whose kernel here does the same arithmetic without the reduction
+passes that change nothing on a reduced tableau.  So the tableau and the measurement record are
+exactly those of the gate-by-gate loop.  It returns to Python only where Python must act:
 
 * a random measurement, which draws its outcome with `random.choice(range(d))` through
   `ExtendedTableau.measure`, exactly as before, so the draws from Python's `random` module keep
@@ -87,9 +88,10 @@ def _code_table(gates: dict) -> np.ndarray:
     return table
 
 
-# The gates `compile` takes all at once: one-qudit gates without parameters, two-qudit gates, and
-# the annotations.  MUL (parameters) and the Paulis (powers) go one at a time.
-_ONE_QUDIT_TABLE = _code_table({g: c for g, c in _ONE_QUDIT.items() if c != _MULTIPLY})
+# The gates `compile` takes all at once: one-qudit gates without parameters, the Paulis, two-qudit
+# gates, and the annotations.  MUL (a parameter) goes one at a time.
+_ONE_QUDIT_TABLE = _code_table({**{g: c for g, c in _ONE_QUDIT.items() if c != _MULTIPLY},
+                                **{g: _PAULI for g in _PAULI_POWERS}})
 _TWO_QUDIT_TABLE = _code_table(_TWO_QUDIT)
 _ANNOTATION_TABLE = _code_table({g: _SKIP for g in _ANNOTATIONS}) >= 0
 _PLAIN = {int, type(None)}
@@ -378,7 +380,8 @@ class TableauRunner:
         if count and set(map(type, qudits)) <= _PLAIN and set(map(type, targets)) <= _PLAIN \
                 and set(map(type, gate_ids)) <= {int}:
             # The common case, at once: gates without parameters on plain int indices in range,
-            # which Program.apply_gate passes to the gate as they are.  None becomes NaN.
+            # which Program.apply_gate passes to the gate as they are.  None becomes NaN, and an
+            # int beyond 2**53 is out of range either way.
             gid = np.array(gate_ids, dtype=np.int64)
             q = np.array(qudits, dtype=np.float64)
             t = np.array(targets, dtype=np.float64)
@@ -391,6 +394,10 @@ class TableauRunner:
             two = known & (_TWO_QUDIT_TABLE[gid_known] >= 0) & q_in & t_in & (q != t)
             skip = known & _ANNOTATION_TABLE[gid_known] & np.isnan(q) & no_target
             codes[one] = _ONE_QUDIT_TABLE[gid[one]]
+            for gate_id, (a, b) in _PAULI_POWERS.items():
+                pauli = one & (gid == gate_id)
+                args_a[pauli] = a % d
+                args_b[pauli] = b % d
             codes[two] = _TWO_QUDIT_TABLE[gid[two]]
             codes[skip] = _SKIP
             qs[one | two] = q[one | two]
