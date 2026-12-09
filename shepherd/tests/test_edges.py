@@ -140,7 +140,7 @@ def test_auto_switches_at_the_cap(monkeypatch):
     monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 3)
     assert resolve_edges("auto", dem) == "generators"
     decoder = QuditUnionFindDecoder()
-    assert decoder.resolved_params(dem) == {"edges": "generators"}
+    assert decoder.resolved_params(dem) == {"max_cluster_cells": 2 ** 28, "edges": "generators"}
     assert decoder.compile_decoder_for_dem(dem).edges == "generators"
 
 
@@ -294,7 +294,7 @@ def test_union_find_compiles_at_large_q(q, large_dems):
     compiled = decoder.compile_decoder_for_dem(dem)
     assert time.perf_counter() - start < 10.0
     assert compiled.edges == "generators"
-    assert decoder.resolved_params(dem) == {"edges": "generators"}
+    assert decoder.resolved_params(dem) == {"max_cluster_cells": 2 ** 28, "edges": "generators"}
     assert compiled.num_edges <= sum(m.rank for m in dem.mechanisms)
     assert all(0 < c < q for coefs in compiled.edge_coefs for c in coefs)
     assert int(compiled.edge_obs.max()) < q
@@ -317,24 +317,24 @@ def test_collect_records_the_resolved_choice(tmp_path, monkeypatch):
     path = tmp_path / "results.jsonl"
     task = Task(circuit, "union_find", json_metadata={"q": 3})
     stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=path)
-    assert stats[0].decoder_settings == {"edges": "lines"}
+    assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 28, "edges": "lines"}
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    assert rows and all(r["decoder_settings"] == {"edges": "lines"} for r in rows)
-    assert read_stats_file(path)[task.strong_id()].decoder_settings == {"edges": "lines"}
+    assert rows and all(r["decoder_settings"] == {"max_cluster_cells": 2 ** 28, "edges": "lines"} for r in rows)
+    assert read_stats_file(path)[task.strong_id()].decoder_settings == {"max_cluster_cells": 2 ** 28, "edges": "lines"}
     # Above the cap a task records "generators", under another id.
     monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 1)
     switched = Task(circuit, "union_find", json_metadata={"q": 3})
     assert switched.strong_id() != task.strong_id()
     other = tmp_path / "other.jsonl"
     stats = collect(tasks=[switched], num_workers=0, max_shots=64, save_resume_filepath=other)
-    assert stats[0].decoder_settings == {"edges": "generators"}
-    assert all(json.loads(line)["decoder_settings"] == {"edges": "generators"}
+    assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 28, "edges": "generators"}
+    assert all(json.loads(line)["decoder_settings"] == {"max_cluster_cells": 2 ** 28, "edges": "generators"}
                for line in other.read_text().splitlines())
     # A custom decoder object records its own settings.
     custom = QuditUnionFindDecoder(edges="generators")
     task2 = Task(circuit, "mine", json_metadata={"q": 3})
     stats = collect(tasks=[task2], num_workers=0, max_shots=64, custom_decoders={"mine": custom})
-    assert stats[0].decoder_settings == {"edges": "generators"}
+    assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 28, "edges": "generators"}
 
 
 def test_rows_without_settings_still_read_and_resume(tmp_path):
