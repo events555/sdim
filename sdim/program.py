@@ -516,14 +516,14 @@ def _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
 
 
 @_kernel
-def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, records, shots,
+def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, records, first, last, shots,
                noise, kinds, modes, log_q, next_hit, cdf_offset, cdf_data, cdf_len, rng, lazy):
     """
-    Applies frame ops start..end-1 to all the shots.
+    Applies frame ops start..end-1 to the shots first..last-1 of the `shots` shots.
 
     pa/pb carry per-op data: the record row for M/M_X/RESET, the noise gate index for N1/N2, and
     (a mod d, a^-1 mod d) for MUL; zf holds the Z-liveness flags.  Frame entries stay in [0, d).
-    Measurement-like ops write their outcome shifts into records[row, :].
+    Measurement-like ops write the outcome shift of shot s into records[row, s - first].
 
     With lazy=True (sampled noise), the shots run in blocks of `block` shots, and x and z are
     scratch rows for one block: each block starts from x = 0 and a fresh random Z on the qudits
@@ -533,18 +533,22 @@ def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, reco
     array (indexed by shot), and the caller re-randomizes the frame after each measurement, which
     keeps NumPy's random stream identical to the previous sampler.
 
+    With lazy=True, the blocks start at first, so a run over consecutive ranges of shots, each
+    starting at a multiple of `block`, draws the same numbers as one run over all of them.  With
+    lazy=False, first is 0 and last is shots.
+
     Both paths share this one compiled function, so the first simulation compiles it only once.
     """
-    col0 = np.int64(0)
-    while col0 < shots:
+    col0 = np.int64(first)
+    while col0 < last:
         if lazy:
-            width = min(block, shots - col0)
+            width = min(block, last - col0)
             x[:, :] = 0
             for q in range(z_live0.shape[0]):
                 if z_live0[q]:
                     _rng_fill_below(rng, d, z[q], width)
         else:
-            width = shots
+            width = last - col0
         for i in range(start, end):
             g = op[i]
             a = qa[i]
@@ -570,14 +574,14 @@ def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, reco
                 zr = z[a]
                 rec = records[pa[i]]
                 for s in range(width):
-                    rec[col0 + s] = zr[s]
+                    rec[col0 - first + s] = zr[s]
                 if lazy:
                     _rng_fill_below(rng, d, x[a], width)
             elif g == 14 or g == 16:  # M, RESET
                 xr = x[a]
                 rec = records[pa[i]]
                 for s in range(width):
-                    rec[col0 + s] = xr[s]
+                    rec[col0 - first + s] = xr[s]
                 if g == 16:  # RESET corrects the outcome back to |0>
                     for s in range(width):
                         xr[s] = 0
@@ -680,10 +684,34 @@ class _FrameRun:
     detector_results: DetectorResults
 
 
-def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: int, dimension: int,
-               extra_shots: int, noise_array: np.ndarray | None, detector_info: DetectorData | None,
-               noise_model: NoiseModel | None) -> _FrameRun:
-    """Runs the Pauli frame simulation and evaluates the detectors (see simulate_frame)."""
+@dataclass
+class _FramePlan:
+    """The arrays the frame kernel runs on, prepared once from the IR (see _prepare_frame)."""
+    dimension: int
+    n_qudits: int
+    shots: int
+    gate_ids: np.ndarray           # gate id of every IR instruction
+    op: np.ndarray                 # the frame ops (instructions that change the frame), in circuit order
+    qa: np.ndarray
+    qb: np.ndarray
+    pa: np.ndarray                 # record row (M / M_X / RESET), noise gate index (N1 / N2), or a mod d (MUL)
+    pb: np.ndarray                 # a^-1 mod d (MUL)
+    zf: np.ndarray                 # Z-liveness flags of each op
+    z_live0: np.ndarray            # which qudits' initial random Z can reach the X frame
+    record_ops: np.ndarray         # the op index of each record
+    record_qudit: np.ndarray
+    record_round: np.ndarray
+    measurement_rows: np.ndarray   # the record rows of the M and M_X records, which detectors read
+    noise_ops: np.ndarray          # the op index of each noise gate
+
+    @property
+    def num_records(self) -> int:
+        return int(self.record_ops.shape[0])
+
+
+def _prepare_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: int, dimension: int,
+                   extra_shots: int) -> _FramePlan:
+    """Checks the IR and prepares the arrays of the frame kernel (see simulate_frame)."""
     d = int(dimension)
     n_qudits = int(n_qudits)
     shots = int(extra_shots)
@@ -747,12 +775,25 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
     zf = np.zeros(num_ops, dtype=np.int64)
     z_live0 = np.zeros(n_qudits, dtype=np.bool_)
     _z_liveness(op, qa, qb, zf, z_live0)
-    # Records hold values in [0, d) with d < 2**31, so int32 is exact and halves their memory.
-    records = np.empty((num_records, shots), dtype=np.int32)
+    return _FramePlan(d, n_qudits, shots, gate_ids, op, qa, qb, pa, pb, zf, z_live0, record_ops,
+                      record_qudit, record_round, measurement_rows, noise_ops)
 
-    empty_i = np.zeros(0, dtype=np.int64)
-    empty_f = np.zeros(0, dtype=np.float64)
-    if noise_array is None:
+
+class _FrameStream:
+    """
+    The sampled-noise frame simulation of a plan's shots, run over consecutive ranges of them.
+
+    The constructor checks the noise model and makes the run's one draw from NumPy's global
+    generator, which seeds the kernel's generator.  Each `run(last)` then simulates the next shots
+    up to `last`.  Every range starts at a multiple of the kernel's block size, so the ranges
+    together draw the same numbers, and give the same records, as one run over all the shots.
+    """
+
+    def __init__(self, plan: _FramePlan, noise_model: NoiseModel | None):
+        d = plan.dimension
+        num_noise = plan.noise_ops.shape[0]
+        empty_i = np.zeros(0, dtype=np.int64)
+        empty_f = np.zeros(0, dtype=np.float64)
         if num_noise and noise_model is None:
             raise ValueError("The circuit has noise gates, so simulate_frame needs a noise_array or a noise_model.")
         if noise_model is not None and num_noise:
@@ -761,28 +802,68 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
                                  f"but the circuit has {num_noise}.")
             if d < 2:
                 raise ValueError("Noise needs a dimension of at least 2.")
-            kinds = np.ascontiguousarray(noise_model.kind, dtype=np.int64)
-            modes = np.ascontiguousarray(noise_model.mode, dtype=np.int64)
-            log_q = np.ascontiguousarray(noise_model.log_q, dtype=np.float64)
-            cdf_offset = np.ascontiguousarray(noise_model.cdf_offset, dtype=np.int64)
-            cdf_data = np.ascontiguousarray(noise_model.cdf_data, dtype=np.float64)
-            cdf_len = d ** 4 if cdf_data.shape[0] else 0
+            self.kinds = np.ascontiguousarray(noise_model.kind, dtype=np.int64)
+            self.modes = np.ascontiguousarray(noise_model.mode, dtype=np.int64)
+            self.log_q = np.ascontiguousarray(noise_model.log_q, dtype=np.float64)
+            self.cdf_offset = np.ascontiguousarray(noise_model.cdf_offset, dtype=np.int64)
+            self.cdf_data = np.ascontiguousarray(noise_model.cdf_data, dtype=np.float64)
+            self.cdf_len = d ** 4 if self.cdf_data.shape[0] else 0
         else:
-            kinds, modes, log_q, cdf_offset, cdf_data, cdf_len = empty_i, empty_i, empty_f, empty_i, empty_f, 0
+            self.kinds, self.modes, self.log_q = empty_i, empty_i, empty_f
+            self.cdf_offset, self.cdf_data, self.cdf_len = empty_i, empty_f, 0
         # One draw from NumPy's global generator seeds the kernel's generator.
         seed = np.uint64(np.random.randint(0, 2 ** 64, dtype=np.uint64))
-        if shots:
-            block = _frame_block_size(n_qudits, bool(zf.any() or z_live0.any()))
-            width = min(block, shots)
-            x = np.zeros((n_qudits, width), dtype=np.int64)
-            z = np.zeros((n_qudits, width), dtype=np.int64)
-            rng = np.zeros(4, dtype=np.uint64)
-            next_hit = np.zeros(kinds.shape[0], dtype=np.int64)
-            _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit)
-            _frame_ops(op, qa, qb, pa, pb, zf, 0, num_ops, d, x, z, z_live0, block, records, shots,
-                       np.zeros((0, 0, 4), dtype=np.int64), kinds, modes, log_q, next_hit,
-                       cdf_offset, cdf_data, cdf_len, rng, True)
+        self.plan = plan
+        self.position = 0
+        self.block = _frame_block_size(plan.n_qudits, bool(plan.zf.any() or plan.z_live0.any()))
+        if plan.shots:
+            width = min(self.block, plan.shots)
+            self.x = np.zeros((plan.n_qudits, width), dtype=np.int64)
+            self.z = np.zeros((plan.n_qudits, width), dtype=np.int64)
+            self.rng = np.zeros(4, dtype=np.uint64)
+            self.next_hit = np.zeros(self.kinds.shape[0], dtype=np.int64)
+            _init_sampled_noise(self.rng, seed, self.modes, self.log_q, plan.shots, self.next_hit)
+
+    def run(self, last: int, records: np.ndarray | None = None) -> np.ndarray:
+        """
+        Simulates the shots from `position` up to `last` and returns their records, with shape
+        (num_records, last - position), into `records` if it is given (int32 or int64).
+        `last` must be a multiple of the block size or the plan's number of shots.
+        """
+        plan = self.plan
+        first = self.position
+        if not first <= last <= plan.shots or (last != plan.shots and last % self.block):
+            raise ValueError(f"Cannot run the frame from shot {first} to shot {last} of {plan.shots} "
+                             f"in blocks of {self.block}.")
+        if records is None:
+            # Records hold values in [0, d) with d < 2**31, so int32 is exact and halves their memory.
+            records = np.empty((plan.num_records, last - first), dtype=np.int32)
+        if last > first:
+            _frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0], plan.dimension,
+                       self.x, self.z, plan.z_live0, self.block, records, first, last, plan.shots,
+                       np.zeros((0, 0, 4), dtype=np.int64), self.kinds, self.modes, self.log_q, self.next_hit,
+                       self.cdf_offset, self.cdf_data, self.cdf_len, self.rng, True)
+        self.position = last
+        return records
+
+
+def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: int, dimension: int,
+               extra_shots: int, noise_array: np.ndarray | None, detector_info: DetectorData | None,
+               noise_model: NoiseModel | None) -> _FrameRun:
+    """Runs the Pauli frame simulation and evaluates the detectors (see simulate_frame)."""
+    plan = _prepare_frame(ir_array, reference_results, n_qudits, dimension, extra_shots)
+    d, n_qudits, shots = plan.dimension, plan.n_qudits, plan.shots
+    op, qa, qb, pa, pb, zf, z_live0 = plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, plan.z_live0
+    num_ops = op.shape[0]
+    noise_ops, record_ops = plan.noise_ops, plan.record_ops
+    num_noise = noise_ops.shape[0]
+    empty_i = np.zeros(0, dtype=np.int64)
+    empty_f = np.zeros(0, dtype=np.float64)
+    if noise_array is None:
+        records = _FrameStream(plan, noise_model).run(shots)
     else:
+        # Records hold values in [0, d) with d < 2**31, so int32 is exact and halves their memory.
+        records = np.empty((plan.num_records, shots), dtype=np.int32)
         # Injected noise: same random draws, in the same order, as the previous sampler.
         if num_noise:
             noise = np.asarray(noise_array)
@@ -805,7 +886,7 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
         z = np.ascontiguousarray(np.random.randint(0, d, size=(n_qudits, shots)), dtype=np.int64)
         start = 0
         for pos in record_ops.tolist():
-            _frame_ops(op, qa, qb, pa, pb, zf, start, pos + 1, d, x, z, z_live0, shots, records, shots,
+            _frame_ops(op, qa, qb, pa, pb, zf, start, pos + 1, d, x, z, z_live0, shots, records, 0, shots, shots,
                        noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0, rng, False)
             row = np.random.randint(0, d, size=shots)
             if op[pos] == 15:   # M_X is H_INV, M, then H: the random Z row ends up as -row in X
@@ -813,11 +894,11 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
             else:
                 z[qa[pos]] = row
             start = pos + 1
-        _frame_ops(op, qa, qb, pa, pb, zf, start, num_ops, d, x, z, z_live0, shots, records, shots,
+        _frame_ops(op, qa, qb, pa, pb, zf, start, num_ops, d, x, z, z_live0, shots, records, 0, shots, shots,
                    noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0, rng, False)
 
-    detector_results = _evaluate_detectors(gate_ids, records, measurement_rows, detector_info, shots)
-    return _FrameRun(records, record_qudit, record_round, detector_results)
+    detector_results = _evaluate_detectors(plan.gate_ids, records, plan.measurement_rows, detector_info, shots)
+    return _FrameRun(records, plan.record_qudit, plan.record_round, detector_results)
 
 
 _FLOAT_EXACT_BOUND = 1 << 52
