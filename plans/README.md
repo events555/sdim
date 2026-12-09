@@ -156,8 +156,9 @@ Scripts: `plans/prototypes/scale_L.py`, `scale_q.py`, `scale_sim.py`, `prof_circ
   same samples. A change to an existing test needs the lead's approval and a reason in the report.
 - Every new feature has a test against an independent oracle: brute-force enumeration, a statevector,
   stim at d = 2, or the frame simulator against the DEM sampler.
-- Product code, docstrings, error messages and user docs never name this plan, its tasks or its
-  work packages. The plan is not shipped. Say what the limitation is and which option to use.
+- Nothing that is committed (product code, tests, docstrings, error messages, docs, CHANGELOG)
+  names this plan, its tasks or its work packages. The plan never reaches `main`, so such a name
+  would point nowhere. Say what the limitation is and which option to use.
 - Match the house style of `sdim/dem.py`: full docstrings with Args, Returns, Raises; exact integer
   arithmetic mod d; refuse with a named `ValueError` when something is unsupported. Never approximate
   silently.
