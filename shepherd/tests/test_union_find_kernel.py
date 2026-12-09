@@ -218,7 +218,7 @@ def _kernel_solution(a, b, q, cap):
     if rank < 0:
         return None
     x = np.empty(max(n, 1), dtype=np.int64)
-    scratch = [np.empty(max(n, 1), dtype=np.int64) for _ in range(3)]
+    scratch = [np.empty(n + 1, dtype=np.int64) for _ in range(5)]
     uf._min_weight_from_rref(buf, n, rank, q, pivots, cap, x, *scratch)
     return x[:n]
 
