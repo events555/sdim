@@ -321,11 +321,12 @@ def test_collect_records_the_resolved_choice(tmp_path, monkeypatch):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert rows and all(r["decoder_settings"] == {"edges": "lines"} for r in rows)
     assert read_stats_file(path)[task.strong_id()].decoder_settings == {"edges": "lines"}
-    # Above the cap the same task records "generators". Its id is the same: the id holds the
-    # decoder's name and version, not its settings.
+    # Above the cap a task records "generators", under another id.
     monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 1)
+    switched = Task(circuit, "union_find", json_metadata={"q": 3})
+    assert switched.strong_id() != task.strong_id()
     other = tmp_path / "other.jsonl"
-    stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=other)
+    stats = collect(tasks=[switched], num_workers=0, max_shots=64, save_resume_filepath=other)
     assert stats[0].decoder_settings == {"edges": "generators"}
     assert all(json.loads(line)["decoder_settings"] == {"edges": "generators"}
                for line in other.read_text().splitlines())
@@ -349,3 +350,60 @@ def test_rows_without_settings_still_read_and_resume(tmp_path):
     assert all("decoder_settings" not in json.loads(line) for line in path.read_text().splitlines())
     total = TaskStats("x", "union_find", decoder_settings={"edges": "lines"}) + TaskStats("x", "union_find", shots=3)
     assert total.decoder_settings == {"edges": "lines"} and total.shots == 3
+
+
+# ------------------------------------------------------------------ task ids
+def _id_before_the_setting(task, version):
+    """The strong_id as task.py computed it before the `edges` setting existed."""
+    import hashlib
+    payload = {"schema": "shepherd-task-v2", "dem": str(task.dem()), "decoder": task.decoder,
+               "decoder_version": version, "postselection": list(task.postselection),
+               "json_metadata": task.json_metadata}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("name", ["union_find", "pymatching", "none"])
+@pytest.mark.parametrize("q", [3, 7])
+def test_lines_keeps_the_task_id(name, q):
+    if name == "pymatching" and MatchingDecoder is None:
+        pytest.skip("PyMatching is not installed")
+    task = Task(_circuit(q), name, json_metadata={"q": q})
+    assert task.strong_id() == _id_before_the_setting(task, Decoder.lookup(name).version)
+
+
+@pytest.mark.parametrize("name", ["union_find", "pymatching"])
+def test_generators_gets_a_different_task_id(name, monkeypatch):
+    if name == "pymatching" and MatchingDecoder is None:
+        pytest.skip("PyMatching is not installed")
+    version = Decoder.lookup(name).version
+    # q = 17 with rank 2 is above the cap: the id holds the resolved edge model.
+    task = Task(_circuit(17), name, json_metadata={"q": 17})
+    assert Decoder.create(name).resolved_params(task.dem())["edges"] == "generators"
+    assert task.strong_id() != _id_before_the_setting(task, version)
+    # The same model under both edge models: two ids, and only "lines" has the old one.
+    monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 10 ** 6)
+    on_lines = Task(_circuit(17), name, json_metadata={"q": 17})
+    assert on_lines.strong_id() == _id_before_the_setting(on_lines, version)
+    assert on_lines.strong_id() != task.strong_id()
+    # A decoder without the setting is not affected by any of this.
+    plain = Task(_circuit(17), "none", json_metadata={"q": 17})
+    assert plain.strong_id() == _id_before_the_setting(plain, Decoder.lookup("none").version)
+
+
+def test_rows_with_different_settings_are_not_mixed(tmp_path):
+    circuit = _circuit(3)
+    path = tmp_path / "results.jsonl"
+    task = Task(circuit, "mine", json_metadata={"q": 3})
+    collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=path,
+            custom_decoders={"mine": QuditUnionFindDecoder(edges="lines")})
+    # The same name with another setting has the same id (a custom name is hashed as it is).
+    with pytest.raises(ValueError, match="was decoded with settings"):
+        collect(tasks=[task], num_workers=0, max_shots=128, save_resume_filepath=path,
+                custom_decoders={"mine": QuditUnionFindDecoder(edges="generators")})
+    assert read_stats_file(path)[task.strong_id()].shots == 64          # nothing was appended
+    # Summing rows of one id with different settings is refused too.
+    row = json.loads(path.read_text().splitlines()[0])
+    with path.open("a") as f:
+        f.write(json.dumps({**row, "decoder_settings": {"edges": "generators"}}, sort_keys=True) + "\n")
+    with pytest.raises(ValueError, match="different decoder settings"):
+        read_stats_file(path)
