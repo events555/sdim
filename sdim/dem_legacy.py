@@ -370,6 +370,8 @@ class DetectorErrorModel:
 
         # Linearly process the circuit instructions for any noise events, mark down the probabilities
         for instr in circuit.operations:
+            if instr.name in ("N1", "N2") and instr.params and instr.params.get('pauli_probs') is not None:
+                raise ValueError(f"{instr.name} with pauli_probs is not supported by sdim.dem_legacy.")
             if instr.name == "N1":
                 channel_prob = float(instr.params['prob']) 
                 channel = instr.params.get('noise_channel', instr.params.get('channel', 'd'))
