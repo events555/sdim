@@ -27,6 +27,16 @@ how much. Compiling and decoding go like this:
    qudit repetition code in the tests, a second pass cuts the logical error rate about 4x.
 
 Limitations:
+- Not the decoder for large d. Use "union_find" there. Binarizing keeps which detectors fired and
+  drops their values, and at large d almost every fired mechanism of rank 2 lights three
+  detectors whose values add to zero, which matching cannot pair. This decoder compiles and
+  decodes at any prime d below 2**31 (see the `edges` setting), but gains little over not
+  decoding. On circuit-level surface codes at p = 0.003 (200,000 shots, lines), the logical error
+  rate at distance 5 is 0.037 at d = 3, 0.072 at d = 5, 0.092 at d = 7 and 0.121 at d = 17,
+  against 0.112, 0.127, 0.134 and 0.145 without decoding. Union-find on the same model gives
+  0.0004, 0.0013, 0.0002 and 0.003 (1,000 to 10,000 shots). At d = 65537 and d = 2147483629
+  (generators, 20,000 shots) this decoder gives 0.146 and 0.147 against 0.155 and 0.151 without
+  decoding.
 - Even with re-matching, this is a baseline, not an optimal qudit decoder. Detection events
   whose values add to zero mod d (D0=D1=D2=1 at d = 3) need no boundary, but their binarized
   count is odd, so matching sends one of them to the boundary anyway.

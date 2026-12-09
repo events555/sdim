@@ -150,7 +150,22 @@ shepherd run mystudy.py:S --workers 8
 
 For union-find the generators span the same syndromes as the lines, so cluster validity over the whole model loses nothing. Clusters grow along basis vectors only, and a fault along a combination of two basis vectors costs two edges in the solution where it cost one. For `pymatching` an edge that is a basis vector keeps the weight it has with lines, and edges that exist only as combinations are missing from the graph.
 
-The compiled decoder holds the resolved choice in its `edges` attribute, and every results row of a decoder with settings has a `decoder_settings` entry with the settings as they resolved for that task (`{"edges": "generators"}`, never `"auto"`). A task names its decoder by a string, which builds it with default settings. To pick a setting, pass an instance under its own name: `collect(..., custom_decoders={"uf_gen": QuditUnionFindDecoder(edges="generators")})`. Settings are not part of a task's id, so give decoders with different settings different names.
+Use `union_find` at large q. `pymatching` matches on binarized syndromes (which detectors fired, not by how much), and that loses most of what a qudit syndrome says once q is large. It still compiles and decodes at any q, but it gains little over not decoding. Measured logical error rates on circuit-level surface codes (`LogicalErrorRate(rounds="d")`, `NoiseModel.circuit_level(two_qudit="N2")`, p = 0.003, same shots for every column of a row):
+
+| L | q | no decoding | `pymatching`, lines | `pymatching`, generators | `union_find`, lines | `union_find`, generators |
+|---|---|---|---|---|---|---|
+| 3 | 3 | 0.046 | 0.0149 | 0.0149 | 0.0037 | 0.0031 |
+| 3 | 5 | 0.051 | 0.0289 | 0.0292 | 0.0038 | 0.0032 |
+| 3 | 7 | 0.054 | 0.0352 | 0.0352 | 0.0043 | 0.0028 |
+| 3 | 17 | 0.058 | 0.0461 | 0.0465 | 0.0045 | 0.0018 |
+| 5 | 3 | 0.112 | 0.0371 | 0.0370 | 0.0004 | 0.0004 |
+| 5 | 5 | 0.127 | 0.0722 | 0.0731 | 0.0013 | 0.0005 |
+| 5 | 7 | 0.134 | 0.0920 | 0.0931 | 0.0002 | 0.0002 |
+| 5 | 17 | 0.145 | 0.1211 | 0.1230 | 0.003 | 0 in 1000 |
+
+The `pymatching` and no-decoding columns are from 200,000 shots. The `union_find` columns are from 40,000 shots at L = 3 (20,000 at q = 7, 4,000 at q = 17) and 10,000 down to 1,000 at L = 5, so their L = 5 entries are a handful of errors each. At q = 65537 and q = 2147483629, where only generators can be built, `pymatching` gives 0.146 and 0.147 at L = 5 against 0.155 and 0.151 without decoding (20,000 shots).
+
+The compiled decoder holds the resolved choice in its `edges` attribute, and every results row of a decoder with settings has a `decoder_settings` entry with the settings as they resolved for that task (`{"edges": "generators"}`, never `"auto"`). A task names its decoder by a string, which builds it with default settings. To pick a setting, pass an instance under its own name: `collect(..., custom_decoders={"uf_gen": QuditUnionFindDecoder(edges="generators")})`. For a registered decoder name, a task's id includes the resolved edge model when it is not `"lines"`, so results on generator edges never share an id with results on lines, and ids on lines are what they were before the setting existed. Other settings, and every setting of a decoder passed under a custom name, are not part of the id, so give decoders with different settings different names. `collect` refuses to resume a results file whose rows for a task record other settings than the run would use.
 
 ### Results that must not be mixed
 A task's id (its `strong_id`) hashes its detector error model, its decoder and the decoder's `version`, its postselection and its metadata. Results are added together only when all of these match, so:
