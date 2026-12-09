@@ -186,5 +186,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Changed
-- shepherd: the `union_find` decoder decodes a batch in a numba kernel over flat arrays (`CompiledUnionFind.decode_shots`). Predictions are unchanged, ties included. The Python decoder stays as the reference (`decode_correction`, and `decode_shots_reference` for a batch), and a test holds the kernel to it on 100,000 syndromes each for a repetition, a surface and a LaCross code at q = 2, 3 and 5. On a q = 3, L = 7 surface code with circuit-level noise at p = 0.003 the kernel decodes about 43,000 shots/s against about 740 for the reference. The decoder version is now 3, so cached compiled decoders are built again
+- shepherd: the `union_find` decoder decodes a batch in a numba kernel over flat arrays (`CompiledUnionFind.decode_shots`). Predictions are unchanged, ties included. The Python decoder stays as the reference (`decode_correction`, and `decode_shots_reference` for a batch), and a test holds the kernel to it on 100,000 syndromes each for a repetition, a surface and a LaCross code at q = 2, 3 and 5, and on hand-built models at q = 257, 65537, 1000003 and 2147483629. On a q = 3, L = 7 surface code with circuit-level noise at p = 0.003 the kernel decodes about 43,000 shots/s against about 740 for the reference. The decoder version is now 3, so cached compiled decoders are built again
+- shepherd: the greedy descent of `min_weight_solution` tries only the multiples of a kernel row that zero an entry of the solution, not every a in 1..q-1. It returns the same vector, and its cost no longer grows with q
 - shepherd: `CompiledUnionFind.decode_shots` raises ValueError for a batch that is not 2-D with `num_detectors` columns
+
+### Added
+- shepherd: `CompiledUnionFind.decode_shots_sparse(shot_ptr, detectors, values)` decodes syndromes given as the non-zero detectors of each shot, so the work per shot follows the number of defects
+- shepherd: `benchmarks/bench_union_find.py` times the kernel against the reference and fits its time per shot against the code distance and against q
