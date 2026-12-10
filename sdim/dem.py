@@ -74,6 +74,25 @@ for _ in range(100):
     detectors, observables = sampler.sample(256)  # all 100: dem.sample(25_600, seed=5)
 ```
 
+A compiled sampler can also say which mechanisms fired. With
+`return_fired=True`, `sample` returns a third item, a `FiredMechanisms`: for
+each shot the indices into `dem.mechanisms` of the mechanisms that fired, in
+increasing order, and for each of them what it drew, the coefficient a_j of
+every generator for a subgroup mechanism and the row for a table mechanism.
+`dem.apply_fired` computes the detector and observable values back from the
+lists:
+
+```python
+detectors, observables, fired = sampler.sample(256, return_fired=True)
+first = fired.mechanism_index[fired.offsets[0]:fired.offsets[1]]   # the mechanisms of shot 0
+assert (dem.apply_fired(fired)[0] == detectors).all()
+```
+
+The rows and the random stream are the same with and without the lists, and
+the lists take one index per fired mechanism and one number per drawn
+coefficient, whatever d and the number of detectors.
+`sample_with_fault_count` takes `return_fired=True` as well.
+
 ## Fault-count sampling
 
 Let K be the number of mechanisms that fire in a shot, counted over the
@@ -225,6 +244,7 @@ import operator
 import re
 import threading
 import types
+from typing import NamedTuple
 
 import numba
 import numpy as np
@@ -1483,6 +1503,71 @@ class DetectorErrorModel:
         _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs)
         return det, obs
 
+    def apply_fired(self, fired, dtype=np.int64):
+        """
+        Computes the detector and observable values of shots from the mechanisms that fired in them.
+
+        This is the replay of `CompiledDemSampler.sample(shots,
+        return_fired=True)` and of `sample_with_fault_count(k, shots,
+        return_fired=True)`: for the lists a sampler returned and the
+        model it was compiled from, the result is the sampler's rows,
+        exactly. Each listed subgroup mechanism adds
+        sum_j a_j * generators[j] with its listed coefficients, and each
+        listed table mechanism adds
+        sum_j table.coefficients[k, j] * generators[j] for its listed row
+        k, in plain integer arithmetic mod d.
+
+        The lists need not come from a sampler. Any mechanism of the model
+        can be listed, whatever its probability, in any order, and a
+        mechanism listed twice in a shot is added twice.
+
+        The cost is one pass over the model, then the generator entries of
+        the listed mechanisms, plus one row of num_detectors +
+        num_observables values per shot for the result. It does not depend
+        on the dimension. Every call reads the whole model again, so this
+        form suits one large batch. To replay a few shots at a time, use
+        `CompiledDemSampler.apply_fired`, which reads the model once and
+        then costs only the entries of the listed mechanisms per call.
+
+        Args:
+            fired (FiredMechanisms): The lists, or any sequence (offsets,
+                mechanism_index, coefficient_offsets, coefficients) of
+                one-dimensional integer arrays in that layout.
+            dtype (optional): Integer dtype of the result, or "auto", as
+                for `sample`. Defaults to np.int64.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray]: Detector values with shape
+                (shots, num_detectors) and observable values with shape
+                (shots, num_observables), as residues mod d, with shots =
+                len(offsets) - 1.
+
+        Raises:
+            ValueError: If `fired` is not four one-dimensional integer
+                arrays, an offsets array does not start at 0, decreases
+                or does not end at the length of the array it indexes, a
+                mechanism index is outside the model, a mechanism does
+                not have one coefficient per generator (one row for a
+                table mechanism), a coefficient is outside 0 .. d - 1 or
+                a row is not a row of the table. Also as `sample` for a
+                model that cannot be sampled or a bad dtype.
+        """
+        d = int(self.dimension)
+
+        def load():
+            if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
+                raise ValueError(f"apply_fired() needs a dimension between 1 and 2**31 - 1, not {d}")
+            _, n_gens, sizes, ent_tgt, ent_val = self._flatten()
+            tables = self._table_arrays()
+            if tables is None:
+                mech_table, tab_info, tab_coef = None, _NO_TABLES[0], _NO_TABLES[3]
+            else:
+                mech_table, tab_info, _, _, tab_coef = tables
+            return _replay_arrays(n_gens, sizes, ent_tgt, ent_val, mech_table, tab_info, tab_coef, None)
+
+        return _apply_fired(fired, _sample_dtype(dtype, self.dimension), d, self.num_detectors,
+                            self.num_observables, len(self.mechanisms), load)
+
     def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
         """
         The exact distribution of the number K of mechanisms that fire in a shot, on a window of counts.
@@ -1842,6 +1927,98 @@ class DetectorErrorModel:
         return dem
 
 
+class FiredMechanisms(NamedTuple):
+    """
+    The mechanisms that fired in each shot of a batch, and what each of them drew.
+
+    This is a list of lists in compressed (CSR) form. The mechanisms of
+    shot s are `mechanism_index[offsets[s]:offsets[s + 1]]`, indices into
+    `DetectorErrorModel.mechanisms`. The samplers list them in increasing
+    order, each at most once in a shot. Entry e of `mechanism_index` owns
+    `coefficients[coefficient_offsets[e]:coefficient_offsets[e + 1]]`:
+
+    - for a subgroup mechanism, the drawn coefficient a_j of every
+      generator, in the order of `ErrorMechanism.generators`, zeros
+      included, so it has `rank` numbers and added
+      sum_j a_j * generators[j] to the shot.
+    - for a table mechanism, one number: the row k of its `PauliTable`
+      that was drawn, so it added
+      sum_j table.coefficients[k, j] * generators[j].
+
+    A mechanism that fired can still have changed nothing: all its
+    coefficients can be 0, and a row of a table can combine to zero. A
+    mechanism with probability 1 or more fires in every shot and is in
+    every list. A mechanism without any generator entry never changes a
+    shot, the samplers draw nothing for it, and it is in no list.
+
+    The size is one number per shot, two per fired mechanism and one per
+    drawn coefficient. It does not depend on the dimension or on the
+    number of detectors. `DetectorErrorModel.apply_fired` turns the lists
+    back into detector and observable values.
+
+    Attributes:
+        offsets (np.ndarray): int64 array of length shots + 1, starting at 0.
+        mechanism_index (np.ndarray): int64 array, one entry per fired mechanism.
+        coefficient_offsets (np.ndarray): int64 array of length
+            len(mechanism_index) + 1, starting at 0.
+        coefficients (np.ndarray): int64 array of the drawn coefficients
+            and table rows.
+    """
+
+    offsets: np.ndarray
+    mechanism_index: np.ndarray
+    coefficient_offsets: np.ndarray
+    coefficients: np.ndarray
+
+    @property
+    def num_shots(self) -> int:
+        """Number of shots the lists cover."""
+        return len(self.offsets) - 1
+
+
+def _no_fired(shots: int) -> FiredMechanisms:
+    """The fired lists of `shots` shots in which nothing fired."""
+    return FiredMechanisms(np.zeros(shots + 1, dtype=np.int64), np.zeros(0, dtype=np.int64),
+                           np.zeros(1, dtype=np.int64), np.zeros(0, dtype=np.int64))
+
+
+def _fired_rows(fired: FiredMechanisms, lo: int, hi: int) -> FiredMechanisms:
+    """The lists of shots lo .. hi - 1 of `fired`, as copies with offsets that start at 0."""
+    a, b = int(fired.offsets[lo]), int(fired.offsets[hi])
+    ca, cb = int(fired.coefficient_offsets[a]), int(fired.coefficient_offsets[b])
+    return FiredMechanisms(fired.offsets[lo:hi + 1] - a, fired.mechanism_index[a:b].copy(),
+                           fired.coefficient_offsets[a:b + 1] - ca, fired.coefficients[ca:cb].copy())
+
+
+def _join_fired(parts: list) -> FiredMechanisms:
+    """The lists of several batches of shots, one batch after the other."""
+    if len(parts) == 1:
+        return parts[0]
+    if not parts:
+        return _no_fired(0)
+    n_fired = np.cumsum([0] + [len(f.mechanism_index) for f in parts])
+    n_coef = np.cumsum([0] + [len(f.coefficients) for f in parts])
+    offsets = np.concatenate([parts[0].offsets[:1]] + [f.offsets[1:] + n for f, n in zip(parts, n_fired)])
+    coefficient_offsets = np.concatenate(
+        [parts[0].coefficient_offsets[:1]] + [f.coefficient_offsets[1:] + n for f, n in zip(parts, n_coef)])
+    return FiredMechanisms(offsets, np.concatenate([f.mechanism_index for f in parts]), coefficient_offsets,
+                           np.concatenate([f.coefficients for f in parts]))
+
+
+def _fired_from_counts(counts, mechanism_index, coefficients, num_coefficients) -> FiredMechanisms:
+    """
+    Fired lists from the number of fired mechanisms of each shot and the flat arrays behind them.
+
+    num_coefficients[m] is how many numbers mechanism m draws (its rank,
+    or 1 for a table mechanism), which gives the coefficient offsets.
+    """
+    offsets = np.zeros(len(counts) + 1, dtype=np.int64)
+    np.cumsum(counts, out=offsets[1:])
+    coefficient_offsets = np.zeros(len(mechanism_index) + 1, dtype=np.int64)
+    np.cumsum(num_coefficients[mechanism_index], out=coefficient_offsets[1:])
+    return FiredMechanisms(offsets, mechanism_index, coefficient_offsets, coefficients)
+
+
 class CompiledDemSampler:
     """
     Draws batches of detector and observable values from a `DetectorErrorModel`.
@@ -1906,10 +2083,19 @@ class CompiledDemSampler:
         self._stream = _BlockStream(seed, ahead=64)
         from .fault_count import _FaultCountDraws
         self._fault_count = _FaultCountDraws(dem.dimension, dem.num_detectors, dem.num_observables,
-                                             flat[0] if flat else None, seed, self._dtype)
+                                             flat[0] if flat else None, seed, self._dtype,
+                                             flat[1][2] if flat else None)
+        # What the fired lists need: the mechanism of every packed block and how many numbers it draws.
+        self._fired_arrays = flat[1] if flat else None
+        # What `apply_fired` reads on its first call, which builds `_replay` from them and the packed model.
+        self._dimension = dem.dimension
+        self._loose = flat[2] if flat else None
+        self._replay = None
         self._next_block = 0
         # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned).
         self._rest = None
+        # (block, its fired lists) for the block of `_rest`, when a call with return_fired drew or needed it.
+        self._rest_fired = None
         self._lock = threading.Lock()
 
     def __reduce_ex__(self, protocol):
@@ -1932,18 +2118,37 @@ class CompiledDemSampler:
         """Dtype of the arrays `sample` returns."""
         return self._dtype
 
-    def sample(self, shots: int):
+    def sample(self, shots: int, return_fired: bool = False):
         """
         Draws the next `shots` samples of the stream.
 
+        With `return_fired` the call also returns, for each shot, the
+        mechanisms that fired and what each drew, as a `FiredMechanisms`.
+        The rows are the same with and without it, and calls of both
+        kinds continue one stream, so the lists of several calls, put
+        together, are the lists of one call for all the shots.
+        `DetectorErrorModel.apply_fired` computes the rows back from the
+        lists.
+
+        The lists cost one index per fired mechanism and one number per
+        drawn coefficient, in time and in memory, plus a sort of each
+        shot's k fired mechanisms by index (k log k), whatever the
+        dimension and the number of detectors. A call without
+        `return_fired` pays nothing for them. When a call without it
+        ended inside a block of 256 shots and the next call asks for the
+        lists, that one block is drawn a second time to get them.
+
         Args:
             shots (int): Number of samples, a Python or NumPy integer.
+            return_fired (bool): Whether to return the fired mechanisms as
+                well. Defaults to False.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
                 (shots, num_observables), as residues mod d of the
-                sampler's dtype.
+                sampler's dtype. With `return_fired`, a third item: the
+                `FiredMechanisms` of the shots, with int64 arrays.
 
         Raises:
             TypeError: If shots is not an integer.
@@ -1952,6 +2157,8 @@ class CompiledDemSampler:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
+        if return_fired:
+            return self._sample_fired(shots)
         det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
         obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
         if self._arrays is None or shots == 0:
@@ -1981,6 +2188,55 @@ class CompiledDemSampler:
             self._next_block, self._rest = block, rest
         return det, obs
 
+    def _sample_fired(self, shots: int) -> tuple:
+        """
+        `sample` with the fired lists: (det, obs, fired) for the next `shots` samples of the stream.
+
+        The steps are those of `sample`. The rows kept from the last block
+        need their lists too. They are kept with the block they belong
+        to, so lists left by an earlier call are used only while that
+        block is still the one in `_rest`. Otherwise the block is drawn
+        again from its state, which gives the same rows and their lists.
+        """
+        det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
+        obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+        if self._arrays is None or shots == 0:
+            return det, obs, _no_fired(shots)
+        arrays, fired_arrays = self._arrays, self._fired_arrays
+        parts = []
+        with self._lock:
+            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
+            done = 0
+            if rest is not None:
+                rest_det, rest_obs, used = rest
+                if rest_fired is None or rest_fired[0] != block - 1:
+                    again_det, again_obs = np.zeros_like(rest_det), np.zeros_like(rest_obs)
+                    rest_fired = (block - 1, _draw_blocks_fired(arrays, fired_arrays, self._stream, block - 1,
+                                                                again_det, again_obs)[1])
+                done = min(shots, _SAMPLE_CHUNK - used)
+                det[:done] = rest_det[used:used + done]
+                obs[:done] = rest_obs[used:used + done]
+                parts.append(_fired_rows(rest_fired[1], used, used + done))
+                rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
+            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+            if whole:
+                block, fired = _draw_blocks_fired(arrays, fired_arrays, self._stream, block, det[done:done + whole],
+                                                  obs[done:done + whole])
+                parts.append(fired)
+                done += whole
+            if done < shots:
+                rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+                block, fired = _draw_blocks_fired(arrays, fired_arrays, self._stream, block, rest_det, rest_obs)
+                rest_fired = (block - 1, fired)
+                det[done:] = rest_det[:shots - done]
+                obs[done:] = rest_obs[:shots - done]
+                parts.append(_fired_rows(fired, 0, shots - done))
+                rest = (rest_det, rest_obs, shots - done)
+            # As in `sample`, the stream moves on only after everything above went through.
+            self._next_block, self._rest, self._rest_fired = block, rest, rest_fired if rest is not None else None
+        return det, obs, _join_fired(parts)
+
     def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
         """
         The exact distribution of the number K of mechanisms that fire in a shot, on a window of counts.
@@ -2009,7 +2265,7 @@ class CompiledDemSampler:
         """
         return self._fault_count.distribution(window, kmin, kmax)
 
-    def sample_with_fault_count(self, k: int, shots: int):
+    def sample_with_fault_count(self, k: int, shots: int, return_fired: bool = False):
         """
         Draws shots in which exactly k mechanisms fire, from the exact law of a shot given K = k.
 
@@ -2067,23 +2323,300 @@ class CompiledDemSampler:
         of threads, and a call for fewer shots returns the first rows of
         a call for more. A call that raises leaves the stream where it was.
 
+        With `return_fired` the call also returns the mechanisms that
+        fired in each shot and what each drew, as a `FiredMechanisms`:
+        the k counted mechanisms and the always-on ones, in increasing
+        order, with the coefficient of every generator of a subgroup
+        mechanism and the row of a table mechanism. The rows and the
+        stream are the same with and without it, and
+        `DetectorErrorModel.apply_fired` computes the rows back from the
+        lists. The lists take one index per fired mechanism and one
+        number per drawn coefficient.
+
         Args:
             k (int): Number of counted mechanisms that fire in each shot.
             shots (int): Number of samples.
+            return_fired (bool): Whether to return the fired mechanisms as
+                well. Defaults to False.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
                 (shots, num_observables), as residues mod d in the
                 sampler's dtype (the `dtype` of `compile_sampler`, int64
-                by default). Every dtype gives the same residues.
+                by default). Every dtype gives the same residues. With
+                `return_fired`, a third item: the `FiredMechanisms` of
+                the shots, with int64 arrays.
 
         Raises:
             TypeError: If k or shots is not an integer.
             ValueError: If shots is negative, or k is negative or above
                 the number of counted mechanisms.
         """
-        return self._fault_count.draw(self._arrays, k, shots)
+        return self._fault_count.draw(self._arrays, k, shots, return_fired=bool(return_fired))
+
+    def apply_fired(self, fired, dtype=None):
+        """
+        Computes the detector and observable values of shots from the mechanisms that fired in them.
+
+        This is `DetectorErrorModel.apply_fired` for the model as it was
+        when the sampler was compiled, with the same result and the same
+        checks, made for repeated calls on a few shots each (a decoder
+        that is told the true errors, or a look at the shots that
+        failed). The first call reads the sampler's packed model once and
+        keeps a copy of its generator entries in the layout of the replay,
+        about 16 bytes per entry. Before that, a sampler keeps for the
+        replay only the indices of the mechanisms it has no packed block
+        for (probability 0 or less, or no generator entry), usually none.
+        Later calls cost only the generator entries of the
+        listed mechanisms, plus one row of num_detectors + num_observables
+        values per shot for the result. Nothing depends on the dimension.
+
+        A sampler keeps only the mechanisms it can fire, so a mechanism
+        with probability 0 or less that has a generator entry cannot be
+        replayed here. `DetectorErrorModel.apply_fired` replays any
+        mechanism of the model.
+
+        Args:
+            fired (FiredMechanisms): The lists, or any sequence (offsets,
+                mechanism_index, coefficient_offsets, coefficients) of
+                one-dimensional integer arrays in that layout.
+            dtype (optional): Integer dtype of the result, or "auto", as
+                for `DetectorErrorModel.sample`. Defaults to the sampler's
+                dtype, so the result matches the rows `sample` returned.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray]: Detector values with shape
+                (shots, num_detectors) and observable values with shape
+                (shots, num_observables), as residues mod d, with shots =
+                len(offsets) - 1.
+
+        Raises:
+            ValueError: As `DetectorErrorModel.apply_fired`, or if a
+                listed mechanism has probability 0 or less and a
+                generator entry.
+        """
+        dtype = self._dtype if dtype is None else _sample_dtype(dtype, self._dimension)
+        n_mech = 0 if self._arrays is None else len(self._fired_arrays[2])
+
+        def load():
+            replay = self._replay
+            if replay is None:
+                replay = self._replay = _sampler_replay_arrays(self._arrays, self._fired_arrays, self._loose)
+            return replay
+
+        # d is read only once a mechanism is listed, and then the packed model holds it as a checked int.
+        d = 0 if self._arrays is None else self._arrays[1][7]
+        return _apply_fired(fired, dtype, d, self._num_detectors, self._num_observables, n_mech, load)
+
+
+def _replay_arrays(n_gens, sizes, ent_tgt, ent_val, mech_table, tab_info, tab_coef, kept) -> tuple:
+    """
+    Packs a model for `_apply_fired` from the arrays of `DetectorErrorModel._flatten` and `_table_arrays`.
+
+    mech_table is None for a model without a table mechanism. kept is None,
+    or a bool array that is False for the mechanisms whose entries are not
+    known (a sampler's mechanisms that never fire).
+
+    Returns:
+        tuple: (width, gen_ptr, ent_ptr, ent_tgt, ent_val, mech_table,
+            tab_info, tab_coef, kept). width[m] is how many numbers
+            mechanism m lists when it fires, gen_ptr and ent_ptr are the
+            cumulative counts of generators and entries, and mech_table is
+            an int64 array (-1 for a subgroup mechanism).
+    """
+    n_mech = len(n_gens)
+    gen_ptr = np.zeros(n_mech + 1, dtype=np.int64)
+    np.cumsum(n_gens, out=gen_ptr[1:])
+    ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
+    np.cumsum(sizes, out=ent_ptr[1:])
+    if mech_table is None:
+        mech_table = np.full(n_mech, -1, dtype=np.int64)
+        width = np.asarray(n_gens, dtype=np.int64)
+    else:
+        width = np.where(mech_table >= 0, 1, n_gens).astype(np.int64)
+    return width, gen_ptr, ent_ptr, ent_tgt, ent_val, mech_table, tab_info, tab_coef, kept
+
+
+def _sampler_replay_arrays(arrays: tuple, fired_arrays: tuple, loose: tuple) -> tuple:
+    """
+    Packs a compiled sampler's model for `_apply_fired`, reading it back from the sampler's `pack`.
+
+    `arrays` is what `_sampler_arrays` returns, and `fired_arrays` and
+    `loose` are the (info_mech, always_mech, num_coefficients) and (never,
+    loose_mech, loose_table) it appends to `flat`. The block of a packed
+    mechanism gives its table (a first word -(t + 1)), the number of
+    entries of each generator and the entries, in the layout of
+    `_sample_plan`. A value of odd d is turned back from Montgomery form
+    with 2**-32 mod d. A subgroup mechanism has num_coefficients
+    generators and a table mechanism one per coordinate of its table. A
+    mechanism without a block has no entry here, and the mechanisms in
+    `never` are marked as not kept. The cost is linear in the mechanisms,
+    generators and entries, and does not depend on d.
+
+    Returns:
+        tuple: As `_replay_arrays`.
+    """
+    _, (_, _, _, info, _, always_off, pack, d, _, _, tab_info, _, _, tab_coef) = arrays
+    info_mech, always_mech, num_coefficients = fired_arrays
+    never, loose_mech, loose_table = loose
+    n_mech = len(num_coefficients)
+    order = np.concatenate((info_mech, always_mech)).astype(np.int64)
+    block_start = np.concatenate((info[:, 0], always_off)).astype(np.int64)
+    mech_table = np.full(n_mech, -1, dtype=np.int64)
+    head = pack[block_start].astype(np.int64)
+    tabled = head < 0
+    mech_table[order[tabled]] = -head[tabled] - 1
+    mech_table[loose_mech] = loose_table
+    n_gens = np.array(num_coefficients, dtype=np.int64)
+    is_table = mech_table >= 0
+    n_gens[is_table] = tab_info[mech_table[is_table], 3]
+    gen_ptr = np.zeros(n_mech + 1, dtype=np.int64)
+    np.cumsum(n_gens, out=gen_ptr[1:])
+    sizes = np.zeros(int(gen_ptr[-1]), dtype=np.int64)
+    _pack_sizes(pack, block_start, np.ascontiguousarray(gen_ptr[order]), np.ascontiguousarray(n_gens[order]), sizes)
+    ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
+    np.cumsum(sizes, out=ent_ptr[1:])
+    gens = _segments(gen_ptr[order], n_gens[order])
+    gen_mech = np.repeat(order, n_gens[order])
+    gen_off = np.repeat(block_start, n_gens[order])
+    gen_pos = gen_off + 1 + (gens - gen_ptr[gen_mech]) + 2 * (ent_ptr[gens] - ent_ptr[gen_ptr[gen_mech]])
+    ents = _segments(ent_ptr[gens], sizes[gens])
+    ent_pos = np.repeat(gen_pos + 1 - 2 * ent_ptr[gens], sizes[gens]) + 2 * ents
+    # The blocks are in bin order, so the entries go back to their places in mechanism order.
+    ent_tgt = np.zeros(len(ents), dtype=np.int64)
+    ent_val = np.zeros(len(ents), dtype=np.int64)
+    ent_tgt[ents] = pack[ent_pos]
+    values = pack[ent_pos + 1].astype(np.int64)
+    if d % 2 == 1:
+        # v * 2**32 mod d back to v. Both factors are below 2**31, so the product fits an int64.
+        values = values * np.int64(pow(1 << 32, -1, d)) % d
+    ent_val[ents] = values
+    kept = None
+    if len(never):
+        kept = np.ones(n_mech, dtype=bool)
+        kept[never] = False
+    return _replay_arrays(n_gens, sizes, ent_tgt, ent_val, mech_table if is_table.any() else None, tab_info,
+                          tab_coef, kept)
+
+
+@_kernel(nogil=True)
+def _pack_sizes(pack, block_start, first_gen, n_gens, sizes):
+    """
+    Reads the number of entries of every generator of the packed mechanisms from the blocks of `pack`.
+
+    Block k starts at block_start[k] and holds n_gens[k] generators, whose
+    counts go to sizes[first_gen[k]] onwards. Each generator is its count
+    followed by that many (target, value) pairs (`_sample_plan`).
+    """
+    for k in range(block_start.shape[0]):
+        pos = block_start[k] + 1
+        g = first_gen[k]
+        for j in range(n_gens[k]):
+            n = np.int64(pack[pos])
+            sizes[g + j] = n
+            pos += 1 + 2 * n
+
+
+def _fired_lists(fired) -> tuple:
+    """
+    Checks the layout of the lists of a `FiredMechanisms`, for `_apply_fired`, and returns them as int64 arrays.
+
+    An array with no entries is read as an empty int64 array, whatever its
+    dtype, so empty Python lists are accepted.
+
+    Raises:
+        ValueError: As `DetectorErrorModel.apply_fired`, for the layout.
+    """
+    try:
+        offsets, mechanism_index, coefficient_offsets, coefficients = fired
+    except (TypeError, ValueError):
+        raise ValueError("fired must be a FiredMechanisms or four arrays (offsets, mechanism_index, "
+                         "coefficient_offsets, coefficients)") from None
+    arrays = []
+    for name, values in (("offsets", offsets), ("mechanism_index", mechanism_index),
+                         ("coefficient_offsets", coefficient_offsets), ("coefficients", coefficients)):
+        values = np.asarray(values)
+        if values.ndim == 1 and values.size == 0:
+            values = np.zeros(0, dtype=np.int64)
+        if values.ndim != 1 or values.dtype.kind not in "iu":
+            raise ValueError(f"{name} must be a one-dimensional integer array, not an array of dtype "
+                             f"{values.dtype} and shape {values.shape}")
+        if values.dtype == np.uint64 and len(values) and int(values.max()) > np.iinfo(np.int64).max:
+            raise ValueError(f"{name} has an entry above 2**63 - 1")
+        arrays.append(np.ascontiguousarray(values, dtype=np.int64))
+    offsets, mechanism_index, coefficient_offsets, coefficients = arrays
+    for name, ptr, what, size in (("offsets", offsets, "mechanism_index", len(mechanism_index)),
+                                  ("coefficient_offsets", coefficient_offsets, "coefficients",
+                                   len(coefficients))):
+        if not len(ptr) or ptr[0] != 0 or ptr[-1] != size or (np.diff(ptr) < 0).any():
+            raise ValueError(f"{name} must start at 0, never decrease and end at the length of {what}, "
+                             f"which is {size}")
+    if len(coefficient_offsets) != len(mechanism_index) + 1:
+        raise ValueError(f"coefficient_offsets needs one entry per fired mechanism and one more, "
+                         f"{len(mechanism_index) + 1} in all, not {len(coefficient_offsets)}")
+    return offsets, mechanism_index, coefficient_offsets, coefficients
+
+
+def _apply_fired(fired, dtype, d: int, num_detectors: int, num_observables: int, n_mech: int, load) -> tuple:
+    """
+    Checks the lists of a `FiredMechanisms` against a model and replays them with `_replay_fired`.
+
+    Shared by `DetectorErrorModel.apply_fired` and
+    `CompiledDemSampler.apply_fired`. load() returns the model as
+    `_replay_arrays` packs it, and is called only when a mechanism is
+    listed. The cost past load() is linear in the length of the lists, the
+    generator entries of the listed mechanisms and the rows of the result.
+
+    Raises:
+        ValueError: As `DetectorErrorModel.apply_fired` and
+            `CompiledDemSampler.apply_fired`.
+    """
+    offsets, mechanism_index, coefficient_offsets, coefficients = _fired_lists(fired)
+    shots = len(offsets) - 1
+    det = np.zeros((shots, num_detectors), dtype=dtype)
+    obs = np.zeros((shots, num_observables), dtype=dtype)
+    bad = np.flatnonzero((mechanism_index < 0) | (mechanism_index >= n_mech))
+    if len(bad):
+        raise ValueError(f"fired mechanism {int(bad[0])} has index {int(mechanism_index[bad[0]])}, and the "
+                         f"model has mechanisms 0 .. {n_mech - 1}")
+    if not len(mechanism_index):
+        return det, obs
+    width, gen_ptr, ent_ptr, ent_tgt, ent_val, mech_table, tab_info, tab_coef, kept = load()
+    table_of = mech_table[mechanism_index]
+    width = width[mechanism_index]
+    given = np.diff(coefficient_offsets)
+    bad = np.flatnonzero(given != width)
+    if len(bad):
+        e = int(bad[0])
+        index = int(mechanism_index[e])
+        needs = ("1 number, the row of its table" if table_of[e] >= 0
+                 else f"{int(width[e])} coefficients, one per generator")
+        raise ValueError(f"fired mechanism {e} is mechanism {index}, which needs {needs}, and "
+                         f"coefficient_offsets gives it {int(given[e])}")
+    if kept is not None:
+        bad = np.flatnonzero(~kept[mechanism_index])
+        if len(bad):
+            e = int(bad[0])
+            raise ValueError(f"fired mechanism {e} is mechanism {int(mechanism_index[e])}, which has a generator "
+                             "entry and probability 0 or less, so the sampler never fires it and keeps none of "
+                             "its entries; DetectorErrorModel.apply_fired replays any mechanism of the model")
+    limit = np.repeat(np.where(table_of >= 0, tab_info[np.maximum(table_of, 0), 1] if len(tab_info) else 0, d),
+                      width)
+    bad = np.flatnonzero((coefficients < 0) | (coefficients >= limit))
+    if len(bad):
+        c = int(bad[0])
+        e = int(np.searchsorted(coefficient_offsets, c, side="right")) - 1
+        index = int(mechanism_index[e])
+        if table_of[e] >= 0:
+            raise ValueError(f"fired mechanism {e} is table mechanism {index} with row "
+                             f"{int(coefficients[c])}, and its table has rows 0 .. "
+                             f"{int(tab_info[table_of[e], 1]) - 1}")
+        raise ValueError(f"fired mechanism {e} (mechanism {index}) has coefficient {int(coefficients[c])}, "
+                         f"outside 0 .. {d - 1}")
+    _replay_fired(det, obs, d, offsets, mechanism_index, coefficient_offsets, coefficients, gen_ptr, ent_ptr,
+                  ent_tgt, ent_val, mech_table, tab_info, tab_coef)
+    return det, obs
 
 
 # The dtypes dtype="auto" picks from, narrowest first. uint32 holds every residue the sampler draws (d < 2**31).
@@ -2158,8 +2691,18 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
 
     Returns (cost, args): the estimated work per shot, and the arguments of
     `_sample_chunks` after `states`, which are the same for every block.
-    A list given as `flat` gets (mech_prob, n_gens, sizes) of
-    `DetectorErrorModel._flatten` appended, for fault-count sampling.
+    A list given as `flat` gets three items appended: (mech_prob, n_gens,
+    sizes) of `DetectorErrorModel._flatten`, for fault-count sampling,
+    (info_mech, always_mech, num_coefficients) for the fired lists, and
+    (never, loose_mech, loose_table) for `CompiledDemSampler.apply_fired`.
+    never holds the mechanisms with a generator entry that have no block
+    in `pack` (probability 0 or less), and loose_table[i] is the table of
+    table mechanism loose_mech[i], which has no block either. Both are
+    usually empty, and the replay reads everything else from `pack`.
+    info_mech[k] and always_mech[i] are the indices into `dem.mechanisms`
+    of the k-th binned and the i-th always-on mechanism of `_sample_plan`,
+    and num_coefficients[m] is how many numbers mechanism m draws when it
+    fires: its rank, or 1 (the row) for a table mechanism.
 
     Raises:
         ValueError: As `DetectorErrorModel.sample`.
@@ -2176,9 +2719,24 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     # int32 pack entries halve the sampler's memory traffic; they hold targets below n_targets and
     # residues below d.
     pack_dtype = np.int32 if n_targets <= np.iinfo(np.int32).max else np.int64
-    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost = _sample_plan(
+    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order = _sample_plan(
         mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype,
         None if tables is None else tables[0])
+    if flat is not None:
+        num_coefficients = n_gens if tables is None else np.where(tables[0] >= 0, 1, n_gens)
+        flat.append((np.ascontiguousarray(order[:len(info)]), np.ascontiguousarray(order[len(info):]),
+                     np.ascontiguousarray(num_coefficients, dtype=np.int64)))
+        # The mechanisms without a block in `pack`: those that have an entry, and the tables of the others.
+        packed = np.zeros(len(n_gens), dtype=bool)
+        packed[order] = True
+        loose = np.flatnonzero(~packed)
+        gen_ptr = np.zeros(len(n_gens) + 1, dtype=np.int64)
+        np.cumsum(n_gens, out=gen_ptr[1:])
+        ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
+        np.cumsum(sizes, out=ent_ptr[1:])
+        never = loose[ent_ptr[gen_ptr[loose + 1]] > ent_ptr[gen_ptr[loose]]]
+        loose_table = loose[tables[0][loose] >= 0] if tables is not None else np.zeros(0, dtype=np.int64)
+        flat.append((never, loose_table, tables[0][loose_table] if tables is not None else loose_table))
     # Every block draws one skip per bin, and each shot scans a bitmap of the bins.
     cost += len(bin_pmax) / _SAMPLE_CHUNK
     # -d^-1 mod 2**32 for Montgomery multiplication (odd d); 0 selects plain % for even d.
@@ -2216,6 +2774,43 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs) -> i
 
     _run_tasks(task, n_tasks, n_threads)
     return first + n_chunks
+
+
+def _draw_blocks_fired(arrays: tuple, fired_arrays: tuple, stream: _BlockStream, first: int, det, obs) -> tuple:
+    """
+    `_draw_blocks` that also lists the mechanisms that fired.
+
+    `fired_arrays` is (info_mech, always_mech, num_coefficients) of
+    `_sampler_arrays`. The rows are the rows of `_draw_blocks` for the same
+    arguments: `_sample_chunks_fired` draws the same stream as
+    `_sample_chunks`. Each task returns the lists of its own blocks, sorted
+    by mechanism index within a shot, and the tasks' lists are joined in
+    block order, so the result does not depend on the number of threads.
+
+    Returns:
+        tuple[int, FiredMechanisms]: The block after the last one used, and
+            the fired lists of the rows of det.
+    """
+    cost, args = arrays
+    info_mech, always_mech, num_coefficients = fired_arrays
+    shots = det.shape[0]
+    n_chunks = -(-shots // _SAMPLE_CHUNK)
+    states = stream.states(first, n_chunks)
+    n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+    n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
+    bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
+    parts = [None] * n_tasks
+
+    def task(i):
+        counts, mechanism_index, coefficients = _sample_chunks_fired(
+            bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, *args, info_mech, always_mech)
+        _fired_in_index_order(counts, mechanism_index, coefficients, num_coefficients)
+        parts[i] = (counts, mechanism_index, coefficients)
+
+    _run_tasks(task, n_tasks, n_threads)
+    if n_tasks > 1:
+        parts = [tuple(np.concatenate(column) for column in zip(*parts))]
+    return first + n_chunks, _fired_from_counts(*parts[0], num_coefficients)
 
 
 # ---------------------------------------------------------------------------
@@ -4608,8 +5203,10 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     out of numba saves its compile time on first use.
 
     Returns:
-        tuple: (pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost),
-            cost estimating the work per shot of the firings.
+        tuple: (pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order),
+            cost estimating the work per shot of the firings, and order
+            the index into `dem.mechanisms` of every block: the rows of
+            info first, then the entries of always_off.
 
     Raises:
         ValueError: If a probability is NaN.
@@ -4662,7 +5259,8 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     bin_ptr = np.append(starts, n_live).astype(np.int64)
     bin_pmax = np.maximum.reduceat(mech_prob[live], starts) if n_live else np.zeros(0, dtype=np.float64)
     bin_log_keep = np.array([math.log1p(-p) for p in bin_pmax.tolist()], dtype=np.float64)
-    return pack, info, always_off, bin_ptr, np.ascontiguousarray(bin_pmax, dtype=np.float64), bin_log_keep, cost
+    return (pack, info, always_off, bin_ptr, np.ascontiguousarray(bin_pmax, dtype=np.float64), bin_log_keep, cost,
+            order)
 
 
 @_kernel(nogil=True)
@@ -4868,6 +5466,299 @@ def _sample_chunks(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_l
                             y = np.int64(obs[shot, t - nd]) + inc
                             obs[shot, t - nd] = y - d if y >= d else y
                         kk += 2
+
+
+@_kernel(nogil=True)
+def _sample_chunks_fired(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep, info, info_p,
+                         always_off, pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, info_mech,
+                         always_mech):
+    """
+    `_sample_chunks` that also records the mechanisms that fire and what they draw.
+
+    The code is `_sample_chunks` line for line, with the recording added,
+    so both read the same random numbers in the same order and write the
+    same rows. It is a kernel of its own so that the recording costs
+    `_sample_chunks` nothing. A change to one of the two must be made in
+    the other. info_mech[k] and always_mech[i] are the indices into
+    `dem.mechanisms` of the k-th binned and the i-th always-on mechanism.
+
+    A firing appends the mechanism's index to one buffer and, to another,
+    the coefficient a_j of every generator (zeros included), or the row
+    drawn for a table mechanism. The buffers double when they are full, so
+    the memory follows what fired. Within a shot the mechanisms come in
+    firing order (always-on first, then bin by bin), not in index order.
+    `_fired_in_index_order` sorts them.
+
+    Returns:
+        tuple: (counts, mechanism_index, coefficients), int64 arrays:
+            the number of fired mechanisms of each row from block c_lo on,
+            their indices, and their coefficients, shot after shot.
+    """
+    shots = det.shape[0]
+    nd = det.shape[1]
+    n_bins = bin_pmax.shape[0]
+    n_always = always_off.shape[0]
+    d_u = np.uint64(d)
+    low32 = np.uint64(0xFFFFFFFF)
+    nxt = np.empty(n_bins, dtype=np.int64)
+    n_words = (n_bins + 63) // 64
+    active = np.zeros(chunk * n_words, dtype=np.uint64)
+    one = np.uint64(1)
+    row0 = c_lo * chunk
+    counts = np.zeros(max(min(shots, c_hi * chunk) - row0, 0), dtype=np.int64)
+    fm = np.empty(1024, dtype=np.int64)
+    fc = np.empty(1024, dtype=np.int64)
+    nf = 0
+    nc = 0
+    mi = np.int64(0)
+    for c in range(c_lo, c_hi):
+        s0 = states[c, 0]
+        s1 = states[c, 1]
+        s2 = states[c, 2]
+        s3 = states[c, 3]
+        lo = c * chunk
+        n_shots = min(chunk, shots - lo)
+        for b in range(n_bins):
+            total = (bin_ptr[b + 1] - bin_ptr[b]) * n_shots
+            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+            skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+            # For tiny pi the skip can exceed int64; anything past the end just means "done".
+            nxt[b] = np.int64(skip) if skip < total else total
+            if nxt[b] < total:
+                i = (nxt[b] // (bin_ptr[b + 1] - bin_ptr[b])) * n_words + (b >> 6)
+                active[i] |= one << np.uint64(b & 63)
+        for s in range(n_shots):
+            shot = lo + s
+            row = s * n_words
+            word = -1         # the bins of this shot still to visit: the bits of `bits`, then words word + 1 ..
+            bits = np.uint64(0)
+            ia = 0            # next always-on mechanism
+            in_bin = False    # inside bin b: first mechanism, size, coins in the block, end of this shot's coins,
+            b = 0             # largest probability, next candidate
+            first = 0
+            n_b = 0
+            total = 0
+            end = 0
+            pmax = 0.0
+            pos = 0
+            pending = False   # a candidate was handled and the skip past it is not drawn yet
+            nf0 = nf
+            while True:
+                # The block of the next mechanism that fires, or -1 when the shot is done.
+                off = -1
+                if ia < n_always:
+                    off = always_off[ia]
+                    mi = always_mech[ia]
+                    ia += 1
+                else:
+                    while True:
+                        if pending:
+                            pending = False
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+                            if skip >= total - 1 - pos:
+                                pos = total
+                            else:
+                                pos += 1 + np.int64(skip)
+                        if in_bin and pos < end:
+                            k = first + pos - (end - n_b)
+                            pending = True
+                            pm = info_p[k, 1]
+                            if pm < pmax:
+                                r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                                if not _open_unit(r) * pmax < pm:
+                                    continue
+                            off = info[k, 0]
+                            mi = info_mech[k]
+                            break
+                        if in_bin:
+                            in_bin = False
+                            nxt[b] = pos
+                            if pos < total:
+                                # pos >= end: the next candidate is in a later shot of the block.
+                                i = (pos // n_b) * n_words + (b >> 6)
+                                active[i] |= one << np.uint64(b & 63)
+                        while bits == 0 and word + 1 < n_words:
+                            word += 1
+                            bits = active[row + word]
+                            active[row + word] = 0
+                        if bits == 0:
+                            break
+                        low = bits & (~bits + one)
+                        bits ^= low
+                        b = word * 64 + _LOW_BIT[np.int64((low * np.uint64(0x07EDD5E59A4E28C2)) >> np.uint64(58))]
+                        in_bin = True
+                        first = bin_ptr[b]
+                        n_b = bin_ptr[b + 1] - first
+                        total = n_b * n_shots
+                        end = (s + 1) * n_b
+                        pmax = bin_pmax[b]
+                        pos = nxt[b]
+                    if off < 0:
+                        break
+                if nf == fm.shape[0]:
+                    grown = np.empty(2 * nf, dtype=np.int64)
+                    grown[:nf] = fm
+                    fm = grown
+                fm[nf] = mi
+                nf += 1
+                # Fire the mechanism at `off`.
+                n_gen = np.int64(pack[off])
+                kk = off + 1
+                coef = -1     # the next coefficient of the row of a table mechanism, -1 for a subgroup mechanism
+                if n_gen < 0:
+                    tb = -n_gen - 1
+                    alt = np.int64(0)
+                    n_rows = tab_info[tb, 1]
+                    if n_rows > 1:
+                        while True:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            prod = (r >> np.uint64(32)) * np.uint64(n_rows)
+                            if (prod & low32) >= np.uint64(tab_info[tb, 4]):
+                                break
+                        alt = np.int64(prod >> np.uint64(32))
+                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                        if r >= tab_keep[tab_info[tb, 0] + alt]:
+                            alt = tab_alias[tab_info[tb, 0] + alt]
+                    n_gen = tab_info[tb, 3]
+                    coef = tab_info[tb, 2] + alt * n_gen
+                if nc + n_gen + 1 > fc.shape[0]:
+                    grown = np.empty(2 * (nc + n_gen + 1), dtype=np.int64)
+                    grown[:nc] = fc[:nc]
+                    fc = grown
+                if coef >= 0:
+                    fc[nc] = alt
+                    nc += 1
+                for _ in range(n_gen):
+                    n_ent = np.int64(pack[kk])
+                    kk += 1
+                    if coef < 0:
+                        while True:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            prod = (r >> np.uint64(32)) * d_u
+                            if (prod & low32) >= thresh:
+                                break
+                        a = prod >> np.uint64(32)
+                        fc[nc] = np.int64(a)
+                        nc += 1
+                    else:
+                        a = tab_coef[coef]
+                        coef += 1
+                    if a == 0:
+                        kk += 2 * n_ent
+                        continue
+                    for _ in range(n_ent):
+                        t = np.int64(pack[kk])
+                        if nprime != 0:
+                            prod = a * np.uint64(pack[kk + 1])
+                            q = ((prod & low32) * nprime) & low32
+                            x = (prod + q * d_u) >> np.uint64(32)
+                            inc = np.int64(x - d_u if x >= d_u else x)
+                        else:
+                            inc = (np.int64(a) * np.int64(pack[kk + 1])) % d
+                        if t < nd:
+                            y = np.int64(det[shot, t]) + inc
+                            det[shot, t] = y - d if y >= d else y
+                        else:
+                            y = np.int64(obs[shot, t - nd]) + inc
+                            obs[shot, t - nd] = y - d if y >= d else y
+                        kk += 2
+            counts[shot - row0] = nf - nf0
+    return counts, fm[:nf].copy(), fc[:nc].copy()
+
+
+@_kernel(nogil=True)
+def _fired_in_index_order(counts, mechanism_index, coefficients, num_coefficients):
+    """
+    Sorts the fired mechanisms of every shot by index, in place, and moves their coefficients with them.
+
+    counts[s] mechanisms of shot s follow those of shot s - 1 in
+    mechanism_index, and mechanism m owns num_coefficients[m] numbers of
+    `coefficients`, in the same order. A shot whose list is already
+    increasing is left alone. Any other is sorted: k log k steps for a
+    shot of k mechanisms, plus one move per coefficient. The scratch
+    arrays are as large as the largest shot.
+    """
+    most = 0
+    widest = 0
+    e = 0
+    for s in range(counts.shape[0]):
+        width = 0
+        for i in range(e, e + counts[s]):
+            width += num_coefficients[mechanism_index[i]]
+        most = max(most, counts[s])
+        widest = max(widest, width)
+        e += counts[s]
+    mech = np.empty(most, dtype=np.int64)
+    start = np.empty(most, dtype=np.int64)
+    coef = np.empty(widest, dtype=np.int64)
+    e = 0
+    c = 0
+    for s in range(counts.shape[0]):
+        n = counts[s]
+        width = 0
+        in_order = True
+        for i in range(n):
+            m = mechanism_index[e + i]
+            mech[i] = m
+            start[i] = width
+            width += num_coefficients[m]
+            if i > 0 and m < mech[i - 1]:
+                in_order = False
+        if not in_order:
+            coef[:width] = coefficients[c:c + width]
+            by_index = np.argsort(mech[:n], kind="mergesort")
+            w = c
+            for i in range(n):
+                j = by_index[i]
+                m = mech[j]
+                mechanism_index[e + i] = m
+                for t in range(start[j], start[j] + num_coefficients[m]):
+                    coefficients[w] = coef[t]
+                    w += 1
+        e += n
+        c += width
+
+
+@_kernel(nogil=True)
+def _replay_fired(det, obs, d, offsets, mechanism_index, coefficient_offsets, coefficients, gen_ptr, ent_ptr, ent_tgt,
+                  ent_val, mech_table, tab_info, tab_coef):
+    """
+    Adds the listed mechanisms of every shot to the zero rows of det and obs, for `DetectorErrorModel.apply_fired`.
+
+    The lists are those of a `FiredMechanisms`, already checked. Mechanism
+    m has generators gen_ptr[m] .. gen_ptr[m + 1] - 1, and generator g has
+    the entries ent_ptr[g] .. ent_ptr[g + 1] - 1 of ent_tgt and ent_val
+    (residues mod d), as `DetectorErrorModel._flatten` lays them out. A
+    subgroup mechanism (mech_table[m] < 0) multiplies generator j by its
+    j-th listed coefficient. A table mechanism multiplies it by entry j of
+    the listed row of its table in tab_coef (`_table_arrays`). A product
+    of two residues below 2**31 fits an int64, so the arithmetic is plain
+    % d. This shares no code with the samplers' firing loops.
+    """
+    nd = det.shape[1]
+    for s in range(det.shape[0]):
+        for e in range(offsets[s], offsets[s + 1]):
+            m = mechanism_index[e]
+            first = coefficient_offsets[e]
+            tb = mech_table[m]
+            for j in range(gen_ptr[m + 1] - gen_ptr[m]):
+                if tb < 0:
+                    a = coefficients[first + j]
+                else:
+                    a = np.int64(tab_coef[tab_info[tb, 2] + coefficients[first] * tab_info[tb, 3] + j])
+                if a == 0:
+                    continue
+                g = gen_ptr[m] + j
+                for i in range(ent_ptr[g], ent_ptr[g + 1]):
+                    t = ent_tgt[i]
+                    inc = (a * ent_val[i]) % d
+                    if t < nd:
+                        y = np.int64(det[s, t]) + inc
+                        det[s, t] = y - d if y >= d else y
+                    else:
+                        y = np.int64(obs[s, t - nd]) + inc
+                        obs[s, t - nd] = y - d if y >= d else y
 
 
 def _canonical_line(gen: dict, d: int):

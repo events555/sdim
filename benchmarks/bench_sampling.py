@@ -610,6 +610,44 @@ def dem_sampler_auto(case: Case) -> Measured:
     return time_per_shot(sampler.sample, cap, case.settings)
 
 
+def fired_batch(case: Case) -> tuple:
+    """One batch of at most 1024 shots with its fired lists, for the rows that size or replay them."""
+    if "fired_batch" not in case.__dict__:
+        width = case.dem.num_detectors + case.dem.num_observables
+        shots = min(1024, shots_in_budget(case.settings, 16 * width))
+        case.__dict__["fired_batch"] = (shots, case.dem.compile_sampler(seed=1).sample(shots, return_fired=True))
+    return case.__dict__["fired_batch"]
+
+
+@row("dem_sampler_fired", "DEM sampler with fired lists, sample(return_fired=True) (int64)", "us/shot")
+def dem_sampler_fired(case: Case) -> Measured:
+    sampler = case.dem.compile_sampler(seed=1)
+    width = case.dem.num_detectors + case.dem.num_observables
+    return time_per_shot(lambda shots: sampler.sample(shots, return_fired=True),
+                         shots_in_budget(case.settings, 8 * width), case.settings)
+
+
+@row("fired_per_shot", "fired mechanisms per shot", "per shot")
+def fired_per_shot(case: Case) -> float:
+    shots, (_, _, fired) = fired_batch(case)
+    return len(fired.mechanism_index) / shots
+
+
+@row("fired_bytes", "fired lists, bytes per shot", "bytes/shot")
+def fired_bytes(case: Case) -> float:
+    shots, (_, _, fired) = fired_batch(case)
+    return sum(array.nbytes for array in fired) / shots
+
+
+@row("fired_replay", "replay of fired lists, dem.apply_fired", "us/shot")
+def fired_replay(case: Case) -> float:
+    # One call reads the model once and then adds the listed mechanisms, so this includes the pass
+    # over the model, spread over the shots of the batch.
+    shots, (_, _, fired) = fired_batch(case)
+    case.dem.apply_fired(fired)
+    return best_time(lambda: case.dem.apply_fired(fired), case.settings) / shots * 1e6
+
+
 def table_circuit(circuit):
     """
     The benchmark circuit with every noise gate replaced by a general Pauli channel.
