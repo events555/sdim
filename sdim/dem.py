@@ -220,9 +220,12 @@ ERROR(0.0002) D1=1 L0=1 | D0=1 D1=1 # N2[X*Z*,X*]@7:q1,q2
 These mechanisms are exact and independent, so `sample`, `to_lines`,
 `to_generator_lines` and the decoders take them as they take any other. The
 solve costs at most 256 terms per distinct table (N2) whatever d is, with
-`log1p` and `expm1` so that it keeps its precision at d = 2147483629.
-Rates below `CLASS_SPLIT_TOLERANCE` (2**-44) times the largest |log F(U)|
-are rounding and become 0 (see `_class_split`).
+the transform summed exactly in fractions and with `log1p` and `expm1`, so
+that it keeps its precision at d = 2147483629 and near full mixing.
+Every rate is within a few units in the last place of the largest
+|log F(U)|, so a rate far below it keeps its absolute precision, not its
+relative precision. Rates below `CLASS_SPLIT_TOLERANCE` (2**-44) times the
+largest |log F(U)| are rounding and become 0 (see `_class_split`).
 
 Not every class channel has this split. When some lambda_T is negative,
 `from_circuit` raises a ValueError that names the gate and the subgroup. A
