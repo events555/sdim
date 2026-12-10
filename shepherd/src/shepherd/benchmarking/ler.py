@@ -69,7 +69,8 @@ The two layouts give the same circuit for a code whose coefficients are all 1 an
 every built-in family (surface, repetition, LaCross). For other codes they are different circuits
 under circuit-level noise. The multiply layout has one two-qudit gate per coefficient where the
 repeat layout has |s|, and its MUL gates are single-qudit gates whose noise is whatever the noise
-model gives the gate "MUL" (the built-in models give it none).
+model gives the gate "MUL". The built-in models circuit_level and standard give MUL the same
+single-qudit noise as their other single-qudit gates.
 
 TICKs separate the phases of a round (wait, SUMs, measure), so a model with idle noise sees
 them as layers; the SUMs of a round share one layer, which is not a hardware schedule.
@@ -140,7 +141,7 @@ def _repeat_layer(hz, q: int, n: int) -> _Layer:
         k = int(np.argmax(reps))
         raise ValueError(
             f"check coefficient {int(hz.vals[k])} mod {q} (row {int(hz.row_indices()[k])}, "
-            f"column {int(hz.cols[k])}) needs {int(reps[k])} SUM gates in the repeat layout, "
+            f"column {int(hz.cols[k])}) needs {int(reps[k])} SUM or SUM_INV gates in the repeat layout, "
             f"more than the limit of {MAX_REPEAT_GATES}; use coefficient_layout=\"multiply\", "
             f"which needs one SUM and two MUL gates per coefficient")
     inverse = np.repeat(signed < 0, reps)
