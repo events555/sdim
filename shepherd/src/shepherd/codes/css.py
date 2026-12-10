@@ -81,6 +81,7 @@ class CSSCode(QECC, name="css"):
         self.family = family
         self._logicals: tuple[np.ndarray, np.ndarray] | None = None
         self._logical_z: np.ndarray | None = None
+        self._logical_x_rref: np.ndarray | None = None
 
     # -- check matrices -------------------------------------------------------------------------
 
@@ -151,6 +152,24 @@ class CSSCode(QECC, name="css"):
             self._logical_z = kernel_rref(self.H_X_sparse, self._pivot_columns("Z"))
         return self._logical_z
 
+    def logical_x_rref(self) -> np.ndarray:
+        """
+        A basis of the X logicals in reduced row echelon form, without the change of basis that
+        `logical_matrices` applies to it.
+
+        The rows are the vectors of ker(H_Z) that vanish on the pivot columns of H_X, one per
+        class of ker(H_Z) / rowspace(H_X). They span the same classes as L_X, and L_X is an
+        invertible k x k combination of them. This is `logical_z_matrix` of the code with H_X
+        and H_Z exchanged, so an X-basis memory that reads these rows is the Z-basis memory of
+        that code. It costs no dense k x k inverse.
+
+        Returns:
+            An int64 array of shape (k, n) with entries in [0, q). It is computed once.
+        """
+        if self._logical_x_rref is None:
+            self._logical_x_rref = kernel_rref(self.H_Z_sparse, self._pivot_columns("X"))
+        return self._logical_x_rref
+
     def logical_matrices(self) -> tuple[np.ndarray, np.ndarray]:
         """
         The logical operators, by sparse elimination on the checks.
@@ -174,7 +193,7 @@ class CSSCode(QECC, name="css"):
         if self._logicals is None:
             q = self.dimension
             lz = self.logical_z_matrix()
-            lx0 = kernel_rref(self.H_Z_sparse, self._pivot_columns("X"))
+            lx0 = self.logical_x_rref()
             if lz.shape[0] != lx0.shape[0]:
                 raise AssertionError(f"found {lx0.shape[0]} X-logicals but {lz.shape[0]} Z-logicals")
             # Change basis on the X side only, so L_Z keeps its (reduced, sparse-ish) form.
