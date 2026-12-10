@@ -192,15 +192,14 @@ from typing import NamedTuple
 import numpy as np
 from numba import njit
 
-from . import dem as _dem
 from ._jit import _kernel
 from .circuit import Circuit
-from .dem import (_CODE_TABLE, _LOW_BIT, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK,
-                  _SURROGATE_PAIR, _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel,
-                  PauliTable, _BlockStream, _canonical_line, _detector_coefficients, _frame_qudits, _gc_paused,
-                  _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse, _next_u64, _noise_probes,
-                  _noise_rows, _noise_source, _open_unit, _padded_labels, _plain_int, _plain_noise_gate,
-                  _postselect_indices, _postselected, _sample_dtype, _sample_plan, _scale_lines, _segments)
+from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK, _SURROGATE_PAIR,
+                  _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
+                  _BlockStream, _canonical_line, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
+                  _gc_paused, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse, _noise_probes,
+                  _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate, _postselect_indices,
+                  _postselected, _sample_dtype, _sample_plan, _scale_lines, _segments)
 from .program import Program
 
 __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
@@ -2973,299 +2972,15 @@ def to_dem(source, *, merge: bool = True, compress: bool = True) -> MagicDetecto
 
 
 # ------------------------------------------------------------------------------ the sampler
-@njit(inline="always")
-def _rotate(det, obs, shot, nd, d, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
-            kap_col, kap_val, uval):
-    """
-    Adds the rotation term of equation (6.4) of `MAGIC.md` to row `shot` of det and obs.
-
-    tlist[:nt] are the axes that the fired faults touched and tval their totals T_g. For each axis
-    with T_g != 0 the coefficient is eta_g (T_g / 2 + b_g + kappa_g . u), eta_g = lam sigma_g T_g,
-    and the term is that coefficient times img_g. ax_scale holds lam sigma_g as a residue, and uval
-    the coin u_k of every gauge column that the rotated axes read. Every product of two residues
-    is below 2**62 and is reduced before the next one.
-    """
-    for i in range(nt):
-        g = tlist[i]
-        tg = tval[g]
-        if tg == 0:
-            continue
-        acc = (tg * inv2) % d + ax_phase[g]
-        if acc >= d:
-            acc -= d
-        for e in range(kap_ptr[g], kap_ptr[g + 1]):
-            acc += (kap_val[e] * uval[kap_col[e]]) % d
-            if acc >= d:
-                acc -= d
-        c = (((ax_scale[g] * tg) % d) * acc) % d
-        if c == 0:
-            continue
-        for e in range(img_ptr[g], img_ptr[g + 1]):
-            t = img_tgt[e]
-            inc = (c * img_val[e]) % d
-            if t < nd:
-                y = np.int64(det[shot, t]) + inc
-                det[shot, t] = y - d if y >= d else y
-            else:
-                y = np.int64(obs[shot, t - nd]) + inc
-                obs[shot, t - nd] = y - d if y >= d else y
-
-
-@_kernel(nogil=True)
-def _magic_chunks(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off,
-                  pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, n_real, inv2, ax_scale, ax_phase,
-                  img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols):
-    """
-    Samples blocks c_lo .. c_hi - 1 of a magic model. Block c is rows c * chunk onwards, drawn from states[c].
-
-    The walk over the mechanisms is the walk of `sdim.dem._sample_chunks`, line for line: the
-    same bins, skips, thinning coins, coefficient draws, table rows and Montgomery products, in
-    the same order. The packed entries have targets 0 .. n_real - 1 (detectors, then
-    observables) and n_real + a for the live axis a. A fired entry on a target is added to det or
-    obs as in `sdim.dem`, and one on an axis to the shot's total T_a, kept in tval for the axes
-    in tlist[:nt]. A stamp per axis (the shot it was last touched in) tells a first touch from a
-    later one, so nothing is cleared between shots.
-
-    When the walk of a shot ends and an axis has T_a != 0, the shot draws a coin u_k uniform on
-    Z_d, by the coefficient draw of the walk, for each gauge column k in the rows kappa of those
-    axes that it has not drawn yet, in the order of tlist and of the row entries. Then `_rotate`
-    adds the rotation term. A shot without such an axis draws nothing more, so on a model in which
-    no fault rotates a live axis the stream, and every row, is the one of `sdim.dem`.
-
-    A block only uses its own random state and writes its own rows, so blocks can run on any
-    thread in any order. The scratch arrays are allocated once per call: the bins (as in
-    `sdim.dem`), the live axes and the gauge columns.
-    """
-    shots = det.shape[0]
-    nd = det.shape[1]
-    n_bins = bin_pmax.shape[0]
-    n_always = always_off.shape[0]
-    n_ax = ax_scale.shape[0]
-    d_u = np.uint64(d)
-    low32 = np.uint64(0xFFFFFFFF)
-    nxt = np.empty(n_bins, dtype=np.int64)
-    n_words = (n_bins + 63) // 64
-    active = np.zeros(chunk * n_words, dtype=np.uint64)
-    one = np.uint64(1)
-    tval = np.zeros(n_ax, dtype=np.int64)
-    tstamp = np.full(n_ax, -1, dtype=np.int64)
-    tlist = np.empty(n_ax, dtype=np.int64)
-    uval = np.zeros(n_cols, dtype=np.int64)
-    ustamp = np.full(n_cols, -1, dtype=np.int64)
-    for c in range(c_lo, c_hi):
-        s0 = states[c, 0]
-        s1 = states[c, 1]
-        s2 = states[c, 2]
-        s3 = states[c, 3]
-        lo = c * chunk
-        n_shots = min(chunk, shots - lo)
-        for b in range(n_bins):
-            total = (bin_ptr[b + 1] - bin_ptr[b]) * n_shots
-            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-            skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
-            nxt[b] = np.int64(skip) if skip < total else total
-            if nxt[b] < total:
-                i = (nxt[b] // (bin_ptr[b + 1] - bin_ptr[b])) * n_words + (b >> 6)
-                active[i] |= one << np.uint64(b & 63)
-        for s in range(n_shots):
-            shot = lo + s
-            row = s * n_words
-            nt = 0
-            word = -1
-            bits = np.uint64(0)
-            ia = 0
-            in_bin = False
-            b = 0
-            first = 0
-            n_b = 0
-            total = 0
-            end = 0
-            pmax = 0.0
-            pos = 0
-            pending = False
-            while True:
-                off = -1
-                if ia < n_always:
-                    off = always_off[ia]
-                    ia += 1
-                else:
-                    while True:
-                        if pending:
-                            pending = False
-                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                            skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
-                            if skip >= total - 1 - pos:
-                                pos = total
-                            else:
-                                pos += 1 + np.int64(skip)
-                        if in_bin and pos < end:
-                            k = first + pos - (end - n_b)
-                            pending = True
-                            pm = info_p[k, 1]
-                            if pm < pmax:
-                                r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                                if not _open_unit(r) * pmax < pm:
-                                    continue
-                            off = info[k, 0]
-                            break
-                        if in_bin:
-                            in_bin = False
-                            nxt[b] = pos
-                            if pos < total:
-                                i = (pos // n_b) * n_words + (b >> 6)
-                                active[i] |= one << np.uint64(b & 63)
-                        while bits == 0 and word + 1 < n_words:
-                            word += 1
-                            bits = active[row + word]
-                            active[row + word] = 0
-                        if bits == 0:
-                            break
-                        low = bits & (~bits + one)
-                        bits ^= low
-                        b = word * 64 + _LOW_BIT[np.int64((low * np.uint64(0x07EDD5E59A4E28C2)) >> np.uint64(58))]
-                        in_bin = True
-                        first = bin_ptr[b]
-                        n_b = bin_ptr[b + 1] - first
-                        total = n_b * n_shots
-                        end = (s + 1) * n_b
-                        pmax = bin_pmax[b]
-                        pos = nxt[b]
-                    if off < 0:
-                        break
-                # Fire the mechanism at `off`.
-                n_gen = np.int64(pack[off])
-                kk = off + 1
-                coef = -1
-                if n_gen < 0:
-                    tb = -n_gen - 1
-                    alt = np.int64(0)
-                    n_rows = tab_info[tb, 1]
-                    if n_rows > 1:
-                        while True:
-                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                            prod = (r >> np.uint64(32)) * np.uint64(n_rows)
-                            if (prod & low32) >= np.uint64(tab_info[tb, 4]):
-                                break
-                        alt = np.int64(prod >> np.uint64(32))
-                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                        if r >= tab_keep[tab_info[tb, 0] + alt]:
-                            alt = tab_alias[tab_info[tb, 0] + alt]
-                    n_gen = tab_info[tb, 3]
-                    coef = tab_info[tb, 2] + alt * n_gen
-                for _ in range(n_gen):
-                    n_ent = np.int64(pack[kk])
-                    kk += 1
-                    if coef < 0:
-                        while True:
-                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                            prod = (r >> np.uint64(32)) * d_u
-                            if (prod & low32) >= thresh:
-                                break
-                        a = prod >> np.uint64(32)
-                    else:
-                        a = tab_coef[coef]
-                        coef += 1
-                    if a == 0:
-                        kk += 2 * n_ent
-                        continue
-                    for _ in range(n_ent):
-                        t = np.int64(pack[kk])
-                        prod = a * np.uint64(pack[kk + 1])
-                        q = ((prod & low32) * nprime) & low32
-                        x = (prod + q * d_u) >> np.uint64(32)
-                        inc = np.int64(x - d_u if x >= d_u else x)
-                        if t < nd:
-                            y = np.int64(det[shot, t]) + inc
-                            det[shot, t] = y - d if y >= d else y
-                        elif t < n_real:
-                            y = np.int64(obs[shot, t - nd]) + inc
-                            obs[shot, t - nd] = y - d if y >= d else y
-                        else:
-                            g = t - n_real
-                            if tstamp[g] != shot:
-                                tstamp[g] = shot
-                                tval[g] = inc
-                                tlist[nt] = g
-                                nt += 1
-                            else:
-                                y = tval[g] + inc
-                                tval[g] = y - d if y >= d else y
-                        kk += 2
-            if nt == 0:
-                continue
-            # The coins of the gauge columns that the rotated axes read, then the rotation term.
-            for i in range(nt):
-                g = tlist[i]
-                if tval[g] == 0:
-                    continue
-                for e in range(kap_ptr[g], kap_ptr[g + 1]):
-                    k = kap_col[e]
-                    if ustamp[k] != shot:
-                        ustamp[k] = shot
-                        while True:
-                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                            prod = (r >> np.uint64(32)) * d_u
-                            if (prod & low32) >= thresh:
-                                break
-                        uval[k] = np.int64(prod >> np.uint64(32))
-            _rotate(det, obs, shot, nd, d, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val,
-                    kap_ptr, kap_col, kap_val, uval)
-
-
-@_kernel
-def _forced_shot(det, obs, rows, coefs, row_ptr, row_tgt, row_val, n_real, d, inv2, ax_scale, ax_phase, img_ptr,
-                 img_tgt, img_val, kap_ptr, kap_col, kap_val, uval):
-    """
-    The value of one shot in which the given faults fire and the coins are uval, for tests.
-
-    Adds coefs[i] times row rows[i] of the sampler's fault table (targets, then n_real + live
-    axis) to row 0 of det and obs and to the axis totals, as a firing in `_magic_chunks` does,
-    then adds the rotation term with `_rotate`, the function the sampler calls. Returns the live
-    axes with T != 0, whose rows kappa name the coins that the shot reads.
-    """
-    nd = det.shape[1]
-    n_ax = ax_scale.shape[0]
-    tval = np.zeros(n_ax, dtype=np.int64)
-    seen = np.zeros(n_ax, dtype=np.bool_)
-    tlist = np.empty(n_ax, dtype=np.int64)
-    nt = 0
-    for i in range(rows.shape[0]):
-        a = coefs[i] % d
-        if a == 0:
-            continue
-        for e in range(row_ptr[rows[i]], row_ptr[rows[i] + 1]):
-            t = row_tgt[e]
-            inc = (a * row_val[e]) % d
-            if t < nd:
-                det[0, t] = (det[0, t] + inc) % d
-            elif t < n_real:
-                obs[0, t - nd] = (obs[0, t - nd] + inc) % d
-            else:
-                g = t - n_real
-                if not seen[g]:
-                    seen[g] = True
-                    tlist[nt] = g
-                    nt += 1
-                tval[g] = (tval[g] + inc) % d
-    _rotate(det, obs, 0, nd, d, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
-            kap_col, kap_val, uval)
-    out = np.empty(nt, dtype=np.int64)
-    m = 0
-    for i in range(nt):
-        if tval[tlist[i]] != 0:
-            out[m] = tlist[i]
-            m += 1
-    return out[:m]
-
-
 class _SamplerArrays(NamedTuple):
     """
-    A `MagicModel` packed for `_magic_chunks`.
+    A `MagicModel` packed for `sdim.dem._sample_chunks_magic`, the walk of `sdim.dem` with live axes.
 
-    walk holds the arguments of the walk that `sdim.dem._sample_chunks` also takes, from `pack`
-    to `tab_coef`, built by `sdim.dem._sample_plan` from the generators of the mechanisms with
-    the live axes as extra targets. axes holds the arguments that come after them. The fault
-    table (row_ptr, row_tgt, row_val) is kept for `MagicSampler`'s test hook.
+    bins and walk hold the arguments of the walk that `sdim.dem._sample_chunks` also takes, from
+    `bin_ptr` to `always_off` and from `pack` to `tab_coef`, built by `sdim.dem._sample_plan`
+    from the generators of the mechanisms with the live axes as extra targets. axes holds the
+    arguments that come after them. The fault table (row_ptr, row_tgt, row_val) is kept for
+    `MagicSampler`'s test hook.
     """
 
     cost: float
@@ -3385,7 +3100,7 @@ def _live_axis_arrays(an, live_axis: np.ndarray) -> tuple:
 
 def _sampler_arrays(model) -> _SamplerArrays:
     """
-    Packs a model for `_magic_chunks`, in time and memory linear in its rows, axes and gauge entries.
+    Packs a model for `sdim.dem._sample_chunks_magic`, in time and memory linear in its rows, axes and gauge entries.
 
     Live axes. The rows come from `_live_rows`: the entries on axes with an empty row img are
     dropped, and a tau entry on live axis a is an entry on target n_real + a. A row of a
@@ -3439,32 +3154,6 @@ def _sampler_arrays(model) -> _SamplerArrays:
     walk = (pack, d, thresh, nprime) + tuple(tab)
     return _SamplerArrays(cost, (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off), walk,
                           axes, row_ptr, row_tgt, row_val, live_axis)
-
-
-def _draw_blocks(arrays: _SamplerArrays, stream, first: int, det, obs) -> int:
-    """
-    Fills det and obs, zero arrays with one row per shot, from blocks first, first + 1, ... of a stream.
-
-    This is `sdim.dem._draw_blocks` for `_magic_chunks`: the same blocks of 256 shots, the same
-    states, and the same split over threads (`sdim.dem._thread_count`, `_SAMPLE_PARALLEL_WORK`
-    and `_SAMPLE_TASKS_PER_THREAD` are read from `sdim.dem` at each call).
-
-    Returns:
-        int: The block after the last one used.
-    """
-    shots = det.shape[0]
-    n_chunks = -(-shots // _SAMPLE_CHUNK)
-    states = stream.states(first, n_chunks)
-    n_threads = _dem._thread_count() if n_chunks > 1 and shots * arrays.cost > _dem._SAMPLE_PARALLEL_WORK else 1
-    n_tasks = min(n_chunks, n_threads * _dem._SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
-    bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
-    bins, walk, axes = arrays.bins, arrays.walk, arrays.axes
-
-    def task(i):
-        _magic_chunks(bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, *bins, *walk, *axes)
-
-    _dem._run_tasks(task, n_tasks, n_threads)
-    return first + n_chunks
 
 
 class MagicSampler:
@@ -3633,14 +3322,16 @@ class MagicSampler:
                 obs[:done] = rest_obs[used:used + done]
                 rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+            a = self._arrays
+            walk = (a.cost, a.bins + a.walk)
             if whole:
-                block = _draw_blocks(self._arrays, self._stream, block, det[done:done + whole],
-                                     obs[done:done + whole])
+                block = _draw_blocks(walk, self._stream, block, det[done:done + whole], obs[done:done + whole],
+                                     a.axes)
                 done += whole
             if done < shots:
                 rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
                 rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                block = _draw_blocks(self._arrays, self._stream, block, rest_det, rest_obs)
+                block = _draw_blocks(walk, self._stream, block, rest_det, rest_obs, a.axes)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
                 rest = (rest_det, rest_obs, shots - done)
@@ -3668,7 +3359,7 @@ class MagicSampler:
         Test hook: the value of one shot with exactly these faults and these coins.
 
         It runs the per-shot code of the sampler without its random draws: the firing of each
-        fault into the outcomes and the axis totals, and `_rotate` with the given coins. The
+        fault into the outcomes and the axis totals, and `sdim.dem._rotate` with the given coins. The
         law of the sampler for this fault set is the law of the result with each coin of the
         returned columns uniform on Z_d.
 
