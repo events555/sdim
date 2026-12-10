@@ -2089,8 +2089,7 @@ class CompiledDemSampler:
         self._fired_arrays = flat[1] if flat else None
         # What `apply_fired` reads on its first call, which builds `_replay` from them and the packed model.
         self._dimension = dem.dimension
-        self._counts = flat[0] if flat else None
-        self._mech_table = flat[2] if flat else None
+        self._loose = flat[2] if flat else None
         self._replay = None
         self._next_block = 0
         # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned).
@@ -2366,8 +2365,10 @@ class CompiledDemSampler:
         that is told the true errors, or a look at the shots that
         failed). The first call reads the sampler's packed model once and
         keeps a copy of its generator entries in the layout of the replay,
-        about 16 bytes per entry. A sampler that never replays keeps
-        nothing extra. Later calls cost only the generator entries of the
+        about 16 bytes per entry. Before that, a sampler keeps for the
+        replay only the indices of the mechanisms it has no packed block
+        for (probability 0 or less, or no generator entry), usually none.
+        Later calls cost only the generator entries of the
         listed mechanisms, plus one row of num_detectors + num_observables
         values per shot for the result. Nothing depends on the dimension.
 
@@ -2401,8 +2402,7 @@ class CompiledDemSampler:
         def load():
             replay = self._replay
             if replay is None:
-                replay = self._replay = _sampler_replay_arrays(self._arrays, self._fired_arrays, self._counts,
-                                                               self._mech_table)
+                replay = self._replay = _sampler_replay_arrays(self._arrays, self._fired_arrays, self._loose)
             return replay
 
         # d is read only once a mechanism is listed, and then the packed model holds it as a checked int.
@@ -2438,51 +2438,84 @@ def _replay_arrays(n_gens, sizes, ent_tgt, ent_val, mech_table, tab_info, tab_co
     return width, gen_ptr, ent_ptr, ent_tgt, ent_val, mech_table, tab_info, tab_coef, kept
 
 
-def _sampler_replay_arrays(arrays: tuple, fired_arrays: tuple, counts: tuple, mech_table) -> tuple:
+def _sampler_replay_arrays(arrays: tuple, fired_arrays: tuple, loose: tuple) -> tuple:
     """
-    Packs a compiled sampler's model for `_apply_fired`, reading the entries back from the sampler's `pack`.
+    Packs a compiled sampler's model for `_apply_fired`, reading it back from the sampler's `pack`.
 
-    `arrays` is what `_sampler_arrays` returns, `fired_arrays` and `counts`
-    are the (info_mech, always_mech, num_coefficients) and (mech_prob,
-    n_gens, sizes) it appends to `flat`, and mech_table is the first array
-    of `DetectorErrorModel._table_arrays`, or None. The positions of the
-    entries in `pack` follow the layout of `_sample_plan`, and a value of
-    odd d is turned back from Montgomery form with 2**-32 mod d. A
-    mechanism with entries that `_sample_plan` left out (probability 0 or
-    less) is marked as not kept. The cost is linear in the mechanisms,
+    `arrays` is what `_sampler_arrays` returns, and `fired_arrays` and
+    `loose` are the (info_mech, always_mech, num_coefficients) and (never,
+    loose_mech, loose_table) it appends to `flat`. The block of a packed
+    mechanism gives its table (a first word -(t + 1)), the number of
+    entries of each generator and the entries, in the layout of
+    `_sample_plan`. A value of odd d is turned back from Montgomery form
+    with 2**-32 mod d. A subgroup mechanism has num_coefficients
+    generators and a table mechanism one per coordinate of its table. A
+    mechanism without a block has no entry here, and the mechanisms in
+    `never` are marked as not kept. The cost is linear in the mechanisms,
     generators and entries, and does not depend on d.
 
     Returns:
         tuple: As `_replay_arrays`.
     """
     _, (_, _, _, info, _, always_off, pack, d, _, _, tab_info, _, _, tab_coef) = arrays
-    _, n_gens, sizes = counts
-    info_mech, always_mech, _ = fired_arrays
-    gen_ptr = np.zeros(len(n_gens) + 1, dtype=np.int64)
-    np.cumsum(n_gens, out=gen_ptr[1:])
-    ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
-    np.cumsum(sizes, out=ent_ptr[1:])
+    info_mech, always_mech, num_coefficients = fired_arrays
+    never, loose_mech, loose_table = loose
+    n_mech = len(num_coefficients)
     order = np.concatenate((info_mech, always_mech)).astype(np.int64)
     block_start = np.concatenate((info[:, 0], always_off)).astype(np.int64)
+    mech_table = np.full(n_mech, -1, dtype=np.int64)
+    head = pack[block_start].astype(np.int64)
+    tabled = head < 0
+    mech_table[order[tabled]] = -head[tabled] - 1
+    mech_table[loose_mech] = loose_table
+    n_gens = np.array(num_coefficients, dtype=np.int64)
+    is_table = mech_table >= 0
+    n_gens[is_table] = tab_info[mech_table[is_table], 3]
+    gen_ptr = np.zeros(n_mech + 1, dtype=np.int64)
+    np.cumsum(n_gens, out=gen_ptr[1:])
+    sizes = np.zeros(int(gen_ptr[-1]), dtype=np.int64)
+    _pack_sizes(pack, block_start, np.ascontiguousarray(gen_ptr[order]), np.ascontiguousarray(n_gens[order]), sizes)
+    ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
+    np.cumsum(sizes, out=ent_ptr[1:])
     gens = _segments(gen_ptr[order], n_gens[order])
     gen_mech = np.repeat(order, n_gens[order])
     gen_off = np.repeat(block_start, n_gens[order])
     gen_pos = gen_off + 1 + (gens - gen_ptr[gen_mech]) + 2 * (ent_ptr[gens] - ent_ptr[gen_ptr[gen_mech]])
     ents = _segments(ent_ptr[gens], sizes[gens])
     ent_pos = np.repeat(gen_pos + 1 - 2 * ent_ptr[gens], sizes[gens]) + 2 * ents
-    n_ent = int(ent_ptr[-1])
-    ent_tgt = np.zeros(n_ent, dtype=np.int64)
-    ent_val = np.zeros(n_ent, dtype=np.int64)
+    # The blocks are in bin order, so the entries go back to their places in mechanism order.
+    ent_tgt = np.zeros(len(ents), dtype=np.int64)
+    ent_val = np.zeros(len(ents), dtype=np.int64)
     ent_tgt[ents] = pack[ent_pos]
     values = pack[ent_pos + 1].astype(np.int64)
     if d % 2 == 1:
         # v * 2**32 mod d back to v. Both factors are below 2**31, so the product fits an int64.
         values = values * np.int64(pow(1 << 32, -1, d)) % d
     ent_val[ents] = values
-    kept = (ent_ptr[gen_ptr[1:]] - ent_ptr[gen_ptr[:-1]]) == 0
-    kept[order] = True
-    return _replay_arrays(n_gens, sizes, ent_tgt, ent_val, mech_table, tab_info, tab_coef,
-                          None if kept.all() else kept)
+    kept = None
+    if len(never):
+        kept = np.ones(n_mech, dtype=bool)
+        kept[never] = False
+    return _replay_arrays(n_gens, sizes, ent_tgt, ent_val, mech_table if is_table.any() else None, tab_info,
+                          tab_coef, kept)
+
+
+@_kernel(nogil=True)
+def _pack_sizes(pack, block_start, first_gen, n_gens, sizes):
+    """
+    Reads the number of entries of every generator of the packed mechanisms from the blocks of `pack`.
+
+    Block k starts at block_start[k] and holds n_gens[k] generators, whose
+    counts go to sizes[first_gen[k]] onwards. Each generator is its count
+    followed by that many (target, value) pairs (`_sample_plan`).
+    """
+    for k in range(block_start.shape[0]):
+        pos = block_start[k] + 1
+        g = first_gen[k]
+        for j in range(n_gens[k]):
+            n = np.int64(pack[pos])
+            sizes[g + j] = n
+            pos += 1 + 2 * n
 
 
 def _fired_lists(fired) -> tuple:
@@ -2661,8 +2694,11 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     A list given as `flat` gets three items appended: (mech_prob, n_gens,
     sizes) of `DetectorErrorModel._flatten`, for fault-count sampling,
     (info_mech, always_mech, num_coefficients) for the fired lists, and
-    mech_table of `DetectorErrorModel._table_arrays` (None without a
-    table mechanism) for `CompiledDemSampler.apply_fired`.
+    (never, loose_mech, loose_table) for `CompiledDemSampler.apply_fired`.
+    never holds the mechanisms with a generator entry that have no block
+    in `pack` (probability 0 or less), and loose_table[i] is the table of
+    table mechanism loose_mech[i], which has no block either. Both are
+    usually empty, and the replay reads everything else from `pack`.
     info_mech[k] and always_mech[i] are the indices into `dem.mechanisms`
     of the k-th binned and the i-th always-on mechanism of `_sample_plan`,
     and num_coefficients[m] is how many numbers mechanism m draws when it
@@ -2690,7 +2726,17 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
         num_coefficients = n_gens if tables is None else np.where(tables[0] >= 0, 1, n_gens)
         flat.append((np.ascontiguousarray(order[:len(info)]), np.ascontiguousarray(order[len(info):]),
                      np.ascontiguousarray(num_coefficients, dtype=np.int64)))
-        flat.append(None if tables is None else tables[0])
+        # The mechanisms without a block in `pack`: those that have an entry, and the tables of the others.
+        packed = np.zeros(len(n_gens), dtype=bool)
+        packed[order] = True
+        loose = np.flatnonzero(~packed)
+        gen_ptr = np.zeros(len(n_gens) + 1, dtype=np.int64)
+        np.cumsum(n_gens, out=gen_ptr[1:])
+        ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
+        np.cumsum(sizes, out=ent_ptr[1:])
+        never = loose[ent_ptr[gen_ptr[loose + 1]] > ent_ptr[gen_ptr[loose]]]
+        loose_table = loose[tables[0][loose] >= 0] if tables is not None else np.zeros(0, dtype=np.int64)
+        flat.append((never, loose_table, tables[0][loose_table] if tables is not None else loose_table))
     # Every block draws one skip per bin, and each shot scans a bitmap of the bins.
     cost += len(bin_pmax) / _SAMPLE_CHUNK
     # -d^-1 mod 2**32 for Montgomery multiplication (odd d); 0 selects plain % for even d.

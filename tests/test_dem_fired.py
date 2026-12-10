@@ -351,6 +351,49 @@ def test_sampler_replay_refuses_what_the_sampler_never_fires():
         empty.apply_fired(([0, 1], [0], [0, 0], []))
 
 
+def array_bytes(*objects):
+    """Bytes of the distinct NumPy buffers reachable from objects, through containers and sdim objects."""
+    seen, buffers = set(), {}
+
+    def walk(obj, depth):
+        if depth > 6 or id(obj) in seen:
+            return
+        seen.add(id(obj))
+        if isinstance(obj, np.ndarray):
+            while isinstance(obj.base, np.ndarray):
+                obj = obj.base
+            buffers[id(obj)] = obj.nbytes
+        elif isinstance(obj, (tuple, list)):
+            for item in obj:
+                walk(item, depth + 1)
+        elif isinstance(obj, dict):
+            for item in obj.values():
+                walk(item, depth + 1)
+        elif type(obj).__module__.startswith("sdim"):
+            for item in getattr(obj, "__dict__", {}).values():
+                walk(item, depth + 1)
+
+    for obj in objects:
+        walk(obj, 0)
+    return sum(buffers.values())
+
+
+def test_a_sampler_keeps_nothing_for_the_replay_before_its_first_call():
+    dem = model_of(65537, "mixed")
+    table = next(m.table for m in dem.mechanisms if m.table is not None)
+    dem.mechanisms += [ErrorMechanism(0.0, [{0: 1}], "never"), ErrorMechanism(0.0, [{}], "empty"),
+                       ErrorMechanism(table.probability, [{}] * table.num_coords, "empty table", table)]
+    surface = DetectorErrorModel.from_circuit(_surface_code_circuit(5, 3, 5, 0.003))
+    for model, loose in ((dem, 3), (surface, 0)):
+        sampler = model.compile_sampler(seed=0)
+        sampling = array_bytes(sampler._arrays, sampler._fired_arrays, sampler._fault_count, sampler._stream)
+        extra = array_bytes(sampler) - sampling
+        assert extra <= 16 * loose, f"{extra} bytes kept for the replay before any call"
+        det, obs, fired = sampler.sample(300, return_fired=True)
+        assert np.array_equal(sampler.apply_fired(fired)[0], det)
+        assert sampler._replay is not None
+
+
 def test_apply_fired_reads_empty_lists_of_any_dtype():
     dem = DetectorErrorModel(5, 2, 1, [ErrorMechanism(0.5, [{0: 1}, {1: 2}], "a")])
     sampler = dem.compile_sampler(seed=0)
