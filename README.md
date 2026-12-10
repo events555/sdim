@@ -238,7 +238,7 @@ Modules are in [`shepherd/src/shepherd/`](https://github.com/events555/sdim/tree
 |---|---|
 | `qecc.py`, `codes/` | `QECC` registry and `PauliString`. A code supplies its stabilizers; logical operators are derived from them by default. `codes/css.py`: `CSSCode` (any H_X, H_Z mod q), the hypergraph product, and the repetition, surface and LaCross families. The checks are kept sparse (`H_X_sparse`, `H_Z_sparse`, see `gf_q_sparse.py`) and the logical operators come from sparse elimination, so a distance 51 surface code takes milliseconds. Also `five_qudit`, `rotated_memory_z` (work in progress: no stabilizers yet) and the placeholder `qrm_self_dual` |
 | `experiment.py`, `benchmarking/` | `Experiment` registry; `"ler"` builds the noiseless Z-memory circuit of a CSS code for 0 (code capacity) or more rounds; `"lrb"` and `"msd"` are placeholders |
-| `noise_model.py` | `NoiseModel`: a JSON-serializable noise spec, `apply(circuit)` to make a circuit noisy, and `code_capacity`, `phenomenological`, `circuit_level` |
+| `noise_model.py` | `NoiseModel`: a JSON-serializable noise spec, `apply(circuit)` to make a circuit noisy, and `code_capacity`, `phenomenological`, `circuit_level`, `biased_circuit_level` |
 | `study.py`, `studies.py` | `Study` (codes x noise strengths x decoders, with per-task budgets), `run_study`, and the built-in studies |
 | `task.py`, `collect.py`, `stats.py` | one task (circuit + decoder), the parallel resumable collector, and its statistics |
 | `decoder.py`, `decoders/` | `Decoder` registry: `union_find` (qudit union-find, hyperedges included), `pymatching`, `pymatching_keppens` (up to 2**20 matching nodes and 2**21 edges before merging), `none`; `trellis` and `perfect` are registered placeholders that raise `NotImplementedError` |
@@ -265,6 +265,20 @@ shepherd run mystudy.py:S --workers 8
 ```
 
 `noise` can be any function returning a `NoiseModel`, including one loaded from JSON (`NoiseModel.load("model.json")`). Each task's metadata records the noise model's name and fingerprint, so results from different models never mix.
+
+### Per-Pauli and biased noise
+A gate entry with `"channel": "pauli"` gives a per-Pauli channel in `"pauli_probs"`, which reaches sdim's `N1` or `N2` as its `pauli_probs` (see the noise gate parameters above). The keys are written as sdim's circuit files write them, Paulis such as `"X2Z"` and `"Z,Z"` or classes such as `"Z*"` and `"Z*,Z*"`:
+
+```json
+"I":    {"channel": "pauli", "when": "after",
+         "pauli_probs": {"Z*": 0.001, "X*": 3e-05, "X*Z*": 2e-05}},
+"CNOT": {"channel": "pauli", "when": "after", "two_qudit_channel": true,
+         "pauli_probs": {"I,Z*": 0.001, "Z*,I": 0.001, "Z*,Z*": 0.001}}
+```
+
+The model checks the keys against its dimension, and every gate given an equal table shares one stored dict. A table of class keys compiles to exact independent mechanisms when its split has no negative rate, so decoders read it exactly at any q. A table of Pauli keys compiles to a table mechanism, which decoders read to first order (`approximate_tables`).
+
+`NoiseModel.biased_circuit_level(q, p, bias, axis="Z")` is `circuit_level` with Z-biased noise on I and SUM, built from class keys, so one call works at every q. Each channel applies a Pauli with probability p: a depolarizing part of p / bias and a Z part of p (1 - 1/bias) spread uniformly over the Paulis that are powers of Z only (`Z*` on one qudit, `Z*,I`, `I,Z*` and `Z*,Z*` on two). bias divides the probability outside the Z classes, so bias = 1 is `circuit_level` and the ratio of the Z classes to the rest is about bias - 1 at large q. A per-Pauli bias would not work at large q: the Z-only Paulis are about 1/q of the one-qudit Paulis and 1/q**2 of the two-qudit Paulis, so at q = 1000003 a channel with every Z-only Pauli 1000 times as likely as every other Pauli is still nearly depolarizing. The model refuses a bias below 1, a p at which a part is fully mixing, and a table whose rounded weights sdim's split refuses, which happens only within rounding of those limits. So `DetectorErrorModel.from_circuit` compiles the I and SUM channels of every model it builds. The shift before M and after RESET is `circuit_level`'s, which `from_circuit` refuses above 1 - 1/q, as it does for `circuit_level`. `axis="X"` puts the biased part on the X classes instead (`X*`; `X*,I`, `I,X*` and `X*,X*`) with the same weights. The `"ler"` memory is a Z-basis memory that counts shift errors, which Z errors never cause, so it sees an X bias and not a Z bias. The `surface_biased` study therefore runs `axis="X"` at bias 100. At q = 3 its crossings sit near p = 0.0065 to 0.007, and at the same p its logical error rate is higher than `circuit_level`'s, since nearly all of its gate noise is a shift.
 
 ### Decoders at large q
 `union_find` and `pymatching` read independent line mechanisms, and take an `edges` setting that says where those come from:
