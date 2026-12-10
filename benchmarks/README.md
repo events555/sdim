@@ -38,8 +38,8 @@ Run it from the repository root, with sdim and shepherd installed:
     python benchmarks/bench_sampling.py --sweeps distance --distances 5 7 11 --rows dem_sampler frame
     python benchmarks/bench_sampling.py --sweeps distance --above-threshold --rows union_find_above
 
-On a 4-core machine with 15 GB of memory the default run takes about 5 minutes and `--quick` about
-40 s. The first run after an install also compiles sdim's and shepherd's numba kernels into
+On a 4-core machine with 15 GB of memory the default run takes about 6 minutes and `--quick` about
+45 s. `--above-threshold` adds about 2 minutes. The first run after an install also compiles sdim's and shepherd's numba kernels into
 numba's cache, and a stage that compiles can run past the 5 s stage limit of `--quick`. Run once
 without `--quick` first, or give `--time-limit 300`. Progress lines go to stderr and the tables to stdout, so
 `python benchmarks/bench_sampling.py > tables.txt` keeps only the tables. `--json PATH` also writes
@@ -243,8 +243,9 @@ union-find sparse fill, above threshold  MB       0.03261  0.05484  0.04173  0.0
 
 Above threshold one cluster spans most of the model and goes through the sparse elimination. Its
 time per shot grows as L^4.43, the detector count to the power 1.47, and reaches 1.2 s at L = 31.
-The live fill of the largest elimination grows as L^4.21 and reaches 76 MB at L = 31, where the
-dense matrix of that cluster would take gigabytes. Neither grows with q.
+The live fill of the largest elimination grows as L^4.21 and reaches 76 MB at L = 31. The dense
+matrix of the whole model there, 29,760 detectors by 257,611 edges, would take 31 GB. Neither
+grows with q.
 
 Next to earlier measurements of the same circuits, taken before the numba union-find kernel, the
 generator edges and the faster circuit construction:
