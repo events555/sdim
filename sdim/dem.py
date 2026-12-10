@@ -2270,10 +2270,10 @@ def _postselect(det, obs, mask) -> tuple:
     This is the one place that decides which shots are kept. det and obs
     are fresh C-contiguous arrays of the caller's, which this function may
     overwrite. The check reads the masked detectors of each row and stops
-    at the first non-zero one; a large call checks its rows on several
+    at the first non-zero one. A large call checks its rows on several
     threads (`_thread_count`). The kept rows then move to the front in one
     pass. When fewer than half of the rows are kept, they are copied out,
-    so the full arrays are freed; otherwise they are returned as the first
+    so the full arrays are freed. Otherwise they are returned as the first
     rows of the arrays.
 
     Returns:
