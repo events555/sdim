@@ -281,7 +281,8 @@ def step_ler(ctx):
 
 def _stats(ctx, draw) -> dict:
     acc = StatsAccumulator(ctx.ir.num_detectors, ctx.ir.num_observables, ctx.ir.d,
-                           pairs=ctx.ir.num_detectors + ctx.ir.num_observables <= ctx.settings.options.get("max_pair_columns", 512))
+                           pairs=ctx.ir.num_detectors + ctx.ir.num_observables
+                           <= ctx.settings.options.get("max_pair_columns", 512))
     done = 0
     while done < ctx.settings.shots:
         n = min(ctx.settings.chunk, ctx.settings.shots - done)

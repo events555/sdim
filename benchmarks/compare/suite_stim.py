@@ -183,7 +183,8 @@ def analyse(records, quick):
             pairs.append((key, a["spec"], ea, eb, compare_rates(ea["errors"], ea["shots"], eb["errors"], eb["shots"])))
     threshold = z_threshold(len(pairs)) if pairs else 0.0
     for key, spec, ea, eb, c in pairs:
-        ler_rows.append({"key": key, "spec": spec, "sdim": [ea["errors"], ea["shots"]], "stim": [eb["errors"], eb["shots"]],
+        ler_rows.append({"key": key, "spec": spec, "sdim": [ea["errors"], ea["shots"]],
+                         "stim": [eb["errors"], eb["shots"]],
                          **c, "threshold": threshold, "verdict": "agree" if abs(c["z"]) <= threshold else "differ"})
     return {"stats": stats_rows, "dem": dem_rows, "ler": ler_rows}
 
@@ -276,7 +277,10 @@ def _ler_section(rows) -> str:
             "shepherd's \"pymatching\" decoder compiled from sdim's DEM (`Decoder.create(\"pymatching\")"
             ".compile_decoder_for_dem`). stim: `pymatching.Matching.from_detector_error_model` on "
             "`detector_error_model(decompose_errors=True)`, `decode_batch` on bit-packed shots. "
-            "A shot fails when the predicted observable differs from the sampled one. Intervals are "
+            "A shot fails when the predicted observable differs from the sampled one. The two matching "
+            "graphs are built differently (shepherd decomposes sdim's hyperedges into edges itself, "
+            "stim's model is decomposed by stim), so the decoders can decide some shots differently, "
+            "and part of a difference in rate can be the decoders' rather than the samplers'. Intervals are "
             "Wilson 95%; `z` is the two-proportion z-score, and the verdict uses the Bonferroni "
             f"threshold over the {len(rows)} comparisons at family-wise level 1e-3 "
             f"(|z| <= {rows[0]['threshold']:.2f}).\n\n")
@@ -423,7 +427,8 @@ def report(data, out_dir) -> str:
                      + exponent_table(speed, SPEED_STEPS, TOOLS))
         images = []
         for code, family, rotated in CODES:
-            for kind, steps in (("per_shot", list(PER_SHOT)), ("per_call", [s for s in SPEED_STEPS if s not in PER_SHOT])):
+            per_call = [s for s in SPEED_STEPS if s not in PER_SHOT]
+            for kind, steps in (("per_shot", list(PER_SHOT)), ("per_call", per_call)):
                 name = f"stim_{code}_{kind}.png"
                 where = (lambda spec, f=family, r=rotated: spec["family"] == f and spec["rotated"] == r)
                 if plot(speed, steps, TOOLS, Path(out_dir) / name, where=where,
