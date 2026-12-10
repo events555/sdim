@@ -240,9 +240,12 @@ def versions() -> dict:
 
 
 def _qc(ctx):
+    """The circuit, built and checked op by op once (so a sampling step can run without the build step)."""
     def make():
         check_memory(ctx.ir, ctx.settings)
-        return to_qq(ctx.ir, ctx.settings.options.get("reuse_noise", True))
+        qc = to_qq(ctx.ir, ctx.settings.options.get("reuse_noise", True))
+        check_translation(ctx.ir, qc)
+        return qc
     return ctx.get("qc", make)
 
 
@@ -284,7 +287,7 @@ def step_build(ctx):
     check_memory(ctx.ir, ctx.settings)
     reuse = ctx.settings.options.get("reuse_noise", True)
     out = time_call(lambda: to_qq(ctx.ir, reuse), ctx.settings)
-    extra = check_translation(ctx.ir, _qc(ctx))
+    extra = check_translation(ctx.ir, to_qq(ctx.ir, reuse))
     got = convention_check(ctx.ir.d)
     want = [1, 1, ctx.ir.d - 1, 1]
     assert got == want, f"gate conventions differ: {got}, expected {want}"
@@ -376,11 +379,11 @@ def step_no_dem(ctx):
 STEPS = {
     "build": Step(step_build),
     "tableau_run": Step(step_tableau_run),
-    "frame_compile": Step(step_frame_compile, ("build",)),
-    "frame_sample": Step(step_frame_sample, ("build",)),
-    "measure_sample": Step(step_measure_sample, ("build",)),
-    "stats_frame": Step(step_stats_frame, ("build",)),
-    "stats_measure": Step(step_stats_measure, ("build",)),
+    "frame_compile": Step(step_frame_compile),
+    "frame_sample": Step(step_frame_sample),
+    "measure_sample": Step(step_measure_sample),
+    "stats_frame": Step(step_stats_frame),
+    "stats_measure": Step(step_stats_measure),
 }
 for _name in ("dem", "dem_compile", "dem_sample", "decoder_compile", "decode", "ler", "stats_dem", "dem_lines"):
     STEPS[_name] = Step(step_no_dem)
