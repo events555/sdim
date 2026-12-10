@@ -27,7 +27,8 @@ from concurrent.futures import FIRST_COMPLETED, Executor, Future, ProcessPoolExe
 from pathlib import Path
 from typing import Any, Iterable
 
-from shepherd.stats import StatsWriter, TaskStats, read_stats_file, same_settings
+from shepherd.stats import (StatsWriter, TaskStats, note_settings_without_effect, read_stats_file,
+                            same_settings, settings_without_effect)
 from shepherd.task import Task
 from shepherd import decoder_cache
 from shepherd.worker import WorkerTask, init_worker, run_batch, warm_decoder_cache
@@ -114,12 +115,18 @@ def collect(
         by_id.setdefault(task.strong_id(), task)
     _check_decoders(by_id.values(), custom_decoders, pickled=num_workers > 0)
 
+    # Before the file is read: its rows are summed with the same rule as the guard below.
+    for name, decoder in custom_decoders.items():
+        note_settings_without_effect(
+            name, getattr(decoder, "settings_without_effect_on_predictions", ()))
     previous = read_stats_file(save_resume_filepath) if save_resume_filepath is not None else {}
     settings = _resolved_settings(by_id, custom_decoders)
     totals = {i: previous.get(i) or TaskStats(i, t.decoder, t.json_metadata) for i, t in by_id.items()}
     for i, s in totals.items():
-        # Rows from before the key existed have no settings and are taken as they are.
-        if s.decoder_settings and settings[i] and not same_settings(s.decoder_settings, settings[i]):
+        # Rows from before the key existed have no settings and are taken as they are. A
+        # setting that changes no prediction (see stats.py) may differ.
+        if s.decoder_settings and settings[i] and not same_settings(
+                s.decoder_settings, settings[i], settings_without_effect(s.decoder)):
             raise ValueError(f"{save_resume_filepath}: task {i[:12]}... ({s.decoder}) was decoded with "
                              f"settings {s.decoder_settings}, and this run would decode it with "
                              f"{settings[i]}; use another results file, or another decoder name")

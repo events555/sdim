@@ -1524,7 +1524,9 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             sparse form, in memory that follows its non-zeros and their fill-in (see the module
             docstring, "Large clusters"). The setting changes no prediction and nothing is
             refused. It only moves the size at which the kernel changes method. The results
-            record the shots that had a cluster above it as "sparse_path_shots".
+            record the shots that had a cluster above it as "sparse_path_shots". Because it
+            changes no prediction, results rows written with different values of it are summed,
+            and a run resumes a results file written with another value.
 
     What "generators" changes. Cluster validity over the whole model loses nothing: every line of
     a mechanism is a combination over Z_q of its basis vectors, so the edges span the same
@@ -1575,6 +1577,10 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     # The `edges` setting did not bump the version: on "lines" the decoder builds what it built
     # before, and a task on "generators" has its edge model in its id (see Task.strong_id).
     version = 3
+
+    # Dense and sparse eliminations return the same solution, so results rows written with
+    # different budgets belong to the same decoder.
+    settings_without_effect_on_predictions = ("max_cluster_cells",)
 
     def __init__(self, max_cluster_cells: int = DEFAULT_MAX_CLUSTER_CELLS, edges: str = "auto"):
         """
