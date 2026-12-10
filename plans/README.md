@@ -131,6 +131,8 @@ user's other work. From now on:
   collected with line edges must not merge silently with generator results, so the change bumps the
   union-find decoder version (a version is not a setting), and the stats file keeps refusing to sum
   rows of one id whose prediction-changing settings differ.
+- A matching decoder built for large q is not a work package now. Union-find on generators covers
+  large q. A possible follow-up after the PR to main starts with a one-session literature check.
 
 ## Scaling requirement (added by the user on 2026-12-08, applies to every task)
 
