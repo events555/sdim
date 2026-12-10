@@ -26,7 +26,7 @@ from shepherd.worker import WorkerTask, run_batch, run_fault_count_batch
 
 from test_collect import file_rows, repetition_circuit
 
-LARGE_Q = (65537, 2147483629)
+LARGE_Q = (65537, 1000003, 2147483629)
 
 
 def surface_task(L=3, q=3, p=0.01, decoder="union_find", **kw) -> Task:
@@ -239,7 +239,7 @@ def test_rows_of_the_two_kinds_do_not_add():
 # -- the genie decoder ----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("sampling", ["direct", "fault_count"])
-@pytest.mark.parametrize("q, post", [(3, ()), (3, (0, 2)), (65537, ()), (2147483629, (1,))])
+@pytest.mark.parametrize("q, post", [(3, ()), (3, (0, 2)), (65537, ()), (1000003, (0, 2)), (2147483629, (1,))])
 def test_genie_never_fails(sampling, q, post):
     t = Task(repetition_circuit(d=q, p=0.1), "genie", postselection=post)
     s = collect(tasks=[t], num_workers=0, max_shots=5000, sampling=sampling)[0]
