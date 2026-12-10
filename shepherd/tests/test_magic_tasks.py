@@ -9,6 +9,8 @@ the noisy single-qudit gates.
 The checks:
   * a task with T gates builds the `MagicDetectorErrorModel` of its circuit, a task without them
     the `DetectorErrorModel`, and the decoder model of a Clifford task is its DEM itself,
+  * the id of a task without T gates is still the hash of its `DetectorErrorModel` text, as it
+    was before tasks could have T gates,
   * a batch of the worker counts exactly the discards and errors of the magic sampler's rows
     for the same seed, filtered by the post-selected detectors,
   * `collect` runs such tasks at small and large d, with "none" and "union_find",
@@ -16,6 +18,9 @@ The checks:
 """
 
 from __future__ import annotations
+
+import hashlib
+import json
 
 import numpy as np
 import pytest
@@ -26,6 +31,7 @@ from sdim.dem import DetectorErrorModel  # noqa: E402
 
 import shepherd.worker as worker  # noqa: E402
 from shepherd.collect import collect  # noqa: E402
+from shepherd.decoder import Decoder  # noqa: E402
 from shepherd.noise_model import NoiseModel  # noqa: E402
 from shepherd.task import Task, decoder_model, has_t_gates  # noqa: E402
 
@@ -72,6 +78,24 @@ def test_task_picks_the_model_by_its_gates(q):
     assert with_t.strong_id() != without.strong_id()
     # The id is a function of the model text: a second task of the same circuit has the same id.
     assert Task(verification(q, 2), "none").strong_id() == with_t.strong_id()
+
+
+def _clifford_id(circuit, decoder, postselection, metadata):
+    """The strong_id of a task as task.py computed it before tasks could have T gates."""
+    payload = {"schema": "shepherd-task-v2", "dem": str(DetectorErrorModel.from_circuit(circuit)),
+               "decoder": decoder, "decoder_version": getattr(Decoder.lookup(decoder), "version", None),
+               "postselection": list(postselection), "json_metadata": metadata}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("q", [3, 2147483629])
+@pytest.mark.parametrize("decoder, postselection", [("none", (0, 1)), ("union_find", ())])
+def test_a_task_without_t_gates_keeps_its_id(q, decoder, postselection):
+    circuit = verification(q, 2, t_gates=False)
+    task = Task(circuit, decoder, {"q": q}, postselection=postselection)
+    assert task.strong_id() == _clifford_id(circuit, decoder, postselection, {"q": q})
+    # Its decoders are compiled from that same model, so their cache keys do not move either.
+    assert decoder_model(task.dem()) is task.dem() and str(task.dem()) == str(DetectorErrorModel.from_circuit(circuit))
 
 
 @pytest.mark.parametrize("q", [3, 5, 2147483629])

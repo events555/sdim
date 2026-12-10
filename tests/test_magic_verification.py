@@ -17,8 +17,8 @@ The checks:
     gives a random check (a coin space that touches a detector),
   * `postselect` keeps the rows of the unfiltered call, in order, at every d, however the shots
     are split between calls, and refuses a bad mask by name,
-  * at d = 3 the acceptance and the output error after post-selection agree with the exact law
-    of tests/_statevector.py.
+  * at d = 3 and d = 5 the acceptance and the law of the observable after post-selection agree
+    with the exact law of tests/_statevector.py.
 """
 
 from __future__ import annotations
@@ -157,24 +157,37 @@ def test_postselect_refuses_a_bad_mask(mask, message):
         sampler.sample(10, postselect=mask)
 
 
-@pytest.mark.parametrize("channels", [("d", "d", "d", "d"), ("d", "p", "d", "p")])
-def test_acceptance_and_output_error_match_the_statevector(channels):
+@pytest.mark.parametrize("d, rounds, channels", [
+    (3, 1, ("d", "d", "d", "d")),
+    (3, 1, ("d", "p", "d", "p")),
+    # Two checks: an X fault on the stored state between them makes the second check random.
+    (3, 2, ("f", "p", "f", "p")),
+    (5, 1, ("d", "p", "f", "p")),
+])
+def test_acceptance_and_output_law_match_the_statevector(d, rounds, channels):
     """
-    One check at d = 3 with every N1 place enumerated exactly by the statevector oracle.
+    Every N1 place enumerated exactly by the statevector oracle, at d = 3 and d = 5.
 
-    The acceptance is P(detector = 0), the output error is P(observable != 0 | detector = 0). The
-    sampler draws 10**6 attempted shots, and both numbers must agree within 5 standard errors.
+    The acceptance is P(every detector = 0), the output error is P(observable != 0 | accepted).
+    The sampler draws 10**6 attempted shots with post-selection on every detector. The acceptance,
+    the output error and P(accepted, observable = v) for every v must agree with the exact law
+    within 5 standard errors.
     """
-    d, shots = 3, 1_000_000
-    circuit = t_state_check(d, 1, 0.05, channels)
+    shots = 1_000_000
+    circuit = t_state_check(d, rounds, 0.05, channels)
     law = sv.detector_law(circuit, max_branches=1_000_000)
-    acceptance = law[0].sum()
-    output_error = 1.0 - law[0, 0] / acceptance
-    _, obs, discarded = magic.compile_sampler(circuit, seed=2024).sample(shots, postselect=[0])
+    accepted_law = law[(0,) * rounds]
+    acceptance = accepted_law.sum()
+    output_error = 1.0 - accepted_law[0] / acceptance
+    _, obs, discarded = magic.compile_sampler(circuit, seed=2024).sample(shots, postselect=range(rounds))
     kept = shots - discarded
     measured_acceptance = kept / shots
     measured_error = np.count_nonzero(obs[:, 0]) / kept
     assert abs(measured_acceptance - acceptance) < 5 * np.sqrt(acceptance * (1 - acceptance) / shots)
     assert abs(measured_error - output_error) < 5 * np.sqrt(output_error * (1 - output_error) / kept)
+    counts = np.bincount(obs[:, 0].astype(np.int64), minlength=d)
+    for value in range(d):
+        expected = accepted_law[value]
+        assert abs(counts[value] / shots - expected) < 5 * np.sqrt(expected * (1 - expected) / shots) + 1e-12
     # The noise matters: both numbers are far from their noiseless values.
     assert acceptance < 0.97 and output_error > 0.03
