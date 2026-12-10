@@ -420,8 +420,10 @@ def test_bad_inputs_raise():
         corrector.correct(np.zeros((1, nd)), Hypothesis(np.array([0, 1]), np.array([0]), np.array([1, 2])))
     with pytest.raises(ValueError, match="first_order has shape"):
         corrector.correct(np.zeros((1, nd)), good, first_order=np.zeros((1, no + 1)))
-    with pytest.raises(ValueError, match="line indices"):
+    with pytest.raises(ValueError, match="named line -1.*not compiled on this corrector's first-order model"):
         corrector.read_lines(np.array([0, 1]), np.array([-1]), np.array([1]))
+    with pytest.raises(ValueError, match="line indices"):
+        corrector.read_lines(np.array([0, 1]), np.array([len(corrector.lines.mechanisms)]), np.array([1]))
     with pytest.raises(IndexError, match="out of range"):
         corrector.line_rows(len(corrector.lines.mechanisms))
     with pytest.raises(TypeError, match="GeneratorLineModel"):
