@@ -733,13 +733,19 @@ def test_negative_rates_raise_and_name_the_gate(d):
         DetectorErrorModel.from_circuit(c)
 
 
-@pytest.mark.parametrize("d", [3, 1000003])
-def test_full_mixing_is_refused(d):
-    # X* at (d - 1) / d is fully mixing on X, and above it the channel is beyond full mixing.
-    for p in (1.0, (d - 1) / d if d == 3 else 1.0 - 1e-300):
-        circuit = _bell_readout(d, "N1", {"X*": p})
-        with pytest.raises(ValueError, match="N1@2:q0 pauli_probs: .* fully mixing on a subgroup"):
-            DetectorErrorModel.from_circuit(circuit)
+@pytest.mark.parametrize("d,p", [(2, 0.5), (3, 0.9), (3, 1.0), (1000003, 1.0)])
+def test_full_mixing_is_refused(d, p):
+    """X* at (d - 1) / d is fully mixing on X (exactly 0.5 at d = 2), and above it the channel is beyond."""
+    circuit = _bell_readout(d, "N1", {"X*": p})
+    with pytest.raises(ValueError, match="N1@2:q0 pauli_probs: .* fully mixing on a subgroup"):
+        DetectorErrorModel.from_circuit(circuit)
+
+
+def test_just_below_full_mixing_is_split():
+    """The float 2/3 is below 2/3 by about 3.7e-17, so X* at d = 3 is not quite fully mixing: pi_X rounds to 1."""
+    assert Fraction(2 / 3) < Fraction(2, 3)
+    dem = DetectorErrorModel.from_circuit(_bell_readout(3, "N1", {"X*": 2 / 3}), merge=False)
+    assert _split_of(dem, 2) == {1: 1.0}
 
 
 # --------------------------------------------------------------------------
