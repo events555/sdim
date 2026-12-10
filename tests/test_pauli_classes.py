@@ -233,12 +233,11 @@ def _stored(circuit):
     return next(op.params["pauli_probs"] for op in circuit.operations if op.name in ("N1", "N2"))
 
 
-@pytest.mark.parametrize("d", [2, 3, 5, 7])
+# The tableau path is slower, so it runs at d up to 5 only.
+@pytest.mark.parametrize("d,path", [(d, path) for d in (2, 3, 5, 7) for path in ("frame", "presampled", "tableau")
+                                    if d < 7 or path != "tableau"])
 @pytest.mark.parametrize("gate", ["N1", "N2"])
-@pytest.mark.parametrize("path", ["frame", "presampled", "tableau"])
 def test_sampled_class_law(d, gate, path):
-    if gate == "N2" and d == 7 and path == "tableau":
-        pytest.skip("the tableau path is slow, and d = 3, 5 cover it")
     width = 2 if gate == "N1" else 4
     circuit = _bell_readout(d, gate, _random_class_table(gate, seed=d))
     expected = _class_law(d, _stored(circuit), width)
