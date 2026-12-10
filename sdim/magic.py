@@ -149,10 +149,12 @@ dicts.
 from __future__ import annotations
 
 import copy
+import json
 import operator
 import threading
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
@@ -162,14 +164,15 @@ from . import dem as _dem
 from ._jit import _kernel
 from .circuit import Circuit
 from .dem import (_CODE_TABLE, _LOW_BIT, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK,
-                  _TWO_QUDIT_FRAME_GATES, _BlockStream, _detector_coefficients, _frame_qudits, _gc_paused, _is_prime,
+                  _SURROGATE_PAIR, _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel,
+                  PauliTable, _BlockStream, _detector_coefficients, _frame_qudits, _gc_paused, _is_prime,
                   _line_groups, _line_hashes, _merge_pair, _mod_inverse, _next_u64, _noise_probes, _noise_rows,
-                  _noise_source, _open_unit, _plain_int, _plain_noise_gate, _sample_dtype, _sample_plan, _scale_lines,
+                  _noise_source, _open_unit, _padded_labels, _plain_int, _plain_noise_gate, _read_label, _sample_dtype, _sample_plan, _scale_lines,
                   _segments)
 from .program import Program
 
-__all__ = ["CosetLaw", "MagicAnalysis", "MagicCircuitError", "MagicModel", "MagicSampler", "analyze",
-           "compile_sampler", "model"]
+__all__ = ["CosetLaw", "MagicAnalysis", "MagicCircuitError", "MagicDetectorErrorModel", "MagicModel", "MagicSampler",
+           "analyze", "compile_sampler", "model", "to_dem"]
 
 _T, _T_INV = 23, 24
 # Kinds of gauge events, the values of `MagicAnalysis.gauge_kind`.
@@ -1774,6 +1777,31 @@ class MagicModel(_FaultTable):
         """The analysis, which holds the axes."""
         return self.analysis
 
+    def to_dem(self) -> "MagicDetectorErrorModel":
+        """
+        The mechanisms of the model and the axes their law needs, exactly, as a `MagicDetectorErrorModel`.
+
+        The result keeps the fault table, the mechanisms, their probabilities and names, and for
+        every axis sigma_g, b_g, img_g and kappa_g, also for an axis whose row img is empty. It
+        drops what describes the circuit (the instructions, the gauge events, zeta, the noiseless
+        values, the noise gates). Its `law`, `sample` and `compile_sampler` give what this model
+        gives, and its text form reads back to an equal object. The arrays are shared with this
+        model where they are int64 already, so the time and the memory are linear in the number
+        of mechanisms (one name each) and do not depend on d.
+
+        Returns:
+            MagicDetectorErrorModel: The exported model.
+        """
+        an = self.analysis
+        d = an.dimension
+        return MagicDetectorErrorModel(
+            d, an.num_detectors, an.num_observables, an.num_gauge_columns, an.axis_sign,
+            np.asarray(an.axis_phase, dtype=np.int64) % d, an.img_ptr, an.img_target, an.img_value, an.kappa_ptr,
+            an.kappa_column, an.kappa_value, self.probability, self.generator_ptr, self.table_index, self.tables,
+            self.f_ptr, self.f_target, self.f_value, self.tau_ptr, self.tau_axis, self.tau_value,
+            sources=[self.source(m) for m in range(self.num_mechanisms)],
+            detector_labels=list(an.detector_labels), observable_labels=list(an.observable_labels))
+
 
 def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool) -> MagicModel:
     """
@@ -1944,6 +1972,670 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> Mag
     with _gc_paused():
         analysis, faults = _analyze(circuit, compress, noise=True)
         return _build_model(analysis, faults, merge)
+
+
+# ------------------------------------------------------------------------------ the exported model
+# The first line of a file written by `MagicDetectorErrorModel.write_to_file`.
+_TEXT_HEADER = "# sdim extended qudit detector error model (format: qxdem v1)"
+_HEADER_NAMES = ("DIMENSION", "DETECTORS", "OBSERVABLES", "AXES", "GAUGE")
+_SIGN_NAMES = {1: "T", -1: "T_INV"}
+_SIGN_OF_NAME = {"T": 1, "T_INV": -1}
+
+
+def _int_array(x, name: str) -> np.ndarray:
+    """
+    x as a one-dimensional contiguous int64 array.
+
+    Raises:
+        TypeError: If x does not hold integers.
+        ValueError: If x is not one-dimensional.
+    """
+    a = np.asarray(x)
+    if a.ndim != 1:
+        raise ValueError(f"{name} must be one-dimensional, not of shape {a.shape}")
+    if a.size == 0:
+        return np.zeros(0, dtype=np.int64)
+    if not np.issubdtype(a.dtype, np.integer):
+        raise TypeError(f"{name} must hold integers, not values of dtype {a.dtype}")
+    return np.ascontiguousarray(a, dtype=np.int64)
+
+
+def _check_ptr(name: str, ptr: np.ndarray, rows: int, entries: int, what: str) -> None:
+    """Raises a ValueError unless ptr has rows + 1 non-decreasing entries from 0 to `entries`."""
+    if len(ptr) != rows + 1 or ptr[0] != 0 or ptr[-1] != entries or (np.diff(ptr) < 0).any():
+        raise ValueError(f"{name} must have {rows + 1} non-decreasing entries from 0 to {entries}, one per "
+                         f"{what} and one more")
+
+
+def _check_rows(name: str, ptr: np.ndarray, index: np.ndarray, value: np.ndarray, rows: int, columns: int,
+                d: int, what: str) -> None:
+    """
+    Checks the CSR rows (ptr, index, value): `rows` rows over `columns` columns, indices in
+    increasing order within a row and values in [1, d).
+
+    Raises:
+        ValueError: Naming the array and the first fault.
+    """
+    if len(index) != len(value):
+        raise ValueError(f"{name} has {len(index)} indices and {len(value)} values")
+    _check_ptr(f"{name}_ptr", ptr, rows, len(index), "row")
+    if not len(index):
+        return
+    if index.min() < 0 or index.max() >= columns:
+        bad = int(index.max()) if index.max() >= columns else int(index.min())
+        raise ValueError(f"{name} names {what} {bad}, but the model has {columns}")
+    if value.min() < 1 or value.max() >= d:
+        raise ValueError(f"the values of {name} must be residues in [1, {d}), and one is "
+                         f"{int(value.min()) if value.min() < 1 else int(value.max())}")
+    step = np.diff(index) > 0
+    starts = ptr[1:-1]
+    step[starts[(starts > 0) & (starts < len(index))] - 1] = True
+    if not step.all():
+        raise ValueError(f"the entries of each row of {name} must be in increasing order, without repeats")
+
+
+def _single_line(text: str) -> bool:
+    """Whether a source reads back unchanged from a comment: one line, no space at either end."""
+    return text == "" or (text.splitlines() == [text] and text.strip() == text)
+
+
+@dataclass(eq=False)
+class MagicDetectorErrorModel(_FaultTable):
+    """
+    The mechanisms of a `MagicModel`, exactly, with the axes that their law needs.
+
+    `MagicModel.to_dem` and `to_dem` make one. It is the model of section 5 of `MAGIC.md` in
+    residue form, without the circuit: the fault table, the mechanisms, and for each `T` or
+    `T_INV` gate the sign sigma_g, the phase b_g, the row img_g over the detectors and
+    observables and the gauge row kappa_g. These are all that the law of a fault set reads
+    (equations (6.1) and (6.2)), so `law`, `sample` and `compile_sampler` give what the
+    `MagicModel` gives, sample for sample with the same seed. It has a text form (`str`,
+    `from_text`, `write_to_file`, `read_from_file`) that reads back to an equal object.
+
+    Every axis of the model is kept, also an axis whose row img is empty. Such an axis changes no
+    outcome, and the sampler and `to_generator_lines` leave it out, but its entries tau are part
+    of the fault table: an operator form of the model (section 5.4 of the note) reads them.
+
+    The mechanisms are those of `MagicModel`: mechanism m fires with probability probability[m]
+    and has the rows generator_ptr[m]:generator_ptr[m + 1]. A subgroup mechanism (table_index[m]
+    = -1) adds a_1 row_1 + a_2 row_2 + ... to the totals (F, T) with each a_j uniform on Z_d. A
+    table mechanism has one row per coordinate of tables[table_index[m]], and with probability
+    table.probabilities[k] it adds sum_j table.coefficients[k, j] row_j. A row is a shift f of the
+    targets and a shift tau of the axes. Targets 0 to num_detectors - 1 are the detectors and
+    target num_detectors + k is observable k.
+
+    The constructor turns the arrays into int64 (probability into float64) and checks them, in
+    time linear in their length. `str` and `write_to_file` refuse what would not read back
+    exactly (a source on more than one line, a label with a lone surrogate pair).
+
+    The text form, one item per line after the header comments:
+
+        DIMENSION d
+        DETECTORS n
+        OBSERVABLES m
+        AXES N
+        GAUGE K
+        DETECTOR D0 "label"                   (labels as JSON string literals, only non-empty ones)
+        LOGICAL_OBSERVABLE L0 "label"
+        AXIS A0 T b D0=1 D3=2 L0=1 | K0=1 K5=4
+        AXIS A1 T_INV b | K2=1
+        TABLE T0 2 p:c_1,c_2 p:c_1,c_2 ...
+        ERROR(p) D0=1 A1=2 | D2=4 # source
+        ERROR[T0] D0=1 | 0 # source
+
+    The five header lines come first, DIMENSION first. `AXIS A<g>` lines come in axis order,
+    one per axis: the gate kind (`T` for sigma_g = +1, `T_INV` for -1), b_g, the entries of img_g
+    and, after the `|`, the entries of kappa_g over the gauge columns `K<k>`. A `TABLE` line is a
+    table of `sdim.dem` in the format of `DetectorErrorModel.__str__`, and every `TABLE` line
+    comes before the first `ERROR` line. An `ERROR(p)` line is a subgroup mechanism with
+    probability p, an `ERROR[T<k>]` line a table mechanism on table k with the table's total as
+    its probability. Its rows are separated by `|`. A row lists its entries `D<j>=v` and
+    `L<k>=v` of f and `A<g>=v` of tau, and an empty row is written `0`, for both kinds of
+    mechanism (a mechanism with no row has nothing after the probability). Probabilities are
+    written by `repr` and values as residues in [1, d). The source after `#` is optional. A value
+    is read mod d, and repeated entries of one row add up.
+
+    Attributes:
+        dimension (int): The qudit dimension d, an odd prime below 2**31.
+        num_detectors (int): Number of detectors.
+        num_observables (int): Number of logical observables.
+        num_gauge_columns (int): Number of gauge columns, the columns of the rows kappa.
+        axis_sign (np.ndarray): sigma_g of each axis: +1 for `T` and -1 for `T_INV`.
+        axis_phase (np.ndarray): b_g of each axis, a residue in [0, d).
+        img_ptr, img_target, img_value (np.ndarray): img_g of each axis as CSR rows over the
+            targets.
+        kappa_ptr, kappa_column, kappa_value (np.ndarray): kappa_g of each axis as CSR rows over
+            the gauge columns.
+        probability (np.ndarray): float64, the firing probability of each mechanism, in [0, 1].
+            For a table mechanism, the total of its table.
+        generator_ptr (np.ndarray): The rows of each mechanism.
+        table_index (np.ndarray): Index in `tables` of the table of each mechanism, or -1.
+        tables (list): `sdim.dem.PauliTable` objects.
+        f_ptr, f_target, f_value (np.ndarray): f of each row over the targets.
+        tau_ptr, tau_axis, tau_value (np.ndarray): tau of each row over the axes.
+        sources (list): The name of each mechanism, "" if it has none. A shorter list is padded
+            with "".
+        detector_labels (list): Label of each detector, "" if it has none, padded the same way.
+        observable_labels (list): Label of each observable, padded the same way.
+
+    Raises:
+        MagicCircuitError: `UNSUPPORTED_DIMENSION`, if d is not an odd prime below 2**31.
+        TypeError: If an array does not hold integers (probability: numbers), or a table is not
+            a `PauliTable`.
+        ValueError: If a count is negative, an array has the wrong length, a pointer array is not
+            non-decreasing from 0 to the number of entries, an index is out of range or not
+            increasing within its row, a value is not a residue in [1, d) (b_g in [0, d)), a sign
+            is not +1 or -1, a probability is NaN or outside [0, 1], a table fails
+            `PauliTable.check`, a table mechanism does not have one row per coordinate of its
+            table or a probability other than its total, or there are more sources or labels than
+            mechanisms, detectors or observables.
+    """
+
+    dimension: int
+    num_detectors: int
+    num_observables: int
+    num_gauge_columns: int
+    axis_sign: np.ndarray
+    axis_phase: np.ndarray
+    img_ptr: np.ndarray
+    img_target: np.ndarray
+    img_value: np.ndarray
+    kappa_ptr: np.ndarray
+    kappa_column: np.ndarray
+    kappa_value: np.ndarray
+    probability: np.ndarray
+    generator_ptr: np.ndarray
+    table_index: np.ndarray
+    tables: list
+    f_ptr: np.ndarray
+    f_target: np.ndarray
+    f_value: np.ndarray
+    tau_ptr: np.ndarray
+    tau_axis: np.ndarray
+    tau_value: np.ndarray
+    sources: list = field(default_factory=list)
+    detector_labels: list = field(default_factory=list)
+    observable_labels: list = field(default_factory=list)
+
+    def __post_init__(self):
+        d = self.dimension = operator.index(self.dimension)
+        _check_dimension(d)
+        for name in ("num_detectors", "num_observables", "num_gauge_columns"):
+            value = operator.index(getattr(self, name))
+            if value < 0:
+                raise ValueError(f"{name} must be non-negative, not {value}")
+            setattr(self, name, value)
+        for name in ("axis_sign", "axis_phase", "img_ptr", "img_target", "img_value", "kappa_ptr", "kappa_column",
+                     "kappa_value", "generator_ptr", "table_index", "f_ptr", "f_target", "f_value", "tau_ptr",
+                     "tau_axis", "tau_value"):
+            setattr(self, name, _int_array(getattr(self, name), name))
+        probability = np.asarray(self.probability)
+        if probability.ndim != 1:
+            raise ValueError(f"probability must be one-dimensional, not of shape {probability.shape}")
+        if probability.size and not (np.issubdtype(probability.dtype, np.floating)
+                                     or np.issubdtype(probability.dtype, np.integer)):
+            raise TypeError(f"probability must hold numbers, not values of dtype {probability.dtype}")
+        self.probability = probability = np.ascontiguousarray(probability, dtype=np.float64)
+        if np.isnan(probability).any() or (probability < 0.0).any() or (probability > 1.0).any():
+            raise ValueError("every probability must be in [0, 1], and one is "
+                             f"{float(probability[np.isnan(probability) | (probability < 0) | (probability > 1)][0])}")
+        n_axes, n_real = len(self.axis_sign), self.num_targets
+        if not np.isin(self.axis_sign, (1, -1)).all():
+            raise ValueError("axis_sign must hold +1 (T) or -1 (T_INV) for each axis")
+        if len(self.axis_phase) != n_axes:
+            raise ValueError(f"axis_phase has {len(self.axis_phase)} entries for {n_axes} axes")
+        if n_axes and (self.axis_phase.min() < 0 or self.axis_phase.max() >= d):
+            raise ValueError(f"axis_phase must hold residues in [0, {d})")
+        _check_rows("img", self.img_ptr, self.img_target, self.img_value, n_axes, n_real, d, "target")
+        _check_rows("kappa", self.kappa_ptr, self.kappa_column, self.kappa_value, n_axes, self.num_gauge_columns, d,
+                    "gauge column")
+        n_mech, n_rows = len(probability), len(self.f_ptr) - 1
+        if n_rows < 0 or len(self.tau_ptr) != len(self.f_ptr):
+            raise ValueError(f"f_ptr and tau_ptr must have one entry per row and one more, not {len(self.f_ptr)} "
+                             f"and {len(self.tau_ptr)}")
+        _check_ptr("generator_ptr", self.generator_ptr, n_mech, n_rows, "mechanism")
+        _check_rows("f", self.f_ptr, self.f_target, self.f_value, n_rows, n_real, d, "target")
+        _check_rows("tau", self.tau_ptr, self.tau_axis, self.tau_value, n_rows, n_axes, d, "axis")
+        if len(self.table_index) != n_mech:
+            raise ValueError(f"table_index has {len(self.table_index)} entries for {n_mech} mechanisms")
+        self.tables = list(self.tables)
+        if n_mech and (self.table_index.min() < -1 or self.table_index.max() >= len(self.tables)):
+            raise ValueError(f"table_index must be -1 or the index of one of the {len(self.tables)} tables")
+        for k, table in enumerate(self.tables):
+            if not isinstance(table, PauliTable):
+                raise TypeError(f"table {k} is of type {type(table).__name__}, not a PauliTable")
+            try:
+                table.check(d)
+            except ValueError as error:
+                raise ValueError(f"table {k}: {error}") from None
+        counts = np.diff(self.generator_ptr)
+        for m in np.flatnonzero(self.table_index >= 0).tolist():
+            table = self.tables[int(self.table_index[m])]
+            if counts[m] != table.num_coords:
+                raise ValueError(f"mechanism {m} has {int(counts[m])} rows, but its table has {table.num_coords} "
+                                 "coordinates; a table mechanism has one row per coordinate, empty ones included")
+            if float(probability[m]) != table.probability:
+                raise ValueError(f"mechanism {m} has probability {float(probability[m])!r}, but its table sums to "
+                                 f"{table.probability!r}; the probability of a table mechanism is its table's total")
+        for name, count in (("sources", n_mech), ("detector_labels", self.num_detectors),
+                            ("observable_labels", self.num_observables)):
+            values = _padded_labels(getattr(self, name), count)
+            if len(values) != count:
+                raise ValueError(f"{name} has {len(values)} entries, but the model has {count}")
+            setattr(self, name, list(values))
+
+    def __eq__(self, other):
+        if type(other) is not type(self):
+            return NotImplemented
+        for item in fields(self):
+            a, b = getattr(self, item.name), getattr(other, item.name)
+            if isinstance(a, np.ndarray):
+                if a.dtype != b.dtype or a.shape != b.shape or not np.array_equal(a, b):
+                    return False
+            elif a != b:
+                return False
+        return True
+
+    __hash__ = None
+
+    @property
+    def lam(self) -> int:
+        """6 times the cubic coefficient of T: 2 at d = 3 and 1 for d >= 5."""
+        return 2 if self.dimension == 3 else 1
+
+    @property
+    def num_targets(self) -> int:
+        """Number of detectors and observables together."""
+        return self.num_detectors + self.num_observables
+
+    @property
+    def num_axes(self) -> int:
+        """Number of axes, one per `T` or `T_INV` gate of the circuit."""
+        return len(self.axis_sign)
+
+    @property
+    def _axes(self) -> "MagicDetectorErrorModel":
+        """The model holds its axes itself."""
+        return self
+
+    def img(self, g: int) -> dict:
+        """
+        The row img_g of axis g.
+
+        Args:
+            g (int): The axis.
+
+        Returns:
+            dict: {target: value}, in increasing target order.
+
+        Raises:
+            IndexError: If g is not in [0, num_axes).
+        """
+        g = operator.index(g)
+        if not 0 <= g < self.num_axes:
+            raise IndexError(f"axis {g} is out of range: the model has {self.num_axes} axes")
+        a, b = int(self.img_ptr[g]), int(self.img_ptr[g + 1])
+        return dict(zip(self.img_target[a:b].tolist(), self.img_value[a:b].tolist()))
+
+    def kappa(self, g: int) -> dict:
+        """
+        The gauge row kappa_g of axis g.
+
+        Args:
+            g (int): The axis.
+
+        Returns:
+            dict: {gauge column: value}, in increasing column order.
+
+        Raises:
+            IndexError: If g is not in [0, num_axes).
+        """
+        g = operator.index(g)
+        if not 0 <= g < self.num_axes:
+            raise IndexError(f"axis {g} is out of range: the model has {self.num_axes} axes")
+        a, b = int(self.kappa_ptr[g]), int(self.kappa_ptr[g + 1])
+        return dict(zip(self.kappa_column[a:b].tolist(), self.kappa_value[a:b].tolist()))
+
+    def source(self, m: int) -> str:
+        """
+        The name of mechanism m.
+
+        Args:
+            m (int): The mechanism.
+
+        Returns:
+            str: Its entry of `sources`.
+
+        Raises:
+            IndexError: If m is not in [0, num_mechanisms).
+        """
+        return self.sources[self._mechanism(m)]
+
+    def target_name(self, j: int) -> str:
+        """
+        The name of target j in the text form.
+
+        Args:
+            j (int): The target.
+
+        Returns:
+            str: `D<j>` for a detector and `L<k>` for observable k.
+        """
+        return _target_name(j, self.num_detectors)
+
+    # -------------------------------------------------------------------- text form
+    def __str__(self) -> str:
+        """
+        The model in its text form (see the class docstring), without the header comments.
+
+        `from_text` reads it back to an equal model. The size is linear in the entries of the
+        model.
+
+        Raises:
+            ValueError: If a source has a line break or a space at either end, or a label has a
+                lone surrogate pair: they would not read back unchanged.
+        """
+        nd = self.num_detectors
+        lines = [f"DIMENSION {self.dimension}", f"DETECTORS {nd}", f"OBSERVABLES {self.num_observables}",
+                 f"AXES {self.num_axes}", f"GAUGE {self.num_gauge_columns}"]
+        for prefix, labels in (("DETECTOR D", self.detector_labels), ("LOGICAL_OBSERVABLE L", self.observable_labels)):
+            for i, label in enumerate(labels):
+                if label:
+                    if _SURROGATE_PAIR.search(str(label)):
+                        raise ValueError(f"label {label!r} has a lone surrogate pair, which a JSON string literal "
+                                         "reads back as one character; it cannot be written")
+                    lines.append(f"{prefix}{i} {json.dumps(str(label))}")
+        names = [f"D{j}" for j in range(nd)] + [f"L{k}" for k in range(self.num_observables)]
+
+        def entries(ptr, index, value, row, prefix=None):
+            a, b = ptr[row], ptr[row + 1]
+            if prefix is None:
+                return [f"{names[t]}={v}" for t, v in zip(index[a:b], value[a:b])]
+            return [f"{prefix}{t}={v}" for t, v in zip(index[a:b], value[a:b])]
+
+        img = (self.img_ptr.tolist(), self.img_target.tolist(), self.img_value.tolist())
+        kap = (self.kappa_ptr.tolist(), self.kappa_column.tolist(), self.kappa_value.tolist())
+        for g, (sign, phase) in enumerate(zip(self.axis_sign.tolist(), self.axis_phase.tolist())):
+            lines.append(" ".join([f"AXIS A{g} {_SIGN_NAMES[sign]} {phase}"] + entries(*img, g) + ["|"]
+                                  + entries(*kap, g, "K")))
+        for k, table in enumerate(self.tables):
+            rows = [f"{p!r}:{','.join(map(str, row))}"
+                    for p, row in zip(table.probabilities.tolist(), table.coefficients.tolist())]
+            lines.append(" ".join([f"TABLE T{k} {table.num_coords}"] + rows))
+        f = (self.f_ptr.tolist(), self.f_target.tolist(), self.f_value.tolist())
+        tau = (self.tau_ptr.tolist(), self.tau_axis.tolist(), self.tau_value.tolist())
+        gptr = self.generator_ptr.tolist()
+        for m, (p, k, source) in enumerate(zip(self.probability.tolist(), self.table_index.tolist(), self.sources)):
+            if not _single_line(source):
+                raise ValueError(f"the source of mechanism {m}, {source!r}, has a line break or a space at either "
+                                 "end, so it would not read back from its comment unchanged")
+            rows = [" ".join(entries(*f, r) + entries(*tau, r, "A")) or "0" for r in range(gptr[m], gptr[m + 1])]
+            head = f"ERROR({p!r})" if k < 0 else f"ERROR[T{k}]"
+            lines.append(" ".join([head] + [" | ".join(rows)] * bool(rows)) + (f" # {source}" if source else ""))
+        return "\n".join(lines) + "\n"
+
+    def write_to_file(self, path, comment: str = "") -> None:
+        """
+        Writes the model to a UTF-8 text file: header comments, then `str(self)`.
+
+        Args:
+            path (str or Path): Output path.
+            comment (str, optional): Extra text, written as `#` lines in the header.
+
+        Raises:
+            ValueError: As `str(self)` raises.
+        """
+        header = [
+            _TEXT_HEADER,
+            "# AXIS A<g> T|T_INV b img | kappa : axis g with sign, phase b_g, img_g over D<j> and L<k>,",
+            "#   and kappa_g over the gauge columns K<k> (MAGIC.md section 5.2).",
+            "# ERROR(p) row_1 | row_2 | ... : with probability p, add sum_j a_j row_j to (F, T),",
+            "#   a_j i.i.d. uniform on Z_d; ERROR[Tk] adds the rows of one row of table Tk.",
+            "# A row lists f over D<j> and L<k> and tau over A<g>; 0 is an empty row.",
+            "# The law of a fault set is uniform on offset + coins (MAGIC.md section 6).",
+        ]
+        if comment:
+            header += ["# " + line for line in comment.splitlines()]
+        Path(path).write_text("\n".join(header) + "\n#\n" + str(self), encoding="utf-8")
+
+    @classmethod
+    def read_from_file(cls, path) -> "MagicDetectorErrorModel":
+        """
+        Reads a model written by `write_to_file`.
+
+        Args:
+            path (str or Path): Input path, a UTF-8 text file.
+
+        Returns:
+            MagicDetectorErrorModel: The model in the file.
+
+        Raises:
+            ValueError: As `from_text` raises.
+        """
+        return cls.from_text(Path(path).read_text(encoding="utf-8"))
+
+    @classmethod
+    def from_text(cls, text: str) -> "MagicDetectorErrorModel":
+        """
+        Reads the text form of a model (see the class docstring), as `str` writes it.
+
+        Blank lines and lines that start with `#` are skipped. The time is linear in the length
+        of the text, apart from sorting the entries of each row.
+
+        Args:
+            text (str): The text.
+
+        Returns:
+            MagicDetectorErrorModel: The model.
+
+        Raises:
+            ValueError: With the line number, if a line is not in the format, a header line is
+                missing, repeated or comes after another kind of line, DIMENSION is not an odd
+                prime below 2**31, an index is out of range, an `AXIS` line is out of order or
+                missing, a label is given twice, a `TABLE` line comes after an `ERROR` line,
+                repeats a name or holds a table that fails `PauliTable.check`, or an `ERROR[Tk]`
+                line names an unknown table or does not have one row per coordinate. Also as
+                the constructor raises.
+        """
+        header: dict = {}
+        labels: tuple = ({}, {})
+        axis_sign, axis_phase = [], []
+        img = ([0], [], [])
+        kap = ([0], [], [])
+        tables, table_names = [], {}
+        probability, generator_ptr, table_index, sources = [], [0], [], []
+        f = ([0], [], [])
+        tau = ([0], [], [])
+        d = nd = 0
+        limits: dict = {}
+
+        def parse(number, items, allowed):
+            """{(kind, index): value mod d} of the entries `items`, kinds from `allowed`."""
+            out: dict = {}
+            for item in items:
+                name, eq, value = item.partition("=")
+                kind, digits = name[:1], name[1:]
+                plain = value[1:] if value.startswith("-") else value
+                if (not eq or kind not in allowed or not digits.isascii() or not digits.isdigit()
+                        or not plain.isascii() or not plain.isdigit()):
+                    raise ValueError(f"line {number}: bad entry {item!r}; expected one of "
+                                     f"{', '.join(k + '<index>=<value>' for k in allowed)}")
+                index = int(digits)
+                if index >= limits[kind]:
+                    raise ValueError(f"line {number}: {name} is out of range, the model has {limits[kind]}")
+                key = (kind, index)
+                out[key] = (out.get(key, 0) + int(value)) % d
+            return out
+
+        def add_row(csr, entries, offsets):
+            ptr, index, value = csr
+            row = sorted((offsets[kind] + i, v) for (kind, i), v in entries.items() if v and kind in offsets)
+            index.extend(t for t, _ in row)
+            value.extend(v for _, v in row)
+            ptr.append(len(index))
+
+        for number, raw in enumerate(text.splitlines(), start=1):
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            head = stripped.split()[0]
+            if head in _HEADER_NAMES:
+                fields_ = raw.partition("#")[0].split()
+                if head in header:
+                    raise ValueError(f"line {number}: {head} is given twice")
+                if (head == "DIMENSION") != (not header):
+                    raise ValueError(f"line {number}: the header lines {', '.join(_HEADER_NAMES)} come first, "
+                                     "DIMENSION first")
+                if len(fields_) != 2 or not fields_[1].isascii() or not fields_[1].isdigit():
+                    raise ValueError(f"line {number}: {head} must be a non-negative integer, not "
+                                     f"{' '.join(fields_[1:])!r}")
+                header[head] = int(fields_[1])
+                if head == "DIMENSION":
+                    d = header[head]
+                    try:
+                        _check_dimension(d)
+                    except MagicCircuitError as error:
+                        raise ValueError(f"line {number}: {error}") from None
+                if len(header) == len(_HEADER_NAMES):
+                    nd = header["DETECTORS"]
+                    limits = {"D": nd, "L": header["OBSERVABLES"], "A": header["AXES"], "K": header["GAUGE"]}
+                continue
+            if len(header) < len(_HEADER_NAMES):
+                missing = [name for name in _HEADER_NAMES if name not in header]
+                raise ValueError(f"line {number}: {', '.join(missing)} must come before a {head} line")
+            if head in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+                # The label is the rest of the line, so it may contain '#'.
+                parts = stripped.split(maxsplit=2)
+                kind, found = ("D", labels[0]) if head == "DETECTOR" else ("L", labels[1])
+                if len(parts) < 2 or parts[1][:1] != kind or not parts[1][1:].isascii() or not parts[1][1:].isdigit():
+                    raise ValueError(f"line {number}: expected {head} {kind}<index> <label>")
+                index = int(parts[1][1:])
+                if index >= limits[kind]:
+                    raise ValueError(f"line {number}: {parts[1]} is out of range, the model has {limits[kind]}")
+                if index in found:
+                    raise ValueError(f"line {number}: the label of {parts[1]} is given twice")
+                found[index] = _read_label(parts[2]) if len(parts) == 3 else ""
+                continue
+            line, _, source = raw.partition("#")
+            line, source = line.strip(), source.strip()
+            if head == "AXIS":
+                body, bar, kappa_text = line.partition("|")
+                fields_ = body.split()
+                g = len(axis_sign)
+                if not bar or len(fields_) < 4 or fields_[2] not in _SIGN_OF_NAME:
+                    raise ValueError(f"line {number}: expected AXIS A<g> T|T_INV <b> <img> | <kappa>, not {line!r}")
+                if fields_[1] != f"A{g}":
+                    raise ValueError(f"line {number}: expected the line of axis A{g}, the AXIS lines come in axis "
+                                     f"order, not {fields_[1]!r}")
+                if g >= limits["A"]:
+                    raise ValueError(f"line {number}: {fields_[1]} is out of range, the model has {limits['A']} axes")
+                plain = fields_[3][1:] if fields_[3].startswith("-") else fields_[3]
+                if not plain.isascii() or not plain.isdigit():
+                    raise ValueError(f"line {number}: the phase of {fields_[1]} must be an integer, not {fields_[3]!r}")
+                axis_sign.append(_SIGN_OF_NAME[fields_[2]])
+                axis_phase.append(int(fields_[3]) % d)
+                add_row(img, parse(number, fields_[4:], ("D", "L")), {"D": 0, "L": nd})
+                add_row(kap, parse(number, kappa_text.split(), ("K",)), {"K": 0})
+            elif head == "TABLE":
+                fields_ = line.split()
+                if (len(fields_) < 3 or fields_[1][:1] != "T" or not fields_[1][1:].isascii()
+                        or not fields_[1][1:].isdigit() or fields_[2] not in ("2", "4")):
+                    raise ValueError(f"line {number}: expected TABLE T<index> 2|4 <probability>:<c_1>,...,<c_n> "
+                                     f"..., not {line[:80]!r}")
+                if fields_[1] in table_names:
+                    raise ValueError(f"line {number}: table {fields_[1]} is given twice")
+                if probability:
+                    raise ValueError(f"line {number}: TABLE lines must come before the first ERROR line")
+                width = int(fields_[2])
+                rows, row_probs = [], []
+                for item in fields_[3:]:
+                    prob_text, _, coeff_text = item.partition(":")
+                    coeffs = coeff_text.split(",")
+                    try:
+                        row_probs.append(float(prob_text))
+                    except ValueError:
+                        coeffs = ()
+                    if len(coeffs) != width or not all(c.isascii() and c.isdigit() for c in coeffs):
+                        raise ValueError(f"line {number}: bad table row {item[:80]!r}; expected <probability>:"
+                                         f"<c_1>,...,<c_{width}> with coefficients written as residues")
+                    rows.append([int(c) for c in coeffs])
+                try:
+                    if rows and max(map(max, rows)) >= d:
+                        raise ValueError(f"a coefficient is outside 0 .. {d - 1}")
+                    table = PauliTable(width, rows, row_probs)
+                    table.check(d)
+                except ValueError as error:
+                    raise ValueError(f"line {number}: table {fields_[1]}: {error}") from None
+                table_names[fields_[1]] = len(tables)
+                tables.append(table)
+            elif head.startswith("ERROR(") or head.startswith("ERROR["):
+                if head[5] == "(":
+                    prob_text, closed, rest = line[len("ERROR("):].partition(")")
+                    try:
+                        p = float(prob_text) if closed else None
+                    except ValueError:
+                        p = None
+                    if p is None or not 0.0 <= p <= 1.0:
+                        raise ValueError(f"line {number}: expected ERROR(<probability in [0, 1]>), not {line[:80]!r}")
+                    k = -1
+                else:
+                    name, closed, rest = line[len("ERROR["):].partition("]")
+                    k = table_names.get(name, -1) if closed else -1
+                    if k < 0:
+                        raise ValueError(f"line {number}: expected ERROR[<table>] with a table from an earlier TABLE "
+                                         f"line, not {line[:80]!r}")
+                    p = tables[k].probability
+                chunks = rest.split("|") if rest.strip() else []
+                if k >= 0 and len(chunks) != tables[k].num_coords:
+                    raise ValueError(f"line {number}: table T{k} has {tables[k].num_coords} coordinates, but the line "
+                                     f"has {len(chunks)} rows")
+                for chunk in chunks:
+                    items = chunk.split()
+                    entries = {} if items == ["0"] else parse(number, items, ("D", "L", "A"))
+                    add_row(f, entries, {"D": 0, "L": nd})
+                    add_row(tau, entries, {"A": 0})
+                probability.append(p)
+                table_index.append(k)
+                generator_ptr.append(len(f[0]) - 1)
+                sources.append(source)
+            else:
+                raise ValueError(f"line {number}: unrecognized line: {raw[:80]!r}")
+        if len(header) < len(_HEADER_NAMES):
+            missing = [name for name in _HEADER_NAMES if name not in header]
+            raise ValueError(f"the text has no {', '.join(missing)} line")
+        if len(axis_sign) != limits["A"]:
+            raise ValueError(f"the text declares {limits['A']} axes and has {len(axis_sign)} AXIS lines")
+        return cls(d, nd, header["OBSERVABLES"], header["GAUGE"], axis_sign, axis_phase, *img, *kap,
+                   np.array(probability, dtype=np.float64), generator_ptr, table_index, tables, *f, *tau,
+                   sources=sources, detector_labels=[labels[0].get(j, "") for j in range(nd)],
+                   observable_labels=[labels[1].get(k, "") for k in range(header["OBSERVABLES"])])
+
+
+def to_dem(source, *, merge: bool = True, compress: bool = True) -> MagicDetectorErrorModel:
+    """
+    The exact model of a noisy Clifford+T circuit as a `MagicDetectorErrorModel`.
+
+    The same as `model(circuit, merge=merge, compress=compress).to_dem()` for a circuit, and
+    `source.to_dem()` for a `MagicModel`.
+
+    Args:
+        source (Circuit or MagicModel): The noisy circuit, or its model.
+        merge (bool): For a circuit, as in `model`. Ignored for a model. Defaults to True.
+        compress (bool): For a circuit, as in `model`. Ignored for a model. Defaults to True.
+
+    Returns:
+        MagicDetectorErrorModel: The model.
+
+    Raises:
+        MagicCircuitError: As `analyze` raises, for a circuit that is refused.
+        ValueError: As `model` raises.
+        TypeError: If `source` is neither a `Circuit` nor a `MagicModel`.
+    """
+    if isinstance(source, MagicModel):
+        return source.to_dem()
+    if not isinstance(source, Circuit):
+        raise TypeError(f"to_dem takes a Circuit or a MagicModel, not {type(source).__name__}")
+    return model(source, merge=merge, compress=compress).to_dem()
 
 
 # ------------------------------------------------------------------------------ the sampler
