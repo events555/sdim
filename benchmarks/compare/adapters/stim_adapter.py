@@ -16,11 +16,14 @@ What each step does, through stim's Python API:
 - frame_compile: `circuit.compile_detector_sampler()` and one shot. stim's sampler takes a
   noiseless reference sample when it is compiled.
 - frame_sample: `sampler.sample(n, separate_observables=True, bit_packed=True)`, uint8 arrays
-  with 8 detectors per byte, stim's fastest in-memory output. extra: the same batch unpacked
-  (`bit_packed=False`, one bool per detector, the form sdim returns).
+  with 8 detectors per byte.
 - measure_sample: `circuit.compile_sampler().sample(n, bit_packed=True)`.
-- dem_compile, dem_sample: `dem.compile_sampler()` and one shot; `sample(n, bit_packed=True)`,
-  with the unpacked batch in extra.
+- dem_compile, dem_sample: `dem.compile_sampler()` and one shot; `sample(n, bit_packed=True)`.
+- frame_sample_unpacked, measure_sample_unpacked, dem_sample_unpacked: the same samplers with
+  `bit_packed=False` (one bool per detector or measurement, the form sdim returns). These are
+  extra step names of this adapter, meant to run after every other step of a job: freeing an
+  unpacked batch of about 10**6 shots raises glibc's dynamic mmap threshold, after which
+  bit-packed sampling in the same process ran 3 to 5 times slower (rotated L = 3, stim 1.16.0).
 - decoder_compile: `pymatching.Matching.from_detector_error_model(dem)` on the decomposed model.
 - decode: `matching.decode_batch(dets, bit_packed_shots=True, bit_packed_predictions=True)` on
   bit-packed detection events from the DEM sampler.
@@ -139,16 +142,6 @@ def _summary(out: dict) -> dict:
     return {"first": out["first"], "median": statistics.median(v), "min": min(v), "max": max(v)}
 
 
-def _unpacked(sample, n: int, repeats: int = 3) -> dict:
-    """Median seconds per shot of `repeats` calls sample(n)."""
-    import statistics
-    values = []
-    for _ in range(repeats):
-        t = time.perf_counter()
-        sample(n)
-        values.append((time.perf_counter() - t) / n)
-    return {"median": statistics.median(values), "min": min(values), "max": max(values), "shots": n}
-
 
 def step_build(ctx):
     import stim
@@ -191,16 +184,28 @@ def step_frame_compile(ctx):
 def step_frame_sample(ctx):
     sampler = _circuit(ctx).compile_detector_sampler(seed=ctx.settings.seed)
     out = time_per_shot(lambda n: sampler.sample(n, separate_observables=True, bit_packed=True), ctx.settings)
-    out["extra"] = {"api": "sample(n, separate_observables=True, bit_packed=True)",
-                    "unpacked": _unpacked(lambda n: sampler.sample(n, separate_observables=True), out["shots"])}
+    out["extra"] = {"api": "sample(n, separate_observables=True, bit_packed=True)"}
+    return out
+
+
+def step_frame_sample_unpacked(ctx):
+    sampler = _circuit(ctx).compile_detector_sampler(seed=ctx.settings.seed)
+    out = time_per_shot(lambda n: sampler.sample(n, separate_observables=True), ctx.settings)
+    out["extra"] = {"api": "sample(n, separate_observables=True)"}
     return out
 
 
 def step_measure_sample(ctx):
     sampler = _circuit(ctx).compile_sampler(seed=ctx.settings.seed)
     out = time_per_shot(lambda n: sampler.sample(n, bit_packed=True), ctx.settings)
-    out["extra"] = {"api": "compile_sampler(seed).sample(n, bit_packed=True)",
-                    "unpacked": _unpacked(lambda n: sampler.sample(n), out["shots"])}
+    out["extra"] = {"api": "compile_sampler(seed).sample(n, bit_packed=True)"}
+    return out
+
+
+def step_measure_sample_unpacked(ctx):
+    sampler = _circuit(ctx).compile_sampler(seed=ctx.settings.seed)
+    out = time_per_shot(lambda n: sampler.sample(n), ctx.settings)
+    out["extra"] = {"api": "compile_sampler(seed).sample(n)"}
     return out
 
 
@@ -215,8 +220,14 @@ def step_dem_compile(ctx):
 def step_dem_sample(ctx):
     sampler = _dem(ctx).compile_sampler(seed=ctx.settings.seed)
     out = time_per_shot(lambda n: sampler.sample(n, bit_packed=True), ctx.settings)
-    out["extra"] = {"api": "sample(n, bit_packed=True)",
-                    "unpacked": _unpacked(lambda n: sampler.sample(n), out["shots"])}
+    out["extra"] = {"api": "sample(n, bit_packed=True)"}
+    return out
+
+
+def step_dem_sample_unpacked(ctx):
+    sampler = _dem(ctx).compile_sampler(seed=ctx.settings.seed)
+    out = time_per_shot(lambda n: sampler.sample(n), ctx.settings)
+    out["extra"] = {"api": "sample(n)"}
     return out
 
 
@@ -323,6 +334,9 @@ STEPS = {
     "stats_frame": Step(step_stats_frame, ("build",)),
     "stats_dem": Step(step_stats_dem, ("dem",)),
     "dem_lines": Step(step_dem_lines, ("dem",)),
+    "frame_sample_unpacked": Step(step_frame_sample_unpacked, ("build",)),
+    "measure_sample_unpacked": Step(step_measure_sample_unpacked, ("build",)),
+    "dem_sample_unpacked": Step(step_dem_sample_unpacked, ("dem",)),
 }
 
 

@@ -20,7 +20,8 @@ Correctness, on the same circuits in both tools:
 
 Speed: the steps build, dem, frame_compile, frame_sample, dem_compile, dem_sample,
 decoder_compile and decode of both tools against L, at p = 0.001 with noise dep, one thread
-each. stim simulates qubits only: a few stim jobs at d > 2 record "not supported".
+each; stim's jobs end with its samplers' unpacked output (frame_sample_unpacked,
+dem_sample_unpacked). stim simulates qubits only: a few stim jobs at d > 2 record "not supported".
 
 `analyse` keeps its verdicts in the records ("compare" in the extra of sdim's records) and
 drops the raw counts (pair counts, histograms, DEM lines), so that the saved JSON stays small;
@@ -54,6 +55,8 @@ SPEED_L = {"rotated": (3, 5, 7, 9, 11, 13, 15, 17, 21),
 SPEED_STEPS = ["build", "dem", "frame_compile", "frame_sample", "dem_compile", "dem_sample",
                "decoder_compile", "decode"]
 PER_SHOT = ("frame_sample", "dem_sample", "decode")
+# stim's samplers with bit_packed=False, run after the other steps (see the stim adapter).
+UNPACKED = {"frame_sample": "frame_sample_unpacked", "dem_sample": "dem_sample_unpacked"}
 QUDIT_D = (3, 5, 65537, 2147483629)
 LOADED = "Timings measured on a loaded machine; to be re-run."
 
@@ -90,7 +93,8 @@ def jobs(quick: bool):
             spec = _spec(code, L, noise="dep", p=SPEED_P)
             settings = {"target": 0.05, "repeats": 3, "min_batch": 1024} if quick else {}
             for tool in TOOLS:
-                out.append(Job(tool, spec, SPEED_STEPS, settings, group="speed"))
+                steps = SPEED_STEPS + (list(UNPACKED.values()) if tool == "stim" else [])
+                out.append(Job(tool, spec, steps, settings, group="speed"))
     # stim at d > 2.
     for d in ((3,) if quick else QUDIT_D):
         out.append(Job("stim", _spec("rotated", 3, d=d, noise="dep", p=SPEED_P), ["build"], {}, group="qudit"))
@@ -302,12 +306,24 @@ def _extra_cell(rec, name: str) -> str:
     return f"{fmt_seconds(x['median'])} ({fmt_seconds(x['min'])} - {fmt_seconds(x['max'])})"
 
 
+def _ok(rec) -> bool:
+    return bool(rec) and rec.get("status") == "ok" and "median" in rec
+
+
+def _stim_best(idx, key, step):
+    """stim's record of `step`, or of its unpacked variant when that is faster."""
+    recs = [r for r in (idx.get(("stim", key, step)), idx.get(("stim", key, UNPACKED.get(step)))) if _ok(r)]
+    return min(recs, key=lambda r: r["median"]) if recs else idx.get(("stim", key, step))
+
+
 def _step_section(records, step: str) -> str:
     idx = {(r["tool"], r["key"], r["step"]): r for r in records if r.get("group") == "speed" and r.get("step")}
     keys = _speed_rows(records)
-    extra_col = {"build": ("stim parse only", "parse"), "dem": ("stim with decompose_errors=True", "decomposed"),
-                 "frame_sample": ("stim unpacked", "unpacked"), "dem_sample": ("stim unpacked", "unpacked")}.get(step)
+    extra_col = {"build": ("stim parse only", "parse"),
+                 "dem": ("stim with decompose_errors=True", "decomposed")}.get(step)
     head = ["circuit", "sdim", "stim", "sdim / stim"] + ([extra_col[0]] if extra_col else [])
+    if step in UNPACKED:
+        head += ["stim unpacked", "sdim / stim (faster form)"]
     rows = []
     for key, spec in keys.items():
         a, b = idx.get(("sdim", key, step)), idx.get(("stim", key, step))
@@ -316,6 +332,8 @@ def _step_section(records, step: str) -> str:
         row = [_label(spec), cell(a), cell(b), _ratio(a, b)]
         if extra_col:
             row.append(_extra_cell(b, extra_col[1]))
+        if step in UNPACKED:
+            row += [cell(idx.get(("stim", key, UNPACKED[step]))), _ratio(a, _stim_best(idx, key, step))]
         rows.append(row)
     return markdown_table(head, rows)
 
@@ -336,15 +354,16 @@ def _who_is_faster(records) -> str:
     for step in SPEED_STEPS:
         ratios = []
         for key, spec in keys.items():
-            a, b = idx.get(("sdim", key, step)), idx.get(("stim", key, step))
-            if a and b and a.get("status") == "ok" and b.get("status") == "ok" and "median" in a and "median" in b:
+            a, b = idx.get(("sdim", key, step)), _stim_best(idx, key, step)
+            if _ok(a) and _ok(b):
                 ratios.append((a["median"] / b["median"], _label(spec)))
         if not ratios:
             continue
         stim_faster = [r for r in ratios if r[0] > 1]
         sdim_faster = [r for r in ratios if r[0] < 1]
         lo, hi = min(ratios), max(ratios)
-        text = f"- {step}: stim faster in {len(stim_faster)} of {len(ratios)} circuits"
+        text = f"- {step}{' (stim in its faster output form)' if step in UNPACKED else ''}: "
+        text += f"stim faster in {len(stim_faster)} of {len(ratios)} circuits"
         text += f" (sdim / stim from {lo[0]:.3g} at {lo[1]} to {hi[0]:.3g} at {hi[1]})"
         if sdim_faster:
             text += "; sdim faster at " + ", ".join(f"{lab} ({1 / x:.3g}x)" for x, lab in sorted(sdim_faster))
@@ -378,9 +397,14 @@ def report(data, out_dir) -> str:
             f"Noise dep at p = {SPEED_P:g}, L rounds at distance L, {threads} thread(s) per tool. "
             "Each cell is the median of the timed calls after a warm-up, with the minimum and maximum "
             "in parentheses; per-shot steps are in seconds per shot. `sdim / stim` above 1 means stim "
-            "is faster by that factor. stim's samplers return bit-packed arrays (`bit_packed=True`, "
-            "its fastest in-memory output); the `stim unpacked` column gives the same batch as one "
-            "bool per detector, the form sdim returns (sdim returns uint8 arrays, `dtype=\"auto\"`). "
+            "is faster by that factor. stim's samplers are timed with bit-packed output "
+            "(`bit_packed=True`, 8 detectors per byte). The `stim unpacked` column times the same "
+            "sampler with one bool per detector, the form sdim returns (sdim returns uint8 arrays, "
+            "`dtype=\"auto\"`); neither form is faster at every size, so `sdim / stim (faster form)` "
+            "and the summary below compare sdim with the faster of the two. The unpacked cells are "
+            "timed after every other step of the stim job, because freeing an unpacked batch of "
+            "about 10**6 shots raises glibc's dynamic mmap threshold, after which bit-packed "
+            "sampling in the same process ran 3 to 5 times slower. "
             "sdim's DEM step does not decompose errors, so stim's `dem` column is "
             "`detector_error_model()` without `decompose_errors`; the decomposed model that "
             "PyMatching needs is in its own column. sdim's `decoder_compile` builds shepherd's "
