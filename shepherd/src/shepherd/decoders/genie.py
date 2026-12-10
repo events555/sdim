@@ -17,6 +17,9 @@ replays to the detector values of its row and raises a ValueError otherwise, so 
 belongs to another shot cannot go unnoticed. Its cost per shot is the replay: the generator
 entries of the fired mechanisms plus one row of detector and observable values. Nothing in it
 depends on d.
+
+A task with T gates is sampled by `sdim.magic`, which reports no fired mechanisms, so `collect`
+refuses the genie for it (the class also sets `needs_fired = True`, which `collect` reads).
 """
 
 from __future__ import annotations
@@ -91,6 +94,7 @@ class GenieDecoder(Decoder, name="genie"):
     """
 
     settings_without_effect_on_predictions = ("check_detections",)
+    needs_fired = True
 
     def __init__(self, check_detections: bool = True):
         super().__init__(check_detections=bool(check_detections))
