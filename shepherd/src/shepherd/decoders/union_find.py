@@ -11,10 +11,11 @@ The model
 Every line of `dem.to_generator_lines()` is an edge by default: one line per basis vector of each
 mechanism, so the number of edges does not depend on q. With edges="lines" every line of
 `dem.to_lines()` is an edge instead (see `QuditUnionFindDecoder` for what differs). When an edge
-fires it adds a * v to the detectors and observables, a uniform on Z_q. An edge may touch 1 detector (a boundary edge), 2, or more (a
-hyperedge). Lines that move the same detectors by the same vector but the observables
-differently are the same edge to the decoder; the most likely one is kept (`num_ambiguous` counts
-the others). Lines that touch no detector are invisible to every decoder and are left out.
+fires it adds a * v to the detectors and observables, a uniform on Z_q. An edge may touch 1
+detector (a boundary edge), 2, or more (a hyperedge). Lines that move the same detectors by the
+same vector but the observables differently are the same edge to the decoder; the most likely
+one is kept (`num_ambiguous` counts the others). Lines that touch no detector are invisible to
+every decoder and are left out.
 
 The algorithm, per syndrome
 ---------------------------
@@ -297,8 +298,8 @@ def _eliminate(a, m, n, q, pivots, reduce):
     Gaussian elimination mod q of the augmented matrix [H | s], in place.
 
     Args:
-        a: Flat integer buffer (int32 in the decoder). Entry (i, j) of the m x (n + 1) matrix is a[i * (n + 1) + j], with
-            values in [0, q). Column n is the right-hand side.
+        a: Flat integer buffer (int32 in the decoder). Entry (i, j) of the m x (n + 1) matrix is
+            a[i * (n + 1) + j], with values in [0, q). Column n is the right-hand side.
         m: Number of rows.
         n: Number of columns of H.
         q: The prime modulus.
@@ -1616,7 +1617,8 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
                 "auto", "lines", "generators".
         """
         check_edges(edges)
-        super().__init__(max_cluster_cells=_checked_max_cluster_cells(max_cluster_cells), edges=edges)
+        super().__init__(max_cluster_cells=_checked_max_cluster_cells(max_cluster_cells),
+                         edges=edges)
         self.edges = edges
 
     def resolved_params(self, dem: DetectorErrorModel) -> dict:
@@ -1667,6 +1669,6 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             edge_prob=np.array([p for p, _, _ in items], dtype=np.float64),
             num_ambiguous=ambiguous, num_invisible=invisible,
             max_cluster_cells=self.params["max_cluster_cells"])
-        compiled.edges = resolved              # "lines" or "generators": what the edges were built from
+        compiled.edges = resolved              # "lines" or "generators": what the edges came from
         compiled.approximate_tables = has_tables(dem)
         return compiled
