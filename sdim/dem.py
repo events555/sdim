@@ -2992,6 +2992,7 @@ class _Compiled:
         pi = self.pi
         tables = self.tables
         has_table = np.array(self.codes, dtype=np.int64) >= _N1_TABLE
+        any_table = bool(has_table.any())
         # A table gate with an empty response is seen only if a row of its table has a non-zero
         # coefficient on a response that is not empty. This is looked up once per table and
         # pattern of empty responses (at most 2**num_coords patterns), not once per gate.
@@ -3015,6 +3016,11 @@ class _Compiled:
             # Positional generators: one per coordinate of the table, empty or not.
             return ErrorMechanism(pi[i], [dict(zip(tgt[ptr[k]:ptr[k + 1]], val[ptr[k]:ptr[k + 1]]))
                                           for k in range(start_list[i], start_list[i + 1])], self.source(i), table)
+
+        if not any_table:
+            # No table gate: every gate takes the subgroup form directly.
+            def mechanism(i):
+                return ErrorMechanism(pi[i], generators(i), self.source(i))
 
         if not merge:
             return [mechanism(i) for i in np.flatnonzero(keep).tolist()]
@@ -3158,6 +3164,8 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     # table object seen before is not read again; the entry keeps it alive, so its id stays its own.
     seen_tables: dict = {}
     shared_tables: dict = {}
+    gate_tables: dict = {}
+    parsed_table = table = None
 
     def table_of(source, num_qudits, name):
         seen = seen_tables.get((id(source), num_qudits))
@@ -3176,7 +3184,6 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
         g = instr.gate_id
         if params is not parsed_params or g != parsed_gate:
             parsed = None
-        table = None
         if g == _N1:
             q0 = int(instr.qudit_index)
             if parsed is None:
@@ -3228,15 +3235,21 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
                 name = f"N2@{ir_index}:q{q0},q{q1}" if code == 3 else f"N1[{channel}]@{ir_index}:q{q0}"
                 raise ValueError(f"{name}: prob={p} is above the fully mixing value {den[rank]}. "
                                  "The compact DEM can only represent noise up to full mixing.")
-            parsed = (channel, code, p, min(pi, 1.0), table)
+            parsed = (channel, code, p, min(pi, 1.0))
             parsed_params, parsed_gate = params, g
+            parsed_table = table if code >= _N1_TABLE else None
+        if parsed_table is not None:
+            gate_tables[len(rows)] = parsed_table
         # The fault sits right after the gate: the kernel starts at the first op after probe_op.
         add_row((ir_index, g, q0, q1, before - 1 if plain else ir_index) + parsed)
     if rows:
-        ir_indices, gate_ids, q0s, q1s, probe_ops, channels, codes, probs, pis, tables = (
-            list(col) for col in zip(*rows))
+        ir_indices, gate_ids, q0s, q1s, probe_ops, channels, codes, probs, pis = (list(col) for col in zip(*rows))
     else:
-        ir_indices, gate_ids, q0s, q1s, probe_ops, channels, codes, probs, pis, tables = ([] for _ in range(10))
+        ir_indices, gate_ids, q0s, q1s, probe_ops, channels, codes, probs, pis = ([] for _ in range(9))
+    # The PauliTable of each table gate, None for the others. Only the table gates were recorded.
+    tables = [None] * len(rows)
+    for row, table in gate_tables.items():
+        tables[row] = table
 
     # Unit-fault probes of the noise gates. A probe (qudit, 0) is an X fault and (qudit, 1) a Z fault.
     code_arr = np.array(codes, dtype=np.int64)
