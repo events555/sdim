@@ -112,10 +112,14 @@ class CompiledMatchingDecoder(CompiledDecoder):
     # worker passes the sampler's narrow arrays without an int64 copy of its own.
     takes_narrow_detections = True
     # The line of the compiled model behind each edge, and its power per unit power of the edge
-    # (see `edges.edge_sources`), set by `compile_decoder_for_dem`. None on a decoder built
-    # directly or pickled before they existed: `decode_shots_with_lines` then refuses.
+    # (see `edges.edge_sources`). `compile_decoder_for_dem` keeps its model in `_lines_model`,
+    # and `_find_edge_lines` sets them from it on the first `decode_shots_with_lines` call or
+    # when the decoder is pickled, so a decoder that never names its lines never pays for them.
+    # None on a decoder built directly or pickled before they existed: `decode_shots_with_lines`
+    # then refuses.
     edge_line = None
     edge_line_scale = None
+    _lines_model = None
 
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_u: np.ndarray, edge_cu: np.ndarray, edge_v: np.ndarray, edge_cv: np.ndarray,
@@ -187,6 +191,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         return (u, v) if v < 0 else (min(u, v), max(u, v))
 
     def __getstate__(self) -> dict:
+        # The pickle carries the edges' lines, not the model they are read from.
+        self._find_edge_lines()
         state = self.__dict__.copy()
         for k in _DERIVED:
             state.pop(k, None)
@@ -195,6 +201,24 @@ class CompiledMatchingDecoder(CompiledDecoder):
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)
         self._build()
+
+    def _find_edge_lines(self) -> None:
+        """
+        Sets `edge_line` and `edge_line_scale` from the model `compile_decoder_for_dem` kept, once,
+        and drops the model. Each edge's key is the one `compile_decoder_for_dem` built it from: its
+        one or two detectors and its observables (at num_detectors + o) with their coefficients,
+        by increasing target. Does nothing when there is no model to read.
+        """
+        dem = self.__dict__.pop("_lines_model", None)
+        if dem is None:
+            return
+        nd = self.num_detectors
+        obs_rows = np.asarray(self.edge_obs, dtype=np.int64).reshape(len(self.edge_u), self.num_observables)
+        keys = [tuple(sorted([(u, cu)] + ([(v, cv)] if v >= 0 else [])
+                             + [(nd + o, c) for o, c in enumerate(obs) if c]))
+                for u, cu, v, cv, obs in zip(*(np.asarray(a, dtype=np.int64).tolist() for a in (
+                    self.edge_u, self.edge_cu, self.edge_v, self.edge_cv)), obs_rows.tolist())]
+        self.edge_line, self.edge_line_scale = edge_sources(dem, keys)
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """
@@ -237,6 +261,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         its observable part is the prediction, and its detector part is the syndrome less the
         residual the passes leave. `sdim.magic.ExactCorrector.read_lines` reads such lines, of
         the model `ExactCorrector.lines`, as a hypothesis.
+        The edges' lines are read from the compiled model on the first call (one pass over
+        its mechanisms), so that model must not change between compiling and that call.
 
         The passes are those of `decode_shots`, and the kernel writes each peeled edge out as
         well, at O(1) per edge, so the predictions are equal.
@@ -257,6 +283,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             KeyError, ValueError: As for `decode_shots`, and ValueError when the decoder was not
                 compiled by `compile_decoder_for_dem`, so it does not know its lines.
         """
+        self._find_edge_lines()
         if self.edge_line is None:
             raise ValueError("this decoder does not know the lines behind its edges: compile it with "
                              "compile_decoder_for_dem")
@@ -716,11 +743,7 @@ class MatchingDecoder(Decoder, name="pymatching"):
 
         compiled.edges = resolved              # "lines" or "generators": what the lines were built from
         compiled.approximate_tables = has_tables(dem)
-        compiled.edge_line, compiled.edge_line_scale = edge_sources(dem, [
-            tuple(sorted([(int(edge_u[k]), int(edge_cu[k]))]
-                         + ([(int(edge_v[k]), int(edge_cv[k]))] if edge_v[k] >= 0 else [])
-                         + [(nd + o, int(c)) for o, c in enumerate(edge_obs[k]) if c]))
-            for k in range(m)])
+        compiled._lines_model = dem            # read on the first decode_shots_with_lines call
         return compiled
 
 def _decompose(vec: dict[int, int], nd: int, d: int,

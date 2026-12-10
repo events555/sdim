@@ -1227,10 +1227,14 @@ class CompiledUnionFind(CompiledDecoder):
     approximate_tables = False
 
     # The line of the compiled model behind each edge, and its power per unit power of the edge
-    # (see `edges.edge_sources`), set by `compile_decoder_for_dem`. None on a decoder built
-    # directly or pickled before they existed: `decode_shots_with_lines` then refuses.
+    # (see `edges.edge_sources`). `compile_decoder_for_dem` keeps its model in `_lines_model`,
+    # and `_find_edge_lines` sets them from it on the first `decode_shots_with_lines` call or
+    # when the decoder is pickled, so a decoder that never names its lines never pays for them.
+    # None on a decoder built directly or pickled before they existed: `decode_shots_with_lines`
+    # then refuses.
     edge_line = None
     edge_line_scale = None
+    _lines_model = None
 
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_dets: list[tuple[int, ...]], edge_coefs: list[tuple[int, ...]],
@@ -1287,6 +1291,8 @@ class CompiledUnionFind(CompiledDecoder):
                 "_edge_obs", "last_sparse_rows", "last_sparse_fill", "last_dense_fallbacks")
 
     def __getstate__(self) -> dict:
+        # The pickle carries the edges' lines, not the model they are read from.
+        self._find_edge_lines()
         state = self.__dict__.copy()
         for name in self._DERIVED:
             state.pop(name, None)
@@ -1296,6 +1302,22 @@ class CompiledUnionFind(CompiledDecoder):
         self.__dict__.update(state)
         self.__dict__.setdefault("max_cluster_cells", DEFAULT_MAX_CLUSTER_CELLS)
         self._build()
+
+    def _find_edge_lines(self) -> None:
+        """
+        Sets `edge_line` and `edge_line_scale` from the model `compile_decoder_for_dem` kept, once,
+        and drops the model. Each edge's key is the one `compile_decoder_for_dem` built it from:
+        its detectors with their coefficients (the first is 1), then its observables at
+        num_detectors + o. Does nothing when there is no model to read.
+        """
+        dem = self.__dict__.pop("_lines_model", None)
+        if dem is None:
+            return
+        nd = self.num_detectors
+        obs_rows = np.asarray(self.edge_obs, dtype=np.int64).reshape(len(self.edge_dets), self.num_observables)
+        keys = [tuple(zip(dets, coefs)) + tuple((nd + o, v) for o, v in enumerate(obs) if v)
+                for dets, coefs, obs in zip(self.edge_dets, self.edge_coefs, obs_rows.tolist())]
+        self.edge_line, self.edge_line_scale = edge_sources(dem, keys)
 
     @property
     def num_edges(self) -> int:
@@ -1390,6 +1412,8 @@ class CompiledUnionFind(CompiledDecoder):
         its observable part is the prediction, and on every cluster the decoder solved its
         detector part is the syndrome. `sdim.magic.ExactCorrector.read_lines` reads such
         lines, of the model `ExactCorrector.lines`, as a hypothesis.
+        The edges' lines are read from the compiled model on the first call (one pass over
+        its mechanisms), so that model must not change between compiling and that call.
 
         The kernel is the one of `decode_shots`, with a step that writes each edge of the
         correction out, so the predictions are equal. The written entries take O(1) each. When
@@ -1411,6 +1435,7 @@ class CompiledUnionFind(CompiledDecoder):
             ValueError: As for `decode_shots`, and when the decoder was not compiled by
                 `compile_decoder_for_dem`, so it does not know its lines.
         """
+        self._find_edge_lines()
         if self.edge_line is None:
             raise ValueError("this decoder does not know the lines behind its edges: compile it with "
                              "compile_decoder_for_dem")
@@ -1750,6 +1775,5 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             max_cluster_cells=self.params["max_cluster_cells"])
         compiled.edges = resolved              # "lines" or "generators": what the edges came from
         compiled.approximate_tables = has_tables(dem)
-        compiled.edge_line, compiled.edge_line_scale = edge_sources(
-            dem, [key + tuple((nd + o, int(v)) for o, v in enumerate(obs) if v) for _, key, obs in items])
+        compiled._lines_model = dem            # read on the first decode_shots_with_lines call
         return compiled
