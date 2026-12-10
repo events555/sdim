@@ -1491,21 +1491,31 @@ class FaultCountEstimate:
     Entry k - kmin of each array belongs to the shots with K = k, for
     k = kmin .. kmax.
 
+    Without post-selection the estimate is sum_k P(K = k) f_k. With
+    post-selection a discarded shot is neither a failure nor a kept shot,
+    and the estimate is the failure rate among the kept shots, a ratio of
+    two stratified sums (see `estimate_from_counts`). Every field below
+    reads the same in both cases when no shot was discarded.
+
     Attributes:
         kmin (int): Smallest fault count of the window.
         probabilities (np.ndarray): P(K = k), exact.
-        shots (np.ndarray): Shots decoded with K = k. 0 for a stratum that
-            was not sampled: one with P(K = k) = 0, or one the caller gave
-            0 shots. 1 for the exact K = 0 stratum.
-        failures (np.ndarray): How many of them failed.
-        rates (np.ndarray): f_k = failures / shots, and 0 where shots is 0.
+        shots (np.ndarray): Shots drawn with K = k, discarded ones
+            included. 0 for a stratum that was not sampled: one with
+            P(K = k) = 0, or one the caller gave 0 shots. 1 for the exact
+            K = 0 stratum.
+        failures (np.ndarray): How many of the kept shots failed.
+        rates (np.ndarray): f_k = failures / kept shots, and 0 where no
+            shot was kept.
         rate_errors (np.ndarray): Binomial standard error of f_k,
-            sqrt(f_k (1 - f_k) / shots). It is 0 for a stratum without
-            failures, for one where every shot failed, and for the exact
-            K = 0 stratum (see `stratified_logical_error_rate`).
-        estimate (float): sum_k P(K = k) f_k over the sampled strata.
+            sqrt(f_k (1 - f_k) / kept). It is 0 for a stratum without
+            failures, for one where every kept shot failed, and for the
+            exact K = 0 stratum (see `stratified_logical_error_rate`).
+        estimate (float): sum_k P(K = k) f_k over the sampled strata, or
+            with discards the rate among kept shots of
+            `estimate_from_counts`.
         standard_error (float): Standard error of `estimate`,
-            sqrt(sum_k (P(K = k) * rate_errors[k])**2).
+            sqrt(sum_k (P(K = k) * rate_errors[k])**2) without discards.
         tail (float): P(K > kmax), exact.
         below (float): P(K < kmin), exact. 0 when kmin is 0.
         unsampled (float): Total P(K = k) of the strata in the window that
@@ -1513,9 +1523,16 @@ class FaultCountEstimate:
         zero_failure_bound (float): What the sampled strata without a
             failure can still hide. Such a stratum has rate_errors 0, so
             `standard_error` says nothing about it. With n shots and no
-            failure, f_k is below 3 / n at 95% confidence (the rule of
-            three). This field is the sum of P(K = k) * min(1, 3 / n_k)
-            over those strata. The exact K = 0 stratum is not in it.
+            failure, the failure rate is below 3 / n at 95% confidence
+            (the rule of three). This field is the sum of
+            P(K = k) * min(1, 3 / n_k) over those strata, divided by
+            `kept_probability`. The exact K = 0 stratum is not in it.
+        discards (np.ndarray or None): Shots of each stratum that
+            post-selection discarded. All zero without post-selection.
+        kept_probability (float): The estimated probability that a shot
+            is kept, 1 - sum_k P(K = k) * discards_k / shots_k, in which
+            strata that were not sampled count as kept. 1.0 without
+            discards.
     """
 
     kmin: int
@@ -1530,19 +1547,131 @@ class FaultCountEstimate:
     below: float
     unsampled: float
     zero_failure_bound: float
+    discards: np.ndarray | None = None
+    kept_probability: float = 1.0
 
     @property
     def upper_bound(self) -> float:
         """
-        `estimate + tail + below + unsampled + zero_failure_bound`.
+        `estimate + (tail + below + unsampled) / kept_probability + zero_failure_bound`.
 
         The strata that were not sampled fail at a rate between 0 and 1,
         and a sampled stratum without failures fails at a rate below 3 / n
         at 95% confidence. So the true rate lies between `estimate` and
         this, up to the sampling error `standard_error` of the strata that
-        did show failures.
+        did show failures. Without discards `kept_probability` is 1 and
+        this is `estimate + tail + below + unsampled + zero_failure_bound`.
+        When `kept_probability` is 0 (every shot discarded) nothing bounds
+        the rate, and this is 1.0.
         """
-        return self.estimate + self.tail + self.below + self.unsampled + self.zero_failure_bound
+        if self.kept_probability <= 0.0:
+            return 1.0
+        if self.kept_probability == 1.0:
+            return self.estimate + self.tail + self.below + self.unsampled + self.zero_failure_bound
+        outside = (self.tail + self.below + self.unsampled) / self.kept_probability
+        return self.estimate + outside + self.zero_failure_bound
+
+
+def estimate_from_counts(probabilities, shots, failures, discards=None, *, kmin: int = 0, below: float = 0.0,
+                         tail: float = 0.0, exact_zero: bool = False) -> FaultCountEstimate:
+    """
+    Combines per-stratum counts into a stratified estimate of the logical error rate.
+
+    This is the arithmetic of `stratified_logical_error_rate`, for callers
+    that draw and decode the shots themselves, in batches or in several
+    processes, and add up the counts (shepherd's fault-count collection
+    does). Entry i of each array belongs to the stratum K = kmin + i.
+
+    Without discards (None or all zero) the estimate is
+    sum_k P(K = k) f_k with f_k = failures_k / shots_k, and its standard
+    error is sqrt(sum_k (P(K = k) * se_k)**2) with
+    se_k = sqrt(f_k (1 - f_k) / shots_k).
+
+    With discards, a discarded shot is neither a failure nor a kept shot,
+    and the estimate is the failure rate among kept shots,
+
+        R = A / D,  A = sum_k P(K = k) * failures_k / shots_k,
+                    D = 1 - sum_k P(K = k) * discards_k / shots_k,
+
+    the sums running over the sampled strata. A is the stratified
+    estimate of P(fail and kept) and D that of P(kept). Strata that were
+    not sampled, inside or outside the window, count in D as kept and
+    without failure, as they count as without failure in the estimate
+    without discards, so the two forms agree when nothing is discarded.
+    The standard error is the delta-method one of the ratio,
+    sqrt(sum_k P(K = k)**2 * v_k) / D, with v_k the variance of the mean
+    of x = [fail and kept] - R [kept] over the n_k shots of stratum k:
+    v_k = (a_k (1 - 2 R) + R**2 b_k - (a_k - R b_k)**2) / n_k, where
+    a_k = failures_k / n_k and b_k = kept_k / n_k. Without discards
+    v_k is f_k (1 - f_k) / n_k, the binomial variance above.
+
+    Args:
+        probabilities (array): P(K = k) for each stratum of the window.
+        shots (array of ints): Shots drawn per stratum, discarded ones
+            included. 0 for a stratum that was not sampled.
+        failures (array of ints): Kept shots that failed, per stratum.
+        discards (array of ints, optional): Shots discarded per stratum.
+            None for no post-selection.
+        kmin (int): Fault count of the first entry. Defaults to 0.
+        below (float): P(K < kmin). Defaults to 0.
+        tail (float): P(K > kmax). Defaults to 0.
+        exact_zero (bool): Whether the first stratum is K = 0 with one
+            exact shot (a model without always-on mechanisms), so that it
+            is left out of `zero_failure_bound`. Defaults to False.
+
+    Returns:
+        FaultCountEstimate: The estimate and its per-stratum statistics.
+
+    Raises:
+        ValueError: If the arrays have different lengths, a count is
+            negative, or a stratum has more failures and discards than
+            shots.
+    """
+    probabilities = np.asarray(probabilities, dtype=np.float64)
+    n_shots = np.asarray(shots, dtype=np.int64)
+    failures = np.asarray(failures, dtype=np.int64)
+    n_discards = np.zeros_like(n_shots) if discards is None else np.asarray(discards, dtype=np.int64)
+    n_strata = probabilities.shape[0]
+    if probabilities.ndim != 1 or any(a.shape != (n_strata,) for a in (n_shots, failures, n_discards)):
+        raise ValueError("probabilities, shots, failures and discards must be one-dimensional and of one length")
+    if n_strata and (min(n_shots.min(), failures.min(), n_discards.min()) < 0):
+        raise ValueError("counts must be non-negative")
+    if np.any(failures + n_discards > n_shots):
+        raise ValueError("a stratum has more failures and discards than shots")
+    sampled = n_shots > 0
+    kept = n_shots - n_discards
+    rates = np.zeros(n_strata, dtype=np.float64)
+    has_kept = kept > 0
+    rates[has_kept] = failures[has_kept] / kept[has_kept]
+    rate_errors = np.zeros(n_strata, dtype=np.float64)
+    rate_errors[has_kept] = np.sqrt(rates[has_kept] * (1.0 - rates[has_kept]) / kept[has_kept])
+    unsampled = math.fsum(probabilities[~sampled].tolist())
+    # Sampled strata without a failure, apart from the K = 0 stratum when one shot gives it exactly.
+    clean = sampled & (failures == 0)
+    if exact_zero and kmin == 0 and n_strata:
+        clean[0] = False
+    zero_failure_mass = math.fsum((probabilities[clean] * np.minimum(1.0, 3.0 / n_shots[clean])).tolist())
+    if not n_discards.any():
+        estimate = math.fsum((probabilities * rates).tolist())
+        standard_error = math.sqrt(math.fsum(((probabilities * rate_errors) ** 2).tolist()))
+        return FaultCountEstimate(kmin, probabilities, n_shots, failures, rates, rate_errors, estimate,
+                                  standard_error, float(tail), float(below), unsampled, zero_failure_mass,
+                                  n_discards, 1.0)
+    p, n = probabilities[sampled], n_shots[sampled]
+    a = failures[sampled] / n
+    b = kept[sampled] / n
+    kept_probability = 1.0 - math.fsum((p * (1.0 - b)).tolist())
+    if kept_probability <= 0.0:
+        nan = math.nan
+        return FaultCountEstimate(kmin, probabilities, n_shots, failures, rates, rate_errors, nan, nan,
+                                  float(tail), float(below), unsampled, nan, n_discards, 0.0)
+    estimate = math.fsum((p * a).tolist()) / kept_probability
+    r = estimate
+    v = np.maximum(a * (1.0 - 2.0 * r) + r * r * b - (a - r * b) ** 2, 0.0) / n
+    standard_error = math.sqrt(math.fsum((p * p * v).tolist())) / kept_probability
+    return FaultCountEstimate(kmin, probabilities, n_shots, failures, rates, rate_errors, estimate, standard_error,
+                              float(tail), float(below), unsampled, zero_failure_mass / kept_probability,
+                              n_discards, kept_probability)
 
 
 def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequence[int],
@@ -1668,18 +1797,6 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
             wrong = (predicted.astype(np.int64) - obs.astype(np.int64)) % d != 0
             failures[i] += int(np.count_nonzero(wrong.any(axis=1)))
             todo -= n
-    sampled = n_shots > 0
-    rates = np.zeros(n_strata, dtype=np.float64)
-    rates[sampled] = failures[sampled] / n_shots[sampled]
-    rate_errors = np.zeros(n_strata, dtype=np.float64)
-    rate_errors[sampled] = np.sqrt(rates[sampled] * (1.0 - rates[sampled]) / n_shots[sampled])
-    estimate = math.fsum((probabilities * rates).tolist())
-    standard_error = math.sqrt(math.fsum(((probabilities * rate_errors) ** 2).tolist()))
-    unsampled = math.fsum(probabilities[~sampled].tolist())
-    # Sampled strata without a failure, apart from the K = 0 stratum when one shot gives it exactly.
-    clean = sampled & (failures == 0)
-    if kmin == 0 and len(draws.always) == 0:
-        clean[0] = False
-    zero_failure_bound = math.fsum((probabilities[clean] * np.minimum(1.0, 3.0 / n_shots[clean])).tolist())
-    return FaultCountEstimate(kmin, probabilities, n_shots, failures, rates, rate_errors, estimate, standard_error,
-                              float(tail), float(below), unsampled, zero_failure_bound)
+    exact_zero = kmin == 0 and len(draws.always) == 0
+    return estimate_from_counts(probabilities, n_shots, failures, kmin=kmin, below=float(below), tail=float(tail),
+                                exact_zero=exact_zero)

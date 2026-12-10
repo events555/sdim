@@ -44,11 +44,11 @@ if TYPE_CHECKING:
 EDGE_MODES = ("auto", "lines", "generators")
 
 # "pymatching"'s "auto" uses the exact lines while the largest mechanism makes at most this many
-# of them. The largest count over the built-in studies (shepherd/studies.py: q up to 7, every code family and
-# noise model, measured on the two smallest codes of each q) is 6, from the rank-2 mechanisms of
-# surface_circuit_n2 at q = 5. Its other values are 4 at q = 3 and 3 at q = 2, and every other
-# study has rank-1 mechanisms only (1 line each). 8 also keeps a rank-2 mechanism at q = 7
-# ((49 - 1) / 6 = 8 lines), the largest q the studies use. So "auto" leaves every built-in
+# of them. The largest count over the built-in studies (shepherd/studies.py: q up to 7, every code
+# family and noise model, measured on the two smallest codes of each q) is 6, from the rank-2
+# mechanisms of surface_circuit_n2 at q = 5. Its other values are 4 at q = 3 and 3 at q = 2, and
+# every other study has rank-1 mechanisms only (1 line each). 8 also keeps a rank-2 mechanism at
+# q = 7 ((49 - 1) / 6 = 8 lines), the largest q the studies use. So "auto" leaves every built-in
 # study on "lines" for "pymatching", with the predictions it had before the setting existed.
 # "union_find" does not use this cap: its "auto" is "generators" everywhere. A rank-2 mechanism
 # at q = 11 (12 lines) or a rank-3 mechanism at q = 3 (13 lines) is above it.
@@ -70,8 +70,8 @@ def largest_mechanism_lines(dem: DetectorErrorModel) -> int:
     Exact, in Python ints, one pass over the mechanisms.
     """
     q = int(dem.dimension)
-    k = max((len(mech.generators) for mech in dem.mechanisms if getattr(mech, "table", None) is None),
-            default=0)
+    k = max((len(mech.generators) for mech in dem.mechanisms
+             if getattr(mech, "table", None) is None), default=0)
     return (q ** k - 1) // (q - 1)
 
 
@@ -95,7 +95,8 @@ def resolved_settings(params: dict, edges: str, dem: DetectorErrorModel) -> dict
     return settings
 
 
-def resolve_edges(edges: str, dem: DetectorErrorModel, max_lines_per_mechanism: int | None = None) -> str:
+def resolve_edges(edges: str, dem: DetectorErrorModel,
+                  max_lines_per_mechanism: int | None = None) -> str:
     """
     "lines" or "generators": the setting itself unless it is "auto", which gives "lines" when
     `largest_mechanism_lines(dem) <= max_lines_per_mechanism` and "generators" otherwise.
