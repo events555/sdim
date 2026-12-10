@@ -190,6 +190,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
+from numba import njit
 
 from ._jit import _kernel
 from .circuit import Circuit
@@ -201,8 +202,9 @@ from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SA
                   _rotate, _sample_dtype, _sample_plan, _scale_lines, _segments)
 from .program import Program
 
-__all__ = ["CosetLaw", "MagicAnalysis", "MagicCircuitError", "MagicDetectorErrorModel", "MagicModel", "MagicSampler",
-           "analyze", "compile_sampler", "model", "to_dem"]
+__all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
+           "MagicDetectorErrorModel", "MagicModel", "MagicSampler", "analyze", "compile_corrector", "compile_sampler",
+           "exact_correction", "model", "to_dem"]
 
 _T, _T_INV = 23, 24
 # Kinds of gauge events, the values of `MagicAnalysis.gauge_kind`.
@@ -1856,6 +1858,19 @@ def _support_generators(rows, d: int, lam: int, axis) -> list:
     Returns:
         list: The non-zero generators as dicts, A first, then B, then w.
     """
+    a_rows, others = _support_parts(rows, d, lam, axis)
+    return [g for g in a_rows + others if g]
+
+
+def _support_parts(rows, d: int, lam: int, axis) -> tuple:
+    """
+    The vectors of `_support_generators`, with the zero ones kept: (A, others).
+
+    A[i] is A_i of row i, an empty dict when it is zero. `others` lists the B_ii' for i <= i' in
+    the order (0, 0), (0, 1), ..., (1, 1), ..., then the w_ik row by row in gauge column order.
+    `ExactCorrector` reads the coefficient of a line of the first-order model on the A_i, so it
+    needs A_i at its row.
+    """
     gens = []
     for f, tau in rows:
         a_row = dict(f)
@@ -1879,7 +1894,7 @@ def _support_generators(rows, d: int, lam: int, axis) -> list:
             for k, y in kappa.items():
                 _add_row(coins.setdefault(k, {}), img, sign * t * y, d)
         gens.extend(coins[k] for k in sorted(coins))
-    return [g for g in gens if g]
+    return gens[:len(rows)], gens[len(rows):]
 
 
 def _rotating_table_lines(table, rows, d: int, axes, live: list):
@@ -3457,3 +3472,817 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
                         f"not {type(source).__name__}")
     _sample_dtype(dtype, source.dimension)
     return MagicSampler(model(source, merge=merge), seed, dtype)
+
+
+# ------------------------------------------------------------------------------ exact correction after decoding
+class Hypothesis(NamedTuple):
+    """
+    The faults that a decoder names, per shot, as coefficients on the rows of the fault table.
+
+    Shot i holds the entries shot_ptr[i]:shot_ptr[i + 1] of `row` and `coefficient`. They stand
+    for the fault set whose totals are F = sum c_r f_r and T = sum c_r tau_r (section 4 of
+    `MAGIC.md`): unit fault r taken c_r times. A row may appear more than once in a shot, and its
+    coefficients then add. `ExactCorrector.read_lines` returns each shot's rows sorted and
+    distinct, with non-zero coefficients.
+
+    Attributes:
+        shot_ptr (np.ndarray): int64, length shots + 1. It starts at 0, does not decrease and ends
+            at len(row).
+        row (np.ndarray): int64 index of each entry's row of the fault table.
+        coefficient (np.ndarray): int64 coefficient of each entry, read mod d.
+    """
+
+    shot_ptr: np.ndarray
+    row: np.ndarray
+    coefficient: np.ndarray
+
+
+class ExactCorrection(NamedTuple):
+    """
+    The result of `ExactCorrector.correct`: one prediction per shot and what the law says of it.
+
+    Attributes:
+        predictions (np.ndarray): (shots, num_observables) int64 in [0, d). The predicted shift of
+            each observable from its noiseless value, as decoders predict it.
+        lossy (np.ndarray): (shots,) bool. True when the hypothesis and the syndrome leave some
+            observable undetermined (`rank` > 0).
+        outside (np.ndarray): (shots,) bool. True when the syndrome has probability 0 under the
+            hypothesis. The prediction is then the reference prediction (`first_order`).
+        rank (np.ndarray): (shots,) int64. The dimension of the space of observable values that
+            the hypothesis leaves open given the syndrome. Every point of the support has
+            conditional probability d**-rank, the prediction included. 0 when `outside`.
+    """
+
+    predictions: np.ndarray
+    lossy: np.ndarray
+    outside: np.ndarray
+    rank: np.ndarray
+
+
+class ExactCorrector:
+    """
+    Exact correction after decoding: the best prediction of the observables given a hypothesis.
+
+    A first-order decoder (union-find, matching), compiled on the first-order model `lines`,
+    names the faults it believes fired. This class takes those faults, as a `Hypothesis` on the
+    rows of the fault table, and the syndrome, and returns the prediction of the observables
+    that has the largest probability under the exact law of the hypothesis given the syndrome
+    (section 14 of `MAGIC.md`):
+
+    1. The totals F and T of the hypothesis give the offset o and the coin space K of equations
+       (6.1) and (6.2): the outcomes x = (x_D, x_L) are uniform on o + K.
+    2. Given x_D = s, the observables are uniform on l + K_L0, K_L0 the observable part of the
+       coin vectors that vanish on every detector. If s - o_D is not the detector part of a
+       coin vector, s has probability 0 under the hypothesis: the shot is `outside`.
+    3. Every point of l + K_L0 has the largest conditional probability, d**-dim K_L0. When
+       K_L0 = 0 the readout is determined and the point is unique. Otherwise it is `lossy`, and
+       the point whose difference from the reference prediction p0 is lexicographically least,
+       observable 0 first, is returned (the rule of xtim's `docs/xdem.md`, section 4). It is p0
+       whenever p0 is in the support.
+
+    The reference p0 is `first_order` when given, the decoder's own prediction, and otherwise the
+    observable part of F. An outside shot gets p0; xtim returns 0 there.
+
+    Reading a decoder. `read_lines` turns the lines that a decoder fired, with their powers,
+    into a hypothesis. A line of `lines` comes from one mechanism, and lies in the span S of its
+    vectors A_i, B_ii' and w_ik (section 6.6 of the note). The line is written in a basis of S
+    made of the A_i that are independent, in row order, completed by B and w vectors, and its
+    coordinates on the A_i are its coefficients on the rows. A line with power a adds a times
+    them. The reading is linear and exact for a fault whose outcome the decoder found, when the
+    A_i of its mechanism are independent and span{A} meets span{B, w} only in 0: the A part of
+    any outcome of c is then sum c_i A_i, with unique coordinates. A row whose A_i is 0 or
+    depends on the others gets no coefficient (section 14.4 of the note). A hypothesis that does
+    not explain the syndrome is `outside` and keeps p0.
+
+    Without T gates, or when no fired row rotates a live axis, the law is the plain shift F and
+    the prediction is the first-order one: F is the decoder's correction, so its detector part is
+    the syndrome when the decoder explained it, and the prediction is its observable part, p0.
+
+    Cost. Compiling reads the fault table, the axes and, for `read_lines`, builds the first-order
+    model once and expresses each of its lines in the basis of its mechanism. Per shot,
+    `correct` costs O(sum over the entries of the hypothesis of the row lengths |f| + |tau|),
+    then O(|img_g| + |kappa_g| |img_g|) per rotated live axis, then, only when a coin row is not
+    zero, an elimination on the coin rows of the shot, split into components of rows that share
+    a target: O(R_a C_a rho_a) summed over the components, for R_a coin rows on C_a targets of
+    rank rho_a, then O(nnz) for the syndrome, after one compiled pass over each dense row to find
+    its non-zero entries. `read_lines` costs the coefficients of the fired lines and a sort. Nothing
+    depends on d: every number is a residue below d < 2**31, products of two residues are
+    reduced at once, an inverse is extended Euclid, and there is no table indexed by a residue.
+    At d = 3 the law is mod 3 with lam = 2. The phases mod 9 enter only the noiseless values.
+
+    Args:
+        model (MagicModel or MagicDetectorErrorModel): The exact model, for example `to_dem(circuit)`.
+        lines (GeneratorLineModel, optional): `model.to_generator_lines(approximate=True)`, when the
+            caller has built it already (to compile its decoder), so that `lines` is not built
+            again. It is not compared with the model line by line: only its sizes are checked.
+
+    Attributes:
+        dimension (int): d.
+        num_detectors (int): Number of detectors.
+        num_observables (int): Number of observables.
+        num_rows (int): Number of rows of the fault table, the range of `Hypothesis.row`.
+
+    Raises:
+        TypeError: If model is not a `MagicModel` or a `MagicDetectorErrorModel`, or lines is not
+            None or a `GeneratorLineModel`.
+        ValueError: If lines has another dimension, number of detectors or number of observables
+            than the model.
+    """
+
+    def __init__(self, model, lines=None):
+        if not isinstance(model, _FaultTable):
+            raise TypeError(f"ExactCorrector takes a MagicModel or a MagicDetectorErrorModel, not {type(model).__name__}")
+        an = model._axes
+        if lines is not None:
+            if not isinstance(lines, GeneratorLineModel):
+                raise TypeError(f"lines must be None or a GeneratorLineModel, not {type(lines).__name__}")
+            sizes = (int(an.dimension), int(an.num_detectors), int(an.num_observables))
+            if (lines.dimension, lines.num_detectors, lines.num_observables) != sizes:
+                raise ValueError(f"lines has dimension, detectors and observables "
+                                 f"{(lines.dimension, lines.num_detectors, lines.num_observables)}, "
+                                 f"the model {sizes}: they are not its first-order lines")
+        d = int(an.dimension)
+        self._model = model
+        self.dimension = d
+        self.num_detectors = int(an.num_detectors)
+        self.num_observables = int(an.num_observables)
+        self.num_rows = int(model.num_rows)
+        row_ptr, row_tgt, row_val, live_axis = _live_rows(model)
+        self._rows = (row_ptr, row_tgt, row_val % d)
+        sign = an.axis_sign[live_axis]
+        ax_scale = np.where(sign > 0, an.lam % d, (d - an.lam) % d).astype(np.int64)
+        ax_phase = np.ascontiguousarray(an.axis_phase[live_axis] % d, dtype=np.int64)
+        img_len = np.diff(an.img_ptr)[live_axis]
+        img_ptr = np.zeros(len(live_axis) + 1, dtype=np.int64)
+        np.cumsum(img_len, out=img_ptr[1:])
+        img_ent = _segments(an.img_ptr[live_axis], img_len)
+        kap_len = np.diff(an.kappa_ptr)[live_axis]
+        kap_ptr = np.zeros(len(live_axis) + 1, dtype=np.int64)
+        np.cumsum(kap_len, out=kap_ptr[1:])
+        kap_ent = _segments(an.kappa_ptr[live_axis], kap_len)
+        self._axes = (int(an.num_targets), self.num_detectors, d, (d + 1) // 2, ax_scale, ax_phase, img_ptr,
+                      np.ascontiguousarray(an.img_target[img_ent], dtype=np.int64),
+                      np.ascontiguousarray(an.img_value[img_ent] % d, dtype=np.int64), kap_ptr,
+                      np.ascontiguousarray(an.kappa_column[kap_ent], dtype=np.int64),
+                      np.ascontiguousarray(an.kappa_value[kap_ent] % d, dtype=np.int64), int(an.num_gauge_columns))
+        self._lines = lines
+        self._reading = None
+
+    @property
+    def lines(self) -> GeneratorLineModel:
+        """
+        The first-order model `to_generator_lines(approximate=True)` of the model, built once.
+
+        Compile the decoder on it (or on an equal model), so that the line indices it returns
+        are the indices of `read_lines`.
+        """
+        if self._lines is None:
+            self._lines = self._model.to_generator_lines(approximate=True)
+        return self._lines
+
+    def line_rows(self, line: int) -> dict:
+        """
+        The coefficients on the rows of the fault table that a unit power of a line stands for.
+
+        Args:
+            line (int): A mechanism of `lines`.
+
+        Returns:
+            dict: {row: coefficient in [1, d)}, by increasing row. Empty when the line reads as no
+                row: every A_i of its mechanism that the line needs is 0 or dependent.
+
+        Raises:
+            IndexError: If line is not in [0, len(lines.mechanisms)).
+        """
+        ptr, row, coef = self._reading_map()
+        line = operator.index(line)
+        if not 0 <= line < len(ptr) - 1:
+            raise IndexError(f"line {line} is out of range: the first-order model has {len(ptr) - 1} lines")
+        a, b = int(ptr[line]), int(ptr[line + 1])
+        return dict(zip(row[a:b].tolist(), coef[a:b].tolist()))
+
+    def _reading_map(self) -> tuple:
+        """
+        CSR arrays (ptr, row, coefficient) of `line_rows` for every line of `lines`.
+
+        For each mechanism with a line, the vectors of `_support_parts` are put into a basis of S
+        with the A_i first in row order, tracking for each basis vector its coordinates on the
+        A_i it was made from. Each line is then reduced to 0 on this basis, and the A coordinates
+        add up to its coefficients. The time is that of an elimination per mechanism, on the
+        r + r (r + 1) / 2 + r K vectors of section 6.6, and is linear in the mechanisms when their
+        sizes are bounded.
+        """
+        if self._reading is not None:
+            return self._reading
+        model = self._model
+        an = model._axes
+        d = self.dimension
+        n_real = an.num_targets
+        lines = self.lines
+        row_ptr, row_tgt, row_val, live_axis = _live_rows(model)
+        rptr, rtgt, rval = row_ptr.tolist(), row_tgt.tolist(), row_val.tolist()
+        gptr = model.generator_ptr.tolist()
+        live = live_axis.tolist()
+        axes: dict = {}
+
+        def axis(a):
+            found = axes.get(a)
+            if found is None:
+                g = live[a]
+                found = axes[a] = (int(an.axis_sign[g]), int(an.axis_phase[g]), an.img(g), an.kappa(g))
+            return found
+
+        by_mechanism: dict = {}
+        for i, m in enumerate(lines.line_mechanism):
+            by_mechanism.setdefault(int(m), []).append(i)
+        out = [None] * len(lines.mechanisms)
+        for m, members in by_mechanism.items():
+            first = gptr[m]
+            rows = []
+            for r in range(first, gptr[m + 1]):
+                f, tau = {}, {}
+                for e in range(rptr[r], rptr[r + 1]):
+                    t = rtgt[e]
+                    if t < n_real:
+                        f[t] = rval[e] % d
+                    else:
+                        tau[t - n_real] = rval[e] % d
+                rows.append((f, tau))
+            a_rows, others = _support_parts(rows, d, an.lam, axis)
+            basis: dict = {}
+            for i, vector in enumerate(a_rows):
+                _insert_tracked(basis, vector, {first + i: 1}, d)
+            for vector in others:
+                _insert_tracked(basis, vector, {}, d)
+            for i in members:
+                coords = _read_tracked(basis, lines.mechanisms[i].generators[0], d)
+                if coords is None:
+                    raise ValueError(f"line {i} of the first-order model is not in the span of the outcomes of "
+                                     f"mechanism {m}, so the model and its lines do not match")
+                out[i] = coords
+        ptr = np.zeros(len(out) + 1, dtype=np.int64)
+        np.cumsum([len(c) if c else 0 for c in out], out=ptr[1:])
+        row = np.array([r for c in out if c for r in sorted(c)], dtype=np.int64)
+        coef = np.array([c[r] for c in out if c for r in sorted(c)], dtype=np.int64)
+        self._reading = (ptr, row, coef)
+        return self._reading
+
+    def read_lines(self, shot_ptr, line, power) -> Hypothesis:
+        """
+        The hypothesis of the lines that a decoder fired: sum over them of power * `line_rows`.
+
+        Args:
+            shot_ptr: Integer array of length shots + 1, CSR offsets into `line` and `power`.
+            line: Integer array, the index in `lines` of each fired line. A line may repeat.
+            power: Integer array, the power of each line on the vector of `lines` (any integer,
+                read mod d).
+
+        Returns:
+            Hypothesis: Per shot the distinct rows with a non-zero total coefficient, by increasing
+                row.
+
+        Raises:
+            ValueError: If the arrays are not 1-D CSR arrays of matching lengths, or a line index
+                is not in [0, len(lines.mechanisms)). A decoder returns -1 for an edge that is no
+                line of the model it was compiled on, and such a shot cannot be read.
+        """
+        d = self.dimension
+        ptr, idx, val = (np.ascontiguousarray(a, dtype=np.int64) for a in (shot_ptr, line, power))
+        _check_csr(ptr, idx, val, "line", "power")
+        rptr, rrow, rcoef = self._reading_map()
+        n_lines = len(rptr) - 1
+        if idx.size and (idx.min() < 0 or idx.max() >= n_lines):
+            raise ValueError(f"line indices must lie in [0, {n_lines}), the lines of the first-order model; "
+                             f"got {int(idx.min())} to {int(idx.max())}")
+        shots = ptr.size - 1
+        counts = rptr[idx + 1] - rptr[idx]
+        ents = _segments(rptr[idx], counts)
+        shot_of = np.repeat(np.repeat(np.arange(shots, dtype=np.int64), np.diff(ptr)), counts)
+        rows = rrow[ents]
+        coefs = (np.repeat(val % d, counts) * rcoef[ents]) % d
+        key = shot_of * max(self.num_rows, 1) + rows
+        order = np.argsort(key, kind="stable")
+        key, coefs = key[order], coefs[order]
+        starts = np.flatnonzero(np.r_[True, key[1:] != key[:-1]]) if key.size else np.zeros(0, dtype=np.int64)
+        sums = np.add.reduceat(coefs, starts) % d if key.size else np.zeros(0, dtype=np.int64)
+        keys = key[starts]
+        keep = sums != 0
+        keys, sums = keys[keep], sums[keep]
+        out_shot = keys // max(self.num_rows, 1)
+        out_ptr = np.zeros(shots + 1, dtype=np.int64)
+        np.cumsum(np.bincount(out_shot, minlength=shots), out=out_ptr[1:])
+        return Hypothesis(out_ptr, keys % max(self.num_rows, 1), sums.astype(np.int64))
+
+    def correct(self, syndromes, hypothesis: Hypothesis, first_order=None) -> ExactCorrection:
+        """
+        The prediction of the observables with the largest probability given each shot's hypothesis and syndrome.
+
+        See the class docstring and section 14 of `MAGIC.md`.
+
+        Args:
+            syndromes: (shots, num_detectors) integer array, the detector values (shifts from
+                the noiseless values, as sdim samples them). Read mod d.
+            hypothesis (Hypothesis): Rows and coefficients per shot, for the same shots.
+            first_order: Optional (shots, num_observables) integer array, the reference
+                prediction p0 (the decoder's). Read mod d. Defaults to the observable part of the
+                hypothesis's total F.
+
+        Returns:
+            ExactCorrection: The predictions and, per shot, `lossy`, `outside` and `rank`.
+
+        Raises:
+            ValueError: If an array has the wrong shape, the hypothesis is not a valid CSR
+                description of the same number of shots, or names a row out of range.
+        """
+        d = self.dimension
+        det = np.asarray(syndromes)
+        if det.ndim != 2 or det.shape[1] != self.num_detectors:
+            raise ValueError(f"syndromes has shape {det.shape}, expected (shots, {self.num_detectors})")
+        if det.dtype == np.uint64:
+            det = (det % np.uint64(d)).astype(np.int64)
+        elif det.dtype.kind not in "iu":
+            det = det.astype(np.int64)
+        shots = det.shape[0]
+        ptr, row, coef = (np.ascontiguousarray(a, dtype=np.int64) for a in hypothesis)
+        _check_csr(ptr, row, coef, "row", "coefficient")
+        if ptr.size - 1 != shots:
+            raise ValueError(f"the hypothesis has {ptr.size - 1} shots, but syndromes has {shots}")
+        if row.size and (row.min() < 0 or row.max() >= self.num_rows):
+            raise ValueError(f"hypothesis rows must lie in [0, {self.num_rows}), the rows of the fault table")
+        no = self.num_observables
+        if first_order is None:
+            p0 = np.zeros((shots, no), dtype=np.int64)
+            use_p0 = False
+        else:
+            p0 = np.asarray(first_order)
+            if p0.shape != (shots, no):
+                raise ValueError(f"first_order has shape {p0.shape}, expected {(shots, no)}")
+            p0 = np.ascontiguousarray(p0, dtype=np.int64) % d
+            use_p0 = True
+        syn_ptr = np.zeros(shots + 1, dtype=np.int64)
+        _count_syndromes(det, d, syn_ptr)
+        syn_det = np.empty(syn_ptr[-1], dtype=np.int64)
+        syn_val = np.empty(syn_ptr[-1], dtype=np.int64)
+        _fill_syndromes(det, d, syn_ptr, syn_det, syn_val)
+        out = np.zeros((shots, no), dtype=np.int64)
+        rank = np.zeros(shots, dtype=np.int64)
+        outside = np.zeros(shots, dtype=np.bool_)
+        _correct_batch(ptr, row, coef % d, syn_ptr, syn_det, syn_val, p0, use_p0, *self._rows,
+                       *self._axes, out, rank, outside)
+        return ExactCorrection(out, rank > 0, outside, rank)
+
+
+def _check_csr(ptr, idx, val, idx_name: str, val_name: str) -> None:
+    """Raises ValueError unless (ptr, idx, val) are 1-D CSR arrays: ptr from 0 to len(idx), not decreasing."""
+    if ptr.ndim != 1 or idx.ndim != 1 or val.ndim != 1:
+        raise ValueError(f"shot_ptr, {idx_name} and {val_name} must be 1-D")
+    if idx.size != val.size:
+        raise ValueError(f"{idx_name} has {idx.size} entries but {val_name} has {val.size}")
+    if ptr.size == 0 or ptr[0] != 0 or ptr[-1] != idx.size or (np.diff(ptr) < 0).any():
+        raise ValueError(f"shot_ptr must start at 0, end at len({idx_name}) and not decrease")
+
+
+def _insert_tracked(basis: dict, vector: dict, coords: dict, d: int) -> None:
+    """
+    Adds a vector to an echelon basis {pivot: (vector, coords)} over F_d, if it is independent.
+
+    `coords` are the coordinates of `vector` on the A_i (an empty dict for a B or w vector). The
+    vector is reduced at its smallest target by the basis vector with that pivot until it is 0 or
+    its smallest target is no pivot, and its coordinates follow. A new basis vector is scaled to
+    1 at its pivot.
+    """
+    vector, coords = dict(vector), dict(coords)
+    while vector:
+        pivot = min(vector)
+        found = basis.get(pivot)
+        if found is None:
+            inverse = pow(vector[pivot], -1, d)
+            basis[pivot] = ({t: y * inverse % d for t, y in vector.items()},
+                            {r: y * inverse % d for r, y in coords.items()})
+            return
+        scale = -vector[pivot]
+        _add_row(vector, found[0], scale, d)
+        _add_row(coords, found[1], scale, d)
+
+
+def _read_tracked(basis: dict, vector: dict, d: int):
+    """The A coordinates of a vector of the span of `basis` (see `_insert_tracked`), or None if it is not in the span."""
+    vector = {t: y % d for t, y in vector.items() if y % d}
+    coords: dict = {}
+    while vector:
+        found = basis.get(min(vector))
+        if found is None:
+            return None
+        scale = vector[min(vector)]
+        _add_row(vector, found[0], -scale, d)
+        _add_row(coords, found[1], scale, d)
+    return coords
+
+
+@njit(inline="always")
+def _add_entry(values, seen, items, n, t, inc, d, stamp):
+    """values[t] += inc mod d, recording t in items[:n] the first time in this shot. Returns the new n."""
+    if seen[t] != stamp:
+        seen[t] = stamp
+        items[n] = t
+        n += 1
+    y = values[t] + inc
+    values[t] = y - d if y >= d else y
+    return n
+
+
+@njit(inline="always")
+def _row_echelon(mat, nrow, ncol, d, piv):
+    """
+    Reduced row echelon form of the dense nrow x ncol matrix mat (row-major, entries in [0, d)), in place.
+
+    Returns the rank. piv[i] is the pivot column of row i, increasing, and every pivot is 1 with
+    zeros above and below it. Every product of two residues is below 2**62 and reduced at once.
+    """
+    rank = 0
+    for c in range(ncol):
+        if rank == nrow:
+            break
+        p = -1
+        for r in range(rank, nrow):
+            if mat[r * ncol + c] != 0:
+                p = r
+                break
+        if p < 0:
+            continue
+        if p != rank:
+            for cc in range(c, ncol):
+                y = mat[p * ncol + cc]
+                mat[p * ncol + cc] = mat[rank * ncol + cc]
+                mat[rank * ncol + cc] = y
+        inv = _mod_inverse(mat[rank * ncol + c], d)
+        for cc in range(c, ncol):
+            mat[rank * ncol + cc] = (mat[rank * ncol + cc] * inv) % d
+        for r in range(nrow):
+            if r == rank:
+                continue
+            f = mat[r * ncol + c]
+            if f != 0:
+                for cc in range(c, ncol):
+                    mat[r * ncol + cc] = (mat[r * ncol + cc] - f * mat[rank * ncol + cc]) % d
+        piv[rank] = c
+        rank += 1
+    return rank
+
+
+@_kernel
+def _count_syndromes(det, d, ptr):
+    """ptr[1 + shot] = the running count of the entries of det that are not 0 mod d, row by row."""
+    for shot in range(det.shape[0]):
+        n = 0
+        for j in range(det.shape[1]):
+            v = det[shot, j]
+            if v != 0 and v % d != 0:
+                n += 1
+        ptr[shot + 1] = ptr[shot] + n
+
+
+@_kernel
+def _fill_syndromes(det, d, ptr, det_idx, det_val):
+    """The entries of det that are not 0 mod d, in the CSR layout of ptr: their columns and residues."""
+    for shot in range(det.shape[0]):
+        k = ptr[shot]
+        for j in range(det.shape[1]):
+            v = det[shot, j]
+            if v == 0:
+                continue
+            v %= d
+            if v != 0:
+                det_idx[k] = j
+                det_val[k] = v
+                k += 1
+
+
+@njit(inline="always")
+def _find(parent, r):
+    """The root of r in the forest `parent`, halving the path on the way."""
+    while parent[r] != r:
+        parent[r] = parent[parent[r]]
+        r = parent[r]
+    return r
+
+
+@_kernel
+def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, use_p0, row_ptr, row_tgt, row_val,
+                   n_real, nd, d, inv2, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val,
+                   n_cols, out, rank, outside):
+    """
+    `ExactCorrector.correct` for a batch (section 14 of `MAGIC.md`).
+
+    Per shot: the totals F (targets) and T (live axes) of the hypothesis; the offset o = F plus
+    lam sigma_g T_g (T_g / 2 + b_g) img_g over the rotated live axes; the coin rows, one per
+    gauge column k of those axes, sum_g lam sigma_g T_g kappa_gk img_g (lam sigma_g is a unit, so
+    the span is that of (6.2)); then x = o - s on the detectors. Without a coin row the shot is
+    outside when x_D != 0, and the prediction is o_L. Otherwise the coin rows on the targets they
+    touch, detectors first, go to reduced row echelon form. The rows with a detector pivot reduce
+    z = s - o_D; a detector left in z, or a detector with x != 0 that no coin row touches, puts
+    the shot outside. Else l = o_L - z_L, and l - p0 is reduced by the rows with an observable
+    pivot, whose number is `rank`. The prediction is p0 plus that reduced difference.
+
+    The coin rows are split into components first: a union-find joins two rows that touch a
+    common target. The matrix of the coin rows is block diagonal over the components, once its
+    rows and columns are grouped, and its reduced row echelon form is that of each block, so
+    each component gets its own dense matrix and elimination, and the reductions of z and of
+    l - p0 by its rows touch its own targets only. The result is that of one elimination of all
+    the coin rows, and the cost is the sum over the components instead of the product of all
+    rows and all targets.
+
+    The scratch arrays are sized by the model and allocated once. The coin entries and the
+    dense matrices of a shot grow when a shot needs more. A shot touches only its own entries.
+    """
+    shots = hyp_ptr.size - 1
+    no = out.shape[1]
+    n_live = ax_scale.size
+    x = np.zeros(n_real, dtype=np.int64)
+    x_seen = np.zeros(n_real, dtype=np.int64)
+    x_list = np.empty(n_real, dtype=np.int64)
+    tv = np.zeros(n_live, dtype=np.int64)
+    t_seen = np.zeros(n_live, dtype=np.int64)
+    t_list = np.empty(n_live, dtype=np.int64)
+    row_seen = np.zeros(max(n_cols, 1), dtype=np.int64)
+    row_of = np.empty(max(n_cols, 1), dtype=np.int64)
+    col_seen = np.zeros(n_real, dtype=np.int64)
+    col_of = np.empty(n_real, dtype=np.int64)
+    col_list = np.empty(n_real, dtype=np.int64)
+    col_row = np.empty(n_real, dtype=np.int64)
+    cols = np.empty(n_real, dtype=np.int64)
+    n_rows = max(n_cols, 1)
+    parent = np.empty(n_rows, dtype=np.int64)
+    row_comp = np.empty(n_rows, dtype=np.int64)
+    row_loc = np.empty(n_rows, dtype=np.int64)
+    comp_seen = np.zeros(n_rows, dtype=np.int64)
+    comp_of = np.empty(n_rows, dtype=np.int64)
+    r_start = np.empty(n_rows + 1, dtype=np.int64)
+    c_start = np.empty(n_rows + 1, dtype=np.int64)
+    r_fill = np.empty(n_rows, dtype=np.int64)
+    c_fill = np.empty(n_rows, dtype=np.int64)
+    m_start = np.empty(n_rows + 1, dtype=np.int64)
+    ent_row = np.empty(64, dtype=np.int64)
+    ent_tgt = np.empty(64, dtype=np.int64)
+    ent_val = np.empty(64, dtype=np.int64)
+    mat = np.empty(256, dtype=np.int64)
+    piv = np.empty(max(n_cols, 1), dtype=np.int64)
+    z = np.empty(n_real, dtype=np.int64)
+    ell = np.zeros(max(no, 1), dtype=np.int64)
+    for shot in range(shots):
+        stamp = shot + 1
+        nx = 0
+        nt = 0
+        for k in range(hyp_ptr[shot], hyp_ptr[shot + 1]):
+            c = hyp_coef[k]
+            if c == 0:
+                continue
+            r = hyp_row[k]
+            for e in range(row_ptr[r], row_ptr[r + 1]):
+                t = row_tgt[e]
+                inc = (c * row_val[e]) % d
+                if t < n_real:
+                    nx = _add_entry(x, x_seen, x_list, nx, t, inc, d, stamp)
+                else:
+                    nt = _add_entry(tv, t_seen, t_list, nt, t - n_real, inc, d, stamp)
+        if use_p0:
+            for j in range(no):
+                out[shot, j] = p0[shot, j]
+        else:
+            for i in range(nx):
+                t = x_list[i]
+                if t >= nd:
+                    out[shot, t - nd] = x[t]
+        nrow = 0
+        ncol = 0
+        nent = 0
+        for i in range(nt):
+            a = t_list[i]
+            tg = tv[a]
+            if tg == 0:
+                continue
+            ea = (ax_scale[a] * tg) % d
+            acc = (tg * inv2) % d + ax_phase[a]
+            if acc >= d:
+                acc -= d
+            c = (ea * acc) % d
+            if c != 0:
+                for e in range(img_ptr[a], img_ptr[a + 1]):
+                    nx = _add_entry(x, x_seen, x_list, nx, img_tgt[e], (c * img_val[e]) % d, d, stamp)
+            for e in range(kap_ptr[a], kap_ptr[a + 1]):
+                y = (kap_val[e] * ea) % d
+                if y == 0:
+                    continue
+                k = kap_col[e]
+                if row_seen[k] != stamp:
+                    row_seen[k] = stamp
+                    row_of[k] = nrow
+                    parent[nrow] = nrow
+                    nrow += 1
+                lr = row_of[k]
+                need = nent + img_ptr[a + 1] - img_ptr[a]
+                if need > ent_row.size:
+                    size = max(need, 2 * ent_row.size)
+                    grown = np.empty(size, dtype=np.int64)
+                    grown[:nent] = ent_row[:nent]
+                    ent_row = grown
+                    grown = np.empty(size, dtype=np.int64)
+                    grown[:nent] = ent_tgt[:nent]
+                    ent_tgt = grown
+                    grown = np.empty(size, dtype=np.int64)
+                    grown[:nent] = ent_val[:nent]
+                    ent_val = grown
+                for e2 in range(img_ptr[a], img_ptr[a + 1]):
+                    t = img_tgt[e2]
+                    if col_seen[t] != stamp:
+                        col_seen[t] = stamp
+                        col_list[ncol] = t
+                        col_row[t] = lr
+                        ncol += 1
+                    else:
+                        ra = _find(parent, lr)
+                        rb = _find(parent, col_row[t])
+                        if ra < rb:
+                            parent[rb] = ra
+                        elif rb < ra:
+                            parent[ra] = rb
+                    ent_row[nent] = lr
+                    ent_tgt[nent] = t
+                    ent_val[nent] = (y * img_val[e2]) % d
+                    nent += 1
+        for k in range(syn_ptr[shot], syn_ptr[shot + 1]):
+            nx = _add_entry(x, x_seen, x_list, nx, syn_det[k], d - syn_val[k], d, stamp)
+        off = False
+        rk = 0
+        if nrow == 0:
+            for i in range(nx):
+                t = x_list[i]
+                if t < nd and x[t] != 0:
+                    off = True
+                    break
+            if not off:
+                for j in range(no):
+                    out[shot, j] = 0
+                for i in range(nx):
+                    t = x_list[i]
+                    if t >= nd:
+                        out[shot, t - nd] = x[t]
+        else:
+            for i in range(nx):
+                t = x_list[i]
+                if t < nd and x[t] != 0 and col_seen[t] != stamp:
+                    off = True
+                    break
+            if not off:
+                # Components of the coin rows, numbered in order of their least row. Rows and
+                # columns are grouped by component, columns by increasing target within each.
+                ncomp = 0
+                for r in range(nrow):
+                    root = _find(parent, r)
+                    if comp_seen[root] != stamp:
+                        comp_seen[root] = stamp
+                        comp_of[root] = ncomp
+                        ncomp += 1
+                    row_comp[r] = comp_of[root]
+                for a in range(ncomp + 1):
+                    r_start[a] = 0
+                    c_start[a] = 0
+                for r in range(nrow):
+                    r_start[row_comp[r] + 1] += 1
+                for c in range(ncol):
+                    c_start[row_comp[_find(parent, col_row[col_list[c]])] + 1] += 1
+                m_start[0] = 0
+                for a in range(ncomp):
+                    r_start[a + 1] += r_start[a]
+                    c_start[a + 1] += c_start[a]
+                    r_fill[a] = r_start[a]
+                    c_fill[a] = c_start[a]
+                    m_start[a + 1] = m_start[a] + (r_start[a + 1] - r_start[a]) * (c_start[a + 1] - c_start[a])
+                for r in range(nrow):
+                    a = row_comp[r]
+                    row_loc[r] = r_fill[a] - r_start[a]
+                    r_fill[a] += 1
+                sorted_cols = np.sort(col_list[:ncol])
+                for c in range(ncol):
+                    t = sorted_cols[c]
+                    a = row_comp[_find(parent, col_row[t])]
+                    cols[c_fill[a]] = t
+                    col_of[t] = c_fill[a] - c_start[a]
+                    c_fill[a] += 1
+                if m_start[ncomp] > mat.size:
+                    mat = np.empty(max(m_start[ncomp], 2 * mat.size), dtype=np.int64)
+                for i in range(m_start[ncomp]):
+                    mat[i] = 0
+                for i in range(nent):
+                    r = ent_row[i]
+                    a = row_comp[r]
+                    p = m_start[a] + row_loc[r] * (c_start[a + 1] - c_start[a]) + col_of[ent_tgt[i]]
+                    y = mat[p] + ent_val[i]
+                    mat[p] = y - d if y >= d else y
+                for c in range(ncol):
+                    t = cols[c]
+                    z[c] = (d - x[t]) % d if t < nd else 0
+                for j in range(no):
+                    ell[j] = 0
+                for i in range(nx):
+                    t = x_list[i]
+                    if t >= nd:
+                        ell[t - nd] = x[t]
+                for j in range(no):
+                    ell[j] = (ell[j] - out[shot, j]) % d
+                for a in range(ncomp):
+                    c0 = c_start[a]
+                    nc = c_start[a + 1] - c0
+                    block = mat[m_start[a]:m_start[a + 1]]
+                    full = _row_echelon(block, r_start[a + 1] - r_start[a], nc, d, piv)
+                    for i in range(full):
+                        pc = piv[i]
+                        if cols[c0 + pc] >= nd:
+                            break
+                        f = z[c0 + pc]
+                        if f != 0:
+                            for c in range(pc, nc):
+                                z[c0 + c] = (z[c0 + c] - f * block[i * nc + c]) % d
+                    for c in range(nc):
+                        t = cols[c0 + c]
+                        if t < nd:
+                            if z[c0 + c] != 0:
+                                off = True
+                                break
+                        else:
+                            ell[t - nd] = (ell[t - nd] - z[c0 + c]) % d
+                    if off:
+                        break
+                    for i in range(full):
+                        pc = piv[i]
+                        if cols[c0 + pc] < nd:
+                            continue
+                        rk += 1
+                        f = ell[cols[c0 + pc] - nd]
+                        if f != 0:
+                            for c in range(pc, nc):
+                                t = cols[c0 + c] - nd
+                                ell[t] = (ell[t] - f * block[i * nc + c]) % d
+                if off:
+                    rk = 0
+                else:
+                    for j in range(no):
+                        y = out[shot, j] + ell[j]
+                        out[shot, j] = y - d if y >= d else y
+        outside[shot] = off
+        rank[shot] = rk
+        for i in range(nx):
+            x[x_list[i]] = 0
+        for i in range(nt):
+            tv[t_list[i]] = 0
+
+
+def compile_corrector(model, *, lines=None) -> ExactCorrector:
+    """
+    The `ExactCorrector` of an exact model, for many batches.
+
+    Args:
+        model (MagicModel or MagicDetectorErrorModel): The exact model.
+        lines (GeneratorLineModel, optional): Its first-order lines, if already built (see
+            `ExactCorrector`).
+
+    Returns:
+        ExactCorrector: The corrector.
+
+    Raises:
+        TypeError, ValueError: As `ExactCorrector` raises.
+    """
+    return ExactCorrector(model, lines)
+
+
+def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=None) -> ExactCorrection:
+    """
+    The prediction of the observables with the largest probability given a hypothesis and the syndrome.
+
+    The same as `ExactCorrector(model).correct(syndromes, hypothesis, first_order)`. See
+    `ExactCorrector` and section 14 of `MAGIC.md`.
+
+    ```python
+    import numpy as np
+    from sdim.magic import Hypothesis, exact_correction, to_dem
+
+    dem = to_dem(circuit)
+    detectors, observables = dem.sample(1, seed=1)
+    hypothesis = Hypothesis(np.array([0, 1]), np.array([3]), np.array([1]))   # row 3, once
+    result = exact_correction(dem, detectors, hypothesis)
+    ```
+
+    Args:
+        model (MagicModel or MagicDetectorErrorModel): The exact model.
+        syndromes: (shots, num_detectors) integer array of detector values.
+        hypothesis (Hypothesis): Rows and coefficients per shot.
+        first_order: Optional (shots, num_observables) reference predictions.
+
+    Returns:
+        ExactCorrection: The predictions, and per shot `lossy`, `outside` and `rank`.
+
+    Raises:
+        TypeError: If model is not a `MagicModel` or a `MagicDetectorErrorModel`.
+        ValueError: As `ExactCorrector.correct` raises.
+    """
+    return ExactCorrector(model).correct(syndromes, hypothesis, first_order)

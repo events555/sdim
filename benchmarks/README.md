@@ -406,3 +406,67 @@ A surface code memory with a layer of T gates about an X axis was measured in re
 same code, up to L = 51 and 1.2 million gates, at d = 3 and d = 2147483629: exponent 1.01 for
 `analyze`, 1.00 to 1.01 for the sweep and 1.00 for the memory, with gauge rows of at most one
 entry. That family is not in the script.
+
+## Exact correction after decoding
+
+`bench_magic_dem.py --correction` times `sdim.magic.ExactCorrector` behind shepherd's union-find
+decoder on the surface memory with a T layer (its docstring describes the tables):
+
+    python benchmarks/bench_magic_dem.py --correction --code surface --distances 7 --d 3 2147483629 \
+        --rates 0.002 0.005 0.01 0.02 --shots 20000
+
+Measured in CPU time on a 2-core machine shared with other jobs, L = 7 (336 detectors), times per
+shot:
+
+| d | p | rows per shot | decode | decode with lines | read | correct | overhead |
+|---|---|---|---|---|---|---|---|
+| 3 | 0.002 | 5.4 | 4.97 us | 5.07 us | 0.21 us | 0.90 us | 24.1% |
+| 3 | 0.005 | 13.3 | 23.6 us | 23.6 us | 0.54 us | 1.77 us | 9.5% |
+| 3 | 0.01 | 26.2 | 104 us | 104 us | 1.16 us | 2.94 us | 3.5% |
+| 3 | 0.02 | 51.1 | 438 us | 436 us | 2.93 us | 5.08 us | 1.5% |
+| 2147483629 | 0.002 | 6.8 | 4.49 us | 4.59 us | 0.27 us | 1.04 us | 31.2% |
+| 2147483629 | 0.005 | 17.1 | 24.1 us | 24.2 us | 0.72 us | 2.06 us | 12.0% |
+| 2147483629 | 0.01 | 35.3 | 149 us | 148 us | 1.59 us | 3.71 us | 2.9% |
+| 2147483629 | 0.02 | 78.8 | 1003 us | 1004 us | 4.57 us | 6.99 us | 1.3% |
+
+Every shot is determined (no lossy or outside shot). Against the rows of the hypothesis, the
+correction costs 0.39 us + 0.090 us per row at d = 3 and 0.44 us + 0.085 us per row at
+d = 2147483629 (exponent 0.68 overall, 0.80 from 12 rows on, rising towards 1 as the fixed cost
+of reading the dense syndrome fades). On 64 copies of the magic state protocol, where the coins
+survive and the elimination runs, it costs 0.75 us + 0.264 us per row at d = 3 and 0.83 us +
+0.323 us per row at d = 2147483629 (exponent 0.85 to 0.86 from 8 rows on); a single fired row
+already leaves 31% of the shots lossy, and 16 leave all of them lossy.
+
+With `--ler`, the same decoders with and without the exact correction, on 100,000 exact samples
+of the surface memory with its T layer at p = 0.005 (logical error rates):
+
+    python benchmarks/bench_magic_dem.py --ler --code surface --distances 3 5 --p 0.005 --shots 100000
+    python benchmarks/bench_magic_dem.py --ler --code surface --distances 3 5 --p 0.005 --shots 100000 \
+        --decoder pymatching
+
+| L | d | union-find | union-find, exact | matching | matching, exact |
+|---|---|---|---|---|---|
+| 3 | 3 | 0.00937 | 0.00937 | 0.01506 | 0.01506 |
+| 3 | 5 | 0.00813 | 0.00813 | 0.02033 | 0.02033 |
+| 3 | 7 | 0.00711 | 0.00711 | 0.02148 | 0.02148 |
+| 5 | 3 | 0.00394 | 0.00394 | 0.02260 | 0.02260 |
+| 5 | 5 | 0.00282 | 0.00282 | 0.03548 | 0.03548 |
+| 5 | 7 | 0.00294 | 0.00294 | 0.04136 | 0.04136 |
+
+The exact correction never changed a prediction here: no shot was lossy or outside, and the
+predictions are those of first order on every shot. Every rotating row of this circuit has
+A_i = 0 (its T gadget acts as the identity), so no line reads as it, and the hypotheses are the
+Clifford faults the decoder named (section 14 of `sdim/tableau/MAGIC.md`). The correction can
+change a prediction only where a fired line reads as a rotating row (A_i != 0), or where the
+reading drops a part of a line that touches an observable.
+
+Where rotating rows are read the result is the same. On one copy of the magic state protocol of
+`--correction` at p = 0.01 (50,000 shots at d = 3, 5, 7), the hypothesis holds one rotating row
+on 7.4%, 8.6% and 9.1% of the shots and never two, and both decoders still predict exactly as
+first order, with no lossy or outside shot. One rotating fault has, on every circuit measured, an offset equal to
+its first-order shift on the detectors and observables, so a change needs two read faults on a
+common axis. On the 458 syndromes of such pairs of the tests' protocol at d = 3 whose exact
+prediction differs from first order, neither decoder names a rotating row (most get one line,
+of a row that rotates nothing), so both keep their first-order prediction; the exact correction
+of the true pair would change it on 218 (union-find) and 210 (matching) of them. Through shepherd (`Task(..., correction="exact")`, same seeded stream for both
+corrections) the surface memory above gives the same error counts with and without it.
