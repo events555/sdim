@@ -409,11 +409,17 @@ def _sparse_solution(a, b, q, cap):
     edge_coef = np.concatenate([a[c, j] for j, c in enumerate(columns)]).astype(np.int64)
     sval = (b % q).astype(np.int64)
     row_of, col_edge = np.empty(m, dtype=np.int64), np.empty(n, dtype=np.int64)
-    x, info = np.full(n, -1, dtype=np.int64), np.zeros(2, dtype=np.int64)
+    x, info = np.full(n, -1, dtype=np.int64), np.zeros(3, dtype=np.int64)
     args = (mnext, sval, row_of, ghead, gnext, edge_ptr, edge_det, edge_coef, col_edge, x, info)
-    solvable = uf._sparse_cluster(0, m, n, q, cap, False, *args)
+    # No fallback to dense (0 cells), and the full node range.
+    solvable = uf._sparse_cluster(0, m, n, q, cap, False, 0, uf.MAX_SPARSE_NODES, *args)
+    assert solvable in (0, 1)
     assert (x == -1).all()                                  # a validity test writes no solution
-    assert uf._sparse_cluster(0, m, n, q, cap, True, *args) == solvable
+    assert uf._sparse_cluster(0, m, n, q, cap, True, 0, uf.MAX_SPARSE_NODES, *args) == solvable
+    # With m nodes allowed, the identity alone: either no pivot needs fill, or it reports 3.
+    tight = uf._sparse_cluster(0, m, n, q, cap, True, 0, m, mnext, sval, row_of, ghead, gnext,
+                               edge_ptr, edge_det, edge_coef, col_edge, x.copy(), info.copy())
+    assert tight in (solvable, 3)
     if not solvable:
         return None
     assert np.array_equal(col_edge, np.arange(n)) and info[0] >= m
@@ -665,13 +671,61 @@ def test_cluster_above_the_budget_takes_the_sparse_path(q):
         assert np.array_equal(tight.decode_shots(det), expected)
         assert np.array_equal(tight.last_sparse_rows, only_row_40)
         nodes, entries = tight.last_sparse_fill
-        assert nd <= nodes <= nd * nd and 0 < entries <= nd * ne
+        # A cluster this small can fill past its dense size and be redone densely.
+        assert nd <= nodes <= nd * nd and 0 <= entries <= nd * ne
         assert np.array_equal(tight.decode_shots_sparse(*_to_sparse(det, q)), expected)
         assert np.array_equal(tight.last_sparse_rows, only_row_40)
         assert np.array_equal(tight.decode_shots(sparse), default.decode_shots(sparse))
         assert not tight.last_sparse_rows.any()
     # Neither attribute is pickled.
     assert pickle.loads(pickle.dumps(tight)).last_sparse_rows is None
+
+
+def _chain(m: int, q: int, budget: int) -> CompiledUnionFind:
+    """m detectors in a row: an edge between neighbours and a boundary edge at each end."""
+    rng = np.random.default_rng([m, q])
+    edges = [(0,)] + [(t, t + 1) for t in range(m - 1)] + [(m - 1,)]
+    return CompiledUnionFind(
+        dimension=q, num_detectors=m, num_observables=1, edge_dets=edges,
+        edge_coefs=[tuple(int(v) for v in rng.integers(1, q, size=len(e))) for e in edges],
+        edge_obs=rng.integers(0, q, size=(len(edges), 1)), edge_prob=np.full(len(edges), 0.01),
+        max_cluster_cells=budget)
+
+
+@pytest.mark.parametrize("q", (3, 2147483629))
+def test_chain_cluster_falls_back_to_dense(q, monkeypatch):
+    # A chain whose detectors all fire is the worst case of the sparse elimination: E fills
+    # to about m**2 / 2 nodes of 28 bytes, more than the 4 * m * (n + 1) bytes of the dense
+    # matrix. It must give up before it holds more than that and return the dense result.
+    m = 300
+    chain = _chain(m, q, 1 << 10)
+    det = np.random.default_rng(q).integers(1, q, size=(4, m))
+    expected = chain.decode_shots_reference(det)
+    assert np.array_equal(chain.decode_shots(det), expected)
+    assert chain.last_sparse_rows.all() and chain.last_dense_fallbacks >= 4
+    nodes, entries = chain.last_sparse_fill
+    dense_bytes = 4 * m * (chain.num_edges + 1)
+    assert 28 * nodes <= dense_bytes + 28 * 2 * m            # it stopped at the dense size
+    # Without the fallback the same shots decode sparsely, with the same predictions and a
+    # fill above the dense size.
+    monkeypatch.setattr(uf, "DENSE_FALLBACK_MAX_CELLS", 0)
+    assert np.array_equal(chain.decode_shots(det), expected)
+    assert chain.last_dense_fallbacks == 0
+    assert 28 * chain.last_sparse_fill[0] > dense_bytes
+
+
+def test_sparse_node_limit_is_a_named_error(monkeypatch):
+    # The node links are int32. The limit is far out of reach of a test, so it is lowered.
+    chain = _chain(300, 3, 1 << 10)
+    det = np.random.default_rng(1).integers(1, 3, size=(6, 300))
+    det[:3] = 0
+    det[:3, 5] = 1                                          # three shots with one small cluster
+    monkeypatch.setattr(uf, "DENSE_FALLBACK_MAX_CELLS", 0)
+    monkeypatch.setattr(uf, "MAX_SPARSE_NODES", 2000)
+    with pytest.raises(ValueError, match=r"row 3 of the detections passed to decode_shots: .*"
+                                         r"max_cluster_cells = 1024 needs more than 2000"):
+        chain.decode_shots(det)
+    assert np.array_equal(chain.decode_shots(det[:3]), chain.decode_shots_reference(det[:3]))
 
 
 def test_sparse_path_shots_reach_the_results():
@@ -725,6 +779,7 @@ def test_distance_21_decodes_above_threshold():
         predictions = compiled.decode_shots(det)
         assert predictions.shape == (3, dem.num_observables)
         assert compiled.last_sparse_rows.all()
+        assert compiled.last_dense_fallbacks == 0           # the fill stays far below dense
         nodes, entries = compiled.last_sparse_fill
         assert nodes > dem.num_detectors                    # a cluster of the size of the model
         assert 28 * nodes + 8 * entries < 64 * 2 ** 20      # bytes held by one elimination
