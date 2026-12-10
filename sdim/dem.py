@@ -2674,7 +2674,9 @@ class _Compiled:
         Every noise gate with prob > 0 and a visible unit fault gives one mechanism whose
         generators are its non-empty responses. A table gate gives a table mechanism instead:
         its generators are all its responses, in the order of the table's coordinates, the
-        empty ones included, and its probability is the total of its table. With `merge`, the
+        empty ones included, and its probability is the total of its table. It is left out
+        when every row of its table is zero on the responses that are not empty, since no
+        detector or observable sees such a gate. With `merge`, the
         result is the one `DetectorErrorModel.merge_lines` gives: rank-1 subgroup mechanisms
         scaled so their first coefficient is 1 and merged by line in order of first
         appearance, then the others, table mechanisms among them, in circuit order.
@@ -2695,6 +2697,17 @@ class _Compiled:
         pi = self.pi
         tables = self.tables
         has_table = np.array(self.codes, dtype=np.int64) >= _N1_TABLE
+        # A table gate with an empty response is seen only if a row of its table has a non-zero
+        # coefficient on a response that is not empty. This is looked up once per table and
+        # pattern of empty responses (at most 2**num_coords patterns), not once per gate.
+        seen_rows: dict = {}
+        for i in np.flatnonzero(keep & has_table & (rank < np.diff(start))).tolist():
+            pattern = tuple(nonempty_list[start_list[i]:start_list[i + 1]])
+            key = (id(tables[i]), pattern)
+            seen = seen_rows.get(key)
+            if seen is None:
+                seen = seen_rows[key] = bool(tables[i].coefficients[:, np.array(pattern)].any())
+            keep[i] = seen
 
         def generators(i):
             return [dict(zip(tgt[ptr[k]:ptr[k + 1]], val[ptr[k]:ptr[k + 1]]))
