@@ -228,9 +228,11 @@ relative precision. Rates below `CLASS_SPLIT_TOLERANCE` (2**-44) times the
 largest |log F(U)| are rounding and become 0 (see `_class_split`).
 
 Not every class channel has this split. When some lambda_T is negative,
-`from_circuit` raises a ValueError that names the gate and the subgroup. A
-Z-biased channel with no X*Z* part, `{"X*": 1e-3, "Z*": 1e-2}`, is such a
-case at every d. At d = 2 the split covers fewer channels than stim's split
+`from_circuit` raises a ValueError that names the gate and, for the most
+negative rate, the class T, its weight, and the weight that the other rates,
+as independent mechanisms, already put on T. A Z-biased channel with no X*Z*
+part, `{"X*": 1e-3, "Z*": 1e-2}`, is such a case at every d: it gives X*Z*
+the weight 0, and independent X* and Z* parts put about 1.01e-05 there. At d = 2 the split covers fewer channels than stim's split
 into lines {I, P}: PAULI_CHANNEL_1(0.001, 0.002, 0.01) has stim's split and
 no subgroup split, since Y would need a larger rate than X. A `pauli_probs`
 table that lists every Pauli compiles to an exact table mechanism instead,
@@ -3264,7 +3266,9 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
     Raises:
         ValueError: Naming the gate, if some lambda_T is negative beyond the tolerance (the
             channel has no split into independent subgroup mechanisms), or if some F(U) <= 0
-            (the channel is fully mixing on a subgroup, or beyond).
+            (the channel is fully mixing on a subgroup, or beyond). For the most negative
+            lambda_T, the message gives the weight of class T and the weight that the other
+            rates, as independent mechanisms, already put on it (see `_negative_rate_message`).
     """
     width = 2 * num_qudits
     full = (1 << width) - 1
@@ -3288,7 +3292,7 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
                              "in a pauli_probs table, which compiles to an exact table mechanism at small d.")
         log_f[u] = math.log1p(float(x)) if x > half else math.log(float(1 + x))
     tolerance = CLASS_SPLIT_TOLERANCE * max(-value for value in log_f)
-    out = []
+    rates = {}
     for t in range(1, full + 1):
         # The subsets v of t, each with the sign (-1)**|t - v|.
         terms = []
@@ -3298,18 +3302,12 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
             if v == 0:
                 break
             v = (v - 1) & t
-        rate = math.fsum(terms)
-        if rate < -tolerance:
-            pi = -math.expm1(-rate)
-            key = _class_name(t, width)
-            raise ValueError(f"{name} pauli_probs: this channel of class keys has no exact split into independent "
-                             f"subgroup mechanisms, since the subgroup on {key} would get the negative rate "
-                             f"pi = {pi!r}. {_negative_rate_reason(t, width)} At small d, list every Pauli of the "
-                             "channel instead, as a pauli_probs table of Pauli keys such as {'X': ..., 'X2Z': ...}, "
-                             "which compiles to an exact table mechanism.")
-        if rate > tolerance:
-            out.append((t, -math.expm1(-rate)))
-    return tuple(out)
+        rates[t] = math.fsum(terms)
+    worst = min(rates, key=rates.get)
+    if rates[worst] < -tolerance:
+        given = math.fsum(float(p) for mask, p in classes if mask == worst)
+        raise ValueError(_negative_rate_message(name, worst, given, rates, tolerance, d, width))
+    return tuple((t, -math.expm1(-rate)) for t, rate in rates.items() if rate > tolerance)
 
 
 def _class_name(mask: int, width: int) -> str:
@@ -3317,28 +3315,57 @@ def _class_name(mask: int, width: int) -> str:
     return format_pauli_key(tuple(STAR if mask >> j & 1 else 0 for j in range(width)))
 
 
-def _negative_rate_reason(t: int, width: int) -> str:
+def _implied_weight(t: int, rates: dict, tolerance: float, d: int, width: int) -> float:
     """
-    Why the subgroup on the coordinates t gets a negative rate, for the refusal of `_class_split`.
+    The weight of class t in the channel of the positive rates other than t's.
 
-    To first order in the weights, lambda_T is the weight of the class T. The next order takes
-    away what independent mechanisms on smaller subgroups already put on T: about p(X*) p(Z*) for
-    X*Z*. A single coordinate has no smaller subgroups. Its rate turns negative when its weight is
-    below what larger subgroups put on it: a subgroup that gives weight p to a class with one
-    more letter also gives about p / (d - 1) to the single letter.
+    That channel has F'(U) = exp(-sum over T' meeting U of lambda_T'). Its class weights follow
+    from F' by the inverse of F(U) = sum_S p_S c**|S and U| (c = -1/(d - 1)), one coordinate at a
+    time: (F0, F1) = (p0 + p1, p0 + c p1) gives p0 = (c F0 - F1) / (c - 1) and p1 = (F1 - F0) / (c - 1).
+    The transform is applied in fractions to G = F' - 1 = expm1(...), whose inverse is p' less the
+    identity's weight, so a small weight keeps the absolute precision of G. The cost is 2**k x 2**k
+    terms for k coordinates, with no dependence on d beyond the 31 bits of d - 1.
+    """
+    full = (1 << width) - 1
+    c = Fraction(-1, d - 1)
+    others = [(mask, rate) for mask, rate in rates.items() if mask != t and rate > tolerance]
+    weights = [Fraction(0)] + [Fraction(math.expm1(-math.fsum(rate for mask, rate in others if mask & u)))
+                               for u in range(1, full + 1)]
+    for j in range(width):
+        bit = 1 << j
+        for s in range(full + 1):
+            if not s & bit:
+                f0, f1 = weights[s], weights[s | bit]
+                weights[s], weights[s | bit] = (c * f0 - f1) / (c - 1), (f1 - f0) / (c - 1)
+    return float(weights[t])
+
+
+def _negative_rate_message(name: str, t: int, given: float, rates: dict, tolerance: float, d: int,
+                           width: int) -> str:
+    """
+    The refusal of a class split whose most negative rate is on the subgroup t.
+
+    It names the gate and the class t, gives the class's weight in the channel and the weight that
+    the channel's other parts, as independent mechanisms, already put on it (`_implied_weight`), and
+    points to the listed form. To first order in the weights lambda_T is the weight of the class T,
+    and the next order takes away what the other parts put there: about p(X*) p(Z*) for X*Z*, and
+    about p / (d - 1) on a single letter from a class of weight p with one more letter.
     """
     key = _class_name(t, width)
+    implied = _implied_weight(t, rates, tolerance, d, width)
     bits = [j for j in range(width) if t >> j & 1]
-    if len(bits) == 1:
-        return (f"The weight of {key} is below what the larger subgroups of the channel already put on it: a "
-                f"subgroup that gives weight p to a class with the letters of {key} and one more also gives about "
-                f"p / (d - 1) to {key}.")
     if len(bits) == 2:
-        implied = f"p({_class_name(1 << bits[0], width)}) p({_class_name(1 << bits[1], width)})"
+        hint = f" (about p({_class_name(1 << bits[0], width)}) p({_class_name(1 << bits[1], width)}))"
+    elif len(bits) == 1:
+        hint = f" (about p / (d - 1) from each class of weight p with the letters of {key} and one more)"
     else:
-        implied = "the products of the weights of the smaller classes whose letters make it up"
-    return (f"The weight of {key} is below what independent mechanisms on its smaller subgroups already imply, "
-            f"roughly {implied}.")
+        hint = ""
+    given_text = f"{given:.2e}" if given else "0"
+    return (f"{name} pauli_probs: this channel of class keys has no exact split into independent subgroup "
+            f"mechanisms. It gives {key} the probability {given_text}, but its other parts, as independent "
+            f"mechanisms, already put {implied:.2e} there{hint}, and an independent {key} part can only add to "
+            f"that. Give {key} at least about {implied:.2e}, or at small d list every Pauli in a pauli_probs "
+            "table, which compiles to an exact table mechanism.")
 
 
 def _table_of_pauli_probs(pauli_probs, d: int, num_qudits: int, name: str) -> PauliTable:
