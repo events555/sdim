@@ -807,13 +807,14 @@ def table_models():
 
 
 @pytest.mark.parametrize("index", range(3))
-def test_sampler_and_to_lines_refuse_a_model_with_a_table(index):
+def test_to_lines_refuse_a_model_with_a_table_and_the_sampler_draws_it(index):
     dem = table_models()[index]
     which = next(i for i, m in enumerate(dem.mechanisms) if m.table is not None)
-    for name, call in (("sample", lambda: dem.sample(10)), ("sample", lambda: dem.sample(10, seed=1)),
-                       ("sample", dem._flatten), ("compile_sampler", dem.compile_sampler),
-                       ("compile_sampler", lambda: dem.compile_sampler(seed=3)),
-                       ("to_lines", dem.to_lines), ("to_lines", lambda: dem.to_lines(max_lines_per_mechanism=1)),
+    detectors, observables = dem.sample(10, seed=1)
+    assert detectors.shape == (10, dem.num_detectors) and observables.shape == (10, dem.num_observables)
+    batch = dem.compile_sampler(seed=1).sample(10)
+    assert (batch[0] == detectors).all() and (batch[1] == observables).all()
+    for name, call in (("to_lines", dem.to_lines), ("to_lines", lambda: dem.to_lines(max_lines_per_mechanism=1)),
                        ("to_generator_lines", dem.to_generator_lines)):
         with pytest.raises(ValueError, match=f"^{name} does not support table mechanisms, and mechanism {which}"):
             call()
@@ -835,7 +836,7 @@ def test_generator_lines_do_not_read_a_table_as_a_subgroup():
 def test_refusals_name_the_gate_and_say_where_tables_come_from():
     dem = table_models()[1]
     with pytest.raises(ValueError, match=r"mechanism 1 \(N2@3:q0,q1\) is one.*pauli_probs.*prob_dist"):
-        dem.sample(1)
+        dem.to_lines()
 
 
 def test_no_shots_and_the_other_methods_still_work_with_a_table():
@@ -979,14 +980,10 @@ def test_large_dimension_round_trip(d, tmp_path):
 def test_large_dimension_refusals_cost_nothing(d):
     dem = DetectorErrorModel.from_circuit(large_circuit(d)[0])
     start = time.perf_counter()
-    with pytest.raises(ValueError, match="sample does not support table mechanisms"):
-        dem.sample(1000)
     with pytest.raises(ValueError, match="to_lines does not support table mechanisms"):
         dem.to_lines()
     with pytest.raises(ValueError, match="to_generator_lines does not support table mechanisms"):
         dem.to_generator_lines()
-    with pytest.raises(ValueError, match="compile_sampler does not support table mechanisms"):
-        dem.compile_sampler()
     assert time.perf_counter() - start < 1.0
 
 
