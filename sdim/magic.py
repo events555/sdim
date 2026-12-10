@@ -2420,8 +2420,8 @@ class MagicSampler:
     beyond what the fired faults touch, and nothing depends on d: every value is a residue
     below d < 2**31, a product of two residues is reduced before the next, and no table is
     indexed by a residue. Each call allocates its output, shots x (detectors + observables) in
-    the sampler's dtype, and per task the scratch of the walk plus one int64 pair per live axis
-    and per gauge column.
+    the sampler's dtype, and per task the scratch of the walk plus three int64 values per live
+    axis and two per gauge column.
 
     A sampler cannot be copied or pickled (copy.copy, copy.deepcopy and pickle raise TypeError),
     since a copy would return the same rows as the original. Compile one sampler per consumer,
