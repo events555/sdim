@@ -714,6 +714,43 @@ def test_chain_cluster_falls_back_to_dense(q, monkeypatch):
     assert 28 * chain.last_sparse_fill[0] > dense_bytes
 
 
+@pytest.mark.parametrize("q", (3, 2147483629))
+def test_fill_of_free_columns_falls_back_to_dense(q):
+    # [I_m | D]: m boundary edges, then k edges on every detector. The m pivots leave E the
+    # identity (28 m bytes), and each later column is free and adds m entries of R (8 m bytes).
+    # The fill passes the dense matrix's 4 m (n + 1) bytes only on the free columns after the
+    # last pivot, so the elimination must check after those too. The dense path then gives the
+    # same solution as the sparse one.
+    m, k = 8, 10
+    n = m + k
+    rng = np.random.default_rng(q % 1000)
+    a = np.hstack([np.eye(m, dtype=np.int64), rng.integers(1, q, size=(m, k))])
+    b = rng.integers(0, q, size=m)
+    columns = [np.nonzero(a[:, j])[0] for j in range(n)]
+    edge_ptr = np.zeros(n + 1, dtype=np.int64)
+    edge_ptr[1:] = np.cumsum([len(c) for c in columns])
+
+    def run(fallback_cells):
+        x, info = np.full(n, -1, dtype=np.int64), np.zeros(3, dtype=np.int64)
+        status = uf._sparse_cluster(
+            0, m, n, q, 1, True, fallback_cells, uf.MAX_SPARSE_NODES,
+            np.append(np.arange(1, m), -1).astype(np.int64), b.astype(np.int64),
+            np.empty(m, dtype=np.int64), np.zeros(m, dtype=np.int64),
+            np.append(np.arange(1, n), -1).astype(np.int64), edge_ptr,
+            np.concatenate(columns).astype(np.int64),
+            np.concatenate([a[c, j] for j, c in enumerate(columns)]).astype(np.int64),
+            np.empty(n, dtype=np.int64), x, info)
+        return status, x, info
+
+    assert 28 * m + 8 * m * k > 4 * m * (n + 1) > 28 * m
+    status, x, info = run(1 << 28)
+    assert status == 2 and (x == -1).all() and info[0] == m
+    status, x, _ = run(0)                                    # no fallback: the sparse solution
+    assert status == 1
+    assert np.array_equal(x, _kernel_solution(a, b, q, 1))
+    assert not _residual(a, x, b, q).any()
+
+
 def test_sparse_node_limit_is_a_named_error(monkeypatch):
     # The node links are int32. The limit is far out of reach of a test, so it is lowered.
     chain = _chain(300, 3, 1 << 10)

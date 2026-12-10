@@ -772,11 +772,13 @@ def _sparse_cluster(root, m, n, q, cap, solve, fallback_cells, max_nodes, mnext,
                 node = r_next[node]
             if live > peak:
                 peak = live
-            if may_fall_back and 28 * live + 8 * rn > dense_bytes:
-                if peak > info[0]:
-                    info[0] = peak
-                return 2
             prow[piv] = j
+        # A pivot column adds nodes of E and a free column adds entries of R, so the fill is
+        # compared with the dense matrix after every column.
+        if may_fall_back and 28 * live + 8 * rn > dense_bytes:
+            if peak > info[0]:
+                info[0] = peak
+            return 2
         j += 1
         e = gnext[e]
 
