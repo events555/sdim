@@ -1547,7 +1547,7 @@ class DetectorErrorModel:
                 f"{int(self.num_detectors) + int(self.num_observables) - 1})")
 
     def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
-               dtype=np.int64):
+               dtype=np.int64, *, postselect=None):
         """
         Samples detector and observable values.
 
@@ -1592,20 +1592,32 @@ class DetectorErrorModel:
         wraps around, though. In np.uint8, (0 - 1) % 3 is 255 % 3 = 0, not
         2, so convert to a signed dtype (np.int64, say) before subtracting.
 
+        `postselect` keeps only the shots in which every detector of the
+        mask is 0, as in `CompiledDemSampler.sample`: `shots` counts the
+        attempted shots, the kept rows are the rows of the call without
+        the mask with the discarded ones left out, in order, and the
+        number of discarded shots comes last in the result.
+
         Args:
-            shots (int): Number of samples.
+            shots (int): Number of samples. With `postselect`, the number
+                of attempted shots.
             seed (int, sequence of ints or np.random.SeedSequence, optional):
                 Seed for the sampler. Fresh entropy is used if None.
             dtype (optional): Integer dtype of the arrays (anything
                 np.dtype reads as one, such as np.uint8, "int32" or int),
                 which must hold d - 1, or "auto" for the narrowest of
                 uint8, uint16 and uint32 that does. Defaults to np.int64.
+            postselect (optional): The detectors that must be 0 in a kept
+                shot, as a bool array of length num_detectors or a
+                one-dimensional array (or sequence) of distinct detector
+                indices. Defaults to None, which keeps every shot.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
                 (shots, num_observables), as residues mod d of the given
-                dtype.
+                dtype. With `postselect`, the kept shots only, and a third
+                item: the number of discarded shots, an int.
 
         Raises:
             ValueError: If the model is `approximate` (sample the model it
@@ -1614,10 +1626,14 @@ class DetectorErrorModel:
                 dimension is not between 1 and 2**31 - 1, a mechanism probability is
                 NaN, a target or coefficient is not an integer, or a
                 generator refers to a target outside
-                0 .. num_detectors + num_observables - 1.
+                0 .. num_detectors + num_observables - 1, or `postselect`
+                is refused as in `CompiledDemSampler.sample`.
         """
         self._refuse_sampling("sample")
         dtype = _sample_dtype(dtype, self.dimension)
+        if postselect is not None:
+            mask = _postselect_indices(postselect, self.num_detectors)
+            return _postselected(self.sample(shots, seed, dtype), mask)
         nd = self.num_detectors
         det = np.zeros((shots, nd), dtype=dtype)
         obs = np.zeros((shots, self.num_observables), dtype=dtype)
@@ -2163,6 +2179,133 @@ def _fired_from_counts(counts, mechanism_index, coefficients, num_coefficients) 
     return FiredMechanisms(offsets, mechanism_index, coefficient_offsets, coefficients)
 
 
+def _postselect_indices(postselect, num_detectors: int) -> np.ndarray:
+    """
+    Reads a post-selection mask as the sorted int64 indices of the detectors it names.
+
+    Args:
+        postselect: A bool array of length num_detectors, True for every
+            detector that must be 0 in a kept shot, or a one-dimensional
+            array (or sequence) of distinct detector indices.
+        num_detectors (int): Number of detectors of the model.
+
+    Returns:
+        np.ndarray: The detector indices, sorted, as int64.
+
+    Raises:
+        ValueError: If the mask is not one-dimensional, is neither bool nor
+            integer, is a bool mask whose length is not num_detectors, or
+            holds an index outside 0 .. num_detectors - 1 or an index twice.
+    """
+    mask = np.asarray(postselect)
+    if mask.ndim != 1:
+        raise ValueError(f"postselect must be a one-dimensional bool mask or array of detector indices, "
+                         f"not an array of shape {mask.shape}")
+    if mask.dtype == np.bool_:
+        if len(mask) != num_detectors:
+            raise ValueError(f"a bool postselect mask needs one entry per detector ({num_detectors}), "
+                             f"not {len(mask)}")
+        return np.flatnonzero(mask).astype(np.int64)
+    if len(mask) == 0:
+        return np.zeros(0, dtype=np.int64)
+    if mask.dtype.kind not in "iu":
+        raise ValueError(f"postselect must be a bool mask or an array of integer detector indices, "
+                         f"not an array of dtype {mask.dtype}")
+    bad = mask[(mask < 0) | (mask >= num_detectors)]
+    if len(bad):
+        raise ValueError(f"postselect index {int(bad[0])} is not a detector: the model has detectors "
+                         f"0 .. {num_detectors - 1}")
+    indices = np.unique(mask.astype(np.int64))
+    if len(indices) != len(mask):
+        counts = np.bincount(mask.astype(np.int64))
+        raise ValueError(f"postselect index {int(np.argmax(counts))} appears more than once")
+    return indices
+
+
+@_kernel(nogil=True)
+def _postselect_rows(det, obs, mask, keep) -> int:
+    """
+    Keeps the rows of det whose detectors in `mask` are all 0, moved to the front of det and obs in order.
+
+    A row is checked detector by detector and dropped at the first
+    non-zero one, so a discarded row costs the masked detectors up to that
+    one. A kept row moves up only after an earlier row was dropped.
+    keep[s] says whether row s was kept.
+
+    Returns:
+        int: The number of kept rows, which now fill det[:kept] and obs[:kept].
+    """
+    kept = 0
+    for s in range(det.shape[0]):
+        ok = True
+        for j in range(mask.shape[0]):
+            if det[s, mask[j]] != 0:
+                ok = False
+                break
+        keep[s] = ok
+        if ok:
+            if kept != s:
+                det[kept, :] = det[s, :]
+                obs[kept, :] = obs[s, :]
+            kept += 1
+    return kept
+
+
+def _postselect(det, obs, mask) -> tuple:
+    """
+    Drops the rows of det and obs in which a detector of `mask` is non-zero, in place.
+
+    This is the one place that decides which shots are kept. det and obs
+    are fresh arrays of the caller's, which this function may overwrite.
+    When fewer than half of the rows are kept, the kept rows are copied
+    out, so the full arrays are freed; otherwise they are returned as the
+    first rows of the arrays.
+
+    Returns:
+        tuple: (det, obs, keep), with keep the bool array of the rows kept,
+            or None if every row was kept.
+    """
+    shots = det.shape[0]
+    if len(mask) == 0 or shots == 0:
+        return det, obs, None
+    keep = np.empty(shots, dtype=np.bool_)
+    kept = _postselect_rows(det, obs, mask, keep)
+    if kept == shots:
+        return det, obs, None
+    if 2 * kept < shots:
+        return det[:kept].copy(), obs[:kept].copy(), keep
+    return det[:kept], obs[:kept], keep
+
+
+def _kept_fired(fired: FiredMechanisms, keep) -> FiredMechanisms:
+    """The fired lists of the shots s with keep[s], in order."""
+    counts = np.diff(fired.offsets)
+    entry_keep = np.repeat(keep, counts)
+    num_coefficients = np.diff(fired.coefficient_offsets)
+    offsets = np.zeros(int(np.count_nonzero(keep)) + 1, dtype=np.int64)
+    np.cumsum(counts[keep], out=offsets[1:])
+    kept_num_coefficients = num_coefficients[entry_keep]
+    coefficient_offsets = np.zeros(len(kept_num_coefficients) + 1, dtype=np.int64)
+    np.cumsum(kept_num_coefficients, out=coefficient_offsets[1:])
+    return FiredMechanisms(offsets, fired.mechanism_index[entry_keep], coefficient_offsets,
+                           fired.coefficients[np.repeat(entry_keep, num_coefficients)])
+
+
+def _postselected(result: tuple, mask) -> tuple:
+    """
+    (det, obs, discarded), or (det, obs, fired, discarded), from the full result of a sampling call.
+
+    `result` is (det, obs) or (det, obs, fired) for all the attempted
+    shots. Only the kept shots stay, in order.
+    """
+    det, obs, keep = _postselect(result[0], result[1], mask)
+    discarded = 0 if keep is None else len(keep) - det.shape[0]
+    if len(result) == 2:
+        return det, obs, discarded
+    fired = result[2] if keep is None else _kept_fired(result[2], keep)
+    return det, obs, fired, discarded
+
+
 class CompiledDemSampler:
     """
     Draws batches of detector and observable values from a `DetectorErrorModel`.
@@ -2262,7 +2405,7 @@ class CompiledDemSampler:
         """Dtype of the arrays `sample` returns."""
         return self._dtype
 
-    def sample(self, shots: int, return_fired: bool = False):
+    def sample(self, shots: int, return_fired: bool = False, *, postselect=None):
         """
         Draws the next `shots` samples of the stream.
 
@@ -2282,25 +2425,54 @@ class CompiledDemSampler:
         ended inside a block of 256 shots and the next call asks for the
         lists, that one block is drawn a second time to get them.
 
+        With `postselect` the call keeps only the shots in which every
+        detector of the mask is 0 and also returns how many it discarded.
+        `shots` counts the attempted shots: the kept rows are the rows of
+        `sample(shots)` on the same stream, without the discarded ones and
+        in the same order, and the stream moves on by `shots`, as in a
+        call without the mask. So a seed gives the same kept rows however
+        the shots are split between calls of any kind. With `return_fired`
+        the lists cover the kept shots only. An empty mask keeps every
+        shot. The check reads the masked detectors of a shot in increasing
+        order and stops at the first non-zero one, and the kept rows move
+        up in place, so the call needs no memory beyond the rows of
+        `shots` shots. When fewer than half of the shots are kept, the
+        kept rows are copied out and the full arrays are freed.
+
         Args:
             shots (int): Number of samples, a Python or NumPy integer.
+                With `postselect`, the number of attempted shots.
             return_fired (bool): Whether to return the fired mechanisms as
                 well. Defaults to False.
+            postselect (optional): The detectors that must be 0 in a kept
+                shot, as a bool array of length num_detectors or a
+                one-dimensional array (or sequence) of distinct detector
+                indices. Defaults to None, which keeps every shot and
+                returns no discard count.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
                 (shots, num_observables), as residues mod d of the
                 sampler's dtype. With `return_fired`, a third item: the
-                `FiredMechanisms` of the shots, with int64 arrays.
+                `FiredMechanisms` of the shots, with int64 arrays. With
+                `postselect`, the arrays and lists hold the kept shots
+                only, and a last item follows: the number of discarded
+                shots, an int.
 
         Raises:
             TypeError: If shots is not an integer.
-            ValueError: If shots is negative.
+            ValueError: If shots is negative, or `postselect` is not
+                one-dimensional, is neither bool nor integer, is a bool
+                mask whose length is not num_detectors, or holds an index
+                outside 0 .. num_detectors - 1 or an index twice.
         """
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
+        if postselect is not None:
+            mask = _postselect_indices(postselect, self._num_detectors)
+            return _postselected(self.sample(shots, return_fired), mask)
         if return_fired:
             return self._sample_fired(shots)
         det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
@@ -2409,7 +2581,7 @@ class CompiledDemSampler:
         """
         return self._fault_count.distribution(window, kmin, kmax)
 
-    def sample_with_fault_count(self, k: int, shots: int, return_fired: bool = False):
+    def sample_with_fault_count(self, k: int, shots: int, return_fired: bool = False, *, postselect=None):
         """
         Draws shots in which exactly k mechanisms fire, from the exact law of a shot given K = k.
 
@@ -2477,11 +2649,20 @@ class CompiledDemSampler:
         lists. The lists take one index per fired mechanism and one
         number per drawn coefficient.
 
+        `postselect` keeps only the shots in which every detector of the
+        mask is 0, as in `sample`: `shots` counts the attempted shots,
+        the kept rows are the rows of the call without the mask with the
+        discarded ones left out, the stream moves on as without the mask,
+        and the number of discarded shots comes last in the result.
+
         Args:
             k (int): Number of counted mechanisms that fire in each shot.
-            shots (int): Number of samples.
+            shots (int): Number of samples. With `postselect`, the number
+                of attempted shots.
             return_fired (bool): Whether to return the fired mechanisms as
                 well. Defaults to False.
+            postselect (optional): The detectors that must be 0 in a kept
+                shot, as for `sample`. Defaults to None.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
@@ -2490,13 +2671,19 @@ class CompiledDemSampler:
                 sampler's dtype (the `dtype` of `compile_sampler`, int64
                 by default). Every dtype gives the same residues. With
                 `return_fired`, a third item: the `FiredMechanisms` of
-                the shots, with int64 arrays.
+                the shots, with int64 arrays. With `postselect`, the kept
+                shots only and, last, the number of discarded shots.
 
         Raises:
             TypeError: If k or shots is not an integer.
-            ValueError: If shots is negative, or k is negative or above
-                the number of counted mechanisms.
+            ValueError: If shots is negative, k is negative or above the
+                number of counted mechanisms, or `postselect` is refused
+                as in `sample`.
         """
+        if postselect is not None:
+            mask = _postselect_indices(postselect, self._num_detectors)
+            return _postselected(self._fault_count.draw(self._arrays, k, shots, return_fired=bool(return_fired)),
+                                 mask)
         return self._fault_count.draw(self._arrays, k, shots, return_fired=bool(return_fired))
 
     def apply_fired(self, fired, dtype=None):
