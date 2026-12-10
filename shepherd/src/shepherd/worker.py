@@ -26,6 +26,10 @@ from shepherd.stats import AnonTaskStats
 # Compiled (sampler, decoder) pairs kept per worker. Older ones are dropped beyond this.
 MAX_COMPILED_TASKS = 8
 
+# A fault-count stratum is drawn in chunks of at most this many detector and observable values
+# (a multiple of 256 shots, and at least 256 shots), so a batch's memory does not grow with it.
+FAULT_COUNT_CHUNK_VALUES = 1 << 22
+
 
 @dataclass(frozen=True)
 class WorkerTask:
@@ -271,37 +275,64 @@ def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]]
     one pass finds them), dense rows with deduplicated syndromes for the others, and fired lists
     for a decoder that `needs_fired`.
 
+    Each stratum is drawn in chunks of `fault_count_chunk_shots` shots, so the memory of a
+    batch is that of one chunk, about FAULT_COUNT_CHUNK_VALUES detector and observable values,
+    whatever its size. A chunk is a multiple of 256 shots, the block of the sampler's
+    fault-count stream, so a stratum returns the shots of a single call of the same size.
+
+    Cost. `sample_with_fault_count` is dense per shot: it fills a row of num_detectors +
+    num_observables values for every shot, which dominates for a big circuit, plus the k
+    firings and their generator entries. Decoding then costs what it costs in `run_batch`, after
+    one pass over each dense row for a sparse decoder. Nothing depends on d.
+
     Returns:
         The strong id, the totals of the batch, and (k, shots, errors, discards) per stratum.
     """
     compiled = _get_compiled(strong_id)
     start = time.perf_counter()
-    fired_path = needs_fired(compiled.decoder)
+    chunk = fault_count_chunk_shots(compiled.sampler)
     per_k = []
     totals = AnonTaskStats()
     for k, shots in strata:
-        if fired_path:
-            detections, observables, fired, discards = compiled.sampler.sample_with_fault_count(
-                k, shots, return_fired=True, postselect=compiled.postselection)
-            predictions = decode_fired(compiled.decoder, detections, fired, compiled.sampler,
-                                       observables.shape[1])
-            sparse_path_shots = 0
-        else:
-            detections, observables, discards = compiled.sampler.sample_with_fault_count(
-                k, shots, postselect=compiled.postselection)
-            if callable(getattr(compiled.decoder, "decode_shots_sparse", None)):
-                # As in run_batch, the decoder reads the non-zero detectors of each shot.
-                predictions, sparse_path_shots = _decode_sparse_batch_counted(
-                    compiled.decoder, _sparse_rows(detections), observables.shape[1])
-            else:
-                predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
-                                                                       observables.shape[1])
-        errors = int(_wrong(predictions, observables, compiled.dimension).sum())
-        per_k.append((int(k), int(shots), errors, int(discards)))
-        totals = totals + AnonTaskStats(shots=int(shots), errors=errors, discards=int(discards),
+        errors = discards = sparse_path_shots = 0
+        for lo in range(0, shots, chunk):
+            e, dropped, sparse = _fault_count_chunk(compiled, k, min(chunk, shots - lo))
+            errors += e
+            discards += dropped
+            sparse_path_shots += sparse
+        per_k.append((int(k), int(shots), errors, discards))
+        totals = totals + AnonTaskStats(shots=int(shots), errors=errors, discards=discards,
                                         sparse_path_shots=sparse_path_shots)
     totals.seconds = time.perf_counter() - start
     return strong_id, totals, per_k
+
+
+def fault_count_chunk_shots(sampler: Any) -> int:
+    """Shots per call of `sample_with_fault_count` in `run_fault_count_batch` for a sampler."""
+    width = max(1, sampler.num_detectors + sampler.num_observables)
+    return max(1, FAULT_COUNT_CHUNK_VALUES // width // 256) * 256
+
+
+def _fault_count_chunk(compiled: _Compiled, k: int, shots: int) -> tuple[int, int, int]:
+    """Draws and decodes one chunk of a stratum: (errors, discards, sparse_path_shots)."""
+    if needs_fired(compiled.decoder):
+        detections, observables, fired, discards = compiled.sampler.sample_with_fault_count(
+            k, shots, return_fired=True, postselect=compiled.postselection)
+        predictions = decode_fired(compiled.decoder, detections, fired, compiled.sampler,
+                                   observables.shape[1])
+        sparse_path_shots = 0
+    else:
+        detections, observables, discards = compiled.sampler.sample_with_fault_count(
+            k, shots, postselect=compiled.postselection)
+        if callable(getattr(compiled.decoder, "decode_shots_sparse", None)):
+            # As in run_batch, the decoder reads the non-zero detectors of each shot.
+            predictions, sparse_path_shots = _decode_sparse_batch_counted(
+                compiled.decoder, _sparse_rows(detections), observables.shape[1])
+        else:
+            predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
+                                                                   observables.shape[1])
+    errors = int(_wrong(predictions, observables, compiled.dimension).sum())
+    return errors, int(discards), int(sparse_path_shots)
 
 
 def run_batch(strong_id: str, shots: int) -> tuple[str, AnonTaskStats]:
