@@ -32,8 +32,8 @@ The other helpers compare laws: `total_variation`, `marginal`, and
 This is a test tool for small d. It enumerates on purpose: every outcome in
 Z_d^n, every element of a mechanism's subgroup, every Pauli of a channel, and
 every fault through the rest of its circuit. That is what makes it an
-independent check, and it is why the oracle is exempt from the large-q tests
-of the plan. Tests at large q do not use it. They use checks that do not
+independent check, and it is why tests at large q do not use the oracle.
+They use checks that do not
 enumerate: fixed-seed agreement between two implementations, exact laws of
 single mechanisms, and conservation checks.
 
