@@ -29,8 +29,10 @@ circuit with its T gadgets. The same samples are decoded with two models: the fi
 decoder model of the circuit (`to_generator_lines`), and the detector error model of the
 circuit without its T gadgets (the Clifford-only model). The columns are the fraction of shots
 whose observables are not zero without decoding ("raw"), and the fraction whose prediction
-differs from the observables. The last column decodes samples of the circuit without its T
-gadgets with its own detector error model, for reference.
+differs from the observables, and the fraction of shots on which the two predictions differ
+("differ"). The last column decodes samples of the circuit without its T gadgets with its own
+detector error model, for reference. `--decoder pymatching` uses shepherd's matching decoder in
+place of union-find, both on generator edges.
 
     python benchmarks/bench_magic_dem.py --ler --code surface --distances 3 --p 0.003 --shots 200000
 """
@@ -110,36 +112,43 @@ def sweep(code, dims, distances, p):
         print()
 
 
-def logical_error_rates(code, length, p, shots, dims=(3, 5, 7)):
+def logical_error_rates(code, length, p, shots, decoder_name, dims=(3, 5, 7)):
     import numpy as np
 
     from sdim import magic
     from sdim.dem import DetectorErrorModel
-    from shepherd.decoders.union_find import QuditUnionFindDecoder
 
-    print(f"{code} memory, L = {length}, p = {p}, {shots} shots, union-find decoder on generator edges")
-    print(f"{'d':>3} {'raw':>9} {'first-order':>12} {'Clifford-only':>14} {'T-free ref.':>12}  "
-          f"(rotating mechanisms, live axes)")
+    if decoder_name == "union_find":
+        from shepherd.decoders.union_find import QuditUnionFindDecoder as Decoder
+    else:
+        from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder as Decoder
+
+    print(f"{code} memory, L = {length}, p = {p}, {shots} shots, {decoder_name} decoder on generator edges")
+    print(f"{'d':>3} {'raw':>9} {'first-order':>12} {'Clifford-only':>14} {'differ':>9} {'T-free ref.':>12}  "
+          f"(rotating mechanisms, live axes, edges first-order / Clifford-only)")
     for d in dims:
         circuit, free = build(code, d, length, p)
         model = magic.model(circuit)
         det, obs = magic.compile_sampler(model, seed=17).sample(shots)
-        decoder = QuditUnionFindDecoder()
+        decoder = Decoder(edges="generators")
         first_order = decoder.compile_decoder_for_dem(model.to_generator_lines(approximate=True))
         free_dem = DetectorErrorModel.from_circuit(free)
         clifford = decoder.compile_decoder_for_dem(free_dem)
         assert free_dem.num_detectors == model.analysis.num_detectors
-
-        def failures(compiled, det, obs):
-            return float(np.any(compiled.decode_shots(det) % d != obs % d, axis=1).mean())
-
-        raw = float(np.any(obs % d != 0, axis=1).mean())
+        guess_first = first_order.decode_shots(det) % d
+        guess_clifford = clifford.decode_shots(det) % d
         free_det, free_obs = free_dem.compile_sampler(seed=17).sample(shots)
         dem = model.to_dem()
         rotating = sum(any(dem.img(g) for r in dem.rows(m) for g in dem.tau(r)) for m in range(dem.num_mechanisms))
         live = sum(bool(dem.img(g)) for g in range(dem.num_axes))
-        print(f"{d:>3} {raw:>9.5f} {failures(first_order, det, obs):>12.5f} {failures(clifford, det, obs):>14.5f} "
-              f"{failures(clifford, free_det, free_obs):>12.5f}  ({rotating}, {live})")
+        edges = [getattr(c, "num_edges", None) for c in (first_order, clifford)]
+        edges = "" if None in edges else f", {edges[0]} / {edges[1]}"
+        print(f"{d:>3} {float(np.any(obs % d != 0, axis=1).mean()):>9.5f} "
+              f"{float(np.any(guess_first != obs % d, axis=1).mean()):>12.5f} "
+              f"{float(np.any(guess_clifford != obs % d, axis=1).mean()):>14.5f} "
+              f"{float(np.any(guess_first != guess_clifford, axis=1).mean()):>9.5f} "
+              f"{float(np.any(clifford.decode_shots(free_det) % d != free_obs % d, axis=1).mean()):>12.5f}  "
+              f"({rotating}, {live}{edges})")
     print()
 
 
@@ -151,10 +160,11 @@ def main():
     parser.add_argument("--p", type=float, default=0.001)
     parser.add_argument("--ler", action="store_true", help="measure logical error rates at d = 3, 5, 7")
     parser.add_argument("--shots", type=int, default=100_000)
+    parser.add_argument("--decoder", choices=("union_find", "pymatching"), default="union_find")
     args = parser.parse_args()
     if args.ler:
         for length in args.distances or [3]:
-            logical_error_rates(args.code, length, args.p, args.shots)
+            logical_error_rates(args.code, length, args.p, args.shots, args.decoder)
         return
     distances = args.distances or ([11, 21, 41, 81] if args.code == "rep" else [3, 5, 7, 9, 11])
     sweep(args.code, args.d, distances, args.p)
