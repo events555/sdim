@@ -12,6 +12,12 @@ mechanisms that fired, with their `source` (the noise gate they came from) and t
 they drew, the non-zero detectors, and the predicted and true observables. The seed fixes the
 batch, so a call returns the same shots every time, and `fault_count=k` draws shots with exactly
 k firings, where failures are far more common than in plain shots at low noise.
+
+A `source` reads like "N1[f]@7:q3": the noise gate and its channel, "@" the index of the
+operation in sdim's internal instruction list (the IR the model is built from, in which a
+gate on several qudits can take one entry per qudit, and TICK and DETECTOR take entries too), not
+the position of the gate in the `Circuit` as written, and then the qudits it acts on. Merged
+mechanisms join their sources with "+".
 """
 
 from __future__ import annotations
@@ -32,7 +38,8 @@ class FiredMechanism:
 
     Attributes:
         index: Index into `dem.mechanisms`.
-        source: `dem.mechanisms[index].source`, the noise gate(s) it came from.
+        source: `dem.mechanisms[index].source`, the noise gate(s) it came from, located by
+            their index in sdim's internal instruction list (see the module docstring).
         probability: Its probability.
         coefficients: What it drew: the coefficient of each generator for a subgroup mechanism,
             or the row of its table for a table mechanism (see `sdim.dem.FiredMechanisms`).

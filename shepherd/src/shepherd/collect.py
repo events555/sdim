@@ -103,7 +103,8 @@ class FaultCountSampling:
             raise ValueError(f"tail_tolerance must be in (0, 1), not {self.tail_tolerance}")
         for name in ("kmin", "kmax"):
             value = getattr(self, name)
-            if value is not None and (not isinstance(value, (int, np.integer)) or value < 0):
+            if value is not None and (not isinstance(value, (int, np.integer)) or isinstance(value, bool)
+                                      or value < 0):
                 raise ValueError(f"{name} must be a non-negative integer or None, not {value!r}")
         if self.kmin is not None and self.kmax is not None and self.kmin > self.kmax:
             raise ValueError(f"kmin = {self.kmin} is above kmax = {self.kmax}")
@@ -114,6 +115,12 @@ class FaultCountSampling:
 
         Returns:
             (kmin, kmax), with kmin <= kmax.
+
+        Raises:
+            ValueError: If `kmin` is above the number n of counted mechanisms, so that
+                P(K = k) = 0 on the whole window (a window that only ends above n is allowed,
+                and its strata above n get no shots), or if `kmin` alone is above the kmax
+                chosen from `tail_tolerance`, or `kmin` > `kmax`.
         """
         counted = [m.probability for m in dem.mechanisms
                    if 0.0 < m.probability < 1.0 and any(map(len, m.generators))]
@@ -121,6 +128,9 @@ class FaultCountSampling:
         mean = math.fsum(counted)
         sd = math.sqrt(math.fsum(p * (1.0 - p) for p in counted))
         tol = self.tail_tolerance
+        if self.kmin is not None and self.kmin > n:
+            raise ValueError(f"kmin = {self.kmin} is above the {n} mechanisms that count in K, so "
+                             f"P(K = k) = 0 on the whole window; give kmin <= {n}")
 
         def above(k: int) -> float:
             return dem.fault_count_distribution(k, k).above
@@ -148,7 +158,9 @@ class FaultCountSampling:
                 lo, hi = (mid, hi) if below(mid) <= tol else (lo, mid)
             kmin = lo
         if kmin > kmax:
-            raise ValueError(f"the fault-count window {kmin} .. {kmax} is empty; give kmin <= kmax")
+            # Only reached with kmin given and kmax chosen: __post_init__ checks both given.
+            raise ValueError(f"kmin = {kmin} is above kmax = {kmax}, the smallest count with "
+                             f"P(K > kmax) <= tail_tolerance = {tol:g}; give a smaller kmin, or a kmax too")
         return kmin, kmax
 
     def plan(self, dem: Any) -> FaultCountStats:
@@ -156,7 +168,7 @@ class FaultCountSampling:
         Zero counts on the window of a model, with its exact P(K = k) and tails.
 
         Raises:
-            ValueError: If the window goes past the number of counted mechanisms.
+            ValueError: As `window`.
         """
         kmin, kmax = self.window(dem)
         dist = dem.fault_count_distribution(kmin, kmax)
