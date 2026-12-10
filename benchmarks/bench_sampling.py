@@ -610,6 +610,18 @@ def dem_sampler_auto(case: Case) -> Measured:
     return time_per_shot(sampler.sample, cap, case.settings)
 
 
+@row("dem_sampler_postselect", 'DEM sampler, every detector post-selected (dtype="auto")', "us/shot")
+def dem_sampler_postselect(case: Case) -> Measured:
+    # Time per attempted shot of sample(shots, postselect=all detectors). A shot is dropped at its
+    # first non-zero detector, so this reads at most the plain rows once more.
+    import numpy as np
+    sampler = case.dem.compile_sampler(seed=1, dtype="auto")
+    mask = np.ones(case.dem.num_detectors, dtype=bool)
+    width = case.dem.num_detectors + case.dem.num_observables
+    cap = shots_in_budget(case.settings, sampler.dtype.itemsize * width)
+    return time_per_shot(lambda shots: sampler.sample(shots, postselect=mask), cap, case.settings)
+
+
 def fired_batch(case: Case) -> tuple:
     """One batch of at most 1024 shots with its fired lists, for the rows that size or replay them."""
     if "fired_batch" not in case.__dict__:

@@ -180,13 +180,9 @@ def run_batch(strong_id: str, shots: int) -> tuple[str, AnonTaskStats]:
     """Samples `shots` shots of a task, decodes them, and counts errors and discards."""
     compiled = _get_compiled(strong_id)
     start = time.perf_counter()
-    detections, observables = compiled.sampler.sample(shots)
-
-    discards = 0
-    if compiled.postselection.size:
-        keep = ~detections[:, compiled.postselection].any(axis=1)
-        discards = int(shots - keep.sum())
-        detections, observables = detections[keep], observables[keep]
+    # The sampler drops the shots in which a post-selected detector is non-zero. `shots` counts the
+    # attempted shots, so the stream and the statistics are those of sampling them all and filtering.
+    detections, observables, discards = compiled.sampler.sample(shots, postselect=compiled.postselection)
 
     predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
                                                            observables.shape[1])
