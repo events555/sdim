@@ -449,7 +449,7 @@ def apply_single_qudit_noise(tableau : Tableau, qudit_index: int, _, params: dic
 
     Depolarizing: Applies a qudit Pauli of the form of X^a Z^b with probability p, where a and b are elements of {0, 1, ..., d - 1}, and the tuple (a, b) is randomly sampled from the set {(a, b) | (a != 0) OR (b != 0)}.
 
-    With pauli_probs instead, the gate applies X^a Z^b with the probability the table gives for (a, b), and the identity otherwise (see apply_pauli_table_noise).
+    With pauli_probs instead, the gate applies X^a Z^b with the probability the table gives for (a, b), and the identity otherwise (see apply_pauli_table_noise).  A table of class keys such as X* gives each class a probability, and the gate then draws each starred exponent uniformly from 1 .. d - 1.
 
     Args:
         tableau (Tableau): The quantum tableau.
@@ -513,7 +513,9 @@ def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int,
     The channel is given by one of three parameters, with the same meaning as in the Pauli frame sampler:
         pauli_probs: a table of Paulis (x1, z1, x2, z2) and their probabilities, as
             Circuit.add_gate stores it.  The gate applies each listed Pauli with its probability and
-            the identity otherwise (see apply_pauli_table_noise).  Takes precedence over the others.
+            the identity otherwise (see apply_pauli_table_noise).  A table of class keys such as
+            Z*,Z* picks a class and draws each starred exponent uniformly from 1 .. d - 1.  Takes
+            precedence over the others.
         prob_dist: a distribution over all d**4 Paulis (x1, z1, x2, z2), flattened in that order.
             Takes precedence over prob when both parameters are present.
         prob: two-qudit depolarizing.  With probability prob, apply a uniformly random
