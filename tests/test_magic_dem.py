@@ -20,6 +20,7 @@ import time
 import numpy as np
 import pytest
 
+import sdim
 from sdim import magic
 from sdim.dem import DetectorErrorModel, ErrorMechanism, GeneratorLineModel
 from sdim.magic import MagicDetectorErrorModel
@@ -451,11 +452,14 @@ def test_rotating_mechanisms_lie_in_their_lines(d):
                 continue
             rotating += 1
             n_rows = len(dem.rows(m))
-            patterns = [random_coefficients(rng, d, n_rows) for _ in range(4)]
-            if d in SMALL:
-                patterns += [[c if j == i else 0 for j in range(n_rows)] for i in range(n_rows) for c in range(1, d)]
             if dem.table(m) is not None:
-                patterns += [list(map(int, row)) for row in dem.table(m).coefficients]
+                # A table mechanism fires the rows of its table only.
+                patterns = [list(map(int, row)) for row in dem.table(m).coefficients]
+            else:
+                patterns = [random_coefficients(rng, d, n_rows) for _ in range(4)]
+                if d in SMALL:
+                    patterns += [[c if j == i else 0 for j in range(n_rows)] for i in range(n_rows)
+                                 for c in range(1, d)]
             for c in patterns:
                 law = dem.law([(m, c)])
                 check_support_in_lines(dem, lines, m, c, law)
@@ -551,6 +555,91 @@ def test_dead_axes_give_no_lines():
     assert only_dead
     for m in only_dead:
         assert rank(lines_of(lines, m), d) == rank([dem.f(r) for r in dem.rows(m) if dem.f(r)], d)
+
+
+def table_circuit(d, before, key, p=0.01):
+    """magic_protocol(d) with one N1 on qudit 0 of the table {key: p}, just before op `before`."""
+    circ = circuits.magic_protocol(d)
+    out = sdim.Circuit(circ.n, d)
+    for i, op in enumerate(circ.ops):
+        if i == before:
+            out.add_gate("N1", 0, pauli_probs={key: p})
+        out.add_gate(op[0], *op[1:])
+    for det in circ.detectors:
+        out.add_gate("DETECTOR", expr=" + ".join(f"{c % d}*rec[{r}]" for r, c in det.items()))
+    return out
+
+
+@pytest.mark.parametrize("d", (3, 5, 2147483629))
+def test_table_lines_follow_the_rows_the_table_fires(d):
+    """
+    A table that fires a Z before a CNOT, whose coordinate X rotates later axes, is a plain shift:
+    it gets the line and the probability of sdim.dem. A table that fires an X before a T gets the
+    line of its exact law, the shift of its offset, with the probability of sdim.dem as well.
+    """
+    for before, key in ((12, (0, 1)), (3, (1, 0))):
+        model = magic.model(table_circuit(d, before, key))
+        assert model.num_mechanisms == 1 and live_rotated(model.to_dem(), 0)
+        law = model.law([(0, list(key))])
+        assert law.basis == [] and law.offset
+        lines = model.to_generator_lines(approximate=True)
+        first = next(iter(law.offset.values()))
+        assert [mech.generators[0] for mech in lines.mechanisms] == [
+            {t: v * pow(first, -1, d) % d for t, v in law.offset.items()}]
+        assert lines.mechanisms[0].probability == pytest.approx(0.01 * d / (d - 1), rel=1e-15)
+        assert lines.line_mechanism == [0] and lines.approximate
+
+
+def coset_points(law, d):
+    """The points of offset + span(basis), as sorted item tuples."""
+    out = set()
+    for c in itertools.product(range(d), repeat=len(law.basis)):
+        point = dict(law.offset)
+        for row, a in zip(law.basis, c):
+            sparse.dict_add(point, row, a, d)
+        out.add(tuple(sorted(point.items())))
+    return out
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_table_lines_have_the_exact_marginals(d):
+    """
+    For every line of a table mechanism, the probability that the line carries a non-zero shift,
+    pi (1 - 1/d), against the exact probability that the mechanism's outcome is a non-zero point
+    of the line. The two agree exactly when every row of the table is a point (a shift or an
+    offset with no coins) or a coin line through 0. In every case each row's outcomes lie in the
+    span of the lines.
+    """
+    rng = np.random.default_rng(d + 50)
+    exact = rotating = 0
+    for seed in range(6):
+        for circ in circuits.accepted_circuits(d):
+            circuit, _ = noisy(circ, rng, kinds=("t1", "t2"))
+            model = magic.model(circuit)
+            dem = model.to_dem()
+            lines = dem.to_generator_lines(approximate=True)
+            for m in range(dem.num_mechanisms):
+                table = dem.table(m)
+                if table is None:
+                    continue
+                span = lines_of(lines, m)
+                probs = [mech.probability for mech, source in zip(lines.mechanisms, lines.line_mechanism)
+                         if source == m]
+                laws = [(float(p), dem.law([(m, list(map(int, row)))]))
+                        for row, p in zip(table.coefficients, table.probabilities)]
+                simple = True
+                for _, law in laws:
+                    assert in_span(law.offset, span, d) and all(in_span(b, span, d) for b in law.basis)
+                    simple &= not law.basis or (not law.offset and len(law.basis) == 1)
+                rotating += any(live_rotated(dem, m) and law.basis for _, law in laws)
+                if not simple:
+                    continue
+                for line, pi in zip(span, probs):
+                    points = {tuple(sorted({t: v * a % d for t, v in line.items()}.items())) for a in range(1, d)}
+                    marginal = sum(p * len(coset_points(law, d) & points) / d ** len(law.basis) for p, law in laws)
+                    assert pi * (1 - 1 / d) == pytest.approx(min(marginal, 1 - 1 / d), rel=1e-12), (m, line)
+                    exact += 1
+    assert exact >= 30 and rotating >= 3
 
 
 def test_decoder_model_refuses_tables_and_sampling():

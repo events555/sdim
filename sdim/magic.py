@@ -181,6 +181,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import operator
 import threading
 from collections.abc import Sequence
@@ -196,10 +197,10 @@ from ._jit import _kernel
 from .circuit import Circuit
 from .dem import (_CODE_TABLE, _LOW_BIT, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK,
                   _SURROGATE_PAIR, _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel,
-                  PauliTable, _BlockStream, _detector_coefficients, _frame_qudits, _gc_paused, _is_prime,
-                  _line_groups, _line_hashes, _merge_pair, _mod_inverse, _next_u64, _noise_probes, _noise_rows,
-                  _noise_source, _open_unit, _padded_labels, _plain_int, _plain_noise_gate, _read_label, _sample_dtype, _sample_plan, _scale_lines,
-                  _segments)
+                  PauliTable, _BlockStream, _canonical_line, _detector_coefficients, _frame_qudits, _gc_paused,
+                  _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse, _next_u64, _noise_probes,
+                  _noise_rows, _noise_source, _open_unit, _padded_labels, _plain_int, _plain_noise_gate, _read_label,
+                  _sample_dtype, _sample_plan, _scale_lines, _segments)
 from .program import Program
 
 __all__ = ["CosetLaw", "MagicAnalysis", "MagicCircuitError", "MagicDetectorErrorModel", "MagicModel", "MagicSampler",
@@ -1730,10 +1731,13 @@ class _FaultTable:
 
         Args:
             approximate (bool): Replace each table mechanism by first-order lines, as
-                `DetectorErrorModel.to_generator_lines` does. A table mechanism that rotates a
-                live axis is read as a subgroup mechanism on the S of its coordinate rows with
-                the table's total as its probability. Defaults to False, which refuses a model
-                with a table mechanism.
+                `DetectorErrorModel.to_generator_lines` does. A table mechanism with a row
+                of its table that rotates a live axis gets the line of each row's shift or
+                offset and the lines of a basis of each row's coin space, grouped by line, with
+                pi = min(1, q d / (d - 1) + s): q is the total of the rows whose shift or offset
+                lies on the line and s the total of the rows that have it as a coin line. Only
+                the rows of the table count, not its coordinates. Defaults to False, which
+                refuses a model with a table mechanism.
                 Decoders pass True.
 
         Returns:
@@ -1757,19 +1761,22 @@ class _FaultTable:
                                  "has no basis of lines. Pass approximate=True for first-order lines, at most one "
                                  "per row of the table.")
         with _gc_paused():
-            mechanisms, rotating = self._line_mechanisms(n_real)
+            mechanisms, origin, rotating = self._line_mechanisms(n_real)
             dem = DetectorErrorModel(int(an.dimension), an.num_detectors, an.num_observables, mechanisms,
                                      list(an.detector_labels), list(an.observable_labels))
         lines = dem.to_generator_lines(approximate=bool(approximate))
+        lines.line_mechanism = [origin[i] for i in lines.line_mechanism]
         lines.approximate = lines.approximate or rotating
         return lines
 
     def _line_mechanisms(self, n_real: int) -> tuple:
         """
-        The mechanisms whose generator lines `to_generator_lines` takes, and whether one rotates a live axis.
+        The mechanisms whose generator lines `to_generator_lines` takes, the mechanism of this model each came from, and whether one rotates a live axis.
 
-        A mechanism whose rows rotate a live axis becomes a subgroup mechanism on the generators
-        of `_support_generators`. Any other mechanism keeps its rows f, and its table.
+        A subgroup mechanism whose rows rotate a live axis becomes a subgroup mechanism on the
+        generators of `_support_generators`. A table mechanism with a row of its table that
+        rotates a live axis becomes the line mechanisms of `_rotating_table_lines`. Any other
+        mechanism keeps its rows f, and its table.
         """
         an = self._axes
         d = int(an.dimension)
@@ -1787,7 +1794,7 @@ class _FaultTable:
                 found = axes[a] = (int(an.axis_sign[g]), int(an.axis_phase[g]), an.img(g), an.kappa(g))
             return found
 
-        mechanisms = []
+        mechanisms, origin = [], []
         rotating = False
         for m in range(self.num_mechanisms):
             rows = []
@@ -1800,14 +1807,24 @@ class _FaultTable:
                     else:
                         tau[t - n_real] = rval[e]
                 rows.append((f, tau))
-            if any(tau for _, tau in rows):
+            if tindex[m] >= 0:
+                table = self.tables[tindex[m]]
+                found = _rotating_table_lines(table, rows, d, an, live)
+                if found is None:
+                    mechanisms.append(ErrorMechanism(prob[m], [f for f, _ in rows], self.source(m), table))
+                    origin.append(m)
+                else:
+                    rotating = True
+                    mechanisms.extend(ErrorMechanism(pi, [line], self.source(m)) for line, pi in found)
+                    origin.extend([m] * len(found))
+            elif any(tau for _, tau in rows):
                 rotating = True
                 mechanisms.append(ErrorMechanism(prob[m], _support_generators(rows, d, an.lam, axis), self.source(m)))
-            elif tindex[m] >= 0:
-                mechanisms.append(ErrorMechanism(prob[m], [f for f, _ in rows], self.source(m), self.tables[tindex[m]]))
+                origin.append(m)
             else:
                 mechanisms.append(ErrorMechanism(prob[m], [f for f, _ in rows if f], self.source(m)))
-        return mechanisms, rotating
+                origin.append(m)
+        return mechanisms, origin, rotating
 
 
 def _support_generators(rows, d: int, lam: int, axis) -> list:
@@ -1860,6 +1877,69 @@ def _support_generators(rows, d: int, lam: int, axis) -> list:
                 _add_row(coins.setdefault(k, {}), img, sign * t * y, d)
         gens.extend(coins[k] for k in sorted(coins))
     return [g for g in gens if g]
+
+
+def _rotating_table_lines(table, rows, d: int, axes, live: list):
+    """
+    The first-order lines of a table mechanism whose table has a row that rotates a live axis.
+
+    Row k of the table, with coefficients c_k and probability p_k, adds F_k = sum_j c_kj f_j and
+    T_k = sum_j c_kj tau_j. A row with T_k = 0 is the plain shift F_k. A row that rotates a live
+    axis has the exact law of `MagicAnalysis.law` at (F_k, T_k): its offset, and the basis of its
+    coin space. The vectors are grouped by the line they span, as `sdim.dem` groups the shifts of
+    a table (`DetectorErrorModel.to_lines`), in order of first appearance. A line gets
+
+        pi = min(1, q d / (d - 1) + s),
+
+    q the total of the rows whose shift or offset lies on it and s the total of the rows that
+    have it as a line of their coin space. A line mechanism with probability pi is non-zero with
+    probability pi (1 - 1/d): that is q for a shift, which is non-zero whenever its row fires, and
+    p_k (1 - 1/d) for a coin line, which is non-zero unless its coin is 0. Zero vectors give no
+    line, and a row with p_k = 0 that rotates gives none either.
+
+    Args:
+        table (PauliTable): The table.
+        rows (list): (f, tau) dicts of the coordinates, tau keyed by live axis.
+        d (int): The dimension.
+        axes: The object with the axes, for `_law`.
+        live (list): The axis of each live axis.
+
+    Returns:
+        list or None: (line, pi) pairs, or None if no row with a positive probability rotates a
+            live axis. The table is then read as `sdim.dem` reads it.
+    """
+    coefficients, probabilities = table.coefficients.tolist(), table.probabilities.tolist()
+    totals = []
+    rotates = False
+    for row, p in zip(coefficients, probabilities):
+        F, T = {}, {}
+        for c, (f, tau) in zip(row, rows):
+            if c % d:
+                _add_row(F, f, c, d)
+                _add_row(T, tau, c, d)
+        totals.append((p, F, T))
+        rotates = rotates or bool(T and p > 0)
+    if not rotates:
+        return None
+    groups: dict = {}
+    for p, F, T in totals:
+        if not T:
+            vectors = [(F, 0)]
+        elif p > 0:
+            law = _law(axes, F, {live[a]: t for a, t in T.items()})
+            vectors = [(law.offset, 0)] + [(row, 1) for row in law.basis]
+        else:
+            continue
+        for vector, coin in vectors:
+            key, scaled = _canonical_line(vector, d)
+            if key is None:
+                continue
+            group = groups.get(key)
+            if group is None:
+                group = groups[key] = (scaled, [], [])
+            group[1 + coin].append(p)
+    return [(scaled, min(1.0, math.fsum(shift) * d / (d - 1) + math.fsum(coin)))
+            for scaled, shift, coin in groups.values()]
 
 
 @dataclass(eq=False)
