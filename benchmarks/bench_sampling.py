@@ -20,11 +20,27 @@ memory or raises prints that in its cell, and the sweep goes on.
 The rows are the functions registered with `@row`, in the order they are defined.
 benchmarks/README.md says what each row measures and how to add one.
 
+The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how
+well a decoder corrects, so a fast row does not make a good decoder. Union-find is the decoder
+for large q: its time per shot does not grow with q, and at L = 5 and q = 65537 to 2147483629
+it leaves under 10 logical errors in 40,000 shots, where not decoding leaves about 6,000. The
+binarized "pymatching" decoder also runs at every q, but at large q it is worse than not
+decoding from distance 7 on. The docstrings of shepherd's union_find.py and
+pymatching_binarized_qudit_syndromes.py hold the measured rates. "pymatching_keppens" has one
+matching node per detector and non-zero value, so its graph grows with q. Its caps refuse such
+a graph with a ValueError that names the decoders to use instead, and its cell reads "refused".
+
+The rows union_find_above and union_find_above_fill decode the same circuit at p = 0.05, above
+the threshold, where one cluster spans most of the model and goes through union-find's sparse
+elimination. Their time per shot grows as about L**4.3, so they run only with
+`--above-threshold`.
+
 Run it from the repository root, with sdim and shepherd installed:
 
     python benchmarks/bench_sampling.py
     python benchmarks/bench_sampling.py --quick
     python benchmarks/bench_sampling.py --sweeps distance --distances 5 7 11 --rows dem_sampler frame
+    python benchmarks/bench_sampling.py --sweeps distance --above-threshold --rows union_find_above
 
 The parent process never imports sdim, shepherd or numba. Each point's process reads
 NUMBA_NUM_THREADS when it imports numba, and `--threads` sets that variable for it.

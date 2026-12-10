@@ -50,7 +50,8 @@ def test_small_sweeps_fill_every_row(tmp_path):
     # The first run after an install compiles numba kernels, which can take longer than --quick's
     # 5 s per stage, so this run allows 300 s.
     result = _run("--quick", "--distances", "3", "5", "--dimensions", "3", "1000003", "2147483629",
-                  "--dimension-L", "3", "--threads", "1", "--time-limit", "300", "--json", str(out))
+                  "--dimension-L", "3", "--threads", "1", "--time-limit", "300", "--above-threshold",
+                  "--json", str(out))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "numba threads 1" in result.stdout
     assert "exponent in L" in result.stdout and "exponent in q" in result.stdout
@@ -73,13 +74,14 @@ def test_small_sweeps_fill_every_row(tmp_path):
         assert dimension["rows"][key]["exponent"] == pytest.approx(0, abs=1e-12)
     assert distance["rows"]["dem_sampler"]["cells"][0]["shots"] > 0
 
-    # Every row but dem.to_lines() works at the largest dimensions: the decoders resolve their
-    # edges to "generators" there and do not need to_lines, which refuses.
+    # Every row but dem.to_lines() and pymatching_keppens works at the largest dimensions: the
+    # other decoders resolve their edges to "generators" there and do not need to_lines, which
+    # refuses. pymatching_keppens has a node per detector and value, and its cap refuses.
     rows = dimension["rows"]
     for key, row in rows.items():
         q3, *large = row["cells"]
         assert allowed(q3), (key, q3)
-        if key == "to_lines":
+        if key in ("to_lines", "pymatching_keppens"):
             assert [c["status"] for c in large] == ["refused", "refused"]
             assert all("ValueError" in c["message"] for c in large)
         else:
