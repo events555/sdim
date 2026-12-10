@@ -21,6 +21,7 @@ The checks:
 from __future__ import annotations
 
 import hashlib
+import itertools
 import math
 import random
 import re
@@ -208,21 +209,23 @@ def test_biased_model_at_bias_1_has_the_mechanisms_of_circuit_level(q, two_qudit
 
 @pytest.mark.parametrize("q", [3, 5, *LARGE_Q])
 @pytest.mark.parametrize("bias", [10, 1000, math.inf])
-def test_biased_class_weights_follow_the_definition(q, bias):
+@pytest.mark.parametrize("axis", ["Z", "X"])
+def test_biased_class_weights_follow_the_definition(q, bias, axis):
     p = 3e-3
+    # The letters of the other kind: a class with one of them is outside the classes of the axis.
+    x_letters = 0b0101 if axis == "Z" else 0b1010
     for two_qudit, num_qudits in (("independent", 1), ("N2", 2)):
-        model = NoiseModel.biased_circuit_level(q, p, bias, two_qudit=two_qudit)
+        model = NoiseModel.biased_circuit_level(q, p, bias, two_qudit=two_qudit, axis=axis)
         weights = dict(model.gates["CNOT"].channel.pauli_probs)
         total = sum(Fraction(w) for w in weights.values())
-        x_letters = 0b0101 if num_qudits == 2 else 0b01
         non_z = sum(Fraction(w) for key, w in weights.items() if _class_mask(key) & x_letters)
         q2 = Fraction(q) ** num_qudits
         expected_non_z = Fraction(0) if math.isinf(bias) else Fraction(p) * q2 / ((q2 + 1) * Fraction(bias))
         # Each weight is its exact value rounded once, so the sums agree to a few units in the last place.
         assert abs(total - Fraction(p)) <= Fraction(p) * Fraction(1, 2**50)
         assert abs(non_z - expected_non_z) <= Fraction(p) * Fraction(1, 2**50)
-        # Every Z-only Pauli has one rate and every other Pauli another: the class weight over
-        # its Pauli count depends only on whether the class has an X letter.
+        # Every Pauli of the axis has one rate and every other Pauli another: the class weight over
+        # its Pauli count depends only on whether the class has a letter of the other kind.
         rates = {}
         for key, w in weights.items():
             letters = _class_mask(key).bit_count()
@@ -230,19 +233,32 @@ def test_biased_class_weights_follow_the_definition(q, bias):
                 float(Fraction(w) / Fraction(q - 1) ** letters))
         for values in rates.values():
             assert max(values) <= min(values) * (1 + 2**-48)
-    # The ratio of the Z classes to the rest is about bias - 1 at large q.
+    # The ratio of the classes of the axis to the rest is about bias - 1 at large q.
     if q > 10**6 and not math.isinf(bias):
-        one = dict(NoiseModel.biased_circuit_level(q, p, bias).gates["I"].channel.pauli_probs)
-        assert one["Z*"] / (one["X*"] + one["X*Z*"]) == pytest.approx(bias - 1, rel=1e-5)
+        one = dict(NoiseModel.biased_circuit_level(q, p, bias, axis=axis).gates["I"].channel.pauli_probs)
+        biased, other = ("Z*", "X*") if axis == "Z" else ("X*", "Z*")
+        assert one[biased] / (one[other] + one["X*Z*"]) == pytest.approx(bias - 1, rel=1e-5)
+    # The two axes give the same weights with X and Z swapped.
+    mirror = NoiseModel.biased_circuit_level(q, p, bias, two_qudit="N2", axis="Z" if axis == "X" else "X")
+    assert {_swap_letters(key): w for key, w in weights.items()} == dict(mirror.gates["CNOT"].channel.pauli_probs)
+
+
+def _swap_letters(key: str) -> str:
+    """The class key with X* and Z* swapped on every qudit, such as 'X*,Z*' for 'Z*,X*'."""
+    words = []
+    for word in key.split(","):
+        swapped = ("X*" if "Z*" in word else "") + ("Z*" if "X*" in word else "")
+        words.append(swapped or "I")
+    return ",".join(words)
 
 
 @pytest.mark.parametrize("q", [3, 5, 7, *LARGE_Q])
 def test_biased_models_compile_to_exact_subgroup_mechanisms(q):
     clean = _surface(q, rounds=1)
-    for two_qudit in ("independent", "N2"):
+    for two_qudit, axis in itertools.product(("independent", "N2"), ("Z", "X")):
         for bias in (1, 10, 100, 1000):
             for p in (1e-4, 1e-3, 1e-2):
-                noisy = NoiseModel.biased_circuit_level(q, p, bias, two_qudit=two_qudit).apply(clean)
+                noisy = NoiseModel.biased_circuit_level(q, p, bias, two_qudit=two_qudit, axis=axis).apply(clean)
                 dem = DetectorErrorModel.from_circuit(noisy)
                 assert dem.mechanisms and all(m.table is None for m in dem.mechanisms)
                 assert not dem.approximate
@@ -257,6 +273,10 @@ def test_biased_circuit_level_refusals():
         NoiseModel.biased_circuit_level(3, 1e-3, True)
     with pytest.raises(NoiseModelError, match="two_qudit"):
         NoiseModel.biased_circuit_level(3, 1e-3, 10, two_qudit="both")
+    with pytest.raises(NoiseModelError, match="axis"):
+        NoiseModel.biased_circuit_level(3, 1e-3, 10, axis="Y")
+    with pytest.raises(NoiseModelError, match="X part"):
+        NoiseModel.biased_circuit_level(2, 0.6, 1000, axis="X")
     with pytest.raises(NoiseModelError, match="between 0 and 1"):
         NoiseModel.biased_circuit_level(3, 1.5, 10)
     # The Z part fills the Z-only Paulis of one qudit at p (1 - 1/bias) = 1 - 1/d.
@@ -343,9 +363,25 @@ def test_surface_biased_study_builds():
     points = study.points(where={"q": [q], "n": [n]})
     assert points
     point = points[0]
-    assert point.task.json_metadata["noise"] == "circuit_biased_independent"
+    assert point.task.json_metadata["noise"] == "circuit_biased_x_independent"
     dem = point.task.dem()
     assert dem.mechanisms and all(m.table is None for m in dem.mechanisms)
+
+
+def test_surface_biased_sees_the_bias():
+    # The study's X bias moves the gate noise onto shifts, which the Z-basis memory counts, so its
+    # logical error rate differs from circuit_level's at the same p by many standard errors
+    # (about 0.07 against 0.05 here, with a standard error of the difference near 0.0023).
+    q, p, shots = 3, 0.011, 20_000
+    clean = _surface(q, L=3, rounds=3)
+    rates = []
+    for model in (STUDIES["surface_biased"].noise(q, p), NoiseModel.circuit_level(q, p)):
+        dem = DetectorErrorModel.from_circuit(model.apply(clean))
+        det, obs = dem.sample(shots, seed=5)
+        predicted = QuditUnionFindDecoder().compile_decoder_for_dem(dem).decode_shots(det)
+        rates.append(np.any((predicted - obs) % q != 0, axis=1).mean())
+    sigma = math.sqrt(sum(r * (1 - r) / shots for r in rates))
+    assert rates[0] - rates[1] > 5 * sigma, (rates, sigma)
 
 
 @pytest.mark.parametrize("q", [3, 2147483629])

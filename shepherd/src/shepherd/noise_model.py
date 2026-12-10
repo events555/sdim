@@ -453,24 +453,25 @@ def _params_key(params: dict):
     return tuple(key)
 
 
-def _biased_class_weights(d: int, p: float, bias: float, num_qudits: int) -> dict:
+def _biased_class_weights(d: int, p: float, bias: float, num_qudits: int, axis: str = "Z") -> dict:
     """
     The class keys of NoiseModel.biased_circuit_level's channel on num_qudits qudits, with their
     weights: p / bias spread over all classes by their share of the Paulis, plus p (1 - 1/bias)
-    over the Z classes by their share of the Z-only Paulis. Each weight is its exact value,
-    computed in fractions, rounded once. The cost does not depend on d.
+    over the classes of the axis (the Z classes for "Z", the X classes for "X") by their share of
+    the Paulis that are powers of that letter only. Each weight is its exact value, computed in
+    fractions, rounded once. The cost does not depend on d.
 
     Raises:
-        NoiseModelError: If the depolarizing part or the Z part is fully mixing or beyond.
+        NoiseModelError: If the depolarizing part or the biased part is fully mixing or beyond.
     """
     if not _is_int(d) or d < 2:
         raise NoiseModelError(f"dimension must be an integer >= 2, got {d!r}")
     total = Fraction(p)
     dep = Fraction(0) if math.isinf(bias) else total / Fraction(bias)
-    z_part = total - dep
+    z_part = total - dep                                 # the biased part, on the classes of the axis
     width = 2 * num_qudits
     paulis = d ** width                                  # all Paulis, the identity included
-    z_paulis = d ** num_qudits                           # the powers of Z only, the identity included
+    z_paulis = d ** num_qudits                           # the powers of one letter only, with the identity
     pi_dep = dep * paulis / (paulis - 1)                 # the rate of the depolarizing mechanism
     if pi_dep >= 1:
         raise NoiseModelError(
@@ -479,14 +480,17 @@ def _biased_class_weights(d: int, p: float, bias: float, num_qudits: int) -> dic
             "no split into independent mechanisms. Use a smaller p.")
     if z_part and z_part / (1 - pi_dep) * z_paulis / (z_paulis - 1) >= 1:
         raise NoiseModelError(
-            f"biased_circuit_level: the Z part p (1 - 1/bias) = {float(z_part)!r} is fully mixing on "
-            f"the Z-only Paulis of {num_qudits} qudit(s) at d = {d}, so the channel has no split into "
+            f"biased_circuit_level: the {axis} part p (1 - 1/bias) = {float(z_part)!r} is fully mixing on "
+            f"the {axis}-only Paulis of {num_qudits} qudit(s) at d = {d}, so the channel has no split into "
             "independent mechanisms. Use a smaller p.")
+    # Bit j of a mask is coordinate j of (x1, z1, x2, z2): the X letters are the even bits. A class
+    # of the axis has no letter of the other kind.
+    other = 0b0101 if axis == "Z" else 0b1010
     weights = {}
     for mask in range(1, 1 << width):
         letters = mask.bit_count()
         weight = dep * Fraction((d - 1) ** letters, paulis - 1)
-        if not mask & 0b0101:                            # no X letter: a Z class
+        if not mask & other:                             # a class of the axis
             weight += z_part * Fraction((d - 1) ** letters, z_paulis - 1)
         if weight:
             key = tuple(STAR if mask >> j & 1 else 0 for j in range(width))
@@ -888,10 +892,10 @@ class NoiseModel:
 
     @classmethod
     def biased_circuit_level(cls, dimension: int, p: float, bias: float, *,
-                             two_qudit: str = "independent") -> NoiseModel:
+                             two_qudit: str = "independent", axis: str = "Z") -> NoiseModel:
         """
-        circuit_level with Z-biased gate noise, built from class keys so that one call works at
-        every prime dimension below 2**31.
+        circuit_level with Z-biased gate noise (or X-biased, with axis="X"), built from class keys
+        so that one call works at every prime dimension below 2**31.
 
         The noise sits where circuit_level puts it: after I (data, once per round) and after
         each SUM (CNOT / CNOT_INV), and a shift ("flip", probability p) before M and after
@@ -919,6 +923,12 @@ class NoiseModel:
         1e-9: the channel is depolarizing whatever eta is. The bias here acts on class totals,
         so it means the same at d = 3 and at d = 2147483629.
 
+        axis="X" swaps the roles of X and Z: the biased part p (1 - 1/bias) goes to the X classes,
+        "X*" on one qudit and "X*,I", "I,X*" and "X*,X*" on two, with the weights given above for
+        the Z classes, and bias divides the probability outside the X classes. The "ler" memory is
+        a Z-basis memory that counts shift (X-type) errors, which the Z classes never cause, so it
+        sees an X bias and not a Z bias.
+
         Each channel is depolarizing (one subgroup mechanism on every coordinate) composed with
         an independent Z-only depolarizing channel (one subgroup mechanism on the Z coordinates),
         so its class weights have an exact split into independent subgroup mechanisms with no
@@ -933,29 +943,35 @@ class NoiseModel:
             bias: At least 1, or math.inf.
             two_qudit: "independent" for the one-qudit channel on each qudit of a SUM, or "N2"
                 for the two-qudit channel.
+            axis: "Z" (the default) or "X", the letter whose classes get the biased part.
 
         Returns:
-            The model, named "circuit_biased_<two_qudit>".
+            The model, named "circuit_biased_<two_qudit>" for axis "Z" and
+            "circuit_biased_x_<two_qudit>" for axis "X".
 
         Raises:
-            NoiseModelError: If two_qudit is not "independent" or "N2", if p is not in [0, 1], or
+            NoiseModelError: If two_qudit is not "independent" or "N2", if axis is not "Z" or
+                "X", if p is not in [0, 1], or
                 if bias is not a number of at least 1 (below 1 the Z classes would get less than
                 their depolarizing share, which needs a negative Z rate and has no exact split).
                 Also when a channel would be fully mixing: when the depolarizing part reaches
-                1 - 1/d**2 (one qudit) or 1 - 1/d**4 (two), or the Z part reaches the fully
-                mixing value of the Z-only Paulis, which has no split either.
+                1 - 1/d**2 (one qudit) or 1 - 1/d**4 (two), or the biased part reaches the fully
+                mixing value of the Paulis of its axis, which has no split either.
         """
         if two_qudit not in ("independent", "N2"):
             raise NoiseModelError(f"two_qudit must be 'independent' or 'N2', got {two_qudit!r}")
+        if axis not in ("Z", "X"):
+            raise NoiseModelError(f"axis must be 'Z' or 'X', got {axis!r}")
         p = _check_probability(p, "biased_circuit_level")
         if (isinstance(bias, bool) or not isinstance(bias, (int, float, np.integer, np.floating))
                 or math.isnan(bias) or bias < 1):
             raise NoiseModelError(
                 f"biased_circuit_level: bias must be a number of at least 1 (or math.inf), got {bias!r}. "
-                "Below 1 the Z classes would get less than their depolarizing share, which needs a "
-                "negative Z rate, so the channel has no exact split into independent mechanisms.")
-        independent = _biased_class_weights(dimension, p, bias, 1)
-        sum_weights = independent if two_qudit == "independent" else _biased_class_weights(dimension, p, bias, 2)
+                f"Below 1 the {axis} classes would get less than their depolarizing share, which needs a "
+                f"negative {axis} rate, so the channel has no exact split into independent mechanisms.")
+        independent = _biased_class_weights(dimension, p, bias, 1, axis)
+        sum_weights = (independent if two_qudit == "independent"
+                       else _biased_class_weights(dimension, p, bias, 2, axis))
         one = Channel("pauli", pauli_probs=independent)
         if two_qudit == "independent":
             sum_noise = GateNoise(one, "after", "both")
@@ -966,8 +982,8 @@ class NoiseModel:
                           "CNOT": sum_noise, "CNOT_INV": sum_noise,
                           "M": GateNoise(Channel("flip", p), "before"),
                           "RESET": GateNoise(Channel("flip", p), "after")},
-                   name=f"circuit_biased_{two_qudit}",
-                   description=f"p={p} on every I, SUM, M and RESET, Z bias {bias} (class totals) on "
+                   name=f"circuit_biased_{'x_' if axis == 'X' else ''}{two_qudit}",
+                   description=f"p={p} on every I, SUM, M and RESET, {axis} bias {bias} (class totals) on "
                                f"I and SUM; SUM noise {two_qudit}")
 
     # -- generators ------------------------------------------------------------
