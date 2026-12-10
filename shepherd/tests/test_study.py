@@ -37,8 +37,8 @@ def test_ler_is_registered_and_builds_noiseless_circuits():
 
 
 def test_ler_rejects_bad_parameters():
-    with pytest.raises(NotImplementedError):
-        Experiment.create("ler", 3, basis="X")
+    with pytest.raises(ValueError, match="basis must be 'Z' or 'X'"):
+        Experiment.create("ler", 3, basis="Y")
     with pytest.raises(ValueError):
         Experiment.create("ler", 3, rounds=-1)
     with pytest.raises(ValueError):
