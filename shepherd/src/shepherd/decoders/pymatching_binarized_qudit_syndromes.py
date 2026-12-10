@@ -108,6 +108,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
     # A decoder pickled before the attribute existed was built from a model without tables.
     approximate_tables = False
 
+    # decode_shots converts every block to int64 before any arithmetic (`_residuals`), so the
+    # worker passes the sampler's narrow arrays without an int64 copy of its own.
+    takes_narrow_detections = True
     # The line of the compiled model behind each edge, and its power per unit power of the edge
     # (see `edges.edge_sources`), set by `compile_decoder_for_dem`. None on a decoder built
     # directly or pickled before they existed: `decode_shots_with_lines` then refuses.
@@ -219,7 +222,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         step = max(1, _BLOCK_ENTRIES // max(1, detections.shape[1]))
         for start in range(0, shots, step):
             block = detections[start:start + step]
-            residuals = np.ascontiguousarray(np.asarray(block, dtype=np.int64) % self.dimension)
+            residuals = _residuals(block, self.dimension)
             self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
         return out
 
@@ -265,7 +268,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             step = max(1, _BLOCK_ENTRIES // max(1, detections.shape[1]))
             for start in range(0, shots, step):
                 block = detections[start:start + step]
-                residuals = np.ascontiguousarray(np.asarray(block, dtype=np.int64) % self.dimension)
+                residuals = _residuals(block, self.dimension)
                 peeled = []
                 self._match_and_lift(residuals, out[start:start + step], self.matching_passes, peeled)
                 for rec in peeled:
@@ -345,6 +348,28 @@ def _check_shape(detections: np.ndarray, num_detectors: int) -> None:
     shape = np.shape(detections)
     if len(shape) != 2 or shape[1] != num_detectors:
         raise ValueError(f"detections must have shape (shots, {num_detectors}), not {shape}")
+
+
+def _residuals(block, d: int) -> np.ndarray:
+    """
+    `np.asarray(block, dtype=np.int64) % d` as a new C-contiguous array, the same values.
+
+    A sampler returns values in [0, d) already, so for an integer or boolean array the mod, one
+    division per entry, runs only when some value is outside [0, d). A boolean or unsigned array
+    of at most 32 bits converts to int64 exactly, so its own max tells, which reads a quarter of
+    the bytes of the copy or less. Other integer arrays are checked by a min and a max over the
+    copy. Anything else (a list, a float array) goes through the expression itself.
+    """
+    if not (isinstance(block, np.ndarray) and block.dtype.kind in "biu"):
+        return np.ascontiguousarray(np.asarray(block, dtype=np.int64) % d)
+    exact = block.dtype.kind == "b" or (block.dtype.kind == "u" and block.dtype.itemsize <= 4)
+    reduce = exact and block.size > 0 and int(block.max()) >= d
+    residuals = np.array(block, dtype=np.int64, order="C")
+    if not exact:
+        reduce = residuals.size > 0 and (residuals.min() < 0 or residuals.max() >= d)
+    if reduce:
+        np.remainder(residuals, d, out=residuals)
+    return residuals
 
 
 # Derived attributes: _build makes them, and pickles leave them out.
