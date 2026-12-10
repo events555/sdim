@@ -322,3 +322,19 @@ def test_failed_shots_replay_to_their_syndrome_and_observables(fault_count, post
             assert len(counted) == fault_count
     assert failed_shots(t, 4000, seed=9, limit=None, fault_count=fault_count)[:5] == shots
     assert failed_shots(Task(repetition_circuit(p=0.05), "genie"), 2000, seed=9) == []
+
+
+@pytest.mark.parametrize("post", [(), (0, 3)])
+def test_fault_count_batch_decodes_sparse_rows_as_the_dense_path(post):
+    """A decoder with decode_shots_sparse gets the non-zero detectors of the fault-count rows."""
+    q, shots = 3, 4000
+    dem = DetectorErrorModel.from_circuit(repetition_circuit(d=q, p=0.05))
+    worker.init_worker({"t": WorkerTask("t", q, dem, "union_find", post)}, {})
+    compiled = worker._get_compiled("t")
+    for k in (1, 4):
+        compiled.sampler = dem.compile_sampler(5, dtype=compiled.sampler.dtype)
+        _, totals, per_k = run_fault_count_batch("t", [(k, shots)])
+        det, obs, discards = dem.compile_sampler(5).sample_with_fault_count(k, shots, postselect=np.array(post, dtype=np.int64))
+        predictions = worker._decode_batch_counted(compiled.decoder, det, 1)[0]
+        errors = int(((predictions - obs) % q != 0).any(axis=1).sum())
+        assert per_k == [(k, shots, errors, discards)] and (errors > 0) == (k > 1)

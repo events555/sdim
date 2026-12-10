@@ -243,14 +243,32 @@ def _wrong(predictions: np.ndarray, observables: np.ndarray, d: int) -> np.ndarr
     return ((predictions - observables.astype(np.int64)) % d != 0).any(axis=1)
 
 
+@dataclass(frozen=True)
+class _SparseRows:
+    """Dense rows in the form of `CompiledDemSampler.sample_sparse`, for `decode_shots_sparse`."""
+
+    offsets: np.ndarray
+    detector_index: np.ndarray
+    value: np.ndarray
+
+
+def _sparse_rows(detections: np.ndarray) -> _SparseRows:
+    """The non-zero detectors of each row, in increasing order: one pass over the dense rows."""
+    rows, cols = np.nonzero(detections)
+    offsets = np.zeros(detections.shape[0] + 1, dtype=np.int64)
+    np.cumsum(np.bincount(rows, minlength=detections.shape[0]), out=offsets[1:])
+    return _SparseRows(offsets, cols.astype(np.int64), detections[rows, cols])
+
+
 def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]]
                           ) -> tuple[str, AnonTaskStats, list[tuple[int, int, int, int]]]:
     """
     Draws and decodes shots of a task with a fixed fault count, for each (k, shots) of `strata`.
 
     Each stratum's shots come from `CompiledDemSampler.sample_with_fault_count(k, shots)`, with
-    the task's post-selection and the same decoding as `run_batch`: dense rows (the sampler has no
-    sparse form of these shots), deduplicated syndromes when the decoder allows it, and fired lists
+    the task's post-selection and the same decoding as `run_batch`: the non-zero detectors of each
+    row for a decoder with `decode_shots_sparse` (the sampler draws these shots as dense rows, and
+    one pass finds them), dense rows with deduplicated syndromes for the others, and fired lists
     for a decoder that `needs_fired`.
 
     Returns:
@@ -271,8 +289,13 @@ def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]]
         else:
             detections, observables, discards = compiled.sampler.sample_with_fault_count(
                 k, shots, postselect=compiled.postselection)
-            predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
-                                                                   observables.shape[1])
+            if callable(getattr(compiled.decoder, "decode_shots_sparse", None)):
+                # As in run_batch, the decoder reads the non-zero detectors of each shot.
+                predictions, sparse_path_shots = _decode_sparse_batch_counted(
+                    compiled.decoder, _sparse_rows(detections), observables.shape[1])
+            else:
+                predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
+                                                                       observables.shape[1])
         errors = int(_wrong(predictions, observables, compiled.dimension).sum())
         per_k.append((int(k), int(shots), errors, int(discards)))
         totals = totals + AnonTaskStats(shots=int(shots), errors=errors, discards=int(discards),
