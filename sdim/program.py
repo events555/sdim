@@ -725,12 +725,27 @@ def _frame_block_size(n_qudits: int, z_used: bool) -> int:
 def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray, d: int) -> tuple:
     """
     The pauli_probs table arrays of a NoiseModel for the frame kernel, checked against kinds and
-    modes, since the kernel does not bounds-check: (table_offset, table_size, table_cdf,
-    table_exponents), with -1 and 0 for the gates that have no table.
+    modes, since the kernel does not bounds-check.
+
+    Every gate of kind 5 that can fire must have a table inside table_cdf whose slice is a
+    cumulative distribution: finite, non-decreasing and ending at exactly 1.0.  The checks cost
+    one pass over the gates and one over the table entries, and nothing in d.
+
+    Args:
+        noise_model (NoiseModel): The noise model, with the table fields set or all None.
+        kinds (np.ndarray): The model's kind array as int64.
+        modes (np.ndarray): The model's mode array as int64.
+        d (int): The qudit dimension.
+
+    Returns:
+        tuple: (table_offset, table_size, table_cdf, table_exponents) as contiguous int64,
+            int64, float64 and int64 (entries, 4) arrays.  When the model has no table fields,
+            the gates get offset -1 and size 0 and the tables are empty.
 
     Raises:
         ValueError: If a gate of kind 5 has mode 3 (a prob_dist draw), a gate of kind 5 that can
-            fire has no table, a table reaches outside table_cdf, table_exponents is not of shape
+            fire has no table, a table reaches outside table_cdf, a used slice of table_cdf is not
+            finite, non-decreasing and ending at 1.0, table_exponents is not of shape
             (len(table_cdf), 4), or an exponent is outside 0 .. d - 1.
     """
     num = kinds.shape[0]
@@ -758,14 +773,32 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
         k = int(np.argmax(tables & (modes == _NOISE_PER_SHOT)))
         raise ValueError(f"Noise gate {k} has a pauli_probs table and mode {_NOISE_PER_SHOT}, which is for "
                          "prob_dist. A table gate never fires, fires on every shot, or fires by geometric skipping.")
-    used = tables & (modes != _NOISE_NEVER)
-    if used.any():
+    used = np.flatnonzero(tables & (modes != _NOISE_NEVER))
+    if used.shape[0]:
+        n = table_cdf.shape[0]
         start = table_offset[used]
         size = table_size[used]
-        if (size < 1).any() or (start < 0).any() or (start + size > table_cdf.shape[0]).any():
-            k = int(np.flatnonzero(used)[np.argmax((size < 1) | (start < 0) | (start + size > table_cdf.shape[0]))])
+        # start + size could wrap around int64, so each test keeps its operands in range.
+        outside = (size < 1) | (start < 0)
+        outside |= ~outside & ((start > n) | (size > n - start))
+        if outside.any():
+            k = int(used[np.argmax(outside)])
             raise ValueError(f"Noise gate {k} has a pauli_probs table that is empty or outside the "
                              "noise model's table arrays, but it can fire.")
+        # Prefix counts of the entries that are not finite and of those below the entry before
+        # them tell, for each slice, whether it holds either, without walking the slices.
+        not_finite = np.zeros(n + 1, dtype=np.int64)
+        np.cumsum(~np.isfinite(table_cdf), out=not_finite[1:])
+        decrease = np.zeros(n + 1, dtype=np.int64)
+        if n > 1:
+            np.cumsum(table_cdf[1:] < table_cdf[:-1], out=decrease[2:])
+        end = start + size
+        bad = ((not_finite[end] - not_finite[start] > 0) | (decrease[end] - decrease[start + 1] > 0)
+               | (table_cdf[end - 1] != 1.0))
+        if bad.any():
+            k = int(used[np.argmax(bad)])
+            raise ValueError(f"Noise gate {k} has a pauli_probs table whose cumulative distribution in "
+                             "table_cdf is not finite, non-decreasing and ending at 1.0.")
     return table_offset, table_size, table_cdf, table_exponents
 
 
@@ -1873,6 +1906,16 @@ class Program:
         is checked and prepared once (see _apply_pauli_table) instead of at every gate of every
         shot.  The cache holds each table object, which keeps its id unique, and is dropped when
         the simulation ends, so a table changed between two simulations is checked again.
+
+        Args:
+            options (SimulationOptions): The simulation parameters, as for _run_tableau.
+
+        Returns:
+            list: What _run_tableau returns: a flat list of MeasurementResult objects for one
+                shot, or the 3D list indexed by qudit, measurement round and shot.
+
+        Raises:
+            ValueError: As _run_tableau, including for a pauli_probs table that is not valid.
         """
         self._pauli_samplers = {}
         try:
@@ -2089,6 +2132,15 @@ class Program:
         During a tableau simulation the table's sampling form comes from the simulation's cache, so
         the gate costs one draw and a binary search over the table's entries.  Outside one, the
         table is checked and prepared for this call alone.
+
+        Args:
+            tableau: The stabilizer tableau to update.
+            instruc (CircuitInstruction): The N1 or N2 gate, whose params hold 'pauli_probs'.
+            qudit_index (int): The gate's qudit (N1) or first qudit (N2), already non-negative.
+            target_index (int | None): The second qudit of N2, already non-negative.
+
+        Returns:
+            None
 
         Raises:
             ValueError: If the table is not valid (see sdim.pauli_channel.pauli_table_sampler).

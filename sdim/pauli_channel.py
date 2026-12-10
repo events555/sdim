@@ -386,7 +386,23 @@ class PauliTableSampler:
                  "conditional", "_cumulative_list")
 
     def __init__(self, table: dict, num_qudits: int):
-        """Builds the arrays of a table in the stored form of `canonical_pauli_probs`."""
+        """
+        Builds the arrays of a table that is already in the stored form.
+
+        The table is not checked here: `pauli_table_sampler` checks it first.  The cost is linear
+        in the number of entries.
+
+        Args:
+            table (dict): A table as `canonical_pauli_probs` returns it, from exponent tuples to
+                probabilities, in sorted key order.
+            num_qudits (int): 1 for N1, 2 for N2.
+
+        Returns:
+            None
+
+        Raises:
+            ValueError: If a key does not have 2 * num_qudits exponents (from NumPy's reshape).
+        """
         self.num_qudits = num_qudits
         self.key = tuple(table.items())
         self.paulis = list(table)

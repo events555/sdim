@@ -454,6 +454,16 @@ def test_noise_model_tables_are_checked_before_the_kernel():
     reference = prog._results_to_array(prog.measurement_results)
     ir, _, info, model = Program._build_ir([circuit], 10, sample_noise=False)
     simulate_frame(ir, reference, 2, 3, 10, None, info, model)
+
+    def two_entries(cdf):
+        return dict(table_size=np.array([2]), table_cdf=np.array(cdf),
+                    table_exponents=np.array([[1, 0, 0, 0], [2, 0, 0, 0]]))
+
+    # A valid two-entry table passes, a cumulative distribution with a flat step included.
+    fields = dict(model.__dict__, **two_entries([0.5, 1.0]))
+    simulate_frame(ir, reference, 2, 3, 10, None, info, NoiseModel(**fields))
+    fields = dict(model.__dict__, **two_entries([1.0, 1.0]))
+    simulate_frame(ir, reference, 2, 3, 10, None, info, NoiseModel(**fields))
     bad = [
         (dict(table_offset=None), "empty or outside"),
         (dict(table_offset=np.array([1])), "empty or outside"),
@@ -462,6 +472,14 @@ def test_noise_model_tables_are_checked_before_the_kernel():
         (dict(table_exponents=np.zeros((2, 4), dtype=np.int64)), "has shape"),
         (dict(table_size=np.array([1, 1])), "one entry per noise gate"),
         (dict(mode=np.array([3])), "which is for prob_dist"),
+        # start + size wraps around int64 to a small number, so the slice must be tested without the sum.
+        (dict(table_offset=np.array([2 ** 62 + 10 ** 6]), table_size=np.array([2 ** 62])), "empty or outside"),
+        (dict(table_offset=np.array([-1])), "empty or outside"),
+        (dict(table_cdf=np.array([0.5])), "not finite, non-decreasing and ending at 1.0"),
+        (dict(table_cdf=np.array([np.nan])), "not finite, non-decreasing and ending at 1.0"),
+        (two_entries([1.5, 1.0]), "not finite, non-decreasing and ending at 1.0"),
+        (two_entries([np.inf, 1.0]), "not finite, non-decreasing and ending at 1.0"),
+        (two_entries([0.25, np.nextafter(1.0, 0.0)]), "not finite, non-decreasing and ending at 1.0"),
     ]
     for change, message in bad:
         fields = dict(model.__dict__, **change)

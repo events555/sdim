@@ -582,6 +582,13 @@ def apply_pauli_table_noise(tableau: Tableau, qudit_index: int, target_index: Op
         qudit_index (int): The qudit of N1, or the first qudit of N2.
         target_index (int): The second qudit of N2.  Unused for N1.
         sampler (PauliTableSampler): The table's sampling form, from pauli_table_sampler.
+
+    Returns:
+        None
+
+    Raises:
+        IndexError: If a qudit index is outside the tableau.  The table itself is checked when
+            pauli_table_sampler builds the sampler, so nothing about it is raised here.
     """
     two_qudit = sampler.num_qudits == 2
     u = float(np.random.uniform(0.0, 1.0)) if two_qudit else random.random()
