@@ -138,7 +138,7 @@ def test_export_keeps_axes_with_an_empty_img():
     """An axis that no detector sees stays in the export with its tau entries, and the laws do not read it."""
     d = 5
     circuit, _ = noisy(circuits.magic_protocol(d), everywhere=True)
-    # The memory has a T on qudit 0 whose axis no detector reads: add one at the end.
+    # A T gate on qudit 3 after its last measurement has an axis that no detector reads.
     circuit.add_gate("T", 3)
     model = magic.model(circuit)
     dem = model.to_dem()
