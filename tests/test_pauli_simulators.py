@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 from sdim.circuit import Circuit
+from sdim.dem import DetectorErrorModel
 from sdim.program import NoiseModel, Program, SimulationOptions, simulate_frame, _NOISE_PAULI_TABLE
 
 from . import _law as law
@@ -245,6 +246,19 @@ def test_circuit_detector_law_matches_the_oracle(d):
     expected = law.circuit_law(circuit)
     random.seed(8)
     np.random.seed(8)
+    _, (detectors, observables) = Program(circuit).simulate(shots=300_001, raw_detector_output=True)
+    result = law.chi_square_test(np.asarray(detectors).T, np.asarray(observables).T, expected)
+    assert result.passed, result
+
+
+def test_circuit_detector_law_matches_the_dem():
+    """The frame simulator's sample follows the law of the DEM that sdim.dem compiles from the same circuit."""
+    d = 3
+    tables = (_table(d, "N1", seed=4, total=0.3, entries=4), _table(d, "N2", seed=5, total=0.25, entries=5))
+    circuit = _noisy_repetition(d, tables)
+    expected = law.dem_law(DetectorErrorModel.from_circuit(circuit))
+    random.seed(9)
+    np.random.seed(9)
     _, (detectors, observables) = Program(circuit).simulate(shots=300_001, raw_detector_output=True)
     result = law.chi_square_test(np.asarray(detectors).T, np.asarray(observables).T, expected)
     assert result.passed, result
