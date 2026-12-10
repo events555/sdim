@@ -6619,23 +6619,38 @@ def _sort_touched(touched, n, spare, digit_count, passes, marks):
 
 
 @njit(inline="always")
-def _rotate(det, obs, shot, nd, d, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
-            kap_col, kap_val, uval):
+def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
+            kap_col, kap_val, uval, ustamp, s0, s1, s2, s3):
     """
     Adds the rotation term of a magic model's shot (equation (6.4) of `sdim/tableau/MAGIC.md`) to row `shot`.
 
     tlist[:nt] are the axes that the fired faults touched and tval their totals T_g. For each axis
-    with T_g != 0 the coefficient is eta_g (T_g / 2 + b_g + kappa_g . u), eta_g = lam sigma_g T_g,
-    and the term is that coefficient times img_g. ax_scale holds lam sigma_g as a residue, and uval
-    the coin u_k of every gauge column that the rotated axes read. Every product of two residues
-    is below 2**62 and is reduced before the next one. `_sample_chunks_magic` and the test hook
-    `sdim.magic._forced_shot` both call it.
+    with T_g != 0, in the order of tlist, it first draws the coin u_k of each gauge column k of the
+    row kappa_g that the shot has not drawn yet (ustamp[k] != shot), uniform on Z_d from the random
+    state (s0, s1, s2, s3) by the coefficient draw of the walk, and marks it drawn. The coefficient
+    of the axis is then eta_g (T_g / 2 + b_g + kappa_g . u), eta_g = lam sigma_g T_g, and the term
+    is that coefficient times img_g. ax_scale holds lam sigma_g as a residue. Every product of two
+    residues is below 2**62 and is reduced before the next one. Returns the random state.
+    `_sample_chunks_magic` and the test hook `sdim.magic._forced_shot` both call it; the second
+    stamps every column with the shot first, so it draws nothing and reads the coins it is given.
     """
+    d_u = np.uint64(d)
+    low32 = np.uint64(0xFFFFFFFF)
     for i in range(nt):
         g = tlist[i]
         tg = tval[g]
         if tg == 0:
             continue
+        for e in range(kap_ptr[g], kap_ptr[g + 1]):
+            k = kap_col[e]
+            if ustamp[k] != shot:
+                ustamp[k] = shot
+                while True:
+                    r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                    prod = (r >> np.uint64(32)) * d_u
+                    if (prod & low32) >= thresh:
+                        break
+                uval[k] = np.int64(prod >> np.uint64(32))
         acc = (tg * inv2) % d + ax_phase[g]
         if acc >= d:
             acc -= d
@@ -6655,6 +6670,62 @@ def _rotate(det, obs, shot, nd, d, inv2, tlist, nt, tval, ax_scale, ax_phase, im
             else:
                 y = np.int64(obs[shot, t - nd]) + inc
                 obs[shot, t - nd] = y - d if y >= d else y
+    return s0, s1, s2, s3
+
+
+@njit(inline="always")
+def _sparse_start(nd, n_rows, capacity, value_like, acc, marks, dirty):
+    """
+    Sets up a call of a sparse variant of the walk (see `_walk_kernel`).
+
+    Returns the radix sort's digit counts and number of byte passes for
+    detectors below nd, the per-row counts of non-zero detectors, and the
+    index and value buffers. Clears acc and marks when the previous call
+    stopped in the middle (dirty[0] set) and sets dirty[0].
+    """
+    digit_count = np.zeros(257, dtype=np.int64)
+    passes = 1
+    while passes < 8 and (nd - 1) >> (8 * passes) > 0:
+        passes += 1
+    nz_counts = np.zeros(n_rows, dtype=np.int64)
+    di = np.empty(max(capacity, 1024), dtype=np.int64)
+    dv = np.empty(max(capacity, 1024), dtype=value_like.dtype)
+    if dirty[0] != 0:
+        acc[:] = 0
+        marks[:] = 0
+    dirty[0] = 1
+    return digit_count, passes, nz_counts, di, dv
+
+
+@njit(inline="always")
+def _sparse_flush(touched, nt, spare, digit_count, passes, marks, acc, di, dv, nz):
+    """
+    Ends a shot of a sparse variant of the walk (see `_walk_kernel`).
+
+    Sorts the nt touched detectors, appends those that are not 0 to the
+    buffers di and dv after their first nz entries (doubling the buffers
+    when they are full), and sets their acc entries and marks back to 0.
+    Returns the buffers and the new number of entries.
+    """
+    _sort_touched(touched, nt, spare, digit_count, passes, marks)
+    if nz + nt > di.shape[0]:
+        size = 2 * (nz + nt)
+        grown = np.empty(size, dtype=np.int64)
+        grown[:nz] = di[:nz]
+        di = grown
+        grown_v = np.empty(size, dtype=dv.dtype)
+        grown_v[:nz] = dv[:nz]
+        dv = grown_v
+    for i in range(nt):
+        t = touched[i]
+        marks[t >> 6] = 0
+        v = acc[t]
+        if v != 0:
+            acc[t] = 0
+            di[nz] = t
+            dv[nz] = v
+            nz += 1
+    return di, dv, nz
 
 
 def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bool = False):
@@ -6785,10 +6856,8 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
           to the shot's total T_a, kept in tval for the axes in tlist[:na]. A
           stamp per axis (the shot it was last touched in) tells a first touch
           from a later one, so nothing is cleared between shots. When the walk
-          of a shot ends and an axis has T_a != 0, the shot draws a coin u_k
-          uniform on Z_d, by the coefficient draw of the walk, for each gauge
-          column k in the rows kappa of those axes that it has not drawn yet,
-          in the order of tlist and of the row entries. Then `_rotate` adds the
+          of a shot ends with axes touched, `_rotate` draws the coins u_k of
+          the gauge columns that the axes with T_a != 0 read and adds the
           rotation term. A shot without such an axis draws nothing more, so on
           a model in which no fault rotates a live axis the stream, and every
           row, is the one of `_sample_chunks`.
@@ -6834,18 +6903,8 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
             nc = 0
             mi = np.int64(0)
         if sparse:
-            digit_count = np.zeros(257, dtype=np.int64)
-            passes = 1
-            while passes < 8 and (nd - 1) >> (8 * passes) > 0:
-                passes += 1
-            nz_counts = np.zeros(n_rows, dtype=np.int64)
-            di = np.empty(max(capacity, 1024), dtype=np.int64)
-            dv = np.empty(max(capacity, 1024), dtype=value_like.dtype)
+            digit_count, passes, nz_counts, di, dv = _sparse_start(nd, n_rows, capacity, value_like, acc, marks, dirty)
             nz = 0
-            if dirty[0] != 0:
-                acc[:] = 0
-                marks[:] = 0
-            dirty[0] = 1
         if axes:
             n_ax = ax_scale.shape[0]
             tval = np.zeros(n_ax, dtype=np.int64)
@@ -7037,46 +7096,14 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                 if record:
                     counts[shot - row0] = nf - nf0
                 if sparse:
-                    # The non-zero detectors of the shot, in increasing order.
-                    _sort_touched(touched, nt, spare, digit_count, passes, marks)
-                    if nz + nt > di.shape[0]:
-                        size = 2 * (nz + nt)
-                        grown = np.empty(size, dtype=np.int64)
-                        grown[:nz] = di[:nz]
-                        di = grown
-                        grown_v = np.empty(size, dtype=value_like.dtype)
-                        grown_v[:nz] = dv[:nz]
-                        dv = grown_v
                     nz0 = nz
-                    for i in range(nt):
-                        t = touched[i]
-                        marks[t >> 6] = 0
-                        v = acc[t]
-                        if v != 0:
-                            acc[t] = 0
-                            di[nz] = t
-                            dv[nz] = v
-                            nz += 1
+                    di, dv, nz = _sparse_flush(touched, nt, spare, digit_count, passes, marks, acc, di, dv, nz)
                     nz_counts[shot - row0] = nz - nz0
                 if axes:
                     if na != 0:
-                        # The coins of the gauge columns that the rotated axes read, then the rotation term.
-                        for i in range(na):
-                            g = tlist[i]
-                            if tval[g] == 0:
-                                continue
-                            for e in range(kap_ptr[g], kap_ptr[g + 1]):
-                                k = kap_col[e]
-                                if ustamp[k] != shot:
-                                    ustamp[k] = shot
-                                    while True:
-                                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                                        prod = (r >> np.uint64(32)) * d_u
-                                        if (prod & low32) >= thresh:
-                                            break
-                                    uval[k] = np.int64(prod >> np.uint64(32))
-                        _rotate(det, obs, shot, nd, d, inv2, tlist, na, tval, ax_scale, ax_phase, img_ptr, img_tgt,
-                                img_val, kap_ptr, kap_col, kap_val, uval)
+                        s0, s1, s2, s3 = _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, na, tval, ax_scale, ax_phase,
+                                                 img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, uval, ustamp,
+                                                 s0, s1, s2, s3)
         if sparse:
             dirty[0] = 0
             return nz_counts, di[:nz], dv[:nz], counts, fm[:nf].copy(), fc[:nc].copy()
