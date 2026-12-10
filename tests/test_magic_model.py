@@ -712,3 +712,23 @@ def test_noisy_memory_model_matches_the_statevector(d):
             assert points(model, law) == oracle_points(circuit, model, [(gate, pauli)]), (m, r)
             rotating += bool(model.tau(r))
     assert rotating >= 1
+
+
+@pytest.mark.parametrize("d", (5, 65537))
+def test_indices_out_of_range_raise(d):
+    """A negative or too large mechanism or row raises IndexError instead of wrapping around."""
+    model = magic.model(noisy_memory(d, 3, 2))
+    n, k = model.num_mechanisms, model.num_rows
+    assert list(model.rows(n - 1)) and model.f(k - 1) is not None and model.tau(np.int64(0)) is not None
+    for bad in (-1, n, n + 5):
+        for call in (model.rows, model.table, model.source, lambda m: model.fault(m, [])):
+            with pytest.raises(IndexError, match=rf"mechanism {bad} is out of range.*{n} mechanisms"):
+                call(bad)
+        with pytest.raises(IndexError, match=rf"mechanism {bad}"):
+            model.law([(bad, [])])
+        with pytest.raises(IndexError, match=rf"mechanism {bad}"):
+            model.totals([(0, [0] * len(model.rows(0))), (bad, [])])
+    for bad in (-1, k):
+        for call in (model.f, model.tau):
+            with pytest.raises(IndexError, match=rf"row {bad} is out of range.*{k} rows"):
+                call(bad)

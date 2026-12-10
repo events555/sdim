@@ -128,6 +128,7 @@ dicts.
 from __future__ import annotations
 
 import copy
+import operator
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -1618,6 +1619,7 @@ class MagicModel:
             tuple: (f, tau), the sums of the rows times their coefficients, as dicts.
 
         Raises:
+            IndexError: If m is not in [0, num_mechanisms).
             ValueError: If the number of coefficients is not the number of rows.
         """
         rows = self.rows(m)
