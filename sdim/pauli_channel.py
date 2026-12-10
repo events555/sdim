@@ -405,22 +405,27 @@ def _excess_over_one(probabilities) -> float:
 # The tables that canonical_pauli_probs returned most recently, keyed by id(), so that Circuit.add_gate
 # can take a table passed back in (the params["pauli_probs"] of a gate, say) without the check that
 # is linear in its entries.  Each value holds (table, d, num_qudits, len(table)).  The reference to the
-# table keeps it alive, so its id cannot be reused by another object while it is listed.  At most
-# _VALIDATED_SIZE tables are listed: the oldest is dropped first, and a dropped table is checked in
-# full the next time and listed again.  So the memory held is bounded whatever the number of
-# circuits, and a table stays alive at most until _VALIDATED_SIZE newer tables have been listed.
-# Circuit.add_gate reads it through _reuse_or_canonical.  A table changed in place is trusted there
-# while its length is unchanged.
+# table keeps it alive, so its id cannot be reused by another object while it is listed.  The listed
+# tables are at most _VALIDATED_SIZE tables and at most _VALIDATED_ENTRIES entries in all, except that
+# the newest table is always listed, whatever its size.  The oldest is dropped first, and a dropped
+# table is checked in full the next time and listed again.  So the registry holds at most 2**16
+# entries besides the newest table, whatever the number of circuits, and a table stays alive at most
+# until newer tables push it out.  Circuit.add_gate reads it through _reuse_or_canonical.  A table
+# changed in place is trusted there while its length is unchanged.
 _VALIDATED_SIZE = 64
+_VALIDATED_ENTRIES = 2 ** 16
 _VALIDATED: dict = {}
 
 
 def _remember(table: dict, d: int, num_qudits: int) -> None:
-    """Lists a table that canonical_pauli_probs returns, dropping the oldest beyond _VALIDATED_SIZE."""
+    """Lists a table that canonical_pauli_probs returns, dropping the oldest beyond the bounds."""
+    _VALIDATED.pop(id(table), None)
     _VALIDATED[id(table)] = (table, d, num_qudits, len(table))
-    while len(_VALIDATED) > _VALIDATED_SIZE:
+    entries = sum(entry[3] for entry in _VALIDATED.values())
+    while len(_VALIDATED) > 1 and (len(_VALIDATED) > _VALIDATED_SIZE or entries > _VALIDATED_ENTRIES):
         try:
-            del _VALIDATED[next(iter(_VALIDATED))]
+            oldest = next(iter(_VALIDATED))
+            entries -= _VALIDATED.pop(oldest)[3]
         except (KeyError, RuntimeError, StopIteration):
             # Another thread changed the registry at the same time.  The registry is a cache only.
             break
@@ -435,7 +440,10 @@ def _reuse_or_canonical(pauli_probs, d: int, num_qudits: int, name: str) -> dict
     unchecked, as long as its number of entries is unchanged.  It is checked again once its length
     differs or once newer tables have pushed it out.  A copy, or any dict that
     canonical_pauli_probs did not return, is always checked.  canonical_pauli_probs itself, which
-    sdim.dem uses to check the tables of a circuit, always checks.
+    sdim.dem uses to check the tables of a circuit, always checks.  A table changed in place can
+    also hold its keys out of sorted order, and then params and the write_circuit text show them in
+    that order (sdim.dem and the simulators put them in order again).  The registry holds at most
+    64 tables and at most 2**16 entries in all, besides the newest table.
     """
     entry = _VALIDATED.get(id(pauli_probs))
     if (entry is not None and entry[0] is pauli_probs and entry[1] == d and entry[2] == num_qudits
