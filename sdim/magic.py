@@ -2319,7 +2319,7 @@ def _sampler_arrays(model: MagicModel) -> _SamplerArrays:
     ent_tgt, ent_val = row_tgt[ents], row_val[ents]
     tables = model.table_index if len(model.tables) else None
     pack_dtype = np.int32 if n_real + n_live <= np.iinfo(np.int32).max else np.int64
-    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost = _sample_plan(
+    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, _ = _sample_plan(
         np.asarray(model.probability, dtype=np.float64), n_gens, sizes, ent_tgt, ent_val, d, True, pack_dtype, tables)
     tab = _pack_tables(model, d) if len(model.tables) else _NO_TABLES
 
