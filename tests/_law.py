@@ -771,10 +771,15 @@ def channel_alternatives(instruction, dimension: int) -> list:
             the identity and is left out.
         N1 or N2, pauli_probs: each entry is one Pauli, (x, z) or
             (x1, z1, x2, z2), with its own probability.
+        N1 or N2, pauli_probs of class keys: an entry ("*", 0) (X*) or
+            (0, "*", 0, "*") (Z*,Z*) of probability p stands for the
+            (d - 1)**k Paulis with a non-zero exponent on each of its k
+            starred coordinates and 0 elsewhere, each with p / (d - 1)**k.
 
     The lists come in the order `Program.simulate(building_error_mechanism=True)`
     enumerates them: (x, z) with z fastest for N1 'd', and (x1, z1, x2, z2)
-    with z2 fastest for N2.
+    with z2 fastest for N2. A class entry lists its Paulis with the last
+    starred exponent fastest.
 
     Args:
         instruction: A noise `CircuitInstruction` (N1 or N2).
@@ -799,16 +804,29 @@ def channel_alternatives(instruction, dimension: int) -> list:
     # directly: one (probability, exponents) pair per entry, with exponents
     # (x, z) or (x1, z1, x2, z2). They are read from the exponent tuples the
     # circuit stores, without the product's parse_pauli_key, so that the
-    # oracle stays independent of it. If the circuit ever stores a shorthand
-    # for many Paulis (a uniform "*" exponent, say), it expands here, at small
-    # d only, and alternative_count must give the expanded count so that the
-    # refusal still comes before any list is built.
+    # oracle stays independent of it. A class entry, a tuple of 0 and "*",
+    # expands here into the Paulis of its class, each with an equal share of
+    # its probability. This happens at small d only: alternative_count gives
+    # the expanded count, so the refusal comes before any list is built.
     table = params.get("pauli_probs")
     if table is not None:
         width = 2 if name == "N1" else 4
         alternatives = []
-        for exponents, probability in table.items():
-            exponents = tuple(int(e) for e in exponents)
+        for key, probability in table.items():
+            key = tuple(key)
+            starred = [j for j, e in enumerate(key) if isinstance(e, str) and e == "*"]
+            if starred:
+                if len(key) != width or any(e != 0 for j, e in enumerate(key) if j not in starred):
+                    raise ValueError(f"{name} pauli_probs has the class key {key}, which is not a tuple of "
+                                     f"{width} entries 0 and '*'.")
+                share = float(probability) / (d - 1) ** len(starred)
+                for values in itertools.product(range(1, d), repeat=len(starred)):
+                    exponents = [0] * width
+                    for j, value in zip(starred, values):
+                        exponents[j] = value
+                    alternatives.append((share, tuple(exponents)))
+                continue
+            exponents = tuple(int(e) for e in key)
             if len(exponents) != width or not all(0 <= e < d for e in exponents) or not any(exponents):
                 raise ValueError(f"{name} pauli_probs has the key {exponents}, which is not a non-identity "
                                  f"tuple of {width} exponents mod {d}.")
@@ -876,7 +894,8 @@ def alternative_count(instruction, dimension: int) -> int:
     Returns:
         int: d**2 - 1 for N1 'd', d - 1 for N1 'f' and 'p', d**4 - 1 for N2
             with prob, the number of positive non-identity entries for N2
-            with prob_dist, and the number of entries for pauli_probs.
+            with prob_dist, and the number of entries for pauli_probs, where
+            a class entry with k starred coordinates counts (d - 1)**k.
 
     Raises:
         ValueError: If the instruction is not N1 or N2, or its parameters are
@@ -885,9 +904,12 @@ def alternative_count(instruction, dimension: int) -> int:
     name = instruction.name
     params = instruction.params or {}
     d = int(dimension)
-    # Table support: a gate with params["pauli_probs"] counts its listed entries.
+    # Table support: a gate with params["pauli_probs"] counts its listed
+    # entries, and a class entry the (d - 1)**k Paulis of its k starred
+    # coordinates, with Python ints, so nothing is listed.
     if name in ("N1", "N2") and params.get("pauli_probs") is not None:
-        return len(params["pauli_probs"])
+        return sum((d - 1) ** sum(1 for e in key if isinstance(e, str) and e == "*")
+                   for key in params["pauli_probs"])
     if name == "N1":
         channel = params.get("noise_channel", params.get("channel", "d"))
         if channel == "d":
