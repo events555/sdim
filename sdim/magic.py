@@ -4017,7 +4017,10 @@ class ExactCorrector:
         det = np.asarray(syndromes)
         if det.ndim != 2 or det.shape[1] != self.num_detectors:
             raise ValueError(f"syndromes has shape {det.shape}, expected (shots, {self.num_detectors})")
-        det = np.ascontiguousarray(det, dtype=np.int64) % d
+        if det.dtype == np.uint64:
+            det = (det % np.uint64(d)).astype(np.int64)
+        elif det.dtype.kind not in "iu":
+            det = det.astype(np.int64)
         shots = det.shape[0]
         ptr, row, coef = (np.ascontiguousarray(a, dtype=np.int64) for a in hypothesis)
         _check_csr(ptr, row, coef, "row", "coefficient")
@@ -4035,14 +4038,15 @@ class ExactCorrector:
                 raise ValueError(f"first_order has shape {p0.shape}, expected {(shots, no)}")
             p0 = np.ascontiguousarray(p0, dtype=np.int64) % d
             use_p0 = True
-        shot_of, syn_det = np.nonzero(det)
         syn_ptr = np.zeros(shots + 1, dtype=np.int64)
-        np.cumsum(np.bincount(shot_of, minlength=shots), out=syn_ptr[1:])
-        syn_val = np.ascontiguousarray(det[shot_of, syn_det], dtype=np.int64)
+        _count_syndromes(det, d, syn_ptr)
+        syn_det = np.empty(syn_ptr[-1], dtype=np.int64)
+        syn_val = np.empty(syn_ptr[-1], dtype=np.int64)
+        _fill_syndromes(det, d, syn_ptr, syn_det, syn_val)
         out = np.zeros((shots, no), dtype=np.int64)
         rank = np.zeros(shots, dtype=np.int64)
         outside = np.zeros(shots, dtype=np.bool_)
-        _correct_batch(ptr, row, coef % d, syn_ptr, syn_det.astype(np.int64), syn_val, p0, use_p0, *self._rows,
+        _correct_batch(ptr, row, coef % d, syn_ptr, syn_det, syn_val, p0, use_p0, *self._rows,
                        *self._axes, out, rank, outside)
         return ExactCorrection(out, rank > 0, outside, rank)
 
@@ -4143,6 +4147,34 @@ def _row_echelon(mat, nrow, ncol, d, piv):
         piv[rank] = c
         rank += 1
     return rank
+
+
+@_kernel
+def _count_syndromes(det, d, ptr):
+    """ptr[1 + shot] = the running count of the entries of det that are not 0 mod d, row by row."""
+    for shot in range(det.shape[0]):
+        n = 0
+        for j in range(det.shape[1]):
+            v = det[shot, j]
+            if v != 0 and v % d != 0:
+                n += 1
+        ptr[shot + 1] = ptr[shot] + n
+
+
+@_kernel
+def _fill_syndromes(det, d, ptr, det_idx, det_val):
+    """The entries of det that are not 0 mod d, in the CSR layout of ptr: their columns and residues."""
+    for shot in range(det.shape[0]):
+        k = ptr[shot]
+        for j in range(det.shape[1]):
+            v = det[shot, j]
+            if v == 0:
+                continue
+            v %= d
+            if v != 0:
+                det_idx[k] = j
+                det_val[k] = v
+                k += 1
 
 
 @njit(inline="always")
