@@ -148,6 +148,7 @@ def test_equal_tables_reach_add_gate_as_one_dict():
     ({"channel": "pauli", "pauli_probs": [["X", 0.1]]}, "must be an object"),
     ({"channel": "pauli", "pauli_probs": {"X": "0.1"}}, "must be a number"),
     ({"channel": "pauli", "pauli_probs": {"X": -0.1}}, "not negative"),
+    ({"channel": "pauli", "pauli_probs": {"X": 10**400}}, "finite"),
     ({"channel": "pauli", "pauli_probs": {"X5": 0.1}}, "not in 1 to"),
     ({"channel": "pauli", "pauli_probs": {"X": 0.6, "Z": 0.6}}, "more than 1"),
     ({"channel": "pauli", "pauli_probs": {"X*": 0.1, "Z": 0.1}}, "mixes"),
