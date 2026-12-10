@@ -235,7 +235,8 @@ registered row, so a new row needs no new test there.
 
 ## Clifford+T analysis
 
-`bench_magic_analysis.py` times `sdim.magic.analyze` on an X-basis repetition memory of distance L
+`bench_magic_analysis.py` times `sdim.magic.analyze` (and, with `--model`, `sdim.magic.model`) on an
+X-basis repetition memory of distance L
 with L rounds and one layer of T gadgets (T, X, T_INV, X_INV and a diagonal Clifford on every data
 qudit) after half of the rounds. A detector compares each ancilla record with the round before.
 Each point runs in its own process, and the memory column is the growth of the peak resident
@@ -266,6 +267,39 @@ With detectors that read a single round (`--single-round`), the sweep costs the 
 pairs that meet, about L**3 for a memory, as the DEM build of `sdim.dem` does on such detectors.
 At d = 3 the sweep then takes 1.12 s at L = 321 instead of 0.11 s, with an exponent of 1.34
 against the gate count, and the memory stays linear (314 MiB).
+
+With `--model` the circuit gets circuit-level noise (an N1 after every H, RESET, T and T_INV, an N2
+after every CNOT and CNOT_INV, a Z-type N1 before every M_X) and the call is `sdim.magic.model`,
+which also builds the fault table and the mechanisms. The sweep then reads the unit faults too.
+The two extra stages are "noise", the parser of `sdim.dem` on the noise gates, and "table", the
+test for gauge shifts, the merge of lines and the CSR arrays.
+
+    python benchmarks/bench_magic_analysis.py --model --distances 21 41 81 161 321 641 --d 3 2147483629
+
+Measured on the same machine, at d = 3:
+
+| L | instructions | noise gates | mechanisms | rows | entries of f | total | `_build_ir` | new | sweep | noise | table | memory |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 21 | 4,957 | 2,184 | 1,304 | 2,166 | 4,246 | 0.017 s | 0.0087 s | 0.0084 s | 0.0011 s | 0.0018 s | 0.0021 s | 4.8 MiB |
+| 41 | 18,697 | 8,364 | 5,004 | 8,326 | 16,486 | 0.064 s | 0.034 s | 0.030 s | 0.0042 s | 0.0074 s | 0.0076 s | 17 MiB |
+| 81 | 72,577 | 32,724 | 19,604 | 32,646 | 64,966 | 0.26 s | 0.14 s | 0.12 s | 0.019 s | 0.030 s | 0.031 s | 62 MiB |
+| 161 | 285,937 | 129,444 | 77,604 | 129,286 | 257,926 | 1.06 s | 0.55 s | 0.51 s | 0.083 s | 0.13 s | 0.14 s | 221 MiB |
+| 321 | 1,135,057 | 514,884 | 308,804 | 514,566 | 1,027,846 | 4.4 s | 2.2 s | 2.1 s | 0.28 s | 0.56 s | 0.60 s | 824 MiB |
+| 641 | 4,522,897 | 2,053,764 | 1,232,004 | 2,053,126 | 4,103,686 | 18.6 s | 9.0 s | 9.5 s | 1.33 s | 2.5 s | 3.0 s | 3222 MiB |
+| exponent against instructions | | | | | | 1.03 | 1.02 | 1.04 | 1.04 | 1.06 | 1.07 | 0.95 |
+
+At d = 2147483629 the same sweep gives 20.0 s in total at L = 641 (`_build_ir` 8.8 s, new 11.2 s,
+sweep 1.32 s, noise 2.6 s, table 4.3 s, 3273 MiB), with exponents 1.03 for the total, 1.05 for the
+new code, 1.05 for the sweep, 1.09 for the noise stage, 1.06 for the table and 0.95 for the
+memory. The table stage is slower at a large d because scaling a line to a leading 1 takes one
+modular power per line. The rest of "new" is the pass over the instructions that prepares the
+sweep. L = 641 is the largest point that fits the 15 GB machine comfortably: the circuit object
+and the IR of `_build_ir` hold most of the memory.
+
+On this circuit a fault rotates few axes: the table has L entries of tau, from the X faults
+between T and T_INV. An X fault on a data qudit before the T layer meets both axes of its qudit,
+but the data start in an X eigenstate, so its row is a gauge column and the model leaves it out
+(1,024,001 such rows at L = 641).
 
 A surface code memory with a layer of T gates about an X axis was measured in review with the
 same code, up to L = 51 and 1.2 million gates, at d = 3 and d = 2147483629: exponent 1.01 for
