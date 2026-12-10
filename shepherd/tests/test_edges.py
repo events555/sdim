@@ -509,6 +509,49 @@ def test_a_setting_without_effect_on_predictions_may_differ(tmp_path):
         read_stats_file(path)
 
 
+def test_rows_name_the_settings_without_effect(tmp_path, monkeypatch):
+    # A file written under a custom name at two budgets sums in a process that never saw that
+    # decoder: each row names max_cluster_cells itself, and the sum reads the names from the rows.
+    from shepherd import stats as stats_module
+
+    circuit = _circuit(3)
+    mine = Task(circuit, "mine", json_metadata={"q": 3})
+    path = tmp_path / "results.jsonl"
+    collect(tasks=[mine], num_workers=0, max_shots=64, save_resume_filepath=path,
+            custom_decoders={"mine": QuditUnionFindDecoder(max_cluster_cells=1, edges="lines")})
+    collect(tasks=[mine], num_workers=0, max_shots=128, save_resume_filepath=path,
+            custom_decoders={"mine": QuditUnionFindDecoder(max_cluster_cells=50, edges="lines")})
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert {r["decoder_settings"]["max_cluster_cells"] for r in rows} == {1, 50}
+    assert all(r["settings_without_effect"] == ["max_cluster_cells"] for r in rows)
+
+    monkeypatch.setattr(stats_module, "_settings_without_effect", {})
+    assert stats_module.settings_without_effect("mine") == ()
+    total = read_stats_file(path)[mine.strong_id()]
+    assert total.shots == 128 and total.settings_without_effect == ("max_cluster_cells",)
+    # The same rows without the names are refused, as they were before the key existed.
+    stripped = tmp_path / "stripped.jsonl"
+    stripped.write_text("".join(
+        json.dumps({k: v for k, v in r.items() if k != "settings_without_effect"}, sort_keys=True) + "\n"
+        for r in rows))
+    with pytest.raises(ValueError, match="different decoder settings"):
+        read_stats_file(stripped)
+    # The names never excuse a setting that does change predictions.
+    edges = tmp_path / "edges.jsonl"
+    edges.write_text(path.read_text() + json.dumps(
+        {**rows[0], "decoder_settings": {**rows[0]["decoder_settings"], "edges": "generators"}},
+        sort_keys=True) + "\n")
+    with pytest.raises(ValueError, match="different decoder settings"):
+        read_stats_file(edges)
+    # A decoder without settings writes no such key, so its rows are as they were.
+    plain = tmp_path / "plain.jsonl"
+    collect(tasks=[Task(circuit, "none", json_metadata={"q": 3})], num_workers=0, max_shots=64,
+            save_resume_filepath=plain)
+    assert all(set(json.loads(line)) == {"strong_id", "decoder", "json_metadata", "shots", "errors",
+                                         "discards", "seconds"}
+               for line in plain.read_text().splitlines())
+
+
 class _TupleSettings:
     """A custom decoder whose settings hold a tuple and an integer key, which JSON changes."""
 
