@@ -32,8 +32,8 @@ a graph with a ValueError that names the decoders to use instead, and its cell r
 
 The rows union_find_above and union_find_above_fill decode the same circuit at p = 0.05, above
 the threshold, where one cluster spans most of the model and goes through union-find's sparse
-elimination. Their time per shot grows as about L**4.3, so they run only with
-`--above-threshold`.
+elimination. Their time per shot grows as L**4.4 and reaches about 1.2 s at L = 31, so they run
+only with `--above-threshold`.
 
 Run it from the repository root, with sdim and shepherd installed:
 
