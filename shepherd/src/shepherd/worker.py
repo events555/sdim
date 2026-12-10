@@ -22,7 +22,7 @@ from sdim.dem import DetectorErrorModel
 
 from shepherd import decoder_cache
 from shepherd.stats import AnonTaskStats
-from shepherd.task import compile_task_sampler, decoder_model
+from shepherd.task import compile_task_sampler, decoder_model, is_magic_model
 
 # Compiled (sampler, decoder) pairs kept per worker. Older ones are dropped beyond this.
 MAX_COMPILED_TASKS = 8
@@ -110,6 +110,10 @@ def _get_compiled(strong_id: str) -> _Compiled:
         compiled_decoder = decoder_cache.load_or_compile(_cache_dir, decoder, model)
     else:
         compiled_decoder = decoder.compile_decoder_for_dem(model)
+    if needs_fired(compiled_decoder) and is_magic_model(task.dem):
+        raise ValueError(f"decoder {task.decoder!r} reads the fired mechanisms of each shot "
+                         f"(needs_fired), which a circuit with T gates does not give: its task is "
+                         f"sampled by sdim.magic, which reports none")
     compiled = _Compiled(
         # seed=None: fresh entropy, so every worker draws its own stream. With a narrow dtype,
         # decode_batch and run_batch widen to int64 where unsigned arithmetic would wrap around:
@@ -294,6 +298,9 @@ def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]]
     Returns:
         The strong id, the totals of the batch, and (k, shots, errors, discards) per stratum.
     """
+    if is_magic_model(_tasks[strong_id].dem):
+        raise ValueError("sampling='fault_count' is not supported for a circuit with T gates: its "
+                         "task is sampled by sdim.magic, which draws no shots of a fixed fault count")
     compiled = _get_compiled(strong_id)
     start = time.perf_counter()
     chunk = fault_count_chunk_shots(compiled.sampler)

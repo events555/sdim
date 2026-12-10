@@ -17,7 +17,10 @@ The checks:
   * the first-order decoder model is built once per model, in the collecting process, and not at
     all for "none" or for settings that read no model,
   * a Study whose experiment has T gates runs through the same tasks,
-  * a circuit outside the class of `sdim.magic` and a bad postselection are refused by name.
+  * a circuit outside the class of `sdim.magic` and a bad postselection are refused by name,
+  * fault-count sampling, the "genie" and any decoder that `needs_fired` are refused for a task
+    with T gates, whose exact sampler draws neither shots of a fixed fault count nor fired lists,
+    before anything is sampled; a Clifford task keeps both, with its DEM as its decoder model.
 """
 
 from __future__ import annotations
@@ -35,10 +38,12 @@ from sdim.dem import DetectorErrorModel  # noqa: E402
 
 import shepherd.worker as worker  # noqa: E402
 from shepherd.codes.css import repetition_code  # noqa: E402
-from shepherd.collect import _resolved_settings, collect  # noqa: E402
+from shepherd.collect import FaultCountSampling, _resolved_settings, collect  # noqa: E402
+from shepherd.debug import failed_shots  # noqa: E402
 from shepherd.decoder import Decoder  # noqa: E402
 from shepherd.experiment import Experiment  # noqa: E402
 from shepherd.noise_model import NoiseModel  # noqa: E402
+from shepherd.stats import read_stats_file  # noqa: E402
 from shepherd.study import Study, run_study  # noqa: E402
 from shepherd.task import Task, decoder_model, has_t_gates  # noqa: E402
 
@@ -232,3 +237,54 @@ def test_a_circuit_outside_the_class_is_refused_by_name():
 def test_postselection_outside_the_magic_model_is_refused():
     with pytest.raises(ValueError, match="postselection refers to detectors"):
         Task(verification(3, 2), "none", postselection=(0, 5)).dem()
+
+
+@pytest.mark.parametrize("sampling", ["fault_count", FaultCountSampling(kmin=0, kmax=3)])
+def test_fault_count_sampling_is_refused_for_t_gates_before_anything_runs(sampling, tmp_path, builds):
+    path = tmp_path / "rows.jsonl"
+    tasks = [Task(verification(3, 2, t_gates=False), "union_find"), Task(verification(3, 2), "union_find")]
+    with pytest.raises(ValueError, match="sampling='fault_count' is not supported for a circuit with T gates"):
+        collect(tasks=tasks, num_workers=0, max_shots=1000, sampling=sampling, save_resume_filepath=path)
+    assert not path.exists() and builds == []
+
+
+def test_the_genie_is_refused_for_t_gates_before_anything_runs(tmp_path, builds):
+    path = tmp_path / "rows.jsonl"
+    with pytest.raises(ValueError, match="decoder 'genie' reads the fired mechanisms"):
+        collect(tasks=[Task(verification(3, 2), "genie")], num_workers=0, max_shots=1000,
+                save_resume_filepath=path)
+    assert not path.exists() and builds == []
+
+
+class _FiredWhenCompiled:
+    """A custom decoder that does not say `needs_fired`, whose compiled decoder does."""
+
+    def compile_decoder_for_dem(self, dem):
+        return Decoder.create("genie").compile_decoder_for_dem(dem)
+
+
+def test_the_worker_refuses_what_the_magic_sampler_cannot_give(tmp_path):
+    path = tmp_path / "rows.jsonl"
+    task = Task(verification(3, 2), "fired_when_compiled")
+    with pytest.raises(ValueError, match="'fired_when_compiled' reads the fired mechanisms"):
+        collect(tasks=[task], custom_decoders={"fired_when_compiled": _FiredWhenCompiled()}, num_workers=0,
+                max_shots=1000, save_resume_filepath=path)
+    assert read_stats_file(path) == {}
+    i = task.strong_id()
+    worker.init_worker({i: worker.WorkerTask(i, 3, task.dem(), "none", ())}, {})
+    with pytest.raises(ValueError, match="sampling='fault_count' is not supported"):
+        worker.run_fault_count_batch(i, [(1, 256)])
+    with pytest.raises(ValueError, match="failed_shots lists the fired mechanisms"):
+        failed_shots(task, 100, seed=1, custom_decoders={"fired_when_compiled": _FiredWhenCompiled()})
+
+
+def test_a_clifford_task_keeps_fault_count_sampling_and_the_genie(builds):
+    tasks = [Task(verification(3, 2, p=0.02, t_gates=False), decoder, postselection=range(2))
+             for decoder in ("genie", "union_find")]
+    for sampling in ("direct", "fault_count"):
+        genie, union_find = collect(tasks=tasks, num_workers=0, max_shots=4000, sampling=sampling)
+        assert genie.errors == 0 and genie.shots > 0 and union_find.shots > 0
+        assert (genie.fault_count is not None) == (union_find.fault_count is not None) == (sampling == "fault_count")
+    for decoder in ("genie", "union_find", "none"):
+        assert decoder_model(tasks[0].dem(), Decoder.lookup(decoder)) is tasks[0].dem()
+    assert builds == []

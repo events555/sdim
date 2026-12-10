@@ -43,7 +43,7 @@ import numpy as np
 
 from shepherd.stats import (FaultCountStats, StatsWriter, TaskStats, note_settings_without_effect,
                             read_stats_file, same_settings, settings_without_effect)
-from shepherd.task import Task, decoder_model
+from shepherd.task import Task, decoder_model, is_magic_model
 from shepherd import decoder_cache
 from shepherd.worker import WorkerTask, init_worker, run_batch, run_fault_count_batch, warm_decoder_cache
 
@@ -299,7 +299,10 @@ def collect(
             carry the per-k counts (`TaskStats.fault_count`). The first batch of a task in a
             run covers at least `start_batch_shots` shots per stratum, above
             `max_batch_shots` if need be; later batches obey `max_batch_shots` and
-            `target_batch_seconds` as in the direct mode.
+            `target_batch_seconds` as in the direct mode. A task with T gates is sampled by
+            `sdim.magic`, which has no fault-count sampler and no fired lists, so for it
+            "fault_count" and a decoder that `needs_fired` ("genie") raise a ValueError before
+            anything is sampled.
 
     Returns:
         Totals for each distinct task, in the order the tasks were given, including results
@@ -325,6 +328,7 @@ def collect(
     for task in tasks:
         by_id.setdefault(task.strong_id("fault_count" if by_fault_count else "direct"), task)
     _check_decoders(by_id.values(), custom_decoders, pickled=num_workers > 0)
+    _check_t_gate_tasks(by_id.values(), custom_decoders, by_fault_count)
 
     # Before the file is read: its rows are summed with the same rule as the guard below.
     for name, decoder in custom_decoders.items():
@@ -508,6 +512,28 @@ def _check_decoders(tasks: Iterable[Task], custom_decoders: dict[str, Any], pick
         else:
             from shepherd.decoder import Decoder
             Decoder.lookup(name)          # raises KeyError with the available names
+
+
+def _check_t_gate_tasks(tasks: Iterable[Task], custom_decoders: dict[str, Any], by_fault_count: bool) -> None:
+    """
+    Fails fast, before anything is sampled or built, on what a task with T gates cannot do.
+
+    Its exact sampler (`sdim.magic`) draws neither shots of a fixed fault count nor the fired
+    mechanisms of a shot, so fault-count sampling and a decoder that `needs_fired`, such as
+    "genie", are refused for it. A custom decoder whose object does not say `needs_fired` but
+    whose compiled decoder does is refused by the worker when it compiles it.
+    """
+    for t in tasks:
+        if not is_magic_model(t.dem()):
+            continue
+        where = f"the task with decoder {t.decoder!r} and metadata {t.json_metadata!r} is sampled by sdim.magic"
+        if by_fault_count:
+            raise ValueError(f"sampling='fault_count' is not supported for a circuit with T gates: "
+                             f"{where}, which draws no shots of a fixed fault count; use sampling='direct'")
+        if getattr(_decoder_or_class(t.decoder, custom_decoders), "needs_fired", False):
+            raise ValueError(f"decoder {t.decoder!r} reads the fired mechanisms of each shot "
+                             f"(needs_fired), which a circuit with T gates does not give: {where}, "
+                             f"which reports none")
 
 
 def _resolved_settings(by_id: dict[str, Task], custom_decoders: dict[str, Any]) -> dict[str, dict | None]:
