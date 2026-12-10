@@ -16,7 +16,7 @@ environment active:
 ```bash
 export PYTHONPATH=$PWD:$PWD/shepherd/src
 nice -n 10 python benchmarks/compare/run.py --timeout 600   # every suite, full size
-nice -n 10 python benchmarks/compare/run.py --quick         # smoke run of every step, a few minutes
+nice -n 10 python benchmarks/compare/run.py --quick         # smoke run of every step, about 8 minutes
 ```
 
 A full run rewrites the sections between the `BEGIN suite` and `END suite` markers below. The
@@ -237,7 +237,7 @@ Each suite section says which call of each tool implements each step.
 | OS / Python | Linux, Python 3.12.3 in every environment |
 | Threads | 1 per tool |
 | Load average | stim suite 4.0 to 5.7, xtim suite 6.8 to 8.0, QuickQudits suite 3.0 to 6.1, sdim suite 2.6 to 4.1 (other jobs on the machine) |
-| Duration of the full runs | stim 57 min, xtim 45 min, QuickQudits 54 min, sdim self-check 6 min |
+| Duration of the full runs | stim 57 min, xtim 45 min, QuickQudits 54 min, sdim self-check 6 min; `--quick` for all four 7.5 min (every verdict agrees, no error or timeout) |
 
 ### Versions
 

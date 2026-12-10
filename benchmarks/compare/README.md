@@ -8,7 +8,7 @@ rules. The write-up is in [`../COMPARISON.md`](../COMPARISON.md).
 
 ```bash
 nice -n 10 python benchmarks/compare/run.py            # every suite, full size
-nice -n 10 python benchmarks/compare/run.py --quick    # a smoke run of every suite, a few minutes
+nice -n 10 python benchmarks/compare/run.py --quick    # a smoke run of every suite, about 8 minutes
 ```
 
 Run it from the repository root with the sdim environment active and the checkout on the path
