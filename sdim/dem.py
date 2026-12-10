@@ -2222,31 +2222,43 @@ def _postselect_indices(postselect, num_detectors: int) -> np.ndarray:
     return indices
 
 
+# Above this many masked entries in a call (rows times masked detectors), the rows are checked on several threads.
+_POSTSELECT_PARALLEL_READS = 1 << 21
+
+
 @_kernel(nogil=True)
-def _postselect_rows(det, obs, mask, keep) -> int:
+def _postselect_check(det, mask, lo, hi, keep):
     """
-    Keeps the rows of det whose detectors in `mask` are all 0, moved to the front of det and obs in order.
+    Sets keep[s] for the rows s = lo .. hi - 1 of det: True when every detector in `mask` is 0.
 
-    A row is checked detector by detector and dropped at the first
-    non-zero one, so a discarded row costs the masked detectors up to that
-    one. A kept row moves up only after an earlier row was dropped.
-    keep[s] says whether row s was kept.
-
-    Returns:
-        int: The number of kept rows, which now fill det[:kept] and obs[:kept].
+    A row is read detector by detector and stops at the first non-zero
+    one, so a discarded row costs the masked detectors up to that one.
     """
-    kept = 0
-    for s in range(det.shape[0]):
+    for s in range(lo, hi):
         ok = True
         for j in range(mask.shape[0]):
             if det[s, mask[j]] != 0:
                 ok = False
                 break
         keep[s] = ok
-        if ok:
+
+
+@_kernel(nogil=True)
+def _compact_rows(det, obs, keep) -> int:
+    """
+    Moves the rows s of det and obs with keep[s] to the front, in order, and returns how many there are.
+
+    A kept row moves only after an earlier row was dropped, so the rows
+    before the first dropped one are not touched.
+    """
+    kept = 0
+    for s in range(det.shape[0]):
+        if keep[s]:
             if kept != s:
-                det[kept, :] = det[s, :]
-                obs[kept, :] = obs[s, :]
+                for j in range(det.shape[1]):
+                    det[kept, j] = det[s, j]
+                for j in range(obs.shape[1]):
+                    obs[kept, j] = obs[s, j]
             kept += 1
     return kept
 
@@ -2256,10 +2268,13 @@ def _postselect(det, obs, mask) -> tuple:
     Drops the rows of det and obs in which a detector of `mask` is non-zero, in place.
 
     This is the one place that decides which shots are kept. det and obs
-    are fresh arrays of the caller's, which this function may overwrite.
-    When fewer than half of the rows are kept, the kept rows are copied
-    out, so the full arrays are freed; otherwise they are returned as the
-    first rows of the arrays.
+    are fresh C-contiguous arrays of the caller's, which this function may
+    overwrite. The check reads the masked detectors of each row and stops
+    at the first non-zero one; a large call checks its rows on several
+    threads (`_thread_count`). The kept rows then move to the front in one
+    pass. When fewer than half of the rows are kept, they are copied out,
+    so the full arrays are freed; otherwise they are returned as the first
+    rows of the arrays.
 
     Returns:
         tuple: (det, obs, keep), with keep the bool array of the rows kept,
@@ -2269,7 +2284,15 @@ def _postselect(det, obs, mask) -> tuple:
     if len(mask) == 0 or shots == 0:
         return det, obs, None
     keep = np.empty(shots, dtype=np.bool_)
-    kept = _postselect_rows(det, obs, mask, keep)
+    n_threads = _thread_count() if shots * len(mask) > _POSTSELECT_PARALLEL_READS else 1
+    n_tasks = min(shots, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
+    bounds = [shots * i // n_tasks for i in range(n_tasks + 1)]
+
+    def task(i):
+        _postselect_check(det, mask, bounds[i], bounds[i + 1], keep)
+
+    _run_tasks(task, n_tasks, n_threads)
+    kept = _compact_rows(det, obs, keep)
     if kept == shots:
         return det, obs, None
     if 2 * kept < shots:
