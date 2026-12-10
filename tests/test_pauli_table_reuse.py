@@ -12,7 +12,7 @@ import sdim.pauli_channel as pauli_channel
 from sdim.circuit import Circuit
 from sdim.circuit_io import read_circuit, write_circuit
 from sdim.dem import DetectorErrorModel
-from sdim.pauli_channel import canonical_pauli_probs
+from sdim.pauli_channel import _reuse_or_canonical, canonical_pauli_probs
 from sdim.program import Program
 
 
@@ -82,12 +82,20 @@ def test_documented_behaviour_of_a_table_changed_in_place(monkeypatch):
     # Same length: still trusted, returned unchecked.
     key = next(iter(stored))
     stored[key] = 2.0
-    assert canonical_pauli_probs(stored, 5, 2) is stored
+    circuit = Circuit(2, 5)
+    circuit.add_gate("N2", 0, 1, pauli_probs=stored)
+    assert circuit.operations[-1].params["pauli_probs"] is stored
     assert calls == []
-    # Different length: checked again, and refused.
-    del stored[(4, 4, 4, 4)]
-    with pytest.raises(ValueError):
+    # canonical_pauli_probs, which sdim.dem uses, still checks it and refuses it.
+    with pytest.raises(ValueError, match="sums to"):
         canonical_pauli_probs(stored, 5, 2)
+    with pytest.raises(ValueError, match="sums to"):
+        DetectorErrorModel.from_circuit(circuit)
+    # Different length: add_gate checks it again, and refuses it.
+    calls.clear()
+    del stored[(4, 4, 4, 4)]
+    with pytest.raises(ValueError, match="N2 pauli_probs sums to"):
+        circuit.add_gate("N2", 0, 1, pauli_probs=stored)
     assert len(calls) == 1
 
 
@@ -98,7 +106,7 @@ def test_registry_is_bounded_and_rechecks_evicted_tables(monkeypatch):
     assert len(pauli_channel._VALIDATED) <= pauli_channel._VALIDATED_SIZE
     assert id(first) not in pauli_channel._VALIDATED
     calls = _count_checks(monkeypatch)
-    assert canonical_pauli_probs(first, 3, 1) is first
+    assert _reuse_or_canonical(first, 3, 1, "pauli_probs") is first
     assert len(calls) == 1
 
 

@@ -402,14 +402,15 @@ def _excess_over_one(probabilities) -> float:
     return math.fsum(itertools.chain(probabilities, (-1.0,)))
 
 
-# The tables that canonical_pauli_probs returned most recently, keyed by id(), so that a table
-# passed back in (the params["pauli_probs"] of a gate, say) is returned without the check that is
-# linear in its entries.  Each value holds (table, d, num_qudits, len(table)).  The reference to the
+# The tables that canonical_pauli_probs returned most recently, keyed by id(), so that Circuit.add_gate
+# can take a table passed back in (the params["pauli_probs"] of a gate, say) without the check that
+# is linear in its entries.  Each value holds (table, d, num_qudits, len(table)).  The reference to the
 # table keeps it alive, so its id cannot be reused by another object while it is listed.  At most
 # _VALIDATED_SIZE tables are listed: the oldest is dropped first, and a dropped table is checked in
 # full the next time and listed again.  So the memory held is bounded whatever the number of
 # circuits, and a table stays alive at most until _VALIDATED_SIZE newer tables have been listed.
-# A table changed in place is trusted while its length is unchanged (see canonical_pauli_probs).
+# Circuit.add_gate reads it through _reuse_or_canonical.  A table changed in place is trusted there
+# while its length is unchanged.
 _VALIDATED_SIZE = 64
 _VALIDATED: dict = {}
 
@@ -423,6 +424,24 @@ def _remember(table: dict, d: int, num_qudits: int) -> None:
         except (KeyError, RuntimeError, StopIteration):
             # Another thread changed the registry at the same time.  The registry is a cache only.
             break
+
+
+def _reuse_or_canonical(pauli_probs, d: int, num_qudits: int, name: str) -> dict:
+    """
+    canonical_pauli_probs for Circuit.add_gate, which skips the check for a table that
+    canonical_pauli_probs returned recently (one of the last _VALIDATED_SIZE distinct tables) and
+    returns that table itself.  So passing a stored table back costs the same whatever its number
+    of entries.  A table changed in place after it was returned is still trusted, and returned
+    unchecked, as long as its number of entries is unchanged.  It is checked again once its length
+    differs or once newer tables have pushed it out.  A copy, or any dict that
+    canonical_pauli_probs did not return, is always checked.  canonical_pauli_probs itself, which
+    sdim.dem uses to check the tables of a circuit, always checks.
+    """
+    entry = _VALIDATED.get(id(pauli_probs))
+    if (entry is not None and entry[0] is pauli_probs and entry[1] == d and entry[2] == num_qudits
+            and entry[3] == len(pauli_probs)):
+        return pauli_probs
+    return canonical_pauli_probs(pauli_probs, d, num_qudits, name)
 
 
 def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs") -> dict:
@@ -446,13 +465,6 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
     mapping that is already in the returned form is returned as it is, without a copy, so the
     gates that are given one table share it.
 
-    A dict that this function returned recently (one of the last 64 distinct tables) is returned
-    at once, without the check, so passing a stored table back costs the same whatever its number
-    of entries.  Do not change a returned dict.  A dict changed in place after it was returned is
-    still trusted, and returned unchecked, as long as its number of entries is unchanged; it is
-    checked again once its length differs or once 64 newer tables have pushed it out.  A copy, or
-    any dict that this function did not return, is always checked.
-
     Args:
         pauli_probs (Mapping): Pauli keys (see `parse_pauli_key`) to probabilities.  A probability
             is a real number (int, float, a NumPy scalar, Fraction), not text and not a bool.
@@ -475,10 +487,6 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
             infinite, or if the probabilities sum to more than 1.
     """
     d = _check_dimension_and_arity(d, num_qudits)
-    entry = _VALIDATED.get(id(pauli_probs))
-    if (entry is not None and entry[0] is pauli_probs and entry[1] == d and entry[2] == num_qudits
-            and entry[3] == len(pauli_probs)):
-        return pauli_probs
     if _is_stored_form(pauli_probs, d, num_qudits):
         _remember(pauli_probs, d, num_qudits)
         return pauli_probs
