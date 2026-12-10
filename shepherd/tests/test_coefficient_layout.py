@@ -300,3 +300,65 @@ def test_multiply_at_large_q_and_size_in_seconds(q):
     nnz = code.H_Z_sparse.nnz
     assert len(built.operations) > 10 * nnz
     assert elapsed < 30
+
+
+def _builtin_noisy_models(q):
+    return [NoiseModel.circuit_level(q, 0.003), NoiseModel.circuit_level(q, 0.003, two_qudit="N2"),
+            NoiseModel.standard(q, p_1q=0.002, p_2q=0.004, p_meas=0.003, p_reset=0.003,
+                                p_idle=0.001, two_qudit_gates=("CNOT", "CNOT_INV"))]
+
+
+def _n1_after_mul(noisy) -> tuple[int, int]:
+    """(number of MUL gates, number of MUL gates followed at once by one N1 on the same qudit)."""
+    ops = noisy.operations
+    num_mul = sum(op.name == "MUL" for op in ops)
+    hits = 0
+    for i, op in enumerate(ops):
+        if op.name != "MUL":
+            continue
+        nxt = ops[i + 1] if i + 1 < len(ops) else None
+        after = ops[i + 2] if i + 2 < len(ops) else None
+        if (nxt is not None and nxt.name == "N1" and nxt.qudit_index == op.qudit_index
+                and (after is None or not (after.name == "N1"
+                                           and after.qudit_index == op.qudit_index))):
+            hits += 1
+    return num_mul, hits
+
+
+@pytest.mark.parametrize("q", (5, 7))
+def test_builtin_models_put_single_qudit_noise_after_mul(q):
+    for code in _codes(q):
+        clean = LogicalErrorRate(q, rounds=2, coefficient_layout="multiply").build(code)
+        for model in _builtin_noisy_models(q):
+            assert model.gate("MUL") is not None
+            noisy = model.apply(clean)
+            num_mul, hits = _n1_after_mul(noisy)
+            assert num_mul > 0 and hits == num_mul
+            channel = model.gate("MUL").channel
+            for i, op in enumerate(noisy.operations[:-1]):
+                if op.name == "MUL":
+                    n1 = noisy.operations[i + 1]
+                    assert n1.params["prob"] == channel.p
+            dem = DetectorErrorModel.from_circuit(noisy)
+            assert len(dem.mechanisms) > 0
+
+
+@pytest.mark.parametrize("q", LARGE)
+def test_builtin_mul_noise_is_flat_in_q(q):
+    """The same code shape at every large q: the noisy circuit has the same size, and builds fast."""
+    pattern = np.array([[1, 1, 0, 1], [0, 1, 1, 1]])
+    h1 = pattern * np.random.default_rng(3).integers(2, q - 1, size=pattern.shape)
+    code = hgp(h1, h1, q, distance=None)
+    start = time.perf_counter()
+    clean = LogicalErrorRate(q, rounds=3, coefficient_layout="multiply").build(code)
+    sizes = []
+    for model in _builtin_noisy_models(q):
+        noisy = model.apply(clean)
+        num_mul, hits = _n1_after_mul(noisy)
+        assert num_mul > 0 and hits == num_mul
+        sizes.append(len(noisy.operations))
+    elapsed = time.perf_counter() - start
+    small = LogicalErrorRate(7, rounds=3, coefficient_layout="multiply").build(
+        hgp(pattern * 3, pattern * 3, 7, distance=None))
+    assert sizes == [len(m.apply(small).operations) for m in _builtin_noisy_models(7)]
+    assert elapsed < 5
