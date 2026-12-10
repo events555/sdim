@@ -19,8 +19,10 @@ circuit-level noise of strength p (0.001 by default):
 
 For each L and d the script prints the size of the model, the time to build
 it (`sdim.magic.model`) and to pack it (`MagicSampler`), and the time per
-shot of `sample` (the best of a few calls of `--shots` shots after one call
-that compiles the kernel). Next to it, the time per shot of
+shot of `sample` (the best of a few calls after one call
+that compiles the kernel), in dtype "auto". A call draws about `--entries`
+values (2**24 by default), so the shots per call fall as the detectors grow,
+down to one block of 256, and are at most 2**17. Next to it, the time per shot of
 `sdim.dem.CompiledDemSampler` on the same circuit without its T gadgets
 (DEM), and of the magic sampler on that T-free circuit (magic T-free). The
 column "rot/shot" is the expected number of fired mechanisms per shot that
@@ -101,17 +103,18 @@ def surface_circuits(d, length, p):
 
 
 def per_shot(sampler, shots, repeats):
-    """The best time per shot of `repeats` calls of `shots` shots, in microseconds, and the samples of the last call."""
+    """The best time per shot of `repeats` calls of `shots` shots, in microseconds."""
     sampler.sample(256)
     best = math.inf
     for _ in range(repeats):
         start = time.perf_counter()
         det, obs = sampler.sample(shots)
         best = min(best, time.perf_counter() - start)
-    return 1e6 * best / shots, det, obs
+        del det, obs
+    return 1e6 * best / shots
 
 
-def point(code, d, length, p, shots, repeats):
+def point(code, d, length, p, entries, repeats):
     """Runs one point in this process and prints its numbers as JSON."""
     import numpy as np
 
@@ -120,8 +123,8 @@ def point(code, d, length, p, shots, repeats):
 
     build = rep_circuits if code == "rep" else surface_circuits
     warm, warm_free = build(d, 3, p)
-    magic.compile_sampler(warm, seed=0).sample(300)
-    DetectorErrorModel.from_circuit(warm_free).compile_sampler(seed=0).sample(300)
+    magic.compile_sampler(warm, seed=0, dtype="auto").sample(300)
+    DetectorErrorModel.from_circuit(warm_free).compile_sampler(seed=0, dtype="auto").sample(300)
 
     start = time.perf_counter()
     circuit, free = build(d, length, p)
@@ -130,8 +133,11 @@ def point(code, d, length, p, shots, repeats):
     model = magic.model(circuit)
     model_seconds = time.perf_counter() - start
     start = time.perf_counter()
-    sampler = magic.MagicSampler(model, seed=1)
+    sampler = magic.MagicSampler(model, seed=1, dtype="auto")
     pack_seconds = time.perf_counter() - start
+    # The output is dense, one entry per shot and detector: keep it near `entries` per call.
+    an = model.analysis
+    shots = min(1 << 17, max(256, entries // max(an.num_targets, 1) // 256 * 256))
 
     arrays = sampler._arrays
     n_real = arrays.axes[0]
@@ -145,17 +151,16 @@ def point(code, d, length, p, shots, repeats):
     coins = float(np.diff(kap_ptr).mean()) if len(kap_ptr) > 1 else 0.0
 
     before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    us, det, obs = per_shot(sampler, shots, repeats)
+    us = per_shot(sampler, shots, repeats)
     after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     dem = DetectorErrorModel.from_circuit(free)
-    dem_us, _, _ = per_shot(dem.compile_sampler(seed=1), shots, repeats)
-    free_us, _, _ = per_shot(magic.compile_sampler(free, seed=1), shots, repeats)
-    an = model.analysis
-    print(json.dumps(dict(
+    dem_us = per_shot(dem.compile_sampler(seed=1, dtype="auto"), shots, repeats)
+    free_us = per_shot(magic.compile_sampler(free, seed=1, dtype="auto"), shots, repeats)
+    print(json.dumps(dict(shots=shots,
         gates=len(circuit.operations), axes=an.num_axes, live=len(arrays.live_axis), detectors=an.num_detectors,
         mechanisms=model.num_mechanisms, columns=an.num_gauge_columns, rot_per_shot=rot_per_shot, coins=coins,
         build=build_seconds, model=model_seconds, pack=pack_seconds, us=us, dem_us=dem_us, free_us=free_us,
-        mib=(after - before) / 1024, nonzero=float((det != 0).mean()))))
+        mib=(after - before) / 1024)))
 
 
 def slope(xs, ys):
@@ -172,24 +177,25 @@ def main():
     parser.add_argument("--distances", type=int, nargs="+", default=None)
     parser.add_argument("--d", type=int, nargs="+", default=[3, 2147483629])
     parser.add_argument("--p", type=float, default=0.001)
-    parser.add_argument("--shots", type=int, default=4096)
-    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--entries", type=int, default=1 << 24,
+                        help="shots per call times detectors and observables, at least 256 shots")
+    parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--point", type=int, nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.point:
-        point(args.code, args.point[0], args.point[1], args.p, args.shots, args.repeats)
+        point(args.code, args.point[0], args.point[1], args.p, args.entries, args.repeats)
         return
     distances = args.distances or ([21, 41, 81, 161, 321] if args.code == "rep" else [5, 7, 11, 15, 21])
     env = dict(os.environ, NUMBA_NUM_THREADS="1")
     columns = ("model", "pack", "us", "dem_us", "free_us", "mib")
     for d in args.d:
-        print(f"{args.code} memory, d = {d}, p = {args.p}, {args.shots} shots per call, one thread")
-        print(f"{'L':>4} {'gates':>9} {'T':>6} {'live':>6} {'dets':>7} {'mechs':>8} {'columns':>8} {'rot/shot':>9} "
+        print(f"{args.code} memory, d = {d}, p = {args.p}, dtype auto, one thread")
+        print(f"{'L':>4} {'shots':>6} {'gates':>9} {'T':>6} {'live':>6} {'dets':>7} {'mechs':>8} {'columns':>8} {'rot/shot':>9} "
               f"{'coins':>6} {'model s':>9} {'pack s':>9} {'us/shot':>9} {'DEM us':>9} {'T-free':>9} {'MiB':>7}")
         rows = []
         for length in args.distances or distances:
             command = [sys.executable, __file__, "--code", args.code, "--point", str(d), str(length),
-                       "--p", str(args.p), "--shots", str(args.shots), "--repeats", str(args.repeats)]
+                       "--p", str(args.p), "--entries", str(args.entries), "--repeats", str(args.repeats)]
             out = subprocess.run(command, capture_output=True, text=True, env=env)
             if out.returncode:
                 print(f"{length:>4} failed: {out.stderr.strip().splitlines()[-1] if out.stderr.strip() else '?'}")
@@ -197,7 +203,7 @@ def main():
             r = json.loads(out.stdout.strip().splitlines()[-1])
             r["L"] = length
             rows.append(r)
-            print(f"{length:>4} {r['gates']:>9} {r['axes']:>6} {r['live']:>6} {r['detectors']:>7} "
+            print(f"{length:>4} {r['shots']:>6} {r['gates']:>9} {r['axes']:>6} {r['live']:>6} {r['detectors']:>7} "
                   f"{r['mechanisms']:>8} {r['columns']:>8} {r['rot_per_shot']:>9.3f} {r['coins']:>6.2f} "
                   f"{r['model']:>9.3f} {r['pack']:>9.4f} {r['us']:>9.3f} {r['dem_us']:>9.3f} {r['free_us']:>9.3f} "
                   f"{r['mib']:>7.1f}")
