@@ -421,3 +421,27 @@ def test_fits_on_fault_count_rows_agree_with_direct_rows(tmp_path):
         # The two 95% intervals overlap, and each holds the other's estimate within its width.
         assert a["p_lo"] < b["p_hi"] and b["p_lo"] < a["p_hi"], (a, b)
         assert abs(a[key] - b[key]) < max(a["p_hi"] - a["p_lo"], b["p_hi"] - b["p_lo"]), (a, b)
+
+
+@pytest.mark.parametrize("decoder, post", [("union_find", ()), ("none", (0, 3)), ("genie", (1,))])
+def test_fault_count_strata_are_drawn_in_chunks_of_the_same_stream(decoder, post, monkeypatch):
+    """Chunks of 256 shots give the counts of one call per stratum, for each decoding path."""
+    q, shots = 3, 1000
+    dem = DetectorErrorModel.from_circuit(repetition_circuit(d=q, p=0.05))
+    worker.init_worker({"t": WorkerTask("t", q, dem, decoder, post)}, {})
+    compiled = worker._get_compiled("t")
+    strata = [(1, shots), (3, shots), (5, 300)]
+    out = {}
+    for values in (1, 1 << 40):
+        monkeypatch.setattr(worker, "FAULT_COUNT_CHUNK_VALUES", values)
+        assert (worker.fault_count_chunk_shots(compiled.sampler) == 256) == (values == 1)
+        compiled.sampler = dem.compile_sampler(7, dtype=compiled.sampler.dtype)
+        _, totals, per_k = run_fault_count_batch("t", strata)
+        out[values] = per_k, totals.errors, totals.discards
+    assert out[1] == out[1 << 40]
+    reference = dem.compile_sampler(7)
+    for (k, n), (k2, n2, errors, discards) in zip(strata, out[1][0]):
+        _, obs, dropped = reference.sample_with_fault_count(k, n, postselect=np.array(post, dtype=np.int64))
+        assert (k2, n2, discards) == (k, n, dropped)
+        if decoder == "none":
+            assert errors == int((obs != 0).any(axis=1).sum())
