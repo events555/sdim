@@ -3798,7 +3798,8 @@ class ExactCorrector:
     then O(|img_g| + |kappa_g| |img_g|) per rotated live axis, then, only when a coin row is not
     zero, an elimination on the coin rows of the shot, split into components of rows that share
     a target: O(R_a C_a rho_a) summed over the components, for R_a coin rows on C_a targets of
-    rank rho_a. `read_lines` costs the coefficients of the fired lines and a sort. Nothing
+    rank rho_a, then O(nnz) for the syndrome, after one compiled pass over each dense row to find
+    its non-zero entries. `read_lines` costs the coefficients of the fired lines and a sort. Nothing
     depends on d: every number is a residue below d < 2**31, products of two residues are
     reduced at once, an inverse is extended Euclid, and there is no table indexed by a residue.
     At d = 3 the law is mod 3 with lam = 2. The phases mod 9 enter only the noiseless values.
