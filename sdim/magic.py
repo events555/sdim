@@ -3,8 +3,9 @@ Analysis of qudit Clifford+T circuits: the extended detector error model for odd
 
 `analyze` takes a circuit with `T` and `T_INV` gates next to the Clifford gates, measurements,
 resets, detectors and observables of sdim, and builds the sparse model of
-`sdim/tableau/MAGIC.md`. The note has the theory, the proofs and the numerical checks. This
-module is its implementation, and it uses the note's names.
+`sdim/tableau/MAGIC.md`. `model` does the same for a noisy circuit and adds the fault table and
+the mechanisms of its noise gates. The note has the theory, the proofs and the numerical
+checks. This module is its implementation, and it uses the note's names.
 
 ## The accepted class
 
@@ -66,6 +67,42 @@ updates only the maps of its qudits.
 After the sweep the gauge columns are restricted to a column basis (section 5.5 of the note),
 and the determinism test runs on the compressed rows.
 
+## The model of a noisy circuit
+
+`model(circuit)` returns a `MagicModel`: the analysis, the fault table and the mechanisms. The
+same sweep reads, for an X and a Z fault right after every noise gate, the shift f of the
+detectors and observables and the shift tau of the axes of the later T gates. The noise gates
+are read by the parser of `sdim.dem`, so every channel of `N1` and `N2` is supported, and a
+circuit without T gates gives the mechanisms of `DetectorErrorModel.from_circuit`.
+
+```python
+from sdim.magic import model
+
+circuit = Circuit(2, 3)
+circuit.add_gate("H", [0, 1])
+circuit.add_gate("T", 0)
+circuit.add_gate("N1", 0, prob=0.01)                    # X and Z faults between the two T gates
+circuit.add_gate("T_INV", 0)
+circuit.add_gate("CNOT", 1, 0)
+circuit.add_gate("T", 0)
+circuit.add_gate("M_X", 1)
+circuit.add_gate("T_INV", 0)
+circuit.add_gate("M_X", 0)
+circuit.add_gate("DETECTOR", expr="rec[0]")
+circuit.add_gate("DETECTOR", expr="rec[1]")
+
+m = model(circuit)
+x, z = m.rows(0)                                        # the two generators of the one mechanism
+print(m.f(x), m.tau(x))                                 # {} {1: 1, 2: 1, 3: 1}: X rotates three axes
+print(m.f(z), m.tau(z))                                 # {0: 2, 1: 1} {}: Z is a plain shift
+print(m.law([(0, (1, 0))]))                             # CosetLaw(offset={}, basis=[{0: 1, 1: 2}])
+```
+
+The law of a set of fired faults depends on the sums F of their f and T of their tau only
+(section 4 of the note), and `MagicAnalysis.law(F, T)` returns it as an offset and a basis of
+the coin space over F_d (section 6). The quadratic Pauli term of the note is a function of T,
+so it is computed there and not stored per fault.
+
 ## Cost
 
 Write G for the gates, N for the T gates, n for the detectors and observables, and P for the
@@ -77,6 +114,8 @@ on a qudit of the gate.
   elimination costs the fill it meets, at most (distinct columns) x (rank) x (column length).
 - Determinism test: (D2) costs the sum over the pairs (axis g, detector j) with `img[g, j] != 0`
   of the length of `kappa_g`, and (D1) the sum of its square, each times a log for a sort.
+- Fault table: the sweep also costs the pairs (detector or axis, unit fault) that meet, and
+  the table is linear in its entries, in time and in memory.
 - Nothing depends on d. Every stored number is a residue below d < 2**31, a product of two
   residues is reduced at once, and inverses come from `pow(a, -1, d)` or one modular power.
   There is no table indexed by a residue and no array with two circuit-sized dimensions.
@@ -977,7 +1016,8 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
     The circuit can hold the Clifford gates of sdim, `T`, `T_INV`, `M`, `M_X`, `RESET`,
     `DETECTOR`, `LOGICAL_OBSERVABLE` and noise gates, at an odd prime dimension. A measured
     qudit can be used again with or without a `RESET`. Noise gates are ignored: the result
-    describes the noiseless circuit and the objects that every fault law is built from.
+    describes the noiseless circuit and the objects that every fault law is built from. `model`
+    reads the noise gates as well.
 
     The analysis makes one backward sweep with per-qudit maps, finds the axes of the T gates,
     checks that they commute pairwise, builds img, kappa, zeta, b and c, restricts the gauge rows
