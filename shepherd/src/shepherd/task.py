@@ -116,6 +116,10 @@ class Task:
         refuse to combine rows of one id whose settings differ in a setting that changes
         predictions (`edges`, for one). A change to what a decoder predicts at its default
         settings bumps its `version` instead, which is in the id.
+
+        Raises:
+            ValueError: If `sampling` is not "direct" or "fault_count", or as `dem()` when the
+                task's model cannot be built.
         """
         if sampling not in ("direct", "fault_count"):
             raise ValueError(f"sampling must be 'direct' or 'fault_count', not {sampling!r}")

@@ -49,8 +49,9 @@ def test_fault_count_mode_agrees_with_direct_sampling(post):
     probe = surface_task()
     postselection = tuple(range(0, probe.dem().num_detectors, 5)) if post else ()
     t = surface_task(postselection=postselection)
-    direct = collect(tasks=[t], num_workers=0, max_shots=300_000)[0]
-    fc = collect(tasks=[t], num_workers=0, max_shots=300_000, sampling="fault_count")[0]
+    shots = 150_000 if post else 60_000      # post-selection keeps about a third of the shots
+    direct = collect(tasks=[t], num_workers=0, max_shots=shots)[0]
+    fc = collect(tasks=[t], num_workers=0, max_shots=shots, sampling="fault_count")[0]
     assert direct.sampling == "direct" and fc.sampling == "fault_count"
     e = fc.fault_count.estimate()
     rate = direct.logical_error_rate
@@ -135,6 +136,23 @@ def test_window_follows_the_tolerance():
     assert FaultCountSampling(kmin=2, kmax=5).window(dem) == (2, 5)
     with pytest.raises(ValueError, match="allocation"):
         FaultCountSampling(allocation="uniform")
+    for bad in ({"kmin": True}, {"kmax": False}):
+        with pytest.raises(ValueError, match="non-negative integer"):
+            FaultCountSampling(**bad)
+
+
+def test_window_refusals():
+    dem = Task(repetition_circuit(p=0.05), "none").dem()
+    n = sum(1 for m in dem.mechanisms if 0 < m.probability < 1 and any(map(len, m.generators)))
+    chosen = FaultCountSampling().window(dem)[1]
+    with pytest.raises(ValueError, match=f"kmin = {chosen + 1} is above kmax = {chosen}, the smallest"):
+        FaultCountSampling(kmin=chosen + 1).window(dem)
+    for kw in ({"kmin": n + 1}, {"kmin": n + 1, "kmax": n + 5}):
+        with pytest.raises(ValueError, match=f"above the {n} mechanisms that count in K"):
+            FaultCountSampling(**kw).plan(dem)
+    # A window that only ends above n is kept: its strata above n have P(K = k) = 0.
+    plan = FaultCountSampling(kmin=n - 1, kmax=n + 2).plan(dem)
+    assert plan.probabilities[0] > 0 and not plan.probabilities[2:].any()
 
 
 def test_neyman_allocation_moves_shots_to_the_strata_that_matter():
@@ -445,3 +463,12 @@ def test_fault_count_strata_are_drawn_in_chunks_of_the_same_stream(decoder, post
         assert (k2, n2, discards) == (k, n, dropped)
         if decoder == "none":
             assert errors == int((obs != 0).any(axis=1).sum())
+
+
+def test_progress_counts_exhausted_fault_count_tasks_as_done(capsys):
+    from shepherd.collect import _print_progress
+    plan = FaultCountStats.empty(0, [1.0], 0.0, 0.0, True)
+    plan.shots[0] = 1
+    totals = {"a": TaskStats("a", "none", shots=1, fault_count=plan), "b": TaskStats("b", "none", shots=5)}
+    _print_progress(totals, 100, None, {"a"})
+    assert "1/2 tasks done" in capsys.readouterr().err
