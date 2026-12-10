@@ -31,16 +31,21 @@ import numpy as np
 import pytest
 
 pytest.importorskip("sdim.dem")
-from sdim import Circuit, Program  # noqa: E402
-from sdim.circuit_io import read_circuit, write_circuit  # noqa: E402
-from sdim.dem import DetectorErrorModel  # noqa: E402
+from shepherd.codes.css import surface_code
+from shepherd.decoders.union_find import QuditUnionFindDecoder
+from shepherd.experiment import Experiment
+from shepherd.noise_model import (
+    Channel,
+    GateNoise,
+    IdleNoise,
+    NoiseModel,
+    NoiseModelError,
+)
+from shepherd.studies import STUDIES
 
-from shepherd.codes.css import surface_code  # noqa: E402
-from shepherd.decoders.union_find import QuditUnionFindDecoder  # noqa: E402
-from shepherd.experiment import Experiment  # noqa: E402
-from shepherd.noise_model import (Channel, GateNoise, IdleNoise, NoiseModel,  # noqa: E402
-                                  NoiseModelError)
-from shepherd.studies import STUDIES  # noqa: E402
+from sdim import Circuit, Program
+from sdim.circuit_io import read_circuit, write_circuit
+from sdim.dem import DetectorErrorModel
 
 LARGE_Q = [65537, 1000003, 2147483629]
 
@@ -134,8 +139,7 @@ def test_equal_tables_reach_add_gate_as_one_dict():
     wide = Circuit(40, q)
     wide.add_gate("H", list(range(40)))
     ids = {id(op.params["pauli_probs"]) for op in model.apply(wide).operations if op.name == "N1"}
-    assert ids == set(next(iter(v)) for k, v in tables.items() if k == tuple(
-        model._stored_table(model.gates["H"].channel, False).items()))
+    assert ids == tables[tuple(model._stored_table(model.gates["H"].channel, False).items())]
 
 
 @pytest.mark.parametrize("entry, match", [
@@ -220,7 +224,7 @@ def test_biased_class_weights_follow_the_definition(q, bias):
         # its Pauli count depends only on whether the class has an X letter.
         rates = {}
         for key, w in weights.items():
-            letters = bin(_class_mask(key)).count("1")
+            letters = _class_mask(key).bit_count()
             rates.setdefault(bool(_class_mask(key) & x_letters), set()).add(
                 float(Fraction(w) / Fraction(q - 1) ** letters))
         for values in rates.values():

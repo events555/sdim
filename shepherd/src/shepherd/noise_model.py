@@ -462,7 +462,7 @@ def _biased_class_weights(d: int, p: float, bias: float, num_qudits: int) -> dic
             "independent mechanisms. Use a smaller p.")
     weights = {}
     for mask in range(1, 1 << width):
-        letters = bin(mask).count("1")
+        letters = mask.bit_count()
         weight = dep * Fraction((d - 1) ** letters, paulis - 1)
         if not mask & 0b0101:                            # no X letter: a Z class
             weight += z_part * Fraction((d - 1) ** letters, z_paulis - 1)
