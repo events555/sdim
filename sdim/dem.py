@@ -2309,16 +2309,18 @@ def _sparse_from_counts(counts, detector_index, value) -> SparseDetectors:
 
 
 def _sparse_rows(sparse: SparseDetectors, lo: int, hi: int) -> SparseDetectors:
-    """The rows of shots lo .. hi - 1 of `sparse`, as copies with offsets that start at 0."""
+    """The rows of shots lo .. hi - 1 of `sparse`, with offsets that start at 0 and views of its other arrays."""
     a, b = int(sparse.offsets[lo]), int(sparse.offsets[hi])
-    return SparseDetectors(sparse.offsets[lo:hi + 1] - a, sparse.detector_index[a:b].copy(),
-                           sparse.value[a:b].copy())
+    return SparseDetectors(sparse.offsets[lo:hi + 1] - a, sparse.detector_index[a:b], sparse.value[a:b])
 
 
 def _join_sparse(parts: list, dtype) -> SparseDetectors:
-    """The rows of several batches of shots, one batch after the other."""
-    if len(parts) == 1:
-        return parts[0]
+    """
+    The rows of several batches of shots, one batch after the other, in new arrays.
+
+    The parts may be views of the samplers' buffers, which hold room to
+    spare. This is the one copy of the rows, and the result owns its data.
+    """
     if not parts:
         return _no_sparse(0, dtype)
     n_entries = np.cumsum([0] + [len(p.detector_index) for p in parts])
@@ -2603,9 +2605,9 @@ class _ScratchRows:
     A row is (acc, marks, touched, spare, dirty): acc holds num_detectors
     entries in the narrowest dtype that holds d - 1 (1 to 4 bytes), marks
     is a uint64 bitmap of one bit per detector, touched and spare are
-    int64 arrays of num_detectors + 1 entries, of which a shot uses only
-    as many as it touches, and dirty is one int64. So a row is 16 bytes
-    and 1 bit per detector plus acc.
+    int32 arrays of num_detectors + 1 entries (detector indices are below
+    2**31), of which a shot uses only as many as it touches, and dirty is
+    one int64. So a row is 8 bytes and 1 bit per detector plus acc.
     A task takes a row for the time it runs and gives it back, so there are
     never more rows than threads that drew at once.
     """
@@ -2628,7 +2630,7 @@ class _ScratchRows:
         # touched has one entry more than there are detectors: an addition writes its detector
         # one past the end of the list before the list grows, also when every detector is listed.
         return (np.zeros(n, dtype=self._acc_dtype), np.zeros((n + 63) // 64, dtype=np.uint64),
-                np.zeros(n + 1, dtype=np.int64), np.zeros(n + 1, dtype=np.int64), np.zeros(1, dtype=np.int64))
+                np.zeros(n + 1, dtype=np.int32), np.zeros(n + 1, dtype=np.int32), np.zeros(1, dtype=np.int64))
 
     def give(self, row: tuple) -> None:
         with self._lock:
@@ -2638,7 +2640,7 @@ class _ScratchRows:
     def nbytes(self) -> int:
         """Bytes held by the scratch rows made so far."""
         n = self._num_detectors
-        return self.count * ((16 + self._acc_dtype.itemsize) * n + 8 * ((n + 63) // 64) + 24)
+        return self.count * ((8 + self._acc_dtype.itemsize) * n + 8 * ((n + 63) // 64) + 16)
 
 
 def _chunk_arguments(shots, chunk_size) -> tuple:
@@ -2919,15 +2921,26 @@ class CompiledDemSampler:
         returns, however the shots are split between calls of any kind.
         The observables are few and stay dense.
 
-        A shot costs its fired mechanisms and their entries, plus a radix
-        sort of the t detectors they touched (about t + 256 steps per byte
-        of the largest detector index), and never reads or writes all the
-        detectors of the model. The detectors of a shot add up in a scratch
+        A shot costs its fired mechanisms and their entries, plus a sort
+        of the t detectors they touched: a radix sort of about t + 256
+        steps per byte of the largest detector index, or, when that is
+        dearer, a walk over a bitmap of one bit per detector, which reads
+        one word per 64 detectors. The shot never reads or writes all the
+        detector values of the model. The detectors of a shot add up in a scratch
         row of the drawing thread, made once per thread that draws and
-        kept by the sampler: 16 bytes and 1 bit per detector, plus one
-        entry of the narrowest dtype that holds d - 1. A call also clears
-        one bit per detector once. The output is one number per shot and
-        two per non-zero detector.
+        kept by the sampler: 8 bytes and 1 bit per detector, plus one
+        entry of the narrowest dtype that holds d - 1. The kernel leaves
+        the row cleared after every shot. Only a call that follows an
+        interrupted one (possible only without the JIT) clears the whole
+        row first. The output is one number per shot and two per non-zero
+        detector, and the rows are copied once from the kernels' buffers.
+
+        Dense output with dtype uint8 (`compile_sampler(dtype="auto")` up
+        to d = 256) is faster when speed alone matters: both forms draw
+        the same random numbers, and the dense kernel writes a narrow row
+        that stays in the cache. Use the sparse form for its memory, which
+        follows the non-zero count, and for decoders that take sparse
+        syndromes.
         Taking rows that a dense call left in the sampler's last block
         reads those dense rows (at most 255 of them, once).
 
@@ -3013,15 +3026,15 @@ class CompiledDemSampler:
                 rest = rest.advanced(done)
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
             if whole:
-                block, sparse, fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block,
-                                                           obs[done:done + whole], nd, dtype, scratch, return_fired)
-                parts.append(sparse)
+                block, rows, fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block,
+                                                         obs[done:done + whole], nd, dtype, scratch, return_fired)
+                parts.extend(rows)
                 fired_parts.append(fired)
                 done += whole
             if done < shots:
                 rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
-                block, sparse, fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block, rest_obs, nd,
-                                                           dtype, scratch, return_fired)
+                block, (sparse,), fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block, rest_obs,
+                                                              nd, dtype, scratch, return_fired)
                 parts.append(_sparse_rows(sparse, 0, shots - done))
                 obs[done:] = rest_obs[:shots - done]
                 if return_fired:
@@ -3705,12 +3718,14 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
     joined in block order, so the result does not depend on the number of
     threads. A task's buffers start at the non-zero count per shot of the
     previous call (`scratch.nonzero_rate`) times its shots, with 10% to
-    spare, so they rarely grow, and the join is the one copy of the rows.
+    spare, so they rarely grow, and the caller's `_join_sparse` is the one
+    copy of the rows.
 
     Returns:
-        tuple[int, SparseDetectors, FiredMechanisms | None]: The block after
-            the last one used, the sparse rows, and the fired lists (None
-            without `record`).
+        tuple[int, list[SparseDetectors], FiredMechanisms | None]: The block
+            after the last one used, the sparse rows of each task in block
+            order, as views of the kernels' buffers that `_join_sparse`
+            copies once, and the fired lists (None without `record`).
     """
     cost, args = arrays
     info_mech, always_mech, num_coefficients = fired_arrays
@@ -3725,13 +3740,14 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
 
     rate = scratch.nonzero_rate
 
+    kernel = _sample_chunks_sparse_fired if record else _sample_chunks_sparse
+
     def task(i):
         row = scratch.take()
         rows = min(shots, bounds[i + 1] * _SAMPLE_CHUNK) - bounds[i] * _SAMPLE_CHUNK
         try:
-            out = _sample_chunks_sparse(bounds[i], bounds[i + 1], obs, _SAMPLE_CHUNK, states, *args, info_mech,
-                                        always_mech, num_detectors, record, *row, value_like,
-                                        int(1.1 * rate * rows))
+            out = kernel(bounds[i], bounds[i + 1], obs, _SAMPLE_CHUNK, states, *args, info_mech, always_mech,
+                         num_detectors, *row, value_like, int(1.1 * rate * rows))
         finally:
             scratch.give(row)
         if record:
@@ -3739,13 +3755,15 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
         parts[i] = out
 
     _run_tasks(task, n_tasks, n_threads)
-    # The kernels return views of their buffers, so the detector columns are always joined into new arrays.
-    parts = [tuple(np.concatenate(column) for column in zip(*parts))] if n_tasks > 1 else [
-        (parts[0][0], parts[0][1].copy(), parts[0][2].copy()) + parts[0][3:]]
-    nz_counts, detector_index, value, counts, mechanism_index, coefficients = parts[0]
-    scratch.nonzero_rate = len(value) / shots
-    fired = _fired_from_counts(counts, mechanism_index, coefficients, num_coefficients) if record else None
-    return first + n_chunks, _sparse_from_counts(nz_counts, detector_index, value), fired
+    rows = [_sparse_from_counts(*part[:3]) for part in parts]
+    scratch.nonzero_rate = sum(len(part.value) for part in rows) / shots
+    fired = None
+    if record:
+        fired_parts = [part[3:] for part in parts]
+        if n_tasks > 1:
+            fired_parts = [tuple(np.concatenate(column) for column in zip(*fired_parts))]
+        fired = _fired_from_counts(*fired_parts[0], num_coefficients)
+    return first + n_chunks, rows, fired
 
 
 # ---------------------------------------------------------------------------
@@ -6883,15 +6901,21 @@ def _sample_chunks_fired(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax,
 
 
 @_kernel(nogil=True)
-def _sort_touched(touched, n, spare, digit_count, passes):
+def _sort_touched(touched, n, spare, digit_count, passes, marks):
     """
     Sorts touched[:n], distinct detector indices below 256**passes, in place.
 
+    marks is the bitmap of the same detectors (bit t of word t >> 6 set
+    for each listed t, and no other bit), with one word per 64 detectors.
     A short list (up to 32 entries) is sorted by insertion. A longer one
-    by a least-significant-digit radix sort on bytes: each of the `passes`
-    passes counts the n keys into 256 buckets and moves them to `spare`
-    and back, so the sort costs about passes * (2 n + 256) steps, linear
-    in n. spare has room for n entries, and digit_count for 257.
+    takes the cheaper of two ways. A least-significant-digit radix sort on
+    bytes counts the n keys into 256 buckets in each of the `passes`
+    passes and moves them to `spare` and back, about passes * (2 n + 256)
+    steps. Walking the words of `marks` in order and reading the set bits
+    of each (with the de Bruijn table `_LOW_BIT`) costs one step per word
+    and one per detector, len(marks) + n steps. So the sort costs about
+    min(passes * (2 n + 256), len(marks) + n), linear in n. spare has room
+    for n entries, and digit_count for 257. The marks are not changed.
     """
     if n <= 32:
         for i in range(1, n):
@@ -6901,6 +6925,18 @@ def _sort_touched(touched, n, spare, digit_count, passes):
                 touched[j + 1] = touched[j]
                 j -= 1
             touched[j + 1] = x
+        return
+    n_words = marks.shape[0]
+    if passes * (2 * n + 256) > n_words:
+        one = np.uint64(1)
+        k = 0
+        for w in range(n_words):
+            m = marks[w]
+            while m != 0:
+                low = m & (~m + one)
+                m ^= low
+                touched[k] = w * 64 + _LOW_BIT[np.int64((low * np.uint64(0x07EDD5E59A4E28C2)) >> np.uint64(58))]
+                k += 1
         return
     src = touched
     dst = spare
@@ -6920,268 +6956,286 @@ def _sort_touched(touched, n, spare, digit_count, passes):
         touched[:n] = spare[:n]
 
 
-@_kernel(nogil=True)
-def _sample_chunks_sparse(c_lo, c_hi, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep, info, info_p,
-                          always_off, pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef,
-                          info_mech, always_mech, nd, record, acc, marks, touched, spare, dirty, value_like,
-                          capacity):
+def _sparse_kernel(record: bool):
     """
-    `_sample_chunks` that writes each shot's non-zero detectors as a sparse row instead of a dense one.
+    Builds the sparse sampling kernel, with the fired lists recorded when `record` is True.
 
-    The code is `_sample_chunks_fired` line for line, with the dense
-    detector row replaced by a scratch row, so all three kernels read the
-    same random numbers in the same order and give the same shots. A
-    change to one of the three must be made in the other two. With
-    `record` False the fired lists are not kept (they come back empty);
-    with it True they are recorded as in `_sample_chunks_fired`.
-
-    The detectors of a shot add up in acc, a scratch row of nd entries in
-    the narrowest dtype that holds d - 1, which belongs to the calling
-    thread and is reused from call to call. Bit t of the bitmap `marks`
-    (one bit per detector) says whether detector t was touched in the
-    current shot. Every addition appends t to `touched` and moves the end
-    of the list on only when the mark was not set, so the first addition
-    of a detector lists it once, without a branch. At the end of a shot
-    the touched detectors are sorted (`_sort_touched`, a radix sort that
-    costs about t + 256 steps per byte of nd - 1 for t touched), those
-    that are not 0 are appended to the output buffers, and their acc
-    entries and marks are set back to 0 through the same list. So a shot
-    costs its firings, plus the sort, and never reads or writes all nd
-    detectors, and acc and marks are all 0 between shots. dirty[0] is 1
-    while a call runs: a call that finds it set (the previous one stopped
-    in the middle, which only a kernel run without the JIT can do) clears
-    acc and marks first. The narrow acc and the bitmap keep the scratch
-    row about as small as a dense uint8 row, so it stays in the cache. The observables
-    are few and are written into the dense rows of obs, which has one row
-    per shot, as `_sample_chunks` writes them.
-
-    The output buffers start with room for `capacity` non-zero detectors
-    and double when they are full, so their memory follows the number of
-    non-zero detectors. The values have the dtype of `value_like`. The
-    detector arrays come back as the used part of the buffers, without a
-    copy.
-
-    Returns:
-        tuple: (counts, detector_index, value, fired_counts, mechanism_index,
-            coefficients): the number of non-zero detectors of each row from
-            block c_lo on, their indices (int64, increasing in a row) and
-            values, then the fired lists of the same rows as
-            `_sample_chunks_fired` returns them (empty without `record`).
+    The flag is a constant of the returned kernel, so numba removes the
+    recording from the variant without it. Each variant has its own name,
+    which keeps numba's cache files of the two apart.
     """
-    shots = obs.shape[0]
-    n_bins = bin_pmax.shape[0]
-    n_always = always_off.shape[0]
-    d_u = np.uint64(d)
-    low32 = np.uint64(0xFFFFFFFF)
-    nxt = np.empty(n_bins, dtype=np.int64)
-    n_words = (n_bins + 63) // 64
-    active = np.zeros(chunk * n_words, dtype=np.uint64)
-    one = np.uint64(1)
-    row0 = c_lo * chunk
-    n_rows = max(min(shots, c_hi * chunk) - row0, 0)
-    counts = np.zeros(n_rows, dtype=np.int64)
-    digit_count = np.zeros(257, dtype=np.int64)
-    passes = 1
-    while passes < 8 and (nd - 1) >> (8 * passes) > 0:
-        passes += 1
-    nz_counts = np.zeros(n_rows, dtype=np.int64)
-    di = np.empty(max(capacity, 1024), dtype=np.int64)
-    dv = np.empty(max(capacity, 1024), dtype=value_like.dtype)
-    nz = 0
-    if dirty[0] != 0:
-        acc[:] = 0
-        marks[:] = 0
-    dirty[0] = 1
-    fm = np.empty(1024, dtype=np.int64)
-    fc = np.empty(1024, dtype=np.int64)
-    nf = 0
-    nc = 0
-    mi = np.int64(0)
-    for c in range(c_lo, c_hi):
-        s0 = states[c, 0]
-        s1 = states[c, 1]
-        s2 = states[c, 2]
-        s3 = states[c, 3]
-        lo = c * chunk
-        n_shots = min(chunk, shots - lo)
-        for b in range(n_bins):
-            total = (bin_ptr[b + 1] - bin_ptr[b]) * n_shots
-            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-            skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
-            # For tiny pi the skip can exceed int64; anything past the end just means "done".
-            nxt[b] = np.int64(skip) if skip < total else total
-            if nxt[b] < total:
-                i = (nxt[b] // (bin_ptr[b + 1] - bin_ptr[b])) * n_words + (b >> 6)
-                active[i] |= one << np.uint64(b & 63)
-        for s in range(n_shots):
-            shot = lo + s
-            row = s * n_words
-            word = -1         # the bins of this shot still to visit: the bits of `bits`, then words word + 1 ..
-            bits = np.uint64(0)
-            ia = 0            # next always-on mechanism
-            in_bin = False    # inside bin b: first mechanism, size, coins in the block, end of this shot's coins,
-            b = 0             # largest probability, next candidate
-            first = 0
-            n_b = 0
-            total = 0
-            end = 0
-            pmax = 0.0
-            pos = 0
-            pending = False   # a candidate was handled and the skip past it is not drawn yet
-            nf0 = nf
-            nt = 0
-            while True:
-                # The block of the next mechanism that fires, or -1 when the shot is done.
-                off = -1
-                if ia < n_always:
-                    off = always_off[ia]
-                    mi = always_mech[ia]
-                    ia += 1
-                else:
-                    while True:
-                        if pending:
-                            pending = False
-                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                            skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
-                            if skip >= total - 1 - pos:
-                                pos = total
-                            else:
-                                pos += 1 + np.int64(skip)
-                        if in_bin and pos < end:
-                            k = first + pos - (end - n_b)
-                            pending = True
-                            pm = info_p[k, 1]
-                            if pm < pmax:
-                                r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                                if not _open_unit(r) * pmax < pm:
-                                    continue
-                            off = info[k, 0]
-                            mi = info_mech[k]
-                            break
-                        if in_bin:
-                            in_bin = False
-                            nxt[b] = pos
-                            if pos < total:
-                                # pos >= end: the next candidate is in a later shot of the block.
-                                i = (pos // n_b) * n_words + (b >> 6)
-                                active[i] |= one << np.uint64(b & 63)
-                        while bits == 0 and word + 1 < n_words:
-                            word += 1
-                            bits = active[row + word]
-                            active[row + word] = 0
-                        if bits == 0:
-                            break
-                        low = bits & (~bits + one)
-                        bits ^= low
-                        b = word * 64 + _LOW_BIT[np.int64((low * np.uint64(0x07EDD5E59A4E28C2)) >> np.uint64(58))]
-                        in_bin = True
-                        first = bin_ptr[b]
-                        n_b = bin_ptr[b + 1] - first
-                        total = n_b * n_shots
-                        end = (s + 1) * n_b
-                        pmax = bin_pmax[b]
-                        pos = nxt[b]
-                    if off < 0:
-                        break
-                if record:
-                    if nf == fm.shape[0]:
-                        grown = np.empty(2 * nf, dtype=np.int64)
-                        grown[:nf] = fm
-                        fm = grown
-                    fm[nf] = mi
-                    nf += 1
-                # Fire the mechanism at `off`.
-                n_gen = np.int64(pack[off])
-                kk = off + 1
-                coef = -1     # the next coefficient of the row of a table mechanism, -1 for a subgroup mechanism
-                if n_gen < 0:
-                    tb = -n_gen - 1
-                    alt = np.int64(0)
-                    n_rows = tab_info[tb, 1]
-                    if n_rows > 1:
-                        while True:
-                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                            prod = (r >> np.uint64(32)) * np.uint64(n_rows)
-                            if (prod & low32) >= np.uint64(tab_info[tb, 4]):
-                                break
-                        alt = np.int64(prod >> np.uint64(32))
-                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                        if r >= tab_keep[tab_info[tb, 0] + alt]:
-                            alt = tab_alias[tab_info[tb, 0] + alt]
-                    n_gen = tab_info[tb, 3]
-                    coef = tab_info[tb, 2] + alt * n_gen
-                if record:
-                    if nc + n_gen + 1 > fc.shape[0]:
-                        grown = np.empty(2 * (nc + n_gen + 1), dtype=np.int64)
-                        grown[:nc] = fc[:nc]
-                        fc = grown
-                    if coef >= 0:
-                        fc[nc] = alt
-                        nc += 1
-                for _ in range(n_gen):
-                    n_ent = np.int64(pack[kk])
-                    kk += 1
-                    if coef < 0:
-                        while True:
-                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                            prod = (r >> np.uint64(32)) * d_u
-                            if (prod & low32) >= thresh:
-                                break
-                        a = prod >> np.uint64(32)
-                        if record:
-                            fc[nc] = np.int64(a)
-                            nc += 1
+
+    def kernel(c_lo, c_hi, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off, pack, d,
+               thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, info_mech, always_mech, nd, acc, marks,
+               touched, spare, dirty, value_like, capacity):
+        """
+        `_sample_chunks` that writes each shot's non-zero detectors as a sparse row instead of a dense one.
+
+        The code is `_sample_chunks_fired` line for line, with the dense
+        detector row replaced by a scratch row, so all three kernels read the
+        same random numbers in the same order and give the same shots. A
+        change to one of the three must be made in the other two. The kernel
+        comes in two variants, built by `_sparse_kernel` from this one source:
+        `_sample_chunks_sparse` keeps no fired lists (they come back empty),
+        and `_sample_chunks_sparse_fired` records them as `_sample_chunks_fired`
+        does. `record` is a constant of each variant, so the first pays
+        nothing for the recording.
+
+        The detectors of a shot add up in acc, a scratch row of nd entries in
+        the narrowest dtype that holds d - 1, which belongs to the calling
+        thread and is reused from call to call. Bit t of the bitmap `marks`
+        (one bit per detector) says whether detector t was touched in the
+        current shot. Every addition appends t to `touched` and moves the end
+        of the list on only when the mark was not set, so the first addition
+        of a detector lists it once, without a branch. At the end of a shot
+        the touched detectors are sorted (`_sort_touched`, which costs the
+        smaller of t + 256 steps per byte of nd - 1 and nd / 64 + t, for t
+        touched), those
+        that are not 0 are appended to the output buffers, and their acc
+        entries and marks are set back to 0 through the same list. So a shot
+        costs its firings, plus the sort, and never reads or writes all nd
+        detectors, and acc and marks are all 0 between shots. dirty[0] is 1
+        while a call runs: a call that finds it set (the previous one stopped
+        in the middle, which only a kernel run without the JIT can do) clears
+        acc and marks first. The narrow acc and the bitmap keep the scratch
+        row about as small as a dense uint8 row, so it stays in the cache. The observables
+        are few and are written into the dense rows of obs, which has one row
+        per shot, as `_sample_chunks` writes them.
+
+        The output buffers start with room for `capacity` non-zero detectors
+        and double when they are full, so their memory follows the number of
+        non-zero detectors. The values have the dtype of `value_like`. The
+        detector arrays come back as the used part of the buffers, without a
+        copy.
+
+        Returns:
+            tuple: (counts, detector_index, value, fired_counts, mechanism_index,
+                coefficients): the number of non-zero detectors of each row from
+                block c_lo on, their indices (int64, increasing in a row) and
+                values, then the fired lists of the same rows as
+                `_sample_chunks_fired` returns them (empty without `record`).
+        """
+        shots = obs.shape[0]
+        n_bins = bin_pmax.shape[0]
+        n_always = always_off.shape[0]
+        d_u = np.uint64(d)
+        low32 = np.uint64(0xFFFFFFFF)
+        nxt = np.empty(n_bins, dtype=np.int64)
+        n_words = (n_bins + 63) // 64
+        active = np.zeros(chunk * n_words, dtype=np.uint64)
+        one = np.uint64(1)
+        row0 = c_lo * chunk
+        n_rows = max(min(shots, c_hi * chunk) - row0, 0)
+        counts = np.zeros(n_rows, dtype=np.int64)
+        digit_count = np.zeros(257, dtype=np.int64)
+        passes = 1
+        while passes < 8 and (nd - 1) >> (8 * passes) > 0:
+            passes += 1
+        nz_counts = np.zeros(n_rows, dtype=np.int64)
+        di = np.empty(max(capacity, 1024), dtype=np.int64)
+        dv = np.empty(max(capacity, 1024), dtype=value_like.dtype)
+        nz = 0
+        if dirty[0] != 0:
+            acc[:] = 0
+            marks[:] = 0
+        dirty[0] = 1
+        fm = np.empty(1024, dtype=np.int64)
+        fc = np.empty(1024, dtype=np.int64)
+        nf = 0
+        nc = 0
+        mi = np.int64(0)
+        for c in range(c_lo, c_hi):
+            s0 = states[c, 0]
+            s1 = states[c, 1]
+            s2 = states[c, 2]
+            s3 = states[c, 3]
+            lo = c * chunk
+            n_shots = min(chunk, shots - lo)
+            for b in range(n_bins):
+                total = (bin_ptr[b + 1] - bin_ptr[b]) * n_shots
+                r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+                # For tiny pi the skip can exceed int64; anything past the end just means "done".
+                nxt[b] = np.int64(skip) if skip < total else total
+                if nxt[b] < total:
+                    i = (nxt[b] // (bin_ptr[b + 1] - bin_ptr[b])) * n_words + (b >> 6)
+                    active[i] |= one << np.uint64(b & 63)
+            for s in range(n_shots):
+                shot = lo + s
+                row = s * n_words
+                word = -1         # the bins of this shot still to visit: the bits of `bits`, then words word + 1 ..
+                bits = np.uint64(0)
+                ia = 0            # next always-on mechanism
+                in_bin = False    # inside bin b: first mechanism, size, coins in the block, end of this shot's coins,
+                b = 0             # largest probability, next candidate
+                first = 0
+                n_b = 0
+                total = 0
+                end = 0
+                pmax = 0.0
+                pos = 0
+                pending = False   # a candidate was handled and the skip past it is not drawn yet
+                nf0 = nf
+                nt = 0
+                while True:
+                    # The block of the next mechanism that fires, or -1 when the shot is done.
+                    off = -1
+                    if ia < n_always:
+                        off = always_off[ia]
+                        mi = always_mech[ia]
+                        ia += 1
                     else:
-                        a = tab_coef[coef]
-                        coef += 1
-                    if a == 0:
-                        kk += 2 * n_ent
-                        continue
-                    for _ in range(n_ent):
-                        t = np.int64(pack[kk])
-                        if nprime != 0:
-                            prod = a * np.uint64(pack[kk + 1])
-                            q = ((prod & low32) * nprime) & low32
-                            x = (prod + q * d_u) >> np.uint64(32)
-                            inc = np.int64(x - d_u if x >= d_u else x)
+                        while True:
+                            if pending:
+                                pending = False
+                                r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                                skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+                                if skip >= total - 1 - pos:
+                                    pos = total
+                                else:
+                                    pos += 1 + np.int64(skip)
+                            if in_bin and pos < end:
+                                k = first + pos - (end - n_b)
+                                pending = True
+                                pm = info_p[k, 1]
+                                if pm < pmax:
+                                    r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                                    if not _open_unit(r) * pmax < pm:
+                                        continue
+                                off = info[k, 0]
+                                mi = info_mech[k]
+                                break
+                            if in_bin:
+                                in_bin = False
+                                nxt[b] = pos
+                                if pos < total:
+                                    # pos >= end: the next candidate is in a later shot of the block.
+                                    i = (pos // n_b) * n_words + (b >> 6)
+                                    active[i] |= one << np.uint64(b & 63)
+                            while bits == 0 and word + 1 < n_words:
+                                word += 1
+                                bits = active[row + word]
+                                active[row + word] = 0
+                            if bits == 0:
+                                break
+                            low = bits & (~bits + one)
+                            bits ^= low
+                            b = word * 64 + _LOW_BIT[np.int64((low * np.uint64(0x07EDD5E59A4E28C2)) >> np.uint64(58))]
+                            in_bin = True
+                            first = bin_ptr[b]
+                            n_b = bin_ptr[b + 1] - first
+                            total = n_b * n_shots
+                            end = (s + 1) * n_b
+                            pmax = bin_pmax[b]
+                            pos = nxt[b]
+                        if off < 0:
+                            break
+                    if record:
+                        if nf == fm.shape[0]:
+                            grown = np.empty(2 * nf, dtype=np.int64)
+                            grown[:nf] = fm
+                            fm = grown
+                        fm[nf] = mi
+                        nf += 1
+                    # Fire the mechanism at `off`.
+                    n_gen = np.int64(pack[off])
+                    kk = off + 1
+                    coef = -1     # the next coefficient of the row of a table mechanism, -1 for a subgroup mechanism
+                    if n_gen < 0:
+                        tb = -n_gen - 1
+                        alt = np.int64(0)
+                        n_rows = tab_info[tb, 1]
+                        if n_rows > 1:
+                            while True:
+                                r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                                prod = (r >> np.uint64(32)) * np.uint64(n_rows)
+                                if (prod & low32) >= np.uint64(tab_info[tb, 4]):
+                                    break
+                            alt = np.int64(prod >> np.uint64(32))
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            if r >= tab_keep[tab_info[tb, 0] + alt]:
+                                alt = tab_alias[tab_info[tb, 0] + alt]
+                        n_gen = tab_info[tb, 3]
+                        coef = tab_info[tb, 2] + alt * n_gen
+                    if record:
+                        if nc + n_gen + 1 > fc.shape[0]:
+                            grown = np.empty(2 * (nc + n_gen + 1), dtype=np.int64)
+                            grown[:nc] = fc[:nc]
+                            fc = grown
+                        if coef >= 0:
+                            fc[nc] = alt
+                            nc += 1
+                    for _ in range(n_gen):
+                        n_ent = np.int64(pack[kk])
+                        kk += 1
+                        if coef < 0:
+                            while True:
+                                r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                                prod = (r >> np.uint64(32)) * d_u
+                                if (prod & low32) >= thresh:
+                                    break
+                            a = prod >> np.uint64(32)
+                            if record:
+                                fc[nc] = np.int64(a)
+                                nc += 1
                         else:
-                            inc = (np.int64(a) * np.int64(pack[kk + 1])) % d
-                        if t < nd:
-                            w = t >> 6
-                            m = marks[w]
-                            touched[nt] = t
-                            nt += 1 - np.int64((m >> np.uint64(t & 63)) & one)
-                            marks[w] = m | (one << np.uint64(t & 63))
-                            y = np.int64(acc[t]) + inc
-                            acc[t] = y - d if y >= d else y
-                        else:
-                            y = np.int64(obs[shot, t - nd]) + inc
-                            obs[shot, t - nd] = y - d if y >= d else y
-                        kk += 2
-            counts[shot - row0] = nf - nf0
-            # The non-zero detectors of the shot, in increasing order.
-            _sort_touched(touched, nt, spare, digit_count, passes)
-            if nz + nt > di.shape[0]:
-                size = 2 * (nz + nt)
-                grown = np.empty(size, dtype=np.int64)
-                grown[:nz] = di[:nz]
-                di = grown
-                grown_v = np.empty(size, dtype=value_like.dtype)
-                grown_v[:nz] = dv[:nz]
-                dv = grown_v
-            nz0 = nz
-            for i in range(nt):
-                t = touched[i]
-                marks[t >> 6] = 0
-                v = acc[t]
-                if v != 0:
-                    acc[t] = 0
-                    di[nz] = t
-                    dv[nz] = v
-                    nz += 1
-            nz_counts[shot - row0] = nz - nz0
-    dirty[0] = 0
-    return nz_counts, di[:nz], dv[:nz], counts, fm[:nf].copy(), fc[:nc].copy()
+                            a = tab_coef[coef]
+                            coef += 1
+                        if a == 0:
+                            kk += 2 * n_ent
+                            continue
+                        for _ in range(n_ent):
+                            t = np.int64(pack[kk])
+                            if nprime != 0:
+                                prod = a * np.uint64(pack[kk + 1])
+                                q = ((prod & low32) * nprime) & low32
+                                x = (prod + q * d_u) >> np.uint64(32)
+                                inc = np.int64(x - d_u if x >= d_u else x)
+                            else:
+                                inc = (np.int64(a) * np.int64(pack[kk + 1])) % d
+                            if t < nd:
+                                w = t >> 6
+                                m = marks[w]
+                                touched[nt] = t
+                                nt += 1 - np.int64((m >> np.uint64(t & 63)) & one)
+                                marks[w] = m | (one << np.uint64(t & 63))
+                                y = np.int64(acc[t]) + inc
+                                acc[t] = y - d if y >= d else y
+                            else:
+                                y = np.int64(obs[shot, t - nd]) + inc
+                                obs[shot, t - nd] = y - d if y >= d else y
+                            kk += 2
+                counts[shot - row0] = nf - nf0
+                # The non-zero detectors of the shot, in increasing order.
+                _sort_touched(touched, nt, spare, digit_count, passes, marks)
+                if nz + nt > di.shape[0]:
+                    size = 2 * (nz + nt)
+                    grown = np.empty(size, dtype=np.int64)
+                    grown[:nz] = di[:nz]
+                    di = grown
+                    grown_v = np.empty(size, dtype=value_like.dtype)
+                    grown_v[:nz] = dv[:nz]
+                    dv = grown_v
+                nz0 = nz
+                for i in range(nt):
+                    t = touched[i]
+                    marks[t >> 6] = 0
+                    v = acc[t]
+                    if v != 0:
+                        acc[t] = 0
+                        di[nz] = t
+                        dv[nz] = v
+                        nz += 1
+                nz_counts[shot - row0] = nz - nz0
+        dirty[0] = 0
+        return nz_counts, di[:nz], dv[:nz], counts, fm[:nf].copy(), fc[:nc].copy()
+
+    kernel.__name__ = kernel.__qualname__ = "_sample_chunks_sparse_fired" if record else "_sample_chunks_sparse"
+    return _kernel(nogil=True)(kernel)
+
+
+_sample_chunks_sparse = _sparse_kernel(False)
+_sample_chunks_sparse_fired = _sparse_kernel(True)
 
 
 @_kernel(nogil=True)

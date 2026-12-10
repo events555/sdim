@@ -227,3 +227,51 @@ def test_output_memory_follows_the_nonzero_count():
     assert sparse.value.dtype == np.uint32
     assert sparse.offsets.nbytes + sparse.detector_index.nbytes + sparse.value.nbytes == 8 * 10_001 + 12 * nnz
     assert sparse.value.base is None and sparse.detector_index.base is None
+
+
+def sort_case(nd, n, seed):
+    """touched, spare, digit_count, passes and marks for n distinct random detectors below nd."""
+    rng = np.random.default_rng(seed)
+    keys = rng.choice(nd, size=n, replace=False).astype(np.int32)
+    marks = np.zeros((nd + 63) // 64, dtype=np.uint64)
+    for t in keys.tolist():
+        marks[t >> 6] |= np.uint64(1) << np.uint64(t & 63)
+    passes = 1
+    while passes < 8 and (nd - 1) >> (8 * passes) > 0:
+        passes += 1
+    touched = np.zeros(nd + 1, dtype=np.int32)
+    touched[:n] = keys
+    return keys, touched, np.zeros(nd + 1, dtype=np.int32), np.zeros(257, dtype=np.int64), passes, marks
+
+
+@pytest.mark.parametrize("nd, n, branch", [
+    (70_000, 20, "insertion"), (70_000, 33, "radix"), (70_000, 40, "radix"), (2_000_000, 5000, "radix"),
+    (300, 40, "bitmap"), (70_000, 4000, "bitmap"), (70_000, 70_000, "bitmap"), (200, 200, "bitmap"),
+])
+def test_each_sort_branch_matches_np_sort(nd, n, branch):
+    for seed in range(3):
+        keys, touched, spare, digit_count, passes, marks = sort_case(nd, n, seed)
+        radix_steps = passes * (2 * n + 256)
+        taken = "insertion" if n <= 32 else ("bitmap" if radix_steps > len(marks) else "radix")
+        assert taken == branch
+        before = marks.copy()
+        dem_module._sort_touched(touched, n, spare, digit_count, passes, marks)
+        assert np.array_equal(touched[:n], np.sort(keys))
+        assert np.array_equal(marks, before)
+
+
+@pytest.mark.parametrize("p", [0.002, 0.3])
+def test_many_detectors_take_the_radix_and_bitmap_sorts_through_the_sampler(p):
+    # 70,000 detectors need three radix passes. At p = 0.002 a shot touches about 50 of them, which
+    # the radix sort handles; at p = 0.3 it touches thousands and the bitmap walk is cheaper.
+    rng = np.random.default_rng(1)
+    nd = 70_000
+    mechs = [ErrorMechanism(p, [{int(t): int(rng.integers(1, 3)) for t in rng.choice(nd + 1, 3, replace=False)}])
+             for _ in range(nd // 3)]
+    dem = DetectorErrorModel(3, nd, 1, mechs)
+    rows, obs = dem.compile_sampler(seed=8, dtype="auto").sample(300)
+    sparse, sparse_obs = dem.compile_sampler(seed=8, dtype="auto").sample_sparse(300)
+    check_sparse(sparse, rows, 3, rows.dtype)
+    assert np.array_equal(sparse_obs, obs)
+    touched = np.diff(sparse.offsets).mean()
+    assert (touched > 2000) == (p > 0.1) and touched > 20
