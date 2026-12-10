@@ -564,7 +564,8 @@ def test_d2_channels_outside_the_subgroup_split_are_refused():
     into the subgroup mechanisms {I, X}, {I, Z} and {I, X, Y, Z}: Y would need more than X.
     """
     circuit = _bell_readout(2, "N1", {"X*": 0.001, "X*Z*": 0.002, "Z*": 0.01})
-    with pytest.raises(ValueError, match=r"N1@2:q0 pauli_probs: .* subgroup on X\* would get the negative rate"):
+    with pytest.raises(ValueError, match=r"N1@2:q0 pauli_probs: .* It gives X\* the probability 1\.00e-03, but its "
+                                         r"other parts, as independent mechanisms, already put 2\.01e-03 there"):
         DetectorErrorModel.from_circuit(circuit)
     # The same channel as a listed table compiles to an exact table mechanism.
     listed = _bell_readout(2, "N1", {"X": 0.001, "XZ": 0.002, "Z": 0.01})
@@ -714,28 +715,64 @@ def test_z_biased_depolarizing_splits_at_every_bias(d):
 def test_negative_rates_raise_and_name_the_gate(d):
     """
     A Z-biased single-qudit channel with no Y-like part (X*Z* = 0) needs a negative rate on X*Z*
-    at every d; an N2 channel with only Z*,I and I,Z* and a strong Z*,Z* needs one too.
+    at every d, and an N2 channel with only Z*,I and I,Z* and a strong X*,X* needs one too. The
+    refusal names the gate and the class, and gives the weight that the other parts of the
+    channel, as independent mechanisms, already put on that class.
     """
     c = Circuit(4, d)
     c.add_gate("RESET", [0, 1, 2, 3])
     c.add_gate("N1", 1, pauli_probs={"X*": 1e-3, "Z*": 1e-2})
     c.add_gate("M", [0, 1, 2, 3])
     c.add_gate("DETECTOR", expr="rec[-3]")
-    with pytest.raises(ValueError, match=r"N1@4:q1 pauli_probs: .* subgroup on X\*Z\* would get the negative "
-                                         r"rate pi = -.* below what independent mechanisms on its smaller "
-                                         r"subgroups already imply, roughly p\(X\*\) p\(Z\*\)\. At small d, "
-                                         r"list every Pauli"):
+    with pytest.raises(ValueError, match=r"N1@4:q1 pauli_probs: this channel of class keys has no exact split .* "
+                                         r"It gives X\*Z\* the probability 0, but its other parts, as independent "
+                                         r"mechanisms, already put (\S+) there \(about p\(X\*\) p\(Z\*\)\), "
+                                         r"and an independent X\*Z\* part can only add to that\. Give X\*Z\* at "
+                                         r"least about .* list every Pauli in a pauli_probs table"):
         DetectorErrorModel.from_circuit(c)
     c = Circuit(4, d)
     c.add_gate("RESET", [0, 1, 2, 3])
     c.add_gate("N2", 3, 0, pauli_probs={"Z*,I": 1e-3, "I,Z*": 1e-3, "X*,X*": 1e-2})
     c.add_gate("M", [0, 1, 2, 3])
     c.add_gate("DETECTOR", expr="rec[-1]")
-    with pytest.raises(ValueError, match=r"N2@4:q3,q0 pauli_probs: .* negative rate") as caught:
+    with pytest.raises(ValueError, match=r"N2@4:q3,q0 pauli_probs: .* no exact split .* already put"):
         DetectorErrorModel.from_circuit(c)
-    # The refusal says why and points to the listed form.
-    assert "larger subgroups of the channel already put on it" in str(caught.value)
-    assert "list every Pauli of the channel instead" in str(caught.value)
+
+
+def _implied_in_refusal(table, d, num_qudits):
+    """(class, weight given, weight the other parts put there) read from the refusal of the table."""
+    with pytest.raises(ValueError) as caught:
+        DetectorErrorModel.from_circuit(_bell_readout(d, "N1" if num_qudits == 1 else "N2", table))
+    match = re.search(r"It gives (\S+) the probability (\S+), but its other parts, as independent mechanisms, "
+                      r"already put (\S+) there", str(caught.value))
+    assert match, str(caught.value)
+    return match.group(1), float(match.group(2)), float(match.group(3))
+
+
+@pytest.mark.parametrize("table,d,num_qudits,expected", [
+    ({"X*": 1e-3, "Z*": 1e-2}, 5, 1, ("X*Z*", 0.0, 1.01e-05)),
+    ({"X*": 1e-3, "Z*": 1e-2}, 2147483629, 1, ("X*Z*", 0.0, 1.01e-05)),
+    ({"Z*,I": 1e-2, "I,Z*": 1e-2}, 5, 2, ("Z*,Z*", 0.0, 1.03e-04)),
+    ({"X*Z*": 1e-3}, 2147483629, 1, ("X*", 0.0, 4.66e-13)),
+    ({"Z*,I": 1e-3, "I,Z*": 1e-3, "X*,X*": 1e-2}, 5, 2, ("X*,I", 0.0, 2.5e-03)),
+])
+def test_refusal_gives_the_weight_the_other_parts_imply(table, d, num_qudits, expected):
+    assert _implied_in_refusal(table, d, num_qudits) == expected
+
+
+@pytest.mark.parametrize("d", [3, 5, 1000003])
+def test_the_implied_weight_is_the_one_that_makes_the_channel_split(d):
+    """
+    The product of X* and Z* subgroups has an X*Z* weight of about p(X*) p(Z*). Without it, the
+    refusal reports nearly that weight, and the channel with it splits into the two subgroups.
+    """
+    rates = {1: Fraction(3, 1000), 2: Fraction(7, 1000)}
+    exact = _channel_from_rates(rates, d, 2)
+    without = {key: p for key, p in exact.items() if key != "X*Z*"}
+    _, given, implied = _implied_in_refusal(without, d, 1)
+    assert given == 0.0 and implied == pytest.approx(exact["X*Z*"], rel=6e-3)
+    dem = DetectorErrorModel.from_circuit(_bell_readout(d, "N1", exact), merge=False)
+    assert _split_of(dem, 2).keys() == {1, 2}
 
 
 @pytest.mark.parametrize("d,p", [(2, 0.5), (3, 0.9), (3, 1.0), (1000003, 1.0)])
@@ -845,7 +882,8 @@ def test_near_full_mixing_tables_from_the_review():
     circuit = _bell_readout(3, "N1", {"X*": 0.662222156, "Z*": 0.0022222226666666666, "X*Z*": 0.004444444})
     _, rates = _decimal_split(_stored(circuit), 3, 2)
     assert -3e-12 < float(rates[3]) < -1e-12
-    with pytest.raises(ValueError, match=r"N1@2:q0 pauli_probs: .* subgroup on X\*Z\* would get the negative rate"):
+    with pytest.raises(ValueError, match=r"N1@2:q0 pauli_probs: .* It gives X\*Z\* the probability 4\.44e-03, "
+                                         r"but its other parts"):
         DetectorErrorModel.from_circuit(circuit)
 
 
@@ -876,7 +914,7 @@ def test_rates_near_one_against_the_exact_split(d, width):
         lowest = min(float(rate) for rate in exact.values())
         if lowest < -2 * CLASS_SPLIT_TOLERANCE * scale:
             # The rounded weights moved the channel off the product form: it must be refused.
-            with pytest.raises(ValueError, match="negative rate"):
+            with pytest.raises(ValueError, match="no exact split"):
                 DetectorErrorModel.from_circuit(circuit)
             continue
         if lowest < -CLASS_SPLIT_TOLERANCE * scale / 2:
