@@ -103,6 +103,24 @@ The law of a set of fired faults depends on the sums F of their f and T of their
 the coin space over F_d (section 6). The quadratic Pauli term of the note is a function of T,
 so it is computed there and not stored per fault.
 
+## Sampling
+
+`compile_sampler(circuit, seed=...)` returns a `MagicSampler`, which draws the detectors and
+observables of a noisy circuit exactly (equation (6.4) of the note), as shifts from their
+noiseless values:
+
+```python
+from sdim.magic import compile_sampler
+
+sampler = compile_sampler(circuit, seed=5)
+detectors, observables = sampler.sample(10_000)
+```
+
+The faults of a shot come from the walk of `sdim.dem.CompiledDemSampler`, with its seeding and
+threads. A shot adds the rows f and tau of its faults, and for each axis with a non-zero total
+T_g it draws the coins of the gauge columns of kappa_g and adds the rotation term. On a circuit
+whose faults rotate no axis the rows are those of `CompiledDemSampler` for the same seed.
+
 ## Cost
 
 Write G for the gates, N for the T gates, n for the detectors and observables, and P for the
@@ -116,6 +134,9 @@ on a qudit of the gate.
   of the length of `kappa_g`, and (D1) the sum of its square, each times a log for a sort.
 - Fault table: the sweep also costs the pairs (detector or axis, unit fault) that meet, and
   the table is linear in its entries, in time and in memory.
+- Sampler: compiling is linear in the rows and entries of the fault table and the entries of
+  img and kappa. A shot costs the walk of `sdim.dem` and the entries of its fired generators,
+  plus, for each rotated axis, the entries of its rows kappa and img.
 - Nothing depends on d. Every stored number is a residue below d < 2**31, a product of two
   residues is reduced at once, and inverses come from `pow(a, -1, d)` or one modular power.
   There is no table indexed by a residue and no array with two circuit-sized dimensions.
