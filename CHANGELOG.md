@@ -194,6 +194,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - shepherd: add `shepherd.gf_q_sparse` (sparse matrices over F_q, pivot columns, kernel bases, a commutation test) and `gf_q.matmul`, an exact matrix product for every q below 2**31
 - shepherd: add `CSSCode.H_X_sparse`, `CSSCode.H_Z_sparse` and `CSSCode.logical_z_matrix`, which gives L_Z without the cost of L_X. `CSSCode` also accepts its check matrices in sparse form
 
+- Add `Program.sample_detectors(shots)`, which returns the frame simulator's detector and observable values as two arrays of shape (shots, n), the layout of `DetectorErrorModel.sample`, and `Program.sample_measurements(shots)`, which returns the M, M_X and RESET outcomes as one array of shape (shots, records) in circuit order. `shots` counts the noisy shots, without the noiseless reference shot. Both return the values of `simulate(shots=shots + 1)` under the same seeds of `random` and `np.random`, without building a `MeasurementResult` per outcome. They take `dtype=` (int64 by default, `'auto'` for the narrowest of uint8, uint16 and uint32 that holds d - 1, and any integer dtype that holds d - 1) and `chunk_size=`, the most shots simulated at a time
+- Add `Program.iter_detectors` and `Program.iter_measurements`, which yield the same values one chunk of shots at a time, so their memory follows `chunk_size` and not the number of shots. The chunks put together equal the one-call output for any `chunk_size`
+- Evaluate detector and observable expressions that are linear in their records in a compiled loop in these methods, with one pass over each expression's terms per shot and no Python call per detector. Other expressions are evaluated as in `simulate`
+
 ### Changed
 - shepherd: the `union_find` decoder decodes a batch in a numba kernel over flat arrays (`CompiledUnionFind.decode_shots`). Predictions are unchanged, ties included. The Python decoder stays as the reference (`decode_correction`, and `decode_shots_reference` for a batch), and a test holds the kernel to it on 100,000 syndromes each for a repetition, a surface and a LaCross code at q = 2, 3 and 5, and on hand-built models at q = 257, 65537, 1000003 and 2147483629. On a q = 3, L = 7 surface code with circuit-level noise at p = 0.003 the kernel decodes about 43,000 shots/s against about 740 for the reference. The decoder version is now 3, so cached compiled decoders are built again
 - shepherd: the greedy descent of `min_weight_solution` tries only the multiples of a kernel row that zero an entry of the solution, not every a in 1..q-1. It returns the same vector, and its cost no longer grows with q
@@ -207,10 +211,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - shepherd: fix int64 overflow in `gf_q.quotient_basis` and `CSSCode.logical_matrices` for q near 2**31, where a sum of products of residues wrapped and could give wrong logical operators or a spurious failure
 
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
-
-## [Unreleased]
-
-### Added
-- Add `Program.sample_detectors(shots)`, which returns the frame simulator's detector and observable values as two arrays of shape (shots, n), the layout of `DetectorErrorModel.sample`, and `Program.sample_measurements(shots)`, which returns the M, M_X and RESET outcomes as one array of shape (shots, records) in circuit order. `shots` counts the noisy shots, without the noiseless reference shot. Both return the values of `simulate(shots=shots + 1)` under the same seeds of `random` and `np.random`, without building a `MeasurementResult` per outcome. They take `dtype=` (int64 by default, `'auto'` for the narrowest of uint8, uint16 and uint32 that holds d - 1, and any integer dtype that holds d - 1) and `chunk_size=`, the most shots simulated at a time
-- Add `Program.iter_detectors` and `Program.iter_measurements`, which yield the same values one chunk of shots at a time, so their memory follows `chunk_size` and not the number of shots. The chunks put together equal the one-call output for any `chunk_size`
-- Evaluate detector and observable expressions that are linear in their records in a compiled loop in these methods, with one pass over each expression's terms per shot and no Python call per detector. Other expressions are evaluated as in `simulate`
