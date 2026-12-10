@@ -170,7 +170,7 @@ from sdim._jit import _kernel
 
 from shepherd import gf_q
 from shepherd.decoder import CompiledDecoder, Decoder
-from shepherd.decoders.edges import check_edges, edge_model
+from shepherd.decoders.edges import check_edges, edge_model, has_tables
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -1204,7 +1204,13 @@ class CompiledUnionFind(CompiledDecoder):
     """
     Edge e touches detectors edge_dets[e] with coefficients edge_coefs[e] (both tuples), and shifts
     the observables by edge_obs[e] (row of a (num_edges, num_observables) array), per unit power.
+
+    `approximate_tables` is True when the DEM had a table mechanism, whose edges are first-order
+    lines (see decoders/edges.py).
     """
+
+    # A decoder pickled before the attribute existed was built from a model without tables.
+    approximate_tables = False
 
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_dets: list[tuple[int, ...]], edge_coefs: list[tuple[int, ...]],
@@ -1528,6 +1534,10 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             "auto" (default): "generators", for every model at every q (see "Why generators
                 by default" below). "lines" is used only when it is set explicitly.
             The compiled decoder holds the resolved choice in its `edges` attribute.
+            Table mechanisms (general Pauli channels) become first-order lines under every
+            choice, at most one per row of the table (see decoders/edges.py). The compiled
+            decoder then has `approximate_tables = True`, and the results rows of the task have
+            `"approximate_tables": true` in their settings.
         max_cluster_cells: The largest cluster matrix, in cells, that `decode_shots` eliminates
             in dense form: (detectors of the cluster) * (grown edges + 1). A cell takes 4
             bytes, and the default of 2**14 cells is 64 KiB. A larger cluster is eliminated in
@@ -1610,8 +1620,14 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
         self.edges = edges
 
     def resolved_params(self, dem: DetectorErrorModel) -> dict:
-        """The settings with `edges` resolved for this model ("auto" becomes what it picks)."""
-        return {**self.params, "edges": self.resolved_edges()}
+        """
+        The settings with `edges` resolved for this model ("auto" becomes what it picks), and
+        `"approximate_tables": True` when the model has a table mechanism.
+        """
+        settings = {**self.params, "edges": self.resolved_edges()}
+        if has_tables(dem):
+            settings["approximate_tables"] = True
+        return settings
 
     def resolved_edges(self) -> str:
         """"generators" for "auto", else the setting itself. No model is needed: "auto" picks
@@ -1652,4 +1668,5 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             num_ambiguous=ambiguous, num_invisible=invisible,
             max_cluster_cells=self.params["max_cluster_cells"])
         compiled.edges = resolved              # "lines" or "generators": what the edges were built from
+        compiled.approximate_tables = has_tables(dem)
         return compiled
