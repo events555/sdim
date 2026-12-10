@@ -6619,8 +6619,8 @@ def _sort_touched(touched, n, spare, digit_count, passes, marks):
 
 
 @njit(inline="always")
-def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
-            kap_col, kap_val, uval, ustamp, s0, s1, s2, s3):
+def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val,
+            kap_ptr, kap_col, kap_val, uval, ustamp, s0, s1, s2, s3):
     """
     Adds the rotation term of a magic model's shot (equation (6.4) of `sdim/tableau/MAGIC.md`) to row `shot`.
 
@@ -6631,8 +6631,8 @@ def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, ax_scale, ax_p
     of the axis is then eta_g (T_g / 2 + b_g + kappa_g . u), eta_g = lam sigma_g T_g, and the term
     is that coefficient times img_g. ax_scale holds lam sigma_g as a residue. Every product of two
     residues is below 2**62 and is reduced before the next one. Returns the random state.
-    `_sample_chunks_magic` and the test hook `sdim.magic._forced_shot` both call it; the second
-    stamps every column with the shot first, so it draws nothing and reads the coins it is given.
+    `_sample_chunks_magic` and the test hook `_forced_shot` both call it; the second stamps every
+    column with the shot first, so it draws nothing and reads the coins it is given.
     """
     d_u = np.uint64(d)
     low32 = np.uint64(0xFFFFFFFF)
@@ -6673,6 +6673,56 @@ def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, ax_scale, ax_p
     return s0, s1, s2, s3
 
 
+@_kernel
+def _forced_shot(det, obs, rows, coefs, row_ptr, row_tgt, row_val, n_real, d, inv2, ax_scale, ax_phase, img_ptr,
+                 img_tgt, img_val, kap_ptr, kap_col, kap_val, uval):
+    """
+    The value of one shot of `sdim.magic.MagicSampler` in which the given faults fire and the coins are uval, for tests.
+
+    Adds coefs[i] times row rows[i] of the sampler's fault table (targets, then n_real + live
+    axis) to row 0 of det and obs and to the axis totals, as a firing in `_sample_chunks_magic`
+    does, then adds the rotation term with `_rotate`, the function the walk calls, with every
+    coin marked as drawn so that it reads uval. Returns the live axes with T != 0, whose rows
+    kappa name the coins that the shot reads. It is in this module, next to `_rotate`, because
+    numba checks a cached kernel against the file that defines it, and a copy of `_rotate`
+    inlined in a kernel of another file would outlive a change to this one.
+    """
+    nd = det.shape[1]
+    n_ax = ax_scale.shape[0]
+    tval = np.zeros(n_ax, dtype=np.int64)
+    seen = np.zeros(n_ax, dtype=np.bool_)
+    tlist = np.empty(n_ax, dtype=np.int64)
+    nt = 0
+    for i in range(rows.shape[0]):
+        a = coefs[i] % d
+        if a == 0:
+            continue
+        for e in range(row_ptr[rows[i]], row_ptr[rows[i] + 1]):
+            t = row_tgt[e]
+            inc = (a * row_val[e]) % d
+            if t < nd:
+                det[0, t] = (det[0, t] + inc) % d
+            elif t < n_real:
+                obs[0, t - nd] = (obs[0, t - nd] + inc) % d
+            else:
+                g = t - n_real
+                if not seen[g]:
+                    seen[g] = True
+                    tlist[nt] = g
+                    nt += 1
+                tval[g] = (tval[g] + inc) % d
+    zero = np.uint64(0)
+    _rotate(det, obs, 0, nd, d, zero, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
+            kap_col, kap_val, uval, np.zeros(uval.shape[0], dtype=np.int64), zero, zero, zero, zero)
+    out = np.empty(nt, dtype=np.int64)
+    m = 0
+    for i in range(nt):
+        if tval[tlist[i]] != 0:
+            out[m] = tlist[i]
+            m += 1
+    return out[:m]
+
+
 @njit(inline="always")
 def _sparse_start(nd, n_rows, capacity, value_like, acc, marks, dirty):
     """
@@ -6695,37 +6745,6 @@ def _sparse_start(nd, n_rows, capacity, value_like, acc, marks, dirty):
         marks[:] = 0
     dirty[0] = 1
     return digit_count, passes, nz_counts, di, dv
-
-
-@njit(inline="always")
-def _sparse_flush(touched, nt, spare, digit_count, passes, marks, acc, di, dv, nz):
-    """
-    Ends a shot of a sparse variant of the walk (see `_walk_kernel`).
-
-    Sorts the nt touched detectors, appends those that are not 0 to the
-    buffers di and dv after their first nz entries (doubling the buffers
-    when they are full), and sets their acc entries and marks back to 0.
-    Returns the buffers and the new number of entries.
-    """
-    _sort_touched(touched, nt, spare, digit_count, passes, marks)
-    if nz + nt > di.shape[0]:
-        size = 2 * (nz + nt)
-        grown = np.empty(size, dtype=np.int64)
-        grown[:nz] = di[:nz]
-        di = grown
-        grown_v = np.empty(size, dtype=dv.dtype)
-        grown_v[:nz] = dv[:nz]
-        dv = grown_v
-    for i in range(nt):
-        t = touched[i]
-        marks[t >> 6] = 0
-        v = acc[t]
-        if v != 0:
-            acc[t] = 0
-            di[nz] = t
-            dv[nz] = v
-            nz += 1
-    return di, dv, nz
 
 
 def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bool = False):
@@ -6752,7 +6771,12 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
     new process. Each variant has its own name, which keeps numba's cache
     files of the variants apart, and the whole walk is in this module, whose
     changes are what invalidates those files.
+
+    The magic walk has neither fired lists nor sparse rows, so `axes` with
+    `record` or `sparse` raises ValueError.
     """
+    if axes and (record or sparse):
+        raise ValueError(f"{name}: the walk with axes has no fired lists or sparse rows")
 
     def kernel(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off,
                pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, *extra):
@@ -7096,14 +7120,34 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                 if record:
                     counts[shot - row0] = nf - nf0
                 if sparse:
+                    # The touched detectors in increasing order; those that are not 0 go to the buffers
+                    # (doubled when full), and acc and marks are set back to 0. This stays in the kernel:
+                    # a helper that returns the buffers costs a reference count per shot.
+                    _sort_touched(touched, nt, spare, digit_count, passes, marks)
+                    if nz + nt > di.shape[0]:
+                        size = 2 * (nz + nt)
+                        grown = np.empty(size, dtype=np.int64)
+                        grown[:nz] = di[:nz]
+                        di = grown
+                        grown_v = np.empty(size, dtype=dv.dtype)
+                        grown_v[:nz] = dv[:nz]
+                        dv = grown_v
                     nz0 = nz
-                    di, dv, nz = _sparse_flush(touched, nt, spare, digit_count, passes, marks, acc, di, dv, nz)
+                    for i in range(nt):
+                        t = touched[i]
+                        marks[t >> 6] = 0
+                        v = acc[t]
+                        if v != 0:
+                            acc[t] = 0
+                            di[nz] = t
+                            dv[nz] = v
+                            nz += 1
                     nz_counts[shot - row0] = nz - nz0
                 if axes:
                     if na != 0:
-                        s0, s1, s2, s3 = _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, na, tval, ax_scale, ax_phase,
-                                                 img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, uval, ustamp,
-                                                 s0, s1, s2, s3)
+                        s0, s1, s2, s3 = _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, na, tval, ax_scale,
+                                                 ax_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, uval,
+                                                 ustamp, s0, s1, s2, s3)
         if sparse:
             dirty[0] = 0
             return nz_counts, di[:nz], dv[:nz], counts, fm[:nf].copy(), fc[:nc].copy()

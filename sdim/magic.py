@@ -196,10 +196,10 @@ from ._jit import _kernel
 from .circuit import Circuit
 from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK, _SURROGATE_PAIR,
                   _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
-                  _BlockStream, _canonical_line, _detector_coefficients, _draw_blocks, _frame_qudits, _gc_paused,
-                  _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse, _noise_probes, _noise_rows,
-                  _noise_source, _padded_labels, _plain_int, _plain_noise_gate, _postselect_indices, _postselected,
-                  _rotate, _sample_dtype, _sample_plan, _scale_lines, _segments)
+                  _BlockStream, _canonical_line, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
+                  _gc_paused, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse, _noise_probes,
+                  _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate, _postselect_indices,
+                  _postselected, _sample_dtype, _sample_plan, _scale_lines, _segments)
 from .program import Program
 
 __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
@@ -2972,54 +2972,6 @@ def to_dem(source, *, merge: bool = True, compress: bool = True) -> MagicDetecto
 
 
 # ------------------------------------------------------------------------------ the sampler
-@_kernel
-def _forced_shot(det, obs, rows, coefs, row_ptr, row_tgt, row_val, n_real, d, inv2, ax_scale, ax_phase, img_ptr,
-                 img_tgt, img_val, kap_ptr, kap_col, kap_val, uval):
-    """
-    The value of one shot in which the given faults fire and the coins are uval, for tests.
-
-    Adds coefs[i] times row rows[i] of the sampler's fault table (targets, then n_real + live
-    axis) to row 0 of det and obs and to the axis totals, as a firing in the sampler's walk
-    (`sdim.dem._sample_chunks_magic`) does, then adds the rotation term with `sdim.dem._rotate`,
-    the function the walk calls, with every coin marked as drawn so that it reads uval. Returns
-    the live axes with T != 0, whose rows kappa name the coins that the shot reads.
-    """
-    nd = det.shape[1]
-    n_ax = ax_scale.shape[0]
-    tval = np.zeros(n_ax, dtype=np.int64)
-    seen = np.zeros(n_ax, dtype=np.bool_)
-    tlist = np.empty(n_ax, dtype=np.int64)
-    nt = 0
-    for i in range(rows.shape[0]):
-        a = coefs[i] % d
-        if a == 0:
-            continue
-        for e in range(row_ptr[rows[i]], row_ptr[rows[i] + 1]):
-            t = row_tgt[e]
-            inc = (a * row_val[e]) % d
-            if t < nd:
-                det[0, t] = (det[0, t] + inc) % d
-            elif t < n_real:
-                obs[0, t - nd] = (obs[0, t - nd] + inc) % d
-            else:
-                g = t - n_real
-                if not seen[g]:
-                    seen[g] = True
-                    tlist[nt] = g
-                    nt += 1
-                tval[g] = (tval[g] + inc) % d
-    zero = np.uint64(0)
-    _rotate(det, obs, 0, nd, d, zero, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
-            kap_col, kap_val, uval, np.zeros(uval.shape[0], dtype=np.int64), zero, zero, zero, zero)
-    out = np.empty(nt, dtype=np.int64)
-    m = 0
-    for i in range(nt):
-        if tval[tlist[i]] != 0:
-            out[m] = tlist[i]
-            m += 1
-    return out[:m]
-
-
 class _SamplerArrays(NamedTuple):
     """
     A `MagicModel` packed for `sdim.dem._sample_chunks_magic`, the walk of `sdim.dem` with live axes.
@@ -3388,7 +3340,7 @@ class MagicSampler:
         Test hook: the value of one shot with exactly these faults and these coins.
 
         It runs the per-shot code of the sampler without its random draws: the firing of each
-        fault into the outcomes and the axis totals, and `_rotate` with the given coins. The
+        fault into the outcomes and the axis totals, and `sdim.dem._rotate` with the given coins. The
         law of the sampler for this fault set is the law of the result with each coin of the
         returned columns uniform on Z_d.
 
