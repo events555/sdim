@@ -90,8 +90,11 @@ detectors, observables = sampler.sample_with_fault_count(3, 1000)   # exactly 3 
 
 `fault_count_distribution` is exact (a convolution of binomials with
 non-negative terms only), and `sample_with_fault_count` draws from the exact
-law of a shot given K = k. A fired mechanism still draws its coefficients
-uniformly on Z_d, zero included.
+law of a shot given K = k. A fired subgroup mechanism still draws its
+coefficients uniformly on Z_d, zero included. A fired table mechanism draws
+row k of its table with probability p_k / P, P being the total of the
+table, and adds that row's combination of its generators, which can be
+zero. K counts a table mechanism once, whatever its number of rows.
 `sdim.fault_count.stratified_logical_error_rate` decodes shots for each k
 of a window and returns sum_k P(K = k) f_k, with f_k the failure rate at
 K = k, together with the mass of K outside the window, which bounds what
@@ -165,8 +168,16 @@ when it is empty. `read_from_file` reads a blank generator, such as the
 second one of `ERROR[T0] D4=1 |`, as empty too. With the probability of a row the mechanism adds
 `c_1*g_1 + ... + c_n*g_n`, and with 1 minus the total of the table it adds
 nothing. Gates whose tables have the same rows share one `PauliTable`, and a
-table costs its listed rows whatever d is. `sample` and `to_lines` refuse a
-model with a table mechanism.
+table costs its listed rows whatever d is.
+
+`sample` and `compile_sampler` draw a table mechanism from its exact law.
+The mechanism fires with the total of its table, in the same probability
+bins as every other mechanism. When it fires, the sampler draws one row
+from the alias table of its `PauliTable` (`PauliTable.alias_table`, built
+once per table in time linear in its rows) and adds that row's combination
+of the generators. A firing costs two random draws and the entries of the
+generators, whatever the number of rows and whatever d. `to_lines` and
+`to_generator_lines` refuse a model with a table mechanism.
 
 ## Limitations
 
@@ -179,8 +190,8 @@ model with a table mechanism.
   one of at most 10**7 entries (d up to 56) and keeps its non-zero entries
   as a table. Use `pauli_probs`, which lists only the Paulis that can occur,
   at larger d.
-- `sample`, `compile_sampler` and `to_lines` raise a ValueError for a model
-  with a table mechanism.
+- `to_lines` and `to_generator_lines` raise a ValueError for a model with a
+  table mechanism.
 - Detector and observable expressions must be linear in their measurement
   records, with no constant term. `from_circuit` checks this exactly for
   plain arithmetic at prime d (and at any d when it has degree at most 1)
@@ -690,6 +701,7 @@ class PauliTable:
         object.__setattr__(self, "probabilities", probabilities)
         object.__setattr__(self, "_total", None)
         object.__setattr__(self, "_hash", None)
+        object.__setattr__(self, "_alias", None)
 
     @property
     def num_alternatives(self) -> int:
@@ -710,6 +722,51 @@ class PauliTable:
             total = math.fsum(self.probabilities.tolist())
             object.__setattr__(self, "_total", total)
         return total
+
+    def alias_table(self) -> tuple:
+        """
+        Walker's alias table of the rows given that the channel fires, built once and kept.
+
+        Row k has the conditional probability probabilities[k] / probability.
+        To draw a row, pick a slot i uniformly among the rows and a uniform
+        64-bit integer r, and take row i when r < keep[i] and row alias[i]
+        otherwise. The table is built by Vose's method in time and memory
+        linear in the number of rows. It does not depend on the dimension.
+
+        keep[i] is the keep probability of slot i times 2**64, rounded down,
+        and at least 1 for a row of positive probability, so every such row
+        can be drawn. A slot that always keeps its row has alias[i] = i. The
+        law the table draws differs from the conditional law by the rounding
+        of float64 sums, about 1e-16 per row, and by at most 2**-64 per slot.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray]: keep (uint64) and alias (int64),
+                one entry per row, both read-only. Every mechanism that
+                holds this table shares them.
+
+        Raises:
+            ValueError: If the table has no row, a probability is NaN,
+                infinite or negative, or every probability is zero.
+        """
+        cached = self._alias
+        if cached is None:
+            probabilities = self.probabilities
+            total = self.probability
+            if not (len(probabilities) and np.isfinite(probabilities).all() and float(probabilities.min()) >= 0.0
+                    and 0.0 < total < math.inf):
+                raise ValueError("a PauliTable needs at least one row and finite probabilities that are not "
+                                 "negative and not all zero to have an alias table")
+            accept, alias = _vose_alias(probabilities / total)
+            keep = np.full(len(accept), np.iinfo(np.uint64).max, dtype=np.uint64)
+            partial = alias != np.arange(len(alias))
+            # A slot with an alias has accept < 1, so accept * 2**64 is below 2**64 and converts exactly.
+            keep[partial] = np.maximum((accept[partial] * 18446744073709551616.0).astype(np.uint64),
+                                       (probabilities[partial] > 0.0).astype(np.uint64))
+            keep.flags.writeable = False
+            alias.flags.writeable = False
+            cached = (keep, alias)
+            object.__setattr__(self, "_alias", cached)
+        return cached
 
     def check(self, dimension: int) -> None:
         """
@@ -822,10 +879,11 @@ class DetectorErrorModel:
     A detector error model made of independent `ErrorMechanism`s.
 
     A mechanism is a subgroup mechanism or, for a general Pauli channel, a
-    table mechanism (see `ErrorMechanism`). `sample`, `compile_sampler` and
-    `to_lines` read subgroup mechanisms only and raise a ValueError for a
-    model with a table mechanism. `merge_lines` leaves table mechanisms as
-    they are.
+    table mechanism (see `ErrorMechanism`). `sample` and `compile_sampler`
+    draw both kinds from their exact laws. `to_lines` and
+    `to_generator_lines` read subgroup mechanisms only and raise a
+    ValueError for a model with a table mechanism. `merge_lines` leaves
+    table mechanisms as they are.
 
     Build one from a circuit with `from_circuit`, or load one with
     `read_from_file`. The constructor turns NumPy integers in the dimension,
@@ -1174,12 +1232,13 @@ class DetectorErrorModel:
                                   approximate=approximate, line_mechanism=line_mechanism)
 
     # ---------------------------------------------------------------- sample
-    def _flatten(self, method: str = "sample"):
+    def _flatten(self):
         """
         Packs the mechanisms into flat arrays for the numba sampler, checking every entry.
 
-        `method` is the public method the caller runs, named in the refusal
-        of a model with a table mechanism.
+        A table mechanism is packed like any other, with its probability
+        and its generators in coordinate order, empty ones included.
+        `_table_arrays` packs the tables themselves.
 
         Returns mech_prob (probability of each mechanism), n_gens (number of
         generators of each mechanism), sizes (number of entries of each
@@ -1188,10 +1247,8 @@ class DetectorErrorModel:
 
         Raises:
             ValueError: If a target or coefficient is not an integer, or a
-                target is outside 0 .. num_detectors + num_observables - 1,
-                or the model has a table mechanism.
+                target is outside 0 .. num_detectors + num_observables - 1.
         """
-        self._refuse_tables(method, "The sampler draws subgroup mechanisms only.")
         mechs = self.mechanisms
         d = int(self.dimension)
         n_targets = int(self.num_detectors) + int(self.num_observables)
@@ -1230,6 +1287,58 @@ class DetectorErrorModel:
         # Coefficients as residues mod d (np.remainder by a positive int64 is never negative).
         np.remainder(ent_val, d, out=ent_val)
         return mech_prob, n_gens, sizes, ent_tgt, ent_val
+
+    def _table_arrays(self):
+        """
+        Packs the tables of the model for the numba sampler, checking each one.
+
+        Equal tables are packed once, whether or not they are one object, so
+        the cost is the rows of the distinct tables plus one step per
+        mechanism. Nothing here depends on the size of the dimension.
+
+        Returns:
+            tuple or None: None for a model without a table mechanism.
+                Otherwise (mech_table, tab_info, tab_keep, tab_alias,
+                tab_coef). mech_table[i] is the packed table of mechanism i,
+                or -1. Row t of tab_info (int64) is (first slot, number of
+                rows, first coefficient, number of coordinates,
+                2**32 mod number of rows) of table t. tab_keep (uint64) and
+                tab_alias (int64) are the alias tables of
+                `PauliTable.alias_table`, one slot per row, with the alias as
+                a row of its own table. tab_coef (uint64) holds the
+                coefficients row by row.
+
+        Raises:
+            ValueError: As `_tables`, or if a table has 2**32 rows or more.
+        """
+        mechs = self.mechanisms
+        tabled = [i for i, m in enumerate(mechs) if m.table is not None]
+        if not tabled:
+            return None
+        self._tables()
+        packed: dict = {}
+        mech_table = np.full(len(mechs), -1, dtype=np.int64)
+        for i in tabled:
+            mech_table[i] = packed.setdefault(mechs[i].table, len(packed))
+        info = np.zeros((len(packed), 5), dtype=np.int64)
+        keeps, aliases, coefs = [], [], []
+        slot = coef = 0
+        for table, t in packed.items():
+            rows = table.num_alternatives
+            if rows >= 1 << 32:
+                raise ValueError(f"the sampler draws a row of a table from 32 random bits, and a table has {rows} rows")
+            info[t] = (slot, rows, coef, table.num_coords, (1 << 32) % rows if rows else 0)
+            if rows:
+                keep, alias = table.alias_table()
+                keeps.append(keep)
+                aliases.append(alias)
+                coefs.append(table.coefficients.reshape(-1))
+            slot += rows
+            coef += rows * table.num_coords
+        tab_keep = np.concatenate(keeps) if keeps else np.zeros(0, dtype=np.uint64)
+        tab_alias = np.concatenate(aliases) if aliases else np.zeros(0, dtype=np.int64)
+        tab_coef = (np.concatenate(coefs) if coefs else np.zeros(0, dtype=np.int64)).astype(np.uint64)
+        return mech_table, info, tab_keep, tab_alias, tab_coef
 
     def _refuse_tables(self, method: str, reason: str) -> None:
         """
@@ -1320,6 +1429,16 @@ class DetectorErrorModel:
         Targets and coefficients must be integers (Python or NumPy). Every
         target must be a detector or observable of the model, and
         coefficients are reduced mod d, whatever their size.
+
+        A table mechanism fires with the total of its table, in the same
+        bins. When it fires, one row of the table is drawn from the table's
+        alias table (`PauliTable.alias_table`) and the mechanism adds that
+        row's combination of its generators. This is the exact law of the
+        channel. The alias table is built once per `PauliTable`, in time
+        linear in its rows, and a firing costs two draws and the entries of
+        the generators, whatever the number of rows. A model without a
+        table mechanism draws the same samples for a seed as it did before
+        tables existed.
 
         Every call checks and packs the whole model before it draws. To
         draw many small batches, use `compile_sampler`, which does that once.
@@ -1781,7 +1900,7 @@ class CompiledDemSampler:
         self._num_detectors = dem.num_detectors
         self._num_observables = dem.num_observables
         flat = []
-        self._arrays = _sampler_arrays(dem, "compile_sampler", flat) if dem.mechanisms else None
+        self._arrays = _sampler_arrays(dem, flat) if dem.mechanisms else None
         # One SeedSequence for both streams, so that with seed=None they come from the same fresh entropy.
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         self._stream = _BlockStream(seed, ahead=64)
@@ -1899,9 +2018,12 @@ class CompiledDemSampler:
         shot exactly k of them fire, and the set S that fires has
         probability proportional to the product over S of the odds
         pi_i / (1 - pi_i). The mechanisms with pi >= 1 fire as well, as in
-        every shot, and are not part of k. A mechanism that fires draws its
-        coefficients as in `sample`, each uniform on Z_d, so it may add
-        nothing.
+        every shot, and are not part of k. A subgroup mechanism that fires
+        draws its coefficients as in `sample`, each uniform on Z_d, so it
+        may add nothing. A table mechanism counts once in K. When it fires
+        it draws row k of its table with probability p_k / P, P being the
+        total of the table, as in `sample`, and adds that row's
+        combination of its generators, which can be zero.
 
         The set is drawn in one of three ways that give the same law, and
         the sampler takes the one it estimates to be cheapest for this k
@@ -2025,7 +2147,12 @@ def _sample_dtype(dtype, d) -> np.dtype:
     return dt
 
 
-def _sampler_arrays(dem: DetectorErrorModel, method: str = "sample", flat: list | None = None) -> tuple:
+# The table arguments of `_sample_chunks` for a model without a table mechanism.
+_NO_TABLES = (np.zeros((0, 5), dtype=np.int64), np.zeros(0, dtype=np.uint64), np.zeros(0, dtype=np.int64),
+              np.zeros(0, dtype=np.uint64))
+
+
+def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     """
     Checks a model that has mechanisms and packs it for `_sample_chunks`.
 
@@ -2040,7 +2167,8 @@ def _sampler_arrays(dem: DetectorErrorModel, method: str = "sample", flat: list 
     d = int(dem.dimension)
     if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
         raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
-    mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten(method)
+    mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
+    tables = dem._table_arrays()
     if flat is not None:
         flat.append((mech_prob, n_gens, sizes))
     n_targets = dem.num_detectors + dem.num_observables
@@ -2049,14 +2177,15 @@ def _sampler_arrays(dem: DetectorErrorModel, method: str = "sample", flat: list 
     # residues below d.
     pack_dtype = np.int32 if n_targets <= np.iinfo(np.int32).max else np.int64
     pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost = _sample_plan(
-        mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype)
+        mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype,
+        None if tables is None else tables[0])
     # Every block draws one skip per bin, and each shot scans a bitmap of the bins.
     cost += len(bin_pmax) / _SAMPLE_CHUNK
     # -d^-1 mod 2**32 for Montgomery multiplication (odd d); 0 selects plain % for even d.
     nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
     thresh = np.uint64((1 << 32) % d)
     args = (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off, pack, d, thresh, nprime)
-    return cost, args
+    return cost, args + (_NO_TABLES if tables is None else tables[1:])
 
 
 def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs) -> int:
@@ -2071,7 +2200,8 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs) -> i
     Returns:
         int: The block after the last one used.
     """
-    cost, (bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off, pack, d, thresh, nprime) = arrays
+    cost, (bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off, pack, d, thresh, nprime, tab_info, tab_keep,
+           tab_alias, tab_coef) = arrays
     shots = det.shape[0]
     n_chunks = -(-shots // _SAMPLE_CHUNK)
     states = stream.states(first, n_chunks)
@@ -2081,7 +2211,8 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs) -> i
 
     def task(i):
         _sample_chunks(bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax,
-                       bin_log_keep, info, info_p, always_off, pack, d, thresh, nprime)
+                       bin_log_keep, info, info_p, always_off, pack, d, thresh, nprime, tab_info, tab_keep,
+                       tab_alias, tab_coef)
 
     _run_tasks(task, n_tasks, n_threads)
     return first + n_chunks
@@ -4347,7 +4478,46 @@ class _BlockStream:
         return kept[:count]
 
 
-def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype):
+@_kernel
+def _vose_alias(q):
+    """
+    Walker's alias table of the distribution q, built by Vose's method in linear time.
+
+    Returns (accept, alias). To draw, pick i uniformly, then keep i with
+    probability accept[i] and take alias[i] otherwise. An entry that is
+    always kept has alias[i] = i, and every other entry has accept[i] < 1.
+    """
+    n = q.shape[0]
+    accept = np.ones(n, dtype=np.float64)
+    alias = np.arange(n)
+    scaled = q * n
+    small = np.empty(n, dtype=np.int64)
+    large = np.empty(n, dtype=np.int64)
+    n_small = 0
+    n_large = 0
+    for i in range(n):
+        if scaled[i] < 1.0:
+            small[n_small] = i
+            n_small += 1
+        else:
+            large[n_large] = i
+            n_large += 1
+    while n_small > 0 and n_large > 0:
+        n_small -= 1
+        s = small[n_small]
+        g = large[n_large - 1]
+        accept[s] = scaled[s]
+        alias[s] = g
+        scaled[g] = (scaled[g] + scaled[s]) - 1.0
+        if scaled[g] < 1.0:
+            n_large -= 1
+            small[n_small] = g
+            n_small += 1
+    # What is left has scaled weight 1 up to rounding, and keeps its own row.
+    return accept, alias
+
+
+def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype, mech_table=None):
     """
     Lays out the arrays of `DetectorErrorModel._flatten` for `_sample_chunks`.
 
@@ -4359,7 +4529,11 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
 
     Each mechanism kept becomes one block of `pack`, so firing it reads one
     stretch of memory: the number of generators, then for each generator the
-    number of entries followed by (target, value) pairs. The value is the
+    number of entries followed by (target, value) pairs. The block of a
+    table mechanism starts with -(t + 1) instead, t being its table in
+    `mech_table` (`DetectorErrorModel._table_arrays`), and has one generator
+    per coordinate of the table. A table mechanism is binned by its total
+    probability like any other. The value is the
     coefficient (already reduced mod d), in Montgomery form v * 2**32 mod d
     when `montgomery` (odd d). info[k] = (block offset, probability bits) for
     the k-th mechanism in bin order (bins in increasing probability,
@@ -4404,6 +4578,9 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     np.cumsum(block, out=block_off[1:])
     pack = np.empty(int(block_off[-1]), dtype=pack_dtype)
     pack[block_off[:-1]] = n_gens[order]
+    if mech_table is not None:
+        tabled = np.flatnonzero(mech_table[order] >= 0)
+        pack[block_off[tabled]] = -(mech_table[order[tabled]] + 1)
     gens = _segments(gen_ptr[order], n_gens[order])
     gen_mech = np.repeat(order, n_gens[order])
     gen_off = np.repeat(block_off[:-1], n_gens[order])
@@ -4428,7 +4605,7 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
 
 @_kernel(nogil=True)
 def _sample_chunks(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off,
-                   pack, d, thresh, nprime):
+                   pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef):
     """
     Samples blocks c_lo .. c_hi - 1. Block c is rows c * chunk onwards, drawn from the xoshiro256** state states[c].
 
@@ -4466,6 +4643,17 @@ def _sample_chunks(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_l
     Montgomery product with R = 2**32 (the packed value is v * R mod d); for
     even d, nprime is 0 and the product uses %. With d < 2**31 every
     intermediate value stays below 2**64.
+
+    A firing table mechanism (a block that starts with -(t + 1)) adds
+    sum_j c_j * generator_j, with (c_j) one row of table t. A table of one
+    row draws nothing. Otherwise the row comes from the table's alias table
+    in two draws: a slot i uniform among the rows by Lemire's method, as
+    above with the number of rows for d, then row i when the next 64-bit
+    draw is below tab_keep of the slot and row tab_alias of the slot
+    otherwise. The coefficients are plain residues and the packed values
+    are the same as for the other mechanisms, so the products are the same
+    Montgomery products. A generator whose coefficient is 0 is skipped. The
+    cost of a firing is its entries, whatever the number of rows.
 
     det and obs may have any integer dtype that holds d - 1. Each entry is
     read into an int64, the residue added there and reduced below d, and the
@@ -4569,15 +4757,36 @@ def _sample_chunks(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_l
                 # Fire the mechanism at `off`.
                 n_gen = np.int64(pack[off])
                 kk = off + 1
+                coef = -1     # the next coefficient of the row of a table mechanism, -1 for a subgroup mechanism
+                if n_gen < 0:
+                    tb = -n_gen - 1
+                    alt = np.int64(0)
+                    n_rows = tab_info[tb, 1]
+                    if n_rows > 1:
+                        while True:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            prod = (r >> np.uint64(32)) * np.uint64(n_rows)
+                            if (prod & low32) >= np.uint64(tab_info[tb, 4]):
+                                break
+                        alt = np.int64(prod >> np.uint64(32))
+                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                        if r >= tab_keep[tab_info[tb, 0] + alt]:
+                            alt = tab_alias[tab_info[tb, 0] + alt]
+                    n_gen = tab_info[tb, 3]
+                    coef = tab_info[tb, 2] + alt * n_gen
                 for _ in range(n_gen):
                     n_ent = np.int64(pack[kk])
                     kk += 1
-                    while True:
-                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                        prod = (r >> np.uint64(32)) * d_u
-                        if (prod & low32) >= thresh:
-                            break
-                    a = prod >> np.uint64(32)
+                    if coef < 0:
+                        while True:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            prod = (r >> np.uint64(32)) * d_u
+                            if (prod & low32) >= thresh:
+                                break
+                        a = prod >> np.uint64(32)
+                    else:
+                        a = tab_coef[coef]
+                        coef += 1
                     if a == 0:
                         kk += 2 * n_ent
                         continue
