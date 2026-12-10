@@ -109,3 +109,49 @@ An adapter calls `harness.serve(tool, versions, steps)`, where `steps` maps step
 
 sdim runs from this checkout. Each other tool has its own section below, with its pinned
 version, its install commands and a check command.
+
+## xtim
+
+xtim (https://github.com/ikim-quantum/xtim, MIT licence) is version 4.4.0 (engine
+`xtim-engine-19`), built from source at commit `112136dcacde6f0d49e66dfce5e0a5c27a25f0f0`.
+PyPI has only 4.3.0, so it is built from a clone. It runs in its own virtual environment,
+`/root/venv-xtim`, which `run.TOOLS["xtim"]` points to. The build compiles about 80 C++ files
+with `-O3 -march=native`, in serial. That took 19 minutes on a loaded 2-core machine. It needs a
+C++17 compiler and the Python headers.
+
+```bash
+python3 -m venv /root/venv-xtim
+/root/venv-xtim/bin/pip install --no-cache-dir numpy pybind11 setuptools wheel
+git clone https://github.com/ikim-quantum/xtim /root/build-xtim
+git -C /root/build-xtim checkout 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0
+cd /root/build-xtim && TMPDIR=/root/build-tmp nice -n 10 \
+    /root/venv-xtim/bin/pip install --no-cache-dir --no-build-isolation .
+rm -rf /root/build-xtim /root/build-tmp
+/root/venv-xtim/bin/python -c "import xtim; print(xtim.__version__, xtim.ENGINE_VERSION)"
+```
+
+The installed environment takes about 100 MB. xtim's optional `decode` extra (stim, pymatching,
+ldpc) is not installed: xtim has no decoder of its own, so its decoder steps are reported as not
+supported.
+
+Check, a smoke run of every step in a few minutes (results in `results/quick/`):
+
+```bash
+nice -n 10 python benchmarks/compare/run.py --quick --suites xtim
+```
+
+The suite `suite_xtim.py`, with the adapter `adapters/xtim_adapter.py`, compares the following:
+
+- Correctness at p = 0.01, with a million shots per sampler. The detector and observable
+  statistics of xtim's twirl sampler and `XdemSampler` are tested against sdim's circuit and DEM
+  samplers, under biased (`PAULI_CHANNEL_1`) and depolarizing noise.
+- The DEM lines, mechanism by mechanism after merging by symptom: sdim's
+  `DetectorErrorModel.to_lines()` against xtim's `detector_error_model_text()`, and xtim's
+  decomposed DEM against its plain one.
+- Speed of the same steps against L.
+- xtim's refusals: d > 2, raw measurement records, and decoding.
+- A section on T gates. It covers what each tool supports and the structure of each extended DEM,
+  without timings.
+
+The full run, `nice -n 10 python benchmarks/compare/run.py --suites xtim`, writes
+`results/xtim.{json,csv,md}` and the plots `results/xtim_*.png`.
