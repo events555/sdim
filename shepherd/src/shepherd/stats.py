@@ -24,6 +24,18 @@ A row has "sparse_path_shots" when it is not zero: the number of sampled shots o
 that the decoder solved on its sparse path (for "union_find", shots with a cluster above
 `max_cluster_cells`). Rows without the key read back as zero.
 
+A row written by the fault-count mode of `collect` (see collect.py) also has "fault_count": the
+window kmin .. kmax of fault counts K, the exact P(K < kmin) as "below" and P(K > kmax) as
+"tail", and per-k columns over the window: "k", "probabilities" (the exact P(K = k)), "shots",
+"errors", "discards", "rates" (f_k, the failure rate among kept shots) and "rate_errors". It
+closes with the stratified "estimate", its "standard_error", "zero_failure_bound",
+"upper_bound", "unsampled" and "kept_probability" (see `sdim.fault_count.estimate_from_counts`).
+The columns and these numbers describe the shots of the row itself. Summing rows adds the
+counts per k and computes them again from the sums, so a task's totals carry the estimate of
+all its shots. The top-level "shots", "errors" and "discards" of such a row are the sums over
+its strata. Rows without the key read back as direct-sampling rows, and the two kinds are
+never summed together.
+
 Rows with the same strong_id are summed to get a task's totals, so a file can be appended to by
 any number of runs, and resuming a run is just reading the file back.
 """
@@ -35,6 +47,8 @@ import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
+
+import numpy as np
 
 
 def same_settings(a: Any, b: Any, ignore: Iterable[str] = ()) -> bool:
@@ -92,6 +106,125 @@ def settings_without_effect(decoder_name: str) -> tuple[str, ...]:
 
 
 @dataclass
+class FaultCountStats:
+    """
+    Per-k counts of a task sampled by fault count, on the window kmin .. kmax.
+
+    Entry k - kmin of each array belongs to the shots drawn with exactly k
+    fault-count mechanisms firing (`CompiledDemSampler.sample_with_fault_count`).
+    The estimate and its error bars are computed from the counts by
+    `sdim.fault_count.estimate_from_counts`, the estimator that
+    `stratified_logical_error_rate` uses, so rows can be summed and the
+    estimate follows the sums.
+
+    Attributes:
+        kmin: Smallest fault count of the window.
+        probabilities: The exact P(K = k), float64.
+        shots: Shots drawn per k, discarded ones included, int64.
+        errors: Kept shots the decoder got wrong, per k, int64.
+        discards: Shots discarded by post-selection, per k, int64.
+        below: P(K < kmin), exact.
+        tail: P(K > kmax), exact.
+        exact_zero: True when the model has no mechanism that fires in every
+            shot. Every K = 0 shot is then the zero shot, so when the window
+            starts at 0 one shot gives f_0 exactly, and `collect` draws only one.
+    """
+
+    kmin: int
+    probabilities: np.ndarray
+    shots: np.ndarray
+    errors: np.ndarray
+    discards: np.ndarray
+    below: float = 0.0
+    tail: float = 0.0
+    exact_zero: bool = False
+
+    @classmethod
+    def empty(cls, kmin: int, probabilities, below: float, tail: float, exact_zero: bool) -> FaultCountStats:
+        """Zero counts on a window whose P(K = k) are `probabilities`."""
+        probabilities = np.asarray(probabilities, dtype=np.float64)
+        zeros = np.zeros(probabilities.shape[0], dtype=np.int64)
+        return cls(int(kmin), probabilities, zeros, zeros.copy(), zeros.copy(), float(below), float(tail),
+                   bool(exact_zero))
+
+    @property
+    def kmax(self) -> int:
+        """Largest fault count of the window."""
+        return self.kmin + len(self.probabilities) - 1
+
+    def __add__(self, other: FaultCountStats) -> FaultCountStats:
+        """
+        Sums the counts per k. Two different windows give their union, which
+        must have no gap: the P(K = k) of a gap is not known. The tails are
+        those of the union.
+
+        Raises:
+            ValueError: If the windows leave a gap, or give different
+                P(K = k) for one k, or disagree on `exact_zero`.
+        """
+        lo, hi = min(self.kmin, other.kmin), max(self.kmax, other.kmax)
+        if max(self.kmin, other.kmin) > min(self.kmax, other.kmax) + 1:
+            raise ValueError(f"cannot add fault-count windows {self.kmin}..{self.kmax} and "
+                             f"{other.kmin}..{other.kmax}: the counts between them have no probabilities")
+        if self.exact_zero != other.exact_zero:
+            raise ValueError("cannot add fault-count rows that disagree on whether K = 0 is exact")
+        n = hi - lo + 1
+        probabilities = np.full(n, np.nan)
+        out = [np.zeros(n, dtype=np.int64) for _ in range(3)]
+        for part in (self, other):
+            at = slice(part.kmin - lo, part.kmax - lo + 1)
+            known = ~np.isnan(probabilities[at])
+            if not np.allclose(probabilities[at][known], part.probabilities[known], rtol=1e-9, atol=0.0):
+                raise ValueError("cannot add fault-count rows with different P(K = k): they are different models")
+            probabilities[at] = part.probabilities
+            for total, counts in zip(out, (part.shots, part.errors, part.discards)):
+                total[at] += counts
+        below = self.below if self.kmin == lo else other.below
+        tail = self.tail if self.kmax == hi else other.tail
+        return FaultCountStats(lo, probabilities, *out, below, tail, self.exact_zero or other.exact_zero)
+
+    def estimate(self):
+        """The stratified estimate of these counts, as a `sdim.fault_count.FaultCountEstimate`."""
+        from sdim.fault_count import estimate_from_counts
+        return estimate_from_counts(self.probabilities, self.shots, self.errors, self.discards, kmin=self.kmin,
+                                    below=self.below, tail=self.tail, exact_zero=self.exact_zero)
+
+    def to_row(self) -> dict:
+        """The "fault_count" object of a results row: the counts, then what they give."""
+        e = self.estimate()
+        return {
+            "kmin": self.kmin, "kmax": self.kmax, "below": self.below, "tail": self.tail,
+            "exact_zero": self.exact_zero,
+            "k": list(range(self.kmin, self.kmax + 1)),
+            "probabilities": self.probabilities.tolist(),
+            "shots": self.shots.tolist(), "errors": self.errors.tolist(), "discards": self.discards.tolist(),
+            "rates": e.rates.tolist(), "rate_errors": e.rate_errors.tolist(),
+            "estimate": _json_float(e.estimate), "standard_error": _json_float(e.standard_error),
+            "zero_failure_bound": _json_float(e.zero_failure_bound),
+            "upper_bound": _json_float(e.upper_bound), "unsampled": e.unsampled,
+            "kept_probability": e.kept_probability,
+        }
+
+    @classmethod
+    def from_row(cls, row: dict) -> FaultCountStats:
+        """Reads the counts of a "fault_count" object back. What they give is computed again, not read."""
+        probabilities = np.asarray(row["probabilities"], dtype=np.float64)
+        n = probabilities.shape[0]
+        if int(row["kmax"]) - int(row["kmin"]) + 1 != n:
+            raise ValueError("fault_count window and columns have different lengths")
+        counts = [np.asarray(row[key], dtype=np.int64).reshape(-1) for key in ("shots", "errors", "discards")]
+        if any(c.shape != (n,) for c in counts):
+            raise ValueError("fault_count columns have different lengths")
+        return cls(int(row["kmin"]), probabilities, *counts, float(row.get("below", 0.0)),
+                   float(row.get("tail", 0.0)), bool(row.get("exact_zero", False)))
+
+
+def _json_float(x: float) -> float | None:
+    """x, or None for NaN, which JSON cannot hold."""
+    return None if math.isnan(x) else x
+
+
+@dataclass
 class AnonTaskStats:
     """Counts with no task attached, as a worker returns them for one batch."""
 
@@ -100,11 +233,24 @@ class AnonTaskStats:
     discards: int = 0    # shots rejected by postselection
     seconds: float = 0.0
     sparse_path_shots: int = 0   # kept shots the decoder solved on its sparse path
+    # Per-k counts of a batch drawn by fault count, or None for direct sampling.
+    fault_count: FaultCountStats | None = None
 
     def __add__(self, other: AnonTaskStats) -> AnonTaskStats:
         return AnonTaskStats(self.shots + other.shots, self.errors + other.errors,
                              self.discards + other.discards, self.seconds + other.seconds,
-                             self.sparse_path_shots + other.sparse_path_shots)
+                             self.sparse_path_shots + other.sparse_path_shots,
+                             _add_fault_counts(self.fault_count, other.fault_count))
+
+
+def _add_fault_counts(a: FaultCountStats | None, b: FaultCountStats | None) -> FaultCountStats | None:
+    """The sum of two rows' per-k counts. A direct-sampling row and a fault-count row do not add."""
+    if a is None and b is None:
+        return None
+    if a is None or b is None:
+        raise ValueError("cannot add a direct-sampling row and a fault-count row: their shots are drawn from "
+                         "different laws")
+    return a + b
 
 
 @dataclass
@@ -125,6 +271,8 @@ class TaskStats:
     # Names of the decoder's settings that change no prediction, as the row was written with
     # them (see the module docstring), or () for rows that name none.
     settings_without_effect: tuple[str, ...] = ()
+    # Per-k counts when the task was sampled by fault count, else None.
+    fault_count: FaultCountStats | None = None
 
     def __add__(self, other: TaskStats | AnonTaskStats) -> TaskStats:
         if isinstance(other, TaskStats) and other.strong_id != self.strong_id:
@@ -146,7 +294,8 @@ class TaskStats:
                          self.discards + other.discards, self.seconds + other.seconds,
                          self.decoder_settings or theirs,
                          self.sparse_path_shots + getattr(other, "sparse_path_shots", 0),
-                         self.settings_without_effect or their_names)
+                         self.settings_without_effect or their_names,
+                         _add_fault_counts(self.fault_count, getattr(other, "fault_count", None)))
 
     @property
     def kept(self) -> int:
@@ -154,20 +303,57 @@ class TaskStats:
         return self.shots - self.discards
 
     @property
+    def sampling(self) -> str:
+        """How the shots were drawn: "direct" or "fault_count"."""
+        return "direct" if self.fault_count is None else "fault_count"
+
+    @property
     def logical_error_rate(self) -> float:
-        """Errors per kept shot (nan if no shot was kept)."""
+        """
+        Errors per kept shot (nan if no shot was kept). For a task sampled by fault count, the
+        stratified estimate of the rate among kept shots instead, since its shots are not drawn
+        from the law of a plain shot.
+        """
+        if self.fault_count is not None:
+            return self.fault_count.estimate().estimate if self.shots else math.nan
         return self.errors / self.kept if self.kept else math.nan
 
     @property
     def discard_rate(self) -> float:
+        """
+        Discarded shots per shot. For a task sampled by fault count, the stratified estimate
+        1 - `kept_probability` instead.
+        """
+        if self.fault_count is not None:
+            return 1.0 - self.fault_count.estimate().kept_probability if self.shots else math.nan
         return self.discards / self.shots if self.shots else math.nan
 
     def error_rate_interval(self, z: float = 1.96) -> tuple[float, float]:
-        """Wilson score interval for the logical error rate (z = 1.96 gives about 95%)."""
+        """
+        Wilson score interval for the logical error rate (z = 1.96 gives about 95%).
+
+        For a task sampled by fault count: from `estimate - z * standard_error` to
+        `upper_bound + z * standard_error`, clipped to [0, 1]. The upper end includes the strata
+        that were not sampled and the zero-failure bound, which the standard error leaves out.
+        """
+        if self.fault_count is not None:
+            if not self.shots:
+                return math.nan, math.nan
+            e = self.fault_count.estimate()
+            return max(0.0, e.estimate - z * e.standard_error), min(1.0, e.upper_bound + z * e.standard_error)
         return wilson_interval(self.errors, self.kept, z)
 
     def to_row(self) -> dict:
-        row = asdict(self)
+        fault_count = self.fault_count
+        self.fault_count = None
+        try:
+            row = asdict(self)
+        finally:
+            self.fault_count = fault_count
+        if fault_count is None:
+            del row["fault_count"]
+        else:
+            row["fault_count"] = fault_count.to_row()
         if not row["decoder_settings"]:
             del row["decoder_settings"]       # rows of decoders without settings stay as they were
         if not row["sparse_path_shots"]:
@@ -186,7 +372,8 @@ class TaskStats:
                    seconds=float(row.get("seconds", 0.0)),
                    decoder_settings=row.get("decoder_settings") or None,
                    sparse_path_shots=int(row.get("sparse_path_shots", 0)),
-                   settings_without_effect=tuple(row.get("settings_without_effect", ())))
+                   settings_without_effect=tuple(row.get("settings_without_effect", ())),
+                   fault_count=FaultCountStats.from_row(row["fault_count"]) if "fault_count" in row else None)
 
 
 def wilson_interval(errors: int, trials: int, z: float = 1.96) -> tuple[float, float]:

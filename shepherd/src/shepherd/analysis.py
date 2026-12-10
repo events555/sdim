@@ -10,7 +10,10 @@ analysis.py -- results files to tables, threshold estimates and plots.
 A row is one task's totals: its json_metadata (code, family, n, k, d, q, experiment, rounds,
 basis, noise, noise_fingerprint, p), plus decoder, shots, errors, discards, seconds, and the
 logical error rate with a 95% Wilson interval (ler, ler_lo, ler_hi). The logical error rate is per
-shot: a shot fails if any logical observable is predicted wrong.
+shot: a shot fails if any logical observable is predicted wrong. A task collected by fault count
+(`collect(sampling="fault_count")`) has the stratified estimate as ler, and ler_lo .. ler_hi runs
+from the estimate minus 1.96 standard errors to its upper bound plus 1.96 standard errors (see
+`TaskStats.error_rate_interval`). Every row names its "sampling", "direct" or "fault_count".
 
 Groups and curves
 -----------------
@@ -93,11 +96,17 @@ def load_results(*paths: str | Path) -> list[dict]:
     for path in paths:
         for s in read_stats_file(path).values():
             meta = s.json_metadata if isinstance(s.json_metadata, dict) else {}
-            lo, hi = wilson_interval(s.errors, s.kept) if s.kept else (0.0, 1.0)
+            if s.fault_count is not None:
+                # Shots drawn by fault count: the stratified estimate and its interval.
+                lo, hi = s.error_rate_interval() if s.shots else (0.0, 1.0)
+                ler = s.logical_error_rate
+            else:
+                lo, hi = wilson_interval(s.errors, s.kept) if s.kept else (0.0, 1.0)
+                ler = s.errors / s.kept if s.kept else float("nan")
             rows.append({**meta, "decoder": s.decoder, "shots": s.shots, "errors": s.errors,
                          "discards": s.discards, "seconds": s.seconds,
-                         "ler": s.errors / s.kept if s.kept else float("nan"),
-                         "ler_lo": lo, "ler_hi": hi, "strong_id": s.strong_id})
+                         "ler": ler, "ler_lo": lo, "ler_hi": hi, "strong_id": s.strong_id,
+                         "sampling": s.sampling})
     return rows
 
 
