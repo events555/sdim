@@ -37,6 +37,9 @@ class WorkerTask:
     dem: Any        # DetectorErrorModel, or the MagicDetectorErrorModel of a circuit with T gates
     decoder: str
     postselection: tuple[int, ...]
+    # What the decoder is compiled from (`shepherd.task.decoder_model`), built by the collecting
+    # process so that no worker builds it again. None: the worker builds it from `dem`.
+    decoder_model: Any = None
 
 
 @dataclass
@@ -98,7 +101,7 @@ def _get_compiled(strong_id: str) -> _Compiled:
     task = _tasks[strong_id]
     decoder = _resolve_decoder(task.decoder)
     # A Clifford task's DEM is its own decoder model; a task with T gates gives first-order lines.
-    model = decoder_model(task.dem)
+    model = task.decoder_model if task.decoder_model is not None else decoder_model(task.dem, decoder)
     if _cache_dir is not None and decoder_cache.is_cacheable(decoder):
         compiled_decoder = decoder_cache.load_or_compile(_cache_dir, decoder, model)
     else:

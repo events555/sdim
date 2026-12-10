@@ -165,7 +165,10 @@ def collect(
     # Inline, the first batch of each task fills the cache itself.
     to_warm = _missing_cache_entries(by_id, custom_decoders, cache_dir) if cache_dir and num_workers else []
 
-    payloads = {i: WorkerTask(i, t.dimension, t.dem(), t.decoder, t.postselection) for i, t in by_id.items()}
+    # A task with T gates sends its decoder model along, built once here (see decoder_model).
+    payloads = {i: WorkerTask(i, t.dimension, t.dem(), t.decoder, t.postselection,
+                              decoder_model(t.dem(), _decoder_or_class(t.decoder, custom_decoders)))
+                for i, t in by_id.items()}
     if num_workers == 0:
         init_worker(payloads, custom_decoders, cache_dir)
         executor: Executor = _InlineExecutor()
@@ -252,9 +255,23 @@ def _resolved_settings(by_id: dict[str, Task], custom_decoders: dict[str, Any]) 
         if t.decoder not in decoders:
             decoders[t.decoder] = (custom_decoders[t.decoder] if t.decoder in custom_decoders
                                    else Decoder.lookup(t.decoder)())
-        resolve = getattr(decoders[t.decoder], "resolved_params", None)
-        out[i] = (resolve(decoder_model(t.dem())) or None) if callable(resolve) else None
+        decoder = decoders[t.decoder]
+        resolve = getattr(decoder, "resolved_params", None)
+        if not callable(resolve):
+            out[i] = None
+            continue
+        # The default reads no model, so the decoder model of a task with T gates is not built for it.
+        reads_model = getattr(type(decoder), "resolved_params", None) is not Decoder.resolved_params
+        out[i] = resolve(decoder_model(t.dem(), decoder) if reads_model else t.dem()) or None
     return out
+
+
+def _decoder_or_class(name: str, custom_decoders: dict[str, Any]) -> Any:
+    """The custom decoder called `name`, or the registered Decoder class (enough for its ClassVars)."""
+    if name in custom_decoders:
+        return custom_decoders[name]
+    from shepherd.decoder import Decoder
+    return Decoder.lookup(name)
 
 
 def _missing_cache_entries(by_id: dict[str, Task], custom_decoders: dict[str, Any],
@@ -270,7 +287,7 @@ def _missing_cache_entries(by_id: dict[str, Task], custom_decoders: dict[str, An
         decoder = decoders[t.decoder]
         if not decoder_cache.is_cacheable(decoder):
             continue
-        key = decoder_cache.cache_key(decoder, decoder_model(t.dem()))
+        key = decoder_cache.cache_key(decoder, decoder_model(t.dem(), decoder))
         if key not in missing and not decoder_cache.has_entry(cache_dir, decoder, key):
             missing[key] = i
     return list(missing.values())

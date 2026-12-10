@@ -35,14 +35,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from sdim.dem import DetectorErrorModel
-
 from shepherd.codes.css import CSSCode
 from shepherd.collect import collect
 from shepherd.experiment import Experiment
 from shepherd.noise_model import NoiseModel
 from shepherd.stats import TaskStats, read_stats_file
-from shepherd.task import Task
+from shepherd.task import Task, circuit_model
 
 
 def clean_p(p: float) -> float:
@@ -117,7 +115,8 @@ class Study:
                 if noiseless is None:
                     noiseless = exp.build(code)
                 circuit = model.apply(noiseless)
-                dem = DetectorErrorModel.from_circuit(circuit)
+                # The MagicDetectorErrorModel for a circuit with T gates (see Task.dem).
+                dem = circuit_model(circuit)
                 for dec in decoders:
                     out.append(Point(
                         task=Task(circuit, dec, json_metadata=dict(meta), detector_error_model=dem),
