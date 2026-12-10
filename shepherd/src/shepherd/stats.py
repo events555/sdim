@@ -328,6 +328,38 @@ class TaskStats:
             return 1.0 - self.fault_count.estimate().kept_probability if self.shots else math.nan
         return self.discards / self.shots if self.shots else math.nan
 
+    def effective_counts(self) -> tuple[float, float]:
+        """
+        Kept shots and errors of direct sampling that carry the information of these counts.
+
+        For direct sampling, `kept` and `errors`. For a task sampled by fault count the raw
+        counts follow the split of shots among the strata, not the law of a shot, so their ratio
+        is not an error rate. Instead, with r the stratified estimate and s its standard error,
+        n = r (1 - r) / s**2 (the shots whose binomial error at rate r is s) and e = r n, so that
+        e / n = r and e = r**2 (1 - r) / s**2, about 1 / (relative standard error)**2. When no
+        kept shot failed (r = 0, s = 0), e = 0 and n = 3 / `zero_failure_bound`, the shots whose
+        rule-of-three bound equals the stratified one. When s = 0 for another reason (every
+        sampled stratum always or never fails), or no bound is available, n is the raw kept
+        count and e = r n. With no kept shot, (0, 0).
+
+        Returns:
+            (n, e) as floats.
+        """
+        if self.fault_count is None:
+            return float(self.kept), float(self.errors)
+        if not self.shots:
+            return 0.0, 0.0
+        e = self.fault_count.estimate()
+        rate, se = e.estimate, e.standard_error
+        if math.isnan(rate):
+            return 0.0, 0.0
+        if se > 0.0 and 0.0 < rate < 1.0:
+            n = rate * (1.0 - rate) / (se * se)
+            return n, rate * n
+        if rate == 0.0 and e.zero_failure_bound > 0.0:
+            return 3.0 / e.zero_failure_bound, 0.0
+        return float(self.kept), rate * self.kept
+
     def error_rate_interval(self, z: float = 1.96) -> tuple[float, float]:
         """
         Wilson score interval for the logical error rate (z = 1.96 gives about 95%).

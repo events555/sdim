@@ -148,6 +148,35 @@ def test_neyman_allocation_moves_shots_to_the_strata_that_matter():
     assert share[-1] < 0.01
 
 
+def test_max_errors_counts_effective_errors_of_the_stratified_estimate():
+    t = Task(repetition_circuit(p=0.03), "union_find")
+    s = collect(tasks=[t], num_workers=0, max_shots=10**7, max_errors=200, start_batch_shots=64,
+                sampling="fault_count")[0]
+    n, e = s.effective_counts()
+    est = s.fault_count.estimate()
+    assert 200 <= e < 400 and s.shots < 10**7
+    assert e == pytest.approx(est.estimate ** 2 * (1 - est.estimate) / est.standard_error ** 2)
+    assert est.standard_error / est.estimate < 200 ** -0.5
+    # Raw errors, mostly from the strata of many faults, would have stopped it much earlier.
+    assert s.errors > 2 * e
+
+
+def test_effective_counts():
+    assert TaskStats("x", "none", shots=10, errors=2, discards=1).effective_counts() == (9.0, 2.0)
+    plan = FaultCountStats.empty(0, [0.5, 0.3, 0.2], 0.0, 0.0, True)
+    assert TaskStats("x", "none", fault_count=plan).effective_counts() == (0.0, 0.0)
+    plan.shots[:] = [1, 100, 100]
+    clean = TaskStats("x", "none", shots=201, fault_count=plan)
+    # No failure: e = 0 and n from the rule-of-three bound, 3 / (0.3 * 3 / 100 + 0.2 * 3 / 100).
+    assert clean.effective_counts() == (pytest.approx(200.0), 0.0)
+    plan.errors[:] = [0, 10, 40]
+    s = TaskStats("x", "none", shots=201, errors=50, fault_count=plan)
+    n, e = s.effective_counts()
+    r = 0.3 * 0.1 + 0.2 * 0.4
+    se = math.hypot(0.3 * math.sqrt(0.09 / 100), 0.2 * math.sqrt(0.24 / 100))
+    assert e / n == pytest.approx(r) and n == pytest.approx(r * (1 - r) / se ** 2)
+
+
 # -- the results file -----------------------------------------------------------------------------
 
 def test_results_rows_round_trip_and_resume(tmp_path):
@@ -357,3 +386,38 @@ def test_fault_count_batch_decodes_sparse_rows_as_the_dense_path(post):
         predictions = worker._decode_batch_counted(compiled.decoder, det, 1)[0]
         errors = int(((predictions - obs) % q != 0).any(axis=1).sum())
         assert per_k == [(k, shots, errors, discards)] and (errors > 0) == (k > 1)
+
+
+# -- analysis -------------------------------------------------------------------------------------
+
+def test_fits_on_fault_count_rows_agree_with_direct_rows(tmp_path):
+    """
+    The crossings and the joint fit read the stratified rate of a fault-count row, with the counts
+    of direct sampling of the same standard error, and land where those of direct rows do.
+    """
+    from shepherd.analysis import _arrays, crossings, load_results, thresholds
+    tasks = []
+    for L in (3, 5):
+        for p in (0.008, 0.0095, 0.011, 0.0125, 0.014):
+            t = surface_task(L=L, p=p)
+            t.json_metadata.update(d=L, n=L * L, k=1)
+            tasks.append(t)
+    found = {}
+    for sampling in ("direct", "fault_count"):
+        path = tmp_path / f"{sampling}.jsonl"
+        collect(tasks=tasks, num_workers=0, max_shots=20_000, sampling=sampling, save_resume_filepath=path)
+        rows = load_results(path)
+        _, _, n, e = _arrays(rows)
+        assert np.allclose(e / n, [r["ler"] for r in rows], rtol=1e-12)
+        if sampling == "fault_count":
+            assert all(r["errors"] / (r["shots"] - r["discards"]) > 1.5 * r["ler"] for r in rows)
+            assert all(r["discard_rate"] == 0.0 for r in rows)
+        [cross] = crossings(rows, bootstrap=40)
+        [fit] = thresholds(rows, bootstrap=40)
+        assert cross["p_cross"] is not None and fit["p_th"] is not None, (cross, fit)
+        found[sampling] = cross, fit
+    for a, b in zip(found["direct"], found["fault_count"]):
+        key = "p_cross" if "p_cross" in a else "p_th"
+        # The two 95% intervals overlap, and each holds the other's estimate within its width.
+        assert a["p_lo"] < b["p_hi"] and b["p_lo"] < a["p_hi"], (a, b)
+        assert abs(a[key] - b[key]) < max(a["p_hi"] - a["p_lo"], b["p_hi"] - b["p_lo"]), (a, b)

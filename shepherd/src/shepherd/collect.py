@@ -257,7 +257,12 @@ def collect(
         num_workers: Worker processes. 0 runs everything in this process.
         max_shots: Shot limit per task, counting shots already in the results file.
         max_errors: Error limit per task, or None for no limit. Batches already running when a
-            task reaches it still finish, so a task can end slightly above it.
+            task reaches it still finish, so a task can end slightly above it. With fault-count
+            sampling it counts effective errors instead (`TaskStats.effective_counts`): the
+            errors of direct sampling with the stratified estimate's rate and standard error,
+            about 1 / (relative standard error)**2, so `max_errors = 100` stops a task near a
+            relative standard error of 10% as it does for direct sampling. The raw errors of
+            the strata do not count, since most come from the strata of many faults.
         save_resume_filepath: JSONL results file to append to and resume from. None keeps
             results in memory only.
         custom_decoders: Decoder objects by name, each with `compile_decoder_for_dem(dem)`.
@@ -276,8 +281,8 @@ def collect(
         print_progress: Print a progress line to stderr about once a second.
         sampling: "direct" (the default) draws plain shots. "fault_count", or a
             `FaultCountSampling` with other settings, draws shots per fault count and estimates
-            the rate as sum_k P(K = k) f_k (see the module docstring). Then `max_shots` and
-            `max_errors` count the shots and errors of all strata of a task, each batch is
+            the rate as sum_k P(K = k) f_k (see the module docstring). Then `max_shots` counts
+            the shots of all strata of a task, `max_errors` the effective errors, each batch is
             spread over the strata as `FaultCountSampling.split` says, and its rows and totals
             carry the per-k counts (`TaskStats.fault_count`). The first batch of a task in a
             run covers at least `start_batch_shots` shots per stratum, above
@@ -348,16 +353,17 @@ def collect(
         """Size of the next batch of task i, or 0 if it should get no more batches right now."""
         s = totals[i]
         left = remaining_shots(i)
-        if left <= 0 or (max_errors is not None and s.errors >= max_errors):
+        errors = _counted_errors(s)
+        if left <= 0 or (max_errors is not None and errors >= max_errors):
             return 0
         if run_seconds[i] > 0:
             n = int(run_shots[i] / run_seconds[i] * target_batch_seconds)
         else:
             n = start_batch_shots
         
-        if max_errors is not None and s.errors > 0:
-            shots_per_error = s.shots / s.errors
-            expected_left = max_errors - s.errors - in_flight[i] / shots_per_error
+        if max_errors is not None and errors > 0:
+            shots_per_error = s.shots / errors
+            expected_left = max_errors - errors - in_flight[i] / shots_per_error
             if expected_left <= 0:
                 return 0                  # enough errors are probably already on their way
             n = min(n, int(expected_left * shots_per_error))
@@ -451,12 +457,12 @@ def collect(
                                            batch.fault_count))
                 if print_progress and time.monotonic() - last_print > 1.0:
                     last_print = time.monotonic()
-                    _print_progress(totals, max_shots, max_errors)
+                    _print_progress(totals, max_shots, max_errors, exhausted)
                 fill()
     finally:
         executor.shutdown(wait=True, cancel_futures=True)
     if print_progress:
-        _print_progress(totals, max_shots, max_errors)
+        _print_progress(totals, max_shots, max_errors, exhausted)
     return list(totals.values())
 
 
@@ -525,9 +531,20 @@ def _missing_cache_entries(by_id: dict[str, Task], custom_decoders: dict[str, An
     return list(missing.values())
 
 
-def _print_progress(totals: dict[str, TaskStats], max_shots: int, max_errors: int | None) -> None:
-    finished = sum(1 for s in totals.values()
-                   if s.shots >= max_shots or (max_errors is not None and s.errors >= max_errors))
+def _counted_errors(s: TaskStats) -> float:
+    """
+    The errors `max_errors` counts: the errors of a direct task, and the effective errors
+    (`TaskStats.effective_counts`) of a fault-count task, about 1 / (relative standard error)**2
+    of its stratified estimate.
+    """
+    return s.effective_counts()[1] if s.fault_count is not None else s.errors
+
+
+def _print_progress(totals: dict[str, TaskStats], max_shots: int, max_errors: int | None,
+                    exhausted: set[str] = frozenset()) -> None:
+    finished = sum(1 for i, s in totals.items()
+                   if s.shots >= max_shots or i in exhausted
+                   or (max_errors is not None and _counted_errors(s) >= max_errors))
     shots = sum(s.shots for s in totals.values())
     errors = sum(s.errors for s in totals.values())
     print(f"[shepherd] {finished}/{len(totals)} tasks done, {shots} shots, {errors} errors",
