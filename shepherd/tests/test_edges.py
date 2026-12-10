@@ -543,3 +543,41 @@ def test_settings_are_compared_as_json(tmp_path):
     with pytest.raises(ValueError, match="was decoded with settings"):
         collect(tasks=[task], num_workers=0, max_shots=256, save_resume_filepath=path,
                 custom_decoders={"tuples": _TupleSettings((2, 4))})
+
+
+# ------------------------------------------------------------------ table mechanisms
+
+
+def _table_dem(q):
+    """A model with one table mechanism: X with probability 0.2 on a qudit that one detector reads."""
+    from sdim import Circuit
+    c = Circuit(2, q)
+    c.add_gate("RESET", [0, 1])
+    c.add_gate("N1", 0, pauli_probs={"X": 0.2})
+    c.add_gate("N2", 0, 1, prob=0.01)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-2]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return DetectorErrorModel.from_circuit(c)
+
+
+@pytest.mark.parametrize("q", (3,) + LARGE)
+@pytest.mark.parametrize("edges", ["auto", "lines", "generators"])
+def test_union_find_refuses_a_model_with_a_table_mechanism(q, edges):
+    """
+    A table mechanism is not a subgroup, so neither edge form may read it as one. At large q
+    "auto" resolves to "generators", and the refusal must come from there too.
+    """
+    dem = _table_dem(q)
+    assert any(m.table is not None for m in dem.mechanisms)
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match="does not support table mechanisms"):
+        QuditUnionFindDecoder(edges=edges).compile_decoder_for_dem(dem)
+    assert time.perf_counter() - start < 2.0
+
+
+@needs_pymatching
+@pytest.mark.parametrize("q", (3, 1000003))
+def test_matching_refuses_a_model_with_a_table_mechanism(q):
+    with pytest.raises(ValueError, match="does not support table mechanisms"):
+        MatchingDecoder().compile_decoder_for_dem(_table_dem(q))

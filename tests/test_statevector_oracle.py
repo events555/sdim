@@ -1,6 +1,6 @@
 """
 Checks of the statevector oracle in tests/_statevector.py against sdim's own simulators, and against
-the prototype it was ported from.
+an independent copy of a dense simulator kept as a second reference.
 
 - Its gate matrices equal sdim.unitary's.
 - On random Clifford circuits with mid-circuit M, M_X and RESET (d = 2, 3, 5), the tableau and the
@@ -8,8 +8,8 @@ the prototype it was ported from.
 - On small noisy circuits (d = 3, 5), its exact law equals the law of sdim.dem's model, frame samples
   follow it, and a forced fault gives the response that sdim.dem and the frame simulator's
   enumeration mode give.
-- On the prototype's two-qudit magic protocol, written as an sdim Circuit, its law equals the
-  prototype's for a sample of fault sets (d = 3, 5).
+- On a two-qudit magic state protocol, written as an sdim Circuit, its law equals the law of the
+  second reference for a sample of fault sets (d = 3, 5).
 """
 
 import itertools
@@ -482,10 +482,10 @@ def test_flat_on_coset():
 
 
 # --------------------------------------------------------------------------
-# The prototype's magic protocol.  make, Sim and protocol are copied unchanged from
-# plans/prototypes/qudit_xdem_check.py of the sdim improvement plan, as the reference.
+# The magic state protocol on a second reference: an independent dense simulator with its own
+# gate matrices and deferred measurement, which shares no code with tests/_statevector.py.
 
-def _prototype_make(d):
+def _reference_make(d):
     w = np.exp(2j * np.pi / d)
     X = np.roll(np.eye(d), 1, axis=0)                       # X|k> = |k+1>
     Z = np.diag(w ** np.arange(d))
@@ -500,10 +500,10 @@ def _prototype_make(d):
     return w, X, Z, H, P, T
 
 
-class _PrototypeSim:
+class _ReferenceSim:
     def __init__(self, d, n):
         self.d, self.n = d, n
-        self.w, self.X, self.Z, self.H, self.P, self.T = _prototype_make(d)
+        self.w, self.X, self.Z, self.H, self.P, self.T = _reference_make(d)
         self.psi = np.zeros((d,) * n, dtype=complex); self.psi[(0,) * n] = 1
 
     def one(self, U, q):
@@ -524,8 +524,8 @@ class _PrototypeSim:
         return np.abs(self.psi) ** 2
 
 
-def _prototype_protocol(d, faults=()):
-    s = _PrototypeSim(d, 4); T, Td, H, Hd = s.T, s.T.conj().T, s.H, s.H.conj().T
+def _reference_protocol(d, faults=()):
+    s = _ReferenceSim(d, 4); T, Td, H, Hd = s.T, s.T.conj().T, s.H, s.H.conj().T
     step = 0
 
     def tick():
@@ -551,8 +551,8 @@ def _prototype_protocol(d, faults=()):
 
 def magic_protocol_circuit(d):
     """
-    The prototype's protocol as an sdim Circuit: a TICK ends each of its 6 steps, so a fault the
-    prototype applies at step s is Fault(after=ticks[s], ...).  The X-basis readout is M_X, and the
+    The magic state protocol as an sdim Circuit: a TICK ends each of its 6 steps, so a fault the
+    second reference applies at step s is Fault(after=ticks[s], ...).  The X-basis readout is M_X, and the
     detectors and observable are (ancilla 2, ancilla 3) and m0 + m1.
 
     Returns:
@@ -576,9 +576,9 @@ def magic_protocol_circuit(d):
 
 
 @pytest.mark.parametrize("d", (3, 5))
-def test_magic_protocol_matches_the_prototype(d):
+def test_magic_protocol_matches_the_second_reference(d):
     circuit, ticks = magic_protocol_circuit(d)
-    base, steps = _prototype_protocol(d)
+    base, steps = _reference_protocol(d)
     assert steps == len(ticks) == 6
     assert np.allclose(detector_law(circuit), base) and base[0, 0, 0] == pytest.approx(1.0)
     rng = np.random.default_rng(d)
@@ -593,10 +593,10 @@ def test_magic_protocol_matches_the_prototype(d):
         fault_sets.append(tuple((*sites[i], int(rng.integers(d)), int(rng.integers(d))) for i in pick))
     dims = Counter()
     for faults in fault_sets:
-        expected, _ = _prototype_protocol(d, faults)
+        expected, _ = _reference_protocol(d, faults)
         law = detector_law(circuit, [Fault(ticks[st], q, a, b) for st, q, a, b in faults])
         assert np.allclose(law, expected, atol=1e-10), faults
         ok, offset, basis = flat_on_coset(law, d)
-        assert ok, faults   # the prototype's finding for commuting rotations
+        assert ok, faults   # commuting rotations give a law that is uniform on a coset
         dims[len(basis)] += 1
     assert set(dims) >= {0, 1}
