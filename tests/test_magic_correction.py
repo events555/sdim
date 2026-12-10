@@ -424,3 +424,8 @@ def test_bad_inputs_raise():
         corrector.read_lines(np.array([0, 1]), np.array([-1]), np.array([1]))
     with pytest.raises(IndexError, match="out of range"):
         corrector.line_rows(len(corrector.lines.mechanisms))
+    with pytest.raises(TypeError, match="GeneratorLineModel"):
+        ExactCorrector(model, lines=model)
+    other = with_observables(circuits.worked_example(7))[1].to_generator_lines(approximate=True)
+    with pytest.raises(ValueError, match="not its first-order lines"):
+        magic.compile_corrector(model, lines=other)

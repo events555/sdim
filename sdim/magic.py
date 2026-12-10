@@ -3806,6 +3806,9 @@ class ExactCorrector:
 
     Args:
         model (MagicModel or MagicDetectorErrorModel): The exact model, for example `to_dem(circuit)`.
+        lines (GeneratorLineModel, optional): `model.to_generator_lines(approximate=True)`, when the
+            caller has built it already (to compile its decoder), so that `lines` is not built
+            again. It is not compared with the model line by line: only its sizes are checked.
 
     Attributes:
         dimension (int): d.
@@ -3814,13 +3817,24 @@ class ExactCorrector:
         num_rows (int): Number of rows of the fault table, the range of `Hypothesis.row`.
 
     Raises:
-        TypeError: If model is not a `MagicModel` or a `MagicDetectorErrorModel`.
+        TypeError: If model is not a `MagicModel` or a `MagicDetectorErrorModel`, or lines is not
+            None or a `GeneratorLineModel`.
+        ValueError: If lines has another dimension, number of detectors or number of observables
+            than the model.
     """
 
-    def __init__(self, model):
+    def __init__(self, model, lines=None):
         if not isinstance(model, _FaultTable):
             raise TypeError(f"ExactCorrector takes a MagicModel or a MagicDetectorErrorModel, not {type(model).__name__}")
         an = model._axes
+        if lines is not None:
+            if not isinstance(lines, GeneratorLineModel):
+                raise TypeError(f"lines must be None or a GeneratorLineModel, not {type(lines).__name__}")
+            sizes = (int(an.dimension), int(an.num_detectors), int(an.num_observables))
+            if (lines.dimension, lines.num_detectors, lines.num_observables) != sizes:
+                raise ValueError(f"lines has dimension, detectors and observables "
+                                 f"{(lines.dimension, lines.num_detectors, lines.num_observables)}, "
+                                 f"the model {sizes}: they are not its first-order lines")
         d = int(an.dimension)
         self._model = model
         self.dimension = d
@@ -3845,7 +3859,7 @@ class ExactCorrector:
                       np.ascontiguousarray(an.img_value[img_ent] % d, dtype=np.int64), kap_ptr,
                       np.ascontiguousarray(an.kappa_column[kap_ent], dtype=np.int64),
                       np.ascontiguousarray(an.kappa_value[kap_ent] % d, dtype=np.int64), int(an.num_gauge_columns))
-        self._lines = None
+        self._lines = lines
         self._reading = None
 
     @property
@@ -4457,20 +4471,22 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
             tv[t_list[i]] = 0
 
 
-def compile_corrector(model) -> ExactCorrector:
+def compile_corrector(model, *, lines=None) -> ExactCorrector:
     """
     The `ExactCorrector` of an exact model, for many batches.
 
     Args:
         model (MagicModel or MagicDetectorErrorModel): The exact model.
+        lines (GeneratorLineModel, optional): Its first-order lines, if already built (see
+            `ExactCorrector`).
 
     Returns:
         ExactCorrector: The corrector.
 
     Raises:
-        TypeError: If model is not a `MagicModel` or a `MagicDetectorErrorModel`.
+        TypeError, ValueError: As `ExactCorrector` raises.
     """
-    return ExactCorrector(model)
+    return ExactCorrector(model, lines)
 
 
 def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=None) -> ExactCorrection:
