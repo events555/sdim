@@ -721,8 +721,10 @@ def test_large_dimension_rows_keep_to_the_fired_mechanisms(monkeypatch, d, branc
     assert 4.0 < per_class[2] / per_class[0] < 6.5
 
 
-@pytest.mark.parametrize("d,dtypes", [(3, [np.uint8, np.int16, "auto", np.uint64]), (65537, [np.uint32, "auto"]),
-                                      (2147483629, [np.uint32, "auto", np.int64])])
+@pytest.mark.parametrize("d,dtypes", [
+    (3, [np.int8, np.uint8, np.int16, np.uint16, np.int32, np.uint32, np.int64, np.uint64, int, "auto"]),
+    (65537, [np.int32, np.uint32, np.int64, np.uint64, "auto"]),
+    (2147483629, [np.int32, np.uint32, np.int64, np.uint64, int, "auto"])])
 def test_rows_come_in_the_dtype_of_the_sampler_with_the_same_values(monkeypatch, d, dtypes):
     dem = _large_model(d)
     for branch in _BRANCHES:
@@ -741,6 +743,17 @@ def test_rows_come_in_the_dtype_of_the_sampler_with_the_same_values(monkeypatch,
     narrow = stratified_logical_error_rate(small.compile_sampler(seed=3, dtype=np.uint8),
                                            lambda x: decode(x).astype(np.uint8), 4, 2000)
     assert narrow.failures.tolist() == plain.failures.tolist()
+    # The estimator's own dtype argument, for a model.
+    seen = []
+    by_argument = stratified_logical_error_rate(small, lambda x: seen.append(x.dtype) or decode(x), 4, 2000, seed=3,
+                                                dtype="auto")
+    assert by_argument.failures.tolist() == plain.failures.tolist() and set(seen) == {np.dtype(np.uint8)}
+    with pytest.raises(ValueError, match="a compiled sampler has its own dtype"):
+        stratified_logical_error_rate(small.compile_sampler(seed=3), decode, 1, 10, dtype=np.uint8)
+    with pytest.raises(ValueError, match="cannot hold the residues mod 65537"):
+        stratified_logical_error_rate(_large_model(65537), decode, 1, 10, dtype=np.uint8)
+    with pytest.raises(ValueError, match="cannot hold the residues mod 65537"):
+        _large_model(65537).compile_sampler(seed=1, dtype=np.uint16)
 
 
 def test_sampling_refusals():
