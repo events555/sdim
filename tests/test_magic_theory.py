@@ -60,7 +60,7 @@ def operator_circuits(d):
     """Measurement-free circuits that are small enough for dense unitaries."""
     out = [unitary_part(c) for c in (circuits.shared_gauge(d), circuits.hidden(d), circuits.phase_axis(d))]
     if d == 3:
-        out += [unitary_part(circuits.prototype(d)), unitary_part(circuits.prototype(d, commuting=False))]
+        out += [unitary_part(circuits.magic_protocol(d)), unitary_part(circuits.magic_protocol(d, commuting=False))]
     return out
 
 
@@ -456,7 +456,7 @@ def test_s6_swapping_paulis_between_places_changes_the_law(d):
     different fault set with different rows. The law of one fault set does not depend on any
     order of its faults (see `test_s11_law_depends_on_the_summed_rows_only`).
     """
-    circ = circuits.prototype(d)
+    circ = circuits.magic_protocol(d)
     an = ref.analyze(circ)
     reference = ref.reference_outcome(an)
     sites = [(pos, 0) for pos in range(4, 12)]
@@ -581,7 +581,7 @@ def test_s8_noncommuting_control(d):
     detectors are deterministic without noise, and still some fault sets give a law that is not
     uniform on a coset. So the commutation condition cannot be dropped.
     """
-    circ = circuits.prototype(d, commuting=False)
+    circ = circuits.magic_protocol(d, commuting=False)
     an = ref.analyze(circ)
     assert not an.commuting
     ok, why = ref.accepted(an)
@@ -639,7 +639,7 @@ def test_s9_the_four_statements_at_d3():
 def test_s9_lambda_is_the_only_change_in_the_fault_table():
     """E = lam sigma tau with lam = 2 at d = 3 and lam = 1 at d = 5, 7, on the same circuit."""
     for d in DIMS:
-        an = ref.analyze(circuits.prototype(d))
+        an = ref.analyze(circuits.magic_protocol(d))
         for fault in [(5, 0, 1, 0), (8, 1, 1, 1), (3, 0, 2, 1)]:
             fd = ref.fault_data(an, fault)
             later = np.array([pos >= fault[0] for pos in an.axis_pos])
@@ -694,7 +694,7 @@ def test_s5_sparse_and_tableau_formulations_agree(d):
     signs, the same img, the same commutation verdict, and laws that are equal as sets.
     """
     rng = np.random.default_rng(950 + d)
-    for circ in circuits.accepted_circuits(d) + [circuits.prototype(d, commuting=False)]:
+    for circ in circuits.accepted_circuits(d) + [circuits.magic_protocol(d, commuting=False)]:
         an, dense = sparse_analysis(circ), ref.analyze(circ)
         assert an.axis_pos == dense.axis_pos and an.axis_sign == dense.axis_sign
         assert an.commuting == dense.commuting
@@ -794,7 +794,7 @@ def test_s5_gauge_compression_changes_nothing(d):
     the noiseless values and every law unchanged, and never makes a row longer.
     """
     rng = np.random.default_rng(d % 1000 + 7)
-    builders = [circuits.prototype, circuits.shared_gauge, circuits.hidden, circuits.mid_measure,
+    builders = [circuits.magic_protocol, circuits.shared_gauge, circuits.hidden, circuits.mid_measure,
                 circuits.phase_axis, circuits.reset_reuse, lambda dd: circuits.measure_reuse(dd, 1),
                 lambda dd: circuits.compute_uncompute(dd, 2), lambda dd: circuits.x_repetition(dd, 6),
                 lambda dd: random_diagonal_circuit(dd, 3), lambda dd: random_diagonal_circuit(dd, 8)]
@@ -816,7 +816,7 @@ def test_s5_gauge_compression_changes_nothing(d):
 
 # ============================================================================== section 11: large d
 def large_circuits(d):
-    return [circuits.prototype(d), circuits.shared_gauge(d), circuits.hidden(d), circuits.phase_axis(d),
+    return [circuits.magic_protocol(d), circuits.shared_gauge(d), circuits.hidden(d), circuits.phase_axis(d),
             circuits.reset_reuse(d), circuits.compute_uncompute(d, 2)]
 
 
@@ -832,14 +832,14 @@ def test_s11_large_d_acceptance_and_determinism(d):
     The analysis runs in integers mod d at large primes. The accepted circuits stay accepted with
     the noiseless outcomes they have at d = 5 and 7, and the rejections stay rejections.
     """
-    for build in (circuits.prototype, circuits.shared_gauge, circuits.hidden, circuits.mid_measure,
+    for build in (circuits.magic_protocol, circuits.shared_gauge, circuits.hidden, circuits.mid_measure,
                   circuits.phase_axis, circuits.reset_reuse, circuits.worked_example):
         an = sparse_analysis(build(d))
         assert sparse.accepted(an) == (True, "accepted")
         small = sparse_analysis(build(7))
         assert [sparse.determinism(an, j)[1] for j in range(an.n_det)] == \
                [sparse.determinism(small, j)[1] for j in range(small.n_det)]
-    assert sparse.accepted(sparse_analysis(circuits.prototype(d, commuting=False)))[1].endswith("do not commute")
+    assert sparse.accepted(sparse_analysis(circuits.magic_protocol(d, commuting=False)))[1].endswith("do not commute")
     assert sparse.accepted(sparse_analysis(Circuit(d, 1, [("H", 0), ("T", 0), ("M_X", 0)], [{0: 1}]))) == \
         (False, "detector 0 is not deterministic")
     # H, T, X, T_INV, P, M_X: deterministic with value 0, from b = (0, 1) and c = 1/2.
@@ -919,7 +919,7 @@ def test_s11_zero_exponent_faults_are_plain_clifford_shifts(d):
     from sdim import Circuit as SdimCircuit
     from sdim.dem import compile_unit_responses
     checked = plain = 0
-    for circ in (circuits.prototype(d), circuits.shared_gauge(d), circuits.reset_reuse(d), circuits.compute_uncompute(d, 2)):
+    for circ in (circuits.magic_protocol(d), circuits.shared_gauge(d), circuits.reset_reuse(d), circuits.compute_uncompute(d, 2)):
         an = sparse_analysis(circ)
         sd = SdimCircuit(circ.n, d)
         sites = []

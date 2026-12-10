@@ -12,9 +12,9 @@ import numpy as np
 from ._magic_reference import Circuit, lam
 
 
-def prototype(d: int, commuting: bool = True) -> Circuit:
+def magic_protocol(d: int, commuting: bool = True) -> Circuit:
     """
-    The protocol of the WP5 feasibility prototype.
+    A two-qudit magic state protocol with two checks and one observable.
 
     Qudits 0 and 1 hold the magic state (T x T) sum_k |kk>. Ancilla 2 measures (T X T^dag) x
     (T X T^dag) and is read in X in the middle of the circuit. Ancilla 3 measures Z_0 Z_1^-1. The
@@ -29,7 +29,7 @@ def prototype(d: int, commuting: bool = True) -> Circuit:
             ("T_INV", 0), ("T_INV", 1), ("M_X", 0), ("M_X", 1)]
     # records: 0 = ancilla 2 (X), 1 = ancilla 3 (Z), 2 and 3 = data in X
     return Circuit(d, 4, ops, [{0: 1}, {1: 1}, {2: 1, 3: 1}],
-                   name=f"prototype(d={d}, commuting={commuting})")
+                   name=f"magic_protocol(d={d}, commuting={commuting})")
 
 
 def shared_gauge(d: int) -> Circuit:
@@ -81,7 +81,7 @@ def reset_reuse(d: int) -> Circuit:
     `mid_measure` with one ancilla that is reset and used again.
 
     M_X followed by RESET reads the ancilla in X and prepares |0> again. This circuit is not in
-    normal form. `normalize` gives its normal form with one more qudit.
+    normal form.
     """
     ops = [("H", 0), ("CNOT", 0, 1), ("T", 0), ("T", 1)]
     for _ in range(2):
@@ -198,4 +198,4 @@ def x_repetition(d: int, rounds: int, length: int = 3) -> Circuit:
 
 def accepted_circuits(d: int) -> list:
     """The fixed accepted circuits used by the law tests."""
-    return [prototype(d), shared_gauge(d), hidden(d), mid_measure(d), phase_axis(d)]
+    return [magic_protocol(d), shared_gauge(d), hidden(d), mid_measure(d), phase_axis(d)]

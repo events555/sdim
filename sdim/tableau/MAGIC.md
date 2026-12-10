@@ -464,7 +464,7 @@ Remarks:
 
 ### 12. Tests
 
-All tests are in `tests/test_magic_theory.py`. The dense oracle is the statevector simulator of the feasibility prototype (`Sim` in `tests/_magic_reference.py`), with gate matrices checked against `sdim/unitary.py`. Laws are compared exactly, as sets of outcomes with equal probabilities, not by sampling.
+All tests are in `tests/test_magic_theory.py`. The dense oracle is the shared statevector oracle `tests/_statevector.py`, which measures in the middle of the circuit with sdim's semantics. Its gate matrices are checked against `sdim/unitary.py`. Laws are compared exactly, as sets of outcomes with equal probabilities, not by sampling.
 
 | Formula | Test | Dimensions |
 |---|---|---|
@@ -486,7 +486,7 @@ All tests are in `tests/test_magic_theory.py`. The dense oracle is the statevect
 | Section 10 | `test_s10_worked_example` | 3, 5, 7 |
 | The same reference code with no statevector: acceptance and values, closed forms of single-fault laws, composite identities, agreement of zero-exponent faults with the unit responses of `sdim.dem`, no slowdown in $d$ | `test_s11_*` | 65537, 1000003, 2147483629 (and 3, 5, 7) |
 
-The fixed circuits are the protocol of the prototype, a circuit with `T` and `T_INV` on the axes $Z_0$, $Z_1$, $Z_0Z_1$ that share two gauge directions, a circuit with a hidden qudit, a circuit with detectors measured in the middle, the same with a `RESET` and reuse of the ancilla, circuits that use measured qudits again without a `RESET`, and a circuit whose axes carry phases $b_g \ne 0$. Random circuits are a random Clifford, a random diagonal Clifford+T circuit and their inverses.
+The fixed circuits are a two-qudit magic state protocol with two checks and an observable, a circuit with `T` and `T_INV` on the axes $Z_0$, $Z_1$, $Z_0Z_1$ that share two gauge directions, a circuit with a hidden qudit, a circuit with detectors measured in the middle, the same with a `RESET` and reuse of the ancilla, circuits that use measured qudits again without a `RESET`, and a circuit whose axes carry phases $b_g \ne 0$. Random circuits are a random Clifford, a random diagonal Clifford+T circuit and their inverses.
 
 One larger sweep was run once with the same code (it is not part of the committed tests):
 
