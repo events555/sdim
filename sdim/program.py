@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Tuple, Optional, Callable
 from .circuit import CircuitInstruction, Circuit
+from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau
 from .tableau.tableau_gates import *
@@ -693,6 +694,11 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
         raise ValueError(f"Dimension must be below 2**31, not {d}.")
 
     gate_ids = np.asarray(ir_array['gate_id'], dtype=np.int64)
+    # T and T_INV are not frame gates, so without this check they would be skipped silently.
+    magic = np.flatnonzero(np.isin(gate_ids, NON_CLIFFORD_GATE_IDS))
+    if magic.shape[0]:
+        name = "T" if gate_ids[magic[0]] == NON_CLIFFORD_GATE_IDS[0] else "T_INV"
+        raise _non_clifford_gate_error(name, "The Pauli frame simulator (simulate_frame)", int(magic[0]))
     keep = np.isin(gate_ids, _FRAME_GATES)
     op = np.ascontiguousarray(gate_ids[keep])
     qa = np.ascontiguousarray(np.asarray(ir_array['qudit_index'], dtype=np.int64)[keep])
@@ -960,6 +966,39 @@ def _detector_name(instruction: CircuitInstruction, index: int) -> str:
     if isinstance(label, str) and label == '':
         return f"{instruction.name} {index}"
     return f"{instruction.name} {index} (label {label!r})"
+
+
+# Who refuses T and T_INV when a Program is built or run.
+_PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulator)"
+_NON_CLIFFORD_ID_SET = frozenset(NON_CLIFFORD_GATE_IDS)
+_GATE_ID = operator.attrgetter("gate_id")
+
+
+def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
+    """
+    Raises the named error of sdim.gatedata on the first T or T_INV gate of the circuits.
+
+    The stabilizer tableau, the Pauli frame simulator and sdim.dem cannot simulate these gates,
+    so every entry point checks for them before it does any other work (see sdim.magic).  The
+    check reads each gate id once, stops at the first T, and does not depend on the dimension:
+    O(gates) time and O(1) memory.
+
+    Args:
+        circuits (list): The circuits of a program, in order.
+        where (str): The part of sdim that refuses the gate, for the message.
+
+    Raises:
+        ValueError: On the first T or T_INV, naming the gate and its position over all the
+            circuits' operations, and pointing to sdim.magic.
+    """
+    offset = 0
+    for circuit in circuits:
+        operations = circuit.operations
+        if not _NON_CLIFFORD_ID_SET.isdisjoint(map(_GATE_ID, operations)):
+            for index, instruction in enumerate(operations):
+                if instruction.gate_id in _NON_CLIFFORD_ID_SET:
+                    raise _non_clifford_gate_error(instruction.name, where, offset + index)
+        offset += len(operations)
 
 
 def _check_record_references(circuits: list) -> None:
@@ -1523,6 +1562,10 @@ def simulate_frame(ir_array: np.ndarray, reference_results: np.ndarray,
     Returns:
         frame_results: Array of simulated measurement results with shape (n_qudits, num_rounds, extra_shots)
         detector_results: Detection events and observable shifts, each indexed as (index, shot)
+
+    Raises:
+        ValueError: If the IR holds T or T_INV (gate ids 23 and 24), which are not Clifford gates
+            (see sdim.magic).
     """
     run = _run_frame(ir_array, reference_results, n_qudits, dimension, extra_shots,
                      noise_array, detector_info, noise_model)
@@ -1572,8 +1615,14 @@ class Program:
         circuit (Circuit): A Circuit object representing the quantum circuit.
         tableau (Optional[Tableau]): An optional stabilizer tableau. If not provided,
             the default is the all zero computational basis.
+
+    Raises:
+        ValueError: If the circuit holds T or T_INV, which are not Clifford gates (see sdim.magic).
+            append_circuit and simulate refuse them as well.
     """
     def __init__(self, circuit: Circuit, tableau=None):
+        # Before the tableau is allocated: a circuit with T can never run here (see sdim.magic).
+        _refuse_non_clifford_gates([circuit], _PROGRAM_REFUSAL)
         if tableau is None:
             if isprime(circuit.dimension):
                 self.stabilizer_tableau = ExtendedTableau(circuit.num_qudits, circuit.dimension)
@@ -1643,6 +1692,11 @@ class Program:
                 in circuit order, or a pair of 2D arrays indexed as (detector index, shot) when `raw_detector_output=True`.
                 Detector data covers the `shots - 1` frame shots and does not include the reference shot.
                 RESET also adds a measurement round for its qudit, since it is applied as a measurement followed by a correction.
+
+        Raises:
+            ValueError: If a circuit holds T or T_INV, in every mode: these gates are not Clifford, so neither
+                the tableau nor the frame sampler can simulate them (see sdim.magic).  Also if a detector or
+                observable refers to a measurement that does not exist.
         """
         if options is None:
             options = SimulationOptions(
@@ -1655,7 +1709,9 @@ class Program:
                 exact=exact,
                 raw_detector_output=raw_detector_output
             )
-        # Every mode checks the detector record references up front, before simulating anything.
+        # Every mode refuses T and T_INV (again: the circuits may have changed since the Program was
+        # built) and checks the detector record references up front, before simulating anything.
+        _refuse_non_clifford_gates(self.circuits, _PROGRAM_REFUSAL)
         _check_record_references(self.circuits)
         if options.shots > 1 and not options.record_tableau and not options.force_tableau:
             if not self._starts_in_basis_state():
@@ -1879,12 +1935,15 @@ class Program:
             MeasurementResult: A MeasurementResult object if the gate is a measurement gate, otherwise None.
 
         Raises:
-            ValueError: If an invalid gate value is provided, or a two-qudit gate acts on one qudit twice.
+            ValueError: If an invalid gate value is provided, the gate is T or T_INV (not Clifford;
+                see sdim.magic), or a two-qudit gate acts on one qudit twice.
             IndexError: If a qudit index is outside the program's qudits.
         """
         try:
             gate_function = GATE_FUNCTIONS[instruc.gate_id]
         except KeyError:
+            if instruc.gate_id in NON_CLIFFORD_GATE_IDS:
+                raise _non_clifford_gate_error(instruc.name, "The stabilizer tableau simulator") from None
             raise ValueError("Invalid gate value") from None
         tableau = self.stabilizer_tableau
         qudit_index, target_index = instruc.qudit_index, instruc.target_index
@@ -2097,7 +2156,13 @@ class Program:
                 - A DetectorData object containing runtime information for the detection events in the circuit. 
                 If no detectors are present, a default object is returned.
                 - With sample_noise=False only: a NoiseModel with the parameters of each noise gate.
+
+        Raises:
+            ValueError: If a circuit holds T or T_INV, which the frame simulator cannot simulate
+                (see sdim.magic), or a gate or detector is invalid.
         """
+        # Before any other work: the frame simulator cannot run T or T_INV (see sdim.magic).
+        _refuse_non_clifford_gates(circuits, "The Pauli frame simulator")
         lazy_noise = not sample_noise and not building_error_mechanism
         ir_list  = []
         detector_list = []
@@ -2198,6 +2263,8 @@ class Program:
                     seen_measurements += 1
 
                 if instruction.gate_id == 17:
+                    if instruction.params.get('pauli_probs') is not None:
+                        raise ValueError("N1 with pauli_probs is not supported by Program.simulate yet.")
                     # Always add a noise sample, but only actually sample non-identity with some probability.
                     channel = instruction.params.get('noise_channel', instruction.params.get('channel', 'd'))
                     if channel not in ('d', 'f', 'p'):
@@ -2271,6 +2338,8 @@ class Program:
 
 
                 if instruction.gate_id == 18:
+                    if instruction.params.get('pauli_probs') is not None:
+                        raise ValueError("N2 with pauli_probs is not supported by Program.simulate yet.")
                     distribution = instruction.params.get('prob_dist', None)
 
                     if lazy_noise:
@@ -2396,10 +2465,12 @@ class Program:
             circuit (Circuit): The Circuit object to append.
 
         Raises:
-            ValueError: If the circuits have different dimensions.
+            ValueError: If the circuits have different dimensions, or a circuit holds T or T_INV
+                (not Clifford gates; see sdim.magic).
         """
         if self.circuits[-1].dimension != circuit.dimension:
             raise ValueError("Circuits must have the same dimension")
+        _refuse_non_clifford_gates(self.circuits + [circuit], _PROGRAM_REFUSAL)
         initial_tableau = self._with_zero_qudits(self.initial_tableau, circuit.num_qudits)
         stabilizer_tableau = self._with_zero_qudits(self.stabilizer_tableau, circuit.num_qudits)
         self.initial_tableau, self.stabilizer_tableau = initial_tableau, stabilizer_tableau
