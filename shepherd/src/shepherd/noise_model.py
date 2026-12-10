@@ -648,8 +648,8 @@ class NoiseModel:
     @classmethod
     def circuit_level(cls, dimension: int, p: float, *, two_qudit: str = "independent") -> NoiseModel:
         """
-        Every operation noisy at rate p: depolarizing after I (data, once per round) and after
-        each SUM (CNOT / CNOT_INV), a shift before M and after RESET.
+        Every operation noisy at rate p: depolarizing after I (data, once per round), after each
+        MUL and after each SUM (CNOT / CNOT_INV), a shift before M and after RESET.
 
         two_qudit: "independent" for single-qudit depolarizing on each qudit of a SUM (graph-like
             DEMs), or "N2" for two-qudit depolarizing (hyperedges and correlated faults).
@@ -662,11 +662,12 @@ class NoiseModel:
             raise NoiseModelError(f"two_qudit must be 'independent' or 'N2', got {two_qudit!r}")
         return cls(dimension=dimension,
                    gates={"I": GateNoise(Channel("dep", p), "after"),
+                          "MUL": GateNoise(Channel("dep", p), "after"),
                           "CNOT": sum_noise, "CNOT_INV": sum_noise,
                           "M": GateNoise(Channel("flip", p), "before"),
                           "RESET": GateNoise(Channel("flip", p), "after")},
                    name=f"circuit_{two_qudit}",
-                   description=f"p={p} on every I, SUM, M and RESET; SUM noise {two_qudit}")
+                   description=f"p={p} on every I, MUL, SUM, M and RESET; SUM noise {two_qudit}")
 
     # -- generators ------------------------------------------------------------
 
@@ -686,7 +687,7 @@ class NoiseModel:
         two_qudit_channel: bool = True,
         single_qudit_noise_gate_target: str | None = None,
         idle_channel: str = "dep",
-        single_qudit_gates: Iterable[str] = ("X", "Z", "H", "P"),
+        single_qudit_gates: Iterable[str] = ("X", "Z", "H", "P", "MUL"),
         two_qudit_gates: Iterable[str] = ("CNOT",),
         measurements: Mapping[str, str] | None = None,
         resets: Mapping[str, str] | None = None,

@@ -244,7 +244,7 @@ def test_repeat_refuses_above_the_limit():
         with pytest.raises(ValueError, match='coefficient_layout="multiply"') as info:
             LogicalErrorRate(521, rounds=1).build(_one_coefficient_code(521, c))
         assert f"limit of {MAX_REPEAT_GATES}" in str(info.value)
-        assert "260 SUM gates" in str(info.value)
+        assert "260 SUM or SUM_INV gates" in str(info.value)
         LogicalErrorRate(521, rounds=1, coefficient_layout="multiply").build(
             _one_coefficient_code(521, c))
     # Without rounds there are no SUM gates, so nothing is refused.
