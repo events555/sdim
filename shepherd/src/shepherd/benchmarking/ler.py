@@ -1,5 +1,5 @@
 """
-ler.py -- the "ler" experiment: logical error rate of a Z-basis memory of a CSS code.
+ler.py -- the "ler" experiment: logical error rate of a Z-basis or X-basis memory of a CSS code.
 
     from shepherd.experiment import Experiment
     from shepherd.noise_model import NoiseModel, _gc_paused
@@ -11,8 +11,8 @@ What is measured (default behavior)
 ------------------------------------
 The logical error rate of a Z-basis memory: all k logical qudits start in |0-bar>, and a shot
 fails if the decoder's predicted shift of *any* of the k Z logicals is wrong. Only logical shift
-(X-type) errors are counted; logical phase errors would need an X-basis memory, which is not
-implemented (basis="X" raises). For k > 1 this is a per-shot "any logical wrong" rate, which tends
+(X-type) errors are counted. Logical phase errors are counted by the X-basis memory (basis="X",
+see "The X-basis memory" below). For k > 1 this is a per-shot "any logical wrong" rate, which tends
 to 1 - 1/q**k at high p; a per-logical-qudit rate is about 1 - (1 - LER)**(1/k).
 
 No encoding circuit: |0...0> stands in for |0-bar>
@@ -79,10 +79,45 @@ the model unchanged. A caller that applies a model by hand calls exp.noise_model
 TICKs separate the phases of a round (wait, SUMs, measure), so a model with idle noise sees
 them as layers; the SUMs of a round share one layer, which is not a hardware schedule.
 
-Only the Z checks are measured. With code-capacity or phenomenological noise nothing is lost:
-X checks would add no noise to the data. With circuit-level noise it leaves out the X-check
-circuits' noise on the data, so circuit-level results from this experiment are for noise in the
-Z-syndrome circuit only.
+Only the Z checks are measured (only the X checks with basis="X"). With code-capacity or
+phenomenological noise nothing is lost: X checks would add no noise to the data. With
+circuit-level noise it leaves out the X-check circuits' noise on the data, so circuit-level
+results from this experiment are for noise in the Z-syndrome circuit only (the X-syndrome
+circuit only with basis="X").
+
+The X-basis memory
+------------------
+basis="X" builds the same experiment for phase (Z-type) errors. All k logical qudits start in
+|+-bar>, and a shot fails if the predicted value of any X logical is wrong.
+
+* The data starts in |0...0> and gets H on every qudit, which gives |+...+>, the X-basis product
+  state. H maps |j> to the sum over k of w**(j k) |k>, with w = exp(2 pi i / q), so H X H^-1 = Z
+  and H |0> is the +1 eigenstate of every X. |+...+> stands in for |+-bar> by the argument
+  above with X and Z exchanged.
+* Each round measures every X check (a row h of H_X) into a fresh ancilla: H on the ancilla
+  (in the SUM layer, before the SUMs), SUM gates from the ancilla (control) to the data
+  (target) by the coefficients of h, H_INV on the ancilla, then M and RESET. If the data is an
+  eigenstate of X^h with eigenvalue w**s, the SUMs leave the ancilla in H |s>, so M reads s.
+* The final readout is H then M on every data qudit, which measures X: outcome j for the X
+  eigenvalue w**j. The detectors and observables are those of the Z-basis memory with H_X in
+  place of H_Z and the X logicals in place of the Z logicals.
+* The observables are the rows of `CSSCode.logical_x_rref()`, a basis of the X logicals that
+  spans the same classes as L_X. A shot fails for one basis exactly when it fails for the
+  other, as they differ by an invertible k x k matrix. This basis needs no dense inverse.
+* Under "multiply" a coefficient c other than 1 and -1 is MUL c^-1 on the data qudit, one SUM
+  from the ancilla, and MUL c on the data qudit, so the data gains c times the ancilla value.
+
+The X memory of a code is the Hadamard conjugate of the Z memory of the code with H_X and H_Z
+exchanged: the same gates up to H, the MUL gates on the same qudits, the same TICK layers and
+so the same idle qudits, and outcome flips before M and after RESET that flip the same
+outcomes. With a model whose channels the Hadamard maps to those of the conjugate model
+(depolarizing to depolarizing, the Z classes of a "pauli" channel to the X classes) the two
+circuits give the same detector error model, provided the model leaves H and H_INV noiseless
+(every built-in model but standard) or charges them alike (LogicalErrorRate.noise_model gives
+H_INV the rule of H when a model lists only H). A shift on I, the only data noise of
+code_capacity and phenomenological, does nothing to the X memory, so LogicalErrorRate.noise_model
+refuses a "flip" channel on I in the X basis. z_memory_circuit with basis="X" puts a phase on I
+instead.
 
 Noise models (NoiseModel.code_capacity / phenomenological / circuit_level) give:
 * code capacity: rounds = 0 and shift noise on I.
@@ -100,7 +135,7 @@ from sdim import Circuit
 
 from shepherd.codes.css import CSSCode
 from shepherd.experiment import Experiment
-from shepherd.noise_model import NoiseModel, _gc_paused
+from shepherd.noise_model import Channel, GateNoise, NoiseModel, _gc_paused
 
 
 def _signed(c: int, q: int) -> int:
@@ -129,11 +164,22 @@ class _Layer(NamedTuple):
     order: list | None
 
 
-def _repeat_layer(hz, q: int, n: int) -> _Layer:
+def _repeat_layer(hz, q: int, n: int, basis: str = "Z") -> _Layer:
     """
     The SUM layer of the "repeat" layout, check by check and qudit by qudit: |s| gates for a
     coefficient with signed representative s, SUM for s > 0 and SUM_INV for s < 0. The gates of
     each kind are added in one call and then put in this order.
+
+    Args:
+        hz: The sparse checks of the round (H_Z for basis "Z", H_X for basis "X").
+        q: The dimension.
+        n: The number of data qudits. Check i is measured into qudit n + i.
+        basis: "Z" puts the data qudit on the control and the ancilla on the target, so the
+            ancilla gains s times the data value. "X" puts the ancilla on the control and the data
+            qudit on the target, so the data gains s times the ancilla value.
+
+    Returns:
+        The layer.
 
     Raises:
         ValueError: If a coefficient has |s| > MAX_REPEAT_GATES. The check runs on the nnz entries,
@@ -151,6 +197,8 @@ def _repeat_layer(hz, q: int, n: int) -> _Layer:
     inverse = np.repeat(signed < 0, reps)
     controls = np.repeat(hz.cols, reps)
     targets = np.repeat(hz.row_indices() + n, reps)
+    if basis == "X":
+        controls, targets = targets, controls
     plain = ~inverse
     num_plain = int(plain.sum())
     groups = []
@@ -165,15 +213,30 @@ def _repeat_layer(hz, q: int, n: int) -> _Layer:
     return _Layer(groups, order)
 
 
-def _multiply_layer(hz, q: int, n: int) -> _Layer:
+def _multiply_layer(hz, q: int, n: int, basis: str = "Z") -> _Layer:
     """
     The SUM layer of the "multiply" layout, check by check and qudit by qudit. A coefficient with
     signed representative 1 is one SUM and -1 one SUM_INV. Any other coefficient c is MUL c on the
     data qudit, one SUM onto the ancilla, and MUL c^-1 on the data qudit, so the ancilla gains
     c times the data value and the data is unchanged.
 
+    With basis "X" the SUM runs from the ancilla (control) to the data qudit (target), and a
+    coefficient c other than 1 and -1 is MUL c^-1 on the data qudit, the SUM, and MUL c on the
+    data qudit, so the data gains c times the ancilla value. The MUL gates stay on the data
+    qudit in both bases, so the X layer of a code is the Hadamard conjugate of the Z layer of
+    the code with H_X and H_Z exchanged, gate for gate.
+
     The gates of each kind, and the MUL gates of each scalar, are added in one call and then put
     in layer order. The cost is O(nnz log nnz) plus one modular inverse per distinct coefficient.
+
+    Args:
+        hz: The sparse checks of the round (H_Z for basis "Z", H_X for basis "X").
+        q: The dimension.
+        n: The number of data qudits. Check i is measured into qudit n + i.
+        basis: "Z" or "X", as above.
+
+    Returns:
+        The layer.
     """
     vals = hz.vals.astype(np.int64)
     cols = hz.cols.astype(np.int64)
@@ -191,9 +254,10 @@ def _multiply_layer(hz, q: int, n: int) -> _Layer:
     key = np.empty(total, dtype=np.int64)
     control = np.empty(total, dtype=np.int64)
     target = np.full(total, -1, dtype=np.int64)
+    sum_control, sum_target = (cols, rows) if basis == "Z" else (rows, cols)
     key[offset] = np.where(minus, 1, 0)
-    control[offset] = cols
-    target[offset] = rows
+    control[offset] = sum_control
+    target[offset] = sum_target
 
     scalars = np.empty(0, dtype=np.int64)
     if special.any():
@@ -203,9 +267,11 @@ def _multiply_layer(hz, q: int, n: int) -> _Layer:
         scalars, back = np.unique(np.concatenate([distinct, inverses]), return_inverse=True)
         fwd_key = 2 + back[:distinct.size][where]
         inv_key = 2 + back[distinct.size:][where]
-        so, sc, sr = offset[special], cols[special], rows[special]
+        if basis == "X":
+            fwd_key, inv_key = inv_key, fwd_key
+        so, sc = offset[special], cols[special]
         key[so], control[so] = fwd_key, sc
-        key[so + 1], control[so + 1], target[so + 1] = 0, sc, sr
+        key[so + 1], control[so + 1], target[so + 1] = 0, sum_control[special], sum_target[special]
         key[so + 2], control[so + 2] = inv_key, sc
 
     perm = np.argsort(key, kind="stable")            # layer positions in the order of the calls
@@ -237,16 +303,20 @@ MAX_REPEAT_GATES = 256
 
 COEFFICIENT_LAYOUTS = ("repeat", "multiply")
 
+BASES = ("Z", "X")
+
 
 class LogicalErrorRate(Experiment, name="ler"):
     """
-    Z-basis memory of a CSS code.
+    Z-basis or X-basis memory of a CSS code.
 
     Args:
         dimension: Prime q.
         rounds: Number of syndrome rounds, or "d" for the code's distance (0 means code capacity:
             no syndrome rounds, only the final transversal measurement).
-        basis: "Z" (the only basis implemented).
+        basis: "Z" (the default) for a memory of |0-bar> that measures the Z checks and counts
+            shift (X-type) errors, or "X" for a memory of |+-bar> that measures the X checks and
+            counts phase (Z-type) errors (see "The X-basis memory" in the module docstring).
         coefficient_layout: How a check coefficient becomes gates (see "Check coefficients" in
             the module docstring). "repeat", the default, emits |s| SUM or SUM_INV gates for a
             coefficient with representative s in (-q/2, q/2]. "multiply" emits one SUM between
@@ -255,15 +325,14 @@ class LogicalErrorRate(Experiment, name="ler"):
             "multiply", `noise_model` charges each MUL as a single-qudit Clifford.
 
     Raises:
-        NotImplementedError: If basis is not "Z".
-        ValueError: If rounds is not a non-negative integer or "d", or coefficient_layout is not
-            "repeat" or "multiply".
+        ValueError: If basis is not "Z" or "X", rounds is not a non-negative integer or "d", or
+            coefficient_layout is not "repeat" or "multiply".
     """
 
     def __init__(self, dimension: int, *, rounds: int | str = 0, basis: str = "Z",
                  coefficient_layout: str = "repeat"):
-        if basis != "Z":
-            raise NotImplementedError("only the Z-basis memory is implemented")
+        if basis not in BASES:
+            raise ValueError(f"basis must be 'Z' or 'X', got {basis!r}")
         if rounds != "d" and (not isinstance(rounds, int) or rounds < 0):
             raise ValueError(f"rounds must be a non-negative integer or 'd', got {rounds!r}")
         if coefficient_layout not in COEFFICIENT_LAYOUTS:
@@ -293,7 +362,8 @@ class LogicalErrorRate(Experiment, name="ler"):
 
         The checks are read in sparse form and the gates of a round are added in bulk, so the time
         and memory are linear in the number of operations of the circuit. With the "multiply"
-        layout that is O(rounds * nnz + n + m) operations for m checks with nnz non-zero entries,
+        layout that is O(rounds * nnz + n + m) operations for m measured checks (H_Z for basis
+        "Z", H_X for basis "X") with nnz non-zero entries,
         plus one modular inverse per distinct coefficient, and nothing that grows with q. With
         "repeat" the nnz term is the sum of |s| over the entries, at most MAX_REPEAT_GATES * nnz.
 
@@ -323,8 +393,13 @@ class LogicalErrorRate(Experiment, name="ler"):
     def _build(self, code: CSSCode) -> Circuit:
         """The body of `build`, which has checked the code."""
         q, n = code.dimension, code.n
-        hz = code.H_Z_sparse
-        lz = code.logical_z_matrix()         # L_X is not needed here
+        x_basis = self.basis == "X"
+        if x_basis:
+            hz = code.H_X_sparse             # the checks measured, X checks in this basis
+            lz = code.logical_x_rref()       # the observables, a basis of the X logicals
+        else:
+            hz = code.H_Z_sparse
+            lz = code.logical_z_matrix()     # L_X is not needed here
         m = hz.shape[0]
         rounds = self.rounds_for(code)
         data = list(range(n))
@@ -335,12 +410,16 @@ class LogicalErrorRate(Experiment, name="ler"):
         prev: list[int] | None = None       # absolute index of each check's last ancilla outcome
 
         if rounds:
-            layer = (_repeat_layer(hz, q, n) if self.coefficient_layout == "repeat"
-                     else _multiply_layer(hz, q, n))
+            layer = (_repeat_layer(hz, q, n, self.basis) if self.coefficient_layout == "repeat"
+                     else _multiply_layer(hz, q, n, self.basis))
+        if x_basis:
+            c.add_gates("H", data)          # |0> -> |+> on every data qudit
 
         for _ in range(rounds):
             c.add_gates("I", data)
             c.add_gate("TICK")
+            if x_basis and m:
+                c.add_gates("H", anc)       # ancillas to |+>, in the SUM layer
             start = len(ops)
             for name, controls, targets, params in layer.groups:
                 c.add_gates(name, controls, targets, **params)
@@ -348,6 +427,8 @@ class LogicalErrorRate(Experiment, name="ler"):
                 block = ops[start:]
                 ops[start:] = [block[k] for k in layer.order]
             c.add_gate("TICK")
+            if x_basis and m:
+                c.add_gates("H_INV", anc)   # the X-check value back to the Z basis
             c.add_gates("M", anc)
             cur = list(range(num_meas, num_meas + m))
             num_meas += m
@@ -361,6 +442,8 @@ class LogicalErrorRate(Experiment, name="ler"):
         if rounds == 0:
             c.add_gates("I", data)
             c.add_gate("TICK")
+        if x_basis:
+            c.add_gates("H", data)          # H then M measures X: outcome j for eigenvalue w**j
         c.add_gates("M", data)
         first = num_meas
         num_meas += n
@@ -376,9 +459,41 @@ class LogicalErrorRate(Experiment, name="ler"):
 
     def noise_model(self, model: NoiseModel) -> NoiseModel:
         """
-        `model` for "repeat". For "multiply", `model.with_mul_noise()`: each MUL gets the rule
-        of NoiseModel.mul_rule, the model's own single-qudit Clifford noise.
+        The model that `Study.points` applies to the circuit of this experiment.
+
+        For "repeat" in the Z basis this is `model` itself. For "multiply" it is
+        `model.with_mul_noise()`: each MUL gets the rule of NoiseModel.mul_rule, the model's own
+        single-qudit Clifford noise. In the X basis, a model that lists H and not H_INV also
+        gives H_INV the rule of H, so the H_INV before each ancilla M is charged like the H that
+        prepared the ancilla. Such a copy has its own fingerprint, so only X-memory tasks change
+        their ids. A model that lists neither, as every built-in model but `standard` does,
+        is returned as it is.
+
+        Args:
+            model: The noise model, over the dimension of this experiment.
+
+        Returns:
+            The model to apply.
+
+        Raises:
+            ValueError: In the X basis, if the model's "I" entry is a "flip" channel, as in
+                NoiseModel.code_capacity and NoiseModel.phenomenological. A shift on the waiting
+                data commutes with every X check and X logical, so the X memory would not see
+                the data noise and would report a logical error rate of 0 (code capacity) or one
+                of readout flips only (phenomenological).
         """
+        if self.basis == "X":
+            idle = model.gate("I")
+            if idle is not None and idle.channel.kind == "flip":
+                raise ValueError(
+                    f"the X-basis memory cannot see the shift ('flip') noise that model "
+                    f"{model.name!r} puts on I: a shift commutes with every X check and X logical, "
+                    f"so the data would be noiseless. Use a 'phase' channel on I, for example "
+                    f"z_memory_circuit(code, p=..., basis=\"X\"), or a model with depolarizing "
+                    f"or biased noise on I such as NoiseModel.circuit_level")
+            if "H" in model.gates and "H_INV" not in model.gates:
+                model = NoiseModel(model.dimension, {**model.gates, "H_INV": model.gates["H"]},
+                                   model.idle, model.name, model.description)
         if self.coefficient_layout == "multiply":
             return model.with_mul_noise()
         return model
@@ -388,7 +503,9 @@ class LogicalErrorRate(Experiment, name="ler"):
         What this experiment adds to a task's json_metadata.
 
         The coefficient layout is recorded only when it is "multiply", so the metadata, and the
-        ids of tasks built with the default layout, are those of earlier versions.
+        ids of tasks built with the default layout, are those of earlier versions. The basis is
+        recorded as before: "Z" for the default, which keeps those ids, and "X" for the X-basis
+        memory, which gives its tasks their own ids.
 
         Args:
             code: The CSS code.
@@ -407,14 +524,41 @@ class LogicalErrorRate(Experiment, name="ler"):
 
 
 def z_memory_circuit(code: CSSCode, *, p: float, rounds: int = 0,
-                     p_meas: float | None = None, coefficient_layout: str = "repeat") -> Circuit:
+                     p_meas: float | None = None, coefficient_layout: str = "repeat",
+                     basis: str = "Z") -> Circuit:
     """
     Shortcut for the two simplest models: code capacity (rounds = 0) or phenomenological
     (rounds >= 1, measurement flips p_meas, default p), applied to the ler circuit.
-    coefficient_layout is passed to LogicalErrorRate.
+
+    NoiseModel.code_capacity and NoiseModel.phenomenological put shift noise on I, which an
+    X-basis memory does not see. With basis "X" the noise on I is a phase ("phase" channel,
+    probability p) instead, the Hadamard conjugate of the shift, so the X memory of a code gets
+    the noise that the Z memory of the code with H_X and H_Z exchanged gets. The outcome flips
+    before M are the same in both bases, because the X-basis circuit maps each X value to the Z
+    basis before its M.
+
+    Args:
+        code: The CSS code.
+        p: The probability of the noise on I.
+        rounds: The number of syndrome rounds. 0 gives code capacity noise.
+        p_meas: The probability of an outcome flip before each M (phenomenological only),
+            default p.
+        coefficient_layout: Passed to LogicalErrorRate.
+        basis: "Z" (the default) or "X", passed to LogicalErrorRate.
+
+    Returns:
+        The noisy circuit.
+
+    Raises:
+        ValueError: Where LogicalErrorRate and LogicalErrorRate.build raise it, for example for
+            a basis other than "Z" and "X".
     """
     q = code.dimension
     model = (NoiseModel.code_capacity(q, p) if rounds == 0
              else NoiseModel.phenomenological(q, p, p_meas))
-    exp = LogicalErrorRate(q, rounds=rounds, coefficient_layout=coefficient_layout)
+    exp = LogicalErrorRate(q, rounds=rounds, coefficient_layout=coefficient_layout, basis=basis)
+    if basis == "X":
+        phase = GateNoise(Channel("phase", p), "after")
+        model = NoiseModel(q, {**model.gates, "I": phase}, model.idle, f"{model.name}_phase",
+                           model.description.replace("shift noise", "phase noise"))
     return exp.noise_model(model).apply(exp.build(code))

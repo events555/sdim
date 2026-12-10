@@ -43,7 +43,7 @@ Besides the Clifford gates (`H`, `P`, `CNOT`, `CZ`, `SWAP`, `X`, `Z` and their i
 A circuit can also hold the non-Clifford gates `T` and `T_INV` (alias `T_DAG`) at every odd prime d, d = 3 included: T = diag(w^(k^3/6)) with w = exp(2 pi i / d) for d >= 5, and T = diag(1, xi, xi^-1) with xi = exp(2 pi i / 9) at d = 3 (see `sdim.gatedata.t_phase_exponent`). `circuit_io` reads and writes them, and `circuit_to_cirq_circuit` exports them to Cirq. The stabilizer simulators and the detector error models cannot run them: `Program` and `sdim.dem` raise a `ValueError` that points to `sdim.magic`. At d = 2 and at composite d, `add_gate` refuses them.
 
 ## Detector error models
-`sdim.dem` turns a circuit with noise, detectors and logical observables into a detector error model (DEM). Each noise gate becomes one error mechanism, so the model does not grow with the qudit dimension. A mechanism adds a random combination of its generators, the changes that the gate's unit X and Z faults make to the detectors and observables. At prime d, mechanisms with a single generator (from N1 `'f'` and `'p'` gates, or from any gate only one of whose unit faults reaches a detector or observable) are merged when their generators are multiples of each other; mechanisms with more generators, such as most N1 `'d'` and N2 gates, are kept as they are. The tests run it up to d = 1000003.
+`sdim.dem` turns a circuit with noise, detectors and logical observables into a detector error model (DEM). Each noise gate becomes one error mechanism, or up to 15 for a gate with class keys (see [Noise gates](#noise-gates)), so the model does not grow with the qudit dimension. A mechanism adds a random combination of its generators, the changes that the gate's unit X and Z faults make to the detectors and observables. At prime d, mechanisms with a single generator (from N1 `'f'` and `'p'` gates, or from any gate only one of whose unit faults reaches a detector or observable) are merged when their generators are multiples of each other; mechanisms with more generators, such as most N1 `'d'` and N2 gates, are kept as they are. The tests run it up to d = 1000003.
 ```python
 from sdim import Circuit
 from sdim.dem import DetectorErrorModel
@@ -104,10 +104,7 @@ It reads the same random numbers as `sample`, so its rows are the non-zero entri
 
 `sample` and `compile_sampler` take `dtype=`, any integer dtype that holds d - 1, or `'auto'` for the narrowest of uint8, uint16 and uint32 that does (uint8 up to d = 256, uint16 up to 65536). For a fixed seed every dtype gives the same values, and a narrow one samples faster. NumPy subtraction on unsigned arrays wraps around (in `np.uint8`, `(0 - 1) % 3` is 0), so convert to a signed dtype before you subtract.
 
-Noise gates take these parameters:
-- `N1`: `noise_channel` (`'d'` depolarizing, `'f'` flip, `'p'` phase) and `prob`.
-- `N2`: `prob` for two-qudit depolarizing. A full `prob_dist` over all d^4 Paulis also works for small d. `sdim.dem` keeps its non-zero entries as a table mechanism. `dem.sample` and `dem.compile_sampler` draw table mechanisms, those of `pauli_probs` gates included, from the exact law of the channel: the mechanism fires with the sum of its entries and then applies one listed Pauli with its share of that sum. A general Pauli channel has no exact split into independent lines, so `to_lines` and `to_generator_lines` refuse a table mechanism unless they are called with `approximate=True`. Then the rows of a table are grouped by the line their shift spans (rows that shift nothing are dropped), and a group of total probability q becomes one line with probability `min(1, q d / (d - 1))`. That is at most one line per row, whatever d is. The lines keep, to first order, the probability that each line of detector space is hit and so the probability that each detector changes, but within a line the values become uniform, which matches the table to first order only at d = 2 or when its rows are uniform on the line. The result has `approximate` set to `True`, which `merge_lines`, `str`, `write_to_file` and `read_from_file` keep (as an `APPROXIMATE` line in the file), and `sample` and `compile_sampler` refuse an approximate model.
-- `N1` and `N2` with class keys in `pauli_probs`: `"X*"`, `"Z*"` and `"X*Z*"` on `N1`, and two such words or `I` on `N2`, such as `{"Z*,Z*": 2e-3, "X*,I": 1e-4}`. A class key gives the total probability of the Paulis whose non-zero exponents sit exactly on its starred letters, spread uniformly over them: `{"X*": p}` applies each X^a, a = 1 .. d - 1, with probability p / (d - 1). This is the form of a biased channel at large d, since a class costs one entry whatever d is. The simulators pick a class and then draw each starred exponent uniformly. `DetectorErrorModel.from_circuit` splits the channel exactly into at most 3 (`N1`) or 15 (`N2`) ordinary subgroup mechanisms, named like `N1[X*Z*]@3:q0`, so sampling, `to_lines` and the decoders need no approximation. Not every class channel has such a split: `{"X*": 1e-3, "Z*": 1e-2}` would need a negative rate on `X*Z*`, and then `from_circuit` raises a `ValueError` that names the gate and the subgroup. A table that lists every Pauli compiles exactly at small d instead. One mapping holds class keys only or Pauli keys only.
+[Noise gates](#noise-gates) describes each form of `N1` and `N2`, what it costs, and how the DEM and the decoders represent it.
 
 The dimension has to be prime, every detector and observable must be deterministic without noise, and noise can go up to full mixing (for example `prob <= 1 - 1/d` for flip errors). `from_circuit` checks all three and raises a `ValueError` otherwise. For small d, `dem.to_lines()` splits every mechanism into independent line mechanisms, each adding a uniformly random multiple of a single vector. At d = 2 these match stim's error models for `DEPOLARIZE1` and `DEPOLARIZE2` up to a factor of two: a line adds a uniformly random multiple of its vector, zero included, so a line printed with probability p flips its detectors with probability p/2, which is the number stim prints. At large d that expansion cannot be built, since a mechanism with k generators has (d^k - 1)/(d - 1) lines. `dem.to_generator_lines()` returns one line per basis vector of each mechanism instead, each with the mechanism's own probability, so its size does not depend on d. The basis prefers vectors that touch at most two detectors. The result is an approximation for every mechanism of rank 2 or more: each line alone has the exact law of its coordinate, but the lines of one mechanism fire independently where the mechanism fires them together. The returned `GeneratorLineModel` has `approximate` set to `True` when that is the case, and `line_mechanism` maps each line to its source mechanism. It is decoder input, not a model to sample: `sample` and `compile_sampler` raise a `ValueError` on an approximate result. The docstring at the top of [`sdim/dem.py`](https://github.com/events555/sdim/blob/main/sdim/dem.py) explains the math and the file format.
 
@@ -141,6 +138,115 @@ for detectors, observables in Program(circuit).iter_detectors(1_000_000, chunk_s
 ```
 
 Under the same seeds these give the values that `Program(circuit).simulate(shots=shots + 1, raw_detector_output=True)` returns for the shots after its reference shot, whatever `chunk_size` and `dtype` are. `simulate` also builds a `MeasurementResult` for every outcome, which makes it about 50 times slower on a distance-7 surface code at d = 3, and its detector arrays are indexed the other way round, (detector, shot).
+
+## Noise gates
+`N1` applies a random Pauli X^a Z^b to one qudit and `N2` applies X^a1 Z^b1 X^a2 Z^b2 to two. The parameters of the gate set the law of that Pauli. Every form below runs exactly in every simulator path of `Program`: the frame simulator (which `sample_detectors` uses), `raw_detector_output`, the tableau and `building_error_mechanism`, and `DetectorErrorModel.from_circuit` compiles every form into an exact DEM or refuses the gate with a `ValueError` that names it.
+
+| Form | Parameters | Cost of one gate | DEM | `to_lines` |
+|---|---|---|---|---|
+| `N1` depolarizing | `noise_channel='d'`, `prob` | constant | one subgroup mechanism with 2 generators | exact |
+| `N1` flip or phase | `noise_channel='f'` or `'p'`, `prob` | constant | one subgroup mechanism with 1 generator | exact |
+| `N2` depolarizing | `prob` | constant | one subgroup mechanism with 4 generators | exact |
+| `N2` full table | `prob_dist` | d^4 entries | one table mechanism | first order, marked approximate |
+| Listed Paulis | `pauli_probs` with Pauli keys | its entries | one table mechanism | first order, marked approximate |
+| Classes of Paulis | `pauli_probs` with class keys | its entries, nothing in d | up to 3 (`N1`) or 15 (`N2`) subgroup mechanisms | exact |
+
+A subgroup mechanism with probability pi adds, when it fires, a uniformly random combination of its generators, the responses of the gate's unit X and Z faults. A table mechanism fires with the total of its table and then applies one row with its share of that total. `dem.sample` and `dem.compile_sampler` draw both kinds from their exact law. The last column is about the line models that decoders read (see [Detector error models](#detector-error-models)). `to_lines` splits a subgroup mechanism exactly but needs (d^k - 1)/(d - 1) lines for rank k, so at large d decoders use `to_generator_lines`, which is exact for rank 1 and approximate from rank 2 on, for the subgroup mechanisms of every form. A table has no exact split into lines at any d.
+
+### Depolarizing, flip and phase noise
+`add_gate('N1', q, noise_channel='d', prob=p)` applies, with probability p, a uniformly random one of the d^2 - 1 non-identity Paulis. `'f'` applies X^a and `'p'` applies Z^b, with the exponent uniform on 1 .. d - 1. `add_gate('N2', q0, q1, prob=p)` applies a uniformly random one of the d^4 - 1 non-identity two-qudit Paulis. The defaults are `noise_channel='d'` and `prob=0.01`. These forms cost one number per gate whatever d is, so they are the compact forms for very large d. Each compiles to one subgroup mechanism, with pi = p / (1 - 1/d^(2n)) for depolarizing noise on n qudits and pi = p / (1 - 1/d) for flip and phase noise, and the gate is refused above full mixing, where pi would pass 1. The single generator of a flip or phase mechanism is merged with the generators of other mechanisms that are multiples of it.
+
+### Tables of Paulis
+`pauli_probs` gives one probability per non-identity Pauli. On `N1` a key is a word X^a Z^b, written `X`, `X2`, `Z3`, `XZ` or `X2Z` (an omitted exponent is 1, and `X^2Z` with a caret is accepted too), or the tuple `(a, b)`. On `N2` a key is two words joined by a comma, with `I` for the identity on one qudit, such as `Z,Z`, `X2Z,I` or `I,Z3`, or the tuple `(a1, b1, a2, b2)`. Exponents run from 1 to d - 1 in words and from 0 to d - 1 in tuples. `sdim.pauli_channel.parse_pauli_key` reads one key and lists the keys it refuses. The entries are disjoint outcomes, so their sum is the probability that the gate applies a non-identity Pauli and must not exceed 1. `pauli_probs` replaces `noise_channel`, `prob` and `prob_dist` and cannot be combined with them. `write_circuit` writes it as `pauli_probs="Z:0.01 X:0.001"`, with the keys in sorted order, and `read_circuit` reads it back exactly.
+
+`N2` with `prob_dist` is the older form of the same channel: a list of d^4 probabilities, one per exponent tuple (x1, z1, x2, z2) in lexicographic order. It costs d^4 entries in the circuit, and `add_gate` refuses one of more than 10^7 entries, so the largest prime d it takes is 53. `pauli_probs` lists only the Paulis that can occur, so a table costs its entries whatever d is. It cannot say "every power of X" at large d, which is what class keys are for.
+
+`from_circuit` compiles both into a table mechanism. Gates with equal tables share one `PauliTable`, which a DEM file writes once as a `TABLE` line. The DEM is exact, and `dem.sample` draws a table mechanism with two random draws plus the entries of its generators, whatever d and the number of rows. A general Pauli channel has no exact split into independent lines, so `to_lines` and `to_generator_lines` refuse a table mechanism unless they are called with `approximate=True`. Then the rows of a table are grouped by the line their shift spans, rows that shift nothing are dropped, and a group of total probability q becomes one line with probability `min(1, q d / (d - 1))`, at most one line per row. The lines keep, to first order, the probability that each line of detector space is hit and so the probability that each detector changes. Within a line the values become uniform, which matches the table to first order only at d = 2 or when the rows are uniform on the line. The result has `approximate` set to `True`, which `merge_lines`, `str`, `write_to_file` and `read_from_file` keep (as an `APPROXIMATE` line in the file), and `sample` and `compile_sampler` refuse an approximate model.
+
+```python
+from sdim import Circuit
+from sdim.dem import DetectorErrorModel
+
+circuit = Circuit(2, 3)
+circuit.add_gate("RESET", [0, 1])
+circuit.add_gate("N1", 0, pauli_probs={"X": 0.01, "X2": 0.002, "Z": 0.01})
+circuit.add_gate("CNOT", 0, 1)
+circuit.add_gate("N2", 0, 1, pauli_probs={"I,X": 0.001, "X,X2": 0.001})
+circuit.add_gate("M", [1, 0])
+circuit.add_gate("DETECTOR", expr="rec[-2]")
+circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+
+dem = DetectorErrorModel.from_circuit(circuit)
+print(dem)
+print(dem.to_lines(approximate=True))
+```
+prints
+```plaintext
+DIMENSION 3
+DETECTORS 1
+OBSERVABLES 1
+TABLE T0 2 0.01:0,1 0.01:1,0 0.002:2,0
+TABLE T1 4 0.001:0,0,1,0 0.001:1,0,2,0
+ERROR[T0] D0=1 L0=1 | 0 # N1@2:q0
+ERROR[T1] L0=1 | 0 | D0=1 | 0 # N2@4:q0,q1
+
+DIMENSION 3
+DETECTORS 1
+OBSERVABLES 1
+APPROXIMATE
+ERROR(0.018000000000000002) D0=1 L0=1 # N1@2:q0
+ERROR(0.0015) D0=1 # N2@4:q0,q1
+ERROR(0.0015) D0=1 L0=2 # N2@4:q0,q1
+```
+A `TABLE` line lists the rows as `probability:exponents`, X then Z on each qudit, and an `ERROR[Tk]` line gives one generator per coordinate, `0` when no detector or observable sees that fault. The Z row of the `N1` table shifts nothing, so it makes no line. Its X and X^2 rows shift along one line and make one line with q = 0.012, and the two rows of the `N2` table shift along two different lines.
+
+### Classes of Paulis for large d
+A class key writes `*` in place of the exponents: `X*`, `Z*` and `X*Z*` on `N1`, and two such words or `I` on `N2`, such as `Z*,Z*`, `X*,I` or `X*Z*,X*Z*` (a caret is allowed, `X^*`). It names the Paulis whose non-zero exponents sit exactly on its starred letters, and its probability is their total, spread uniformly over them: `{"X*": p}` applies each X^a, a = 1 .. d - 1, with probability p / (d - 1). Its tuple form holds the string `"*"` on each starred coordinate and 0 elsewhere, such as `("*", 0)`. One mapping holds class keys only or Pauli keys only. A class costs one entry whatever d is, so this is the form of a biased channel at large d. The simulators pick a class and then draw each starred exponent uniformly, at a cost that does not depend on d.
+
+`from_circuit` splits a channel of class keys exactly into independent subgroup mechanisms, one for each subgroup with a positive rate, at most 3 for `N1` and 15 for `N2`, named like `N1[X*Z*]@3:q0`. The split costs a fixed number of terms per distinct table whatever d is. These are ordinary subgroup mechanisms, so sampling, `merge_lines`, `to_lines`, `to_generator_lines` and the decoders take them with no approximation beyond what they make of any subgroup mechanism. Not every class channel has such a split. `{"X*": 1e-3, "Z*": 1e-2}` would need a negative rate on `X*Z*`, and then `from_circuit` raises a `ValueError` that names the gate and the class and says how much weight the class needs. At small d, a table that lists every Pauli compiles exactly instead.
+
+```python
+from sdim import Circuit
+from sdim.dem import DetectorErrorModel
+
+circuit = Circuit(2, 1000003)
+circuit.add_gate("RESET", [0, 1])
+circuit.add_gate("H", 0)
+circuit.add_gate("CNOT", 0, 1)  # A Bell pair on qudits 0 and 1
+circuit.add_gate("N1", 0, pauli_probs={"Z*": 0.01, "X*": 0.001, "X*Z*": 0.0001})
+circuit.add_gate("CNOT_INV", 0, 1)
+circuit.add_gate("H_INV", 0)
+circuit.add_gate("M", [0, 1])
+circuit.add_gate("DETECTOR", expr="rec[-2]")  # Sees the Z part of a fault on qudit 0
+circuit.add_gate("DETECTOR", expr="rec[-1]")  # Sees the X part
+
+dem = DetectorErrorModel.from_circuit(circuit)
+print(dem)
+detectors, observables = dem.sample(10_000, seed=1)
+print(dem.to_generator_lines().approximate)  # True, from the rank-2 X*Z* mechanism
+
+refused = Circuit(1, 1000003)
+refused.add_gate("N1", 0, pauli_probs={"X*": 0.001, "Z*": 0.01})
+refused.add_gate("M", 0)
+refused.add_gate("DETECTOR", expr="rec[-1]")
+try:
+    DetectorErrorModel.from_circuit(refused)
+except ValueError as error:
+    print(error)
+```
+prints
+```plaintext
+DIMENSION 1000003
+DETECTORS 2
+OBSERVABLES 0
+ERROR(0.0010102039703011815) D1=1 # N1[X*]@4:q0
+ERROR(0.010011022035230955) D0=1 # N1[Z*]@4:q0
+ERROR(8.988793484528131e-05) D1=1000002 | D0=1 # N1[X*Z*]@4:q0
+
+True
+N1@0:q0 pauli_probs: this channel of class keys has no exact split into independent subgroup mechanisms. It gives X*Z* the probability 0, but its other parts, as independent mechanisms, already put 1.01e-05 there (about p(X*) p(Z*)), and an independent X*Z* part can only add to that. Give X*Z* at least about 1.01e-05, or at small d list every Pauli in a pauli_probs table, which compiles to an exact table mechanism.
+```
+The three mechanisms reproduce the channel exactly. Their rates differ from the class totals because independent X* and Z* mechanisms that fire together already make an X*Z* Pauli. shepherd builds its biased noise models from class keys, so one model works at every q (see [Per-Pauli and biased noise](#per-pauli-and-biased-noise)).
 
 ## Clifford+T circuits
 
@@ -238,10 +344,11 @@ shepherd status surface_cc                      # per-task shots, errors, LER
 ### What the logical error rate means
 The `"ler"` experiment is a **Z-basis memory**. The data starts in the product state `|0...0>` with no encoding circuit, Z checks are measured for the given number of rounds, and the data is read out in the Z basis. A shot fails if the predicted shift of *any* of the k Z logicals is wrong. So:
 
-- Only logical shift (X-type) errors are counted. Logical phase errors need an X-basis memory, which is not implemented yet. Label results "Z-basis memory".
+- Only logical shift (X-type) errors are counted. Label results "Z-basis memory".
+- `experiment_params={"basis": "X"}` builds the **X-basis memory** instead, which counts logical phase (Z-type) errors. The data is prepared in `|+...+>` (`H` on each qudit), each round measures the X checks (H_X) with an ancilla prepared by `H`, SUM gates from the ancilla to the data, and `H_INV` before its `M`, and the data is read out in the X basis (`H` then `M`). The observables are a basis of the X logicals, the rows of `CSSCode.logical_x_rref()`, which span the same classes as L_X. The circuit is the Hadamard conjugate of the Z-basis memory of the code with H_X and H_Z exchanged: with any model whose channels the Hadamard maps to the conjugate model (depolarizing to depolarizing, a Z bias to an X bias), the two give the same detector error model, provided the model leaves `H` and `H_INV` noiseless (every built-in model but `standard`) or charges them alike. Under the X basis, a model that lists `H` and not `H_INV` gives `H_INV` the rule of `H`, so `standard` charges both. A shift on I does nothing to the X-basis memory, so `code_capacity` and `phenomenological` would leave its data noiseless: the X basis refuses a `"flip"` channel on I with a `ValueError`. `z_memory_circuit(code, p=..., basis="X")` puts a phase on I instead. Task metadata records the basis, `"Z"` as before for the default, so default task ids are unchanged. Any other basis raises a `ValueError`.
 - Starting from `|0...0>` instead of an encoded `|0-bar>` is exact here, because only Z-type quantities are measured. This is the standard memory-experiment convention; the argument and references are in the docstring of [`benchmarking/ler.py`](https://github.com/events555/sdim/blob/main/shepherd/src/shepherd/benchmarking/ler.py).
 - For k > 1 the rate is per shot ("any logical wrong") and tends to 1 - 1/q^k at high p.
-- A check coefficient other than 1 or -1 needs more than one gate. With `experiment_params={"coefficient_layout": "repeat"}`, the default, a coefficient with representative s in (-q/2, q/2] is |s| SUM or SUM_INV gates, and a code with |s| above 256 is refused with a `ValueError` (every q below 512 builds). `"multiply"` puts one SUM between a `MUL` by the coefficient and a `MUL` by its inverse on the data qudit, so the gate count does not depend on q. The built-in families have only 1 and -1 in H_Z and get the same circuit from both. For other codes the two are different circuits under circuit-level noise: `"multiply"` has one two-qudit gate per coefficient, and its `MUL` gates are charged as single-qudit Cliffords. `NoiseModel.mul_rule` picks the rule: the model's own `MUL` entry, else the first of `H`, `P`, `X` and `Z` it lists, else `I` when the model puts noise on a two-qudit gate. So `circuit_level` and `standard` put depolarizing noise after each `MUL`, and `code_capacity` and `phenomenological`, whose gates are perfect, leave it noiseless. The charged model has its own fingerprint, so `"multiply"` tasks get their own ids and the default layout keeps its ids. Task metadata records `coefficient_layout` only when it is `"multiply"`.
+- A check coefficient other than 1 or -1 needs more than one gate. With `experiment_params={"coefficient_layout": "repeat"}`, the default, a coefficient with representative s in (-q/2, q/2] is |s| SUM or SUM_INV gates, and a code with |s| above 256 is refused with a `ValueError` (every q below 512 builds). `"multiply"` puts one SUM between a `MUL` by the coefficient and a `MUL` by its inverse on the data qudit (the inverse first in the X-basis memory), so the gate count does not depend on q. The built-in families have only 1 and -1 in H_Z and get the same circuit from both. For other codes the two are different circuits under circuit-level noise: `"multiply"` has one two-qudit gate per coefficient, and its `MUL` gates are charged as single-qudit Cliffords. `NoiseModel.mul_rule` picks the rule: the model's own `MUL` entry, else the first of `H`, `P`, `X` and `Z` it lists, else `I` when the model puts noise on a two-qudit gate. So `circuit_level` and `standard` put depolarizing noise after each `MUL`, and `code_capacity` and `phenomenological`, whose gates are perfect, leave it noiseless. The charged model has its own fingerprint, so `"multiply"` tasks get their own ids and the default layout keeps its ids. Task metadata records `coefficient_layout` only when it is `"multiply"`.
 
 ### The pieces
 Modules are in [`shepherd/src/shepherd/`](https://github.com/events555/sdim/tree/main/shepherd/src/shepherd).
@@ -249,7 +356,7 @@ Modules are in [`shepherd/src/shepherd/`](https://github.com/events555/sdim/tree
 | Module | What it is |
 |---|---|
 | `qecc.py`, `codes/` | `QECC` registry and `PauliString`. A code supplies its stabilizers; logical operators are derived from them by default. `codes/css.py`: `CSSCode` (any H_X, H_Z mod q), the hypergraph product, and the repetition, surface and LaCross families. The checks are kept sparse (`H_X_sparse`, `H_Z_sparse`, see `gf_q_sparse.py`) and the logical operators come from sparse elimination, so a distance 51 surface code takes milliseconds. Also `five_qudit`, `rotated_memory_z` (work in progress: no stabilizers yet) and the placeholder `qrm_self_dual` |
-| `experiment.py`, `benchmarking/` | `Experiment` registry; `"ler"` builds the noiseless Z-memory circuit of a CSS code for 0 (code capacity) or more rounds; `"lrb"` and `"msd"` are placeholders |
+| `experiment.py`, `benchmarking/` | `Experiment` registry; `"ler"` builds the noiseless Z-basis or X-basis memory circuit of a CSS code for 0 (code capacity) or more rounds; `"lrb"` and `"msd"` are placeholders |
 | `noise_model.py` | `NoiseModel`: a JSON-serializable noise spec, `apply(circuit)` to make a circuit noisy, and `code_capacity`, `phenomenological`, `circuit_level`, `biased_circuit_level` |
 | `study.py`, `studies.py` | `Study` (codes x noise strengths x decoders, with per-task budgets), `run_study`, and the built-in studies |
 | `task.py`, `collect.py`, `stats.py` | one task (circuit + decoder), the parallel resumable collector, and its statistics |
@@ -279,7 +386,7 @@ shepherd run mystudy.py:S --workers 8
 `noise` can be any function returning a `NoiseModel`, including one loaded from JSON (`NoiseModel.load("model.json")`). Each task's metadata records the noise model's name and fingerprint, so results from different models never mix.
 
 ### Per-Pauli and biased noise
-A gate entry with `"channel": "pauli"` gives a per-Pauli channel in `"pauli_probs"`, which reaches sdim's `N1` or `N2` as its `pauli_probs` (see the noise gate parameters above). The keys are written as sdim's circuit files write them, Paulis such as `"X2Z"` and `"Z,Z"` or classes such as `"Z*"` and `"Z*,Z*"`:
+A gate entry with `"channel": "pauli"` gives a per-Pauli channel in `"pauli_probs"`, which reaches sdim's `N1` or `N2` as its `pauli_probs` (see [Noise gates](#noise-gates)). The keys are written as sdim's circuit files write them, Paulis such as `"X2Z"` and `"Z,Z"` or classes such as `"Z*"` and `"Z*,Z*"`:
 
 ```json
 "I":    {"channel": "pauli", "when": "after",
@@ -290,7 +397,7 @@ A gate entry with `"channel": "pauli"` gives a per-Pauli channel in `"pauli_prob
 
 The model checks the keys against its dimension, and every gate given an equal table shares one stored dict. A table of class keys compiles to exact independent mechanisms when its split has no negative rate, so decoders read it exactly at any q. A table of Pauli keys compiles to a table mechanism, which decoders read to first order (`approximate_tables`).
 
-`NoiseModel.biased_circuit_level(q, p, bias, axis="Z")` is `circuit_level` with Z-biased noise on I and SUM, built from class keys, so one call works at every q. Each channel applies a Pauli with probability p: a depolarizing part of p / bias and a Z part of p (1 - 1/bias) spread uniformly over the Paulis that are powers of Z only (`Z*` on one qudit, `Z*,I`, `I,Z*` and `Z*,Z*` on two). bias divides the probability outside the Z classes, so bias = 1 is `circuit_level` and the ratio of the Z classes to the rest is about bias - 1 at large q. A per-Pauli bias would not work at large q: the Z-only Paulis are about 1/q of the one-qudit Paulis and 1/q**2 of the two-qudit Paulis, so at q = 1000003 a channel with every Z-only Pauli 1000 times as likely as every other Pauli is still nearly depolarizing. The model refuses a bias below 1, a p at which a part is fully mixing, and a table whose rounded weights sdim's split refuses, which happens only within rounding of those limits. So `DetectorErrorModel.from_circuit` compiles the I and SUM channels of every model it builds. The shift before M and after RESET is `circuit_level`'s, which `from_circuit` refuses above 1 - 1/q, as it does for `circuit_level`. `axis="X"` puts the biased part on the X classes instead (`X*`; `X*,I`, `I,X*` and `X*,X*`) with the same weights. The `"ler"` memory is a Z-basis memory that counts shift errors, which Z errors never cause, so it sees an X bias and not a Z bias. The `surface_biased` study therefore runs `axis="X"` at bias 100. At q = 3 its crossings sit near p = 0.0065 to 0.007, and at the same p its logical error rate is higher than `circuit_level`'s, since nearly all of its gate noise is a shift.
+`NoiseModel.biased_circuit_level(q, p, bias, axis="Z")` is `circuit_level` with Z-biased noise on I and SUM, built from class keys, so one call works at every q. Each channel applies a Pauli with probability p: a depolarizing part of p / bias and a Z part of p (1 - 1/bias) spread uniformly over the Paulis that are powers of Z only (`Z*` on one qudit, `Z*,I`, `I,Z*` and `Z*,Z*` on two). bias divides the probability outside the Z classes, so bias = 1 is `circuit_level` and the ratio of the Z classes to the rest is about bias - 1 at large q. A per-Pauli bias would not work at large q: the Z-only Paulis are about 1/q of the one-qudit Paulis and 1/q**2 of the two-qudit Paulis, so at q = 1000003 a channel with every Z-only Pauli 1000 times as likely as every other Pauli is still nearly depolarizing. The model refuses a bias below 1, a p at which a part is fully mixing, and a table whose rounded weights sdim's split refuses, which happens only within rounding of those limits. So `DetectorErrorModel.from_circuit` compiles the I and SUM channels of every model it builds. The shift before M and after RESET is `circuit_level`'s, which `from_circuit` refuses above 1 - 1/q, as it does for `circuit_level`. `axis="X"` puts the biased part on the X classes instead (`X*`; `X*,I`, `I,X*` and `X*,X*`) with the same weights. The `"ler"` memory is a Z-basis memory that counts shift errors, which Z errors never cause, so it sees an X bias and not a Z bias. The `surface_biased` study therefore runs `axis="X"` at bias 100. At q = 3 its crossings sit near p = 0.0065 to 0.007, and at the same p its logical error rate is higher than `circuit_level`'s, since nearly all of its gate noise is a shift. The `surface_biased_z_xmem` study runs the Z bias (`axis="Z"`) on the X-basis memory, which sees phase errors. It is the Hadamard conjugate of `surface_biased`, and the surface code is its own X/Z swap up to a relabeling of qudits, so the two studies run the same circuit up to a relabeling of qudits and detectors. A Z bias spares the Z-basis memory: on a small surface code at bias 100, the Z-basis memory fails far less often than the X-basis memory.
 
 ### Decoders at large q
 `union_find` and `pymatching` read independent line mechanisms, and take an `edges` setting that says where those come from:
@@ -299,7 +406,7 @@ The model checks the keys against its dimension, and every gate given an equal t
 - `"generators"`: `dem.to_generator_lines()`, one line per basis vector of each mechanism. Its size does not depend on q. It is an approximation for mechanisms of rank 2 or more.
 - `"auto"` (the default): for `union_find`, `"generators"` for every model at every q. For `pymatching`, decided per mechanism: `"lines"` when no single subgroup mechanism makes more than 8 lines, and `"generators"` otherwise. This depends on q and on the ranks the noise model produces, not on the size of the code, so a distance sweep at fixed q uses one edge model from end to end. Rank 2 at q up to 7 stays on `"lines"`, and rank 2 at q = 11 or rank 3 at q = 3 uses `"generators"`.
 
-A model with table mechanisms (gates with `pauli_probs`, or an `N2` with `prob_dist`) is read through `to_lines(approximate=True)` or `to_generator_lines(approximate=True)` under every setting, and by `pymatching_keppens` too: each table becomes first-order lines, at most one per row, the same under both settings, and tables do not count for the `"auto"` of `pymatching`. The compiled decoder then has `approximate_tables = True`, and the task's results rows have `"approximate_tables": true` in `decoder_settings`. A model without tables decodes as before and its rows have no such key.
+A model with table mechanisms (gates with Pauli keys in `pauli_probs`, or an `N2` with `prob_dist`, but not gates with class keys) is read through `to_lines(approximate=True)` or `to_generator_lines(approximate=True)` under every setting, and by `pymatching_keppens` too: each table becomes first-order lines, at most one per row, the same under both settings, and tables do not count for the `"auto"` of `pymatching`. The compiled decoder then has `approximate_tables = True`, and the task's results rows have `"approximate_tables": true` in `decoder_settings`. A model without tables decodes as before and its rows have no such key.
 
 `"lines"` is never picked for `union_find` unless it is set explicitly, as in `QuditUnionFindDecoder(edges="lines")`. The reason is the following measurement. For union-find the generators span the same syndromes as the lines, so cluster validity over the whole model loses nothing. Clusters grow along basis vectors only, and a fault along a combination of two basis vectors costs two edges in the solution where it cost one. That would suggest lines decode better, but they do not. Measured at p = 0.006 on the same 40,000 shots (L = 7 and 9, q = 3, 5, 7), `union_find` made 2.5 to 6.6 times fewer errors with generators than with lines and decoded 2.3 to 6.3 times faster, and at p = 0.003 it was equal or better on generators at every q in the table below. The full table is in the `QuditUnionFindDecoder` docstring. On a model whose mechanisms all have rank 1 the two edge models are the same lines. For `pymatching` an edge that is a basis vector keeps the weight it has with lines, and edges that exist only as combinations are missing from the graph, so its `"auto"` keeps the exact lines where they are small.
 
