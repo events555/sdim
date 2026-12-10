@@ -21,9 +21,12 @@ bound on the part of the sum that was left out. The public entry points are
 ## What K counts
 
 K counts the mechanisms with 0 < pi < 1 and at least one generator entry
-that fire. These are the counted mechanisms. A firing is a firing in the
-subgroup sense: the mechanism draws its coefficients uniformly on Z_d, and
-they may all be 0, so a shot with K = k can still have no visible change. A
+that fire. These are the counted mechanisms. A subgroup mechanism that
+fires draws its coefficients uniformly on Z_d, and they may all be 0. A
+table mechanism counts once, whatever its number of rows. When it fires it
+draws row k of its table with probability p_k / P, P being the total of the
+table, and adds that row's combination of its generators, which can be
+zero. So a shot with K = k can still have no visible change. A
 mechanism with pi >= 1 fires in every shot, conditional shots included, and
 is not counted. A mechanism with pi <= 0 or with no generator entry never
 changes a shot and is not counted either. This is the split that
