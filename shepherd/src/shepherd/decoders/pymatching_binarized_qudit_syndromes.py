@@ -72,7 +72,7 @@ from sdim._jit import _kernel
 from sdim.dem import _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
-from shepherd.decoders.edges import check_edges, edge_model, resolve_edges
+from shepherd.decoders.edges import check_edges, edge_model, has_tables, resolve_edges, resolved_settings
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -99,7 +99,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     Equal syndromes always get equal predictions (PyMatching is deterministic), so the worker may
     decode each distinct syndrome once.
+
+    `approximate_tables` is True when the DEM had a table mechanism, which the graph holds as
+    first-order lines (see decoders/edges.py).
     """
+
+    # A decoder pickled before the attribute existed was built from a model without tables.
+    approximate_tables = False
 
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_u: np.ndarray, edge_cu: np.ndarray, edge_v: np.ndarray, edge_cv: np.ndarray,
@@ -487,6 +493,10 @@ class MatchingDecoder(Decoder, name="pymatching"):
                 `edges.AUTO_MAX_LINES_PER_MECHANISM` lines, "generators" otherwise. This depends
                 on q and the ranks of the noise model, not on the size of the code.
             The compiled decoder holds the resolved choice in its `edges` attribute.
+            Table mechanisms (general Pauli channels) become first-order lines under every
+            choice, at most one per row of the table (see decoders/edges.py). The compiled
+            decoder then has `approximate_tables = True`, and the results rows of the task have
+            `"approximate_tables": true` in their settings.
     """
 
     def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4, edges: str = "auto"):
@@ -501,8 +511,11 @@ class MatchingDecoder(Decoder, name="pymatching"):
         self.edges = edges
 
     def resolved_params(self, dem: DetectorErrorModel) -> dict:
-        """The settings with `edges` resolved for this model ("auto" becomes what it picks)."""
-        return {**self.params, "edges": resolve_edges(self.edges, dem)}
+        """
+        The settings with `edges` resolved for this model ("auto" becomes what it picks), and
+        `"approximate_tables": True` when the model has a table mechanism.
+        """
+        return resolved_settings(self.params, self.edges, dem)
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledMatchingDecoder:
         d = dem.dimension
@@ -580,6 +593,7 @@ class MatchingDecoder(Decoder, name="pymatching"):
             matching_passes=self.matching_passes)
 
         compiled.edges = resolved              # "lines" or "generators": what the lines were built from
+        compiled.approximate_tables = has_tables(dem)
         return compiled
 
 def _decompose(vec: dict[int, int], nd: int, d: int,
