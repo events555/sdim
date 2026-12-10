@@ -1,0 +1,510 @@
+## Qudit T gates: the extended detector error model for odd prime dimensions
+
+This note is the theory behind `sdim.magic`. It gives the qudit version of the extended detector error model of I. H. Kim, "Extended detector error model" (arXiv 2612.09313, equations (5), (6), (9), (10), (11), Theorem 1 and appendix A) and of the model definition in xtim (`docs/xdem.md`, sections 1 to 3). It covers every prime $d \ge 3$. The qutrit case $d = 3$ is included from the start, and section 9 lists every place where it differs from $d \ge 5$.
+
+Every formula below is in integers mod $d$, with one sum mod 9 at $d = 3$. No formula needs a $d \times d$ matrix, a loop over residues or a stabilizer tableau. Section 11 gives the cost of every object. Every formula is implemented as plain reference code in `tests/_magic_sparse.py` and `tests/_magic_reference.py` and checked in `tests/test_magic_theory.py` against a dense statevector at $d = 3, 5, 7$. Section 12 maps formulas to tests.
+
+### 1. Conventions
+
+#### 1.1 Gates
+
+We use the gates of sdim as they are defined in `sdim/unitary.py` and `sdim/tableau/tableau_prime.py`. Let $\omega = e^{2\pi i/d}$.
+
+| Gate | Action |
+|---|---|
+| `X` | $X\lvert k\rangle = \lvert k+1\rangle$ |
+| `Z` | $Z\lvert k\rangle = \omega^{k}\lvert k\rangle$ |
+| `H` | $H\lvert k\rangle = d^{-1/2}\sum_m \omega^{mk}\lvert m\rangle$ |
+| `P` | $P\lvert k\rangle = \omega^{k(k-1)/2}\lvert k\rangle$ |
+| `CNOT` | $\lvert j,k\rangle \mapsto \lvert j, k+j\rangle$ |
+| `CZ` | $\lvert j,k\rangle \mapsto \omega^{jk}\lvert j,k\rangle$ |
+| `MUL` $a$ | $\lvert k\rangle \mapsto \lvert ak\rangle$ |
+| `M` | measures $Z$. Outcome $k$ means $Z = \omega^{k}$ |
+| `M_X` | measures $X^{-1}$. Outcome $k$ means $X^{-1} = \omega^{k}$ (sdim applies `H_INV`, `M`, `H`) |
+| `RESET` | discards the qudit and prepares $\lvert 0\rangle$. It is not a measurement record |
+
+The T gate is as follows:
+
+- $d \ge 5$: $T = \sum_k \omega^{k^3/6}\lvert k\rangle\langle k\rvert$, with $1/6$ taken mod $d$.
+- $d = 3$: $T = \mathrm{diag}(1, \xi, \xi^{-1})$ with $\xi = e^{2\pi i/9}$. Equivalently $T = \sum_k \xi^{k^3}\lvert k\rangle\langle k\rvert$, because $k^3 \bmod 9$ depends only on $k \bmod 3$ and takes the values $0, 1, 8$.
+
+`T_INV` is $T^{\dagger}$. We write $\sigma = +1$ for `T` and $\sigma = -1$ for `T_INV`.
+
+In both cases $T = \sum_k t(k)\lvert k\rangle\langle k\rvert$ with a cubic phase $t$. We define
+
+$$\lambda = 1 \ \ (d \ge 5), \qquad \lambda = 2 \ \ (d = 3).$$
+
+$\lambda$ is 6 times the cubic coefficient of $t$, which is $1/6$ for $d \ge 5$ and $1/3$ at $d = 3$. All formulas of this note hold for both cases once $\lambda$ is inserted.
+
+Relation to the literature. Howard and Vala (Phys. Rev. A 86, 022316, equation (24)) give the diagonal third-level gates for $d \ge 5$ as $\omega^{\upsilon_k}$ with $\upsilon_k = \frac{1}{12}k(\gamma' + k(6z' + (2k-3)\gamma')) + k\epsilon'$. The cubic coefficient is $\gamma'/6$. So our $T$ is their gate with $\gamma' = 1$ up to a diagonal Clifford $Z^aP^b$ and a phase. For $d = 3$ our $T$ is their example $\upsilon = (0, 1, 8)$ of equation (28), in units of $2\pi/9$. Another form that appears for qutrits is $\mathrm{diag}(\xi, 1, \xi^{-1})$, which equals $X\,T^{\dagger}X^{\dagger}$. At $d = 3$ we have $T^3 = Z$. For $d \ge 5$ we have $T^d = 1$.
+
+#### 1.2 Paulis, labels and the symplectic form
+
+A Pauli on $n$ qudits is $\omega^{c}\,W(u)$ with a label $u = (x, z) \in \mathbb{Z}_d^{2n}$ and
+
+$$W(u) = \bigotimes_q X^{x_q}Z^{z_q}.$$
+
+The order inside a qudit is $X$ then $Z$. This is the order of sdim's tableau, where a column $(x, z, \text{phase})$ means $\omega^{\text{phase}}W(x, z)$. The symplectic form is
+
+$$[u, v] = z_u\cdot x_v - x_u\cdot z_v \pmod d, \qquad W(u)W(v) = \omega^{[u,v]}\,W(v)W(u).$$
+
+A product of operators acts from right to left. $AB$ means that $B$ acts first.
+
+A Pauli fault with label $p$ at the end of the circuit shifts the measured value of a Pauli with label $o$ by $[o, p]$. With sdim's frame vector $(x, z)$ of the fault this reads as follows: `M` on qudit $q$ is shifted by $x_q$ and `M_X` by $z_q$. So the label of a fault is its frame of `sdim.program.simulate_frame`, and the frame rules are the conjugation rules of labels.
+
+#### 1.3 Weyl form
+
+For phases we use the Weyl form
+
+$$\widehat W(x, z) = \omega^{x\cdot z/2}\,W(x, z), \qquad \omega^{c}W(x,z) = \omega^{\hat c}\,\widehat W(x,z), \quad \hat c = c - x\cdot z/2 .$$
+
+It has $\widehat W(u)\widehat W(v) = \omega^{[u,v]/2}\,\widehat W(u+v)$. So $\widehat W(u)^e = \widehat W(eu)$, and commuting Weyl operators multiply without a phase. Conjugation by `H`, `CNOT`, `CZ`, `MUL` and `SWAP` changes no Weyl phase. Only `P` and the Pauli gates do (section 5.1).
+
+#### 1.4 Circuits and the normal form
+
+A circuit is a sequence of sdim Clifford gates, `T`, `T_INV`, `M`, `M_X` and `RESET`, with Pauli faults at any place. There is no feedback. A measured qudit can be used again, with or without a `RESET`.
+
+A gauge event is one of the following: the start of a qudit, a `RESET`, or a measurement record. The first two prepare a fresh $\lvert 0\rangle$. For the proofs we bring the circuit to a normal form as follows:
+
+1. Every `RESET` gives its qudit a fresh index.
+2. Every `M` on a qudit $q$ that is used again without a `RESET` becomes a `CNOT` from $q$ to a fresh qudit in $\lvert 0\rangle$, which is then measured. `M_X` is `H_INV`, `M`, `H`, as sdim applies it.
+
+Then every measurement is the last operation on its qudit and can be deferred to the end, and the circuit is a unitary $U$ on $\lvert 0\cdots 0\rangle$ followed by measurements. The fresh qudits are exactly the gauge events. This normal form is only used in the proofs. No formula of this note needs the larger qudit count: the gauge events enter as the places where backward propagation writes a gauge entry (section 5).
+
+#### 1.5 Detectors and observables
+
+Each detector or observable $j$ is a linear combination $\sum_i c_{ji} m_i$ of measurement records with no constant term. In the normal form its operator is $O_j = W(o_j)$, the product of $Z_q^{c}$ for an `M` record and $X_q^{-c}$ for an `M_X` record. Its outcome is the exponent of the eigenvalue of $O_j$. We write $n$ for the number of detectors and observables together, and we call all of them detectors below.
+
+### 2. Axes and commuting rotations
+
+We label the `T` and `T_INV` gates $g = 1, \dots, N$ in circuit order. Gate $g$ acts on qudit $q_g$ with sign $\sigma_g$. Let $C$ be the Clifford circuit that is left when these gates are removed.
+
+The axis of gate $g$ is the Pauli
+
+$$Q_g = C_{>g}\, Z_{q_g}\, C_{>g}^{\dagger} = \omega^{c_g} W(v_g),$$
+
+where $C_{>g}$ is the product of the Clifford gates after gate $g$. This is the qudit version of the paper's $Q_g$. Its phase matters, because $\omega Q$ and $Q$ give different gates below.
+
+For a Pauli $Q$ with $Q^d = 1$ let $\Pi^Q_j$ be the projector on its eigenspace $Q = \omega^j$. We define the T gate about $Q$ and the quadratic phase gate about $Q$:
+
+$$T_Q = \sum_j t(j)\,\Pi^Q_j, \qquad S_Q(e) = \sum_j \omega^{e j^2/2}\,\Pi^Q_j, \quad e \in \mathbb{Z}_d .$$
+
+$S_Q(e)$ is a Clifford gate and $S_Q(e)S_Q(e') = S_Q(e+e')$. For $Q = Z$ it is $S_Z(e) = P^{e}Z^{e/2}$. In the paper $T$ is a rotation about one Pauli and a fault leaves a $\pi/4$ rotation. Here $T_Q$ is a cubic phase gate, diagonal in the eigenbasis of $Q$, and a fault leaves $S_Q(e)$. We keep the word rotation for $S_Q(e)$ and call $e$ its exponent.
+
+Moving every gate to the end gives, with no assumption,
+
+$$U = T_{Q_N}^{\sigma_N}\cdots T_{Q_1}^{\sigma_1}\, C. \tag{2.1}$$
+
+The rotations commute when $[v_g, v_h] = 0$ for all $g, h$. Then all $T_{Q_g}$, all $S_{Q_g}(e)$ and all $Q_g$ commute with each other. We write $R$ for the product of the $T_{Q_g}^{\sigma_g}$, so $U = RC$.
+
+### 3. One fault
+
+#### 3.1 The single gate identity
+
+For all $a, b \in \mathbb{Z}_d$ and $\sigma = \pm 1$:
+
+$$T^{\sigma} X^aZ^b\, T^{-\sigma} = \varphi_\sigma(a)\; X^a Z^{\,b + \sigma\lambda a^2/2}\; S_Z(\sigma\lambda a) \tag{3.1}$$
+
+$$\phantom{T^{\sigma} X^aZ^b\, T^{-\sigma}} = \varphi_\sigma(a)\; X^a Z^{\,b + \sigma\lambda a(a+1)/2}\; P^{\sigma\lambda a}. \tag{3.2}$$
+
+The scalar is $\varphi_\sigma(a) = \omega^{\sigma a^3/6}$ for $d \ge 5$ and $\varphi_\sigma(a) = \xi^{\sigma a^3}$ for $d = 3$, with $a \in \{0, 1, 2\}$. In (3.2) $a(a+1)/2$ is the integer triangular number.
+
+Proof. $T X^a T^{\dagger}\lvert k\rangle = \frac{t(k+a)}{t(k)}\lvert k+a\rangle$, and $t(k+a)/t(k)$ is $\omega$ to the power $\lambda(a k^2 + a^2 k)/2$ times $\varphi_+(a)$. The factor $\omega^{\lambda a k^2/2}$ is $S_Z(\lambda a)$ and $\omega^{\lambda a^2 k/2}$ is $Z^{\lambda a^2/2}$. $Z^b$ commutes with $T$.
+
+Read as a fault before the gate, (3.1) says $T^\sigma\,(X^aZ^b) = \big[\varphi\,X^aZ^{b+\sigma\lambda a^2/2}S_Z(\sigma\lambda a)\big]\,T^\sigma$. This is the qudit version of equation (5) of the paper. Three things differ from the qubit case:
+
+1. The exponent of the rotation left behind is $\sigma\lambda a$. It is an element of $\mathbb{Z}_d$ and it is linear in the fault.
+2. The Pauli left behind is $X^aZ^{b+\sigma\lambda a^2/2}$. It is quadratic in the fault.
+3. At $d = 3$ the scalar is a ninth root of unity. It is a global phase and never enters a law.
+
+#### 3.2 The shift of an axis
+
+For a Pauli label $p$ and an axis $Q = \omega^c W(v)$ let $a = [v, p]$. Then
+
+$$W(p)^{\dagger}\,\Pi^Q_j\,W(p) = \Pi^Q_{j-a}. \tag{3.3}$$
+
+$W(p)$ moves the eigenspace $j$ of $Q$ to $j + a$. We call $a$ the shift of the axis by $p$.
+
+#### 3.3 The pushed-through fault
+
+Let a Pauli fault act just before position $t$, and let $p$ be its label pushed to the end of the circuit through the Clifford gates after $t$ (the T gates are skipped). We define, for every gate $g$,
+
+$$\tau_g = [v_g, p]\ \text{ if gate } g \text{ comes after the fault}, \qquad \tau_g = 0 \ \text{ otherwise},$$
+
+$$E_g = \lambda\,\sigma_g\,\tau_g .$$
+
+When the rotations commute, the noisy circuit equals the noiseless circuit followed by the error
+
+$$E = \Phi\; W(p)\;\prod_{g} Q_g^{\,E_g\tau_g/2}\; S_{Q_g}(E_g), \tag{3.4}$$
+
+with the scalar $\Phi = \prod_g \varphi_{\sigma_g}(\tau_g)$ times the phase that the fault collected from the Clifford gates. The rotations act first. This is the qudit version of equation (6).
+
+Proof. The noisy circuit is $E\,U$ with $E = A\,F\,A^{\dagger}$, where $A$ is the circuit after the fault. By (2.1) applied to $A$ we have $A = R_{>}C_{>}$, with $R_>$ the product of the $T_{Q_g}^{\sigma_g}$ of the later gates. $C_> F C_>^{\dagger}$ is the Pauli $W(p)$ up to a phase. By (3.3), $T_Q^\sigma W(p) T_Q^{-\sigma} = W(p)\sum_j \big(t(j+a)/t(j)\big)^{\sigma}\Pi^Q_j$ with $a = [v, p]$, and this is $\varphi_\sigma(a)\,W(p)\,Q^{\sigma\lambda a^2/2}S_Q(\sigma\lambda a)$ as in 3.1. The factors that appear are functions of the axes, so they commute with the remaining $T_{Q_h}$.
+
+In frame terms $\tau_g$ is the X component of the fault's frame on qudit $q_g$ at the moment the frame reaches gate $g$. Only gates that the fault reaches with a nonzero X component there are listed. $\tau$ is linear in the fault: for the fault $X^aZ^b$ at one place, $\tau = a\,\tau^X + b\,\tau^Z$ with the rows of the two unit faults, as for the linear response $f = a f^X + b f^Z$, $f_j = [o_j, p]$.
+
+### 4. The composite of a fault set
+
+Let faults $i = 1, \dots, k$ occur, with pushed labels $p_i$, linear responses $f_i$ and shift rows $\tau_i$. We define the totals
+
+$$F = \sum_i f_i, \qquad T_g = \sum_i \tau_{ig}.$$
+
+The total error is
+
+$$E_k \cdots E_1 \;\propto\; W(P)\,\prod_g S_{Q_g}(\eta_g), \tag{4.1}$$
+
+$$\eta_g = \lambda\,\sigma_g\,T_g, \qquad M_g = \frac{\eta_g T_g}{2} = \frac{\lambda\sigma_g T_g^2}{2}, \qquad P = \sum_i p_i + \sum_g M_g\,v_g .$$
+
+The exponents add mod $d$ and the Pauli part gains $Q_g^{M_g}$. The composite depends on the fault set only through $F$ and $T$. The order of the faults does not enter. A sampler therefore needs no time sort of the fired faults, unlike xtim, where an X part negates the later rotations and the order matters.
+
+Proof. Take the faults in circuit order (faults at the same place in the order in which they are applied) and write $E_i \propto W(p_i)K_i$ with $K_i = \prod_g Q_g^{E_{ig}\tau_{ig}/2}S_{Q_g}(E_{ig})$, $E_{ig} = \lambda\sigma_g\tau_{ig}$. To move $K_i$ to the right of an earlier $W(p_{i'})$ we use, from (3.3) with $a = [v, p]$,
+
+$$W(p)^{\dagger}\,S_Q(e)\,W(p) = \omega^{e a^2/2}\; S_Q(e)\; Q^{\,e a}. \tag{4.2}$$
+
+So each earlier fault $i'$ adds the Pauli $Q_g^{E_{ig}\tau_{i'g}}$. Here the shift of axis $g$ by $p_{i'}$ is $[v_g, p_{i'}]$, and it equals $\tau_{i'g}$ because gate $g$ comes after fault $i$ and so after fault $i'$. The ordered product gives
+
+$$M_g = \sum_i E_{ig}\Big(\sum_{i' < i}\tau_{i'g} + \frac{\tau_{ig}}{2}\Big) = \lambda\sigma_g\Big(\sum_{i'<i}\tau_{ig}\tau_{i'g} + \sum_i\frac{\tau_{ig}^2}{2}\Big) = \frac{\lambda\sigma_g}{2}\Big(\sum_i\tau_{ig}\Big)^2 .$$
+
+The cross terms are symmetric in $i$ and $i'$, because $\tau_{ig} = 0$ for every gate before fault $i$. This is where the order drops out.
+
+Equation (4.2) is the third difference from the qubit case. For a qubit an X part turns a later rotation into its inverse. For odd $d$ it does not change the exponent. It adds a Pauli, and the Paulis that the faults add to each other are the cross terms of $T_g^2$.
+
+The composite needs $\tau_{ig}$ only for gates $g$ after fault $i$. This is why the fault table lists only the later gates.
+
+### 5. The model
+
+#### 5.1 Backward propagation
+
+All objects of the model come from one backward sweep over the circuit, of the kind `_backward_kernel` in `sdim/dem.py` already does for detectors. Each detector $j$ and each axis $g$ is a sparse Pauli in Weyl form, $\omega^{c}\,\widehat W(x, z)$, that is conjugated backward, $O \mapsto G^{\dagger}OG$, through every Clifford gate $G$. The rules are as follows (all right-hand sides use the values before the step):
+
+| Step backward through | Update of $(x, z)$ on its qudits | Update of $c$ |
+|---|---|---|
+| `H` | $(x, z) \to (z, -x)$ | none |
+| `H_INV` | $(x, z) \to (-z, x)$ | none |
+| `P` | $z \to z - x$ | $c \to c + x/2$ |
+| `P_INV` | $z \to z + x$ | $c \to c - x/2$ |
+| `X`, `X_INV` | none | $c \to c \pm z$ |
+| `Z`, `Z_INV` | none | $c \to c \mp x$ |
+| `MUL` $a$ | $(x, z) \to (x/a,\ a z)$ | none |
+| `CNOT` $(c, t)$ | $x_t \to x_t - x_c,\ z_c \to z_c + z_t$ | none |
+| `CNOT_INV` | $x_t \to x_t + x_c,\ z_c \to z_c - z_t$ | none |
+| `CZ` $(c, t)$ | $z_t \to z_t - x_c,\ z_c \to z_c - x_t$ | none |
+| `CZ_INV` | $z_t \to z_t + x_c,\ z_c \to z_c + x_t$ | none |
+| `SWAP` | exchange | none |
+| `T`, `T_INV` | none (the gate is skipped) | none |
+
+The events of the sweep are as follows:
+
+1. At a measurement record $i$ on qudit $q$, the record is a gauge event $k$. Every operator with a component $(x, z)$ on $q$ that does not commute with the measured Pauli writes a gauge entry and keeps its component: the entry is $x$ for `M` and $z$ for `M_X`, so $\kappa_{gk} = x_{g,q}$ or $z_{g,q}$ for an axis and $\zeta_{jk} = x_{j,q}$ or $z_{j,q}$ for a detector. Then every detector $j$ that reads the record with coefficient $c_{ji}$ gains the component $(0, c_{ji})$ for `M` and $(-c_{ji}, 0)$ for `M_X` on $q$. This is the `M` rule of `_backward_kernel`. In the normal form it is the backward step through the `CNOT` onto the fresh qudit.
+2. At gate $g$ (a `T` or `T_INV` on qudit $q$), reading the components just after the gate:
+   - $\mathrm{img}_{gj} = -x_{j,q}$ for every detector $j$ with X component $x_{j,q}$ on $q$. This is $[o_j, v_g]$, the response of detector $j$ to a unit Z fault right after the gate.
+   - If a later axis $h$ has a nonzero X component on $q$, then $[v_g, v_h] \ne 0$ and the rotations do not commute. The circuit is refused, naming gates $g$ and $h$.
+   - Axis $g$ starts as $(0, 1)$ on $q$ with $c = 0$.
+3. At a noise place $(t, q)$ the unit fault rows are read from the components $(x, z)$ on $q$: for the unit X fault $f_j = z_{j,q}$ and $\tau_g = z_{g,q}$, for the unit Z fault $f_j = -x_{j,q}$ and $\tau_g = -x_{g,q}$. Only live axes have components, and these are the axes of later gates.
+4. At a gauge event $k$ that prepares qudit $q$ (a `RESET`, or the start of the circuit), every operator with a component $(x, z)$ on $q$ writes $-x$ to its gauge row and drops the component: $\kappa_{gk} = -x_{g,q}$ for an axis and $\zeta_{jk} = -x_{j,q}$ for a detector. The Z part acts trivially on $\lvert 0\rangle$.
+5. When the sweep ends, the remaining phase of axis $g$ is $b_g$ and the remaining phase of detector $j$ is $c_j$.
+
+In the words of the existing DEM code: axis $g$ is a virtual `M` on qudit $q_g$ at the place of gate $g$. $\tau_g$ of a fault is the response of that virtual measurement. $\mathrm{img}_g$ is the response of the real detectors to a unit Z fault right after gate $g$. $\kappa_{g}$ and $\zeta_j$ are the responses of the virtual and the real detectors to a unit Z fault right after each preparation, and at a record their sensitivity to the randomness of that measurement. The commutation test asks that no virtual measurement responds to a unit Z fault right after an earlier gate. The only new quantities are the phases $b_g$ and $c_j$, which follow the two phase rules of the table. In a Clifford circuit $\zeta_j = 0$ is the condition for a deterministic detector and $c_j$ is then its noiseless value.
+
+#### 5.2 The model state and the axes
+
+The extended detector error model has
+
+- $n$ readout qudits, one per detector and observable, prepared in $\lvert +\rangle = H\lvert 0\rangle$ and measured with `M_X`,
+- one gauge qudit per gauge column (a gauge event that is kept by the compression of section 5.5), prepared in $\lvert +\rangle$ and never measured,
+- one image per axis:
+
+$$\widehat Z_g = \omega^{b_g}\; Z[\mathrm{img}_g]\; Z[\kappa_g],$$
+
+where $Z[\mathrm{img}_g]$ is $Z^{\mathrm{img}_{gj}}$ on readout qudit $j$ and $Z[\kappa_g]$ is $Z^{\kappa_{gk}}$ on gauge qudit $k$.
+
+If the gauge qudits are in the computational basis state $u$, then axis $g$ has the value
+
+$$j_g(u) = b_g + \kappa_g\cdot u .$$
+
+The gauge qudits are in $\lvert +\rangle$, so $u$ is uniform. The rows $\kappa_g$ are sparse, and a shot only needs the entries of $u$ that the rotated axes touch.
+
+The model reproduces the stabilizer state $\lvert S\rangle = C\lvert 0\cdots0\rangle$ on the axes in the following sense. For every $e \in \mathbb{Z}_d^N$,
+
+$$\langle S\rvert \prod_g Q_g^{e_g}\lvert S\rangle = \begin{cases}\omega^{\,b\cdot e} & \text{if } \sum_g e_g\kappa_g = 0,\\ 0 & \text{otherwise.}\end{cases} \tag{5.1}$$
+
+Proof. $\langle S\rvert Q^e\lvert S\rangle = \langle 0\rvert \prod_g B_g^{e_g}\lvert 0\rangle$ with $B_g = C^{\dagger}Q_gC = \omega^{b_g}\widehat W(x_g, z_g)$, the backward propagated axis. The $B_g$ commute, so the product is $\omega^{b\cdot e}\,\widehat W(\sum_g e_g(x_g, z_g))$ by section 1.3. On $\lvert 0\cdots 0\rangle$ its expectation is 0 unless the X part $\sum_g e_g x_g = -\sum_g e_g\kappa_g$ vanishes, and then the operator is a product of $Z$'s with expectation 1.
+
+No stabilizer tableau enters. The stabilizer generators of $\lvert S\rangle$ are the $Z$ of each fresh qudit of the normal form pushed forward, and $\kappa_{gk} = [v_g, \text{generator}_k]$, but the backward sweep gives the same numbers directly.
+
+#### 5.3 Mechanisms
+
+Each unit fault (X or Z at a noise place) has one row of the fault table, in sparse form:
+
+- $f$: the detectors it shifts, with coefficients (as today),
+- $\tau$: the axes of later gates it shifts, with coefficients. A fault lists only the axes it rotates.
+
+Nothing else is stored per fault. For a fired fault with coefficients $c_u$ on the unit faults of one place,
+
+$$f = \sum_u c_u f^{u}, \qquad \tau = \sum_u c_u\tau^{u}, \qquad E_g = \lambda\sigma_g\tau_g, \qquad \text{Pauli term } E_g\tau_g/2 \text{ on axis } g .$$
+
+$f$, $\tau$ and $E$ are linear in the coefficients. The Pauli term is a quadratic form in them. This is the quadratic term that sdim's current linear mechanisms do not have. A two-qudit fault at one place is one fault with $\tau$ the sum over both qudits.
+
+In the model the fault is the operator
+
+$$E' = X[\chi]\; Z[f]\;\prod_g \widehat Z_g^{\,E_g\tau_g/2}\; S_{\widehat Z_g}(E_g), \tag{5.2}$$
+
+the rotations first. $Z[f]$ acts on the readout qudits. $X[\chi]$ acts on qudits that are not read and must shift every axis image by $\tau_g$. The law of section 6 depends on the mechanisms through $f$ and $\tau$ only, so the sampler never builds $\chi$.
+
+#### 5.4 The operator model with hidden qudits
+
+Equation (5.2) needs an $X[\chi]$ with $\kappa_g\cdot\chi = \tau_g$ for all $g$, and with the gauge rows alone this may have no solution: a fault can flip a stabilizer of $\lvert S\rangle$ that is a product of axes. As in the paper and in xtim, hidden qudits in $\lvert 0\rangle$ record such flips. They are needed only to write each mechanism as an operator (for a file format like xdem, or for Clifford corrections). The reduced model is built as follows:
+
+1. Go through the axes in circuit order. Axis $g$ is a pivot if $\kappa_g$ is not in the span of the earlier rows. The pivots get the $r$ gauge qudits of the reduced model, $r = \mathrm{rank}\,\kappa$, and every other axis gets the coordinates $\kappa'_g$ of its row in the pivot rows.
+2. For a non-pivot axis $g$ the relation $Q_g\prod_{\pi}Q_\pi^{-\kappa'_{g\pi}}$ is $\omega^{b'_g}$ times a stabilizer of $\lvert S\rangle$. This defines $b'_g$, and $b'_\pi = 0$ on pivots. In terms of section 5.2, $b'_g = b_g - \sum_\pi\kappa'_{g\pi}b_\pi$.
+3. The labels of these relations span a space of dimension $m$. Pivoting again among them gives $m$ hidden qudits and rows $\varsigma_g$.
+4. $\widehat Z_g = \omega^{b'_g}Z[\mathrm{img}_g\,\vert\,\kappa'_g\,\vert\,\varsigma_g]$, and $\chi$ solves $(\kappa'_g\,\vert\,\varsigma_g)\cdot\chi = \tau_g$ for all $g$, where now $\tau_g = [v_g, p]$ is needed for every gate, also the earlier ones.
+
+This reduced model has the same law as the model of 5.2. It is the model of the paper's equations (10) and (11) with $\mathbb{Z}_d$ exponents. It costs an elimination over the $N$ gauge rows and is not on the path of the sampler.
+
+#### 5.5 Compression of the gauge rows
+
+The raw gauge row of an axis has one entry per gauge event in its backward cone, which grows with the number of rounds. After the sweep the rows are restricted to a column basis as follows:
+
+1. Stack the rows $\kappa_g$ of all axes and $\zeta_j$ of all detectors into one sparse matrix $K$. Its columns are the gauge events.
+2. Drop every column that equals an earlier column up to a scalar. This takes one hash per column, on the column scaled so that its first entry is 1.
+3. Among the remaining columns keep a basis of the column space, by elimination with modular inverses. Restrict every $\kappa_g$ and $\zeta_j$ to the kept columns. These are the gauge columns of sections 5.2, 6 and 7.
+
+This is exact, for three reasons. Write $K = K_BC$ with $K_B$ the kept columns and $C$ of full row rank.
+
+1. The law. $Ku$ with $u$ uniform is uniform on the column space of $K$, and so is $K_Bu'$ with $u'$ uniform. This holds for every subset of rows, so the joint law of the axis values $j_g(u)$ does not change.
+2. (D2) is a linear identity among rows of $K$. It holds on the kept columns if and only if it holds on all columns.
+3. (D1) reads $K^{\mathsf T}DK = 0$ for a diagonal matrix $D$ of weights. Since $K = K_BC$ and $C$ has full row rank, it holds if and only if $K_B^{\mathsf T}DK_B = 0$.
+
+On an X-basis repetition memory with a T layer in the middle, the raw rows have one entry per earlier round and the compressed rows have at most 2 entries for every number of rounds (`test_s11_repetition_memory_gauge_rows_stay_short`). A basis of original columns is not always the shortest choice. When T layers sit at several rounds, a triangular change of columns ($u' = Cu$ with $C$ triangular, which is again uniform) can shorten the rows further. It is exact by the same three arguments. The reference code does not implement it.
+
+### 6. The law of a composite
+
+#### 6.1 Offset and coin space
+
+Let a set of fired faults have the totals $(F, T)$ of section 4. Let $x \in \mathbb{Z}_d^n$ be the vector of detector and observable outcomes, relative to their noiseless values. Then $x$ is uniform on $\text{offset} + \text{coins}$ with
+
+$$\text{offset} = F + \lambda\sum_g \sigma_g\,T_g\Big(\frac{T_g}{2} + b_g\Big)\,\mathrm{img}_g, \tag{6.1}$$
+
+$$\text{coins} = \mathrm{span}\Big\{\sum_g \sigma_g\,T_g\,\kappa_{gk}\,\mathrm{img}_g \;:\; k \text{ a gauge column}\Big\}. \tag{6.2}$$
+
+All sums run over the rotated axes, the axes with $T_g \ne 0$. In terms of section 4 the offset is $F + \sum_g(M_g + \eta_gb_g)\mathrm{img}_g$ and the coin rows are $\sum_g\eta_g\kappa_{gk}\mathrm{img}_g$. A basis of the coin space is found by elimination with modular inverses, and the offset is defined modulo the coin space.
+
+#### 6.2 Single faults
+
+A single fault with rows $(f, \tau)$ has the law (6.1), (6.2) at $F = f$, $T = \tau$, and the law of any fault set is the law of one fictitious fault with the summed rows. For the fault with coefficient $c$ times a unit fault, $\tau \to c\tau$: the coin space is the same for every $c \ne 0$ and the offset is
+
+$$c f + \lambda\sum_g\sigma_g\Big(\frac{c^2\tau_g^2}{2} + c\,\tau_g b_g\Big)\mathrm{img}_g . \tag{6.3}$$
+
+The quadratic term matters already for single faults. `test_s6_single_fault_needs_quadratic_term` has single X faults at $d = 3, 5, 7$ whose law is a plain shift different from $f$.
+
+#### 6.3 Plain shifts
+
+The shot is a plain shift, with no random outcome, exactly when every coin row of (6.2) is zero. If $T = 0$, which is the same as $\eta = 0$ because $\lambda\sigma_g$ is a unit, the shot is exactly the shift $F$ of the conventional detector error model. This holds in particular when no fired fault has a $\tau$ row. A plain shift that differs from $F$ needs $T \ne 0$ with every coin row zero. It is then the offset (6.1).
+
+#### 6.4 Sampling
+
+Draw $u_k$ uniform in $\mathbb{Z}_d$ for the gauge columns $k$ in the rows $\kappa_g$ of the rotated axes. Then
+
+$$x = F + \lambda\sum_g \sigma_g\,T_g\Big(\frac{T_g}{2} + j_g(u)\Big)\,\mathrm{img}_g, \qquad j_g(u) = b_g + \kappa_g\cdot u, \tag{6.4}$$
+
+is a sample of the law. No elimination and no time sort is needed for a sample.
+
+#### 6.5 Proof
+
+Let $E \propto W(P)\prod_g S_{Q_g}(\eta_g)$ as in (4.1) and $\lvert\Psi\rangle = RC\lvert 0\rangle$. The law of $x$ has the characteristic function $\mathbb{E}\,\omega^{J\cdot x} = \omega^{-J\cdot r}\langle\Psi\rvert E^{\dagger}O^{J}E\lvert\Psi\rangle$ for $J \in \mathbb{Z}_d^n$, with $O^J = \prod_j O_j^{J_j}$ of label $o_J = \sum_j J_j o_j$ and $r$ the noiseless outcomes. Let $s_g = [v_g, o_J] = -J\cdot\mathrm{img}_g$. By (4.2),
+
+$$E^{\dagger}O^JE = \omega^{[o_J, P] - \sum_g\eta_gs_g^2/2}\; O^J\prod_g Q_g^{-\eta_gs_g}.$$
+
+$O^J$ stabilizes $\lvert\Psi\rangle$ up to $\omega^{J\cdot r}$ and the axes commute with $R$. So with $e_g = \eta_gs_g$ and (5.1),
+
+$$\mathbb{E}\,\omega^{J\cdot x} = \omega^{[o_J,P]-\sum_g\eta_gs_g^2/2}\,\langle S\rvert Q^{-e}\lvert S\rangle = \begin{cases}\omega^{[o_J,P]-\sum_g\eta_g s_g^2/2 - b\cdot e} & \text{if } \sum_g\eta_gs_g\kappa_g = 0,\\ 0 & \text{otherwise.}\end{cases}$$
+
+In the first case $Q^{e}$ is a stabilizer of $\lvert S\rangle$ up to a phase and a product of axes, so it has $\lvert\Psi\rangle$ as an eigenvector. $O^J$ has it too, so the two commute: $\sum_g\eta_gs_g^2 = 0$. With $[o_J, P] = J\cdot F + \sum_g M_g\,J\cdot\mathrm{img}_g$ the exponent is $J\cdot\text{offset}$. The set of $J$ of the first case is the annihilator of the coin space. A law with this characteristic function is uniform on $\text{offset} + \text{coins}$.
+
+### 7. The determinism test
+
+The test is on the real circuit, not on its T-free skeleton. For detector or observable $j$ let $A_j$ be the set of axes with $\mathrm{img}_{gj} \ne 0$ and $s_g = -\mathrm{img}_{gj}$. The outcome is deterministic without noise if and only if both of the following hold:
+
+$$\text{(D1)}\qquad \sum_{g\in A_j}\sigma_g\,s_g\,\kappa_g\kappa_g^{\mathsf T} = 0,$$
+
+$$\text{(D2)}\qquad \zeta_j = \lambda\sum_{g\in A_j}\sigma_g\,s_g\Big(b_g + \frac{s_g}{2}\Big)\,\kappa_g .$$
+
+(D1) is an identity of symmetric matrices indexed by gauge columns and (D2) an identity of sparse vectors. The noiseless outcome is then
+
+$$r_j = c_j + \sum_{g\in A_j}\sigma_g\Big(\frac{s_g^3}{12} - \frac{s_g\,b_g^2}{2}\Big) \qquad (d \ge 5),$$
+
+$$r_j = c_j - \sum_{g\in A_j}\sigma_g\,s_g\,(1 + b_g^2) - \frac{1}{3}\Big(\sum_{g\in A_j}\sigma_g\,s_g^3 \bmod 9\Big) \qquad (d = 3),$$
+
+where at $d = 3$ the $s_g$ are taken in $\{0, 1, 2\}$ and the sum mod 9 is a multiple of 3 whenever (D1) and (D2) hold. If the test fails, the outcome is not deterministic. If no product of axes completes $O_j$ to a stabilizer of $\lvert S\rangle$, the outcome is uniform on $\mathbb{Z}_d$.
+
+The test only reads the axes that the detector does not commute with. It does not enumerate gauge values. For a detector with $A_j$ empty it reduces to $\zeta_j = 0$ and $r_j = c_j$, the test and the value of a Clifford circuit.
+
+Proof. By (3.3), $R^{\dagger}O_jR = O_j\prod_g\big(t(j_g)/t(j_g+s_g)\big)^{\sigma_g}$, a function of the axis values $j_g$. The ratio is $\omega$ to the power $-\sigma_g\lambda(s_gj_g^2 + s_g^2j_g)/2$ times $\varphi_{\sigma_g}(s_g)^{-1}$. The cubic terms of $t$ cancel, so the phase is a polynomial of degree at most two in the axis values, where the paper has a polynomial of degree at most two mod 4. If $O_jQ^{e}$ is, for some $e$, $\omega^{c_0}$ times a stabilizer of $\lvert S\rangle$, then by (5.1) $\langle\Psi\rvert O_j\lvert\Psi\rangle$ is the average over $u$ of $\omega^{\Phi(u)}$ with
+
+$$\Phi(u) = c_0 - \sum_g e_g\,j_g(u) - \frac{\lambda}{2}\sum_g\sigma_g\big(s_g\,j_g(u)^2 + s_g^2\,j_g(u)\big) + \text{const}, \qquad j_g(u) = b_g + \kappa_g\cdot u.$$
+
+If there is no such $e$, the expectation of every power of $O_j$ is 0. The outcome is deterministic if and only if $\Phi$ is constant. $\Phi$ has degree at most two and $d$ is odd, so it is constant exactly when its coefficients vanish. The quadratic coefficients give (D1). The condition on $e$ is $\sum_g e_g\kappa_g = -\zeta_j$, so the linear coefficients give (D2), and (D2) in turn provides $e_g = -\lambda\sigma_gs_g(b_g + s_g/2)$. Inserting it, with $c_0 = c_j + \sum_g e_g(b_g - s_g/2)$ from section 1.3, gives $r_j$. At $d = 3$ the constant $\prod_g\varphi_{\sigma_g}(s_g)^{-1}$ is a ninth root of unity, and it is a cube root because $r_j$ is an eigenvalue exponent of $O_j$.
+
+### 8. The theorem and the accepted class
+
+Theorem. Let $d$ be an odd prime and take a circuit as in section 1.4 such that
+
+1. the rotations commute: $[v_g, v_h] = 0$ for all pairs of `T` and `T_INV` gates (event 2 of section 5.1), and
+2. every detector and observable is deterministic without noise: (D1) and (D2) hold.
+
+Then for every finite set of Pauli faults (in any order) the joint law of the detector and observable outcomes, relative to their noiseless values, is the uniform law on $\text{offset} + \text{coins}$ of (6.1) and (6.2). The model of section 5 (readout and gauge qudits in $\lvert+\rangle$, axes $\widehat Z_g$, mechanisms (5.2), hidden qudits as in 5.4) reproduces this law.
+
+Proof. The first claim is section 6.5. For the model, replace $Q_g$ by $\widehat Z_g$, the state by the model state, $O_j$ by $X^{-1}$ on readout qudit $j$ and each fault by (5.2). The symplectic products that enter 6.5 are the same: $[\hat v_g, \hat o_j] = -\mathrm{img}_{gj}$, the fault shifts $\widehat Z_g$ by $\tau_g$ and readout $j$ by $f_j$. So the composite has the same $(F, T)$ and the characteristic function has the same form, with $\langle S\rvert Q^{-e}\lvert S\rangle$ replaced by the expectation of $\widehat Z^{-e}$ in the model state. This is $\omega^{-b\cdot e}$ if $\sum_g e_g\kappa_g = 0$ and $\sum_g e_g\,\mathrm{img}_g = 0$, and 0 otherwise. The second condition follows from the first for $e_g = \eta_gs_g$, by the commutation argument of 6.5 applied to each $O_{j'}$.
+
+What is refused, by name:
+
+- a `T` or `T_INV` gate pair whose axes do not commute, naming the two gates,
+- a detector or observable for which (D1) or (D2) fails, naming it,
+- $d = 2$ and composite $d$.
+
+The commutation test is pairwise on the gates as written, before any merging of gates. So the note refuses `T; H; T; T_INV` on one qudit at $d = 5$ and `T; H; T; T; T` at $d = 3$, where the last gates multiply to a Clifford ($T\,T^{-1} = 1$, $T^3 = Z$). xtim accepts the qubit analog `T; H; T; T` after merging the trailing pair. Refusing is the safe choice: a refused circuit never gets a wrong law, and merging would need a rule for faults that fall between the merged gates, which this note does not prove. A user can merge such gates by hand.
+
+Condition 1 cannot be dropped. The control circuit of `test_s8_noncommuting_control` has deterministic detectors and an axis $X_0$ next to axes $Z_0$, and some of its fault sets give a law that is not uniform on a coset.
+
+### 9. What differs at d = 3
+
+| Item | $d \ge 5$ | $d = 3$ | Test |
+|---|---|---|---|
+| T gate | $\omega^{k^3/6}$, $T^d = 1$ | $\xi^{k^3}$, $\xi = e^{2\pi i/9}$, $T^3 = Z$ | `test_s1_t_gate_definition` |
+| $\lambda$ | 1 | 2 | `test_s9_lambda_is_the_only_change_in_the_fault_table` |
+| Rotation left by $X^a$ before `T` | $S_Z(a)$ | $S_Z(2a)$ | `test_s3_single_gate_identity`, `test_s9_the_four_statements_at_d3` |
+| Pauli left by $X^a$ before `T` | $X^aZ^{a^2/2}$ | $X^aZ^{a^2}$ | same |
+| Scalar of (3.1) | $\omega^{\sigma a^3/6}$, in $\mathbb{Z}_d$ | $\xi^{\sigma a^3}$, in $\mathbb{Z}_9$ | `test_s3_pushed_through_fault_exact` |
+| Composite (4.1), model, law (6.1) to (6.4) | as written | the same formulas with $\lambda = 2$ | all `s4`, `s5`, `s6` tests at $d = 3$ |
+| (D1), (D2) | as written | the same with $\lambda = 2$ | `test_s7_*` at $d = 3$ |
+| Noiseless value $r_j$ | $s^3/12 - s b^2/2$ terms | $-s(1+b^2)$ terms and one sum mod 9 divided by 3 | `test_s7_qutrit_value_uses_ninth_roots` |
+| Accepted class, theorem | section 8 | the same | `test_s6_law_*`, `test_s8_*` at $d = 3$ |
+
+So $d = 3$ needs no different class of circuits and no different model. The $\mathbb{Z}_9$ phases enter the law nowhere. They enter one place only, the noiseless value $r_j$.
+
+The four statements of the plan hold at $d = 3$:
+
+1. The exponent of the rotation that a fault leaves is in $\mathbb{Z}_3$ and linear in the fault: $E_g = 2\sigma_g\tau_g$.
+2. The Pauli left behind is quadratic in the fault: $Q_g^{E_g\tau_g/2} = Q_g^{\sigma_g\tau_g^2}$.
+3. An X part does not negate later exponents. It adds the Pauli $Q_g^{E\tau}$ of (4.2). In a composite these Paulis are the cross terms of $(\sum_i\tau_{ig})^2$, so the composite (4.1) does not depend on the order of the faults. The plan expected an order dependence. There is none.
+4. The T phases live in $\mathbb{Z}_9$. They are global in (3.1) and (3.4) and appear only in $r_j$.
+
+### 10. A worked example at d = 3
+
+The circuit has two qudits:
+
+```
+H 0
+H 1
+T 0          gate 1
+T_INV 0      gate 2
+CNOT 1 0
+T 0          gate 3
+M_X 1        record 0, detector 0
+T_INV 0      gate 4
+M_X 0        record 1, detector 1
+```
+
+Positions are counted from 0, and a fault at position $t$ acts just before line $t$. Here $\lambda = 2$, $1/2 = 2$ and $\sigma = (+, -, +, -)$.
+
+Axes. $Q_1 = Q_2 = Z_0Z_1^{-1}$ (the $Z_0$ of the gate pushed through the CNOT) and $Q_3 = Q_4 = Z_0$. They commute.
+
+Backward sweep. The detectors are $O_0 = X_1^{-1}$ and $O_1 = X_0^{-1}$. The sweep gives
+
+$$\mathrm{img}_1 = \mathrm{img}_2 = (2, 1), \qquad \mathrm{img}_3 = \mathrm{img}_4 = (0, 1),$$
+
+$$\kappa_1 = \kappa_2 = (2, 0), \qquad \kappa_3 = \kappa_4 = (2, 2) \quad\text{on the events (start of qudit 0, start of qudit 1)},$$
+
+$b = (0,0,0,0)$, $\zeta_0 = \zeta_1 = 0$, $c_0 = c_1 = 0$.
+
+Determinism. For detector 1 all four axes are seen with $s_g = -1 = 2$. (D1): $2(\kappa_1\kappa_1^{\mathsf T} - \kappa_2\kappa_2^{\mathsf T} + \kappa_3\kappa_3^{\mathsf T} - \kappa_4\kappa_4^{\mathsf T}) = 0$. (D2): the right side is $2\cdot 2\cdot(0 + 1)\,(\kappa_1 - \kappa_2 + \kappa_3 - \kappa_4) = 0 = \zeta_1$. The value is $r_1 = 0 - 2\cdot(1 - 1 + 1 - 1) - \frac13\big((8 - 8 + 8 - 8) \bmod 9\big) = 0$. Detector 0 sees gates 1 and 2 with $s = 1$ and is deterministic with $r_0 = 0$ in the same way. The circuit is accepted.
+
+Fault A: $X$ on qudit 0 at position 3, between gates 1 and 2. Its frame keeps X component 1 on qudit 0, so $\tau = (0, 1, 1, 1)$ and $f = (0, 0)$. Then
+
+$$E = 2\sigma\tau = (0, 1, 2, 1), \qquad M = E\tau/2 = (0, 2, 1, 2),$$
+
+$$\text{offset} = 2\,\mathrm{img}_2 + 1\,\mathrm{img}_3 + 2\,\mathrm{img}_4 = (1, 2),$$
+
+$$\text{coin row of start 0} = 1\cdot2\,\mathrm{img}_2 + 2\cdot2\,\mathrm{img}_3 + 1\cdot2\,\mathrm{img}_4 = (1, 2), \qquad \text{coin row of start 1} = (2\cdot2 + 1\cdot2)\,\mathrm{img}_3 = (0, 0).$$
+
+The law is uniform on $(1,2) + \mathrm{span}\{(1,2)\} = \{(0,0), (1,2), (2,1)\}$. Detector 0 is a fair three-sided coin and detector 1 is minus detector 0.
+
+Fault B: $X^2$ on qudit 0 at position 5, after the CNOT. $\tau = (0,0,2,2)$, $E = (0,0,1,2)$, $M = (0,0,1,2)$. The offset is $(1 + 2)\,\mathrm{img}_3 = (0,0)$ and the coin row of start 0 is $(1\cdot2 + 2\cdot2)\,\mathrm{img}_3 = (0,0)$. The fault is a plain shift by $(0, 0)$: it is invisible.
+
+A and B together. The rows add: $T = \tau_A + \tau_B = (0, 1, 0, 0)$. So $\eta = 2\sigma T = (0, 1, 0, 0)$ and $M = \eta T/2 = (0, 2, 0, 0)$. The ordered product of section 4 gives the same: $M_3 = 1 + 1\cdot(1 + 2/2) = 0$ and $M_4 = 2 + 2\cdot(1 + 2/2) = 0$, where the $1$ in the brackets is the shift $\tau_A$ of the other fault. The offset is $2\,\mathrm{img}_2 = (1, 2)$ and the coin row is $1\cdot 2\,\mathrm{img}_2 = (1,2)$. The law is again uniform on $\{(0,0),(1,2),(2,1)\}$.
+
+For any odd prime $d$ the same computation gives, for the fault $X^aZ^b$ at position 3: the uniform law on the line spanned by $(1, -1)$ if $a \ne 0$, and the plain shift $(-b, b)$ if $a = 0$. `test_s10_worked_example` checks all numbers above against the statevector, and `test_s11_large_d_single_fault_closed_form` checks the closed form at large $d$.
+
+### 11. Cost
+
+Notation: $G$ gates, $N$ `T` and `T_INV` gates, $n$ detectors and observables. A pair (operator, place) meets when the backward propagated operator has a component on the qudit of that place. $P_{\det}$ and $P_{\mathrm{ax}}$ are the numbers of pairs that meet for detectors and for axes. $\lvert\kappa_g\rvert$ and $\lvert\mathrm{img}_g\rvert$ are numbers of nonzeros, and $\lvert\kappa_g\rvert$ is the length after the compression of section 5.5 unless we say raw.
+
+| Object | Time | Memory | Cost in $d$ |
+|---|---|---|---|
+| $f$ rows, $\mathrm{img}$, raw $\zeta$, $c_j$ (detector sweep) | $O(G + P_{\det})$, as `from_circuit` today | nonzeros of the rows, plus the live front | none |
+| $\tau$ rows, raw $\kappa$, $b$, commutation test (axis sweep) | $O(G + P_{\mathrm{ax}})$ | $\mathrm{nnz}(\tau)$ plus the raw gauge nonzeros, plus the live front | none |
+| Compression (5.5) | one hash per column, $O(\text{raw gauge nonzeros})$, then an elimination on the distinct columns: at most (distinct columns) $\times$ (rank) $\times$ (column length) | the kept columns | none |
+| Determinism test of detector $j$ | (D2): $\sum_{g\in A_j}\lvert\kappa_g\rvert$. (D1): $\sum_{g\in A_j}\lvert\kappa_g\rvert^2$ | the same, for one detector at a time | none |
+| Totals $(F, T)$ of $k$ fired faults | $O(\sum_i\lvert\tau_i\rvert + \sum_i\lvert f_i\rvert)$, no sort | the same | none |
+| One sample (6.4) | $O(\sum_{g\ \mathrm{rotated}}(\lvert\kappa_g\rvert + \lvert\mathrm{img}_g\rvert))$ | the same | none |
+| Law as offset and basis (6.1), (6.2) | the sample cost plus an elimination of at most $\min(n, a)$ pivots on rows of the rotated axes, $a$ their number | the coin rows | none |
+| Reduced operator model (5.4) | elimination over $N$ sparse rows, up to $O(N\,r\,w)$ for row width $w$ | $N \times r$ in the worst case | none |
+
+Remarks:
+
+1. Arithmetic. Every stored number is a residue below $d < 2^{31}$. A product of two residues needs 62 bits and is reduced at once. The constants $1/2$, $1/6$ and $1/12$ are single modular inverses. There is no table indexed by a residue and no loop over residues. At $d = 3$ one sum is taken mod 9.
+2. No dense tableau is needed, and the fresh qudits of the normal form are never allocated. An operator lives from its measurement or gate back to the preparations of the qudits it reaches.
+3. $P_{\mathrm{ax}}$ can exceed $G$. An axis on a data qudit meets every earlier fault place in its backward cone, so with T gates in many rounds $P_{\mathrm{ax}}$ grows like (T gates) times (rounds before them). This is the number of (axis, fault) pairs that meet, and it is inside the target "gates plus pairs that meet".
+4. Tasks 5.3 and 5.4 must keep, per qudit, the list of operators with a component there, as `_backward_kernel` does, so that a gate touches only the operators on its qudits. They must not port the loop of `tests/_magic_sparse.py`: that reference has no cost in $d$, but every gate loops over all detectors and all live axes, which is $O(G(n + N))$, and it stores every component at every place.
+5. Per shot the cost is the number of rotated axes of the fired faults times their compressed row lengths $\lvert\kappa_g\rvert + \lvert\mathrm{img}_g\rvert$. It does not follow the detector count. Without the compression it would grow with the number of rounds through the raw gauge rows. A shot in which no fired fault has a $\tau$ row costs what it costs today.
+6. (D1) is a pair sum over the entries of each compressed row. With raw rows it grows faster than the gate count on a memory circuit, which is one reason for the compression.
+7. The reduced model of 5.4 is the one object with two possibly large dimensions. It is isolated as one function and the sampler does not call it.
+8. The reference shot of the tableau simulator is not needed. The law is on shifts, and the noiseless values $r_j$ come from section 7.
+
+### 12. Tests
+
+All tests are in `tests/test_magic_theory.py`. The dense oracle is the shared statevector oracle `tests/_statevector.py`, which measures in the middle of the circuit with sdim's semantics. Its gate matrices are checked against `sdim/unitary.py`. Laws are compared exactly, as sets of outcomes with equal probabilities, not by sampling.
+
+| Formula | Test | Dimensions |
+|---|---|---|
+| Gate conventions, T, (1.2), conjugation rules against dense matrices and against sdim's prime tableau | `test_s1_*` | 3, 5, 7 |
+| (2.1) and the commutation criterion | `test_s2_*` | 3, 5, 7 |
+| (3.1), (3.2) for all $a$, $b$, $\sigma$ | `test_s3_single_gate_identity`, `test_s3_qutrit_identity_of_the_plan` | 3, 5, 7 |
+| (3.4) for single faults, exact with its scalar | `test_s3_pushed_through_fault_exact` | 3, 5, 7 |
+| (4.1) for sets of 2 to 4 faults, (4.2) | `test_s4_*` | 3, 5, 7 |
+| The law depends on $(F, T)$ only. The ordered product gives $\eta_g = \lambda\sigma_gT_g$, $M_g = \eta_gT_g/2$ | `test_s11_law_depends_on_the_summed_rows_only` | 3, 5, 7 and the three large primes |
+| The sparse model of 5.1 and 5.2 and the law, also through a `RESET` | `test_s5_sparse_law_matches_statevector`, `test_s5_sparse_and_tableau_formulations_agree` | 3, 5, 7 |
+| Measured qudits used again without a `RESET` (event 1 of 5.1) | `test_s5_measured_qudit_is_used_again` | 3, 5, 7 |
+| Compression (5.5) | `test_s5_gauge_compression_changes_nothing`, `test_s11_repetition_memory_gauge_rows_stay_short` | 3, 5, 7 and the three large primes |
+| The operator model (5.2), 5.4, by a dense simulation of the model itself | `test_s5_operator_model`, `test_s5_structure_of_the_fixed_circuits` | 3, 5, 7 |
+| (6.1), (6.2) on five fixed and on random circuits | `test_s6_law_fixed_circuits`, `test_s6_law_random_circuits` | 3, 5, 7 |
+| Each term of (6.1) is needed, (6.3), exchanging Paulis between places, (6.4) | `test_s6_every_term_of_the_offset_is_needed`, `test_s6_single_fault_needs_quadratic_term`, `test_s6_swapping_paulis_between_places_changes_the_law`, `test_s6_sampling_formula` | 3, 5, 7 |
+| (D1), (D2), $r_j$, T-induced and Clifford-induced cases | `test_s7_*` | 3, 5, 7 |
+| The class and the control circuit | `test_s8_*` | 3, 5, 7 |
+| Section 9 | `test_s9_*` | 3 |
+| Section 10 | `test_s10_worked_example` | 3, 5, 7 |
+| The same reference code with no statevector: acceptance and values, closed forms of single-fault laws, composite identities, agreement of zero-exponent faults with the unit responses of `sdim.dem`, no slowdown in $d$ | `test_s11_*` | 65537, 1000003, 2147483629 (and 3, 5, 7) |
+
+The fixed circuits are a two-qudit magic state protocol with two checks and an observable, a circuit with `T` and `T_INV` on the axes $Z_0$, $Z_1$, $Z_0Z_1$ that share two gauge directions, a circuit with a hidden qudit, a circuit with detectors measured in the middle, the same with a `RESET` and reuse of the ancilla, circuits that use measured qudits again without a `RESET`, and a circuit whose axes carry phases $b_g \ne 0$. Random circuits are a random Clifford, a random diagonal Clifford+T circuit and their inverses.
+
+One larger sweep was run once with the same code (it is not part of the committed tests):
+
+| $d$ | Circuits | Single-fault sets | Multi-fault sets | Sets with a coin | Law mismatches | Determinism checks (deterministic) | Mismatches | Control sets (not uniform on a coset) |
+|---|---|---|---|---|---|---|---|---|
+| 3 | 59 | 10880 | 15700 | 6698 | 0 | 6000 (1371) | 0 | 1088 (45) |
+| 5 | 33 | 12996 | 6800 | 4739 | 0 | 2400 (539) | 0 | 750 (33) |
+| 7 | 17 | 4300 | 2400 | 1674 | 0 | 1000 (205) | 0 | 750 (30) |
+
+### 13. Open points
+
+1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$. A mechanism "offset plus uniform subgroup" therefore describes one value of $c$, or all values when the quadratic and $b$ terms lie in the coin space. Task 5.6 has to decide how to write a channel with several coefficients.
+2. The triangular change of gauge columns of section 5.5, for circuits with T layers at several rounds, is not implemented in the reference code.
+3. Corrections that depend on measured detectors (Corollary 1 of the paper) are not treated. They need the operator model of 5.4.
+4. Gates that multiply to a Clifford (`T; T_INV`, three `T` at $d = 3$) are not merged before the commutation test (section 8).
+
+### References
+
+1. I. H. Kim, "Extended detector error model", arXiv 2612.09313.
+2. xtim, https://github.com/ikim-quantum/xtim, `docs/xdem.md` and `docs/xtim_simulable_class.md`.
+3. M. Howard and J. Vala, "Qudit versions of the qubit $\pi/8$ gate", Phys. Rev. A 86, 022316 (2012).
