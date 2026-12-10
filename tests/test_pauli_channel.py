@@ -1,8 +1,8 @@
 """
 Tests for per-Pauli noise channels on N1 and N2 (pauli_probs): the key grammar of
 sdim.pauli_channel, the form Circuit.add_gate stores, the .chp round trip, the old noise forms
-writing the same files as before, and the guards of the simulators and DEMs that do not support
-the channel yet.
+writing the same files as before, every simulator path accepting the channel, and the guards of
+the DEMs that do not support it yet.
 """
 
 import fractions
@@ -848,10 +848,9 @@ def test_old_noise_forms_store_the_same_params():
 
 
 # --------------------------------------------------------------------------
-# Guards until the simulators support pauli_probs.  Without them, N1 ran as depolarizing noise
-# with probability 0.5 on the tableau, N2 ran as no noise in frame mode, and the other paths
-# raised KeyError('prob').  sdim.dem compiles these gates into table mechanisms, and
-# sdim.dem_legacy refuses them.
+# Every simulator path runs pauli_probs gates, and sdim.dem compiles them into table mechanisms.
+# sdim.dem_legacy refuses them: without that guard, other paths would raise KeyError('prob').
+# tests/test_pauli_simulators.py checks the sampled laws.
 
 
 def _guarded_circuit(gate, noise_first=True, d=3):
@@ -891,9 +890,8 @@ def _plus_state(circuit):
 @pytest.mark.parametrize("gate", ["N1", "N2"])
 @pytest.mark.parametrize("run", sorted(SIMULATOR_RUNS))
 @pytest.mark.parametrize("noise_first", [True, False])
-def test_simulators_refuse_pauli_probs(gate, run, noise_first):
-    with pytest.raises(ValueError, match=f"{gate} with pauli_probs is not supported by Program.simulate yet"):
-        SIMULATOR_RUNS[run](_guarded_circuit(gate, noise_first))
+def test_simulators_run_pauli_probs(gate, run, noise_first):
+    SIMULATOR_RUNS[run](_guarded_circuit(gate, noise_first))
 
 
 @pytest.mark.parametrize("gate", ["N1", "N2"])
@@ -925,19 +923,35 @@ def test_legacy_dem_refuses_pauli_probs(gate):
 
 @pytest.mark.parametrize("d", LARGE_PRIMES)
 @pytest.mark.parametrize("gate", ["N1", "N2"])
-def test_guards_at_large_d(d, gate):
-    """The guards refuse before any work that depends on d."""
+def test_large_d_runs_in_the_simulators_and_the_dem(d, gate):
+    """The simulators and sdim.dem run the channel at large d."""
     for run in ("tableau", "force_tableau", "frame", "frame_raw", "initial_tableau"):
-        with pytest.raises(ValueError, match=f"{gate} with pauli_probs is not supported by Program.simulate yet"):
-            SIMULATOR_RUNS[run](_guarded_circuit(gate, noise_first=False, d=d))
+        SIMULATOR_RUNS[run](_guarded_circuit(gate, noise_first=False, d=d))
     dem = DetectorErrorModel.from_circuit(_guarded_circuit(gate, noise_first=False, d=d))
     assert sum(m.table is not None for m in dem.mechanisms) == (2 if gate == "N1" else 1)
 
 
-def test_empty_channel_is_refused_too():
-    """An empty table never applies a Pauli, but the simulators do not read tables yet."""
-    c = Circuit(1, 3)
+@pytest.mark.parametrize("run", sorted(SIMULATOR_RUNS))
+def test_empty_channel_applies_nothing(run):
+    """An empty table never applies a Pauli: every shot of every path measures 0."""
+    c = Circuit(2, 3)
     c.add_gate("N1", 0, pauli_probs={})
-    c.add_gate("M", 0)
-    with pytest.raises(ValueError, match="pauli_probs"):
-        Program(c).simulate(shots=1)
+    c.add_gate("N2", 0, 1, pauli_probs={})
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    if run == "initial_tableau":
+        c.add_gate("H", 0)  # undoes the H of the initial state, so qudit 0 starts in |0> here
+        c.operations.insert(0, c.operations.pop())
+    result = SIMULATOR_RUNS[run](c)
+    measurements = result[0] if isinstance(result, tuple) else result
+    flat = []
+
+    def walk(x):
+        if isinstance(x, list):
+            for y in x:
+                walk(y)
+        else:
+            flat.append(x.measurement_value)
+
+    walk(measurements)
+    assert flat and set(flat) == {0}
