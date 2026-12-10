@@ -15,19 +15,20 @@ q         A fixed 40 x 40 grid of detectors with a hand-built edge list (`dem.to
           cannot list the edges at large q) and the same fault positions at every q from 3
           to 2147483629. Fits time per shot = c * q**k.
 clusters  Above threshold, where one cluster spans the model and takes the sparse elimination.
-          q = 3, p = 0.02 and 0.05, L = 11 to 21: time per shot with the default
-          `max_cluster_cells`, the largest fill of one sparse elimination (nodes of E and
-          entries of R, and the bytes they take), and the fitted exponents against the
-          detector count. The process's resident memory is not printed: the decode reuses
-          heap that building the circuit left behind, so its peak does not move. For L <= 15
-          the same shots are decoded by the dense elimination alone, which must agree. Then
-          L = 11 at p = 0.05 with generator edges for q from 3 to 2147483629.
+          This mode moved to the rows union_find_above and union_find_above_fill of
+          benchmarks/bench_sampling.py, which run with its --above-threshold option. It runs
+          them at q = 3, p = 0.02 and 0.05, L = 11, 15 and 21, then at L = 11 and p = 0.05 for
+          q from 3 to 2147483629: time per shot with the default `max_cluster_cells`, the live
+          bytes of the largest sparse elimination, and the fitted exponents. The tests hold
+          the sparse elimination to the dense one and to the reference.
 """
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -153,65 +154,16 @@ def q_sweep() -> None:
     print(f"  the same for q >= 65537 (greedy descent only): {_exponent(qs[4:], times[4:]):.3f}")
 
 
-def _above_threshold(q: int, L: int, p: float, shots: int, edges: str = "auto"):
-    circuit = NoiseModel.circuit_level(q, p, two_qudit="N2").apply(
-        LogicalErrorRate(q, rounds="d").build(surface_code(L, q)))
-    dem = DetectorErrorModel.from_circuit(circuit)
-    compiled = QuditUnionFindDecoder(edges=edges).compile_decoder_for_dem(dem)
-    return compiled, np.asarray(dem.sample(shots, seed=1)[0], dtype=np.int64)
-
-
 def clusters() -> None:
-    print("clusters that span the model, q = 3, surface code, circuit-level noise, rounds = d")
-    warm, det = _above_threshold(3, 5, 0.05, 20)
-    warm.decode_shots(det)                     # JIT compilation of both eliminations
-    warm.max_cluster_cells = 1 << 28
-    warm.decode_shots(det)
-    for p in (0.02, 0.05):
-        sizes, times, nodes, entries = [], [], [], []
-        for L in (11, 15, 21):
-            shots = 40 if L < 21 else 20
-            compiled, det = _above_threshold(3, L, p, shots)
-            start = time.perf_counter()
-            predictions = compiled.decode_shots(det)
-            seconds = (time.perf_counter() - start) / shots
-            fill = compiled.last_sparse_fill
-            sizes.append(compiled.num_detectors)
-            times.append(seconds)
-            nodes.append(fill[0])
-            entries.append(fill[1])
-            line = (f"  p={p} L={L:2d}: {compiled.num_detectors:5d} detectors, "
-                    f"{compiled.num_edges:6d} edges, {np.count_nonzero(det) / shots:6.0f} "
-                    f"defects/shot, {int(compiled.last_sparse_rows.sum())}/{shots} shots sparse, "
-                    f"{seconds * 1e3:8.2f} ms/shot, fill {fill[0]} nodes + {fill[1]} entries = "
-                    f"{(28 * fill[0] + 8 * fill[1]) / 2 ** 20:6.2f} MB")
-            if L <= 15:
-                few = det[:4]
-                compiled.max_cluster_cells = 1 << 28
-                start = time.perf_counter()
-                dense = compiled.decode_shots(few)
-                dense_seconds = (time.perf_counter() - start) / len(few)
-                assert np.array_equal(dense, predictions[:len(few)])
-                assert not compiled.last_sparse_rows.any()
-                line += f", dense alone {dense_seconds * 1e3:8.2f} ms/shot on {len(few)} shots"
-            print(line, flush=True)
-        print(f"  p={p}: fitted exponents against the detector count: time per shot "
-              f"{_exponent(sizes, times):.2f}, nodes of E {_exponent(sizes, nodes):.2f}, "
-              f"entries of R {_exponent(sizes, entries):.2f}")
-
-    print("  q sweep at L = 11, p = 0.05, generator edges, 40 shots")
-    qs = (3, 257, 65537, 1000003, 2147483629)
-    times = []
-    for q in qs:
-        compiled, det = _above_threshold(q, 11, 0.05, 40, edges="generators")
-        compiled.decode_shots(det[:2])
-        times.append(_best(compiled.decode_shots, det, repeats=2) / len(det))
-        fill = compiled.last_sparse_fill
-        print(f"  q={q:>10d}: {compiled.num_edges:6d} edges, "
-              f"{int(compiled.last_sparse_rows.sum())}/40 shots sparse, "
-              f"{times[-1] * 1e3:7.2f} ms/shot, fill {fill[0]} nodes + {fill[1]} entries",
-              flush=True)
-    print(f"  fitted exponent of time per shot against q: {_exponent(qs, times):.3f}")
+    """Runs the above-threshold rows of benchmarks/bench_sampling.py (see the module docstring)."""
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "bench_sampling.py"
+    rows = ["--rows", "union_find_above", "union_find_above_fill"]
+    for p in ("0.02", "0.05"):
+        subprocess.run([sys.executable, str(script), "--sweeps", "distance", "--distances", "11", "15", "21",
+                        "--above-threshold", p, *rows], check=True)
+    subprocess.run([sys.executable, str(script), "--sweeps", "dimension", "--dimension-L", "11",
+                    "--dimensions", "3", "257", "65537", "1000003", "2147483629",
+                    "--above-threshold", "0.05", *rows], check=True)
 
 
 if __name__ == "__main__":
