@@ -40,6 +40,8 @@ result = program.simulate(show_measurement=True) # Runs the program and prints t
 
 Besides the Clifford gates (`H`, `P`, `CNOT`, `CZ`, `SWAP`, `X`, `Z` and their inverses), `M` measures in the computational basis, `M_X` in the X basis and `RESET` returns a qudit to |0>. `MUL` multiplies a qudit by a scalar `a` coprime to d, for example `circuit.add_gate('MUL', 0, a=2)` at d = 5. Negative qudit indices count from the end, like Python lists.
 
+A circuit can also hold the non-Clifford gates `T` and `T_INV` (alias `T_DAG`) at every odd prime d, d = 3 included: T = diag(w^(k^3/6)) with w = exp(2 pi i / d) for d >= 5, and T = diag(1, xi, xi^-1) with xi = exp(2 pi i / 9) at d = 3 (see `sdim.gatedata.t_phase_exponent`). `circuit_io` reads and writes them, and `circuit_to_cirq_circuit` exports them to Cirq. The stabilizer simulators and the detector error models cannot run them: `Program` and `sdim.dem` raise a `ValueError` that points to `sdim.magic`. At d = 2 and at composite d, `add_gate` refuses them.
+
 ## Detector error models
 `sdim.dem` turns a circuit with noise, detectors and logical observables into a detector error model (DEM). Each noise gate becomes one error mechanism, so the model does not grow with the qudit dimension. A mechanism adds a random combination of its generators, the changes that the gate's unit X and Z faults make to the detectors and observables. At prime d, mechanisms with a single generator (from N1 `'f'` and `'p'` gates, or from any gate only one of whose unit faults reaches a detector or observable) are merged when their generators are multiples of each other; mechanisms with more generators, such as most N1 `'d'` and N2 gates, are kept as they are. The tests run it up to d = 1000003.
 ```python
@@ -137,7 +139,7 @@ Modules are in [`shepherd/src/shepherd/`](https://github.com/events555/sdim/tree
 | `noise_model.py` | `NoiseModel`: a JSON-serializable noise spec, `apply(circuit)` to make a circuit noisy, and `code_capacity`, `phenomenological`, `circuit_level` |
 | `study.py`, `studies.py` | `Study` (codes x noise strengths x decoders, with per-task budgets), `run_study`, and the built-in studies |
 | `task.py`, `collect.py`, `stats.py` | one task (circuit + decoder), the parallel resumable collector, and its statistics |
-| `decoder.py`, `decoders/` | `Decoder` registry: `union_find` (qudit union-find, hyperedges included), `pymatching`, `pymatching_keppens`, `none`; `trellis` and `perfect` are registered placeholders that raise `NotImplementedError` |
+| `decoder.py`, `decoders/` | `Decoder` registry: `union_find` (qudit union-find, hyperedges included), `pymatching`, `pymatching_keppens` (up to 2**20 matching nodes and 2**21 edges before merging), `none`; `trellis` and `perfect` are registered placeholders that raise `NotImplementedError` |
 | `analysis.py` | results to tables, threshold crossings, and plots |
 
 ### Your own study
