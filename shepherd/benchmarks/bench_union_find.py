@@ -25,7 +25,6 @@ clusters  Above threshold, where one cluster spans the model and takes the spars
 
 from __future__ import annotations
 
-import resource
 import sys
 import time
 
@@ -162,7 +161,8 @@ def _above_threshold(q: int, L: int, p: float, shots: int, edges: str = "auto"):
 
 
 def _peak_rss() -> float:
-    """Peak resident memory of this process so far, in MB."""
+    """Peak resident memory of this process so far, in MB (Unix only)."""
+    import resource
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
 
 

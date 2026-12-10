@@ -1487,6 +1487,8 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
 
     # 2: minimum-weight solution inside each cluster (see the module docstring, step 4).
     # 3: decode_shots runs the numba kernel. Predictions are those of version 2.
+    # The sparse elimination of large clusters did not bump the version either: it returns the
+    # solution of the dense one, and before it existed such clusters raised an error.
     # The `edges` setting did not bump the version: on "lines" the decoder builds what it built
     # before, and a task on "generators" has its edge model in its id (see Task.strong_id).
     version = 3
