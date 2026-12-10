@@ -169,8 +169,8 @@ expressions.
 Every noise gate becomes one of three forms, all built from these
 responses and all exact:
 
-1. N1 'd', 'f' and 'p' and N2 `prob` give one subgroup mechanism (fact 1
-   above). It has 2 generators for N1 'd', 1 for 'f' and 'p', and 4 for
+1. N1 'd', 'f' and 'p' and N2 `prob` give one subgroup mechanism (a subgroup mechanism,
+   defined above). It has 2 generators for N1 'd', 1 for 'f' and 'p', and 4 for
    N2.
 2. A `pauli_probs` mapping of Pauli keys, and an N2 `prob_dist`, gives one
    table mechanism that lists the Paulis of the channel (see "General Pauli
