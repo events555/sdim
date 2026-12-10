@@ -303,7 +303,7 @@ def test_error_mechanisms_enumerate_every_pauli_of_each_class(d):
 def test_error_mechanisms_refuse_a_large_class_before_building_it():
     circuit = _bell_readout(2147483629, "N1", {"X*Z*": 0.1})
     start = time.perf_counter()
-    with pytest.raises(ValueError, match=f"has {2147483628 ** 2} Paulis"):
+    with pytest.raises(ValueError, match=f"has {2147483628 ** 2} Paulis.*DetectorErrorModel.from_circuit compiles"):
         Program(circuit).simulate(shots=10, building_error_mechanism=True)
     assert time.perf_counter() - start < 5
 

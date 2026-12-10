@@ -3335,7 +3335,9 @@ class Program:
                     raise ValueError(f"Building error mechanisms needs a shot for each noise event, but the "
                                      f"N{num_table_qudits} pauli_probs gate of class keys has {sum(sizes)} Paulis "
                                      f"and {extra_shots - error_skip_offset} of the {extra_shots} shots are left. "
-                                     "A class of k starred exponents has (d - 1)**k Paulis.")
+                                     "A class of k starred exponents has (d - 1)**k Paulis. "
+                                     "sdim.dem.DetectorErrorModel.from_circuit compiles this channel at any d "
+                                     "without listing its Paulis.")
                 for pattern, size in zip(sampler.exponents, sizes):
                     columns = np.flatnonzero(pattern)
                     grid = np.indices((dimension - 1,) * columns.shape[0]).reshape(columns.shape[0], -1).T + 1
