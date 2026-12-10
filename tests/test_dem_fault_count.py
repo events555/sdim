@@ -1194,3 +1194,10 @@ def test_post_selected_counts_agree_with_direct_sampling(with_always):
     assert abs(e.estimate - direct) < 4 * math.hypot(e.standard_error, direct_error), (e.estimate, direct)
     assert abs((1 - e.kept_probability) - discarded / shots) < 0.01
     assert e.upper_bound >= e.estimate
+
+
+def test_upper_bound_when_every_shot_is_discarded():
+    """With every sampled shot discarded and nothing outside them, nothing bounds the rate."""
+    e = fc.estimate_from_counts([0.5, 0.5], [10, 20], [0, 0], [10, 20])
+    assert e.kept_probability == 0.0 and math.isnan(e.estimate)
+    assert e.upper_bound == 1.0

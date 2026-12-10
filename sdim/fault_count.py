@@ -1561,7 +1561,11 @@ class FaultCountEstimate:
         this, up to the sampling error `standard_error` of the strata that
         did show failures. Without discards `kept_probability` is 1 and
         this is `estimate + tail + below + unsampled + zero_failure_bound`.
+        When `kept_probability` is 0 (every shot discarded) nothing bounds
+        the rate, and this is 1.0.
         """
+        if self.kept_probability <= 0.0:
+            return 1.0
         if self.kept_probability == 1.0:
             return self.estimate + self.tail + self.below + self.unsampled + self.zero_failure_bound
         outside = (self.tail + self.below + self.unsampled) / self.kept_probability
