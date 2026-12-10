@@ -62,7 +62,7 @@ every cell, with its status, value, shots, seconds and peak memory, to a JSON fi
 | `--memory-limit GB` | half the physical memory, at most 8 | Address-space cap of each point's process. 0 sets none. |
 | `--threads N` | numba's default | numba threads, which the DEM build and the DEM sampler use. |
 | `--above-threshold [P]` | off | Also run the above-threshold rows, which decode the circuit at noise P, 0.05 when P is left out. |
-| `--rows KEY ...` | the default rows | Measure only these rows. They may include rows that an option adds. |
+| `--rows KEY ...` | the default rows | Measure only these rows. They may include rows that an option adds. A row that needs the value of another row brings that row in too (`union_find_lines` brings `to_lines`). |
 | `--list-rows` | | Print the row keys and exit. Rows that an option adds name it. |
 | `--json PATH` | none | Also write the results to this JSON file. |
 
@@ -146,8 +146,8 @@ cells with a value. When some cells have none, it shows how many it used, such a
 | `to_lines` | dem.to_lines() | s | One call of `dem.to_lines()`, which expands every mechanism into its lines. The decoders compile from it where their `edges` setting resolves to "lines". |
 | `to_generator_lines` | dem.to_generator_lines() | s | One call of `dem.to_generator_lines()`, one line per basis vector of each mechanism. The decoders compile from it where their `edges` setting resolves to "generators". |
 | `union_find_compile` | union-find compile, compile_decoder_for_dem | s | `QuditUnionFindDecoder().compile_decoder_for_dem(dem)`, the fastest of up to `--repeats` calls after a warm-up call on the L = 3 DEM. It includes the decoder's call of `dem.to_lines()` or `dem.to_generator_lines()`. The `union_find` row decodes with the decoder this row compiled. |
-| `union_find` | union-find decoder | us/shot | `decode_shots(detectors[:shots])` for that compiled decoder, on detector samples of `dem.sample(n, seed=1)` with n set by the budget. Compiling is outside the timing. The decoder's default `edges="auto"` resolves to "lines" while no mechanism expands to more than 8 lines, which holds at q = 3 and 5 here, and to "generators" from q = 17 up. A failed `to_lines` or `to_generator_lines` row blocks the decoder that compiles from it. |
-| `union_find_lines` | union-find decoder, edges="lines" | us/shot | The same for `QuditUnionFindDecoder(edges="lines")`, which compiles from `dem.to_lines()` at every q, so it is `blocked` where the `to_lines` row fails. Where the `union_find` row's default `edges` resolves to "lines" as well, this row repeats that row's value instead of measuring it again. |
+| `union_find` | union-find decoder | us/shot | `decode_shots(detectors[:shots])` for that compiled decoder, on detector samples of `dem.sample(n, seed=1)` with n set by the budget. Compiling is outside the timing. The decoder's default `edges="auto"` resolves to "generators" at every q. A failed `to_lines` or `to_generator_lines` row blocks the decoder that compiles from it. |
+| `union_find_lines` | union-find decoder, edges="lines" | us/shot | The same for `QuditUnionFindDecoder(edges="lines")`, which compiles from `dem.to_lines()` at every q, so it is `blocked` where the `to_lines` row fails. A run with this row always runs the `to_lines` row before it, also when `--rows` leaves `to_lines` out. |
 | `union_find_above` | union-find decoder, above threshold | us/shot | Only with `--above-threshold`. The `union_find` measurement on the same circuit at p = 0.05 (or the P given), well above the threshold. There one cluster spans most of the model and goes through the decoder's sparse elimination. Building that circuit, its DEM and its samples is outside the timing. |
 | `union_find_above_fill` | union-find sparse fill, above threshold | MB | Only with `--above-threshold`. The live bytes of the largest sparse elimination over the first 8 shots of those samples, from `last_sparse_fill`: 28 per node of the row-operation matrix E and 8 per entry of the reduced form R. The arrays that hold them can be up to twice that. `n/a` when no cluster of the 8 shots took the sparse path. |
 | `pymatching_compile` | pymatching compile, compile_decoder_for_dem | s | `MatchingDecoder().compile_decoder_for_dem(dem)` from `shepherd.decoders.pymatching_binarized_qudit_syndromes`, timed like `union_find_compile`. |
@@ -227,8 +227,9 @@ The decoder rows show the following:
 1. Union-find compiles as L^3.3 and decodes as L^3.5 at q = 3, where the detector count grows as
    L^3.0, and neither grows with q (exponents 0.02 and -0.03). On lines its time per shot grows
    as q^1.1 from q = 3 to 257, 1.1 ms at q = 257 against 5.3 us on generators, and from
-   q = 65537 it is `blocked` because `dem.to_lines()` fails. Where the default `edges` resolves to
-   lines, at q = 3 and 5, the two union-find rows are the same measurement.
+   q = 65537 it is `blocked` because `dem.to_lines()` fails. These numbers were measured when the
+   default `edges` still resolved to lines at q = 3 and 5, so the union_find row at those q is the
+   lines row. The default is now generators at every q.
 2. pymatching compiles as L^3.3 and decodes as L^4.4, and is flat in q. Its speed says nothing of
    its corrections: at large q it is worse than not decoding from distance 7 on (see "Which
    decoder at large q").
@@ -304,6 +305,9 @@ The rules are as follows:
    `blocked` at once instead of failing again.
 4. A row whose work repeats a step that may fail calls `case.check(name)` first. A decoder row, for
    example, checks the `dem.to_lines()` or `dem.to_generator_lines()` that its decoder compiles from.
+   `case.check` only knows a failure that an earlier row recorded, so a row that always needs such a
+   step names the row that builds it in `@row(..., needs=("to_lines",))`. Every run with the row
+   then runs that row first, and a failure reads `blocked` in this row whichever rows are chosen.
 5. For a cost per shot, size the shots with `shots_in_budget(case.settings, bytes_per_shot)` and
    time with `time_per_shot(run, cap, case.settings)`. It warms up and discards one full-size call.
    For a cost per call, warm up once and time with `best_time(call, case.settings)`.
