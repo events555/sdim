@@ -3823,7 +3823,8 @@ class _Compiled:
 
         Every noise gate with prob > 0 and a visible unit fault gives one mechanism whose
         generators are its non-empty responses. A subgroup of the split of a gate with class
-        keys is a row of its own here, and gives one mechanism in the same way. A table gate gives a table mechanism instead:
+        keys is a row of its own here, and gives one mechanism in the same way. A table gate
+        gives a table mechanism instead:
         its generators are all its responses, in the order of the table's coordinates, the
         empty ones included, and its probability is the total of its table. It is left out
         when every row of its table is zero on the responses that are not empty, since no
