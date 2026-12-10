@@ -457,6 +457,11 @@ class Case:
         return sum(1 for op in self.circuit.operations if op.name in MEASUREMENT_GATES)
 
     @property
+    def detector_gates(self) -> int:
+        """Detectors and observables of the circuit: its DETECTOR and LOGICAL_OBSERVABLE gates."""
+        return sum(1 for op in self.circuit.operations if op.name in ("DETECTOR", "LOGICAL_OBSERVABLE"))
+
+    @property
     def decoder_detectors(self):
         """Detector samples for the decoder rows: as many as the budget allows, drawn from the DEM with seed 1."""
         def draw():
@@ -603,26 +608,34 @@ def tableau_shot(case: Case) -> float:
                        lambda: best_time(lambda: Program(case.circuit).simulate(shots=1), case.settings))
 
 
-@row("frame", "frame simulator, simulate(shots), marginal", "us/shot")
-def frame(case: Case) -> Measured:
-    # Program.simulate(shots=n + 1) runs one tableau reference shot and n frame shots. The marginal
-    # cost of a frame shot is the time difference of two calls over their shot difference. The shot
-    # count grows until the frame shots of a call take the target time and as long as the fixed cost
-    # of a call, whose jitter would otherwise swamp the difference, or until the budget caps it. When
-    # the fixed cost alone exceeds the target, the count starts at the cap, since the frame shots
-    # then cost little next to it. Then calls with n / 5 and n frame shots are timed. Each call builds
-    # the Program, so its fixed cost cancels in the difference.
-    from sdim import Program
-    case.check("tableau shot")
-    settings = case.settings
+def marginal_cost(run: Callable[[int], object], cap: int, settings: Settings) -> Measured:
+    """
+    Microseconds per shot of `run(shots)`, apart from a fixed cost per call.
 
-    def run(shots: int) -> None:
-        Program(case.circuit).simulate(shots=shots + 1, raw_detector_output=True)
+    The frame simulator's calls run one tableau reference shot and then the
+    frame shots, so their time is a fixed cost plus a cost per shot. The cost
+    per shot is the time difference of two calls over their shot difference.
+    The shot count grows until the shots of a call take the target time and
+    as long as the fixed cost of a call, whose jitter would otherwise swamp
+    the difference, or until `cap` stops it. When the fixed cost alone
+    exceeds the target, the count starts at the cap, since the shots then
+    cost little next to it. Then calls with n / 5 and n shots are timed with
+    `best_time`. The caller warms up first.
 
-    cap = shots_in_budget(settings, FRAME_BYTES_PER_RECORD * case.records_per_shot)
+    Args:
+        run (callable): Takes a shot count and runs one call with that many shots.
+        cap (int): Most shots per call, from the budget.
+        settings (Settings): The run's settings.
+
+    Returns:
+        Measured: Microseconds per shot, and the larger shot count.
+
+    Raises:
+        Skip: If the shots that fit the cap cost too little next to the fixed
+            cost to measure.
+    """
     if cap < 2:
-        raise Skip(f"one frame shot keeps more than the --budget of {settings.budget_mb:g} MB")
-    Program(case.small_circuit).simulate(shots=9, raw_detector_output=True)  # warm-up
+        raise Skip(f"one shot keeps more than the --budget of {settings.budget_mb:g} MB")
     one = elapsed(run, 1)
     shots = cap if one >= settings.target else min(8, cap)
     seconds = elapsed(run, shots)
@@ -631,17 +644,58 @@ def frame(case: Case) -> Measured:
         shots = _grow(shots, seconds - one, aim, cap)
         seconds = elapsed(run, shots)
     if seconds - one < 0.25 * one:
-        raise Skip(f"the {shots} frame shots that fit the budget took {seconds - one:.3g} s next to a fixed cost "
+        raise Skip(f"the {shots} shots that fit the budget took {seconds - one:.3g} s next to a fixed cost "
                    f"of {one:.3g} s per call, too little to measure their cost. Raise --budget")
     small = max(1, shots // 5)
     if shots <= small:
-        raise Skip("too few frame shots fit the budget to separate the marginal cost from the fixed cost")
+        raise Skip("too few shots fit the budget to separate the cost per shot from the fixed cost")
     t_small = best_time(lambda: run(small), settings)
     t_large = best_time(lambda: run(shots), settings)
     if t_large - t_small < 0.1 * t_small:
-        raise Skip(f"{shots - small} more frame shots added {t_large - t_small:.3g} s to a call of {t_small:.3g} s, "
+        raise Skip(f"{shots - small} more shots added {t_large - t_small:.3g} s to a call of {t_small:.3g} s, "
                    f"too little to measure their cost next to the jitter of the fixed cost. Raise --budget")
     return Measured((t_large - t_small) / (shots - small) * 1e6, shots)
+
+
+def auto_itemsize(q: int) -> int:
+    """Bytes per value of dtype="auto": the narrowest of uint8, uint16 and uint32 that holds q - 1."""
+    return 1 if q <= 2 ** 8 else 2 if q <= 2 ** 16 else 4
+
+
+@row("frame", "frame simulator, simulate(shots), marginal", "us/shot")
+def frame(case: Case) -> Measured:
+    # Program.simulate(shots=n + 1) runs the reference shot and n frame shots, and builds a
+    # MeasurementResult per record per shot. Each call builds the Program, so its fixed cost
+    # cancels in the difference that marginal_cost takes.
+    from sdim import Program
+    case.check("tableau shot")
+    Program(case.small_circuit).simulate(shots=9, raw_detector_output=True)  # warm-up
+    cap = shots_in_budget(case.settings, FRAME_BYTES_PER_RECORD * case.records_per_shot)
+    return marginal_cost(lambda shots: Program(case.circuit).simulate(shots=shots + 1, raw_detector_output=True),
+                         cap, case.settings)
+
+
+@row("sample_detectors", 'frame simulator, sample_detectors (dtype="auto"), marginal', "us/shot")
+def sample_detectors(case: Case) -> Measured:
+    # Program.sample_detectors(n) runs the reference shot and n frame shots, and returns the detector
+    # and observable values as arrays. Timed apart from the reference shot, as the frame row is.
+    from sdim import Program
+    case.check("tableau shot")
+    Program(case.small_circuit).sample_detectors(8, dtype="auto")  # warm-up
+    cap = shots_in_budget(case.settings, auto_itemsize(case.q) * case.detector_gates)
+    return marginal_cost(lambda shots: Program(case.circuit).sample_detectors(shots, dtype="auto"),
+                         cap, case.settings)
+
+
+@row("sample_measurements", 'frame simulator, sample_measurements (dtype="auto"), marginal', "us/shot")
+def sample_measurements(case: Case) -> Measured:
+    # Program.sample_measurements(n) returns every M, M_X and RESET record of n frame shots as one array.
+    from sdim import Program
+    case.check("tableau shot")
+    Program(case.small_circuit).sample_measurements(8, dtype="auto")  # warm-up
+    cap = shots_in_budget(case.settings, auto_itemsize(case.q) * case.records_per_shot)
+    return marginal_cost(lambda shots: Program(case.circuit).sample_measurements(shots, dtype="auto"),
+                         cap, case.settings)
 
 
 @row("to_lines", "dem.to_lines()", "s")
@@ -1206,7 +1260,9 @@ def sweep_report(sweep: Sweep, rows: list[Row], cells: list[dict[str, dict]]) ->
         row_cells = [c[r.key] for c in cells]
         exponent = None
         if position is not None:
-            done = [(p[position], c["value"]) for p, c in zip(sweep.points, row_cells) if c["status"] == "ok"]
+            # The fit takes logarithms, so it uses the cells with a positive value. The count says how many.
+            done = [(p[position], c["value"]) for p, c in zip(sweep.points, row_cells)
+                    if c["status"] == "ok" and c["value"] > 0]
             exponent = fit_exponent([x for x, _ in done], [y for _, y in done])
             fit = "-" if exponent is None else f"{exponent:.2f}"
             if exponent is not None and len(done) < len(row_cells):
