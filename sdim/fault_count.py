@@ -178,8 +178,8 @@ from typing import NamedTuple
 import numpy as np
 
 from ._jit import _kernel
-from .dem import (_BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD, _next_u64,
-                  _open_unit, _run_tasks, _thread_count)
+from .dem import (_BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
+                  _fired_from_counts, _next_u64, _no_fired, _open_unit, _run_tasks, _thread_count)
 
 # Extra spawn_key word of the fault-count stream, the ASCII bytes of "FCNT". A SeedSequence gives its
 # own children the words 0, 1, 2, ..., so only its child number 1178029652 would get the same key.
@@ -881,7 +881,7 @@ def _select_by_poisson(c_lo, c_hi, shots, chunk, states, k, bin_ptr, bin_pmax, b
 
 @_kernel(nogil=True)
 def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, block_of, pack, d, thresh, nprime,
-                 tab_info, tab_keep, tab_alias, tab_coef):
+                 tab_info, tab_keep, tab_alias, tab_coef, coef_ptr, coef_out):
     """
     Fires the listed mechanisms of blocks c_lo .. c_hi - 1 and adds them to the rows of det and obs.
 
@@ -903,11 +903,19 @@ def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, 
     alias table as in `sdim.dem._sample_chunks`. det and obs may have any
     integer dtype that holds d - 1: each entry is read into an int64, added
     to and reduced there, and stored back.
+
+    With a non-empty coef_ptr the draws are recorded as well, in the layout
+    of `sdim.dem.FiredMechanisms`: entry e of mechanism_index writes its
+    numbers to coef_out from coef_ptr[e] on, the coefficient of every
+    generator for a subgroup mechanism (zeros included) and the drawn row
+    for a table mechanism. An empty coef_ptr records nothing.
     """
     shots = det.shape[0]
     nd = det.shape[1]
     d_u = np.uint64(d)
     low32 = np.uint64(0xFFFFFFFF)
+    record = coef_ptr.shape[0] > 0
+    w = 0
     for c in range(c_lo, c_hi):
         s0 = states[c, 0]
         s1 = states[c, 1]
@@ -939,6 +947,10 @@ def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, 
                             alt = tab_alias[tab_info[tb, 0] + alt]
                     n_gen = tab_info[tb, 3]
                     coef = tab_info[tb, 2] + alt * n_gen
+                if record:
+                    w = coef_ptr[e]
+                    if coef >= 0:
+                        coef_out[w] = alt
                 for _ in range(n_gen):
                     n_ent = np.int64(pack[kk])
                     kk += 1
@@ -949,6 +961,9 @@ def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, 
                             if (prod & low32) >= thresh:
                                 break
                         a = prod >> np.uint64(32)
+                        if record:
+                            coef_out[w] = np.int64(a)
+                            w += 1
                     else:
                         a = tab_coef[coef]
                         coef += 1
@@ -1087,7 +1102,7 @@ class _FaultCountDraws:
     """
 
     def __init__(self, dimension, num_detectors, num_observables, flat, seed: np.random.SeedSequence,
-                 dtype=np.int64):
+                 dtype=np.int64, num_coefficients=None):
         # A model without mechanisms samples zeros whatever its dimension, as `sample` does, so the
         # dimension is converted only when there are mechanisms (`_sampler_arrays` has checked it then).
         self.dimension = dimension if flat is None else int(dimension)
@@ -1096,6 +1111,8 @@ class _FaultCountDraws:
         self.num_observables = num_observables
         # Only the probabilities and which mechanisms have an entry are kept, not the arrays of `_flatten`.
         self._flat = None if flat is None else _probabilities_and_entries(flat)
+        # How many numbers each mechanism draws when it fires (`sdim.dem._sampler_arrays`), for the fired lists.
+        self._num_coefficients = num_coefficients
         self._seed = seed
         self._model = None
         self._stream = None
@@ -1289,7 +1306,7 @@ class _FaultCountDraws:
                              "with a probability strictly between 0 and 1 and at least one generator entry")
         return k, shots
 
-    def draw(self, arrays, k, shots, fire: bool = True):
+    def draw(self, arrays, k, shots, fire: bool = True, return_fired: bool = False):
         """
         Draws `shots` shots with fault count k from the next blocks of the fault-count stream.
 
@@ -1301,7 +1318,10 @@ class _FaultCountDraws:
         into `dem.mechanisms` in increasing order, always-on mechanisms
         included. Both take the same blocks of the stream, and choosing
         and firing draw from different blocks, so for the same seed and
-        the same earlier calls the list is the one behind the rows.
+        the same earlier calls the list is the one behind the rows. With
+        `fire` and `return_fired` the result is (det, obs, fired), fired
+        being the `sdim.dem.FiredMechanisms` of the shots: that list with
+        the coefficients and table rows that the firing drew.
 
         Raises:
             TypeError: If k or shots is not an integer.
@@ -1313,10 +1333,11 @@ class _FaultCountDraws:
         if fire:
             det = np.zeros((shots, self.num_detectors), dtype=self.dtype)
             obs = np.zeros((shots, self.num_observables), dtype=self.dtype)
-            index = None
+            index = np.empty(shots * per, dtype=np.int64) if return_fired else None
         else:
             det = obs = None
             index = np.empty(shots * per, dtype=np.int64)
+        coefficients = [] if fire and return_fired else None
         if shots and per:
             with self._lock:
                 plan = self._plan_for(k)
@@ -1331,16 +1352,26 @@ class _FaultCountDraws:
                 # Block c of the call chooses with stream block 2c and fires with stream block 2c + 1.
                 states = self._stream.states(self._next_block, 2 * n_chunks)
                 self._run(plan, shots, np.ascontiguousarray(states[0::2]), np.ascontiguousarray(states[1::2]),
-                          det, obs, index, self._next_block)
+                          det, obs, index, self._next_block, coefficients)
                 # As in `CompiledDemSampler.sample`, the stream moves on only after a call that did not raise.
                 self._next_block += 2 * n_chunks
+        if fire and return_fired:
+            if not (shots and per):
+                return det, obs, _no_fired(shots)
+            return det, obs, _fired_from_counts(np.full(shots, per, dtype=np.int64), index,
+                                                np.concatenate(coefficients), self._num_coefficients)
         if fire:
             return det, obs
         return np.arange(shots + 1, dtype=np.int64) * per, index
 
-    def _run(self, plan: _SelectionPlan, shots, states, fire_states, det, obs, index, first_block) -> None:
+    def _run(self, plan: _SelectionPlan, shots, states, fire_states, det, obs, index, first_block,
+             coefficients=None) -> None:
         """
-        Selects and (unless `index` is given) fires every block, in batches spread over the threads.
+        Selects and (when `det` is given) fires every block, in batches spread over the threads.
+
+        The chosen mechanisms go to `index` when it is given. A list given
+        as `coefficients` gets what the firing drew, one array per batch
+        in block order, in the layout of `sdim.dem.FiredMechanisms`.
 
         A batch runs on the plan's first branch. When a shot of a block
         passes the branch's limit of tries, the kernel stops there and the
@@ -1370,6 +1401,10 @@ class _FaultCountDraws:
         n_tasks = -(-n_chunks // batch)
         n_thresh = np.uint64((1 << 32) % max(len(counted), 1))
         row_size = _SAMPLE_CHUNK * per
+
+        if coefficients is not None:
+            coefficients.extend([None] * n_tasks)
+        nothing = np.zeros(0, dtype=np.int64)
 
         retry = {}
 
@@ -1431,10 +1466,15 @@ class _FaultCountDraws:
                               chosen[(failed - c_lo) * row_size:]) < 0:
                         break
                 c = failed + 1
-            if index is None:
+            if det is not None:
                 offsets = np.arange(last - first + 1, dtype=np.int64) * per
+                coef_ptr = coef_out = nothing
+                if coefficients is not None:
+                    coef_ptr = np.zeros(len(chosen) + 1, dtype=np.int64)
+                    np.cumsum(self._num_coefficients[chosen], out=coef_ptr[1:])
+                    coef_out = coefficients[i] = np.empty(int(coef_ptr[-1]), dtype=np.int64)
                 _fire_listed(c_lo, c_hi, det, obs, _SAMPLE_CHUNK, fire_states, offsets, chosen, block_of, pack, d,
-                             thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef)
+                             thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, coef_ptr, coef_out)
 
         _run_tasks(task, n_tasks, n_threads)
 

@@ -44,7 +44,8 @@ node and PyMatching's output an entry per edge: about 1.5 us per thousand nodes 
 
 `compile_decoder_for_dem` therefore refuses, with a ValueError and before it splits the DEM into
 lines, a graph with more than MAX_NODES = 2**20 nodes or more than MAX_EDGES = 2**21 (line, power)
-pairs, the sum over mechanisms of d**rank - 1. A graph at the pair cap takes about 10 s and at
+pairs, the sum over mechanisms of d**rank - 1 (rows * (d - 1) for a table mechanism, which
+makes at most one line per row). A graph at the pair cap takes about 10 s and at
 most 1.7 GB to compile. On the surface code memory circuit the caps admit q = 3 up to about
 distance 38, primes q up to 43 at distance 7, and up to 7 at distance 21. Use the "pymatching" or
 "union_find" decoder beyond them.
@@ -73,6 +74,7 @@ from sdim._jit import _kernel
 from sdim.dem import merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoders.edges import has_tables
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
     HYPEREDGE_MODES, _MIN_Q, _canonical, _check_shape, _decompose)
 
@@ -80,7 +82,8 @@ if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
 
 # The largest graph compile_decoder_for_dem accepts (see the module docstring): matching nodes,
-# num_detectors * (d - 1), and (line, power) pairs, the sum over mechanisms of d**rank - 1.
+# num_detectors * (d - 1), and (line, power) pairs, the sum over mechanisms of d**rank - 1
+# (rows * (d - 1) for a table mechanism).
 MAX_NODES = 1 << 20
 MAX_EDGES = 1 << 21
 
@@ -94,7 +97,13 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
 
     Edge j carries fault id j, so decoding a batch gives, for each shot, which edges were matched;
     the prediction is that selection times the edges' observable shifts, mod d.
+
+    `approximate_tables` is True when the DEM had a table mechanism, whose edges come from
+    first-order lines (see decoders/edges.py).
     """
+
+    # A decoder pickled before the attribute existed was built from a model without tables.
+    approximate_tables = False
 
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_a: np.ndarray, edge_b: np.ndarray, edge_obs: np.ndarray,
@@ -229,6 +238,11 @@ class KeppensMatchingDecoder(Decoder, name="pymatching_keppens"):
 
     Settings:
         hyperedges: "decompose" (default), "raise" or "drop", as for the "pymatching" decoder.
+
+    Table mechanisms (general Pauli channels) are read through `dem.to_lines(approximate=True)`:
+    each becomes first-order lines, at most one per row of its table (see decoders/edges.py).
+    The compiled decoder then has `approximate_tables = True`, and the results rows of the task
+    have `"approximate_tables": true` in their settings.
     """
 
     def __init__(self, hyperedges: str = "decompose"):
@@ -236,6 +250,13 @@ class KeppensMatchingDecoder(Decoder, name="pymatching_keppens"):
             raise ValueError(f"hyperedges must be one of {HYPEREDGE_MODES}, got {hyperedges!r}")
         super().__init__(hyperedges=hyperedges)
         self.hyperedges = hyperedges
+
+    def resolved_params(self, dem: DetectorErrorModel) -> dict:
+        """The settings, and `"approximate_tables": True` when the model has a table mechanism."""
+        settings = dict(self.params)
+        if has_tables(dem):
+            settings["approximate_tables"] = True
+        return settings
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledKeppensMatchingDecoder:
         """
@@ -262,18 +283,21 @@ class KeppensMatchingDecoder(Decoder, name="pymatching_keppens"):
                 f"grows with the dimension. Use the 'pymatching' or 'union_find' decoder instead.")
         pairs = 0
         for mech in dem.mechanisms:
-            pairs += d ** mech.rank - 1
+            # A table mechanism makes at most one line per row (see decoders/edges.py).
+            table = getattr(mech, "table", None)
+            pairs += d ** mech.rank - 1 if table is None else table.num_alternatives * (d - 1)
             if pairs > MAX_EDGES:
                 raise ValueError(
                     f"pymatching_keppens needs one edge per line and non-zero power, more than "
-                    f"its cap of {MAX_EDGES} here (the sum over mechanisms of {d}**rank - 1): its "
+                    f"its cap of {MAX_EDGES} here (the sum over mechanisms of {d}**rank - 1, or of "
+                    f"rows * ({d} - 1) for a table mechanism): its "
                     f"graph grows with the dimension. Use the 'pymatching' or 'union_find' decoder "
                     f"instead.")
 
         # Lines on 1 or 2 detectors, with hyperedges split into them (same as "pymatching").
         line_prob: dict[tuple, float] = {}
         hyper: list[tuple[tuple, float]] = []
-        for mech in dem.to_lines().mechanisms:
+        for mech in dem.to_lines(approximate=True).mechanisms:
             key = _canonical(mech.generators[0], d)
             n_det = sum(1 for t, _ in key if t < nd)
             if n_det == 0:
@@ -331,6 +355,8 @@ class KeppensMatchingDecoder(Decoder, name="pymatching_keppens"):
             q = min(max(q, _MIN_Q), 0.5)
             edge_weight[j] = math.log((1.0 - q) / q)
 
-        return CompiledKeppensMatchingDecoder(
+        compiled = CompiledKeppensMatchingDecoder(
             dimension=d, num_detectors=nd, num_observables=no, edge_a=edge_a, edge_b=edge_b,
             edge_obs=edge_obs, edge_weight=edge_weight, num_dropped_hyperedges=dropped)
+        compiled.approximate_tables = has_tables(dem)
+        return compiled
