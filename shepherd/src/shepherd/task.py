@@ -101,9 +101,14 @@ class Task:
                              f"{dem.num_detectors} detectors")
         return dem
 
-    def strong_id(self) -> str:
+    def strong_id(self, sampling: str = "direct") -> str:
         """
         SHA-256 over the DEM text, decoder and its version, postselection and metadata.
+
+        `sampling` is how `collect` draws the task's shots: "direct" (the default) or
+        "fault_count". A fault-count id also covers the word "fault_count", so the two kinds of
+        rows of one task never share an id and are never summed. The direct id is the id of
+        before the argument existed.
 
         No decoder setting is part of the id, so a task has one id whichever settings decode it.
         The settings guard keeps results of different settings apart: every results row records
@@ -112,6 +117,10 @@ class Task:
         predictions (`edges`, for one). A change to what a decoder predicts at its default
         settings bumps its `version` instead, which is in the id.
         """
+        if sampling not in ("direct", "fault_count"):
+            raise ValueError(f"sampling must be 'direct' or 'fault_count', not {sampling!r}")
+        if sampling == "fault_count":
+            return hashlib.sha256(f"{self.strong_id()}:fault_count".encode()).hexdigest()
         if self._strong_id is None:
             dem = self.dem()
             payload = {

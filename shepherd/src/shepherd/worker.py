@@ -215,13 +215,86 @@ def _check_shape(predictions: np.ndarray, shots: int, num_observables: int) -> N
                          f"({shots}, {num_observables})")
 
 
+def needs_fired(compiled_decoder: Any) -> bool:
+    """
+    Whether a compiled decoder reads the fired mechanisms of each shot (`needs_fired = True`).
+
+    Such a decoder has `decode_shots_fired(detections, fired, sampler)`: `detections` as for
+    `decode_shots`, `fired` the `FiredMechanisms` of those shots, one list per row in order, and
+    `sampler` the task's `CompiledDemSampler`, whose `apply_fired` replays a list. The worker then
+    asks the sampler for the lists and decodes every shot, without deduplicating syndromes, since
+    two shots with one syndrome can have different lists. Other decoders never get lists, and
+    their path and speed do not change.
+    """
+    return bool(getattr(compiled_decoder, "needs_fired", False))
+
+
+def decode_fired(decoder: Any, detections: np.ndarray, fired: Any, sampler: Any,
+                 num_observables: int) -> np.ndarray:
+    """Runs a decoder that `needs_fired` on a batch and its fired lists, and checks the shape."""
+    predictions = np.asarray(decoder.decode_shots_fired(detections, fired, sampler))
+    _check_shape(predictions, detections.shape[0], num_observables)
+    return predictions
+
+
+def _wrong(predictions: np.ndarray, observables: np.ndarray, d: int) -> np.ndarray:
+    """One bool per shot: whether any predicted observable differs from the sampled one mod d."""
+    # In int64: with unsigned observables, predictions - observables would wrap around.
+    return ((predictions - observables.astype(np.int64)) % d != 0).any(axis=1)
+
+
+def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]]
+                          ) -> tuple[str, AnonTaskStats, list[tuple[int, int, int, int]]]:
+    """
+    Draws and decodes shots of a task with a fixed fault count, for each (k, shots) of `strata`.
+
+    Each stratum's shots come from `CompiledDemSampler.sample_with_fault_count(k, shots)`, with
+    the task's post-selection and the same decoding as `run_batch`: dense rows (the sampler has no
+    sparse form of these shots), deduplicated syndromes when the decoder allows it, and fired lists
+    for a decoder that `needs_fired`.
+
+    Returns:
+        The strong id, the totals of the batch, and (k, shots, errors, discards) per stratum.
+    """
+    compiled = _get_compiled(strong_id)
+    start = time.perf_counter()
+    fired_path = needs_fired(compiled.decoder)
+    per_k = []
+    totals = AnonTaskStats()
+    for k, shots in strata:
+        if fired_path:
+            detections, observables, fired, discards = compiled.sampler.sample_with_fault_count(
+                k, shots, return_fired=True, postselect=compiled.postselection)
+            predictions = decode_fired(compiled.decoder, detections, fired, compiled.sampler,
+                                       observables.shape[1])
+            sparse_path_shots = 0
+        else:
+            detections, observables, discards = compiled.sampler.sample_with_fault_count(
+                k, shots, postselect=compiled.postselection)
+            predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
+                                                                   observables.shape[1])
+        errors = int(_wrong(predictions, observables, compiled.dimension).sum())
+        per_k.append((int(k), int(shots), errors, int(discards)))
+        totals = totals + AnonTaskStats(shots=int(shots), errors=errors, discards=int(discards),
+                                        sparse_path_shots=sparse_path_shots)
+    totals.seconds = time.perf_counter() - start
+    return strong_id, totals, per_k
+
+
 def run_batch(strong_id: str, shots: int) -> tuple[str, AnonTaskStats]:
     """Samples `shots` shots of a task, decodes them, and counts errors and discards."""
     compiled = _get_compiled(strong_id)
     start = time.perf_counter()
     # The sampler drops the shots in which a post-selected detector is non-zero. `shots` counts the
     # attempted shots, so the stream and the statistics are those of sampling them all and filtering.
-    if callable(getattr(compiled.decoder, "decode_shots_sparse", None)):
+    if needs_fired(compiled.decoder):
+        # The decoder reads each shot's fired mechanisms, so it gets the dense rows with their lists.
+        detections, observables, fired, discards = compiled.sampler.sample(
+            shots, return_fired=True, postselect=compiled.postselection)
+        predictions = decode_fired(compiled.decoder, detections, fired, compiled.sampler,
+                                   observables.shape[1])
+        sparse_path_shots = 0
+    elif callable(getattr(compiled.decoder, "decode_shots_sparse", None)):
         # The decoder reads the non-zero detectors of each shot, so the batch never becomes a dense
         # (shots, num_detectors) array. The shots are those of the dense path for the same stream.
         sparse, observables, discards = compiled.sampler.sample_sparse(
@@ -233,8 +306,7 @@ def run_batch(strong_id: str, shots: int) -> tuple[str, AnonTaskStats]:
             shots, postselect=compiled.postselection)
         predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
                                                                observables.shape[1])
-    # In int64: with unsigned observables, predictions - observables would wrap around.
-    wrong = ((predictions - observables.astype(np.int64)) % compiled.dimension != 0).any(axis=1)
+    wrong = _wrong(predictions, observables, compiled.dimension)
     seconds = time.perf_counter() - start
     return strong_id, AnonTaskStats(shots=shots, errors=int(wrong.sum()),
                                     discards=discards, seconds=seconds,
