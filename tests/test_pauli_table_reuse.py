@@ -85,7 +85,7 @@ def test_documented_behaviour_of_a_table_changed_in_place(monkeypatch):
     assert canonical_pauli_probs(stored, 5, 2) is stored
     assert calls == []
     # Different length: checked again, and refused.
-    stored[(4, 4, 4, 4)] = 0.5
+    del stored[(4, 4, 4, 4)]
     with pytest.raises(ValueError):
         canonical_pauli_probs(stored, 5, 2)
     assert len(calls) == 1
