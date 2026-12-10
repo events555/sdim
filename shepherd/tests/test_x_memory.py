@@ -269,3 +269,52 @@ def test_build_is_flat_in_q_and_linear_in_operations(q):
     assert per_op[1] < 3 * per_op[0] + 1e-6, per_op
     seeded = _random_code(q, 1)
     assert _build_time(seeded, "multiply") < 1e-3
+
+
+def _flip_study(noise, rounds):
+    from shepherd.study import Study
+    return Study(name="u", description="u", experiment="ler",
+                 experiment_params={"rounds": rounds, "basis": "X"},
+                 codes=lambda: [surface_code(5, 3)], noise=noise, ps=[0.05],
+                 max_shots=1000, max_errors=100)
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_shift_noise_on_the_data_is_refused_in_the_x_basis(layout):
+    for model in (NoiseModel.code_capacity(3, 0.05), NoiseModel.phenomenological(3, 0.05)):
+        exp = LogicalErrorRate(3, rounds=1, basis="X", coefficient_layout=layout)
+        with pytest.raises(ValueError, match="cannot see the shift"):
+            exp.noise_model(model)
+        # The Z basis takes them as before.
+        assert LogicalErrorRate(3, coefficient_layout=layout).noise_model(model).gate("I") == model.gate("I")
+    for noise, rounds in ((NoiseModel.code_capacity, 0), (NoiseModel.phenomenological, "d")):
+        with pytest.raises(ValueError, match="cannot see the shift"):
+            _flip_study(noise, rounds).points()
+    # Depolarizing and biased noise on I pass unchanged.
+    for model in (NoiseModel.circuit_level(3, 0.01),
+                  NoiseModel.biased_circuit_level(3, 0.01, 100, axis="Z")):
+        exp = LogicalErrorRate(3, rounds=1, basis="X")
+        assert exp.noise_model(model) is model
+    pts = _flip_study(lambda q, p: NoiseModel.biased_circuit_level(q, p / 10, 10), 1).points()
+    assert pts[0].task.detector_error_model.mechanisms
+
+
+def test_h_inv_gets_the_rule_of_h_in_the_x_basis():
+    q = 3
+    model = NoiseModel.standard(q, p_1q=0.001, p_2q=0.01, p_meas=0.01, p_reset=0.01, p_idle=0.001)
+    assert "H" in model.gates and "H_INV" not in model.gates
+    code = surface_code(3, q)
+    x = LogicalErrorRate(q, rounds=1, basis="X")
+    charged = x.noise_model(model)
+    assert charged.gate("H_INV") == model.gate("H")
+    assert charged.fingerprint() != model.fingerprint()
+    noisy = charged.apply(x.build(code)).operations
+    for name in ("H", "H_INV"):
+        count = sum(op.name == name for op in noisy)
+        noise_next = sum(a.name == name and b.name == "N1" for a, b in zip(noisy, noisy[1:]))
+        assert count and noise_next == count, name
+    # The Z basis keeps the model, so its ids do not change.
+    assert LogicalErrorRate(q, rounds=1).noise_model(model) is model
+    # A model with its own H_INV entry keeps it.
+    own = NoiseModel(q, {**model.gates, "H_INV": model.gate("M")}, model.idle, model.name)
+    assert x.noise_model(own).gate("H_INV") == model.gate("M")
