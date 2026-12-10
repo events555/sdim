@@ -28,6 +28,8 @@ circuit.add_gate('H', 0)  # Hadamard gate on qubit 0
 circuit.add_gate('CNOT', 0, 1)  # CNOT gate with control on qubit 0 and target on qubit 1
 circuit.add_gate('CNOT', 0, [2, 3]) # Short-hand for multiple target qubits, applies CNOT between 0 -> 2 and 0 -> 3
 circuit.add_gate('MEASURE', [0, 1, 2, 3]) # Short-hand for multiple single-qubit gates
+# For thousands of gates of one kind, add_gates takes the same arguments and is much faster per gate:
+# circuit.add_gates('CNOT', controls, targets)
 
 # Create a program and add the circuit
 program = Program(circuit) # Must be given an initial circuit as a constructor argument
@@ -37,6 +39,8 @@ result = program.simulate(show_measurement=True) # Runs the program and prints t
 ```
 
 Besides the Clifford gates (`H`, `P`, `CNOT`, `CZ`, `SWAP`, `X`, `Z` and their inverses), `M` measures in the computational basis, `M_X` in the X basis and `RESET` returns a qudit to |0>. `MUL` multiplies a qudit by a scalar `a` coprime to d, for example `circuit.add_gate('MUL', 0, a=2)` at d = 5. Negative qudit indices count from the end, like Python lists.
+
+A circuit can also hold the non-Clifford gates `T` and `T_INV` (alias `T_DAG`) at every odd prime d, d = 3 included: T = diag(w^(k^3/6)) with w = exp(2 pi i / d) for d >= 5, and T = diag(1, xi, xi^-1) with xi = exp(2 pi i / 9) at d = 3 (see `sdim.gatedata.t_phase_exponent`). `circuit_io` reads and writes them, and `circuit_to_cirq_circuit` exports them to Cirq. The stabilizer simulators and the detector error models cannot run them: `Program` and `sdim.dem` raise a `ValueError` that points to `sdim.magic`. At d = 2 and at composite d, `add_gate` refuses them.
 
 ## Detector error models
 `sdim.dem` turns a circuit with noise, detectors and logical observables into a detector error model (DEM). Each noise gate becomes one error mechanism, so the model does not grow with the qudit dimension. A mechanism adds a random combination of its generators, the changes that the gate's unit X and Z faults make to the detectors and observables. At prime d, mechanisms with a single generator (from N1 `'f'` and `'p'` gates, or from any gate only one of whose unit faults reaches a detector or observable) are merged when their generators are multiples of each other; mechanisms with more generators, such as most N1 `'d'` and N2 gates, are kept as they are. The tests run it up to d = 1000003.
@@ -61,15 +65,74 @@ dem.write_to_file('model.qdem')
 
 sampler = dem.compile_sampler(seed=7) # Packs the model once, for drawing many small batches
 detectors, observables = sampler.sample(256)
+
+detectors, observables = dem.sample(100_000, seed=7, dtype='auto') # Same values as int64 in uint32, half the memory
 ```
+
+`sample` and `compile_sampler` take `dtype=`, any integer dtype that holds d - 1, or `'auto'` for the narrowest of uint8, uint16 and uint32 that does (uint8 up to d = 256, uint16 up to 65536). For a fixed seed every dtype gives the same values, and a narrow one samples faster. NumPy subtraction on unsigned arrays wraps around (in `np.uint8`, `(0 - 1) % 3` is 0), so convert to a signed dtype before you subtract.
 
 Noise gates take these parameters:
 - `N1`: `noise_channel` (`'d'` depolarizing, `'f'` flip, `'p'` phase) and `prob`.
-- `N2`: `prob` for two-qudit depolarizing. A full `prob_dist` over all d^4 Paulis also works for small d, but `sdim.dem` rejects it. Use the older `sdim.dem_legacy` model for those circuits.
+- `N2`: `prob` for two-qudit depolarizing. A full `prob_dist` over all d^4 Paulis also works for small d. `sdim.dem` keeps its non-zero entries as a table mechanism, which its sampler and `to_lines` do not read yet.
 
-The dimension has to be prime, every detector and observable must be deterministic without noise, and noise can go up to full mixing (for example `prob <= 1 - 1/d` for flip errors). `from_circuit` checks all three and raises a `ValueError` otherwise. For small d, `dem.to_lines()` splits every mechanism into independent line mechanisms, each adding a uniformly random multiple of a single vector. At d = 2 these match stim's error models for `DEPOLARIZE1` and `DEPOLARIZE2` up to a factor of two: a line adds a uniformly random multiple of its vector, zero included, so a line printed with probability p flips its detectors with probability p/2, which is the number stim prints. The docstring at the top of [`sdim/dem.py`](https://github.com/events555/sdim/blob/main/sdim/dem.py) explains the math and the file format.
+The dimension has to be prime, every detector and observable must be deterministic without noise, and noise can go up to full mixing (for example `prob <= 1 - 1/d` for flip errors). `from_circuit` checks all three and raises a `ValueError` otherwise. For small d, `dem.to_lines()` splits every mechanism into independent line mechanisms, each adding a uniformly random multiple of a single vector. At d = 2 these match stim's error models for `DEPOLARIZE1` and `DEPOLARIZE2` up to a factor of two: a line adds a uniformly random multiple of its vector, zero included, so a line printed with probability p flips its detectors with probability p/2, which is the number stim prints. At large d that expansion cannot be built, since a mechanism with k generators has (d^k - 1)/(d - 1) lines. `dem.to_generator_lines()` returns one line per basis vector of each mechanism instead, each with the mechanism's own probability, so its size does not depend on d. The basis prefers vectors that touch at most two detectors. The result is an approximation for every mechanism of rank 2 or more: each line alone has the exact law of its coordinate, but the lines of one mechanism fire independently where the mechanism fires them together. The returned `GeneratorLineModel` has `approximate` set to `True` when that is the case, and `line_mechanism` maps each line to its source mechanism. It is decoder input, not a model to sample: `sample` and `compile_sampler` raise a `ValueError` on an approximate result. The docstring at the top of [`sdim/dem.py`](https://github.com/events555/sdim/blob/main/sdim/dem.py) explains the math and the file format.
 
-`Program(circuit).simulate(shots=n, raw_detector_output=True)` samples detectors with the Pauli frame simulator instead. Its arrays are indexed the other way round, (detector, shot), and cover the n - 1 shots after the noiseless reference shot.
+Direct sampling spends most of its shots near the typical number of faults. `sdim.fault_count` samples by the number K of mechanisms that fire in a shot instead. K counts the mechanisms with a probability strictly between 0 and 1. A mechanism with probability 1 fires in every shot and is not counted.
+```python
+from sdim.fault_count import stratified_logical_error_rate
+
+probabilities, below, above = dem.fault_count_distribution(1, 3) # Exact P(K = k) for k = 1 .. 3, P(K < 1) and P(K > 3)
+detectors, observables = sampler.sample_with_fault_count(2, 1000) # Shots in which exactly 2 mechanisms fire
+
+decode = lambda detectors: detectors[:, :1] * 0 # Any function from detector values to predicted observables
+result = stratified_logical_error_rate(dem, decode, kmax=3, shots=10_000, seed=7)
+print(result.estimate, result.standard_error, result.tail) # sum_k P(K = k) f_k, its error, and P(K > 3)
+```
+`fault_count_distribution(kmax)` covers the counts 0 to `kmax`, and `fault_count_distribution(kmin, kmax)` a window, which is the form to use for a large circuit, where K is in the thousands. `sample_with_fault_count` draws from the exact law of a shot given K = k, on its own random stream, so `sampler.sample` returns the same values with or without it. `stratified_logical_error_rate` takes a model or a compiled sampler and a `decode(detections)` function such as the `decode_shots` method of a shepherd decoder, and an optional `kmin`. It returns the failure rate f_k of every k in the window with its shots, failures and standard error. The true logical error rate lies between `result.estimate` and `result.upper_bound`, up to sampling error, since the strata outside the window add at most P(K < kmin) + P(K > kmax) and the strata without failures at most `result.zero_failure_bound`.
+
+Mechanisms with equal probability are handled as one group, and a circuit has only a few distinct probabilities. The distribution costs about (groups) x (window) x (width of a group's binomial). For a shot with K = k, choosing the k mechanisms costs about k draws and a sort for a circuit model, whatever the number of mechanisms and whatever d, and firing them costs their entries. A model with very many distinct probabilities is drawn by a rejection method that costs about sqrt(2 pi k) x k draws per shot instead. The returned arrays are dense, one row of (detectors + observables) values per shot in the sampler's dtype (int64 unless `compile_sampler` was given another), which is the larger part for a big circuit, so draw a large model in several calls. The first call for a new k builds its tables, and later calls cost their shots only. A sampled stratum without failures adds the rule-of-three bound P(K = k) x 3 / shots to `result.upper_bound` (`result.zero_failure_bound`). [`benchmarks/bench_fault_count.py`](https://github.com/events555/sdim/blob/main/benchmarks/bench_fault_count.py) sweeps the code distance and the dimension.
+
+`Program(circuit).sample_detectors(shots)` samples detectors with the Pauli frame simulator instead. It returns `(detectors, observables)` in the layout of `dem.sample`, arrays of values mod d with shape (shots, detectors) and (shots, observables). The simulator first runs one noiseless reference shot, which `shots` does not count and the arrays do not include. `Program(circuit).sample_measurements(shots)` returns the measurement outcomes as one array of shape (shots, records), with one column for each M, M_X and RESET in circuit order. Both take `dtype=` (int64 by default, `'auto'` for the narrowest of uint8, uint16 and uint32 that holds d - 1) and `chunk_size=`, the most shots simulated at a time. `iter_detectors` and `iter_measurements` yield the same values one chunk at a time, so their memory follows the chunk and not the number of shots. The reference shot draws from Python's `random` module and the frame simulator from NumPy's global generator, so seed both to reproduce a sample:
+```python
+import random
+import numpy as np
+from sdim import Program
+
+random.seed(1)
+np.random.seed(1)
+detectors, observables = Program(circuit).sample_detectors(10_000, dtype='auto') # uint32 at d = 1000003
+outcomes = Program(circuit).sample_measurements(10_000) # Shape (10_000, 6): the three RESETs, then M on qudits 2, 0 and 1
+for detectors, observables in Program(circuit).iter_detectors(1_000_000, chunk_size=50_000):
+    pass # 20 chunks of 50_000 shots
+```
+
+Under the same seeds these give the values that `Program(circuit).simulate(shots=shots + 1, raw_detector_output=True)` returns for the shots after its reference shot, whatever `chunk_size` and `dtype` are. `simulate` also builds a `MeasurementResult` for every outcome, which makes it about 50 times slower on a distance-7 surface code at d = 3, and its detector arrays are indexed the other way round, (detector, shot).
+
+## Clifford+T circuits
+
+`T` and `T_INV` are the qudit T gates at an odd prime d: `diag(1, xi, xi^-1)` with `xi = exp(2 pi i / 9)` at d = 3, and `diag(w^(k^3 / 6))` for d >= 5. The stabilizer simulators and `sdim.dem` refuse them. `sdim.magic.analyze` is the first step of their own model, the extended detector error model of `sdim/tableau/MAGIC.md`:
+
+```python
+from sdim import Circuit
+from sdim.magic import analyze
+
+circuit = Circuit(2, 3)
+circuit.add_gate("H", [0, 1])
+circuit.add_gate("T", 0)
+circuit.add_gate("T_INV", 0)
+circuit.add_gate("CNOT", 1, 0)
+circuit.add_gate("T", 0)
+circuit.add_gate("M_X", 1)
+circuit.add_gate("T_INV", 0)
+circuit.add_gate("M_X", 0)
+circuit.add_gate("DETECTOR", expr="rec[0]")
+circuit.add_gate("DETECTOR", expr="rec[1]")
+
+analysis = analyze(circuit)
+print(analysis.num_axes, analysis.reference.tolist())  # 4 [0, 0]
+```
+
+A circuit is accepted when the axes of its T gates commute pairwise (the axis of a gate is the Z of its qudit pushed through the later Clifford gates) and every detector and observable is deterministic without noise. Anything else raises a `MagicCircuitError`, a `ValueError` that names the two gates or the detectors. The result holds the sparse objects of the note. The analysis costs the same at d = 3 and at d = 2147483629 and grows linearly with the circuit when detectors compare consecutive rounds (2.5 million gates in 16 s, 13 s of it compiling the detector expressions). With detectors that read a single round, the sweep costs the (detector, gate) pairs that meet, about L**3 for a memory, as the DEM build of `sdim.dem` does. Noise gates are ignored for now: sampling faults of Clifford+T circuits is not in this release yet.
 
 ## shepherd: large-scale studies
 shepherd is sdim's large-scale study tool. It builds qudit error-correction experiments for codes over a prime dimension q, turns them into detector error models with `sdim.dem`, samples and decodes them in parallel, keeps the statistics in resumable results files, and turns those into threshold plots and crossing estimates. It lives in [`shepherd/`](https://github.com/events555/sdim/tree/main/shepherd), next to the `sdim` package, as its own project: sdim is the core simulator, shepherd the task automation on top of it.
@@ -111,12 +174,12 @@ Modules are in [`shepherd/src/shepherd/`](https://github.com/events555/sdim/tree
 
 | Module | What it is |
 |---|---|
-| `qecc.py`, `codes/` | `QECC` registry and `PauliString`. A code supplies its stabilizers; logical operators are derived from them by default. `codes/css.py`: `CSSCode` (any H_X, H_Z mod q), the hypergraph product, and the repetition, surface and LaCross families. Also `five_qudit`, `rotated_memory_z` (work in progress: no stabilizers yet) and the placeholder `qrm_self_dual` |
+| `qecc.py`, `codes/` | `QECC` registry and `PauliString`. A code supplies its stabilizers; logical operators are derived from them by default. `codes/css.py`: `CSSCode` (any H_X, H_Z mod q), the hypergraph product, and the repetition, surface and LaCross families. The checks are kept sparse (`H_X_sparse`, `H_Z_sparse`, see `gf_q_sparse.py`) and the logical operators come from sparse elimination, so a distance 51 surface code takes milliseconds. Also `five_qudit`, `rotated_memory_z` (work in progress: no stabilizers yet) and the placeholder `qrm_self_dual` |
 | `experiment.py`, `benchmarking/` | `Experiment` registry; `"ler"` builds the noiseless Z-memory circuit of a CSS code for 0 (code capacity) or more rounds; `"lrb"` and `"msd"` are placeholders |
 | `noise_model.py` | `NoiseModel`: a JSON-serializable noise spec, `apply(circuit)` to make a circuit noisy, and `code_capacity`, `phenomenological`, `circuit_level` |
 | `study.py`, `studies.py` | `Study` (codes x noise strengths x decoders, with per-task budgets), `run_study`, and the built-in studies |
 | `task.py`, `collect.py`, `stats.py` | one task (circuit + decoder), the parallel resumable collector, and its statistics |
-| `decoder.py`, `decoders/` | `Decoder` registry: `union_find` (qudit union-find, hyperedges included), `pymatching`, `pymatching_keppens`, `none`; `trellis` and `perfect` are registered placeholders that raise `NotImplementedError` |
+| `decoder.py`, `decoders/` | `Decoder` registry: `union_find` (qudit union-find, hyperedges included), `pymatching`, `pymatching_keppens` (up to 2**20 matching nodes and 2**21 edges before merging), `none`; `trellis` and `perfect` are registered placeholders that raise `NotImplementedError` |
 | `analysis.py` | results to tables, threshold crossings, and plots |
 
 ### Your own study
@@ -140,6 +203,32 @@ shepherd run mystudy.py:S --workers 8
 ```
 
 `noise` can be any function returning a `NoiseModel`, including one loaded from JSON (`NoiseModel.load("model.json")`). Each task's metadata records the noise model's name and fingerprint, so results from different models never mix.
+
+### Decoders at large q
+`union_find` and `pymatching` read independent line mechanisms, and take an `edges` setting that says where those come from:
+
+- `"lines"`: `dem.to_lines()`. Exact, with (q^k - 1)/(q - 1) lines for a mechanism with k generators, so it cannot be built at large q.
+- `"generators"`: `dem.to_generator_lines()`, one line per basis vector of each mechanism. Its size does not depend on q. It is an approximation for mechanisms of rank 2 or more.
+- `"auto"` (the default): decided per mechanism. `"lines"` when no single mechanism makes more than 8 lines, and `"generators"` otherwise. This depends on q and on the ranks the noise model produces, not on the size of the code, so a distance sweep at fixed q uses one edge model from end to end. Rank 2 at q up to 7 stays on `"lines"`, which covers every built-in study (their largest mechanism makes 6 lines), with the predictions of `"lines"`. Rank 2 at q = 11 or rank 3 at q = 3 uses `"generators"`.
+
+For union-find the generators span the same syndromes as the lines, so cluster validity over the whole model loses nothing. Clusters grow along basis vectors only, and a fault along a combination of two basis vectors costs two edges in the solution where it cost one. For `pymatching` an edge that is a basis vector keeps the weight it has with lines, and edges that exist only as combinations are missing from the graph. Measured at p = 0.006 on the same 40,000 shots (L = 7 and 9, q = 3, 5, 7), `union_find` made 2.5 to 6.6 times fewer errors with generators than with lines and decoded 2.3 to 6.3 times faster. The table is in the `QuditUnionFindDecoder` docstring. `"auto"` still picks `"lines"` where it can, so that existing results keep their predictions.
+
+Use `union_find` at large q. `pymatching` matches on binarized syndromes (which detectors fired, not by how much), and that loses most of what a qudit syndrome says once q is large. It still compiles and decodes at any q, but from distance 7 on it is worse than not decoding at large q (numbers below the table). Measured logical error rates on circuit-level surface codes (`LogicalErrorRate(rounds="d")`, `NoiseModel.circuit_level(two_qudit="N2")`, p = 0.003, same shots for every column of a row):
+
+| L | q | no decoding | `pymatching`, lines | `pymatching`, generators | `union_find`, lines | `union_find`, generators |
+|---|---|---|---|---|---|---|
+| 3 | 3 | 0.046 | 0.0149 | 0.0149 | 0.0037 | 0.0031 |
+| 3 | 5 | 0.051 | 0.0289 | 0.0292 | 0.0038 | 0.0032 |
+| 3 | 7 | 0.054 | 0.0352 | 0.0352 | 0.0043 | 0.0028 |
+| 3 | 17 | 0.058 | 0.0461 | 0.0465 | 0.0045 | 0.0018 |
+| 5 | 3 | 0.112 | 0.0371 | 0.0370 | 0.0004 | 0.0004 |
+| 5 | 5 | 0.127 | 0.0722 | 0.0731 | 0.0013 | 0.0005 |
+| 5 | 7 | 0.134 | 0.0920 | 0.0931 | 0.0002 | 0.0002 |
+| 5 | 17 | 0.145 | 0.1211 | 0.1230 | 0.003 | 0 in 1000 |
+
+The `pymatching` and no-decoding columns are from 200,000 shots. The `union_find` columns are from 40,000 shots at L = 3 (20,000 at q = 7, 4,000 at q = 17) and 10,000 down to 1,000 at L = 5, so their L = 5 entries are a handful of errors each. At q = 65537 and q = 2147483629, where only generators can be built, `pymatching` gives 0.146 and 0.147 at L = 5 against 0.155 and 0.151 without decoding (20,000 shots). `union_find` on generators at those large q (p = 0.003, 40,000 shots) makes 5 to 9 errors at L = 5 against about 6,140 without decoding, and 0 to 4 at L = 7 against about 10,800, at 4 and 10 microseconds per shot. The small gain of `pymatching` at L = 5 turns into a loss as the code grows. At large q `pymatching` measured 0.29 to 0.30 at L = 7 against 0.25 to 0.275 without decoding, and 0.69 to 0.77 at L = 11 against 0.49 to 0.54. At q = 257 and L = 7 it made 596 errors on lines and 577 on generators in 2,000 shots, against 547 without decoding.
+
+The compiled decoder holds the resolved choice in its `edges` attribute, and every results row of a decoder with settings has a `decoder_settings` entry with the settings as they resolved for that task (`{"edges": "generators"}`, never `"auto"`). A task names its decoder by a string, which builds it with default settings. To pick a setting, pass an instance under its own name: `collect(..., custom_decoders={"uf_gen": QuditUnionFindDecoder(edges="generators")})`. For a registered decoder name, a task's id includes the resolved edge model when it is not `"lines"`, so results on generator edges never share an id with results on lines, and ids on lines are what they were before the setting existed. Other settings, and every setting of a decoder passed under a custom name, are not part of the id, so give decoders with different settings different names. `collect` refuses to resume a results file whose rows for a task record other settings than the run would use.
 
 ### Results that must not be mixed
 A task's id (its `strong_id`) hashes its detector error model, its decoder and the decoder's `version`, its postselection and its metadata. Results are added together only when all of these match, so:
