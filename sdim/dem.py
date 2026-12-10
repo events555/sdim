@@ -1484,6 +1484,133 @@ class DetectorErrorModel:
         _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs)
         return det, obs
 
+    def apply_fired(self, fired, dtype=np.int64):
+        """
+        Computes the detector and observable values of shots from the mechanisms that fired in them.
+
+        This is the replay of `CompiledDemSampler.sample(shots,
+        return_fired=True)` and of `sample_with_fault_count(k, shots,
+        return_fired=True)`: for the lists a sampler returned and the
+        model it was compiled from, the result is the sampler's rows,
+        exactly. Each listed subgroup mechanism adds
+        sum_j a_j * generators[j] with its listed coefficients, and each
+        listed table mechanism adds
+        sum_j table.coefficients[k, j] * generators[j] for its listed row
+        k, in plain integer arithmetic mod d.
+
+        The lists need not come from a sampler. Any mechanism of the model
+        can be listed, whatever its probability, in any order, and a
+        mechanism listed twice in a shot is added twice.
+
+        The cost is one pass over the model, then the generator entries of
+        the listed mechanisms, plus one row of num_detectors +
+        num_observables values per shot for the result. It does not depend
+        on the dimension. Replay many shots in one call, since every call
+        reads the model again.
+
+        Args:
+            fired (FiredMechanisms): The lists, or any sequence (offsets,
+                mechanism_index, coefficient_offsets, coefficients) of
+                one-dimensional integer arrays in that layout.
+            dtype (optional): Integer dtype of the result, or "auto", as
+                for `sample`. Defaults to np.int64.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray]: Detector values with shape
+                (shots, num_detectors) and observable values with shape
+                (shots, num_observables), as residues mod d, with shots =
+                len(offsets) - 1.
+
+        Raises:
+            ValueError: If `fired` is not four one-dimensional integer
+                arrays, an offsets array does not start at 0, decreases
+                or does not end at the length of the array it indexes, a
+                mechanism index is outside the model, a mechanism does
+                not have one coefficient per generator (one row for a
+                table mechanism), a coefficient is outside 0 .. d - 1 or
+                a row is not a row of the table. Also as `sample` for a
+                model that cannot be sampled or a bad dtype.
+        """
+        dtype = _sample_dtype(dtype, self.dimension)
+        try:
+            offsets, mechanism_index, coefficient_offsets, coefficients = fired
+        except (TypeError, ValueError):
+            raise ValueError("fired must be a FiredMechanisms or four arrays (offsets, mechanism_index, "
+                             "coefficient_offsets, coefficients)") from None
+        arrays = []
+        for name, values in (("offsets", offsets), ("mechanism_index", mechanism_index),
+                             ("coefficient_offsets", coefficient_offsets), ("coefficients", coefficients)):
+            values = np.asarray(values)
+            if values.ndim != 1 or values.dtype.kind not in "iu":
+                raise ValueError(f"{name} must be a one-dimensional integer array, not an array of dtype "
+                                 f"{values.dtype} and shape {values.shape}")
+            if values.dtype == np.uint64 and len(values) and int(values.max()) > np.iinfo(np.int64).max:
+                raise ValueError(f"{name} has an entry above 2**63 - 1")
+            arrays.append(np.ascontiguousarray(values, dtype=np.int64))
+        offsets, mechanism_index, coefficient_offsets, coefficients = arrays
+        for name, ptr, what, size in (("offsets", offsets, "mechanism_index", len(mechanism_index)),
+                                      ("coefficient_offsets", coefficient_offsets, "coefficients",
+                                       len(coefficients))):
+            if not len(ptr) or ptr[0] != 0 or ptr[-1] != size or (np.diff(ptr) < 0).any():
+                raise ValueError(f"{name} must start at 0, never decrease and end at the length of {what}, "
+                                 f"which is {size}")
+        if len(coefficient_offsets) != len(mechanism_index) + 1:
+            raise ValueError(f"coefficient_offsets needs one entry per fired mechanism and one more, "
+                             f"{len(mechanism_index) + 1} in all, not {len(coefficient_offsets)}")
+        shots = len(offsets) - 1
+        det = np.zeros((shots, self.num_detectors), dtype=dtype)
+        obs = np.zeros((shots, self.num_observables), dtype=dtype)
+        n_mech = len(self.mechanisms)
+        bad = np.flatnonzero((mechanism_index < 0) | (mechanism_index >= n_mech))
+        if len(bad):
+            raise ValueError(f"fired mechanism {int(bad[0])} has index {int(mechanism_index[bad[0]])}, and the "
+                             f"model has mechanisms 0 .. {n_mech - 1}")
+        if not len(mechanism_index):
+            return det, obs
+        d = int(self.dimension)
+        if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
+            raise ValueError(f"apply_fired() needs a dimension between 1 and 2**31 - 1, not {d}")
+        _, n_gens, sizes, ent_tgt, ent_val = self._flatten()
+        tables = self._table_arrays()
+        if tables is None:
+            mech_table = np.full(n_mech, -1, dtype=np.int64)
+            tab_info, tab_coef = _NO_TABLES[0], _NO_TABLES[3]
+            width = n_gens[mechanism_index]
+            limit = np.int64(d)
+        else:
+            mech_table, tab_info, _, _, tab_coef = tables
+            table_of = mech_table[mechanism_index]
+            width = np.where(table_of >= 0, 1, n_gens[mechanism_index])
+            limit = np.where(table_of >= 0, tab_info[table_of, 1], d)
+        given = np.diff(coefficient_offsets)
+        bad = np.flatnonzero(given != width)
+        if len(bad):
+            e = int(bad[0])
+            index = int(mechanism_index[e])
+            needs = ("1 number, the row of its table" if self.mechanisms[index].table is not None
+                     else f"{int(width[e])} coefficients, one per generator")
+            raise ValueError(f"fired mechanism {e} is mechanism {index}, which needs {needs}, and "
+                             f"coefficient_offsets gives it {int(given[e])}")
+        limit = np.repeat(limit, width) if np.ndim(limit) else limit
+        bad = np.flatnonzero((coefficients < 0) | (coefficients >= limit))
+        if len(bad):
+            c = int(bad[0])
+            e = int(np.searchsorted(coefficient_offsets, c, side="right")) - 1
+            index = int(mechanism_index[e])
+            if self.mechanisms[index].table is not None:
+                raise ValueError(f"fired mechanism {e} is table mechanism {index} with row "
+                                 f"{int(coefficients[c])}, and its table has rows 0 .. "
+                                 f"{self.mechanisms[index].table.num_alternatives - 1}")
+            raise ValueError(f"fired mechanism {e} (mechanism {index}) has coefficient {int(coefficients[c])}, "
+                             f"outside 0 .. {d - 1}")
+        gen_ptr = np.zeros(n_mech + 1, dtype=np.int64)
+        np.cumsum(n_gens, out=gen_ptr[1:])
+        ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
+        np.cumsum(sizes, out=ent_ptr[1:])
+        _replay_fired(det, obs, d, offsets, mechanism_index, coefficient_offsets, coefficients, gen_ptr, ent_ptr,
+                      ent_tgt, ent_val, mech_table, tab_info, tab_coef)
+        return det, obs
+
     def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
         """
         The exact distribution of the number K of mechanisms that fire in a shot, on a window of counts.
@@ -5274,6 +5401,47 @@ def _fired_in_index_order(counts, mechanism_index, coefficients, num_coefficient
                     w += 1
         e += n
         c += width
+
+
+@_kernel(nogil=True)
+def _replay_fired(det, obs, d, offsets, mechanism_index, coefficient_offsets, coefficients, gen_ptr, ent_ptr, ent_tgt,
+                  ent_val, mech_table, tab_info, tab_coef):
+    """
+    Adds the listed mechanisms of every shot to the zero rows of det and obs, for `DetectorErrorModel.apply_fired`.
+
+    The lists are those of a `FiredMechanisms`, already checked. Mechanism
+    m has generators gen_ptr[m] .. gen_ptr[m + 1] - 1, and generator g has
+    the entries ent_ptr[g] .. ent_ptr[g + 1] - 1 of ent_tgt and ent_val
+    (residues mod d), as `DetectorErrorModel._flatten` lays them out. A
+    subgroup mechanism (mech_table[m] < 0) multiplies generator j by its
+    j-th listed coefficient. A table mechanism multiplies it by entry j of
+    the listed row of its table in tab_coef (`_table_arrays`). A product
+    of two residues below 2**31 fits an int64, so the arithmetic is plain
+    % d. This shares no code with the samplers' firing loops.
+    """
+    nd = det.shape[1]
+    for s in range(det.shape[0]):
+        for e in range(offsets[s], offsets[s + 1]):
+            m = mechanism_index[e]
+            first = coefficient_offsets[e]
+            tb = mech_table[m]
+            for j in range(gen_ptr[m + 1] - gen_ptr[m]):
+                if tb < 0:
+                    a = coefficients[first + j]
+                else:
+                    a = np.int64(tab_coef[tab_info[tb, 2] + coefficients[first] * tab_info[tb, 3] + j])
+                if a == 0:
+                    continue
+                g = gen_ptr[m] + j
+                for i in range(ent_ptr[g], ent_ptr[g + 1]):
+                    t = ent_tgt[i]
+                    inc = (a * ent_val[i]) % d
+                    if t < nd:
+                        y = np.int64(det[s, t]) + inc
+                        det[s, t] = y - d if y >= d else y
+                    else:
+                        y = np.int64(obs[s, t - nd]) + inc
+                        obs[s, t - nd] = y - d if y >= d else y
 
 
 def _canonical_line(gen: dict, d: int):
