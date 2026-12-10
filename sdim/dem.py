@@ -176,8 +176,19 @@ bins as every other mechanism. When it fires, the sampler draws one row
 from the alias table of its `PauliTable` (`PauliTable.alias_table`, built
 once per table in time linear in its rows) and adds that row's combination
 of the generators. A firing costs two random draws and the entries of the
-generators, whatever the number of rows and whatever d. `to_lines` and
-`to_generator_lines` refuse a model with a table mechanism.
+generators, whatever the number of rows and whatever d.
+
+A table mechanism has no exact split into independent lines, so `to_lines`
+and `to_generator_lines` refuse it unless they are called with
+`approximate=True`. Then the rows are grouped by the line their shift
+spans, rows that shift nothing are dropped, and a group of total
+probability q becomes one line with pi = min(1, q d / (d - 1)), at most one
+line per row whatever d is. The lines keep, to first order, the probability
+that each line of detector space is hit, but within a line the values
+become uniform, which matches the table to first order only at d = 2 or
+when the rows are uniform on the line. The result is marked `approximate`,
+which a file keeps as an `APPROXIMATE` line, and an approximate model
+refuses `sample` and `compile_sampler`. `to_lines` has the details.
 
 ## Limitations
 
@@ -191,7 +202,8 @@ generators, whatever the number of rows and whatever d. `to_lines` and
   as a table. Use `pauli_probs`, which lists only the Paulis that can occur,
   at larger d.
 - `to_lines` and `to_generator_lines` raise a ValueError for a model with a
-  table mechanism.
+  table mechanism, unless they are called with `approximate=True`, which
+  gives first-order lines.
 - Detector and observable expressions must be linear in their measurement
   records, with no constant term. `from_circuit` checks this exactly for
   plain arithmetic at prime d (and at any d when it has degree at most 1)
