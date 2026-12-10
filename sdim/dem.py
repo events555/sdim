@@ -3,8 +3,9 @@ Compact detector error models (DEMs) for qudit circuits.
 
 `DetectorErrorModel.from_circuit` turns a circuit with N1/N2 noise, detectors
 and logical observables into a list of independent error mechanisms, one per
-noise gate that a detector or observable can see. The model is exact, and its
-size does not depend on the qudit dimension. It works the same at d = 3 and at
+noise gate that a detector or observable can see, or up to 15 for a gate whose
+`pauli_probs` has class keys. The model is exact, and its size does not
+depend on the qudit dimension. It works the same at d = 3 and at
 d = 1000003.
 
 The older model in `sdim.dem_legacy` makes one mechanism per Pauli error value
@@ -165,6 +166,25 @@ increasing order (detectors first, then observables). Detector and
 observable coefficients are read from sdim's own compiled detector
 expressions.
 
+Every noise gate becomes one of three forms, all built from these
+responses and all exact:
+
+1. N1 'd', 'f' and 'p' and N2 `prob` give one subgroup mechanism (fact 1
+   above). It has 2 generators for N1 'd', 1 for 'f' and 'p', and 4 for
+   N2.
+2. A `pauli_probs` mapping of Pauli keys, and an N2 `prob_dist`, gives one
+   table mechanism that lists the Paulis of the channel (see "General Pauli
+   channels").
+3. A `pauli_probs` mapping of class keys gives up to 3 (N1) or 15 (N2)
+   independent subgroup mechanisms, the exact split of the channel, or is
+   refused when the channel has no such split (see "Channels of class
+   keys").
+
+`sample` draws all three from their exact law. `to_lines` splits the
+subgroup mechanisms of forms 1 and 3 exactly, and replaces a table
+mechanism by first-order lines only when it is called with
+`approximate=True`.
+
 ## General Pauli channels
 
 An N1 or N2 gate with `pauli_probs`, and an N2 gate with `prob_dist`, gives
@@ -173,10 +193,27 @@ in general it is no product of independent mechanisms either: if X is listed
 and X**2 is not, the exact split gives X**2 a negative rate. `from_circuit`
 stores it as a table mechanism, which is exact:
 
+```python
+circuit = Circuit(2, 3)
+circuit.add_gate("RESET", [0, 1])
+circuit.add_gate("N1", 0, pauli_probs={"X": 0.01, "X2": 0.002, "Z": 0.01})
+circuit.add_gate("CNOT", 0, 1)
+circuit.add_gate("N2", 0, 1, pauli_probs={"I,X": 0.001, "X,X2": 0.001})
+circuit.add_gate("M", [1, 0])
+circuit.add_gate("DETECTOR", expr="rec[-2]")
+circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+print(DetectorErrorModel.from_circuit(circuit))
+```
+
+Output:
 ```plaintext
-TABLE T0 2 0.001:1,0 0.001:2,0 0.01:0,1 0.0005:2,1
-ERROR[T0] D0=1 L0=2 | D1=1 # N1@3:q0
-ERROR[T0] D4=1 | 0 # N1@9:q2
+DIMENSION 3
+DETECTORS 1
+OBSERVABLES 1
+TABLE T0 2 0.01:0,1 0.01:1,0 0.002:2,0
+TABLE T1 4 0.001:0,0,1,0 0.001:1,0,2,0
+ERROR[T0] D0=1 L0=1 | 0 # N1@2:q0
+ERROR[T1] L0=1 | 0 | D0=1 | 0 # N2@4:q0,q1
 ```
 
 A `TABLE Tk n` line lists the alternatives of one channel as
@@ -184,7 +221,8 @@ A `TABLE Tk n` line lists the alternatives of one channel as
 X then Z on each qudit (n = 2 for N1, 4 for N2). An `ERROR[Tk]` line has
 one generator per coordinate, the response of that unit fault, written `0`
 when it is empty. `read_from_file` reads a blank generator, such as the
-second one of `ERROR[T0] D4=1 |`, as empty too. With the probability of a row the mechanism adds
+second one of `ERROR[T0] D0=1 L0=1 |`, as empty too. With the probability
+of a row the mechanism adds
 `c_1*g_1 + ... + c_n*g_n`, and with 1 minus the total of the table it adds
 nothing. Gates whose tables have the same rows share one `PauliTable`, and a
 table costs its listed rows whatever d is.
@@ -231,13 +269,36 @@ Walsh-Hadamard transform) and sets pi_T = 1 - exp(-lambda_T). Each T with
 pi_T > 0 becomes an ordinary subgroup mechanism whose generators are the
 responses of the coordinates in T, named by the class key of T:
 
-```plaintext
-ERROR(0.01) D0=1 # N1[X*]@3:q0
-ERROR(0.0002) D1=1 L0=1 | D0=1 D1=1 # N2[X*Z*,X*]@7:q1,q2
+```python
+circuit = Circuit(2, 1000003)
+circuit.add_gate("RESET", [0, 1])
+circuit.add_gate("H", 0)
+circuit.add_gate("CNOT", 0, 1)  # a Bell pair on qudits 0 and 1
+circuit.add_gate("N1", 0, pauli_probs={"Z*": 0.01, "X*": 0.001, "X*Z*": 0.0001})
+circuit.add_gate("CNOT_INV", 0, 1)
+circuit.add_gate("H_INV", 0)
+circuit.add_gate("M", [0, 1])
+circuit.add_gate("DETECTOR", expr="rec[-2]")  # sees the Z part of a fault on qudit 0
+circuit.add_gate("DETECTOR", expr="rec[-1]")  # sees the X part
+print(DetectorErrorModel.from_circuit(circuit))
 ```
 
+Output:
+```plaintext
+DIMENSION 1000003
+DETECTORS 2
+OBSERVABLES 0
+ERROR(0.0010102039703011815) D1=1 # N1[X*]@4:q0
+ERROR(0.010011022035230955) D0=1 # N1[Z*]@4:q0
+ERROR(8.988793484528131e-05) D1=1000002 | D0=1 # N1[X*Z*]@4:q0
+```
+
+The rates differ from the class totals because independent X* and Z*
+mechanisms that fire together already make an X*Z* Pauli.
+
 These mechanisms are exact and independent, so `sample`, `to_lines`,
-`to_generator_lines` and the decoders take them as they take any other. The
+`to_generator_lines` and the decoders take them as they take any other
+subgroup mechanism. The
 solve costs at most 256 terms per distinct table (N2) whatever d is, with
 the transform summed exactly in fractions and with `log1p` and `expm1`, so
 that it keeps its precision at d = 2147483629 and near full mixing.
@@ -268,9 +329,12 @@ at small d.
   one of at most 10**7 entries (d up to 56) and keeps its non-zero entries
   as a table. Use `pauli_probs`, which lists only the Paulis that can occur,
   at larger d.
+- A `pauli_probs` table holds only the Paulis it lists, so it cannot give
+  every power of X at large d. Use class keys there.
 - `to_lines` and `to_generator_lines` raise a ValueError for a model with a
   table mechanism, unless they are called with `approximate=True`, which
-  gives first-order lines.
+  gives first-order lines and marks the result approximate. Such a model
+  refuses `sample` and `compile_sampler`. Sample the original model.
 - Detector and observable expressions must be linear in their measurement
   records, with no constant term. `from_circuit` checks this exactly for
   plain arithmetic at prime d (and at any d when it has degree at most 1)
