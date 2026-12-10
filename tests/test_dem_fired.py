@@ -264,6 +264,129 @@ def test_models_and_calls_in_which_nothing_fires():
     assert det.shape == (0, 1) and fired.offsets.tolist() == [0]
 
 
+def shot_of(fired, s):
+    """The lists of shot s alone, as a FiredMechanisms of one shot."""
+    lo, hi = int(fired.offsets[s]), int(fired.offsets[s + 1])
+    c_lo, c_hi = int(fired.coefficient_offsets[lo]), int(fired.coefficient_offsets[hi])
+    return FiredMechanisms(np.array([0, hi - lo]), fired.mechanism_index[lo:hi],
+                           fired.coefficient_offsets[lo:hi + 1] - c_lo, fired.coefficients[c_lo:c_hi])
+
+
+@pytest.mark.parametrize("d", [3, 6] + LARGE_PRIMES)
+@pytest.mark.parametrize("kind", ["sub", "tab", "mixed"])
+def test_sampler_replay_matches_the_model_and_the_rows(d, kind):
+    dem = model_of(d, kind)
+    for dtype in (np.int64, "auto"):
+        sampler = dem.compile_sampler(seed=5, dtype=dtype)
+        det, obs, fired = sampler.sample(700, return_fired=True)
+        again_det, again_obs = sampler.apply_fired(fired)
+        assert again_det.dtype == det.dtype and np.array_equal(det, again_det) and np.array_equal(obs, again_obs)
+        model_det, model_obs = dem.apply_fired(fired, dtype=dtype)
+        assert np.array_equal(det, model_det) and np.array_equal(obs, model_obs)
+        # Shot by shot, as a decoder told the true errors would call it.
+        for s in range(0, 700, 37):
+            one_det, one_obs = sampler.apply_fired(shot_of(fired, s))
+            assert np.array_equal(one_det[0], det[s]) and np.array_equal(one_obs[0], obs[s])
+        k = int(np.median(np.diff(fired.offsets)))
+        det, obs, fired = sampler.sample_with_fault_count(k, 300, return_fired=True)
+        again_det, again_obs = sampler.apply_fired(fired)
+        assert np.array_equal(det, again_det) and np.array_equal(obs, again_obs)
+    assert (det != 0).any()
+    # Lists no sampler returns: any order, a mechanism twice, every coefficient or row.
+    rng = np.random.default_rng(d % 1000)
+    index, coefs, offsets, coef_offsets = [], [], [0], [0]
+    for _ in range(100):
+        for m in rng.integers(0, len(dem.mechanisms), size=int(rng.integers(0, 9))).tolist():
+            mech = dem.mechanisms[m]
+            index.append(m)
+            if mech.table is not None:
+                coefs.append(int(rng.integers(0, mech.table.num_alternatives)))
+            else:
+                coefs.extend(rng.choice([0, 1, d - 1, int(rng.integers(0, d))], size=len(mech.generators)).tolist())
+            coef_offsets.append(len(coefs))
+        offsets.append(len(index))
+    lists = (offsets, index, coef_offsets, coefs)
+    sampler_det, sampler_obs = sampler.apply_fired(lists, dtype=np.int64)
+    model_det, model_obs = dem.apply_fired(lists)
+    assert np.array_equal(sampler_det, model_det) and np.array_equal(sampler_obs, model_obs)
+
+
+def test_sampler_replay_is_of_the_model_as_it_was_compiled():
+    dem = model_of(1000003, "mixed")
+    sampler = dem.compile_sampler(seed=2)
+    det, obs, fired = sampler.sample(400, return_fired=True)
+    for mech in dem.mechanisms:
+        mech.generators = [{t: v + 1 for t, v in g.items()} for g in mech.generators]
+    again_det, again_obs = sampler.apply_fired(fired)
+    assert np.array_equal(det, again_det) and np.array_equal(obs, again_obs)
+
+
+def test_sampler_replay_refuses_what_the_sampler_never_fires():
+    table = PauliTable(2, [[1, 0], [0, 2]], [0.1, 0.2])
+    dem = DetectorErrorModel(5, 3, 1, [ErrorMechanism(0.5, [{0: 1}, {1: 2}], "a"),
+                                        ErrorMechanism(table.probability, [{0: 1}, {3: 1}], "t", table),
+                                        ErrorMechanism(0.0, [{2: 3}], "never"),
+                                        ErrorMechanism(0.4, [{}, {}], "empty"),
+                                        ErrorMechanism(table.probability, [{}, {}], "empty table", table)])
+    sampler = dem.compile_sampler(seed=0)
+    ok = ([0, 4], [0, 1, 3, 4], [0, 2, 3, 5, 6], [4, 0, 1, 2, 3, 1])
+    det, obs = sampler.apply_fired(ok)
+    assert det.tolist() == [[4, 0, 0]] and obs.tolist() == [[2]]
+    assert all(np.array_equal(a, b) for a, b in zip((det, obs), dem.apply_fired(ok)))
+    with pytest.raises(ValueError, match="mechanism 2, which has a generator entry and probability 0 or less"):
+        sampler.apply_fired(([0, 1], [2], [0, 1], [1]))
+    assert dem.apply_fired(([0, 1], [2], [0, 1], [1]))[0].tolist() == [[0, 0, 3]]
+    for bad, message in [
+        (([0, 1], [5], [0, 1], [1]), "has index 5"),
+        (([0, 1], [4], [0, 1], [2]), "with row 2, and its table has rows 0 .. 1"),
+        (([0, 1], [3], [0, 1], [1]), "needs 2 coefficients, one per generator"),
+        (([0, 1], [0], [0, 2], [5, 0]), "has coefficient 5, outside 0 .. 4"),
+    ]:
+        for replay in (sampler.apply_fired, dem.apply_fired):
+            with pytest.raises(ValueError, match=message):
+                replay(bad)
+    empty = DetectorErrorModel(3, 2, 1, []).compile_sampler(seed=0)
+    assert empty.apply_fired(([0, 0, 0], [], [0], []))[0].shape == (2, 2)
+    with pytest.raises(ValueError, match="has index 0, and the model has mechanisms 0 .. -1"):
+        empty.apply_fired(([0, 1], [0], [0, 0], []))
+
+
+def test_apply_fired_reads_empty_lists_of_any_dtype():
+    dem = DetectorErrorModel(5, 2, 1, [ErrorMechanism(0.5, [{0: 1}, {1: 2}], "a")])
+    sampler = dem.compile_sampler(seed=0)
+    for lists in (([0, 0], [], [0], []), ([0, 0], np.zeros(0), [0], np.zeros(0, dtype=np.float32)),
+                  ([0], [], [0], [])):
+        for replay in (dem.apply_fired, sampler.apply_fired):
+            det, obs = replay(lists)
+            shots = len(lists[0]) - 1
+            assert det.shape == (shots, 2) and obs.shape == (shots, 1) and not det.any() and not obs.any()
+    with pytest.raises(ValueError, match="offsets must be a one-dimensional integer array"):
+        dem.apply_fired((np.zeros((0, 2)), [], [0], []))
+
+
+def test_sampler_replay_of_one_shot_is_fast_after_the_first_call():
+    pytest.importorskip("shepherd")
+    import os
+    import sys
+    import time
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "benchmarks"))
+    try:
+        from bench_sampling import build_circuit
+    finally:
+        sys.path.pop(0)
+    dem = DetectorErrorModel.from_circuit(build_circuit(3, 31))
+    sampler = dem.compile_sampler(seed=1)
+    det, obs, fired = sampler.sample(1, return_fired=True)
+    sampler.apply_fired(fired)
+    best = math.inf
+    for _ in range(5):
+        start = time.perf_counter()
+        again_det, again_obs = sampler.apply_fired(fired)
+        best = min(best, time.perf_counter() - start)
+    assert np.array_equal(det, again_det) and np.array_equal(obs, again_obs)
+    assert best < 1e-3, f"a one-shot replay took {best * 1e3:.2f} ms"
+
+
 # --------------------------------------------------------------------------
 # The default call is what it was
 
