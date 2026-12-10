@@ -6,9 +6,13 @@ its probability is spread uniformly over them.  These tests cover the key gramma
 form and the circuit file round trip.
 """
 
+import itertools
+import math
 import random
 import re
+import time
 
+import numpy as np
 import pytest
 
 from sdim import Circuit
@@ -188,3 +192,173 @@ def test_hand_written_class_tables(tmp_path):
     bad.write_text('#\nd 5\nN1 0 pauli_probs="X*:1e-3 X:1e-3"\n')
     with pytest.raises(ValueError, match="mixes the class key"):
         read_circuit(str(bad))
+
+
+# --------------------------------------------------------------------------
+# Simulators: the sampled Pauli of one gate against the exact class law
+
+from sdim.program import NoiseModel, Program, SimulationOptions, simulate_frame, _NOISE_PAULI_CLASS  # noqa: E402,E501
+
+from . import _law as law  # noqa: E402
+from .test_pauli_simulators import (_bell_readout, _frame_detectors, _presampled_detectors,  # noqa: E402
+                                    _tableau_readout)
+
+
+def _class_law(d, table, width):
+    """The law of the Bell readout under a class table: p_S / (d - 1)**|S| on each Pauli of class S."""
+    expected = np.zeros((d,) * width)
+    for key, p in table.items():
+        columns = [j for j in range(width) if key[j] == STAR]
+        for values in itertools.product(range(1, d), repeat=len(columns)):
+            pauli = [0] * width
+            for j, v in zip(columns, values):
+                pauli[j] = v
+            expected[tuple(pauli)] += p / (d - 1) ** len(columns)
+    expected[(0,) * width] = 1.0 - math.fsum(table.values())
+    return expected
+
+
+def _random_class_table(gate, seed, total=0.6, entries=None):
+    """Distinct class keys with unequal probabilities summing to total."""
+    rng = np.random.default_rng([seed, len(gate)])
+    words = list(N1_CLASSES) if gate == "N1" else list(N2_CLASSES)
+    count = len(words) if entries is None else entries
+    chosen = [words[i] for i in sorted(rng.choice(len(words), size=count, replace=False))]
+    weights = rng.random(count) + 0.2
+    weights *= total / weights.sum()
+    return {word: float(w) for word, w in zip(chosen, weights)}
+
+
+def _stored(circuit):
+    return next(op.params["pauli_probs"] for op in circuit.operations if op.name in ("N1", "N2"))
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7])
+@pytest.mark.parametrize("gate", ["N1", "N2"])
+@pytest.mark.parametrize("path", ["frame", "presampled", "tableau"])
+def test_sampled_class_law(d, gate, path):
+    if gate == "N2" and d == 7 and path == "tableau":
+        pytest.skip("the tableau path is slow, and d = 3, 5 cover it")
+    width = 2 if gate == "N1" else 4
+    circuit = _bell_readout(d, gate, _random_class_table(gate, seed=d))
+    expected = _class_law(d, _stored(circuit), width)
+    run, shots = {"frame": (_frame_detectors, 200_000), "presampled": (_presampled_detectors, 200_000),
+                  "tableau": (_tableau_readout, 20_000)}[path]
+    detectors = run(circuit, shots, seed=21)
+    result = law.chi_square_test(detectors, None, expected)
+    assert result.passed, result
+    if d > 2:
+        # The same shots tell apart a law that is not uniform within a class: move 90% of the
+        # probability of one Pauli to another of the same class.
+        table = _stored(circuit)
+        key = max(table, key=lambda k: table[k] / (d - 1) ** k.count(STAR))
+        columns = [j for j in range(width) if key[j] == STAR]
+        first = tuple(1 if j in columns else 0 for j in range(width))
+        last = tuple(d - 1 if j in columns else 0 for j in range(width))
+        wrong = expected.copy()
+        shift = 0.9 * table[key] / (d - 1) ** len(columns)
+        wrong[first] -= shift
+        wrong[last] += shift
+        assert not law.chi_square_test(detectors, None, wrong).passed
+
+
+@pytest.mark.parametrize("gate", ["N1", "N2"])
+def test_single_shot_tableau_class_law(gate):
+    d = 3
+    width = 2 if gate == "N1" else 4
+    circuit = _bell_readout(d, gate, _random_class_table(gate, seed=4))
+    random.seed(5)
+    np.random.seed(5)
+    readout = []
+    for _ in range(3000):
+        values = [m.measurement_value for m in Program(circuit).simulate(shots=1)]
+        row = []
+        for q in range(0, circuit.num_qudits, 2):
+            row += [-values[q + 1] % d, values[q]]
+        readout.append(row)
+    assert law.chi_square_test(np.array(readout), None, _class_law(d, _stored(circuit), width)).passed
+
+
+@pytest.mark.parametrize("d", [2, 3, 5])
+def test_error_mechanisms_enumerate_every_pauli_of_each_class(d):
+    circuit = _bell_readout(d, "N2", {"I,Z*": 0.1, "X*Z*,X*": 0.2, "Z*,I": 0.3})
+    table = _stored(circuit)
+    listed = []
+    for key in table:
+        columns = [j for j in range(4) if key[j] == STAR]
+        for values in itertools.product(range(1, d), repeat=len(columns)):
+            pauli = [0] * 4
+            for j, v in zip(columns, values):
+                pauli[j] = v
+            listed.append(pauli)
+    shots = len(listed) + 3
+    _, (detectors, _) = Program(circuit).simulate(shots=shots, building_error_mechanism=True,
+                                                  raw_detector_output=True)
+    rows = np.asarray(detectors).T.tolist()
+    assert rows[:len(listed)] == listed
+    assert rows[len(listed):] == [[0, 0, 0, 0]] * 3
+    with pytest.raises(ValueError, match=r"class keys has \d+ Paulis"):
+        Program(circuit).simulate(shots=len(listed) - 1, building_error_mechanism=True)
+
+
+def test_error_mechanisms_refuse_a_large_class_before_building_it():
+    circuit = _bell_readout(2147483629, "N1", {"X*Z*": 0.1})
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match=f"has {2147483628 ** 2} Paulis"):
+        Program(circuit).simulate(shots=10, building_error_mechanism=True)
+    assert time.perf_counter() - start < 5
+
+
+@pytest.mark.parametrize("q", LARGE_DIMENSIONS)
+@pytest.mark.parametrize("gate", ["N1", "N2"])
+def test_large_dimension_class_law(q, gate):
+    """
+    Class frequencies (binomial, through a chi-square over the classes) and the uniformity of the
+    starred exponents on 1 .. q - 1 (ten equal bins), without a law over q**n outcomes.  At this q
+    a starred exponent is never 0, so the support of a readout row is its class.
+    """
+    width = 2 if gate == "N1" else 4
+    circuit = _bell_readout(q, gate, _random_class_table(gate, seed=q, total=0.8, entries=3 if gate == "N1" else 6))
+    table = _stored(circuit)
+    patterns = [(0,) * width] + [tuple(1 if entry == STAR else 0 for entry in key) for key in table]
+    probabilities = [1.0 - math.fsum(table.values())] + list(table.values())
+    start = time.perf_counter()
+    runs = ((_frame_detectors, 200_000), (_presampled_detectors, 100_000), (_tableau_readout, 300))
+    for run, shots in runs:
+        detectors = run(circuit, shots, seed=17)
+        assert detectors.shape == (shots, width)
+        assert detectors.min() >= 0 and detectors.max() <= q - 1
+        index = {pattern: i for i, pattern in enumerate(patterns)}
+        found = [index.get(tuple(int(v != 0) for v in row), -1) for row in detectors.tolist()]
+        assert -1 not in found, "a support outside the table"
+        counts = np.bincount(found, minlength=len(patterns))
+        expected = shots * np.array(probabilities)
+        statistic = float(((counts - expected) ** 2 / expected).sum())
+        assert law.chi_square_survival(statistic, len(patterns) - 1) > 1e-6, (run.__name__, counts, expected)
+        starred = detectors[detectors != 0].astype(np.int64)
+        bins = np.bincount((starred - 1) * 10 // (q - 1), minlength=10)
+        assert bins.shape == (10,)
+        if shots >= 100_000:
+            statistic = float(((bins - starred.size / 10) ** 2 / (starred.size / 10)).sum())
+            assert law.chi_square_survival(statistic, 9) > 1e-6, (run.__name__, bins)
+            # Exponents near both ends of 1 .. q - 1 occur, so the draw is not reduced or truncated.
+            assert starred.min() < q // 1000 and starred.max() > q - q // 1000
+    assert time.perf_counter() - start < 30
+
+
+def test_noise_model_class_rows_are_checked_before_the_kernel():
+    circuit = _bell_readout(5, "N1", {"X*": 0.5})
+    prog = Program(circuit)
+    prog._tableau_noise_enabled = False
+    prog._simulate_tableau(SimulationOptions(shots=1))
+    reference = prog._results_to_array(prog.measurement_results)
+    ir, _, info, model = Program._build_ir([circuit], 10, sample_noise=False)
+    assert np.asarray(model.kind).tolist() == [_NOISE_PAULI_CLASS]
+    assert np.asarray(model.table_exponents).tolist() == [[1, 0, 0, 0]]
+    simulate_frame(ir, reference, 2, 5, 10, None, info, model)
+    bad = NoiseModel(**dict(model.__dict__, table_exponents=np.array([[2, 0, 0, 0]])))
+    with pytest.raises(ValueError, match="not support patterns"):
+        simulate_frame(ir, reference, 2, 5, 10, None, info, bad)
+    # The same row is a valid listed entry X^2 when the gate is of kind 5.
+    listed = NoiseModel(**dict(model.__dict__, kind=np.array([5]), table_exponents=np.array([[2, 0, 0, 0]])))
+    simulate_frame(ir, reference, 2, 5, 10, None, info, listed)
