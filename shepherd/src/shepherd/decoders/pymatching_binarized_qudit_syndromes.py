@@ -73,6 +73,7 @@ from sdim.dem import _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.edges import check_edges, edge_model, has_tables, resolve_edges, resolved_settings
+from shepherd.decoders.edges import edge_sources
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -106,6 +107,12 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     # A decoder pickled before the attribute existed was built from a model without tables.
     approximate_tables = False
+
+    # The line of the compiled model behind each edge, and its power per unit power of the edge
+    # (see `edges.edge_sources`), set by `compile_decoder_for_dem`. None on a decoder built
+    # directly or pickled before they existed: `decode_shots_with_lines` then refuses.
+    edge_line = None
+    edge_line_scale = None
 
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_u: np.ndarray, edge_cu: np.ndarray, edge_v: np.ndarray, edge_cv: np.ndarray,
@@ -216,7 +223,65 @@ class CompiledMatchingDecoder(CompiledDecoder):
             self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
         return out
 
-    def _match_and_lift(self, residuals: np.ndarray, out: np.ndarray, passes: int) -> None:
+    def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
+        """
+        The predictions of `decode_shots`, with the lines of the compiled model behind them.
+
+        Every pass peels each matched edge e of a shot with a power a, and the prediction is the
+        sum of a * e[observables]. Each edge is a line of the model the decoder was compiled on
+        (`edges.edge_sources`), and this method names it with its power on that line's
+        generator. Over the entries of a shot, the sum of power * generator is the correction:
+        its observable part is the prediction, and its detector part is the syndrome less the
+        residual the passes leave. `sdim.magic.ExactCorrector.read_lines` reads such lines, of
+        the model `ExactCorrector.lines`, as a hypothesis.
+
+        The passes are those of `decode_shots`, and the kernel writes each peeled edge out as
+        well, at O(1) per edge, so the predictions are equal.
+
+        Args:
+            detections: As for `decode_shots`.
+
+        Returns:
+            tuple: (predictions, shot_ptr, line, power). predictions is what `decode_shots`
+                returns. Shot r has the entries shot_ptr[r]:shot_ptr[r + 1] of line and power
+                (int64), pass by pass in the order of peeling, one per peeled edge with a
+                non-zero power. An edge peeled in two passes appears twice. line is an index
+                into the compiled model's `mechanisms`, and power is in [1, dimension). An edge
+                without a source line (a line that only a mechanism of rank 2 or more holds)
+                has line -1 and power 0.
+
+        Raises:
+            KeyError, ValueError: As for `decode_shots`, and ValueError when the decoder was not
+                compiled by `compile_decoder_for_dem`, so it does not know its lines.
+        """
+        if self.edge_line is None:
+            raise ValueError("this decoder does not know the lines behind its edges: compile it with "
+                             "compile_decoder_for_dem")
+        _check_shape(detections, self.num_detectors)
+        shots = detections.shape[0]
+        out = np.zeros((shots, self.num_observables), dtype=np.int64)
+        records = [np.zeros((0, 3), dtype=np.int64)]
+        if self._num_nodes and self.num_observables:
+            step = max(1, _BLOCK_ENTRIES // max(1, detections.shape[1]))
+            for start in range(0, shots, step):
+                block = detections[start:start + step]
+                residuals = np.ascontiguousarray(np.asarray(block, dtype=np.int64) % self.dimension)
+                peeled = []
+                self._match_and_lift(residuals, out[start:start + step], self.matching_passes, peeled)
+                for rec in peeled:
+                    rec[:, 0] += start
+                records.extend(peeled)
+        record = np.concatenate(records)
+        record = record[np.argsort(record[:, 0], kind="stable")]
+        ptr = np.zeros(shots + 1, dtype=np.int64)
+        np.cumsum(np.bincount(record[:, 0], minlength=shots), out=ptr[1:])
+        edge = record[:, 1]
+        line = np.asarray(self.edge_line, dtype=np.int64)[edge]
+        power = record[:, 2] % self.dimension * np.asarray(self.edge_line_scale, dtype=np.int64)[edge]
+        return out, ptr, line, power % self.dimension
+
+    def _match_and_lift(self, residuals: np.ndarray, out: np.ndarray, passes: int,
+                        record: list | None = None) -> None:
         """
         Runs `passes` matching passes over all shots, one pass at a time.
 
@@ -231,6 +296,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 in place: each pass subtracts what its matched edges explain.
             out: (shots, num_observables) int64 array of predictions mod d, updated in place.
             passes: The number of passes to run (at least 1).
+            record: Optional list. Each pass appends to it a (peeled edges, 3) int64 array of
+                rows (row of `residuals`, edge, power), one per edge peeled with a non-zero power.
 
         Raises:
             KeyError: PyMatching matched a pair of nodes that no edge joins.
@@ -253,10 +320,17 @@ class CompiledMatchingDecoder(CompiledDecoder):
             starts = np.zeros(len(found) + 1, dtype=np.int64)
             np.cumsum(np.fromiter(map(len, found), dtype=np.int64, count=len(found)),
                       out=starts[1:])
+            pairs = np.concatenate(found)
+            extra = ()
+            if record is not None:
+                # A pass peels each matched pair once at most, so a row per pair is room enough.
+                extra = (np.zeros((len(pairs), 3), dtype=np.int64), np.zeros(1, dtype=np.int64))
             status, x, y = _lift_pass(
-                residuals, out, active, np.concatenate(found), starts, self._adj_start,
+                residuals, out, active, pairs, starts, self._adj_start,
                 self._adj_other, self._adj_edge, self._edge_u, self._edge_v, self._coef_u,
-                self._coef_v, self._inv_u, self._inv_v, self._obs, self.dimension)
+                self._coef_v, self._inv_u, self._inv_v, self._obs, self.dimension, *extra)
+            if extra:
+                record.append(extra[0][:extra[1][0]])
             if status == _NO_EDGE:
                 raise KeyError(self._key(int(x), int(y)))
             if status == _NOT_INVERTIBLE:
@@ -338,7 +412,8 @@ def _fired_rows(residuals, active, matchable):
 
 @_kernel
 def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_edge,
-               edge_u, edge_v, coef_u, coef_v, inv_u, inv_v, obs, d):
+               edge_u, edge_v, coef_u, coef_v, inv_u, inv_v, obs, d, record=None,
+               record_count=None):
     """
     Peels the matched edges of one pass for every shot in `shots`, as described in step 4 of the
     module docstring.
@@ -376,6 +451,11 @@ def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_e
         inv_u, inv_v: Their inverses mod d, 0 where there is none.
         obs: (edges, num_observables) observable coefficients of each edge, mod d.
         d: The dimension.
+        record, record_count: Optional. record is a (len(pairs), 3) int64 array and
+            record_count an int64 array of length 1 holding 0. Each edge peeled with a non-zero
+            power a is written as the row (shot, edge, a) of record, at record_count[0], which
+            is then incremented. Without them (the default) nothing is recorded, and numba
+            compiles the kernel without the step.
 
     Returns:
         tuple: (status, x, y). status is _OK, _NO_EDGE (no edge joins the pair (x, y)), or
@@ -455,6 +535,12 @@ def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_e
                     residuals[s, v] = (residuals[s, v] - a * coef_v[k]) % d
                 for o in range(num_observables):
                     out[s, o] = (out[s, o] + a * obs[k, o]) % d
+                if record is not None:
+                    r = record_count[0]
+                    record[r, 0] = s
+                    record[r, 1] = k
+                    record[r, 2] = a
+                    record_count[0] = r + 1
             other = v if n == u else u
             if other >= 0:
                 count[other] -= 1
@@ -602,6 +688,11 @@ class MatchingDecoder(Decoder, name="pymatching"):
 
         compiled.edges = resolved              # "lines" or "generators": what the lines were built from
         compiled.approximate_tables = has_tables(dem)
+        compiled.edge_line, compiled.edge_line_scale = edge_sources(dem, [
+            tuple(sorted([(int(edge_u[k]), int(edge_cu[k]))]
+                         + ([(int(edge_v[k]), int(edge_cv[k]))] if edge_v[k] >= 0 else [])
+                         + [(nd + o, int(c)) for o, c in enumerate(edge_obs[k]) if c]))
+            for k in range(m)])
         return compiled
 
 def _decompose(vec: dict[int, int], nd: int, d: int,
