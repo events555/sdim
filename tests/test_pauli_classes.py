@@ -362,3 +362,120 @@ def test_noise_model_class_rows_are_checked_before_the_kernel():
     # The same row is a valid listed entry X^2 when the gate is of kind 5.
     listed = NoiseModel(**dict(model.__dict__, kind=np.array([5]), table_exponents=np.array([[2, 0, 0, 0]])))
     simulate_frame(ir, reference, 2, 5, 10, None, info, listed)
+
+
+# --------------------------------------------------------------------------
+# The detector error model: the exact split into subgroup mechanisms
+
+from decimal import Decimal, localcontext  # noqa: E402
+from fractions import Fraction  # noqa: E402
+
+from sdim import magic  # noqa: E402
+from sdim.dem import CLASS_SPLIT_TOLERANCE, DetectorErrorModel  # noqa: E402
+
+from .test_magic_model import as_dem  # noqa: E402
+
+
+def _class_key(mask, width):
+    return format_pauli_key(tuple(STAR if mask >> j & 1 else 0 for j in range(width)))
+
+
+def _channel_from_rates(pis, d, width):
+    """
+    The class channel of independent subgroup mechanisms with the rates pis = {mask: pi_T}, exactly.
+
+    F(U) is the product of 1 - pi_T over the T that meet U, and the class probabilities follow by
+    inverting F(U) = sum_S p_S c**|S and U| (c = -1/(d - 1)) one coordinate at a time, in
+    fractions. They are not negative, since the channel is a product of channels.
+    """
+    full = (1 << width) - 1
+    c = Fraction(-1, d - 1)
+    a = []
+    for u in range(full + 1):
+        value = Fraction(1)
+        for t, pi in pis.items():
+            if t & u:
+                value *= 1 - Fraction(pi)
+        a.append(value)
+    for j in range(width):
+        bit = 1 << j
+        for s in range(full + 1):
+            if not s & bit:
+                x, y = a[s], a[s | bit]
+                a[s], a[s | bit] = (c * x - y) / (c - 1), (y - x) / (c - 1)
+    assert all(value >= 0 for value in a)
+    return {_class_key(s, width): float(a[s]) for s in range(1, full + 1) if a[s]}
+
+
+def _random_rates(rng, width, zeros=0.3, scale=0.02):
+    """Random rates pi_T in [0, scale), some of them 0, as fractions."""
+    rates = {}
+    for t in range(1, 1 << width):
+        if rng.random() >= zeros:
+            rates[t] = Fraction(int(rng.integers(1, 1000)), 1000) * Fraction(scale).limit_denominator(1000)
+    return rates
+
+
+def _small_circuit(d, n1, n2):
+    """Two class N1 gates and one class N2 gate, read by two detectors and one observable."""
+    c = Circuit(3, d)
+    c.add_gate("RESET", [0, 1, 2])
+    c.add_gate("H", 1)
+    c.add_gate("N1", [0, 1], pauli_probs=n1)
+    c.add_gate("H_INV", 1)
+    c.add_gate("CNOT", 0, 2)
+    c.add_gate("CNOT_INV", 1, 2)
+    c.add_gate("N2", 1, 2, pauli_probs=n2)
+    c.add_gate("M", [2, 0, 1])
+    c.add_gate("DETECTOR", expr="rec[-3]")
+    c.add_gate("DETECTOR", expr="rec[-3] - rec[-2] + rec[-1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return c
+
+
+@pytest.mark.parametrize("d", [3, 5, 7])
+def test_dem_law_is_the_circuit_law(d):
+    rng = np.random.default_rng(d)
+    for trial in range(4 if d < 7 else 2):
+        n1 = _channel_from_rates(_random_rates(rng, 2), d, 2)
+        n2 = _channel_from_rates(_random_rates(rng, 4), d, 4)
+        circuit = _small_circuit(d, n1, n2)
+        exact = law.circuit_law(circuit)
+        for merge in (False, True):
+            dem = DetectorErrorModel.from_circuit(circuit, merge=merge)
+            assert np.abs(np.asarray(law.dem_law(dem)) - np.asarray(exact)).max() < 1e-12
+            assert all(m.table is None for m in dem.mechanisms)
+
+
+@pytest.mark.parametrize("d", [3, 5, 7])
+@pytest.mark.parametrize("width", [2, 4])
+def test_split_recovers_the_rates(d, width):
+    """On a readout where every coordinate has its own detector, each rate comes back as one mechanism."""
+    rng = np.random.default_rng([d, width])
+    for _ in range(5):
+        rates = _random_rates(rng, width)
+        table = _channel_from_rates(rates, d, width)
+        dem = DetectorErrorModel.from_circuit(_bell_readout(d, "N1" if width == 2 else "N2", table), merge=False)
+        found = {m.source.split("[")[1].split("]")[0]: m.probability for m in dem.mechanisms}
+        assert found.keys() == {_class_key(t, width) for t, pi in rates.items() if pi}
+        for t, pi in rates.items():
+            if pi:
+                assert found[_class_key(t, width)] == pytest.approx(float(pi), rel=1e-12, abs=1e-15)
+        if d <= 5:
+            exact = law.circuit_law(_bell_readout(d, "N1" if width == 2 else "N2", table))
+            assert np.abs(np.asarray(law.dem_law(dem)) - np.asarray(exact)).max() < 1e-12
+
+
+@pytest.mark.parametrize("d", [3, 5])
+def test_seeded_samples_follow_the_circuit_law(d):
+    rng = np.random.default_rng(100 + d)
+    circuit = _small_circuit(d, _channel_from_rates(_random_rates(rng, 2, zeros=0, scale=0.1), d, 2),
+                             _channel_from_rates(_random_rates(rng, 4, zeros=0, scale=0.05), d, 4))
+    exact = law.circuit_law(circuit)
+    dem = DetectorErrorModel.from_circuit(circuit)
+    detectors, observables = dem.sample(200_000, seed=7)
+    assert law.chi_square_test(np.asarray(detectors), np.asarray(observables), exact).passed
+    random.seed(8)
+    np.random.seed(8)
+    _, (det, obs) = Program(circuit).simulate(shots=200_001, raw_detector_output=True)
+    assert law.chi_square_test(np.asarray(det).T, np.asarray(obs).T, exact).passed
