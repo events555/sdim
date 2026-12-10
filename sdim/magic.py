@@ -161,7 +161,7 @@ from numba import njit
 from . import dem as _dem
 from ._jit import _kernel
 from .circuit import Circuit
-from .dem import (_LOW_BIT, _M, _M_X, _MUL, _N1, _N1_TABLE, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK,
+from .dem import (_CODE_TABLE, _LOW_BIT, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK,
                   _TWO_QUDIT_FRAME_GATES, _BlockStream, _detector_coefficients, _frame_qudits, _gc_paused, _is_prime,
                   _line_groups, _line_hashes, _merge_pair, _mod_inverse, _next_u64, _noise_probes, _noise_rows,
                   _noise_source, _open_unit, _plain_int, _plain_noise_gate, _sample_dtype, _sample_plan, _scale_lines,
@@ -1320,7 +1320,7 @@ class _Noise:
 
     def __init__(self, rows, probes, instruction, probe_op):
         (self.ir_index, self.gate_id, self.q0, self.q1, self.channels, self.codes, self.prob, self.pi,
-         self.tables) = rows
+         self.tables, self.gate_rows) = rows
         (self.code_arr, self.q0_arr, self.q1_arr, self.probe_start, self.probe_gate, self.probe_qudit,
          self.probe_kind) = probes
         self.instruction = instruction
@@ -1355,8 +1355,10 @@ def _read_noise(circuit: Circuit, sweep: _Sweep) -> _Noise:
             checked, checked_gate = instr.params, instr.gate_id
     rows = _noise_rows(gates, sweep.dimension, sweep.num_qudits)
     probes = _noise_probes(rows[5], rows[2], rows[3])
-    instruction = np.array([index for index, _, _ in sweep.noise], dtype=np.int64)
-    before = np.array([ops for _, ops, _ in sweep.noise], dtype=np.int64)
+    # One row per gate, except a gate with class keys, which has a row per subgroup of its split.
+    gate_rows = np.array(rows[9], dtype=np.int64)
+    instruction = np.array([index for index, _, _ in sweep.noise], dtype=np.int64)[gate_rows]
+    before = np.array([ops for _, ops, _ in sweep.noise], dtype=np.int64)[gate_rows]
     return _Noise(rows, probes, instruction, (before - 1)[probes[4]])
 
 
@@ -1783,7 +1785,7 @@ def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool) -> MagicMo
     sizes[shift] = 0
     nonempty = sizes > 0
     count = np.diff(start)
-    has_table = noise.code_arr >= _N1_TABLE
+    has_table = _CODE_TABLE[noise.code_arr]
     prob = np.array(noise.prob, dtype=np.float64)
     pi = np.array(noise.pi, dtype=np.float64)
     if n_gates:

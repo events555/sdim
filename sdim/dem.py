@@ -209,6 +209,54 @@ when the rows are uniform on the line. The result is marked `approximate`,
 which a file keeps as an `APPROXIMATE` line, and an approximate model
 refuses `sample` and `compile_sampler`. `to_lines` has the details.
 
+## Channels of class keys
+
+A `pauli_probs` key with `*` in place of its exponents (`X*`, `Z*` and `X*Z*`
+on N1, `Z*,Z*` or `X*,I` on N2) names a class: the Paulis whose non-zero
+exponents are exactly the starred coordinates. Its probability p_S is spread
+uniformly over the (d - 1)**|S| Paulis of the class S. This is the form of a
+biased channel at large d, since a class costs one entry whatever d is. Such
+a channel is the same on every Pauli of a class, so its Fourier transform at
+a character depends only on the support U of the character:
+
+```plaintext
+F(U) = sum_S p_S (-1/(d - 1))**|S and U|      (p of S = {} is 1 - sum p_S)
+```
+
+A subgroup mechanism on G_T, the Paulis supported on the coordinates T,
+multiplies F(U) by 1 - pi_T when T meets U. `from_circuit` therefore solves
+`log F(U) = -sum over T meeting U of lambda_T` by a Moebius inversion over
+the subsets (xtim's dem_solve_channel does the same at d = 2 with a
+Walsh-Hadamard transform) and sets pi_T = 1 - exp(-lambda_T). Each T with
+pi_T > 0 becomes an ordinary subgroup mechanism whose generators are the
+responses of the coordinates in T, named by the class key of T:
+
+```plaintext
+ERROR(0.01) D0=1 # N1[X*]@3:q0
+ERROR(0.0002) D1=1 L0=1 | D0=1 D1=1 # N2[X*Z*,X*]@7:q1,q2
+```
+
+These mechanisms are exact and independent, so `sample`, `to_lines`,
+`to_generator_lines` and the decoders take them as they take any other. The
+solve costs at most 256 terms per distinct table (N2) whatever d is, with
+the transform summed exactly in fractions and with `log1p` and `expm1`, so
+that it keeps its precision at d = 2147483629 and near full mixing.
+Every rate is within a few units in the last place of the largest
+|log F(U)|, so a rate far below it keeps its absolute precision, not its
+relative precision. Rates below `CLASS_SPLIT_TOLERANCE` (2**-44) times the
+largest |log F(U)| are rounding and become 0 (see `_class_split`).
+
+Not every class channel has this split. When some lambda_T is negative,
+`from_circuit` raises a ValueError that names the gate and, for the most
+negative rate, the class T, its weight, and the weight that the other rates,
+as independent mechanisms, already put on T. A Z-biased channel with no X*Z*
+part, `{"X*": 1e-3, "Z*": 1e-2}`, is such a case at every d: it gives X*Z*
+the weight 0, and independent X* and Z* parts put about 1.01e-05 there. At d = 2 the split covers fewer channels than stim's split
+into lines {I, P}: PAULI_CHANNEL_1(0.001, 0.002, 0.01) has stim's split and
+no subgroup split, since Y would need a larger rate than X. A `pauli_probs`
+table that lists every Pauli compiles to an exact table mechanism instead,
+at small d.
+
 ## Limitations
 
 - The dimension must be prime, so that Z_d is a field. `from_circuit` with
@@ -236,12 +284,17 @@ refuses `sample` and `compile_sampler`. `to_lines` has the details.
   N1 'f' and 'p', `1 - 1/d**2` for N1 'd', `1 - 1/d**4` for N2), where
   pi = 1. Stronger noise biases away from the identity and has no subgroup
   form, so `from_circuit` rejects it.
+- A channel of class keys compiles only when its split into subgroup
+  mechanisms has no negative rate (see above), and only below full mixing on
+  every subgroup. Otherwise `from_circuit` raises a ValueError that names the
+  gate.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 import contextlib
 import copy
@@ -264,7 +317,7 @@ from numba import njit
 
 from ._jit import _kernel
 from .circuit import Circuit
-from .pauli_channel import canonical_pauli_probs
+from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
 from .program import Program, _detector_mod, _prob_dist_cdf, _refuse_non_clifford_gates
 
 # Gate ids, in the order GateData registers the gates.
@@ -997,7 +1050,10 @@ class DetectorErrorModel:
         channel with their probabilities. Gates whose tables have the same
         rows share one `PauliTable`. A `pauli_probs` table costs its listed
         entries. A `prob_dist` costs its d**4 entries and is refused above
-        10**7 of them.
+        10**7 of them. A `pauli_probs` table of class keys (`X*`, `Z*,Z*`)
+        becomes up to 3 (N1) or 15 (N2) ordinary subgroup mechanisms, its
+        exact split (see "Channels of class keys" in the module docstring),
+        at a cost that does not depend on d.
         Negative qudit indices count back from the end of the circuit's
         qudits, as in `Program`.
 
@@ -1039,7 +1095,9 @@ class DetectorErrorModel:
                 unknown noise channel, a `pauli_probs` table is not valid
                 (it is checked again here, since a stored table is kept
                 without a copy), a `prob_dist` is not valid or has more
-                than 10**7 entries, a noise
+                than 10**7 entries, a `pauli_probs` table of class keys has
+                no split into independent subgroup mechanisms (a negative
+                rate, or full mixing on a subgroup), a noise
                 probability is above the fully mixing value, a two-qudit gate
                 acts on one qudit twice, or a detector or observable has a
                 non-zero constant term, is found not to be linear in its
@@ -2974,13 +3032,18 @@ class NoiseLocation:
         qudits (tuple): Qudits the gate acts on (a negative index as the qudit it counts back to).
         channel (str): "d", "f" or "p" for N1, and "d2" for N2. A gate with a
             general Pauli channel (`pauli_probs`, or `prob_dist` on N2) has
-            "table" for N1 and "table2" for N2.
+            "table" for N1 and "table2" for N2. A gate with class keys has one
+            entry per subgroup of its split, and its channel is the class key
+            of the subgroup's coordinates, such as "X*Z*" or "Z*,Z*".
         probability (float): The gate's `prob` parameter. For a table gate,
-            the total of its table.
+            the total of its table, and for a subgroup of a gate with class
+            keys, its pi_T.
         subgroup_probability (float): Probability of the equivalent subgroup
-            mechanism. For a table gate, the total of its table again.
+            mechanism. For a table gate, the total of its table again, and for
+            a subgroup of a gate with class keys, its pi_T again.
         responses (list[dict[int, int]]): Sparse response of each unit fault. The
-            order is X then Z on each qudit, with only X for "f" and only Z for "p".
+            order is X then Z on each qudit, with only X for "f" and only Z for "p",
+            and only the coordinates of the subgroup for a gate with class keys.
             Each dict lists its targets in increasing order.
         source (str): Name of the gate as written in DEM files.
         table (PauliTable, optional): The table of a table gate, whose
@@ -3007,7 +3070,8 @@ class CompiledResponses:
         num_observables (int): Number of logical observables.
         detector_labels (list[str]): Label of each detector.
         observable_labels (list[str]): Label of each logical observable.
-        locations (list[NoiseLocation]): One entry per N1/N2 gate, in circuit order.
+        locations (list[NoiseLocation]): One entry per N1/N2 gate, in circuit order,
+            except that a gate with class keys has one entry per subgroup of its split.
     """
     num_detectors: int
     num_observables: int
@@ -3705,13 +3769,200 @@ def _qudit_op_lists(gid, qa, qb, frame_ops, two_ops, n_qudits: int):
 # table, 5 = N2 with a table. Probe j of a gate is a fault of kind _PROBE_KIND (0 = X, 1 = Z) on its
 # first (_PROBE_QUDIT = 0) or second qudit. A table gate probes X and Z on every qudit, as codes 0
 # and 3 do, so its probes are the coordinates of its table, in order.
+#
+# A gate with class keys becomes one row per subgroup G_T of its split (see `_class_split`): T is a
+# non-empty set of coordinates, as a mask with bit j for coordinate j of (x1, z1, x2, z2). Its code
+# is _N1_CLASS_BASE + mask (6 to 8) for N1 and _N2_CLASS_BASE + mask (9 to 23) for N2, and its
+# probes are the coordinates of T, in order.
 _N1_CODES = {"d": 0, "f": 1, "p": 2}
 _N1_TABLE, _N2_TABLE = 4, 5
-_PROBE_COUNT = np.array([2, 1, 1, 4, 2, 4], dtype=np.int64)
-_PROBE_QUDIT = np.array([[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 1, 1], [0, 0, 0, 0], [0, 0, 1, 1]],
-                        dtype=np.int64)
-_PROBE_KIND = np.array([[0, 1, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 1], [0, 1, 0, 0], [0, 1, 0, 1]],
-                       dtype=np.int64)
+_N1_CLASS_BASE, _N2_CLASS_BASE = 5, 8
+
+
+def _probe_tables() -> tuple:
+    """_PROBE_COUNT, _PROBE_QUDIT and _PROBE_KIND for codes 0 to 23, and the class key of each class code."""
+    count = [2, 1, 1, 4, 2, 4]
+    qudit = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 1, 1], [0, 0, 0, 0], [0, 0, 1, 1]]
+    kind = [[0, 1, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 1], [0, 1, 0, 0], [0, 1, 0, 1]]
+    names = {}
+    for width, base in ((2, _N1_CLASS_BASE), (4, _N2_CLASS_BASE)):
+        for mask in range(1, 1 << width):
+            bits = [j for j in range(width) if mask >> j & 1]
+            pad = [0] * (4 - len(bits))
+            count.append(len(bits))
+            qudit.append([j // 2 for j in bits] + pad)
+            kind.append([j % 2 for j in bits] + pad)
+            names[base + mask] = format_pauli_key(tuple(STAR if mask >> j & 1 else 0 for j in range(width)))
+    return (np.array(count, dtype=np.int64), np.array(qudit, dtype=np.int64), np.array(kind, dtype=np.int64),
+            names)
+
+
+_PROBE_COUNT, _PROBE_QUDIT, _PROBE_KIND, _CLASS_CODE_NAMES = _probe_tables()
+# Whether a code is a two-qudit gate (N2), and whether it is a table gate.
+_CODE_TWO_QUDIT = np.array([False, False, False, True, False, True] + [False] * 3 + [True] * 15)
+_CODE_TABLE = np.array([False] * 4 + [True] * 2 + [False] * 18)
+
+# The split of a channel of class keys treats a rate lambda_T with |lambda_T| at most this times
+# the largest |log F(U)| as rounding (see `_class_split`).
+CLASS_SPLIT_TOLERANCE = 2.0 ** -44
+
+
+def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
+    """
+    The exact split of a channel of class keys into independent subgroup mechanisms.
+
+    The channel gives each class S (a non-empty set of coordinates of (x1, z1, x2, z2), the
+    starred ones of its key) a total probability p_S, spread uniformly over the (d - 1)**|S|
+    Paulis whose non-zero exponents are exactly S, and gives the identity 1 - sum p_S. Its Fourier
+    transform at a character depends only on the support U of the character:
+
+        F(U) = sum_S p_S (-1/(d - 1))**|S and U|    (S = {} included, with p = 1 - sum p_S),
+
+    since the sum of a non-trivial character over the d - 1 non-zero values of one coordinate is
+    -1. A subgroup mechanism on G_T, the Paulis supported on T, that fires with probability pi_T
+    multiplies F(U) by 1 - pi_T when T and U meet and by 1 otherwise. So the channel is the
+    product of independent subgroup mechanisms with 1 - pi_T = exp(-lambda_T) exactly when
+
+        log F(U) = -sum over T meeting U of lambda_T    for every U,
+
+    and the lambda_T follow from a Moebius inversion over the subsets (as xtim's
+    dem_solve_channel does at d = 2 with a Walsh-Hadamard transform):
+
+        lambda_T = sum over V within T of (-1)**|T - V| log F(full - V).
+
+    The split exists, and is unique, when every lambda_T is at least 0. At d = 2 it gives the
+    independent mechanisms of stim's DEM for PAULI_CHANNEL_1 and PAULI_CHANNEL_2.
+
+    Rounding. x_U = F(U) - 1 = sum over S != {} of p_S ((-1/(d - 1))**|S and U| - 1) is computed
+    exactly, in fractions, from the float probabilities. Then log F(U) is log1p(float(x_U)) when
+    x_U > -1/2 and log(float(1 + x_U)) otherwise. Either way it is within a few units in the last
+    place of its own value or of 2**-53, near full mixing too, where F(U) is close to 0 and a
+    rounded x_U would lose about 2**-53 / F(U). 1 / (d - 1) is tiny at large d, and the exact sum
+    keeps it at d = 2147483629. Each lambda_T is an exact sum (math.fsum) of its 2**|T| terms, so
+    every rate is within a few units in the last place of the largest |log F(U)|, call it L. A
+    rate far below L therefore keeps its absolute precision, about 2**-50 L, not its relative
+    precision. A rate with |lambda_T| <= CLASS_SPLIT_TOLERANCE * L (2**-44 L) is rounding and
+    becomes 0. Dropping such rates moves no log F(U) by more than 15 * 2**-44 L, below 1e-12 L.
+    A rate below -CLASS_SPLIT_TOLERANCE * L is a negative rate, and the split is refused. Then
+    pi_T = -expm1(-lambda_T).
+
+    The cost is (2**k)**2 terms for k = 2 * num_qudits coordinates (256 for N2), in fractions
+    whose size does not grow with d beyond the 31 bits of d - 1, so well below a millisecond per
+    distinct table whatever d is.
+
+    Args:
+        entries (dict): The stored table of class keys (tuples of 0 and '*') to probabilities.
+        d (int): Qudit dimension, at least 2.
+        num_qudits (int): 1 for N1, 2 for N2.
+        name (str): The gate's name in DEM files, for error messages.
+
+    Returns:
+        tuple: (mask, pi_T) for every subgroup with pi_T > 0, in increasing mask order. The bit j
+            of mask is coordinate j of (x1, z1, x2, z2).
+
+    Raises:
+        ValueError: Naming the gate, if some lambda_T is negative beyond the tolerance (the
+            channel has no split into independent subgroup mechanisms), or if some F(U) <= 0
+            (the channel is fully mixing on a subgroup, or beyond). For the most negative
+            lambda_T, the message gives the weight of class T and the weight that the other
+            rates, as independent mechanisms, already put on it (see `_negative_rate_message`).
+    """
+    width = 2 * num_qudits
+    full = (1 << width) - 1
+    classes = [(sum(1 << j for j in range(width) if key[j] == STAR), Fraction(float(p))) for key, p in entries.items()]
+    if not classes:
+        return ()
+    c = Fraction(-1, d - 1)
+    shrink = [Fraction(0)] + [c ** m - 1 for m in range(1, width + 1)]
+    popcount = [bin(m).count("1") for m in range(full + 1)]
+    half = Fraction(-1, 2)
+    log_f = [0.0] * (full + 1)
+    for u in range(1, full + 1):
+        # The exact x_U, with the weights of the classes that meet U in m coordinates summed first.
+        weights = [Fraction(0)] * (width + 1)
+        for mask, p in classes:
+            weights[popcount[mask & u]] += p
+        x = sum(weights[m] * shrink[m] for m in range(1, width + 1))
+        if x <= -1:
+            raise ValueError(f"{name} pauli_probs: this channel of class keys is fully mixing on a subgroup, or "
+                             "beyond, so it has no split into independent subgroup mechanisms. List its Paulis "
+                             "in a pauli_probs table, which compiles to an exact table mechanism at small d.")
+        log_f[u] = math.log1p(float(x)) if x > half else math.log(float(1 + x))
+    tolerance = CLASS_SPLIT_TOLERANCE * max(-value for value in log_f)
+    rates = {}
+    for t in range(1, full + 1):
+        # The subsets v of t, each with the sign (-1)**|t - v|.
+        terms = []
+        v = t
+        while True:
+            terms.append(log_f[full ^ v] if (popcount[t] - popcount[v]) % 2 == 0 else -log_f[full ^ v])
+            if v == 0:
+                break
+            v = (v - 1) & t
+        rates[t] = math.fsum(terms)
+    worst = min(rates, key=rates.get)
+    if rates[worst] < -tolerance:
+        given = math.fsum(float(p) for mask, p in classes if mask == worst)
+        raise ValueError(_negative_rate_message(name, worst, given, rates, tolerance, d, width))
+    return tuple((t, -math.expm1(-rate)) for t, rate in rates.items() if rate > tolerance)
+
+
+def _class_name(mask: int, width: int) -> str:
+    """The class key of the coordinates in mask, such as 'X*Z*' or 'Z*,I'."""
+    return format_pauli_key(tuple(STAR if mask >> j & 1 else 0 for j in range(width)))
+
+
+def _implied_weight(t: int, rates: dict, tolerance: float, d: int, width: int) -> float:
+    """
+    The weight of class t in the channel of the positive rates other than t's.
+
+    That channel has F'(U) = exp(-sum over T' meeting U of lambda_T'). Its class weights follow
+    from F' by the inverse of F(U) = sum_S p_S c**|S and U| (c = -1/(d - 1)), one coordinate at a
+    time: (F0, F1) = (p0 + p1, p0 + c p1) gives p0 = (c F0 - F1) / (c - 1) and p1 = (F1 - F0) / (c - 1).
+    The transform is applied in fractions to G = F' - 1 = expm1(...), whose inverse is p' less the
+    identity's weight, so a small weight keeps the absolute precision of G. The cost is 2**k x 2**k
+    terms for k coordinates, with no dependence on d beyond the 31 bits of d - 1.
+    """
+    full = (1 << width) - 1
+    c = Fraction(-1, d - 1)
+    others = [(mask, rate) for mask, rate in rates.items() if mask != t and rate > tolerance]
+    weights = [Fraction(0)] + [Fraction(math.expm1(-math.fsum(rate for mask, rate in others if mask & u)))
+                               for u in range(1, full + 1)]
+    for j in range(width):
+        bit = 1 << j
+        for s in range(full + 1):
+            if not s & bit:
+                f0, f1 = weights[s], weights[s | bit]
+                weights[s], weights[s | bit] = (c * f0 - f1) / (c - 1), (f1 - f0) / (c - 1)
+    return float(weights[t])
+
+
+def _negative_rate_message(name: str, t: int, given: float, rates: dict, tolerance: float, d: int,
+                           width: int) -> str:
+    """
+    The refusal of a class split whose most negative rate is on the subgroup t.
+
+    It names the gate and the class t, gives the class's weight in the channel and the weight that
+    the channel's other parts, as independent mechanisms, already put on it (`_implied_weight`), and
+    points to the listed form. To first order in the weights lambda_T is the weight of the class T,
+    and the next order takes away what the other parts put there: about p(X*) p(Z*) for X*Z*, and
+    about p / (d - 1) on a single letter from a class of weight p with one more letter.
+    """
+    key = _class_name(t, width)
+    implied = _implied_weight(t, rates, tolerance, d, width)
+    bits = [j for j in range(width) if t >> j & 1]
+    if len(bits) == 2:
+        hint = f" (about p({_class_name(1 << bits[0], width)}) p({_class_name(1 << bits[1], width)}))"
+    elif len(bits) == 1:
+        hint = f" (about p / (d - 1) from each class of weight p with the letters of {key} and one more)"
+    else:
+        hint = ""
+    given_text = f"{given:.2e}" if given else "0"
+    return (f"{name} pauli_probs: this channel of class keys has no exact split into independent subgroup "
+            f"mechanisms. It gives {key} the probability {given_text}, but its other parts, as independent "
+            f"mechanisms, already put {implied:.2e} there{hint}, and an independent {key} part can only add to "
+            f"that. Give {key} at least about {implied:.2e}, or at small d list every Pauli in a pauli_probs "
+            "table, which compiles to an exact table mechanism.")
 
 
 def _table_of_pauli_probs(pauli_probs, d: int, num_qudits: int, name: str) -> PauliTable:
@@ -3729,12 +3980,18 @@ def _table_of_pauli_probs(pauli_probs, d: int, num_qudits: int, name: str) -> Pa
         name (str): The gate's name in DEM files, for error messages.
 
     Returns:
-        PauliTable: One row per entry, in the sorted order of the stored form.
+        PauliTable or tuple: For a table of Pauli keys, a PauliTable with one row per entry, in the
+            sorted order of the stored form. For a table of class keys, the rows of its split,
+            (code, pi_T) for each subgroup with pi_T > 0 (see `_class_split`).
 
     Raises:
-        ValueError: Naming the gate, if the table is not valid.
+        ValueError: Naming the gate, if the table is not valid, or if it holds class keys and
+            has no split into independent subgroup mechanisms.
     """
     entries = canonical_pauli_probs(pauli_probs, d, num_qudits, f"{name} pauli_probs")
+    if is_class_table(entries):
+        base = _N1_CLASS_BASE if num_qudits == 1 else _N2_CLASS_BASE
+        return tuple((base + mask, pi) for mask, pi in _class_split(entries, d, num_qudits, name))
     try:
         return PauliTable(2 * num_qudits, list(entries), list(entries.values()))
     except ValueError as error:
@@ -4013,8 +4270,15 @@ def _noise_source(code: int, channel: str, ir_index: int, q0: int, q1: int) -> s
         q1 (int): Second qudit of an N2 gate, not read for N1.
 
     Returns:
-        str: Such as "N1[f]@3:q0", "N1@3:q0" for an N1 table, or "N2@7:q1,q2".
+        str: Such as "N1[f]@3:q0", "N1@3:q0" for an N1 table, or "N2@7:q1,q2". A row of a gate
+            with class keys names its subgroup by the class key of its coordinates, such as
+            "N1[X*Z*]@3:q0" or "N2[Z*,Z*]@7:q1,q2".
     """
+    name = _CLASS_CODE_NAMES.get(code)
+    if name is not None:
+        if code > _N2_CLASS_BASE:
+            return f"N2[{name}]@{ir_index}:q{q0},q{q1}"
+        return f"N1[{name}]@{ir_index}:q{q0}"
     if code == 3 or code == _N2_TABLE:
         return f"N2@{ir_index}:q{q0},q{q1}"
     if code == _N1_TABLE:
@@ -4038,17 +4302,22 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
         n_qudits (int): Number of qudits. Negative indices count back from the end.
 
     Returns:
-        tuple: (ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables), one entry
-            per gate. q1 is -1 for N1. The code selects the unit faults of the gate (see
-            `_PROBE_COUNT`). prob is the probability as written and pi the firing probability
-            of the subgroup mechanism, or the total of the table. tables holds the `PauliTable`
-            of a table gate and None for the others. Gates whose tables have the same rows
-            share one table.
+        tuple: (ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables, gate_rows),
+            one entry per row. A row is a gate, except that a gate with class keys gives one row
+            per subgroup of its split (see `_class_split`), none when its table is empty, and
+            gate_rows holds the position in `noise` of each row's gate. q1 is -1 for N1. The code
+            selects the unit faults of the row (see `_PROBE_COUNT`). prob is the probability as
+            written and pi the firing probability of the subgroup mechanism, or the total of the
+            table. A class row has its class key (such as "X*Z*" or "Z*,Z*") as channel and pi_T
+            as prob and pi. tables holds the `PauliTable` of a table gate and None for the
+            others. Gates whose tables have the same rows share one table.
 
     Raises:
         ValueError: If an N1 gate has an unknown noise channel, a `pauli_probs` table or a
-            `prob_dist` is not valid or is combined with other parameters, or a probability is
-            above the fully mixing value. The first bad gate in circuit order is reported.
+            `prob_dist` is not valid or is combined with other parameters, a probability is
+            above the fully mixing value, a table of class keys has no split into independent
+            subgroup mechanisms, or an N2 gate with class keys acts on one qudit twice. The
+            first bad gate in circuit order is reported.
     """
     # Noise gates in IR order. Raise on the first bad one, as compile_unit_responses always has.
     # Consecutive gates that share a params dict (one add_gate call) share its parsed values.
@@ -4061,7 +4330,7 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
     seen_tables: dict = {}
     shared_tables: dict = {}
     gate_tables: dict = {}
-    parsed_table = table = None
+    parsed_table = parsed_split = table = None
 
     def table_of(source, num_qudits, name):
         seen = seen_tables.get((id(source), num_qudits))
@@ -4075,7 +4344,8 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
         seen_tables[(id(source), num_qudits)] = (source, table)
         return table
 
-    for instr, ir_index in noise:
+    gate_rows = []
+    for position, (instr, ir_index) in enumerate(noise):
         params = instr.params
         g = instr.gate_id
         if params is not parsed_params or g != parsed_gate:
@@ -4088,8 +4358,11 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
                         raise ValueError(f"N1@{ir_index}:q{q0}: pauli_probs gives the whole channel and cannot be "
                                          f"combined with {' or '.join(sorted(set(params) - {'pauli_probs'}))}.")
                     table = table_of(params["pauli_probs"], 1, f"N1@{ir_index}:q{q0}")
-                    channel, code, rank = "table", _N1_TABLE, 0
-                    p = pi = table.probability
+                    if type(table) is tuple:
+                        channel, code, rank, p, pi = "class", -1, 0, 0.0, 0.0
+                    else:
+                        channel, code, rank = "table", _N1_TABLE, 0
+                        p = pi = table.probability
                 else:
                     channel = params.get("noise_channel", params.get("channel", "d"))
                     p = float(params.get("prob", 0.0))
@@ -4108,8 +4381,11 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
                                          "cannot be combined with "
                                          f"{' or '.join(sorted(set(params) - {'pauli_probs'}))}.")
                     table = table_of(params["pauli_probs"], 2, f"N2@{ir_index}:q{q0},q{q1}")
-                    channel, code, rank = "table2", _N2_TABLE, 0
-                    p = pi = table.probability
+                    if type(table) is tuple:
+                        channel, code, rank, p, pi = "class2", -1, 0, 0.0, 0.0
+                    else:
+                        channel, code, rank = "table2", _N2_TABLE, 0
+                        p = pi = table.probability
                 elif params.get("prob_dist", None) is not None:
                     # A general two-qudit channel: a table of its non-zero entries. params["prob"],
                     # if there is one, is not read, as in the simulators.
@@ -4133,9 +4409,21 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
                                  "The compact DEM can only represent noise up to full mixing.")
             parsed = (channel, code, p, min(pi, 1.0))
             parsed_params, parsed_gate = params, g
-            parsed_table = table if code >= _N1_TABLE else None
+            parsed_table = table if code == _N1_TABLE or code == _N2_TABLE else None
+            # The rows of a gate with class keys: (channel, code, prob, pi) of each subgroup.
+            parsed_split = [(_CLASS_CODE_NAMES[row_code], row_code, pi_t, pi_t) for row_code, pi_t in table] \
+                if code == -1 else None
+        if parsed_split is not None:
+            if g == _N2 and q0 == q1:
+                raise ValueError(f"N2@{ir_index} acts on qudit {q0} twice; a two-qudit gate needs two different "
+                                 "qudits")
+            for split_row in parsed_split:
+                gate_rows.append(position)
+                add_row((ir_index, g, q0, q1) + split_row)
+            continue
         if parsed_table is not None:
             gate_tables[len(rows)] = parsed_table
+        gate_rows.append(position)
         add_row((ir_index, g, q0, q1) + parsed)
     if rows:
         ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis = (list(col) for col in zip(*rows))
@@ -4146,7 +4434,7 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
     for row, table in gate_tables.items():
         tables[row] = table
 
-    return ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables
+    return ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables, gate_rows
 
 
 def _noise_probes(codes, q0s, q1s) -> tuple:
@@ -4234,7 +4522,9 @@ class _Compiled:
         The mechanisms of `DetectorErrorModel.from_circuit`.
 
         Every noise gate with prob > 0 and a visible unit fault gives one mechanism whose
-        generators are its non-empty responses. A table gate gives a table mechanism instead:
+        generators are its non-empty responses. A subgroup of the split of a gate with class
+        keys is a row of its own here, and gives one mechanism in the same way. A table gate
+        gives a table mechanism instead:
         its generators are all its responses, in the order of the table's coordinates, the
         empty ones included, and its probability is the total of its table. It is left out
         when every row of its table is zero on the responses that are not empty, since no
@@ -4258,7 +4548,7 @@ class _Compiled:
         start_list = start.tolist()
         pi = self.pi
         tables = self.tables
-        has_table = np.array(self.codes, dtype=np.int64) >= _N1_TABLE
+        has_table = _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
         any_table = bool(has_table.any())
         # A table gate with an empty response is seen only if a row of its table has a non-zero
         # coefficient on a response that is not empty. This is looked up once per table and
@@ -4422,10 +4712,10 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     rcoef = np.ascontiguousarray(np.array(inc_coef, dtype=np.int64)[by_rec])
 
     # Noise gates in IR order. Raise on the first bad one, as compile_unit_responses always has.
-    ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables = _noise_rows(
+    ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables, gate_rows = _noise_rows(
         [(instr, ir_index) for instr, ir_index, _ in noise], d, n_qudits)
     # The fault sits right after the gate: the kernel starts at the first op after probe_op.
-    probe_ops = [before - 1 for _, _, before in noise] if plain else ir_indices
+    probe_ops = [noise[row][2] - 1 for row in gate_rows] if plain else ir_indices
 
     # Unit-fault probes of the noise gates. A probe (qudit, 0) is an X fault and (qudit, 1) a Z fault.
     code_arr, q0_arr, q1_arr, probe_start, probe_loc, noise_qudit, noise_kind = _noise_probes(codes, q0s, q1s)
@@ -4445,7 +4735,7 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
         bad = int(probe_qudit.min() if probe_qudit.min() < 0 else probe_qudit.max())
         raise IndexError(f"a gate acts on qudit {bad}, but the circuit has {n_qudits} qudits")
     # add_gate cannot see that two indices, one of them negative, are the same qudit.
-    twice = np.flatnonzero(((code_arr == 3) | (code_arr == _N2_TABLE)) & (q0_arr == q1_arr))
+    twice = np.flatnonzero(_CODE_TWO_QUDIT[code_arr] & (q0_arr == q1_arr))
     if len(twice):
         i = int(twice[0])
         raise ValueError(f"N2@{ir_indices[i]} acts on qudit {q0s[i]} twice; "
