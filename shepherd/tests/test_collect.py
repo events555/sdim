@@ -156,12 +156,21 @@ def test_truncated_last_row_is_skipped_and_run_continues(tmp_path):
     assert read_stats_file(path)[s.strong_id].shots == 2000
 
 
-def test_max_errors_stops_early_without_large_overshoot():
+def test_max_errors_stops_early_without_large_overshoot(tmp_path):
+    # Every batch has 60 shots. Otherwise collect sizes the next batch from the shots per error
+    # of the earlier ones (and from their measured time). A first batch of 256 shots with few
+    # errors, 16 to 19 where 28 is the mean, overestimates the shots per error, and the second
+    # batch then ended at 163 to 177 errors (3 runs in 200). With a fixed size the run must
+    # stop at the first batch that reaches max_errors, which adds at most its 60 shots of errors.
+    path = tmp_path / "results.jsonl"
     (s,) = collect(tasks=[task(p=0.05)], num_workers=0, max_shots=10**7, max_errors=100,
-                   custom_decoders=DECODERS)
-    assert s.errors >= 100
-    assert s.shots < 10**7
-    assert s.errors < 100 + 60          # at most about one small batch past the limit
+                   custom_decoders=DECODERS, save_resume_filepath=path,
+                   start_batch_shots=60, max_batch_shots=60)
+    rows = file_rows(path)
+    assert all(r["shots"] == 60 for r in rows)
+    assert sum(r["errors"] for r in rows[:-1]) < 100 <= sum(r["errors"] for r in rows) == s.errors
+    assert s.shots == 60 * len(rows) < 10**7
+    assert s.errors < 100 + 60          # at most one small batch past the limit
 
 
 def test_lookup_decoder_beats_no_decoding():
