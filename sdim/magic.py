@@ -1752,6 +1752,22 @@ class _FaultTable:
                                  f"and mechanism {m}{name} is one. A general Pauli channel is not a subgroup, so it "
                                  "has no basis of lines. Pass approximate=True for first-order lines, at most one "
                                  "per row of the table.")
+        with _gc_paused():
+            mechanisms, rotating = self._line_mechanisms(n_real)
+            dem = DetectorErrorModel(int(an.dimension), an.num_detectors, an.num_observables, mechanisms,
+                                     list(an.detector_labels), list(an.observable_labels))
+        lines = dem.to_generator_lines(approximate=bool(approximate))
+        lines.approximate = lines.approximate or rotating
+        return lines
+
+    def _line_mechanisms(self, n_real: int) -> tuple:
+        """
+        The mechanisms whose generator lines `to_generator_lines` takes, and whether one rotates a live axis.
+
+        A mechanism that rotates a live axis becomes a subgroup mechanism on its non-empty rows f
+        and the rows img of those axes. Any other mechanism keeps its rows f, and its table.
+        """
+        an = self._axes
         row_ptr, row_tgt, row_val, live_axis = _live_rows(self)
         rptr, rtgt, rval = row_ptr.tolist(), row_tgt.tolist(), row_val.tolist()
         gptr, tindex, prob = self.generator_ptr.tolist(), self.table_index.tolist(), self.probability.tolist()
@@ -1781,11 +1797,7 @@ class _FaultTable:
                 mechanisms.append(ErrorMechanism(prob[m], rows, self.source(m), self.tables[tindex[m]]))
             else:
                 mechanisms.append(ErrorMechanism(prob[m], [row for row in rows if row], self.source(m)))
-        dem = DetectorErrorModel(int(an.dimension), an.num_detectors, an.num_observables, mechanisms,
-                                 list(an.detector_labels), list(an.observable_labels))
-        lines = dem.to_generator_lines(approximate=bool(approximate))
-        lines.approximate = lines.approximate or rotating
-        return lines
+        return mechanisms, rotating
 
 
 @dataclass(eq=False)
@@ -2470,6 +2482,11 @@ class MagicDetectorErrorModel(_FaultTable):
             ValueError: If a source has a line break or a space at either end, or a label has a
                 lone surrogate pair: they would not read back unchanged.
         """
+        with _gc_paused():
+            return self._text()
+
+    def _text(self) -> str:
+        """The body of `__str__`."""
         nd = self.num_detectors
         lines = [f"DIMENSION {self.dimension}", f"DETECTORS {nd}", f"OBSERVABLES {self.num_observables}",
                  f"AXES {self.num_axes}", f"GAUGE {self.num_gauge_columns}"]
@@ -2572,6 +2589,12 @@ class MagicDetectorErrorModel(_FaultTable):
                 line names an unknown table or does not have one row per coordinate. Also as
                 the constructor raises.
         """
+        with _gc_paused():
+            return cls._parse(text)
+
+    @classmethod
+    def _parse(cls, text: str) -> "MagicDetectorErrorModel":
+        """The body of `from_text`."""
         header: dict = {}
         labels: tuple = ({}, {})
         axis_sign, axis_phase = [], []
