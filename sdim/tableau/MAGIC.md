@@ -245,6 +245,8 @@ $$f = \sum_u c_u f^{u}, \qquad \tau = \sum_u c_u\tau^{u}, \qquad E_g = \lambda\s
 
 $f$, $\tau$ and $E$ are linear in the coefficients. The Pauli term is a quadratic form in them. This is the quadratic term that sdim's current linear mechanisms do not have. A two-qudit fault at one place is one fault with $\tau$ the sum over both qudits.
 
+Gauge shifts. Some unit faults have a row that is not zero and still change nothing. A unit Z fault right after a preparation acts on $\lvert 0\rangle$. A unit Z fault right after an `M`, and a unit X fault right after an `M_X`, acts on an eigenstate of the measured Pauli. By events 1 and 4 of section 5.1 the row $(f, \tau)$ of such a fault is, up to a sign, the column of that gauge event: the entries $\zeta_{jk}$ on the detectors and $\kappa_{gk}$ on the axes, before the compression of section 5.5. These axes all belong to later gates, because an axis is propagated backward from its gate. The law depends on the fault set through $(F, T)$ only, so every fault whose row is a multiple of one gauge column changes no law, alone or in a composite. A Z fault right before an `M` and an X fault right before an `M_X` are of this kind, because the sweep keeps their map through the measurement. `sdim.magic.model` leaves these rows out of the fault table. The test is one hash per row against the gauge columns scaled to a leading 1. A row that is a combination of several gauge columns is also trivial, but finding it needs an elimination, and the table keeps it.
+
 In the model the fault is the operator
 
 $$E' = X[\chi]\; Z[f]\;\prod_g \widehat Z_g^{\,E_g\tau_g/2}\; S_{\widehat Z_g}(E_g), \tag{5.2}$$
