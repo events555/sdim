@@ -83,6 +83,7 @@ class Decoder(ABC):
         "none":             "shepherd.decoders.none",
         "pymatching":       "shepherd.decoders.pymatching_binarized_qudit_syndromes",
         "pymatching_keppens": "shepherd.decoders.pymatching_keppens",
+        "genie":            "shepherd.decoders.genie",
         "perfect":          "shepherd.decoders.perfect",
         "trellis":          "shepherd.decoders.trellis",
         "union_find":       "shepherd.decoders.union_find",
