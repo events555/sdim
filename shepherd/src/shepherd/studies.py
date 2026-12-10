@@ -180,6 +180,19 @@ STUDIES: dict[str, Study] = {s.name: s for s in [
         # below circuit_level's at the same p.
         ps=_grid(0.003, 0.012, 7),
         max_shots=30_000, max_errors=300),
+    Study(
+        name="surface_biased_z_xmem",
+        description=f"planar surface code, Z-biased circuit-level noise (bias {SURFACE_BIASED_BIAS} on "
+                    "class totals, axis Z, independent single-qudit channels on each SUM qudit), "
+                    "X-basis memory, d rounds, q = 2, 3, 5. The X-basis memory counts phase (Z-type) "
+                    "errors, so the bias is on the errors it sees. It is the Hadamard conjugate of "
+                    "surface_biased: the surface code is its own X/Z swap up to a relabeling of "
+                    "qudits, so the two studies estimate the same logical error rates",
+        experiment="ler", experiment_params={"rounds": "d", "basis": "X"},
+        codes=lambda: [surface_code(L, q) for q in (2, 3, 5) for L in (3, 5, 7, 9)],
+        noise=_biased(SURFACE_BIASED_BIAS, "Z"),
+        ps=_grid(0.003, 0.012, 7),
+        max_shots=30_000, max_errors=300),
 
 ]}
 
