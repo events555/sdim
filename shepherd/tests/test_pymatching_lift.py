@@ -213,6 +213,34 @@ def test_kernel_lift_matches_the_python_lift(code, d, source):
     np.testing.assert_array_equal(single.decode_shots(detections.astype(np.uint8)), predictions[0])
 
 
+@pytest.mark.parametrize("d", [3, 5])
+def test_every_integer_dtype_decodes_as_its_residues(d):
+    """
+    decode_shots skips the mod when the values are in [0, d) already. Values of any integer dtype,
+    in that range or not, decode as their residues do, and the worker hands the decoder the
+    sampler's narrow array as it is.
+    """
+    compiled, dem = decoder_for("surface", d)
+    compiled = pickle.loads(pickle.dumps(compiled))
+    detections, _ = dem.sample(5000, seed=d)
+    expected = compiled.decode_shots(detections)
+    shifted = detections + d * np.random.default_rng(d).integers(-3, 4, size=detections.shape)
+    assert shifted.min() < 0 and shifted.max() >= d
+    for x in (detections.astype(np.uint8), detections.astype(np.uint16),
+              detections.astype(np.uint32), detections.astype(np.uint64),
+              shifted, shifted.astype(np.int32),
+              (detections + 50 * d).astype(np.uint8), detections.T.copy().T):
+        np.testing.assert_array_equal(compiled.decode_shots(x), expected, err_msg=str(x.dtype))
+
+    from shepherd.worker import decode_batch
+    seen = []
+    decode = compiled.decode_shots
+    compiled.decode_shots = lambda x: seen.append(x.dtype) or decode(x)
+    narrow = detections.astype(np.uint8)
+    np.testing.assert_array_equal(decode_batch(compiled, narrow, dem.num_observables), expected)
+    assert seen == [np.dtype(np.uint8)]
+
+
 def hand_built(code: str, d: int, seed: int) -> CompiledMatchingDecoder:
     """
     A decoder on the matching graph of a repetition code (a line of checks) or a surface code (a
