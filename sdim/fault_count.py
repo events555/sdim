@@ -1427,7 +1427,7 @@ class FaultCountEstimate:
 
 def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequence[int],
                                   seed: int | Sequence[int] | np.random.SeedSequence | None = None,
-                                  batch_size: int | None = None, kmin: int = 0) -> FaultCountEstimate:
+                                  batch_size: int | None = None, kmin: int = 0, dtype=None) -> FaultCountEstimate:
     """
     Estimates a decoder's logical error rate as sum_k P(K = k) f_k over the fault counts kmin <= k <= kmax.
 
@@ -1461,8 +1461,9 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
             its own fault-count stream, which goes on where earlier
             `sample_with_fault_count` calls left it; its `sample` stream
             is not touched.
-        decode (callable): Takes the detector values, an int64 array of
-            shape (shots, num_detectors), and returns the predicted
+        decode (callable): Takes the detector values, an array of shape
+            (shots, num_detectors) in the sampler's dtype (int64 unless
+            `dtype` or the compiled sampler says otherwise), and returns the predicted
             observable values with shape (shots, num_observables), as
             integers mod d (any representatives). shepherd's
             `CompiledDecoder.decode_shots` has this form.
@@ -1479,6 +1480,11 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
             observable values fit in 256 MiB (at least 256, at most
             65536). Every multiple of 256 gives the same shots.
         kmin (int): Smallest fault count to sample. Defaults to 0.
+        dtype (optional): Integer dtype of the rows drawn and handed to
+            `decode`, for a `model` that is a DetectorErrorModel: anything
+            `DetectorErrorModel.compile_sampler` takes, "auto" included.
+            Defaults to np.int64. Every dtype gives the same counts. Not
+            allowed with a compiled sampler, which has its own.
 
     Returns:
         FaultCountEstimate: Per-stratum counts and rates, the estimate with
@@ -1488,8 +1494,9 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
         TypeError: If kmin, kmax, a shot count or batch_size is not an integer.
         ValueError: If kmin, kmax or a shot count is negative, kmin is
             above kmax, batch_size is not positive, `shots` is a sequence
-            whose length is not kmax - kmin + 1, a seed is given with a
-            compiled sampler, `decode` returns an array of the wrong shape,
+            whose length is not kmax - kmin + 1, a seed or a dtype is given
+            with a compiled sampler, dtype is not an integer dtype that
+            holds d - 1, `decode` returns an array of the wrong shape,
             or a stratum cannot be drawn (see
             `CompiledDemSampler.sample_with_fault_count`).
     """
@@ -1505,9 +1512,11 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
     if min(per_k) < 0:
         raise ValueError(f"cannot draw {min(per_k)} shots")
     if hasattr(model, "compile_sampler"):
-        sampler = model.compile_sampler(seed)
+        sampler = model.compile_sampler(seed, np.int64 if dtype is None else dtype)
     elif seed is not None:
         raise ValueError("a compiled sampler has its own seed; pass seed only with a DetectorErrorModel")
+    elif dtype is not None:
+        raise ValueError("a compiled sampler has its own dtype; pass dtype only with a DetectorErrorModel")
     else:
         sampler = model
     draws = sampler._fault_count
