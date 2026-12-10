@@ -199,7 +199,7 @@ from .dem import (_CODE_TABLE, _LOW_BIT, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _
                   _SURROGATE_PAIR, _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel,
                   PauliTable, _BlockStream, _canonical_line, _detector_coefficients, _frame_qudits, _gc_paused,
                   _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse, _next_u64, _noise_probes,
-                  _noise_rows, _noise_source, _open_unit, _padded_labels, _plain_int, _plain_noise_gate, _read_label,
+                  _noise_rows, _noise_source, _open_unit, _padded_labels, _plain_int, _plain_noise_gate,
                   _sample_dtype, _sample_plan, _scale_lines, _segments)
 from .program import Program
 
@@ -2713,8 +2713,11 @@ class MagicDetectorErrorModel(_FaultTable):
         """
         Reads the text form of a model (see the class docstring), as `str` writes it.
 
-        Blank lines and lines that start with `#` are skipped. The time is linear in the length
-        of the text, apart from sorting the entries of each row.
+        Blank lines and lines that start with `#` are skipped. A label must be one JSON string
+        literal, and an empty row must be written `0`. Time and memory are linear in the length
+        of the text plus the declared numbers of detectors and observables (the model keeps one
+        label for each), apart from sorting the entries of each row. The declared numbers of
+        axes and gauge columns allocate nothing here: every axis has its own line.
 
         Args:
             text (str): The text.
@@ -2723,8 +2726,9 @@ class MagicDetectorErrorModel(_FaultTable):
             MagicDetectorErrorModel: The model.
 
         Raises:
-            ValueError: With the line number, if a line is not in the format, a header line is
-                missing, repeated or comes after another kind of line, DIMENSION is not an odd
+            ValueError: With the line number, if a line is not in the format (a label that is
+                not one JSON string literal, an empty row between two `|`, included), a header
+                line is missing, repeated or comes after another kind of line, DIMENSION is not an odd
                 prime below 2**31, an index is out of range, an `AXIS` line is out of order or
                 missing, a label is given twice, a `TABLE` line comes after an `ERROR` line,
                 repeats a name or holds a table that fails `PauliTable.check`, or an `ERROR[Tk]`
@@ -2814,7 +2818,16 @@ class MagicDetectorErrorModel(_FaultTable):
                     raise ValueError(f"line {number}: {parts[1]} is out of range, the model has {limits[kind]}")
                 if index in found:
                     raise ValueError(f"line {number}: the label of {parts[1]} is given twice")
-                found[index] = _read_label(parts[2]) if len(parts) == 3 else ""
+                label = None
+                if len(parts) == 3:
+                    try:
+                        label = json.loads(parts[2])
+                    except ValueError:
+                        pass
+                if not isinstance(label, str):
+                    raise ValueError(f"line {number}: the label of {parts[1]} must be one JSON string literal, not "
+                                     f"{parts[2][:80] if len(parts) == 3 else ''!r}")
+                found[index] = label
                 continue
             line, _, source = raw.partition("#")
             line, source = line.strip(), source.strip()
@@ -2891,6 +2904,8 @@ class MagicDetectorErrorModel(_FaultTable):
                                      f"has {len(chunks)} rows")
                 for chunk in chunks:
                     items = chunk.split()
+                    if not items:
+                        raise ValueError(f"line {number}: a row between two | is empty; an empty row is written 0")
                     entries = {} if items == ["0"] else parse(number, items, ("D", "L", "A"))
                     add_row(f, entries, {"D": 0, "L": nd})
                     add_row(tau, entries, {"A": 0})

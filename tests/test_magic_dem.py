@@ -277,6 +277,13 @@ def test_text_form_by_hand():
     (("0.02:2,3", "0.02:2,7"), "outside 0 .. 4"),
     (("ERROR(0.25)", "ERROR(0.25)\nTABLE T1 2 0.1:1,1"), "before the first ERROR"),
     (("ERROR(0.25)", "BOGUS 1"), "unrecognized"),
+    (("AXIS A0", 'DETECTOR D0 "a"b"\nAXIS A0'), "one JSON string literal"),
+    (("AXIS A0", "DETECTOR D0 hello\nAXIS A0"), "one JSON string literal"),
+    (("AXIS A0", "DETECTOR D0 123\nAXIS A0"), "one JSON string literal"),
+    (("AXIS A0", "DETECTOR D0\nAXIS A0"), "one JSON string literal"),
+    (("| 0 # first", "| | D1=2 # first"), "is empty"),
+    (("ERROR(0.25)", "ERROR(0.25) |"), "is empty"),
+    (("ERROR[T0] D0=1 | A1=3", "ERROR[T0] D0=1 |"), "is empty"),
 ])
 def test_text_form_refuses_what_is_not_in_the_format(change, message):
     with pytest.raises(ValueError, match=message):
@@ -290,6 +297,8 @@ def test_text_form_refuses_what_would_not_read_back():
         with pytest.raises(ValueError, match="would not read back"):
             str(dem)
     dem.sources[0] = "a # b"
+    assert MagicDetectorErrorModel.from_text(str(dem)) == dem
+    dem.detector_labels[0] = '"quoted" # and \\ more'
     assert MagicDetectorErrorModel.from_text(str(dem)) == dem
     dem.detector_labels[0] = chr(0xD800) + chr(0xDC00)
     with pytest.raises(ValueError, match="surrogate"):
