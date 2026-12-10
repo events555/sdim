@@ -297,12 +297,14 @@ What each tool supports:
 | Accepted circuits | the pi/8 rotations, folded back through the Cliffords, mutually commute ("generalized T-depth 1"); a same-axis pair that multiplies to a Clifford merges (`T; H; T; T` is accepted). Otherwise refused by class: `OUTSIDE_T_DEPTH_1`, `NONCOMMUTING_MAGIC`, `LAW_LIMITATION_PROPAGATION` | the axes of all `T` / `T_INV` gates commute pairwise as written, with no merging (`T; H; T; T_INV` is refused), and every detector and observable is deterministic without noise. Otherwise `NONCOMMUTING_T_GATES` or `NONDETERMINISTIC_DETECTOR`, naming the gates or the detector |
 | Circuit sampler | the twirl record sampler: the exact joint law of the records; its cost grows with chi = 2^(rank of the folded layer) | `sdim.magic.compile_sampler`: the exact law (offset plus coin space, `MAGIC.md` 6.4); the faults come from the walk of `sdim.dem`'s sampler |
 | Extended DEM | `detector_error_model_text(format="xdem")`, sampled by `xtim.XdemSampler` | `sdim.magic.to_dem` (a `MagicDetectorErrorModel`), sampled by `compile_sampler`, with a text form that reads back to an equal object |
-| Model for a decoder | the stim DEM, with each Clifford fault (a fault that leaves an S or CZ residue) written as pattern lines `error[clifford:f<id>]` up to `clifford_cutoff` detectors (2 by default, every pattern with `inf`, at most 2^12 - 1 per fault), or as one `erasure` line (a research option no decoder reads) | `to_generator_lines(approximate=True)`: per mechanism, lines spanning the smallest subspace that holds all its outcomes (the first-order decoder model, `MAGIC.md` 6.6); it keeps the support of each mechanism, not its law |
+| Model for a decoder | the stim DEM, in which a fault before a T or CCZ gate that leaves a Clifford error (an S or CZ residue) is written as its own independent pattern lines `error[clifford:f<id>]` on at most `clifford_cutoff` detectors (2 by default, graphlike; `math.inf` keeps every pattern, exact, for v <= 12 coins), or with `erasure=True` as one `erasure[...]` line (a research option that no decoder reads) | `to_generator_lines(approximate=True)`: per mechanism, lines spanning the smallest subspace that holds all its outcomes (the first-order decoder model, `MAGIC.md` 6.6); it keeps the support of each mechanism, not its law |
 | Decoder in the loop | `XdemSampler.score` / `infidelity` with the user's decoder and a correction (`r2b` by default, or `optimal`) | not implemented (corrections that depend on measured detectors are an open point of `MAGIC.md`) |
 
-How the extended DEM is built. Both follow I. H. Kim, "Extended detector error model": the law of
-a set of fired faults is uniform on an offset plus a coin space, over GF(2) in xtim and over
-Z_d in sdim. The objects:
+How the extended DEM is built. xtim defines the extended detector error model in `docs/xdem.md`
+(sections 1 to 3); sdim's `MAGIC.md` gives its qudit version, after that definition and I. H. Kim,
+"Extended detector error model" (arXiv 2612.09313). In both, the outcome of a set of fired faults
+is uniform on an offset plus a span of coins, over GF(2) in xtim and over Z_d in sdim. The
+objects:
 
 | Object | xtim (xdem version 1) | sdim (`MagicDetectorErrorModel`) |
 |---|---|---|
@@ -312,10 +314,9 @@ Z_d in sdim. The objects:
 | What a fault does to later T gates | it leaves a pi/4 rotation about each axis it shifts, and its X part negates every later rotation about the axes in `x`, so the lines act in file (time) order | it leaves a quadratic phase gate with exponent e = lambda sigma tau, linear in the fault, and a Pauli quadratic in the fault; an X part adds a Pauli instead of negating, so the composite depends only on the summed rows (F, T) and the order of the faults does not enter |
 | Clifford circuit | the text is the stim DEM, byte for byte | the mechanisms are those of `sdim.dem` with no axis entries |
 
-Cost: both exports are linear sweeps over the circuit's faults. Per shot, xtim's DEM sampler
-composes the fired lines in order, and sdim's adds up the fired rows and then draws one coin per
-gauge column of the rotated axes, in O(sum over rotated axes of (|kappa_g| + |img_g|)), with
-nothing that depends on d (`MAGIC.md` section 11)."""
+Cost per shot: xtim's DEM sampler composes the fired lines in file order; sdim's adds up the
+fired rows and then draws one coin per gauge column of the rotated axes, in O(sum over rotated
+axes of (|kappa_g| + |img_g|)), with nothing that depends on d (`MAGIC.md` section 11)."""
 
 
 def report(data, out_dir) -> str:
@@ -345,6 +346,15 @@ def report(data, out_dir) -> str:
         "other does not; the differences are over the common symptoms, relative to xtim's probability.\n")
     text.append(f"Verdicts: {_verdicts(a.get('lines', []))} (of {len(a.get('lines', []))} circuits).\n")
     text.append(_lines_table(a.get("lines", [])))
+    text.append(
+        "\nBoth DEMs are exact, so after merging by symptom the probabilities should agree to rounding. A "
+        "mechanism that is uniform on a group of 2^k Paulis and fires with probability pi is exactly 2^k - 1 "
+        "independent lines, one per non-identity element, each with probability q where (1 - 2q)^(2^(k-1)) = "
+        "1 - pi. stim's format, which xtim writes, splits DEPOLARIZE1, DEPOLARIZE2 and PAULI_CHANNEL_1 into "
+        "such independent lines. sdim splits the biased channel into subgroup mechanisms by a Moebius inversion "
+        "of the channel's Fourier transform (xtim also solves each channel exactly from its Fourier "
+        "coefficients): here one uniform on {I, Z} and one uniform on the whole group, and none on {I, X}, whose "
+        "rate is 0 because px = py. `to_lines` writes each as its independent lines.\n")
     text.append(
         "\nxtim's decomposed DEM (`decompose_errors=True`, the form a matching decoder reads): each line's "
         "`^`-separated parts are XORed back into one symptom and compared with the plain DEM the same way.\n")
