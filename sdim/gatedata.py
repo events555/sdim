@@ -102,6 +102,8 @@ class GateData:
     def add_gate_noise(self, d):
         self.add_gate("N1", 1)
         self.add_gate_alias("N1", ["NOISE1"])
+        # Circuit.add_gate fills in the N1 and N2 defaults only for gates without pauli_probs,
+        # which gives the whole channel.
         self.gateMap["N1"].defaults = {"noise_channel": "d", "prob": 0.01}
 
         self.add_gate("N2", 2)

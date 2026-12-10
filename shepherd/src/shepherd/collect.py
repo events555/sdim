@@ -27,7 +27,7 @@ from concurrent.futures import FIRST_COMPLETED, Executor, Future, ProcessPoolExe
 from pathlib import Path
 from typing import Any, Iterable
 
-from shepherd.stats import StatsWriter, TaskStats, read_stats_file
+from shepherd.stats import StatsWriter, TaskStats, read_stats_file, same_settings
 from shepherd.task import Task
 from shepherd import decoder_cache
 from shepherd.worker import WorkerTask, init_worker, run_batch, warm_decoder_cache
@@ -115,7 +115,15 @@ def collect(
     _check_decoders(by_id.values(), custom_decoders, pickled=num_workers > 0)
 
     previous = read_stats_file(save_resume_filepath) if save_resume_filepath is not None else {}
+    settings = _resolved_settings(by_id, custom_decoders)
     totals = {i: previous.get(i) or TaskStats(i, t.decoder, t.json_metadata) for i, t in by_id.items()}
+    for i, s in totals.items():
+        # Rows from before the key existed have no settings and are taken as they are.
+        if s.decoder_settings and settings[i] and not same_settings(s.decoder_settings, settings[i]):
+            raise ValueError(f"{save_resume_filepath}: task {i[:12]}... ({s.decoder}) was decoded with "
+                             f"settings {s.decoder_settings}, and this run would decode it with "
+                             f"{settings[i]}; use another results file, or another decoder name")
+        s.decoder_settings = settings[i]
     in_flight = defaultdict(int)          # strong_id -> shots submitted but not finished
     run_seconds = defaultdict(float)      # this run's measured time per task, for batch sizing
     run_shots = defaultdict(int)
@@ -190,7 +198,8 @@ def collect(
                     run_shots[i] += batch.shots
                     run_seconds[i] += batch.seconds
                     writer.write(TaskStats(i, by_id[i].decoder, by_id[i].json_metadata,
-                                           batch.shots, batch.errors, batch.discards, batch.seconds))
+                                           batch.shots, batch.errors, batch.discards, batch.seconds,
+                                           settings[i]))
                 if print_progress and time.monotonic() - last_print > 1.0:
                     last_print = time.monotonic()
                     _print_progress(totals, max_shots, max_errors)
@@ -218,6 +227,23 @@ def _check_decoders(tasks: Iterable[Task], custom_decoders: dict[str, Any], pick
         else:
             from shepherd.decoder import Decoder
             Decoder.lookup(name)          # raises KeyError with the available names
+
+
+def _resolved_settings(by_id: dict[str, Task], custom_decoders: dict[str, Any]) -> dict[str, dict | None]:
+    """
+    For each task, its decoder's settings as they resolve for the task's model
+    (`Decoder.resolved_params`), or None for a decoder without settings or without that method.
+    """
+    from shepherd.decoder import Decoder
+    decoders: dict[str, Any] = {}
+    out: dict[str, dict | None] = {}
+    for i, t in by_id.items():
+        if t.decoder not in decoders:
+            decoders[t.decoder] = (custom_decoders[t.decoder] if t.decoder in custom_decoders
+                                   else Decoder.lookup(t.decoder)())
+        resolve = getattr(decoders[t.decoder], "resolved_params", None)
+        out[i] = (resolve(t.dem()) or None) if callable(resolve) else None
+    return out
 
 
 def _missing_cache_entries(by_id: dict[str, Task], custom_decoders: dict[str, Any],
