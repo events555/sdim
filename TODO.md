@@ -9,7 +9,7 @@
 - [x] DETECTOR
 
 ### Helper
-- [ ] Write `MeasurementResults` as a NumPy array
+- [x] Write `MeasurementResults` as a NumPy array
 - [ ] Qudit labeling
 
 ## Unit Tests
