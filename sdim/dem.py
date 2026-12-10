@@ -1034,7 +1034,7 @@ class DetectorErrorModel:
                 generator refers to a target outside
                 0 .. num_detectors + num_observables - 1.
         """
-        dtype = _sample_dtype(dtype, int(self.dimension))
+        dtype = _sample_dtype(dtype, self.dimension)
         nd = self.num_detectors
         det = np.zeros((shots, nd), dtype=dtype)
         obs = np.zeros((shots, self.num_observables), dtype=dtype)
@@ -1302,7 +1302,7 @@ class CompiledDemSampler:
 
     def __init__(self, dem: DetectorErrorModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                  dtype=np.int64):
-        self._dtype = _sample_dtype(dtype, int(dem.dimension))
+        self._dtype = _sample_dtype(dtype, dem.dimension)
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
         self._num_detectors = dem.num_detectors
         self._num_observables = dem.num_observables
@@ -1387,7 +1387,7 @@ class CompiledDemSampler:
 _AUTO_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32))
 
 
-def _sample_dtype(dtype, d: int) -> np.dtype:
+def _sample_dtype(dtype, d) -> np.dtype:
     """
     The dtype of arrays of sampled residues mod d: checks a given dtype, or picks one for "auto".
 
@@ -1398,15 +1398,16 @@ def _sample_dtype(dtype, d: int) -> np.dtype:
     above, which covers every dimension up to 2**31 - 1.
 
     The check applies to the dimensions the sampler draws from, 1 to
-    2**31 - 1. A model of another dimension either has no mechanism, so
-    every value is 0, or fails the dimension check of `_sampler_arrays`, so
-    any integer dtype passes here, and "auto" gives int64, the default, when
-    d - 1 does not fit uint32.
+    2**31 - 1, after int(d), the conversion `_sampler_arrays` makes. A model
+    of another dimension, or of one that int() rejects (None, NaN, "x"),
+    either has no mechanism, so every value is 0, or fails in
+    `_sampler_arrays`. So any integer dtype passes here, and "auto" gives
+    int64, the default, when int() rejects d or d - 1 does not fit uint32.
 
     Args:
         dtype: "auto", or anything np.dtype reads as an integer dtype (np.uint8,
             "int32", int, ...).
-        d (int): The dimension.
+        d: The dimension of the model, as it is stored.
 
     Returns:
         np.dtype: The dtype.
@@ -1417,9 +1418,13 @@ def _sample_dtype(dtype, d: int) -> np.dtype:
             value NumPy does not read as a dtype, None included), or if it
             cannot hold d - 1.
     """
+    try:
+        d = int(d)
+    except (TypeError, ValueError, OverflowError):
+        d = None
     if isinstance(dtype, str) and dtype == "auto":
         for dt in _AUTO_DTYPES:
-            if d - 1 <= np.iinfo(dt).max:
+            if d is not None and d - 1 <= np.iinfo(dt).max:
                 return dt
         return np.dtype(np.int64)
     if dtype is None:
@@ -1433,7 +1438,7 @@ def _sample_dtype(dtype, d: int) -> np.dtype:
         raise ValueError(f'dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, not {dt}')
     if not dt.isnative:
         raise ValueError(f"dtype must be in the machine's byte order, not {dt.str}")
-    if 1 <= d <= _MAX_SAMPLE_DIMENSION and d - 1 > np.iinfo(dt).max:
+    if d is not None and 1 <= d <= _MAX_SAMPLE_DIMENSION and d - 1 > np.iinfo(dt).max:
         raise ValueError(f"dtype {dt} cannot hold the residues mod {d}: its largest value is "
                          f"{np.iinfo(dt).max}, below {d - 1}")
     return dt
