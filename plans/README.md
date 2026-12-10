@@ -42,6 +42,16 @@ and helper session, at every depth, uses model A. A session still running on the
 replaced by a model A session that continues from its pushed branch. The review before a merge is
 still done by a fresh session that did not write the code.
 
+Effort (user, 2026-12-10): model claude-opus-5-5, effort set per session as follows.
+
+| Effort | Sessions |
+|---|---|
+| xhigh | 2.7, 5.5, 5.6, and the reviews of those three |
+| high | 1.6, 2.6, 4.1 fixes, 4.3, 4.4, 4.5, 5.7, and every other review |
+| medium | 2.8, 5.8, 3.6, the Ctrl-C follow-up, the fault-count table follow-up, review-fix sessions, benchmark and docs work |
+
+A lead may raise one step if a session at its effort gets something wrong. Leads stay at high.
+
 ## Branches (see "Git rules" for what the user decided)
 
 - Integration branch: `test`, created from `main` at 865bebb.
