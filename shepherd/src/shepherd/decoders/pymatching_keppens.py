@@ -48,6 +48,10 @@ pairs, the sum over mechanisms of d**rank - 1. A graph at the pair cap takes abo
 most 1.7 GB to compile. On the surface code memory circuit the caps admit q = 3 up to about
 distance 38, primes q up to 43 at distance 7, and up to 7 at distance 21. Use the "pymatching" or
 "union_find" decoder beyond them.
+
+PyMatching 2.4.0 does not return from `decode` when a lone defect lies 100 or more edges from the
+only boundary of a chain with non-integer weights, which the chains of this graph can be.
+shepherd/benchmarks/pymatching_long_path_hang.py reproduces it with PyMatching alone.
 """
 
 from __future__ import annotations
