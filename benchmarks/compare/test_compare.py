@@ -1,0 +1,211 @@
+"""
+Tests of the comparison harness that need no other simulator: the code layouts, the sdim writer
+(op by op), the stim text writer, noiseless determinism, and the statistics helpers.
+
+    python -m pytest benchmarks/compare/test_compare.py
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import sys
+
+import numpy as np
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from adapters.sdim_adapter import GATE_NAMES, measurement_columns, to_sdim  # noqa: E402
+from circuits import Spec, build, check_matrices, detector_values, record_expression, signed, to_stim_text  # noqa: E402
+from harness import Settings, StatsAccumulator, compare_stats, fit_exponent, time_per_shot  # noqa: E402
+
+CODES = [("repetition", True), ("surface", True), ("surface", False)]
+
+
+def _dot(a: dict, b: dict) -> int:
+    return sum(a[q] * b[q] for q in a if q in b)
+
+
+@pytest.mark.parametrize("family,rotated", CODES)
+@pytest.mark.parametrize("L", [2, 3, 4, 5])
+def test_checks_commute_and_logical_is_valid(family, rotated, L):
+    spec = Spec(family, L, rotated=rotated)
+    z, x, lz = check_matrices(spec)
+    for d in (2, 3, 5, 7, 65537):
+        assert all(_dot(zc, xc) % d == 0 for zc in z for xc in x)
+        assert all(_dot(lz, xc) % d == 0 for xc in x)
+    if family == "repetition":
+        data, checks = L, L - 1
+    elif rotated:
+        data, checks = L * L, L * L - 1
+    else:
+        data, checks = L * L + (L - 1) ** 2, 2 * L * (L - 1)
+    assert build(spec).data == list(range(data))
+    assert len(z) + len(x) == checks
+    assert len(lz) == (1 if family == "repetition" else L)
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+@pytest.mark.parametrize("family,rotated", CODES)
+def test_detector_count_and_records(family, rotated, fresh):
+    spec = Spec(family, 3, rounds=4, rotated=rotated, fresh_ancillas=fresh)
+    ir = build(spec)
+    z, x, _ = check_matrices(spec)
+    assert ir.num_detectors == len(z) + 3 * (len(z) + len(x)) + len(z)
+    assert ir.num_records == 4 * (len(z) + len(x)) + len(ir.data)
+    for terms in ir.detectors() + ir.observables():
+        assert all(0 <= rec < ir.num_records for rec, _ in terms)
+    if fresh:
+        # Every qudit is reset once, before anything else touches it, and measured at most once.
+        seen, measured = set(), set()
+        for op in ir.ops:
+            for q in op.targets:
+                if op.name == "R":
+                    assert q not in seen
+                assert q not in measured
+                seen.add(q)
+            if op.name == "M":
+                measured.update(op.targets)
+
+
+def test_record_expression():
+    assert record_expression([(4, 1), (0, -1)], 5, 3) == "rec[-1] - rec[-5]"
+    assert record_expression([(4, -1), (3, 2)], 5, 7) == "-rec[-1] + 2*rec[-2]"
+    assert record_expression([(4, 3)], 5, 3) == "0"
+    assert signed(65536, 65537) == -1
+
+
+def _expected_sdim_ops(ir):
+    """The (name, qudits, params) of each sdim instruction the writer should make."""
+    out, records = [], 0
+    for op in ir.ops:
+        t = list(op.targets)
+        if op.name in GATE_NAMES:
+            if op.name in ("CX", "CX_INV"):
+                out += [(GATE_NAMES[op.name], [c, q], {}) for c, q in zip(t[0::2], t[1::2])]
+            else:
+                out += [(GATE_NAMES[op.name], [q], {}) for q in t]
+            if op.name == "M":
+                records += len(t)
+        elif op.name == "DEP1":
+            out += [("N1", [q], {"noise_channel": "d", "prob": op.args[0]}) for q in t]
+        elif op.name == "XERR":
+            out += [("N1", [q], {"noise_channel": "f", "prob": op.args[0]}) for q in t]
+        elif op.name == "PAULI1":
+            out += [("N1", [q], {"pauli": op.args}) for q in t]
+        elif op.name == "DEP2":
+            out += [("N2", [c, q], {"prob": op.args[0]}) for c, q in zip(t[0::2], t[1::2])]
+        elif op.name == "TICK":
+            out.append(("TICK", [], {}))
+        else:
+            name = "DETECTOR" if op.name == "DETECTOR" else "LOGICAL_OBSERVABLE"
+            out.append((name, [], {"expr": record_expression(op.terms, records, ir.d)}))
+    return out
+
+
+@pytest.mark.parametrize("noise", ["dep", "biased", "dep1"])
+@pytest.mark.parametrize("family,rotated", CODES)
+def test_sdim_writer_op_by_op(family, rotated, noise):
+    ir = build(Spec(family, 3, d=5, rotated=rotated, noise=noise))
+    circuit = to_sdim(ir)
+    expected = _expected_sdim_ops(ir)
+    assert len(circuit.operations) == len(expected)
+    for inst, (name, qudits, params) in zip(circuit.operations, expected):
+        assert inst.name == name
+        got = [q for q in (inst.qudit_index, inst.target_index) if q is not None]
+        assert got == qudits
+        if "pauli" in params:
+            px, py, pz = params["pauli"]
+            assert inst.params["pauli_probs"] == {(0, "*"): pz, ("*", 0): px, ("*", "*"): py}
+        else:
+            for k, v in params.items():
+                assert inst.params[k] == v
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+@pytest.mark.parametrize("family,rotated", CODES)
+@pytest.mark.parametrize("d", [2, 3, 65537])
+def test_noiseless_circuits_are_deterministic(family, rotated, d, fresh):
+    from sdim import Program
+    from sdim.dem import DetectorErrorModel
+    ir = build(Spec(family, 3, d=d, rotated=rotated, noise="none", fresh_ancillas=fresh))
+    circuit = to_sdim(ir)
+    random.seed(1)
+    np.random.seed(1)
+    dets, obs = Program(circuit).sample_detectors(20)
+    assert not dets.any() and not obs.any()
+    noisy = to_sdim(build(Spec(family, 3, d=d, rotated=rotated, noise="dep", fresh_ancillas=fresh)))
+    DetectorErrorModel.from_circuit(noisy)   # raises for a non-deterministic detector
+
+
+@pytest.mark.parametrize("family,rotated", CODES)
+def test_detector_values_match_sdim(family, rotated):
+    """detector_values on sdim's measurement records gives sdim's own detectors, shot by shot."""
+    from sdim import Program
+    ir = build(Spec(family, 3, d=5, rotated=rotated, noise="dep", p=0.02))
+    circuit = to_sdim(ir)
+    random.seed(7)
+    np.random.seed(7)
+    dets, obs = Program(circuit).sample_detectors(200)
+    random.seed(7)
+    np.random.seed(7)
+    m = Program(circuit).sample_measurements(200)[:, measurement_columns(circuit)]
+    assert m.shape[1] == ir.num_records
+    d2, o2 = detector_values(ir, m)
+    assert dets.any()
+    np.testing.assert_array_equal(d2, dets)
+    np.testing.assert_array_equal(o2, obs)
+
+
+@pytest.mark.parametrize("noise", ["dep", "biased", "none"])
+def test_stim_text(noise):
+    ir = build(Spec("surface", 3, rotated=False, noise=noise))
+    text = to_stim_text(ir)
+    lines = text.strip().splitlines()
+    assert len(lines) == len(ir.ops)
+    records = 0
+    for line, op in zip(lines, ir.ops):
+        head = line.split()[0]
+        if op.name == "M":
+            records += len(op.targets)
+        if op.name in ("DETECTOR", "OBSERVABLE"):
+            looks = [int(t[4:-1]) for t in line.split()[1:]]
+            assert all(-records <= k < 0 for k in looks)
+            assert sorted(records + k for k in looks) == sorted(r for r, c in op.terms if c % 2)
+        elif op.targets:
+            assert [int(t) for t in line.split()[1:]] == list(op.targets)
+        if op.name == "PAULI1":
+            assert head.startswith("PAULI_CHANNEL_1(")
+    with pytest.raises(ValueError):
+        to_stim_text(build(Spec("surface", 3, d=3)))
+
+
+def test_biased_rates():
+    spec = Spec("surface", 3, noise="biased", p=0.01, bias=10)
+    px, py, pz = spec.pauli1_rates()
+    assert px + py + pz == pytest.approx(0.01)
+    assert pz / (px + py) == pytest.approx(10)
+
+
+def test_compare_stats_agrees_and_differs():
+    rng = np.random.default_rng(3)
+    accs = []
+    for p in (0.1, 0.1, 0.13):
+        acc = StatsAccumulator(4, 1, 3)
+        x = (rng.random((20000, 5)) < p) * rng.integers(1, 3, (20000, 5))
+        acc.add(x[:, :4], x[:, 4:])
+        accs.append(acc.to_dict())
+    assert compare_stats(accs[0], accs[1])["verdict"] == "agree"
+    assert compare_stats(accs[0], accs[2])["verdict"] == "differ"
+
+
+def test_time_per_shot_batches():
+    calls = []
+    out = time_per_shot(calls.append, Settings(repeats=3, target=0.0, min_batch=64, max_shots=1024))
+    assert out["shots"] >= 64 and len(out["values"]) == 3 and calls[0] == 16
+
+
+def test_fit_exponent():
+    assert fit_exponent([2, 4, 8], [3 * 2 ** 2.5, 3 * 4 ** 2.5, 3 * 8 ** 2.5]) == pytest.approx(2.5)
