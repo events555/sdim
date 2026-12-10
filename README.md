@@ -94,6 +94,32 @@ Mechanisms with equal probability are handled as one group, and a circuit has on
 
 `Program(circuit).simulate(shots=n, raw_detector_output=True)` samples detectors with the Pauli frame simulator instead. Its arrays are indexed the other way round, (detector, shot), and cover the n - 1 shots after the noiseless reference shot.
 
+## Clifford+T circuits
+
+`T` and `T_INV` are the qudit T gates at an odd prime d: `diag(1, xi, xi^-1)` with `xi = exp(2 pi i / 9)` at d = 3, and `diag(w^(k^3 / 6))` for d >= 5. The stabilizer simulators and `sdim.dem` refuse them. `sdim.magic.analyze` is the first step of their own model, the extended detector error model of `sdim/tableau/MAGIC.md`:
+
+```python
+from sdim import Circuit
+from sdim.magic import analyze
+
+circuit = Circuit(2, 3)
+circuit.add_gate("H", [0, 1])
+circuit.add_gate("T", 0)
+circuit.add_gate("T_INV", 0)
+circuit.add_gate("CNOT", 1, 0)
+circuit.add_gate("T", 0)
+circuit.add_gate("M_X", 1)
+circuit.add_gate("T_INV", 0)
+circuit.add_gate("M_X", 0)
+circuit.add_gate("DETECTOR", expr="rec[0]")
+circuit.add_gate("DETECTOR", expr="rec[1]")
+
+analysis = analyze(circuit)
+print(analysis.num_axes, analysis.reference.tolist())  # 4 [0, 0]
+```
+
+A circuit is accepted when the axes of its T gates commute pairwise (the axis of a gate is the Z of its qudit pushed through the later Clifford gates) and every detector and observable is deterministic without noise. Anything else raises a `MagicCircuitError`, a `ValueError` that names the two gates or the detectors. The result holds the sparse objects of the note. The analysis costs the same at d = 3 and at d = 2147483629 and grows about linearly with the circuit. Noise gates are ignored for now: sampling faults of Clifford+T circuits is not in this release yet.
+
 ## shepherd: large-scale studies
 shepherd is sdim's large-scale study tool. It builds qudit error-correction experiments for codes over a prime dimension q, turns them into detector error models with `sdim.dem`, samples and decodes them in parallel, keeps the statistics in resumable results files, and turns those into threshold plots and crossing estimates. It lives in [`shepherd/`](https://github.com/events555/sdim/tree/main/shepherd), next to the `sdim` package, as its own project: sdim is the core simulator, shepherd the task automation on top of it.
 
