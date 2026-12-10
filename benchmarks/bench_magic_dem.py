@@ -15,9 +15,10 @@ bench_magic_sampler.py) and times four steps on it:
 - lines: `to_generator_lines(approximate=True)` of the export, the first-order decoder model.
 
 "entries" is the size of the export: its mechanisms plus the entries of its rows f and tau and of
-the rows img and kappa of its axes. Each column "MiB" is the peak of the memory that the step
-allocates (tracemalloc, which also counts NumPy arrays). The last lines are the exponents of a
-power-law fit of each time and peak against the entries.
+the rows img and kappa of its axes. The times come from a first call of each step. Each column
+"MiB" is the peak of the memory that a second call of the step allocates, measured by tracemalloc
+(which also counts NumPy arrays), since tracemalloc slows Python's allocation several times over.
+The last lines are the exponents of a power-law fit of each time and peak against the entries.
 
     python benchmarks/bench_magic_dem.py --code rep --distances 11 21 41 81 --d 3 2147483629
     python benchmarks/bench_magic_dem.py --code surface --distances 3 5 7 9 11 --d 3 2147483629
@@ -55,12 +56,16 @@ def build(code, d, length, p):
 
 
 def measured(step):
-    """(result, seconds, peak MiB) of one call of `step`."""
-    tracemalloc.start()
-    tracemalloc.reset_peak()
+    """
+    (result, seconds, peak MiB) of `step`: the time of a first call without tracemalloc, which
+    slows Python's allocation several times over, and the peak of a second call under it.
+    """
     start = time.perf_counter()
     result = step()
     seconds = time.perf_counter() - start
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    step()
     peak = tracemalloc.get_traced_memory()[1] / 2 ** 20
     tracemalloc.stop()
     return result, seconds, peak
