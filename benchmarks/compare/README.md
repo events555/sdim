@@ -25,14 +25,28 @@ Useful options:
 - `--threads N`: threads per tool. The default is 1.
 - `--timeout S`: seconds per cell. The default is 300.
 - `--memory-mb M`: memory limit per adapter process. The default is 2048 MB.
-- `--report-only`: rebuild the tables from saved results without running anything.
+- `--report-only`: rebuild the summaries, tables and plots from saved results without running
+  anything: from `results/raw/` when it is there, from the summaries otherwise.
 - `--list`: print the jobs and exit.
 
-A full run writes `results/<suite>.json` (every record, plus the tool versions, the machine and
-the load average), `results/<suite>.csv` (one row per cell) and `results/<suite>.md` (the
-tables). It also refreshes the marked sections of `benchmarks/COMPARISON.md`. With `--quick`,
-the output goes to `results/quick/`, which git ignores. Adapter stderr goes to
-`results/logs/` (also ignored), or to `results/quick/logs/` with `--quick`.
+A run writes, per suite:
+
+- `results/raw/<suite>.json`: everything the adapters returned, including every timed repeat,
+  the per-detector statistics and the DEM lines. It can be tens of megabytes, so git ignores it.
+- `results/<suite>.json`: the summary, which is kept in git. It holds the run's header (machine,
+  load average, threads, timeout, tool versions, the sdim commit and whether `sdim/` or
+  `shepherd/` had uncommitted changes), the suite's analysis (every verdict, rate and z value),
+  the circuits by key, and one row per cell: status, unit, shots, first call, median, minimum,
+  maximum, resident memory, reason and the cell's small extras. Floats keep 10 significant
+  digits.
+- `results/<suite>.md` (the tables), `results/<suite>.csv` (one row per cell) and the plots.
+  These are made from the summary, never from the raw data, so `--report-only` remakes them
+  exactly from a summary alone. Git keeps the plots and ignores the `.md` and `.csv` files.
+
+A full run also refreshes the marked sections of `benchmarks/COMPARISON.md`, and
+`test_compare.py` checks that those sections are what the summaries give. With `--quick`, the
+output goes to `results/quick/`, which git ignores. Adapter stderr goes to `results/logs/` (also
+ignored), or to `results/quick/logs/` with `--quick`.
 
 ## Files
 
@@ -44,7 +58,7 @@ the output goes to `results/quick/`, which git ignores. Adapter stderr goes to
 | `report.py` | Table, exponent-fit and plot helpers used by the suites. |
 | `adapters/<tool>_adapter.py` | One per tool. Each translates the `Op` list into the tool's format and runs the steps. |
 | `suite_<name>.py` | One per comparison: the jobs it runs, the verdicts it computes from the results (`analyse`) and its tables (`report`). `suite_sdim.py` documents the interface. |
-| `test_compare.py` | Tests that need only sdim: code layouts, the sdim writer checked op by op, the stim text writer, noiseless determinism, and the statistics helpers. Run them with `python -m pytest benchmarks/compare/test_compare.py`. |
+| `test_compare.py` | Tests that need only sdim: code layouts, the sdim writer checked op by op, the stim text writer, noiseless determinism, the statistics helpers, the summaries, and the report sections made from them. Run them with `python -m pytest benchmarks/compare/test_compare.py`. |
 
 ## The circuits
 
@@ -242,5 +256,6 @@ The suite `suite_xtim.py`, with the adapter `adapters/xtim_adapter.py`, compares
 - A section on T gates. It covers what each tool supports and the structure of each extended DEM,
   without timings.
 
-The full run, `nice -n 10 python benchmarks/compare/run.py --suites xtim`, writes
-`results/xtim.{json,csv,md}` and the plots `results/xtim_*.png`.
+The full run, `nice -n 10 python benchmarks/compare/run.py --suites xtim`, writes the summary
+`results/xtim.json`, the raw data `results/raw/xtim.json`, the tables `results/xtim.{md,csv}` and
+the plots `results/xtim_*.png`.

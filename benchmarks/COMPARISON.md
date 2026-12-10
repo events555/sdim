@@ -21,7 +21,8 @@ nice -n 10 python benchmarks/compare/run.py --quick         # smoke run of every
 
 A full run rewrites the sections between the `BEGIN suite` and `END suite` markers below. The
 rest of this file (summary, method, deviations) is written by hand. `--report-only
---update-report` rebuilds the tables from the saved JSON without running anything. See
+--update-report` rebuilds the tables from the summaries in `compare/results/` without running
+anything. See
 [`compare/README.md`](compare/README.md) for the harness, its options and how each tool's
 environment is installed.
 
@@ -81,7 +82,8 @@ Where each tool is ahead, at the sizes run here (all timings provisional):
   - Scaling: sdim's time does not grow with d at any step (fitted exponents -0.04 to 0.04 in d).
     QuickQudits' noisy steps grow as d^0.4 to d^0.85.
   - Its noisy circuits at d >= 65537 do not fit in memory, because it stores a dense table of d^2
-    probabilities per noise channel.
+    probabilities per noise channel. A pre-check estimated over 550 GB, so these cells were not
+    attempted; the tables list them as `memory`.
   - sdim's tableau run grows faster in L (L^4.5 against L^3.9 on the rotated code), so the gap
     narrows at large L.
   - QuickQudits has no detector error model, no detectors and no decoder interface. It also has
@@ -220,7 +222,10 @@ Each suite section says which call of each tool implements each step.
   reason is listed under its table:
   - `not supported`: the tool has no equivalent of the step, or cannot express the circuit.
   - `refused`: the tool raised for one of its documented limits.
-  - `error`, `timeout`, `memory`, `crashed`.
+  - `memory`: the adapter went past the memory limit, or the cell was not attempted because a
+    pre-check estimated more memory than the machine has (QuickQudits' noisy cells at
+    d >= 65537: over 550 GB).
+  - `error`, `timeout`, `crashed`.
   - `blocked`: an earlier step it needs failed.
   - `unavailable`: the tool's environment is missing.
 - **Sweeps.** The suites sweep in L, and in d where a tool accepts d > 2, including d = 65537,
@@ -237,18 +242,36 @@ Each suite section says which call of each tool implements each step.
 | OS / Python | Linux, Python 3.12.3 in every environment |
 | Threads | 1 per tool |
 | Load average | stim suite 4.0 to 5.7, xtim suite 6.8 to 8.0, QuickQudits suite 3.0 to 6.1, sdim suite 2.6 to 4.1 (other jobs on the machine) |
-| Duration of the full runs | stim 57 min, xtim 45 min, QuickQudits 54 min, sdim self-check 6 min; `--quick` for all four 7.5 min (every verdict agrees, no error or timeout) |
+| Duration of the full runs | stim 57 min, xtim 45 min, QuickQudits 54 min, sdim self-check 6 min; `--quick` for all four 7.2 min (every verdict agrees, no error or timeout) |
 
 ### Versions
 
 | Tool | Version | Environment |
 |---|---|---|
-| sdim | 1.4.0, this checkout (the sdim and shepherd code of branch `test` at 85ea26f; the result files record the commit they ran at) | `/root/sdim-venv`: numpy 2.5.5, numba 0.68.1, pymatching 2.4.0 (for shepherd's decoder) |
+| sdim | 1.4.0, this checkout (see "Which sdim code" below) | `/root/sdim-venv`: numpy 2.5.5, numba 0.68.1, pymatching 2.4.0 (for shepherd's decoder) |
 | stim | 1.16.0 from PyPI; the wheel loads `stim._stim_sse2` on this CPU | `/root/venv-stim`: pymatching 2.4.0, numpy 2.5.5 |
 | xtim | 4.4.0 (engine `xtim-engine-19`), built from source at commit `112136dcacde6f0d49e66dfce5e0a5c27a25f0f0` (PyPI has 4.3.0 only), MIT licence | `/root/venv-xtim`: numpy 2.5.5 |
 | QuickQudits | 1.0.1, installed from commit `20094b0bb533ca8a32b0199ca92ac95e31a46415` with the `plot` extra (arXiv 2603.23641), Apache-2.0 licence | `/root/venv-qq`: numpy 2.5.5, numba 0.68.1, llvmlite 0.50.0, matplotlib 3.11.2, sympy 1.14.0 |
 
 `compare/README.md` gives the install commands of each environment.
+
+### Which sdim code
+
+The tables below come from full runs at commits 6c36dc8 (sdim self-check), daa50a0 (stim), 63d124b
+(xtim) and 0b1879c (QuickQudits). The four commits have the same sdim and shepherd code, that of
+branch `test` at 85ea26f; between them only files under `benchmarks/` changed. Each suite's
+header below names its commit, and the summary in `compare/results/` records it as `sdim_commit`.
+A run records the commit itself (the checkout's HEAD), and notes when `sdim/` or `shepherd/src`
+have uncommitted changes.
+
+The branch was then brought up to date with `test` at c1934a4, which changes 16 files of sdim
+and shepherd. On the merged code (commit 316e544) `run.py --quick` ran every step of every suite
+in 7.2 minutes, and every correctness check agreed: sdim self-check 18 of 18; stim 18 of 18
+statistical comparisons, 6 of 6 DEMs, 3 of 3 logical error rates; xtim 12 of 12 statistical
+comparisons, 3 of 3 DEM line sets and 3 of 3 decompositions; QuickQudits 10 of 10 statistical
+comparisons, 16 of 16 determinism checks and 6 of 6 op-by-op translations. No cell had an error
+or timeout. The full runs were not repeated on the merged code; that is left to the re-run on a
+quiet machine.
 
 ## Deviations and limits
 
@@ -274,6 +297,7 @@ Each suite section says which call of each tool implements each step.
   hyperedges itself and calls PyMatching once per shot. stim uses
   `pymatching.Matching.from_detector_error_model` on its decomposed DEM and `decode_batch`. Both
   use PyMatching 2.4.0. The `decode` rows therefore time shepherd's wrapper as well as matching.
+  Making shepherd's matching graph the same as stim's decomposition is out of scope here.
 - **Output formats differ.** stim's and xtim's samplers return bit-packed bytes, and sdim's return
   one byte per value. The stim tables also time stim's unpacked form and compare sdim with the
   faster of the two. The xtim tables add `numpy.unpackbits` in their own column.
@@ -281,11 +305,26 @@ Each suite section says which call of each tool implements each step.
   circuit runs in both. The xtim section compares what each supports and how each builds its
   extended DEM, from their documentation and code.
 
+## Open points
+
+These were seen in the results and not investigated:
+
+- **sdim's lead in DEM sampling.** sdim's DEM sampler is 1.7 to 4.7 times faster than stim's in
+  all 24 circuits. Whether part of this lead is a cache effect of how the cells are timed (the
+  same compiled sampler and batch size on every call) was not checked.
+- **sdim's tableau run grows as L^4.5** on the rotated code at d = 3 (QuickQudits: L^3.9),
+  faster than sdim's other steps on the same circuits (L^2.4 to L^3.5).
+
 ## Results by suite
 
-`benchmarks/compare/run.py` writes the four sections below from the result files in
-[`compare/results/`](compare/results/). Each suite has three files there: `.md`, `.json` (every
-record, the versions, the machine and the load) and `.csv`.
+`benchmarks/compare/run.py` writes the four sections below from the summaries in
+[`compare/results/`](compare/results/), one `<suite>.json` per suite. A summary holds the run's
+header (machine, load average, threads, timeout, tool versions, sdim commit), the suite's analysis
+(every verdict, rate and z value) and one row per cell (status, median, minimum, maximum, first
+call). The plots are there too. A run's raw data (every timed repeat, the per-detector statistics
+and the DEM lines) is not kept: the runner writes it to `compare/results/raw/`, which git ignores.
+`run.py --report-only` remakes these sections, and a `.md` and `.csv` file per suite, from the
+summaries alone.
 
 ## sdim: circuit sampler against DEM sampler
 
