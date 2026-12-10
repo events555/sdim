@@ -190,6 +190,49 @@ when the rows are uniform on the line. The result is marked `approximate`,
 which a file keeps as an `APPROXIMATE` line, and an approximate model
 refuses `sample` and `compile_sampler`. `to_lines` has the details.
 
+## Channels of class keys
+
+A `pauli_probs` key with `*` in place of its exponents (`X*`, `Z*` and `X*Z*`
+on N1, `Z*,Z*` or `X*,I` on N2) names a class: the Paulis whose non-zero
+exponents are exactly the starred coordinates. Its probability p_S is spread
+uniformly over the (d - 1)**|S| Paulis of the class S. This is the form of a
+biased channel at large d, since a class costs one entry whatever d is. Such
+a channel is the same on every Pauli of a class, so its Fourier transform at
+a character depends only on the support U of the character:
+
+```plaintext
+F(U) = sum_S p_S (-1/(d - 1))**|S and U|      (p of S = {} is 1 - sum p_S)
+```
+
+A subgroup mechanism on G_T, the Paulis supported on the coordinates T,
+multiplies F(U) by 1 - pi_T when T meets U. `from_circuit` therefore solves
+`log F(U) = -sum over T meeting U of lambda_T` by a Moebius inversion over
+the subsets (xtim's dem_solve_channel does the same at d = 2 with a
+Walsh-Hadamard transform) and sets pi_T = 1 - exp(-lambda_T). Each T with
+pi_T > 0 becomes an ordinary subgroup mechanism whose generators are the
+responses of the coordinates in T, named by the class key of T:
+
+```plaintext
+ERROR(0.01) D0=1 # N1[X*]@3:q0
+ERROR(0.0002) D1=1 L0=1 | D0=1 D1=1 # N2[X*Z*,X*]@7:q1,q2
+```
+
+These mechanisms are exact and independent, so `sample`, `to_lines`,
+`to_generator_lines` and the decoders take them as they take any other. The
+solve costs at most 256 terms per distinct table (N2) whatever d is, with
+`log1p` and `expm1` so that it keeps its precision at d = 2147483629.
+Rates below `CLASS_SPLIT_TOLERANCE` (2**-44) times the largest |log F(U)|
+are rounding and become 0 (see `_class_split`).
+
+Not every class channel has this split. When some lambda_T is negative,
+`from_circuit` raises a ValueError that names the gate and the subgroup. A
+Z-biased channel with no X*Z* part, `{"X*": 1e-3, "Z*": 1e-2}`, is such a
+case at every d. At d = 2 the split covers fewer channels than stim's split
+into lines {I, P}: PAULI_CHANNEL_1(0.001, 0.002, 0.01) has stim's split and
+no subgroup split, since Y would need a larger rate than X. A `pauli_probs`
+table that lists every Pauli compiles to an exact table mechanism instead,
+at small d.
+
 ## Limitations
 
 - The dimension must be prime, so that Z_d is a field. `from_circuit` with
@@ -217,6 +260,10 @@ refuses `sample` and `compile_sampler`. `to_lines` has the details.
   N1 'f' and 'p', `1 - 1/d**2` for N1 'd', `1 - 1/d**4` for N2), where
   pi = 1. Stronger noise biases away from the identity and has no subgroup
   form, so `from_circuit` rejects it.
+- A channel of class keys compiles only when its split into subgroup
+  mechanisms has no negative rate (see above), and only below full mixing on
+  every subgroup. Otherwise `from_circuit` raises a ValueError that names the
+  gate.
 """
 
 from __future__ import annotations
@@ -975,7 +1022,10 @@ class DetectorErrorModel:
         channel with their probabilities. Gates whose tables have the same
         rows share one `PauliTable`. A `pauli_probs` table costs its listed
         entries. A `prob_dist` costs its d**4 entries and is refused above
-        10**7 of them.
+        10**7 of them. A `pauli_probs` table of class keys (`X*`, `Z*,Z*`)
+        becomes up to 3 (N1) or 15 (N2) ordinary subgroup mechanisms, its
+        exact split (see "Channels of class keys" in the module docstring),
+        at a cost that does not depend on d.
         Negative qudit indices count back from the end of the circuit's
         qudits, as in `Program`.
 
@@ -1017,7 +1067,9 @@ class DetectorErrorModel:
                 unknown noise channel, a `pauli_probs` table is not valid
                 (it is checked again here, since a stored table is kept
                 without a copy), a `prob_dist` is not valid or has more
-                than 10**7 entries, a noise
+                than 10**7 entries, a `pauli_probs` table of class keys has
+                no split into independent subgroup mechanisms (a negative
+                rate, or full mixing on a subgroup), a noise
                 probability is above the fully mixing value, a two-qudit gate
                 acts on one qudit twice, or a detector or observable has a
                 non-zero constant term, is found not to be linear in its
@@ -2377,13 +2429,18 @@ class NoiseLocation:
         qudits (tuple): Qudits the gate acts on (a negative index as the qudit it counts back to).
         channel (str): "d", "f" or "p" for N1, and "d2" for N2. A gate with a
             general Pauli channel (`pauli_probs`, or `prob_dist` on N2) has
-            "table" for N1 and "table2" for N2.
+            "table" for N1 and "table2" for N2. A gate with class keys has one
+            entry per subgroup of its split, and its channel is the class key
+            of the subgroup's coordinates, such as "X*Z*" or "Z*,Z*".
         probability (float): The gate's `prob` parameter. For a table gate,
-            the total of its table.
+            the total of its table, and for a subgroup of a gate with class
+            keys, its pi_T.
         subgroup_probability (float): Probability of the equivalent subgroup
-            mechanism. For a table gate, the total of its table again.
+            mechanism. For a table gate, the total of its table again, and for
+            a subgroup of a gate with class keys, its pi_T again.
         responses (list[dict[int, int]]): Sparse response of each unit fault. The
-            order is X then Z on each qudit, with only X for "f" and only Z for "p".
+            order is X then Z on each qudit, with only X for "f" and only Z for "p",
+            and only the coordinates of the subgroup for a gate with class keys.
             Each dict lists its targets in increasing order.
         source (str): Name of the gate as written in DEM files.
         table (PauliTable, optional): The table of a table gate, whose
@@ -2410,7 +2467,8 @@ class CompiledResponses:
         num_observables (int): Number of logical observables.
         detector_labels (list[str]): Label of each detector.
         observable_labels (list[str]): Label of each logical observable.
-        locations (list[NoiseLocation]): One entry per N1/N2 gate, in circuit order.
+        locations (list[NoiseLocation]): One entry per N1/N2 gate, in circuit order,
+            except that a gate with class keys has one entry per subgroup of its split.
     """
     num_detectors: int
     num_observables: int
@@ -3764,7 +3822,8 @@ class _Compiled:
         The mechanisms of `DetectorErrorModel.from_circuit`.
 
         Every noise gate with prob > 0 and a visible unit fault gives one mechanism whose
-        generators are its non-empty responses. A table gate gives a table mechanism instead:
+        generators are its non-empty responses. A subgroup of the split of a gate with class
+        keys is a row of its own here, and gives one mechanism in the same way. A table gate gives a table mechanism instead:
         its generators are all its responses, in the order of the table's coordinates, the
         empty ones included, and its probability is the total of its table. It is left out
         when every row of its table is zero on the responses that are not empty, since no
