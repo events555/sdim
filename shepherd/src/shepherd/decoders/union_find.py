@@ -458,6 +458,364 @@ def _fill_cluster(a, root, n, mnext, sval, row_of, ghead, gnext, edge_ptr, edge_
 
 
 @_kernel
+def _grown(a, capacity):
+    """A copy of the 1-D array `a` with room for `capacity` entries. The new entries are not set."""
+    b = np.empty(capacity, dtype=a.dtype)
+    b[:a.size] = a
+    return b
+
+
+@_kernel
+def _sparse_cluster(root, m, n, q, cap, solve, mnext, sval, row_of, ghead, gnext, edge_ptr,
+                    edge_det, edge_coef, col_edge, x, info):
+    """
+    Sparse Gaussian elimination mod q of [H_c | s_c] for the cluster with root `root`, with the
+    columns taken in the order of the cluster's grown-edge list. It is the sparse counterpart of
+    `_fill_cluster`, `_eliminate` and `_min_weight_from_rref` together and returns what they
+    return: the reduced row echelon form of a matrix does not depend on how it is computed, so
+    the pivot columns, the reduced form R and the solution chosen from it are those of the dense
+    path, ties included.
+
+    The method is left-looking. It keeps the m x m matrix E of the row operations done so far,
+    starting from the identity, as a sparse matrix, and never forms E H_c. For column j it
+    computes v = E h_j from the columns of E at the detectors of edge j. If v is zero on every
+    row that holds no pivot yet, column j is a free column and v is its column of R. Otherwise
+    column j is a pivot column: among the rows without a pivot where v is non-zero, the one with
+    the fewest entries in E becomes its pivot row i, and E is updated by row i /= v[i] and
+    row l -= v[l] * row i for every other l in the support of v. The right-hand side
+    z = E s_c gets the same row operations. The rows of E without a pivot span the left kernel
+    of the columns seen so far, so H_c x == s_c has a solution exactly when z is zero on all of
+    them.
+
+    E is held as one node per non-zero entry. A node is in a singly linked list of its column
+    and a doubly linked list of its row, and deleted nodes are used again. The columns of R are
+    appended to two flat arrays and never change afterwards: a later row operation uses a pivot
+    row on which every earlier v is zero.
+
+    Args:
+        root: Root detector of the cluster.
+        m: Number of detectors of the cluster.
+        n: Number of grown edges of the cluster, at least 1.
+        q: The prime modulus, below 2**31.
+        cap: Every solution is tried when q**(n - rank) <= cap, as in `min_weight_solution`.
+        solve: False to test only whether H_c x == s_c has a solution. The elimination then
+            stops at the first column after which it has one, and R is not stored. True to
+            also write the chosen solution into x[:n].
+        mnext, sval, ghead, gnext, edge_ptr, edge_det, edge_coef: As in `_decode_batch`.
+        row_of: Scratch by detector. Receives the row of each detector of the cluster.
+        col_edge: Output. col_edge[j] is the edge of column j, for the columns that were read
+            (all of them when solve is True).
+        x: Output when solve is True and the system has a solution, length at least n.
+        info: int64 array of length 2. info[0] and info[1] are raised to the largest number of
+            nodes of E alive at one time and to the number of stored entries of R.
+
+    Returns:
+        True when H_c x == s_c has a solution.
+
+    Memory is O(m + n) plus 28 bytes per node of E and, when solve is True, 8 bytes per non-zero
+    of R. Time is the sum over the columns of the entries of E read to form v, plus, for each
+    pivot, (entries of the pivot row) * (entries of v) for the update, plus the passes of the
+    solution choice over the non-zeros of R. See the module docstring, "Cost".
+    """
+    z = np.empty(m, dtype=np.int64)            # E s_c
+    prow = np.full(m, -1, dtype=np.int64)      # row -> its pivot column, or -1
+    rcount = np.ones(m, dtype=np.int64)        # entries of each row of E
+    acc = np.empty(m, dtype=np.int64)          # v, valid where in_v[l] == j + 1
+    in_v = np.zeros(m, dtype=np.int64)
+    vrows = np.empty(m, dtype=np.int64)
+    seen = np.zeros(m, dtype=np.int64)
+    chead = np.empty(m, dtype=np.int32)
+    rhead = np.empty(m, dtype=np.int32)
+    capacity = max(64, 4 * m)
+    n_row = np.empty(capacity, dtype=np.int32)
+    n_col = np.empty(capacity, dtype=np.int32)
+    n_val = np.empty(capacity, dtype=np.int64)
+    c_next = np.empty(capacity, dtype=np.int32)
+    r_next = np.empty(capacity, dtype=np.int32)
+    r_prev = np.empty(capacity, dtype=np.int32)
+
+    bad = 0                                    # rows without a pivot where z is non-zero
+    i = 0
+    t = root
+    while t >= 0:
+        row_of[t] = i
+        z[i] = sval[t]
+        if z[i] != 0:
+            bad += 1
+        n_row[i] = i
+        n_col[i] = i
+        n_val[i] = 1
+        c_next[i] = -1
+        r_next[i] = -1
+        r_prev[i] = -1
+        chead[i] = i
+        rhead[i] = i
+        i += 1
+        t = mnext[t]
+    used = m
+    free_head = -1
+    live = m
+    peak = m
+
+    r_capacity = max(64, 4 * n) if solve else 1
+    r_col = np.empty(r_capacity, dtype=np.int32)   # row of the entry, then its pivot column
+    r_val = np.empty(r_capacity, dtype=np.int32)
+    free = np.empty(n if solve else 1, dtype=np.int64)
+    rptr = np.zeros(n + 1 if solve else 1, dtype=np.int64)
+    nf = 0
+    rn = 0
+    stamp = 0
+
+    j = 0
+    e = ghead[root]
+    while e >= 0:
+        if not solve and bad == 0:
+            break
+        col_edge[j] = e
+        mark = j + 1
+        nv = 0
+        for k in range(edge_ptr[e], edge_ptr[e + 1]):
+            c = edge_coef[k]
+            node = chead[row_of[edge_det[k]]]
+            while node >= 0:
+                l = n_row[node]
+                if in_v[l] != mark:
+                    in_v[l] = mark
+                    acc[l] = 0
+                    vrows[nv] = l
+                    nv += 1
+                acc[l] = (acc[l] + c * n_val[node]) % q
+                node = c_next[node]
+        piv = -1
+        for a in range(nv):
+            l = vrows[a]
+            if acc[l] != 0 and prow[l] < 0 and (piv < 0 or rcount[l] < rcount[piv]):
+                piv = l
+        if piv < 0:
+            if solve:
+                free[nf] = j
+                for a in range(nv):
+                    l = vrows[a]
+                    if acc[l] != 0:
+                        if rn == r_capacity:
+                            r_capacity *= 2
+                            r_col = _grown(r_col, r_capacity)
+                            r_val = _grown(r_val, r_capacity)
+                        r_col[rn] = l
+                        r_val[rn] = acc[l]
+                        rn += 1
+                nf += 1
+                rptr[nf] = rn
+        else:
+            inv = _inverse_mod(acc[piv], q)
+            nw = 0
+            for a in range(nv):
+                l = vrows[a]
+                if acc[l] != 0 and l != piv:
+                    vrows[nw] = l
+                    nw += 1
+            if z[piv] != 0:
+                bad -= 1
+            zp = z[piv] * inv % q
+            z[piv] = zp
+            if zp != 0:
+                for a in range(nw):
+                    l = vrows[a]
+                    old = z[l]
+                    new = (old - acc[l] * zp) % q
+                    z[l] = new
+                    if prow[l] < 0:
+                        bad += int(new != 0) - int(old != 0)
+            node = rhead[piv]
+            while node >= 0:
+                t = n_col[node]
+                g = n_val[node] * inv % q
+                n_val[node] = g
+                stamp += 1
+                prev = -1
+                cn = chead[t]
+                while cn >= 0:
+                    nxt = c_next[cn]
+                    l = n_row[cn]
+                    if l != piv and in_v[l] == mark and acc[l] != 0:
+                        seen[l] = stamp
+                        val = (n_val[cn] - acc[l] * g) % q
+                        if val == 0:
+                            if prev < 0:
+                                chead[t] = nxt
+                            else:
+                                c_next[prev] = nxt
+                            rp = r_prev[cn]
+                            rx = r_next[cn]
+                            if rp < 0:
+                                rhead[l] = rx
+                            else:
+                                r_next[rp] = rx
+                            if rx >= 0:
+                                r_prev[rx] = rp
+                            rcount[l] -= 1
+                            c_next[cn] = free_head
+                            free_head = cn
+                            live -= 1
+                            cn = nxt
+                            continue
+                        n_val[cn] = val
+                    prev = cn
+                    cn = nxt
+                for a in range(nw):
+                    l = vrows[a]
+                    if seen[l] != stamp:
+                        if free_head >= 0:
+                            nn = free_head
+                            free_head = c_next[nn]
+                        else:
+                            if used == capacity:
+                                capacity *= 2
+                                n_row = _grown(n_row, capacity)
+                                n_col = _grown(n_col, capacity)
+                                n_val = _grown(n_val, capacity)
+                                c_next = _grown(c_next, capacity)
+                                r_next = _grown(r_next, capacity)
+                                r_prev = _grown(r_prev, capacity)
+                            nn = used
+                            used += 1
+                        n_row[nn] = l
+                        n_col[nn] = t
+                        n_val[nn] = (-(acc[l] * g)) % q
+                        c_next[nn] = chead[t]
+                        chead[t] = nn
+                        r_prev[nn] = -1
+                        rx = rhead[l]
+                        r_next[nn] = rx
+                        if rx >= 0:
+                            r_prev[rx] = nn
+                        rhead[l] = nn
+                        rcount[l] += 1
+                        live += 1
+                node = r_next[node]
+            if live > peak:
+                peak = live
+            prow[piv] = j
+        j += 1
+        e = gnext[e]
+
+    if peak > info[0]:
+        info[0] = peak
+    if rn > info[1]:
+        info[1] = rn
+    if bad != 0:
+        return False
+    if not solve:
+        return True
+
+    # The solution with the free columns at zero, then `min_weight_solution` over the kernel
+    # rows read from the columns of R, step for step as in `_min_weight_from_rref`.
+    for a in range(rn):
+        r_col[a] = prow[r_col[a]]
+    weight = 0
+    for jj in range(n):
+        x[jj] = 0
+    for l in range(m):
+        if prow[l] >= 0:
+            x[prow[l]] = z[l]
+            if z[l] != 0:
+                weight += 1
+    if nf == 0:
+        return True
+
+    exact = True
+    total = 1
+    for _ in range(nf):
+        total *= q
+        if total > cap:
+            exact = False
+            break
+
+    if exact:
+        best = np.empty(n, dtype=np.int64)
+        digits = np.zeros(nf, dtype=np.int64)
+        best_weight = weight
+        for jj in range(n):
+            best[jj] = x[jj]
+        while True:
+            k = nf - 1
+            while k >= 0:
+                f = free[k]
+                old = x[f]
+                new = old + 1
+                if new == q:
+                    new = 0
+                x[f] = new
+                weight += int(new != 0) - int(old != 0)
+                for a in range(rptr[k], rptr[k + 1]):
+                    pc = r_col[a]
+                    old = x[pc]
+                    new = (old - np.int64(r_val[a])) % q
+                    x[pc] = new
+                    weight += int(new != 0) - int(old != 0)
+                digits[k] += 1
+                if digits[k] < q:
+                    break
+                digits[k] = 0
+                k -= 1
+            if k < 0:
+                break
+            if weight < best_weight:
+                best_weight = weight
+                for jj in range(n):
+                    best[jj] = x[jj]
+        for jj in range(n):
+            x[jj] = best[jj]
+        return True
+
+    steps = np.empty(m + 1, dtype=np.int64)
+    improved = True
+    while improved:
+        improved = False
+        for k in range(nf):
+            f = free[k]
+            lo = rptr[k]
+            hi = rptr[k + 1]
+            last = 0
+            while True:
+                nc = 0
+                if x[f] != 0:
+                    steps[nc] = q - x[f]
+                    nc += 1
+                for a in range(lo, hi):
+                    xp = x[r_col[a]]
+                    if xp != 0:
+                        steps[nc] = xp * _inverse_mod(np.int64(r_val[a]), q) % q
+                        nc += 1
+                steps[:nc].sort()
+                accepted = False
+                for ci in range(nc):
+                    mult = steps[ci]
+                    if mult <= last or (ci > 0 and mult == steps[ci - 1]):
+                        continue
+                    old = x[f]
+                    new = (old + mult) % q
+                    wy = weight + int(new != 0) - int(old != 0)
+                    for a in range(lo, hi):
+                        old = x[r_col[a]]
+                        new = (old - mult * np.int64(r_val[a])) % q
+                        wy += int(new != 0) - int(old != 0)
+                    if wy < weight:
+                        x[f] = (x[f] + mult) % q
+                        for a in range(lo, hi):
+                            pc = r_col[a]
+                            x[pc] = (x[pc] - mult * np.int64(r_val[a])) % q
+                        weight = wy
+                        improved = True
+                        accepted = True
+                        last = mult
+                        break
+                if not accepted:
+                    break
+    return True
+
+
+@_kernel
 def _dense_to_sparse(det, q):
     """
     The non-zero entries mod q of a (shots, num_detectors) int64 array, in CSR form.
@@ -492,7 +850,7 @@ def _dense_to_sparse(det, q):
 
 @_kernel
 def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, edge_ptr, edge_det,
-                  edge_coef, edge_obs, cap, max_cells, out):
+                  edge_coef, edge_obs, cap, max_cells, out, sparse_rows, info):
     """
     Union-find decoding of a batch, with the predictions of `decode_correction` (see the module
     docstring, "Two implementations").
@@ -683,7 +1041,11 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
                 n = gcount[root]
                 need = size[root] * (n + 1)
                 if need > max_cells:
-                    return shot, size[root], n
+                    sparse_rows[shot] = True
+                    valid[root] = _sparse_cluster(root, size[root], n, q, cap, False, mnext,
+                                                  sval, row_of, ghead, gnext, edge_ptr, edge_det,
+                                                  edge_coef, col_edge, x, info)
+                    continue
                 if need > buf.size:
                     buf = np.empty(min(max(need, 2 * buf.size), max_cells), dtype=np.int32)
                 m = _fill_cluster(buf, root, n, mnext, sval, row_of, ghead, gnext, edge_ptr,
@@ -697,21 +1059,23 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
             n = gcount[root]
             need = size[root] * (n + 1)
             if need > max_cells:
-                return shot, size[root], n
-            if need > buf.size:
-                buf = np.empty(min(max(need, 2 * buf.size), max_cells), dtype=np.int32)
-            m = _fill_cluster(buf, root, n, mnext, sval, row_of, ghead, gnext, edge_ptr,
-                              edge_det, edge_coef, col_edge)
-            rank = _eliminate(buf, m, n, q, pivots, True)
-            _min_weight_from_rref(buf, n, rank, q, pivots, cap, x, best, free, digits, steps,
-                                  inverse)
+                sparse_rows[shot] = True
+                _sparse_cluster(root, size[root], n, q, cap, True, mnext, sval, row_of, ghead,
+                                gnext, edge_ptr, edge_det, edge_coef, col_edge, x, info)
+            else:
+                if need > buf.size:
+                    buf = np.empty(min(max(need, 2 * buf.size), max_cells), dtype=np.int32)
+                m = _fill_cluster(buf, root, n, mnext, sval, row_of, ghead, gnext, edge_ptr,
+                                  edge_det, edge_coef, col_edge)
+                rank = _eliminate(buf, m, n, q, pivots, True)
+                _min_weight_from_rref(buf, n, rank, q, pivots, cap, x, best, free, digits, steps,
+                                      inverse)
             for j in range(n):
                 xj = x[j]
                 if xj != 0:
                     e = col_edge[j]
                     for o in range(no):
                         out[shot, o] = (out[shot, o] + xj * edge_obs[e, o]) % q
-    return -1, 0, 0
 
 
 class CompiledUnionFind(CompiledDecoder):
@@ -850,19 +1214,16 @@ class CompiledUnionFind(CompiledDecoder):
 
     def _decode_sparse(self, shot_ptr: np.ndarray, defect_det: np.ndarray,
                        defect_val: np.ndarray) -> np.ndarray:
-        out = np.zeros((shot_ptr.size - 1, self.num_observables), dtype=np.int64)
-        shot, m, n = _decode_batch(
+        shots = shot_ptr.size - 1
+        out = np.zeros((shots, self.num_observables), dtype=np.int64)
+        sparse_rows = np.zeros(shots, dtype=np.bool_)
+        info = np.zeros(2, dtype=np.int64)
+        _decode_batch(
             shot_ptr, defect_det, defect_val, self.num_detectors, self.dimension, self._det_ptr,
             self._det_edge, self._edge_ptr, self._edge_det, self._edge_coef, self._edge_obs,
-            ENUM_CAP, self.max_cluster_cells, out)
-        if shot >= 0:
-            raise ValueError(
-                f"shot {shot}: a cluster of {m} detectors and {n} grown edges needs "
-                f"{m * (n + 1)} cells for its dense elimination, more than max_cluster_cells = "
-                f"{self.max_cluster_cells}. Raise the max_cluster_cells setting of the union_find "
-                f"decoder (a cell takes 4 bytes) or decode at a lower error rate. A sparse "
-                f"elimination for such clusters is planned (task 3.5 of the sdim improvement "
-                f"plan) and will replace this error.")
+            ENUM_CAP, self.max_cluster_cells, out, sparse_rows, info)
+        self.last_sparse_rows = sparse_rows
+        self.last_sparse_fill = (int(info[0]), int(info[1]))
         return out
 
     def decode_shots_reference(self, detections: np.ndarray) -> np.ndarray:
