@@ -479,3 +479,95 @@ def test_seeded_samples_follow_the_circuit_law(d):
     np.random.seed(8)
     _, (det, obs) = Program(circuit).simulate(shots=200_001, raw_detector_output=True)
     assert law.chi_square_test(np.asarray(det).T, np.asarray(obs).T, exact).passed
+
+
+# At d = 2 a class key names one Pauli: X* = X, Z* = Z, X*Z* = Y (up to phase). stim's
+# PAULI_CHANNEL_2 arguments list IX, IY, ..., ZZ, first letter on the first target.
+_STIM_LETTERS = {"I": (0, 0), "X": (1, 0), "Z": (0, 1), "Y": (1, 1)}
+_STIM_N2_ORDER = ["IX", "IY", "IZ", "XI", "XX", "XY", "XZ", "YI", "YX", "YY", "YZ", "ZI", "ZX", "ZY", "ZZ"]
+
+
+def _stim_readout(gate, table):
+    """
+    The stim circuit of _bell_readout at d = 2 with the channel as PAULI_CHANNEL_1 or 2.
+
+    Qubit q is in a Bell pair with q + 1. After the noise, an X on q flips the record of q + 1 and a
+    Z flips the record of q, so the detectors read (x, z) of each noisy qubit, the order of
+    _bell_readout.
+    """
+    stim = pytest.importorskip("stim")
+    stored = canonical_pauli_probs(table, 2, 1 if gate == "N1" else 2)
+    if gate == "N1":
+        args = [stored.get((STAR, 0), 0.0), stored.get((STAR, STAR), 0.0), stored.get((0, STAR), 0.0)]
+        noise = f"PAULI_CHANNEL_1({', '.join(map(repr, args))}) 0"
+        return stim.Circuit("R 0 1\nH 0\nCX 0 1\n" + noise + "\nCX 0 1\nH 0\nM 0 1\n"
+                            "DETECTOR rec[-1]\nDETECTOR rec[-2]\n")
+    args = []
+    for name in _STIM_N2_ORDER:
+        pauli = _STIM_LETTERS[name[0]] + _STIM_LETTERS[name[1]]
+        args.append(stored.get(tuple(STAR if v else 0 for v in pauli), 0.0))
+    noise = f"PAULI_CHANNEL_2({', '.join(map(repr, args))}) 0 2"
+    return stim.Circuit("R 0 1 2 3\nH 0 2\nCX 0 1 2 3\n" + noise + "\nCX 0 1 2 3\nH 0 2\nM 0 1 2 3\n"
+                        "DETECTOR rec[-3]\nDETECTOR rec[-4]\nDETECTOR rec[-1]\nDETECTOR rec[-2]\n")
+
+
+def _line_probabilities(dem):
+    """{detectors hit: probability of the flip} of a d = 2 model in lines: a line {I, P} flips with pi / 2."""
+    out = {}
+    for m in dem.to_lines().mechanisms:
+        (generator,) = m.generators
+        out[tuple(sorted(generator))] = m.probability / 2
+    return out
+
+
+def test_d2_pauli_channel_1_is_stims_model():
+    """stim splits PAULI_CHANNEL_1 exactly into independent X, Y and Z flips; the class split agrees."""
+    rng = np.random.default_rng(2)
+    for _ in range(10):
+        table = _channel_from_rates(_random_rates(rng, 2, zeros=0.2, scale=0.05), 2, 2)
+        ours = _line_probabilities(DetectorErrorModel.from_circuit(_bell_readout(2, "N1", table)))
+        stim_dem = _stim_readout("N1", table).detector_error_model()
+        theirs = {tuple(sorted(t.val for t in e.targets_copy())): e.args_copy()[0]
+                  for e in stim_dem.flattened() if e.type == "error"}
+        # Where the exact rate is 0, stim can leave a rounding remainder of order 1e-15.
+        for key in ours.keys() | theirs.keys():
+            assert ours.get(key, 0.0) == pytest.approx(theirs.get(key, 0.0), rel=1e-12, abs=1e-14), key
+
+
+def test_d2_pauli_channel_2_matches_stim():
+    """
+    stim's DEM takes PAULI_CHANNEL_2 only with approximate_disjoint_errors, which keeps it to first
+    order: it differs from the exact split by terms of order p**2. The class split is exact (the
+    oracle), stim's sampler draws the exact channel, and stim's DEM agrees to first order.
+    """
+    rng = np.random.default_rng(3)
+    for trial in range(3):
+        table = _channel_from_rates(_random_rates(rng, 4, zeros=0.2, scale=0.02), 2, 4)
+        circuit = _bell_readout(2, "N2", table)
+        dem = DetectorErrorModel.from_circuit(circuit)
+        exact = np.asarray(law.circuit_law(circuit))
+        assert np.abs(np.asarray(law.dem_law(dem)) - exact).max() < 1e-14
+        stim_circuit = _stim_readout("N2", table)
+        theirs = {tuple(sorted(t.val for t in e.targets_copy())): e.args_copy()[0]
+                  for e in stim_circuit.detector_error_model(approximate_disjoint_errors=True).flattened()
+                  if e.type == "error"}
+        ours = _line_probabilities(dem)
+        total = math.fsum(table.values())
+        for key in ours.keys() | theirs.keys():
+            assert abs(ours.get(key, 0.0) - theirs.get(key, 0.0)) <= 2 * total ** 2, key
+        detectors = stim_circuit.compile_detector_sampler(seed=40 + trial).sample(200_000).astype(np.int64)
+        assert law.chi_square_test(detectors, None, exact).passed
+
+
+def test_d2_channels_outside_the_subgroup_split_are_refused():
+    """
+    PAULI_CHANNEL_1(0.001, 0.002, 0.01) has stim's exact split into X, Y and Z flips, but no split
+    into the subgroup mechanisms {I, X}, {I, Z} and {I, X, Y, Z}: Y would need more than X.
+    """
+    circuit = _bell_readout(2, "N1", {"X*": 0.001, "X*Z*": 0.002, "Z*": 0.01})
+    with pytest.raises(ValueError, match=r"N1@2:q0 pauli_probs: .* subgroup on X\* would get the negative rate"):
+        DetectorErrorModel.from_circuit(circuit)
+    # The same channel as a listed table compiles to an exact table mechanism.
+    listed = _bell_readout(2, "N1", {"X": 0.001, "XZ": 0.002, "Z": 0.01})
+    dem = DetectorErrorModel.from_circuit(listed)
+    assert np.abs(np.asarray(law.dem_law(dem)) - np.asarray(law.circuit_law(circuit))).max() < 1e-15
