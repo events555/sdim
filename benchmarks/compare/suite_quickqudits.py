@@ -332,12 +332,15 @@ Modelling differences, all forced by what QuickQudits 1.0.1 supports:
   `measure_sample` is its sampler alone. It has no detector error model, so the DEM steps are sdim only.
 - Each QuickQudits sampling call runs the circuit on a fresh tableau and measures it for its reference
   (as each sdim call runs a reference shot), and returns int64 (shots, qudits) arrays; shots per call
-  are capped so that a call stays within about 40% of the memory limit.
+  are capped so that a call stays within about 40% of the memory limit. For both tools the per-shot
+  times therefore hold that reference run spread over the batch (at least `min_batch` = 4096 shots
+  and 1 s per call), which is a large part of the per-shot time at the largest L.
 - The QuickQudits circuit is built with its public API, creating each distinct noise model once with
   `add_noise_channel` and appending the same NoiseChannel gate elsewhere with `QuantumCircuit.append`;
   `add_noise_channel` at every location would rebuild and hash a d^2 table each time. The build step
   checks the translation op by op (gate, qudits, dagger flag, stored noise table) and checks the gate
-  conventions on a small circuit at the job's d.
+  conventions on a small circuit at the job's d on QuickQudits' Python engine (the one its Pauli frame
+  sampler uses); `tableau_run` checks them on its Numba engine after its timing.
 - QuickQudits' `tableau_run` is `Tableau(n, d)`, `apply_circuit` (its Numba engine) and
   `measure_all`; sdim's is `Program(circuit).simulate(shots=1)` (its compiled tableau runner). Both
   include building the tableau.
