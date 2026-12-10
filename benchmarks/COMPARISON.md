@@ -293,7 +293,7 @@ Every other comparison relies on sdim's two samplers agreeing, so this suite che
 each other on the same statistics, at d = 2 to 2147483629.
 
 <!-- BEGIN suite:sdim -->
-Run 2026-12-10T22:57:18 to 2026-12-10T23:02:57: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 2.6/2.8/3.5 at the start and 4.1/3.5/3.6 at the end; 1 thread(s) per tool; timeout 300.0 s per cell.
+Run 2026-12-10T22:57:18 to 2026-12-10T23:02:57: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 2.6/2.8/3.5 at the start and 4.1/3.5/3.6 at the end; 1 thread(s) per tool; timeout 300.0 s per cell. sdim from commit 6c36dc89e59b (taken from the adapter's version line after the run; the sdim and shepherd code of 85ea26f).
 - sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (checkout), sdim_commit 6c36dc8
 
 Two-proportion z-tests of the circuit sampler (frame) against the DEM sampler: every detector's and observable's non-zero rate, every pair's joint non-zero rate and, for d <= 16, every non-zero value of every detector. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over all `tests`; `mean z^2` is near 1 when the samplers agree. `resolution` is the standard error of the difference of a rate at the median rate, so differences of a few times it are detected.
@@ -359,7 +359,7 @@ Two-proportion z-tests of the circuit sampler (frame) against the DEM sampler: e
 ## stim at d = 2: sdim against stim
 
 <!-- BEGIN suite:stim -->
-Run 2026-12-10T21:47:17 to 2026-12-10T22:44:20: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 5.7/4.9/5.1 at the start and 4.0/4.3/4.5 at the end; 1 thread(s) per tool; timeout 300.0 s per cell.
+Run 2026-12-10T21:47:17 to 2026-12-10T22:44:20: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 5.7/4.9/5.1 at the start and 4.0/4.3/4.5 at the end; 1 thread(s) per tool; timeout 300.0 s per cell. sdim from commit daa50a02ee1b (taken from the adapter's version line after the run; the sdim and shepherd code of 85ea26f).
 - sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (checkout), sdim_commit daa50a0
 - stim: numpy 2.5.5, pymatching 2.4.0, stim 1.16.0, stim_module stim._stim_sse2
 
@@ -813,7 +813,7 @@ stim simulates qubits only. At d > 2 its adapter reports the circuit itself (`bu
 ## xtim at d = 2: per-Pauli and biased channels, DEM lines, speed
 
 <!-- BEGIN suite:xtim -->
-Run 2026-12-10T20:30:17 to 2026-12-10T21:15:37: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 7.6/8.0/7.2 at the start and 6.8/7.5/7.6 at the end; 1 thread(s) per tool; timeout 300.0 s per cell.
+Run 2026-12-10T20:30:17 to 2026-12-10T21:15:37: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 7.6/8.0/7.2 at the start and 6.8/7.5/7.6 at the end; 1 thread(s) per tool; timeout 300.0 s per cell. sdim from commit 63d124bb771b (taken from the adapter's version line after the run; the sdim and shepherd code of 85ea26f).
 - sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (checkout), sdim_commit 63d124b
 - xtim: engine xtim-engine-19, numpy 2.5.5, xtim 4.4.0
 
@@ -1404,7 +1404,7 @@ axes of (|kappa_g| + |img_g|)), with nothing that depends on d (`MAGIC.md` secti
 ## sdim against QuickQudits at prime d
 
 <!-- BEGIN suite:quickqudits -->
-Run 2026-12-10T22:00:13 to 2026-12-10T22:53:46: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 4.6/6.1/5.9 at the start and 3.3/3.0/3.7 at the end; 1 thread(s) per tool; timeout 600.0 s per cell.
+Run 2026-12-10T22:00:13 to 2026-12-10T22:53:46: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 4.6/6.1/5.9 at the start and 3.3/3.0/3.7 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. sdim from commit 0b1879cace02 (taken from the adapter's version line after the run; the sdim and shepherd code of 85ea26f).
 - quickqudits: llvmlite 0.50.0, matplotlib 3.11.2, numba 0.68.1, numpy 2.5.5, quickqudits 1.0.1
 - sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (checkout), sdim_commit 0b1879c
 
