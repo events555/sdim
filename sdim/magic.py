@@ -96,7 +96,7 @@ import numpy as np
 from ._jit import _kernel
 from .circuit import Circuit
 from .dem import (_M, _M_X, _MUL, _N1, _N2, _RESET, _TWO_QUDIT_FRAME_GATES, _detector_coefficients, _frame_qudits,
-                  _gc_paused, _is_prime, _line_groups, _plain_int, _pow_mod, _scale_lines, _segments)
+                  _gc_paused, _is_prime, _line_groups, _mod_inverse, _plain_int, _scale_lines, _segments)
 from .program import Program
 
 __all__ = ["MagicAnalysis", "MagicCircuitError", "analyze"]
@@ -427,7 +427,7 @@ class _Sweep:
         # (instruction index, number of ops before it) of every noise gate, in circuit order.
         self.noise = noise
 
-    def run(self, probe_op, probe_qudit, probe_kind):
+    def run(self, probe_op, probe_qudit, probe_kind, probe_dedupe=None):
         """
         Sweeps backward and reads the probes.
 
@@ -436,25 +436,32 @@ class _Sweep:
         fault for kind 1. For a target with component (x, z) on that qudit the response is z for
         kind 0 and -x for kind 1.
 
+        With `probe_dedupe` (one flag per probe) a flagged probe is stored only if its response
+        is not a scalar multiple of the response of a flagged probe read before it. Probes are
+        read from the end of the circuit to its start, in the given order within one op.
+
         Returns:
-            tuple: (ptr, tgt, val, phase). Probe k has the entries ptr[k]:ptr[k + 1] of tgt
+            tuple: (ptr, tgt, val, phase, rep). Probe k has the entries ptr[k]:ptr[k + 1] of tgt
                 (targets in increasing order, axes after the detectors and observables) and val
                 (values in [1, d)). phase[t] is the Weyl phase of target t at the start of the
-                circuit.
+                circuit. rep is as `_magic_kernel` returns it.
         """
+        if probe_dedupe is None:
+            probe_dedupe = np.zeros(len(probe_op), dtype=np.int64)
         probe_op = np.ascontiguousarray(probe_op, dtype=np.int64)
         visit = np.argsort(-probe_op, kind="stable")
         n_targets = self.num_detectors + self.num_observables + self.num_axes
         return _magic_kernel(self.gid, self.qa, self.qb, self.mul_a, self.mul_inv, self.rec_of_op, self.rptr,
                              self.rtgt, self.rcoef, visit, probe_op,
                              np.ascontiguousarray(probe_qudit, dtype=np.int64),
-                             np.ascontiguousarray(probe_kind, dtype=np.int64), self.dimension, self.num_qudits,
+                             np.ascontiguousarray(probe_kind, dtype=np.int64),
+                             np.ascontiguousarray(probe_dedupe, dtype=np.int64), self.dimension, self.num_qudits,
                              n_targets)
 
 
 @_kernel(nogil=True)
 def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit,
-                  probe_kind, d, n_qudits, n_targets):
+                  probe_kind, probe_dedupe, d, n_qudits, n_targets):
     """
     One backward sweep over a Clifford+T circuit: the responses of the probes and the phases.
 
@@ -487,10 +494,19 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     The sweep runs over the whole circuit. A probe (op p, qudit, kind) reads its map just before
     the sweep goes back over op p. `visit` lists the probes by decreasing op.
 
+    A probe with probe_dedupe set is stored only if its response is not a scalar multiple of the
+    response of an earlier such probe (earlier in `visit`). The test is exact: a hash of the
+    response scaled to a leading 1 finds the candidates, and each candidate is compared entry by
+    entry by cross multiplication. On a memory circuit almost all gauge columns are multiples of
+    a few, and this keeps the output at the size of the distinct ones.
+
     Returns:
-        tuple: (ptr, tgt, val, phase), probe k's response being the entries ptr[k]:ptr[k + 1] of
-            tgt (targets, in increasing order) and val (non-zero values mod d), and phase[t] the
-            phase of target t at the start of the circuit.
+        tuple: (ptr, tgt, val, phase, rep). Probe k's response is the entries ptr[k]:ptr[k + 1]
+            of tgt (targets, in increasing order) and val (non-zero values mod d). phase[t] is
+            the phase of target t at the start of the circuit. rep[k] is -1 for a probe without
+            probe_dedupe or with an empty response, k for a stored one, and otherwise the probe
+            whose response this one is a multiple of; the response of such a probe is not stored
+            and its range in ptr is empty.
     """
     n_ops = gid.shape[0]
     n_probes = visit.shape[0]
@@ -504,6 +520,16 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     used = 0
     res_start = np.zeros(n_probes, dtype=np.int64)
     res_len = np.zeros(n_probes, dtype=np.int64)
+    rep = np.full(n_probes, -1, dtype=np.int64)
+    # Open addressing hash table of the stored deduplicated probes: key (or -1) and probe.
+    table_size = 1024
+    table_key = np.full(table_size, -1, dtype=np.int64)
+    table_probe = np.zeros(table_size, dtype=np.int64)
+    table_count = 0
+    hash_p1 = 2147483647
+    hash_p2 = 2147483629
+    hash_b1 = 1000003
+    hash_b2 = 998244353
     out_t = np.empty(1024, dtype=np.int64)
     out_v = np.empty(1024, dtype=np.int64)
     w = 0
@@ -516,6 +542,61 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
             pr = visit[v]
             m = 2 * probe_qudit[pr] + probe_kind[pr]
             n = mlen[m]
+            if probe_dedupe[pr] != 0:
+                if n == 0:
+                    v += 1
+                    continue
+                s = mstart[m]
+                lead = pool_v[s]
+                inv = _mod_inverse(lead, d)
+                h1 = n % hash_p1
+                h2 = n % hash_p2
+                for i in range(n):
+                    y = (pool_v[s + i] * inv) % d
+                    h1 = (h1 * hash_b1 + pool_t[s + i] % hash_p1) % hash_p1
+                    h1 = (h1 * hash_b1 + y % hash_p1) % hash_p1
+                    h2 = (h2 * hash_b2 + pool_t[s + i] % hash_p2) % hash_p2
+                    h2 = (h2 * hash_b2 + y) % hash_p2
+                key = h1 * 2147483648 + h2
+                slot = key & (table_size - 1)
+                found = -1
+                while table_key[slot] != -1:
+                    if table_key[slot] == key:
+                        other = table_probe[slot]
+                        if res_len[other] == n:
+                            o = res_start[other]
+                            lead_o = out_v[o]
+                            same = True
+                            for i in range(n):
+                                if out_t[o + i] != pool_t[s + i] or (out_v[o + i] * lead) % d != (
+                                        pool_v[s + i] * lead_o) % d:
+                                    same = False
+                                    break
+                            if same:
+                                found = other
+                                break
+                    slot = (slot + 1) & (table_size - 1)
+                if found >= 0:
+                    rep[pr] = found
+                    v += 1
+                    continue
+                rep[pr] = pr
+                table_key[slot] = key
+                table_probe[slot] = pr
+                table_count += 1
+                if 2 * table_count > table_size:
+                    old_key = table_key
+                    old_probe = table_probe
+                    table_size *= 2
+                    table_key = np.full(table_size, -1, dtype=np.int64)
+                    table_probe = np.zeros(table_size, dtype=np.int64)
+                    for i in range(old_key.shape[0]):
+                        if old_key[i] != -1:
+                            slot = old_key[i] & (table_size - 1)
+                            while table_key[slot] != -1:
+                                slot = (slot + 1) & (table_size - 1)
+                            table_key[slot] = old_key[i]
+                            table_probe[slot] = old_probe[i]
             if w + n > out_t.shape[0]:
                 size = 2 * out_t.shape[0]
                 while size < w + n:
@@ -686,7 +767,7 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
         for i in range(res_len[pr]):
             tgt[ptr[pr] + i] = out_t[s + i]
             val[ptr[pr] + i] = out_v[s + i]
-    return ptr, tgt, val, phase
+    return ptr, tgt, val, phase, rep
 
 
 def _column_basis(cptr, ctgt, cval, d: int) -> np.ndarray:
@@ -916,7 +997,12 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True) -> MagicAnaly
     probe_qudit = np.concatenate((sweep.axis_qudit, np.arange(n_qudits, dtype=np.int64), sweep.qa[events]))
     probe_kind = np.concatenate((np.ones(n_axes + n_qudits, dtype=np.int64),
                                  np.where(gid[events] == _M_X, 0, 1).astype(np.int64)))
-    ptr, tgt, val, phase = sweep.run(probe_op, probe_qudit, probe_kind)
+    # With compression the kernel stores one gauge column per class of columns that are equal
+    # up to a scalar: the one it reads first, which is the last one in the circuit.
+    probe_dedupe = np.zeros(len(probe_op), dtype=np.int64)
+    if compress:
+        probe_dedupe[n_axes:] = 1
+    ptr, tgt, val, phase, rep = sweep.run(probe_op, probe_qudit, probe_kind, probe_dedupe)
 
     # Commutation: no later axis has an X component on the qudit of an earlier T gate.
     end = int(ptr[n_axes])
@@ -950,7 +1036,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True) -> MagicAnaly
     is_m[n_qudits:] = gid[events] == _M
     flip = np.repeat(is_m[live], sizes[live])
     cval = np.where(flip, d - cval, cval)
-    num_events = len(live)
+    num_events = int((rep >= 0).sum()) if compress else len(live)
     if compress:
         kept = _column_basis(cptr, ctgt, cval, d)
     else:
