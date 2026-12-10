@@ -29,6 +29,7 @@ import importlib
 import json
 import os
 import queue
+import re
 import shlex
 import subprocess
 import sys
@@ -270,11 +271,18 @@ def _load(x) -> str:
     return "/".join(f"{v:.1f}" for v in x) if x else "?"
 
 
-def update_report(sections: dict[str, str], path: Path = REPORT) -> bool:
+def relink(body: str, out: Path, report_dir: Path) -> str:
+    """Rewrites markdown links to files in `out` (plots) so that they resolve from `report_dir`."""
+    def fix(m):
+        target = m.group(2)
+        if "/" in target or ":" in target or target.startswith("#") or not (out / target).exists():
+            return m.group(0)
+        return m.group(1) + Path(os.path.relpath(out / target, report_dir)).as_posix() + ")"
+    return re.sub(r"(!?\[[^\]]*\]\()([^)\s]+)\)", fix, body)
+
+
+def fill_sections(text: str, sections: dict[str, str]) -> tuple[str, bool]:
     """Replaces the text between <!-- BEGIN suite:NAME --> and <!-- END suite:NAME --> markers."""
-    if not path.exists():
-        return False
-    text = path.read_text()
     changed = False
     for name, body in sections.items():
         begin, end = f"<!-- BEGIN suite:{name} -->", f"<!-- END suite:{name} -->"
@@ -283,6 +291,18 @@ def update_report(sections: dict[str, str], path: Path = REPORT) -> bool:
             continue
         text = text[:i + len(begin)] + "\n" + body.strip() + "\n" + text[j:]
         changed = True
+    return text, changed
+
+
+def update_report(sections: dict[str, str], path: Path = REPORT, out: Path | None = None) -> bool:
+    """Writes the suites' tables into the marked sections of the report (see `fill_sections`).
+
+    Links to files in `out` (the results directory, e.g. plots) are rewritten relative to the report."""
+    if not path.exists():
+        return False
+    if out is not None:
+        sections = {k: relink(v, Path(out).resolve(), path.parent.resolve()) for k, v in sections.items()}
+    text, changed = fill_sections(path.read_text(), sections)
     if changed:
         path.write_text(text)
     return changed
@@ -362,7 +382,7 @@ def main(argv=None) -> int:
         sections[name] = markdown.split("\n", 1)[1]
         print(f"suite {name}: wrote {out / (name + '.md')}", flush=True)
     if sections and (args.update_report or (not args.quick and not args.list and not args.tools and not args.filter)):
-        if update_report(sections):
+        if update_report(sections, out=out):
             print(f"updated {REPORT}")
     return 0
 

@@ -209,3 +209,17 @@ def test_time_per_shot_batches():
 
 def test_fit_exponent():
     assert fit_exponent([2, 4, 8], [3 * 2 ** 2.5, 3 * 4 ** 2.5, 3 * 8 ** 2.5]) == pytest.approx(2.5)
+
+
+def test_report_sections_and_links():
+    from pathlib import Path
+
+    from run import fill_sections, relink
+    here = Path(HERE)
+    body = "![plot](README.md) [missing](nope.png) [web](https://e.org/a.png)"
+    assert relink(body, here, here.parent) == \
+        "![plot](compare/README.md) [missing](nope.png) [web](https://e.org/a.png)"
+    text = "intro\n<!-- BEGIN suite:x -->\nold\n<!-- END suite:x -->\nend\n"
+    assert fill_sections(text, {"x": "\nnew\n", "y": "unused"}) == \
+        ("intro\n<!-- BEGIN suite:x -->\nnew\n<!-- END suite:x -->\nend\n", True)
+    assert fill_sections(text, {"y": "unused"}) == (text, False)
