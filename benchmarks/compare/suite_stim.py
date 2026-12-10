@@ -46,9 +46,11 @@ NOISES = ("dep", "dep1", "biased")
 STATS_P = 0.01
 LER_P = {"surface": 0.005, "repetition": 0.01}
 SPEED_P = 0.001
-SPEED_L = {"rotated": (3, 5, 7, 9, 11, 13, 15, 17, 21, 25),
-           "unrotated": (3, 5, 7, 9, 11, 13, 15, 17, 21),
-           "repetition": (3, 5, 9, 15, 25, 41, 65, 101)}
+# Bounded by sdim's per-call steps (dem, frame_compile, decoder_compile), which take seconds
+# each at rotated L = 21 and unrotated L = 17.
+SPEED_L = {"rotated": (3, 5, 7, 9, 11, 13, 15, 17, 21),
+           "unrotated": (3, 5, 7, 9, 11, 13, 15, 17),
+           "repetition": (3, 5, 9, 17, 33, 65, 101)}
 SPEED_STEPS = ["build", "dem", "frame_compile", "frame_sample", "dem_compile", "dem_sample",
                "decoder_compile", "decode"]
 PER_SHOT = ("frame_sample", "dem_sample", "decode")
