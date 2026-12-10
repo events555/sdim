@@ -203,6 +203,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         state = self.__dict__.copy()
         for k in _DERIVED:
             state.pop(k, None)
+        state.pop("_lines_model", None)
         return state
 
     def __setstate__(self, state: dict) -> None:
@@ -212,11 +213,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
     def _find_edge_lines(self) -> None:
         """
         Sets `edge_line` and `edge_line_scale` from the model `compile_decoder_for_dem` kept, once,
-        and drops the model. Each edge's key is the one `compile_decoder_for_dem` built it from: its
-        one or two detectors and its observables (at num_detectors + o) with their coefficients,
-        by increasing target. Does nothing when there is no model to read.
+        and then drops the model. Each edge's key is the one `compile_decoder_for_dem` built it
+        from: its one or two detectors and its observables (at num_detectors + o) with their
+        coefficients, by increasing target. Does nothing when there is no model to read.
         """
-        dem = self.__dict__.pop("_lines_model", None)
+        dem = self.__dict__.get("_lines_model")
         if dem is None:
             return
         nd = self.num_detectors
@@ -225,7 +226,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
                              + [(nd + o, c) for o, c in enumerate(obs) if c]))
                 for u, cu, v, cv, obs in zip(*(np.asarray(a, dtype=np.int64).tolist() for a in (
                     self.edge_u, self.edge_cu, self.edge_v, self.edge_cv)), obs_rows.tolist())]
-        self.edge_line, self.edge_line_scale = edge_sources(dem, keys)
+        line, scale = edge_sources(dem, keys)
+        # Threads may make the first call together. Each one that still sees the model reads the
+        # same lines, `edge_line` is set after `edge_line_scale` (a reader that sees it sees both),
+        # and the model goes last, so no thread finds neither the model nor the lines.
+        self.edge_line_scale = scale
+        self.edge_line = line
+        self.__dict__.pop("_lines_model", None)
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """

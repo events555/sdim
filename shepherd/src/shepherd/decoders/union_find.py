@@ -1296,6 +1296,7 @@ class CompiledUnionFind(CompiledDecoder):
         state = self.__dict__.copy()
         for name in self._DERIVED:
             state.pop(name, None)
+        state.pop("_lines_model", None)
         return state
 
     def __setstate__(self, state: dict) -> None:
@@ -1306,18 +1307,24 @@ class CompiledUnionFind(CompiledDecoder):
     def _find_edge_lines(self) -> None:
         """
         Sets `edge_line` and `edge_line_scale` from the model `compile_decoder_for_dem` kept, once,
-        and drops the model. Each edge's key is the one `compile_decoder_for_dem` built it from:
-        its detectors with their coefficients (the first is 1), then its observables at
+        and then drops the model. Each edge's key is the one `compile_decoder_for_dem` built it
+        from: its detectors with their coefficients (the first is 1), then its observables at
         num_detectors + o. Does nothing when there is no model to read.
         """
-        dem = self.__dict__.pop("_lines_model", None)
+        dem = self.__dict__.get("_lines_model")
         if dem is None:
             return
         nd = self.num_detectors
         obs_rows = np.asarray(self.edge_obs, dtype=np.int64).reshape(len(self.edge_dets), self.num_observables)
         keys = [tuple(zip(dets, coefs)) + tuple((nd + o, v) for o, v in enumerate(obs) if v)
                 for dets, coefs, obs in zip(self.edge_dets, self.edge_coefs, obs_rows.tolist())]
-        self.edge_line, self.edge_line_scale = edge_sources(dem, keys)
+        line, scale = edge_sources(dem, keys)
+        # Threads may make the first call together. Each one that still sees the model reads the
+        # same lines, `edge_line` is set after `edge_line_scale` (a reader that sees it sees both),
+        # and the model goes last, so no thread finds neither the model nor the lines.
+        self.edge_line_scale = scale
+        self.edge_line = line
+        self.__dict__.pop("_lines_model", None)
 
     @property
     def num_edges(self) -> int:
