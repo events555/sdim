@@ -1576,9 +1576,10 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
         9  7   22268 (22156-22459)    199 (180-227)   552 us    38 (29-44)    87 us
 
     The times are from one earlier run on a single set of 40,000 shots; a time per shot does not
-    depend on the seed. Generators made 2.1 to 5.3 times fewer errors (the totals over the eight
-    seeds), fewer on every seed, and decoded 2.3 to 6.3 times faster. The time with lines grows
-    with q (2563, 4747 and 6931 edges at L = 7) and the time with generators almost does not
+    depend on the seed. `benchmarks/union_find_edges_table.py` reproduces the error counts, and
+    with --time measures the times. Generators made 2.1 to 5.3 times fewer errors (the totals over
+    the eight seeds), fewer on every seed, and decoded 2.3 to 6.3 times faster. The time with lines
+    grows with q (2563, 4747 and 6931 edges at L = 7) and the time with generators almost does not
     (1471 edges at every q). The gap is not a fault of the kernel on lines: in the earlier run
     `decode_shots_reference` gave identical predictions on all 40,000 shots at L = 7 and on the
     first 4,000 at L = 9. With generators every decode was complete and every correction of
