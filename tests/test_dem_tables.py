@@ -325,9 +325,9 @@ def test_merge_is_merge_lines_and_leaves_tables_alone():
         assert [(m.source, m.generators, m.table) for m in merged.mechanisms if m.table is not None] == tables_before
 
 
-def test_merge_lines_does_not_merge_a_table_mechanism_with_one_generator():
-    table = PauliTable(1, [[1]], [0.25])
-    dem = DetectorErrorModel(3, 1, 0, [ErrorMechanism(0.25, [{0: 1}], "t", table), ErrorMechanism(0.25, [{0: 1}], "a"),
+def test_merge_lines_does_not_merge_a_table_mechanism_on_the_line_of_a_subgroup_mechanism():
+    table = PauliTable(2, [[1, 0]], [0.25])
+    dem = DetectorErrorModel(3, 1, 0, [ErrorMechanism(0.25, [{0: 1}, {}], "t", table), ErrorMechanism(0.25, [{0: 1}], "a"),
                                        ErrorMechanism(0.5, [{0: 2}], "b")])
     dem.merge_lines()
     assert [(m.source, m.table is None) for m in dem.mechanisms] == [("a+b", True), ("t", False)]
@@ -537,8 +537,11 @@ def test_pauli_table_equality_hash_copy_and_pickle():
 
 
 @pytest.mark.parametrize("args,message", [
-    ((0, [], []), "positive integer num_coords"),
-    ((2.0, [], []), "positive integer num_coords"),
+    ((0, [], []), "num_coords = 2 .one qudit. or 4 .two qudits., not 0"),
+    ((1, [[1]], [0.1]), "num_coords = 2 .one qudit. or 4"),
+    ((3, [], []), "num_coords = 2 .one qudit. or 4"),
+    ((10 ** 8, [], []), "num_coords = 2 .one qudit. or 4"),
+    ((2.0, [], []), "num_coords = 2 .one qudit. or 4"),
     ((2, [[1, 0, 0]], [0.1]), r"must have shape \(alternatives, 2\)"),
     ((2, [1, 0], [0.1]), r"must have shape \(alternatives, 2\)"),
     ((2, [[1.0, 0.0]], [0.1]), "must be integers that fit in int64"),
@@ -707,7 +710,11 @@ HEADER = "DIMENSION 3\nDETECTORS 2\nOBSERVABLES 1\n"
     ("TABLE X0 2 0.5:1,0\n", "line 4: expected TABLE T<index>"),
     ("TABLE T0\n", "line 4: expected TABLE T<index>"),
     ("TABLE T0 two 0.5:1,0\n", "line 4: expected TABLE T<index>"),
-    ("TABLE T0 0\n", "line 4: table T0: a PauliTable needs a positive integer num_coords"),
+    ("TABLE T0 0\n", "line 4: table T0 has 0 coordinates; a table has 2 .one qudit. or 4"),
+    ("TABLE T0 3 0.5:1,0,0\n", "line 4: table T0 has 3 coordinates"),
+    ("TABLE T0 100000000 0.1:1\n", "line 4: table T0 has 100000000 coordinates"),
+    ("TABLE T0 " + "9" * 5000 + " 0.1:1\n", "line 4: table T0 has 99999999999999999999 coordinates;"),
+    ("TABLE T0 4 0.5:" + "1," * 5000 + "1\n", "line 4: bad table row .{1,90}; expected <probability>:<c_1>,...,<c_4> "),
     ("TABLE T0 2 0.5:1\n", "line 4: bad table row '0.5:1'"),
     ("TABLE T0 2 0.5:1,0,0\n", "line 4: bad table row '0.5:1,0,0'"),
     ("TABLE T0 2 0.5\n", "line 4: bad table row '0.5'"),
@@ -803,13 +810,26 @@ def table_models():
 def test_sampler_and_to_lines_refuse_a_model_with_a_table(index):
     dem = table_models()[index]
     which = next(i for i, m in enumerate(dem.mechanisms) if m.table is not None)
-    for call in (lambda: dem.sample(10), lambda: dem.sample(10, seed=1), dem.compile_sampler,
-                 lambda: dem.compile_sampler(seed=3), dem._flatten):
-        with pytest.raises(ValueError, match=f"sample does not support table mechanisms, and mechanism {which}"):
+    for name, call in (("sample", lambda: dem.sample(10)), ("sample", lambda: dem.sample(10, seed=1)),
+                       ("sample", dem._flatten), ("compile_sampler", dem.compile_sampler),
+                       ("compile_sampler", lambda: dem.compile_sampler(seed=3)),
+                       ("to_lines", dem.to_lines), ("to_lines", lambda: dem.to_lines(max_lines_per_mechanism=1)),
+                       ("to_generator_lines", dem.to_generator_lines)):
+        with pytest.raises(ValueError, match=f"^{name} does not support table mechanisms, and mechanism {which}"):
             call()
-    for call in (dem.to_lines, lambda: dem.to_lines(max_lines_per_mechanism=1)):
-        with pytest.raises(ValueError, match=f"to_lines does not support table mechanisms, and mechanism {which}"):
-            call()
+
+
+def test_generator_lines_do_not_read_a_table_as_a_subgroup():
+    """X with probability 0.2 at d = 5 moves the detector by 1, never by 2, 3 or 4, so it has no line form."""
+    c = Circuit(1, 5)
+    c.add_gate("RESET", 0)
+    c.add_gate("N1", 0, pauli_probs={"X": 0.2})
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    dem = DetectorErrorModel.from_circuit(c)
+    assert law.dem_law(dem).tolist() == [0.8, 0.2, 0.0, 0.0, 0.0]
+    with pytest.raises(ValueError, match=r"to_generator_lines does not support table mechanisms.*N1@1:q0"):
+        dem.to_generator_lines()
 
 
 def test_refusals_name_the_gate_and_say_where_tables_come_from():
@@ -963,6 +983,10 @@ def test_large_dimension_refusals_cost_nothing(d):
         dem.sample(1000)
     with pytest.raises(ValueError, match="to_lines does not support table mechanisms"):
         dem.to_lines()
+    with pytest.raises(ValueError, match="to_generator_lines does not support table mechanisms"):
+        dem.to_generator_lines()
+    with pytest.raises(ValueError, match="compile_sampler does not support table mechanisms"):
+        dem.compile_sampler()
     assert time.perf_counter() - start < 1.0
 
 
