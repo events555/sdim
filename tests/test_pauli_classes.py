@@ -571,3 +571,173 @@ def test_d2_channels_outside_the_subgroup_split_are_refused():
     listed = _bell_readout(2, "N1", {"X": 0.001, "XZ": 0.002, "Z": 0.01})
     dem = DetectorErrorModel.from_circuit(listed)
     assert np.abs(np.asarray(law.dem_law(dem)) - np.asarray(law.circuit_law(circuit))).max() < 1e-15
+
+
+# --------------------------------------------------------------------------
+# Large d: exact laws of one gate, without enumeration
+
+def _decimal_split(stored, d, width, digits=50):
+    """log F(U) and lambda_T of a stored class table, in Decimal arithmetic with `digits` digits."""
+    with localcontext() as context:
+        context.prec = digits
+        full = (1 << width) - 1
+        c = Decimal(-1) / Decimal(d - 1)
+        classes = [(sum(1 << j for j in range(width) if key[j] == STAR), Decimal(p)) for key, p in stored.items()]
+        log_f = [Decimal(0)] * (full + 1)
+        for u in range(1, full + 1):
+            log_f[u] = (1 + sum(p * (c ** bin(mask & u).count("1") - 1) for mask, p in classes)).ln()
+        rates = {}
+        for t in range(1, full + 1):
+            rates[t] = sum((-1) ** (bin(t).count("1") - bin(v).count("1")) * log_f[full ^ v]
+                           for v in range(full + 1) if v & t == v)
+        return log_f, rates
+
+
+def _z_biased_depolarizing(d, eta, p=1e-3):
+    """
+    The N2 channel of total p whose Z-only Paulis (x1 = x2 = 0) each have eta times the rate of
+    every other non-identity Pauli, as class keys: class S has (d - 1)**|S| Paulis of one rate.
+    """
+    n_z = (d - 1) ** 2 + 2 * (d - 1)
+    n_other = d ** 4 - 1 - n_z
+    other = p / (eta * n_z + n_other)
+    table = {}
+    for mask in range(1, 16):
+        rate = eta * other if not mask & 0b0101 else other
+        table[_class_key(mask, 4)] = rate * (d - 1) ** bin(mask).count("1")
+    return table
+
+
+def _split_of(dem, width):
+    """{mask: pi_T} of the mechanisms of a Bell readout's model, read from their sources."""
+    words = {_class_key(t, width): t for t in range(1, 1 << width)}
+    return {words[m.source.split("[")[1].split("]")[0]]: m.probability for m in dem.mechanisms}
+
+
+def _large_tables(q):
+    rng = np.random.default_rng(q % 1000)
+    return [("N1", _channel_from_rates(_random_rates(rng, 2, zeros=0.0), q, 2)),
+            ("N1", _channel_from_rates({3: Fraction(1, 100)}, q, 2)),          # depolarizing
+            ("N2", _channel_from_rates(_random_rates(rng, 4), q, 4)),
+            ("N2", _z_biased_depolarizing(q, 1000)),
+            ("N2", _channel_from_rates({0b0010: Fraction(1, 100), 0b1000: Fraction(1, 100),
+                                        0b1111: Fraction(1, 1000)}, q, 4))]
+
+
+@pytest.mark.parametrize("q", LARGE_DIMENSIONS)
+def test_large_dimension_split_is_the_exact_law(q):
+    """
+    The Fourier transform of the gate's exact law is F(U); that of the model is the product of
+    1 - pi_T over the T that meet U. They agree in log space for every U, to 1e-12 of the largest
+    |log F(U)|, against log F(U) computed with 50 digits. Each pi_T agrees with the 50-digit
+    split to 1e-13 of that scale, and a subgroup is in the model exactly when its 50-digit rate
+    is above the rounding tolerance.
+    """
+    start = time.perf_counter()
+    for gate, table in _large_tables(q):
+        width = 2 if gate == "N1" else 4
+        circuit = _bell_readout(q, gate, table)
+        dem = DetectorErrorModel.from_circuit(circuit, merge=False)
+        split = _split_of(dem, width)
+        log_f, rates = _decimal_split(_stored(circuit), q, width)
+        scale = max(-float(value) for value in log_f)
+        for u in range(1, 1 << width):
+            model = math.fsum(math.log1p(-pi) for t, pi in split.items() if t & u)
+            assert abs(model - float(log_f[u])) <= 1e-12 * scale, (gate, u)
+        for t, rate in rates.items():
+            if abs(float(rate)) > 2 * CLASS_SPLIT_TOLERANCE * scale:
+                assert t in split, (gate, t)
+                exact = -math.expm1(-float(rate))
+                assert abs(split[t] - exact) <= 1e-13 * scale, (gate, t)
+            elif abs(float(rate)) < CLASS_SPLIT_TOLERANCE * scale / 2:
+                assert t not in split, (gate, t)
+    assert time.perf_counter() - start < 10
+
+
+@pytest.mark.parametrize("q", LARGE_DIMENSIONS)
+def test_large_dimension_dem_sample_has_the_class_frequencies(q):
+    """
+    The model's sampler, against the class probabilities of the table: at this q a sum of uniform
+    draws is 0 with probability about 1/q, so the support of a shot is its class.
+    """
+    rates = {0b1010: Fraction(5, 100), 0b0011: Fraction(2, 100), 0b1000: Fraction(1, 10), 0b0010: Fraction(1, 10),
+             0b1111: Fraction(2, 100)}
+    circuit = _bell_readout(q, "N2", _channel_from_rates(rates, q, 4))
+    stored = _stored(circuit)
+    dem = DetectorErrorModel.from_circuit(circuit)
+    shots = 400_000
+    start = time.perf_counter()
+    detectors, _ = dem.sample(shots, seed=13)
+    detectors = np.asarray(detectors)
+    patterns = (detectors != 0).astype(np.int64) @ np.array([1, 2, 4, 8])
+    counts = np.bincount(patterns, minlength=16)
+    expected = np.zeros(16)
+    expected[0] = 1.0 - math.fsum(stored.values())
+    for key, p in stored.items():
+        expected[sum(1 << j for j in range(4) if key[j] == STAR)] = p
+    assert (counts[expected == 0] == 0).all()
+    used = expected > 0
+    statistic = float(((counts[used] - shots * expected[used]) ** 2 / (shots * expected[used])).sum())
+    assert law.chi_square_survival(statistic, int(used.sum()) - 1) > 1e-6, counts
+    starred = detectors[detectors != 0].astype(np.int64)
+    bins = np.bincount((starred - 1) * 10 // (q - 1), minlength=10)
+    statistic = float(((bins - starred.size / 10) ** 2 / (starred.size / 10)).sum())
+    assert law.chi_square_survival(statistic, 9) > 1e-6, bins
+    assert time.perf_counter() - start < 10
+
+
+BIASED_DIMENSIONS = [3, 5, 7, 101, 1000003]
+BIASED_ETAS = [1, 3, 10, 100, 1000]
+
+
+@pytest.mark.parametrize("d", BIASED_DIMENSIONS)
+def test_z_biased_depolarizing_splits_at_every_bias(d):
+    """
+    The Z-biased two-qudit depolarizing channel has an exact split at every d and bias of this
+    sweep (none gives a negative rate), and the split reproduces F(U) for every U. Where a law
+    over d**4 outcomes fits, the model's law is the circuit's law.
+    """
+    for eta in BIASED_ETAS:
+        circuit = _bell_readout(d, "N2", _z_biased_depolarizing(d, eta))
+        dem = DetectorErrorModel.from_circuit(circuit, merge=False)
+        split = _split_of(dem, 4)
+        log_f, _ = _decimal_split(_stored(circuit), d, 4)
+        scale = max(-float(value) for value in log_f)
+        for u in range(1, 16):
+            model = math.fsum(math.log1p(-pi) for t, pi in split.items() if t & u)
+            assert abs(model - float(log_f[u])) <= 1e-12 * scale, (eta, u)
+        if d <= 5:
+            exact = np.asarray(law.circuit_law(circuit))
+            assert np.abs(np.asarray(law.dem_law(dem)) - exact).max() < 1e-14
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 1000003, 2147483629])
+def test_negative_rates_raise_and_name_the_gate(d):
+    """
+    A Z-biased single-qudit channel with no Y-like part (X*Z* = 0) needs a negative rate on X*Z*
+    at every d; an N2 channel with only Z*,I and I,Z* and a strong Z*,Z* needs one too.
+    """
+    c = Circuit(4, d)
+    c.add_gate("RESET", [0, 1, 2, 3])
+    c.add_gate("N1", 1, pauli_probs={"X*": 1e-3, "Z*": 1e-2})
+    c.add_gate("M", [0, 1, 2, 3])
+    c.add_gate("DETECTOR", expr="rec[-3]")
+    with pytest.raises(ValueError, match=r"N1@4:q1 pauli_probs: .* subgroup on X\*Z\* would get the negative "
+                                         r"rate pi = -"):
+        DetectorErrorModel.from_circuit(c)
+    c = Circuit(4, d)
+    c.add_gate("RESET", [0, 1, 2, 3])
+    c.add_gate("N2", 3, 0, pauli_probs={"Z*,I": 1e-3, "I,Z*": 1e-3, "X*,X*": 1e-2})
+    c.add_gate("M", [0, 1, 2, 3])
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    with pytest.raises(ValueError, match=r"N2@4:q3,q0 pauli_probs: .* negative rate"):
+        DetectorErrorModel.from_circuit(c)
+
+
+@pytest.mark.parametrize("d", [3, 1000003])
+def test_full_mixing_is_refused(d):
+    # X* at (d - 1) / d is fully mixing on X, and above it the channel is beyond full mixing.
+    for p in (1.0, (d - 1) / d if d == 3 else 1.0 - 1e-300):
+        circuit = _bell_readout(d, "N1", {"X*": p})
+        with pytest.raises(ValueError, match="N1@2:q0 pauli_probs: .* fully mixing on a subgroup"):
+            DetectorErrorModel.from_circuit(circuit)
