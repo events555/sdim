@@ -589,6 +589,8 @@ So a decoder that names the right outcome of each fired mechanism gives the true
 
 Without T gates every $\tau$ is zero, $S = \mathrm{span}\{f_i\}$ and every line is in $\mathrm{span}\{A_i\}$, so $F$ is the sum of the fired lines, the decoder's correction. When that explains the syndrome, $p = F_L$, the decoder's prediction; otherwise the shot is outside and keeps $p_0$, the decoder's prediction again. So exact correction is the first-order prediction, shot for shot, on a circuit without T gates, and also on any shot whose read hypothesis rotates no live axis.
 
+A row with $A_i = 0$ has a law that depends on $c^2$ only, and no line reads as it. On the memories of `benchmarks/bench_magic_dem.py`, a T gadget that acts as the identity on every data qudit, every rotating row is of this kind, also with noise between the T gates of the gadget. So every read hypothesis rotates no live axis, and the prediction is the first-order one unless the reading drops a part of a fired line, along $B$ or $w$, that touches an observable; that did not happen on any shot measured. A rotating row with $A_i \ne 0$, as in the magic state protocol of the tests, is read, and there a single fault already leaves the readout lossy.
+
 #### 14.5 Cost
 
 Per shot, with $h$ entries in the hypothesis:
@@ -596,7 +598,7 @@ Per shot, with $h$ entries in the hypothesis:
 1. Totals: $O(\sum_{\text{entries}}(\lvert f_r\rvert + \lvert\tau_r\rvert))$, the cost of section 11.
 2. Offset and coin rows of (14.1): $O(\sum_{g\ \mathrm{rotated}}\lvert\mathrm{img}_g\rvert(1 + \lvert\kappa_g\rvert))$ over the live axes that the hypothesis rotates.
 3. Only when a coin row is non-zero, an elimination on the coin rows over the targets they touch. Two coin rows that share a target are joined by a union-find, at $O(\alpha)$ per entry. Once its rows and columns are grouped by component the matrix is block diagonal, and its reduced row echelon form is that of each block, so each component $a$ is eliminated alone: $O(\sum_aR_aC_a\rho_a)$ for $R_a$ rows on $C_a$ targets of rank $\rho_a \le \min(R_a, C_a)$, and the reductions of $z$ and of $\ell - p_0$ by its rows touch its own targets. The number of rows is at most the number of gauge columns of the rotated axes and the number of targets at most $\sum\lvert\mathrm{img}_g\rvert$. Faults far apart in a circuit give separate components, so the cost grows with the number of fired faults as long as the components stay bounded.
-4. The syndrome: $O(\mathrm{nnz}(s))$.
+4. The syndrome: $O(\mathrm{nnz}(s))$, after one pass over a dense syndrome to find its non-zero entries, $O(\lvert D\rvert)$ like any reading of a dense array.
 
 A shot whose hypothesis rotates no live axis costs steps 1 and 4 only. Every number is a residue below $d < 2^{31}$, every product of two residues is reduced at once in 64 bits, and an inverse is one extended Euclid of at most $O(\log d)$ steps per pivot, as in `sdim.dem`. There is no table indexed by a residue and no loop over $\mathbb{F}_d$. At $d = 3$ the formulas are the same with $\lambda = 2$; the $\mathbb{Z}_9$ phases do not enter (section 9).
 
