@@ -90,8 +90,11 @@ detectors, observables = sampler.sample_with_fault_count(3, 1000)   # exactly 3 
 
 `fault_count_distribution` is exact (a convolution of binomials with
 non-negative terms only), and `sample_with_fault_count` draws from the exact
-law of a shot given K = k. A fired mechanism still draws its coefficients
-uniformly on Z_d, zero included.
+law of a shot given K = k. A fired subgroup mechanism still draws its
+coefficients uniformly on Z_d, zero included. A fired table mechanism draws
+row k of its table with probability p_k / P, P being the total of the
+table, and adds that row's combination of its generators, which can be
+zero. K counts a table mechanism once, whatever its number of rows.
 `sdim.fault_count.stratified_logical_error_rate` decodes shots for each k
 of a window and returns sum_k P(K = k) f_k, with f_k the failure rate at
 K = k, together with the mass of K outside the window, which bounds what
@@ -1229,14 +1232,13 @@ class DetectorErrorModel:
                                   approximate=approximate, line_mechanism=line_mechanism)
 
     # ---------------------------------------------------------------- sample
-    def _flatten(self, method: str = "sample"):
+    def _flatten(self):
         """
         Packs the mechanisms into flat arrays for the numba sampler, checking every entry.
 
-        `method` is the public method the caller runs. A table mechanism is
-        packed like any other, with its probability and its generators in
-        coordinate order, empty ones included. `_table_arrays` packs the
-        tables themselves.
+        A table mechanism is packed like any other, with its probability
+        and its generators in coordinate order, empty ones included.
+        `_table_arrays` packs the tables themselves.
 
         Returns mech_prob (probability of each mechanism), n_gens (number of
         generators of each mechanism), sizes (number of entries of each
@@ -1898,7 +1900,7 @@ class CompiledDemSampler:
         self._num_detectors = dem.num_detectors
         self._num_observables = dem.num_observables
         flat = []
-        self._arrays = _sampler_arrays(dem, "compile_sampler", flat) if dem.mechanisms else None
+        self._arrays = _sampler_arrays(dem, flat) if dem.mechanisms else None
         # One SeedSequence for both streams, so that with seed=None they come from the same fresh entropy.
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         self._stream = _BlockStream(seed, ahead=64)
@@ -2016,9 +2018,12 @@ class CompiledDemSampler:
         shot exactly k of them fire, and the set S that fires has
         probability proportional to the product over S of the odds
         pi_i / (1 - pi_i). The mechanisms with pi >= 1 fire as well, as in
-        every shot, and are not part of k. A mechanism that fires draws its
-        coefficients as in `sample`, each uniform on Z_d, so it may add
-        nothing.
+        every shot, and are not part of k. A subgroup mechanism that fires
+        draws its coefficients as in `sample`, each uniform on Z_d, so it
+        may add nothing. A table mechanism counts once in K. When it fires
+        it draws row k of its table with probability p_k / P, P being the
+        total of the table, as in `sample`, and adds that row's
+        combination of its generators, which can be zero.
 
         The set is drawn in one of three ways that give the same law, and
         the sampler takes the one it estimates to be cheapest for this k
@@ -2147,7 +2152,7 @@ _NO_TABLES = (np.zeros((0, 5), dtype=np.int64), np.zeros(0, dtype=np.uint64), np
               np.zeros(0, dtype=np.uint64))
 
 
-def _sampler_arrays(dem: DetectorErrorModel, method: str = "sample", flat: list | None = None) -> tuple:
+def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     """
     Checks a model that has mechanisms and packs it for `_sample_chunks`.
 
@@ -2162,7 +2167,7 @@ def _sampler_arrays(dem: DetectorErrorModel, method: str = "sample", flat: list 
     d = int(dem.dimension)
     if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
         raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
-    mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten(method)
+    mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
     tables = dem._table_arrays()
     if flat is not None:
         flat.append((mech_prob, n_gens, sizes))
