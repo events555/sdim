@@ -132,7 +132,35 @@ analysis = analyze(circuit)
 print(analysis.num_axes, analysis.reference.tolist())  # 4 [0, 0]
 ```
 
-A circuit is accepted when the axes of its T gates commute pairwise (the axis of a gate is the Z of its qudit pushed through the later Clifford gates) and every detector and observable is deterministic without noise. Anything else raises a `MagicCircuitError`, a `ValueError` that names the two gates or the detectors. The result holds the sparse objects of the note. The analysis costs the same at d = 3 and at d = 2147483629 and grows linearly with the circuit when detectors compare consecutive rounds (2.5 million gates in 16 s, 13 s of it compiling the detector expressions). With detectors that read a single round, the sweep costs the (detector, gate) pairs that meet, about L**3 for a memory, as the DEM build of `sdim.dem` does. Noise gates are ignored for now: sampling faults of Clifford+T circuits is not in this release yet.
+A circuit is accepted when the axes of its T gates commute pairwise (the axis of a gate is the Z of its qudit pushed through the later Clifford gates) and every detector and observable is deterministic without noise. Anything else raises a `MagicCircuitError`, a `ValueError` that names the two gates or the detectors. The result holds the sparse objects of the note. The analysis costs the same at d = 3 and at d = 2147483629 and grows linearly with the circuit when detectors compare consecutive rounds (2.5 million gates in 16 s, 13 s of it compiling the detector expressions). With detectors that read a single round, the sweep costs the (detector, gate) pairs that meet, about L**3 for a memory, as the DEM build of `sdim.dem` does. `analyze` ignores noise gates.
+
+`sdim.magic.model(circuit)` reads them. It returns a `MagicModel` with the analysis, a sparse fault table and the mechanisms of the noise gates, held as flat arrays. Each row of the table is a unit fault with its shift `f` of the detectors and observables, as in `sdim.dem`, and its shift `tau` of the axes of the later T gates. `N1` and `N2` are read by the parser of `sdim.dem`, with every channel it supports, and a circuit without T gates gives exactly the mechanisms of `DetectorErrorModel.from_circuit`. `model.law(faults)` and `analysis.law(F, T)` give the exact law of a set of fired faults as an offset and a basis of the coin space over F_d:
+
+```python
+from sdim.magic import model
+
+noisy = Circuit(2, 3)
+noisy.add_gate("H", [0, 1])
+noisy.add_gate("T", 0)
+noisy.add_gate("N1", 0, prob=0.01)  # X and Z faults between the two T gates
+noisy.add_gate("T_INV", 0)
+noisy.add_gate("CNOT", 1, 0)
+noisy.add_gate("T", 0)
+noisy.add_gate("M_X", 1)
+noisy.add_gate("T_INV", 0)
+noisy.add_gate("M_X", 0)
+noisy.add_gate("DETECTOR", expr="rec[0]")
+noisy.add_gate("DETECTOR", expr="rec[1]")
+
+m = model(noisy)
+x, z = m.rows(0)                 # the two generators of the one mechanism
+print(m.f(x), m.tau(x))          # {} {1: 1, 2: 1, 3: 1}: the X fault rotates three later axes
+print(m.f(z), m.tau(z))          # {0: 2, 1: 1} {}: the Z fault is a plain shift
+print(m.law([(0, (1, 0))]))      # CosetLaw(offset={}, basis=[{0: 1, 1: 2}]): a fair three-sided coin
+```
+
+A fault that only acts on a freshly prepared qudit, or on the eigenstate that a measurement left, changes nothing although its row is not zero. The model leaves such rows out (see `MagicModel`). The exact sampler built on this model is not in this release yet.
+
 
 ## shepherd: large-scale studies
 shepherd is sdim's large-scale study tool. It builds qudit error-correction experiments for codes over a prime dimension q, turns them into detector error models with `sdim.dem`, samples and decodes them in parallel, keeps the statistics in resumable results files, and turns those into threshold plots and crossing estimates. It lives in [`shepherd/`](https://github.com/events555/sdim/tree/main/shepherd), next to the `sdim` package, as its own project: sdim is the core simulator, shepherd the task automation on top of it.

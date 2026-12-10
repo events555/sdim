@@ -3,8 +3,9 @@ Analysis of qudit Clifford+T circuits: the extended detector error model for odd
 
 `analyze` takes a circuit with `T` and `T_INV` gates next to the Clifford gates, measurements,
 resets, detectors and observables of sdim, and builds the sparse model of
-`sdim/tableau/MAGIC.md`. The note has the theory, the proofs and the numerical checks. This
-module is its implementation, and it uses the note's names.
+`sdim/tableau/MAGIC.md`. `model` does the same for a noisy circuit and adds the fault table and
+the mechanisms of its noise gates. The note has the theory, the proofs and the numerical
+checks. This module is its implementation, and it uses the note's names.
 
 ## The accepted class
 
@@ -66,6 +67,42 @@ updates only the maps of its qudits.
 After the sweep the gauge columns are restricted to a column basis (section 5.5 of the note),
 and the determinism test runs on the compressed rows.
 
+## The model of a noisy circuit
+
+`model(circuit)` returns a `MagicModel`: the analysis, the fault table and the mechanisms. The
+same sweep reads, for an X and a Z fault right after every noise gate, the shift f of the
+detectors and observables and the shift tau of the axes of the later T gates. The noise gates
+are read by the parser of `sdim.dem`, so every channel of `N1` and `N2` is supported, and a
+circuit without T gates gives the mechanisms of `DetectorErrorModel.from_circuit`.
+
+```python
+from sdim.magic import model
+
+circuit = Circuit(2, 3)
+circuit.add_gate("H", [0, 1])
+circuit.add_gate("T", 0)
+circuit.add_gate("N1", 0, prob=0.01)                    # X and Z faults between the two T gates
+circuit.add_gate("T_INV", 0)
+circuit.add_gate("CNOT", 1, 0)
+circuit.add_gate("T", 0)
+circuit.add_gate("M_X", 1)
+circuit.add_gate("T_INV", 0)
+circuit.add_gate("M_X", 0)
+circuit.add_gate("DETECTOR", expr="rec[0]")
+circuit.add_gate("DETECTOR", expr="rec[1]")
+
+m = model(circuit)
+x, z = m.rows(0)                                        # the two generators of the one mechanism
+print(m.f(x), m.tau(x))                                 # {} {1: 1, 2: 1, 3: 1}: X rotates three axes
+print(m.f(z), m.tau(z))                                 # {0: 2, 1: 1} {}: Z is a plain shift
+print(m.law([(0, (1, 0))]))                             # CosetLaw(offset={}, basis=[{0: 1, 1: 2}])
+```
+
+The law of a set of fired faults depends on the sums F of their f and T of their tau only
+(section 4 of the note), and `MagicAnalysis.law(F, T)` returns it as an offset and a basis of
+the coin space over F_d (section 6). The quadratic Pauli term of the note is a function of T,
+so it is computed there and not stored per fault.
+
 ## Cost
 
 Write G for the gates, N for the T gates, n for the detectors and observables, and P for the
@@ -77,6 +114,8 @@ on a qudit of the gate.
   elimination costs the fill it meets, at most (distinct columns) x (rank) x (column length).
 - Determinism test: (D2) costs the sum over the pairs (axis g, detector j) with `img[g, j] != 0`
   of the length of `kappa_g`, and (D1) the sum of its square, each times a log for a sort.
+- Fault table: the sweep also costs the pairs (detector or axis, unit fault) that meet, and
+  the table is linear in its entries, in time and in memory.
 - Nothing depends on d. Every stored number is a residue below d < 2**31, a product of two
   residues is reduced at once, and inverses come from `pow(a, -1, d)` or one modular power.
   There is no table indexed by a residue and no array with two circuit-sized dimensions.
@@ -89,17 +128,21 @@ dicts.
 from __future__ import annotations
 
 import copy
+import operator
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numpy as np
 
 from ._jit import _kernel
 from .circuit import Circuit
-from .dem import (_M, _M_X, _MUL, _N1, _N2, _RESET, _TWO_QUDIT_FRAME_GATES, _detector_coefficients, _frame_qudits,
-                  _gc_paused, _is_prime, _line_groups, _mod_inverse, _plain_int, _scale_lines, _segments)
+from .dem import (_M, _M_X, _MUL, _N1, _N1_TABLE, _N2, _RESET, _TWO_QUDIT_FRAME_GATES, _detector_coefficients,
+                  _frame_qudits, _gc_paused, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
+                  _noise_probes,
+                  _noise_rows, _noise_source, _plain_int, _plain_noise_gate, _scale_lines, _segments)
 from .program import Program
 
-__all__ = ["MagicAnalysis", "MagicCircuitError", "analyze"]
+__all__ = ["CosetLaw", "MagicAnalysis", "MagicCircuitError", "MagicModel", "analyze", "model"]
 
 _T, _T_INV = 23, 24
 # Kinds of gauge events, the values of `MagicAnalysis.gauge_kind`.
@@ -273,6 +316,35 @@ class MagicAnalysis:
                 The instruction is -1 for a start.
         """
         return (_GAUGE_NAMES[int(self.gauge_kind[k])], int(self.gauge_instruction[k]), int(self.gauge_qudit[k]))
+
+    def law(self, F: dict, T: dict) -> "CosetLaw":
+        """
+        The law of a fault set from its totals (section 6 of `MAGIC.md`).
+
+        With F the sum of the shifts f of the fired faults and T_g the sum of their shifts tau on
+        axis g, the outcomes are uniform on offset + coins with
+
+            offset = F + lam sum_g sigma_g T_g (T_g / 2 + b_g) img_g,
+            coins  = span of sum_g sigma_g T_g kappa_gk img_g over the gauge columns k.
+
+        The sums run over the rotated axes, the keys of T. The term with T_g**2 / 2 is the
+        quadratic Pauli term of the composite fault. For one fault c (f, tau) this is the
+        closed form (6.3). A basis of the coin space comes from an elimination with modular
+        inverses over the gauge columns that the rotated axes touch. Nothing depends on d or on
+        the size of the circuit.
+
+        Args:
+            F (dict): {target: value}. Values are taken mod d.
+            T (dict): {axis: value}. Values are taken mod d.
+
+        Returns:
+            CosetLaw: The offset and the basis of the coin space, in canonical form. The points
+                are shifts from the noiseless values, as sdim reports them.
+
+        Raises:
+            ValueError: If F names a target or T an axis that the circuit does not have.
+        """
+        return _law(self, F, T)
 
     def target_name(self, j: int) -> str:
         """
@@ -946,7 +1018,8 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
     The circuit can hold the Clifford gates of sdim, `T`, `T_INV`, `M`, `M_X`, `RESET`,
     `DETECTOR`, `LOGICAL_OBSERVABLE` and noise gates, at an odd prime dimension. A measured
     qudit can be used again with or without a `RESET`. Noise gates are ignored: the result
-    describes the noiseless circuit and the objects that every fault law is built from.
+    describes the noiseless circuit and the objects that every fault law is built from. `model`
+    reads the noise gates as well.
 
     The analysis makes one backward sweep with per-qudit maps, finds the axes of the T gates,
     checks that they commute pairwise, builds img, kappa, zeta, b and c, restricts the gauge rows
@@ -986,13 +1059,17 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         return _analyze(circuit, compress)
 
 
-def _analyze(circuit: Circuit, compress: bool, check: bool = True) -> MagicAnalysis:
+def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False):
     """
     `analyze` without the garbage collector pause. With `check=False` a circuit with random
     detectors or observables is not refused: its objects are returned, with c_j in place of
     r_j for the random ones, for tests that compare the objects themselves.
+
+    With `noise=True` the same sweep also reads the unit faults of every noise gate, and the
+    result is the pair (analysis, unit faults) that `_build_model` takes.
     """
     sweep = _Sweep(circuit)
+    parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
     n_axes = sweep.num_axes
@@ -1012,6 +1089,14 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True) -> MagicAnaly
     probe_dedupe = np.zeros(len(probe_op), dtype=np.int64)
     if compress:
         probe_dedupe[n_axes:] = 1
+    gauge_end = len(probe_op)
+    if noise:
+        # The unit faults of the noise gates, after the other probes: a row over the detectors,
+        # the observables and the axes of the later T gates.
+        probe_op = np.concatenate((probe_op, parsed.probe_op))
+        probe_qudit = np.concatenate((probe_qudit, parsed.probe_qudit))
+        probe_kind = np.concatenate((probe_kind, parsed.probe_kind))
+        probe_dedupe = np.concatenate((probe_dedupe, np.zeros(len(parsed.probe_op), dtype=np.int64)))
     ptr, tgt, val, phase, rep = sweep.run(probe_op, probe_qudit, probe_kind, probe_dedupe)
 
     # Commutation: no later axis has an X component on the qudit of an earlier T gate.
@@ -1036,12 +1121,13 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True) -> MagicAnaly
 
     # Gauge columns: one per event with a non-empty response. A record writes x, the others -x
     # (or z for M_X), so the response of an M probe is negated.
-    sizes = np.diff(ptr[n_axes:])
+    sizes = np.diff(ptr[n_axes:gauge_end + 1])
     live = np.flatnonzero(sizes > 0)
     cptr = np.zeros(len(live) + 1, dtype=np.int64)
     np.cumsum(sizes[live], out=cptr[1:])
-    ctgt = tgt[end:]
-    cval = val[end:]
+    gauge_stop = int(ptr[gauge_end])
+    ctgt = tgt[end:gauge_stop]
+    cval = val[end:gauge_stop]
     is_m = np.zeros(len(sizes), dtype=bool)
     is_m[n_qudits:] = gid[events] == _M
     flip = np.repeat(is_m[live], sizes[live])
@@ -1086,7 +1172,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True) -> MagicAnaly
             + ". The test is on the circuit with its T gates. A detector whose noiseless value is a non-zero "
             "constant is accepted.",
             targets=tuple(names))
-    return MagicAnalysis(
+    analysis = MagicAnalysis(
         dimension=d, num_qudits=n_qudits, num_detectors=n_det, num_observables=sweep.num_observables,
         detector_labels=sweep.detector_labels, observable_labels=sweep.observable_labels, lam=lam,
         axis_instruction=sweep.axis_instruction, axis_qudit=sweep.axis_qudit, axis_sign=sweep.axis_sign,
@@ -1097,3 +1183,674 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True) -> MagicAnaly
         gauge_kind=gauge_kind.astype(np.int64), gauge_instruction=gauge_instruction.astype(np.int64),
         gauge_qudit=gauge_qudit.astype(np.int64), num_gauge_events=num_events, compressed=bool(compress),
         _sweep=sweep)
+    if not noise:
+        return analysis
+    row_ptr = ptr[gauge_end:] - gauge_stop
+    row_tgt = tgt[gauge_stop:]
+    row_val = val[gauge_stop:]
+    shift = _gauge_shifts(cptr, ctgt, cval, row_ptr, row_tgt, row_val, d)
+    return analysis, (parsed, row_ptr, row_tgt, row_val, shift)
+
+
+# ------------------------------------------------------------------------------ the fault table
+class CosetLaw(NamedTuple):
+    """
+    The law of a fault set: uniform on `offset` plus the span of `basis` over F_d.
+
+    The points are shifts of the detector and observable outcomes from their noiseless values,
+    which is what sdim reports. Both parts are sparse and in canonical form, so two equal laws
+    compare equal: the basis is in reduced row echelon form, with the smallest target of each
+    vector as its pivot, and the offset is zero on every pivot.
+
+    Attributes:
+        offset (dict): {target: value in [1, d)}. An empty dict is the zero shift.
+        basis (list): The basis of the coin space, a list of dicts {target: value}, ordered by
+            pivot. An empty list means that the law is the plain shift `offset`.
+    """
+
+    offset: dict
+    basis: list
+
+
+def _add_row(target: dict, source: dict, scale: int, d: int) -> None:
+    """target += scale * source over F_d, in place, keeping only non-zero entries."""
+    scale %= d
+    if not scale:
+        return
+    for t, y in source.items():
+        y = (target.get(t, 0) + scale * y) % d
+        if y:
+            target[t] = y
+        else:
+            target.pop(t, None)
+
+
+def _row_reduce(rows, d: int) -> list:
+    """
+    The reduced row echelon form of sparse rows over F_d, by elimination with modular inverses.
+
+    Args:
+        rows: Dicts {column: value}.
+        d (int): The prime dimension.
+
+    Returns:
+        list: The non-zero rows of the reduced form, ordered by pivot. The pivot of a row is its
+            smallest column, where it holds 1, and no other row has an entry there.
+    """
+    basis: dict = {}
+    for row in rows:
+        row = {t: y % d for t, y in row.items() if y % d}
+        while row:
+            pivot = min(row)
+            vector = basis.get(pivot)
+            if vector is None:
+                inverse = pow(row[pivot], -1, d)
+                basis[pivot] = {t: y * inverse % d for t, y in row.items()}
+                break
+            _add_row(row, vector, -row[pivot], d)
+    # Clear the entries above each pivot. A later pivot is a larger column, and its row is done first.
+    for pivot in sorted(basis, reverse=True):
+        row = basis[pivot]
+        for t in [t for t in row if t != pivot and t in basis]:
+            _add_row(row, basis[t], -row[t], d)
+    return [basis[pivot] for pivot in sorted(basis)]
+
+
+def _law(analysis: MagicAnalysis, F: dict, T: dict) -> CosetLaw:
+    """`MagicAnalysis.law`: equations (6.1) and (6.2) of `MAGIC.md` on the rotated axes."""
+    d = analysis.dimension
+    inv2 = (d + 1) // 2
+    n_real, n_axes = analysis.num_targets, analysis.num_axes
+    offset = {}
+    for j, y in F.items():
+        j, y = _plain_int(j), _plain_int(y) % d
+        if not 0 <= j < n_real:
+            raise ValueError(f"F names target {j}, but the circuit has {n_real} detectors and observables")
+        if y:
+            offset[j] = y
+    coins: dict = {}
+    for g, t in T.items():
+        g, t = _plain_int(g), _plain_int(t) % d
+        if not 0 <= g < n_axes:
+            raise ValueError(f"T names axis {g}, but the circuit has {n_axes} T and T_INV gates")
+        if not t:
+            continue
+        eta = t if analysis.axis_sign[g] > 0 else d - t         # sigma_g T_g
+        img = analysis.img(g)
+        _add_row(offset, img, analysis.lam * eta % d * ((t * inv2 + int(analysis.axis_phase[g])) % d), d)
+        for k, y in analysis.kappa(g).items():
+            _add_row(coins.setdefault(k, {}), img, eta * y, d)
+    basis = _row_reduce(coins.values(), d)
+    for row in basis:
+        pivot = min(row)
+        if pivot in offset:
+            _add_row(offset, row, -offset[pivot], d)
+    return CosetLaw(dict(sorted(offset.items())), [dict(sorted(row.items())) for row in basis])
+
+
+class _Noise:
+    """The noise gates of a circuit as `sdim.dem._noise_rows` reads them, and their unit-fault probes."""
+
+    def __init__(self, rows, probes, instruction, probe_op):
+        (self.ir_index, self.gate_id, self.q0, self.q1, self.channels, self.codes, self.prob, self.pi,
+         self.tables) = rows
+        (self.code_arr, self.q0_arr, self.q1_arr, self.probe_start, self.probe_gate, self.probe_qudit,
+         self.probe_kind) = probes
+        self.instruction = instruction
+        self.probe_op = probe_op
+
+
+def _read_noise(circuit: Circuit, sweep: _Sweep) -> _Noise:
+    """
+    Reads the noise gates of a prepared circuit with the parser of `sdim.dem`.
+
+    A gate that `Program._build_ir` refuses (a probability that is not a number, say) is refused
+    with the error of `_build_ir`, as `sdim.dem` refuses it. The unit fault of a gate sits right
+    after the gate, so its probe reads the maps after the last op of the sweep before it.
+
+    Raises:
+        ValueError: As `sdim.dem._noise_rows` raises, and whatever `_build_ir` raises.
+    """
+    operations = circuit.operations
+    gates = [(operations[index], ir_index) for index, _, ir_index in sweep.noise]
+    checked = checked_gate = None
+    for instr, _ in gates:
+        if instr.params is not checked or instr.gate_id != checked_gate:
+            if not _plain_noise_gate(instr):
+                only = copy.copy(circuit)
+                only.operations = [gate for gate, _ in gates]
+                rng_state = np.random.get_state()
+                try:
+                    Program._build_ir([only], 1)
+                finally:
+                    np.random.set_state(rng_state)
+                break
+            checked, checked_gate = instr.params, instr.gate_id
+    rows = _noise_rows(gates, sweep.dimension, sweep.num_qudits)
+    probes = _noise_probes(rows[5], rows[2], rows[3])
+    instruction = np.array([index for index, _, _ in sweep.noise], dtype=np.int64)
+    before = np.array([ops for _, ops, _ in sweep.noise], dtype=np.int64)
+    return _Noise(rows, probes, instruction, (before - 1)[probes[4]])
+
+
+def _gauge_shifts(cptr, ctgt, cval, row_ptr, row_tgt, row_val, d: int) -> np.ndarray:
+    """
+    Marks the unit-fault rows that are a scalar multiple of the column of one gauge event.
+
+    Such a fault changes no law (see `MagicModel`). The columns and the non-empty rows are
+    scaled to a leading 1 and hashed (`sdim.dem._line_hashes`). The column hashes form a small
+    lookup table. Each row looks up its hash there, and a row that hits is checked entry by entry
+    against the columns with that hash. The cost is linear in the entries of the rows, plus
+    log(columns) per row for the lookup.
+
+    Args:
+        cptr, ctgt, cval: The non-empty gauge columns over the targets and axes, as CSR. With
+            compression these hold one column of every class of columns that are equal up to a
+            scalar, which is all the test needs.
+        row_ptr, row_tgt, row_val: The unit-fault rows over the same indices, as CSR.
+        d (int): The prime dimension.
+
+    Returns:
+        np.ndarray: One bool per row.
+    """
+    n_cols = len(cptr) - 1
+    row_sizes = np.diff(row_ptr)
+    out = np.zeros(len(row_sizes), dtype=bool)
+    if n_cols == 0 or not row_sizes.any():
+        return out
+    col_val, _ = _scale_lines(cptr, cval, d)
+    keep = row_sizes > 0
+    rows = np.flatnonzero(keep)
+    ptr = np.zeros(len(rows) + 1, dtype=np.int64)
+    np.cumsum(row_sizes[rows], out=ptr[1:])
+    scaled, _ = _scale_lines(ptr, row_val, d)
+    col_hash = _line_hashes(cptr, ctgt, col_val)
+    row_hash = _line_hashes(ptr, row_tgt, scaled)
+    # The lookup table: the distinct column hashes, sorted, and one column for each.
+    table, first = np.unique(col_hash, return_index=True)
+    slot = np.minimum(np.searchsorted(table, row_hash), len(table) - 1)
+    hit = np.flatnonzero(table[slot] == row_hash)
+    if len(hit) == 0:
+        return out
+    col = first[slot[hit]]
+    sizes = row_sizes[rows[hit]]
+    same = sizes == np.diff(cptr)[col]
+    a = _segments(ptr[hit[same]], sizes[same])
+    b = _segments(cptr[col[same]], sizes[same])
+    ok = np.zeros(len(hit), dtype=bool)
+    if len(a):
+        equal = (row_tgt[a] == ctgt[b]) & (scaled[a] == col_val[b])
+        owner = np.repeat(np.arange(int(same.sum())), sizes[same])
+        ok[same] = np.bincount(owner, weights=~equal, minlength=int(same.sum())) == 0
+    if not ok.all():
+        # A hash collision (never seen in practice): check the row against every column with its hash.
+        cols_of: dict = {}
+        for c, h in enumerate(col_hash.tolist()):
+            cols_of.setdefault(h, []).append(c)
+        for i in np.flatnonzero(~ok).tolist():
+            j = int(hit[i])
+            line = (row_tgt[ptr[j]:ptr[j + 1]].tolist(), scaled[ptr[j]:ptr[j + 1]].tolist())
+            ok[i] = any(line == (ctgt[cptr[c]:cptr[c + 1]].tolist(), col_val[cptr[c]:cptr[c + 1]].tolist())
+                        for c in cols_of[int(row_hash[j])])
+    out[rows[hit[ok]]] = True
+    return out
+
+
+@dataclass(eq=False)
+class MagicModel:
+    """
+    The extended detector error model of a noisy Clifford+T circuit, as flat arrays.
+
+    It holds the analysis of the circuit, the fault table and the mechanisms. This is what an
+    exact sampler and a first-order model for decoders are built from.
+
+    The fault table. A row is one unit fault, or one merged line of unit faults. Row r stores
+
+    - f: its shift of the detectors and observables, entries f_ptr[r]:f_ptr[r + 1] of f_target
+      and f_value. This is the generator that `sdim.dem` gives.
+    - tau: its shift of the axes of the later T gates, entries tau_ptr[r]:tau_ptr[r + 1] of
+      tau_axis and tau_value. A fault lists only the axes it rotates.
+
+    Both are CSR arrays of int64 with indices in increasing order and values in [1, d). The
+    quadratic Pauli term of a fault is not stored. It is M_g = lam sigma_g T_g**2 / 2 of the
+    totals T_g = sum of tau over all fired faults (section 4 of `MAGIC.md`), so it has cross
+    terms between the faults of one shot and is only defined per shot. `law` and `MagicAnalysis.law`
+    compute it from the totals with one product per rotated axis.
+
+    The mechanisms. Mechanism m fires with probability probability[m], independently of the
+    others, and has the rows generator_ptr[m]:generator_ptr[m + 1] as its generators.
+
+    - A subgroup mechanism (table_index[m] = -1) adds a_1 row_1 + a_2 row_2 + ... to the totals
+      (F, T), with each a_j uniform on Z_d. Its generators are its non-empty rows.
+    - A table mechanism (a gate with `pauli_probs` or `prob_dist`) has one row per coordinate of
+      its table tables[table_index[m]], X then Z on each qudit, empty or not. With probability
+      table.probabilities[k] it adds sum_j table.coefficients[k, j] row_j.
+
+    The mechanisms, their order, their probabilities and their names are those of
+    `DetectorErrorModel.from_circuit(circuit, merge)`, with (f, tau) in place of the generator.
+    On a circuit without T gates every tau is empty and the model is that detector error model.
+    With `merged`, mechanisms with one generator on the same line of (f, tau) are one mechanism,
+    scaled so that the first entry of the row is 1, and they come before the other mechanisms.
+
+    Gauge shifts. A unit fault whose row (f, tau) is a scalar multiple of the column of one
+    gauge event (the entries of `zeta` and `kappa` of that event, before the compression) acts
+    as a multiple of a Z right after a preparation, a Z right after an `M` or an X right after
+    an `M_X`. It changes no outcome, alone or together with other faults, although its f and tau
+    are not zero. Such a row is stored as an empty row, so a mechanism does not list it as a
+    generator, and a mechanism with no other row is left out. A Z fault right before an `M` and
+    an X fault right before an `M_X` are of this kind. `num_gauge_shifts` counts them.
+
+    Attributes:
+        analysis (MagicAnalysis): The analysis of the circuit without its noise.
+        merged (bool): Whether mechanisms on one line were merged.
+        probability (np.ndarray): float64, the firing probability of each mechanism.
+        generator_ptr (np.ndarray): The rows of each mechanism.
+        table_index (np.ndarray): Index in `tables` of the table of each mechanism, or -1.
+        tables (list): The distinct `sdim.dem.PauliTable` objects.
+        f_ptr, f_target, f_value (np.ndarray): f of each row over the targets (detector j, or
+            `num_detectors` plus an observable index).
+        tau_ptr, tau_axis, tau_value (np.ndarray): tau of each row over the axes.
+        fault_gate (np.ndarray): The noise gate (an index in the `noise_*` arrays) of the unit
+            fault of each row. For a merged line, the first gate on the line.
+        fault_qudit (np.ndarray): The qudit of that unit fault.
+        fault_kind (np.ndarray): 0 for a unit X fault and 1 for a unit Z fault.
+        source_ptr, source_gate (np.ndarray): The noise gates that each mechanism came from,
+            entries source_ptr[m]:source_ptr[m + 1] of source_gate, in circuit order.
+        noise_instruction (np.ndarray): Index in `circuit.operations` of every noise gate.
+        noise_ir_index (np.ndarray): Its index among the instructions that are not the identity,
+            the number in its name.
+        noise_code (np.ndarray): 0, 1, 2 for N1 with channel 'd', 'f', 'p', 3 for N2, 4 and 5 for
+            N1 and N2 with a table.
+        noise_qudits (np.ndarray): Shape (gates, 2): the qudits of each gate, -1 for the second
+            qudit of an N1.
+        num_gauge_shifts (int): Number of unit faults that were found to be gauge shifts.
+    """
+
+    analysis: MagicAnalysis
+    merged: bool
+    probability: np.ndarray
+    generator_ptr: np.ndarray
+    table_index: np.ndarray
+    tables: list
+    f_ptr: np.ndarray
+    f_target: np.ndarray
+    f_value: np.ndarray
+    tau_ptr: np.ndarray
+    tau_axis: np.ndarray
+    tau_value: np.ndarray
+    fault_gate: np.ndarray
+    fault_qudit: np.ndarray
+    fault_kind: np.ndarray
+    source_ptr: np.ndarray
+    source_gate: np.ndarray
+    noise_instruction: np.ndarray
+    noise_ir_index: np.ndarray
+    noise_code: np.ndarray
+    noise_qudits: np.ndarray
+    num_gauge_shifts: int
+
+    @property
+    def dimension(self) -> int:
+        """The qudit dimension d."""
+        return self.analysis.dimension
+
+    @property
+    def num_mechanisms(self) -> int:
+        """Number of mechanisms."""
+        return len(self.probability)
+
+    @property
+    def num_rows(self) -> int:
+        """Number of rows of the fault table."""
+        return len(self.f_ptr) - 1
+
+    def _row(self, r) -> int:
+        """Checks a row index and returns it as an int."""
+        r = operator.index(r)
+        if not 0 <= r < self.num_rows:
+            raise IndexError(f"row {r} is out of range: the table has {self.num_rows} rows, 0 <= r < {self.num_rows}")
+        return r
+
+    def _mechanism(self, m) -> int:
+        """Checks a mechanism index and returns it as an int."""
+        m = operator.index(m)
+        if not 0 <= m < self.num_mechanisms:
+            raise IndexError(f"mechanism {m} is out of range: the model has {self.num_mechanisms} mechanisms, "
+                             f"0 <= m < {self.num_mechanisms}")
+        return m
+
+    def f(self, r: int) -> dict:
+        """
+        The shift f of row r.
+
+        Args:
+            r (int): The row.
+
+        Returns:
+            dict: {target: value}, in increasing target order.
+
+        Raises:
+            IndexError: If r is not in [0, num_rows).
+        """
+        r = self._row(r)
+        a, b = int(self.f_ptr[r]), int(self.f_ptr[r + 1])
+        return dict(zip(self.f_target[a:b].tolist(), self.f_value[a:b].tolist()))
+
+    def tau(self, r: int) -> dict:
+        """
+        The shift tau of row r on the axes of the later T gates.
+
+        Args:
+            r (int): The row.
+
+        Returns:
+            dict: {axis: value}, in increasing axis order. Empty for a fault that rotates nothing.
+
+        Raises:
+            IndexError: If r is not in [0, num_rows).
+        """
+        r = self._row(r)
+        a, b = int(self.tau_ptr[r]), int(self.tau_ptr[r + 1])
+        return dict(zip(self.tau_axis[a:b].tolist(), self.tau_value[a:b].tolist()))
+
+    def rows(self, m: int) -> range:
+        """
+        The rows of mechanism m.
+
+        Args:
+            m (int): The mechanism.
+
+        Returns:
+            range: Its rows in the fault table.
+
+        Raises:
+            IndexError: If m is not in [0, num_mechanisms).
+        """
+        m = self._mechanism(m)
+        return range(int(self.generator_ptr[m]), int(self.generator_ptr[m + 1]))
+
+    def table(self, m: int):
+        """
+        The table of mechanism m.
+
+        Args:
+            m (int): The mechanism.
+
+        Returns:
+            sdim.dem.PauliTable: The table, or None for a subgroup mechanism.
+
+        Raises:
+            IndexError: If m is not in [0, num_mechanisms).
+        """
+        k = int(self.table_index[self._mechanism(m)])
+        return None if k < 0 else self.tables[k]
+
+    def source(self, m: int) -> str:
+        """
+        The name of mechanism m, as `sdim.dem` writes it.
+
+        Args:
+            m (int): The mechanism.
+
+        Returns:
+            str: The names of its noise gates joined by "+", such as "N1[d]@3:q0+N2@7:q0,q1".
+
+        Raises:
+            IndexError: If m is not in [0, num_mechanisms).
+        """
+        m = self._mechanism(m)
+        names = []
+        for i in self.source_gate[int(self.source_ptr[m]):int(self.source_ptr[m + 1])].tolist():
+            code = int(self.noise_code[i])
+            names.append(_noise_source(code, "dfp"[code] if code < 3 else "", int(self.noise_ir_index[i]),
+                                       int(self.noise_qudits[i, 0]), int(self.noise_qudits[i, 1])))
+        return "+".join(names)
+
+    def fault(self, m: int, coefficients) -> tuple:
+        """
+        The rows (f, tau) of one fault of mechanism m.
+
+        Args:
+            m (int): The mechanism.
+            coefficients: One integer per row of the mechanism: the a_j of a subgroup mechanism,
+                or a row of the coefficients of its table.
+
+        Returns:
+            tuple: (f, tau), the sums of the rows times their coefficients, as dicts.
+
+        Raises:
+            IndexError: If m is not in [0, num_mechanisms).
+            TypeError: If a coefficient is not an integer (a Python or NumPy integer).
+            ValueError: If the number of coefficients is not the number of rows.
+        """
+        rows = self.rows(m)
+        if len(coefficients) != len(rows):
+            raise ValueError(f"mechanism {m} has {len(rows)} rows, but {len(coefficients)} coefficients were given")
+        values = []
+        for j, c in enumerate(coefficients):
+            try:
+                values.append(operator.index(c))
+            except TypeError:
+                raise TypeError(f"coefficient {j} of mechanism {m} is {c!r} of type {type(c).__name__}, "
+                                "but coefficients must be integers") from None
+        d = self.dimension
+        f, tau = {}, {}
+        for r, c in zip(rows, values):
+            _add_row(f, self.f(r), c, d)
+            _add_row(tau, self.tau(r), c, d)
+        return f, tau
+
+    def totals(self, faults) -> tuple:
+        """
+        The totals (F, T) of a set of fired faults (section 4 of `MAGIC.md`).
+
+        Args:
+            faults: Pairs (mechanism, coefficients) as `fault` takes them. A mechanism can
+                appear more than once, for a set that no single shot produces.
+
+        Returns:
+            tuple: (F, T) as dicts {target: value} and {axis: value}. The order of the faults
+                does not enter.
+
+        Raises:
+            IndexError: If a mechanism is not in [0, num_mechanisms).
+            TypeError: If a coefficient is not an integer.
+            ValueError: If a mechanism gets a number of coefficients other than its number of rows.
+        """
+        d = self.dimension
+        F, T = {}, {}
+        for m, coefficients in faults:
+            f, tau = self.fault(m, coefficients)
+            _add_row(F, f, 1, d)
+            _add_row(T, tau, 1, d)
+        return F, T
+
+    def law(self, faults) -> CosetLaw:
+        """
+        The exact law of the detectors and observables when exactly these faults fire.
+
+        For one fault this is the single-fault law in closed form, equation (6.3) of `MAGIC.md`.
+
+        Args:
+            faults: Pairs (mechanism, coefficients) as `fault` takes them.
+
+        Returns:
+            CosetLaw: The offset and the coin space, see `MagicAnalysis.law`.
+
+        Raises:
+            IndexError: If a mechanism is not in [0, num_mechanisms).
+            TypeError: If a coefficient is not an integer.
+            ValueError: If a mechanism gets a number of coefficients other than its number of rows.
+        """
+        return self.analysis.law(*self.totals(faults))
+
+
+def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool) -> MagicModel:
+    """
+    Builds the mechanisms and the fault table from the unit-fault rows of the sweep.
+
+    This follows `sdim.dem._Compiled.mechanisms` step by step on flat arrays, with rows over the
+    targets and the axes together, so that a circuit without T gates gives the mechanisms of
+    `DetectorErrorModel.from_circuit`: the same gates are kept, the same lines are merged in the
+    same order with the same floating point operations, and the other mechanisms follow in
+    circuit order.
+
+    Args:
+        analysis (MagicAnalysis): The analysis.
+        faults (tuple): What `_analyze` returns next to the analysis with `noise=True`.
+        merge (bool): Merge mechanisms with one generator on the same line.
+
+    Returns:
+        MagicModel: The model.
+    """
+    noise, row_ptr, row_tgt, row_val, shift = faults
+    d = analysis.dimension
+    n_real = analysis.num_targets
+    n_gates = len(noise.codes)
+    start = noise.probe_start
+    sizes = np.diff(row_ptr)
+    sizes[shift] = 0
+    nonempty = sizes > 0
+    count = np.diff(start)
+    has_table = noise.code_arr >= _N1_TABLE
+    prob = np.array(noise.prob, dtype=np.float64)
+    pi = np.array(noise.pi, dtype=np.float64)
+    if n_gates:
+        # Every noise gate has at least one probe, so reduceat sees no empty segment.
+        rank = np.add.reduceat(nonempty.astype(np.int64), start[:-1])
+    else:
+        rank = np.zeros(0, dtype=np.int64)
+    keep = (rank > 0) & ~(prob <= 0.0)
+    # A table gate with an empty row is seen only if a row of its table has a non-zero coefficient
+    # on a row that is not empty. Looked up once per table and pattern of empty rows.
+    seen_rows: dict = {}
+    tables = noise.tables
+    for i in np.flatnonzero(keep & has_table & (rank < count)).tolist():
+        pattern = tuple(nonempty[start[i]:start[i + 1]].tolist())
+        key = (id(tables[i]), pattern)
+        seen = seen_rows.get(key)
+        if seen is None:
+            seen = seen_rows[key] = bool(tables[i].coefficients[:, np.array(pattern)].any())
+        keep[i] = seen
+
+    if merge:
+        ones = np.flatnonzero(keep & (rank == 1) & ~has_table)
+        higher = np.flatnonzero(keep & ((rank > 1) | has_table))
+    else:
+        ones = np.zeros(0, dtype=np.int64)
+        higher = np.flatnonzero(keep)
+
+    # Lines: the one non-empty row of each rank-1 gate, scaled to a leading 1 and grouped.
+    hits = np.flatnonzero(nonempty)
+    nonempty_probe = np.full(n_gates, -1, dtype=np.int64)
+    nonempty_probe[noise.probe_gate[hits]] = hits
+    probes = nonempty_probe[ones]
+    line_sizes = sizes[probes]
+    entries = _segments(row_ptr[probes], line_sizes)
+    ltgt, lval = row_tgt[entries], row_val[entries]
+    lptr = np.zeros(len(ones) + 1, dtype=np.int64)
+    np.cumsum(line_sizes, out=lptr[1:])
+    lval, _ = _scale_lines(lptr, lval, d)
+    group = _line_groups(lptr, ltgt, lval)
+    # Groups are numbered in order of first appearance, so `first` is increasing.
+    _, first = np.unique(group, return_index=True)
+    n_lines = len(first)
+    line_prob = pi[ones[first]].tolist()
+    later = np.flatnonzero(np.arange(len(group), dtype=np.int64) != first[group]) if n_lines else first
+    pi_ones = pi[ones]
+    for j, g in zip(later.tolist(), group[later].tolist()):
+        line_prob[g] = _merge_pair(line_prob[g], float(pi_ones[j]))
+    by_group = np.argsort(group, kind="stable")
+    line_entries = _segments(lptr[first], line_sizes[first])
+
+    # The other mechanisms: the non-empty rows of a subgroup gate, every row of a table gate.
+    other = _segments(start[higher], count[higher])
+    other = other[has_table[noise.probe_gate[other]] | nonempty[other]]
+    other_entries = _segments(row_ptr[other], sizes[other])
+    generators = np.where(has_table[higher], count[higher], rank[higher])
+
+    row_probe = np.concatenate((probes[first], other))
+    n_rows = len(row_probe)
+    tgt = np.concatenate((ltgt[line_entries], row_tgt[other_entries]))
+    val = np.concatenate((lval[line_entries], row_val[other_entries]))
+    ptr = np.zeros(n_rows + 1, dtype=np.int64)
+    np.cumsum(np.concatenate((line_sizes[first], sizes[other])), out=ptr[1:])
+    # Split each row at the first axis. Its entries are sorted, so f comes first.
+    real = tgt < n_real
+    below = np.zeros(len(tgt) + 1, dtype=np.int64)
+    np.cumsum(real, out=below[1:])
+    f_ptr = below[ptr]
+    tau_ptr = ptr - f_ptr
+
+    generator_ptr = np.zeros(n_lines + len(higher) + 1, dtype=np.int64)
+    np.cumsum(np.concatenate((np.ones(n_lines, dtype=np.int64), generators)), out=generator_ptr[1:])
+    source_ptr = np.zeros(n_lines + len(higher) + 1, dtype=np.int64)
+    np.cumsum(np.concatenate((np.bincount(group, minlength=n_lines), np.ones(len(higher), dtype=np.int64))),
+              out=source_ptr[1:])
+    table_index = np.full(n_lines + len(higher), -1, dtype=np.int64)
+    distinct: dict = {}
+    model_tables = []
+    for position, i in zip(np.flatnonzero(has_table[higher]).tolist(), higher[has_table[higher]].tolist()):
+        k = distinct.get(id(tables[i]))
+        if k is None:
+            k = distinct[id(tables[i])] = len(model_tables)
+            model_tables.append(tables[i])
+        table_index[n_lines + position] = k
+
+    return MagicModel(
+        analysis=analysis, merged=bool(merge),
+        probability=np.concatenate((np.array(line_prob, dtype=np.float64), pi[higher])),
+        generator_ptr=generator_ptr, table_index=table_index, tables=model_tables,
+        f_ptr=f_ptr, f_target=tgt[real], f_value=val[real],
+        tau_ptr=tau_ptr, tau_axis=tgt[~real] - n_real, tau_value=val[~real],
+        fault_gate=noise.probe_gate[row_probe], fault_qudit=noise.probe_qudit[row_probe],
+        fault_kind=noise.probe_kind[row_probe],
+        source_ptr=source_ptr, source_gate=np.concatenate((ones[by_group], higher)),
+        noise_instruction=noise.instruction, noise_ir_index=np.array(noise.ir_index, dtype=np.int64),
+        noise_code=noise.code_arr, noise_qudits=np.stack((noise.q0_arr, noise.q1_arr), axis=1).reshape(-1, 2),
+        num_gauge_shifts=int(shift.sum()))
+
+
+def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> MagicModel:
+    """
+    Builds the extended detector error model of a noisy Clifford+T circuit.
+
+    The circuit is analyzed as `analyze` does it, and in the same backward sweep every noise gate
+    gets its unit faults read: for an X and a Z fault right after the gate, on each of its
+    qudits, the shift f of the detectors and observables and the shift tau of the axes of the
+    later T gates. `N1` and `N2` are read with every channel that `sdim.dem` reads, by the same
+    code: the channels 'd', 'f' and 'p', two-qudit depolarizing noise, `pauli_probs` tables and
+    `prob_dist`. See `MagicModel` for the result and for the faults that are left out as gauge
+    shifts.
+
+    On a circuit without T gates the model holds the mechanisms of
+    `DetectorErrorModel.from_circuit(circuit, merge)`: the same mechanisms in the same order,
+    with the same generators, probabilities and names.
+
+    Cost. The analysis costs what `analyze` costs. The fault table adds the entries of its
+    rows: time and memory are linear in the number of noise gates plus the pairs (detector or
+    axis, unit fault) that meet. Nothing depends on d, and no array has two circuit-sized
+    dimensions.
+
+    Args:
+        circuit (Circuit): The noisy circuit.
+        merge (bool): Merge mechanisms with one generator that act on the same line of (f, tau),
+            as `DetectorErrorModel.merge_lines` does for detector error models. The law of a
+            fault set depends on the summed rows only, so this is exact. Defaults to True.
+        compress (bool): As in `analyze`. Defaults to True.
+
+    Returns:
+        MagicModel: The model.
+
+    Raises:
+        MagicCircuitError: As `analyze` raises.
+        ValueError: As `analyze` raises, and for a noise gate as
+            `DetectorErrorModel.from_circuit` raises: an unknown N1 noise channel, a
+            `pauli_probs` table or a `prob_dist` that is not valid, or a probability above the
+            fully mixing value.
+        IndexError: If a gate acts on a qudit outside the circuit.
+        TypeError: If `circuit` is not a `Circuit`.
+    """
+    with _gc_paused():
+        analysis, faults = _analyze(circuit, compress, noise=True)
+        return _build_model(analysis, faults, merge)
