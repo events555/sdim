@@ -1,0 +1,3 @@
+# Smoke runs and adapter logs are not kept.
+results/quick/
+results/logs/
