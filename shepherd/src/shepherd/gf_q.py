@@ -5,7 +5,9 @@ Every function takes integer arrays (any values; they are reduced mod q) and ret
 with entries in [0, q). Vectors are rows: a "basis" is a 2-D array whose rows are the basis
 vectors, and an empty basis has shape (0, n).
 
-Entries stay below q, so products stay below q**2 and fit int64 for any q below 2**31.
+Entries stay below q, so products stay below q**2 and fit int64 for any q below 2**31. A sum of
+such products does not, so matrix products go through `matmul`, which keeps every partial sum
+below 2**63.
 """
 
 from __future__ import annotations
@@ -20,6 +22,41 @@ def _as_matrix(a, q: int) -> np.ndarray:
     if m.ndim != 2:
         raise ValueError(f"expected a 2-D array, got shape {m.shape}")
     return m % q
+
+
+def matmul(a, b, q: int) -> np.ndarray:
+    """
+    The matrix product a @ b mod q, exact for every q below 2**31.
+
+    A plain int64 product adds up to n products of two residues, which overflows once
+    n * (q - 1)**2 reaches 2**63. When that can happen, each entry of `a` is split into a low part
+    below 2**16 and a high part below 2**15, and the columns are taken 2**15 at a time. Each
+    partial sum is then below 2**15 * 2**16 * 2**31 = 2**62.
+
+    Args:
+        a: Integer array of shape (m, n), or a vector of length n (read as one row).
+        b: Integer array of shape (n, p), or a vector (read as one row, so n must be 1).
+        q: The modulus, at least 2 and below 2**31.
+
+    Returns:
+        An int64 array of shape (m, p) with entries in [0, q).
+
+    Raises:
+        ValueError: If the inner dimensions differ or an argument is not 1-D or 2-D.
+    """
+    am, bm = _as_matrix(a, q), _as_matrix(b, q)
+    n = am.shape[1]
+    if bm.shape[0] != n:
+        raise ValueError(f"a has {n} columns but b has {bm.shape[0]} rows")
+    if n * (q - 1) ** 2 < 1 << 63:
+        return am @ bm % q
+    lo, hi = am & 0xFFFF, am >> 16
+    out = np.zeros((am.shape[0], bm.shape[1]), dtype=np.int64)
+    for s in range(0, n, 1 << 15):
+        e = s + (1 << 15)
+        high = (hi[:, s:e] @ bm[s:e]) % q
+        out = (out + (lo[:, s:e] @ bm[s:e]) % q + (high << 16) % q) % q
+    return out
 
 
 def rref(a, q: int) -> tuple[np.ndarray, list[int]]:
@@ -91,7 +128,7 @@ def quotient_basis(v, w, q: int) -> np.ndarray:
     if wm.shape[1] != n:
         raise ValueError(f"v has {n} columns but w has {wm.shape[1]}")
     rw, pw = rref(wm, q)
-    reduced = (vm - vm[:, pw] @ rw) % q if pw else vm
+    reduced = (vm - matmul(vm[:, pw], rw, q)) % q if pw else vm
     basis, _ = rref(reduced, q)
     return basis
 

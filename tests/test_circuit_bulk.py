@@ -1,0 +1,194 @@
+"""Circuit.add_gates, the bulk form of add_gate: same operations, same errors."""
+
+import gc
+import time
+
+import numpy as np
+import pytest
+
+from sdim import Circuit
+
+LARGE = (65537, 1000003, 2147483629)
+
+
+def _ops(circuit):
+    """Every field of every instruction, with the types of the qudit indices."""
+    return [(op.gate_name, op.name, op.gate_id, op.qudit_index, type(op.qudit_index),
+             op.target_index, type(op.target_index),
+             [(key, type(value), value) for key, value in op.params.items()])
+            for op in circuit.operations]
+
+
+def _both(d, name, *args, **kwargs):
+    """The circuits add_gate and add_gates build from one call."""
+    one, bulk = Circuit(6, d), Circuit(6, d)
+    one.add_gate(name, *args, **kwargs)
+    bulk.add_gates(name, *args, **kwargs)
+    return one, bulk
+
+
+CALLS = [
+    ("H", ([0, 1, 2],), {}),
+    ("h", (3,), {}),
+    ("X", (np.arange(5),), {}),
+    ("Z", (np.array([4, 2], dtype=np.uint8),), {}),
+    ("P", ([1, 3],), {}),                  # passed as an iterator
+    ("M", ([np.int64(2), 1],), {}),
+    ("RESET", ((0, 5),), {}),
+    ("I", ([],), {}),
+    ("CNOT", ([0, 1, 2], [3, 4, 5]), {}),
+    ("SUM", (0, [1, 2, 3]), {}),
+    ("CNOT_INV", ([1, 2, 3], 0), {}),
+    ("CZ", (np.array([0, 1]), np.array([2, 3])), {}),
+    ("SWAP", (2, 3), {}),
+    ("CNOT", ([], []), {}),
+    ("CNOT", ([], [4]), {}),
+    ("N1", ([0, 1, 2],), {}),
+    ("N1", ([0, 1],), {"channel": "f", "prob": 0.25}),
+    ("NOISE1", ([0, 1],), {"noise_channel": "p", "prob": 0}),
+    ("N2", ([0, 1], [2, 3]), {"prob": 0.125}),
+    ("MUL", ([0, 1, 2],), {"a": 2}),
+    ("MULT", ([0, 1],), {"scalar": -1}),
+    ("DETECTOR", (), {"expr": "rec[-1]"}),
+    ("D", (), {}),
+    ("LOGICAL_OBSERVABLE", (), {"expr": "rec[-1] + 2*rec[-2]", "label": "x"}),
+    ("TICK", (), {}),
+    ("TICK", ([0, 1],), {}),
+    ("NOT_A_GATE", ([],), {}),               # no qudits, so add_gate never looks the name up
+    ("NOT_A_GATE", ([], [3]), {}),
+    ("N1", ([0, 1],), {"prob": 1}),          # an int stays an int
+    ("N1", ([0, 1],), {"prob": np.float64(0.25), "noise_channel": "f"}),
+]
+
+
+@pytest.mark.parametrize("d", (2, 3, 5) + LARGE)
+@pytest.mark.parametrize("name, args, kwargs", CALLS)
+def test_add_gates_equals_add_gate(d, name, args, kwargs):
+    if name.startswith("MUL") and d == 2:
+        kwargs = {key: 1 for key in kwargs}
+    one, bulk = Circuit(6, d), Circuit(6, d)
+    # An iterator can be read once, so each circuit gets its own.
+    one.add_gate(name, *(iter(a) if type(a) is list and name == "P" else a for a in args), **kwargs)
+    bulk.add_gates(name, *(iter(a) if type(a) is list and name == "P" else a for a in args), **kwargs)
+    assert _ops(bulk) == _ops(one)
+    for op in bulk.operations:
+        assert op.gate_data is bulk.gate_data
+
+
+def test_add_gates_prob_dist():
+    d = 2
+    dist = np.zeros(d ** 4)
+    dist[0], dist[5] = 0.75, 0.25
+    one, bulk = _both(d, "N2", [0, 1], [2, 3], prob_dist=dist.reshape(d, d, d, d))
+    assert len(bulk.operations) == 2
+    for a, b in zip(one.operations, bulk.operations):
+        assert (a.name, a.qudit_index, a.target_index) == (b.name, b.qudit_index, b.target_index)
+        assert a.params.keys() == b.params.keys()
+        np.testing.assert_array_equal(a.params["prob_dist"], b.params["prob_dist"])
+        assert b.params["prob_dist"].shape == (d ** 4,)
+
+
+def test_add_gates_shares_params_like_add_gate():
+    one, bulk = _both(3, "N1", [0, 1, 2], prob=0.5)
+    assert all(op.params is one.operations[0].params for op in one.operations)
+    assert all(op.params is bulk.operations[0].params for op in bulk.operations)
+    kwargs = {"prob": 0.5}
+    c = Circuit(3, 3)
+    c.add_gates("N1", [0, 1], **kwargs)
+    assert kwargs == {"prob": 0.5} and c.operations[0].params is not kwargs
+
+
+def test_add_gates_appends_after_existing_operations():
+    c = Circuit(4, 3)
+    c.add_gate("H", 0)
+    c.add_gates("CNOT", [0, 1], [2, 3])
+    c.add_gates("M", [0, 1, 2, 3])
+    assert [(op.name, op.qudit_index, op.target_index) for op in c.operations] == [
+        ("H", 0, None), ("CNOT", 0, 2), ("CNOT", 1, 3),
+        ("M", 0, None), ("M", 1, None), ("M", 2, None), ("M", 3, None)]
+
+
+BAD = [
+    ("NOT_A_GATE", ([0, 1],), {}),
+    ("NOT_A_GATE", ([0], [1]), {}),
+    ("NOT_A_GATE", (), {}),
+    ("H", (), {}),
+    ("H", ([0, 1], [2, 3]), {}),
+    ("H", (None, [1, 2]), {}),
+    ("CNOT", ([0, 1],), {}),
+    ("CNOT", (None, [0, 1]), {}),
+    ("CNOT", ([0, 1, 2], [3, 4]), {}),
+    ("CNOT", ([0, 1, 2], [3, 1, 2]), {}),
+    ("CNOT", (2, [0, 1, 2]), {}),
+    ("SWAP", (1, 1), {}),
+    ("N2", ([0, 0], [1, 0]), {}),
+    ("H", ([0, None, 2],), {}),
+    ("CNOT", ([0, 1], [None, 2]), {}),
+    ("H", ([0, 1.5],), {}),
+    ("H", (["a"],), {}),
+    ("H", (np.array([0.0, 1.0]),), {}),
+    ("CNOT", ([0, 1], [2, "x"]), {}),
+    ("TICK", (None, [1, 2]), {}),
+    ("N1", ([0, 1],), {"probability": 0.1}),
+    ("N1", ([0, 1],), {"noise_channel": "x"}),
+    ("N1", ([0, 1],), {"prob": 1.5}),
+    ("N1", ([],), {"prob": 1.5}),
+    ("N2", ([0, 1], [2, 3]), {"prob": -0.1}),
+    ("N2", ([0, 1], [2, 3]), {"noise_channel": "d"}),
+    ("N2", ([0, 1], [2, 3]), {"prob_dist": [0.5, 0.5]}),
+    ("MUL", ([0, 1],), {}),
+    ("MUL", ([0, 1],), {"a": 2.5}),
+    ("MUL", ([0, 1],), {"a": 0}),
+    ("MUL", ([0, 1],), {"a": 2, "b": 3}),
+    # Two things wrong: the error is the one add_gate reports first.
+    ("NOT_A_GATE", (0, 0), {}),
+    ("NOT_A_GATE", ([0, 1], [1, 2, 3]), {}),
+    ("NOT_A_GATE", ([0, 1], [2, 1]), {"prob": 2.0}),
+    ("NOT_A_GATE", ([0, None],), {}),
+    ("CNOT", ([0, 0, 1], [0, 1]), {}),
+    ("N2", ([1, 2], [1, 2, 3]), {"prob": 2.0}),
+    ("N1", ([0, None],), {"prob": 2.0}),
+]
+
+
+@pytest.mark.parametrize("d", (3, 2147483629))
+@pytest.mark.parametrize("name, args, kwargs", BAD)
+def test_add_gates_refuses_what_add_gate_refuses(d, name, args, kwargs):
+    one, bulk = Circuit(6, d), Circuit(6, d)
+    bulk.add_gate("H", 0)
+    with pytest.raises((ValueError, TypeError)) as expected:
+        one.add_gate(name, *args, **kwargs)
+    with pytest.raises(type(expected.value)) as got:
+        bulk.add_gates(name, *args, **kwargs)
+    assert str(got.value) == str(expected.value)
+    assert len(bulk.operations) == 1          # nothing was appended
+
+
+def test_add_gates_leaves_the_collector_as_it_found_it():
+    c = Circuit(4, 3)
+    assert gc.isenabled()
+    c.add_gates("H", [0, 1, 2])
+    assert gc.isenabled()
+    with pytest.raises(ValueError):
+        c.add_gates("CNOT", [0, 1], [0, 2])
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        c.add_gates("H", [0, 1, 2])
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+
+
+@pytest.mark.parametrize("d", LARGE)
+def test_add_gates_cost_is_per_gate(d):
+    """A million gates in about a second, at any dimension: no per-gate lookups."""
+    n = 1_000_000
+    controls = np.arange(n) % 7
+    c = Circuit(14, d)
+    start = time.perf_counter()
+    c.add_gates("CNOT", controls, controls + 7)
+    elapsed = time.perf_counter() - start
+    assert len(c.operations) == n
+    assert (c.operations[-1].qudit_index, c.operations[-1].target_index) == ((n - 1) % 7, (n - 1) % 7 + 7)
+    assert elapsed < 10
