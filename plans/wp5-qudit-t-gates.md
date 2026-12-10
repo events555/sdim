@@ -91,9 +91,11 @@ and one mechanism per coefficient value would cost O(d) or more.
    `to_generator_lines()` gives the span of the rows f_i and the coin-space generators
    eta_g kappa_g img_g, with the mechanism's probability. The quadratic offset is dropped there, and
    the docs call it a first-order decoder model. Sampling always uses the exact form.
-3. Tests: the lines agree with the exact law wherever the quadratic term vanishes (d = 3, or no
-   rotated axis). Report the decoder's logical error rate on exact samples against the Clifford-only
-   model at d = 3, 5, 7 on one small circuit.
+3. Tests: exact agreement of the lines with the exact law on every mechanism with no rotated axis
+   (tau = 0), at d = 3, 5, 7 and the three large primes. The quadratic term does not vanish at d = 3
+   (c^2 = 1 there, so the offset is c A + B). For rotating mechanisms, check that the exact law's
+   support lies in the line set shifted by the quadratic offset. Report the decoder's logical error
+   rate on exact samples against the Clifford-only model on one small circuit at d = 3, 5, 7.
 
 ### 5.7 Showcase (model A), after 5.5 and WP4 task 4.4
 A qudit magic-state distillation or verification circuit at d = 3 and d = 5 under circuit-level
