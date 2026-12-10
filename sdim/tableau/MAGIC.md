@@ -326,6 +326,16 @@ $$\mathbb{E}\,\omega^{J\cdot x} = \omega^{[o_J,P]-\sum_g\eta_gs_g^2/2}\,\langle 
 
 In the first case $Q^{e}$ is a stabilizer of $\lvert S\rangle$ up to a phase and a product of axes, so it has $\lvert\Psi\rangle$ as an eigenvector. $O^J$ has it too, so the two commute: $\sum_g\eta_gs_g^2 = 0$. With $[o_J, P] = J\cdot F + \sum_g M_g\,J\cdot\mathrm{img}_g$ the exponent is $J\cdot\text{offset}$. The set of $J$ of the first case is the annihilator of the coin space. A law with this characteristic function is uniform on $\text{offset} + \text{coins}$.
 
+#### 6.6 A first-order model for decoders
+
+A decoder that reads independent line mechanisms needs, for each mechanism, lines whose span holds every outcome the mechanism can cause. Let a mechanism have the rows $(f_i, \tau_i)$, $i = 1, \dots, r$, and let $G$ be the axes with $\mathrm{img}_g \ne 0$ on which some $\tau_i$ is not zero. A fault with coefficients $c$ has $F = \sum_i c_if_i$ and $T = \sum_i c_i\tau_i$, and the axes with $T_g \ne 0$ and $\mathrm{img}_g \ne 0$ lie in $G$. By (6.1) the offset is $F$ plus multiples of the $\mathrm{img}_g$, and by (6.2) every coin row is a combination of the $\mathrm{img}_g$, $g \in G$. So the support of every fault of the mechanism, for every $c$, lies in
+
+$$S = \mathrm{span}\{f_i\} + \mathrm{span}\{\mathrm{img}_g : g \in G\}. \tag{6.6}$$
+
+`to_generator_lines` of `sdim.magic` gives one line per basis vector of $S$, each with the probability of the mechanism, by the basis rule of `DetectorErrorModel.to_generator_lines`. It reads $r + \lvert G\rvert$ generators and no value of $c$. We call it the first-order decoder model. It keeps the support of each mechanism and drops its law within $S$. For one row the exact offset is $cA + c^2B$ with $A = f + \lambda\sum_g\sigma_g\tau_gb_g\,\mathrm{img}_g$ and $B = \lambda\sum_g\sigma_g\tau_g^2/2\;\mathrm{img}_g$, and the lines replace it by independent uniform coefficients on a basis of $S$. The quadratic term $c^2B$ is therefore not a term of the model. It lies in $S$, so the support of the exact law lies in $S$ shifted by $c^2B$ as well. At $d = 3$, $c^2 = 1$ for $c = 1, 2$, and the offset is $cA + B$. A mechanism with every $\tau_i = 0$ has $S = \mathrm{span}\{f_i\}$ and the lines of `sdim.dem`, which are exact for a mechanism of rank 1. Sampling always uses the exact law.
+
+On an accepted circuit an axis with $\kappa_g = 0$ has $\mathrm{img}_g = 0$. Such an axis is a stabilizer of $\lvert S\rangle$ up to a phase, and it commutes with $R$, so $\lvert\Psi\rangle$ is an eigenvector of $Q_g$. A deterministic $O_j$ has $\lvert\Psi\rangle$ as an eigenvector too, so the two commute, as in 6.5, and $\mathrm{img}_{gj} = 0$. Every axis in $G$ therefore has $\kappa_g \ne 0$, its coin rows $\eta_g\kappa_{gk}\mathrm{img}_g$ span $\mathrm{img}_g$, and (6.6) is the span of the rows $f_i$ and of the coin space generators $\kappa_g\,\mathrm{img}_g$ of the axes the mechanism can rotate. The implementation does not rely on this. It reads $\mathrm{img}_g$ for every axis in $G$.
+
 ### 7. The determinism test
 
 The test is on the real circuit, not on its T-free skeleton. For detector or observable $j$ let $A_j$ be the set of axes with $\mathrm{img}_{gj} \ne 0$ and $s_g = -\mathrm{img}_{gj}$. The outcome is deterministic without noise if and only if both of the following hold:
@@ -489,6 +499,7 @@ All tests are in `tests/test_magic_theory.py`. The dense oracle is the shared st
 | The class and the control circuit | `test_s8_*` | 3, 5, 7 |
 | Section 9 | `test_s9_*` | 3 |
 | Section 10 | `test_s10_worked_example` | 3, 5, 7 |
+| Section 6.6: the lines of each mechanism hold the support of its exact law, and equal the lines of `sdim.dem` when no axis is rotated | `tests/test_magic_dem.py` | 3, 5, 7 (statevector and law) and the three large primes (law) |
 | The same reference code with no statevector: acceptance and values, closed forms of single-fault laws, composite identities, agreement of zero-exponent faults with the unit responses of `sdim.dem`, no slowdown in $d$ | `test_s11_*` | 65537, 1000003, 2147483629 (and 3, 5, 7) |
 
 The fixed circuits are a two-qudit magic state protocol with two checks and an observable, a circuit with `T` and `T_INV` on the axes $Z_0$, $Z_1$, $Z_0Z_1$ that share two gauge directions, a circuit with a hidden qudit, a circuit with detectors measured in the middle, the same with a `RESET` and reuse of the ancilla, circuits that use measured qudits again without a `RESET`, and a circuit whose axes carry phases $b_g \ne 0$. Random circuits are a random Clifford, a random diagonal Clifford+T circuit and their inverses.
@@ -503,7 +514,7 @@ One larger sweep was run once with the same code (it is not part of the committe
 
 ### 13. Open points
 
-1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$. A mechanism "offset plus uniform subgroup" therefore describes one value of $c$, or all values when the quadratic and $b$ terms lie in the coin space. The first-order decoder model has to decide how to write a channel with several coefficients.
+1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$. A mechanism "offset plus uniform subgroup" therefore describes one value of $c$, or all values when the quadratic and $b$ terms lie in the coin space. Section 6.6 writes each mechanism as the lines of the span (6.6) of its supports. A tighter span exists when several rotated axes share gauge columns: the coin rows $\sum_g\sigma_g\tau_{ig}\kappa_{gk}\mathrm{img}_g$ over the rows $i$ and the columns $k$, plus the rows $f_i$, the terms $\sum_g\sigma_g\tau_{ig}b_g\mathrm{img}_g$ and the quadratic terms. Whether it decodes better has not been measured.
 2. The triangular change of gauge columns of section 5.5, for circuits with T layers at several rounds, is not implemented in the reference code.
 3. Corrections that depend on measured detectors (Corollary 1 of the paper) are not treated. They need the operator model of 5.4.
 4. Gates that multiply to a Clifford (`T; T_INV`, three `T` at $d = 3$) are not merged before the commutation test (section 8).
