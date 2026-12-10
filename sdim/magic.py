@@ -136,7 +136,8 @@ import numpy as np
 from ._jit import _kernel
 from .circuit import Circuit
 from .dem import (_M, _M_X, _MUL, _N1, _N1_TABLE, _N2, _RESET, _TWO_QUDIT_FRAME_GATES, _detector_coefficients,
-                  _frame_qudits, _gc_paused, _is_prime, _line_groups, _merge_pair, _mod_inverse, _noise_probes,
+                  _frame_qudits, _gc_paused, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
+                  _noise_probes,
                   _noise_rows, _noise_source, _plain_int, _plain_noise_gate, _scale_lines, _segments)
 from .program import Program
 
@@ -1336,8 +1337,10 @@ def _gauge_shifts(cptr, ctgt, cval, row_ptr, row_tgt, row_val, d: int) -> np.nda
     Marks the unit-fault rows that are a scalar multiple of the column of one gauge event.
 
     Such a fault changes no law (see `MagicModel`). The columns and the non-empty rows are
-    scaled to a leading 1 and grouped by a hash of their entries, which is checked entry by
-    entry (`sdim.dem._line_groups`). The cost is linear in the entries.
+    scaled to a leading 1 and hashed (`sdim.dem._line_hashes`). The column hashes form a small
+    lookup table. Each row looks up its hash there, and a row that hits is checked entry by entry
+    against the columns with that hash. The cost is linear in the entries of the rows, plus
+    log(columns) per row for the lookup.
 
     Args:
         cptr, ctgt, cval: The non-empty gauge columns over the targets and axes, as CSR. With
@@ -1351,18 +1354,44 @@ def _gauge_shifts(cptr, ctgt, cval, row_ptr, row_tgt, row_val, d: int) -> np.nda
     """
     n_cols = len(cptr) - 1
     row_sizes = np.diff(row_ptr)
-    rows = np.flatnonzero(row_sizes > 0)
     out = np.zeros(len(row_sizes), dtype=bool)
-    if n_cols == 0 or len(rows) == 0:
+    if n_cols == 0 or not row_sizes.any():
         return out
-    ptr = np.zeros(n_cols + len(rows) + 1, dtype=np.int64)
-    np.cumsum(np.concatenate((np.diff(cptr), row_sizes[rows])), out=ptr[1:])
-    tgt = np.concatenate((ctgt, row_tgt))
-    scaled, _ = _scale_lines(ptr, np.concatenate((cval, row_val)), d)
-    group = _line_groups(ptr, tgt, scaled)
-    is_gauge = np.zeros(int(group.max()) + 1, dtype=bool)
-    is_gauge[group[:n_cols]] = True
-    out[rows] = is_gauge[group[n_cols:]]
+    col_val, _ = _scale_lines(cptr, cval, d)
+    keep = row_sizes > 0
+    rows = np.flatnonzero(keep)
+    ptr = np.zeros(len(rows) + 1, dtype=np.int64)
+    np.cumsum(row_sizes[rows], out=ptr[1:])
+    scaled, _ = _scale_lines(ptr, row_val, d)
+    col_hash = _line_hashes(cptr, ctgt, col_val)
+    row_hash = _line_hashes(ptr, row_tgt, scaled)
+    # The lookup table: the distinct column hashes, sorted, and one column for each.
+    table, first = np.unique(col_hash, return_index=True)
+    slot = np.minimum(np.searchsorted(table, row_hash), len(table) - 1)
+    hit = np.flatnonzero(table[slot] == row_hash)
+    if len(hit) == 0:
+        return out
+    col = first[slot[hit]]
+    sizes = row_sizes[rows[hit]]
+    same = sizes == np.diff(cptr)[col]
+    a = _segments(ptr[hit[same]], sizes[same])
+    b = _segments(cptr[col[same]], sizes[same])
+    ok = np.zeros(len(hit), dtype=bool)
+    if len(a):
+        equal = (row_tgt[a] == ctgt[b]) & (scaled[a] == col_val[b])
+        owner = np.repeat(np.arange(int(same.sum())), sizes[same])
+        ok[same] = np.bincount(owner, weights=~equal, minlength=int(same.sum())) == 0
+    if not ok.all():
+        # A hash collision (never seen in practice): check the row against every column with its hash.
+        cols_of: dict = {}
+        for c, h in enumerate(col_hash.tolist()):
+            cols_of.setdefault(h, []).append(c)
+        for i in np.flatnonzero(~ok).tolist():
+            j = int(hit[i])
+            line = (row_tgt[ptr[j]:ptr[j + 1]].tolist(), scaled[ptr[j]:ptr[j + 1]].tolist())
+            ok[i] = any(line == (ctgt[cptr[c]:cptr[c + 1]].tolist(), col_val[cptr[c]:cptr[c + 1]].tolist())
+                        for c in cols_of[int(row_hash[j])])
+    out[rows[hit[ok]]] = True
     return out
 
 
@@ -1474,6 +1503,21 @@ class MagicModel:
         """Number of rows of the fault table."""
         return len(self.f_ptr) - 1
 
+    def _row(self, r) -> int:
+        """Checks a row index and returns it as an int."""
+        r = operator.index(r)
+        if not 0 <= r < self.num_rows:
+            raise IndexError(f"row {r} is out of range: the table has {self.num_rows} rows, 0 <= r < {self.num_rows}")
+        return r
+
+    def _mechanism(self, m) -> int:
+        """Checks a mechanism index and returns it as an int."""
+        m = operator.index(m)
+        if not 0 <= m < self.num_mechanisms:
+            raise IndexError(f"mechanism {m} is out of range: the model has {self.num_mechanisms} mechanisms, "
+                             f"0 <= m < {self.num_mechanisms}")
+        return m
+
     def f(self, r: int) -> dict:
         """
         The shift f of row r.
@@ -1483,7 +1527,11 @@ class MagicModel:
 
         Returns:
             dict: {target: value}, in increasing target order.
+
+        Raises:
+            IndexError: If r is not in [0, num_rows).
         """
+        r = self._row(r)
         a, b = int(self.f_ptr[r]), int(self.f_ptr[r + 1])
         return dict(zip(self.f_target[a:b].tolist(), self.f_value[a:b].tolist()))
 
@@ -1496,7 +1544,11 @@ class MagicModel:
 
         Returns:
             dict: {axis: value}, in increasing axis order. Empty for a fault that rotates nothing.
+
+        Raises:
+            IndexError: If r is not in [0, num_rows).
         """
+        r = self._row(r)
         a, b = int(self.tau_ptr[r]), int(self.tau_ptr[r + 1])
         return dict(zip(self.tau_axis[a:b].tolist(), self.tau_value[a:b].tolist()))
 
@@ -1509,7 +1561,11 @@ class MagicModel:
 
         Returns:
             range: Its rows in the fault table.
+
+        Raises:
+            IndexError: If m is not in [0, num_mechanisms).
         """
+        m = self._mechanism(m)
         return range(int(self.generator_ptr[m]), int(self.generator_ptr[m + 1]))
 
     def table(self, m: int):
@@ -1521,8 +1577,11 @@ class MagicModel:
 
         Returns:
             sdim.dem.PauliTable: The table, or None for a subgroup mechanism.
+
+        Raises:
+            IndexError: If m is not in [0, num_mechanisms).
         """
-        k = int(self.table_index[m])
+        k = int(self.table_index[self._mechanism(m)])
         return None if k < 0 else self.tables[k]
 
     def source(self, m: int) -> str:
@@ -1534,7 +1593,11 @@ class MagicModel:
 
         Returns:
             str: The names of its noise gates joined by "+", such as "N1[d]@3:q0+N2@7:q0,q1".
+
+        Raises:
+            IndexError: If m is not in [0, num_mechanisms).
         """
+        m = self._mechanism(m)
         names = []
         for i in self.source_gate[int(self.source_ptr[m]):int(self.source_ptr[m + 1])].tolist():
             code = int(self.noise_code[i])
