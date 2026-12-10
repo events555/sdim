@@ -10,3 +10,8 @@ pip install -e .                    # sdim
 pip install -e "./shepherd[plot]"   # shepherd
 shepherd list                       # built-in studies
 ```
+
+For rare logical errors, `collect(..., sampling="fault_count")` samples each task by the number of
+mechanisms that fire and records per-k statistics in the results file. The `genie` decoder, which
+never fails, tests the pipeline, and `shepherd.debug.failed_shots` lists the fired mechanisms of the
+shots a decoder gets wrong. See "Rare events" in the sdim README.
