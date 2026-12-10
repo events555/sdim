@@ -3456,7 +3456,8 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
     ```
 
     Args:
-        source (Circuit or MagicModel): The noisy circuit, or its model.
+        source (Circuit, MagicModel or MagicDetectorErrorModel): The noisy circuit, or its
+            model.
         seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the stream.
             Fresh entropy is used if None.
         dtype (optional): Integer dtype of the arrays, or "auto", as in `sdim.dem`. Defaults to
@@ -3471,11 +3472,12 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
     Raises:
         MagicCircuitError: As `analyze` raises, for a circuit that is refused.
         ValueError: As `model` raises, and if dtype is not valid or cannot hold d - 1.
-        TypeError: If `source` is neither a `Circuit` nor a `MagicModel`.
+        TypeError: If `source` is not a `Circuit`, a `MagicModel` or a `MagicDetectorErrorModel`.
     """
-    if isinstance(source, MagicModel):
+    if isinstance(source, _FaultTable):
         return MagicSampler(source, seed, dtype)
     if not isinstance(source, Circuit):
-        raise TypeError(f"compile_sampler takes a Circuit or a MagicModel, not {type(source).__name__}")
+        raise TypeError(f"compile_sampler takes a Circuit, a MagicModel or a MagicDetectorErrorModel, not "
+                        f"{type(source).__name__}")
     _sample_dtype(dtype, source.dimension)
     return MagicSampler(model(source, merge=merge), seed, dtype)
