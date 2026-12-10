@@ -1,5 +1,5 @@
 """
-Size and dimension sweep of `sdim.magic.analyze`.
+Size and dimension sweep of `sdim.magic.analyze` and, with `--model`, of `sdim.magic.model`.
 
 The circuit is an X-basis repetition memory of distance L with L rounds: L data
 qudits in |+>, and L - 1 ancillas that each measure X_i X_(i+1)^-1 once per
@@ -19,6 +19,16 @@ expressions), the backward sweep, the column basis and the determinism test.
 process. Building the circuit is not part of what is measured.
 
     python benchmarks/bench_magic_analysis.py --distances 21 41 81 161 321 641 --d 3 2147483629
+
+With `--model` the circuit gets circuit-level noise and the call is `model`: an
+N1 after every H, RESET, T and T_INV, an N2 after every CNOT and CNOT_INV, and
+a Z-type N1 before every M_X. The two extra stages are reading the noise gates
+(the parser of `sdim.dem`) and building the fault table (the test for gauge
+shifts, the merge of lines and the CSR arrays). The sweep then also reads the
+unit faults. The extra columns are the noise gates, the mechanisms, the rows
+of the fault table and the entries of f and tau.
+
+    python benchmarks/bench_magic_analysis.py --model --distances 21 41 81 161 321 --d 3 2147483629
 
 With `--single-round` every detector reads one record, as in a circuit whose
 detectors are not differences of rounds. A detector after the T layer then
@@ -66,7 +76,25 @@ def memory_circuit(d, length, rounds, single_round=False):
     return circuit
 
 
+def noisy_memory_circuit(d, length, rounds, single_round=False):
+    """`memory_circuit` with circuit-level noise."""
+    from sdim import Circuit
+
+    clean = memory_circuit(d, length, rounds, single_round)
+    circuit = Circuit(clean.num_qudits, d)
+    for instr in clean.operations:
+        if instr.name == "M_X":
+            circuit.add_gate("N1", instr.qudit_index, prob=0.003, noise_channel="p")
+        circuit.operations.append(instr)
+        if instr.name in ("CNOT", "CNOT_INV"):
+            circuit.add_gate("N2", instr.qudit_index, instr.target_index, prob=0.002)
+        elif instr.name in ("H", "RESET", "T", "T_INV"):
+            circuit.add_gate("N1", instr.qudit_index, prob=0.001)
+    return circuit
+
+
 STAGES = ("build_ir", "sweep", "basis", "determinism")
+MODEL_STAGES = STAGES + ("noise", "table")
 
 
 def timed_stages(spent):
@@ -90,31 +118,43 @@ def timed_stages(spent):
     wrap(magic._Sweep, "run", "sweep")
     wrap(magic, "_column_basis", "basis")
     wrap(magic, "_determinism", "determinism")
+    if "noise" in spent:
+        wrap(magic, "_read_noise", "noise")
+        wrap(magic, "_gauge_shifts", "table")
+        wrap(magic, "_build_model", "table")
 
 
-def point(d, length, repeats, single_round):
+def point(d, length, repeats, single_round, with_model=False):
     """Runs one point in this process and prints its numbers as JSON."""
-    from sdim.magic import analyze
+    from sdim.magic import analyze, model
 
-    analyze(memory_circuit(d, 3, 2))  # compile the kernel
-    circuit = memory_circuit(d, length, length, single_round)
-    spent = dict.fromkeys(STAGES, 0.0)
+    stages = MODEL_STAGES if with_model else STAGES
+    build = noisy_memory_circuit if with_model else memory_circuit
+    call = model if with_model else analyze
+    call(build(d, 3, 2))  # compile the kernel
+    circuit = build(d, length, length, single_round)
+    spent = dict.fromkeys(stages, 0.0)
     timed_stages(spent)
     before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     best = None
     for _ in range(repeats):
-        for key in STAGES:
+        for key in stages:
             spent[key] = 0.0
         start = time.perf_counter()
-        an = analyze(circuit)
+        result = call(circuit)
         total = time.perf_counter() - start
         if best is None or total < best["seconds"]:
             best = dict(spent, seconds=total, new=total - spent["build_ir"])
     after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    an = result.analysis if with_model else result
     assert not an.reference.any()
+    extra = {}
+    if with_model:
+        extra = dict(noise_gates=len(result.noise_code), mechanisms=result.num_mechanisms, rows=result.num_rows,
+                     nnz_f=len(result.f_target), nnz_tau=len(result.tau_axis), shifts=result.num_gauge_shifts)
     print(json.dumps(dict(best, gates=len(circuit.operations), axes=an.num_axes, targets=an.num_targets,
                           events=an.num_gauge_events, columns=an.num_gauge_columns,
-                          mib=(after - before) / 1024)))
+                          mib=(after - before) / 1024, **extra)))
 
 
 def slope(xs, ys):
@@ -131,28 +171,35 @@ def main():
     parser.add_argument("--d", type=int, nargs="+", default=[3, 2147483629])
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--single-round", action="store_true", help="every detector reads one record")
+    parser.add_argument("--model", action="store_true", help="time sdim.magic.model on the circuit with noise")
     parser.add_argument("--point", type=int, nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.point:
-        point(args.point[0], args.point[1], args.repeats, args.single_round)
+        point(args.point[0], args.point[1], args.repeats, args.single_round, args.model)
         return
-    columns = ("seconds", "new") + STAGES
+    stages = MODEL_STAGES if args.model else STAGES
+    columns = ("seconds", "new") + stages
+    flags = (["--single-round"] if args.single_round else []) + (["--model"] if args.model else [])
     for d in args.d:
         print(f"d = {d}" + (", single-round detectors" if args.single_round else ""))
         print(f"{'L':>5} {'gates':>9} {'T gates':>8} {'targets':>8} {'events':>8} {'columns':>8} {'total s':>9} "
-              f"{'new s':>9} {'build_ir':>9} {'sweep':>9} {'basis':>9} {'determ.':>9} {'MiB':>8}")
+              f"{'new s':>9} {'build_ir':>9} {'sweep':>9} {'basis':>9} {'determ.':>9} "
+              + (f"{'noise':>9} {'table':>9} " if args.model else "") + f"{'MiB':>8}"
+              + (f" {'N gates':>9} {'mechs':>9} {'rows':>9} {'nnz f':>9} {'nnz tau':>8} {'shifts':>8}" if args.model
+                 else ""))
         rows = []
         for length in args.distances:
             command = [sys.executable, __file__, "--point", str(d), str(length), "--repeats", str(args.repeats)]
-            out = subprocess.run(command + (["--single-round"] if args.single_round else []),
-                                 capture_output=True, text=True)
+            out = subprocess.run(command + flags, capture_output=True, text=True)
             if out.returncode:
                 print(f"{length:>5} failed: {out.stderr.strip().splitlines()[-1] if out.stderr.strip() else '?'}")
                 continue
             r = json.loads(out.stdout.strip().splitlines()[-1])
             rows.append(r)
             print(f"{length:>5} {r['gates']:>9} {r['axes']:>8} {r['targets']:>8} {r['events']:>8} "
-                  f"{r['columns']:>8} " + " ".join(f"{r[c]:>9.4f}" for c in columns) + f" {r['mib']:>8.1f}")
+                  f"{r['columns']:>8} " + " ".join(f"{r[c]:>9.4f}" for c in columns) + f" {r['mib']:>8.1f}"
+                  + (f" {r['noise_gates']:>9} {r['mechanisms']:>9} {r['rows']:>9} {r['nnz_f']:>9} {r['nnz_tau']:>8} "
+                     f"{r['shifts']:>8}" if args.model else ""))
         if len(rows) >= 3:
             gates = [r["gates"] for r in rows]
             fits = " ".join(f"{slope(gates, [r[c] for r in rows]):>9.2f}" for c in columns)

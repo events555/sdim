@@ -12,7 +12,13 @@ for the task's model (for "union_find" and "pymatching", `edges` is there as "li
 of one strong_id whose settings differ are refused with a ValueError when they are summed.
 A setting that changes no prediction does not count as a difference: a decoder names those in
 `Decoder.settings_without_effect_on_predictions` (for "union_find", `max_cluster_cells`). Such
-a setting is still written into every row, and the sum keeps the value of its first row.
+a setting is still written into every row, and the sum keeps the value of its first row. A row
+whose decoder has such settings also names them, as "settings_without_effect":
+["max_cluster_cells"] next to "decoder_settings", so that a file written for a custom decoder
+name sums in a process that has not seen that decoder. Rows of other decoders have no such key.
+A process that knows the decoder (it is registered, or `collect` was given it) ignores the names
+in the rows and uses only the ones the decoder declares, so a row cannot excuse a setting that
+changes predictions by naming it.
 
 A row has "sparse_path_shots" when it is not zero: the number of sampled shots of the batch
 that the decoder solved on its sparse path (for "union_find", shots with a cluster above
@@ -61,11 +67,12 @@ def note_settings_without_effect(decoder_name: str, names: Iterable[str]) -> Non
     _settings_without_effect[decoder_name] = tuple(names)
 
 
-def settings_without_effect(decoder_name: str) -> tuple[str, ...]:
+def known_settings_without_effect(decoder_name: str) -> tuple[str, ...] | None:
     """
-    The settings of the named decoder that change no prediction: what was recorded with
-    `note_settings_without_effect`, else `settings_without_effect_on_predictions` of the
-    registered decoder class, else none (for a name that is neither).
+    The settings of the named decoder that change no prediction, as this process knows them:
+    what was recorded with `note_settings_without_effect`, else
+    `settings_without_effect_on_predictions` of the registered decoder class. None for a name
+    that is neither, so the caller can tell "none" from "not known".
     """
     if decoder_name in _settings_without_effect:
         return _settings_without_effect[decoder_name]
@@ -73,7 +80,15 @@ def settings_without_effect(decoder_name: str) -> tuple[str, ...]:
     try:
         return tuple(Decoder.lookup(decoder_name).settings_without_effect_on_predictions)
     except (KeyError, ImportError, RuntimeError):
-        return ()
+        return None
+
+
+def settings_without_effect(decoder_name: str) -> tuple[str, ...]:
+    """
+    The settings of the named decoder that change no prediction: `known_settings_without_effect`,
+    or none for a name this process does not know.
+    """
+    return known_settings_without_effect(decoder_name) or ()
 
 
 @dataclass
@@ -107,14 +122,22 @@ class TaskStats:
     decoder_settings: dict | None = None
     # Kept shots the decoder solved on its sparse path (see the module docstring).
     sparse_path_shots: int = 0
+    # Names of the decoder's settings that change no prediction, as the row was written with
+    # them (see the module docstring), or () for rows that name none.
+    settings_without_effect: tuple[str, ...] = ()
 
     def __add__(self, other: TaskStats | AnonTaskStats) -> TaskStats:
         if isinstance(other, TaskStats) and other.strong_id != self.strong_id:
             raise ValueError(f"cannot add stats of different tasks ({self.strong_id[:12]}... and "
                              f"{other.strong_id[:12]}...)")
         theirs = getattr(other, "decoder_settings", None)
-        if self.decoder_settings and theirs and not same_settings(
-                self.decoder_settings, theirs, settings_without_effect(self.decoder)):
+        their_names = tuple(getattr(other, "settings_without_effect", ()))
+        # The names a row carries only stand in for a decoder this process does not know. When
+        # it knows the decoder, its class decides, so a row cannot excuse a setting (say
+        # `edges`) by naming it.
+        known = known_settings_without_effect(self.decoder)
+        ignore = set(known) if known is not None else set(self.settings_without_effect) | set(their_names)
+        if self.decoder_settings and theirs and not same_settings(self.decoder_settings, theirs, ignore):
             raise ValueError(f"cannot add stats of task {self.strong_id[:12]}... decoded with different "
                              f"decoder settings ({self.decoder_settings} and {theirs}): they are "
                              f"different decoders")
@@ -122,7 +145,8 @@ class TaskStats:
                          self.shots + other.shots, self.errors + other.errors,
                          self.discards + other.discards, self.seconds + other.seconds,
                          self.decoder_settings or theirs,
-                         self.sparse_path_shots + getattr(other, "sparse_path_shots", 0))
+                         self.sparse_path_shots + getattr(other, "sparse_path_shots", 0),
+                         self.settings_without_effect or their_names)
 
     @property
     def kept(self) -> int:
@@ -148,6 +172,10 @@ class TaskStats:
             del row["decoder_settings"]       # rows of decoders without settings stay as they were
         if not row["sparse_path_shots"]:
             del row["sparse_path_shots"]
+        if row["settings_without_effect"]:
+            row["settings_without_effect"] = list(row["settings_without_effect"])
+        else:
+            del row["settings_without_effect"]
         return row
 
     @classmethod
@@ -157,7 +185,8 @@ class TaskStats:
                    errors=int(row["errors"]), discards=int(row.get("discards", 0)),
                    seconds=float(row.get("seconds", 0.0)),
                    decoder_settings=row.get("decoder_settings") or None,
-                   sparse_path_shots=int(row.get("sparse_path_shots", 0)))
+                   sparse_path_shots=int(row.get("sparse_path_shots", 0)),
+                   settings_without_effect=tuple(row.get("settings_without_effect", ())))
 
 
 def wilson_interval(errors: int, trials: int, z: float = 1.96) -> tuple[float, float]:

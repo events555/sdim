@@ -1,0 +1,450 @@
+"""
+Tests for the compiled gate loop of the tableau shots (sdim/tableau/tableau_runner.py).
+
+The oracle is the gate-by-gate loop of `Program._simulate_tableau`, which is still there and still
+runs when `TableauRunner.compile` returns None, plus records that the code before the compiled
+loop produced (tests/testdata/tableau_runner_records.json).  For fixed seeds of `random` and
+`np.random`, both loops must give the same measurement record, value for value, the same final
+tableau, and leave both generators in the same state.
+"""
+
+import contextlib
+import json
+import math
+import os
+import random
+import time
+
+import numpy as np
+import pytest
+
+from sdim.circuit import Circuit, CircuitInstruction
+from sdim.program import Program
+from sdim.tableau import tableau_runner
+from sdim.tableau.tableau_optimized import _det_measure_kernel, _first_x_kernel
+from sdim.tableau.tableau_runner import TableauRunner, _count_x_kernel, _det_phase_counted
+
+
+TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block",
+                  "destab_phase_vector")
+ONE_QUDIT = ["H", "H_INV", "P", "P_INV", "X", "X_INV", "Z", "Z_INV", "I", "M", "M_X", "RESET"]
+TWO_QUDIT = ["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
+LARGE_PRIMES = [65537, 1000003, 2147483629]
+FIXTURE = os.path.join(os.path.dirname(__file__), "testdata", "tableau_runner_records.json")
+
+
+def build_circuit(d, n, depth, seed, noise=True):
+    """
+    A random circuit with every gate the tableau runs: Cliffords, Paulis, MUL, M, M_X, RESET,
+    noise, detectors and TICKs, some on negative qudit indices.  Deterministic for a seed.
+    """
+    rng = random.Random(seed)
+    circuit = Circuit(n, d)
+    for _ in range(depth):
+        r = rng.random()
+        if r < 0.35 and n > 1:
+            a, b = rng.sample(range(n), 2)
+            if rng.random() < 0.2:
+                a -= n
+            circuit.add_gate(rng.choice(TWO_QUDIT), a, b)
+        elif r < 0.75:
+            q = rng.randrange(n)
+            if rng.random() < 0.2:
+                q -= n
+            circuit.add_gate(rng.choice(ONE_QUDIT), q)
+        elif r < 0.8 and d > 2:
+            scalar = rng.randrange(1, d)
+            while math.gcd(scalar, d) != 1:
+                scalar = rng.randrange(1, d)
+            circuit.add_gate("MUL", rng.randrange(n), a=scalar)
+        elif r < 0.9 and noise:
+            if rng.random() < 0.5 or n < 2:
+                circuit.add_gate("N1", rng.randrange(n), prob=0.4, noise_channel=rng.choice("dfp"))
+            else:
+                circuit.add_gate("N2", *rng.sample(range(n), 2), prob=0.4)
+        elif r < 0.95:
+            circuit.add_gate("TICK")
+        else:
+            circuit.add_gate("M", rng.randrange(n))
+            circuit.add_gate("DETECTOR", expr="rec[-1]")
+    circuit.add_gate("M", list(range(n)))
+    return circuit
+
+
+def memory_circuit(d, data, rounds, noise=0.01):
+    """
+    A repetition code memory circuit with data qudits 0 .. data - 1 and ancillas after them, the
+    shape of the surface code circuits whose reference shot this loop is for: only Z checks, so
+    every stabilizer stays free of X powers and every measurement is deterministic.
+    """
+    n = 2 * data - 1
+    circuit = Circuit(n, d)
+    ancillas = list(range(data, n))
+    circuit.add_gate("RESET", list(range(n)))
+    for round_index in range(rounds):
+        for k, a in enumerate(ancillas):
+            circuit.add_gate("CNOT", k, a)
+            circuit.add_gate("N2", k, a, prob=noise)
+        for k, a in enumerate(ancillas):
+            circuit.add_gate("CNOT_INV", k + 1, a)
+            circuit.add_gate("N2", k + 1, a, prob=noise)
+        circuit.add_gate("N1", list(range(data)), prob=noise)
+        circuit.add_gate("M", ancillas)
+        for k in range(len(ancillas)):
+            back = len(ancillas) - k
+            if round_index == 0:
+                circuit.add_gate("DETECTOR", expr=f"rec[-{back}]")
+            else:
+                circuit.add_gate("DETECTOR", expr=f"rec[-{back}] - rec[-{back + len(ancillas)}]")
+        circuit.add_gate("RESET", ancillas)
+        circuit.add_gate("TICK")
+    circuit.add_gate("M", list(range(data)))
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[-{data}]")
+    return circuit
+
+
+@contextlib.contextmanager
+def gate_by_gate():
+    """Runs `Program._simulate_tableau` on its gate-by-gate loop, the oracle."""
+    original = TableauRunner.__dict__["compile"]
+    TableauRunner.compile = classmethod(lambda cls, *args, **kwargs: None)
+    try:
+        yield
+    finally:
+        TableauRunner.compile = original
+
+
+@contextlib.contextmanager
+def counting_runs():
+    """Counts the shots that the compiled loop runs."""
+    original = TableauRunner.run
+    count = [0]
+
+    def run(self, *args, **kwargs):
+        count[0] += 1
+        yield from original(self, *args, **kwargs)
+
+    TableauRunner.run = run
+    try:
+        yield count
+    finally:
+        TableauRunner.run = original
+
+
+@pytest.fixture(params=["narrow", "int64"])
+def always_compile(monkeypatch, request):
+    """
+    The compiled loop for every size of circuit, not only where it is the faster one, with noiseless
+    shots on the narrow copy of the tableau or on its own int64 arrays.
+    """
+    monkeypatch.setattr(tableau_runner, "_MIN_WORK", 0)
+    monkeypatch.setattr(tableau_runner, "_MIN_WORK_NOISY", 0)
+    monkeypatch.setattr(tableau_runner, "_MIN_PER_SHOT", 0)
+    monkeypatch.setattr(tableau_runner, "_QUDITS_SQUARED_PER_OPERATION", 2**62)
+    monkeypatch.setattr(tableau_runner, "_NARROW_OPERATIONS_PER_QUDIT", 0 if request.param == "narrow" else 2**62)
+
+
+def _results(out):
+    """The returned measurements and detectors as plain, comparable values."""
+    def one(r):
+        return (type(r.qudit_index).__name__, r.qudit_index, r.deterministic,
+                type(r.measurement_value).__name__, r.measurement_value)
+
+    def nested(m):
+        return [[[one(r) for r in shots] for shots in rounds] for rounds in m]
+
+    if isinstance(out, tuple):
+        measurements, detectors = out
+        if isinstance(detectors, tuple):
+            detectors = [np.asarray(a).tolist() for a in detectors]
+        else:
+            detectors = {key: [(e["label"], np.asarray(e["data"]).tolist()) for e in entries]
+                         for key, entries in detectors.items()}
+        return nested(measurements), detectors
+    if out and isinstance(out[0], list):
+        return nested(out)
+    return [one(r) for r in out]
+
+
+def _simulate(circuit, seed, use_runner, **kwargs):
+    random.seed(seed)
+    np.random.seed(seed)
+    program = Program(circuit)
+    with (contextlib.nullcontext() if use_runner else gate_by_gate()):
+        out = program.simulate(**kwargs)
+    tableau = program.stabilizer_tableau
+    arrays = [getattr(tableau, name).tolist() for name in TABLEAU_ARRAYS if hasattr(tableau, name)]
+    return _results(out), arrays, (random.random(), float(np.random.random()))
+
+
+MODES = [
+    pytest.param(dict(shots=1), id="one-shot"),
+    pytest.param(dict(shots=4, raw_detector_output=True), id="frame"),
+    pytest.param(dict(shots=3), id="frame-dicts"),
+    pytest.param(dict(shots=3, force_tableau=True), id="tableau-shots"),
+]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 11])
+def test_matches_gate_loop_on_random_circuits(always_compile, d, mode):
+    with counting_runs() as runs:
+        for seed in range(12):
+            circuit = build_circuit(d, 1 + seed % 6, 40 + 5 * seed, seed)
+            new = _simulate(circuit, seed, True, **mode)
+            old = _simulate(circuit, seed, False, **mode)
+            assert new == old, (d, seed)
+    assert runs[0] > 0
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("d", LARGE_PRIMES)
+def test_matches_gate_loop_at_large_dimension(always_compile, d, mode):
+    start = time.perf_counter()
+    with counting_runs() as runs:
+        for seed in range(6):
+            circuit = build_circuit(d, 2 + seed % 5, 60, 100 + seed)
+            assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
+    assert runs[0] > 0
+    assert time.perf_counter() - start < 20
+
+
+@pytest.mark.parametrize("d", [2, 3] + LARGE_PRIMES)
+def test_memory_circuit_matches_gate_loop(d):
+    # Large enough for the compiled loop without lowering its thresholds.
+    circuit = memory_circuit(d, 25, 6)
+    for mode in (dict(shots=1), dict(shots=20, raw_detector_output=True),
+                 dict(shots=2, force_tableau=True)):
+        with counting_runs() as runs:
+            new = _simulate(circuit, 7, True, **mode)
+        assert runs[0] > 0
+        assert new == _simulate(circuit, 7, False, **mode)
+
+
+def test_records_match_the_code_before_the_compiled_loop(always_compile):
+    with open(FIXTURE) as f:
+        cases = json.load(f)
+    assert len(cases) >= 20
+    with counting_runs() as runs:
+        for case in cases:
+            if case["kind"] == "memory":
+                circuit = memory_circuit(case["d"], case["data"], case["rounds"])
+            else:
+                circuit = build_circuit(case["d"], case["n"], case["depth"], case["circuit_seed"])
+            random.seed(case["seed"])
+            np.random.seed(case["seed"])
+            program = Program(circuit)
+            if case["shots"] == 1:
+                out = program.simulate(shots=1)
+                values = [[r.deterministic, r.measurement_value] for r in out]
+            else:
+                measurements, (detectors, observables) = program.simulate(
+                    shots=case["shots"], raw_detector_output=True)
+                values = [[shots[0].deterministic, shots[0].measurement_value]
+                          for rounds in measurements for shots in rounds]
+                assert detectors.tolist() == case["detectors"]
+                assert observables.tolist() == case["observables"]
+            assert values == case["values"], case
+            assert random.random() == case["next_random"]
+            assert float(np.random.random()) == case["next_numpy"]
+    assert runs[0] > 0
+
+
+@pytest.mark.parametrize("d", [4, 6, 9, 10])
+def test_composite_dimension_keeps_the_gate_loop(always_compile, d):
+    circuit = build_circuit(d, 4, 60, d)
+    program = Program(circuit)
+    assert TableauRunner.compile(program.circuits, program.initial_tableau,
+                                 program._qudit_positions) is None
+    for mode in (dict(shots=1), dict(shots=3, raw_detector_output=True)):
+        with counting_runs() as runs:
+            new = _simulate(circuit, 3, True, **mode)
+        assert runs[0] == 0
+        assert new == _simulate(circuit, 3, False, **mode)
+
+
+@pytest.mark.parametrize("d", [2, 3, 7] + LARGE_PRIMES)
+def test_det_phase_shortcut_matches_the_kernel(d):
+    # Stabilizers with and without X powers, so both branches of _det_phase_counted run.
+    checked = 0
+    for seed in range(30):
+        circuit = build_circuit(d, 5, 30, 1000 + seed, noise=False)
+        if seed % 2:
+            circuit = memory_circuit(d, 3, 2, noise=0.0)
+        program = Program(circuit)
+        program.simulate(shots=1)
+        t = program.stabilizer_tableau
+        xcount = np.zeros(t.num_qudits, dtype=np.int64)
+        _count_x_kernel(t.x_block, xcount)
+        d_, order, po = t._fast_params()
+        for q in range(t.num_qudits):
+            first, _ = _first_x_kernel(t.x_block, q, d)
+            if first >= 0:
+                continue
+            expected = _det_measure_kernel(t.x_block, t.z_block, t.phase_vector, t.destab_x_block,
+                                           q, d, order, po)
+            assert _det_phase_counted(t.x_block, t.z_block, t.phase_vector, t.destab_x_block,
+                                      xcount, q, d, order, po) == expected
+            checked += 1
+    assert checked > 50
+
+
+def test_counts_follow_every_gate(always_compile):
+    # After each shot, the X counts the runner kept must equal a fresh count.
+    kept = []
+    original = TableauRunner.run
+
+    def run(self, tableau, apply_gate, noise_on):
+        results = list(original(self, tableau, apply_gate, noise_on))
+        fresh = np.zeros(tableau.num_qudits, dtype=np.int64)
+        _count_x_kernel(tableau.x_block, fresh)
+        kept.append((self._last_xcount.copy(), fresh))
+        yield from results
+
+    TableauRunner.run = run
+    try:
+        for seed in range(20):
+            Program(build_circuit(5, 4, 80, 500 + seed)).simulate(shots=1)
+    finally:
+        TableauRunner.run = original
+    assert len(kept) == 20
+    for xcount, fresh in kept:
+        assert xcount.tolist() == fresh.tolist()
+
+
+def _bad_instructions(gate_data):
+    return [
+        CircuitInstruction(gate_data, "H", 7),                  # out of range
+        CircuitInstruction(gate_data, "CNOT", 1, -2),           # the same qudit twice
+        CircuitInstruction(gate_data, "H", True),               # a bool index
+        CircuitInstruction(gate_data, "MUL", 0, params={}),     # no scalar
+        CircuitInstruction(gate_data, "N2", 0, 1, params={}),   # no noise parameter
+    ]
+
+
+@pytest.mark.parametrize("d", [3, 65537])
+def test_errors_and_partial_records_match(always_compile, d):
+    for bad in _bad_instructions(Circuit(3, d).gate_data):
+        circuit = build_circuit(d, 3, 70, 9)
+        circuit.operations.insert(50, bad)
+        circuit.operations.append(bad)
+        outcomes = []
+        for use_runner in (True, False):
+            random.seed(2)
+            np.random.seed(2)
+            program = Program(circuit)
+            with (contextlib.nullcontext() if use_runner else gate_by_gate()):
+                try:
+                    program.simulate(shots=1)
+                    error = None
+                except Exception as e:  # noqa: BLE001 - the oracle decides what is raised
+                    error = (type(e), str(e))
+            outcomes.append((error, _results(
+                [r for rounds in program.measurement_results for shots in rounds for r in shots])))
+        assert outcomes[0] == outcomes[1], bad.name
+
+
+def test_small_circuits_stay_on_the_gate_loop():
+    circuit = build_circuit(3, 3, 20, 1)
+    program = Program(circuit)
+    args = (program.circuits, program.initial_tableau, program._qudit_positions)
+    assert TableauRunner.compile(*args) is None
+    assert TableauRunner.compile(*args, shots=100) is not None
+    # Many shots of a circuit with few operations each: the set up of every shot costs more than
+    # the loop saves (the review's case: H, CNOT, M on two qudits, 200 shots).
+    tiny = Circuit(2, 3)
+    tiny.add_gate("H", 0)
+    tiny.add_gate("CNOT", 0, 1)
+    tiny.add_gate("M", 0)
+    program = Program(tiny)
+    assert TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions,
+                                 shots=200) is None
+    # Few operations per shot on many qudits: counting the X powers reads n**2 entries per shot.
+    wide = Circuit(1000, 3)
+    wide.add_gate("H", list(range(100)))
+    program = Program(wide)
+    assert TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions,
+                                 shots=100) is None
+    noisy = build_circuit(3, 3, 200, 1)
+    program = Program(noisy)
+    args = (program.circuits, program.initial_tableau, program._qudit_positions)
+    assert TableauRunner.compile(*args, noise_on=False) is not None
+    assert TableauRunner.compile(*args, noise_on=True) is None
+
+
+def test_printing_options_keep_the_gate_loop(always_compile, capsys):
+    circuit = build_circuit(3, 3, 80, 4)
+    for kwargs in (dict(show_gate=True), dict(verbose=True), dict(record_tableau=True)):
+        with counting_runs() as runs:
+            new = _simulate(circuit, 1, True, shots=1, **kwargs)
+        assert runs[0] == 0
+        assert new == _simulate(circuit, 1, False, shots=1, **kwargs)
+    capsys.readouterr()
+
+
+def test_run_refuses_another_tableau(always_compile):
+    program = Program(build_circuit(5, 3, 80, 4))
+    runner = TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions)
+    other = Program(build_circuit(7, 3, 80, 4)).initial_tableau
+    with pytest.raises(ValueError, match="does not match the compiled operations"):
+        list(runner.run(other, None, False))
+
+
+@pytest.mark.parametrize("d", LARGE_PRIMES)
+def test_reference_shot_cost_does_not_grow_with_dimension(d):
+    # The same memory circuit at q = 3 and at large q: the compiled loop's time must not follow q.
+    times = {}
+    for q in (3, d):
+        program = Program(memory_circuit(q, 41, 20))
+        program.simulate(shots=2, raw_detector_output=True)
+        best = float("inf")
+        for _ in range(3):
+            start = time.perf_counter()
+            program.simulate(shots=2, raw_detector_output=True)
+            best = min(best, time.perf_counter() - start)
+        times[q] = best
+    assert times[d] < 3 * times[3] + 0.05
+
+
+@pytest.mark.parametrize("d, width", [(2, np.int8), (127, np.int8), (131, np.int16), (32749, np.int16),
+                                      (32771, np.int32), (2147483629, np.int32)])
+def test_narrow_copy_at_each_width(always_compile, d, width):
+    # The noiseless shots run on the narrowest copy that holds every residue, at both edges of
+    # each width, and give what the gate loop gives on the int64 tableau.
+    program = Program(build_circuit(d, 4, 80, d % 1000, noise=False))
+    runner = TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions)
+    assert runner._narrow_dtype is width
+    with counting_runs() as runs:
+        for seed in range(4):
+            circuit = build_circuit(d, 2 + seed, 80, d % 1000 + seed)
+            for mode in (dict(shots=3, raw_detector_output=True), dict(shots=1)):
+                assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
+    assert runs[0] > 0
+
+
+def _pauli_table(d, width, seed):
+    """A few distinct non-identity Paulis (tuples of `width` exponents) with probabilities summing to 0.4."""
+    rng = random.Random(seed)
+    keys = set()
+    while len(keys) < min(4, d ** width - 1):
+        key = tuple(rng.randrange(d) for _ in range(width))
+        if any(key):
+            keys.add(key)
+    return {key: 0.1 for key in sorted(keys)}
+
+
+@pytest.mark.parametrize("d", [2, 3, 5] + LARGE_PRIMES)
+def test_pauli_table_noise_matches_gate_loop(always_compile, d):
+    # N1 and N2 with pauli_probs go through Program.apply_gate while noise is on, and are skipped in
+    # the reference shot, as in the gate loop.
+    with counting_runs() as runs:
+        for seed in range(4):
+            circuit = build_circuit(d, 4, 60, 3000 + seed)
+            circuit.add_gate("N1", [0, 1], pauli_probs=_pauli_table(d, 2, seed))
+            circuit.add_gate("CNOT", 0, 2)
+            circuit.add_gate("N2", 0, 2, pauli_probs=_pauli_table(d, 4, seed))
+            circuit.add_gate("M", [0, 1, 2, 3])
+            for mode in (dict(shots=1), dict(shots=4, raw_detector_output=True),
+                         dict(shots=2, force_tableau=True)):
+                assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
+    assert runs[0] > 0

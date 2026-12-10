@@ -1,9 +1,11 @@
 """
 Tests for the `edges` setting of the "union_find" and "pymatching" decoders.
 
-"lines" builds edges from `dem.to_lines()`, "generators" from `dem.to_generator_lines()`, and
-"auto" picks "lines" when no mechanism makes more lines than a cap. The checks:
-  * "auto" below the cap is "lines", array for array and prediction for prediction,
+"lines" builds edges from `dem.to_lines()`, "generators" from `dem.to_generator_lines()`. For
+"pymatching", "auto" picks "lines" when no mechanism makes more lines than a cap. For
+"union_find", "auto" is "generators" at every q. The checks:
+  * "auto" of "pymatching" below the cap is "lines", array for array and prediction for
+    prediction, and "auto" of "union_find" is "generators" in the same way,
   * the largest line count of a mechanism is computed without expanding anything, agrees with
     an enumeration, and does not depend on the distance,
   * with "generators" both decoders still correct every single edge fault exactly, and their
@@ -165,11 +167,11 @@ def test_auto_does_not_depend_on_distance(q):
     # A distance sweep at fixed q must use one edge model from end to end.
     small, large = _dem(q, L=3), _dem(q, L=21)
     assert len(large.mechanisms) > 100 * len(small.mechanisms)
-    expected = "lines" if q <= 7 else "generators"
+    expected = {"union_find": "generators", "pymatching": "lines" if q <= 7 else "generators"}
     for name in ("union_find", "pymatching"):
         decoder = _decoder(name)
-        assert decoder.resolved_params(small)["edges"] == expected
-        assert decoder.resolved_params(large)["edges"] == expected
+        assert decoder.resolved_params(small)["edges"] == expected[name]
+        assert decoder.resolved_params(large)["edges"] == expected[name]
     assert largest_mechanism_lines(small) == largest_mechanism_lines(large) == q + 1
 
 
@@ -177,15 +179,17 @@ def test_auto_does_not_depend_on_distance(q):
 @pytest.mark.parametrize("name", ["union_find", "pymatching"])
 @pytest.mark.parametrize("q", [2, 3, 5])
 def test_auto_is_lines_below_the_cap(name, q):
+    # For "union_find", "auto" is "generators" at every q, so there it is compared with that.
     dem = _dem(q)
     auto = _decoder(name).compile_decoder_for_dem(dem)
     lines = _decoder(name, edges="lines").compile_decoder_for_dem(dem)
-    assert auto.edges == lines.edges == "lines"
-    assert _arrays(auto) == _arrays(lines)
-    det, _ = dem.compile_sampler(seed=11).sample(300)
-    assert np.array_equal(auto.decode_shots(det), lines.decode_shots(det))
     generators = _decoder(name, edges="generators").compile_decoder_for_dem(dem)
-    assert generators.edges == "generators"
+    same = generators if name == "union_find" else lines
+    assert auto.edges == same.edges == ("generators" if name == "union_find" else "lines")
+    assert lines.edges == "lines" and generators.edges == "generators"
+    assert _arrays(auto) == _arrays(same)
+    det, _ = dem.compile_sampler(seed=11).sample(300)
+    assert np.array_equal(auto.decode_shots(det), same.decode_shots(det))
     assert _arrays(generators) != _arrays(lines)
     restored = pickle.loads(pickle.dumps(generators))
     assert restored.edges == "generators"
@@ -374,18 +378,24 @@ def test_compiled_size_does_not_depend_on_q(large_dems):
 def test_collect_records_the_resolved_choice(tmp_path, monkeypatch):
     circuit = _circuit(3)
     path = tmp_path / "results.jsonl"
-    task = Task(circuit, "union_find", json_metadata={"q": 3})
-    stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=path)
-    assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 14, "edges": "lines"}
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    assert rows and all(r["decoder_settings"] == {"max_cluster_cells": 2 ** 14, "edges": "lines"} for r in rows)
-    assert read_stats_file(path)[task.strong_id()].decoder_settings == {"max_cluster_cells": 2 ** 14, "edges": "lines"}
-    # Above the cap a task records "generators", under another id.
-    monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 1)
-    switched = Task(circuit, "union_find", json_metadata={"q": 3})
-    assert switched.strong_id() != task.strong_id()
+    task = Task(circuit, "pymatching", json_metadata={"q": 3})
+    if MatchingDecoder is not None:
+        lines = {"hyperedges": "decompose", "matching_passes": 4, "edges": "lines"}
+        stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=path)
+        assert stats[0].decoder_settings == lines
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        assert rows and all(r["decoder_settings"] == lines for r in rows)
+        assert read_stats_file(path)[task.strong_id()].decoder_settings == lines
+        # Above the cap a task records "generators", under the same id: no setting is in it.
+        monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 1)
+        switched = Task(circuit, "pymatching", json_metadata={"q": 3})
+        assert switched.strong_id() == task.strong_id()
+        with pytest.raises(ValueError, match="was decoded with settings"):
+            collect(tasks=[switched], num_workers=0, max_shots=128, save_resume_filepath=path)
+    # "union_find" records "generators" at every q.
     other = tmp_path / "other.jsonl"
-    stats = collect(tasks=[switched], num_workers=0, max_shots=64, save_resume_filepath=other)
+    uf = Task(circuit, "union_find", json_metadata={"q": 3})
+    stats = collect(tasks=[uf], num_workers=0, max_shots=64, save_resume_filepath=other)
     assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 14, "edges": "generators"}
     assert all(json.loads(line)["decoder_settings"] == {"max_cluster_cells": 2 ** 14, "edges": "generators"}
                for line in other.read_text().splitlines())
@@ -413,7 +423,8 @@ def test_rows_without_settings_still_read_and_resume(tmp_path):
 
 # ------------------------------------------------------------------ task ids
 def _id_before_the_setting(task, version):
-    """The strong_id as task.py computed it before the `edges` setting existed."""
+    """The strong_id as task.py computed it before the `edges` setting existed, which is how it
+    computes it again now that no decoder setting is part of it."""
     import hashlib
     payload = {"schema": "shepherd-task-v2", "dem": str(task.dem()), "decoder": task.decoder,
                "decoder_version": version, "postselection": list(task.postselection),
@@ -431,19 +442,19 @@ def test_lines_keeps_the_task_id(name, q):
 
 
 @pytest.mark.parametrize("name", ["union_find", "pymatching"])
-def test_generators_gets_a_different_task_id(name, monkeypatch):
+def test_generators_gets_the_same_task_id(name, monkeypatch):
+    # No decoder setting is part of the id. The rows record the edge model instead, and the
+    # versions moved, so results decoded on lines by the earlier versions keep their own ids.
     if name == "pymatching" and MatchingDecoder is None:
         pytest.skip("PyMatching is not installed")
     version = Decoder.lookup(name).version
-    # q = 17 with rank 2 is above the cap: the id holds the resolved edge model.
     task = Task(_circuit(17), name, json_metadata={"q": 17})
     assert Decoder.create(name).resolved_params(task.dem())["edges"] == "generators"
-    assert task.strong_id() != _id_before_the_setting(task, version)
-    # The same model under both edge models: two ids, and only "lines" has the old one.
+    assert task.strong_id() == _id_before_the_setting(task, version)
+    assert task.strong_id() != _id_before_the_setting(task, version - 1)
     monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 10 ** 6)
-    on_lines = Task(_circuit(17), name, json_metadata={"q": 17})
-    assert on_lines.strong_id() == _id_before_the_setting(on_lines, version)
-    assert on_lines.strong_id() != task.strong_id()
+    on_cap = Task(_circuit(17), name, json_metadata={"q": 17})
+    assert on_cap.strong_id() == task.strong_id()
     # A decoder without the setting is not affected by any of this.
     plain = Task(_circuit(17), "none", json_metadata={"q": 17})
     assert plain.strong_id() == _id_before_the_setting(plain, Decoder.lookup("none").version)
@@ -476,11 +487,11 @@ def test_a_setting_without_effect_on_predictions_may_differ(tmp_path):
     assert QuditUnionFindDecoder.settings_without_effect_on_predictions == ("max_cluster_cells",)
     assert settings_without_effect("union_find") == ("max_cluster_cells",)
     assert settings_without_effect("none") == () and settings_without_effect("no such decoder") == ()
-    old = {"max_cluster_cells": 2 ** 28, "edges": "lines"}
-    new = {"max_cluster_cells": 2 ** 14, "edges": "lines"}
+    old = {"max_cluster_cells": 2 ** 28, "edges": "generators"}
+    new = {"max_cluster_cells": 2 ** 14, "edges": "generators"}
     assert not same_settings(old, new) and same_settings(old, new, ("max_cluster_cells",))
-    assert same_settings({"edges": "lines"}, new, ("max_cluster_cells",))
-    assert not same_settings({**old, "edges": "generators"}, new, ("max_cluster_cells",))
+    assert same_settings({"edges": "generators"}, new, ("max_cluster_cells",))
+    assert not same_settings({**old, "edges": "lines"}, new, ("max_cluster_cells",))
 
     circuit = _circuit(3)
     task = Task(circuit, "union_find", json_metadata={"q": 3})
@@ -507,10 +518,53 @@ def test_a_setting_without_effect_on_predictions_may_differ(tmp_path):
         collect(tasks=[mine], num_workers=0, max_shots=256, save_resume_filepath=other,
                 custom_decoders={"mine": QuditUnionFindDecoder(max_cluster_cells=50, edges="generators")})
     with path.open("a") as f:
-        f.write(json.dumps({**old_row, "decoder_settings": {**old, "edges": "generators"}},
+        f.write(json.dumps({**old_row, "decoder_settings": {**old, "edges": "lines"}},
                            sort_keys=True) + "\n")
     with pytest.raises(ValueError, match="different decoder settings"):
         read_stats_file(path)
+
+
+def test_rows_name_the_settings_without_effect(tmp_path, monkeypatch):
+    # A file written under a custom name at two budgets sums in a process that never saw that
+    # decoder: each row names max_cluster_cells itself, and the sum reads the names from the rows.
+    from shepherd import stats as stats_module
+
+    circuit = _circuit(3)
+    mine = Task(circuit, "mine", json_metadata={"q": 3})
+    path = tmp_path / "results.jsonl"
+    collect(tasks=[mine], num_workers=0, max_shots=64, save_resume_filepath=path,
+            custom_decoders={"mine": QuditUnionFindDecoder(max_cluster_cells=1, edges="lines")})
+    collect(tasks=[mine], num_workers=0, max_shots=128, save_resume_filepath=path,
+            custom_decoders={"mine": QuditUnionFindDecoder(max_cluster_cells=50, edges="lines")})
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert {r["decoder_settings"]["max_cluster_cells"] for r in rows} == {1, 50}
+    assert all(r["settings_without_effect"] == ["max_cluster_cells"] for r in rows)
+
+    monkeypatch.setattr(stats_module, "_settings_without_effect", {})
+    assert stats_module.settings_without_effect("mine") == ()
+    total = read_stats_file(path)[mine.strong_id()]
+    assert total.shots == 128 and total.settings_without_effect == ("max_cluster_cells",)
+    # The same rows without the names are refused, as they were before the key existed.
+    stripped = tmp_path / "stripped.jsonl"
+    stripped.write_text("".join(
+        json.dumps({k: v for k, v in r.items() if k != "settings_without_effect"}, sort_keys=True) + "\n"
+        for r in rows))
+    with pytest.raises(ValueError, match="different decoder settings"):
+        read_stats_file(stripped)
+    # The names never excuse a setting that does change predictions.
+    edges = tmp_path / "edges.jsonl"
+    edges.write_text(path.read_text() + json.dumps(
+        {**rows[0], "decoder_settings": {**rows[0]["decoder_settings"], "edges": "generators"}},
+        sort_keys=True) + "\n")
+    with pytest.raises(ValueError, match="different decoder settings"):
+        read_stats_file(edges)
+    # A decoder without settings writes no such key, so its rows are as they were.
+    plain = tmp_path / "plain.jsonl"
+    collect(tasks=[Task(circuit, "none", json_metadata={"q": 3})], num_workers=0, max_shots=64,
+            save_resume_filepath=plain)
+    assert all(set(json.loads(line)) == {"strong_id", "decoder", "json_metadata", "shots", "errors",
+                                         "discards", "seconds"}
+               for line in plain.read_text().splitlines())
 
 
 class _TupleSettings:
@@ -584,7 +638,7 @@ def test_union_find_compiles_a_model_with_a_table_and_a_subgroup_mechanism(q, ed
     assert time.perf_counter() - start < 2.0
     assert compiled.approximate_tables is True
     assert decoder.resolved_params(dem)["approximate_tables"] is True
-    assert compiled.edges == ("lines" if edges == "lines" or (edges == "auto" and q == 3) else "generators")
+    assert compiled.edges == ("lines" if edges == "lines" else "generators")
     # The table's X moves detector 0 only, so the edge on detector 0 has at least its pi,
     # 0.2 * q / (q - 1): "lines" merges it with the subgroup's line there, and "generators"
     # keeps the likelier of the two.
@@ -717,21 +771,27 @@ def test_collect_records_the_approximation(tmp_path):
     path = tmp_path / "results.jsonl"
     task = Task(_table_circuit(3), "union_find", json_metadata={"q": 3, "tables": True})
     stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=path)
-    expected = {"max_cluster_cells": 2 ** 14, "edges": "lines", "approximate_tables": True}
+    expected = {"max_cluster_cells": 2 ** 14, "edges": "generators", "approximate_tables": True}
     assert stats[0].decoder_settings == expected
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert rows and all(r["decoder_settings"] == expected for r in rows)
     assert read_stats_file(path)[task.strong_id()].decoder_settings == expected
-    # The run resumes from its own rows.
-    stats = collect(tasks=[task], num_workers=0, max_shots=128, save_resume_filepath=path)
-    assert stats[0].shots >= 128
+    # The run resumes from its own rows, under the id a new task of the same circuit gets.
+    again = Task(_table_circuit(3), "union_find", json_metadata={"q": 3, "tables": True})
+    assert again.strong_id() == task.strong_id() and {r["strong_id"] for r in rows} == {task.strong_id()}
+    first = stats[0].shots
+    stats = collect(tasks=[again], num_workers=0, max_shots=128, save_resume_filepath=path)
+    assert first < 128 <= stats[0].shots and stats[0].decoder_settings == expected
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert all(r["decoder_settings"] == expected and r["strong_id"] == task.strong_id() for r in rows)
+    assert sum(r["shots"] for r in rows) == stats[0].shots
 
 
 # Predictions of each decoder on 500 shots (seed 7) of the q = 3, L = 3, p = 0.01 surface code
 # model, which has no table mechanism, as decoded before table mechanisms were read: the first 16
-# hex digits of the SHA-256 of the int64 predictions.
+# hex digits of the SHA-256 of the int64 predictions. "auto" of union_find is "generators".
 _NO_TABLE_PREDICTIONS = {
-    ("union_find", "auto"): "c7670decf4b4ab1a",
+    ("union_find", "auto"): "cc709a55f6af814f",
     ("union_find", "lines"): "c7670decf4b4ab1a",
     ("union_find", "generators"): "cc709a55f6af814f",
     ("pymatching", "auto"): "648239ab939823ef",
