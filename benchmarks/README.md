@@ -237,26 +237,37 @@ registered row, so a new row needs no new test there.
 
 `bench_magic_analysis.py` times `sdim.magic.analyze` on an X-basis repetition memory of distance L
 with L rounds and one layer of T gadgets (T, X, T_INV, X_INV and a diagonal Clifford on every data
-qudit) after half of the rounds. Each point runs in its own process, and the memory column is the
-growth of the peak resident memory during the call.
+qudit) after half of the rounds. A detector compares each ancilla record with the round before.
+Each point runs in its own process, and the memory column is the growth of the peak resident
+memory during the call. The time is split into `Program._build_ir`, an existing step that compiles
+the detector expressions, and the new code: the backward sweep, the column basis and the
+determinism test. "new" is the whole call without `_build_ir`.
 
-    python benchmarks/bench_magic_analysis.py --distances 21 41 81 161 241 321 --d 3 2147483629
+    python benchmarks/bench_magic_analysis.py --distances 21 41 81 161 321 641 --d 3 2147483629
 
-Measured on a 4-core machine with 15 GB of memory:
+Measured on a 4-core machine with 15 GB of memory, at d = 3:
 
-| L | gates | T gates | detectors and observables | gauge events | gauge columns | d = 3 | d = 2147483629 |
-|---|---|---|---|---|---|---|---|
-| 21 | 2,773 | 42 | 421 | 221 | 21 | 0.015 s, 1.5 MiB | 0.016 s, 1.4 MiB |
-| 41 | 10,333 | 82 | 1,641 | 841 | 41 | 0.062 s, 6.1 MiB | 0.057 s, 6.3 MiB |
-| 81 | 39,853 | 162 | 6,481 | 3,281 | 81 | 0.22 s, 23 MiB | 0.23 s, 22 MiB |
-| 161 | 156,493 | 322 | 25,761 | 12,961 | 161 | 0.99 s, 83 MiB | 0.98 s, 84 MiB |
-| 241 | 349,933 | 482 | 57,841 | 29,041 | 241 | 2.3 s, 180 MiB | 2.4 s, 178 MiB |
-| 321 | 620,173 | 642 | 102,721 | 51,521 | 321 | 4.5 s, 310 MiB | 4.6 s, 321 MiB |
+| L | gates | T gates | detectors and observables | gauge columns | total | `_build_ir` | new | sweep | column basis | determinism | memory |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 21 | 2,773 | 42 | 421 | 21 | 0.018 s | 0.013 s | 0.0050 s | 0.0006 s | 0.0004 s | 0.0002 s | 1.4 MiB |
+| 41 | 10,333 | 82 | 1,641 | 41 | 0.061 s | 0.049 s | 0.012 s | 0.0019 s | 0.0011 s | 0.0003 s | 5.7 MiB |
+| 81 | 39,853 | 162 | 6,481 | 81 | 0.25 s | 0.20 s | 0.054 s | 0.0092 s | 0.0035 s | 0.0004 s | 21 MiB |
+| 161 | 156,493 | 322 | 25,761 | 161 | 0.99 s | 0.79 s | 0.20 s | 0.032 s | 0.012 s | 0.0009 s | 82 MiB |
+| 321 | 620,173 | 642 | 102,721 | 321 | 3.9 s | 3.2 s | 0.71 s | 0.11 s | 0.044 s | 0.0029 s | 322 MiB |
+| 641 | 2,469,133 | 1,282 | 410,241 | 641 | 16.1 s | 13.4 s | 2.7 s | 0.44 s | 0.17 s | 0.011 s | 1273 MiB |
+| exponent against gates | | | | | 1.01 | 1.02 | 0.94 | 0.97 | 0.88 | 0.57 | 1.00 |
 
-The fitted exponent against the gate count is 1.04 for the time (1.09 and 1.12 over the last three
-points) and 0.96 for the memory. In this circuit every detector after the T layer keeps a Z
-component on two data qudits through all earlier rounds, so the number of (detector, gate) pairs
-that meet grows like L**3, which is gates**1.5. The sweep visits each pair, so the time exponent
-rises slowly toward 1.5 at larger L. Building the IR and compiling the detector expressions
-(`Program._build_ir`) is about half of the time at L = 161.
+At d = 2147483629 the same sweep gives 15.8 s in total at L = 641 (`_build_ir` 12.6 s, new 3.1 s,
+sweep 0.53 s, column basis 0.37 s, determinism 0.006 s, 1293 MiB), with exponents 0.99 for the
+total, 0.95 for the new code, 0.99 for the sweep and 1.00 for the memory. Over the last three
+points the exponents of the new code are 0.96 at d = 3 and 1.04 at d = 2147483629.
 
+With detectors that read a single round (`--single-round`), the sweep costs the (detector, gate)
+pairs that meet, about L**3 for a memory, as the DEM build of `sdim.dem` does on such detectors.
+At d = 3 the sweep then takes 1.12 s at L = 321 instead of 0.11 s, with an exponent of 1.34
+against the gate count, and the memory stays linear (314 MiB).
+
+A surface code memory with a layer of T gates about an X axis was measured in review with the
+same code, up to L = 51 and 1.2 million gates, at d = 3 and d = 2147483629: exponent 1.01 for
+`analyze`, 1.00 to 1.01 for the sweep and 1.00 for the memory, with gauge rows of at most one
+entry. That family is not in the script.
