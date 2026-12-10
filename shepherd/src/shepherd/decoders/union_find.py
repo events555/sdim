@@ -60,10 +60,12 @@ kernel takes the syndromes in sparse form, the non-zero detectors of each shot a
 The kernel works on flat arrays: the detector-to-edges and edge-to-(detectors, coefficients) tables
 in CSR form, a union-find forest in arrays, the detectors and the grown edges of each cluster as
 linked lists, and one dense buffer for Gaussian elimination mod q. Its scratch arrays are
-allocated once per call and marked with an epoch number per shot, so no shot allocates and no
-state passes from one shot to the next. Only the elimination buffer is replaced by a larger one
-when a cluster needs more room than any cluster before it in the batch. Its cells are int32
-(residues are below 2**31) and every product is taken in int64.
+allocated once per call and marked with an epoch number per shot, so no state passes from one
+shot to the next. The elimination buffer is replaced by a larger one when a cluster needs more
+room than any cluster before it in the batch. Its cells are int32 (residues are below 2**31)
+and every product is taken in int64. A cluster whose matrix has more cells than the setting
+`max_cluster_cells` is not written into that buffer. It goes through a sparse elimination
+(`_sparse_cluster`, see "Large clusters" below), which allocates its own arrays for that cluster.
 
 The kernel returns the predictions of the reference exactly, ties included. The solution inside a
 cluster depends on the column order of H_c, so the kernel visits clusters, detectors and edges
@@ -85,20 +87,60 @@ the enumeration of step 4 is bounded by ENUM_CAP, and the greedy descent tries o
 multiples of a kernel row that zero an entry (see `min_weight_solution`).
 
 Compiling takes time and memory linear in the number of (edge, detector) pairs. The kernel's
-scratch memory is O(detectors + edges) per call, plus the elimination buffer. A shot costs the
-sum over its clusters of the elimination work: a cluster of m detectors and n grown edges takes
-O(m n) memory and O(m n min(m, n)) time per validity test, with one test per growth step that
-changes it. Below threshold the clusters stay small, and the time per shot follows the number
-of defects.
+scratch memory is O(detectors + edges) per call, plus the elimination buffer of at most
+`max_cluster_cells` cells, plus what the sparse elimination of one large cluster holds. A shot
+costs the sum over its clusters of the elimination work, with one validity test per growth
+step that changes the cluster and one solve at the end. Below threshold the clusters stay
+small, and the time per shot follows the number of defects.
 
-The elimination is dense. A syndrome whose clusters span the model (above threshold, or one that
-no fault set produces) needs up to detectors * (edges + 1) cells, 2.9 GB for a distance 21
-surface code memory experiment, and cubic time. The setting `max_cluster_cells` of the decoder
-bounds this: the kernel never allocates more cells than that (default 2**28 cells of 4 bytes,
-1 GiB), and `decode_shots` raises a ValueError that names the setting, the shot and the cluster
-size when a cluster needs more. Inside the budget the predictions are those of the reference.
-The reference itself has no budget. A sparse elimination for clusters above the budget is
-planned (task 3.5 of the sdim improvement plan) and will replace the error.
+Small clusters: the dense elimination. A cluster of m detectors and n grown edges of rank r
+takes m * (n + 1) int32 cells. A validity test clears the rows below each pivot, r * m row
+operations of n + 1 cells at most, so O(r m n) time. The solve clears the rows above as well,
+the same bound, and the greedy descent then reads r cells for each of the n - r free columns
+on every pass, O(r (n - r)) per pass.
+
+Large clusters
+--------------
+The dense cost is cubic in the cluster, and a cluster that spans the model (above threshold, or
+a syndrome that no fault set produces) has up to detectors * (edges + 1) cells, 2.9 GB for a
+distance 21 surface code memory experiment. A cluster with more than `max_cluster_cells` cells
+is therefore eliminated in sparse form by `_sparse_cluster`, for its validity tests and for its
+solve.
+
+The sparse elimination takes the columns in the same order as the dense one. The reduced row
+echelon form of a matrix is unique, so both give the same pivot columns, the same reduced form
+R, the same first solution and the same kernel rows, and the same choice among the solutions
+follows step for step. The predictions do not depend on `max_cluster_cells`. The setting is a
+choice of speed and memory only, and the tests hold the sparse path to the dense path and to
+the reference on every cluster, with a non-trivial kernel or not.
+
+What it holds is the matrix E of the row operations (E H_c is the reduced form), one node of
+28 bytes per non-zero, and R, 8 bytes per non-zero. Write nnz(E) and nnz(R) for the largest
+counts reached, and d for the number of detectors of an edge. Then:
+  * Memory is O(m + n) + 28 nnz(E) + 8 nnz(R) bytes. A validity test does not store R.
+  * Forming E h_j for the n columns reads d columns of E each, O(d nnz(E) / m) on average.
+  * Each of the r pivots adds a multiple of its pivot row to the rows where E h_j is non-zero,
+    (entries of the pivot row) * (entries of E h_j) operations. The pivot row is the candidate
+    row with the fewest entries.
+  * The greedy descent reads nnz(R) entries per pass, and a row that changes the solution is
+    read again.
+For edges on at most two detectors E is the inverse of the incidence matrix of a spanning
+forest. Column t of E is then the path from detector t to the root of its tree, and a column
+of R is the tree path between the two ends of a free edge. So nnz(E) is the sum of the depths
+of the detectors, nnz(R) is the sum of those path lengths, and both follow the cluster's size
+times its diameter in edges, not its size squared. On a circuit-level surface code memory
+experiment at q = 3 with lines as edges (41% of them on three detectors) the measured fill
+stays near 30 entries of E per detector of the model and near 2 to 10 entries of R per edge
+(see `benchmarks/bench_union_find.py clusters`).
+
+The fill has no bound better than the dense size. A cluster that is one long chain of m
+detectors has nnz(E) near m**2 / 2 nodes, which at 28 bytes a node is more memory than the
+dense matrix of an equally long chain. No cap stops the sparse elimination: a cluster needs
+what its fill needs.
+
+`decode_shots` and `decode_shots_sparse` leave in `last_sparse_rows` one boolean per row they
+were given, True where a cluster of that row went through the sparse elimination, and `collect`
+writes the count per batch into the results as "sparse_path_shots".
 """
 
 from __future__ import annotations
@@ -118,8 +160,12 @@ if TYPE_CHECKING:
 ENUM_CAP = 4096     # enumerate every solution of a cluster when there are at most this many
 
 # Default of the `max_cluster_cells` setting: the largest matrix [H_c | s_c] of one cluster, in
-# cells, that the kernel eliminates. A cell is an int32, so this is 1 GiB.
-DEFAULT_MAX_CLUSTER_CELLS = 1 << 28
+# cells, that the kernel eliminates in dense form. A cell is an int32, so this is 64 KiB. Larger
+# clusters take the sparse elimination, with the same predictions. Measured on circuit-level
+# surface codes at q = 3: below about 1,000 cells the dense form is faster (it allocates
+# nothing per cluster), between 1,000 and 10,000 cells the two are equal, and above that the
+# sparse form wins by a factor that grows with the cluster.
+DEFAULT_MAX_CLUSTER_CELLS = 1 << 14
 
 
 def _checked_max_cluster_cells(value) -> int:
@@ -869,20 +915,18 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
         edge_obs: (num_edges, num_observables) int64, C-contiguous, entries in [0, q).
         cap: `ENUM_CAP`, passed on to `_min_weight_from_rref`.
         max_cells: The `max_cluster_cells` setting. The elimination buffer never holds more
-            cells than this.
+            cells than this, and a cluster that needs more goes to `_sparse_cluster`.
         out: (shots, num_observables) int64 of zeros. Receives the predictions, in [0, q).
-
-    Returns:
-        (-1, 0, 0) when every shot was decoded. Otherwise (shot, m, n): the cluster matrix of
-        m detectors and n grown edges in that shot needs m * (n + 1) cells, more than
-        max_cells. Decoding stopped there, and the rows of `out` from that shot on are not
-        predictions.
+        sparse_rows: (shots,) bool of False. Set to True for each shot with a cluster that went
+            to `_sparse_cluster`.
+        info: int64 array of length 2, passed on to `_sparse_cluster`.
 
     The scratch arrays take O(detectors + edges) and are allocated once per call. A shot touches
     only the entries of its own clusters, so its cost follows its defects and the size of its
-    clusters, not the size of the model: a cluster of m detectors and n grown edges costs
-    O(m n) memory and O(m n min(m, n)) time for each elimination. No step depends on q beyond
-    the O(log q) of a modular inverse.
+    clusters, not the size of the model. A cluster of m detectors, n grown edges and rank r
+    inside the budget costs m * (n + 1) cells and O(r m n) time for each elimination. A larger
+    one costs what `_sparse_cluster` states. No step depends on q beyond the O(log q) of a
+    modular inverse.
     """
     shots = shot_ptr.size - 1
     ne = edge_ptr.size - 1
@@ -1097,7 +1141,8 @@ class CompiledUnionFind(CompiledDecoder):
         self.edge_prob = edge_prob
         self.num_ambiguous = num_ambiguous     # lines dropped for a likelier one with equal detectors
         self.num_invisible = num_invisible     # lines that touch no detector
-        # The kernel refuses a cluster whose matrix has more cells (see the module docstring).
+        # A cluster whose matrix has more cells is eliminated in sparse form (see the module
+        # docstring, "Large clusters").
         self.max_cluster_cells = _checked_max_cluster_cells(max_cluster_cells)
         self._build()
 
@@ -1106,7 +1151,13 @@ class CompiledUnionFind(CompiledDecoder):
         Builds what decoding needs from the edge lists: `_det_edges` for the reference, and the
         flat int64 arrays of the kernel (`_det_ptr`, `_det_edge`, `_edge_ptr`, `_edge_det`,
         `_edge_coef`, `_edge_obs`). None of them is pickled. `__setstate__` builds them again.
+        Also resets what the last decode left: `last_sparse_rows` and `last_sparse_fill`.
         """
+        # One boolean per row of the last batch: True when a cluster of that row was above
+        # max_cluster_cells and went through the sparse elimination. None before any decode.
+        self.last_sparse_rows = None
+        # (nodes of E, entries of R): the largest held by one sparse elimination in the last batch.
+        self.last_sparse_fill = (0, 0)
         det_edges: list[list[int]] = [[] for _ in range(self.num_detectors)]
         for e, dets in enumerate(self.edge_dets):
             for t in dets:
@@ -1127,7 +1178,7 @@ class CompiledUnionFind(CompiledDecoder):
             % self.dimension)
 
     _DERIVED = ("_det_edges", "_det_ptr", "_det_edge", "_edge_ptr", "_edge_det", "_edge_coef",
-                "_edge_obs")
+                "_edge_obs", "last_sparse_rows", "last_sparse_fill")
 
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()
@@ -1152,9 +1203,14 @@ class CompiledUnionFind(CompiledDecoder):
         `decode_shots_reference` exactly.
 
         The kernel works on the non-zero detectors of each shot. This method finds them in the
-        dense array, which costs one pass over shots * num_detectors entries, and the rest of
-        the work follows the number of defects. A caller that already has the defects can pass
-        them to `decode_shots_sparse` and skip the pass.
+        dense array, which costs two passes over shots * num_detectors entries (one counts the
+        defects, one copies them), and the rest of the work follows the number of defects. A
+        caller that already has the defects can pass them to `decode_shots_sparse` and skip
+        both passes.
+
+        A shot with a cluster above `max_cluster_cells` is decoded by the sparse elimination,
+        with the same predictions. Afterwards `last_sparse_rows[r]` says whether row r of
+        `detections` had such a cluster.
 
         Args:
             detections: (shots, num_detectors) array of detector values, of any integer or
@@ -1164,8 +1220,7 @@ class CompiledUnionFind(CompiledDecoder):
             (shots, num_observables) int64 array of predicted observable shifts in [0, dimension).
 
         Raises:
-            ValueError: detections is not 2-D with num_detectors columns, or a cluster of some
-                shot needs more than `max_cluster_cells` cells. The message names the shot.
+            ValueError: detections is not 2-D with num_detectors columns.
         """
         det = self._as_detections(detections)
         return self._decode_sparse(*_dense_to_sparse(det, self.dimension))
@@ -1191,8 +1246,7 @@ class CompiledUnionFind(CompiledDecoder):
             ValueError: the three arrays are not a valid CSR description: wrong dimensions or
                 lengths, shot_ptr that decreases or does not span the defects, a detector index
                 outside [0, num_detectors), or detectors of a shot that are not strictly
-                increasing. Also when a cluster of some shot needs more than
-                `max_cluster_cells` cells. The message names the shot.
+                increasing.
         """
         ptr = np.ascontiguousarray(shot_ptr, dtype=np.int64)
         idx = np.ascontiguousarray(detectors, dtype=np.int64)
@@ -1229,8 +1283,9 @@ class CompiledUnionFind(CompiledDecoder):
     def decode_shots_reference(self, detections: np.ndarray) -> np.ndarray:
         """
         Predictions for a batch, from the Python reference (`decode_correction` on each shot).
-        Slow. It is the oracle that the tests hold `decode_shots` against. The reference has
-        no `max_cluster_cells` limit: it allocates whatever a cluster needs.
+        Slow. It is the oracle that the tests hold `decode_shots` against. The reference does
+        not read `max_cluster_cells`: every cluster gets a dense matrix of whatever size it
+        needs.
 
         Args:
             detections: As for `decode_shots`.
@@ -1378,10 +1433,13 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
                 `edges.AUTO_MAX_LINES_PER_MECHANISM` lines, "generators" otherwise. This depends
                 on q and the ranks of the noise model, not on the size of the code.
             The compiled decoder holds the resolved choice in its `edges` attribute.
-        max_cluster_cells: The largest cluster matrix, in cells, that `decode_shots` eliminates:
-            (detectors of the cluster) * (grown edges + 1). A cell takes 4 bytes, and the
-            default of 2**28 cells is 1 GiB. A shot with a larger cluster raises ValueError
-            (see the module docstring, "Cost"). The setting changes no prediction.
+        max_cluster_cells: The largest cluster matrix, in cells, that `decode_shots` eliminates
+            in dense form: (detectors of the cluster) * (grown edges + 1). A cell takes 4
+            bytes, and the default of 2**14 cells is 64 KiB. A larger cluster is eliminated in
+            sparse form, in memory that follows its non-zeros and their fill-in (see the module
+            docstring, "Large clusters"). The setting changes no prediction and nothing is
+            refused. It only moves the size at which the kernel changes method. The results
+            record the shots that had a cluster above it as "sparse_path_shots".
 
     What "generators" changes. Cluster validity over the whole model loses nothing: every line of
     a mechanism is a combination over Z_q of its basis vectors, so the edges span the same
