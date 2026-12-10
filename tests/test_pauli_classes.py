@@ -741,3 +741,79 @@ def test_full_mixing_is_refused(d):
         circuit = _bell_readout(d, "N1", {"X*": p})
         with pytest.raises(ValueError, match="N1@2:q0 pauli_probs: .* fully mixing on a subgroup"):
             DetectorErrorModel.from_circuit(circuit)
+
+
+# --------------------------------------------------------------------------
+# What the subgroup mechanisms of a split work with, unchanged
+
+@pytest.mark.parametrize("q", [3] + LARGE_DIMENSIONS)
+def test_split_mechanisms_work_everywhere_a_subgroup_mechanism_does(q, tmp_path):
+    """Files round trip, lines need no approximate=True, and the T-free model of sdim.magic agrees."""
+    rng = np.random.default_rng(q % 997)
+    circuit = _small_circuit(q, _channel_from_rates(_random_rates(rng, 2, zeros=0), q, 2),
+                             _channel_from_rates(_random_rates(rng, 4), q, 4))
+    for merge in (False, True):
+        dem = DetectorErrorModel.from_circuit(circuit, merge=merge)
+        assert dem.mechanisms and all(m.table is None for m in dem.mechanisms)
+        assert any("[X*" in m.source or "[Z*" in m.source or "[I," in m.source for m in dem.mechanisms)
+        path = tmp_path / f"model_{merge}.dem"
+        dem.write_to_file(path)
+        assert DetectorErrorModel.read_from_file(path) == dem
+        # Subgroup mechanisms need no approximate=True, which only table mechanisms do.
+        dem.to_generator_lines()
+        model = magic.model(circuit, merge=merge)
+        assert as_dem(model) == dem and str(as_dem(model)) == str(dem)
+    if q == 3:
+        assert not DetectorErrorModel.from_circuit(circuit).to_lines().approximate
+
+
+def test_class_rows_share_one_split_per_table():
+    """Gates of one add_gate call share their table, so the split runs once, and each gate gets its rows."""
+    d = 1000003
+    c = Circuit(6, d)
+    c.add_gate("RESET", list(range(6)))
+    c.add_gate("N1", list(range(6)), pauli_probs=_channel_from_rates({1: Fraction(1, 100), 2: Fraction(1, 50)}, d, 2))
+    c.add_gate("M", list(range(6)))
+    for q in range(6):
+        c.add_gate("DETECTOR", expr=f"rec[{q - 6}]")
+    dem = DetectorErrorModel.from_circuit(c, merge=False)
+    # Only X* reaches a detector (Z* commutes with M), one mechanism per gate.
+    assert [m.source for m in dem.mechanisms] == [f"N1[X*]@{6 + q}:q{q}" for q in range(6)]
+    assert all(m.probability == pytest.approx(0.01, rel=1e-13) for m in dem.mechanisms)
+
+
+def test_compile_cost_does_not_depend_on_d_and_is_near_linear():
+    """
+    The split costs a fixed number of terms per distinct table, and each row is an ordinary
+    subgroup mechanism, so compiling a chain of class gates costs the same at d = 3 and at
+    d = 2147483629, and 16 times the gates costs about 16 times the time.
+    """
+    def chain(num_gates, d):
+        rates = {1: Fraction(1, 100), 2: Fraction(1, 200), 3: Fraction(1, 1000)}
+        table = _channel_from_rates(rates, d, 2)
+        two = _channel_from_rates({5: Fraction(1, 1000), 15: Fraction(1, 500)}, d, 4)
+        c = Circuit(8, d)
+        c.add_gate("RESET", list(range(8)))
+        for i in range(num_gates):
+            c.add_gate("CNOT", i % 8, (i + 3) % 8)
+            c.add_gate("N1", i % 8, pauli_probs=table)
+            c.add_gate("N2", i % 8, (i + 5) % 8, pauli_probs=two)
+        c.add_gate("M", list(range(8)))
+        for q in range(8):
+            c.add_gate("DETECTOR", expr=f"rec[{q - 8}]")
+        return c
+
+    def seconds(circuit):
+        return min(_timed(lambda: DetectorErrorModel.from_circuit(circuit)) for _ in range(3))
+
+    small, large = chain(250, 3), chain(4000, 3)
+    seconds(small)  # compiles the kernels
+    times = {"small": seconds(small), "large": seconds(large), "large_d": seconds(chain(4000, 2147483629))}
+    assert times["large"] < 40 * times["small"] + 0.05, times
+    assert times["large_d"] < 3 * times["large"] + 0.05, times
+
+
+def _timed(function):
+    start = time.perf_counter()
+    function()
+    return time.perf_counter() - start
