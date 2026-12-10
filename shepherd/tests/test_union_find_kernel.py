@@ -825,5 +825,6 @@ def test_distance_21_decodes_above_threshold():
         assert np.array_equal(compiled.decode_shots(det), predictions)
 
 
-def test_version_is_3():
-    assert QuditUnionFindDecoder.version == 3
+def test_version_is_4():
+    # 4: "auto" resolves to "generators" at every q, which changes predictions.
+    assert QuditUnionFindDecoder.version == 4

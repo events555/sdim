@@ -473,8 +473,8 @@ def test_result_is_a_detector_error_model():
     out.merge_lines()
     assert len(out.mechanisms) == 2 and out.line_mechanism == [] and out.approximate
     assert math.isclose(out.mechanisms[0].probability, merge_subgroup_probabilities(0.1, 0.2))
-    # The plain model does not carry the mark.
-    assert not hasattr(dem, "approximate")
+    # The plain model is not approximate.
+    assert dem.approximate is False
 
 
 def test_approximate_model_refuses_to_sample():
