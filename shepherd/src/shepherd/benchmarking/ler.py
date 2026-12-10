@@ -112,9 +112,12 @@ exchanged: the same gates up to H, the MUL gates on the same qudits, the same TI
 so the same idle qudits, and outcome flips before M and after RESET that flip the same
 outcomes. With a model whose channels the Hadamard maps to those of the conjugate model
 (depolarizing to depolarizing, the Z classes of a "pauli" channel to the X classes) the two
-circuits give the same detector error model. In particular a shift on I, the only data noise
-of code_capacity and phenomenological, does nothing to the X memory. z_memory_circuit with
-basis="X" puts a phase on I instead.
+circuits give the same detector error model, provided the model leaves H and H_INV noiseless
+(every built-in model but standard) or charges them alike (LogicalErrorRate.noise_model gives
+H_INV the rule of H when a model lists only H). A shift on I, the only data noise of
+code_capacity and phenomenological, does nothing to the X memory, so LogicalErrorRate.noise_model
+refuses a "flip" channel on I in the X basis. z_memory_circuit with basis="X" puts a phase on I
+instead.
 
 Noise models (NoiseModel.code_capacity / phenomenological / circuit_level) give:
 * code capacity: rounds = 0 and shift noise on I.
@@ -456,9 +459,41 @@ class LogicalErrorRate(Experiment, name="ler"):
 
     def noise_model(self, model: NoiseModel) -> NoiseModel:
         """
-        `model` for "repeat". For "multiply", `model.with_mul_noise()`: each MUL gets the rule
-        of NoiseModel.mul_rule, the model's own single-qudit Clifford noise.
+        The model that `Study.points` applies to the circuit of this experiment.
+
+        For "repeat" in the Z basis this is `model` itself. For "multiply" it is
+        `model.with_mul_noise()`: each MUL gets the rule of NoiseModel.mul_rule, the model's own
+        single-qudit Clifford noise. In the X basis, a model that lists H and not H_INV also
+        gives H_INV the rule of H, so the H_INV before each ancilla M is charged like the H that
+        prepared the ancilla. Such a copy has its own fingerprint, so only X-memory tasks change
+        their ids. A model that lists neither, as every built-in model but `standard` does,
+        is returned as it is.
+
+        Args:
+            model: The noise model, over the dimension of this experiment.
+
+        Returns:
+            The model to apply.
+
+        Raises:
+            ValueError: In the X basis, if the model's "I" entry is a "flip" channel, as in
+                NoiseModel.code_capacity and NoiseModel.phenomenological. A shift on the waiting
+                data commutes with every X check and X logical, so the X memory would not see
+                the data noise and would report a logical error rate of 0 (code capacity) or one
+                of readout flips only (phenomenological).
         """
+        if self.basis == "X":
+            idle = model.gate("I")
+            if idle is not None and idle.channel.kind == "flip":
+                raise ValueError(
+                    f"the X-basis memory cannot see the shift ('flip') noise that model "
+                    f"{model.name!r} puts on I: a shift commutes with every X check and X logical, "
+                    f"so the data would be noiseless. Use a 'phase' channel on I, for example "
+                    f"z_memory_circuit(code, p=..., basis=\"X\"), or a model with depolarizing "
+                    f"or biased noise on I such as NoiseModel.circuit_level")
+            if "H" in model.gates and "H_INV" not in model.gates:
+                model = NoiseModel(model.dimension, {**model.gates, "H_INV": model.gates["H"]},
+                                   model.idle, model.name, model.description)
         if self.coefficient_layout == "multiply":
             return model.with_mul_noise()
         return model

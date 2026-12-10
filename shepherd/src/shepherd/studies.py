@@ -187,7 +187,8 @@ STUDIES: dict[str, Study] = {s.name: s for s in [
                     "X-basis memory, d rounds, q = 2, 3, 5. The X-basis memory counts phase (Z-type) "
                     "errors, so the bias is on the errors it sees. It is the Hadamard conjugate of "
                     "surface_biased: the surface code is its own X/Z swap up to a relabeling of "
-                    "qudits, so the two studies estimate the same logical error rates",
+                    "qudits, so the two studies run the same circuit up to that relabeling and a "
+                    "Hadamard on every qudit",
         experiment="ler", experiment_params={"rounds": "d", "basis": "X"},
         codes=lambda: [surface_code(L, q) for q in (2, 3, 5) for L in (3, 5, 7, 9)],
         noise=_biased(SURFACE_BIASED_BIAS, "Z"),
