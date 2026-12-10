@@ -17,8 +17,9 @@ q         A fixed 40 x 40 grid of detectors with a hand-built edge list (`dem.to
 clusters  Above threshold, where one cluster spans the model and takes the sparse elimination.
           q = 3, p = 0.02 and 0.05, L = 11 to 21: time per shot with the default
           `max_cluster_cells`, the largest fill of one sparse elimination (nodes of E and
-          entries of R, and the bytes they take), the growth of the process's peak memory
-          during the decode, and the fitted exponents against the detector count. For L <= 15
+          entries of R, and the bytes they take), and the fitted exponents against the
+          detector count. The process's resident memory is not printed: the decode reuses
+          heap that building the circuit left behind, so its peak does not move. For L <= 15
           the same shots are decoded by the dense elimination alone, which must agree. Then
           L = 11 at p = 0.05 with generator edges for q from 3 to 2147483629.
 """
@@ -160,12 +161,6 @@ def _above_threshold(q: int, L: int, p: float, shots: int, edges: str = "auto"):
     return compiled, np.asarray(dem.sample(shots, seed=1)[0], dtype=np.int64)
 
 
-def _peak_rss() -> float:
-    """Peak resident memory of this process so far, in MB (Unix only)."""
-    import resource
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-
-
 def clusters() -> None:
     print("clusters that span the model, q = 3, surface code, circuit-level noise, rounds = d")
     warm, det = _above_threshold(3, 5, 0.05, 20)
@@ -177,11 +172,9 @@ def clusters() -> None:
         for L in (11, 15, 21):
             shots = 40 if L < 21 else 20
             compiled, det = _above_threshold(3, L, p, shots)
-            before = _peak_rss()
             start = time.perf_counter()
             predictions = compiled.decode_shots(det)
             seconds = (time.perf_counter() - start) / shots
-            grown = _peak_rss() - before
             fill = compiled.last_sparse_fill
             sizes.append(compiled.num_detectors)
             times.append(seconds)
@@ -191,8 +184,7 @@ def clusters() -> None:
                     f"{compiled.num_edges:6d} edges, {np.count_nonzero(det) / shots:6.0f} "
                     f"defects/shot, {int(compiled.last_sparse_rows.sum())}/{shots} shots sparse, "
                     f"{seconds * 1e3:8.2f} ms/shot, fill {fill[0]} nodes + {fill[1]} entries = "
-                    f"{(28 * fill[0] + 8 * fill[1]) / 2 ** 20:6.2f} MB, peak memory grew "
-                    f"{grown:.0f} MB")
+                    f"{(28 * fill[0] + 8 * fill[1]) / 2 ** 20:6.2f} MB")
             if L <= 15:
                 few = det[:4]
                 compiled.max_cluster_cells = 1 << 28
