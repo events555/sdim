@@ -3796,8 +3796,9 @@ class ExactCorrector:
     model once and expresses each of its lines in the basis of its mechanism. Per shot,
     `correct` costs O(sum over the entries of the hypothesis of the row lengths |f| + |tau|),
     then O(|img_g| + |kappa_g| |img_g|) per rotated live axis, then, only when a coin row is not
-    zero, an elimination on the coin rows of the shot: O(R C rho) for R coin rows on C targets
-    of rank rho. `read_lines` costs the coefficients of the fired lines and a sort. Nothing
+    zero, an elimination on the coin rows of the shot, split into components of rows that share
+    a target: O(R_a C_a rho_a) summed over the components, for R_a coin rows on C_a targets of
+    rank rho_a. `read_lines` costs the coefficients of the fired lines and a sort. Nothing
     depends on d: every number is a residue below d < 2**31, products of two residues are
     reduced at once, an inverse is extended Euclid, and there is no table indexed by a residue.
     At d = 3 the law is mod 3 with lam = 2. The phases mod 9 enter only the noiseless values.
@@ -4144,6 +4145,15 @@ def _row_echelon(mat, nrow, ncol, d, piv):
     return rank
 
 
+@njit(inline="always")
+def _find(parent, r):
+    """The root of r in the forest `parent`, halving the path on the way."""
+    while parent[r] != r:
+        parent[r] = parent[parent[r]]
+        r = parent[r]
+    return r
+
+
 @_kernel
 def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, use_p0, row_ptr, row_tgt, row_val,
                    n_real, nd, d, inv2, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val,
@@ -4161,8 +4171,16 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
     the shot outside. Else l = o_L - z_L, and l - p0 is reduced by the rows with an observable
     pivot, whose number is `rank`. The prediction is p0 plus that reduced difference.
 
+    The coin rows are split into components first: a union-find joins two rows that touch a
+    common target. The matrix of the coin rows is block diagonal over the components, once its
+    rows and columns are grouped, and its reduced row echelon form is that of each block, so
+    each component gets its own dense matrix and elimination, and the reductions of z and of
+    l - p0 by its rows touch its own targets only. The result is that of one elimination of all
+    the coin rows, and the cost is the sum over the components instead of the product of all
+    rows and all targets.
+
     The scratch arrays are sized by the model and allocated once. The coin entries and the
-    dense matrix of a shot grow when a shot needs more. A shot touches only its own entries.
+    dense matrices of a shot grow when a shot needs more. A shot touches only its own entries.
     """
     shots = hyp_ptr.size - 1
     no = out.shape[1]
@@ -4178,6 +4196,19 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
     col_seen = np.zeros(n_real, dtype=np.int64)
     col_of = np.empty(n_real, dtype=np.int64)
     col_list = np.empty(n_real, dtype=np.int64)
+    col_row = np.empty(n_real, dtype=np.int64)
+    cols = np.empty(n_real, dtype=np.int64)
+    n_rows = max(n_cols, 1)
+    parent = np.empty(n_rows, dtype=np.int64)
+    row_comp = np.empty(n_rows, dtype=np.int64)
+    row_loc = np.empty(n_rows, dtype=np.int64)
+    comp_seen = np.zeros(n_rows, dtype=np.int64)
+    comp_of = np.empty(n_rows, dtype=np.int64)
+    r_start = np.empty(n_rows + 1, dtype=np.int64)
+    c_start = np.empty(n_rows + 1, dtype=np.int64)
+    r_fill = np.empty(n_rows, dtype=np.int64)
+    c_fill = np.empty(n_rows, dtype=np.int64)
+    m_start = np.empty(n_rows + 1, dtype=np.int64)
     ent_row = np.empty(64, dtype=np.int64)
     ent_tgt = np.empty(64, dtype=np.int64)
     ent_val = np.empty(64, dtype=np.int64)
@@ -4233,6 +4264,7 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
                 if row_seen[k] != stamp:
                     row_seen[k] = stamp
                     row_of[k] = nrow
+                    parent[nrow] = nrow
                     nrow += 1
                 lr = row_of[k]
                 need = nent + img_ptr[a + 1] - img_ptr[a]
@@ -4252,7 +4284,15 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
                     if col_seen[t] != stamp:
                         col_seen[t] = stamp
                         col_list[ncol] = t
+                        col_row[t] = lr
                         ncol += 1
+                    else:
+                        ra = _find(parent, lr)
+                        rb = _find(parent, col_row[t])
+                        if ra < rb:
+                            parent[rb] = ra
+                        elif rb < ra:
+                            parent[ra] = rb
                     ent_row[nent] = lr
                     ent_tgt[nent] = t
                     ent_val[nent] = (y * img_val[e2]) % d
@@ -4281,56 +4321,98 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
                     off = True
                     break
             if not off:
-                cols = np.sort(col_list[:ncol])
+                # Components of the coin rows, numbered in order of their least row. Rows and
+                # columns are grouped by component, columns by increasing target within each.
+                ncomp = 0
+                for r in range(nrow):
+                    root = _find(parent, r)
+                    if comp_seen[root] != stamp:
+                        comp_seen[root] = stamp
+                        comp_of[root] = ncomp
+                        ncomp += 1
+                    row_comp[r] = comp_of[root]
+                for a in range(ncomp + 1):
+                    r_start[a] = 0
+                    c_start[a] = 0
+                for r in range(nrow):
+                    r_start[row_comp[r] + 1] += 1
                 for c in range(ncol):
-                    col_of[cols[c]] = c
-                if nrow * ncol > mat.size:
-                    mat = np.empty(max(nrow * ncol, 2 * mat.size), dtype=np.int64)
-                for i in range(nrow * ncol):
+                    c_start[row_comp[_find(parent, col_row[col_list[c]])] + 1] += 1
+                m_start[0] = 0
+                for a in range(ncomp):
+                    r_start[a + 1] += r_start[a]
+                    c_start[a + 1] += c_start[a]
+                    r_fill[a] = r_start[a]
+                    c_fill[a] = c_start[a]
+                    m_start[a + 1] = m_start[a] + (r_start[a + 1] - r_start[a]) * (c_start[a + 1] - c_start[a])
+                for r in range(nrow):
+                    a = row_comp[r]
+                    row_loc[r] = r_fill[a] - r_start[a]
+                    r_fill[a] += 1
+                sorted_cols = np.sort(col_list[:ncol])
+                for c in range(ncol):
+                    t = sorted_cols[c]
+                    a = row_comp[_find(parent, col_row[t])]
+                    cols[c_fill[a]] = t
+                    col_of[t] = c_fill[a] - c_start[a]
+                    c_fill[a] += 1
+                if m_start[ncomp] > mat.size:
+                    mat = np.empty(max(m_start[ncomp], 2 * mat.size), dtype=np.int64)
+                for i in range(m_start[ncomp]):
                     mat[i] = 0
                 for i in range(nent):
-                    p = ent_row[i] * ncol + col_of[ent_tgt[i]]
+                    r = ent_row[i]
+                    a = row_comp[r]
+                    p = m_start[a] + row_loc[r] * (c_start[a + 1] - c_start[a]) + col_of[ent_tgt[i]]
                     y = mat[p] + ent_val[i]
                     mat[p] = y - d if y >= d else y
-                full = _row_echelon(mat, nrow, ncol, d, piv)
                 for c in range(ncol):
                     t = cols[c]
                     z[c] = (d - x[t]) % d if t < nd else 0
-                for i in range(full):
-                    pc = piv[i]
-                    if cols[pc] >= nd:
-                        break
-                    f = z[pc]
-                    if f != 0:
-                        for c in range(pc, ncol):
-                            z[c] = (z[c] - f * mat[i * ncol + c]) % d
-                for c in range(ncol):
-                    if cols[c] < nd and z[c] != 0:
-                        off = True
-                        break
-                if not off:
-                    for j in range(no):
-                        ell[j] = 0
-                    for i in range(nx):
-                        t = x_list[i]
-                        if t >= nd:
-                            ell[t - nd] = x[t]
-                    for c in range(ncol):
-                        t = cols[c]
-                        if t >= nd:
-                            ell[t - nd] = (ell[t - nd] - z[c]) % d
-                    for j in range(no):
-                        ell[j] = (ell[j] - out[shot, j]) % d
+                for j in range(no):
+                    ell[j] = 0
+                for i in range(nx):
+                    t = x_list[i]
+                    if t >= nd:
+                        ell[t - nd] = x[t]
+                for j in range(no):
+                    ell[j] = (ell[j] - out[shot, j]) % d
+                for a in range(ncomp):
+                    c0 = c_start[a]
+                    nc = c_start[a + 1] - c0
+                    block = mat[m_start[a]:m_start[a + 1]]
+                    full = _row_echelon(block, r_start[a + 1] - r_start[a], nc, d, piv)
                     for i in range(full):
                         pc = piv[i]
-                        if cols[pc] < nd:
+                        if cols[c0 + pc] >= nd:
+                            break
+                        f = z[c0 + pc]
+                        if f != 0:
+                            for c in range(pc, nc):
+                                z[c0 + c] = (z[c0 + c] - f * block[i * nc + c]) % d
+                    for c in range(nc):
+                        t = cols[c0 + c]
+                        if t < nd:
+                            if z[c0 + c] != 0:
+                                off = True
+                                break
+                        else:
+                            ell[t - nd] = (ell[t - nd] - z[c0 + c]) % d
+                    if off:
+                        break
+                    for i in range(full):
+                        pc = piv[i]
+                        if cols[c0 + pc] < nd:
                             continue
                         rk += 1
-                        f = ell[cols[pc] - nd]
+                        f = ell[cols[c0 + pc] - nd]
                         if f != 0:
-                            for c in range(pc, ncol):
-                                t = cols[c] - nd
-                                ell[t] = (ell[t] - f * mat[i * ncol + c]) % d
+                            for c in range(pc, nc):
+                                t = cols[c0 + c] - nd
+                                ell[t] = (ell[t] - f * block[i * nc + c]) % d
+                if off:
+                    rk = 0
+                else:
                     for j in range(no):
                         y = out[shot, j] + ell[j]
                         out[shot, j] = y - d if y >= d else y
