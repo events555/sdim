@@ -2088,7 +2088,7 @@ class CompiledDemSampler:
         # What the fired lists need: the mechanism of every packed block and how many numbers it draws.
         self._fired_arrays = flat[1] if flat else None
         # What `apply_fired` reads on its first call, which builds `_replay` from them and the packed model.
-        self._dimension = int(dem.dimension)
+        self._dimension = dem.dimension
         self._counts = flat[0] if flat else None
         self._mech_table = flat[2] if flat else None
         self._replay = None
@@ -2405,7 +2405,9 @@ class CompiledDemSampler:
                                                                self._mech_table)
             return replay
 
-        return _apply_fired(fired, dtype, self._dimension, self._num_detectors, self._num_observables, n_mech, load)
+        # d is read only once a mechanism is listed, and then the packed model holds it as a checked int.
+        d = 0 if self._arrays is None else self._arrays[1][7]
+        return _apply_fired(fired, dtype, d, self._num_detectors, self._num_observables, n_mech, load)
 
 
 def _replay_arrays(n_gens, sizes, ent_tgt, ent_val, mech_table, tab_info, tab_coef, kept) -> tuple:
