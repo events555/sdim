@@ -109,3 +109,49 @@ An adapter calls `harness.serve(tool, versions, steps)`, where `steps` maps step
 
 sdim runs from this checkout. Each other tool has its own section below, with its pinned
 version, its install commands and a check command.
+
+## stim
+
+stim is a qubit-only stabilizer simulator, so it is compared with sdim at d = 2 only
+(`suite_stim.py`, adapter `adapters/stim_adapter.py`). The runner starts it with
+`/root/venv-stim/bin/python`.
+
+Pinned versions: stim 1.16.0, PyMatching 2.4.0, numpy 2.5.5, on Python 3.12.3. PyMatching has
+the same version as in sdim's environment, so both tools decode with the same matcher.
+
+```bash
+python3 -m venv /root/venv-stim
+/root/venv-stim/bin/pip install --no-cache-dir --upgrade pip
+/root/venv-stim/bin/pip install --no-cache-dir stim==1.16.0 pymatching==2.4.0 numpy==2.5.5
+```
+
+pip also installs PyMatching's dependencies (scipy, networkx, matplotlib). The PyPI wheel of
+stim 1.16.0 loads its SSE2 module (`stim._stim_sse2`) even on CPUs with AVX2, because its
+`__init__.py` keeps the AVX2 module disabled (quantumlib/Stim issue 432). The adapter reports the
+module it loaded as `stim_module` in the versions.
+
+What the adapter calls, per step:
+
+- `build`: `stim.Circuit(circuits.to_stim_text(ir))`; the time covers the text writer and the
+  parser, and `extra` holds the parse-only time. Each built circuit is checked instruction by
+  instruction against `circuits.stim_instructions(ir)` (names, targets, arguments, record
+  lookbacks, observable indices); a mismatch is an `error`.
+- `dem`: `circuit.detector_error_model()` with default options, like `from_circuit` in sdim,
+  which decomposes nothing. `extra` holds the time with `decompose_errors=True`, the model
+  PyMatching is built from.
+- `frame_compile`, `frame_sample`: `compile_detector_sampler()` plus one shot, and
+  `sample(n, separate_observables=True, bit_packed=True)`. `extra` holds the time unpacked.
+- `measure_sample`: `compile_sampler()` and `sample(n, bit_packed=True)`.
+- `dem_compile`, `dem_sample`: `dem.compile_sampler()` plus one shot, and
+  `sample(n, bit_packed=True)`. `extra` holds the time unpacked.
+- `decoder_compile`, `decode`: `pymatching.Matching.from_detector_error_model` on the decomposed
+  model, and `decode_batch` on bit-packed shots.
+- `ler`, `stats_frame`, `stats_dem`, `dem_lines`: the samplers above, and the flattened model
+  without decomposition (one line per error: probability, detectors, observables).
+
+Check command (a few minutes) and full run:
+
+```bash
+nice -n 10 python benchmarks/compare/run.py --quick --suites stim
+nice -n 10 python benchmarks/compare/run.py --suites stim
+```
