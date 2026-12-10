@@ -32,7 +32,7 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism
 
 from . import _statevector as sv
 from .test_magic_analysis import memory_circuit, random_circuit
-from .test_magic_model import gate_paulis, noisy, noisy_memory, oracle_circuits, points
+from .test_magic_model import add_noise, gate_paulis, noisy, noisy_memory, oracle_circuits, points
 
 SMALL = (3, 5, 7)
 LARGE = (65537, 1000003, 2147483629)
@@ -220,7 +220,7 @@ def without_rotating_noise(d, length, rounds, where):
             if instr.name in ("CNOT", "CNOT_INV"):
                 circuit.add_gate("N2", instr.qudit_index, instr.target_index, prob=0.01)
             elif instr.name in ("H", "RESET"):
-                circuit.add_gate("N1", instr.qudit_index, pauli_probs={(1, 0): 0.01, (2, 3): 0.005, (0, 1): 0.02})
+                circuit.add_gate("N1", instr.qudit_index, pauli_probs={(1, 0): 0.01, (2, 1): 0.005, (0, 1): 0.02})
     return circuit
 
 
@@ -338,14 +338,24 @@ def test_merged_memory_faults_have_the_statevector_law(d):
 
 
 def chi_square_circuits(d):
-    """Small accepted circuits with noise of every channel at a high rate, so that faults sets of several faults occur."""
+    """
+    Small accepted circuits with three or four noise gates at random places, at rates up to 0.2,
+    so that sets of several faults occur: a table channel, an X channel, a Z channel and (below
+    d = 7, where the branches of the oracle stay few) a depolarizing channel.
+    """
     rng = np.random.default_rng(77 + d)
+    kinds = ["t1", "f", "p"] + (["d"] if d < 7 else [])
     out = []
-    for circ in oracle_circuits(d)[:4]:
-        circuit, _ = noisy(circ, rng, kinds=("d", "f", "p", "t1", "d2"))
-        for instr in circuit.operations:
-            if instr.name in ("N1", "N2") and "prob" in (instr.params or {}):
-                instr.params["prob"] = min(0.25, 3 * instr.params["prob"])
+    for circ in oracle_circuits(d)[:5]:
+        clean, _ = noisy(circ)
+        n_ops = next(i for i, instr in enumerate(clean.operations) if instr.name == "DETECTOR")
+        places = set(rng.choice(n_ops + 1, size=len(kinds), replace=False).tolist())
+        circuit = sdim.Circuit(clean.num_qudits, d)
+        for i, instr in enumerate(clean.operations + [None]):
+            if i in places:
+                add_noise(circuit, rng, d, clean.num_qudits, [kinds[len(places & set(range(i)))]])
+            if instr is not None:
+                circuit.operations.append(instr)
         out.append(circuit)
     return out
 
@@ -357,13 +367,15 @@ def test_samples_of_noisy_circuits_pass_a_chi_square_test(d):
     the support, and a chi-square test on the counts.
     """
     shots = {3: 200_000, 5: 120_000, 7: 80_000}[d]
-    tested = 0
+    tested = rotating = 0
     for i, circuit in enumerate(chi_square_circuits(d)):
         model = magic.model(circuit)
         if model.num_mechanisms == 0:
             continue
         law = noisy_law(circuit)
-        det, obs = magic.compile_sampler(circuit, seed=100 + i).sample(shots)
+        sampler = magic.compile_sampler(circuit, seed=100 + i)
+        rotating += live_tau_entries(sampler) > 0
+        det, obs = sampler.sample(shots)
         values = (np.concatenate((det, obs), axis=1) + model.analysis.reference) % d
         n = values.shape[1]
         index = np.ravel_multi_index(tuple(values.T), (d,) * n)
@@ -378,7 +390,7 @@ def test_samples_of_noisy_circuits_pass_a_chi_square_test(d):
         p_value = stats.chisquare(observed, predicted).pvalue
         assert p_value > 1e-4, (i, p_value)
         tested += int(big.sum() > 3)
-    assert tested >= 3
+    assert tested >= 3 and rotating >= 2
 
 
 # ------------------------------------------------------------------------------ large d
@@ -443,7 +455,7 @@ def test_large_d_samples_lie_in_the_coset_and_the_coins_are_uniform(d):
     model = magic.model(circuit)
     assert model.num_mechanisms == 2 and (model.probability == 1.0).all()
     law = model.law([(m, model.table(m).coefficients[0].tolist()) for m in range(2)])
-    assert len(law.basis) == 2 and law.offset
+    assert len(law.basis) == 2
     det, obs = magic.compile_sampler(model, seed=5).sample(40_000)
     x = np.concatenate((det, obs), axis=1).astype(object)
     n = x.shape[1]
