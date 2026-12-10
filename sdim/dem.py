@@ -74,6 +74,25 @@ for _ in range(100):
     detectors, observables = sampler.sample(256)  # all 100: dem.sample(25_600, seed=5)
 ```
 
+A compiled sampler can also say which mechanisms fired. With
+`return_fired=True`, `sample` returns a third item, a `FiredMechanisms`: for
+each shot the indices into `dem.mechanisms` of the mechanisms that fired, in
+increasing order, and for each of them what it drew, the coefficient a_j of
+every generator for a subgroup mechanism and the row for a table mechanism.
+`dem.apply_fired` computes the detector and observable values back from the
+lists:
+
+```python
+detectors, observables, fired = sampler.sample(256, return_fired=True)
+first = fired.mechanism_index[fired.offsets[0]:fired.offsets[1]]   # the mechanisms of shot 0
+assert (dem.apply_fired(fired)[0] == detectors).all()
+```
+
+The rows and the random stream are the same with and without the lists, and
+the lists take one index per fired mechanism and one number per drawn
+coefficient, whatever d and the number of detectors.
+`sample_with_fault_count` takes `return_fired=True` as well.
+
 ## Fault-count sampling
 
 Let K be the number of mechanisms that fire in a shot, counted over the

@@ -69,6 +69,19 @@ detectors, observables = sampler.sample(256)
 detectors, observables = dem.sample(100_000, seed=7, dtype='auto') # Same values as int64 in uint32, half the memory
 ```
 
+A compiled sampler can also return which mechanisms fired in each shot and what each drew, which a decoder test or a look at one failed shot needs.
+```python
+detectors, observables, fired = sampler.sample(256, return_fired=True)
+shot = 0
+for e in range(fired.offsets[shot], fired.offsets[shot + 1]):
+    mechanism = dem.mechanisms[fired.mechanism_index[e]]
+    drawn = fired.coefficients[fired.coefficient_offsets[e]:fired.coefficient_offsets[e + 1]]
+    print(mechanism.source, drawn) # One coefficient per generator, or the row of a table mechanism
+
+replayed_detectors, replayed_observables = dem.apply_fired(fired) # The same values as detectors and observables
+```
+`fired` is a `FiredMechanisms`, four int64 arrays in CSR form: `offsets` (one entry per shot and one more), `mechanism_index` (indices into `dem.mechanisms`, increasing within a shot), `coefficient_offsets` and `coefficients`. A subgroup mechanism lists the coefficient of each of its generators, zeros included, and a table mechanism lists the row it drew. A mechanism with probability 1 is in every list, and a mechanism without any generator entry is in none. The detector and observable values and the random stream are the same with and without `return_fired`, and calls of both kinds continue one stream. The lists cost one index per fired mechanism and one number per coefficient, whatever d and the number of detectors. `sampler.sample_with_fault_count(k, shots, return_fired=True)` returns the same structure. `dem.apply_fired` also takes lists that you write yourself, with any mechanism of the model in any order.
+
 `sample` and `compile_sampler` take `dtype=`, any integer dtype that holds d - 1, or `'auto'` for the narrowest of uint8, uint16 and uint32 that does (uint8 up to d = 256, uint16 up to 65536). For a fixed seed every dtype gives the same values, and a narrow one samples faster. NumPy subtraction on unsigned arrays wraps around (in `np.uint8`, `(0 - 1) % 3` is 0), so convert to a signed dtype before you subtract.
 
 Noise gates take these parameters:
