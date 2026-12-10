@@ -5,21 +5,32 @@ A Task is a noisy sdim circuit plus the name of the decoder to run on it. Its st
 hash of everything that determines its statistics: the detector error model the shots are drawn
 from, the decoder (its name, and its `version` when it is a registered Decoder, so results from
 before and after a change to a decoder are not added together), the postselection, and the
-metadata. Decoder settings are not part of it. Every results row records the settings it was
-decoded with, and rows of one id whose settings change predictions are not summed (see
-stats.py). Two tasks with the same strong_id are the same experiment, so their results can be
-added together; change any of those and the id changes.
+metadata.
+
+A circuit with T or T_INV gates is sampled exactly by `sdim.magic`: its model is the
+`MagicDetectorErrorModel` of the circuit instead of the `DetectorErrorModel`, and decoders are
+compiled from that model's first-order lines (`decoder_model`, built once per model and only for
+a decoder that reads mechanisms). Post-selection works the same way for both. Decoder settings
+are not part of it. Every results row records the settings it was decoded with, and rows of one
+id whose settings change predictions are not summed (see stats.py). Two tasks with the same
+strong_id are the same experiment, so their results can be added together; change any of those
+and the id changes.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import sys
+import weakref
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 from sdim import Circuit
-from sdim.dem import DetectorErrorModel
+from sdim.dem import DetectorErrorModel, GeneratorLineModel
+from sdim.gatedata import NON_CLIFFORD_GATES
 
 # Prepend to strong_id to avoid diluting results from different versions
 STRONG_ID_SCHEMA = "shepherd-task-v2"     # v2: decoder version in the id
@@ -45,6 +56,106 @@ def _decoder_version(name: str) -> int | None:
         return None
 
 
+def has_t_gates(circuit: Circuit) -> bool:
+    """
+    Whether the circuit has a T or T_INV gate, so that `sdim.magic` samples it.
+
+    Args:
+        circuit: An sdim circuit.
+
+    Returns:
+        bool: True if any instruction is in `sdim.gatedata.NON_CLIFFORD_GATES` (T and T_INV).
+        One pass over the instructions.
+    """
+    return any(op.name in NON_CLIFFORD_GATES for op in circuit.operations)
+
+
+def circuit_model(circuit: Circuit) -> Any:
+    """
+    The model a task samples a circuit from, as `Task.dem` builds it.
+
+    Args:
+        circuit: A noisy sdim circuit with detectors and observables.
+
+    Returns:
+        DetectorErrorModel, or the `sdim.magic.MagicDetectorErrorModel` (`sdim.magic.to_dem`) of a
+        circuit with T or T_INV gates.
+
+    Raises:
+        sdim.magic.MagicCircuitError: A ValueError, for a circuit with T gates outside the class
+            that `sdim.magic` accepts.
+    """
+    if has_t_gates(circuit):
+        from sdim.magic import to_dem
+        return to_dem(circuit)
+    return DetectorErrorModel.from_circuit(circuit)
+
+
+def is_magic_model(model: Any) -> bool:
+    """Whether `model` is an `sdim.magic.MagicDetectorErrorModel` (without importing sdim.magic first)."""
+    magic = sys.modules.get("sdim.magic")
+    return magic is not None and isinstance(model, magic.MagicDetectorErrorModel)
+
+
+# id(model) -> the first-order decoder model of a MagicDetectorErrorModel, kept while the model
+# lives. The settings collect writes, the decoder cache key and the compiled decoder all read it,
+# and it takes seconds to build for a large circuit, so it is built once.
+_decoder_models: dict[int, GeneratorLineModel] = {}
+
+
+def decoder_model(model: Any, decoder: Any = None) -> Any:
+    """
+    The model a decoder is compiled from, for the model a task samples from.
+
+    A `DetectorErrorModel` is returned as it is. For a `MagicDetectorErrorModel` (a circuit with
+    T gates) it is the first-order decoder model `to_generator_lines(approximate=True)`: for each
+    mechanism, lines whose span holds every outcome of its faults, without the law of a rotating
+    fault (see `sdim.magic`). It is built on the first call for a model and the same object is
+    returned while the model lives; the model must not be changed in place after that. A decoder
+    with `reads_mechanisms = False` (see `shepherd.decoder.Decoder`), such as "none", gets the
+    exact model itself, and nothing is built. Sampling always uses the exact model.
+
+    Args:
+        model: A `DetectorErrorModel` or a `MagicDetectorErrorModel`.
+        decoder: The decoder (or its class) that will read the result. None for one that reads
+            the mechanisms.
+
+    Returns:
+        DetectorErrorModel, GeneratorLineModel or MagicDetectorErrorModel: What the decoder's
+        `compile_decoder_for_dem` and `resolved_params` take.
+    """
+    if not is_magic_model(model) or not getattr(decoder, "reads_mechanisms", True):
+        return model
+    key = id(model)
+    lines = _decoder_models.get(key)
+    if lines is None:
+        lines = model.to_generator_lines(approximate=True)
+        _decoder_models[key] = lines
+        # Runs before the id can be reused by another object.
+        weakref.finalize(model, _decoder_models.pop, key, None)
+    return lines
+
+
+def compile_task_sampler(model: Any, dtype: Any = np.int64) -> Any:
+    """
+    A sampler of the model with fresh entropy: `CompiledDemSampler` or `sdim.magic.MagicSampler`.
+
+    Both take `sample(shots, postselect=...)` and return (detectors, observables, discarded) with
+    a mask. Only the `CompiledDemSampler` has `sample_sparse`.
+
+    Args:
+        model: A `DetectorErrorModel` or a `MagicDetectorErrorModel`.
+        dtype: The sampler's dtype, or "auto". Defaults to np.int64.
+
+    Returns:
+        The compiled sampler.
+    """
+    if is_magic_model(model):
+        from sdim.magic import compile_sampler
+        return compile_sampler(model, seed=None, dtype=dtype)
+    return model.compile_sampler(seed=None, dtype=dtype)
+
+
 @dataclass(frozen=True, eq=False)
 class Task:
     """
@@ -57,14 +168,16 @@ class Task:
         postselection: Detector indices. A shot in which any of them is non-zero is discarded,
             not decoded, and counted in `discards`.
         detector_error_model: The circuit's DEM, if you already have it. Built from the circuit
-            when omitted.
+            when omitted: `DetectorErrorModel.from_circuit` for a Clifford circuit, and
+            `sdim.magic.to_dem` (a `MagicDetectorErrorModel`, exact for circuits with T gates
+            in the class of `sdim.magic`) when the circuit has a T or T_INV gate.
     """
 
     circuit: Circuit
     decoder: str
     json_metadata: Any = None
     postselection: tuple[int, ...] = ()
-    detector_error_model: DetectorErrorModel | None = None
+    detector_error_model: Any = None
     _strong_id: str | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -90,10 +203,21 @@ class Task:
     def dimension(self) -> int:
         return self.circuit.dimension
 
-    def dem(self) -> DetectorErrorModel:
-        """The task's detector error model, built from the circuit on first use."""
+    def dem(self) -> Any:
+        """
+        The task's detector error model, built from the circuit on first use.
+
+        Returns:
+            DetectorErrorModel, or the `sdim.magic.MagicDetectorErrorModel` of a circuit with T
+                gates.
+
+        Raises:
+            ValueError: If the postselection names a detector the model does not have, or the
+                model cannot be built (`sdim.magic.MagicCircuitError`, a ValueError, for a circuit
+                with T gates outside the class that `sdim.magic` accepts).
+        """
         if self.detector_error_model is None:
-            object.__setattr__(self, "detector_error_model", DetectorErrorModel.from_circuit(self.circuit))
+            object.__setattr__(self, "detector_error_model", circuit_model(self.circuit))
         dem = self.detector_error_model
         bad = [i for i in self.postselection if not 0 <= i < dem.num_detectors]
         if bad:
@@ -101,9 +225,14 @@ class Task:
                              f"{dem.num_detectors} detectors")
         return dem
 
-    def strong_id(self) -> str:
+    def strong_id(self, sampling: str = "direct") -> str:
         """
         SHA-256 over the DEM text, decoder and its version, postselection and metadata.
+
+        `sampling` is how `collect` draws the task's shots: "direct" (the default) or
+        "fault_count". A fault-count id also covers the word "fault_count", so the two kinds of
+        rows of one task never share an id and are never summed. The direct id is the id of
+        before the argument existed.
 
         No decoder setting is part of the id, so a task has one id whichever settings decode it.
         The settings guard keeps results of different settings apart: every results row records
@@ -111,7 +240,15 @@ class Task:
         refuse to combine rows of one id whose settings differ in a setting that changes
         predictions (`edges`, for one). A change to what a decoder predicts at its default
         settings bumps its `version` instead, which is in the id.
+
+        Raises:
+            ValueError: If `sampling` is not "direct" or "fault_count", or as `dem()` when the
+                task's model cannot be built.
         """
+        if sampling not in ("direct", "fault_count"):
+            raise ValueError(f"sampling must be 'direct' or 'fault_count', not {sampling!r}")
+        if sampling == "fault_count":
+            return hashlib.sha256(f"{self.strong_id()}:fault_count".encode()).hexdigest()
         if self._strong_id is None:
             dem = self.dem()
             payload = {
