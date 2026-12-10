@@ -96,6 +96,11 @@ class Decoder(ABC):
     # decoder_cache.py). Worth it only when compiling takes longer than loading the result.
     cacheable: ClassVar[bool] = False
 
+    # Names of settings that change no prediction (a memory budget, a thread count). Results
+    # rows of one task that differ only in these are summed, and a run resumes a results file
+    # written with other values of them. Every other setting must match (see stats.py).
+    settings_without_effect_on_predictions: ClassVar[tuple[str, ...]] = ()
+
     @classmethod
     def lookup(cls, name: str) -> type[Decoder]:
         if name not in cls.registry:
