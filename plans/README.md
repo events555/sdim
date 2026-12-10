@@ -149,6 +149,10 @@ user's other work. From now on:
 - A matching decoder built for large q is not a work package now. Union-find on generators covers
   large q. A possible follow-up after the PR to main starts with a one-session literature check.
 
+## Comparison (user, 2026-12-10)
+
+See wp6-comparisons.md. It runs after the final cleanup and before the PR to `main`.
+
 ## Final cleanup (one medium-effort session, after the last merge)
 
 - Rerun bench_sampling.py and refresh the union_find timings in benchmarks/README.md (they predate
