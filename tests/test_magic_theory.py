@@ -227,7 +227,7 @@ def test_s3_single_gate_identity(d):
                 assert np.allclose(lhs, rhs2), (s, a, b)
 
 
-def test_s3_qutrit_identity_of_the_plan():
+def test_s3_qutrit_identity_t_x_t_dag():
     """At d = 3, T X T^dag = xi X diag(1, w^-1, 1), and diag(1, w^-1, 1) = w^(k^2 + k) is P^2 Z^2."""
     m = ref.matrices(3)
     xi, w = np.exp(2j * np.pi / 9), m["w"]
