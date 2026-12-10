@@ -3531,7 +3531,7 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
     if isinstance(source, _FaultTable):
         return MagicSampler(source, seed, dtype)
     if not isinstance(source, Circuit):
-        raise TypeError(f"compile_sampler takes a Circuit, a MagicModel or a MagicDetectorErrorModel, not "
-                        f"{type(source).__name__}")
+        raise TypeError(f"compile_sampler takes a Circuit or a MagicModel, or the MagicDetectorErrorModel of one, "
+                        f"not {type(source).__name__}")
     _sample_dtype(dtype, source.dimension)
     return MagicSampler(model(source, merge=merge), seed, dtype)
