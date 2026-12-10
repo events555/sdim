@@ -131,11 +131,17 @@ def counting_runs():
         TableauRunner.run = original
 
 
-@pytest.fixture
-def always_compile(monkeypatch):
-    """The compiled loop for every size of circuit, not only where it is the faster one."""
+@pytest.fixture(params=["narrow", "int64"])
+def always_compile(monkeypatch, request):
+    """
+    The compiled loop for every size of circuit, not only where it is the faster one, with noiseless
+    shots on the narrow copy of the tableau or on its own int64 arrays.
+    """
     monkeypatch.setattr(tableau_runner, "_MIN_WORK", 0)
     monkeypatch.setattr(tableau_runner, "_MIN_WORK_NOISY", 0)
+    monkeypatch.setattr(tableau_runner, "_MIN_PER_SHOT", 0)
+    monkeypatch.setattr(tableau_runner, "_QUDITS_SQUARED_PER_OPERATION", 2**62)
+    monkeypatch.setattr(tableau_runner, "_NARROW_OPERATIONS_PER_QUDIT", 0 if request.param == "narrow" else 2**62)
 
 
 def _results(out):
@@ -344,6 +350,21 @@ def test_small_circuits_stay_on_the_gate_loop():
     args = (program.circuits, program.initial_tableau, program._qudit_positions)
     assert TableauRunner.compile(*args) is None
     assert TableauRunner.compile(*args, shots=100) is not None
+    # Many shots of a circuit with few operations each: the set up of every shot costs more than
+    # the loop saves (the review's case: H, CNOT, M on two qudits, 200 shots).
+    tiny = Circuit(2, 3)
+    tiny.add_gate("H", 0)
+    tiny.add_gate("CNOT", 0, 1)
+    tiny.add_gate("M", 0)
+    program = Program(tiny)
+    assert TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions,
+                                 shots=200) is None
+    # Few operations per shot on many qudits: counting the X powers reads n**2 entries per shot.
+    wide = Circuit(1000, 3)
+    wide.add_gate("H", list(range(100)))
+    program = Program(wide)
+    assert TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions,
+                                 shots=100) is None
     noisy = build_circuit(3, 3, 200, 1)
     program = Program(noisy)
     args = (program.circuits, program.initial_tableau, program._qudit_positions)
