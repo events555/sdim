@@ -1673,17 +1673,28 @@ def simulate_frame(ir_array: np.ndarray, reference_results: np.ndarray,
 # their iterator forms.  The shots are simulated in pieces of at most `chunk_size` shots, so the
 # working memory follows the piece and not the number of shots.
 
-# The working memory a piece of shots takes by default, in bytes (see _default_chunk_size).
+# The output rows of a chunk of the iterators by default, in bytes (see _default_chunk_size).
 _DEFAULT_CHUNK_BYTES = 1 << 25
+# The records of one simulated piece of shots, in bytes (see _piece_size): small enough to stay in
+# cache while the detector and output kernels read them.
+_PIECE_BYTES = 1 << 21
 
 
-def _default_chunk_size(num_records: int, num_columns: int, itemsize: int, alignment: int) -> int:
+def _default_chunk_size(num_columns: int, itemsize: int, alignment: int) -> int:
     """
-    Shots per piece when chunk_size is not given: as many as fit in about _DEFAULT_CHUNK_BYTES
-    of records (int32) and output rows, as a multiple of `alignment`, and at least one block.
+    Shots per chunk of the iterators when chunk_size is not given: as many as fit in about
+    _DEFAULT_CHUNK_BYTES of output rows, as a multiple of `alignment`, and at least one block.
     """
-    per_shot = 4 * num_records + itemsize * num_columns
-    shots = _DEFAULT_CHUNK_BYTES // max(per_shot, 1)
+    shots = _DEFAULT_CHUNK_BYTES // max(itemsize * num_columns, 1)
+    return max(alignment, shots // alignment * alignment)
+
+
+def _piece_size(num_records: int, bytes_per_record: int, alignment: int) -> int:
+    """
+    Shots per simulated piece: as many as fit in about _PIECE_BYTES of records, as a multiple of
+    `alignment`, and at least one block.
+    """
+    shots = _PIECE_BYTES // max(bytes_per_record * num_records, 1)
     return max(alignment, shots // alignment * alignment)
 
 
@@ -1937,6 +1948,8 @@ class _FrameShots:
         self.dimension = stream.plan.dimension
         self.shots = stream.plan.shots
         self.alignment = stream.block
+        # A piece holds an int32 record per M, M_X and RESET per shot.
+        self.bytes_per_record = 4
         self.measurement_rows = stream.plan.measurement_rows
         self.num_records = stream.plan.num_records
         self._buffer = None
@@ -1948,6 +1961,7 @@ class _FrameShots:
     def next(self, count: int) -> np.ndarray:
         """The records of the next `count` shots, (num_records, count) int32, valid until the next call."""
         if self._buffer is None or self._buffer.shape[1] != count:
+            self._buffer = None  # frees the old buffer before the new one is allocated
             self._buffer = np.empty((self.num_records, count), dtype=np.int32)
         return self.stream.run(self.position + count, self._buffer)
 
@@ -1971,6 +1985,9 @@ class _TableauShots:
         self.dimension = reference_tableau.dimension
         self.num_records = len(slots)
         self.alignment = 1
+        # A piece builds a MeasurementResult per record per shot, about 113 bytes each, and a list
+        # of the values: its pieces hold fewer shots than the frame simulator's.
+        self.bytes_per_record = 128
         self.position = 0
 
     def next(self, count: int) -> np.ndarray:
@@ -2237,8 +2254,11 @@ class Program:
         `sdim.dem.DetectorErrorModel.sample`.  Row s holds the values of column s of the
         arrays that `simulate(shots=shots + 1, raw_detector_output=True)` returns.
 
-        `shots` counts the noisy shots only, and the reference shot is not returned.  The method
-        makes the same random draws, in the same order, as `simulate(shots=shots + 1)`.  The
+        `shots` counts the noisy shots only, and the reference shot is not returned.  For
+        shots >= 1 the method makes the same random draws, in the same order, as
+        `simulate(shots=shots + 1)`.  (`simulate(shots=1)` runs one noisy shot on the tableau
+        instead.  With shots = 0 the method still runs the reference shot and seeds the frame
+        simulator.)  The
         reference shot draws its random outcomes from Python's `random` module, and one draw from
         NumPy's global generator seeds the frame simulator.  So `random.seed` and
         `np.random.seed` before the call make the output reproducible, and with the same seeds it
@@ -2250,9 +2270,9 @@ class Program:
         number of terms.  Any other expression is evaluated by its compiled function, as in
         `simulate`.
 
-        The frame simulator keeps one piece of at most chunk_size shots in memory: an int32 per
-        record (M, M_X or RESET) per shot, plus a frame of a few MiB.  So the memory besides the
-        returned array follows chunk_size and not shots.
+        The frame simulator keeps one piece of shots in memory: an int32 per record (M, M_X or
+        RESET) per shot, about 2 MiB by default and at most chunk_size shots, plus a frame of
+        about 1 MiB.  So the memory besides the returned array does not grow with shots.
 
         A program whose initial tableau is not a computational basis state cannot use the frame
         simulator.  As in `simulate`, its shots then run on the tableau, which is as slow as
@@ -2265,9 +2285,11 @@ class Program:
         Args:
             shots (int): Number of noisy shots, a Python or NumPy integer.
             chunk_size (int, optional): Most shots simulated at a time, a Python or NumPy
-                integer of at least 1.  By default as many as fit in about 32 MiB of records
-                and output rows.  Rounded down to a multiple of the frame simulator's block of
-                64 to 4096 shots, and up to at least one block.
+                integer of at least 1.  Rounded down to a multiple of the frame simulator's
+                block of 64 to 4096 shots, and up to at least one block.  By default a piece
+                holds about 2 MiB of records, which keeps it in cache.  On the tableau path
+                each shot builds a `MeasurementResult` per record, so a default piece holds
+                fewer shots there.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
                 holds d - 1.  Any other integer dtype must hold d - 1.
@@ -2307,9 +2329,11 @@ class Program:
         Args:
             shots (int): Number of noisy shots, a Python or NumPy integer.
             chunk_size (int, optional): Shots per chunk, a Python or NumPy integer of at
-                least 1.  By default as many as fit in about 32 MiB of records and output rows.
-                The frame simulator runs whole blocks of 64 to 4096 shots, and keeps the rows
-                of at most one block for the next chunk.
+                least 1.  By default as many as fit in about 32 MiB of output rows.  The shots
+                are simulated in pieces of about 2 MiB of records (fewer shots on the tableau
+                path, where each shot builds a `MeasurementResult` per record), and of at most
+                chunk_size shots.  The frame simulator runs whole blocks of 64 to 4096 shots,
+                and keeps the rows of at most one block for the next chunk.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
                 holds d - 1.  Any other integer dtype must hold d - 1.
@@ -2350,16 +2374,19 @@ class Program:
         this array does not include.  The `deterministic` flags of `MeasurementResult` are
         not returned.
 
-        `shots` counts the noisy shots only, and the reference shot is not returned.  The method
-        makes the same random draws, in the same order, as `simulate(shots=shots + 1)`.  The
+        `shots` counts the noisy shots only, and the reference shot is not returned.  For
+        shots >= 1 the method makes the same random draws, in the same order, as
+        `simulate(shots=shots + 1)`.  (`simulate(shots=1)` runs one noisy shot on the tableau
+        instead.  With shots = 0 the method still runs the reference shot and seeds the frame
+        simulator.)  The
         reference shot draws its random outcomes from Python's `random` module, and one draw from
         NumPy's global generator seeds the frame simulator.  So `random.seed` and
         `np.random.seed` before the call make the output reproducible, and with the same seeds it
         holds simulate's values.  The values do not depend on chunk_size or dtype.
 
-        The frame simulator keeps one piece of at most chunk_size shots in memory: an int32 per
-        record (M, M_X or RESET) per shot, plus a frame of a few MiB.  So the memory besides the
-        returned array follows chunk_size and not shots.
+        The frame simulator keeps one piece of shots in memory: an int32 per record (M, M_X or
+        RESET) per shot, about 2 MiB by default and at most chunk_size shots, plus a frame of
+        about 1 MiB.  So the memory besides the returned array does not grow with shots.
 
         A program whose initial tableau is not a computational basis state cannot use the frame
         simulator.  As in `simulate`, its shots then run on the tableau, which is as slow as
@@ -2372,9 +2399,11 @@ class Program:
         Args:
             shots (int): Number of noisy shots, a Python or NumPy integer.
             chunk_size (int, optional): Most shots simulated at a time, a Python or NumPy
-                integer of at least 1.  By default as many as fit in about 32 MiB of records
-                and output rows.  Rounded down to a multiple of the frame simulator's block of
-                64 to 4096 shots, and up to at least one block.
+                integer of at least 1.  Rounded down to a multiple of the frame simulator's
+                block of 64 to 4096 shots, and up to at least one block.  By default a piece
+                holds about 2 MiB of records, which keeps it in cache.  On the tableau path
+                each shot builds a `MeasurementResult` per record, so a default piece holds
+                fewer shots there.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
                 holds d - 1.  Any other integer dtype must hold d - 1.
@@ -2411,9 +2440,11 @@ class Program:
         Args:
             shots (int): Number of noisy shots, a Python or NumPy integer.
             chunk_size (int, optional): Shots per chunk, a Python or NumPy integer of at
-                least 1.  By default as many as fit in about 32 MiB of records and output rows.
-                The frame simulator runs whole blocks of 64 to 4096 shots, and keeps the rows
-                of at most one block for the next chunk.
+                least 1.  By default as many as fit in about 32 MiB of output rows.  The shots
+                are simulated in pieces of about 2 MiB of records (fewer shots on the tableau
+                path, where each shot builds a `MeasurementResult` per record), and of at most
+                chunk_size shots.  The frame simulator runs whole blocks of 64 to 4096 shots,
+                and keeps the rows of at most one block for the next chunk.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
                 holds d - 1.  Any other integer dtype must hold d - 1.
@@ -2466,9 +2497,11 @@ class Program:
                 if outs[0].size:
                     _records_by_shot(records, reference, d, outs[0])
         alignment = source.alignment
+        piece = _piece_size(source.num_records, source.bytes_per_record, alignment)
         if chunk_size is None:
-            chunk_size = _default_chunk_size(source.num_records, sum(widths), dtype.itemsize, alignment)
-        piece = max(alignment, chunk_size // alignment * alignment)
+            chunk_size = _default_chunk_size(sum(widths), dtype.itemsize, alignment)
+        else:
+            piece = min(piece, max(alignment, chunk_size // alignment * alignment))
         sampler = _ArraySampler(source, compute, widths, dtype, piece)
         sampler.chunk_size = chunk_size
         return sampler
