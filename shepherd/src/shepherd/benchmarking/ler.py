@@ -47,9 +47,9 @@ Data qudits start in |0...0>, so every Z check and every Z logical is determinis
 * rounds = 0: I on every data qudit (where the data waits), then a transversal Z measurement.
   Detectors are the rows of H_Z evaluated on the outcomes.
 * rounds >= 1, each round: I on every data qudit; every Z check measured into a fresh ancilla
-  with SUM gates (data control, ancilla target; how a coefficient becomes gates is set by
-  coefficient_layout, below); M and RESET on the ancillas. Round 0 detectors are the outcomes, later
-  ones the change since the previous round. A final transversal data measurement closes every
+  with SUM gates (data control, ancilla target; coefficient_layout, below, sets how a
+  coefficient becomes gates); M and RESET on the ancillas. Round 0 detectors are the outcomes,
+  later ones the change since the previous round. A final transversal data measurement closes every
   check against its last outcome.
 * Observables are the rows of L_Z (`CSSCode.logical_matrices`) on the final data outcomes.
 
