@@ -365,6 +365,43 @@ class NoiseModel:
         """Noise for a gate, or None if the model has no entry for it."""
         return self.gates.get(name)
 
+    # Single-qudit Cliffords whose rule MUL borrows, first match wins.
+    MUL_RULE_ORDER = ("H", "P", "X", "Z")
+
+    def mul_rule(self) -> GateNoise | None:
+        """
+        The noise a MUL gate gets when charged as a single-qudit Clifford.
+
+        The rule is the model's own "MUL" entry if it has one. Otherwise it is the entry of the
+        first of H, P, X and Z that the model lists. A model that lists none of them but puts
+        noise on a two-qudit gate (CNOT or CNOT_INV), as circuit_level does, charges its gates
+        through I, so MUL gets the rule of I. Any other model, code_capacity and
+        phenomenological among them, has perfect gates, and MUL gets None (no noise).
+        """
+        own = self.gates.get("MUL")
+        if own is not None:
+            return own
+        for g in self.MUL_RULE_ORDER:
+            if g in self.gates and not self.gates[g].is_two_qudit_gate:
+                return self.gates[g]
+        if "CNOT" in self.gates or "CNOT_INV" in self.gates:
+            i = self.gates.get("I")
+            if i is not None and not i.is_two_qudit_gate:
+                return i
+        return None
+
+    def with_mul_noise(self) -> NoiseModel:
+        """
+        This model with `mul_rule()` stored as its "MUL" entry, or the model itself when it
+        already has one or the rule is None. The copy has its own gate table, so its fingerprint
+        differs from this model's.
+        """
+        rule = self.mul_rule()
+        if rule is None or "MUL" in self.gates:
+            return self
+        return NoiseModel(self.dimension, {**self.gates, "MUL": rule}, self.idle,
+                          self.name, self.description)
+
     def idle_channel(self, context: str = "default") -> Channel | None:
         return self.idle.channel_for(context)
 
