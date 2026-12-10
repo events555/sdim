@@ -108,6 +108,13 @@ _PLAIN = {int, type(None)}
 # on random circuits and surface code circuits of 2 to 30 qudits (see `TableauRunner.compile`).
 _MIN_WORK = 64
 _MIN_WORK_NOISY = 512
+# Each shot also sets up its own arrays: the gate-by-gate loop stays below 16 operations per shot,
+# or below n**2 / 8192 for n qudits (the X counts read n**2 entries).
+_MIN_PER_SHOT = 16
+_QUDITS_SQUARED_PER_OPERATION = 8192
+# The narrow copy costs a few passes over 4 n**2 entries and saves 4 to 7 bytes per entry of each
+# of the 8 rows a gate touches, so a shot uses it from 2 n operations on.
+_NARROW_OPERATIONS_PER_QUDIT = 2
 
 
 @_kernel
@@ -118,6 +125,29 @@ def _count_x_kernel(x, xcount):
         row = x[r]
         for i in range(x.shape[1]):
             xcount[i] += row[i] != 0
+
+
+@_kernel
+def _narrow_rows(src, dst, m):
+    """dst = src mod m, entry by entry, for C-contiguous arrays of one shape (dst may be narrower)."""
+    a = src.reshape(src.size)
+    b = dst.reshape(dst.size)
+    for i in range(a.shape[0]):
+        v = a[i]
+        if v < 0 or v >= m:
+            v = v % m
+        b[i] = v
+
+
+@_kernel
+def _narrow_kernel(x, z, ph, dx, dz, dph, nx, nz, nph, ndx, ndz, ndph, d, order):
+    """The narrow copy of a tableau, reduced as `ExtendedTableau.modulo` reduces it."""
+    _narrow_rows(x, nx, d)
+    _narrow_rows(z, nz, d)
+    _narrow_rows(ph, nph, order)
+    _narrow_rows(dx, ndx, d)
+    _narrow_rows(dz, ndz, d)
+    _narrow_rows(dph, ndph, order)
 
 
 @_kernel
@@ -388,9 +418,11 @@ class TableauRunner:
         Returns:
             bool: True if `run` accepts the tableau.
         """
-        return (self.supports(tableau) and tableau.dimension == self.dimension
-                and tableau.num_qudits == self.num_qudits and tableau._fast_params() is not None
-                and tableau._writeable())
+        # The dimension compiled for is a prime below 2**31 and JIT_ENABLED was checked then, so an
+        # equal dimension needs no primality test, which matters for many shots of a small circuit.
+        return (type(tableau) is ExtendedTableau and type(tableau.dimension) is int
+                and tableau.dimension == self.dimension and tableau.num_qudits == self.num_qudits
+                and tableau._fast_params() is not None and tableau._writeable())
 
     @classmethod
     def compile(cls, circuits, tableau, qudit_positions, noise_on=False, shots=1):
@@ -420,8 +452,12 @@ class TableauRunner:
         Returns:
             TableauRunner | None: The compiled operations, or None if the gate-by-gate loop runs.
         """
-        work = sum(len(circuit.operations) for circuit in circuits) * max(int(shots), 1)
-        if work < _MIN_WORK or not cls.supports(tableau):
+        per_shot = sum(len(circuit.operations) for circuit in circuits)
+        work = per_shot * max(int(shots), 1)
+        if work < _MIN_WORK or per_shot < _MIN_PER_SHOT or not cls.supports(tableau):
+            return None
+        # Each shot counts the X powers of n**2 entries, which a few operations do not pay back.
+        if per_shot * _QUDITS_SQUARED_PER_OPERATION < tableau.num_qudits ** 2:
             return None
         operations = [instruction for circuit in circuits for instruction in circuit.operations]
         if work < _MIN_WORK_NOISY and noise_on and any(
@@ -507,15 +543,20 @@ class TableauRunner:
         if not self.accepts(tableau):
             raise ValueError("The tableau does not match the compiled operations: it needs the "
                              f"int64 ExtendedTableau of {self.num_qudits} qudits of dimension {self.dimension}.")
-        tableau.modulo()
         arrays = (tableau.x_block, tableau.z_block, tableau.phase_vector,
                   tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector)
         noise_on = bool(noise_on) and self._has_noise
-        if noise_on:
-            # Program.apply_gate applies the noise to the tableau's own arrays.
-            yield from self._run(arrays, tableau._fast_params(), apply_gate, True)
+        if noise_on or self._codes.shape[0] < _NARROW_OPERATIONS_PER_QUDIT * self.num_qudits:
+            # Program.apply_gate applies the noise to the tableau's own arrays, and a short shot
+            # does not pay for the narrow copy.
+            tableau.modulo()
+            yield from self._run(arrays, tableau._fast_params(), apply_gate, noise_on)
             return
-        work = tuple(array.astype(self._narrow_dtype) for array in arrays)
+        # One pass reduces and narrows the arrays.  The tableau's own arrays get the reduced values
+        # back at the end, so they end as `modulo` would leave them.
+        d, order, _ = tableau._fast_params()
+        work = tuple(np.empty(array.shape, dtype=self._narrow_dtype) for array in arrays)
+        _narrow_kernel(*arrays, *work, d, order)
         try:
             yield from self._run(work, tableau._fast_params(), apply_gate, False)
         finally:
