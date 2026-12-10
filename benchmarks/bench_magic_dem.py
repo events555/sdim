@@ -48,15 +48,20 @@ hypotheses (`read_lines`), and the hypotheses corrected (`correct`). The first t
 rate, the time per shot of plain decoding (`decode_shots`), of decoding with lines, of reading
 and of correcting, and the overhead of the last three over plain decoding. The second table
 sorts the shots of every rate by the number of rows in their hypothesis (the fired mechanisms),
-in bins of powers of 2, and times `correct` on each bin alone. The last line is the exponent of
-its time per shot against the mean number of rows of the bin. "build s" is the one-off time of
+in bins of powers of 2, and times `correct` on each bin alone, repeated to at least 10000 shots
+so that the fixed cost of a call is spread out. The last line fits its time per shot against the
+mean number of rows of the bin: the exponent, overall and on the upper half of the bins, and a
+fixed cost per shot plus a cost per row. The fixed cost is mostly reading the dense syndrome,
+which has one entry per detector. Times are the CPU time of the process, the best of five
+calls, so that the other processes of a shared machine do not count. "build s" is the one-off time of
 the corrector: its first-order model and the reading of its lines. On these memories no coin
 row survives (every shot is determined), so the third table times the case that eliminates:
 64 copies of the two-qudit magic state protocol of the tests (T on a Bell pair, a check of
 (T X T^-1) x (T X T^-1) and of Z Z^-1, read in X), with depolarizing noise after every gate.
 Its hypotheses are k distinct rows drawn at random among the rows that rotate a live axis, with
 random coefficients, and its syndromes are drawn from their exact law (`MagicAnalysis.law`).
-"rank" is the mean rank of `correct`, "lossy" the fraction of shots with rank > 0.
+Each k has 400 such shots, timed repeated to 10000. "rank" is the mean rank of `correct`,
+"lossy" the fraction of shots with rank > 0, and the last line fits the time as above.
 
     python benchmarks/bench_magic_dem.py --correction --code surface --distances 7 --d 3 2147483629 \
         --rates 0.002 0.005 0.01 0.02 --shots 20000
@@ -106,6 +111,35 @@ def slope(xs, ys):
     ly = [math.log(max(y, 1e-12)) for y in ys]
     mx, my = sum(lx) / len(lx), sum(ly) / len(ly)
     return sum((a - mx) * (b - my) for a, b in zip(lx, ly)) / sum((a - mx) ** 2 for a in lx)
+
+
+def affine(xs, ys):
+    """Least-squares fit ys = a + b xs, as (a, b)."""
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    b = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sum((x - mx) ** 2 for x in xs)
+    return my - b * mx, b
+
+
+def fits(xs, ys, what):
+    """The exponent of ys against xs, overall and on the upper half, and the affine fit, in us."""
+    half = len(xs) // 2
+    a, b = affine(xs, ys)
+    return (f"  time per shot against {what}: exponent {slope(xs, ys):.2f}, from {what} = {xs[half]:.3g} on "
+            f"{slope(xs[half:], ys[half:]):.2f}; fit {a * 1e6:.2f} us + {b * 1e6:.3f} us per {what[:-1]}")
+
+
+def tiled(syndromes, hyp, p0, at_least=10_000):
+    """The batch repeated until it has at least `at_least` shots, so the cost of a call is spread out."""
+    import numpy as np
+
+    from sdim import magic
+
+    reps = max(1, -(-at_least // len(syndromes)))
+    counts = np.tile(np.diff(hyp.shot_ptr), reps)
+    ptr = np.zeros(counts.size + 1, dtype=np.int64)
+    np.cumsum(counts, out=ptr[1:])
+    hyp = magic.Hypothesis(ptr, np.tile(hyp.row, reps), np.tile(hyp.coefficient, reps))
+    return np.tile(syndromes, (reps, 1)), hyp, None if p0 is None else np.tile(p0, (reps, 1))
 
 
 def sweep(code, dims, distances, p):
@@ -258,14 +292,15 @@ def correction_cost(code, length, rates, dims, shots, decoder_name):
             hyp_b = magic.Hypothesis(ptr_b, np.concatenate([e[1] for e in shots_b]),
                                      np.concatenate([e[2] for e in shots_b]))
             p0 = np.array([e[3] for e in shots_b])
-            t = best_time(lambda: corrector.correct(syn, hyp_b, first_order=p0)) / len(shots_b)
+            syn, hyp_b, p0 = tiled(syn, hyp_b, p0)
+            t = best_time(lambda: corrector.correct(syn, hyp_b, first_order=p0)) / len(syn)
             lo = 0 if b == 0 else 2 ** (b - 1) + 1
             print(f"{f'{lo}-{2 ** b}':>9} {len(shots_b):>8} {counts.mean():>10.2f} {t * 1e6:>16.3f}")
             if counts.mean() > 0:
                 xs.append(counts.mean())
                 ys.append(t)
         if len(xs) >= 3:
-            print(f"  exponent of the time per shot against the rows: {slope(xs, ys):.2f}")
+            print(fits(xs, ys, "rows"))
         worst_case(d)
         print()
 
@@ -339,14 +374,14 @@ def worst_case(d, ks=(1, 2, 4, 8, 16, 32, 64), shots=400):
         ptr = np.arange(shots + 1, dtype=np.int64) * k
         hyp = magic.Hypothesis(ptr, np.array(rows, dtype=np.int64).ravel(), np.array(coefs, dtype=np.int64).ravel())
         result = corrector.correct(syndromes, hyp)
-        t = best_time(lambda: corrector.correct(syndromes, hyp)) / shots
+        many, many_hyp, _ = tiled(syndromes, hyp, None)
+        t = best_time(lambda: corrector.correct(many, many_hyp)) / len(many)
         print(f"{k:>4} {shots:>6} {float(result.rank.mean()):>6.2f} {float(result.lossy.mean()):>6.2f} "
               f"{float(result.outside.mean()):>8.3f} {t * 1e6:>16.3f}")
         xs.append(k)
         ys.append(t)
     if len(xs) >= 3:
-        print(f"  exponent of the time per shot against k: {slope(xs, ys):.2f}, "
-              f"from k = {xs[len(xs) // 2]} on: {slope(xs[len(xs) // 2:], ys[len(ys) // 2:]):.2f}")
+        print(fits(xs, ys, "rows"))
 
 
 def main():
