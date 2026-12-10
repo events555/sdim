@@ -3,10 +3,12 @@ Reference code for sdim/tableau/MAGIC.md, the theory note for qudit T gates.
 
 This module is test support. It is not part of the sdim package. It holds two independent things.
 
-1. A dense oracle. `Sim` is a statevector simulator (ported from the feasibility prototype of work
-   package 5) and `oracle_law` returns the exact joint law of the detectors and observables of a
-   small circuit with Pauli faults forced at chosen places. `dense_unitary` returns the unitary of a
-   measurement-free circuit. The oracle knows nothing about Paulis being pushed anywhere.
+1. Dense helpers on top of the shared statevector oracle tests/_statevector.py. `oracle_law`
+   translates a small test circuit to an sdim `Circuit` and returns the exact joint law of its
+   detectors and observables with Pauli faults forced at chosen places. `dense_unitary` returns
+   the unitary of a measurement-free circuit, which the shared oracle does not offer. These are
+   small-d test tools: they build d^n by d^n matrices and know nothing about Paulis being pushed
+   anywhere.
 
 2. Plain reference code for every formula of the note: the Pauli conjugation rules, the axes Q_g,
    the fault table (f, tau, E), the composite of an ordered fault set, the gauge and hidden qudits,
@@ -17,7 +19,8 @@ Circuits are lists of ops:
     ("H", q) ("H_INV", q) ("P", q) ("P_INV", q) ("X", q) ("X_INV", q) ("Z", q) ("Z_INV", q)
     ("MUL", q, a) ("CNOT", c, t) ("CNOT_INV", c, t) ("CZ", c, t) ("CZ_INV", c, t) ("SWAP", a, b)
     ("T", q) ("T_INV", q) ("M", q) ("M_X", q)
-Every measurement is terminal for its qudit (the normal form of the note, section 1.4). A fault is
+The tableau-based analysis below needs every measurement to be the last operation on its qudit
+(the normal form of the note, section 1.4). The oracle does not. A fault is
 `(pos, q, a, b)`: the Pauli X^a Z^b on qudit q, applied just before `ops[pos]` (`pos == len(ops)`
 is the end of the circuit). Faults at the same position are applied in list order.
 """
@@ -27,6 +30,10 @@ import itertools
 from dataclasses import dataclass, field
 
 import numpy as np
+
+import sdim
+
+from . import _statevector as sv
 
 CLIFFORD_1 = ("I", "H", "H_INV", "P", "P_INV", "X", "X_INV", "Z", "Z_INV", "MUL")
 CLIFFORD_2 = ("CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP")
@@ -54,108 +61,20 @@ def lam(d: int) -> int:
 
 
 def matrices(d: int) -> dict:
-    """Dense matrices of the one-qudit gates, in sdim's conventions (see the note, section 1)."""
-    w = np.exp(2j * np.pi / d)
-    X = np.roll(np.eye(d), 1, axis=0)                                  # X|k> = |k+1>
-    Z = np.diag(w ** np.arange(d))                                     # Z|k> = w^k |k>
-    H = np.array([[w ** (j * k) for k in range(d)] for j in range(d)]) / np.sqrt(d)
-    P = np.diag([w ** (k * (k - 1) // 2) for k in range(d)])
-    e, modulus = t_phase_exponents(d)
-    T = np.diag(np.exp(2j * np.pi * np.array(e) / modulus))
-    return {"w": w, "X": X, "Z": Z, "H": H, "P": P, "T": T, "I": np.eye(d)}
+    """Dense matrices of the one-qudit gates, taken from the shared oracle tests/_statevector.py."""
+    return {"w": np.exp(2j * np.pi / d), "X": sv.gate_matrix("X", d), "Z": sv.gate_matrix("Z", d),
+            "H": sv.gate_matrix("H", d), "P": sv.gate_matrix("P", d), "T": sv.t_matrix(d), "I": np.eye(d)}
 
 
 def mul_matrix(d: int, a: int) -> np.ndarray:
-    M = np.zeros((d, d))
-    for q in range(d):
-        M[a * q % d, q] = 1
-    return M
+    return sv.gate_matrix("MUL", d, {"a": a})
 
 
 def one_qudit_matrix(d: int, op: tuple) -> np.ndarray:
-    m = matrices(d)
-    name = op[0]
-    if name == "I":
-        return m["I"]
-    if name == "H":
-        return m["H"]
-    if name == "H_INV":
-        return m["H"].conj().T
-    if name == "P":
-        return m["P"]
-    if name == "P_INV":
-        return m["P"].conj().T
-    if name == "X":
-        return m["X"]
-    if name == "X_INV":
-        return m["X"].conj().T
-    if name == "Z":
-        return m["Z"]
-    if name == "Z_INV":
-        return m["Z"].conj().T
-    if name == "MUL":
-        return mul_matrix(d, op[2])
-    if name == "T":
-        return m["T"]
-    if name == "T_INV":
-        return m["T"].conj().T
-    raise ValueError(f"not a one-qudit gate: {name}")
+    return sv.gate_matrix(op[0], d, {"a": op[2]} if op[0] == "MUL" else None)
 
 
-# ----------------------------------------------------------------------------- the dense oracle
-class Sim:
-    """Dense statevector for n qudits of dimension d. Ported from the WP5 feasibility prototype."""
-
-    def __init__(self, d: int, n: int):
-        self.d, self.n = d, n
-        self.m = matrices(d)
-        self.psi = np.zeros((d,) * n, dtype=complex)
-        self.psi[(0,) * n] = 1
-
-    def one(self, U, q):
-        self.psi = np.moveaxis(np.tensordot(U, self.psi, axes=([1], [q])), 0, q)
-
-    def cnot(self, c, t, inv=False):
-        d = self.d
-        psi = np.moveaxis(self.psi, (c, t), (0, 1))
-        res = np.empty_like(psi)
-        for j in range(d):
-            res[j] = np.roll(psi[j], (-j if inv else j), axis=0)       # |j, k> -> |j, k +- j>
-        self.psi = np.moveaxis(res, (0, 1), (c, t))
-
-    def cz(self, c, t, inv=False):
-        d = self.d
-        psi = np.moveaxis(self.psi, (c, t), (0, 1)).copy()
-        j = np.arange(d)
-        ph = self.m["w"] ** ((-1 if inv else 1) * np.outer(j, j))       # |j, k> -> w^(jk) |j, k>
-        psi *= ph.reshape((d, d) + (1,) * (self.n - 2))
-        self.psi = np.moveaxis(psi, (0, 1), (c, t))
-
-    def swap(self, a, b):
-        self.psi = np.swapaxes(self.psi, a, b)
-
-    def pauli(self, q, a, b):
-        X, Z = self.m["X"], self.m["Z"]
-        self.one(np.linalg.matrix_power(X, a % self.d) @ np.linalg.matrix_power(Z, b % self.d), q)
-
-    def apply(self, op):
-        name = op[0]
-        if name in CLIFFORD_1 or name in MAGIC:
-            self.one(one_qudit_matrix(self.d, op), op[1])
-        elif name == "CNOT":
-            self.cnot(op[1], op[2])
-        elif name == "CNOT_INV":
-            self.cnot(op[1], op[2], inv=True)
-        elif name == "CZ":
-            self.cz(op[1], op[2])
-        elif name == "CZ_INV":
-            self.cz(op[1], op[2], inv=True)
-        elif name == "SWAP":
-            self.swap(op[1], op[2])
-        else:
-            raise ValueError(f"unknown gate {name}")
-
-
+# ----------------------------------------------------------------------------- circuits and the oracle
 @dataclass
 class Circuit:
     """
@@ -207,91 +126,40 @@ class Circuit:
         return sites
 
 
-def normalize(circ: Circuit):
-    """
-    The normal form of a circuit (section 1.4 of the note), in which every measurement is the last
-    operation on its qudit.
-
-    A RESET discards the qudit and prepares |0>, as in sdim, where it is not a measurement
-    record. The qudit continues on a fresh index. A measurement whose qudit is used again without
-    a RESET is copied to a fresh qudit by a CNOT and read there (M_X between H_INV and H, as sdim
-    applies it). Returns the new circuit and a function that maps faults of the old circuit to
-    faults of the new one.
-    """
-    cur = list(range(circ.n))
-    nxt = circ.n
-    ops, at, start = [], [], []
-    for i, op in enumerate(circ.ops):
-        at.append(list(cur))
-        start.append(len(ops))
-        q = op[1]
-        if op[0] == "RESET":
-            cur[q] = nxt
-            nxt += 1
-            ops.append(("I", cur[q]))
-        elif op[0] in MEASURE and not circ.terminal(i):
-            if op[0] == "M_X":
-                ops.append(("H_INV", cur[q]))
-            ops += [("CNOT", cur[q], nxt), ("M", nxt)]
-            if op[0] == "M_X":
-                ops.append(("H", cur[q]))
-            nxt += 1
-        elif op[0] in CLIFFORD_2:
-            ops.append((op[0], cur[q], cur[op[2]]))
-        else:
-            ops.append((op[0], cur[q]) + tuple(op[2:]))
-    at.append(list(cur))
-    start.append(len(ops))
-    out = Circuit(circ.d, nxt, ops, circ.detectors, circ.name + " normalized")
-    return out, lambda faults: [(start[pos], at[pos][q], a, b) for (pos, q, a, b) in faults]
-
-
 def sort_faults(faults) -> list:
     """Time order. Faults at the same position keep their list order."""
     return sorted(faults, key=lambda f: f[0])
 
 
+def to_sdim(circ: Circuit):
+    """The sdim `Circuit` of a test circuit, with its detectors appended as DETECTOR gates."""
+    out = sdim.Circuit(circ.n, circ.d)
+    for op in circ.ops:
+        if op[0] == "MUL":
+            out.add_gate("MUL", op[1], a=op[2])
+        else:
+            out.add_gate(op[0], *op[1:])
+    for det in circ.detectors:
+        out.add_gate("DETECTOR", expr=" + ".join(f"{c % circ.d}*rec[{r}]" for r, c in det.items()))
+    return out
+
+
 def oracle_law(circ: Circuit, faults=()) -> np.ndarray:
     """
-    Exact joint law of the detectors and observables, as an array of shape (d,) * len(detectors).
+    Exact joint law of the detectors and observables, as an array of shape (d,) * len(detectors),
+    from the shared statevector oracle.
 
-    The values are absolute outcomes, not shifts from a reference. A measurement is deferred to the
-    end. That is exact here because no gate and no fault acts on a qudit after its measurement.
-    M reads the Z basis. M_X is H_INV followed by M, as in sdim, so outcome k means X^-1 = w^k.
+    The values are absolute outcomes, not shifts from a reference. The oracle measures in the
+    middle of the circuit with sdim's semantics, so the circuit need not be in normal form: a
+    qudit can be used after M or M_X, and RESET prepares |0> again. A fault (pos, q, a, b) is
+    X^a Z^b on qudit q just before ops[pos].
     """
-    circ.check_normal_form()
-    d = circ.d
-    s = Sim(d, circ.n)
-    faults = sort_faults(faults)
-    Hd = s.m["H"].conj().T
-    k = 0
-    for pos in range(len(circ.ops) + 1):
-        while k < len(faults) and faults[k][0] == pos:
-            _, q, a, b = faults[k]
-            s.pauli(q, a, b)
-            k += 1
-        if pos == len(circ.ops):
-            break
-        op = circ.ops[pos]
-        if op[0] == "M":
-            continue
-        if op[0] == "M_X":
-            s.one(Hd, op[1])
-            continue
-        s.apply(op)
-    assert k == len(faults), "a fault position is out of range"
-    meas = [q for (_, q, _) in circ.measured()]
-    p = np.abs(s.psi) ** 2
-    other = tuple(q for q in range(circ.n) if q not in meas)
-    p = p.sum(axis=other) if other else p
-    order = sorted(meas)                                                # axes left after the sum
-    p = np.transpose(p, [order.index(q) for q in meas])                 # axis r is record r
-    nd = len(circ.detectors)
-    out = np.zeros((d,) * nd)
-    for rec in zip(*np.nonzero(p > 1e-13)):
-        val = tuple(sum(c * rec[r] for r, c in det.items()) % d for det in circ.detectors)
-        out[val] += p[rec]
-    return out
+    cached = getattr(circ, "_sdim", None)
+    if cached is None:
+        cached = to_sdim(circ)
+        object.__setattr__(circ, "_sdim", cached)
+    forced = [sv.Fault(pos - 1, q, a % circ.d, b % circ.d) for (pos, q, a, b) in sort_faults(faults)]
+    return sv.detector_law(cached, forced, with_noise=False, reference="zero")
 
 
 def law_support(p: np.ndarray, tol: float = 1e-9) -> tuple[set, bool]:
@@ -300,14 +168,6 @@ def law_support(p: np.ndarray, tol: float = 1e-9) -> tuple[set, bool]:
     vals = np.array([p[i] for i in pts])
     flat = bool(abs(vals.sum() - 1) < 1e-7 and np.all(np.abs(vals - 1 / len(pts)) < 1e-7))
     return set(pts), flat
-
-
-def is_coset(points: set, d: int) -> bool:
-    """Whether a set of points of Z_d^n is a coset of a subgroup."""
-    pts = [np.array(x) for x in points]
-    s0 = pts[0]
-    S = {tuple((x - s0) % d) for x in pts}
-    return all(tuple((np.array(x) + np.array(y)) % d) in S for x in S for y in S)
 
 
 def dense_op(d: int, n: int, op: tuple) -> np.ndarray:
