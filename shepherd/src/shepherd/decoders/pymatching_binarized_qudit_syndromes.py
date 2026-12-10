@@ -43,9 +43,16 @@ Limitations:
     distance 11, large d: 0.69 to 0.77, against 0.49 to 0.54 without decoding.
     distance 7, d = 257, 2,000 shots: 596 errors on lines and 577 on generators, against 547
       without decoding.
-- Even with re-matching, this is a baseline, not an optimal qudit decoder. Detection events
-  whose values add to zero mod d (D0=D1=D2=1 at d = 3) need no boundary, but their binarized
-  count is odd, so matching sends one of them to the boundary anyway.
+- Even with re-matching, this decoder is not optimal for qudits. Detection events whose values
+  add to zero mod d (D0=D1=D2=1 at d = 3) need no boundary, but their binarized count is odd, so
+  matching sends one of them to the boundary anyway.
+  Two faults on edges that share a detector make such a triple whenever their powers do not
+  cancel there, which at d > 2 is most of the time. So some pairs of faults fail at any code
+  distance: the logical error rate grows about as p**2 and rises with the distance and with d,
+  where union-find falls. On the circuit-level surface memory at p = 0.005 (10,000 shots),
+  d = 3: 0.015, 0.021 and 0.044 at distance 3, 5 and 7, against 0.009, 0.005 and 0.001 for
+  union-find (d = 2: 0.010, 0.005 and 0.001). Use "union_find" for qudit circuits; this decoder
+  is for d = 2 and for comparison.
 - A shot whose fired detectors have odd parity in a component with no boundary cannot be matched.
   It is predicted as "no logical shift" (and will usually count as an error).
 - to_lines makes (d**k - 1) / (d - 1) lines from a rank-k mechanism, and an N2 mechanism has rank
