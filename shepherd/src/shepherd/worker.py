@@ -85,8 +85,11 @@ def _get_compiled(strong_id: str) -> _Compiled:
     else:
         compiled_decoder = decoder.compile_decoder_for_dem(task.dem)
     compiled = _Compiled(
-        # seed=None: fresh entropy, so every worker draws its own stream.
-        sampler=task.dem.compile_sampler(seed=None),
+        # seed=None: fresh entropy, so every worker draws its own stream. dtype="auto": the narrowest
+        # unsigned dtype that holds d - 1 (uint8 up to d = 256), which makes sampling, postselection
+        # and finding the distinct syndromes faster. decode_batch and run_batch widen to int64 where
+        # unsigned arithmetic would wrap around: in uint8, (0 - 1) % 3 is 255 % 3 = 0.
+        sampler=task.dem.compile_sampler(seed=None, dtype="auto"),
         decoder=compiled_decoder,
         postselection=np.asarray(task.postselection, dtype=np.int64),
         dimension=task.dimension,
@@ -103,19 +106,31 @@ def warm_decoder_cache(strong_id: str) -> None:
 
 
 def decode_batch(decoder: Any, detections: np.ndarray, num_observables: int) -> np.ndarray:
-    """Runs the decoder, decoding each distinct syndrome once when the decoder allows it."""
+    """
+    Runs the decoder, decoding each distinct syndrome once when the decoder allows it.
+
+    `detections` may have any integer dtype (the sampler's, uint8 for d <= 256). The decoder gets
+    them as int64, as `CompiledDecoder.decode_shots` promises, unless it sets
+    `takes_narrow_detections`. With deduplication the distinct syndromes are found in the given
+    dtype, which is faster for a narrow one, and only those are converted.
+    """
     shots = detections.shape[0]
 
     if shots == 0:
         return np.zeros((0, num_observables), dtype=np.int64)
+
+    def for_decoder(rows: np.ndarray) -> np.ndarray:
+        if getattr(decoder, "takes_narrow_detections", False):
+            return rows
+        return rows.astype(np.int64, copy=False)
     
     if getattr(decoder, "deduplicate_syndromes", True) and detections.shape[1] > 0:
         unique, inverse = np.unique(detections, axis=0, return_inverse=True)
-        predictions = np.asarray(decoder.decode_shots(unique))
+        predictions = np.asarray(decoder.decode_shots(for_decoder(unique)))
         _check_shape(predictions, unique.shape[0], num_observables)
         return predictions[inverse.reshape(-1)]
     
-    predictions = np.asarray(decoder.decode_shots(detections))
+    predictions = np.asarray(decoder.decode_shots(for_decoder(detections)))
     _check_shape(predictions, shots, num_observables)
     return predictions
 
@@ -139,7 +154,8 @@ def run_batch(strong_id: str, shots: int) -> tuple[str, AnonTaskStats]:
         detections, observables = detections[keep], observables[keep]
 
     predictions = decode_batch(compiled.decoder, detections, observables.shape[1])
-    wrong = ((predictions - observables) % compiled.dimension != 0).any(axis=1)
+    # In int64: with unsigned observables, predictions - observables would wrap around.
+    wrong = ((predictions - observables.astype(np.int64)) % compiled.dimension != 0).any(axis=1)
     seconds = time.perf_counter() - start
     return strong_id, AnonTaskStats(shots=shots, errors=int(wrong.sum()),
                                     discards=discards, seconds=seconds)
