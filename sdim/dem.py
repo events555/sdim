@@ -116,6 +116,30 @@ increasing order (detectors first, then observables). Detector and
 observable coefficients are read from sdim's own compiled detector
 expressions.
 
+## General Pauli channels
+
+An N1 or N2 gate with `pauli_probs`, and an N2 gate with `prob_dist`, gives
+one probability per Pauli. Such a channel is not a subgroup mechanism, and
+in general it is no product of independent mechanisms either: if X is listed
+and X**2 is not, the exact split gives X**2 a negative rate. `from_circuit`
+stores it as a table mechanism, which is exact:
+
+```plaintext
+TABLE T0 2 0.001:1,0 0.001:2,0 0.01:0,1 0.0005:2,1
+ERROR[T0] D0=1 L0=2 | D1=1 # N1@3:q0
+ERROR[T0] D4=1 | 0 # N1@9:q2
+```
+
+A `TABLE Tk n` line lists the alternatives of one channel as
+`probability:c_1,...,c_n` items, where the coordinates are the exponents of
+X then Z on each qudit (n = 2 for N1, 4 for N2). An `ERROR[Tk]` line has
+one generator per coordinate, the response of that unit fault, written `0`
+when it is empty. With the probability of a row the mechanism adds
+`c_1*g_1 + ... + c_n*g_n`, and with 1 minus the total of the table it adds
+nothing. Gates whose tables have the same rows share one `PauliTable`, and a
+table costs its listed rows whatever d is. `sample` and `to_lines` refuse a
+model with a table mechanism.
+
 ## Limitations
 
 - The dimension must be prime, so that Z_d is a field. `from_circuit` with
@@ -123,8 +147,12 @@ expressions.
   (the frame rules and the subgroup argument hold over Z_d), but `merge_lines`
   then leaves lines whose leading coefficient is not a unit unmerged, and
   `to_lines` refuses composite dimensions.
-- N2 gates must use `prob`. A custom `prob_dist` is not a subgroup mechanism.
-  `sdim.dem_legacy` handles those for small d.
+- An N2 `prob_dist` lists all d**4 two-qudit Paulis, so `from_circuit` reads
+  one of at most 10**7 entries (d up to 56) and keeps its non-zero entries
+  as a table. Use `pauli_probs`, which lists only the Paulis that can occur,
+  at larger d.
+- `sample`, `compile_sampler` and `to_lines` raise a ValueError for a model
+  with a table mechanism.
 - Detector and observable expressions must be linear in their measurement
   records, with no constant term. `from_circuit` checks this exactly for
   plain arithmetic at prime d (and at any d when it has degree at most 1)
@@ -758,6 +786,12 @@ class DetectorErrorModel:
     """
     A detector error model made of independent `ErrorMechanism`s.
 
+    A mechanism is a subgroup mechanism or, for a general Pauli channel, a
+    table mechanism (see `ErrorMechanism`). `sample`, `compile_sampler` and
+    `to_lines` read subgroup mechanisms only and raise a ValueError for a
+    model with a table mechanism. `merge_lines` leaves table mechanisms as
+    they are.
+
     Build one from a circuit with `from_circuit`, or load one with
     `read_from_file`. The constructor turns NumPy integers in the dimension,
     the counts and the generators of the given mechanisms into Python ints
@@ -814,6 +848,14 @@ class DetectorErrorModel:
 
         Every N1 or N2 gate with non-zero probability and a visible effect
         becomes one mechanism, so the size of the model does not depend on d.
+        A gate with `pauli_probs`, and an N2 gate with `prob_dist`, becomes a
+        table mechanism (see `ErrorMechanism` and `PauliTable`): its
+        generators are the responses of the X and Z unit faults on each of
+        its qudits, in that order, and its table lists the Paulis of the
+        channel with their probabilities. Gates whose tables have the same
+        rows share one `PauliTable`. A `pauli_probs` table costs its listed
+        entries. A `prob_dist` costs its d**4 entries and is refused above
+        10**7 of them.
         Negative qudit indices count back from the end of the circuit's
         qudits, as in `Program`.
 
@@ -851,7 +893,10 @@ class DetectorErrorModel:
 
         Raises:
             ValueError: If the dimension is not prime, an N1 gate has an
-                unknown noise channel, an N2 gate uses `prob_dist`, a noise
+                unknown noise channel, a `pauli_probs` table is not valid
+                (it is checked again here, since a stored table is kept
+                without a copy), a `prob_dist` is not valid or has more
+                than 10**7 entries, a noise
                 probability is above the fully mixing value, a two-qudit gate
                 acts on one qudit twice, or a detector or observable has a
                 non-zero constant term, is found not to be linear in its
@@ -3014,8 +3059,9 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
             per noise gate.
 
     Raises:
-        ValueError: If an N1 gate has an unknown noise channel, an N2 gate
-            uses `prob_dist`, a noise probability is above the fully mixing
+        ValueError: If an N1 gate has an unknown noise channel, a
+            `pauli_probs` table or a `prob_dist` is not valid, a noise
+            probability is above the fully mixing
             value, a two-qudit gate acts on one qudit twice, a detector or
             observable expression has a non-zero constant term, is found not
             to be linear in its records or is plain arithmetic too large to
