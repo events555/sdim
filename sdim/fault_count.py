@@ -117,13 +117,18 @@ convolution of the tilted group pmfs: P_c(K = k) is its entry k, and
 k! e_k(q) is k! * P_c(K = k) * prod_i (1 + c w_i) / (c * sum(w))**k,
 computed in logs.
 
-No shot loops without bound. When one shot has taken `_RETRY_FACTOR` (1000)
+No call loops without bound. When one shot has taken `_RETRY_FACTOR` (1000)
 times the expected tries of its branch, the kernel stops and the whole block
-of 256 shots is drawn again, from its own random state, by the next cheapest
-branch. The set that a rejection draw accepts is independent of the number
-of tries it took, so the blocks that the first branch finishes and the
-blocks that the next one draws both follow the exact law. The group-count
-draw always ends, and it closes the chain whenever its table fits.
+of 256 shots is drawn again by the next cheapest branch (a branch that
+expects more tries than that limit is not used for this). The new attempt
+starts from a random state of its own, the same block index in a stream
+keyed by the attempt number, and not from the state the first attempt used:
+whether an attempt runs out depends on its bits, so a redraw from the same
+bits would be conditioned on the failure and biased. With separate bits the
+attempt that ends is an independent draw from the exact law. The group-count
+draw always ends, and it closes the chain whenever its table fits. Otherwise
+the last branch is tried again on fresh states, and after `_MAX_ATTEMPTS`
+(64) attempts the call raises a RuntimeError.
 
 Choosing the mechanisms is one kernel per branch, and its output is a CSR
 list per shot of indices into `dem.mechanisms`, in increasing order
@@ -135,7 +140,10 @@ except the coefficient arithmetic, which is the sampler's (any d below
 2**31, Montgomery products for odd d).
 
 A call costs the tables of a new k once (time about G * k * w for a pmf
-window w, and for Poisson rejection one pass over the counted mechanisms),
+window w, and for Poisson rejection one pass over the counted mechanisms;
+the G * k * w convolution is paid whichever branch draws, which is a known
+cost for a model with very many distinct probabilities, about 1.5 s at
+400,000 of them and k = 360),
 then per shot the choosing above, a sort of the k indices, the firing of
 the k mechanisms, and one row of num_detectors + num_observables int64
 values. The marker arrays over the counted mechanisms are kept by the
@@ -178,8 +186,11 @@ _FORCE_BRANCH = None
 # A block of shots leaves a rejection branch for the next one when a shot has taken this many times
 # the expected number of tries (see `_FaultCountDraws._run`).
 _RETRY_FACTOR = 1000.0
-# The limit of tries of a branch with no other to fall back to.
+# The limit of tries of a branch that always ends (the group-count draw, and k = 0).
 _NO_LIMIT = 1 << 62
+# A block that has run out of tries is drawn again at most this many times, each time from a fresh
+# random state, before the call gives up with a RuntimeError.
+_MAX_ATTEMPTS = 64
 # Up to this many entries, the group table is built by the convolution that gives the acceptance
 # probabilities, whichever branch then draws (2**21 entries are 16 MiB).
 _EAGER_TABLE_ENTRIES = 1 << 21
@@ -962,7 +973,7 @@ def _mechanism_blocks(prob: np.ndarray, counted: np.ndarray, always: np.ndarray,
     return block_of
 
 
-def _fault_count_seed(seed: np.random.SeedSequence) -> np.random.SeedSequence:
+def _fault_count_seed(seed: np.random.SeedSequence, attempt: int = 0) -> np.random.SeedSequence:
     """
     The seed of a sampler's fault-count stream, from the seed of its `sample` stream.
 
@@ -970,9 +981,14 @@ def _fault_count_seed(seed: np.random.SeedSequence) -> np.random.SeedSequence:
     `_FAULT_COUNT_SPAWN_WORD` added at the end. It is built from those
     values rather than with `seed.spawn`, which would change `seed` (it
     counts the children it has made), and `seed` may be the caller's object.
+
+    With attempt >= 1 the key gets that number as one more word. This is
+    the stream from which a block that ran out of tries is drawn again, the
+    attempt-th time: the same block index in a stream whose bits no earlier
+    attempt has read.
     """
-    return np.random.SeedSequence(entropy=seed.entropy, spawn_key=tuple(seed.spawn_key) + (_FAULT_COUNT_SPAWN_WORD,),
-                                  pool_size=seed.pool_size)
+    key = tuple(seed.spawn_key) + (_FAULT_COUNT_SPAWN_WORD,) + ((attempt,) if attempt else ())
+    return np.random.SeedSequence(entropy=seed.entropy, spawn_key=key, pool_size=seed.pool_size)
 
 
 def _batch_blocks(n_chunks: int, n_threads: int, per: int) -> int:
@@ -997,7 +1013,9 @@ class _SelectionPlan:
         count_probability (float): P_c(K = k) at the tilted probabilities, the
             probability that one try of the Poisson rejection draw is accepted.
         order (list[str]): The branches, "rejection", "groups" or "poisson":
-            the one the shots use first, then the ones a block falls back to.
+            the one the shots use first, then the ones a block that ran out
+            of tries is drawn again with, in turn. The last one is used for
+            every further attempt.
         costs (dict): Estimated draws per shot of every branch that can be used.
         limits (dict): Most tries per shot of each branch before a block falls back.
     """
@@ -1052,6 +1070,7 @@ class _FaultCountDraws:
         self._seed = seed
         self._model = None
         self._stream = None
+        self._retry_streams = {}
         self._next_block = 0
         self._blocks = None
         self._alias = None
@@ -1187,12 +1206,15 @@ class _FaultCountDraws:
                 raise ValueError(f"the {_FORCE_BRANCH} branch cannot draw {k} of {groups.total} mechanisms")
             order.remove(_FORCE_BRANCH)
             order.insert(0, _FORCE_BRANCH)
-        # A block leaves a branch after _RETRY_FACTOR times its expected tries on one shot. The last
-        # branch has nowhere to go. The group-count draw always ends, so nothing comes after it.
+        # A block leaves a branch after _RETRY_FACTOR times its expected tries on one shot. The
+        # group-count draw always ends, so nothing comes after it. A branch that expects more tries
+        # than the first one's limit is no use as a fallback and is left out.
         if "groups" in order:
             order = order[:order.index("groups") + 1]
         limits = {name: max(1, math.ceil(min(_RETRY_FACTOR * tries[name], 1e18))) for name in order}
-        limits[order[-1]] = _NO_LIMIT
+        order = [order[0]] + [name for name in order[1:] if name == "groups" or tries[name] <= limits[order[0]]]
+        if "groups" in order:
+            limits["groups"] = _NO_LIMIT
 
         def build(name):
             if name == "rejection":
@@ -1280,23 +1302,33 @@ class _FaultCountDraws:
                 # Block c of the call chooses with stream block 2c and fires with stream block 2c + 1.
                 states = self._stream.states(self._next_block, 2 * n_chunks)
                 self._run(plan, shots, np.ascontiguousarray(states[0::2]), np.ascontiguousarray(states[1::2]),
-                          det, obs, index)
+                          det, obs, index, self._next_block)
                 # As in `CompiledDemSampler.sample`, the stream moves on only after a call that did not raise.
                 self._next_block += 2 * n_chunks
         if fire:
             return det, obs
         return np.arange(shots + 1, dtype=np.int64) * per, index
 
-    def _run(self, plan: _SelectionPlan, shots, states, fire_states, det, obs, index) -> None:
+    def _run(self, plan: _SelectionPlan, shots, states, fire_states, det, obs, index, first_block) -> None:
         """
         Selects and (unless `index` is given) fires every block, in batches spread over the threads.
 
         A batch runs on the plan's first branch. When a shot of a block
         passes the branch's limit of tries, the kernel stops there and the
-        whole block is drawn again from its own state by the next branch.
-        The set a rejection draw accepts does not depend on how many tries
-        it took, so the blocks the first branch finishes and the blocks
-        the next one draws both follow the exact law.
+        whole block is drawn again by the next branch of the plan, and
+        again if that one runs out too, the last branch being used for
+        every further attempt. Attempt j of a block starts from the state
+        of the same block index in stream j (`_fault_count_seed`), so it
+        reads no bit that an earlier attempt read. Whether an attempt ran
+        out depends only on its own bits, so the attempt that ends is an
+        independent draw from the exact law, and the result depends on the
+        seed alone, not on the threads. After `_MAX_ATTEMPTS` attempts the
+        call raises instead of going on.
+
+        Raises:
+            RuntimeError: If a block is still not drawn after
+                `_MAX_ATTEMPTS` attempts. With the default retry factor
+                this takes an event of probability far below 1e-300.
         """
         block_of, pack, d, thresh, nprime = self._blocks
         _, counted, always, groups, members = self._counted()
@@ -1310,7 +1342,19 @@ class _FaultCountDraws:
         n_thresh = np.uint64((1 << 32) % max(len(counted), 1))
         row_size = _SAMPLE_CHUNK * per
 
-        def choose(name, c_lo, c_hi, mark, epoch, out):
+        retry = {}
+
+        def retry_states(attempt):
+            """The choosing states of this call's blocks for the attempt-th redraw, made once per call."""
+            with self._scratch_lock:
+                if attempt not in retry:
+                    stream = self._retry_streams.get(attempt)
+                    if stream is None:
+                        stream = self._retry_streams[attempt] = _BlockStream(_fault_count_seed(self._seed, attempt))
+                    retry[attempt] = np.ascontiguousarray(stream.states(first_block, 2 * n_chunks)[0::2])
+                return retry[attempt]
+
+        def choose(name, c_lo, c_hi, states, mark, epoch, out):
             """Runs one branch on blocks c_lo .. c_hi - 1. Returns the block it gave up on, or -1."""
             limit = plan.limits[name]
             if name == "groups":
@@ -1344,11 +1388,18 @@ class _FaultCountDraws:
                       else index[first * per:last * per])
             c = c_lo
             while c < c_hi:
-                failed = choose(plan.order[0], c, c_hi, mark, epoch, chosen[(c - c_lo) * row_size:])
+                failed = choose(plan.order[0], c, c_hi, states, mark, epoch, chosen[(c - c_lo) * row_size:])
                 if failed < 0:
                     break
-                for name in plan.order[1:]:
-                    if choose(name, failed, failed + 1, mark, epoch, chosen[(failed - c_lo) * row_size:]) < 0:
+                attempt = 0
+                while True:
+                    attempt += 1
+                    if attempt > _MAX_ATTEMPTS:
+                        raise RuntimeError(f"a block of shots with {k} mechanisms firing was not drawn in "
+                                           f"{_MAX_ATTEMPTS} attempts")
+                    name = plan.order[min(attempt, len(plan.order) - 1)]
+                    if choose(name, failed, failed + 1, retry_states(attempt), mark, epoch,
+                              chosen[(failed - c_lo) * row_size:]) < 0:
                         break
                 c = failed + 1
             if index is None:

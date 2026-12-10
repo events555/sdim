@@ -522,6 +522,65 @@ def test_a_block_that_runs_out_of_tries_is_drawn_by_the_next_branch(monkeypatch,
     assert _chi2_p(_outcome_counts(dem, det, obs), _conditional_law(dem, k) * 200_000) > 1e-4
 
 
+@pytest.mark.parametrize("branch", ["rejection", "poisson"])
+def test_a_redrawn_block_uses_bits_the_first_attempt_did_not_read(monkeypatch, branch):
+    """One-shot calls with the retry limit at one try: the fallback must not see the bits that made the try fail.
+
+    A redraw from the same block state is conditioned on the failure. On this model it gave
+    P(both p = 0.5 mechanisms fire) = 0.285 against an exact 0.275.
+    """
+    dem = DetectorErrorModel(3, 4, 0, [ErrorMechanism(0.05, [{i % 4: 1}], "") for i in range(20)]
+                             + [ErrorMechanism(0.5, [{i: 1}], "") for i in range(2)])
+    _force(monkeypatch, branch)
+    monkeypatch.setattr(fc, "_RETRY_FACTOR", 1e-9)
+    sampler = dem.compile_sampler(seed=12)
+    draws = sampler._fault_count
+    law = _set_law(dem, 2)
+    tally = dict.fromkeys(law, 0)
+    calls = 40_000
+    for _ in range(calls):
+        _, index = draws.draw(sampler._arrays, 2, 1, fire=False)
+        tally[tuple(index.tolist())] += 1
+    assert draws._plan.order == [branch, "groups"] and draws._plan.limits[branch] == 1
+    assert "groups" in draws._plan._data and 1 in draws._retry_streams
+    keys = list(law)
+    assert _chi2_p([tally[key] for key in keys], [law[key] * calls for key in keys]) > 1e-4
+    both = tally[(20, 21)] / calls
+    assert abs(both - law[(20, 21)]) < 4 * math.sqrt(law[(20, 21)] * (1 - law[(20, 21)]) / calls)
+    # The same seed gives the same sets again, and the stream of `sample` is not involved.
+    again = dem.compile_sampler(seed=12)
+    first = [again._fault_count.draw(again._arrays, 2, 1, fire=False)[1].tolist() for _ in range(50)]
+    fresh = dem.compile_sampler(seed=12)
+    assert first == [fresh._fault_count.draw(fresh._arrays, 2, 1, fire=False)[1].tolist() for _ in range(50)]
+
+
+def test_a_chain_without_the_group_draw_gives_up_after_a_fixed_number_of_attempts(monkeypatch):
+    """No branch is left to spin: fallbacks that expect too many tries are dropped, and attempts are counted."""
+    dem = _lopsided_model()
+    monkeypatch.setattr(fc, "_MAX_TABLE_ENTRIES", 20)   # no group table
+    sampler = dem.compile_sampler(seed=7)
+    sampler.sample_with_fault_count(2, 10)
+    plan = sampler._fault_count._plan
+    # Rejection is accepted about once in 1e8 tries here, far above the Poisson limit, so it is not a fallback.
+    assert plan.order == ["poisson"] and plan.limits["poisson"] < 10 ** 5 and 1 / plan.acceptance > 10 ** 6
+    assert all(limit < fc._NO_LIMIT for limit in plan.limits.values())
+    # With one try per shot allowed, a block of 256 shots never ends, and the call stops after 64 attempts.
+    monkeypatch.setattr(fc, "_RETRY_FACTOR", 1e-9)
+    stuck = dem.compile_sampler(seed=7)
+    before = stuck.sample_with_fault_count(1, 300)
+    with pytest.raises(RuntimeError, match="was not drawn in 64 attempts"):
+        stuck.sample_with_fault_count(2, 256)
+    assert len(stuck._fault_count._retry_streams) == 64
+    # The failed call left the stream where it was.
+    monkeypatch.setattr(fc, "_RETRY_FACTOR", 1000.0)
+    stuck._fault_count._plan = None
+    twin = dem.compile_sampler(seed=7)
+    twin.sample_with_fault_count(1, 300)
+    for a, b in zip(stuck.sample_with_fault_count(2, 300), twin.sample_with_fault_count(2, 300)):
+        assert np.array_equal(a, b)
+    assert before[0].shape == (300, 3)
+
+
 def test_forced_rejection_at_a_tiny_acceptance_finishes(monkeypatch):
     """Ten distinct draws out of ten: about 3e-5 per try. The default guard hands the blocks to the group draw."""
     dem = _ten_mechanisms()
