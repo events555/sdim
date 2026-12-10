@@ -9,8 +9,24 @@ memory circuits. It runs two sweeps and fits the exponent of each row against th
 | distance | q = 3, L = 5, 7, 11, 15, 21, 31 |
 | dimension | L = 5, q = 3, 5, 17, 257, 65537, 1000003, 2147483629 |
 
-The plan for this repository asks every change to work at asymptotically large q and code distance.
-These sweeps show where each step stands, and later tasks add their rows here.
+Every step should cost nothing in q and grow near-linearly with the circuit. These sweeps show
+where each step stands.
+
+## Which decoder at large q
+
+The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how well a
+decoder corrects, so a fast row does not make a good decoder.
+
+Union-find is the decoder for large q. Its time per shot does not grow with q, and at L = 5 and
+q = 65537 to 2147483629 it leaves under 10 logical errors in 40,000 shots at p = 0.003, where not
+decoding leaves about 6,000. The binarized "pymatching" decoder also compiles and decodes at every
+q, but at large q it is worse than not decoding from distance 7 on: 0.29 to 0.30 logical error rate
+at distance 7 against 0.25 to 0.275 without decoding, and 0.69 to 0.77 at distance 11 against 0.49
+to 0.54. The docstrings of `shepherd/src/shepherd/decoders/union_find.py` and
+`pymatching_binarized_qudit_syndromes.py` hold these measurements. "pymatching_keppens" has one
+matching node per detector and non-zero value, so its graph grows with q, and its caps refuse it
+with a ValueError that names the decoders to use instead. In the dimension sweep it is `refused`
+from q = 257 on.
 
 ## Running
 
@@ -20,6 +36,7 @@ Run it from the repository root, with sdim and shepherd installed:
     python benchmarks/bench_sampling.py
     python benchmarks/bench_sampling.py --quick
     python benchmarks/bench_sampling.py --sweeps distance --distances 5 7 11 --rows dem_sampler frame
+    python benchmarks/bench_sampling.py --sweeps distance --above-threshold --rows union_find_above
 
 On a 4-core machine with 15 GB of memory the default run takes about 5 minutes and `--quick` about
 40 s. The first run after an install also compiles sdim's and shepherd's numba kernels into
@@ -44,8 +61,9 @@ every cell, with its status, value, shots, seconds and peak memory, to a JSON fi
 | `--time-limit SECONDS` | 60 | Time a stage may take before it is stopped. |
 | `--memory-limit GB` | half the physical memory, at most 8 | Address-space cap of each point's process. 0 sets none. |
 | `--threads N` | numba's default | numba threads, which the DEM build and the DEM sampler use. |
-| `--rows KEY ...` | all rows | Measure only these rows. |
-| `--list-rows` | | Print the row keys and exit. |
+| `--above-threshold [P]` | off | Also run the above-threshold rows, which decode the circuit at noise P, 0.05 when P is left out. |
+| `--rows KEY ...` | the default rows | Measure only these rows. They may include rows that an option adds. |
+| `--list-rows` | | Print the row keys and exit. Rows that an option adds name it. |
 | `--json PATH` | none | Also write the results to this JSON file. |
 
 The options after `--quick` override its values.
@@ -121,10 +139,16 @@ cells with a value. When some cells have none, it shows how many it used, such a
 | `frame` | frame simulator, simulate(shots), marginal | us/shot | The marginal cost of a frame shot of `Program(circuit).simulate(shots=n + 1, raw_detector_output=True)`, which runs one reference shot and n frame shots. Calls with n / 5 and n frame shots are timed, and the cost is their time difference over their shot difference. The shot count grows until the frame shots of a call take the target time and as long as the call's fixed cost. The budget caps it at about 150 bytes per measurement record per shot. When the frame shots that fit the budget cost too little next to the fixed cost, the cell is `n/a`. A failed `tableau_shot` blocks this row. |
 | `to_lines` | dem.to_lines() | s | One call of `dem.to_lines()`, which expands every mechanism into its lines. The decoders compile from it where their `edges` setting resolves to "lines". |
 | `to_generator_lines` | dem.to_generator_lines() | s | One call of `dem.to_generator_lines()`, one line per basis vector of each mechanism. The decoders compile from it where their `edges` setting resolves to "generators". |
-| `union_find` | union-find decoder | us/shot | `decode_shots(detectors[:shots])` for `QuditUnionFindDecoder().compile_decoder_for_dem(dem)`, on detector samples of `dem.sample(n, seed=1)` with n set by the budget. Compiling is outside the timing. The decoder's default `edges="auto"` resolves to "lines" while no mechanism expands to more than 8 lines, which holds at q = 3 and 5 here, and to "generators" from q = 17 up. A failed `to_lines` or `to_generator_lines` row blocks the decoder that compiles from it. |
-| `pymatching` | pymatching decoder | us/shot | The same for `MatchingDecoder()` from `shepherd.decoders.pymatching_binarized_qudit_syndromes`, with its default settings. |
+| `union_find_compile` | union-find compile, compile_decoder_for_dem | s | `QuditUnionFindDecoder().compile_decoder_for_dem(dem)`, the fastest of up to `--repeats` calls after a warm-up call on the L = 3 DEM. It includes the decoder's call of `dem.to_lines()` or `dem.to_generator_lines()`. The `union_find` row decodes with the decoder this row compiled. |
+| `union_find` | union-find decoder | us/shot | `decode_shots(detectors[:shots])` for that compiled decoder, on detector samples of `dem.sample(n, seed=1)` with n set by the budget. Compiling is outside the timing. The decoder's default `edges="auto"` resolves to "lines" while no mechanism expands to more than 8 lines, which holds at q = 3 and 5 here, and to "generators" from q = 17 up. A failed `to_lines` or `to_generator_lines` row blocks the decoder that compiles from it. |
+| `union_find_generators` | union-find decoder, edges="generators" | us/shot | The same for `QuditUnionFindDecoder(edges="generators")`, so that the distance sweep shows the generator edge model at q = 3 too. From q = 17 up `edges="auto"` resolves to the same decoder, and this row repeats the `union_find` row's value instead of measuring it again. |
+| `union_find_above` | union-find decoder, above threshold | us/shot | Only with `--above-threshold`. The `union_find` measurement on the same circuit at p = 0.05 (or the P given), well above the threshold. There one cluster spans most of the model and goes through the decoder's sparse elimination. Building that circuit, its DEM and its samples is outside the timing. |
+| `union_find_above_fill` | union-find sparse fill, above threshold | MB | Only with `--above-threshold`. The live bytes of the largest sparse elimination over the first 8 shots of those samples, from `last_sparse_fill`: 28 per node of the row-operation matrix E and 8 per entry of the reduced form R. The arrays that hold them can be up to twice that. `n/a` when no cluster of the 8 shots took the sparse path. |
+| `pymatching_compile` | pymatching compile, compile_decoder_for_dem | s | `MatchingDecoder().compile_decoder_for_dem(dem)` from `shepherd.decoders.pymatching_binarized_qudit_syndromes`, timed like `union_find_compile`. |
+| `pymatching` | pymatching decoder | us/shot | `decode_shots` for that compiled decoder, with its default settings, timed like `union_find`. |
+| `pymatching_keppens` | pymatching_keppens decoder | us/shot | `decode_shots` for `KeppensMatchingDecoder().compile_decoder_for_dem(dem)`. Its caps refuse a graph above 2**20 nodes or 2**21 (line, power) pairs before it calls `dem.to_lines()`, so this row compiles before it checks the `to_lines` row, and a refusal reads `refused` and not `blocked`. |
 
-The tableau simulator, the frame simulator and both decoders run on one thread. The DEM build
+The tableau simulator, the frame simulator and the decoders run on one thread. The DEM build
 spreads its unit-fault pass over the numba threads when the circuit has at least 2,048 unit faults,
 and the DEM sampler spreads large jobs over them.
 
@@ -228,7 +252,13 @@ The rules are as follows:
    For a cost per call, warm up once and time with `best_time(call, case.settings)`.
 6. Raise `Skip("reason")` when there is nothing to measure in this setup, for example when an
    optional package is missing.
-7. A decoder row is two lines: `return decoder_cost(case, SomeDecoder(...))`.
+7. A decoder row is two lines: `return decode_cost(case, "label", SomeDecoder(...))`. It compiles
+   the decoder outside the timing through `compiled_decoder`, which shares the compiled decoder
+   under the label and the settings as they resolve for the DEM. A compile row returns
+   `compiled_decoder(case, "label", SomeDecoder(...))[1]`, the seconds of the fastest compile,
+   and the decode row then reuses that decoder.
+8. A row too slow for the default run takes `option="--name"` in `@row`, and `parse_args` and
+   `main` add that option. Such a row runs only with the option or when `--rows` names it.
 
 `shepherd/tests/test_benchmarks.py` runs the script on small points of both sweeps and checks every
 registered row, so a new row needs no new test there.

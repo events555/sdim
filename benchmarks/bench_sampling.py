@@ -398,6 +398,13 @@ class Case:
                     self._events("built", name)
         return self._values[name]
 
+    def release(self, name: str) -> None:
+        """
+        Drops the value `name` if it was built, so that its memory does not count in the peak RSS
+        of later stages. A later `shared(name, build)` builds it again. A failure stays recorded.
+        """
+        self._values.pop(name, None)
+
     def check(self, name: str) -> None:
         """
         Raises `Blocked` if the value `name` failed earlier. Does not build it.
@@ -705,9 +712,11 @@ def decode_cost(case: Case, label: str, decoder, above: bool = False) -> Measure
     """
     Microseconds per shot that `decoder` takes on the point's detector samples.
 
-    The decoder comes from `compiled_decoder`, compiled outside the timing.
-    The measurement is shared like the compiled decoder, so a row whose
-    settings resolve to those of an earlier row repeats its value.
+    The decoder comes from `compiled_decoder`, compiled outside the timing,
+    and is released after the measurement so that later stages do not hold
+    it. The measurement is shared like the compiled decoder, so a row whose
+    settings resolve to those of an earlier row repeats its value without
+    compiling again.
 
     Args:
         case (Case): The point.
@@ -718,12 +727,17 @@ def decode_cost(case: Case, label: str, decoder, above: bool = False) -> Measure
     Returns:
         Measured: Microseconds per shot, and the shots of each timed call.
     """
-    compiled = compiled_decoder(case, label, decoder, above)[0]
-    samples = case.above_detectors if above else case.decoder_detectors
     dem = case.above_dem if above else case.dem
-    name = f"{label} decode{' above threshold' if above else ''} ({_settings_text(decoder, dem)})"
-    return case.shared(name, lambda: time_per_shot(lambda shots: compiled.decode_shots(samples[:shots]),
-                                                   len(samples), case.settings))
+    where = f"{' above threshold' if above else ''} ({_settings_text(decoder, dem)})"
+
+    def measure() -> Measured:
+        compiled = compiled_decoder(case, label, decoder, above)[0]
+        samples = case.above_detectors if above else case.decoder_detectors
+        return time_per_shot(lambda shots: compiled.decode_shots(samples[:shots]), len(samples), case.settings)
+    try:
+        return case.shared(f"{label} decode{where}", measure)
+    finally:
+        case.release(f"{label} compile{where}")
 
 
 def _need_pymatching() -> None:
@@ -764,7 +778,9 @@ def union_find_above_fill(case: Case) -> Measured:
     # The live bytes of the largest sparse elimination over the first FILL_SHOTS shots: 28 per
     # node of E and 8 per entry of R. The arrays that hold them can be up to twice that.
     from shepherd.decoders.union_find import QuditUnionFindDecoder
-    compiled = compiled_decoder(case, "union-find", QuditUnionFindDecoder(), above=True)[0]
+    decoder = QuditUnionFindDecoder()
+    compiled = compiled_decoder(case, "union-find", decoder, above=True)[0]
+    case.release(f"union-find compile above threshold ({_settings_text(decoder, case.above_dem)})")
     samples = case.above_detectors[:FILL_SHOTS]
     compiled.decode_shots(samples)
     if not compiled.last_sparse_rows.any():
