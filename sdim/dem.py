@@ -5597,7 +5597,7 @@ def _fired_in_index_order(counts, mechanism_index, coefficients, num_coefficient
                 in_order = False
         if not in_order:
             coef[:width] = coefficients[c:c + width]
-            by_index = np.argsort(mech[:n])
+            by_index = np.argsort(mech[:n], kind="mergesort")
             w = c
             for i in range(n):
                 j = by_index[i]
