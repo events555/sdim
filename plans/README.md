@@ -155,6 +155,8 @@ user's other work. From now on:
   the generator default).
 - union_find.py: the q = 7, L = 7 lines row of the lines-against-generators table (259 against
   304 to 362 on other seeds); wrap the three long new lines in edges.py and union_find.py.
+- For the final report, not done: a line-form split of `*` channels (accepts channels such as pure
+  X plus Z with no X*Z* weight) needs a new mechanism kind, all lines of a support S at one rate.
 - Cheaper % d conversion in the pymatching decode loop, now that the decoder input dtype is settled.
 
 ## Scaling requirement (added by the user on 2026-12-08, applies to every task)
