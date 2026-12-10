@@ -140,7 +140,7 @@ def test_auto_switches_at_the_cap(monkeypatch):
     monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 3)
     assert resolve_edges("auto", dem) == "generators"
     decoder = QuditUnionFindDecoder()
-    assert decoder.resolved_params(dem) == {"max_cluster_cells": 2 ** 28, "edges": "generators"}
+    assert decoder.resolved_params(dem) == {"max_cluster_cells": 2 ** 14, "edges": "generators"}
     assert decoder.compile_decoder_for_dem(dem).edges == "generators"
 
 
@@ -294,7 +294,7 @@ def test_union_find_compiles_at_large_q(q, large_dems):
     compiled = decoder.compile_decoder_for_dem(dem)
     assert time.perf_counter() - start < 10.0
     assert compiled.edges == "generators"
-    assert decoder.resolved_params(dem) == {"max_cluster_cells": 2 ** 28, "edges": "generators"}
+    assert decoder.resolved_params(dem) == {"max_cluster_cells": 2 ** 14, "edges": "generators"}
     assert compiled.num_edges <= sum(m.rank for m in dem.mechanisms)
     assert all(0 < c < q for coefs in compiled.edge_coefs for c in coefs)
     assert int(compiled.edge_obs.max()) < q
@@ -372,24 +372,24 @@ def test_collect_records_the_resolved_choice(tmp_path, monkeypatch):
     path = tmp_path / "results.jsonl"
     task = Task(circuit, "union_find", json_metadata={"q": 3})
     stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=path)
-    assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 28, "edges": "lines"}
+    assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 14, "edges": "lines"}
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    assert rows and all(r["decoder_settings"] == {"max_cluster_cells": 2 ** 28, "edges": "lines"} for r in rows)
-    assert read_stats_file(path)[task.strong_id()].decoder_settings == {"max_cluster_cells": 2 ** 28, "edges": "lines"}
+    assert rows and all(r["decoder_settings"] == {"max_cluster_cells": 2 ** 14, "edges": "lines"} for r in rows)
+    assert read_stats_file(path)[task.strong_id()].decoder_settings == {"max_cluster_cells": 2 ** 14, "edges": "lines"}
     # Above the cap a task records "generators", under another id.
     monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 1)
     switched = Task(circuit, "union_find", json_metadata={"q": 3})
     assert switched.strong_id() != task.strong_id()
     other = tmp_path / "other.jsonl"
     stats = collect(tasks=[switched], num_workers=0, max_shots=64, save_resume_filepath=other)
-    assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 28, "edges": "generators"}
-    assert all(json.loads(line)["decoder_settings"] == {"max_cluster_cells": 2 ** 28, "edges": "generators"}
+    assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 14, "edges": "generators"}
+    assert all(json.loads(line)["decoder_settings"] == {"max_cluster_cells": 2 ** 14, "edges": "generators"}
                for line in other.read_text().splitlines())
     # A custom decoder object records its own settings.
     custom = QuditUnionFindDecoder(edges="generators")
     task2 = Task(circuit, "mine", json_metadata={"q": 3})
     stats = collect(tasks=[task2], num_workers=0, max_shots=64, custom_decoders={"mine": custom})
-    assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 28, "edges": "generators"}
+    assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 14, "edges": "generators"}
 
 
 def test_rows_without_settings_still_read_and_resume(tmp_path):
@@ -460,6 +460,51 @@ def test_rows_with_different_settings_are_not_mixed(tmp_path):
     row = json.loads(path.read_text().splitlines()[0])
     with path.open("a") as f:
         f.write(json.dumps({**row, "decoder_settings": {"edges": "generators"}}, sort_keys=True) + "\n")
+    with pytest.raises(ValueError, match="different decoder settings"):
+        read_stats_file(path)
+
+
+def test_a_setting_without_effect_on_predictions_may_differ(tmp_path):
+    # max_cluster_cells changes no prediction (the decoder says so), so a results file written
+    # with another budget resumes, and rows with different budgets sum. edges still must match.
+    from shepherd.stats import same_settings, settings_without_effect
+
+    assert QuditUnionFindDecoder.settings_without_effect_on_predictions == ("max_cluster_cells",)
+    assert settings_without_effect("union_find") == ("max_cluster_cells",)
+    assert settings_without_effect("none") == () and settings_without_effect("no such decoder") == ()
+    old = {"max_cluster_cells": 2 ** 28, "edges": "lines"}
+    new = {"max_cluster_cells": 2 ** 14, "edges": "lines"}
+    assert not same_settings(old, new) and same_settings(old, new, ("max_cluster_cells",))
+    assert same_settings({"edges": "lines"}, new, ("max_cluster_cells",))
+    assert not same_settings({**old, "edges": "generators"}, new, ("max_cluster_cells",))
+
+    circuit = _circuit(3)
+    task = Task(circuit, "union_find", json_metadata={"q": 3})
+    path = tmp_path / "results.jsonl"
+    old_row = {"strong_id": task.strong_id(), "decoder": "union_find", "json_metadata": {"q": 3},
+               "shots": 32, "errors": 1, "discards": 0, "seconds": 0.1, "decoder_settings": old}
+    path.write_text(json.dumps(old_row, sort_keys=True) + "\n")
+    stats = collect(tasks=[task], num_workers=0, max_shots=96, save_resume_filepath=path)
+    assert stats[0].shots == 96 and stats[0].errors >= 1
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert rows[0]["decoder_settings"] == old                   # the old row is left as it was
+    assert len(rows) > 1 and all(r["decoder_settings"] == new for r in rows[1:])
+    assert read_stats_file(path)[task.strong_id()].shots == 96  # both budgets sum
+    # Two budgets chosen on purpose, under a custom name: the second run resumes the first.
+    mine = Task(circuit, "mine", json_metadata={"q": 3})
+    other = tmp_path / "other.jsonl"
+    collect(tasks=[mine], num_workers=0, max_shots=64, save_resume_filepath=other,
+            custom_decoders={"mine": QuditUnionFindDecoder(max_cluster_cells=1, edges="lines")})
+    stats = collect(tasks=[mine], num_workers=0, max_shots=128, save_resume_filepath=other,
+                    custom_decoders={"mine": QuditUnionFindDecoder(max_cluster_cells=50, edges="lines")})
+    assert stats[0].shots == 128 and read_stats_file(other)[mine.strong_id()].shots == 128
+    # edges is not such a setting: mixing it is refused, in the resume and in the sum.
+    with pytest.raises(ValueError, match="was decoded with settings"):
+        collect(tasks=[mine], num_workers=0, max_shots=256, save_resume_filepath=other,
+                custom_decoders={"mine": QuditUnionFindDecoder(max_cluster_cells=50, edges="generators")})
+    with path.open("a") as f:
+        f.write(json.dumps({**old_row, "decoder_settings": {**old, "edges": "generators"}},
+                           sort_keys=True) + "\n")
     with pytest.raises(ValueError, match="different decoder settings"):
         read_stats_file(path)
 
