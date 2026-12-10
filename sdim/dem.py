@@ -1142,10 +1142,10 @@ class DetectorErrorModel:
         the shift becomes uniform on the d - 1 non-zero multiples, so the
         law of the values themselves agrees to first order only at d = 2, or
         when the rows of each group put equal probability on all d - 1
-        multiples of its shift. A table with one such group is copied
-        exactly. A table mechanism gives at most one line per row, whatever
-        d is, and the lines go through the same merging as the others. The
-        result is marked `approximate`.
+        multiples of its shift. A table with one such group, and q at most
+        (d - 1) / d, is copied exactly. A table mechanism gives at most one
+        line per row, whatever d is, and the lines go through the same
+        merging as the others. The result is marked `approximate`.
 
         Args:
             max_lines_per_mechanism (int): Raise instead of expanding a
