@@ -117,7 +117,8 @@ the reference on every cluster, with a non-trivial kernel or not.
 What it holds is the matrix E of the row operations (E H_c is the reduced form), one node of
 28 bytes per non-zero, and R, 8 bytes per non-zero. Write nnz(E) and nnz(R) for the largest
 counts reached, and d for the number of detectors of an edge. Then:
-  * Memory is O(m + n) + 28 nnz(E) + 8 nnz(R) bytes. A validity test does not store R.
+  * Memory is O(m + n) + 28 nnz(E) + 8 nnz(R) bytes of live fill, in arrays of up to about
+    twice that size (see below). A validity test does not store R.
   * Forming E h_j for the n columns reads d columns of E each, O(d nnz(E) / m) on average.
   * Each of the r pivots adds a multiple of its pivot row i to the rows where v = E h_j is
     non-zero. For every entry t of row i it walks column t of E and inserts what v adds: the
@@ -140,14 +141,19 @@ The fill has no bound better than the dense size. A cluster that is one long cha
 detectors has nnz(E) near m**2 / 2 nodes, which at 28 bytes a node is more memory than the
 dense matrix of an equally long chain, and more time. So the sparse elimination gives up as
 soon as its live nodes and entries take more bytes than the dense matrix, 4 * m * (n + 1), and
-the cluster is then eliminated densely in a buffer of its own, with the same result. This
-fallback applies while the dense matrix has at most `DENSE_FALLBACK_MAX_CELLS` cells (2**28,
-1 GiB). One elimination therefore holds at most
-    min(28 nnz(E) + 8 nnz(R), 4 * m * (n + 1)) bytes plus O(m + n)
-for a cluster whose dense matrix is within that limit: the sparse arrays are freed before the
-dense buffer is allocated. Above the limit only the sparse form is tried, and its memory is
-what its fill needs. Its node links are int32, so past 2**31 - 1 nodes (60 GB) `decode_shots`
-raises a ValueError that names the row.
+the cluster is then eliminated densely in a buffer of its own, with the same result. It
+compares after every column, since a pivot column adds nodes of E and a free column adds
+entries of R. This fallback applies while the dense matrix has at most
+`DENSE_FALLBACK_MAX_CELLS` cells (2**28, 1 GiB). For a cluster whose dense matrix is within
+that limit, the live fill of one elimination therefore stays at
+    min(28 nnz(E) + 8 nnz(R), 4 * m * (n + 1)) bytes plus what one column adds.
+That bound counts live nodes and entries, not the arrays that hold them. A node that a row
+operation frees is used again, but the node arrays and the arrays of R double in size when
+they are full. They take up to about twice the bound, and three times while a full array is
+copied into its doubled replacement. The scratch arrays add O(m + n). The sparse arrays are
+freed before the dense buffer is allocated. Above the limit only the sparse form is tried, and
+its memory is what its fill needs, with the same doubling. Its node links are int32, so past
+2**31 - 1 nodes (60 GB) `decode_shots` raises a ValueError that names the row.
 
 `decode_shots` and `decode_shots_sparse` leave in `last_sparse_rows` one boolean per row they
 were given, True where a cluster of that row went through the sparse elimination, and `collect`
@@ -585,10 +591,12 @@ def _sparse_cluster(root, m, n, q, cap, solve, fallback_cells, max_nodes, mnext,
         2 or 3 nothing was written into x.
 
     Memory is O(m + n) plus 28 bytes per node of E and, when solve is True, 8 bytes per non-zero
-    of R. Time: forming v = E h_j reads the columns of E at the detectors of edge j. A pivot
-    with pivot row i then walks column t of E for every entry t of row i and inserts what v
-    adds, the sum over those t of (entries of column t of E + entries of v). The solution
-    choice reads the non-zeros of R once per pass. See the module docstring, "Large clusters".
+    of R, counted at the largest number alive. The arrays that hold them double when full, so
+    they take up to about twice that, and three times during a copy. Time: forming v = E h_j
+    reads the columns of E at the detectors of edge j. A pivot with pivot row i then walks
+    column t of E for every entry t of row i and inserts what v adds, the sum over those t of
+    (entries of column t of E + entries of v). The solution choice reads the non-zeros of R
+    once per pass. See the module docstring, "Large clusters".
     """
     dense_bytes = 4 * m * (n + 1)
     may_fall_back = m * (n + 1) <= fallback_cells
