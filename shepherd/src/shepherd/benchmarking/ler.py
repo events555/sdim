@@ -1,5 +1,5 @@
 """
-ler.py -- the "ler" experiment: logical error rate of a Z-basis memory of a CSS code.
+ler.py -- the "ler" experiment: logical error rate of a Z-basis or X-basis memory of a CSS code.
 
     from shepherd.experiment import Experiment
     from shepherd.noise_model import NoiseModel, _gc_paused
@@ -11,8 +11,8 @@ What is measured (default behavior)
 ------------------------------------
 The logical error rate of a Z-basis memory: all k logical qudits start in |0-bar>, and a shot
 fails if the decoder's predicted shift of *any* of the k Z logicals is wrong. Only logical shift
-(X-type) errors are counted; logical phase errors would need an X-basis memory, which is not
-implemented (basis="X" raises). For k > 1 this is a per-shot "any logical wrong" rate, which tends
+(X-type) errors are counted. Logical phase errors are counted by the X-basis memory (basis="X",
+see "The X-basis memory" below). For k > 1 this is a per-shot "any logical wrong" rate, which tends
 to 1 - 1/q**k at high p; a per-logical-qudit rate is about 1 - (1 - LER)**(1/k).
 
 No encoding circuit: |0...0> stands in for |0-bar>
@@ -79,10 +79,42 @@ the model unchanged. A caller that applies a model by hand calls exp.noise_model
 TICKs separate the phases of a round (wait, SUMs, measure), so a model with idle noise sees
 them as layers; the SUMs of a round share one layer, which is not a hardware schedule.
 
-Only the Z checks are measured. With code-capacity or phenomenological noise nothing is lost:
-X checks would add no noise to the data. With circuit-level noise it leaves out the X-check
-circuits' noise on the data, so circuit-level results from this experiment are for noise in the
-Z-syndrome circuit only.
+Only the Z checks are measured (only the X checks with basis="X"). With code-capacity or
+phenomenological noise nothing is lost: X checks would add no noise to the data. With
+circuit-level noise it leaves out the X-check circuits' noise on the data, so circuit-level
+results from this experiment are for noise in the Z-syndrome circuit only (the X-syndrome
+circuit only with basis="X").
+
+The X-basis memory
+------------------
+basis="X" builds the same experiment for phase (Z-type) errors. All k logical qudits start in
+|+-bar>, and a shot fails if the predicted value of any X logical is wrong.
+
+* The data starts in |0...0> and gets H on every qudit, which gives |+...+>, the X-basis product
+  state. H maps |j> to the sum over k of w**(j k) |k>, with w = exp(2 pi i / q), so H X H^-1 = Z
+  and H |0> is the +1 eigenstate of every X. |+...+> stands in for |+-bar> by the argument
+  above with X and Z exchanged.
+* Each round measures every X check (a row h of H_X) into a fresh ancilla: H on the ancilla
+  (in the SUM layer, before the SUMs), SUM gates from the ancilla (control) to the data
+  (target) by the coefficients of h, H_INV on the ancilla, then M and RESET. If the data is an
+  eigenstate of X^h with eigenvalue w**s, the SUMs leave the ancilla in H |s>, so M reads s.
+* The final readout is H then M on every data qudit, which measures X: outcome j for the X
+  eigenvalue w**j. The detectors and observables are those of the Z-basis memory with H_X in
+  place of H_Z and the X logicals in place of the Z logicals.
+* The observables are the rows of `CSSCode.logical_x_rref()`, a basis of the X logicals that
+  spans the same classes as L_X. A shot fails for one basis exactly when it fails for the
+  other, as they differ by an invertible k x k matrix. This basis needs no dense inverse.
+* Under "multiply" a coefficient c other than 1 and -1 is MUL c^-1 on the data qudit, one SUM
+  from the ancilla, and MUL c on the data qudit, so the data gains c times the ancilla value.
+
+The X memory of a code is the Hadamard conjugate of the Z memory of the code with H_X and H_Z
+exchanged: the same gates up to H, the MUL gates on the same qudits, the same TICK layers and
+so the same idle qudits, and outcome flips before M and after RESET that flip the same
+outcomes. With a model whose channels the Hadamard maps to those of the conjugate model
+(depolarizing to depolarizing, the Z classes of a "pauli" channel to the X classes) the two
+circuits give the same detector error model. In particular a shift on I, the only data noise
+of code_capacity and phenomenological, does nothing to the X memory. z_memory_circuit with
+basis="X" puts a phase on I instead.
 
 Noise models (NoiseModel.code_capacity / phenomenological / circuit_level) give:
 * code capacity: rounds = 0 and shift noise on I.
