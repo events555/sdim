@@ -102,6 +102,17 @@ class Decoder(ABC):
     # written with other values of them. Every other setting must match (see stats.py).
     settings_without_effect_on_predictions: ClassVar[tuple[str, ...]] = ()
 
+    # False for a decoder that reads only the sizes of its model (num_detectors, num_observables,
+    # dimension) and none of its mechanisms, as "none" does. For a circuit with T gates it is then
+    # compiled from the exact `MagicDetectorErrorModel`, and the first-order decoder model, which
+    # takes seconds to build for a large circuit, is not built (see `shepherd.task.decoder_model`).
+    reads_mechanisms: ClassVar[bool] = True
+
+    # True for a decoder whose compiled decoders set `needs_fired` (see `shepherd.worker.needs_fired`),
+    # as "genie" does, so that `collect` can refuse it for a task with T gates before compiling
+    # anything: the exact sampler of such a task (`sdim.magic`) reports no fired mechanisms.
+    needs_fired: ClassVar[bool] = False
+
     @classmethod
     def lookup(cls, name: str) -> type[Decoder]:
         if name not in cls.registry:

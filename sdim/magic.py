@@ -200,7 +200,7 @@ from .dem import (_CODE_TABLE, _LOW_BIT, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _
                   PauliTable, _BlockStream, _canonical_line, _detector_coefficients, _frame_qudits, _gc_paused,
                   _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse, _next_u64, _noise_probes,
                   _noise_rows, _noise_source, _open_unit, _padded_labels, _plain_int, _plain_noise_gate,
-                  _sample_dtype, _sample_plan, _scale_lines, _segments)
+                  _postselect_indices, _postselected, _sample_dtype, _sample_plan, _scale_lines, _segments)
 from .program import Program
 
 __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
@@ -1663,27 +1663,32 @@ class _FaultTable:
         """
         return MagicSampler(self, seed, dtype)
 
-    def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None, dtype=np.int64):
+    def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None, dtype=np.int64,
+               *, postselect=None):
         """
-        Samples detector and observable values exactly. The same as `compile_sampler(seed, dtype).sample(shots)`.
+        Samples detector and observable values exactly, as `compile_sampler(seed, dtype).sample(shots, postselect=...)`.
 
         Args:
-            shots (int): Number of samples.
+            shots (int): Number of samples. With `postselect`, the number of attempted shots.
             seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the
                 sampler. Fresh entropy is used if None.
             dtype (optional): Integer dtype of the arrays, or "auto". Defaults to np.int64.
+            postselect (optional): The detectors that must be 0 in a kept shot, as for
+                `MagicSampler.sample`. Defaults to None, which keeps every shot.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors) and
                 observable values with shape (shots, num_observables), as residues mod d, shifts
-                from the noiseless values.
+                from the noiseless values. With `postselect`, the kept shots only, and a third
+                item: the number of discarded shots, an int.
 
         Raises:
             TypeError: If shots is not an integer.
-            ValueError: If shots is negative, dtype is not valid or cannot hold d - 1, or a
-                mechanism probability is NaN.
+            ValueError: If shots is negative, dtype is not valid or cannot hold d - 1, a
+                mechanism probability is NaN, or `postselect` is not valid (see
+                `MagicSampler.sample`).
         """
-        return self.compile_sampler(seed, dtype).sample(shots)
+        return self.compile_sampler(seed, dtype).sample(shots, postselect=postselect)
 
     def to_generator_lines(self, *, approximate: bool = False) -> GeneratorLineModel:
         """
@@ -3554,25 +3559,47 @@ class MagicSampler:
         """The qudit dimension d."""
         return self._dimension
 
-    def sample(self, shots: int):
+    def sample(self, shots: int, *, postselect=None):
         """
         Draws the next `shots` samples of the stream.
 
+        With `postselect` the call keeps only the shots in which every detector of the mask is
+        0 and also returns how many it discarded, as `sdim.dem.CompiledDemSampler.sample` does.
+        `shots` counts the attempted shots: the kept rows are the rows of `sample(shots)` on the
+        same stream, without the discarded ones and in the same order, and the stream moves on
+        by `shots`, as in a call without the mask. So a seed gives the same kept rows however
+        the shots are split between calls. The filter runs after the shots are drawn and is the
+        one of `sdim.dem`: it reads the masked detectors of a shot in increasing order and stops
+        at the first non-zero one, so it costs at most the masked detectors per shot, whatever
+        d is. The kept rows move up in place and the arrays then shrink to them.
+
         Args:
-            shots (int): Number of samples, a Python or NumPy integer.
+            shots (int): Number of samples, a Python or NumPy integer. With `postselect`, the
+                number of attempted shots.
+            postselect (optional): The detectors that must be 0 in a kept shot, as a bool array
+                of length num_detectors or a one-dimensional array (or sequence) of distinct
+                detector indices. An integer array is always read as indices, so a mask of 0s and
+                1s must be a bool array. Defaults to None, which keeps every shot and returns no
+                discard count.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors) and
                 observable values with shape (shots, num_observables), as residues mod d of the
-                sampler's dtype.
+                sampler's dtype. With `postselect`, the kept shots only, and a third item: the
+                number of discarded shots, an int.
 
         Raises:
             TypeError: If shots is not an integer.
-            ValueError: If shots is negative.
+            ValueError: If shots is negative, or `postselect` is not one-dimensional, is neither
+                bool nor integer, is a bool mask whose length is not num_detectors, or holds an
+                index outside 0 .. num_detectors - 1 or an index twice.
         """
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
+        if postselect is not None:
+            mask = _postselect_indices(postselect, self._num_detectors)
+            return _postselected(self.sample(shots), mask)
         det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
         obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
         if not self._has_mechanisms or shots == 0:
