@@ -90,6 +90,18 @@ detectors, observables, fired, discarded = sampler.sample(10_000, return_fired=T
 ```
 The shot count is the number of attempted shots. The kept rows are the rows of `sampler.sample(10_000)` with the discarded ones left out, in order, and the stream moves on by 10,000 as in the call without the mask, so a seed gives the same kept rows however you split the calls. With `return_fired` the lists cover the kept shots only. The check reads the masked detectors of each shot and stops at the first non-zero one, and the kept rows move up in place before the arrays shrink to them, so the call needs no more memory than the plain call. An integer array is read as indices, so a mask of 0s and 1s must be a bool array. On the q = 3 surface code at L = 31 with every detector post-selected, it takes 39 us per attempted shot against 33 us for the plain call and 60 us for the plain call followed by a NumPy filter. `dem.sample` and `sampler.sample_with_fault_count` take the same argument. shepherd's worker uses it for the postselection of a task.
 
+`sampler.sample_sparse(shots)` returns the same shots with the detectors in CSR form, for large circuits where most detectors of a shot are 0:
+
+```python
+sparse, observables = sampler.sample_sparse(10_000)
+first = sparse.detector_index[sparse.offsets[0]:sparse.offsets[1]]  # non-zero detectors of shot 0, increasing
+values = sparse.value[sparse.offsets[0]:sparse.offsets[1]]           # their values, never 0
+for sparse, observables in sampler.iter_sample_sparse(10**6, chunk_size=10_000):
+    ...                                                              # one chunk in memory at a time
+```
+
+It reads the same random numbers as `sample`, so its rows are the non-zero entries of `sample`'s rows for the same seed, and calls of either kind continue one stream. It takes `return_fired` and `postselect` as `sample` does, and the post-selection check reads only the listed detectors of a shot. A shot costs its fired mechanisms and a sort of the detectors they touched, not the number of detectors. The output is 8 bytes per shot plus 8 bytes and one value per non-zero detector. On the q = 3 surface code with p = 0.003 and 4 threads, at L = 7, 21, 31 and 41, it takes 0.24, 9.7, 39 and 112 us per shot, against 0.47, 19, 110 and 598 us for dense int64 and 0.21, 7.9, 36 and 92 us for dense `dtype="auto"`, and it returns 119, 3,435, 11,290 and 26,350 bytes per shot, against 2,696, 73,930, 238,100 and 551,000 for dense int64. Both forms draw the same random numbers, and those draws dominate the time. So when speed alone matters, dense output with dtype uint8 (`dtype="auto"` up to d = 256) is faster. Use `sample_sparse` for its memory, which follows the non-zero count, and for decoders that take sparse syndromes. `sampler.iter_sample(shots, chunk_size=...)` does the same chunking for dense rows. shepherd's worker uses the sparse form for decoders that have `decode_shots_sparse`, such as `union_find`.
+
 `sample` and `compile_sampler` take `dtype=`, any integer dtype that holds d - 1, or `'auto'` for the narrowest of uint8, uint16 and uint32 that does (uint8 up to d = 256, uint16 up to 65536). For a fixed seed every dtype gives the same values, and a narrow one samples faster. NumPy subtraction on unsigned arrays wraps around (in `np.uint8`, `(0 - 1) % 3` is 0), so convert to a signed dtype before you subtract.
 
 Noise gates take these parameters:
