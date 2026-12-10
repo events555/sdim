@@ -402,6 +402,29 @@ def _excess_over_one(probabilities) -> float:
     return math.fsum(itertools.chain(probabilities, (-1.0,)))
 
 
+# The tables that canonical_pauli_probs returned most recently, keyed by id(), so that a table
+# passed back in (the params["pauli_probs"] of a gate, say) is returned without the check that is
+# linear in its entries.  Each value holds (table, d, num_qudits, len(table)).  The reference to the
+# table keeps it alive, so its id cannot be reused by another object while it is listed.  At most
+# _VALIDATED_SIZE tables are listed: the oldest is dropped first, and a dropped table is checked in
+# full the next time and listed again.  So the memory held is bounded whatever the number of
+# circuits, and a table stays alive at most until _VALIDATED_SIZE newer tables have been listed.
+# A table changed in place is trusted while its length is unchanged (see canonical_pauli_probs).
+_VALIDATED_SIZE = 64
+_VALIDATED: dict = {}
+
+
+def _remember(table: dict, d: int, num_qudits: int) -> None:
+    """Lists a table that canonical_pauli_probs returns, dropping the oldest beyond _VALIDATED_SIZE."""
+    _VALIDATED[id(table)] = (table, d, num_qudits, len(table))
+    while len(_VALIDATED) > _VALIDATED_SIZE:
+        try:
+            del _VALIDATED[next(iter(_VALIDATED))]
+        except (KeyError, RuntimeError, StopIteration):
+            # Another thread changed the registry at the same time.  The registry is a cache only.
+            break
+
+
 def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs") -> dict:
     """
     Checks a `pauli_probs` mapping and returns it in the form that `Circuit.add_gate` stores.
@@ -422,6 +445,13 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
     residues or lists the Paulis that the mapping leaves out, not even the Paulis of a class.  A
     mapping that is already in the returned form is returned as it is, without a copy, so the
     gates that are given one table share it.
+
+    A dict that this function returned recently (one of the last 64 distinct tables) is returned
+    at once, without the check, so passing a stored table back costs the same whatever its number
+    of entries.  Do not change a returned dict.  A dict changed in place after it was returned is
+    still trusted, and returned unchecked, as long as its number of entries is unchanged; it is
+    checked again once its length differs or once 64 newer tables have pushed it out.  A copy, or
+    any dict that this function did not return, is always checked.
 
     Args:
         pauli_probs (Mapping): Pauli keys (see `parse_pauli_key`) to probabilities.  A probability
@@ -445,7 +475,12 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
             infinite, or if the probabilities sum to more than 1.
     """
     d = _check_dimension_and_arity(d, num_qudits)
+    entry = _VALIDATED.get(id(pauli_probs))
+    if (entry is not None and entry[0] is pauli_probs and entry[1] == d and entry[2] == num_qudits
+            and entry[3] == len(pauli_probs)):
+        return pauli_probs
     if _is_stored_form(pauli_probs, d, num_qudits):
+        _remember(pauli_probs, d, num_qudits)
         return pauli_probs
     if not isinstance(pauli_probs, Mapping):
         raise ValueError(f"{name} must be a mapping, such as a dict, from Pauli keys to probabilities, "
@@ -489,7 +524,9 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
         total = math.fsum(probabilities.values())
         raise ValueError(f"{name} sums to {total!r}, which is more than 1 by {excess!r}. The entries are disjoint "
                          "outcomes, and their sum is the probability that the gate applies a non-identity Pauli.")
-    return {exponents: probabilities[exponents] for exponents in sorted(probabilities, key=_order)}
+    table = {exponents: probabilities[exponents] for exponents in sorted(probabilities, key=_order)}
+    _remember(table, d, num_qudits)
+    return table
 
 
 class PauliTableSampler:
