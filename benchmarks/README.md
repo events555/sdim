@@ -456,5 +456,6 @@ of the surface memory with its T layer at p = 0.005 (logical error rates):
 The exact correction never changed a prediction here: no shot was lossy or outside, and the
 predictions are those of first order on every shot. Every rotating row of this circuit has
 A_i = 0 (its T gadget acts as the identity), so no line reads as it, and the hypotheses are the
-Clifford faults the decoder named (section 14 of `sdim/tableau/MAGIC.md`). The correction gains
-only on circuits whose rotating rows have A_i != 0.
+Clifford faults the decoder named (section 14 of `sdim/tableau/MAGIC.md`). The correction can
+change a prediction only where a fired line reads as a rotating row (A_i != 0), or where the
+reading drops a part of a line that touches an observable.
