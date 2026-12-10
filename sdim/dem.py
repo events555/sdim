@@ -2185,6 +2185,9 @@ def _postselect_indices(postselect, num_detectors: int) -> np.ndarray:
     """
     Reads a post-selection mask as the sorted int64 indices of the detectors it names.
 
+    An integer array is always read as detector indices, never as a mask
+    of 0s and 1s, which must be a bool array.
+
     Args:
         postselect: A bool array of length num_detectors, True for every
             detector that must be 0 in a kept shot, or a one-dimensional
@@ -2220,7 +2223,11 @@ def _postselect_indices(postselect, num_detectors: int) -> np.ndarray:
     indices = np.unique(mask.astype(np.int64))
     if len(indices) != len(mask):
         counts = np.bincount(mask.astype(np.int64))
-        raise ValueError(f"postselect index {int(np.argmax(counts))} appears more than once")
+        hint = ""
+        if len(mask) == num_detectors and len(indices) <= 2 and indices[-1] <= 1:
+            hint = (". Integer postselect values are detector indices, so a mask of 0s and 1s must be "
+                    "a bool array")
+        raise ValueError(f"postselect index {int(np.argmax(counts))} appears more than once{hint}")
     return indices
 
 
@@ -2274,9 +2281,11 @@ def _postselect(det, obs, mask) -> tuple:
     overwrite. The check reads the masked detectors of each row and stops
     at the first non-zero one. A large call checks its rows on several
     threads (`_thread_count`). The kept rows then move to the front in one
-    pass. When fewer than half of the rows are kept, they are copied out,
-    so the full arrays are freed. Otherwise they are returned as the first
-    rows of the arrays.
+    pass, and both arrays shrink in place to the kept rows
+    (`np.ndarray.resize`), so the call never holds a second copy of them.
+    An array that does not own its data cannot shrink: then the kept rows
+    are copied out when fewer than half are kept, and otherwise returned
+    as the first rows of the array.
 
     Returns:
         tuple: (det, obs, keep), with keep the bool array of the rows kept,
@@ -2297,6 +2306,12 @@ def _postselect(det, obs, mask) -> tuple:
     kept = _compact_rows(det, obs, keep)
     if kept == shots:
         return det, obs, None
+    if det.flags.owndata and obs.flags.owndata and det.flags.c_contiguous and obs.flags.c_contiguous:
+        # The samplers allocate both arrays for this call and no view of them exists yet, so they
+        # can shrink in place. Only the trailing rows, which hold discarded or moved shots, are cut.
+        det.resize((kept, det.shape[1]), refcheck=False)
+        obs.resize((kept, obs.shape[1]), refcheck=False)
+        return det, obs, keep
     if 2 * kept < shots:
         return det[:kept].copy(), obs[:kept].copy(), keep
     return det[:kept], obs[:kept], keep
@@ -2459,10 +2474,9 @@ class CompiledDemSampler:
         the shots are split between calls of any kind. With `return_fired`
         the lists cover the kept shots only. An empty mask keeps every
         shot. The check reads the masked detectors of a shot in increasing
-        order and stops at the first non-zero one, and the kept rows move
-        up in place, so the call needs no memory beyond the rows of
-        `shots` shots. When fewer than half of the shots are kept, the
-        kept rows are copied out and the full arrays are freed.
+        order and stops at the first non-zero one. The kept rows move up
+        in place and the arrays then shrink to them, so the call needs no
+        memory beyond the rows of `shots` shots.
 
         Args:
             shots (int): Number of samples, a Python or NumPy integer.
@@ -2472,8 +2486,9 @@ class CompiledDemSampler:
             postselect (optional): The detectors that must be 0 in a kept
                 shot, as a bool array of length num_detectors or a
                 one-dimensional array (or sequence) of distinct detector
-                indices. Defaults to None, which keeps every shot and
-                returns no discard count.
+                indices. An integer array is always read as indices, so a
+                mask of 0s and 1s must be a bool array. Defaults to None,
+                which keeps every shot and returns no discard count.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape

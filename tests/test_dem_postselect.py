@@ -109,17 +109,59 @@ def test_masks_that_discard_everything_or_nothing(d):
         assert det.shape == (0, 4) and obs.shape == (0, 1) and discarded == 0
 
 
-def test_few_kept_rows_are_copied_out_of_the_full_buffer():
+def test_kept_rows_are_the_shrunk_buffer_and_own_their_data():
     dem = model_of(3, "mixed")
-    mask = np.ones(dem.num_detectors, dtype=bool)
-    det, obs, discarded = dem.compile_sampler(seed=2).sample(3000, postselect=mask)
-    assert 2 * len(det) < 3000 and discarded == 3000 - len(det)
-    assert det.base is None and obs.base is None
     plain = dem.compile_sampler(seed=2).sample(3000)[0]
     most = int(np.argmax((plain == 0).mean(axis=0)))
-    det, obs, discarded = dem.compile_sampler(seed=2).sample(3000, postselect=[most])
-    assert 2 * len(det) >= 3000 > len(det)
-    assert det.base.shape[0] == 3000, "most rows are kept, so they stay in the buffer"
+    for mask in (np.ones(dem.num_detectors, dtype=bool), [most]):
+        det, obs, discarded = dem.compile_sampler(seed=2).sample(3000, postselect=mask)
+        assert len(det) < 3000 and discarded == 3000 - len(det)
+        for array in (det, obs):
+            assert array.base is None and array.flags.owndata and array.flags.c_contiguous
+            assert array.nbytes == len(det) * array.shape[1] * array.itemsize
+
+
+def test_arrays_that_do_not_own_their_data_are_sliced_or_copied():
+    rows = np.zeros((10, 6), dtype=np.int64)
+    rows[[1, 3, 5, 7, 9], 2] = 1
+    obs = np.arange(10, dtype=np.int64)[:, None] * np.ones((1, 2), dtype=np.int64)
+    det, kept_obs, keep = dem_module._postselect(rows[:, :5], obs.copy(), np.array([2]))
+    assert np.array_equal(keep, np.arange(10) % 2 == 0) and det.shape == (5, 5) and det.base is not None
+    assert np.array_equal(kept_obs[:, 0], [0, 2, 4, 6, 8])
+    rows[[1, 2, 3, 5, 7, 9], 2] = 1
+    det, kept_obs, keep = dem_module._postselect(rows[:, :5], obs.copy(), np.array([2]))
+    assert det.shape == (4, 5) and det.base is None, "fewer than half kept: copied out"
+
+
+def _peak_rss_kb() -> int:
+    """The peak resident memory of this process, from /proc, in kB."""
+    with open("/proc/self/status") as status:
+        return next(int(line.split()[1]) for line in status if line.startswith("VmHWM"))
+
+
+def test_peak_memory_stays_at_one_call_of_rows():
+    # tracemalloc cannot measure this: it counts a realloc that shrinks a block in place as a second
+    # block. The resident-memory peak of the process, reset through /proc/self/clear_refs, can.
+    try:
+        with open("/proc/self/clear_refs", "w") as refs:
+            refs.write("5")
+        _peak_rss_kb()
+    except (OSError, StopIteration):
+        pytest.skip("needs Linux's /proc/self/clear_refs to reset the peak resident memory")
+    nd, shots = 2000, 20_000
+    # Detector i changes with probability 0.02 * 2 / 3, so 60 post-selected detectors keep about 45% of the shots.
+    dem = DetectorErrorModel(3, nd, 1, [ErrorMechanism(0.02, [{i: 1}], f"m{i}") for i in range(nd)])
+    sampler = dem.compile_sampler(seed=1, dtype=np.uint8)
+    sampler.sample(300, postselect=np.arange(60))
+    buffer_kb = shots * (nd + 1) / 1024
+    with open("/proc/self/clear_refs", "w") as refs:
+        refs.write("5")
+    start = _peak_rss_kb()
+    det, obs, discarded = sampler.sample(shots, postselect=np.arange(60))
+    grown = _peak_rss_kb() - start
+    assert 0.3 * shots < len(det) < 0.5 * shots
+    # Copying the kept rows out would add about 0.45 of the buffer.
+    assert grown < 1.15 * buffer_kb, f"the peak grew by {grown} kB for a buffer of {buffer_kb:.0f} kB"
 
 
 @pytest.mark.parametrize("d", [3, 2147483629])
@@ -213,6 +255,8 @@ def test_refusals_name_the_problem_and_leave_the_stream_alone():
     with pytest.raises(ValueError, match="is not a detector"):
         sampler.sample(10, postselect=np.array([2**64 - 1], dtype=np.uint64))
     assert np.array_equal(sampler.sample(50)[0], dem.compile_sampler(seed=4).sample(50)[0])
+    with pytest.raises(ValueError, match="a mask of 0s and 1s must be a bool array"):
+        sampler.sample(10, postselect=np.array([0, 1] * (nd // 2)))
     with pytest.raises(TypeError):
         sampler.sample(10, False, [0])
 
