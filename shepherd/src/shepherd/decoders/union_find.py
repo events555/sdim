@@ -8,9 +8,10 @@ qudits and for hypergraphs alike.
 
 The model
 ---------
-Every line of `dem.to_lines()` is an edge (or, with the `edges` setting, every line of
-`dem.to_generator_lines()`: see `QuditUnionFindDecoder`): when it fires it adds a * v to the detectors and
-observables, a uniform on Z_q. An edge may touch 1 detector (a boundary edge), 2, or more (a
+Every line of `dem.to_generator_lines()` is an edge by default: one line per basis vector of each
+mechanism, so the number of edges does not depend on q. With edges="lines" every line of
+`dem.to_lines()` is an edge instead (see `QuditUnionFindDecoder` for what differs). When an edge
+fires it adds a * v to the detectors and observables, a uniform on Z_q. An edge may touch 1 detector (a boundary edge), 2, or more (a
 hyperedge). Lines that move the same detectors by the same vector but the observables
 differently are the same edge to the decoder; the most likely one is kept (`num_ambiguous` counts
 the others). Lines that touch no detector are invisible to every decoder and are left out.
@@ -169,7 +170,7 @@ from sdim._jit import _kernel
 
 from shepherd import gf_q
 from shepherd.decoder import CompiledDecoder, Decoder
-from shepherd.decoders.edges import check_edges, edge_model, resolve_edges
+from shepherd.decoders.edges import check_edges, edge_model
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -1524,9 +1525,8 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             "lines": every line of `dem.to_lines()`. Exact, and it grows with q.
             "generators": one edge per basis vector of each mechanism, from
                 `dem.to_generator_lines()`. Its size does not depend on q.
-            "auto" (default): "lines" when no mechanism makes more than
-                `edges.AUTO_MAX_LINES_PER_MECHANISM` lines, "generators" otherwise. This depends
-                on q and the ranks of the noise model, not on the size of the code.
+            "auto" (default): "generators", for every model at every q (see "Why generators
+                by default" below). "lines" is used only when it is set explicitly.
             The compiled decoder holds the resolved choice in its `edges` attribute.
         max_cluster_cells: The largest cluster matrix, in cells, that `decode_shots` eliminates
             in dense form: (detectors of the cluster) * (grown edges + 1). A cell takes 4
@@ -1576,17 +1576,24 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     6,140 without decoding, at 4 us. L = 7 gives 4, 1 and 0 errors against about 10,800, at
     10 us. The time per shot does not depend on q.
 
-    "auto" still picks "lines" where it can, so that results collected before the setting
-    existed keep their predictions.
+    Why generators by default. The table above shows fewer errors and a shorter decode at
+    every q measured, and generators are the only edges that can be built at large q. So "auto"
+    resolves to "generators" for every model. On a model whose mechanisms all have rank 1 the two
+    edge models hold the same lines, so only models with mechanisms of rank 2 or more decode
+    differently. Results decoded on lines before this default carry decoder version 3, and the
+    version is part of the task id, so they are not summed with results of this version.
     """
 
     # 2: minimum-weight solution inside each cluster (see the module docstring, step 4).
     # 3: decode_shots runs the numba kernel. Predictions are those of version 2.
     # The sparse elimination of large clusters did not bump the version either: it returns the
     # solution of the dense one, and before it existed such clusters raised an error.
-    # The `edges` setting did not bump the version: on "lines" the decoder builds what it built
-    # before, and a task on "generators" has its edge model in its id (see Task.strong_id).
-    version = 3
+    # 4: "auto" resolves to "generators" at every q. Version 3 resolved it to "lines" where no
+    # mechanism made more than 8 lines, which covered every built-in study. The task id holds the
+    # version and no decoder setting, so results decoded on lines under version 3 keep their own
+    # ids. A run with edges="lines" set explicitly writes "lines" in every row's settings, and
+    # the results file refuses to sum such rows with rows decoded on generators.
+    version = 4
 
     # Dense and sparse eliminations return the same solution, so results rows written with
     # different budgets belong to the same decoder.
@@ -1604,11 +1611,16 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
 
     def resolved_params(self, dem: DetectorErrorModel) -> dict:
         """The settings with `edges` resolved for this model ("auto" becomes what it picks)."""
-        return {**self.params, "edges": resolve_edges(self.edges, dem)}
+        return {**self.params, "edges": self.resolved_edges()}
+
+    def resolved_edges(self) -> str:
+        """"generators" for "auto", else the setting itself. No model is needed: "auto" picks
+        generators for every model."""
+        return "generators" if self.edges == "auto" else self.edges
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledUnionFind:
         q, nd, no = dem.dimension, dem.num_detectors, dem.num_observables
-        resolved = resolve_edges(self.edges, dem)
+        resolved = self.resolved_edges()
         best: dict[tuple, tuple[float, tuple, np.ndarray]] = {}
         invisible = ambiguous = 0
         for mech in edge_model(dem, resolved).mechanisms:

@@ -9,9 +9,10 @@ A decoder that works on independent line mechanisms can read them from two place
 "generators": `dem.to_generator_lines()`. One line per basis vector of each mechanism, each
     with the mechanism's own probability. Its size does not depend on q. It is an approximation
     for every mechanism of rank 2 or more (see that method's docstring for what is kept).
-"auto": decided per mechanism. "lines" when no single mechanism makes more than
-    `AUTO_MAX_LINES_PER_MECHANISM` lines, (q**k - 1) / (q - 1) for its k generators, and
-    "generators" otherwise. That depends on q and on the ranks the noise model produces, and not
+"auto": "generators" for "union_find", at every q (see `QuditUnionFindDecoder` for the
+    measurement behind it). For "pymatching", decided per mechanism by `resolve_edges`: "lines"
+    when no single mechanism makes more than `AUTO_MAX_LINES_PER_MECHANISM` lines,
+    (q**k - 1) / (q - 1) for its k generators, and "generators" otherwise. That depends on q and on the ranks the noise model produces, and not
     on the size of the code, so a distance sweep at fixed q uses one edge model from end to end.
 
 The resolved choice ("lines" or "generators") is written on the compiled decoder as its `edges`
@@ -28,13 +29,14 @@ if TYPE_CHECKING:
 
 EDGE_MODES = ("auto", "lines", "generators")
 
-# "auto" uses the exact lines while the largest mechanism makes at most this many of them. The
-# largest count over the built-in studies (shepherd/studies.py: q up to 7, every code family and
+# "pymatching"'s "auto" uses the exact lines while the largest mechanism makes at most this many
+# of them. The largest count over the built-in studies (shepherd/studies.py: q up to 7, every code family and
 # noise model, measured on the two smallest codes of each q) is 6, from the rank-2 mechanisms of
 # surface_circuit_n2 at q = 5. Its other values are 4 at q = 3 and 3 at q = 2, and every other
 # study has rank-1 mechanisms only (1 line each). 8 also keeps a rank-2 mechanism at q = 7
 # ((49 - 1) / 6 = 8 lines), the largest q the studies use. So "auto" leaves every built-in
-# study on "lines", with the predictions it had before the setting existed. A rank-2 mechanism
+# study on "lines" for "pymatching", with the predictions it had before the setting existed.
+# "union_find" does not use this cap: its "auto" is "generators" everywhere. A rank-2 mechanism
 # at q = 11 (12 lines) or a rank-3 mechanism at q = 3 (13 lines) is above it.
 AUTO_MAX_LINES_PER_MECHANISM = 8
 
