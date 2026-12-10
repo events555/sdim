@@ -472,3 +472,23 @@ def test_progress_counts_exhausted_fault_count_tasks_as_done(capsys):
     totals = {"a": TaskStats("a", "none", shots=1, fault_count=plan), "b": TaskStats("b", "none", shots=5)}
     _print_progress(totals, 100, None, {"a"})
     assert "1/2 tasks done" in capsys.readouterr().err
+
+
+def test_fault_count_rows_without_kept_shots(tmp_path):
+    """No kept shot: the rate is nan as in direct mode, the interval (0, 1), and nothing raises."""
+    from shepherd.analysis import load_results
+    path = tmp_path / "r.jsonl"
+    every = FaultCountStats.empty(0, [0.5, 0.5], 0.0, 0.0, False)
+    every.shots[:] = every.discards[:] = [10, 20]
+    # Only stratum 1 sampled, all discarded: the unsampled stratum keeps kept_probability above 0.
+    some = FaultCountStats.empty(0, [0.5, 0.5], 0.0, 0.0, False)
+    some.shots[1] = some.discards[1] = 20
+    rows = [TaskStats(i, "none", {"p": i}, int(f.shots.sum()), 0, int(f.discards.sum()), 0.1, fault_count=f)
+            for i, f in (("a", every), ("b", some))]
+    for s in rows:
+        assert math.isnan(s.logical_error_rate)
+        s.error_rate_interval()
+    assert rows[0].to_row()["fault_count"]["upper_bound"] == 1.0
+    path.write_text("".join(json.dumps(s.to_row()) + "\n" for s in rows))
+    for r in load_results(path):
+        assert math.isnan(r["ler"]) and (r["ler_lo"], r["ler_hi"]) == (0.0, 1.0)
