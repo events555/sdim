@@ -10,9 +10,14 @@ lists jobs: a tool, a circuit (circuits.Spec), the steps to run and the settings
 each job in a fresh process of the tool's adapter (adapters/<tool>_adapter.py) under the tool's own
 Python, one job at a time, with the same thread count for every tool, a timeout per cell and a
 memory limit per process. A cell that times out, runs out of memory, crashes, is refused or is not
-supported becomes a table entry with that status. Results go to <out>/<suite>.json (everything,
-including the tool versions and the machine), <suite>.csv (one row per cell) and <suite>.md
-(the tables), and with --update-report into the marked sections of benchmarks/COMPARISON.md.
+supported becomes a table entry with that status. Everything a run collects (per-repeat times,
+per-detector statistics, DEM lines) goes to <out>/raw/<suite>.json, which is not kept in the
+repository. The suite's analysis of it (every verdict, rate and z value) and one row per cell (status,
+median, minimum, maximum, first call) go to the summary <out>/<suite>.json, with the tool versions,
+the machine and the sdim commit. The tables are always made from the summary: <suite>.md, <suite>.csv
+(one row per cell) and, with --update-report, the marked sections of benchmarks/COMPARISON.md.
+--report-only remakes them from the raw file when it exists (analysing it again) and from the
+summary otherwise.
 
 The Python of each tool: sdim runs under this interpreter, with the checkout and shepherd/src on
 PYTHONPATH. The others run under /root/venv-<tool>/bin/python unless --python TOOL=PATH or the
@@ -27,6 +32,7 @@ import csv
 import datetime
 import importlib
 import json
+import math
 import os
 import queue
 import re
@@ -57,7 +63,15 @@ TOOLS = {
 
 CSV_FIELDS = ["suite", "group", "tool", "key", "family", "code", "L", "rounds", "d", "noise", "p", "bias",
               "fresh_ancillas", "step", "status", "unit", "threads", "first", "median", "min", "max", "shots",
-              "wall", "rss_mb", "reason"]
+              "rss_mb", "reason"]
+
+# The fields of a cell in a summary; "extra" keeps only scalars, short lists and dicts of scalars.
+SUMMARY_COLUMNS = ["tool", "key", "step", "group", "status", "unit", "shots", "first", "median", "min", "max",
+                   "rss_mb", "reason", "extra"]
+# Enough digits that a value printed to 3 digits reads the same from the summary as from the raw data.
+SIGNIFICANT_DIGITS = 10
+_SCALARS = (str, int, float, bool, type(None))
+_DROP = object()
 
 
 @dataclass
@@ -242,9 +256,10 @@ def _csv_row(suite: str, rec: dict) -> dict:
     return row
 
 
-def write_outputs(out: Path, name: str, data: dict, markdown: str) -> None:
+def write_outputs(out: Path, name: str, summary: dict, data: dict, markdown: str) -> None:
+    """Writes the summary, the cells as CSV (from `data`, the expanded summary) and the tables."""
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"{name}.json").write_text(json.dumps(data, indent=1, sort_keys=False) + "\n")
+    (out / f"{name}.json").write_text(dump_summary(summary) + "\n")
     with open(out / f"{name}.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=CSV_FIELDS, extrasaction="ignore")
         w.writeheader()
@@ -253,8 +268,117 @@ def write_outputs(out: Path, name: str, data: dict, markdown: str) -> None:
     (out / f"{name}.md").write_text(markdown)
 
 
+def write_raw(out: Path, name: str, data: dict) -> Path:
+    path = out / "raw" / f"{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, separators=(",", ":")) + "\n")
+    return path
+
+
+def _sig(x):
+    """A float rounded to SIGNIFICANT_DIGITS significant digits; anything else unchanged."""
+    if isinstance(x, float) and math.isfinite(x):
+        return float(f"{x:.{SIGNIFICANT_DIGITS}g}")
+    return x
+
+
+def _rounded(x):
+    if isinstance(x, dict):
+        return {k: _rounded(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_rounded(v) for v in x]
+    return _sig(x)
+
+
+def _small(v):
+    """`v` rounded if it is a scalar, a list of at most 4 scalars or a dict of scalars (its per-repeat
+    "values" left out); _DROP otherwise (per-detector statistics, DEM lines and the like)."""
+    if isinstance(v, _SCALARS):
+        return _sig(v)
+    if isinstance(v, (list, tuple)) and len(v) <= 4 and all(isinstance(x, _SCALARS) for x in v):
+        return [_sig(x) for x in v]
+    if isinstance(v, dict):
+        kept = {k: x for k, x in v.items() if k != "values"}
+        if all(isinstance(x, _SCALARS) for x in kept.values()):
+            return {k: _sig(x) for k, x in kept.items()}
+    return _DROP
+
+
+def summarize(data: dict) -> dict:
+    """
+    The compact form of a suite's results that is kept in the repository: the run's header, the
+    analysis (every verdict, rate and z value), the circuits by key, and one row per cell (columns
+    SUMMARY_COLUMNS, null for a field the cell does not have). Per-repeat times, per-detector
+    statistics and DEM lines are left out; floats keep SIGNIFICANT_DIGITS digits.
+    """
+    circuits, rows = {}, []
+    for r in data["records"]:
+        circuits.setdefault(r["key"], r.get("spec", {}))
+        row = []
+        for col in SUMMARY_COLUMNS:
+            v = r.get(col)
+            if col == "extra":
+                v = {k: s for k, x in (v or {}).items() if (s := _small(x)) is not _DROP} or None
+            elif col == "reason" and v is not None:
+                v = str(v)[:300]
+            elif col == "rss_mb" and isinstance(v, (int, float)):
+                v = round(v, 1)
+            else:
+                v = _small(v)
+                v = None if v is _DROP else v
+            row.append(v)
+        rows.append(row)
+    head = {k: v for k, v in data.items() if k not in ("records", "analysis")}
+    return {**_rounded(head), "analysis": _rounded(data.get("analysis", {})), "circuits": circuits,
+            "columns": SUMMARY_COLUMNS, "records": rows}
+
+
+def expand(summary: dict) -> dict:
+    """The data of a summary in the form the suites' `report` reads: one dict per cell."""
+    data = {k: v for k, v in summary.items() if k not in ("circuits", "columns", "records")}
+    data["records"] = []
+    for row in summary["records"]:
+        r = {c: v for c, v in zip(summary["columns"], row) if v is not None}
+        r.update(suite=summary["suite"], threads=summary.get("threads", 1),
+                 spec=dict(summary["circuits"].get(r["key"], {})))
+        data["records"].append(r)
+    return data
+
+
+def dump_summary(x) -> str:
+    """JSON with one line per header field, analysis row, circuit and cell, so that diffs stay small."""
+    text = json.dumps(x, separators=(",", ":"))
+    if len(text) <= 1000 or not isinstance(x, (dict, list)):
+        return text
+    if isinstance(x, dict):
+        return "{\n" + ",\n".join(json.dumps(k) + ":" + dump_summary(v) for k, v in x.items()) + "\n}"
+    return "[\n" + ",\n".join(dump_summary(v) for v in x) + "\n]"
+
+
+def load_summary(path: Path) -> dict:
+    return expand(json.loads(path.read_text()))
+
+
+def sdim_commit() -> dict:
+    """The commit of the checkout that sdim runs from, and whether sdim/ or shepherd/ differ from it."""
+    def git(*a):
+        return subprocess.run(["git", "-C", str(REPO), *a], capture_output=True, text=True, timeout=30).stdout
+    try:
+        head = git("rev-parse", "HEAD").strip()
+        dirty = bool(git("status", "--porcelain", "--", "sdim", "shepherd/src").strip())
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return {"sdim_commit": head, "sdim_dirty": dirty} if head else {}
+
+
+def suite_markdown(suite, data: dict, out: Path) -> str:
+    """A suite's section: its title, the run's header and the suite's tables of `data`."""
+    body = suite.report(data, out) if hasattr(suite, "report") else ""
+    return f"## {data.get('title', data.get('suite'))}\n\n{header(data)}\n\n{body}\n"
+
+
 def header(data: dict) -> str:
-    """The method line of a suite's tables: machine, load, threads, settings, versions."""
+    """The method line of a suite's tables: machine, load, threads, settings, sdim commit, versions."""
     m = data.get("machine", {})
     load = data.get("load", {})
     lines = [f"Run {data.get('started', '?')} to {data.get('finished', '?')}"
@@ -262,6 +386,10 @@ def header(data: dict) -> str:
              f"{m.get('memory_mb', '?')} MB, Python {m.get('python', '?')}; load average "
              f"{_load(load.get('start'))} at the start and {_load(load.get('end'))} at the end; "
              f"{data.get('threads', 1)} thread(s) per tool; timeout {data.get('timeout', '?')} s per cell."]
+    if data.get("sdim_commit"):
+        dirty = " with uncommitted changes in sdim/ or shepherd/" if data.get("sdim_dirty") else ""
+        note = f" ({data['sdim_commit_note']})" if data.get("sdim_commit_note") else ""
+        lines[0] += f" sdim from commit {data['sdim_commit'][:12]}{dirty}{note}."
     for tool, v in sorted(data.get("versions", {}).items()):
         lines.append(f"- {tool}: " + ", ".join(f"{k} {val}" for k, val in sorted(v.items())))
     return "\n".join(lines)
@@ -321,7 +449,8 @@ def main(argv=None) -> int:
     ap.add_argument("--python", action="append", default=[], metavar="TOOL=PATH",
                     help="the Python of a tool's environment")
     ap.add_argument("--out", help="output directory (default results/, or results/quick/ with --quick)")
-    ap.add_argument("--report-only", action="store_true", help="rewrite the tables from saved results")
+    ap.add_argument("--report-only", action="store_true",
+                    help="remake the summaries and tables from saved results (raw if present, else the summary)")
     ap.add_argument("--update-report", action="store_true",
                     help="also write the tables into benchmarks/COMPARISON.md (default for full runs)")
     ap.add_argument("--list", action="store_true", help="print the jobs and exit")
@@ -348,11 +477,15 @@ def main(argv=None) -> int:
                 print(f"{name:12s} {j.tool:12s} {j.spec.key():45s} {' '.join(j.steps)}")
             continue
         path = out / f"{name}.json"
+        raw = out / "raw" / f"{name}.json"
         if args.report_only:
-            if not path.exists():
+            if raw.exists():
+                data = json.loads(raw.read_text())
+            elif path.exists():
+                data = None
+            else:
                 print(f"{name}: no results at {path}")
                 continue
-            data = json.loads(path.read_text())
         else:
             print(f"suite {name}: {len(jobs)} jobs", flush=True)
             data = {"suite": name, "title": getattr(suite, "TITLE", name), "quick": args.quick,
@@ -360,7 +493,7 @@ def main(argv=None) -> int:
                     "started": datetime.datetime.now().isoformat(timespec="seconds"),
                     "machine": machine_info(), "load": {"start": os.getloadavg()},
                     "threads": base.threads, "timeout": base.timeout, "memory_mb": base.memory_mb,
-                    "versions": {}, "records": []}
+                    **sdim_commit(), "versions": {}, "records": []}
             log_dir = out / "logs"
             log_dir.mkdir(parents=True, exist_ok=True)
             with open(log_dir / f"{name}.log", "w") as log:
@@ -374,11 +507,17 @@ def main(argv=None) -> int:
                         data["records"].append(rec)
             data["finished"] = datetime.datetime.now().isoformat(timespec="seconds")
             data["load"]["end"] = os.getloadavg()
-        analyse = getattr(suite, "analyse", None)
-        data["analysis"] = analyse(data["records"], data.get("quick", False)) if analyse else {}
-        body = suite.report(data, out) if hasattr(suite, "report") else ""
-        markdown = f"## {data.get('title', name)}\n\n{header(data)}\n\n{body}\n"
-        write_outputs(out, name, data, markdown)
+            write_raw(out, name, data)
+        if data is None:
+            summary = json.loads(path.read_text())
+        else:
+            analyse = getattr(suite, "analyse", None)
+            data["analysis"] = analyse(data["records"], data.get("quick", False)) if analyse else {}
+            # Through JSON, so that the tables are the same as those made later from the saved summary.
+            summary = json.loads(json.dumps(summarize(data)))
+        view = expand(summary)
+        markdown = suite_markdown(suite, view, out)
+        write_outputs(out, name, summary, view, markdown)
         sections[name] = markdown.split("\n", 1)[1]
         print(f"suite {name}: wrote {out / (name + '.md')}", flush=True)
     if sections and (args.update_report or (not args.quick and not args.list and not args.tools and not args.filter)):

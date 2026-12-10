@@ -1,6 +1,7 @@
 """
 Tests of the comparison harness that need no other simulator: the code layouts, the sdim writer
-(op by op), the stim text writer, noiseless determinism, and the statistics helpers.
+(op by op), the stim text writer, noiseless determinism, the statistics helpers, the summaries and
+the report made from them.
 
     python -m pytest benchmarks/compare/test_compare.py
 """
@@ -223,3 +224,56 @@ def test_report_sections_and_links():
     assert fill_sections(text, {"x": "\nnew\n", "y": "unused"}) == \
         ("intro\n<!-- BEGIN suite:x -->\nnew\n<!-- END suite:x -->\nend\n", True)
     assert fill_sections(text, {"y": "unused"}) == (text, False)
+
+
+def test_summary_keeps_cells_and_drops_raw_data():
+    import json
+
+    from run import dump_summary, expand, summarize
+    spec = Spec("surface", 3).to_dict()
+    timing = {"tool": "stim", "key": "k", "step": "build", "group": "speed", "status": "ok", "unit": "s",
+              "first": 0.5, "median": 0.123456789012345, "min": 0.1, "max": 0.2, "wall": 3.0, "rss_mb": 81.23456,
+              "values": [0.1, 0.12, 0.2], "suite": "x", "threads": 1, "spec": spec,
+              "extra": {"parse": {"median": 0.01, "min": 0.01, "max": 0.02, "values": [0.01, 0.02]},
+                        "interval": [0.1, 0.2], "qubits": 17, "lines": [[0.1, "D0"]] * 9}}
+    stats = {"tool": "stim", "key": "k", "step": "stats_frame", "group": "stats", "status": "ok", "shots": 100,
+             "suite": "x", "threads": 1, "spec": spec, "extra": {"stats": {"nonzero": [1, 2, 3, 4, 5]}}}
+    refused = {"tool": "stim", "key": "k", "step": "dem", "group": "speed", "status": "not supported",
+               "reason": "r" * 400, "suite": "x", "threads": 1, "spec": spec}
+    data = {"suite": "x", "title": "X", "threads": 1, "analysis": {"stats": [{"key": "k", "max_abs_z": 1.5}]},
+            "records": [timing, stats, refused]}
+    summary = summarize(data)
+    text = dump_summary(summary)
+    assert json.loads(text) == summary and "values" not in text and "nonzero" not in text and "D0" not in text
+    back = expand(json.loads(text))["records"]
+    assert back[0] == {**{k: v for k, v in timing.items() if k not in ("values", "wall")},
+                       "median": 0.123456789, "rss_mb": 81.2,
+                       "extra": {"parse": {"median": 0.01, "min": 0.01, "max": 0.02}, "interval": [0.1, 0.2],
+                                 "qubits": 17}}
+    assert back[1] == {k: v for k, v in stats.items() if k != "extra"}
+    assert back[2] == {**refused, "reason": "r" * 300}
+    assert expand(json.loads(text))["analysis"] == data["analysis"]
+
+
+def test_report_from_the_summaries(monkeypatch):
+    """The suites' sections of benchmarks/COMPARISON.md are what the committed summaries give."""
+    from pathlib import Path
+
+    import report
+    from run import REPORT, load_summary, load_suites, relink, suite_markdown
+    monkeypatch.setattr(report, "WRITE_PLOTS", False)
+    results = Path(HERE) / "results"
+    text = REPORT.read_text()
+    checked = []
+    for suite in load_suites(None):
+        name = suite.__name__[len("suite_"):]
+        path = results / f"{name}.json"
+        if not path.exists():
+            continue
+        section = suite_markdown(suite, load_summary(path), results).split("\n", 1)[1]
+        begin, end = f"<!-- BEGIN suite:{name} -->\n", f"\n<!-- END suite:{name} -->"
+        assert begin in text, name
+        kept = text[text.index(begin) + len(begin):text.index(end)]
+        assert relink(section, results, REPORT.parent).strip() == kept, name
+        checked.append(name)
+    assert checked

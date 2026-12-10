@@ -7,12 +7,17 @@ A record is one result of one step of one job (see harness.py), with the runner'
 
 from __future__ import annotations
 
+import io
 import math
 from collections import OrderedDict
 
 from harness import fit_exponent
 
 TIME_UNITS = ("s", "s/shot")
+# When False, `plot` decides whether there is something to plot but draws and writes nothing (tests).
+WRITE_PLOTS = True
+PLOT_DPI = 90
+PLOT_COLORS = 32
 
 
 def fmt_seconds(x: float) -> str:
@@ -141,6 +146,16 @@ def plot(records: list[dict], steps: list[str], tools: list[str], path, *, x: st
     Log-log plot of the median time of each step against `x`, one line per tool and step.
     Returns False when matplotlib is missing or there is nothing to plot.
     """
+    lines = []
+    for step in steps:
+        for tool in tools:
+            pts = sorted((r["spec"][x], r["median"]) for r in records
+                         if r.get("status") == "ok" and r.get("step") == step and r["tool"] == tool
+                         and "median" in r and (where is None or where(r["spec"])))
+            if len(pts) >= 2:
+                lines.append((f"{tool} {step}", pts))
+    if not lines or not WRITE_PLOTS:
+        return bool(lines)
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -148,20 +163,8 @@ def plot(records: list[dict], steps: list[str], tools: list[str], path, *, x: st
     except Exception:
         return False
     fig, ax = plt.subplots(figsize=(6.4, 4.2))
-    drawn = False
-    for step in steps:
-        for tool in tools:
-            pts = sorted((r["spec"][x], r["median"]) for r in records
-                         if r.get("status") == "ok" and r.get("step") == step and r["tool"] == tool
-                         and "median" in r and (where is None or where(r["spec"])))
-            if len(pts) < 2:
-                continue
-            lo = [r for r in pts]
-            ax.plot([p[0] for p in lo], [p[1] for p in lo], marker="o", label=f"{tool} {step}")
-            drawn = True
-    if not drawn:
-        plt.close(fig)
-        return False
+    for label, pts in lines:
+        ax.plot([p[0] for p in pts], [p[1] for p in pts], marker="o", label=label)
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.set_xlabel(x)
@@ -170,6 +173,20 @@ def plot(records: list[dict], steps: list[str], tools: list[str], path, *, x: st
     ax.grid(True, which="both", alpha=0.3)
     ax.legend(fontsize=7)
     fig.tight_layout()
-    fig.savefig(path, dpi=110)
+    _save_png(fig, path)
     plt.close(fig)
     return True
+
+
+def _save_png(fig, path) -> None:
+    """Saves a figure as a PNG with a palette of PLOT_COLORS colours (a quarter of the size)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        fig.savefig(path, dpi=PLOT_DPI)
+        return
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=PLOT_DPI)
+    buf.seek(0)
+    with Image.open(buf) as im:
+        im.convert("RGB").quantize(colors=PLOT_COLORS).save(path, format="png", optimize=True)
