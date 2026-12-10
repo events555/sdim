@@ -263,7 +263,7 @@ REJECTED_KEYS = [
     ("X1_0", 13, 1, "holds '_'"),
     ("X²", 3, 1, "holds"),        # a superscript 2, which str.isdigit accepts
     ("X١", 3, 1, "holds"),        # an Arabic-Indic 1, which int() accepts
-    ("X*", 3, 1, "holds '*'"),
+    ("X*Z", 3, 1, "mixes * with a fixed exponent"),  # X* alone is a class key
     ("X:", 3, 1, "holds ':'"),
     # Whitespace anywhere
     (" X", 3, 1, "whitespace"),
