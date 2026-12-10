@@ -193,6 +193,25 @@ def test_results_rows_round_trip_and_resume(tmp_path):
     assert both[direct.strong_id].fault_count is None and both[second.strong_id].shots == 50_000
 
 
+def test_direct_batches_obey_max_batch_shots_below_start_batch_shots(tmp_path):
+    path = tmp_path / "r.jsonl"
+    collect(tasks=[Task(repetition_circuit(p=0.05), "union_find")], num_workers=0, max_shots=1000,
+            start_batch_shots=256, max_batch_shots=100, save_resume_filepath=path)
+    assert [row["shots"] for row in file_rows(path)] == [100] * 10
+
+
+def test_only_the_first_fault_count_batch_covers_every_stratum(tmp_path):
+    path = tmp_path / "r.jsonl"
+    t = Task(repetition_circuit(p=0.05), "union_find")
+    sampling = FaultCountSampling(kmin=0, kmax=6)
+    strata = sampling.num_strata(sampling.plan(t.dem()))
+    collect(tasks=[t], num_workers=0, max_shots=3000, start_batch_shots=64, max_batch_shots=100,
+            sampling=sampling, save_resume_filepath=path)
+    shots = [row["shots"] for row in file_rows(path)]
+    assert strata == 6 and sum(shots) == 3000
+    assert shots[0] == 64 * strata and all(n <= 100 for n in shots[1:])
+
+
 def test_old_rows_still_read(tmp_path):
     path = tmp_path / "old.jsonl"
     path.write_text(json.dumps({"strong_id": "abc", "decoder": "none", "json_metadata": {"p": 1},
