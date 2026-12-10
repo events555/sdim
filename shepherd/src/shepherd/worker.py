@@ -170,6 +170,45 @@ def _decode_batch_counted(decoder: Any, detections: np.ndarray,
     return predictions, 0 if mask is None else int(mask.sum())
 
 
+def _decode_sparse_batch_counted(decoder: Any, sparse: Any, num_observables: int) -> tuple[np.ndarray, int]:
+    """
+    `_decode_batch_counted` for a batch in the sampler's sparse form, through the decoder's
+    `decode_shots_sparse`.
+
+    `sparse` holds `offsets`, `detector_index` (strictly increasing within a shot) and `value`,
+    as `CompiledDemSampler.sample_sparse` returns them. With `deduplicate_syndromes` the shots
+    with no defect share one decoded row, which is the only syndrome found without reading the
+    rows: so the empty syndrome is decoded once, as on the dense path, and the predictions and
+    the count of shots on the decoder's sparse path are those of the dense path. Other repeated
+    syndromes are decoded once per shot, which gives the same predictions, since a decoder
+    answers the same syndrome the same way.
+    """
+    offsets = np.asarray(sparse.offsets, dtype=np.int64)
+    shots = offsets.shape[0] - 1
+    if shots == 0:
+        return np.zeros((0, num_observables), dtype=np.int64), 0
+    detectors, values = sparse.detector_index, sparse.value
+    counts = np.diff(offsets)
+    rows = np.arange(shots)
+    if getattr(decoder, "deduplicate_syndromes", True):
+        nonempty = counts > 0
+        n_rows = int(nonempty.sum())
+        if n_rows < shots:
+            # One empty row at the end stands for every shot without a defect.
+            offsets = np.zeros(n_rows + 2, dtype=np.int64)
+            np.cumsum(counts[nonempty], out=offsets[1:n_rows + 1])
+            offsets[-1] = offsets[-2]
+            rows = np.full(shots, n_rows, dtype=np.int64)
+            rows[nonempty] = np.arange(n_rows)
+    predictions = np.asarray(decoder.decode_shots_sparse(offsets, detectors, values))
+    _check_shape(predictions, offsets.shape[0] - 1, num_observables)
+    mask = getattr(decoder, "last_sparse_rows", None)
+    sparse_path_shots = 0
+    if mask is not None and np.shape(mask) == (offsets.shape[0] - 1,):
+        sparse_path_shots = int(np.asarray(mask, dtype=bool)[rows].sum())
+    return predictions[rows], sparse_path_shots
+
+
 def _check_shape(predictions: np.ndarray, shots: int, num_observables: int) -> None:
     if predictions.shape != (shots, num_observables):
         raise ValueError(f"decode_shots returned shape {predictions.shape}, expected "
@@ -182,10 +221,18 @@ def run_batch(strong_id: str, shots: int) -> tuple[str, AnonTaskStats]:
     start = time.perf_counter()
     # The sampler drops the shots in which a post-selected detector is non-zero. `shots` counts the
     # attempted shots, so the stream and the statistics are those of sampling them all and filtering.
-    detections, observables, discards = compiled.sampler.sample(shots, postselect=compiled.postselection)
-
-    predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
-                                                           observables.shape[1])
+    if callable(getattr(compiled.decoder, "decode_shots_sparse", None)):
+        # The decoder reads the non-zero detectors of each shot, so the batch never becomes a dense
+        # (shots, num_detectors) array. The shots are those of the dense path for the same stream.
+        sparse, observables, discards = compiled.sampler.sample_sparse(
+            shots, postselect=compiled.postselection)
+        predictions, sparse_path_shots = _decode_sparse_batch_counted(compiled.decoder, sparse,
+                                                                      observables.shape[1])
+    else:
+        detections, observables, discards = compiled.sampler.sample(
+            shots, postselect=compiled.postselection)
+        predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
+                                                               observables.shape[1])
     # In int64: with unsigned observables, predictions - observables would wrap around.
     wrong = ((predictions - observables.astype(np.int64)) % compiled.dimension != 0).any(axis=1)
     seconds = time.perf_counter() - start
