@@ -11,13 +11,27 @@ A decoder that works on independent line mechanisms can read them from two place
     for every mechanism of rank 2 or more (see that method's docstring for what is kept).
 "auto": "generators" for "union_find", at every q (see `QuditUnionFindDecoder` for the
     measurement behind it). For "pymatching", decided per mechanism by `resolve_edges`: "lines"
-    when no single mechanism makes more than `AUTO_MAX_LINES_PER_MECHANISM` lines,
-    (q**k - 1) / (q - 1) for its k generators, and "generators" otherwise. That depends on q and on the ranks the noise model produces, and not
+    when no single subgroup mechanism makes more than `AUTO_MAX_LINES_PER_MECHANISM` lines,
+    (q**k - 1) / (q - 1) for its k generators, and "generators" otherwise. Table mechanisms do
+    not count (see below). That depends on q and on the ranks the noise model produces, and not
     on the size of the code, so a distance sweep at fixed q uses one edge model from end to end.
 
 The resolved choice ("lines" or "generators") is written on the compiled decoder as its `edges`
 attribute, and `Decoder.resolved_params(dem)` reports it so that `collect` writes it into every
 results row.
+
+Table mechanisms. A general Pauli channel (`pauli_probs`, or an N2 `prob_dist`) is a table
+mechanism in the DEM, and it has no exact split into lines. Both edge forms read it with
+`approximate=True`: each group of rows whose shifts span the same line becomes one line with
+pi = min(1, q d / (d - 1)), q being the group's total (see sdim's `DetectorErrorModel.to_lines`).
+That is at most one line per row, whatever q is, and a table mechanism makes the same lines
+under "lines" and "generators". As for subgroup mechanisms, `to_lines` then merges lines of
+different mechanisms that coincide, and `to_generator_lines` leaves them apart. The lines keep, to
+first order, the probability that each line of detector space is hit, and not how the values
+within a line are spread when q > 2. A decoder built from such a model has
+`approximate_tables = True` on the compiled decoder, and its results rows have
+`"approximate_tables": true` in their decoder settings. A model without table mechanisms gives the
+same edges as before, and its rows do not have the key, so they stay as they were.
 """
 
 from __future__ import annotations
@@ -49,13 +63,36 @@ def check_edges(edges: str) -> None:
 
 def largest_mechanism_lines(dem: DetectorErrorModel) -> int:
     """
-    The largest number of lines `dem.to_lines()` enumerates for one mechanism:
-    (q**k - 1) / (q - 1) at the largest number of generators k of any mechanism, 0 for a model
-    without mechanisms. Exact, in Python ints, one pass over the mechanisms.
+    The largest number of lines `dem.to_lines()` enumerates for one subgroup mechanism:
+    (q**k - 1) / (q - 1) at the largest number of generators k of any of them, 0 for a model
+    without one. A table mechanism does not count: it gives the same lines, at most one per row,
+    under "lines" and "generators", so it has no say in what "auto" of "pymatching" picks.
+    Exact, in Python ints, one pass over the mechanisms.
     """
     q = int(dem.dimension)
-    k = max((len(mech.generators) for mech in dem.mechanisms), default=0)
+    k = max((len(mech.generators) for mech in dem.mechanisms if getattr(mech, "table", None) is None),
+            default=0)
     return (q ** k - 1) // (q - 1)
+
+
+def has_tables(dem: DetectorErrorModel) -> bool:
+    """
+    Whether `dem` has a table mechanism, which every edge form replaces by first-order lines (see
+    the module docstring). One pass over the mechanisms.
+    """
+    return any(getattr(mech, "table", None) is not None for mech in dem.mechanisms)
+
+
+def resolved_settings(params: dict, edges: str, dem: DetectorErrorModel) -> dict:
+    """
+    The settings of a decoder with an `edges` setting as they apply to `dem`: `params` with
+    `edges` resolved, and `"approximate_tables": True` added when the model has a table
+    mechanism. A model without one gets no such key, so its results rows stay as they were.
+    """
+    settings = {**params, "edges": resolve_edges(edges, dem)}
+    if has_tables(dem):
+        settings["approximate_tables"] = True
+    return settings
 
 
 def resolve_edges(edges: str, dem: DetectorErrorModel, max_lines_per_mechanism: int | None = None) -> str:
@@ -75,9 +112,13 @@ def resolve_edges(edges: str, dem: DetectorErrorModel, max_lines_per_mechanism: 
 
 
 def edge_model(dem: DetectorErrorModel, resolved: str) -> DetectorErrorModel:
-    """The line mechanisms for a resolved setting: `dem.to_lines()` or `dem.to_generator_lines()`."""
+    """
+    The line mechanisms for a resolved setting: `dem.to_lines(approximate=True)` or
+    `dem.to_generator_lines(approximate=True)`. Table mechanisms become first-order lines (see
+    the module docstring). A model without them gives what the methods give without the argument.
+    """
     if resolved == "lines":
-        return dem.to_lines()
+        return dem.to_lines(approximate=True)
     if resolved == "generators":
-        return dem.to_generator_lines()
+        return dem.to_generator_lines(approximate=True)
     raise ValueError(f"edges must resolve to 'lines' or 'generators', got {resolved!r}")
