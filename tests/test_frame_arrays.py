@@ -651,3 +651,37 @@ def test_large_dimensions_match_simulate_through_the_chunked_path(d):
     np.testing.assert_array_equal(det, detectors)
     np.testing.assert_array_equal(obs, observables)
     np.testing.assert_array_equal(_seeded(9, lambda: make_program().sample_measurements(500, dtype="auto")), values)
+
+
+# --------------------------------------------------------------------------
+# Pauli-table noise (N1 and N2 with pauli_probs)
+
+
+@pytest.mark.parametrize("d", [2, 3, 6, 2147483629])
+def test_pauli_table_noise_matches_simulate_chunked_and_unchunked(d):
+    """N1 and N2 with pauli_probs go through the frame kernel's table noise in every method, as in simulate."""
+    top = d - 1
+    c = Circuit(4, d)
+    c.add_gate("RESET", [0, 1, 2, 3])
+    c.add_gate("N1", [0, 1], pauli_probs={"X": 0.2, f"X{top}Z": 0.1, "Z": 0.05})
+    c.add_gate("H", 2)
+    c.add_gate("N2", 1, 2, pauli_probs={"X,Z": 0.15, f"I,X{top}": 0.1, (1, 1, top, 1): 0.05})
+    c.add_gate("CNOT", 0, 3)
+    c.add_gate("N1", 3, pauli_probs={(top, 0): 0.3})
+    c.add_gate("H_INV", 2)
+    c.add_gate("M", [3, 0, 1])
+    c.add_gate("M_X", 2)
+    c.add_gate("DETECTOR", expr="rec[-4] - rec[-3]")
+    c.add_gate("DETECTOR", expr="rec[-2] + 2*rec[-1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-3] * rec[-2]")
+    make_program = lambda: Program(c)
+    detectors, observables, values = _check_against_simulate(make_program, 600, 4)
+    # Columns 4 and 5 (M of qudits 3 and 0) are 0 without noise, so the tables fired.
+    assert (values[:, 4] != 0).any() and (values[:, 5] != 0).any()
+    for chunk_size in (1, 77, 600):
+        got = _iterated(make_program, 600, 4, chunk_size)
+        for a, b in zip(got, (detectors, observables, values)):
+            np.testing.assert_array_equal(a, b)
+        det, obs = _seeded(4, lambda: make_program().sample_detectors(600, chunk_size=chunk_size, dtype="auto"))
+        np.testing.assert_array_equal(det, detectors)
+        np.testing.assert_array_equal(obs, observables)
