@@ -194,6 +194,17 @@ detectors, observables = sampler.sample(100_000)
 
 The faults of a shot come from the walk of `sdim.dem`'s compiled sampler, with the same seeding by blocks of 256 shots, so the rows do not depend on the number of threads, and on a circuit whose faults rotate no T gate's axis the rows are those of `CompiledDemSampler` for the same seed. A shot adds the rows `f` of its faults and their rows `tau`. If a summed `tau` is not zero, the shot draws a uniform coin for each gauge column of the rotated axes and adds the rotation term of section 6.4 of `sdim/tableau/MAGIC.md`. A shot costs its fired faults and the rows of the axes they rotate, and nothing depends on d.
 
+`sdim.magic.to_dem(noisy)` (or `model.to_dem()`) exports the mechanisms exactly as a `MagicDetectorErrorModel`: the fault table with its rows `f` and `tau`, and the sign, phase, `img` and `kappa` of every T gate's axis. It samples and gives laws as the model does, and its text form reads back to an equal object. Its `to_generator_lines(approximate=True)` is the first-order decoder model, a `GeneratorLineModel` that shepherd's decoders take as they take any detector error model. Each mechanism becomes the lines of a basis of the span of its rows `f` and of the rows `img` of the axes it can rotate. That span holds every outcome of the mechanism, and the lines drop the quadratic term of its law (section 6.6 of `sdim/tableau/MAGIC.md`). A circuit without T gates gets the lines of `sdim.dem`. Sampling always uses the exact form:
+
+```python
+from sdim.magic import MagicDetectorErrorModel, to_dem
+
+dem = to_dem(noisy)
+dem.write_to_file("model.qxdem")
+assert MagicDetectorErrorModel.read_from_file("model.qxdem") == dem
+lines = dem.to_generator_lines(approximate=True)   # the input of a decoder
+```
+
 
 ## shepherd: large-scale studies
 shepherd is sdim's large-scale study tool. It builds qudit error-correction experiments for codes over a prime dimension q, turns them into detector error models with `sdim.dem`, samples and decodes them in parallel, keeps the statistics in resumable results files, and turns those into threshold plots and crossing estimates. It lives in [`shepherd/`](https://github.com/events555/sdim/tree/main/shepherd), next to the `sdim` package, as its own project: sdim is the core simulator, shepherd the task automation on top of it.
