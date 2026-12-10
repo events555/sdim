@@ -121,6 +121,31 @@ threads. A shot adds the rows f and tau of its faults, and for each axis with a 
 T_g it draws the coins of the gauge columns of kappa_g and adds the rotation term. On a circuit
 whose faults rotate no axis the rows are those of `CompiledDemSampler` for the same seed.
 
+## Export and the decoder model
+
+`model.to_dem()`, or `to_dem(circuit)`, returns a `MagicDetectorErrorModel`: the mechanisms of
+the model exactly, in residue form, with the sign, the phase b_g and the rows img_g and kappa_g of
+every axis. Its `law`, `sample` and `compile_sampler` give what the `MagicModel` gives, and its
+text form (`str`, `from_text`, `write_to_file`, `read_from_file`) reads back to an equal object.
+
+`to_generator_lines(approximate=True)` of either object is the first-order decoder model: for each
+mechanism, one line per basis vector of the span of its rows f and the rows img of the axes it can
+rotate (section 6.6 of the note), each line with the mechanism's probability. The result is the
+`GeneratorLineModel` of `sdim.dem`, so the decoders of shepherd take it as they take a detector
+error model. It holds the support of every fault and not its law, so it is for decoding only.
+Sampling always uses the exact form.
+
+```python
+from sdim.magic import MagicDetectorErrorModel, to_dem
+from shepherd.decoders.union_find import QuditUnionFindDecoder
+
+dem = to_dem(circuit)
+assert MagicDetectorErrorModel.from_text(str(dem)) == dem
+decoder = QuditUnionFindDecoder().compile_decoder_for_dem(dem.to_generator_lines(approximate=True))
+detectors, observables = dem.sample(10_000, seed=5)
+predictions = decoder.decode_shots(detectors)
+```
+
 ## Cost
 
 Write G for the gates, N for the T gates, n for the detectors and observables, and P for the
@@ -134,6 +159,12 @@ on a qudit of the gate.
   of the length of `kappa_g`, and (D1) the sum of its square, each times a log for a sort.
 - Fault table: the sweep also costs the pairs (detector or axis, unit fault) that meet, and
   the table is linear in its entries, in time and in memory.
+- Export: `to_dem` shares the arrays of the model and writes one name per mechanism. The text
+  form and `from_text` are linear in the entries of the model, and `from_text` sorts the entries
+  of each row.
+- Decoder model: per mechanism with r rows and |G| rotated live axes, the basis rule of
+  `DetectorErrorModel.to_generator_lines` on r + |G| generators. Linear in the mechanisms when
+  their sizes are bounded.
 - Sampler: compiling is linear in the rows and entries of the fault table and the entries of
   img and kappa. A shot costs the walk of `sdim.dem` and the entries of its fired generators,
   plus, for each rotated axis, the entries of its rows kappa and img.
