@@ -109,3 +109,39 @@ An adapter calls `harness.serve(tool, versions, steps)`, where `steps` maps step
 
 sdim runs from this checkout. Each other tool has its own section below, with its pinned
 version, its install commands and a check command.
+
+## QuickQudits
+
+[QuickQudits](https://github.com/QUICK-JKU/QuickQudits) (Apache-2.0) is a stabilizer tableau and
+Pauli frame simulator for prime d. The suite `quickqudits` (`suite_quickqudits.py`, adapter
+`adapters/quickqudits_adapter.py`) compares it with sdim on the `fresh_ancillas=True` circuits with
+noise `dep1`, `biased` and `none`. QuickQudits has no reset, no two-qudit noise, no detectors and no
+detector error model.
+
+Pinned versions: quickqudits 1.0.1 (commit 20094b0b), numpy 2.5.5, numba 0.68.1, llvmlite 0.50.0,
+matplotlib 3.11.2 (QuickQudits imports it when it adds a noise channel), sympy 1.14.0. The suite
+runs under `/root/venv-qq/bin/python`.
+
+Install it from a copy of the source, so that pip writes no build files into the clone:
+
+```bash
+git clone https://github.com/QUICK-JKU/QuickQudits /workspaces/sdim/ext/QuickQudits
+git -C /workspaces/sdim/ext/QuickQudits checkout 20094b0b
+python3 -m venv /root/venv-qq
+cp -r /workspaces/sdim/ext/QuickQudits /root/qq-src-copy && rm -rf /root/qq-src-copy/.git
+mkdir -p /root/pip-tmp
+TMPDIR=/root/pip-tmp /root/venv-qq/bin/pip install --no-cache-dir "/root/qq-src-copy[numba,plot]"
+rm -rf /root/qq-src-copy /root/pip-tmp
+```
+
+Check command (about 2 minutes of CPU):
+
+```bash
+nice -n 10 python benchmarks/compare/run.py --quick --suites quickqudits
+```
+
+The full suite is `nice -n 10 python benchmarks/compare/run.py --suites quickqudits`. QuickQudits
+stores each noise channel as a dense table of d^2 probabilities, so its noisy circuits at
+q >= 65537 are marked `memory` before they run (the reason gives the size). `PROVISIONAL` in
+`suite_quickqudits.py` puts a "Timings measured on a loaded machine" line above every timing table.
+Set it to `False` after a re-run on a quiet machine.
