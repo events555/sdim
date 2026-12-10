@@ -514,18 +514,23 @@ class Row:
             a run, such as "--above-threshold", for a row too slow for the
             default run. None for a row that runs by default. `--rows` runs
             any row.
+        needs (tuple of str): Keys of rows that build a value this row needs.
+            A run that has this row runs those rows too, before it, so that a
+            failure of the value reads as that row's failure and this row's
+            cell reads "blocked", whichever rows `--rows` names.
     """
     key: str
     label: str
     unit: str
     measure: Callable[[Case], "float | Measured"]
     option: str | None = None
+    needs: tuple[str, ...] = ()
 
 
 ROWS: list[Row] = []
 
 
-def row(key: str, label: str, unit: str, option: str | None = None):
+def row(key: str, label: str, unit: str, option: str | None = None, needs: tuple[str, ...] = ()):
     """
     Registers the decorated function as a row, after the rows defined before it.
 
@@ -535,6 +540,8 @@ def row(key: str, label: str, unit: str, option: str | None = None):
         unit (str): Unit of the values (see `Row`).
         option (str, optional): The command-line option that adds the row to
             a run (see `Row`). None for a row that runs by default.
+        needs (tuple of str, optional): Keys of rows that build a value this
+            row needs (see `Row`). They must be registered before this row.
 
     Returns:
         callable: A decorator that registers its function and returns it unchanged.
@@ -545,7 +552,10 @@ def row(key: str, label: str, unit: str, option: str | None = None):
     def register(measure: Callable[[Case], "float | Measured"]):
         if any(r.key == key for r in ROWS):
             raise ValueError(f"a row with key {key!r} is already registered")
-        ROWS.append(Row(key, label, unit, measure, option))
+        missing = [k for k in needs if not any(r.key == k for r in ROWS)]
+        if missing:
+            raise ValueError(f"row {key!r} needs rows that are not registered before it: {missing}")
+        ROWS.append(Row(key, label, unit, measure, option, tuple(needs)))
         return measure
     return register
 
@@ -598,6 +608,44 @@ def dem_sampler_auto(case: Case) -> Measured:
     width = case.dem.num_detectors + case.dem.num_observables
     cap = shots_in_budget(case.settings, sampler.dtype.itemsize * width)
     return time_per_shot(sampler.sample, cap, case.settings)
+
+
+def fired_batch(case: Case) -> tuple:
+    """One batch of at most 1024 shots with its fired lists, for the rows that size or replay them."""
+    if "fired_batch" not in case.__dict__:
+        width = case.dem.num_detectors + case.dem.num_observables
+        shots = min(1024, shots_in_budget(case.settings, 16 * width))
+        case.__dict__["fired_batch"] = (shots, case.dem.compile_sampler(seed=1).sample(shots, return_fired=True))
+    return case.__dict__["fired_batch"]
+
+
+@row("dem_sampler_fired", "DEM sampler with fired lists, sample(return_fired=True) (int64)", "us/shot")
+def dem_sampler_fired(case: Case) -> Measured:
+    sampler = case.dem.compile_sampler(seed=1)
+    width = case.dem.num_detectors + case.dem.num_observables
+    return time_per_shot(lambda shots: sampler.sample(shots, return_fired=True),
+                         shots_in_budget(case.settings, 8 * width), case.settings)
+
+
+@row("fired_per_shot", "fired mechanisms per shot", "per shot")
+def fired_per_shot(case: Case) -> float:
+    shots, (_, _, fired) = fired_batch(case)
+    return len(fired.mechanism_index) / shots
+
+
+@row("fired_bytes", "fired lists, bytes per shot", "bytes/shot")
+def fired_bytes(case: Case) -> float:
+    shots, (_, _, fired) = fired_batch(case)
+    return sum(array.nbytes for array in fired) / shots
+
+
+@row("fired_replay", "replay of fired lists, dem.apply_fired", "us/shot")
+def fired_replay(case: Case) -> float:
+    # One call reads the model once and then adds the listed mechanisms, so this includes the pass
+    # over the model, spread over the shots of the batch.
+    shots, (_, _, fired) = fired_batch(case)
+    case.dem.apply_fired(fired)
+    return best_time(lambda: case.dem.apply_fired(fired), case.settings) / shots * 1e6
 
 
 def table_circuit(circuit):
@@ -882,11 +930,10 @@ def union_find(case: Case) -> Measured:
     return decode_cost(case, "union-find", QuditUnionFindDecoder())
 
 
-@row("union_find_lines", 'union-find decoder, edges="lines"', "us/shot")
+@row("union_find_lines", 'union-find decoder, edges="lines"', "us/shot", needs=("to_lines",))
 def union_find_lines(case: Case) -> Measured:
-    # Compiles from dem.to_lines() at every q, so the to_lines row blocks it where to_lines
-    # fails. Where the union_find row's default edges resolve to "lines" as well, this row
-    # repeats that row's value.
+    # Compiles from dem.to_lines() at every q, so the to_lines row, which every run with this
+    # row measures first, blocks it where to_lines fails.
     from shepherd.decoders.union_find import QuditUnionFindDecoder
     return decode_cost(case, "union-find", QuditUnionFindDecoder(edges="lines"))
 
@@ -1481,6 +1528,26 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
+def select_rows(keys: list[str] | None, options: dict[str, bool]) -> list[Row]:
+    """
+    The rows of a run, in registration order: the rows `keys` names, or, without `keys`, the
+    default rows and the rows of the options that are on. Either way, the rows that a chosen
+    row needs (`Row.needs`) are added.
+
+    Args:
+        keys (list of str or None): The keys given to `--rows`, or None.
+        options (dict): Option name -> whether it is on, such as {"--above-threshold": False}.
+
+    Returns:
+        list of Row: The rows to measure.
+    """
+    chosen = {r.key for r in ROWS if (r.key in keys if keys else r.option is None or options[r.option])}
+    for r in reversed(ROWS):              # a row's needs are registered before it
+        if r.key in chosen:
+            chosen.update(r.needs)
+    return [r for r in ROWS if r.key in chosen]
+
+
 def settings_from(args: argparse.Namespace) -> Settings:
     """The run's settings: `QUICK` or `FULL`, with the options given on the command line."""
     names = ("target", "repeats", "max_shots", "budget_mb", "time_limit", "memory_limit_gb", "above_noise")
@@ -1521,7 +1588,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{r.key:<{width}}  {r.unit:<8} {r.label}" + (f" (with {r.option})" if r.option else ""))
         return 0
     options = {"--above-threshold": args.above_noise is not None}
-    rows = [r for r in ROWS if (r.key in args.rows if args.rows else r.option is None or options[r.option])]
+    rows = select_rows(args.rows, options)
     if args.point:
         settings = Settings(**json.loads(args.point_settings))
         return point_main(*args.point, settings, [r.key for r in rows], json.loads(args.point_failures))

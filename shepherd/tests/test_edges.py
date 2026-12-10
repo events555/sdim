@@ -1,22 +1,28 @@
 """
 Tests for the `edges` setting of the "union_find" and "pymatching" decoders.
 
-"lines" builds edges from `dem.to_lines()`, "generators" from `dem.to_generator_lines()`, and
-"auto" picks "lines" when no mechanism makes more lines than a cap. The checks:
-  * "auto" below the cap is "lines", array for array and prediction for prediction,
+"lines" builds edges from `dem.to_lines()`, "generators" from `dem.to_generator_lines()`. For
+"pymatching", "auto" picks "lines" when no mechanism makes more lines than a cap. For
+"union_find", "auto" is "generators" at every q. The checks:
+  * "auto" of "pymatching" below the cap is "lines", array for array and prediction for
+    prediction, and "auto" of "union_find" is "generators" in the same way,
   * the largest line count of a mechanism is computed without expanding anything, agrees with
     an enumeration, and does not depend on the distance,
   * with "generators" both decoders still correct every single edge fault exactly, and their
     logical error rate on a surface code stays close to the one with "lines" at q = 3, 5, 7, 17,
   * at q = 65537, 1000003 and 2147483629 the decoders compile in seconds, their size is the same
     at all three, and "pymatching" decodes in seconds,
-  * the resolved choice is written on the compiled decoder and into every results row.
+  * the resolved choice is written on the compiled decoder and into every results row,
+  * a model with table mechanisms (general Pauli channels) compiles and decodes under every
+    setting, at q = 3 and at large q, and the decoders record `approximate_tables`, while a
+    model without them decodes as it did before and records nothing new.
 """
 
 from __future__ import annotations
 
 import itertools
 import json
+import math
 import pickle
 import time
 
@@ -161,11 +167,11 @@ def test_auto_does_not_depend_on_distance(q):
     # A distance sweep at fixed q must use one edge model from end to end.
     small, large = _dem(q, L=3), _dem(q, L=21)
     assert len(large.mechanisms) > 100 * len(small.mechanisms)
-    expected = "lines" if q <= 7 else "generators"
+    expected = {"union_find": "generators", "pymatching": "lines" if q <= 7 else "generators"}
     for name in ("union_find", "pymatching"):
         decoder = _decoder(name)
-        assert decoder.resolved_params(small)["edges"] == expected
-        assert decoder.resolved_params(large)["edges"] == expected
+        assert decoder.resolved_params(small)["edges"] == expected[name]
+        assert decoder.resolved_params(large)["edges"] == expected[name]
     assert largest_mechanism_lines(small) == largest_mechanism_lines(large) == q + 1
 
 
@@ -173,15 +179,17 @@ def test_auto_does_not_depend_on_distance(q):
 @pytest.mark.parametrize("name", ["union_find", "pymatching"])
 @pytest.mark.parametrize("q", [2, 3, 5])
 def test_auto_is_lines_below_the_cap(name, q):
+    # For "union_find", "auto" is "generators" at every q, so there it is compared with that.
     dem = _dem(q)
     auto = _decoder(name).compile_decoder_for_dem(dem)
     lines = _decoder(name, edges="lines").compile_decoder_for_dem(dem)
-    assert auto.edges == lines.edges == "lines"
-    assert _arrays(auto) == _arrays(lines)
-    det, _ = dem.compile_sampler(seed=11).sample(300)
-    assert np.array_equal(auto.decode_shots(det), lines.decode_shots(det))
     generators = _decoder(name, edges="generators").compile_decoder_for_dem(dem)
-    assert generators.edges == "generators"
+    same = generators if name == "union_find" else lines
+    assert auto.edges == same.edges == ("generators" if name == "union_find" else "lines")
+    assert lines.edges == "lines" and generators.edges == "generators"
+    assert _arrays(auto) == _arrays(same)
+    det, _ = dem.compile_sampler(seed=11).sample(300)
+    assert np.array_equal(auto.decode_shots(det), same.decode_shots(det))
     assert _arrays(generators) != _arrays(lines)
     restored = pickle.loads(pickle.dumps(generators))
     assert restored.edges == "generators"
@@ -370,18 +378,24 @@ def test_compiled_size_does_not_depend_on_q(large_dems):
 def test_collect_records_the_resolved_choice(tmp_path, monkeypatch):
     circuit = _circuit(3)
     path = tmp_path / "results.jsonl"
-    task = Task(circuit, "union_find", json_metadata={"q": 3})
-    stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=path)
-    assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 14, "edges": "lines"}
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    assert rows and all(r["decoder_settings"] == {"max_cluster_cells": 2 ** 14, "edges": "lines"} for r in rows)
-    assert read_stats_file(path)[task.strong_id()].decoder_settings == {"max_cluster_cells": 2 ** 14, "edges": "lines"}
-    # Above the cap a task records "generators", under another id.
-    monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 1)
-    switched = Task(circuit, "union_find", json_metadata={"q": 3})
-    assert switched.strong_id() != task.strong_id()
+    task = Task(circuit, "pymatching", json_metadata={"q": 3})
+    if MatchingDecoder is not None:
+        lines = {"hyperedges": "decompose", "matching_passes": 4, "edges": "lines"}
+        stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=path)
+        assert stats[0].decoder_settings == lines
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        assert rows and all(r["decoder_settings"] == lines for r in rows)
+        assert read_stats_file(path)[task.strong_id()].decoder_settings == lines
+        # Above the cap a task records "generators", under the same id: no setting is in it.
+        monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 1)
+        switched = Task(circuit, "pymatching", json_metadata={"q": 3})
+        assert switched.strong_id() == task.strong_id()
+        with pytest.raises(ValueError, match="was decoded with settings"):
+            collect(tasks=[switched], num_workers=0, max_shots=128, save_resume_filepath=path)
+    # "union_find" records "generators" at every q.
     other = tmp_path / "other.jsonl"
-    stats = collect(tasks=[switched], num_workers=0, max_shots=64, save_resume_filepath=other)
+    uf = Task(circuit, "union_find", json_metadata={"q": 3})
+    stats = collect(tasks=[uf], num_workers=0, max_shots=64, save_resume_filepath=other)
     assert stats[0].decoder_settings == {"max_cluster_cells": 2 ** 14, "edges": "generators"}
     assert all(json.loads(line)["decoder_settings"] == {"max_cluster_cells": 2 ** 14, "edges": "generators"}
                for line in other.read_text().splitlines())
@@ -409,7 +423,8 @@ def test_rows_without_settings_still_read_and_resume(tmp_path):
 
 # ------------------------------------------------------------------ task ids
 def _id_before_the_setting(task, version):
-    """The strong_id as task.py computed it before the `edges` setting existed."""
+    """The strong_id as task.py computed it before the `edges` setting existed, which is how it
+    computes it again now that no decoder setting is part of it."""
     import hashlib
     payload = {"schema": "shepherd-task-v2", "dem": str(task.dem()), "decoder": task.decoder,
                "decoder_version": version, "postselection": list(task.postselection),
@@ -427,19 +442,19 @@ def test_lines_keeps_the_task_id(name, q):
 
 
 @pytest.mark.parametrize("name", ["union_find", "pymatching"])
-def test_generators_gets_a_different_task_id(name, monkeypatch):
+def test_generators_gets_the_same_task_id(name, monkeypatch):
+    # No decoder setting is part of the id. The rows record the edge model instead, and the
+    # versions moved, so results decoded on lines by the earlier versions keep their own ids.
     if name == "pymatching" and MatchingDecoder is None:
         pytest.skip("PyMatching is not installed")
     version = Decoder.lookup(name).version
-    # q = 17 with rank 2 is above the cap: the id holds the resolved edge model.
     task = Task(_circuit(17), name, json_metadata={"q": 17})
     assert Decoder.create(name).resolved_params(task.dem())["edges"] == "generators"
-    assert task.strong_id() != _id_before_the_setting(task, version)
-    # The same model under both edge models: two ids, and only "lines" has the old one.
+    assert task.strong_id() == _id_before_the_setting(task, version)
+    assert task.strong_id() != _id_before_the_setting(task, version - 1)
     monkeypatch.setattr(edges_module, "AUTO_MAX_LINES_PER_MECHANISM", 10 ** 6)
-    on_lines = Task(_circuit(17), name, json_metadata={"q": 17})
-    assert on_lines.strong_id() == _id_before_the_setting(on_lines, version)
-    assert on_lines.strong_id() != task.strong_id()
+    on_cap = Task(_circuit(17), name, json_metadata={"q": 17})
+    assert on_cap.strong_id() == task.strong_id()
     # A decoder without the setting is not affected by any of this.
     plain = Task(_circuit(17), "none", json_metadata={"q": 17})
     assert plain.strong_id() == _id_before_the_setting(plain, Decoder.lookup("none").version)
@@ -472,11 +487,11 @@ def test_a_setting_without_effect_on_predictions_may_differ(tmp_path):
     assert QuditUnionFindDecoder.settings_without_effect_on_predictions == ("max_cluster_cells",)
     assert settings_without_effect("union_find") == ("max_cluster_cells",)
     assert settings_without_effect("none") == () and settings_without_effect("no such decoder") == ()
-    old = {"max_cluster_cells": 2 ** 28, "edges": "lines"}
-    new = {"max_cluster_cells": 2 ** 14, "edges": "lines"}
+    old = {"max_cluster_cells": 2 ** 28, "edges": "generators"}
+    new = {"max_cluster_cells": 2 ** 14, "edges": "generators"}
     assert not same_settings(old, new) and same_settings(old, new, ("max_cluster_cells",))
-    assert same_settings({"edges": "lines"}, new, ("max_cluster_cells",))
-    assert not same_settings({**old, "edges": "generators"}, new, ("max_cluster_cells",))
+    assert same_settings({"edges": "generators"}, new, ("max_cluster_cells",))
+    assert not same_settings({**old, "edges": "lines"}, new, ("max_cluster_cells",))
 
     circuit = _circuit(3)
     task = Task(circuit, "union_find", json_metadata={"q": 3})
@@ -503,7 +518,7 @@ def test_a_setting_without_effect_on_predictions_may_differ(tmp_path):
         collect(tasks=[mine], num_workers=0, max_shots=256, save_resume_filepath=other,
                 custom_decoders={"mine": QuditUnionFindDecoder(max_cluster_cells=50, edges="generators")})
     with path.open("a") as f:
-        f.write(json.dumps({**old_row, "decoder_settings": {**old, "edges": "generators"}},
+        f.write(json.dumps({**old_row, "decoder_settings": {**old, "edges": "lines"}},
                            sort_keys=True) + "\n")
     with pytest.raises(ValueError, match="different decoder settings"):
         read_stats_file(path)
@@ -606,21 +621,195 @@ def _table_dem(q):
 
 @pytest.mark.parametrize("q", (3,) + LARGE)
 @pytest.mark.parametrize("edges", ["auto", "lines", "generators"])
-def test_union_find_refuses_a_model_with_a_table_mechanism(q, edges):
+def test_union_find_compiles_a_model_with_a_table_and_a_subgroup_mechanism(q, edges):
     """
-    A table mechanism is not a subgroup, so neither edge form may read it as one. At large q
-    "auto" resolves to "generators", and the refusal must come from there too.
+    The table becomes one first-order line at every q. The rank-2 subgroup mechanism next to it
+    makes "auto" pick "generators" at large q, and "lines" is refused there for that mechanism
+    alone, as it is without tables.
     """
     dem = _table_dem(q)
-    assert any(m.table is not None for m in dem.mechanisms)
+    decoder = QuditUnionFindDecoder(edges=edges)
     start = time.perf_counter()
-    with pytest.raises(ValueError, match="does not support table mechanisms"):
-        QuditUnionFindDecoder(edges=edges).compile_decoder_for_dem(dem)
+    if edges == "lines" and q + 1 > 10 ** 6:
+        with pytest.raises(ValueError, match="lines for one mechanism"):
+            decoder.compile_decoder_for_dem(dem)
+        return
+    compiled = decoder.compile_decoder_for_dem(dem)
     assert time.perf_counter() - start < 2.0
+    assert compiled.approximate_tables is True
+    assert decoder.resolved_params(dem)["approximate_tables"] is True
+    assert compiled.edges == ("lines" if edges == "lines" else "generators")
+    # The table's X moves detector 0 only, so the edge on detector 0 has at least its pi,
+    # 0.2 * q / (q - 1): "lines" merges it with the subgroup's line there, and "generators"
+    # keeps the likelier of the two.
+    edge = compiled.edge_dets.index((0,))
+    assert compiled.edge_prob[edge] >= 0.2 * q / (q - 1) * (1 - 1e-12)
+    if compiled.edges == "generators":
+        assert math.isclose(compiled.edge_prob[edge], 0.2 * q / (q - 1), rel_tol=1e-12)
+    det, obs = dem.compile_sampler(seed=3).sample(64)
+    assert np.asarray(compiled.decode_shots(det)).shape == obs.shape
+
+
+def _table_circuit(q, L=3, p=0.003):
+    """
+    The surface code circuit of `_circuit`, with every noise gate replaced by a `pauli_probs`
+    table of the same total: X, X**2, Z and XZ for an N1 gate (X and X**2 span one line), and six
+    two-qudit Paulis for an N2 gate. Its DEM has table mechanisms only.
+    """
+    from sdim import Circuit
+    noisy = _circuit(q, L, p)
+    ops = []
+    for op in noisy.operations:
+        if op.name not in ("N1", "N2"):
+            ops.append(op)
+            continue
+        prob = op.params["prob"]
+        piece = Circuit(noisy.num_qudits, q)
+        if op.name == "N1":
+            piece.add_gate("N1", op.qudit_index, pauli_probs={"X": prob / 4, "X2": prob / 4, "Z": prob / 4,
+                                                              "XZ": prob / 4})
+        else:
+            keys = ("X,I", "I,X", "X,X", "Z,I", "I,Z", "Z2,Z")
+            piece.add_gate("N2", op.qudit_index, op.target_index, pauli_probs={k: prob / 6 for k in keys})
+        ops.extend(piece.operations)
+    return Circuit(noisy.num_qudits, q, ops)
+
+
+_table_dems: dict = {}
+
+
+def _table_surface_dem(q):
+    if q not in _table_dems:
+        _table_dems[q] = DetectorErrorModel.from_circuit(_table_circuit(q))
+    return _table_dems[q]
+
+
+def test_the_table_circuit_has_table_mechanisms_only():
+    dem = _table_surface_dem(3)
+    assert dem.mechanisms and all(m.table is not None for m in dem.mechanisms)
+    assert edges_module.has_tables(dem) and not edges_module.has_tables(_dem(3))
+    # Table mechanisms make the same lines under both settings, so they do not count for "auto".
+    assert largest_mechanism_lines(dem) == 0
+    assert resolve_edges("auto", dem) == "lines"
+
+
+@pytest.mark.parametrize("q", (3, 1000003))
+@pytest.mark.parametrize("edges", ["auto", "lines", "generators"])
+def test_union_find_decodes_a_table_model_and_records_it(q, edges):
+    """
+    Every edge setting reads the tables as first-order lines, at q = 3 and q = 1000003. With
+    table mechanisms only, "lines" is built at large q too. A table makes the same lines under
+    both settings, so the edges join the same detectors. Their weights differ where lines of
+    different mechanisms coincide: "lines" merges them, and "generators" keeps the likeliest.
+    """
+    dem = _table_surface_dem(q)
+    decoder = QuditUnionFindDecoder(edges=edges)
+    settings = decoder.resolved_params(dem)
+    assert settings["approximate_tables"] is True
+    start = time.perf_counter()
+    compiled = decoder.compile_decoder_for_dem(dem)
+    assert time.perf_counter() - start < 5.0
+    assert compiled.approximate_tables is True and compiled.edges == settings["edges"]
+    lines = edge_model(dem, compiled.edges)
+    assert lines.approximate
+    assert compiled.num_edges + compiled.num_ambiguous + compiled.num_invisible == len(lines.mechanisms)
+    # At most one line per row of each table.
+    assert len(lines.mechanisms) <= sum(m.table.num_alternatives for m in dem.mechanisms)
+    det, obs = dem.compile_sampler(seed=11).sample(512)
+    pred = np.asarray(compiled.decode_shots(det))
+    assert pred.shape == obs.shape
+    assert np.array_equal(pred, np.asarray(decoder.compile_decoder_for_dem(dem).decode_shots(det)))
+    failures = int(((pred - obs) % q != 0).any(axis=1).sum())
+    undecoded = int((obs % q != 0).any(axis=1).sum())
+    assert failures <= max(5, undecoded // 4), (failures, undecoded)
+    if edges != "auto":
+        other = QuditUnionFindDecoder(edges="generators" if edges == "lines" else "lines")
+        assert sorted(other.compile_decoder_for_dem(dem).edge_dets) == sorted(compiled.edge_dets)
+
+
+@pytest.mark.parametrize("q", LARGE)
+def test_union_find_compiles_a_table_model_at_large_q(q):
+    dem = _table_surface_dem(q)
+    start = time.perf_counter()
+    compiled = QuditUnionFindDecoder().compile_decoder_for_dem(dem)
+    assert time.perf_counter() - start < 5.0
+    assert compiled.approximate_tables is True
+    # The edges are the same at every large q: at most one line per row, none of them costs q.
+    assert compiled.num_edges == QuditUnionFindDecoder().compile_decoder_for_dem(_table_surface_dem(65537)).num_edges
 
 
 @needs_pymatching
 @pytest.mark.parametrize("q", (3, 1000003))
-def test_matching_refuses_a_model_with_a_table_mechanism(q):
-    with pytest.raises(ValueError, match="does not support table mechanisms"):
-        MatchingDecoder().compile_decoder_for_dem(_table_dem(q))
+def test_matching_decodes_a_table_model_and_records_it(q):
+    dem = _table_surface_dem(q)
+    decoder = MatchingDecoder()
+    assert decoder.resolved_params(dem)["approximate_tables"] is True
+    compiled = decoder.compile_decoder_for_dem(dem)
+    assert compiled.approximate_tables is True
+    det, obs = dem.compile_sampler(seed=11).sample(512)
+    pred = np.asarray(compiled.decode_shots(det))
+    assert pred.shape == obs.shape
+    failures = int(((pred - obs) % q != 0).any(axis=1).sum())
+    assert failures <= max(5, int((obs % q != 0).any(axis=1).sum()) // 2)
+
+
+@needs_pymatching
+def test_keppens_decodes_a_table_model_and_records_it():
+    from shepherd.decoders.pymatching_keppens import KeppensMatchingDecoder
+    dem = _table_surface_dem(3)
+    decoder = KeppensMatchingDecoder()
+    assert decoder.resolved_params(dem) == {"hyperedges": "decompose", "approximate_tables": True}
+    assert decoder.resolved_params(_dem(3)) == {"hyperedges": "decompose"}
+    compiled = decoder.compile_decoder_for_dem(dem)
+    assert compiled.approximate_tables is True
+    assert decoder.compile_decoder_for_dem(_dem(3)).approximate_tables is False
+    det, obs = dem.compile_sampler(seed=11).sample(256)
+    assert np.asarray(compiled.decode_shots(det)).shape == obs.shape
+
+
+def test_collect_records_the_approximation(tmp_path):
+    path = tmp_path / "results.jsonl"
+    task = Task(_table_circuit(3), "union_find", json_metadata={"q": 3, "tables": True})
+    stats = collect(tasks=[task], num_workers=0, max_shots=64, save_resume_filepath=path)
+    expected = {"max_cluster_cells": 2 ** 14, "edges": "generators", "approximate_tables": True}
+    assert stats[0].decoder_settings == expected
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert rows and all(r["decoder_settings"] == expected for r in rows)
+    assert read_stats_file(path)[task.strong_id()].decoder_settings == expected
+    # The run resumes from its own rows, under the id a new task of the same circuit gets.
+    again = Task(_table_circuit(3), "union_find", json_metadata={"q": 3, "tables": True})
+    assert again.strong_id() == task.strong_id() and {r["strong_id"] for r in rows} == {task.strong_id()}
+    first = stats[0].shots
+    stats = collect(tasks=[again], num_workers=0, max_shots=128, save_resume_filepath=path)
+    assert first < 128 <= stats[0].shots and stats[0].decoder_settings == expected
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert all(r["decoder_settings"] == expected and r["strong_id"] == task.strong_id() for r in rows)
+    assert sum(r["shots"] for r in rows) == stats[0].shots
+
+
+# Predictions of each decoder on 500 shots (seed 7) of the q = 3, L = 3, p = 0.01 surface code
+# model, which has no table mechanism, as decoded before table mechanisms were read: the first 16
+# hex digits of the SHA-256 of the int64 predictions. "auto" of union_find is "generators".
+_NO_TABLE_PREDICTIONS = {
+    ("union_find", "auto"): "cc709a55f6af814f",
+    ("union_find", "lines"): "c7670decf4b4ab1a",
+    ("union_find", "generators"): "cc709a55f6af814f",
+    ("pymatching", "auto"): "648239ab939823ef",
+    ("pymatching", "generators"): "5e0e1e7e0564eecb",
+    ("pymatching_keppens", None): "6197874a5a1f54d2",
+}
+
+
+@pytest.mark.parametrize("name, edges", sorted(_NO_TABLE_PREDICTIONS, key=str))
+def test_a_model_without_tables_decodes_as_before(name, edges):
+    import hashlib
+    if name.startswith("pymatching") and MatchingDecoder is None:
+        pytest.skip("PyMatching is not installed")
+    dem = _dem(3, p=0.01)
+    decoder = Decoder.create(name) if edges is None else Decoder.create(name, edges=edges)
+    assert "approximate_tables" not in decoder.resolved_params(dem)
+    compiled = decoder.compile_decoder_for_dem(dem)
+    assert compiled.approximate_tables is False
+    det, _ = dem.sample(500, seed=7)
+    pred = np.ascontiguousarray(np.asarray(compiled.decode_shots(det), dtype=np.int64))
+    assert hashlib.sha256(pred.tobytes()).hexdigest()[:16] == _NO_TABLE_PREDICTIONS[name, edges]
