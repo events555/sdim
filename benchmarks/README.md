@@ -436,3 +436,25 @@ of reading the dense syndrome fades). On 64 copies of the magic state protocol, 
 survive and the elimination runs, it costs 0.75 us + 0.264 us per row at d = 3 and 0.83 us +
 0.323 us per row at d = 2147483629 (exponent 0.85 to 0.86 from 8 rows on); a single fired row
 already leaves 31% of the shots lossy, and 16 leave all of them lossy.
+
+With `--ler`, the same decoders with and without the exact correction, on 100,000 exact samples
+of the surface memory with its T layer at p = 0.005 (logical error rates):
+
+    python benchmarks/bench_magic_dem.py --ler --code surface --distances 3 5 --p 0.005 --shots 100000
+    python benchmarks/bench_magic_dem.py --ler --code surface --distances 3 5 --p 0.005 --shots 100000 \
+        --decoder pymatching
+
+| L | d | union-find | union-find, exact | matching | matching, exact |
+|---|---|---|---|---|---|
+| 3 | 3 | 0.00937 | 0.00937 | 0.01506 | 0.01506 |
+| 3 | 5 | 0.00813 | 0.00813 | 0.02033 | 0.02033 |
+| 3 | 7 | 0.00711 | 0.00711 | 0.02148 | 0.02148 |
+| 5 | 3 | 0.00394 | 0.00394 | 0.02260 | 0.02260 |
+| 5 | 5 | 0.00282 | 0.00282 | 0.03548 | 0.03548 |
+| 5 | 7 | 0.00294 | 0.00294 | 0.04136 | 0.04136 |
+
+The exact correction never changed a prediction here: no shot was lossy or outside, and the
+predictions are those of first order on every shot. Every rotating row of this circuit has
+A_i = 0 (its T gadget acts as the identity), so no line reads as it, and the hypotheses are the
+Clifford faults the decoder named (section 14 of `sdim/tableau/MAGIC.md`). The correction gains
+only on circuits whose rotating rows have A_i != 0.
