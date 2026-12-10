@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from sdim.dem import DetectorErrorModel
+from sdim.dem import DetectorErrorModel, GeneratorLineModel
 
 from shepherd import decoder_cache
 from shepherd.stats import AnonTaskStats
@@ -44,6 +44,8 @@ class WorkerTask:
     # What the decoder is compiled from (`shepherd.task.decoder_model`), built by the collecting
     # process so that no worker builds it again. None: the worker builds it from `dem`.
     decoder_model: Any = None
+    # `Task.correction`: "exact" corrects each prediction after decoding (`sdim.magic.ExactCorrector`).
+    correction: str = "first_order"
 
 
 @dataclass
@@ -52,6 +54,8 @@ class _Compiled:
     decoder: Any   # CompiledDecoder
     postselection: np.ndarray
     dimension: int
+    # The sdim.magic.ExactCorrector of a task with correction="exact", else None.
+    corrector: Any = None
 
 
 _tasks: dict[str, WorkerTask] = {}
@@ -114,6 +118,7 @@ def _get_compiled(strong_id: str) -> _Compiled:
         raise ValueError(f"decoder {task.decoder!r} reads the fired mechanisms of each shot "
                          f"(needs_fired), which a circuit with T gates does not give: its task is "
                          f"sampled by sdim.magic, which reports none")
+    corrector = _exact_corrector(task, compiled_decoder, model) if task.correction == "exact" else None
     compiled = _Compiled(
         # seed=None: fresh entropy, so every worker draws its own stream. With a narrow dtype,
         # decode_batch and run_batch widen to int64 where unsigned arithmetic would wrap around:
@@ -122,6 +127,7 @@ def _get_compiled(strong_id: str) -> _Compiled:
         decoder=compiled_decoder,
         postselection=np.asarray(task.postselection, dtype=np.int64),
         dimension=task.dimension,
+        corrector=corrector,
     )
     _compiled[strong_id] = compiled
     while len(_compiled) > MAX_COMPILED_TASKS:
@@ -129,25 +135,77 @@ def _get_compiled(strong_id: str) -> _Compiled:
     return compiled
 
 
+def _exact_corrector(task: WorkerTask, compiled_decoder: Any, model: Any) -> Any:
+    """
+    The `sdim.magic.ExactCorrector` of a task with correction="exact", once its decoder is checked.
+
+    The decoder must have been compiled on the first-order lines of the task's model (`model`),
+    and name the lines behind each correction (`decode_shots_with_lines`), so that the corrector
+    reads them as lines of that same model, which it takes rather than building it again.
+    """
+    if not is_magic_model(task.dem):
+        raise ValueError("correction='exact' is for a task with T gates, whose model is a "
+                         "MagicDetectorErrorModel")
+    if not isinstance(model, GeneratorLineModel):
+        raise ValueError(f"decoder {task.decoder!r} reads no mechanisms (reads_mechanisms = False), so it "
+                         f"names no lines of the first-order model, which correction='exact' reads")
+    if not callable(getattr(compiled_decoder, "decode_shots_with_lines", None)):
+        raise ValueError(f"decoder {task.decoder!r} does not name the lines of its correction "
+                         f"(decode_shots_with_lines), which correction='exact' reads")
+    from sdim.magic import compile_corrector
+    return compile_corrector(task.dem, lines=model)
+
+
 def warm_decoder_cache(strong_id: str) -> None:
     """Compiles a task's decoder into the decoder cache, so other workers load it from there."""
     _get_compiled(strong_id)
 
 
-def decode_batch(decoder: Any, detections: np.ndarray, num_observables: int) -> np.ndarray:
+def decode_batch(decoder: Any, detections: np.ndarray, num_observables: int,
+                 corrector: Any = None) -> np.ndarray:
     """
     Runs the decoder, decoding each distinct syndrome once when the decoder allows it.
 
     `detections` may have any integer dtype (the sampler's, uint8 for d <= 256). The decoder gets
     them as int64, as `CompiledDecoder.decode_shots` promises, unless it sets
     `takes_narrow_detections`. With deduplication the distinct syndromes are found in the given
-    dtype, which is faster for a narrow one, and only those are converted.
+    dtype, which is faster for a narrow one, and only those are converted. With a `corrector`
+    (the `sdim.magic.ExactCorrector` of a task with correction="exact"), each row's prediction is
+    `decode_exact`'s; it depends on the syndrome alone, so deduplication gives the same.
     """
-    return _decode_batch_counted(decoder, detections, num_observables)[0]
+    return _decode_batch_counted(decoder, detections, num_observables, corrector)[0]
 
 
-def _decode_batch_counted(decoder: Any, detections: np.ndarray,
-                          num_observables: int) -> tuple[np.ndarray, int]:
+def decode_exact(decoder: Any, corrector: Any, detections: np.ndarray) -> np.ndarray:
+    """
+    The predictions of a decoder, corrected after decoding (a task with correction="exact").
+
+    The decoder decodes the rows with the lines of its model behind each correction
+    (`decode_shots_with_lines`), the corrector reads those lines as a hypothesis
+    (`ExactCorrector.read_lines`), and the prediction of each row is the readout of largest
+    probability given its hypothesis and its syndrome under the exact law
+    (`ExactCorrector.correct`). The decoder's own prediction is the reference that `correct`
+    returns for a row the hypothesis does not explain, and that it prefers among equally
+    likely readouts (see `sdim.magic.ExactCorrector`).
+
+    Args:
+        decoder: A compiled decoder with `decode_shots_with_lines`, compiled on the corrector's
+            first-order model (`corrector.lines`, or an equal model).
+        corrector: The `sdim.magic.ExactCorrector` of the task's model.
+        detections: (shots, num_detectors) integer array, as the decoder takes it.
+
+    Returns:
+        (shots, num_observables) int64 array of predictions in [0, d).
+    """
+    first_order, shot_ptr, line, power = decoder.decode_shots_with_lines(detections)
+    first_order = np.asarray(first_order)
+    _check_shape(first_order, detections.shape[0], corrector.num_observables)
+    hypothesis = corrector.read_lines(shot_ptr, line, power)
+    return corrector.correct(detections, hypothesis, first_order).predictions
+
+
+def _decode_batch_counted(decoder: Any, detections: np.ndarray, num_observables: int,
+                          corrector: Any = None) -> tuple[np.ndarray, int]:
     """
     `decode_batch`, and the number of shots the decoder solved on its sparse path. A decoder
     reports them by setting `last_sparse_rows` in `decode_shots`: one boolean per row it was
@@ -169,16 +227,21 @@ def _decode_batch_counted(decoder: Any, detections: np.ndarray,
         if getattr(decoder, "takes_narrow_detections", False):
             return rows
         return rows.astype(np.int64, copy=False)
+
+    def decode(rows: np.ndarray) -> np.ndarray:
+        if corrector is not None:
+            return decode_exact(decoder, corrector, rows)
+        return np.asarray(decoder.decode_shots(rows))
     
     if getattr(decoder, "deduplicate_syndromes", True) and detections.shape[1] > 0:
         unique, inverse = np.unique(detections, axis=0, return_inverse=True)
-        predictions = np.asarray(decoder.decode_shots(for_decoder(unique)))
+        predictions = decode(for_decoder(unique))
         _check_shape(predictions, unique.shape[0], num_observables)
         mask = sparse_rows(unique.shape[0])
         inverse = inverse.reshape(-1)
         return predictions[inverse], 0 if mask is None else int(mask[inverse].sum())
 
-    predictions = np.asarray(decoder.decode_shots(for_decoder(detections)))
+    predictions = decode(for_decoder(detections))
     _check_shape(predictions, shots, num_observables)
     mask = sparse_rows(shots)
     return predictions, 0 if mask is None else int(mask.sum())
@@ -361,8 +424,9 @@ def run_batch(strong_id: str, shots: int) -> tuple[str, AnonTaskStats]:
         predictions = decode_fired(compiled.decoder, detections, fired, compiled.sampler,
                                    observables.shape[1])
         sparse_path_shots = 0
-    # The exact sampler of a circuit with T gates has no sparse form, so its batches are dense.
-    elif (callable(getattr(compiled.decoder, "decode_shots_sparse", None))
+    # The exact sampler of a circuit with T gates has no sparse form, so its batches are dense,
+    # as are those corrected after decoding.
+    elif (compiled.corrector is None and callable(getattr(compiled.decoder, "decode_shots_sparse", None))
             and callable(getattr(compiled.sampler, "sample_sparse", None))):
         # The decoder reads the non-zero detectors of each shot, so the batch never becomes a dense
         # (shots, num_detectors) array. The shots are those of the dense path for the same stream.
@@ -374,7 +438,7 @@ def run_batch(strong_id: str, shots: int) -> tuple[str, AnonTaskStats]:
         detections, observables, discards = compiled.sampler.sample(
             shots, postselect=compiled.postselection)
         predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
-                                                               observables.shape[1])
+                                                               observables.shape[1], compiled.corrector)
     wrong = _wrong(predictions, observables, compiled.dimension)
     seconds = time.perf_counter() - start
     return strong_id, AnonTaskStats(shots=shots, errors=int(wrong.sum()),
