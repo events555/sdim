@@ -922,7 +922,7 @@ def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, 
                 coef = -1     # the next coefficient of the row of a table mechanism, -1 for a subgroup mechanism
                 if n_gen < 0:
                     tb = -n_gen - 1
-                    row = np.int64(0)
+                    alt = np.int64(0)
                     n_rows = tab_info[tb, 1]
                     if n_rows > 1:
                         while True:
@@ -930,12 +930,12 @@ def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, 
                             prod = (r >> np.uint64(32)) * np.uint64(n_rows)
                             if (prod & low32) >= np.uint64(tab_info[tb, 4]):
                                 break
-                        row = np.int64(prod >> np.uint64(32))
+                        alt = np.int64(prod >> np.uint64(32))
                         r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                        if r >= tab_keep[tab_info[tb, 0] + row]:
-                            row = tab_alias[tab_info[tb, 0] + row]
+                        if r >= tab_keep[tab_info[tb, 0] + alt]:
+                            alt = tab_alias[tab_info[tb, 0] + alt]
                     n_gen = tab_info[tb, 3]
-                    coef = tab_info[tb, 2] + row * n_gen
+                    coef = tab_info[tb, 2] + alt * n_gen
                 for _ in range(n_gen):
                     n_ent = np.int64(pack[kk])
                     kk += 1
