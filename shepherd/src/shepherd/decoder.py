@@ -152,6 +152,16 @@ class Decoder(ABC):
             raise TypeError(f"{type(self).__name__} settings must be JSON-serializable: {e}") from None
         return hashlib.sha256(blob.encode()).hexdigest()
 
+    def resolved_params(self, dem: DetectorErrorModel) -> dict:
+        """
+        The settings as they apply to this model, for the results file: `collect` writes them
+        into every row of a task as `decoder_settings`. The default is the settings themselves.
+        Override when a setting is resolved per model (edges="auto" becoming "lines" or
+        "generators", say), and keep it cheap: it runs once per task in the collecting process,
+        before any decoder is compiled.
+        """
+        return dict(getattr(self, "params", {}))
+
     @abstractmethod
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledDecoder:
         """
