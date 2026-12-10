@@ -579,7 +579,7 @@ def test_pauli_table_check_allows_a_sum_of_exactly_one_and_repeated_rows():
 # File format
 
 
-def plan_example():
+def format_example():
     table = PauliTable(2, [[1, 0], [2, 0], [0, 1], [2, 1]], [0.001, 0.001, 0.01, 0.0005])
     return DetectorErrorModel(3, 5, 1, [
         ErrorMechanism(table.probability, [{0: 1, 5: 2}, {1: 1}], "N1@3:q0", table),
@@ -588,7 +588,7 @@ def plan_example():
 
 
 def test_str_format():
-    assert str(plan_example()) == (
+    assert str(format_example()) == (
         "DIMENSION 3\nDETECTORS 5\nOBSERVABLES 1\n"
         "TABLE T0 2 0.001:1,0 0.001:2,0 0.01:0,1 0.0005:2,1\n"
         "ERROR[T0] D0=1 L0=2 | D1=1 # N1@3:q0\n"
@@ -630,7 +630,7 @@ def round_trip(dem, tmp_path, **kwargs):
 
 
 def test_round_trip_of_a_hand_built_model(tmp_path):
-    read = round_trip(plan_example(), tmp_path)
+    read = round_trip(format_example(), tmp_path)
     assert read.mechanisms[0].table is read.mechanisms[1].table
     assert read.mechanisms[1].generators == [{4: 1}, {}]
     text = (tmp_path / "first.dem").read_text()
@@ -796,7 +796,7 @@ def table_models():
     c.add_gate("DETECTOR", expr="rec[-1]")
     dist = np.zeros(81)
     dist[0], dist[80] = 0.5, 0.5
-    return [plan_example(), DetectorErrorModel.from_circuit(c), DetectorErrorModel.from_circuit(prob_dist_circuit(3, dist))]
+    return [format_example(), DetectorErrorModel.from_circuit(c), DetectorErrorModel.from_circuit(prob_dist_circuit(3, dist))]
 
 
 @pytest.mark.parametrize("index", range(3))
