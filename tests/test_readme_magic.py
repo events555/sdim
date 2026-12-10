@@ -40,7 +40,7 @@ def test_section_examples_run_and_print_what_they_say():
         exec(compile(block, f"<README non-Clifford block {i}>", "exec"), namespace)
     assert len(printed) == len(expected)
     for out, comment in zip(printed, expected):
-        assert comment.startswith(out), (out, comment)
+        assert comment == out or comment.startswith(out + ":"), (out, comment)
     result = namespace["result"]
     assert result.predictions.shape == namespace["obs"].shape
 
