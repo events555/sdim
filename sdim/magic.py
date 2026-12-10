@@ -129,11 +129,11 @@ every axis. Its `law`, `sample` and `compile_sampler` give what the `MagicModel`
 text form (`str`, `from_text`, `write_to_file`, `read_from_file`) reads back to an equal object.
 
 `to_generator_lines(approximate=True)` of either object is the first-order decoder model: for each
-mechanism, one line per basis vector of the span of its rows f and the rows img of the axes it can
-rotate (section 6.6 of the note), each line with the mechanism's probability. The result is the
+mechanism, one line per basis vector of the smallest span of the outcomes of its faults (section
+6.6 of the note), each line with the mechanism's probability. The result is the
 `GeneratorLineModel` of `sdim.dem`, so the decoders of shepherd take it as they take a detector
-error model. It holds the support of every fault and not its law, so it is for decoding only.
-Sampling always uses the exact form.
+error model. Its lines contain the support of every fault and do not keep its law, so it is for
+decoding only. Sampling always uses the exact form.
 
 ```python
 from sdim.magic import MagicDetectorErrorModel, to_dem
@@ -162,9 +162,9 @@ on a qudit of the gate.
 - Export: `to_dem` shares the arrays of the model and writes one name per mechanism. The text
   form and `from_text` are linear in the entries of the model, and `from_text` sorts the entries
   of each row.
-- Decoder model: per mechanism with r rows and |G| rotated live axes, the basis rule of
-  `DetectorErrorModel.to_generator_lines` on r + |G| generators. Linear in the mechanisms when
-  their sizes are bounded.
+- Decoder model: per mechanism with r rows whose rotated live axes touch K gauge columns, the
+  basis rule of `DetectorErrorModel.to_generator_lines` on at most r + r (r + 1) / 2 + r K
+  generators. Linear in the mechanisms when their sizes are bounded.
 - Sampler: compiling is linear in the rows and entries of the fault table and the entries of
   img and kappa. A shot costs the walk of `sdim.dem` and the entries of its fired generators,
   plus, for each rotated axis, the entries of its rows kappa and img.
@@ -1692,44 +1692,48 @@ class _FaultTable:
         The decoders of shepherd take the result as they take any detector error model. It is
         not for sampling: sampling always uses the exact form (`sample`, `compile_sampler`).
 
-        The subspace of a mechanism. Write f_i, tau_i for its rows and G for the live axes it
-        can rotate: the axes with a non-empty row img on which some tau_i is not zero. A fault
-        with coefficients c on the rows has the totals F = sum_i c_i f_i and T = sum_i c_i tau_i,
-        and its outcomes lie on offset + coins of equations (6.1) and (6.2) of `MAGIC.md`. The
-        offset is F plus multiples of img_g for g in G, and the coin space is spanned by sums of
-        multiples of img_g, g in G. So the support of every fault of the mechanism, for every c,
-        lies in
+        The subspace of a mechanism. Write (f_i, tau_i) for its rows, tau_i on the live axes
+        (the axes with a non-empty row img), and sum over the live axes g. By equations (6.1)
+        and (6.2) of `MAGIC.md` a fault with coefficients c has outcomes uniform on offset(c) +
+        coins(c), with
 
-            S = span{f_i} + span{img_g : g in G}.
+            offset(c) = sum_i c_i A_i + sum_(i <= i') c_i c_i' B_ii'   (B up to a scale),
+            coin row k = sum_i c_i w_ik,
+            A_i   = f_i + lam sum_g sigma_g tau_ig b_g img_g,
+            B_ii' = sum_g sigma_g tau_ig tau_i'g img_g,
+            w_ik  = sum_g sigma_g tau_ig kappa_gk img_g.
 
-        The method gives S, with the mechanism's probability, to the basis rule of
-        `DetectorErrorModel.to_generator_lines`: one line per basis vector, each with probability
-        pi, chosen greedily by weight from the generators f_i and img_g, and nothing depends on
-        d. An axis with an empty row img changes no outcome and is left out.
+        The span S of the A_i, B_ii' and w_ik is the smallest subspace that holds every outcome
+        of every fault of the mechanism (section 6.6 of the note). The method gives these
+        vectors, with the mechanism's probability, to the basis rule of
+        `DetectorErrorModel.to_generator_lines`: one line per basis vector of S, each with
+        probability pi, chosen greedily by weight, and nothing depends on d. A mechanism whose
+        faults change nothing gets no line. An axis with an empty row img changes no outcome and
+        is left out.
 
-        What is kept and what is not. On a mechanism that rotates no live axis this is exactly
-        what `DetectorErrorModel.to_generator_lines` gives for the mechanisms f_i, so on a
-        circuit without T gates the result is that of the detector error model of the circuit.
-        A mechanism that rotates a live axis keeps its support and loses its law within S. The
-        exact offset is c A + q(c), with A linear and q(c) = lam sum_g sigma_g T_g**2 / 2 img_g
-        quadratic in c, and the outcome is uniform on that offset plus the coin space. The lines
-        hold the span of all of these, with independent uniform coefficients. In particular
-        the quadratic term q(c) is dropped as a term of the law and is only kept inside the
-        span. This is why it is called a first-order decoder model. The result is then marked
+        What the lines hold and what they do not. On a mechanism that rotates no live axis S is
+        the span of its rows f, and the lines are what `DetectorErrorModel.to_generator_lines`
+        gives, so on a circuit without T gates the result is that of the detector error model of
+        the circuit. For a mechanism that rotates a live axis the lines contain the support of its
+        exact law, and they do not keep the law: they put independent uniform coefficients on a
+        basis of S, while the exact outcome is uniform on offset(c) + coins(c) for one c. The
+        quadratic term of the offset is not a term of the model, it is only a direction of S.
+        This is why it is called a first-order decoder model. The result is then marked
         `approximate`, and its `sample` and `compile_sampler` refuse.
 
-        Cost. A mechanism with r rows and |G| rotated live axes gives r + |G| generators: its
-        rows f and one row img per axis, and no line depends on a coefficient value. The time is
-        that of `DetectorErrorModel.to_generator_lines` on these generators, polynomial in r +
-        |G| and in the targets they touch per mechanism, and linear in the number of
-        mechanisms. The memory is the generators, the entries of f plus the entries of img_g per
-        pair (mechanism, rotated live axis). Nothing depends on d.
+        Cost. A mechanism with r rows whose rotated live axes touch K gauge columns in their rows
+        kappa gives at most r + r (r + 1) / 2 + r K generators, each with at most the entries of
+        its rows f and of the rows img of its rotated axes. No generator depends on a value of a
+        coefficient. The time is that of `DetectorErrorModel.to_generator_lines` on these
+        generators, polynomial in their number and in the targets they touch per mechanism, and
+        linear in the number of mechanisms. Nothing depends on d.
 
         Args:
             approximate (bool): Replace each table mechanism by first-order lines, as
                 `DetectorErrorModel.to_generator_lines` does. A table mechanism that rotates a
-                live axis is read as a subgroup mechanism on S with the table's total as its
-                probability. Defaults to False, which refuses a model with a table mechanism.
+                live axis is read as a subgroup mechanism on the S of its coordinate rows with
+                the table's total as its probability. Defaults to False, which refuses a model
+                with a table mechanism.
                 Decoders pass True.
 
         Returns:
@@ -1764,40 +1768,98 @@ class _FaultTable:
         """
         The mechanisms whose generator lines `to_generator_lines` takes, and whether one rotates a live axis.
 
-        A mechanism that rotates a live axis becomes a subgroup mechanism on its non-empty rows f
-        and the rows img of those axes. Any other mechanism keeps its rows f, and its table.
+        A mechanism whose rows rotate a live axis becomes a subgroup mechanism on the generators
+        of `_support_generators`. Any other mechanism keeps its rows f, and its table.
         """
         an = self._axes
+        d = int(an.dimension)
         row_ptr, row_tgt, row_val, live_axis = _live_rows(self)
         rptr, rtgt, rval = row_ptr.tolist(), row_tgt.tolist(), row_val.tolist()
         gptr, tindex, prob = self.generator_ptr.tolist(), self.table_index.tolist(), self.probability.tolist()
         live = live_axis.tolist()
-        images: dict = {}
+        axes: dict = {}
+
+        def axis(a):
+            """(sigma_g, b_g, img_g, kappa_g) of live axis a, read once."""
+            found = axes.get(a)
+            if found is None:
+                g = live[a]
+                found = axes[a] = (int(an.axis_sign[g]), int(an.axis_phase[g]), an.img(g), an.kappa(g))
+            return found
+
         mechanisms = []
         rotating = False
         for m in range(self.num_mechanisms):
-            rows, axes = [], set()
+            rows = []
             for r in range(gptr[m], gptr[m + 1]):
-                row = {}
+                f, tau = {}, {}
                 for e in range(rptr[r], rptr[r + 1]):
                     t = rtgt[e]
                     if t < n_real:
-                        row[t] = rval[e]
+                        f[t] = rval[e]
                     else:
-                        axes.add(t - n_real)
-                rows.append(row)
-            if axes:
+                        tau[t - n_real] = rval[e]
+                rows.append((f, tau))
+            if any(tau for _, tau in rows):
                 rotating = True
-                for a in axes:
-                    if a not in images:
-                        images[a] = an.img(live[a])
-                generators = [row for row in rows if row] + [images[a] for a in sorted(axes)]
-                mechanisms.append(ErrorMechanism(prob[m], generators, self.source(m)))
+                mechanisms.append(ErrorMechanism(prob[m], _support_generators(rows, d, an.lam, axis), self.source(m)))
             elif tindex[m] >= 0:
-                mechanisms.append(ErrorMechanism(prob[m], rows, self.source(m), self.tables[tindex[m]]))
+                mechanisms.append(ErrorMechanism(prob[m], [f for f, _ in rows], self.source(m), self.tables[tindex[m]]))
             else:
-                mechanisms.append(ErrorMechanism(prob[m], [row for row in rows if row], self.source(m)))
+                mechanisms.append(ErrorMechanism(prob[m], [f for f, _ in rows if f], self.source(m)))
         return mechanisms, rotating
+
+
+def _support_generators(rows, d: int, lam: int, axis) -> list:
+    """
+    Generators of the smallest subspace that holds every outcome of a subgroup mechanism.
+
+    Write the rows of the mechanism as (f_i, tau_i), tau_i over the live axes, and sum over the
+    live axes g. A fault with coefficients c has the offset sum_i c_i A_i + sum_(i <= i')
+    c_i c_i' B_ii' (up to a non-zero scale of each B) and the coin rows sum_i c_i w_ik, by
+    equations (6.1) and (6.2) of `MAGIC.md`, with
+
+        A_i   = f_i + lam sum_g sigma_g tau_ig b_g img_g,
+        B_ii' = sum_g sigma_g tau_ig tau_i'g img_g,       for i <= i',
+        w_ik  = sum_g sigma_g tau_ig kappa_gk img_g,      for each gauge column k.
+
+    For d >= 3 the monomials c_i and c_i c_i' are linearly independent functions on F_d^r, so the
+    span of these vectors is the span of all outcomes of all faults (section 6.6 of the note). The
+    zero vectors are left out.
+
+    Args:
+        rows (list): (f, tau) dicts per row, tau keyed by live axis.
+        d (int): The dimension.
+        lam (int): lam of the note.
+        axis: Function of a live axis that returns (sigma_g, b_g, img_g, kappa_g).
+
+    Returns:
+        list: The non-zero generators as dicts, A first, then B, then w.
+    """
+    gens = []
+    for f, tau in rows:
+        a_row = dict(f)
+        for a, t in tau.items():
+            sign, phase, img, _ = axis(a)
+            _add_row(a_row, img, lam * sign * t * phase, d)
+        gens.append(a_row)
+    for i, (_, tau) in enumerate(rows):
+        for _, other in rows[i:]:
+            b_row: dict = {}
+            for a, t in tau.items():
+                t2 = other.get(a)
+                if t2:
+                    sign, _, img, _ = axis(a)
+                    _add_row(b_row, img, sign * t * t2, d)
+            gens.append(b_row)
+    for _, tau in rows:
+        coins: dict = {}
+        for a, t in tau.items():
+            sign, _, img, kappa = axis(a)
+            for k, y in kappa.items():
+                _add_row(coins.setdefault(k, {}), img, sign * t * y, d)
+        gens.extend(coins[k] for k in sorted(coins))
+    return [g for g in gens if g]
 
 
 @dataclass(eq=False)

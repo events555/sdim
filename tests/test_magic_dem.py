@@ -14,6 +14,7 @@ The references are as follows:
 """
 from __future__ import annotations
 
+import itertools
 import time
 
 import numpy as np
@@ -76,6 +77,47 @@ def quadratic_offset(dem, T):
     for g, t in T.items():
         sparse.dict_add(out, dem.img(g), dem.lam * int(dem.axis_sign[g]) * t * t * inv2, d)
     return out
+
+
+def support_generators(dem, m):
+    """
+    A_i, B_ii' and w_ik of a mechanism, from the arrays of the export, as section 6.6 of the note
+    defines them: the offset of a fault c is sum_i c_i A_i + sum_(i <= i') c_i c_i' B_ii' up to
+    scales of B, and its coin rows are sum_i c_i w_ik.
+    """
+    d = dem.dimension
+    rows = [(dem.f(r), {g: t for g, t in dem.tau(r).items() if dem.img(g)}) for r in dem.rows(m)]
+    out = []
+    for f, tau in rows:
+        a_row = dict(f)
+        for g, t in tau.items():
+            sparse.dict_add(a_row, dem.img(g), dem.lam * int(dem.axis_sign[g]) * t * int(dem.axis_phase[g]), d)
+        out.append(a_row)
+    for i in range(len(rows)):
+        for j in range(i, len(rows)):
+            b_row = {}
+            for g, t in rows[i][1].items():
+                sparse.dict_add(b_row, dem.img(g), int(dem.axis_sign[g]) * t * rows[j][1].get(g, 0), d)
+            out.append(b_row)
+    for _, tau in rows:
+        columns = {}
+        for g, t in tau.items():
+            for k, y in dem.kappa(g).items():
+                sparse.dict_add(columns.setdefault(k, {}), dem.img(g), int(dem.axis_sign[g]) * t * y, d)
+        out.extend(columns.values())
+    return [row for row in out if row]
+
+
+def support_rank(dem, m):
+    """The rank of the set of all outcomes of all faults of subgroup mechanism m, by enumerating F_d^r."""
+    d = dem.dimension
+    vectors = set()
+    for c in itertools.product(range(d), repeat=len(dem.rows(m))):
+        law = dem.law([(m, list(c))])
+        for row in [law.offset] + law.basis:
+            if row:
+                vectors.add(tuple(sorted(row.items())))
+    return rank([dict(v) for v in vectors], d)
 
 
 def check_support_in_lines(dem, lines, m, coefficients, law):
@@ -420,15 +462,43 @@ def test_rotating_mechanisms_lie_in_their_lines(d):
                 coins += bool(law.basis)
                 _, T = dem.fault(m, c)
                 quadratic += bool(quadratic_offset(dem, T))
-        # The lines of a mechanism span its rows f and the img of its live rotated axes. A table
-        # mechanism that rotates nothing has the lines of its table's rows instead (see above).
+        # The lines of a rotating subgroup mechanism span the vectors A, B and w of the note.
         for m in range(dem.num_mechanisms):
-            if dem.table(m) is not None and not live_rotated(dem, m):
+            if dem.table(m) is None and live_rotated(dem, m):
+                span = lines_of(lines, m)
+                gens = support_generators(dem, m)
+                assert rank(span, d) == rank(gens, d) == rank(span + gens, d), m
+    assert rotating >= 20 and coins >= 10 and quadratic >= 10
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_line_rank_is_the_rank_of_the_enumerated_supports(d):
+    """
+    The lines of a rotating subgroup mechanism span exactly the outcomes of its faults: the rank
+    of its lines equals the rank of the set of all outcomes of all coefficient vectors. The
+    smallest case is mechanism 1 of mid_measure(3) with noise everywhere: it rotates a live axis,
+    its exact law is the zero shift for every c, and it has no line.
+    """
+    circuit, _ = noisy(circuits.mid_measure(d), everywhere=True)
+    models = [magic.model(circuit, merge=False)] + [model for _, _, model in noisy_models(d, seeds=range(2))]
+    checked = smaller = 0
+    for model in models:
+        dem = model.to_dem()
+        lines = dem.to_generator_lines(approximate=True)
+        for m in range(dem.num_mechanisms):
+            if dem.table(m) is not None or not live_rotated(dem, m) or d ** len(dem.rows(m)) > 2500:
                 continue
             span = lines_of(lines, m)
-            gens = [dem.f(r) for r in dem.rows(m) if dem.f(r)] + [dem.img(g) for g in live_rotated(dem, m)]
-            assert rank(span, d) == rank(gens, d) == rank(span + gens, d)
-    assert rotating >= 20 and coins >= 10 and quadratic >= 10
+            expect = support_rank(dem, m)
+            assert len(span) == rank(span, d) == expect, (m, len(span), expect)
+            old = [dem.f(r) for r in dem.rows(m) if dem.f(r)] + [dem.img(g) for g in live_rotated(dem, m)]
+            smaller += rank(old, d) > expect
+            checked += 1
+    assert checked >= 15 and smaller >= 3
+    if d == 3:
+        dem = models[0].to_dem()
+        lines = dem.to_generator_lines(approximate=True)
+        assert live_rotated(dem, 1) and support_rank(dem, 1) == 0 and lines_of(lines, 1) == []
 
 
 @pytest.mark.parametrize("d", SMALL)

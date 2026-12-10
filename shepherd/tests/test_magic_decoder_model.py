@@ -87,3 +87,49 @@ def test_decoder_model_of_a_t_free_circuit_decodes_as_the_detector_error_model(q
         expect = decoder.compile_decoder_for_dem(dem).decode_shots(det)
         got = decoder.compile_decoder_for_dem(magic.model(circuit).to_generator_lines()).decode_shots(det)
         assert np.array_equal(got, expect)
+
+
+def surface_memory(q, length=3, p=0.003):
+    """
+    (circuit with T gadgets, circuit without them) of the Z-basis surface code memory with
+    circuit-level noise. After the first round every data qudit gets the X-axis T gadget H, T, X,
+    T_INV, X_INV, P^lam, Z^lam, X, X_INV, H_INV, which acts as the identity, so the circuit is
+    logically Clifford.
+    """
+    from shepherd.benchmarking.ler import LogicalErrorRate
+    from shepherd.codes.css import surface_code
+    from shepherd.noise_model import NoiseModel
+
+    lam = 2 if q == 3 else 1
+    code = surface_code(length, q)
+    clean = LogicalErrorRate(q, rounds="d").build(code)
+    ticks = [i for i, instr in enumerate(clean.operations) if instr.name == "TICK"]
+    cut = ticks[2] + 1
+    gadget = ["H", "T", "X", "T_INV", "X_INV"] + ["P"] * lam + ["Z"] * lam + ["X", "X_INV", "H_INV"]
+    with_t = Circuit(clean.num_qudits, q)
+    with_t.operations.extend(clean.operations[:cut])
+    for name in gadget:
+        with_t.add_gates(name, list(range(code.n)))
+    with_t.add_gate("TICK")
+    with_t.operations.extend(clean.operations[cut:])
+    noise = NoiseModel.circuit_level(q, p)
+    return noise.apply(with_t), noise.apply(clean)
+
+
+@pytest.mark.parametrize("q", [3, 5])
+def test_decoder_model_of_a_logically_clifford_circuit_decodes_as_the_clifford_model(q):
+    """
+    The T gadgets act as the identity, and the faults that rotate their axes have outcomes that
+    the circuit without them has as well. The lines of the decoder model hold only those
+    outcomes, so both decoders predict, shot for shot, what they predict from the detector error
+    model of the circuit without the gadgets.
+    """
+    circuit, free = surface_memory(q)
+    model = magic.model(circuit)
+    assert any(model.tau(r) for r in range(model.num_rows))
+    det, obs = model.sample(3000, seed=8)
+    free_dem = DetectorErrorModel.from_circuit(free)
+    for decoder in (QuditUnionFindDecoder(), MatchingDecoder(edges="generators")):
+        expect = decoder.compile_decoder_for_dem(free_dem).decode_shots(det)
+        got = decoder.compile_decoder_for_dem(model.to_generator_lines(approximate=True)).decode_shots(det)
+        assert np.array_equal(got, expect), type(decoder).__name__
