@@ -119,9 +119,10 @@ What it holds is the matrix E of the row operations (E H_c is the reduced form),
 counts reached, and d for the number of detectors of an edge. Then:
   * Memory is O(m + n) + 28 nnz(E) + 8 nnz(R) bytes. A validity test does not store R.
   * Forming E h_j for the n columns reads d columns of E each, O(d nnz(E) / m) on average.
-  * Each of the r pivots adds a multiple of its pivot row to the rows where E h_j is non-zero,
-    (entries of the pivot row) * (entries of E h_j) operations. The pivot row is the candidate
-    row with the fewest entries.
+  * Each of the r pivots adds a multiple of its pivot row i to the rows where v = E h_j is
+    non-zero. For every entry t of row i it walks column t of E and inserts what v adds: the
+    sum over those t of (entries of column t of E + entries of v). The pivot row is the
+    candidate row with the fewest entries.
   * The greedy descent reads nnz(R) entries per pass, and a row that changes the solution is
     read again.
 For edges on at most two detectors E is the inverse of the incidence matrix of a spanning
@@ -137,8 +138,16 @@ to 1.5, and the time did not grow with q (`benchmarks/bench_union_find.py cluste
 
 The fill has no bound better than the dense size. A cluster that is one long chain of m
 detectors has nnz(E) near m**2 / 2 nodes, which at 28 bytes a node is more memory than the
-dense matrix of an equally long chain. No cap stops the sparse elimination: a cluster needs
-what its fill needs.
+dense matrix of an equally long chain, and more time. So the sparse elimination gives up as
+soon as its live nodes and entries take more bytes than the dense matrix, 4 * m * (n + 1), and
+the cluster is then eliminated densely in a buffer of its own, with the same result. This
+fallback applies while the dense matrix has at most `DENSE_FALLBACK_MAX_CELLS` cells (2**28,
+1 GiB). One elimination therefore holds at most
+    min(28 nnz(E) + 8 nnz(R), 4 * m * (n + 1)) bytes plus O(m + n)
+for a cluster whose dense matrix is within that limit: the sparse arrays are freed before the
+dense buffer is allocated. Above the limit only the sparse form is tried, and its memory is
+what its fill needs. Its node links are int32, so past 2**31 - 1 nodes (60 GB) `decode_shots`
+raises a ValueError that names the row.
 
 `decode_shots` and `decode_shots_sparse` leave in `last_sparse_rows` one boolean per row they
 were given, True where a cluster of that row went through the sparse elimination, and `collect`
@@ -168,6 +177,13 @@ ENUM_CAP = 4096     # enumerate every solution of a cluster when there are at mo
 # nothing per cluster), between 1,000 and 10,000 cells the two are equal, and above that the
 # sparse form wins by a factor that grows with the cluster.
 DEFAULT_MAX_CLUSTER_CELLS = 1 << 14
+
+# A sparse elimination whose fill takes more bytes than the cluster's dense matrix is redone
+# densely when that matrix has at most this many cells (1 GiB). See "Large clusters".
+DENSE_FALLBACK_MAX_CELLS = 1 << 28
+
+# The most nodes one sparse elimination can hold: its links between nodes are int32.
+MAX_SPARSE_NODES = (1 << 31) - 1
 
 
 def _checked_max_cluster_cells(value) -> int:
@@ -514,8 +530,8 @@ def _grown(a, capacity):
 
 
 @_kernel
-def _sparse_cluster(root, m, n, q, cap, solve, mnext, sval, row_of, ghead, gnext, edge_ptr,
-                    edge_det, edge_coef, col_edge, x, info):
+def _sparse_cluster(root, m, n, q, cap, solve, fallback_cells, max_nodes, mnext, sval, row_of,
+                    ghead, gnext, edge_ptr, edge_det, edge_coef, col_edge, x, info):
     """
     Sparse Gaussian elimination mod q of [H_c | s_c] for the cluster with root `root`, with the
     columns taken in the order of the cluster's grown-edge list. It is the sparse counterpart of
@@ -549,22 +565,33 @@ def _sparse_cluster(root, m, n, q, cap, solve, mnext, sval, row_of, ghead, gnext
         solve: False to test only whether H_c x == s_c has a solution. The elimination then
             stops at the first column after which it has one, and R is not stored. True to
             also write the chosen solution into x[:n].
+        fallback_cells: The elimination gives up (returns 2) once the live nodes of E and the
+            entries of R take more bytes than the dense matrix, 4 * m * (n + 1), provided that
+            matrix has at most this many cells. The caller then eliminates the cluster densely.
+        max_nodes: The largest number of nodes of E, at least m and at most 2**31 - 1: the
+            links between nodes are int32. The elimination returns 3 when it needs more.
         mnext, sval, ghead, gnext, edge_ptr, edge_det, edge_coef: As in `_decode_batch`.
         row_of: Scratch by detector. Receives the row of each detector of the cluster.
         col_edge: Output. col_edge[j] is the edge of column j, for the columns that were read
             (all of them when solve is True).
         x: Output when solve is True and the system has a solution, length at least n.
-        info: int64 array of length 2. info[0] and info[1] are raised to the largest number of
-            nodes of E alive at one time and to the number of stored entries of R.
+        info: int64 array of length 3. info[0] and info[1] are raised to the largest number of
+            nodes of E alive at one time and to the number of stored entries of R. info[2] is
+            not touched here.
 
     Returns:
-        True when H_c x == s_c has a solution.
+        1 when H_c x == s_c has a solution, 0 when it has none, 2 when the elimination gave up
+        for the dense one (see fallback_cells), 3 when E needs more than max_nodes nodes. After
+        2 or 3 nothing was written into x.
 
     Memory is O(m + n) plus 28 bytes per node of E and, when solve is True, 8 bytes per non-zero
-    of R. Time is the sum over the columns of the entries of E read to form v, plus, for each
-    pivot, (entries of the pivot row) * (entries of v) for the update, plus the passes of the
-    solution choice over the non-zeros of R. See the module docstring, "Cost".
+    of R. Time: forming v = E h_j reads the columns of E at the detectors of edge j. A pivot
+    with pivot row i then walks column t of E for every entry t of row i and inserts what v
+    adds, the sum over those t of (entries of column t of E + entries of v). The solution
+    choice reads the non-zeros of R once per pass. See the module docstring, "Large clusters".
     """
+    dense_bytes = 4 * m * (n + 1)
+    may_fall_back = m * (n + 1) <= fallback_cells
     z = np.empty(m, dtype=np.int64)            # E s_c
     prow = np.full(m, -1, dtype=np.int64)      # row -> its pivot column, or -1
     rcount = np.ones(m, dtype=np.int64)        # entries of each row of E
@@ -574,7 +601,7 @@ def _sparse_cluster(root, m, n, q, cap, solve, mnext, sval, row_of, ghead, gnext
     seen = np.zeros(m, dtype=np.int64)
     chead = np.empty(m, dtype=np.int32)
     rhead = np.empty(m, dtype=np.int32)
-    capacity = max(64, 4 * m)
+    capacity = max(m, min(max(64, 4 * m), max_nodes))
     n_row = np.empty(capacity, dtype=np.int32)
     n_col = np.empty(capacity, dtype=np.int32)
     n_val = np.empty(capacity, dtype=np.int64)
@@ -718,7 +745,9 @@ def _sparse_cluster(root, m, n, q, cap, solve, mnext, sval, row_of, ghead, gnext
                             free_head = c_next[nn]
                         else:
                             if used == capacity:
-                                capacity *= 2
+                                if capacity >= max_nodes:
+                                    return 3
+                                capacity = min(2 * capacity, max_nodes)
                                 n_row = _grown(n_row, capacity)
                                 n_col = _grown(n_col, capacity)
                                 n_val = _grown(n_val, capacity)
@@ -743,6 +772,10 @@ def _sparse_cluster(root, m, n, q, cap, solve, mnext, sval, row_of, ghead, gnext
                 node = r_next[node]
             if live > peak:
                 peak = live
+            if may_fall_back and 28 * live + 8 * rn > dense_bytes:
+                if peak > info[0]:
+                    info[0] = peak
+                return 2
             prow[piv] = j
         j += 1
         e = gnext[e]
@@ -752,9 +785,9 @@ def _sparse_cluster(root, m, n, q, cap, solve, mnext, sval, row_of, ghead, gnext
     if rn > info[1]:
         info[1] = rn
     if bad != 0:
-        return False
+        return 0
     if not solve:
-        return True
+        return 1
 
     # The solution with the free columns at zero, then `min_weight_solution` over the kernel
     # rows read from the columns of R, step for step as in `_min_weight_from_rref`.
@@ -769,7 +802,7 @@ def _sparse_cluster(root, m, n, q, cap, solve, mnext, sval, row_of, ghead, gnext
             if z[l] != 0:
                 weight += 1
     if nf == 0:
-        return True
+        return 1
 
     exact = True
     total = 1
@@ -814,7 +847,7 @@ def _sparse_cluster(root, m, n, q, cap, solve, mnext, sval, row_of, ghead, gnext
                     best[jj] = x[jj]
         for jj in range(n):
             x[jj] = best[jj]
-        return True
+        return 1
 
     steps = np.empty(m + 1, dtype=np.int64)
     improved = True
@@ -860,7 +893,7 @@ def _sparse_cluster(root, m, n, q, cap, solve, mnext, sval, row_of, ghead, gnext
                         break
                 if not accepted:
                     break
-    return True
+    return 1
 
 
 @_kernel
@@ -898,7 +931,8 @@ def _dense_to_sparse(det, q):
 
 @_kernel
 def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, edge_ptr, edge_det,
-                  edge_coef, edge_obs, cap, max_cells, out, sparse_rows, info):
+                  edge_coef, edge_obs, cap, max_cells, fallback_cells, max_nodes, out, sparse_rows,
+                  info):
     """
     Union-find decoding of a batch, with the predictions of `decode_correction` (see the module
     docstring, "Two implementations").
@@ -921,7 +955,16 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
         out: (shots, num_observables) int64 of zeros. Receives the predictions, in [0, q).
         sparse_rows: (shots,) bool of False. Set to True for each shot with a cluster that went
             to `_sparse_cluster`.
-        info: int64 array of length 2, passed on to `_sparse_cluster`.
+        fallback_cells, max_nodes: Passed on to `_sparse_cluster`. When it gives up on a
+            cluster for the dense elimination, that cluster gets a dense buffer of its own,
+            of at most fallback_cells cells, which is freed afterwards.
+        info: int64 array of length 3. The first two entries are passed on to
+            `_sparse_cluster`, and info[2] counts the eliminations that fell back to dense.
+
+    Returns:
+        -1 when every shot was decoded. Otherwise the shot in which a sparse elimination
+        needed more than max_nodes nodes. Decoding stopped there, and the rows of `out` from
+        that shot on are not predictions.
 
     The scratch arrays take O(detectors + edges) and are allocated once per call. A shot touches
     only the entries of its own clusters, so its cost follows its defects and the size of its
@@ -1088,9 +1131,19 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
                 need = size[root] * (n + 1)
                 if need > max_cells:
                     sparse_rows[shot] = True
-                    valid[root] = _sparse_cluster(root, size[root], n, q, cap, False, mnext,
-                                                  sval, row_of, ghead, gnext, edge_ptr, edge_det,
-                                                  edge_coef, col_edge, x, info)
+                    status = _sparse_cluster(root, size[root], n, q, cap, False,
+                                             fallback_cells, max_nodes, mnext, sval, row_of,
+                                             ghead, gnext, edge_ptr, edge_det, edge_coef,
+                                             col_edge, x, info)
+                    if status == 3:
+                        return shot
+                    if status == 2:
+                        info[2] += 1
+                        own = np.empty(need, dtype=np.int32)
+                        m = _fill_cluster(own, root, n, mnext, sval, row_of, ghead, gnext,
+                                          edge_ptr, edge_det, edge_coef, col_edge)
+                        status = int(_eliminate(own, m, n, q, pivots, False) >= 0)
+                    valid[root] = status == 1
                     continue
                 if need > buf.size:
                     buf = np.empty(min(max(need, 2 * buf.size), max_cells), dtype=np.int32)
@@ -1106,8 +1159,19 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
             need = size[root] * (n + 1)
             if need > max_cells:
                 sparse_rows[shot] = True
-                _sparse_cluster(root, size[root], n, q, cap, True, mnext, sval, row_of, ghead,
-                                gnext, edge_ptr, edge_det, edge_coef, col_edge, x, info)
+                status = _sparse_cluster(root, size[root], n, q, cap, True, fallback_cells,
+                                         max_nodes, mnext, sval, row_of, ghead, gnext, edge_ptr,
+                                         edge_det, edge_coef, col_edge, x, info)
+                if status == 3:
+                    return shot
+                if status == 2:
+                    info[2] += 1
+                    own = np.empty(need, dtype=np.int32)
+                    m = _fill_cluster(own, root, n, mnext, sval, row_of, ghead, gnext, edge_ptr,
+                                      edge_det, edge_coef, col_edge)
+                    rank = _eliminate(own, m, n, q, pivots, True)
+                    _min_weight_from_rref(own, n, rank, q, pivots, cap, x, best, free, digits,
+                                          steps, inverse)
             else:
                 if need > buf.size:
                     buf = np.empty(min(max(need, 2 * buf.size), max_cells), dtype=np.int32)
@@ -1122,6 +1186,7 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
                     e = col_edge[j]
                     for o in range(no):
                         out[shot, o] = (out[shot, o] + xj * edge_obs[e, o]) % q
+    return -1
 
 
 class CompiledUnionFind(CompiledDecoder):
@@ -1160,6 +1225,8 @@ class CompiledUnionFind(CompiledDecoder):
         self.last_sparse_rows = None
         # (nodes of E, entries of R): the largest held by one sparse elimination in the last batch.
         self.last_sparse_fill = (0, 0)
+        # Sparse eliminations of the last batch that gave up and were redone densely.
+        self.last_dense_fallbacks = 0
         det_edges: list[list[int]] = [[] for _ in range(self.num_detectors)]
         for e, dets in enumerate(self.edge_dets):
             for t in dets:
@@ -1180,7 +1247,7 @@ class CompiledUnionFind(CompiledDecoder):
             % self.dimension)
 
     _DERIVED = ("_det_edges", "_det_ptr", "_det_edge", "_edge_ptr", "_edge_det", "_edge_coef",
-                "_edge_obs", "last_sparse_rows", "last_sparse_fill")
+                "_edge_obs", "last_sparse_rows", "last_sparse_fill", "last_dense_fallbacks")
 
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()
@@ -1222,7 +1289,13 @@ class CompiledUnionFind(CompiledDecoder):
             (shots, num_observables) int64 array of predicted observable shifts in [0, dimension).
 
         Raises:
-            ValueError: detections is not 2-D with num_detectors columns.
+            ValueError: detections is not 2-D with num_detectors columns. Also when the sparse
+                elimination of a cluster needs more than 2**31 - 1 non-zero entries (over
+                60 GB) and the cluster's dense matrix is above `DENSE_FALLBACK_MAX_CELLS`.
+                The message names the row of `detections`. Under `collect` the worker passes
+                the distinct syndromes of a batch, so the row counts those. The error ends
+                the run: `collect` raises it, and the rows already written to the results
+                file stay.
         """
         det = self._as_detections(detections)
         return self._decode_sparse(*_dense_to_sparse(det, self.dimension))
@@ -1248,7 +1321,8 @@ class CompiledUnionFind(CompiledDecoder):
             ValueError: the three arrays are not a valid CSR description: wrong dimensions or
                 lengths, shot_ptr that decreases or does not span the defects, a detector index
                 outside [0, num_detectors), or detectors of a shot that are not strictly
-                increasing.
+                increasing. Also in the case `decode_shots` describes, a sparse elimination
+                above 2**31 - 1 entries.
         """
         ptr = np.ascontiguousarray(shot_ptr, dtype=np.int64)
         idx = np.ascontiguousarray(detectors, dtype=np.int64)
@@ -1273,13 +1347,22 @@ class CompiledUnionFind(CompiledDecoder):
         shots = shot_ptr.size - 1
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         sparse_rows = np.zeros(shots, dtype=np.bool_)
-        info = np.zeros(2, dtype=np.int64)
-        _decode_batch(
+        info = np.zeros(3, dtype=np.int64)
+        failed = _decode_batch(
             shot_ptr, defect_det, defect_val, self.num_detectors, self.dimension, self._det_ptr,
             self._det_edge, self._edge_ptr, self._edge_det, self._edge_coef, self._edge_obs,
-            ENUM_CAP, self.max_cluster_cells, out, sparse_rows, info)
+            ENUM_CAP, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, MAX_SPARSE_NODES, out,
+            sparse_rows, info)
         self.last_sparse_rows = sparse_rows
         self.last_sparse_fill = (int(info[0]), int(info[1]))
+        self.last_dense_fallbacks = int(info[2])
+        if failed >= 0:
+            raise ValueError(
+                f"row {failed} of the detections passed to decode_shots: the sparse elimination "
+                f"of a cluster above max_cluster_cells = {self.max_cluster_cells} needs more "
+                f"than {MAX_SPARSE_NODES} non-zero entries, the most it can index. The cluster's "
+                f"dense matrix is also above the {DENSE_FALLBACK_MAX_CELLS} cells that the "
+                f"decoder falls back to. Decode at a lower error rate or a smaller distance.")
         return out
 
     def decode_shots_reference(self, detections: np.ndarray) -> np.ndarray:
