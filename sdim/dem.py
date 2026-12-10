@@ -2239,6 +2239,117 @@ def _fired_from_counts(counts, mechanism_index, coefficients, num_coefficients) 
     return FiredMechanisms(offsets, mechanism_index, coefficient_offsets, coefficients)
 
 
+class SparseDetectors(NamedTuple):
+    """
+    The non-zero detector values of each shot of a batch, in compressed (CSR) form.
+
+    The non-zero detectors of shot s are
+    `detector_index[offsets[s]:offsets[s + 1]]`, in strictly increasing
+    order, and `value[offsets[s]:offsets[s + 1]]` holds their values,
+    residues in 1 .. d - 1. A detector that is not listed is 0 in that
+    shot. `CompiledDemSampler.sample_sparse` returns this form, and its
+    shots are the non-zero entries of the rows `CompiledDemSampler.sample`
+    returns for the same stream. The size is one number per shot and two
+    per non-zero detector, whatever the number of detectors.
+
+    Attributes:
+        offsets (np.ndarray): int64 array of length shots + 1, starting at 0.
+        detector_index (np.ndarray): int64 array, one entry per non-zero
+            detector of a shot.
+        value (np.ndarray): The values of those detectors, in the dtype of
+            the sampler that drew them.
+    """
+
+    offsets: np.ndarray
+    detector_index: np.ndarray
+    value: np.ndarray
+
+    @property
+    def num_shots(self) -> int:
+        """Number of shots the rows cover."""
+        return len(self.offsets) - 1
+
+    def to_dense(self, num_detectors: int) -> np.ndarray:
+        """
+        The dense detector rows, as `CompiledDemSampler.sample` returns them.
+
+        Args:
+            num_detectors (int): Number of detectors, the width of a row.
+
+        Returns:
+            np.ndarray: Array of shape (num_shots, num_detectors) of the
+                dtype of `value`, 0 where a detector is not listed.
+
+        Raises:
+            ValueError: If num_detectors is negative or a listed detector is
+                not below it.
+        """
+        num_detectors = operator.index(num_detectors)
+        if num_detectors < 0:
+            raise ValueError(f"num_detectors must be non-negative, not {num_detectors}")
+        if len(self.detector_index) and int(self.detector_index.max()) >= num_detectors:
+            raise ValueError(f"detector {int(self.detector_index.max())} does not fit in rows of "
+                             f"{num_detectors} detectors")
+        det = np.zeros((self.num_shots, num_detectors), dtype=self.value.dtype)
+        _densify(self, det)
+        return det
+
+
+def _no_sparse(shots: int, dtype) -> SparseDetectors:
+    """The sparse rows of `shots` shots in which every detector is 0."""
+    return SparseDetectors(np.zeros(shots + 1, dtype=np.int64), np.zeros(0, dtype=np.int64),
+                           np.zeros(0, dtype=dtype))
+
+
+def _sparse_from_counts(counts, detector_index, value) -> SparseDetectors:
+    """Sparse rows from the number of non-zero detectors of each shot and the flat arrays behind them."""
+    offsets = np.zeros(len(counts) + 1, dtype=np.int64)
+    np.cumsum(counts, out=offsets[1:])
+    return SparseDetectors(offsets, detector_index, value)
+
+
+def _sparse_rows(sparse: SparseDetectors, lo: int, hi: int) -> SparseDetectors:
+    """The rows of shots lo .. hi - 1 of `sparse`, as copies with offsets that start at 0."""
+    a, b = int(sparse.offsets[lo]), int(sparse.offsets[hi])
+    return SparseDetectors(sparse.offsets[lo:hi + 1] - a, sparse.detector_index[a:b].copy(),
+                           sparse.value[a:b].copy())
+
+
+def _join_sparse(parts: list, dtype) -> SparseDetectors:
+    """The rows of several batches of shots, one batch after the other."""
+    if len(parts) == 1:
+        return parts[0]
+    if not parts:
+        return _no_sparse(0, dtype)
+    n_entries = np.cumsum([0] + [len(p.detector_index) for p in parts])
+    offsets = np.concatenate([parts[0].offsets[:1]] + [p.offsets[1:] + n for p, n in zip(parts, n_entries)])
+    return SparseDetectors(offsets, np.concatenate([p.detector_index for p in parts]),
+                           np.concatenate([p.value for p in parts]))
+
+
+def _kept_sparse(sparse: SparseDetectors, keep) -> SparseDetectors:
+    """The rows of the shots s with keep[s], in order."""
+    counts = np.diff(sparse.offsets)
+    entry_keep = np.repeat(keep, counts)
+    offsets = np.zeros(int(np.count_nonzero(keep)) + 1, dtype=np.int64)
+    np.cumsum(counts[keep], out=offsets[1:])
+    return SparseDetectors(offsets, sparse.detector_index[entry_keep], sparse.value[entry_keep])
+
+
+def _densify(sparse: SparseDetectors, det) -> None:
+    """Writes the listed values of `sparse` into det, a zero array with one row per shot."""
+    rows = np.repeat(np.arange(sparse.num_shots, dtype=np.int64), np.diff(sparse.offsets))
+    det[rows, sparse.detector_index] = sparse.value
+
+
+def _sparsify(det) -> SparseDetectors:
+    """The sparse rows of dense detector rows. This reads every entry of det."""
+    rows, cols = np.nonzero(det)
+    counts = np.bincount(rows, minlength=det.shape[0]).astype(np.int64)
+    return _sparse_from_counts(counts, cols.astype(np.int64), det[rows, cols])
+
+
+
 def _postselect_indices(postselect, num_detectors: int) -> np.ndarray:
     """
     Reads a post-selection mask as the sorted int64 indices of the detectors it names.
@@ -2404,6 +2515,139 @@ def _postselected(result: tuple, mask) -> tuple:
     return det, obs, fired, discarded
 
 
+@_kernel(nogil=True)
+def _postselect_sparse_check(offsets, detector_index, masked, keep):
+    """
+    Sets keep[s] for every shot s of sparse rows: True when no listed detector of the shot is masked.
+
+    masked is a bool array indexed by detector. A shot reads its listed
+    (non-zero) detectors in order and stops at the first masked one, so it
+    costs at most its non-zero count, whatever the number of detectors.
+    """
+    for s in range(offsets.shape[0] - 1):
+        ok = True
+        for e in range(offsets[s], offsets[s + 1]):
+            if masked[detector_index[e]]:
+                ok = False
+                break
+        keep[s] = ok
+
+
+def _postselected_sparse(result: tuple, masked) -> tuple:
+    """
+    (sparse, obs, discarded), or (sparse, obs, fired, discarded), from the full result of a sparse call.
+
+    `result` is (sparse, obs) or (sparse, obs, fired) for all the attempted
+    shots, and masked is a bool array indexed by detector, or None for an
+    empty mask. Only the kept shots stay, in order.
+    """
+    sparse, obs = result[0], result[1]
+    keep = None
+    if masked is not None and sparse.num_shots:
+        keep = np.empty(sparse.num_shots, dtype=np.bool_)
+        _postselect_sparse_check(sparse.offsets, sparse.detector_index, masked, keep)
+        if keep.all():
+            keep = None
+    if keep is None:
+        return result + (0,)
+    discarded = len(keep) - int(np.count_nonzero(keep))
+    kept = (_kept_sparse(sparse, keep), obs[keep])
+    if len(result) == 3:
+        kept += (_kept_fired(result[2], keep),)
+    return kept + (discarded,)
+
+
+class _Rest(NamedTuple):
+    """
+    The last block a sampler drew, while the calls have returned only its first `used` rows.
+
+    The detector rows are kept in the form of the call that drew the
+    block: dense rows (`det`) from `sample` and the fired calls, sparse
+    rows (`sparse`) from `sample_sparse`. A call of the other kind converts
+    the rows it takes: sparse to dense costs their non-zero entries, dense
+    to sparse reads their dense rows, at most one block per call.
+    """
+
+    det: np.ndarray | None
+    sparse: SparseDetectors | None
+    obs: np.ndarray
+    used: int
+
+    def advanced(self, n: int):
+        """The rest after n more rows were returned, or None when the block is used up."""
+        used = self.used + n
+        return self._replace(used=used) if used < self.obs.shape[0] else None
+
+    def take_dense(self, det, obs) -> None:
+        """Writes the next len(det) rows into det and obs, zero arrays of that many rows."""
+        lo, hi = self.used, self.used + det.shape[0]
+        obs[:] = self.obs[lo:hi]
+        if self.det is not None:
+            det[:] = self.det[lo:hi]
+        else:
+            _densify(_sparse_rows(self.sparse, lo, hi), det)
+
+    def take_sparse(self, n: int, obs) -> SparseDetectors:
+        """The next n rows as sparse rows, with their observables written into obs."""
+        lo, hi = self.used, self.used + n
+        obs[:] = self.obs[lo:hi]
+        if self.sparse is not None:
+            return _sparse_rows(self.sparse, lo, hi)
+        return _sparsify(self.det[lo:hi])
+
+
+class _ScratchRows:
+    """
+    The scratch rows of `_sample_chunks_sparse`, one per thread that draws, reused from call to call.
+
+    A row is (acc, stamp, clock, touched): int64 arrays of num_detectors,
+    num_detectors, 1 and num_detectors entries, so 24 bytes per detector.
+    A task takes a row for the time it runs and gives it back, so there are
+    never more rows than threads that drew at once.
+    """
+
+    def __init__(self, num_detectors: int):
+        self._num_detectors = num_detectors
+        self._free = []
+        self._lock = threading.Lock()
+        self.count = 0
+
+    def take(self) -> tuple:
+        with self._lock:
+            if self._free:
+                return self._free.pop()
+            self.count += 1
+        n = self._num_detectors
+        return (np.zeros(n, dtype=np.int64), np.full(n, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
+                np.zeros(n, dtype=np.int64))
+
+    def give(self, row: tuple) -> None:
+        with self._lock:
+            self._free.append(row)
+
+    @property
+    def nbytes(self) -> int:
+        """Bytes held by the scratch rows made so far."""
+        return self.count * (24 * self._num_detectors + 8)
+
+
+def _chunk_arguments(shots, chunk_size) -> tuple:
+    """Checks the shots and chunk size of an iterator form of a sampling call."""
+    shots = operator.index(shots)
+    chunk_size = operator.index(chunk_size)
+    if shots < 0:
+        raise ValueError(f"cannot draw {shots} shots")
+    if chunk_size < 1:
+        raise ValueError(f"chunk_size must be at least 1, not {chunk_size}")
+    return shots, chunk_size
+
+
+def _chunks(draw, shots: int, chunk_size: int):
+    """Yields draw(n) for consecutive chunks of n = min(chunk_size, shots left) shots."""
+    for lo in range(0, shots, chunk_size):
+        yield draw(min(chunk_size, shots - lo))
+
+
 class CompiledDemSampler:
     """
     Draws batches of detector and observable values from a `DetectorErrorModel`.
@@ -2477,10 +2721,12 @@ class CompiledDemSampler:
         self._loose = flat[2] if flat else None
         self._replay = None
         self._next_block = 0
-        # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned).
+        # The last block drawn, while the calls have returned only its first rows (a `_Rest`).
         self._rest = None
         # (block, its fired lists) for the block of `_rest`, when a call with return_fired drew or needed it.
         self._rest_fired = None
+        # The scratch rows of `sample_sparse`, made on its first call.
+        self._scratch = _ScratchRows(dem.num_detectors)
         self._lock = threading.Lock()
 
     def __reduce_ex__(self, protocol):
@@ -2581,11 +2827,9 @@ class CompiledDemSampler:
             block, rest = self._next_block, self._rest
             done = 0
             if rest is not None:
-                rest_det, rest_obs, used = rest
-                done = min(shots, _SAMPLE_CHUNK - used)
-                det[:done] = rest_det[used:used + done]
-                obs[:done] = rest_obs[used:used + done]
-                rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
+                done = min(shots, _SAMPLE_CHUNK - rest.used)
+                rest.take_dense(det[:done], obs[:done])
+                rest = rest.advanced(done)
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
             if whole:
                 block = _draw_blocks(self._arrays, self._stream, block, det[done:done + whole],
@@ -2597,7 +2841,7 @@ class CompiledDemSampler:
                 block = _draw_blocks(self._arrays, self._stream, block, rest_det, rest_obs)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
-                rest = (rest_det, rest_obs, shots - done)
+                rest = _Rest(rest_det, None, rest_obs, shots - done)
             # The stream moves on only here, so a call that raised above (an interrupt, say) left it as it was.
             self._next_block, self._rest = block, rest
         return det, obs
@@ -2622,16 +2866,16 @@ class CompiledDemSampler:
             block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
             done = 0
             if rest is not None:
-                rest_det, rest_obs, used = rest
+                used = rest.used
                 if rest_fired is None or rest_fired[0] != block - 1:
-                    again_det, again_obs = np.zeros_like(rest_det), np.zeros_like(rest_obs)
-                    rest_fired = (block - 1, _draw_blocks_fired(arrays, fired_arrays, self._stream, block - 1,
-                                                                again_det, again_obs)[1])
+                    again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+                    rest_fired = (block - 1, _draw_blocks_sparse(arrays, fired_arrays, self._stream, block - 1,
+                                                                 again_obs, self._num_detectors, self._dtype,
+                                                                 self._scratch, True)[2])
                 done = min(shots, _SAMPLE_CHUNK - used)
-                det[:done] = rest_det[used:used + done]
-                obs[:done] = rest_obs[used:used + done]
+                rest.take_dense(det[:done], obs[:done])
                 parts.append(_fired_rows(rest_fired[1], used, used + done))
-                rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
+                rest = rest.advanced(done)
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
             if whole:
                 block, fired = _draw_blocks_fired(arrays, fired_arrays, self._stream, block, det[done:done + whole],
@@ -2646,10 +2890,203 @@ class CompiledDemSampler:
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
                 parts.append(_fired_rows(fired, 0, shots - done))
-                rest = (rest_det, rest_obs, shots - done)
+                rest = _Rest(rest_det, None, rest_obs, shots - done)
             # As in `sample`, the stream moves on only after everything above went through.
             self._next_block, self._rest, self._rest_fired = block, rest, rest_fired if rest is not None else None
         return det, obs, _join_fired(parts)
+
+    def sample_sparse(self, shots: int, return_fired: bool = False, *, postselect=None):
+        """
+        Draws the next `shots` samples of the stream, with the detectors as sparse rows.
+
+        This is `sample` with the detector rows in CSR form
+        (`SparseDetectors`): shot s lists its non-zero detectors in
+        increasing order with their values. The shots are those of
+        `sample`, since both read the same random numbers in the same
+        order, and calls of either kind (and with or without
+        `return_fired` or `postselect`) continue one stream. So for a seed
+        the sparse rows are the non-zero entries of the rows `sample`
+        returns, however the shots are split between calls of any kind.
+        The observables are few and stay dense.
+
+        A shot costs its fired mechanisms and their entries, plus a sort
+        of the t detectors they touched (t log t), and never reads or
+        writes all the detectors of the model. The detectors of a shot add
+        up in a scratch row of the drawing thread, 24 bytes per detector,
+        made once per thread that draws and kept by the sampler. The
+        output is one number per shot and two per non-zero detector.
+        Taking rows that a dense call left in the sampler's last block
+        reads those dense rows (at most 255 of them, once).
+
+        With `return_fired` the call also returns the `FiredMechanisms`
+        of the shots, as `sample` does. With `postselect` the call keeps
+        only the shots in which no detector of the mask is non-zero and
+        returns how many it discarded, as `sample` does. The check reads
+        the listed detectors of a shot and stops at the first one in the
+        mask, so a shot costs at most its non-zero count, plus one bool
+        per detector per call for the mask.
+
+        Args:
+            shots (int): Number of samples, a Python or NumPy integer.
+                With `postselect`, the number of attempted shots.
+            return_fired (bool): Whether to return the fired mechanisms as
+                well. Defaults to False.
+            postselect (optional): The detectors that must be 0 in a kept
+                shot, as for `sample`. Defaults to None, which keeps every
+                shot and returns no discard count.
+
+        Returns:
+            tuple: (sparse, obs): the `SparseDetectors` of the shots, with
+                values of the sampler's dtype and int64 offsets and
+                indices, and the observable values, a dense array of shape
+                (shots, num_observables) of the sampler's dtype. With
+                `return_fired`, a third item: the `FiredMechanisms` of the
+                shots. With `postselect`, the rows and lists hold the kept
+                shots only, and a last item follows: the number of
+                discarded shots, an int.
+
+        Raises:
+            TypeError: If shots is not an integer.
+            ValueError: If shots is negative, or `postselect` is not a
+                valid mask, as for `sample`.
+        """
+        shots = operator.index(shots)
+        if shots < 0:
+            raise ValueError(f"cannot draw {shots} shots")
+        if postselect is None:
+            return self._sample_sparse(shots, return_fired)
+        return _postselected_sparse(self._sample_sparse(shots, return_fired), self._masked(postselect))
+
+    def _masked(self, postselect):
+        """A post-selection mask as a bool array indexed by detector, or None for an empty mask."""
+        mask = _postselect_indices(postselect, self._num_detectors)
+        if len(mask) == 0:
+            return None
+        masked = np.zeros(self._num_detectors, dtype=np.bool_)
+        masked[mask] = True
+        return masked
+
+    def _sample_sparse(self, shots: int, return_fired: bool) -> tuple:
+        """
+        `sample_sparse` without the mask: (sparse, obs), or (sparse, obs, fired), for the next `shots` samples.
+
+        The steps are those of `_sample_fired`: rows left in the last
+        block, then whole blocks, then one more block whose unused rows
+        stay in the sampler, as sparse rows. The fired lists of rows left
+        by a call that did not record them come from drawing that block
+        again.
+        """
+        obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+        if self._arrays is None or shots == 0:
+            sparse = _no_sparse(shots, self._dtype)
+            return (sparse, obs, _no_fired(shots)) if return_fired else (sparse, obs)
+        arrays, fired_arrays = self._arrays, self._fired_arrays
+        nd, dtype, scratch = self._num_detectors, self._dtype, self._scratch
+        parts = []
+        fired_parts = []
+        with self._lock:
+            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
+            done = 0
+            if rest is not None:
+                used = rest.used
+                if return_fired and (rest_fired is None or rest_fired[0] != block - 1):
+                    again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
+                    rest_fired = (block - 1, _draw_blocks_sparse(arrays, fired_arrays, self._stream, block - 1,
+                                                                 again_obs, nd, dtype, scratch, True)[2])
+                done = min(shots, _SAMPLE_CHUNK - used)
+                parts.append(rest.take_sparse(done, obs[:done]))
+                if return_fired:
+                    fired_parts.append(_fired_rows(rest_fired[1], used, used + done))
+                rest = rest.advanced(done)
+            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+            if whole:
+                block, sparse, fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block,
+                                                           obs[done:done + whole], nd, dtype, scratch, return_fired)
+                parts.append(sparse)
+                fired_parts.append(fired)
+                done += whole
+            if done < shots:
+                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
+                block, sparse, fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block, rest_obs, nd,
+                                                           dtype, scratch, return_fired)
+                parts.append(_sparse_rows(sparse, 0, shots - done))
+                obs[done:] = rest_obs[:shots - done]
+                if return_fired:
+                    rest_fired = (block - 1, fired)
+                    fired_parts.append(_fired_rows(fired, 0, shots - done))
+                rest = _Rest(None, sparse, rest_obs, shots - done)
+            # As in `sample`, the stream moves on only after everything above went through.
+            self._next_block, self._rest = block, rest
+            if return_fired:
+                self._rest_fired = rest_fired if rest is not None else None
+        sparse = _join_sparse(parts, dtype)
+        return (sparse, obs, _join_fired(fired_parts)) if return_fired else (sparse, obs)
+
+    def iter_sample(self, shots: int, chunk_size: int = 4096, return_fired: bool = False, *, postselect=None):
+        """
+        Draws the next `shots` samples of the stream as an iterator of chunks of `sample` results.
+
+        Each item is what `sample(n, return_fired, postselect=postselect)`
+        returns for the next n = min(chunk_size, shots left) attempted
+        shots, so the chunks put together are the result of one `sample`
+        call for all the shots, and the memory in use is that of one
+        chunk. The arguments are checked when this is called. The chunks
+        are drawn as the iterator is read, so a call on the same sampler
+        between two chunks takes the shots that follow the earlier chunk.
+
+        Args:
+            shots (int): Number of samples (attempted shots with
+                `postselect`).
+            chunk_size (int): Attempted shots per chunk, at least 1.
+                Defaults to 4096.
+            return_fired (bool): As for `sample`. Defaults to False.
+            postselect (optional): As for `sample`. Defaults to None.
+
+        Returns:
+            Iterator[tuple]: The results of the `sample` calls, in order.
+
+        Raises:
+            TypeError: If shots or chunk_size is not an integer.
+            ValueError: If shots is negative, chunk_size is below 1, or
+                `postselect` is not a valid mask, as for `sample`.
+        """
+        shots, chunk_size = _chunk_arguments(shots, chunk_size)
+        mask = None if postselect is None else _postselect_indices(postselect, self._num_detectors)
+        return _chunks(lambda n: self.sample(n, return_fired, postselect=mask), shots, chunk_size)
+
+    def iter_sample_sparse(self, shots: int, chunk_size: int = 4096, return_fired: bool = False, *,
+                           postselect=None):
+        """
+        Draws the next `shots` samples of the stream as an iterator of chunks of `sample_sparse` results.
+
+        This is `iter_sample` for `sample_sparse`: the chunks put together
+        are the result of one `sample_sparse` call for all the shots, and
+        the memory in use is that of one chunk. The mask is read once,
+        when this is called.
+
+        Args:
+            shots (int): Number of samples (attempted shots with
+                `postselect`).
+            chunk_size (int): Attempted shots per chunk, at least 1.
+                Defaults to 4096.
+            return_fired (bool): As for `sample_sparse`. Defaults to False.
+            postselect (optional): As for `sample_sparse`. Defaults to None.
+
+        Returns:
+            Iterator[tuple]: The results of the `sample_sparse` calls, in
+                order.
+
+        Raises:
+            TypeError: If shots or chunk_size is not an integer.
+            ValueError: If shots is negative, chunk_size is below 1, or
+                `postselect` is not a valid mask, as for `sample`.
+        """
+        shots, chunk_size = _chunk_arguments(shots, chunk_size)
+        if postselect is None:
+            return _chunks(lambda n: self._sample_sparse(n, return_fired), shots, chunk_size)
+        masked = self._masked(postselect)
+        return _chunks(lambda n: _postselected_sparse(self._sample_sparse(n, return_fired), masked), shots,
+                       chunk_size)
 
     def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
         """
@@ -3240,6 +3677,54 @@ def _draw_blocks_fired(arrays: tuple, fired_arrays: tuple, stream: _BlockStream,
     if n_tasks > 1:
         parts = [tuple(np.concatenate(column) for column in zip(*parts))]
     return first + n_chunks, _fired_from_counts(*parts[0], num_coefficients)
+
+
+def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream, first: int, obs,
+                        num_detectors: int, dtype, scratch: _ScratchRows, record: bool) -> tuple:
+    """
+    `_draw_blocks` with sparse detector rows, and the fired lists when `record` is True.
+
+    obs is a zero array with one row per shot, which receives the
+    observables. The shots are those of `_draw_blocks` for the same
+    blocks: `_sample_chunks_sparse` draws the same stream as
+    `_sample_chunks`. Each task uses one scratch row of `scratch` while it
+    runs and returns the rows of its own blocks, and the tasks' rows are
+    joined in block order, so the result does not depend on the number of
+    threads.
+
+    Returns:
+        tuple[int, SparseDetectors, FiredMechanisms | None]: The block after
+            the last one used, the sparse rows, and the fired lists (None
+            without `record`).
+    """
+    cost, args = arrays
+    info_mech, always_mech, num_coefficients = fired_arrays
+    shots = obs.shape[0]
+    n_chunks = -(-shots // _SAMPLE_CHUNK)
+    states = stream.states(first, n_chunks)
+    n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+    n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
+    bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
+    parts = [None] * n_tasks
+    value_like = np.zeros(0, dtype=dtype)
+
+    def task(i):
+        row = scratch.take()
+        try:
+            out = _sample_chunks_sparse(bounds[i], bounds[i + 1], obs, _SAMPLE_CHUNK, states, *args, info_mech,
+                                        always_mech, num_detectors, record, *row, value_like)
+        finally:
+            scratch.give(row)
+        if record:
+            _fired_in_index_order(out[3], out[4], out[5], num_coefficients)
+        parts[i] = out
+
+    _run_tasks(task, n_tasks, n_threads)
+    if n_tasks > 1:
+        parts = [tuple(np.concatenate(column) for column in zip(*parts))]
+    nz_counts, detector_index, value, counts, mechanism_index, coefficients = parts[0]
+    fired = _fired_from_counts(counts, mechanism_index, coefficients, num_coefficients) if record else None
+    return first + n_chunks, _sparse_from_counts(nz_counts, detector_index, value), fired
 
 
 # ---------------------------------------------------------------------------
@@ -6374,6 +6859,253 @@ def _sample_chunks_fired(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax,
                         kk += 2
             counts[shot - row0] = nf - nf0
     return counts, fm[:nf].copy(), fc[:nc].copy()
+
+
+@_kernel(nogil=True)
+def _sample_chunks_sparse(c_lo, c_hi, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep, info, info_p,
+                          always_off, pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef,
+                          info_mech, always_mech, nd, record, acc, stamp, clock, touched, value_like):
+    """
+    `_sample_chunks` that writes each shot's non-zero detectors as a sparse row instead of a dense one.
+
+    The code is `_sample_chunks_fired` line for line, with the dense
+    detector row replaced by a scratch row, so all three kernels read the
+    same random numbers in the same order and give the same shots. A
+    change to one of the three must be made in the other two. With
+    `record` False the fired lists are not kept (they come back empty);
+    with it True they are recorded as in `_sample_chunks_fired`.
+
+    The detectors of a shot add up in acc, an int64 scratch row of nd
+    entries that belongs to the calling thread and is reused from call to
+    call. stamp[t] is the shot number (the epoch) in which acc[t] was last
+    written: a detector whose stamp is not the current epoch is 0, so its
+    first addition sets acc[t], stamps it and appends t to `touched`.
+    clock[0] holds the last epoch used, and is stored at every shot, so
+    the scratch row is never cleared. At the end of a shot the touched
+    detectors are sorted (t log t for t touched) and those that are not 0
+    are appended to the output buffers. So a shot costs its firings, plus
+    the sort, and never reads or writes all nd detectors. The observables
+    are few and are written into the dense rows of obs, which has one row
+    per shot, as `_sample_chunks` writes them.
+
+    The output buffers double when they are full, so their memory follows
+    the number of non-zero detectors. The values have the dtype of
+    `value_like`.
+
+    Returns:
+        tuple: (counts, detector_index, value, fired_counts, mechanism_index,
+            coefficients): the number of non-zero detectors of each row from
+            block c_lo on, their indices (int64, increasing in a row) and
+            values, then the fired lists of the same rows as
+            `_sample_chunks_fired` returns them (empty without `record`).
+    """
+    shots = obs.shape[0]
+    n_bins = bin_pmax.shape[0]
+    n_always = always_off.shape[0]
+    d_u = np.uint64(d)
+    low32 = np.uint64(0xFFFFFFFF)
+    nxt = np.empty(n_bins, dtype=np.int64)
+    n_words = (n_bins + 63) // 64
+    active = np.zeros(chunk * n_words, dtype=np.uint64)
+    one = np.uint64(1)
+    row0 = c_lo * chunk
+    n_rows = max(min(shots, c_hi * chunk) - row0, 0)
+    counts = np.zeros(n_rows, dtype=np.int64)
+    nz_counts = np.zeros(n_rows, dtype=np.int64)
+    di = np.empty(1024, dtype=np.int64)
+    dv = np.empty(1024, dtype=value_like.dtype)
+    nz = 0
+    epoch = clock[0]
+    fm = np.empty(1024, dtype=np.int64)
+    fc = np.empty(1024, dtype=np.int64)
+    nf = 0
+    nc = 0
+    mi = np.int64(0)
+    for c in range(c_lo, c_hi):
+        s0 = states[c, 0]
+        s1 = states[c, 1]
+        s2 = states[c, 2]
+        s3 = states[c, 3]
+        lo = c * chunk
+        n_shots = min(chunk, shots - lo)
+        for b in range(n_bins):
+            total = (bin_ptr[b + 1] - bin_ptr[b]) * n_shots
+            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+            skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+            # For tiny pi the skip can exceed int64; anything past the end just means "done".
+            nxt[b] = np.int64(skip) if skip < total else total
+            if nxt[b] < total:
+                i = (nxt[b] // (bin_ptr[b + 1] - bin_ptr[b])) * n_words + (b >> 6)
+                active[i] |= one << np.uint64(b & 63)
+        for s in range(n_shots):
+            shot = lo + s
+            row = s * n_words
+            word = -1         # the bins of this shot still to visit: the bits of `bits`, then words word + 1 ..
+            bits = np.uint64(0)
+            ia = 0            # next always-on mechanism
+            in_bin = False    # inside bin b: first mechanism, size, coins in the block, end of this shot's coins,
+            b = 0             # largest probability, next candidate
+            first = 0
+            n_b = 0
+            total = 0
+            end = 0
+            pmax = 0.0
+            pos = 0
+            pending = False   # a candidate was handled and the skip past it is not drawn yet
+            nf0 = nf
+            epoch += 1
+            clock[0] = epoch
+            nt = 0
+            while True:
+                # The block of the next mechanism that fires, or -1 when the shot is done.
+                off = -1
+                if ia < n_always:
+                    off = always_off[ia]
+                    mi = always_mech[ia]
+                    ia += 1
+                else:
+                    while True:
+                        if pending:
+                            pending = False
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+                            if skip >= total - 1 - pos:
+                                pos = total
+                            else:
+                                pos += 1 + np.int64(skip)
+                        if in_bin and pos < end:
+                            k = first + pos - (end - n_b)
+                            pending = True
+                            pm = info_p[k, 1]
+                            if pm < pmax:
+                                r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                                if not _open_unit(r) * pmax < pm:
+                                    continue
+                            off = info[k, 0]
+                            mi = info_mech[k]
+                            break
+                        if in_bin:
+                            in_bin = False
+                            nxt[b] = pos
+                            if pos < total:
+                                # pos >= end: the next candidate is in a later shot of the block.
+                                i = (pos // n_b) * n_words + (b >> 6)
+                                active[i] |= one << np.uint64(b & 63)
+                        while bits == 0 and word + 1 < n_words:
+                            word += 1
+                            bits = active[row + word]
+                            active[row + word] = 0
+                        if bits == 0:
+                            break
+                        low = bits & (~bits + one)
+                        bits ^= low
+                        b = word * 64 + _LOW_BIT[np.int64((low * np.uint64(0x07EDD5E59A4E28C2)) >> np.uint64(58))]
+                        in_bin = True
+                        first = bin_ptr[b]
+                        n_b = bin_ptr[b + 1] - first
+                        total = n_b * n_shots
+                        end = (s + 1) * n_b
+                        pmax = bin_pmax[b]
+                        pos = nxt[b]
+                    if off < 0:
+                        break
+                if record:
+                    if nf == fm.shape[0]:
+                        grown = np.empty(2 * nf, dtype=np.int64)
+                        grown[:nf] = fm
+                        fm = grown
+                    fm[nf] = mi
+                    nf += 1
+                # Fire the mechanism at `off`.
+                n_gen = np.int64(pack[off])
+                kk = off + 1
+                coef = -1     # the next coefficient of the row of a table mechanism, -1 for a subgroup mechanism
+                if n_gen < 0:
+                    tb = -n_gen - 1
+                    alt = np.int64(0)
+                    n_rows = tab_info[tb, 1]
+                    if n_rows > 1:
+                        while True:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            prod = (r >> np.uint64(32)) * np.uint64(n_rows)
+                            if (prod & low32) >= np.uint64(tab_info[tb, 4]):
+                                break
+                        alt = np.int64(prod >> np.uint64(32))
+                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                        if r >= tab_keep[tab_info[tb, 0] + alt]:
+                            alt = tab_alias[tab_info[tb, 0] + alt]
+                    n_gen = tab_info[tb, 3]
+                    coef = tab_info[tb, 2] + alt * n_gen
+                if record:
+                    if nc + n_gen + 1 > fc.shape[0]:
+                        grown = np.empty(2 * (nc + n_gen + 1), dtype=np.int64)
+                        grown[:nc] = fc[:nc]
+                        fc = grown
+                    if coef >= 0:
+                        fc[nc] = alt
+                        nc += 1
+                for _ in range(n_gen):
+                    n_ent = np.int64(pack[kk])
+                    kk += 1
+                    if coef < 0:
+                        while True:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            prod = (r >> np.uint64(32)) * d_u
+                            if (prod & low32) >= thresh:
+                                break
+                        a = prod >> np.uint64(32)
+                        if record:
+                            fc[nc] = np.int64(a)
+                            nc += 1
+                    else:
+                        a = tab_coef[coef]
+                        coef += 1
+                    if a == 0:
+                        kk += 2 * n_ent
+                        continue
+                    for _ in range(n_ent):
+                        t = np.int64(pack[kk])
+                        if nprime != 0:
+                            prod = a * np.uint64(pack[kk + 1])
+                            q = ((prod & low32) * nprime) & low32
+                            x = (prod + q * d_u) >> np.uint64(32)
+                            inc = np.int64(x - d_u if x >= d_u else x)
+                        else:
+                            inc = (np.int64(a) * np.int64(pack[kk + 1])) % d
+                        if t < nd:
+                            if stamp[t] != epoch:
+                                stamp[t] = epoch
+                                acc[t] = inc
+                                touched[nt] = t
+                                nt += 1
+                            else:
+                                y = acc[t] + inc
+                                acc[t] = y - d if y >= d else y
+                        else:
+                            y = np.int64(obs[shot, t - nd]) + inc
+                            obs[shot, t - nd] = y - d if y >= d else y
+                        kk += 2
+            counts[shot - row0] = nf - nf0
+            # The non-zero detectors of the shot, in increasing order.
+            if nt > 1:
+                touched[:nt].sort()
+            if nz + nt > di.shape[0]:
+                size = 2 * (nz + nt)
+                grown = np.empty(size, dtype=np.int64)
+                grown[:nz] = di[:nz]
+                di = grown
+                grown_v = np.empty(size, dtype=value_like.dtype)
+                grown_v[:nz] = dv[:nz]
+                dv = grown_v
+            nz0 = nz
+            for i in range(nt):
+                t = touched[i]
+                if acc[t] != 0:
+                    di[nz] = t
+                    dv[nz] = acc[t]
+                    nz += 1
+            nz_counts[shot - row0] = nz - nz0
+    return nz_counts, di[:nz].copy(), dv[:nz].copy(), counts, fm[:nf].copy(), fc[:nc].copy()
 
 
 @_kernel(nogil=True)
