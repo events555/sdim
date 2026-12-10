@@ -383,7 +383,7 @@ Condition 1 cannot be dropped. The control circuit of `test_s8_noncommuting_cont
 
 So $d = 3$ needs no different class of circuits and no different model. The $\mathbb{Z}_9$ phases enter the law nowhere. They enter one place only, the noiseless value $r_j$.
 
-The four differences from the qubit case hold at $d = 3$:
+The following four statements hold at $d = 3$:
 
 1. The exponent of the rotation that a fault leaves is in $\mathbb{Z}_3$ and linear in the fault: $E_g = 2\sigma_g\tau_g$.
 2. The Pauli left behind is quadratic in the fault: $Q_g^{E_g\tau_g/2} = Q_g^{\sigma_g\tau_g^2}$.

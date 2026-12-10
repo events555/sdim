@@ -454,7 +454,8 @@ def memory_circuit(d, length, rounds):
     """
     An X-basis repetition memory with one layer of T gadgets in a middle round: on every data
     qudit T, X, T_INV, X_INV and the diagonal Clifford that makes the four gates act as the
-    identity. Every detector stays deterministic.
+    identity. A detector compares each ancilla record with the round before. Every detector stays
+    deterministic.
     """
     lam = 2 if d == 3 else 1
     circuit = sdim.Circuit(2 * length - 1, d)
@@ -468,8 +469,12 @@ def memory_circuit(d, length, rounds):
             circuit.add_gate("CNOT_INV", a, i + 1)
         circuit.add_gate("M_X", anc)
         circuit.add_gate("RESET", anc)
-        for i in range(len(anc)):
-            circuit.add_gate("DETECTOR", expr=f"rec[{i - len(anc)}]")
+        m = len(anc)
+        for i in range(m):
+            if r == 0:
+                circuit.add_gate("DETECTOR", expr=f"rec[{i - m}]")
+            else:
+                circuit.add_gate("DETECTOR", expr=f"rec[{i - m}] - rec[{i - 2 * m}]")
         if r == rounds // 2 - 1:
             for q in data:
                 circuit.add_gate("T", q)
