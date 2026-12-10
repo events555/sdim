@@ -1,4 +1,4 @@
-from .gatedata import GateData
+from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension
 from .pauli_channel import canonical_pauli_probs
 from dataclasses import dataclass
 from typing import Union, Optional, List
@@ -154,7 +154,9 @@ class Circuit:
         """
         Adds gate operation(s) to the circuit.
 
-        A one-qudit gate takes only control, and a list there adds the gate to each qudit.  A
+        A one-qudit gate takes only control, and a list there adds the gate to each qudit.  The
+        non-Clifford gates T and T_INV (see sdim.gatedata.t_phase_exponent) need an odd prime d;
+        the stabilizer simulators and sdim.dem refuse them, and sdim.magic handles them.  A
         two-qudit gate (CNOT, CNOT_INV, CZ, CZ_INV, SWAP, N2) takes both control and target.  When
         one of them is a list, the other qudit is paired with each entry; two lists of the same
         length are paired up in order.  DETECTOR, LOGICAL_OBSERVABLE and TICK take no qudits.
@@ -168,8 +170,8 @@ class Circuit:
         Optional parameters:
             noise_channel (str): Channel type for N1.  Valid channels are "f", "p", and "d" for flip errors, phase errors, and depolarizing noise, respectively.  Defaults to "d", except with pauli_probs.  The older key `channel` is still accepted.
             prob (float): Error probability for N1, and for N2 when no prob_dist is given.  For N2 it is two-qudit depolarizing: with probability prob, a uniformly random non-identity two-qudit Pauli is applied.  Defaults to 0.01, except with pauli_probs.
-            prob_dist (List[float]): Probability distribution for a general two-qudit Pauli channel on N2, used instead of prob.  An n-qudit Pauli channel applies powers of Pauli X and Pauli Z to n distinct qudits, which can be written as a tuple of powers (x_1, z_1,   x_2, z_2,   ...,  x_n, z_n).  The j-th entry in the distribution is the probability that the channel applies an n-qudit Pauli corresponding to the j-th tuple in lexicographic order of n-qudit tuples of Pauli powers.  It has d**4 entries, so it is only practical for small d, and sdim.dem.DetectorErrorModel does not accept it (use sdim.dem_legacy).
-            pauli_probs (Mapping): A general Pauli channel for N1 or N2, with one probability per Pauli.  It replaces noise_channel and prob on N1 and prob and prob_dist on N2, which cannot be given with it, and those parameters then get no default.  Each key names one non-identity Pauli.  For N1 a key is a word X^a Z^b such as "X", "X2", "Z3", "XZ", "X2Z" or "X^2Z" (an omitted exponent is 1), or the tuple of exponents (a, b).  For N2 it is two words joined by a comma, with I for the identity on one qudit, such as "Z,Z", "X2Z,I" or "I,Z3", or the tuple (a1, b1, a2, b2) in the (x1, z1, x2, z2) order of prob_dist.  Exponents run from 1 to d - 1 in words and from 0 to d - 1 in tuples, and are never reduced mod d.  sdim.pauli_channel.parse_pauli_key reads the keys and lists the ones it refuses.  The entries are disjoint outcomes: the gate applies the Pauli of a key with the probability given for it and the identity otherwise.  The probabilities must be finite and not negative, and their exact sum, the probability that the gate applies a non-identity Pauli, must not exceed 1 (a sum above 1 by even 5e-324 is refused).  Two keys for the same Pauli, such as "X" and (1, 0), are refused.  The gate stores the channel as params["pauli_probs"], a dict that maps each Pauli's exponent tuple (a, b) or (a1, b1, a2, b2), as Python ints, to its probability as a Python float, with the keys in sorted order and the zero entries left out.  params holds no other key, and all the gates of one call share it.  When pauli_probs is already such a dict (the params["pauli_probs"] of another gate, say), the gate stores that dict itself, so gates of several calls share one table, as they share a flat prob_dist.  Do not change it afterwards.  Otherwise the gate stores a new dict.  The cost is linear in the number of entries and does not grow with d.  pauli_probs=None is the same as leaving it out.  Program.simulate, sdim.dem and sdim.dem_legacy do not support these channels yet and raise a ValueError for them.
+            prob_dist (List[float]): Probability distribution for a general two-qudit Pauli channel on N2, used instead of prob.  An n-qudit Pauli channel applies powers of Pauli X and Pauli Z to n distinct qudits, which can be written as a tuple of powers (x_1, z_1,   x_2, z_2,   ...,  x_n, z_n).  The j-th entry in the distribution is the probability that the channel applies an n-qudit Pauli corresponding to the j-th tuple in lexicographic order of n-qudit tuples of Pauli powers.  It has d**4 entries, so it is only practical for small d.  sdim.dem.DetectorErrorModel.from_circuit reads one of at most 10**7 entries and keeps its non-zero entries as a table mechanism; pauli_probs gives the same channel at any d.
+            pauli_probs (Mapping): A general Pauli channel for N1 or N2, with one probability per Pauli.  It replaces noise_channel and prob on N1 and prob and prob_dist on N2, which cannot be given with it, and those parameters then get no default.  Each key names one non-identity Pauli.  For N1 a key is a word X^a Z^b such as "X", "X2", "Z3", "XZ", "X2Z" or "X^2Z" (an omitted exponent is 1), or the tuple of exponents (a, b).  For N2 it is two words joined by a comma, with I for the identity on one qudit, such as "Z,Z", "X2Z,I" or "I,Z3", or the tuple (a1, b1, a2, b2) in the (x1, z1, x2, z2) order of prob_dist.  Exponents run from 1 to d - 1 in words and from 0 to d - 1 in tuples, and are never reduced mod d.  sdim.pauli_channel.parse_pauli_key reads the keys and lists the ones it refuses.  The entries are disjoint outcomes: the gate applies the Pauli of a key with the probability given for it and the identity otherwise.  The probabilities must be finite and not negative, and their exact sum, the probability that the gate applies a non-identity Pauli, must not exceed 1 (a sum above 1 by even 5e-324 is refused).  Two keys for the same Pauli, such as "X" and (1, 0), are refused.  The gate stores the channel as params["pauli_probs"], a dict that maps each Pauli's exponent tuple (a, b) or (a1, b1, a2, b2), as Python ints, to its probability as a Python float, with the keys in sorted order and the zero entries left out.  params holds no other key, and all the gates of one call share it.  When pauli_probs is already such a dict (the params["pauli_probs"] of another gate, say), the gate stores that dict itself, so gates of several calls share one table, as they share a flat prob_dist.  Do not change it afterwards.  Otherwise the gate stores a new dict.  The cost is linear in the number of entries and does not grow with d.  pauli_probs=None is the same as leaving it out.  sdim.dem.DetectorErrorModel.from_circuit compiles these channels into table mechanisms.  Program.simulate and sdim.dem_legacy do not support them yet and raise a ValueError for them.
             a (int): The scalar of MUL, which maps |j> to |a j mod d>.  Required.  It must be an integer coprime to the dimension d; only a mod d matters, so negative values and values of at least d are fine.  scalar is another name for it.
 
         Returns:
@@ -180,7 +182,8 @@ class Circuit:
                 and a target, a one-qudit gate without a qudit or with a target, the same qudit
                 twice, None in a list of qudits, an unknown parameter, an invalid parameter value
                 (such as a MUL scalar that is not an integer coprime to d or an invalid pauli_probs),
-                or pauli_probs together with another parameter of the channel.
+                or pauli_probs together with another parameter of the channel.  Also for T or T_INV
+                (alias T_DAG) unless d is an odd prime.
             TypeError: If a qudit index is not an integer.
         """
         # Lists of Python ints for uniform processing (see _qudit_list)
@@ -208,6 +211,10 @@ class Circuit:
                 raise ValueError(f"{primary_name} acts on one qudit: give its qudit, or a list of qudits.")
         elif gate and gate.arg_count == 2 and (control is None or target is None):
             raise ValueError(f"{primary_name} acts on two qudits: give both a control and a target qudit.")
+
+        # T and T_INV exist only for odd prime d (see sdim.gatedata.t_phase_exponent).
+        if primary_name in NON_CLIFFORD_GATES:
+            _check_t_dimension(self.dimension, primary_name)
 
         # Accept the older N1 parameter name.  This has to happen before the defaults are filled in,
         # otherwise the default noise_channel would shadow it.

@@ -35,11 +35,14 @@ class CompiledDecoder(ABC):
     # avoid carrying state from one shot to the next.
     deduplicate_syndromes: ClassVar[bool] = True
 
-    # True if decode_shots takes detections of any integer dtype, such as the uint8 arrays the
-    # worker samples for d <= 256 (dtype="auto" in sdim). The worker then hands them on as they
-    # are, instead of converting them to int64 first. Set it only for a decoder that ignores the
-    # values or converts them to a signed dtype before any subtraction, since unsigned arithmetic
-    # wraps around: in uint8, (0 - 1) % 3 is 255 % 3 = 0.
+    # True if decode_shots takes detections of any integer dtype that holds d - 1, such as the
+    # uint8 arrays the worker samples for d <= 256 (dtype="auto" in sdim). A decoder that sets it
+    # promises that decode_shots returns, for every such dtype, exactly the predictions it returns
+    # for the same values as int64. The worker then hands it the sampler's arrays as they are,
+    # instead of converting them to int64 first. The usual way to keep the promise is to ignore
+    # the values or to convert them to a signed dtype (np.asarray(detections, dtype=np.int64))
+    # before any arithmetic, since unsigned arithmetic wraps around: in uint8, (0 - 1) % 3 is
+    # 255 % 3 = 0, not 2. A decoder that leaves it False gets int64 detections.
     takes_narrow_detections: ClassVar[bool] = False
 
     @abstractmethod
@@ -151,6 +154,16 @@ class Decoder(ABC):
         except (TypeError, ValueError) as e:
             raise TypeError(f"{type(self).__name__} settings must be JSON-serializable: {e}") from None
         return hashlib.sha256(blob.encode()).hexdigest()
+
+    def resolved_params(self, dem: DetectorErrorModel) -> dict:
+        """
+        The settings as they apply to this model, for the results file: `collect` writes them
+        into every row of a task as `decoder_settings`. The default is the settings themselves.
+        Override when a setting is resolved per model (edges="auto" becoming "lines" or
+        "generators", say), and keep it cheap: it runs once per task in the collecting process,
+        before any decoder is compiled.
+        """
+        return dict(getattr(self, "params", {}))
 
     @abstractmethod
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledDecoder:
