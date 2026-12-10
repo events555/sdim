@@ -44,9 +44,12 @@ gen_ptr = np.array([0, 2], dtype=np.int64)
 ent_ptr = np.array([0, 2, 4], dtype=np.int64)
 ent_tgt = np.array([0, 1, 1, 2], dtype=np.int64)
 ent_val = np.array([1, 5, 7, 11], dtype=np.int64)
-n_lines, n_entries = dem_module._line_capacity(gen_ptr, ent_ptr, d)
-out = (np.empty(n_lines, dtype=np.int64), np.zeros(n_lines + 1, dtype=np.int64),
-       np.empty(n_entries, dtype=np.int64), np.empty(n_entries, dtype=np.int64))
+if hasattr(dem_module, "_line_capacity"):
+    n_lines, n_entries = dem_module._line_capacity(gen_ptr, ent_ptr, d)
+    out = (np.empty(n_lines, dtype=np.int64), np.zeros(n_lines + 1, dtype=np.int64),
+           np.empty(n_entries, dtype=np.int64), np.empty(n_entries, dtype=np.int64))
+else:
+    out = ()  # the kernel allocated its own output before it took caller arrays
 start = time.perf_counter()
 dem_module._expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, *out)
 estimate = n_mech * (time.perf_counter() - start)
