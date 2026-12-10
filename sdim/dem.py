@@ -2600,17 +2600,24 @@ class _ScratchRows:
     """
     The scratch rows of `_sample_chunks_sparse`, one per thread that draws, reused from call to call.
 
-    A row is (acc, stamp, clock, touched): int64 arrays of num_detectors,
-    num_detectors, 1 and num_detectors entries, so 24 bytes per detector.
+    A row is (acc, marks, touched, spare, dirty): acc holds num_detectors
+    entries in the narrowest dtype that holds d - 1 (1 to 4 bytes), marks
+    is a uint64 bitmap of one bit per detector, touched and spare are
+    int64 arrays of num_detectors + 1 entries, of which a shot uses only
+    as many as it touches, and dirty is one int64. So a row is 16 bytes
+    and 1 bit per detector plus acc.
     A task takes a row for the time it runs and gives it back, so there are
     never more rows than threads that drew at once.
     """
 
-    def __init__(self, num_detectors: int):
+    def __init__(self, num_detectors: int, dimension):
         self._num_detectors = num_detectors
+        self._acc_dtype = _sample_dtype("auto", dimension)
         self._free = []
         self._lock = threading.Lock()
         self.count = 0
+        # Non-zero detectors per shot in the last draw, which sizes the buffers of the next one.
+        self.nonzero_rate = 0.0
 
     def take(self) -> tuple:
         with self._lock:
@@ -2618,8 +2625,10 @@ class _ScratchRows:
                 return self._free.pop()
             self.count += 1
         n = self._num_detectors
-        return (np.zeros(n, dtype=np.int64), np.full(n, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
-                np.zeros(n, dtype=np.int64))
+        # touched has one entry more than there are detectors: an addition writes its detector
+        # one past the end of the list before the list grows, also when every detector is listed.
+        return (np.zeros(n, dtype=self._acc_dtype), np.zeros((n + 63) // 64, dtype=np.uint64),
+                np.zeros(n + 1, dtype=np.int64), np.zeros(n + 1, dtype=np.int64), np.zeros(1, dtype=np.int64))
 
     def give(self, row: tuple) -> None:
         with self._lock:
@@ -2628,7 +2637,8 @@ class _ScratchRows:
     @property
     def nbytes(self) -> int:
         """Bytes held by the scratch rows made so far."""
-        return self.count * (24 * self._num_detectors + 8)
+        n = self._num_detectors
+        return self.count * ((16 + self._acc_dtype.itemsize) * n + 8 * ((n + 63) // 64) + 24)
 
 
 def _chunk_arguments(shots, chunk_size) -> tuple:
@@ -2726,7 +2736,7 @@ class CompiledDemSampler:
         # (block, its fired lists) for the block of `_rest`, when a call with return_fired drew or needed it.
         self._rest_fired = None
         # The scratch rows of `sample_sparse`, made on its first call.
-        self._scratch = _ScratchRows(dem.num_detectors)
+        self._scratch = _ScratchRows(dem.num_detectors, dem.dimension)
         self._lock = threading.Lock()
 
     def __reduce_ex__(self, protocol):
@@ -2868,10 +2878,10 @@ class CompiledDemSampler:
             if rest is not None:
                 used = rest.used
                 if rest_fired is None or rest_fired[0] != block - 1:
+                    again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
                     again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                    rest_fired = (block - 1, _draw_blocks_sparse(arrays, fired_arrays, self._stream, block - 1,
-                                                                 again_obs, self._num_detectors, self._dtype,
-                                                                 self._scratch, True)[2])
+                    rest_fired = (block - 1, _draw_blocks_fired(arrays, fired_arrays, self._stream, block - 1,
+                                                                again_det, again_obs)[1])
                 done = min(shots, _SAMPLE_CHUNK - used)
                 rest.take_dense(det[:done], obs[:done])
                 parts.append(_fired_rows(rest_fired[1], used, used + done))
@@ -2909,12 +2919,15 @@ class CompiledDemSampler:
         returns, however the shots are split between calls of any kind.
         The observables are few and stay dense.
 
-        A shot costs its fired mechanisms and their entries, plus a sort
-        of the t detectors they touched (t log t), and never reads or
-        writes all the detectors of the model. The detectors of a shot add
-        up in a scratch row of the drawing thread, 24 bytes per detector,
-        made once per thread that draws and kept by the sampler. The
-        output is one number per shot and two per non-zero detector.
+        A shot costs its fired mechanisms and their entries, plus a radix
+        sort of the t detectors they touched (about t + 256 steps per byte
+        of the largest detector index), and never reads or writes all the
+        detectors of the model. The detectors of a shot add up in a scratch
+        row of the drawing thread, made once per thread that draws and
+        kept by the sampler: 16 bytes and 1 bit per detector, plus one
+        entry of the narrowest dtype that holds d - 1. A call also clears
+        one bit per detector once. The output is one number per shot and
+        two per non-zero detector.
         Taking rows that a dense call left in the sampler's last block
         reads those dense rows (at most 255 of them, once).
 
@@ -3690,7 +3703,9 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
     `_sample_chunks`. Each task uses one scratch row of `scratch` while it
     runs and returns the rows of its own blocks, and the tasks' rows are
     joined in block order, so the result does not depend on the number of
-    threads.
+    threads. A task's buffers start at the non-zero count per shot of the
+    previous call (`scratch.nonzero_rate`) times its shots, with 10% to
+    spare, so they rarely grow, and the join is the one copy of the rows.
 
     Returns:
         tuple[int, SparseDetectors, FiredMechanisms | None]: The block after
@@ -3708,11 +3723,15 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
     parts = [None] * n_tasks
     value_like = np.zeros(0, dtype=dtype)
 
+    rate = scratch.nonzero_rate
+
     def task(i):
         row = scratch.take()
+        rows = min(shots, bounds[i + 1] * _SAMPLE_CHUNK) - bounds[i] * _SAMPLE_CHUNK
         try:
             out = _sample_chunks_sparse(bounds[i], bounds[i + 1], obs, _SAMPLE_CHUNK, states, *args, info_mech,
-                                        always_mech, num_detectors, record, *row, value_like)
+                                        always_mech, num_detectors, record, *row, value_like,
+                                        int(1.1 * rate * rows))
         finally:
             scratch.give(row)
         if record:
@@ -3720,9 +3739,11 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
         parts[i] = out
 
     _run_tasks(task, n_tasks, n_threads)
-    if n_tasks > 1:
-        parts = [tuple(np.concatenate(column) for column in zip(*parts))]
+    # The kernels return views of their buffers, so the detector columns are always joined into new arrays.
+    parts = [tuple(np.concatenate(column) for column in zip(*parts))] if n_tasks > 1 else [
+        (parts[0][0], parts[0][1].copy(), parts[0][2].copy()) + parts[0][3:]]
     nz_counts, detector_index, value, counts, mechanism_index, coefficients = parts[0]
+    scratch.nonzero_rate = len(value) / shots
     fired = _fired_from_counts(counts, mechanism_index, coefficients, num_coefficients) if record else None
     return first + n_chunks, _sparse_from_counts(nz_counts, detector_index, value), fired
 
@@ -6862,9 +6883,48 @@ def _sample_chunks_fired(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax,
 
 
 @_kernel(nogil=True)
+def _sort_touched(touched, n, spare, digit_count, passes):
+    """
+    Sorts touched[:n], distinct detector indices below 256**passes, in place.
+
+    A short list (up to 32 entries) is sorted by insertion. A longer one
+    by a least-significant-digit radix sort on bytes: each of the `passes`
+    passes counts the n keys into 256 buckets and moves them to `spare`
+    and back, so the sort costs about passes * (2 n + 256) steps, linear
+    in n. spare has room for n entries, and digit_count for 257.
+    """
+    if n <= 32:
+        for i in range(1, n):
+            x = touched[i]
+            j = i - 1
+            while j >= 0 and touched[j] > x:
+                touched[j + 1] = touched[j]
+                j -= 1
+            touched[j + 1] = x
+        return
+    src = touched
+    dst = spare
+    for p in range(passes):
+        shift = 8 * p
+        digit_count[:] = 0
+        for i in range(n):
+            digit_count[((src[i] >> shift) & 255) + 1] += 1
+        for k in range(256):
+            digit_count[k + 1] += digit_count[k]
+        for i in range(n):
+            k = (src[i] >> shift) & 255
+            dst[digit_count[k]] = src[i]
+            digit_count[k] += 1
+        src, dst = dst, src
+    if passes % 2 == 1:
+        touched[:n] = spare[:n]
+
+
+@_kernel(nogil=True)
 def _sample_chunks_sparse(c_lo, c_hi, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep, info, info_p,
                           always_off, pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef,
-                          info_mech, always_mech, nd, record, acc, stamp, clock, touched, value_like):
+                          info_mech, always_mech, nd, record, acc, marks, touched, spare, dirty, value_like,
+                          capacity):
     """
     `_sample_chunks` that writes each shot's non-zero detectors as a sparse row instead of a dense one.
 
@@ -6875,22 +6935,31 @@ def _sample_chunks_sparse(c_lo, c_hi, obs, chunk, states, bin_ptr, bin_pmax, bin
     `record` False the fired lists are not kept (they come back empty);
     with it True they are recorded as in `_sample_chunks_fired`.
 
-    The detectors of a shot add up in acc, an int64 scratch row of nd
-    entries that belongs to the calling thread and is reused from call to
-    call. stamp[t] is the shot number (the epoch) in which acc[t] was last
-    written: a detector whose stamp is not the current epoch is 0, so its
-    first addition sets acc[t], stamps it and appends t to `touched`.
-    clock[0] holds the last epoch used, and is stored at every shot, so
-    the scratch row is never cleared. At the end of a shot the touched
-    detectors are sorted (t log t for t touched) and those that are not 0
-    are appended to the output buffers. So a shot costs its firings, plus
-    the sort, and never reads or writes all nd detectors. The observables
+    The detectors of a shot add up in acc, a scratch row of nd entries in
+    the narrowest dtype that holds d - 1, which belongs to the calling
+    thread and is reused from call to call. Bit t of the bitmap `marks`
+    (one bit per detector) says whether detector t was touched in the
+    current shot. Every addition appends t to `touched` and moves the end
+    of the list on only when the mark was not set, so the first addition
+    of a detector lists it once, without a branch. At the end of a shot
+    the touched detectors are sorted (`_sort_touched`, a radix sort that
+    costs about t + 256 steps per byte of nd - 1 for t touched), those
+    that are not 0 are appended to the output buffers, and their acc
+    entries and marks are set back to 0 through the same list. So a shot
+    costs its firings, plus the sort, and never reads or writes all nd
+    detectors, and acc and marks are all 0 between shots. dirty[0] is 1
+    while a call runs: a call that finds it set (the previous one stopped
+    in the middle, which only a kernel run without the JIT can do) clears
+    acc and marks first. The narrow acc and the bitmap keep the scratch
+    row about as small as a dense uint8 row, so it stays in the cache. The observables
     are few and are written into the dense rows of obs, which has one row
     per shot, as `_sample_chunks` writes them.
 
-    The output buffers double when they are full, so their memory follows
-    the number of non-zero detectors. The values have the dtype of
-    `value_like`.
+    The output buffers start with room for `capacity` non-zero detectors
+    and double when they are full, so their memory follows the number of
+    non-zero detectors. The values have the dtype of `value_like`. The
+    detector arrays come back as the used part of the buffers, without a
+    copy.
 
     Returns:
         tuple: (counts, detector_index, value, fired_counts, mechanism_index,
@@ -6911,11 +6980,18 @@ def _sample_chunks_sparse(c_lo, c_hi, obs, chunk, states, bin_ptr, bin_pmax, bin
     row0 = c_lo * chunk
     n_rows = max(min(shots, c_hi * chunk) - row0, 0)
     counts = np.zeros(n_rows, dtype=np.int64)
+    digit_count = np.zeros(257, dtype=np.int64)
+    passes = 1
+    while passes < 8 and (nd - 1) >> (8 * passes) > 0:
+        passes += 1
     nz_counts = np.zeros(n_rows, dtype=np.int64)
-    di = np.empty(1024, dtype=np.int64)
-    dv = np.empty(1024, dtype=value_like.dtype)
+    di = np.empty(max(capacity, 1024), dtype=np.int64)
+    dv = np.empty(max(capacity, 1024), dtype=value_like.dtype)
     nz = 0
-    epoch = clock[0]
+    if dirty[0] != 0:
+        acc[:] = 0
+        marks[:] = 0
+    dirty[0] = 1
     fm = np.empty(1024, dtype=np.int64)
     fc = np.empty(1024, dtype=np.int64)
     nf = 0
@@ -6953,8 +7029,6 @@ def _sample_chunks_sparse(c_lo, c_hi, obs, chunk, states, bin_ptr, bin_pmax, bin
             pos = 0
             pending = False   # a candidate was handled and the skip past it is not drawn yet
             nf0 = nf
-            epoch += 1
-            clock[0] = epoch
             nt = 0
             while True:
                 # The block of the next mechanism that fires, or -1 when the shot is done.
@@ -7073,22 +7147,20 @@ def _sample_chunks_sparse(c_lo, c_hi, obs, chunk, states, bin_ptr, bin_pmax, bin
                         else:
                             inc = (np.int64(a) * np.int64(pack[kk + 1])) % d
                         if t < nd:
-                            if stamp[t] != epoch:
-                                stamp[t] = epoch
-                                acc[t] = inc
-                                touched[nt] = t
-                                nt += 1
-                            else:
-                                y = acc[t] + inc
-                                acc[t] = y - d if y >= d else y
+                            w = t >> 6
+                            m = marks[w]
+                            touched[nt] = t
+                            nt += 1 - np.int64((m >> np.uint64(t & 63)) & one)
+                            marks[w] = m | (one << np.uint64(t & 63))
+                            y = np.int64(acc[t]) + inc
+                            acc[t] = y - d if y >= d else y
                         else:
                             y = np.int64(obs[shot, t - nd]) + inc
                             obs[shot, t - nd] = y - d if y >= d else y
                         kk += 2
             counts[shot - row0] = nf - nf0
             # The non-zero detectors of the shot, in increasing order.
-            if nt > 1:
-                touched[:nt].sort()
+            _sort_touched(touched, nt, spare, digit_count, passes)
             if nz + nt > di.shape[0]:
                 size = 2 * (nz + nt)
                 grown = np.empty(size, dtype=np.int64)
@@ -7100,12 +7172,16 @@ def _sample_chunks_sparse(c_lo, c_hi, obs, chunk, states, bin_ptr, bin_pmax, bin
             nz0 = nz
             for i in range(nt):
                 t = touched[i]
-                if acc[t] != 0:
+                marks[t >> 6] = 0
+                v = acc[t]
+                if v != 0:
+                    acc[t] = 0
                     di[nz] = t
-                    dv[nz] = acc[t]
+                    dv[nz] = v
                     nz += 1
             nz_counts[shot - row0] = nz - nz0
-    return nz_counts, di[:nz].copy(), dv[:nz].copy(), counts, fm[:nf].copy(), fc[:nc].copy()
+    dirty[0] = 0
+    return nz_counts, di[:nz], dv[:nz], counts, fm[:nf].copy(), fc[:nc].copy()
 
 
 @_kernel(nogil=True)
