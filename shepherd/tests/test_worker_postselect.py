@@ -14,7 +14,8 @@ import numpy as np
 import pytest
 
 from sdim.dem import DetectorErrorModel
-from shepherd import collect, worker
+from shepherd import worker
+from shepherd.collect import collect
 from shepherd.stats import read_stats_file
 from shepherd.worker import WorkerTask, run_batch
 
