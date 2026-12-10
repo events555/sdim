@@ -221,8 +221,8 @@ The rules are as follows:
    `case.decoder_detectors`. A value that several rows need goes through
    `case.shared(name, build)`. A failure to build it is kept, and later rows that need it are
    `blocked` at once instead of failing again.
-4. A row whose work repeats a step that may fail, as every decoder repeats `dem.to_lines()`, calls
-   `case.check(name)` first.
+4. A row whose work repeats a step that may fail calls `case.check(name)` first. A decoder row, for
+   example, checks the `dem.to_lines()` or `dem.to_generator_lines()` that its decoder compiles from.
 5. For a cost per shot, size the shots with `shots_in_budget(case.settings, bytes_per_shot)` and
    time with `time_per_shot(run, cap, case.settings)`. It warms up and discards one full-size call.
    For a cost per call, warm up once and time with `best_time(call, case.settings)`.
