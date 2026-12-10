@@ -11,6 +11,10 @@ for the task's model (for "union_find" and "pymatching", `edges` is there as "li
 "generators", never "auto"). Rows written before that key existed read back without it. Rows
 of one strong_id whose settings differ are refused with a ValueError when they are summed.
 
+A row has "sparse_path_shots" when it is not zero: the number of sampled shots of the batch
+that the decoder solved on its sparse path (for "union_find", shots with a cluster above
+`max_cluster_cells`). Rows without the key read back as zero.
+
 Rows with the same strong_id are summed to get a task's totals, so a file can be appended to by
 any number of runs, and resuming a run is just reading the file back.
 """
@@ -41,10 +45,12 @@ class AnonTaskStats:
     errors: int = 0      # kept shots where the decoder got an observable wrong
     discards: int = 0    # shots rejected by postselection
     seconds: float = 0.0
+    sparse_path_shots: int = 0   # kept shots the decoder solved on its sparse path
 
     def __add__(self, other: AnonTaskStats) -> AnonTaskStats:
         return AnonTaskStats(self.shots + other.shots, self.errors + other.errors,
-                             self.discards + other.discards, self.seconds + other.seconds)
+                             self.discards + other.discards, self.seconds + other.seconds,
+                             self.sparse_path_shots + other.sparse_path_shots)
 
 
 @dataclass
@@ -60,6 +66,8 @@ class TaskStats:
     seconds: float = 0.0
     # The decoder's settings as resolved for this task's model, or None when it has none.
     decoder_settings: dict | None = None
+    # Kept shots the decoder solved on its sparse path (see the module docstring).
+    sparse_path_shots: int = 0
 
     def __add__(self, other: TaskStats | AnonTaskStats) -> TaskStats:
         if isinstance(other, TaskStats) and other.strong_id != self.strong_id:
@@ -73,7 +81,8 @@ class TaskStats:
         return TaskStats(self.strong_id, self.decoder, self.json_metadata,
                          self.shots + other.shots, self.errors + other.errors,
                          self.discards + other.discards, self.seconds + other.seconds,
-                         self.decoder_settings or theirs)
+                         self.decoder_settings or theirs,
+                         self.sparse_path_shots + getattr(other, "sparse_path_shots", 0))
 
     @property
     def kept(self) -> int:
@@ -97,6 +106,8 @@ class TaskStats:
         row = asdict(self)
         if not row["decoder_settings"]:
             del row["decoder_settings"]       # rows of decoders without settings stay as they were
+        if not row["sparse_path_shots"]:
+            del row["sparse_path_shots"]
         return row
 
     @classmethod
@@ -105,7 +116,8 @@ class TaskStats:
                    json_metadata=row.get("json_metadata"), shots=int(row["shots"]),
                    errors=int(row["errors"]), discards=int(row.get("discards", 0)),
                    seconds=float(row.get("seconds", 0.0)),
-                   decoder_settings=row.get("decoder_settings") or None)
+                   decoder_settings=row.get("decoder_settings") or None,
+                   sparse_path_shots=int(row.get("sparse_path_shots", 0)))
 
 
 def wilson_interval(errors: int, trials: int, z: float = 1.96) -> tuple[float, float]:

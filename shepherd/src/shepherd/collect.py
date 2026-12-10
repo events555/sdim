@@ -199,7 +199,7 @@ def collect(
                     run_seconds[i] += batch.seconds
                     writer.write(TaskStats(i, by_id[i].decoder, by_id[i].json_metadata,
                                            batch.shots, batch.errors, batch.discards, batch.seconds,
-                                           settings[i]))
+                                           settings[i], batch.sparse_path_shots))
                 if print_progress and time.monotonic() - last_print > 1.0:
                     last_print = time.monotonic()
                     _print_progress(totals, max_shots, max_errors)
