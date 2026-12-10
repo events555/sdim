@@ -92,7 +92,21 @@ print(result.estimate, result.standard_error, result.tail) # sum_k P(K = k) f_k,
 
 Mechanisms with equal probability are handled as one group, and a circuit has only a few distinct probabilities. The distribution costs about (groups) x (window) x (width of a group's binomial). For a shot with K = k, choosing the k mechanisms costs about k draws and a sort for a circuit model, whatever the number of mechanisms and whatever d, and firing them costs their entries. A model with very many distinct probabilities is drawn by a rejection method that costs about sqrt(2 pi k) x k draws per shot instead. The returned arrays are dense, one row of (detectors + observables) values per shot in the sampler's dtype (int64 unless `compile_sampler` was given another), which is the larger part for a big circuit, so draw a large model in several calls. The first call for a new k builds its tables, and later calls cost their shots only. A sampled stratum without failures adds the rule-of-three bound P(K = k) x 3 / shots to `result.upper_bound` (`result.zero_failure_bound`). [`benchmarks/bench_fault_count.py`](https://github.com/events555/sdim/blob/main/benchmarks/bench_fault_count.py) sweeps the code distance and the dimension.
 
-`Program(circuit).simulate(shots=n, raw_detector_output=True)` samples detectors with the Pauli frame simulator instead. Its arrays are indexed the other way round, (detector, shot), and cover the n - 1 shots after the noiseless reference shot.
+`Program(circuit).sample_detectors(shots)` samples detectors with the Pauli frame simulator instead. It returns `(detectors, observables)` in the layout of `dem.sample`, arrays of values mod d with shape (shots, detectors) and (shots, observables). The simulator first runs one noiseless reference shot, which `shots` does not count and the arrays do not include. `Program(circuit).sample_measurements(shots)` returns the measurement outcomes as one array of shape (shots, records), with one column for each M, M_X and RESET in circuit order. Both take `dtype=` (int64 by default, `'auto'` for the narrowest of uint8, uint16 and uint32 that holds d - 1) and `chunk_size=`, the most shots simulated at a time. `iter_detectors` and `iter_measurements` yield the same values one chunk at a time, so their memory follows the chunk and not the number of shots. The reference shot draws from Python's `random` module and the frame simulator from NumPy's global generator, so seed both to reproduce a sample:
+```python
+import random
+import numpy as np
+from sdim import Program
+
+random.seed(1)
+np.random.seed(1)
+detectors, observables = Program(circuit).sample_detectors(10_000, dtype='auto') # uint32 at d = 1000003
+outcomes = Program(circuit).sample_measurements(10_000) # Shape (10_000, 6): the three RESETs, then M on qudits 2, 0 and 1
+for detectors, observables in Program(circuit).iter_detectors(1_000_000, chunk_size=50_000):
+    pass # 20 chunks of 50_000 shots
+```
+
+Under the same seeds these give the values that `Program(circuit).simulate(shots=shots + 1, raw_detector_output=True)` returns for the shots after its reference shot, whatever `chunk_size` and `dtype` are. `simulate` also builds a `MeasurementResult` for every outcome, which makes it about 50 times slower on a distance-7 surface code at d = 3, and its detector arrays are indexed the other way round, (detector, shot).
 
 ## Clifford+T circuits
 
