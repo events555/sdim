@@ -1630,39 +1630,8 @@ def simulate_frame(ir_array: np.ndarray, reference_results: np.ndarray,
 # their iterator forms.  The shots are simulated in pieces of at most `chunk_size` shots, so the
 # working memory follows the piece and not the number of shots.
 
-# The dtypes dtype="auto" picks from, narrowest first.
-_AUTO_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32))
-
 # The working memory a piece of shots takes by default, in bytes (see _default_chunk_size).
 _DEFAULT_CHUNK_BYTES = 1 << 25
-
-
-def _sample_dtype(dtype, dimension: int) -> np.dtype:
-    """
-    The dtype of the arrays the array samplers return, for values mod `dimension`.
-
-    This is a private stand-in for the dtype rule of DetectorErrorModel.sample: int64 by
-    default, "auto" for the narrowest of uint8, uint16 and uint32 that holds d - 1, and any
-    other integer dtype that holds d - 1.
-
-    Raises:
-        ValueError: If dtype is not "auto" or a native integer dtype, or cannot hold d - 1.
-    """
-    if isinstance(dtype, str) and dtype == "auto":
-        for candidate in _AUTO_DTYPES:
-            if np.iinfo(candidate).max >= dimension - 1:
-                return candidate
-        raise ValueError(f"No unsigned dtype of at most 32 bits holds d - 1 = {dimension - 1}.")
-    try:
-        resolved = np.dtype(dtype)
-    except TypeError:
-        raise ValueError(f"dtype must be 'auto' or an integer dtype, not {dtype!r}.") from None
-    if resolved.kind not in "iu" or not resolved.isnative:
-        raise ValueError(f"dtype must be 'auto' or an integer dtype in native byte order, not {resolved}.")
-    if np.iinfo(resolved).max < dimension - 1:
-        raise ValueError(f"dtype {resolved} cannot hold d - 1 = {dimension - 1}. "
-                         "Use dtype='auto' or a wider integer dtype.")
-    return resolved
 
 
 def _default_chunk_size(num_records: int, num_columns: int, itemsize: int, alignment: int) -> int:
@@ -2421,6 +2390,9 @@ class Program:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
         # Every mode checks the detector record references up front, before simulating anything.
         _check_record_references(self.circuits)
+        # The dtype rule of every sampler of residues mod d.  sdim.dem imports this module, so the
+        # helper is imported here.
+        from .dem import _sample_dtype
         dtype = _sample_dtype(dtype, self.stabilizer_tableau.dimension)
         source, detector_info = (self._frame_shots(shots) if self._starts_in_basis_state()
                                  else self._tableau_shots(shots))
