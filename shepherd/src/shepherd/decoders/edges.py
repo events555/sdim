@@ -22,9 +22,11 @@ Table mechanisms. A general Pauli channel (`pauli_probs`, or an N2 `prob_dist`) 
 mechanism in the DEM, and it has no exact split into lines. Both edge forms read it with
 `approximate=True`: each group of rows whose shifts span the same line becomes one line with
 pi = min(1, q d / (d - 1)), q being the group's total (see sdim's `DetectorErrorModel.to_lines`).
-That is at most one line per row, whatever q is, and the same under "lines" and "generators". It
-keeps, to first order, the probability that each line of detector space is hit, and not how the
-values within a line are spread when q > 2. A decoder built from such a model has
+That is at most one line per row, whatever q is, and a table mechanism makes the same lines
+under "lines" and "generators". As for subgroup mechanisms, `to_lines` then merges lines of
+different mechanisms that coincide, and `to_generator_lines` leaves them apart. The lines keep, to
+first order, the probability that each line of detector space is hit, and not how the values
+within a line are spread when q > 2. A decoder built from such a model has
 `approximate_tables = True` on the compiled decoder, and its results rows have
 `"approximate_tables": true` in their decoder settings. A model without table mechanisms gives the
 same edges as before, and its rows do not have the key, so they stay as they were.
