@@ -516,3 +516,90 @@ def test_large_d_memory_circuit_runs_in_seconds(d):
         assert np.diff(an.kappa_ptr).max() <= 2
         assert an.num_gauge_columns <= 2 * 15 and an.num_gauge_events > 5 * 15
     assert times[d] < 5.0 and times[d] < 5 * times[3] + 0.5
+
+
+# ------------------------------------------------------------------------------ fault rows from the sweep
+def unit_fault_rows(an, circuit):
+    """
+    The rows (f, tau) of every unit fault, read from probes of the prepared sweep: one X and one
+    Z probe after every instruction (and before the first) on every qudit. A probe row lists
+    detectors, observables and then axes, so it splits at the number of targets.
+    """
+    sweep = an._sweep
+    n, n_real = an.num_qudits, an.num_targets
+    sites = [(after, q) for after in range(-1, len(circuit.operations)) for q in range(n)]
+    # The op of the sweep that an instruction became. No test circuit holds an identity gate.
+    assert sweep.instruction.tolist() == list(range(len(circuit.operations)))
+    probe_op = np.repeat([after for after, _ in sites], 2)
+    probe_qudit = np.repeat([q for _, q in sites], 2)
+    probe_kind = np.tile([0, 1], len(sites))
+    ptr, tgt, val, _, _ = sweep.run(probe_op, probe_qudit, probe_kind)
+    rows = {}
+    for i, site in enumerate(sites):
+        pair = []
+        for k in (2 * i, 2 * i + 1):
+            row = dict(zip(tgt[ptr[k]:ptr[k + 1]].tolist(), val[ptr[k]:ptr[k + 1]].tolist()))
+            pair.append(({j: v for j, v in row.items() if j < n_real},
+                         {j - n_real: v for j, v in row.items() if j >= n_real}))
+        rows[site] = pair
+    return rows
+
+
+def law_points(an, model, rows, faults):
+    """The support of the law (6.1), (6.2) of a fault set, as absolute outcomes."""
+    d, n = an.dimension, an.num_targets
+    F, T = {}, {}
+    for after, q, x, z in faults:
+        (fx, tx), (fz, tz) = rows[(after, q)]
+        assert all(an.axis_instruction[g] > after for g in list(tx) + list(tz))
+        for target, source, scale in ((F, fx, x), (F, fz, z), (T, tx, x), (T, tz, z)):
+            sparse.dict_add(target, source, scale, d)
+    offset, basis = sparse.law_from_totals(model, F, T)
+    base = [(int(an.reference[j]) + offset.get(j, 0)) % d for j in range(n)]
+    span = ref.span_points([[row.get(j, 0) for j in range(n)] for row in basis], d, n)
+    return {tuple(int((a + b) % d) for a, b in zip(base, c)) for c in span}
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_fault_rows_from_the_sweep_give_the_statevector_law(d):
+    """
+    The private probe hook gives the fault rows f and tau. With the compressed analysis they give
+    the exact law of single faults and of random fault sets, also for faults right before and
+    right after a T gate.
+    """
+    rng = np.random.default_rng(40 + d)
+    n_sets = {3: 40, 5: 20, 7: 8}[d]
+    cases = circuits.accepted_circuits(d) + [circuits.reset_reuse(d), circuits.worked_example(d),
+                                             circuits.measure_reuse(d, 1), circuits.compute_uncompute(d, 2)]
+    coins = 0
+    for circ in cases:
+        circuit = ref.to_sdim(circ)
+        an = magic.analyze(circuit)
+        model = as_sparse(an)
+        rows = unit_fault_rows(an, circuit)
+        n_ops = len(circ.ops)
+
+        def random_fault(after=None):
+            if after is None:
+                after = int(rng.integers(-1, n_ops))
+            x, z = 0, 0
+            while x == 0 and z == 0:
+                x, z = int(rng.integers(d)), int(rng.integers(d))
+            return (after, int(rng.integers(circ.n)), x, z)
+
+        fault_sets = []
+        for g in rng.choice(an.num_axes, size=min(an.num_axes, 4), replace=False):
+            at = int(an.axis_instruction[g])
+            q = int(an.axis_qudit[g])
+            fault_sets += [[(at - 1, q, 1, 0)], [(at, q, 1, 0)], [(at - 1, q, int(rng.integers(1, d)), 1)],
+                           [(at, q, int(rng.integers(1, d)), int(rng.integers(d)))]]
+        fault_sets += [[random_fault()] for _ in range(n_sets)]
+        fault_sets += [[random_fault() for _ in range(int(rng.integers(2, 5)))] for _ in range(n_sets)]
+        for faults in fault_sets:
+            forced = [sv.Fault(*fault) for fault in sorted(faults, key=lambda f: f[0])]
+            law = sv.detector_law(circuit, forced, with_noise=False, reference="zero")
+            support, flat = ref.law_support(law)
+            assert flat, (circ.name, faults)
+            assert support == law_points(an, model, rows, faults), (circ.name, faults)
+            coins += len(support) > 1
+    assert coins >= 20
