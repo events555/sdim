@@ -1165,3 +1165,32 @@ def test_stratified_estimate_refusals():
         stratified_logical_error_rate(dem, decode, 1.5, 10)
     with pytest.raises(TypeError):
         stratified_logical_error_rate(dem, decode, 1, 10.0)
+
+
+@pytest.mark.parametrize("with_always", [False, True])
+def test_post_selected_counts_agree_with_direct_sampling(with_always):
+    """The ratio form of estimate_from_counts against the kept-shot rate of plain post-selected shots."""
+    from sdim.fault_count import estimate_from_counts
+    dem = _code_model(0.04, with_always)
+    decode = _lookup_decoder(dem)
+    mask = np.array([0], dtype=np.int64)
+    shots = 400_000
+    det, obs, discarded = dem.compile_sampler(1).sample(shots, postselect=mask)
+    kept = shots - discarded
+    direct = np.count_nonzero((decode(det) != obs).any(axis=1)) / kept
+    direct_error = math.sqrt(direct * (1 - direct) / kept)
+    assert 0.05 < discarded / shots < 0.95 and 0.002 < direct < 0.2
+    sampler = dem.compile_sampler(2)
+    dist = sampler.fault_count_distribution(14)
+    n = np.zeros(15, dtype=np.int64)
+    fails, discards = n.copy(), n.copy()
+    for k in range(15):
+        if dist.probabilities[k] == 0.0:
+            continue
+        d, o, gone = sampler.sample_with_fault_count(k, 40_000, postselect=mask)
+        n[k], discards[k] = 40_000, gone
+        fails[k] = np.count_nonzero((decode(d) != o).any(axis=1))
+    e = estimate_from_counts(dist.probabilities, n, fails, discards, tail=dist.above)
+    assert abs(e.estimate - direct) < 4 * math.hypot(e.standard_error, direct_error), (e.estimate, direct)
+    assert abs((1 - e.kept_probability) - discarded / shots) < 0.01
+    assert e.upper_bound >= e.estimate
