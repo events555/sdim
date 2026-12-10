@@ -459,3 +459,14 @@ A_i = 0 (its T gadget acts as the identity), so no line reads as it, and the hyp
 Clifford faults the decoder named (section 14 of `sdim/tableau/MAGIC.md`). The correction can
 change a prediction only where a fired line reads as a rotating row (A_i != 0), or where the
 reading drops a part of a line that touches an observable.
+
+Where rotating rows are read the result is the same. On one copy of the magic state protocol of
+`--correction` at p = 0.01 (50,000 shots at d = 3, 5, 7), the hypothesis holds one rotating row
+on 7.4%, 8.6% and 9.1% of the shots and never two, and both decoders still predict exactly as
+first order, with no lossy or outside shot. One rotating fault has, on every circuit measured, an offset equal to
+its first-order shift on the detectors and observables, so a change needs two read faults on a
+common axis. On the 458 syndromes of such pairs of the tests' protocol at d = 3 whose exact
+prediction differs from first order, neither decoder names a rotating row (most get one line,
+of a row that rotates nothing), so both keep their first-order prediction; the exact correction
+of the true pair would change it on 218 (union-find) and 210 (matching) of them. Through shepherd (`Task(..., correction="exact")`, same seeded stream for both
+corrections) the surface memory above gives the same error counts with and without it.
