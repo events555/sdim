@@ -74,6 +74,33 @@ for _ in range(100):
     detectors, observables = sampler.sample(256)  # all 100: dem.sample(25_600, seed=5)
 ```
 
+## Fault-count sampling
+
+Let K be the number of mechanisms that fire in a shot, counted over the
+mechanisms with 0 < pi < 1 and at least one generator entry. A mechanism
+with pi >= 1 fires in every shot and is not counted. At low noise most shots
+have a small K and tell little about the logical error rate, so
+`sdim.fault_count` samples each K apart:
+
+```python
+probabilities, below, above = dem.fault_count_distribution(2, 6)   # P(K = k) for 2 <= k <= 6, P(K < 2), P(K > 6)
+sampler = dem.compile_sampler(seed=5)
+detectors, observables = sampler.sample_with_fault_count(3, 1000)   # exactly 3 mechanisms fire
+```
+
+`fault_count_distribution` is exact (a convolution of binomials with
+non-negative terms only), and `sample_with_fault_count` draws from the exact
+law of a shot given K = k. A fired mechanism still draws its coefficients
+uniformly on Z_d, zero included.
+`sdim.fault_count.stratified_logical_error_rate` decodes shots for each k
+of a window and returns sum_k P(K = k) f_k, with f_k the failure rate at
+K = k, together with the mass of K outside the window, which bounds what
+the strata left out can add. Mechanisms of equal probability are handled
+as one group, so the cost follows the number of distinct probabilities and
+the fault count, not the number of mechanisms or d. These draws use their
+own random stream, so they leave the values of `sample` unchanged. The
+docstring of `sdim.fault_count` has the details.
+
 ## How it works
 
 Write an n-qudit Pauli error, up to phase, as a vector
@@ -1042,6 +1069,70 @@ class DetectorErrorModel:
         _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs)
         return det, obs
 
+    def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
+        """
+        The exact distribution of the number K of mechanisms that fire in a shot, on a window of counts.
+
+        Call it as `fault_count_distribution(kmax)` for the counts 0 .. kmax
+        or as `fault_count_distribution(kmin, kmax)` for kmin .. kmax, like
+        `range`. The mean of K grows with the circuit (thousands for a large
+        code), so a window around the mean is the useful form there.
+
+        K counts the mechanisms with 0 < pi < 1 and at least one generator
+        entry. A mechanism with pi >= 1 fires in every shot and is handled
+        apart: it is not counted. Neither is one with pi <= 0 or without
+        entries, which never changes a shot. A counted mechanism that fires
+        may draw all its coefficients as 0 and change nothing; it still
+        counts.
+
+        The counted mechanisms are split into groups of exactly equal
+        probability. A group of n mechanisms with probability p fires
+        Binomial(n, p) times, and K is the sum over the groups, so the
+        result is the convolution of the group binomials, cut at kmax. Each
+        binomial is built from its mode by the ratio of neighbouring terms
+        and kept where it is above 1e-300 of the mode. Only non-negative
+        terms are added, and neither tail is found as one minus a sum, so
+        the results are accurate to about 1e-12 relative, however many
+        mechanisms there are and however close to 1 their probabilities.
+        Values below about 1e-300 can come out as 0.
+
+        With G groups the time is about G * (kmax + 1) * w, w being the
+        width of a group's binomial (about 76 standard deviations, at most
+        n + 1), and the memory about kmax. The running distribution is
+        also only about 76 standard deviations wide, so the time is
+        bounded by about 76**2 * G * (sum of the group variances), linear
+        in the number of mechanisms at a fixed noise strength. Measured on
+        surface codes the exponent in the number of mechanisms is 1.46 to
+        1.84 from L = 21 to 51, where the windows still grow from 38 to 76
+        standard deviations as the group means pass 1444, and 1.02 to 1.06
+        from L = 101 to 201 on groups scaled to those sizes. A model built
+        from a circuit has few distinct probabilities. In the worst case, a
+        model whose mechanisms all have different probabilities, G is the
+        number of mechanisms and w is 2, which is the cost of the plain
+        recursion over the mechanisms.
+
+        Args:
+            *window (int): kmax, or kmin and kmax, by position.
+            kmin (int, optional): Smallest fault count to report, by
+                keyword and together with kmax.
+            kmax (int, optional): Largest fault count to report, by keyword.
+
+        Returns:
+            FaultCountDistribution: A named tuple (probabilities, below,
+                above): P(K = k) for k = kmin .. kmax as a float64 array
+                (0 for k above the number of counted mechanisms),
+                P(K < kmin) and P(K > kmax).
+
+        Raises:
+            TypeError: If kmax is missing, the bounds are given both by
+                position and by keyword, or one is not an integer.
+            ValueError: If a bound is negative, kmin is above kmax, kmin is
+                given by keyword without kmax, or a mechanism probability
+                is NaN.
+        """
+        from .fault_count import _model_distribution
+        return _model_distribution(self, window, kmin, kmax)
+
     def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                         dtype=np.int64) -> "CompiledDemSampler":
         """
@@ -1305,8 +1396,14 @@ class CompiledDemSampler:
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
         self._num_detectors = dem.num_detectors
         self._num_observables = dem.num_observables
-        self._arrays = _sampler_arrays(dem) if dem.mechanisms else None
+        flat = []
+        self._arrays = _sampler_arrays(dem, flat) if dem.mechanisms else None
+        # One SeedSequence for both streams, so that with seed=None they come from the same fresh entropy.
+        seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         self._stream = _BlockStream(seed, ahead=64)
+        from .fault_count import _FaultCountDraws
+        self._fault_count = _FaultCountDraws(dem.dimension, dem.num_detectors, dem.num_observables,
+                                             flat[0] if flat else None, seed, self._dtype)
         self._next_block = 0
         # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned).
         self._rest = None
@@ -1381,6 +1478,107 @@ class CompiledDemSampler:
             self._next_block, self._rest = block, rest
         return det, obs
 
+    def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
+        """
+        The exact distribution of the number K of mechanisms that fire in a shot, on a window of counts.
+
+        This is `DetectorErrorModel.fault_count_distribution` for the model
+        as it was when the sampler was compiled, called the same way:
+        `fault_count_distribution(kmax)` or
+        `fault_count_distribution(kmin, kmax)`.
+
+        Args:
+            *window (int): kmax, or kmin and kmax, by position.
+            kmin (int, optional): Smallest fault count to report, by
+                keyword and together with kmax.
+            kmax (int, optional): Largest fault count to report, by keyword.
+
+        Returns:
+            FaultCountDistribution: A named tuple (probabilities, below,
+                above): P(K = k) for k = kmin .. kmax, P(K < kmin) and
+                P(K > kmax).
+
+        Raises:
+            TypeError: If kmax is missing, the bounds are given both by
+                position and by keyword, or one is not an integer.
+            ValueError: If a bound is negative, kmin is above kmax, or kmin
+                is given by keyword without kmax.
+        """
+        return self._fault_count.distribution(window, kmin, kmax)
+
+    def sample_with_fault_count(self, k: int, shots: int):
+        """
+        Draws shots in which exactly k mechanisms fire, from the exact law of a shot given K = k.
+
+        K counts the mechanisms with 0 < pi < 1 and at least one generator
+        entry (see `DetectorErrorModel.fault_count_distribution`). In each
+        shot exactly k of them fire, and the set S that fires has
+        probability proportional to the product over S of the odds
+        pi_i / (1 - pi_i). The mechanisms with pi >= 1 fire as well, as in
+        every shot, and are not part of k. A mechanism that fires draws its
+        coefficients as in `sample`, each uniform on Z_d, so it may add
+        nothing.
+
+        The set is drawn in one of three ways that give the same law, and
+        the sampler takes the one it estimates to be cheapest for this k
+        (see `sdim.fault_count`). Rejection: k independent draws from an
+        alias table of the odds, started again when two coincide, accepted
+        with probability about exp(-k**2 / (2 n)) for n similar
+        mechanisms. Group counts: the counted mechanisms are split into G
+        groups of exactly equal probability, the sampler draws how many of
+        each group fire from the exact law of the group counts given their
+        sum k, and then that many of the group uniformly without
+        replacement. Poisson rejection: every mechanism fires
+        independently at probabilities tilted to k firings on average, and
+        the try is kept when exactly k fired, which takes about
+        sqrt(2 pi k) tries at most. A block of shots that has taken 1000
+        times the expected tries on one shot is drawn again by the next
+        way, so no call loops without bound.
+
+        Cost. Choosing the k mechanisms of a shot takes about k draws and
+        a sort of k indices for the group counts (plus a few steps per
+        group), k / acceptance draws for rejection, and about
+        sqrt(2 pi k) * k draws for Poisson rejection. It does not grow
+        with the number of mechanisms or with d. Firing them costs their
+        generator entries. Each shot also fills one row of
+        num_detectors + num_observables values, which is the larger
+        part for a big circuit, so draw a large model in several calls.
+        The first call for a new k builds its tables: time about G * k * w
+        (w the width of a group's binomial, at most its size + 1) and
+        G * (k + 1) numbers for the group counts, or one pass over the
+        mechanisms for Poisson rejection. A later call costs its shots
+        only: what the sampler needs per mechanism is kept between calls.
+        A model whose mechanisms all have different probabilities has one
+        group per mechanism. It is still exact: the group table is then
+        not used above 2**26 entries, and rejection or Poisson rejection
+        draws instead.
+
+        These shots come from a stream of their own, derived from the
+        sampler's seed. `sample` returns the same rows whether or not this
+        method is called between its calls. Each call here starts at a
+        new block of 256 shots of that stream, so for a fixed seed the
+        same sequence of calls returns the same rows, whatever the number
+        of threads, and a call for fewer shots returns the first rows of
+        a call for more. A call that raises leaves the stream where it was.
+
+        Args:
+            k (int): Number of counted mechanisms that fire in each shot.
+            shots (int): Number of samples.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray]: Detector values with shape
+                (shots, num_detectors) and observable values with shape
+                (shots, num_observables), as residues mod d in the
+                sampler's dtype (the `dtype` of `compile_sampler`, int64
+                by default). Every dtype gives the same residues.
+
+        Raises:
+            TypeError: If k or shots is not an integer.
+            ValueError: If shots is negative, or k is negative or above
+                the number of counted mechanisms.
+        """
+        return self._fault_count.draw(self._arrays, k, shots)
+
 
 # The dtypes dtype="auto" picks from, narrowest first. uint32 holds every residue the sampler draws (d < 2**31).
 _AUTO_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32))
@@ -1443,12 +1641,14 @@ def _sample_dtype(dtype, d) -> np.dtype:
     return dt
 
 
-def _sampler_arrays(dem: DetectorErrorModel) -> tuple:
+def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     """
     Checks a model that has mechanisms and packs it for `_sample_chunks`.
 
     Returns (cost, args): the estimated work per shot, and the arguments of
     `_sample_chunks` after `states`, which are the same for every block.
+    A list given as `flat` gets (mech_prob, n_gens, sizes) of
+    `DetectorErrorModel._flatten` appended, for fault-count sampling.
 
     Raises:
         ValueError: As `DetectorErrorModel.sample`.
@@ -1457,6 +1657,8 @@ def _sampler_arrays(dem: DetectorErrorModel) -> tuple:
     if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
         raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
     mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
+    if flat is not None:
+        flat.append((mech_prob, n_gens, sizes))
     n_targets = dem.num_detectors + dem.num_observables
     montgomery = d % 2 == 1
     # int32 pack entries halve the sampler's memory traffic; they hold targets below n_targets and
