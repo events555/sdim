@@ -2126,7 +2126,8 @@ class CompiledDemSampler:
         self._stream = _BlockStream(seed, ahead=64)
         from .fault_count import _FaultCountDraws
         self._fault_count = _FaultCountDraws(dem.dimension, dem.num_detectors, dem.num_observables,
-                                             flat[0] if flat else None, seed, self._dtype)
+                                             flat[0] if flat else None, seed, self._dtype,
+                                             flat[1][2] if flat else None)
         # What the fired lists need: the mechanism of every packed block and how many numbers it draws.
         self._fired_arrays = flat[1] if flat else None
         self._next_block = 0
@@ -2303,7 +2304,7 @@ class CompiledDemSampler:
         """
         return self._fault_count.distribution(window, kmin, kmax)
 
-    def sample_with_fault_count(self, k: int, shots: int):
+    def sample_with_fault_count(self, k: int, shots: int, return_fired: bool = False):
         """
         Draws shots in which exactly k mechanisms fire, from the exact law of a shot given K = k.
 
@@ -2361,23 +2362,37 @@ class CompiledDemSampler:
         of threads, and a call for fewer shots returns the first rows of
         a call for more. A call that raises leaves the stream where it was.
 
+        With `return_fired` the call also returns the mechanisms that
+        fired in each shot and what each drew, as a `FiredMechanisms`:
+        the k counted mechanisms and the always-on ones, in increasing
+        order, with the coefficient of every generator of a subgroup
+        mechanism and the row of a table mechanism. The rows and the
+        stream are the same with and without it, and
+        `DetectorErrorModel.apply_fired` computes the rows back from the
+        lists. The lists take one index per fired mechanism and one
+        number per drawn coefficient.
+
         Args:
             k (int): Number of counted mechanisms that fire in each shot.
             shots (int): Number of samples.
+            return_fired (bool): Whether to return the fired mechanisms as
+                well. Defaults to False.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
                 (shots, num_observables), as residues mod d in the
                 sampler's dtype (the `dtype` of `compile_sampler`, int64
-                by default). Every dtype gives the same residues.
+                by default). Every dtype gives the same residues. With
+                `return_fired`, a third item: the `FiredMechanisms` of
+                the shots, with int64 arrays.
 
         Raises:
             TypeError: If k or shots is not an integer.
             ValueError: If shots is negative, or k is negative or above
                 the number of counted mechanisms.
         """
-        return self._fault_count.draw(self._arrays, k, shots)
+        return self._fault_count.draw(self._arrays, k, shots, return_fired=bool(return_fired))
 
 
 # The dtypes dtype="auto" picks from, narrowest first. uint32 holds every residue the sampler draws (d < 2**31).
