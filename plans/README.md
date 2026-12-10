@@ -149,6 +149,14 @@ user's other work. From now on:
 - A matching decoder built for large q is not a work package now. Union-find on generators covers
   large q. A possible follow-up after the PR to main starts with a one-session literature check.
 
+## Final cleanup (one medium-effort session, after the last merge)
+
+- Rerun bench_sampling.py and refresh the union_find timings in benchmarks/README.md (they predate
+  the generator default).
+- union_find.py: the q = 7, L = 7 lines row of the lines-against-generators table (259 against
+  304 to 362 on other seeds); wrap the three long new lines in edges.py and union_find.py.
+- Cheaper % d conversion in the pymatching decode loop, now that the decoder input dtype is settled.
+
 ## Scaling requirement (added by the user on 2026-12-08, applies to every task)
 
 Everything in this plan must work well at asymptotically large q and at asymptotically large code
