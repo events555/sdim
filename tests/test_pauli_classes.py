@@ -722,15 +722,20 @@ def test_negative_rates_raise_and_name_the_gate(d):
     c.add_gate("M", [0, 1, 2, 3])
     c.add_gate("DETECTOR", expr="rec[-3]")
     with pytest.raises(ValueError, match=r"N1@4:q1 pauli_probs: .* subgroup on X\*Z\* would get the negative "
-                                         r"rate pi = -"):
+                                         r"rate pi = -.* below what independent mechanisms on its smaller "
+                                         r"subgroups already imply, roughly p\(X\*\) p\(Z\*\)\. At small d, "
+                                         r"list every Pauli"):
         DetectorErrorModel.from_circuit(c)
     c = Circuit(4, d)
     c.add_gate("RESET", [0, 1, 2, 3])
     c.add_gate("N2", 3, 0, pauli_probs={"Z*,I": 1e-3, "I,Z*": 1e-3, "X*,X*": 1e-2})
     c.add_gate("M", [0, 1, 2, 3])
     c.add_gate("DETECTOR", expr="rec[-1]")
-    with pytest.raises(ValueError, match=r"N2@4:q3,q0 pauli_probs: .* negative rate"):
+    with pytest.raises(ValueError, match=r"N2@4:q3,q0 pauli_probs: .* negative rate") as caught:
         DetectorErrorModel.from_circuit(c)
+    # The refusal says why and points to the listed form.
+    assert "larger subgroups of the channel already put on it" in str(caught.value)
+    assert "list every Pauli of the channel instead" in str(caught.value)
 
 
 @pytest.mark.parametrize("d,p", [(2, 0.5), (3, 0.9), (3, 1.0), (1000003, 1.0)])

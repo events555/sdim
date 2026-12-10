@@ -3298,14 +3298,44 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
         rate = math.fsum(terms)
         if rate < -tolerance:
             pi = -math.expm1(-rate)
-            key = format_pauli_key(tuple(STAR if t >> j & 1 else 0 for j in range(width)))
+            key = _class_name(t, width)
             raise ValueError(f"{name} pauli_probs: this channel of class keys has no exact split into independent "
                              f"subgroup mechanisms, since the subgroup on {key} would get the negative rate "
-                             f"pi = {pi!r}. A pauli_probs table that lists every Pauli of the channel compiles to "
-                             "an exact table mechanism instead, at small d.")
+                             f"pi = {pi!r}. {_negative_rate_reason(t, width)} At small d, list every Pauli of the "
+                             "channel instead, as a pauli_probs table of Pauli keys such as {'X': ..., 'X2Z': ...}, "
+                             "which compiles to an exact table mechanism.")
         if rate > tolerance:
             out.append((t, -math.expm1(-rate)))
     return tuple(out)
+
+
+def _class_name(mask: int, width: int) -> str:
+    """The class key of the coordinates in mask, such as 'X*Z*' or 'Z*,I'."""
+    return format_pauli_key(tuple(STAR if mask >> j & 1 else 0 for j in range(width)))
+
+
+def _negative_rate_reason(t: int, width: int) -> str:
+    """
+    Why the subgroup on the coordinates t gets a negative rate, for the refusal of `_class_split`.
+
+    To first order in the weights, lambda_T is the weight of the class T. The next order takes
+    away what independent mechanisms on smaller subgroups already put on T: about p(X*) p(Z*) for
+    X*Z*. A single coordinate has no smaller subgroups. Its rate turns negative when its weight is
+    below what larger subgroups put on it: a subgroup that gives weight p to a class with one
+    more letter also gives about p / (d - 1) to the single letter.
+    """
+    key = _class_name(t, width)
+    bits = [j for j in range(width) if t >> j & 1]
+    if len(bits) == 1:
+        return (f"The weight of {key} is below what the larger subgroups of the channel already put on it: a "
+                f"subgroup that gives weight p to a class with the letters of {key} and one more also gives about "
+                f"p / (d - 1) to {key}.")
+    if len(bits) == 2:
+        implied = f"p({_class_name(1 << bits[0], width)}) p({_class_name(1 << bits[1], width)})"
+    else:
+        implied = "the products of the weights of the smaller classes whose letters make it up"
+    return (f"The weight of {key} is below what independent mechanisms on its smaller subgroups already imply, "
+            f"roughly {implied}.")
 
 
 def _table_of_pauli_probs(pauli_probs, d: int, num_qudits: int, name: str) -> PauliTable:
