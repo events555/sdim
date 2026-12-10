@@ -103,6 +103,24 @@ The law of a set of fired faults depends on the sums F of their f and T of their
 the coin space over F_d (section 6). The quadratic Pauli term of the note is a function of T,
 so it is computed there and not stored per fault.
 
+## Sampling
+
+`compile_sampler(circuit, seed=...)` returns a `MagicSampler`, which draws the detectors and
+observables of a noisy circuit exactly (equation (6.4) of the note), as shifts from their
+noiseless values:
+
+```python
+from sdim.magic import compile_sampler
+
+sampler = compile_sampler(circuit, seed=5)
+detectors, observables = sampler.sample(10_000)
+```
+
+The faults of a shot come from the walk of `sdim.dem.CompiledDemSampler`, with its seeding and
+threads. A shot adds the rows f and tau of its faults, and for each axis with a non-zero total
+T_g it draws the coins of the gauge columns of kappa_g and adds the rotation term. On a circuit
+whose faults rotate no axis the rows are those of `CompiledDemSampler` for the same seed.
+
 ## Cost
 
 Write G for the gates, N for the T gates, n for the detectors and observables, and P for the
@@ -116,6 +134,9 @@ on a qudit of the gate.
   of the length of `kappa_g`, and (D1) the sum of its square, each times a log for a sort.
 - Fault table: the sweep also costs the pairs (detector or axis, unit fault) that meet, and
   the table is linear in its entries, in time and in memory.
+- Sampler: compiling is linear in the rows and entries of the fault table and the entries of
+  img and kappa. A shot costs the walk of `sdim.dem` and the entries of its fired generators,
+  plus, for each rotated axis, the entries of its rows kappa and img.
 - Nothing depends on d. Every stored number is a residue below d < 2**31, a product of two
   residues is reduced at once, and inverses come from `pow(a, -1, d)` or one modular power.
   There is no table indexed by a residue and no array with two circuit-sized dimensions.
@@ -129,20 +150,26 @@ from __future__ import annotations
 
 import copy
 import operator
+import threading
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import numpy as np
+from numba import njit
 
+from . import dem as _dem
 from ._jit import _kernel
 from .circuit import Circuit
-from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _RESET, _TWO_QUDIT_FRAME_GATES, _detector_coefficients,
-                  _frame_qudits, _gc_paused, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
-                  _noise_probes,
-                  _noise_rows, _noise_source, _plain_int, _plain_noise_gate, _scale_lines, _segments)
+from .dem import (_CODE_TABLE, _LOW_BIT, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK,
+                  _TWO_QUDIT_FRAME_GATES, _BlockStream, _detector_coefficients, _frame_qudits, _gc_paused, _is_prime,
+                  _line_groups, _line_hashes, _merge_pair, _mod_inverse, _next_u64, _noise_probes, _noise_rows,
+                  _noise_source, _open_unit, _plain_int, _plain_noise_gate, _sample_dtype, _sample_plan, _scale_lines,
+                  _segments)
 from .program import Program
 
-__all__ = ["CosetLaw", "MagicAnalysis", "MagicCircuitError", "MagicModel", "analyze", "model"]
+__all__ = ["CosetLaw", "MagicAnalysis", "MagicCircuitError", "MagicModel", "MagicSampler", "analyze",
+           "compile_sampler", "model"]
 
 _T, _T_INV = 23, 24
 # Kinds of gauge events, the values of `MagicAnalysis.gauge_kind`.
@@ -1686,6 +1713,50 @@ class MagicModel:
         """
         return self.analysis.law(*self.totals(faults))
 
+    def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
+                        dtype=np.int64) -> "MagicSampler":
+        """
+        Packs the model once, for an exact sampler that draws many batches from it.
+
+        See `MagicSampler`. The sampler keeps its own packed copy of the model.
+
+        Args:
+            seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the
+                sampler's stream. Fresh entropy is used if None.
+            dtype (optional): Integer dtype of the arrays the sampler returns, or "auto", as in
+                `sdim.dem`. Defaults to np.int64.
+
+        Returns:
+            MagicSampler: The sampler.
+
+        Raises:
+            ValueError: If dtype is not valid or cannot hold d - 1, or a mechanism probability
+                is NaN.
+        """
+        return MagicSampler(self, seed, dtype)
+
+    def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None, dtype=np.int64):
+        """
+        Samples detector and observable values exactly. The same as `compile_sampler(seed, dtype).sample(shots)`.
+
+        Args:
+            shots (int): Number of samples.
+            seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the
+                sampler. Fresh entropy is used if None.
+            dtype (optional): Integer dtype of the arrays, or "auto". Defaults to np.int64.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors) and
+                observable values with shape (shots, num_observables), as residues mod d, shifts
+                from the noiseless values.
+
+        Raises:
+            TypeError: If shots is not an integer.
+            ValueError: If shots is negative, dtype is not valid or cannot hold d - 1, or a
+                mechanism probability is NaN.
+        """
+        return self.compile_sampler(seed, dtype).sample(shots)
+
 
 def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool) -> MagicModel:
     """
@@ -1856,3 +1927,719 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> Mag
     with _gc_paused():
         analysis, faults = _analyze(circuit, compress, noise=True)
         return _build_model(analysis, faults, merge)
+
+
+# ------------------------------------------------------------------------------ the sampler
+@njit(inline="always")
+def _rotate(det, obs, shot, nd, d, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
+            kap_col, kap_val, uval):
+    """
+    Adds the rotation term of equation (6.4) of `MAGIC.md` to row `shot` of det and obs.
+
+    tlist[:nt] are the axes that the fired faults touched and tval their totals T_g. For each axis
+    with T_g != 0 the coefficient is eta_g (T_g / 2 + b_g + kappa_g . u), eta_g = lam sigma_g T_g,
+    and the term is that coefficient times img_g. ax_scale holds lam sigma_g as a residue, and uval
+    the coin u_k of every gauge column that the rotated axes read. Every product of two residues
+    is below 2**62 and is reduced before the next one.
+    """
+    for i in range(nt):
+        g = tlist[i]
+        tg = tval[g]
+        if tg == 0:
+            continue
+        acc = (tg * inv2) % d + ax_phase[g]
+        if acc >= d:
+            acc -= d
+        for e in range(kap_ptr[g], kap_ptr[g + 1]):
+            acc += (kap_val[e] * uval[kap_col[e]]) % d
+            if acc >= d:
+                acc -= d
+        c = (((ax_scale[g] * tg) % d) * acc) % d
+        if c == 0:
+            continue
+        for e in range(img_ptr[g], img_ptr[g + 1]):
+            t = img_tgt[e]
+            inc = (c * img_val[e]) % d
+            if t < nd:
+                y = np.int64(det[shot, t]) + inc
+                det[shot, t] = y - d if y >= d else y
+            else:
+                y = np.int64(obs[shot, t - nd]) + inc
+                obs[shot, t - nd] = y - d if y >= d else y
+
+
+@_kernel(nogil=True)
+def _magic_chunks(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off,
+                  pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, n_real, inv2, ax_scale, ax_phase,
+                  img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols):
+    """
+    Samples blocks c_lo .. c_hi - 1 of a magic model. Block c is rows c * chunk onwards, drawn from states[c].
+
+    The walk over the mechanisms is the walk of `sdim.dem._sample_chunks`, line for line: the
+    same bins, skips, thinning coins, coefficient draws, table rows and Montgomery products, in
+    the same order. The packed entries have targets 0 .. n_real - 1 (detectors, then
+    observables) and n_real + a for the live axis a. A fired entry on a target is added to det or
+    obs as in `sdim.dem`, and one on an axis to the shot's total T_a, kept in tval for the axes
+    in tlist[:nt]. A stamp per axis (the shot it was last touched in) tells a first touch from a
+    later one, so nothing is cleared between shots.
+
+    When the walk of a shot ends and an axis has T_a != 0, the shot draws a coin u_k uniform on
+    Z_d, by the coefficient draw of the walk, for each gauge column k in the rows kappa of those
+    axes that it has not drawn yet, in the order of tlist and of the row entries. Then `_rotate`
+    adds the rotation term. A shot without such an axis draws nothing more, so on a model in which
+    no fault rotates a live axis the stream, and every row, is the one of `sdim.dem`.
+
+    A block only uses its own random state and writes its own rows, so blocks can run on any
+    thread in any order. The scratch arrays are allocated once per call: the bins (as in
+    `sdim.dem`), the live axes and the gauge columns.
+    """
+    shots = det.shape[0]
+    nd = det.shape[1]
+    n_bins = bin_pmax.shape[0]
+    n_always = always_off.shape[0]
+    n_ax = ax_scale.shape[0]
+    d_u = np.uint64(d)
+    low32 = np.uint64(0xFFFFFFFF)
+    nxt = np.empty(n_bins, dtype=np.int64)
+    n_words = (n_bins + 63) // 64
+    active = np.zeros(chunk * n_words, dtype=np.uint64)
+    one = np.uint64(1)
+    tval = np.zeros(n_ax, dtype=np.int64)
+    tstamp = np.full(n_ax, -1, dtype=np.int64)
+    tlist = np.empty(n_ax, dtype=np.int64)
+    uval = np.zeros(n_cols, dtype=np.int64)
+    ustamp = np.full(n_cols, -1, dtype=np.int64)
+    for c in range(c_lo, c_hi):
+        s0 = states[c, 0]
+        s1 = states[c, 1]
+        s2 = states[c, 2]
+        s3 = states[c, 3]
+        lo = c * chunk
+        n_shots = min(chunk, shots - lo)
+        for b in range(n_bins):
+            total = (bin_ptr[b + 1] - bin_ptr[b]) * n_shots
+            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+            skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+            nxt[b] = np.int64(skip) if skip < total else total
+            if nxt[b] < total:
+                i = (nxt[b] // (bin_ptr[b + 1] - bin_ptr[b])) * n_words + (b >> 6)
+                active[i] |= one << np.uint64(b & 63)
+        for s in range(n_shots):
+            shot = lo + s
+            row = s * n_words
+            nt = 0
+            word = -1
+            bits = np.uint64(0)
+            ia = 0
+            in_bin = False
+            b = 0
+            first = 0
+            n_b = 0
+            total = 0
+            end = 0
+            pmax = 0.0
+            pos = 0
+            pending = False
+            while True:
+                off = -1
+                if ia < n_always:
+                    off = always_off[ia]
+                    ia += 1
+                else:
+                    while True:
+                        if pending:
+                            pending = False
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+                            if skip >= total - 1 - pos:
+                                pos = total
+                            else:
+                                pos += 1 + np.int64(skip)
+                        if in_bin and pos < end:
+                            k = first + pos - (end - n_b)
+                            pending = True
+                            pm = info_p[k, 1]
+                            if pm < pmax:
+                                r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                                if not _open_unit(r) * pmax < pm:
+                                    continue
+                            off = info[k, 0]
+                            break
+                        if in_bin:
+                            in_bin = False
+                            nxt[b] = pos
+                            if pos < total:
+                                i = (pos // n_b) * n_words + (b >> 6)
+                                active[i] |= one << np.uint64(b & 63)
+                        while bits == 0 and word + 1 < n_words:
+                            word += 1
+                            bits = active[row + word]
+                            active[row + word] = 0
+                        if bits == 0:
+                            break
+                        low = bits & (~bits + one)
+                        bits ^= low
+                        b = word * 64 + _LOW_BIT[np.int64((low * np.uint64(0x07EDD5E59A4E28C2)) >> np.uint64(58))]
+                        in_bin = True
+                        first = bin_ptr[b]
+                        n_b = bin_ptr[b + 1] - first
+                        total = n_b * n_shots
+                        end = (s + 1) * n_b
+                        pmax = bin_pmax[b]
+                        pos = nxt[b]
+                    if off < 0:
+                        break
+                # Fire the mechanism at `off`.
+                n_gen = np.int64(pack[off])
+                kk = off + 1
+                coef = -1
+                if n_gen < 0:
+                    tb = -n_gen - 1
+                    alt = np.int64(0)
+                    n_rows = tab_info[tb, 1]
+                    if n_rows > 1:
+                        while True:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            prod = (r >> np.uint64(32)) * np.uint64(n_rows)
+                            if (prod & low32) >= np.uint64(tab_info[tb, 4]):
+                                break
+                        alt = np.int64(prod >> np.uint64(32))
+                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                        if r >= tab_keep[tab_info[tb, 0] + alt]:
+                            alt = tab_alias[tab_info[tb, 0] + alt]
+                    n_gen = tab_info[tb, 3]
+                    coef = tab_info[tb, 2] + alt * n_gen
+                for _ in range(n_gen):
+                    n_ent = np.int64(pack[kk])
+                    kk += 1
+                    if coef < 0:
+                        while True:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            prod = (r >> np.uint64(32)) * d_u
+                            if (prod & low32) >= thresh:
+                                break
+                        a = prod >> np.uint64(32)
+                    else:
+                        a = tab_coef[coef]
+                        coef += 1
+                    if a == 0:
+                        kk += 2 * n_ent
+                        continue
+                    for _ in range(n_ent):
+                        t = np.int64(pack[kk])
+                        prod = a * np.uint64(pack[kk + 1])
+                        q = ((prod & low32) * nprime) & low32
+                        x = (prod + q * d_u) >> np.uint64(32)
+                        inc = np.int64(x - d_u if x >= d_u else x)
+                        if t < nd:
+                            y = np.int64(det[shot, t]) + inc
+                            det[shot, t] = y - d if y >= d else y
+                        elif t < n_real:
+                            y = np.int64(obs[shot, t - nd]) + inc
+                            obs[shot, t - nd] = y - d if y >= d else y
+                        else:
+                            g = t - n_real
+                            if tstamp[g] != shot:
+                                tstamp[g] = shot
+                                tval[g] = inc
+                                tlist[nt] = g
+                                nt += 1
+                            else:
+                                y = tval[g] + inc
+                                tval[g] = y - d if y >= d else y
+                        kk += 2
+            if nt == 0:
+                continue
+            # The coins of the gauge columns that the rotated axes read, then the rotation term.
+            for i in range(nt):
+                g = tlist[i]
+                if tval[g] == 0:
+                    continue
+                for e in range(kap_ptr[g], kap_ptr[g + 1]):
+                    k = kap_col[e]
+                    if ustamp[k] != shot:
+                        ustamp[k] = shot
+                        while True:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            prod = (r >> np.uint64(32)) * d_u
+                            if (prod & low32) >= thresh:
+                                break
+                        uval[k] = np.int64(prod >> np.uint64(32))
+            _rotate(det, obs, shot, nd, d, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val,
+                    kap_ptr, kap_col, kap_val, uval)
+
+
+@_kernel
+def _forced_shot(det, obs, rows, coefs, row_ptr, row_tgt, row_val, n_real, d, inv2, ax_scale, ax_phase, img_ptr,
+                 img_tgt, img_val, kap_ptr, kap_col, kap_val, uval):
+    """
+    The value of one shot in which the given faults fire and the coins are uval, for tests.
+
+    Adds coefs[i] times row rows[i] of the sampler's fault table (targets, then n_real + live
+    axis) to row 0 of det and obs and to the axis totals, as a firing in `_magic_chunks` does,
+    then adds the rotation term with `_rotate`, the function the sampler calls. Returns the live
+    axes with T != 0, whose rows kappa name the coins that the shot reads.
+    """
+    nd = det.shape[1]
+    n_ax = ax_scale.shape[0]
+    tval = np.zeros(n_ax, dtype=np.int64)
+    seen = np.zeros(n_ax, dtype=np.bool_)
+    tlist = np.empty(n_ax, dtype=np.int64)
+    nt = 0
+    for i in range(rows.shape[0]):
+        a = coefs[i] % d
+        if a == 0:
+            continue
+        for e in range(row_ptr[rows[i]], row_ptr[rows[i] + 1]):
+            t = row_tgt[e]
+            inc = (a * row_val[e]) % d
+            if t < nd:
+                det[0, t] = (det[0, t] + inc) % d
+            elif t < n_real:
+                obs[0, t - nd] = (obs[0, t - nd] + inc) % d
+            else:
+                g = t - n_real
+                if not seen[g]:
+                    seen[g] = True
+                    tlist[nt] = g
+                    nt += 1
+                tval[g] = (tval[g] + inc) % d
+    _rotate(det, obs, 0, nd, d, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
+            kap_col, kap_val, uval)
+    out = np.empty(nt, dtype=np.int64)
+    m = 0
+    for i in range(nt):
+        if tval[tlist[i]] != 0:
+            out[m] = tlist[i]
+            m += 1
+    return out[:m]
+
+
+class _SamplerArrays(NamedTuple):
+    """
+    A `MagicModel` packed for `_magic_chunks`.
+
+    walk holds the arguments of the walk that `sdim.dem._sample_chunks` also takes, from `pack`
+    to `tab_coef`, built by `sdim.dem._sample_plan` from the generators of the mechanisms with
+    the live axes as extra targets. axes holds the arguments that come after them. The fault
+    table (row_ptr, row_tgt, row_val) is kept for `MagicSampler`'s test hook.
+    """
+
+    cost: float
+    bins: tuple
+    walk: tuple
+    axes: tuple
+    row_ptr: np.ndarray
+    row_tgt: np.ndarray
+    row_val: np.ndarray
+    live_axis: np.ndarray
+
+
+def _pack_tables(model: MagicModel, d: int) -> tuple:
+    """
+    The tables of a model as `sdim.dem.DetectorErrorModel._table_arrays` packs them, after the mechanism index.
+
+    Table t of the result is `model.tables[t]`, so `model.table_index` is the table of each
+    mechanism as the walk reads it.
+
+    Raises:
+        ValueError: If a table fails its check or has 2**32 rows or more.
+    """
+    info = np.zeros((len(model.tables), 5), dtype=np.int64)
+    keeps, aliases, coefs = [], [], []
+    slot = coef = 0
+    for t, table in enumerate(model.tables):
+        table.check(d)
+        rows = table.num_alternatives
+        if rows >= 1 << 32:
+            raise ValueError(f"the sampler draws a row of a table from 32 random bits, and a table has {rows} rows")
+        info[t] = (slot, rows, coef, table.num_coords, (1 << 32) % rows if rows else 0)
+        if rows:
+            keep, alias = table.alias_table()
+            keeps.append(keep)
+            aliases.append(alias)
+            coefs.append(table.coefficients.reshape(-1))
+        slot += rows
+        coef += rows * table.num_coords
+    tab_keep = np.concatenate(keeps) if keeps else np.zeros(0, dtype=np.uint64)
+    tab_alias = np.concatenate(aliases) if aliases else np.zeros(0, dtype=np.int64)
+    tab_coef = (np.concatenate(coefs) if coefs else np.zeros(0, dtype=np.int64)).astype(np.uint64)
+    return info, tab_keep, tab_alias, tab_coef
+
+
+def _sampler_arrays(model: MagicModel) -> _SamplerArrays:
+    """
+    Packs a model for `_magic_chunks`, in time and memory linear in its rows, axes and gauge entries.
+
+    Live axes. An axis whose row img is empty adds nothing to any outcome (equation (6.4)), so its
+    entries are dropped from the rows tau. The other axes are the live axes, numbered in axis
+    order, and a tau entry on live axis a becomes an entry on target n_real + a. A row of a
+    subgroup mechanism that is empty after this is no generator, as in `sdim.dem`: it adds
+    nothing, and leaving it out keeps the walk of a model without live tau entries equal to the
+    walk of the detector error model of its rows f. A table mechanism keeps one generator per
+    coordinate, empty ones included.
+
+    The rows kappa of the live axes keep their gauge columns. Their values, b_g and lam sigma_g
+    are residues below d < 2**31.
+
+    Raises:
+        ValueError: If a mechanism probability is NaN or a table cannot be packed.
+    """
+    an = model.analysis
+    d = int(an.dimension)
+    n_real = an.num_targets
+    n_rows = model.num_rows
+    n_mech = model.num_mechanisms
+
+    live = np.diff(an.img_ptr) > 0
+    live_axis = np.flatnonzero(live)
+    n_live = len(live_axis)
+    live_index = np.full(an.num_axes, -1, dtype=np.int64)
+    live_index[live_axis] = np.arange(n_live, dtype=np.int64)
+
+    # The fault table with the live tau entries after the f entries of each row.
+    f_row = np.repeat(np.arange(n_rows, dtype=np.int64), np.diff(model.f_ptr))
+    tau_row = np.repeat(np.arange(n_rows, dtype=np.int64), np.diff(model.tau_ptr))
+    keep = live[model.tau_axis]
+    row = np.concatenate((f_row, tau_row[keep]))
+    tgt = np.concatenate((model.f_target, n_real + live_index[model.tau_axis[keep]]))
+    val = np.concatenate((model.f_value, model.tau_value[keep]))
+    order = np.argsort(row, kind="stable")
+    row_tgt = np.ascontiguousarray(tgt[order], dtype=np.int64)
+    row_val = np.ascontiguousarray(val[order], dtype=np.int64)
+    row_len = np.bincount(row, minlength=n_rows).astype(np.int64)
+    row_ptr = np.zeros(n_rows + 1, dtype=np.int64)
+    np.cumsum(row_len, out=row_ptr[1:])
+
+    # Generators: the non-empty rows of a subgroup mechanism, every row of a table mechanism.
+    mech_of_row = np.repeat(np.arange(n_mech, dtype=np.int64), np.diff(model.generator_ptr))
+    is_gen = (model.table_index[mech_of_row] >= 0) | (row_len > 0)
+    gens = np.flatnonzero(is_gen)
+    n_gens = np.bincount(mech_of_row[gens], minlength=n_mech).astype(np.int64)
+    sizes = row_len[gens]
+    ents = _segments(row_ptr[gens], sizes)
+    ent_tgt, ent_val = row_tgt[ents], row_val[ents]
+    tables = model.table_index if len(model.tables) else None
+    pack_dtype = np.int32 if n_real + n_live <= np.iinfo(np.int32).max else np.int64
+    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, _ = _sample_plan(
+        np.asarray(model.probability, dtype=np.float64), n_gens, sizes, ent_tgt, ent_val, d, True, pack_dtype, tables)
+    tab = _pack_tables(model, d) if len(model.tables) else _NO_TABLES
+
+    # The live axes: lam sigma_g, b_g, img_g and kappa_g.
+    sign = an.axis_sign[live_axis]
+    ax_scale = np.where(sign > 0, an.lam % d, (d - an.lam) % d).astype(np.int64)
+    ax_phase = np.ascontiguousarray(an.axis_phase[live_axis] % d, dtype=np.int64)
+    img_len = np.diff(an.img_ptr)[live_axis]
+    img_ptr = np.zeros(n_live + 1, dtype=np.int64)
+    np.cumsum(img_len, out=img_ptr[1:])
+    img_ent = _segments(an.img_ptr[live_axis], img_len)
+    kap_len = np.diff(an.kappa_ptr)[live_axis]
+    kap_ptr = np.zeros(n_live + 1, dtype=np.int64)
+    np.cumsum(kap_len, out=kap_ptr[1:])
+    kap_ent = _segments(an.kappa_ptr[live_axis], kap_len)
+    axes = (n_real, (d + 1) // 2, ax_scale, ax_phase, img_ptr,
+            np.ascontiguousarray(an.img_target[img_ent], dtype=np.int64),
+            np.ascontiguousarray(an.img_value[img_ent], dtype=np.int64), kap_ptr,
+            np.ascontiguousarray(an.kappa_column[kap_ent], dtype=np.int64),
+            np.ascontiguousarray(an.kappa_value[kap_ent], dtype=np.int64), an.num_gauge_columns)
+
+    # The rotation work: an entry on live axis a costs its row kappa and its row img once per shot.
+    weight = np.concatenate((np.zeros(n_real), 1.0 + img_len + kap_len))
+    ent_mech = np.repeat(mech_of_row[gens], sizes)
+    prob = np.minimum(np.asarray(model.probability, dtype=np.float64), 1.0)
+    cost += float((np.nan_to_num(prob[ent_mech]) * weight[ent_tgt]).sum())
+    cost += len(bin_pmax) / _SAMPLE_CHUNK
+    nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32))
+    thresh = np.uint64((1 << 32) % d)
+    walk = (pack, d, thresh, nprime) + tuple(tab)
+    return _SamplerArrays(cost, (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off), walk,
+                          axes, row_ptr, row_tgt, row_val, live_axis)
+
+
+def _draw_blocks(arrays: _SamplerArrays, stream, first: int, det, obs) -> int:
+    """
+    Fills det and obs, zero arrays with one row per shot, from blocks first, first + 1, ... of a stream.
+
+    This is `sdim.dem._draw_blocks` for `_magic_chunks`: the same blocks of 256 shots, the same
+    states, and the same split over threads (`sdim.dem._thread_count`, `_SAMPLE_PARALLEL_WORK`
+    and `_SAMPLE_TASKS_PER_THREAD` are read from `sdim.dem` at each call).
+
+    Returns:
+        int: The block after the last one used.
+    """
+    shots = det.shape[0]
+    n_chunks = -(-shots // _SAMPLE_CHUNK)
+    states = stream.states(first, n_chunks)
+    n_threads = _dem._thread_count() if n_chunks > 1 and shots * arrays.cost > _dem._SAMPLE_PARALLEL_WORK else 1
+    n_tasks = min(n_chunks, n_threads * _dem._SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
+    bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
+    bins, walk, axes = arrays.bins, arrays.walk, arrays.axes
+
+    def task(i):
+        _magic_chunks(bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, *bins, *walk, *axes)
+
+    _dem._run_tasks(task, n_tasks, n_threads)
+    return first + n_chunks
+
+
+class MagicSampler:
+    """
+    Draws batches of detector and observable values of a noisy Clifford+T circuit, exactly.
+
+    Made by `compile_sampler` (or `MagicModel.compile_sampler`), which packs the model once. The
+    values are shifts from the noiseless values, as every sdim sampler reports them, so a shot
+    without faults is all zeros, and the noiseless values r_j of the analysis do not enter.
+
+    How a shot is drawn (section 6.4 of `MAGIC.md`):
+
+    1. The mechanisms that fire, and the coefficients of each, come from the walk of
+       `sdim.dem.CompiledDemSampler`: mechanisms in bins of similar probability, a geometric
+       skip to the next candidate in a bin, uniform coefficients on Z_d for a subgroup mechanism
+       and one row of the alias table for a table mechanism.
+    2. Each fired generator adds its row f to the detectors and observables and its row tau to
+       the totals T of the axes. The sums do not depend on the order of the faults, so nothing is
+       sorted.
+    3. If every T_g is zero the shot is the plain shift F. Otherwise, for each axis with
+       T_g != 0, the sampler draws a coin u_k uniform on Z_d for every gauge column k in the row
+       kappa_g, and adds eta_g (T_g / 2 + b_g + kappa_g . u) img_g with eta_g = lam sigma_g T_g,
+       all mod d. An axis whose row img is empty is dropped when the sampler is compiled, since
+       it adds nothing.
+
+    Seeding and threads are those of `sdim.dem.CompiledDemSampler`: shots come in blocks of 256,
+    block c drawn from a xoshiro256** state that depends on the seed and c alone, made by
+    SplitMix64 from the seed's SeedSequence. Consecutive calls continue one stream, a call that
+    ends inside a block keeps the rest of the block for the next call, and the rows do not depend
+    on the number of threads or on how the shots are split between calls. On a model in which no
+    fault rotates an axis with a non-empty row img (a circuit without T gates, say) the sampler
+    draws exactly what `CompiledDemSampler` draws from the detector error model of the rows f
+    with the same seed, row for row. A shot with a rotated axis draws its coins from the same
+    stream after its faults.
+
+    Cost. Compiling is linear in the rows, entries and mechanisms of the model and in the
+    entries of img and kappa. A shot costs the walk of `sdim.dem` (the firings, plus one skip per
+    bin per block), the entries of the fired generators, and for each rotated axis the entries
+    of its rows kappa and img. It does not grow with the number of detectors, gates or T gates
+    beyond what the fired faults touch, and nothing depends on d: every value is a residue
+    below d < 2**31, a product of two residues is reduced before the next, and no table is
+    indexed by a residue. Each call allocates its output, shots x (detectors + observables) in
+    the sampler's dtype, and per task the scratch of the walk plus three int64 values per live
+    axis and two per gauge column.
+
+    A sampler cannot be copied or pickled (copy.copy, copy.deepcopy and pickle raise TypeError),
+    since a copy would return the same rows as the original. Compile one sampler per consumer,
+    each with its own seed.
+
+    Args:
+        model (MagicModel): The model to sample.
+        seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the stream, as
+            for `sdim.dem.DetectorErrorModel.sample`. Fresh entropy is used if None.
+        dtype (optional): Integer dtype of the arrays `sample` returns, or "auto" for the
+            narrowest of uint8, uint16 and uint32 that holds d - 1, as in `sdim.dem`. Defaults
+            to np.int64.
+
+    Attributes:
+        num_detectors (int): Number of detectors (read-only).
+        num_observables (int): Number of logical observables (read-only).
+        dtype (np.dtype): Dtype of the arrays `sample` returns (read-only).
+        dimension (int): The qudit dimension d (read-only).
+
+    Raises:
+        TypeError: If `model` is not a `MagicModel`.
+        ValueError: If dtype is not "auto" or an integer dtype in native byte order, or cannot
+            hold d - 1, or a mechanism probability is NaN.
+    """
+
+    def __init__(self, model: MagicModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
+                 dtype=np.int64):
+        if not isinstance(model, MagicModel):
+            raise TypeError(f"MagicSampler takes a MagicModel, not {type(model).__name__}; use "
+                            "sdim.magic.compile_sampler(circuit) for a circuit")
+        an = model.analysis
+        self._dimension = int(an.dimension)
+        self._dtype = _sample_dtype(dtype, self._dimension)
+        self._num_detectors = an.num_detectors
+        self._num_observables = an.num_observables
+        self._arrays = _sampler_arrays(model)
+        self._has_mechanisms = model.num_mechanisms > 0
+        self._generator_ptr = model.generator_ptr
+        seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+        self._stream = _BlockStream(seed, ahead=64)
+        self._next_block = 0
+        # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned).
+        self._rest = None
+        self._lock = threading.Lock()
+
+    def __reduce_ex__(self, protocol):
+        raise TypeError("a MagicSampler cannot be copied or pickled, since the copy would return the same rows as "
+                        "the original; compile one sampler per consumer, each with its own seed")
+
+    @property
+    def num_detectors(self) -> int:
+        """Number of detectors."""
+        return self._num_detectors
+
+    @property
+    def num_observables(self) -> int:
+        """Number of logical observables."""
+        return self._num_observables
+
+    @property
+    def dtype(self) -> np.dtype:
+        """Dtype of the arrays `sample` returns."""
+        return self._dtype
+
+    @property
+    def dimension(self) -> int:
+        """The qudit dimension d."""
+        return self._dimension
+
+    def sample(self, shots: int):
+        """
+        Draws the next `shots` samples of the stream.
+
+        Args:
+            shots (int): Number of samples, a Python or NumPy integer.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors) and
+                observable values with shape (shots, num_observables), as residues mod d of the
+                sampler's dtype.
+
+        Raises:
+            TypeError: If shots is not an integer.
+            ValueError: If shots is negative.
+        """
+        shots = operator.index(shots)
+        if shots < 0:
+            raise ValueError(f"cannot draw {shots} shots")
+        det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
+        obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+        if not self._has_mechanisms or shots == 0:
+            return det, obs
+        with self._lock:
+            block, rest = self._next_block, self._rest
+            done = 0
+            if rest is not None:
+                rest_det, rest_obs, used = rest
+                done = min(shots, _SAMPLE_CHUNK - used)
+                det[:done] = rest_det[used:used + done]
+                obs[:done] = rest_obs[used:used + done]
+                rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
+            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+            if whole:
+                block = _draw_blocks(self._arrays, self._stream, block, det[done:done + whole],
+                                     obs[done:done + whole])
+                done += whole
+            if done < shots:
+                rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+                block = _draw_blocks(self._arrays, self._stream, block, rest_det, rest_obs)
+                det[done:] = rest_det[:shots - done]
+                obs[done:] = rest_obs[:shots - done]
+                rest = (rest_det, rest_obs, shots - done)
+            # The stream moves on only here, so a call that raised above left it as it was.
+            self._next_block, self._rest = block, rest
+        return det, obs
+
+    def _fault_rows(self, faults) -> tuple:
+        """The rows and coefficients of fault pairs (mechanism, coefficients), as `MagicModel.fault` reads them."""
+        rows, coefs = [], []
+        n_mech = len(self._generator_ptr) - 1
+        for m, coefficients in faults:
+            m = operator.index(m)
+            if not 0 <= m < n_mech:
+                raise IndexError(f"mechanism {m} is out of range: the model has {n_mech} mechanisms")
+            a, b = int(self._generator_ptr[m]), int(self._generator_ptr[m + 1])
+            if len(coefficients) != b - a:
+                raise ValueError(f"mechanism {m} has {b - a} rows, but {len(coefficients)} coefficients were given")
+            rows.extend(range(a, b))
+            coefs.extend(operator.index(c) % self._dimension for c in coefficients)
+        return np.array(rows, dtype=np.int64), np.array(coefs, dtype=np.int64)
+
+    def _shot(self, faults, coins=None) -> tuple:
+        """
+        Test hook: the value of one shot with exactly these faults and these coins.
+
+        It runs the per-shot code of the sampler without its random draws: the firing of each
+        fault into the outcomes and the axis totals, and `_rotate` with the given coins. The
+        law of the sampler for this fault set is the law of the result with each coin of the
+        returned columns uniform on Z_d.
+
+        Args:
+            faults: Pairs (mechanism, coefficients), as `MagicModel.fault` takes them.
+            coins (dict, optional): {gauge column: value}. Columns left out are 0.
+
+        Returns:
+            tuple: (x, columns): x the values of the detectors and observables (int64, shifts
+                from the noiseless values), and columns the sorted gauge columns whose coins
+                the shot reads.
+        """
+        rows, coefs = self._fault_rows(faults)
+        a = self._arrays
+        n_real, inv2, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols = a.axes
+        uval = np.zeros(n_cols, dtype=np.int64)
+        for k, v in (coins or {}).items():
+            uval[operator.index(k)] = operator.index(v) % self._dimension
+        det = np.zeros((1, self._num_detectors), dtype=np.int64)
+        obs = np.zeros((1, self._num_observables), dtype=np.int64)
+        rotated = _forced_shot(det, obs, rows, coefs, a.row_ptr, a.row_tgt, a.row_val, n_real, self._dimension, inv2,
+                               ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, uval)
+        columns = sorted({int(k) for g in rotated.tolist() for k in kap_col[kap_ptr[g]:kap_ptr[g + 1]].tolist()})
+        return np.concatenate((det[0], obs[0])), columns
+
+
+def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence | None = None, dtype=np.int64, *,
+                    merge: bool = True) -> MagicSampler:
+    """
+    Compiles an exact sampler of the detectors and observables of a noisy Clifford+T circuit.
+
+    The circuit is read by `model`, and the sampler draws from the law of section 6 of
+    `MAGIC.md`: the faults of a shot come from the walk of `sdim.dem`'s compiled sampler, and a
+    shot whose faults rotate a T gate's axis adds the rotation term with fresh uniform coins.
+    See `MagicSampler` for how a shot is drawn, the seeding, the threads and the cost.
+
+    ```python
+    from sdim import Circuit
+    from sdim.magic import compile_sampler
+
+    circuit = Circuit(2, 3)
+    circuit.add_gate("H", [0, 1])
+    circuit.add_gate("T", 0)
+    circuit.add_gate("N1", 0, prob=0.01)
+    circuit.add_gate("T_INV", 0)
+    circuit.add_gate("CNOT", 1, 0)
+    circuit.add_gate("T", 0)
+    circuit.add_gate("M_X", 1)
+    circuit.add_gate("T_INV", 0)
+    circuit.add_gate("M_X", 0)
+    circuit.add_gate("DETECTOR", expr="rec[0]")
+    circuit.add_gate("DETECTOR", expr="rec[1]")
+
+    sampler = compile_sampler(circuit, seed=5)
+    detectors, observables = sampler.sample(10_000)
+    ```
+
+    Args:
+        source (Circuit or MagicModel): The noisy circuit, or its model.
+        seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the stream.
+            Fresh entropy is used if None.
+        dtype (optional): Integer dtype of the arrays, or "auto", as in `sdim.dem`. Defaults to
+            np.int64.
+        merge (bool): For a circuit, whether `model` merges mechanisms on one line. The law is
+            the same either way, the merged model is smaller. Ignored for a model. Defaults to
+            True.
+
+    Returns:
+        MagicSampler: The sampler.
+
+    Raises:
+        MagicCircuitError: As `analyze` raises, for a circuit that is refused.
+        ValueError: As `model` raises, and if dtype is not valid or cannot hold d - 1.
+        TypeError: If `source` is neither a `Circuit` nor a `MagicModel`.
+    """
+    if isinstance(source, MagicModel):
+        return MagicSampler(source, seed, dtype)
+    if not isinstance(source, Circuit):
+        raise TypeError(f"compile_sampler takes a Circuit or a MagicModel, not {type(source).__name__}")
+    _sample_dtype(dtype, source.dimension)
+    return MagicSampler(model(source, merge=merge), seed, dtype)
