@@ -329,6 +329,8 @@ class _Sweep:
         kept, kept_instr = [], []
         t_before, t_instr, t_qudit, t_sign = [], [], [], []
         noise = []
+        twice = None
+        ir_index = -1
         for index, instr in enumerate(circuit.operations):
             g = instr.gate_id
             q = instr.qudit_index
@@ -339,9 +341,12 @@ class _Sweep:
                 raise IndexError(f"a gate acts on qudit {q2}, but the circuit has {n_qudits} qudits")
             if g == 0:
                 continue
+            ir_index += 1
             if g == _N1 or g == _N2:
                 # Noise gates take no part in the analysis. Their place is kept for the fault table.
-                noise.append((index, len(kept) + len(t_before)))
+                noise.append((index, len(kept) + len(t_before), ir_index))
+                if g == _N2 and twice is None and q % n_qudits == q2 % n_qudits:
+                    twice = (ir_index, q % n_qudits)
             elif g == _T or g == _T_INV:
                 t_before.append(len(kept))
                 t_instr.append(index)
@@ -372,6 +377,10 @@ class _Sweep:
             mul_inv[i] = pow(int(mul_a[i]), -1, d)
         qb, _, _ = _frame_qudits(gid, qa, qb, n_qudits)
         dets, obs, det_labels, obs_labels = _detector_coefficients(detector_info, d)
+        if twice is not None:
+            # Noise gates are ignored, but a circuit that sdim.dem refuses is refused here too.
+            raise ValueError(f"N2@{twice[0]} acts on qudit {twice[1]} twice; "
+                             "a two-qudit gate needs two different qudits")
 
         # Put the T gates back as ops of their own.
         n_axes = len(t_before)
@@ -424,7 +433,8 @@ class _Sweep:
         self.axis_qudit = np.array(t_qudit, dtype=np.int64)
         self.axis_sign = np.array(t_sign, dtype=np.int64)
         self.axis_instruction = np.array(t_instr, dtype=np.int64)
-        # (instruction index, number of ops before it) of every noise gate, in circuit order.
+        # (instruction index, number of ops before it, index among the instructions that are not
+        # the identity, which is the IR index of sdim.dem) of every noise gate, in circuit order.
         self.noise = noise
 
     def run(self, probe_op, probe_qudit, probe_kind, probe_dedupe=None):
@@ -968,7 +978,7 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
             message names up to 20 of them.
         ValueError: If a detector or observable expression is refused as in `sdim.dem` (a
             non-zero constant term, not linear in its records), or a two-qudit gate acts on one
-            qudit twice.
+            qudit twice, noise gates included.
         IndexError: If a gate acts on a qudit outside the circuit.
         TypeError: If `circuit` is not a `Circuit`.
     """

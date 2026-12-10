@@ -399,6 +399,19 @@ def test_t_free_circuits_agree_with_sdim_dem(d):
     assert seen[True] >= 15 and seen[False] >= 15, seen
 
 
+def test_noise_gate_on_one_qudit_twice_is_refused_as_in_sdim_dem():
+    circuit = sdim.Circuit(2, 3)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("N2", 0, -2, prob=0.1)
+    circuit.add_gate("M_X", 0)
+    circuit.add_gate("DETECTOR", expr="rec[0]")
+    with pytest.raises(ValueError) as expect:
+        DetectorErrorModel.from_circuit(circuit)
+    with pytest.raises(ValueError) as error:
+        magic.analyze(circuit)
+    assert str(error.value) == str(expect.value) and "acts on qudit 0 twice" in str(error.value)
+
+
 def test_noise_gates_are_ignored_and_the_random_state_is_kept():
     d = 5
     circ = circuits.mid_measure(d)
