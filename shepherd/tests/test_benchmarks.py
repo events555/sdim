@@ -47,8 +47,10 @@ def _run(*args: str) -> subprocess.CompletedProcess:
 def test_small_sweeps_fill_every_row(tmp_path):
     bench = _load_script()
     out = tmp_path / "results.json"
+    # The first run after an install compiles numba kernels, which can take longer than --quick's
+    # 5 s per stage, so this run allows 300 s.
     result = _run("--quick", "--distances", "3", "5", "--dimensions", "3", "1000003", "2147483629",
-                  "--dimension-L", "3", "--threads", "1", "--json", str(out))
+                  "--dimension-L", "3", "--threads", "1", "--time-limit", "300", "--json", str(out))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "numba threads 1" in result.stdout
     assert "exponent in L" in result.stdout and "exponent in q" in result.stdout
@@ -71,8 +73,8 @@ def test_small_sweeps_fill_every_row(tmp_path):
         assert dimension["rows"][key]["exponent"] == pytest.approx(0, abs=1e-12)
     assert distance["rows"]["dem_sampler"]["cells"][0]["shots"] > 0
 
-    # Every row but the ones behind dem.to_lines() works at the largest dimensions. to_lines refuses
-    # there, and the decoder rows are blocked by it, without running.
+    # Every row but dem.to_lines() works at the largest dimensions: the decoders resolve their
+    # edges to "generators" there and do not need to_lines, which refuses.
     rows = dimension["rows"]
     for key, row in rows.items():
         q3, *large = row["cells"]
@@ -80,9 +82,6 @@ def test_small_sweeps_fill_every_row(tmp_path):
         if key == "to_lines":
             assert [c["status"] for c in large] == ["refused", "refused"]
             assert all("ValueError" in c["message"] for c in large)
-        elif key in ("union_find", "pymatching"):
-            assert all(c["status"] in ("blocked", "n/a") for c in large), (key, large)
-            assert all("to_lines" in c["message"] or "not installed" in c["message"] for c in large)
         else:
             assert all(allowed(c) for c in large), (key, large)
     assert "refused: ValueError" in result.stdout
@@ -90,20 +89,21 @@ def test_small_sweeps_fill_every_row(tmp_path):
 
 def test_parent_stops_a_slow_stage(tmp_path):
     # dem.to_lines() at q = 65537 runs for tens of seconds in a numba kernel. The parent stops the
-    # process at the time limit, and the decoder row runs in a new process, blocked by the failure.
+    # process at the time limit, and the next row runs in a new process. The first run fills
+    # numba's cache, so that building the DEM fits in the short limit of the second.
+    args = ("--sweeps", "dimension", "--dimensions", "65537", "--dimension-L", "3")
+    assert _run(*args, "--rows", "to_generator_lines", "--time-limit", "300").returncode == 0
     out = tmp_path / "results.json"
     start = time.perf_counter()
-    result = _run("--sweeps", "dimension", "--dimensions", "65537", "--dimension-L", "3",
-                  "--rows", "to_lines", "union_find", "--time-limit", "1", "--json", str(out))
+    result = _run(*args, "--rows", "to_lines", "to_generator_lines", "--time-limit", "2", "--json", str(out))
     assert result.returncode == 0, result.stdout + result.stderr
     assert time.perf_counter() - start < 60
     rows = json.loads(out.read_text())["sweeps"][0]["rows"]
     (lines,) = rows["to_lines"]["cells"]
-    assert (lines["status"], lines["message"]) == ("timeout", "timeout after 1 s")
-    assert 0.9 < lines["seconds"] < 10
-    (decoder,) = rows["union_find"]["cells"]
-    assert decoder["status"] == "blocked"
-    assert decoder["message"] == "needs dem.to_lines(), which failed in an earlier stage (timeout after 1 s)"
+    assert (lines["status"], lines["message"]) == ("timeout", "timeout after 2 s")
+    assert 1.9 < lines["seconds"] < 10 and lines["peak_rss_mb"] > 0
+    (generator_lines,) = rows["to_generator_lines"]["cells"]
+    assert generator_lines["status"] == "ok"
 
 
 @pytest.fixture
@@ -158,6 +158,44 @@ def test_stage_statuses(bench):
     # The parent learns from the events which values a stage it stops was building.
     assert events[:2] == [("building", "value"), ("built", "value")]
     assert ("building", "next step") in events and ("built", "next step") in events
+
+
+def test_run_point_restarts_after_a_stopped_stage(bench, monkeypatch):
+    calls = []
+
+    def ok(key):
+        return {"key": key, "status": "ok", "value": 1.0, "shots": None, "seconds": 0.1, "peak_rss_mb": 300.0}
+
+    def fake_run_process(q, L, settings, rows, failures, env, label):
+        calls.append(([r.key for r in rows], {k: list(v) for k, v in failures.items()}))
+        if len(calls) == 1:
+            # Stopped in the to_lines stage while it built the DEM inside dem.to_lines().
+            return bench.ProcessRun({"numba_threads": 4}, {"circuit": ok("circuit")}, stage="to_lines",
+                                    building=["dem.to_lines()", "DEM build"], timed_out=True, seconds=5.0,
+                                    peak_rss_mb=900.0)
+        if len(calls) == 2:
+            # Ended on its own in the next stage.
+            return bench.ProcessRun({}, {}, stage="union_find", building=[], returncode=-11, seconds=0.5)
+        # Ended before its first stage.
+        return bench.ProcessRun({}, {}, building=[], returncode=1)
+
+    monkeypatch.setattr(bench, "run_process", fake_run_process)
+    rows = [r for r in bench.ROWS if r.key in ("circuit", "to_lines", "union_find", "pymatching")]
+    hello, cells = bench.run_point(3, 5, replace(bench.QUICK, time_limit=5), rows, {}, "[test]")
+    assert hello == {"numba_threads": 4}
+    reason = "timeout after 5 s"
+    assert calls == [(["circuit", "to_lines", "union_find", "pymatching"], {}),
+                     (["union_find", "pymatching"], {"dem.to_lines()": ["DEM build", reason],
+                                                    "DEM build": ["DEM build", reason]}),
+                     (["pymatching"], {"dem.to_lines()": ["DEM build", reason],
+                                       "DEM build": ["DEM build", reason]})]
+    assert cells["circuit"]["status"] == "ok"
+    assert cells["to_lines"] == {"key": "to_lines", "status": "timeout", "message": reason, "seconds": 5.0,
+                                 "peak_rss_mb": 900.0}
+    assert (cells["union_find"]["status"], cells["union_find"]["message"]) == (
+        "crashed", "the process ended with status -11")
+    assert cells["pymatching"] == {"key": "pymatching", "status": "not run",
+                                   "message": "the point's process ended with status 1 before this stage"}
 
 
 def test_fit_exponent():
