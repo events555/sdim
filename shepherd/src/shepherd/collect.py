@@ -126,9 +126,10 @@ def collect(
     totals = {i: previous.get(i) or TaskStats(i, t.decoder, t.json_metadata) for i, t in by_id.items()}
     for i, s in totals.items():
         # Rows from before the key existed have no settings and are taken as they are. A
-        # setting that changes no prediction (see stats.py) may differ.
-        ignore = set(no_effect[i]) | set(s.settings_without_effect)
-        if s.decoder_settings and settings[i] and not same_settings(s.decoder_settings, settings[i], ignore):
+        # setting that changes no prediction (see stats.py) may differ. This process knows
+        # every decoder it runs, so only the names the decoder declares count, not the names
+        # the file's rows carry.
+        if s.decoder_settings and settings[i] and not same_settings(s.decoder_settings, settings[i], no_effect[i]):
             raise ValueError(f"{save_resume_filepath}: task {i[:12]}... ({s.decoder}) was decoded with "
                              f"settings {s.decoder_settings}, and this run would decode it with "
                              f"{settings[i]}; use another results file, or another decoder name")
