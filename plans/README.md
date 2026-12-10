@@ -37,6 +37,11 @@ Each task in the WP files names model A or model B. The brief a session starts w
 `model` and `effort` arguments each letter means. Pass that mapping on in every brief you write.
 Never write a model name in a commit, a pull request, code, or any file that is pushed.
 
+Changed by the user on 2026-12-10: model B now means the same as model A. Every task, review
+and helper session, at every depth, uses model A. A session still running on the old model B is
+replaced by a model A session that continues from its pushed branch. The review before a merge is
+still done by a fresh session that did not write the code.
+
 ## Branches (see "Git rules" for what the user decided)
 
 - Integration branch: `test`, created from `main` at 865bebb.
