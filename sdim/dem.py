@@ -1162,7 +1162,8 @@ class DetectorErrorModel:
                 f"and {self.num_observables} observables (targets 0 to "
                 f"{int(self.num_detectors) + int(self.num_observables) - 1})")
 
-    def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None):
+    def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
+               dtype=np.int64):
         """
         Samples detector and observable values.
 
@@ -1189,52 +1190,74 @@ class DetectorErrorModel:
         Every call checks and packs the whole model before it draws. To
         draw many small batches, use `compile_sampler`, which does that once.
 
+        Every dtype gives the same residues mod d. A narrower dtype
+        (np.uint8 holds every residue for d up to 256) stores them in less
+        memory, which makes sampling and whatever reads the arrays faster.
+        The sampler adds coefficients in int64 and reduces mod d before it
+        stores, so no dtype overflows. NumPy arithmetic on unsigned arrays
+        wraps around, though. In np.uint8, (0 - 1) % 3 is 255 % 3 = 0, not
+        2, so convert to a signed dtype (np.int64, say) before subtracting.
+
         Args:
             shots (int): Number of samples.
             seed (int, sequence of ints or np.random.SeedSequence, optional):
                 Seed for the sampler. Fresh entropy is used if None.
+            dtype (optional): Integer dtype of the arrays (anything
+                np.dtype reads as one, such as np.uint8, "int32" or int),
+                which must hold d - 1, or "auto" for the narrowest of
+                uint8, uint16 and uint32 that does. Defaults to np.int64.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
-                (shots, num_observables), as int64 residues mod d.
+                (shots, num_observables), as residues mod d of the given
+                dtype.
 
         Raises:
-            ValueError: If the dimension is not between 1 and 2**31 - 1, a
-                mechanism probability is NaN, a target or coefficient is not
-                an integer, or a generator refers to a target outside
+            ValueError: If dtype is not "auto" or an integer dtype in
+                native byte order, or cannot hold d - 1, the dimension is
+                not between 1 and 2**31 - 1, a mechanism probability is
+                NaN, a target or coefficient is not an integer, or a
+                generator refers to a target outside
                 0 .. num_detectors + num_observables - 1.
         """
+        dtype = _sample_dtype(dtype, int(self.dimension))
         nd = self.num_detectors
-        det = np.zeros((shots, nd), dtype=np.int64)
-        obs = np.zeros((shots, self.num_observables), dtype=np.int64)
+        det = np.zeros((shots, nd), dtype=dtype)
+        obs = np.zeros((shots, self.num_observables), dtype=dtype)
         if not self.mechanisms or shots == 0:
             return det, obs
         _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs)
         return det, obs
 
-    def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None) -> "CompiledDemSampler":
+    def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
+                        dtype=np.int64) -> "CompiledDemSampler":
         """
         Checks and packs the model once, for a sampler that draws many batches from it.
 
         The sampler's `sample(shots)` returns what `sample` does, without the
         per-call work on the model. Its calls continue one random stream:
         the rows of consecutive calls, put together, are the rows that
-        `sample(total, seed)` returns. The sampler keeps its own packed copy
-        of the model, so later changes to the model do not reach it.
+        `sample(total, seed, dtype)` returns. The sampler keeps its own
+        packed copy of the model, so later changes to the model do not
+        reach it.
 
         Args:
             seed (int, sequence of ints or np.random.SeedSequence, optional):
                 Seed of the sampler's stream, as for `sample`. Fresh entropy
                 is used if None.
+            dtype (optional): Integer dtype of the arrays the sampler
+                returns, or "auto", as for `sample`. Defaults to np.int64.
 
         Returns:
             CompiledDemSampler: The sampler.
 
         Raises:
-            ValueError: As `sample`, if the model has a mechanism and cannot be sampled.
+            ValueError: If dtype is not "auto" or an integer dtype in
+                native byte order, or cannot hold d - 1, and as `sample` if
+                the model has a mechanism and cannot be sampled.
         """
-        return CompiledDemSampler(self, seed)
+        return CompiledDemSampler(self, seed, dtype)
 
     # -------------------------------------------------------------------- io
     def __str__(self) -> str:
@@ -1527,12 +1550,26 @@ class CompiledDemSampler:
     for each, with its own seed; `np.random.SeedSequence(seed).spawn(n)`
     gives n seeds.
 
+    Args:
+        dem (DetectorErrorModel): The model to sample.
+        seed (int, sequence of ints or np.random.SeedSequence, optional):
+            Seed of the stream, as for `DetectorErrorModel.sample`. Fresh
+            entropy is used if None.
+        dtype (optional): Integer dtype of the arrays `sample` returns, or
+            "auto", as for `DetectorErrorModel.sample`. Defaults to np.int64.
+
     Attributes:
         num_detectors (int): Number of detectors of the model (read-only).
         num_observables (int): Number of logical observables of the model (read-only).
+        dtype (np.dtype): Dtype of the arrays `sample` returns (read-only).
+
+    Raises:
+        ValueError: As `DetectorErrorModel.compile_sampler`.
     """
 
-    def __init__(self, dem: DetectorErrorModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None):
+    def __init__(self, dem: DetectorErrorModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
+                 dtype=np.int64):
+        self._dtype = _sample_dtype(dtype, int(dem.dimension))
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
         self._num_detectors = dem.num_detectors
         self._num_observables = dem.num_observables
@@ -1558,6 +1595,11 @@ class CompiledDemSampler:
         """Number of logical observables of the model."""
         return self._num_observables
 
+    @property
+    def dtype(self) -> np.dtype:
+        """Dtype of the arrays `sample` returns."""
+        return self._dtype
+
     def sample(self, shots: int):
         """
         Draws the next `shots` samples of the stream.
@@ -1568,7 +1610,8 @@ class CompiledDemSampler:
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
-                (shots, num_observables), as int64 residues mod d.
+                (shots, num_observables), as residues mod d of the
+                sampler's dtype.
 
         Raises:
             TypeError: If shots is not an integer.
@@ -1577,8 +1620,8 @@ class CompiledDemSampler:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
-        det = np.zeros((shots, self._num_detectors), dtype=np.int64)
-        obs = np.zeros((shots, self._num_observables), dtype=np.int64)
+        det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
+        obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
         if self._arrays is None or shots == 0:
             return det, obs
         with self._lock:
@@ -1596,8 +1639,8 @@ class CompiledDemSampler:
                                      obs[done:done + whole])
                 done += whole
             if done < shots:
-                rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=np.int64)
-                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=np.int64)
+                rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
                 block = _draw_blocks(self._arrays, self._stream, block, rest_det, rest_obs)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
@@ -1605,6 +1648,62 @@ class CompiledDemSampler:
             # The stream moves on only here, so a call that raised above (an interrupt, say) left it as it was.
             self._next_block, self._rest = block, rest
         return det, obs
+
+
+# The dtypes dtype="auto" picks from, narrowest first. uint32 holds every residue the sampler draws (d < 2**31).
+_AUTO_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32))
+
+
+def _sample_dtype(dtype, d: int) -> np.dtype:
+    """
+    The dtype of arrays of sampled residues mod d: checks a given dtype, or picks one for "auto".
+
+    This is the one dtype rule of every sampler that returns residues mod d.
+    A dtype must be an integer dtype in native byte order whose largest value
+    is at least d - 1. "auto" gives the narrowest of uint8, uint16 and uint32
+    that holds d - 1: uint8 up to d = 256, uint16 up to 65536 and uint32
+    above, which covers every dimension up to 2**31 - 1.
+
+    The check applies to the dimensions the sampler draws from, 1 to
+    2**31 - 1. A model of another dimension either has no mechanism, so
+    every value is 0, or fails the dimension check of `_sampler_arrays`, so
+    any integer dtype passes here, and "auto" gives int64, the default, when
+    d - 1 does not fit uint32.
+
+    Args:
+        dtype: "auto", or anything np.dtype reads as an integer dtype (np.uint8,
+            "int32", int, ...).
+        d (int): The dimension.
+
+    Returns:
+        np.dtype: The dtype.
+
+    Raises:
+        ValueError: If dtype is not "auto" or an integer dtype in native byte
+            order (bool, float, complex, object, str, a structured dtype or a
+            value NumPy does not read as a dtype, None included), or if it
+            cannot hold d - 1.
+    """
+    if isinstance(dtype, str) and dtype == "auto":
+        for dt in _AUTO_DTYPES:
+            if d - 1 <= np.iinfo(dt).max:
+                return dt
+        return np.dtype(np.int64)
+    if dtype is None:
+        raise ValueError('dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, not None')
+    try:
+        dt = np.dtype(dtype)
+    except TypeError as error:
+        raise ValueError(f'dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, '
+                         f'not {dtype!r}') from error
+    if dt.kind not in "iu":
+        raise ValueError(f'dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, not {dt}')
+    if not dt.isnative:
+        raise ValueError(f"dtype must be in the machine's byte order, not {dt.str}")
+    if 1 <= d <= _MAX_SAMPLE_DIMENSION and d - 1 > np.iinfo(dt).max:
+        raise ValueError(f"dtype {dt} cannot hold the residues mod {d}: its largest value is "
+                         f"{np.iinfo(dt).max}, below {d - 1}")
+    return dt
 
 
 def _sampler_arrays(dem: DetectorErrorModel) -> tuple:
@@ -3999,6 +4098,10 @@ def _sample_chunks(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_l
     even d, nprime is 0 and the product uses %. With d < 2**31 every
     intermediate value stays below 2**64.
 
+    det and obs may have any integer dtype that holds d - 1. Each entry is
+    read into an int64, the residue added there and reduced below d, and the
+    result stored back, so a narrow dtype gives the same values as int64.
+
     The firing code is written out in this one function instead of calling a
     helper, which would cost reference-count updates on every array per firing.
     """
@@ -4119,10 +4222,10 @@ def _sample_chunks(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_l
                         else:
                             inc = (np.int64(a) * np.int64(pack[kk + 1])) % d
                         if t < nd:
-                            y = det[shot, t] + inc
+                            y = np.int64(det[shot, t]) + inc
                             det[shot, t] = y - d if y >= d else y
                         else:
-                            y = obs[shot, t - nd] + inc
+                            y = np.int64(obs[shot, t - nd]) + inc
                             obs[shot, t - nd] = y - d if y >= d else y
                         kk += 2
 
