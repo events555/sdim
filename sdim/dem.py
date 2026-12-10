@@ -3114,6 +3114,163 @@ def _noise_source(code: int, channel: str, ir_index: int, q0: int, q1: int) -> s
     return f"N1[{channel}]@{ir_index}:q{q0}"
 
 
+def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
+    """
+    Reads the noise gates of a circuit: channel, probability and table of each one.
+
+    This is the one place that turns an N1 or N2 gate into what a model needs. `_compile` calls
+    it for the detector error model and `sdim.magic` for the model of a circuit with T gates,
+    so both read every channel the same way and raise the same errors.
+
+    Args:
+        noise: The noise gates in circuit order, as pairs (instruction, IR index). The IR index
+            counts the instructions that are not the identity and is the number in the gate's
+            name in DEM files. The qudit indices have been checked against the circuit.
+        d (int): Qudit dimension, a Python int.
+        n_qudits (int): Number of qudits. Negative indices count back from the end.
+
+    Returns:
+        tuple: (ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables), one entry
+            per gate. q1 is -1 for N1. The code selects the unit faults of the gate (see
+            `_PROBE_COUNT`). prob is the probability as written and pi the firing probability
+            of the subgroup mechanism, or the total of the table. tables holds the `PauliTable`
+            of a table gate and None for the others. Gates whose tables have the same rows
+            share one table.
+
+    Raises:
+        ValueError: If an N1 gate has an unknown noise channel, a `pauli_probs` table or a
+            `prob_dist` is not valid or is combined with other parameters, or a probability is
+            above the fully mixing value. The first bad gate in circuit order is reported.
+    """
+    # Noise gates in IR order. Raise on the first bad one, as compile_unit_responses always has.
+    # Consecutive gates that share a params dict (one add_gate call) share its parsed values.
+    den = {1: 1.0 - float(d) ** (-1), 2: 1.0 - float(d) ** (-2), 4: 1.0 - float(d) ** (-4)}
+    rows = []
+    add_row = rows.append
+    parsed_params = parsed_gate = parsed = None
+    # Tables are shared by content: gates whose tables have the same rows get one PauliTable. A
+    # table object seen before is not read again; the entry keeps it alive, so its id stays its own.
+    seen_tables: dict = {}
+    shared_tables: dict = {}
+    gate_tables: dict = {}
+    parsed_table = table = None
+
+    def table_of(source, num_qudits, name):
+        seen = seen_tables.get((id(source), num_qudits))
+        if seen is not None:
+            return seen[1]
+        if num_qudits:
+            table = _table_of_pauli_probs(source, d, num_qudits, name)
+        else:
+            table = _table_of_prob_dist(source, d, name)
+        table = shared_tables.setdefault(table, table)
+        seen_tables[(id(source), num_qudits)] = (source, table)
+        return table
+
+    for instr, ir_index in noise:
+        params = instr.params
+        g = instr.gate_id
+        if params is not parsed_params or g != parsed_gate:
+            parsed = None
+        if g == _N1:
+            q0 = int(instr.qudit_index)
+            if parsed is None:
+                if params.get("pauli_probs") is not None:
+                    if len(params) != 1:
+                        raise ValueError(f"N1@{ir_index}:q{q0}: pauli_probs gives the whole channel and cannot be "
+                                         f"combined with {' or '.join(sorted(set(params) - {'pauli_probs'}))}.")
+                    table = table_of(params["pauli_probs"], 1, f"N1@{ir_index}:q{q0}")
+                    channel, code, rank = "table", _N1_TABLE, 0
+                    p = pi = table.probability
+                else:
+                    channel = params.get("noise_channel", params.get("channel", "d"))
+                    p = float(params.get("prob", 0.0))
+                    if channel not in ("d", "f", "p"):
+                        raise ValueError(f"N1 noise_channel must be 'd', 'f' or 'p', not {channel!r}.")
+                    code = _N1_CODES[channel]
+                    rank = 2 if code == 0 else 1
+                    pi = p / den[rank]
+            q1 = -1
+        else:
+            q0, q1 = int(instr.qudit_index), int(instr.target_index)
+            if parsed is None:
+                if params.get("pauli_probs") is not None:
+                    if len(params) != 1:
+                        raise ValueError(f"N2@{ir_index}:q{q0},q{q1}: pauli_probs gives the whole channel and "
+                                         "cannot be combined with "
+                                         f"{' or '.join(sorted(set(params) - {'pauli_probs'}))}.")
+                    table = table_of(params["pauli_probs"], 2, f"N2@{ir_index}:q{q0},q{q1}")
+                    channel, code, rank = "table2", _N2_TABLE, 0
+                    p = pi = table.probability
+                elif params.get("prob_dist", None) is not None:
+                    # A general two-qudit channel: a table of its non-zero entries. params["prob"],
+                    # if there is one, is not read, as in the simulators.
+                    table = table_of(params["prob_dist"], 0, f"N2@{ir_index}:q{q0},q{q1}")
+                    channel, code, rank = "table2", _N2_TABLE, 0
+                    p = pi = table.probability
+                else:
+                    p = float(params.get("prob", 0.0))
+                    channel, code, rank = "d2", 3, 4
+                    pi = p / den[rank]
+            if q1 < 0 and q1 >= -n_qudits:
+                q1 += n_qudits
+        # Negative indices count back from the end of the circuit (N2's second one just above), as
+        # Program._build_ir counts them; the first pass has rejected any outside the circuit.
+        if q0 < 0 and q0 >= -n_qudits:
+            q0 += n_qudits
+        if parsed is None:
+            if rank and pi > 1.0 + 1e-12:
+                name = f"N2@{ir_index}:q{q0},q{q1}" if code == 3 else f"N1[{channel}]@{ir_index}:q{q0}"
+                raise ValueError(f"{name}: prob={p} is above the fully mixing value {den[rank]}. "
+                                 "The compact DEM can only represent noise up to full mixing.")
+            parsed = (channel, code, p, min(pi, 1.0))
+            parsed_params, parsed_gate = params, g
+            parsed_table = table if code >= _N1_TABLE else None
+        if parsed_table is not None:
+            gate_tables[len(rows)] = parsed_table
+        add_row((ir_index, g, q0, q1) + parsed)
+    if rows:
+        ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis = (list(col) for col in zip(*rows))
+    else:
+        ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis = ([] for _ in range(8))
+    # The PauliTable of each table gate, None for the others. Only the table gates were recorded.
+    tables = [None] * len(rows)
+    for row, table in gate_tables.items():
+        tables[row] = table
+
+    return ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables
+
+
+def _noise_probes(codes, q0s, q1s) -> tuple:
+    """
+    The unit-fault probes of the noise gates read by `_noise_rows`.
+
+    Args:
+        codes (list): Code of each gate.
+        q0s (list): First qudit of each gate.
+        q1s (list): Second qudit of each N2 gate.
+
+    Returns:
+        tuple: (code_arr, q0_arr, q1_arr, probe_start, probe_loc, noise_qudit, noise_kind).
+            Gate i has the probes probe_start[i]:probe_start[i + 1]. Probe k belongs to gate
+            probe_loc[k] and is a unit X (noise_kind[k] = 0) or Z (1) fault on qudit
+            noise_qudit[k].
+    """
+    # Unit-fault probes of the noise gates. A probe (qudit, 0) is an X fault and (qudit, 1) a Z fault.
+    code_arr = np.array(codes, dtype=np.int64)
+    probe_start = np.zeros(len(codes) + 1, dtype=np.int64)
+    probe_start[1:] = np.cumsum(_PROBE_COUNT[code_arr])
+    n_noise_probes = int(probe_start[-1])
+    probe_loc = np.repeat(np.arange(len(codes), dtype=np.int64), _PROBE_COUNT[code_arr])
+    local = np.arange(n_noise_probes, dtype=np.int64) - probe_start[probe_loc]
+    probe_code = code_arr[probe_loc]
+    q0_arr = np.array(q0s, dtype=np.int64)
+    q1_arr = np.array(q1s, dtype=np.int64)
+    noise_qudit = np.where(_PROBE_QUDIT[probe_code, local] == 0, q0_arr[probe_loc], q1_arr[probe_loc])
+    noise_kind = _PROBE_KIND[probe_code, local]
+    return code_arr, q0_arr, q1_arr, probe_start, probe_loc, noise_qudit, noise_kind
+
+
 class _Compiled:
     """
     Unit-fault responses of every noise gate, as flat arrays.
@@ -3357,114 +3514,14 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     rcoef = np.ascontiguousarray(np.array(inc_coef, dtype=np.int64)[by_rec])
 
     # Noise gates in IR order. Raise on the first bad one, as compile_unit_responses always has.
-    # Consecutive gates that share a params dict (one add_gate call) share its parsed values.
-    den = {1: 1.0 - float(d) ** (-1), 2: 1.0 - float(d) ** (-2), 4: 1.0 - float(d) ** (-4)}
-    rows = []
-    add_row = rows.append
-    parsed_params = parsed_gate = parsed = None
-    # Tables are shared by content: gates whose tables have the same rows get one PauliTable. A
-    # table object seen before is not read again; the entry keeps it alive, so its id stays its own.
-    seen_tables: dict = {}
-    shared_tables: dict = {}
-    gate_tables: dict = {}
-    parsed_table = table = None
-
-    def table_of(source, num_qudits, name):
-        seen = seen_tables.get((id(source), num_qudits))
-        if seen is not None:
-            return seen[1]
-        if num_qudits:
-            table = _table_of_pauli_probs(source, d, num_qudits, name)
-        else:
-            table = _table_of_prob_dist(source, d, name)
-        table = shared_tables.setdefault(table, table)
-        seen_tables[(id(source), num_qudits)] = (source, table)
-        return table
-
-    for instr, ir_index, before in noise:
-        params = instr.params
-        g = instr.gate_id
-        if params is not parsed_params or g != parsed_gate:
-            parsed = None
-        if g == _N1:
-            q0 = int(instr.qudit_index)
-            if parsed is None:
-                if params.get("pauli_probs") is not None:
-                    if len(params) != 1:
-                        raise ValueError(f"N1@{ir_index}:q{q0}: pauli_probs gives the whole channel and cannot be "
-                                         f"combined with {' or '.join(sorted(set(params) - {'pauli_probs'}))}.")
-                    table = table_of(params["pauli_probs"], 1, f"N1@{ir_index}:q{q0}")
-                    channel, code, rank = "table", _N1_TABLE, 0
-                    p = pi = table.probability
-                else:
-                    channel = params.get("noise_channel", params.get("channel", "d"))
-                    p = float(params.get("prob", 0.0))
-                    if channel not in ("d", "f", "p"):
-                        raise ValueError(f"N1 noise_channel must be 'd', 'f' or 'p', not {channel!r}.")
-                    code = _N1_CODES[channel]
-                    rank = 2 if code == 0 else 1
-                    pi = p / den[rank]
-            q1 = -1
-        else:
-            q0, q1 = int(instr.qudit_index), int(instr.target_index)
-            if parsed is None:
-                if params.get("pauli_probs") is not None:
-                    if len(params) != 1:
-                        raise ValueError(f"N2@{ir_index}:q{q0},q{q1}: pauli_probs gives the whole channel and "
-                                         "cannot be combined with "
-                                         f"{' or '.join(sorted(set(params) - {'pauli_probs'}))}.")
-                    table = table_of(params["pauli_probs"], 2, f"N2@{ir_index}:q{q0},q{q1}")
-                    channel, code, rank = "table2", _N2_TABLE, 0
-                    p = pi = table.probability
-                elif params.get("prob_dist", None) is not None:
-                    # A general two-qudit channel: a table of its non-zero entries. params["prob"],
-                    # if there is one, is not read, as in the simulators.
-                    table = table_of(params["prob_dist"], 0, f"N2@{ir_index}:q{q0},q{q1}")
-                    channel, code, rank = "table2", _N2_TABLE, 0
-                    p = pi = table.probability
-                else:
-                    p = float(params.get("prob", 0.0))
-                    channel, code, rank = "d2", 3, 4
-                    pi = p / den[rank]
-            if q1 < 0 and q1 >= -n_qudits:
-                q1 += n_qudits
-        # Negative indices count back from the end of the circuit (N2's second one just above), as
-        # Program._build_ir counts them; the first pass has rejected any outside the circuit.
-        if q0 < 0 and q0 >= -n_qudits:
-            q0 += n_qudits
-        if parsed is None:
-            if rank and pi > 1.0 + 1e-12:
-                name = f"N2@{ir_index}:q{q0},q{q1}" if code == 3 else f"N1[{channel}]@{ir_index}:q{q0}"
-                raise ValueError(f"{name}: prob={p} is above the fully mixing value {den[rank]}. "
-                                 "The compact DEM can only represent noise up to full mixing.")
-            parsed = (channel, code, p, min(pi, 1.0))
-            parsed_params, parsed_gate = params, g
-            parsed_table = table if code >= _N1_TABLE else None
-        if parsed_table is not None:
-            gate_tables[len(rows)] = parsed_table
-        # The fault sits right after the gate: the kernel starts at the first op after probe_op.
-        add_row((ir_index, g, q0, q1, before - 1 if plain else ir_index) + parsed)
-    if rows:
-        ir_indices, gate_ids, q0s, q1s, probe_ops, channels, codes, probs, pis = (list(col) for col in zip(*rows))
-    else:
-        ir_indices, gate_ids, q0s, q1s, probe_ops, channels, codes, probs, pis = ([] for _ in range(9))
-    # The PauliTable of each table gate, None for the others. Only the table gates were recorded.
-    tables = [None] * len(rows)
-    for row, table in gate_tables.items():
-        tables[row] = table
+    ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables = _noise_rows(
+        [(instr, ir_index) for instr, ir_index, _ in noise], d, n_qudits)
+    # The fault sits right after the gate: the kernel starts at the first op after probe_op.
+    probe_ops = [before - 1 for _, _, before in noise] if plain else ir_indices
 
     # Unit-fault probes of the noise gates. A probe (qudit, 0) is an X fault and (qudit, 1) a Z fault.
-    code_arr = np.array(codes, dtype=np.int64)
-    probe_start = np.zeros(len(codes) + 1, dtype=np.int64)
-    probe_start[1:] = np.cumsum(_PROBE_COUNT[code_arr])
+    code_arr, q0_arr, q1_arr, probe_start, probe_loc, noise_qudit, noise_kind = _noise_probes(codes, q0s, q1s)
     n_noise_probes = int(probe_start[-1])
-    probe_loc = np.repeat(np.arange(len(codes), dtype=np.int64), _PROBE_COUNT[code_arr])
-    local = np.arange(n_noise_probes, dtype=np.int64) - probe_start[probe_loc]
-    probe_code = code_arr[probe_loc]
-    q0_arr = np.array(q0s, dtype=np.int64)
-    q1_arr = np.array(q1s, dtype=np.int64)
-    noise_qudit = np.where(_PROBE_QUDIT[probe_code, local] == 0, q0_arr[probe_loc], q1_arr[probe_loc])
-    noise_kind = _PROBE_KIND[probe_code, local]
     noise_op = np.array(probe_ops, dtype=np.int64)[probe_loc]
 
     # Determinism probes.  The frame simulator randomizes the Z frame at the start and after every
