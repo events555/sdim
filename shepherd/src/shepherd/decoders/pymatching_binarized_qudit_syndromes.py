@@ -19,7 +19,8 @@ how much. Compiling and decoding go like this:
    and their powers are found by peeling it from the leaves. At a leaf detector with residual r and
    one remaining edge e, the power is a = r / e[leaf] mod d. That multiple of e is subtracted from
    the residuals of both of e's endpoints, the edge is removed, and the next leaf is peeled. The
-   prediction is the sum of a * e[observables] over all matched edges.
+   prediction is the sum of a * e[observables] over all matched edges. PyMatching is called once
+   per shot, and a numba kernel (`_lift_pass`) then peels the matchings of all shots at once.
 5. Binarizing loses the syndrome values while matching. For d > 2 the detectors that fired need
    not pair up the way their values do (an edge moves +a to one end and -a to the other, so it
    cannot explain D3=2, D5=2), and peeling can then leave a non-zero residual. That residual is a
@@ -67,7 +68,8 @@ except ImportError as e:
         "The 'pymatching' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\""
     ) from e
 
-from sdim.dem import merge_subgroup_probabilities
+from sdim._jit import _kernel
+from sdim.dem import _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.edges import check_edges, edge_model, resolve_edges
@@ -118,9 +120,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self._build()
 
     def _build(self) -> None:
-        """Derived state: the PyMatching graph and the edge lookup. Rebuilt after unpickling."""
-        self._index = {self._key(int(u), int(v)): k
-                       for k, (u, v) in enumerate(zip(self.edge_u, self.edge_v))}
+        """
+        Derived state: the PyMatching graph and the arrays the lifting kernel reads. Rebuilt after
+        unpickling, so a decoder pickled by an older version gets them too.
+        """
+        d = self.dimension
         self._matching = pymatching.Matching()
         for u, v, w in zip(self.edge_u.tolist(), self.edge_v.tolist(), self.edge_weight.tolist()):
             if v < 0:
@@ -135,15 +139,40 @@ class CompiledMatchingDecoder(CompiledDecoder):
         has_edge[self.edge_v[self.edge_v >= 0]] = True
         self._matchable = has_edge[:self._num_nodes]
 
+        # The kernel finds the edge of a matched pair (u, v) in u's adjacency list: entries
+        # _adj_start[u] .. _adj_start[u + 1] - 1 of _adj_other (the other end, -1 for the
+        # boundary) and _adj_edge (the edge index). Every edge is listed at both of its ends.
+        # "disallow" above refuses a second edge on the same pair, so the lookup is unique.
+        edge_u = np.ascontiguousarray(self.edge_u, dtype=np.int64)
+        edge_v = np.ascontiguousarray(self.edge_v, dtype=np.int64)
+        inner = np.flatnonzero(edge_v >= 0)
+        ends = np.concatenate([edge_u, edge_v[inner]])
+        order = np.argsort(ends, kind="stable")
+        self._adj_other = np.concatenate([edge_v, edge_u[inner]])[order]
+        self._adj_edge = np.concatenate([np.arange(len(edge_u), dtype=np.int64), inner])[order]
+        self._adj_start = np.zeros(self.num_detectors + 1, dtype=np.int64)
+        np.cumsum(np.bincount(ends, minlength=self.num_detectors), out=self._adj_start[1:])
+        self._edge_u, self._edge_v = edge_u, edge_v
+        # Coefficients reduced mod d (the same residues as the stored ones, so every product in
+        # the kernel is below d**2 < 2**62), and each edge's inverse coefficient at both ends, 0
+        # where there is none (the boundary end, or a coefficient that shares a factor with d).
+        self._coef_u = np.ascontiguousarray(np.asarray(self.edge_cu, dtype=np.int64) % d)
+        self._coef_v = np.ascontiguousarray(np.asarray(self.edge_cv, dtype=np.int64) % d)
+        self._inv_u = _inverses(self._coef_u, d)
+        self._inv_v = _inverses(self._coef_v, d)
+        self._obs = np.ascontiguousarray(
+            np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables) % d)
+
     @staticmethod
     def _key(u: int, v: int) -> tuple[int, int]:
+        """A matched pair (u, v) as (lower, higher), or as (detector, -1) for the boundary."""
         if u < 0:
             u, v = v, u
         return (u, v) if v < 0 else (min(u, v), max(u, v))
 
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()
-        for k in ("_index", "_matching", "_num_nodes", "_matchable"):
+        for k in _DERIVED:
             state.pop(k, None)
         return state
 
@@ -152,61 +181,282 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self._build()
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
+        """
+        Matches and lifts every shot, up to `matching_passes` times (see the module docstring).
+
+        Args:
+            detections: (shots, num_detectors) array of detector values, of any integer dtype.
+                Values are taken mod d.
+
+        Returns:
+            (shots, num_observables) int64 array of predicted observable shifts mod d.
+
+        Raises:
+            KeyError: PyMatching matched a pair of nodes that no edge joins.
+            ValueError: `detections` is not (shots, num_detectors), or an edge coefficient has
+                no inverse mod d (d is not prime).
+        """
+        _check_shape(detections, self.num_detectors)
         shots = detections.shape[0]
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         if self._num_nodes == 0 or self.num_observables == 0:
             return out
-        d = self.dimension
-        residuals = np.asarray(detections, dtype=np.int64) % d   # a copy: _lift updates it
-        for s in range(shots):
-            residual = residuals[s]
-            for _ in range(self.matching_passes):
-                fired = ((residual[:self._num_nodes] != 0) & self._matchable).astype(np.uint8)
-                if not fired.any():
-                    break
-                try:
-                    pairs = self._matching.decode_to_edges_array(fired)
-                except ValueError:
-                    break   # odd parity in a component without a boundary: see the module docstring
-                out[s] = (out[s] + self._lift(residual, pairs)) % d
+        # Blocks of shots, so that the int64 residuals and the fired masks take about
+        # _BLOCK_ENTRIES entries whatever the batch size.
+        step = max(1, _BLOCK_ENTRIES // max(1, detections.shape[1]))
+        for start in range(0, shots, step):
+            block = detections[start:start + step]
+            residuals = np.ascontiguousarray(np.asarray(block, dtype=np.int64) % self.dimension)
+            self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
         return out
 
-    def _lift(self, residual: np.ndarray, pairs: np.ndarray) -> np.ndarray:
+    def _match_and_lift(self, residuals: np.ndarray, out: np.ndarray, passes: int) -> None:
         """
-        Finds the power of each matched edge by peeling leaves, and returns the observable shift.
-        Subtracts what the edges explain from `residual` (in place), leaving what they do not.
+        Runs `passes` matching passes over all shots, one pass at a time.
+
+        In each pass, PyMatching matches the fired detectors of every shot that is still active,
+        one shot per call, and one kernel call then peels all of the pass's matchings. A shot stops
+        when no matchable detector has a residual left, or when PyMatching raises ValueError for
+        it (odd parity in a component without a boundary, see the module docstring). Each shot
+        goes through the same steps, in the same order, as it would on its own.
+
+        Args:
+            residuals: (shots, num_detectors) C-contiguous int64 array of values mod d. Updated
+                in place: each pass subtracts what its matched edges explain.
+            out: (shots, num_observables) int64 array of predictions mod d, updated in place.
+            passes: The number of passes to run (at least 1).
+
+        Raises:
+            KeyError: PyMatching matched a pair of nodes that no edge joins.
+            ValueError: an edge coefficient has no inverse mod d (d is not prime).
         """
-        d = self.dimension
-        edges = [self._index[self._key(int(u), int(v))] for u, v in pairs]
-        incident: dict[int, set[int]] = defaultdict(set)
-        for pos, k in enumerate(edges):
-            incident[int(self.edge_u[k])].add(pos)
-            if self.edge_v[k] >= 0:
-                incident[int(self.edge_v[k])].add(pos)
-        prediction = np.zeros(self.num_observables, dtype=np.int64)
-        leaves = [n for n, es in incident.items() if len(es) == 1]
-        while leaves:
-            n = leaves.pop()
-            if len(incident[n]) != 1:
+        decode = self._matching.decode_to_edges_array
+        active = np.arange(residuals.shape[0], dtype=np.int64)
+        for _ in range(passes):
+            active, fired = _fired_rows(residuals, active, self._matchable)
+            if len(active) == 0:
+                return
+            found = []
+            failed = []
+            for i, row in enumerate(fired):
+                try:
+                    found.append(decode(row))
+                except ValueError:
+                    found.append(_NO_PAIRS)
+                    failed.append(i)
+            starts = np.zeros(len(found) + 1, dtype=np.int64)
+            np.cumsum(np.fromiter(map(len, found), dtype=np.int64, count=len(found)),
+                      out=starts[1:])
+            status, x, y = _lift_pass(
+                residuals, out, active, np.concatenate(found), starts, self._adj_start,
+                self._adj_other, self._adj_edge, self._edge_u, self._edge_v, self._coef_u,
+                self._coef_v, self._inv_u, self._inv_v, self._obs, self.dimension)
+            if status == _NO_EDGE:
+                raise KeyError(self._key(int(x), int(y)))
+            if status == _NOT_INVERTIBLE:
+                raise ValueError(f"the coefficient of edge {x} at detector {y} has no inverse "
+                                 f"mod {self.dimension}")
+            if failed:
+                active = np.delete(active, failed)
+
+
+def _check_shape(detections: np.ndarray, num_detectors: int) -> None:
+    """Raises ValueError unless `detections` is a (shots, num_detectors) array."""
+    shape = np.shape(detections)
+    if len(shape) != 2 or shape[1] != num_detectors:
+        raise ValueError(f"detections must have shape (shots, {num_detectors}), not {shape}")
+
+
+# Derived attributes: _build makes them, and pickles leave them out.
+_DERIVED = ("_matching", "_num_nodes", "_matchable", "_adj_start", "_adj_other", "_adj_edge",
+            "_edge_u", "_edge_v", "_coef_u", "_coef_v", "_inv_u", "_inv_v", "_obs")
+
+# decode_shots works on blocks of about this many (shot, detector) entries.
+_BLOCK_ENTRIES = 1 << 20
+
+_NO_PAIRS = np.zeros((0, 2), dtype=np.int64)
+
+# Status codes of _lift_pass.
+_OK, _NO_EDGE, _NOT_INVERTIBLE = 0, 1, 2
+
+
+@_kernel
+def _inverses(values, d):
+    """
+    The inverse of each value mod d.
+
+    Args:
+        values: int64 array of residues mod d.
+        d: The dimension.
+
+    Returns:
+        int64 array: values[i] ** -1 mod d by extended Euclid, or 0 if gcd(values[i], d) != 1.
+    """
+    out = np.empty(values.shape[0], dtype=np.int64)
+    for i in range(values.shape[0]):
+        out[i] = max(_mod_inverse(values[i], d), 0)
+    return out
+
+
+@_kernel
+def _fired_rows(residuals, active, matchable):
+    """
+    The shots of `active` that still have a residual on a matchable detector.
+
+    Args:
+        residuals: (shots, num_detectors) int64 values mod d.
+        active: int64 row indices into `residuals`.
+        matchable: (matching nodes,) bool, True for the detectors that have an edge.
+
+    Returns:
+        tuple: (kept, fired). kept lists the rows of `active` with a non-zero residual on a
+            matchable detector, in order, and fired[i] is the uint8 syndrome PyMatching gets for
+            row kept[i]: 1 where the residual is non-zero and the detector is matchable.
+    """
+    n_nodes = matchable.shape[0]
+    fired = np.zeros((active.shape[0], n_nodes), dtype=np.uint8)
+    kept = np.empty(active.shape[0], dtype=np.int64)
+    m = 0
+    for i in range(active.shape[0]):
+        s = active[i]
+        hit = False
+        for t in range(n_nodes):
+            if matchable[t] and residuals[s, t] != 0:
+                fired[m, t] = 1
+                hit = True
+        if hit:
+            kept[m] = s
+            m += 1
+    return kept[:m], fired[:m]
+
+
+@_kernel
+def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_edge,
+               edge_u, edge_v, coef_u, coef_v, inv_u, inv_v, obs, d):
+    """
+    Peels the matched edges of one pass for every shot in `shots`, as described in step 4 of the
+    module docstring.
+
+    Shot shots[i] has the matched pairs pairs[starts[i]:starts[i + 1]], in PyMatching's order.
+    Within a shot, the matched edges are numbered by their position in that list, and each
+    detector they touch keeps how many of them it still has (`count`) and the XOR of their
+    positions (`xor`), which is the remaining edge's position once the count is 1.
+
+    The order of peeling decides which detector of a tree without a boundary keeps the
+    residual, so it follows the Python reference exactly:
+    1. Detectors are listed in the order they are first touched: for each pair in order, the
+       edge's edge_u end, then its edge_v end unless that is the boundary.
+    2. The initial stack holds the detectors of that list with one edge, in list order.
+    3. The detector on top of the stack is taken, and skipped unless it still has one edge.
+    4. A detector whose count drops to 1 while peeling is pushed on top of the stack.
+    Each detector is pushed at most once (counts only fall), so the stack needs no more room than
+    the list. Edges left when the stack is empty would form a cycle, which a minimum-weight
+    matching with positive weights does not contain, so they are ignored.
+
+    Every product is of two values below d < 2**31, so it fits int64, and every sum or difference
+    is reduced mod d before the next product. Time is linear in the number of pairs times the
+    smaller degree of each pair's two detectors (the edge lookup), and scratch space is linear in
+    num_detectors.
+
+    Args:
+        residuals: (shots, num_detectors) int64 values mod d, updated in place.
+        out: (shots, num_observables) int64 predictions mod d, updated in place.
+        shots: The rows of `residuals` and `out` this pass works on.
+        pairs: (pairs, 2) int64 node pairs from PyMatching, -1 for the boundary.
+        starts: len(shots) + 1 offsets into `pairs`.
+        adj_start, adj_other, adj_edge: The adjacency lists of the matching graph (see _build).
+        edge_u, edge_v: The two ends of each edge, edge_v -1 for the boundary.
+        coef_u, coef_v: Each edge's coefficient at edge_u and at edge_v, mod d.
+        inv_u, inv_v: Their inverses mod d, 0 where there is none.
+        obs: (edges, num_observables) observable coefficients of each edge, mod d.
+        d: The dimension.
+
+    Returns:
+        tuple: (status, x, y). status is _OK, _NO_EDGE (no edge joins the pair (x, y)), or
+            _NOT_INVERTIBLE (edge x has a coefficient without an inverse at detector y). The
+            kernel stops at the first error, so rows of an unfinished pass are partly peeled.
+    """
+    num_detectors = residuals.shape[1]
+    num_observables = out.shape[1]
+    max_pairs = 0
+    for i in range(shots.shape[0]):
+        max_pairs = max(max_pairs, starts[i + 1] - starts[i])
+    count = np.zeros(num_detectors, dtype=np.int64)
+    xor = np.zeros(num_detectors, dtype=np.int64)
+    stamp = np.full(num_detectors, -1, dtype=np.int64)   # the last shot that touched a detector
+    edges = np.empty(max_pairs, dtype=np.int64)
+    touched = np.empty(2 * max_pairs, dtype=np.int64)
+    stack = np.empty(2 * max_pairs, dtype=np.int64)
+    for i in range(shots.shape[0]):
+        s = shots[i]
+        first = starts[i]
+        n_pairs = starts[i + 1] - first
+        for j in range(n_pairs):
+            a = pairs[first + j, 0]
+            b = pairs[first + j, 1]
+            if a < 0:
+                a, b = b, a
+            k = -1
+            if 0 <= a < num_detectors:
+                if 0 <= b < num_detectors and (adj_start[b + 1] - adj_start[b]
+                                               < adj_start[a + 1] - adj_start[a]):
+                    a, b = b, a   # search the shorter adjacency list
+                for t in range(adj_start[a], adj_start[a + 1]):
+                    if adj_other[t] == b:
+                        k = adj_edge[t]
+                        break
+            if k < 0:
+                return _NO_EDGE, pairs[first + j, 0], pairs[first + j, 1]
+            edges[j] = k
+        n_touched = 0
+        for j in range(n_pairs):
+            k = edges[j]
+            for end in range(2):
+                n = edge_u[k] if end == 0 else edge_v[k]
+                if n < 0:
+                    continue
+                if stamp[n] != i:
+                    stamp[n] = i
+                    count[n] = 0
+                    xor[n] = 0
+                    touched[n_touched] = n
+                    n_touched += 1
+                count[n] += 1
+                xor[n] ^= j
+        top = 0
+        for t in range(n_touched):
+            if count[touched[t]] == 1:
+                stack[top] = touched[t]
+                top += 1
+        while top > 0:
+            top -= 1
+            n = stack[top]
+            if count[n] != 1:
                 continue
-            pos = incident[n].pop()
-            k = edges[pos]
-            u, v = int(self.edge_u[k]), int(self.edge_v[k])
-            coef_here = int(self.edge_cu[k] if n == u else self.edge_cv[k])
-            a = int(residual[n]) * pow(coef_here, -1, d) % d
-            if a:
-                residual[u] = (residual[u] - a * int(self.edge_cu[k])) % d
+            j = xor[n]
+            count[n] = 0
+            xor[n] = 0
+            k = edges[j]
+            u = edge_u[k]
+            v = edge_v[k]
+            inv = inv_u[k] if n == u else inv_v[k]
+            if inv == 0:
+                return _NOT_INVERTIBLE, k, n
+            a = residuals[s, n] * inv % d
+            if a != 0:
+                residuals[s, u] = (residuals[s, u] - a * coef_u[k]) % d
                 if v >= 0:
-                    residual[v] = (residual[v] - a * int(self.edge_cv[k])) % d
-                prediction = (prediction + a * self.edge_obs[k]) % d
+                    residuals[s, v] = (residuals[s, v] - a * coef_v[k]) % d
+                for o in range(num_observables):
+                    out[s, o] = (out[s, o] + a * obs[k, o]) % d
             other = v if n == u else u
             if other >= 0:
-                incident[other].discard(pos)
-                if len(incident[other]) == 1:
-                    leaves.append(other)
-        # Edges left over would form a cycle. A minimum-weight solution has none when all weights
-        # are positive, so they are ignored.
-        return prediction
+                count[other] -= 1
+                xor[other] ^= j
+                if count[other] == 1:
+                    stack[top] = other
+                    top += 1
+    return _OK, 0, 0
 
 
 class MatchingDecoder(Decoder, name="pymatching"):
