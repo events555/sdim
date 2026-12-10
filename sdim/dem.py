@@ -756,7 +756,9 @@ class PauliTable:
                     and 0.0 < total < math.inf):
                 raise ValueError("a PauliTable needs at least one row and finite probabilities that are not "
                                  "negative and not all zero to have an alias table")
-            accept, alias = _vose_alias(probabilities / total)
+            accept = np.ones(len(probabilities), dtype=np.float64)
+            alias = np.arange(len(probabilities), dtype=np.int64)
+            _vose_alias(probabilities / total, accept, alias)
             keep = np.full(len(accept), np.iinfo(np.uint64).max, dtype=np.uint64)
             partial = alias != np.arange(len(alias))
             # A slot with an alias has accept < 1, so accept * 2**64 is below 2**64 and converts exactly.
@@ -3113,7 +3115,13 @@ def _lines_from_arrays(mechs: list, pls: list, d: int):
     except OverflowError:
         return None
     ent_val = np.fromiter((v % d for g in gens for v in g.values()), dtype=np.int64, count=n_ent)
-    line_mech, lptr, ltgt, lval, bad = _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d)
+    n_lines, n_entries = _line_capacity(gen_ptr, ent_ptr, d)
+    line_mech = np.empty(n_lines, dtype=np.int64)
+    lptr = np.zeros(n_lines + 1, dtype=np.int64)
+    ltgt = np.empty(n_entries, dtype=np.int64)
+    lval = np.empty(n_entries, dtype=np.int64)
+    n_lines, n_entries, bad = _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt, lval)
+    line_mech, lptr, ltgt, lval = line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:n_entries], lval[:n_entries]
     if bad >= 0:
         # Every non-zero residue is invertible mod a prime, and to_lines only takes prime d.
         raise RuntimeError(f"{int(lval[lptr[bad]])} is not invertible mod {d}")
@@ -3121,6 +3129,31 @@ def _lines_from_arrays(mechs: list, pls: list, d: int):
     line_mech = line_mech.tolist()
     return _merge_groups(group.tolist(), [pls[i] for i in line_mech], [mechs[i].source for i in line_mech],
                          ltgt.tolist(), lval.tolist(), lptr.tolist())
+
+
+def _line_capacity(gen_ptr, ent_ptr, d: int) -> tuple:
+    """
+    Output sizes that always suffice for `_expand_lines`: (lines, entries).
+
+    A mechanism with k generators and n entries in all gives at most
+    (d**k - 1) / (d - 1) lines of at most n entries each.
+
+    Raises:
+        MemoryError: If the sizes do not fit in int64, so the output cannot be allocated.
+    """
+    k = np.diff(gen_ptr)
+    n_ent = np.diff(ent_ptr[gen_ptr])
+    n_lines = 0
+    n_entries = 0
+    for kk in np.unique(k).tolist():
+        if kk:
+            per_mech = (d ** kk - 1) // (d - 1)
+            same = k == kk
+            n_lines += per_mech * int(np.count_nonzero(same))
+            n_entries += per_mech * int(n_ent[same].sum())
+    if n_lines >= 1 << 63 or n_entries >= 1 << 63:
+        raise MemoryError(f"the line mechanisms need room for {n_entries} entries, too many to allocate")
+    return n_lines, n_entries
 
 
 def _pow_mod(base, exponent: int, d: int) -> np.ndarray:
@@ -3682,8 +3715,9 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     n_targets = n_det + len(obs)
     if backward:
         visit = np.argsort(-probe_op, kind="stable")
-        ptr, tgt, val = _backward_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op,
-                                         probe_qudit, probe_kind, d, n_qudits)
+        ptr, tgt, val = _split_responses(_backward_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef,
+                                                          visit, probe_op, probe_qudit, probe_kind, d, n_qudits),
+                                         len(probe_op))
     else:
         qptr, qops, posa, posb = _qudit_op_lists(gid, qa, qb, frame_ops, two_ops, n_qudits)
         ptr, tgt, val = _run_probes(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb, rptr, rtgt,
@@ -3736,6 +3770,17 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
                                  compiled.observable_labels, compiled.locations())
 
 
+def _split_responses(out, n_probes: int) -> tuple:
+    """
+    The (ptr, tgt, val) views of the one array a response kernel returns.
+
+    out holds ptr (n_probes + 1 entries, ptr[-1] being the number of entries
+    nnz), then the nnz targets, then the nnz values.
+    """
+    nnz = int(out[n_probes])
+    return out[:n_probes + 1], out[n_probes + 1:n_probes + 1 + nnz], out[n_probes + 1 + nnz:n_probes + 1 + 2 * nnz]
+
+
 def _run_probes(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb, rptr, rtgt, rcoef,
                 probe_op, probe_qudit, probe_kind, d, n_targets, n_qudits, block=None, cap=16):
     """
@@ -3764,9 +3809,10 @@ def _run_probes(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb, 
 
     def task(b):
         lo, hi = b * block, min((b + 1) * block, n)
-        results[b] = _probe_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb, rptr, rtgt,
-                                   rcoef, probe_op[lo:hi], probe_qudit[lo:hi], probe_kind[lo:hi], d, n_targets,
-                                   max_slots, max(min((hi - lo) * cap, 1 << 20), 1))
+        out = _probe_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb, rptr, rtgt,
+                            rcoef, probe_op[lo:hi], probe_qudit[lo:hi], probe_kind[lo:hi], d, n_targets,
+                            max_slots, max(min((hi - lo) * cap, 1 << 20), 1))
+        results[b] = (int(out[0]),) + (_split_responses(out[1:], hi - lo) if out[0] == 0 else (None, None, None))
 
     _run_tasks(task, n_blocks, n_threads)
     counts = [np.zeros(1, dtype=np.int64)]
@@ -3808,11 +3854,15 @@ def _probe_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb
     probe's response would not fit.
 
     Returns:
-        tuple: (status, out_ptr, out_tgt, out_val). status is 0 on success and
-            2 if a fault reached more than `max_slots` qudits (impossible when
-            `max_slots` is the number of qudits). Probe p's response is the
-            entries out_ptr[p]:out_ptr[p + 1] of out_tgt / out_val, sorted by
-            target.
+        np.ndarray: [status], with status 2, if a fault reached more than
+            `max_slots` qudits (impossible when `max_slots` is the number of
+            qudits). Otherwise [0] followed by (out_ptr, out_tgt, out_val), as
+            `_split_responses` reads it. Probe p's response is the entries
+            out_ptr[p]:out_ptr[p + 1] of out_tgt / out_val, sorted by target.
+            The kernel returns one array and not a tuple because numba does
+            not check for errors while it boxes a tuple of arrays, and a signal
+            handler that raises then (Ctrl-C) crashes the process instead of
+            raising.
     """
     smax = max_slots
     n_probes = probe_op.shape[0]
@@ -3919,7 +3969,9 @@ def _probe_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb
                         sb = s
                 if sa < 0:
                     if nslot >= smax:
-                        return 2, out_ptr, out_tgt[:0], out_val[:0]
+                        failed = np.empty(1, dtype=np.int64)
+                        failed[0] = 2
+                        return failed
                     sa = nslot
                     sq[sa] = a
                     sx[sa] = 0
@@ -3928,7 +3980,9 @@ def _probe_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb
                     nslot += 1
                 if sb < 0:
                     if nslot >= smax:
-                        return 2, out_ptr, out_tgt[:0], out_val[:0]
+                        failed = np.empty(1, dtype=np.int64)
+                        failed[0] = 2
+                        return failed
                     sb = nslot
                     sq[sb] = b
                     sx[sb] = 0
@@ -3996,7 +4050,13 @@ def _probe_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb
             acc[t] = 0
             is_touched[t] = 0
     out_ptr[n_probes] = w
-    return 0, out_ptr, out_tgt[:w], out_val[:w]
+    # One array holds status, ptr, tgt and val; see `_split_responses`.
+    out = np.empty(n_probes + 2 + 2 * w, dtype=np.int64)
+    out[0] = 0
+    out[1:n_probes + 2] = out_ptr
+    out[n_probes + 2:n_probes + 2 + w] = out_tgt[:w]
+    out[n_probes + 2 + w:] = out_val[:w]
+    return out
 
 
 @_kernel(nogil=True)
@@ -4039,9 +4099,13 @@ def _backward_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, 
     read its map.
 
     Returns:
-        tuple: (ptr, tgt, val), probe k's response being the entries
-            ptr[k]:ptr[k + 1] of tgt (targets, in increasing order) and val
-            (non-zero coefficients mod d).
+        np.ndarray: ptr, tgt and val in one array, as `_split_responses`
+            reads it, probe k's response being the entries ptr[k]:ptr[k + 1]
+            of tgt (targets, in increasing order) and val (non-zero
+            coefficients mod d). The kernel returns one array and not a tuple
+            because numba does not check for errors while it boxes a tuple of
+            arrays, and a signal handler that raises then (Ctrl-C) crashes
+            the process instead of raising.
     """
     n_ops = gid.shape[0]
     n_probes = visit.shape[0]
@@ -4218,17 +4282,23 @@ def _backward_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, 
             mlen[dst] = k - used
             used = k
         op -= 1
-    ptr = np.zeros(n_probes + 1, dtype=np.int64)
+    nnz = 0
     for pr in range(n_probes):
-        ptr[pr + 1] = ptr[pr] + res_len[pr]
-    tgt = np.empty(ptr[n_probes], dtype=np.int64)
-    val = np.empty(ptr[n_probes], dtype=np.int64)
+        nnz += res_len[pr]
+    # One array holds ptr, tgt and val; see `_split_responses`.
+    out = np.empty(n_probes + 1 + 2 * nnz, dtype=np.int64)
+    out[0] = 0
+    for pr in range(n_probes):
+        out[pr + 1] = out[pr] + res_len[pr]
+    t0 = n_probes + 1
+    v0 = t0 + nnz
     for pr in range(n_probes):
         s = res_start[pr]
+        at = out[pr]
         for i in range(res_len[pr]):
-            tgt[ptr[pr] + i] = out_t[s + i]
-            val[ptr[pr] + i] = out_v[s + i]
-    return ptr, tgt, val
+            out[t0 + at + i] = out_t[s + i]
+            out[v0 + at + i] = out_v[s + i]
+    return out
 
 
 @_kernel
@@ -4295,7 +4365,7 @@ def _mod_inverse(a, m):
 
 
 @_kernel
-def _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d):
+def _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt, lval):
     """
     The line mechanisms of `DetectorErrorModel.to_lines`, in canonical form.
 
@@ -4304,16 +4374,17 @@ def _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d):
     same order gives sum_j point_j * generator_j. Non-zero results are sorted by target and
     scaled so the first coefficient is 1, as `merge_lines` does.
 
+    The caller allocates the output (`_line_capacity` gives sizes that always suffice), so the
+    kernel returns only integers: numba does not check for errors while it boxes a tuple of
+    arrays, and a signal handler that raises then (Ctrl-C) crashes the process instead of
+    raising. Line l came from mechanism line_mech[l] and has entries lptr[l]:lptr[l + 1] of
+    ltgt / lval. lptr[0] must be 0.
+
     Returns:
-        tuple: (line_mech, lptr, ltgt, lval, bad). Line l came from mechanism line_mech[l] and
-            has entries lptr[l]:lptr[l + 1]. bad is -1, or the index of a line whose leading
+        tuple: (n_lines, n_entries, bad). bad is -1, or the index of a line whose leading
             coefficient is not invertible mod d; that line is the last one, left unscaled.
     """
     n_mech = gen_ptr.shape[0] - 1
-    line_mech = np.empty(16, dtype=np.int64)
-    lptr = np.zeros(17, dtype=np.int64)
-    ltgt = np.empty(64, dtype=np.int64)
-    lval = np.empty(64, dtype=np.int64)
     n_lines = 0
     w = 0
     for i in range(n_mech):
@@ -4376,28 +4447,6 @@ def _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d):
                 if count == 0:
                     continue
                 inv = _mod_inverse(vals[first], d)
-                # Room for one more line.
-                if n_lines >= line_mech.shape[0]:
-                    size = 2 * line_mech.shape[0]
-                    grown = np.empty(size, dtype=np.int64)
-                    grown_ptr = np.zeros(size + 1, dtype=np.int64)
-                    for j in range(n_lines):
-                        grown[j] = line_mech[j]
-                        grown_ptr[j] = lptr[j]
-                    grown_ptr[n_lines] = lptr[n_lines]
-                    line_mech = grown
-                    lptr = grown_ptr
-                if w + count > ltgt.shape[0]:
-                    size = 2 * ltgt.shape[0]
-                    while w + count > size:
-                        size *= 2
-                    grown_t = np.empty(size, dtype=np.int64)
-                    grown_v = np.empty(size, dtype=np.int64)
-                    for j in range(w):
-                        grown_t[j] = ltgt[j]
-                        grown_v[j] = lval[j]
-                    ltgt = grown_t
-                    lval = grown_v
                 for u in range(m):
                     if vals[u] != 0:
                         ltgt[w] = cols[u]
@@ -4407,8 +4456,8 @@ def _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d):
                 n_lines += 1
                 lptr[n_lines] = w
                 if inv < 0:
-                    return line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:w], lval[:w], n_lines - 1
-    return line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:w], lval[:w], -1
+                    return n_lines, w, n_lines - 1
+    return n_lines, w, -1
 
 
 # Position of the single set bit of x, by the de Bruijn product (x * 0x07EDD5E59A4E28C2) >> 58.
@@ -4541,17 +4590,19 @@ class _BlockStream:
 
 
 @_kernel
-def _vose_alias(q):
+def _vose_alias(q, accept, alias):
     """
     Walker's alias table of the distribution q, built by Vose's method in linear time.
 
-    Returns (accept, alias). To draw, pick i uniformly, then keep i with
-    probability accept[i] and take alias[i] otherwise. An entry that is
-    always kept has alias[i] = i, and every other entry has accept[i] < 1.
+    Fills accept (float64, all ones on entry) and alias (int64, alias[i] = i on
+    entry), both of the length of q. To draw, pick i uniformly, then keep i with
+    probability accept[i] and take alias[i] otherwise. An entry that is always
+    kept has alias[i] = i, and every other entry has accept[i] < 1. The caller
+    allocates both, so the kernel returns no arrays: numba does not check for
+    errors while it boxes a tuple of arrays, and a signal handler that raises
+    then (Ctrl-C) crashes the process instead of raising.
     """
     n = q.shape[0]
-    accept = np.ones(n, dtype=np.float64)
-    alias = np.arange(n)
     scaled = q * n
     small = np.empty(n, dtype=np.int64)
     large = np.empty(n, dtype=np.int64)
@@ -4576,7 +4627,6 @@ def _vose_alias(q):
             small[n_small] = g
             n_small += 1
     # What is left has scaled weight 1 up to rounding, and keeps its own row.
-    return accept, alias
 
 
 def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype, mech_table=None):
