@@ -83,6 +83,7 @@ class Decoder(ABC):
         "none":             "shepherd.decoders.none",
         "pymatching":       "shepherd.decoders.pymatching_binarized_qudit_syndromes",
         "pymatching_keppens": "shepherd.decoders.pymatching_keppens",
+        "genie":            "shepherd.decoders.genie",
         "perfect":          "shepherd.decoders.perfect",
         "trellis":          "shepherd.decoders.trellis",
         "union_find":       "shepherd.decoders.union_find",
@@ -100,6 +101,23 @@ class Decoder(ABC):
     # rows of one task that differ only in these are summed, and a run resumes a results file
     # written with other values of them. Every other setting must match (see stats.py).
     settings_without_effect_on_predictions: ClassVar[tuple[str, ...]] = ()
+
+    # False for a decoder that reads only the sizes of its model (num_detectors, num_observables,
+    # dimension) and none of its mechanisms, as "none" does. For a circuit with T gates it is then
+    # compiled from the exact `MagicDetectorErrorModel`, and the first-order decoder model, which
+    # takes seconds to build for a large circuit, is not built (see `shepherd.task.decoder_model`).
+    reads_mechanisms: ClassVar[bool] = True
+
+    # True for a decoder whose compiled decoders set `needs_fired` (see `shepherd.worker.needs_fired`),
+    # as "genie" does, so that `collect` can refuse it for a task with T gates before compiling
+    # anything: the exact sampler of such a task (`sdim.magic`) reports no fired mechanisms.
+    needs_fired: ClassVar[bool] = False
+
+    # True for a decoder whose compiled decoders have `decode_shots_with_lines`: the predictions
+    # of `decode_shots`, with the lines of the decoder model behind each shot's correction. A task
+    # with `correction="exact"` reads them (see `shepherd.task.Task`), and `collect` refuses such
+    # a task for a decoder that says False before compiling anything.
+    names_lines: ClassVar[bool] = False
 
     @classmethod
     def lookup(cls, name: str) -> type[Decoder]:

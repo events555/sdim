@@ -34,5 +34,8 @@ class CompiledZeroDecoder(CompiledDecoder):
 class ZeroDecoder(Decoder, name="none"):
     """Always predicts no logical error. Takes no settings."""
 
+    # Only dem.num_observables is read.
+    reads_mechanisms = False
+
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledZeroDecoder:
         return CompiledZeroDecoder(dem.num_observables)

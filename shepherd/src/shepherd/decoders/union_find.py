@@ -11,10 +11,11 @@ The model
 Every line of `dem.to_generator_lines()` is an edge by default: one line per basis vector of each
 mechanism, so the number of edges does not depend on q. With edges="lines" every line of
 `dem.to_lines()` is an edge instead (see `QuditUnionFindDecoder` for what differs). When an edge
-fires it adds a * v to the detectors and observables, a uniform on Z_q. An edge may touch 1 detector (a boundary edge), 2, or more (a
-hyperedge). Lines that move the same detectors by the same vector but the observables
-differently are the same edge to the decoder; the most likely one is kept (`num_ambiguous` counts
-the others). Lines that touch no detector are invisible to every decoder and are left out.
+fires it adds a * v to the detectors and observables, a uniform on Z_q. An edge may touch 1
+detector (a boundary edge), 2, or more (a hyperedge). Lines that move the same detectors by the
+same vector but the observables differently are the same edge to the decoder; the most likely
+one is kept (`num_ambiguous` counts the others). Lines that touch no detector are invisible to
+every decoder and are left out.
 
 The algorithm, per syndrome
 ---------------------------
@@ -171,6 +172,7 @@ from sdim._jit import _kernel
 from shepherd import gf_q
 from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.edges import check_edges, edge_model, has_tables
+from shepherd.decoders.edges import edge_sources
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -297,8 +299,8 @@ def _eliminate(a, m, n, q, pivots, reduce):
     Gaussian elimination mod q of the augmented matrix [H | s], in place.
 
     Args:
-        a: Flat integer buffer (int32 in the decoder). Entry (i, j) of the m x (n + 1) matrix is a[i * (n + 1) + j], with
-            values in [0, q). Column n is the right-hand side.
+        a: Flat integer buffer (int32 in the decoder). Entry (i, j) of the m x (n + 1) matrix is
+            a[i * (n + 1) + j], with values in [0, q). Column n is the right-hand side.
         m: Number of rows.
         n: Number of columns of H.
         q: The prime modulus.
@@ -943,7 +945,7 @@ def _dense_to_sparse(det, q):
 @_kernel
 def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, edge_ptr, edge_det,
                   edge_coef, edge_obs, cap, max_cells, fallback_cells, max_nodes, out, sparse_rows,
-                  info):
+                  info, record=None, record_count=None):
     """
     Union-find decoding of a batch, with the predictions of `decode_correction` (see the module
     docstring, "Two implementations").
@@ -971,6 +973,11 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
             of at most fallback_cells cells, which is freed afterwards.
         info: int64 array of length 3. The first two entries are passed on to
             `_sparse_cluster`, and info[2] counts the eliminations that fell back to dense.
+        record, record_count: Optional. record is a (capacity, 3) int64 array and record_count
+            an int64 array of length 1 holding 0. Every edge of the correction with a non-zero
+            power x is counted in record_count[0], and while there is room it is written as the
+            row (shot, edge, x) of record, in the order the predictions sum them. Without them
+            (the default) nothing is recorded, and numba compiles the kernel without the steps.
 
     Returns:
         -1 when every shot was decoded. Otherwise the shot in which a sparse elimination
@@ -1197,6 +1204,13 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
                     e = col_edge[j]
                     for o in range(no):
                         out[shot, o] = (out[shot, o] + xj * edge_obs[e, o]) % q
+                    if record is not None:
+                        k = record_count[0]
+                        if k < record.shape[0]:
+                            record[k, 0] = shot
+                            record[k, 1] = e
+                            record[k, 2] = xj
+                        record_count[0] = k + 1
     return -1
 
 
@@ -1211,6 +1225,12 @@ class CompiledUnionFind(CompiledDecoder):
 
     # A decoder pickled before the attribute existed was built from a model without tables.
     approximate_tables = False
+
+    # The line of the compiled model behind each edge, and its power per unit power of the edge
+    # (see `edges.edge_sources`), set by `compile_decoder_for_dem`. None on a decoder built
+    # directly or pickled before they existed: `decode_shots_with_lines` then refuses.
+    edge_line = None
+    edge_line_scale = None
 
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_dets: list[tuple[int, ...]], edge_coefs: list[tuple[int, ...]],
@@ -1359,8 +1379,61 @@ class CompiledUnionFind(CompiledDecoder):
                 raise ValueError("the detectors of each shot must be strictly increasing")
         return self._decode_sparse(ptr, idx, val)
 
+    def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
+        """
+        The predictions of `decode_shots`, with the lines of the compiled model behind them.
+
+        The correction of a shot is a power x_e of a few edges, and its prediction is the sum
+        of x_e * edge_obs[e]. Each edge is a line of the model the decoder was compiled on
+        (`edges.edge_sources`), and this method names it with its power on that line's
+        generator. Over the entries of a shot, the sum of power * generator is the correction:
+        its observable part is the prediction, and on every cluster the decoder solved its
+        detector part is the syndrome. `sdim.magic.ExactCorrector.read_lines` reads such
+        lines, of the model `ExactCorrector.lines`, as a hypothesis.
+
+        The kernel is the one of `decode_shots`, with a step that writes each edge of the
+        correction out, so the predictions are equal. The written entries take O(1) each. When
+        they do not fit the first guess of their number, the batch is decoded once more with
+        room for all of them.
+
+        Args:
+            detections: As for `decode_shots`.
+
+        Returns:
+            tuple: (predictions, shot_ptr, line, power). predictions is what `decode_shots`
+                returns. Shot r has the entries shot_ptr[r]:shot_ptr[r + 1] of line and power
+                (int64), in the order the kernel sums them, one per edge with a non-zero power.
+                line is an index into the compiled model's `mechanisms`, and power is in
+                [1, dimension). An edge without a source line (a line of a mechanism of rank 2
+                or more in the compiled model) has line -1 and power 0.
+
+        Raises:
+            ValueError: As for `decode_shots`, and when the decoder was not compiled by
+                `compile_decoder_for_dem`, so it does not know its lines.
+        """
+        if self.edge_line is None:
+            raise ValueError("this decoder does not know the lines behind its edges: compile it with "
+                             "compile_decoder_for_dem")
+        det = self._as_detections(detections)
+        shot_ptr, defect_det, defect_val = _dense_to_sparse(det, self.dimension)
+        capacity = 2 * defect_det.size + 16
+        while True:
+            record = np.zeros((capacity, 3), dtype=np.int64)
+            count = np.zeros(1, dtype=np.int64)
+            out = self._decode_sparse(shot_ptr, defect_det, defect_val, (record, count))
+            if count[0] <= capacity:
+                break
+            capacity = int(count[0])
+        record = record[:count[0]]
+        ptr = np.zeros(det.shape[0] + 1, dtype=np.int64)
+        np.cumsum(np.bincount(record[:, 0], minlength=det.shape[0]), out=ptr[1:])
+        edge = record[:, 1]
+        line = np.asarray(self.edge_line, dtype=np.int64)[edge]
+        power = record[:, 2] % self.dimension * np.asarray(self.edge_line_scale, dtype=np.int64)[edge]
+        return out, ptr, line, power % self.dimension
+
     def _decode_sparse(self, shot_ptr: np.ndarray, defect_det: np.ndarray,
-                       defect_val: np.ndarray) -> np.ndarray:
+                       defect_val: np.ndarray, record: tuple = ()) -> np.ndarray:
         shots = shot_ptr.size - 1
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         sparse_rows = np.zeros(shots, dtype=np.bool_)
@@ -1369,7 +1442,7 @@ class CompiledUnionFind(CompiledDecoder):
             shot_ptr, defect_det, defect_val, self.num_detectors, self.dimension, self._det_ptr,
             self._det_edge, self._edge_ptr, self._edge_det, self._edge_coef, self._edge_obs,
             ENUM_CAP, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, MAX_SPARSE_NODES, out,
-            sparse_rows, info)
+            sparse_rows, info, *record)
         self.last_sparse_rows = sparse_rows
         self.last_sparse_fill = (int(info[0]), int(info[1]))
         self.last_dense_fallbacks = int(info[2])
@@ -1561,25 +1634,29 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     not what was measured.
 
     Measured, lines against generators. Surface code, circuit-level noise with N2 after each
-    two-qudit gate, p = 0.006, d rounds, the same 40,000 DEM-sampled shots for both settings.
-    Errors out of 40,000, and decode time per shot of the kernel on one core:
+    two-qudit gate, p = 0.006, d rounds. Errors out of 40,000 DEM-sampled shots per seed
+    (`dem.compile_sampler(seed).sample(40000)`, the same shots for both settings), as the mean
+    and, in parentheses, the range over seeds 1 to 8, and the decode time per shot of the kernel
+    on one core:
 
-        L  q   no decoding   lines             generators
-        7  3   13355         199   58 us       81   25 us
-        7  5   15219         287  131 us       66   32 us
-        7  7   16235         259  207 us       77   38 us
-        9  3   17866          97  149 us       35   56 us
-        9  5   21049         173  338 us       28   76 us
-        9  7   22452         217  552 us       33   87 us
+        L  q   no decoding            lines                    generators
+        7  3   13376 (13239-13590)    178 (167-189)    58 us    84 (72-93)    25 us
+        7  5   15318 (15118-15487)    272 (251-303)   131 us    80 (68-94)    32 us
+        7  7   16260 (16083-16353)    337 (298-371)   207 us    88 (71-107)   38 us
+        9  3   17999 (17855-18170)     96 (80-118)    149 us    34 (26-42)    56 us
+        9  5   20956 (20864-21036)    166 (147-188)   338 us    34 (23-41)    76 us
+        9  7   22268 (22156-22459)    199 (180-227)   552 us    38 (29-44)    87 us
 
-    Generators made 2.5 to 6.6 times fewer errors and decoded 2.3 to 6.3 times faster. The
-    time with lines grows with q (2563, 4747 and 6931 edges at L = 7) and the time with
-    generators almost does not (1471 edges at every q). The gap is not a fault of the kernel on
-    lines: `decode_shots_reference` gave identical predictions on all 40,000 shots at L = 7 and
-    on the first 4,000 at L = 9. With generators every decode was complete and every
-    correction of `decode_correction` added up to its syndrome (40,000 shots at L = 7, 4,000 at
-    L = 9). At p = 0.003 and distance 3 and 5, q = 3, 5, 7 and 17, generators were equal or
-    better as well.
+    The times are from one earlier run on a single set of 40,000 shots; a time per shot does not
+    depend on the seed. `benchmarks/union_find_edges_table.py` reproduces the error counts, and
+    with --time measures the times. Generators made 2.1 to 5.3 times fewer errors (the totals over
+    the eight seeds), fewer on every seed, and decoded 2.3 to 6.3 times faster. The time with lines
+    grows with q (2563, 4747 and 6931 edges at L = 7) and the time with generators almost does not
+    (1471 edges at every q). The gap is not a fault of the kernel on lines: in the earlier run
+    `decode_shots_reference` gave identical predictions on all 40,000 shots at L = 7 and on the
+    first 4,000 at L = 9. With generators every decode was complete and every correction of
+    `decode_correction` added up to its syndrome (40,000 shots at L = 7, 4,000 at L = 9). At
+    p = 0.003 and distance 3 and 5, q = 3, 5, 7 and 17, generators were equal or better as well.
 
     At large q, where only generators can be built (p = 0.003, 40,000 shots, errors and time
     per shot): L = 5 gives 5, 8 and 9 errors at q = 65537, 1000003 and 2147483629 against about
@@ -1609,6 +1686,9 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     # different budgets belong to the same decoder.
     settings_without_effect_on_predictions = ("max_cluster_cells",)
 
+    # Compiled decoders have decode_shots_with_lines, for correction="exact".
+    names_lines = True
+
     def __init__(self, max_cluster_cells: int = DEFAULT_MAX_CLUSTER_CELLS, edges: str = "auto"):
         """
         Raises:
@@ -1616,7 +1696,8 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
                 "auto", "lines", "generators".
         """
         check_edges(edges)
-        super().__init__(max_cluster_cells=_checked_max_cluster_cells(max_cluster_cells), edges=edges)
+        super().__init__(max_cluster_cells=_checked_max_cluster_cells(max_cluster_cells),
+                         edges=edges)
         self.edges = edges
 
     def resolved_params(self, dem: DetectorErrorModel) -> dict:
@@ -1667,6 +1748,8 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             edge_prob=np.array([p for p, _, _ in items], dtype=np.float64),
             num_ambiguous=ambiguous, num_invisible=invisible,
             max_cluster_cells=self.params["max_cluster_cells"])
-        compiled.edges = resolved              # "lines" or "generators": what the edges were built from
+        compiled.edges = resolved              # "lines" or "generators": what the edges came from
         compiled.approximate_tables = has_tables(dem)
+        compiled.edge_line, compiled.edge_line_scale = edge_sources(
+            dem, [key + tuple((nd + o, int(v)) for o, v in enumerate(obs) if v) for _, key, obs in items])
         return compiled
