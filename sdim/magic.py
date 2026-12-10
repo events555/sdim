@@ -1425,8 +1425,233 @@ def _gauge_shifts(cptr, ctgt, cval, row_ptr, row_tgt, row_val, d: int) -> np.nda
     return out
 
 
+class _FaultTable:
+    """
+    The fault table and the mechanisms, shared by `MagicModel` and `MagicDetectorErrorModel`.
+
+    A subclass has the arrays probability, generator_ptr, table_index, tables, f_ptr, f_target,
+    f_value, tau_ptr, tau_axis and tau_value of `MagicModel`, a `dimension`, and an `_axes`
+    property that returns the object with the axes: dimension, lam, num_targets, num_axes,
+    num_gauge_columns, axis_sign, axis_phase, the CSR rows img and kappa and the methods `img`
+    and `kappa`.
+    """
+
+    @property
+    def num_mechanisms(self) -> int:
+        """Number of mechanisms."""
+        return len(self.probability)
+
+    @property
+    def num_rows(self) -> int:
+        """Number of rows of the fault table."""
+        return len(self.f_ptr) - 1
+
+    def _row(self, r) -> int:
+        """Checks a row index and returns it as an int."""
+        r = operator.index(r)
+        if not 0 <= r < self.num_rows:
+            raise IndexError(f"row {r} is out of range: the table has {self.num_rows} rows, 0 <= r < {self.num_rows}")
+        return r
+
+    def _mechanism(self, m) -> int:
+        """Checks a mechanism index and returns it as an int."""
+        m = operator.index(m)
+        if not 0 <= m < self.num_mechanisms:
+            raise IndexError(f"mechanism {m} is out of range: the model has {self.num_mechanisms} mechanisms, "
+                             f"0 <= m < {self.num_mechanisms}")
+        return m
+
+    def f(self, r: int) -> dict:
+        """
+        The shift f of row r.
+
+        Args:
+            r (int): The row.
+
+        Returns:
+            dict: {target: value}, in increasing target order.
+
+        Raises:
+            IndexError: If r is not in [0, num_rows).
+        """
+        r = self._row(r)
+        a, b = int(self.f_ptr[r]), int(self.f_ptr[r + 1])
+        return dict(zip(self.f_target[a:b].tolist(), self.f_value[a:b].tolist()))
+
+    def tau(self, r: int) -> dict:
+        """
+        The shift tau of row r on the axes of the later T gates.
+
+        Args:
+            r (int): The row.
+
+        Returns:
+            dict: {axis: value}, in increasing axis order. Empty for a fault that rotates nothing.
+
+        Raises:
+            IndexError: If r is not in [0, num_rows).
+        """
+        r = self._row(r)
+        a, b = int(self.tau_ptr[r]), int(self.tau_ptr[r + 1])
+        return dict(zip(self.tau_axis[a:b].tolist(), self.tau_value[a:b].tolist()))
+
+    def rows(self, m: int) -> range:
+        """
+        The rows of mechanism m.
+
+        Args:
+            m (int): The mechanism.
+
+        Returns:
+            range: Its rows in the fault table.
+
+        Raises:
+            IndexError: If m is not in [0, num_mechanisms).
+        """
+        m = self._mechanism(m)
+        return range(int(self.generator_ptr[m]), int(self.generator_ptr[m + 1]))
+
+    def table(self, m: int):
+        """
+        The table of mechanism m.
+
+        Args:
+            m (int): The mechanism.
+
+        Returns:
+            sdim.dem.PauliTable: The table, or None for a subgroup mechanism.
+
+        Raises:
+            IndexError: If m is not in [0, num_mechanisms).
+        """
+        k = int(self.table_index[self._mechanism(m)])
+        return None if k < 0 else self.tables[k]
+
+    def fault(self, m: int, coefficients) -> tuple:
+        """
+        The rows (f, tau) of one fault of mechanism m.
+
+        Args:
+            m (int): The mechanism.
+            coefficients: One integer per row of the mechanism: the a_j of a subgroup mechanism,
+                or a row of the coefficients of its table.
+
+        Returns:
+            tuple: (f, tau), the sums of the rows times their coefficients, as dicts.
+
+        Raises:
+            IndexError: If m is not in [0, num_mechanisms).
+            TypeError: If a coefficient is not an integer (a Python or NumPy integer).
+            ValueError: If the number of coefficients is not the number of rows.
+        """
+        rows = self.rows(m)
+        if len(coefficients) != len(rows):
+            raise ValueError(f"mechanism {m} has {len(rows)} rows, but {len(coefficients)} coefficients were given")
+        values = []
+        for j, c in enumerate(coefficients):
+            try:
+                values.append(operator.index(c))
+            except TypeError:
+                raise TypeError(f"coefficient {j} of mechanism {m} is {c!r} of type {type(c).__name__}, "
+                                "but coefficients must be integers") from None
+        d = self.dimension
+        f, tau = {}, {}
+        for r, c in zip(rows, values):
+            _add_row(f, self.f(r), c, d)
+            _add_row(tau, self.tau(r), c, d)
+        return f, tau
+
+    def totals(self, faults) -> tuple:
+        """
+        The totals (F, T) of a set of fired faults (section 4 of `MAGIC.md`).
+
+        Args:
+            faults: Pairs (mechanism, coefficients) as `fault` takes them. A mechanism can
+                appear more than once, for a set that no single shot produces.
+
+        Returns:
+            tuple: (F, T) as dicts {target: value} and {axis: value}. The order of the faults
+                does not enter.
+
+        Raises:
+            IndexError: If a mechanism is not in [0, num_mechanisms).
+            TypeError: If a coefficient is not an integer.
+            ValueError: If a mechanism gets a number of coefficients other than its number of rows.
+        """
+        d = self.dimension
+        F, T = {}, {}
+        for m, coefficients in faults:
+            f, tau = self.fault(m, coefficients)
+            _add_row(F, f, 1, d)
+            _add_row(T, tau, 1, d)
+        return F, T
+
+    def law(self, faults) -> CosetLaw:
+        """
+        The exact law of the detectors and observables when exactly these faults fire.
+
+        For one fault this is the single-fault law in closed form, equation (6.3) of `MAGIC.md`.
+
+        Args:
+            faults: Pairs (mechanism, coefficients) as `fault` takes them.
+
+        Returns:
+            CosetLaw: The offset and the coin space, see `MagicAnalysis.law`.
+
+        Raises:
+            IndexError: If a mechanism is not in [0, num_mechanisms).
+            TypeError: If a coefficient is not an integer.
+            ValueError: If a mechanism gets a number of coefficients other than its number of rows.
+        """
+        return _law(self._axes, *self.totals(faults))
+
+    def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
+                        dtype=np.int64) -> "MagicSampler":
+        """
+        Packs the model once, for an exact sampler that draws many batches from it.
+
+        See `MagicSampler`. The sampler keeps its own packed copy of the model.
+
+        Args:
+            seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the
+                sampler's stream. Fresh entropy is used if None.
+            dtype (optional): Integer dtype of the arrays the sampler returns, or "auto", as in
+                `sdim.dem`. Defaults to np.int64.
+
+        Returns:
+            MagicSampler: The sampler.
+
+        Raises:
+            ValueError: If dtype is not valid or cannot hold d - 1, or a mechanism probability
+                is NaN.
+        """
+        return MagicSampler(self, seed, dtype)
+
+    def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None, dtype=np.int64):
+        """
+        Samples detector and observable values exactly. The same as `compile_sampler(seed, dtype).sample(shots)`.
+
+        Args:
+            shots (int): Number of samples.
+            seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the
+                sampler. Fresh entropy is used if None.
+            dtype (optional): Integer dtype of the arrays, or "auto". Defaults to np.int64.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors) and
+                observable values with shape (shots, num_observables), as residues mod d, shifts
+                from the noiseless values.
+
+        Raises:
+            TypeError: If shots is not an integer.
+            ValueError: If shots is negative, dtype is not valid or cannot hold d - 1, or a
+                mechanism probability is NaN.
+        """
+        return self.compile_sampler(seed, dtype).sample(shots)
+
+
 @dataclass(eq=False)
-class MagicModel:
+class MagicModel(_FaultTable):
     """
     The extended detector error model of a noisy Clifford+T circuit, as flat arrays.
 
@@ -1523,97 +1748,6 @@ class MagicModel:
         """The qudit dimension d."""
         return self.analysis.dimension
 
-    @property
-    def num_mechanisms(self) -> int:
-        """Number of mechanisms."""
-        return len(self.probability)
-
-    @property
-    def num_rows(self) -> int:
-        """Number of rows of the fault table."""
-        return len(self.f_ptr) - 1
-
-    def _row(self, r) -> int:
-        """Checks a row index and returns it as an int."""
-        r = operator.index(r)
-        if not 0 <= r < self.num_rows:
-            raise IndexError(f"row {r} is out of range: the table has {self.num_rows} rows, 0 <= r < {self.num_rows}")
-        return r
-
-    def _mechanism(self, m) -> int:
-        """Checks a mechanism index and returns it as an int."""
-        m = operator.index(m)
-        if not 0 <= m < self.num_mechanisms:
-            raise IndexError(f"mechanism {m} is out of range: the model has {self.num_mechanisms} mechanisms, "
-                             f"0 <= m < {self.num_mechanisms}")
-        return m
-
-    def f(self, r: int) -> dict:
-        """
-        The shift f of row r.
-
-        Args:
-            r (int): The row.
-
-        Returns:
-            dict: {target: value}, in increasing target order.
-
-        Raises:
-            IndexError: If r is not in [0, num_rows).
-        """
-        r = self._row(r)
-        a, b = int(self.f_ptr[r]), int(self.f_ptr[r + 1])
-        return dict(zip(self.f_target[a:b].tolist(), self.f_value[a:b].tolist()))
-
-    def tau(self, r: int) -> dict:
-        """
-        The shift tau of row r on the axes of the later T gates.
-
-        Args:
-            r (int): The row.
-
-        Returns:
-            dict: {axis: value}, in increasing axis order. Empty for a fault that rotates nothing.
-
-        Raises:
-            IndexError: If r is not in [0, num_rows).
-        """
-        r = self._row(r)
-        a, b = int(self.tau_ptr[r]), int(self.tau_ptr[r + 1])
-        return dict(zip(self.tau_axis[a:b].tolist(), self.tau_value[a:b].tolist()))
-
-    def rows(self, m: int) -> range:
-        """
-        The rows of mechanism m.
-
-        Args:
-            m (int): The mechanism.
-
-        Returns:
-            range: Its rows in the fault table.
-
-        Raises:
-            IndexError: If m is not in [0, num_mechanisms).
-        """
-        m = self._mechanism(m)
-        return range(int(self.generator_ptr[m]), int(self.generator_ptr[m + 1]))
-
-    def table(self, m: int):
-        """
-        The table of mechanism m.
-
-        Args:
-            m (int): The mechanism.
-
-        Returns:
-            sdim.dem.PauliTable: The table, or None for a subgroup mechanism.
-
-        Raises:
-            IndexError: If m is not in [0, num_mechanisms).
-        """
-        k = int(self.table_index[self._mechanism(m)])
-        return None if k < 0 else self.tables[k]
-
     def source(self, m: int) -> str:
         """
         The name of mechanism m, as `sdim.dem` writes it.
@@ -1635,127 +1769,10 @@ class MagicModel:
                                        int(self.noise_qudits[i, 0]), int(self.noise_qudits[i, 1])))
         return "+".join(names)
 
-    def fault(self, m: int, coefficients) -> tuple:
-        """
-        The rows (f, tau) of one fault of mechanism m.
-
-        Args:
-            m (int): The mechanism.
-            coefficients: One integer per row of the mechanism: the a_j of a subgroup mechanism,
-                or a row of the coefficients of its table.
-
-        Returns:
-            tuple: (f, tau), the sums of the rows times their coefficients, as dicts.
-
-        Raises:
-            IndexError: If m is not in [0, num_mechanisms).
-            TypeError: If a coefficient is not an integer (a Python or NumPy integer).
-            ValueError: If the number of coefficients is not the number of rows.
-        """
-        rows = self.rows(m)
-        if len(coefficients) != len(rows):
-            raise ValueError(f"mechanism {m} has {len(rows)} rows, but {len(coefficients)} coefficients were given")
-        values = []
-        for j, c in enumerate(coefficients):
-            try:
-                values.append(operator.index(c))
-            except TypeError:
-                raise TypeError(f"coefficient {j} of mechanism {m} is {c!r} of type {type(c).__name__}, "
-                                "but coefficients must be integers") from None
-        d = self.dimension
-        f, tau = {}, {}
-        for r, c in zip(rows, values):
-            _add_row(f, self.f(r), c, d)
-            _add_row(tau, self.tau(r), c, d)
-        return f, tau
-
-    def totals(self, faults) -> tuple:
-        """
-        The totals (F, T) of a set of fired faults (section 4 of `MAGIC.md`).
-
-        Args:
-            faults: Pairs (mechanism, coefficients) as `fault` takes them. A mechanism can
-                appear more than once, for a set that no single shot produces.
-
-        Returns:
-            tuple: (F, T) as dicts {target: value} and {axis: value}. The order of the faults
-                does not enter.
-
-        Raises:
-            IndexError: If a mechanism is not in [0, num_mechanisms).
-            TypeError: If a coefficient is not an integer.
-            ValueError: If a mechanism gets a number of coefficients other than its number of rows.
-        """
-        d = self.dimension
-        F, T = {}, {}
-        for m, coefficients in faults:
-            f, tau = self.fault(m, coefficients)
-            _add_row(F, f, 1, d)
-            _add_row(T, tau, 1, d)
-        return F, T
-
-    def law(self, faults) -> CosetLaw:
-        """
-        The exact law of the detectors and observables when exactly these faults fire.
-
-        For one fault this is the single-fault law in closed form, equation (6.3) of `MAGIC.md`.
-
-        Args:
-            faults: Pairs (mechanism, coefficients) as `fault` takes them.
-
-        Returns:
-            CosetLaw: The offset and the coin space, see `MagicAnalysis.law`.
-
-        Raises:
-            IndexError: If a mechanism is not in [0, num_mechanisms).
-            TypeError: If a coefficient is not an integer.
-            ValueError: If a mechanism gets a number of coefficients other than its number of rows.
-        """
-        return self.analysis.law(*self.totals(faults))
-
-    def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
-                        dtype=np.int64) -> "MagicSampler":
-        """
-        Packs the model once, for an exact sampler that draws many batches from it.
-
-        See `MagicSampler`. The sampler keeps its own packed copy of the model.
-
-        Args:
-            seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the
-                sampler's stream. Fresh entropy is used if None.
-            dtype (optional): Integer dtype of the arrays the sampler returns, or "auto", as in
-                `sdim.dem`. Defaults to np.int64.
-
-        Returns:
-            MagicSampler: The sampler.
-
-        Raises:
-            ValueError: If dtype is not valid or cannot hold d - 1, or a mechanism probability
-                is NaN.
-        """
-        return MagicSampler(self, seed, dtype)
-
-    def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None, dtype=np.int64):
-        """
-        Samples detector and observable values exactly. The same as `compile_sampler(seed, dtype).sample(shots)`.
-
-        Args:
-            shots (int): Number of samples.
-            seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the
-                sampler. Fresh entropy is used if None.
-            dtype (optional): Integer dtype of the arrays, or "auto". Defaults to np.int64.
-
-        Returns:
-            tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors) and
-                observable values with shape (shots, num_observables), as residues mod d, shifts
-                from the noiseless values.
-
-        Raises:
-            TypeError: If shots is not an integer.
-            ValueError: If shots is negative, dtype is not valid or cannot hold d - 1, or a
-                mechanism probability is NaN.
-        """
-        return self.compile_sampler(seed, dtype).sample(shots)
+    @property
+    def _axes(self) -> MagicAnalysis:
+        """The analysis, which holds the axes."""
+        return self.analysis
 
 
 def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool) -> MagicModel:
@@ -2267,13 +2284,53 @@ def _pack_tables(model: MagicModel, d: int) -> tuple:
     return info, tab_keep, tab_alias, tab_coef
 
 
-def _sampler_arrays(model: MagicModel) -> _SamplerArrays:
+def _live_rows(model) -> tuple:
+    """
+    The fault table of a model with each row's entries on the live axes after its entries f.
+
+    An axis is live when its row img is not empty. An axis with an empty row img adds nothing to
+    any outcome (equation (6.4) of `MAGIC.md`), so its entries are dropped from the rows tau. The
+    live axes are numbered in axis order, and a tau entry on live axis a becomes an entry on
+    target n_real + a, n_real being the number of detectors and observables. The exact sampler
+    and the first-order decoder model both read the table in this form.
+
+    Time and memory are linear in the entries of the table and the number of axes.
+
+    Args:
+        model (MagicModel or MagicDetectorErrorModel): The model.
+
+    Returns:
+        tuple: (row_ptr, row_tgt, row_val, live_axis): the rows as CSR arrays of int64, the
+            entries f of a row first in target order and then its live tau entries in axis
+            order, and the axis index of each live axis.
+    """
+    an = model._axes
+    n_real = an.num_targets
+    n_rows = model.num_rows
+    live = np.diff(an.img_ptr) > 0
+    live_axis = np.flatnonzero(live)
+    live_index = np.full(an.num_axes, -1, dtype=np.int64)
+    live_index[live_axis] = np.arange(len(live_axis), dtype=np.int64)
+    f_row = np.repeat(np.arange(n_rows, dtype=np.int64), np.diff(model.f_ptr))
+    tau_row = np.repeat(np.arange(n_rows, dtype=np.int64), np.diff(model.tau_ptr))
+    keep = live[model.tau_axis]
+    row = np.concatenate((f_row, tau_row[keep]))
+    tgt = np.concatenate((model.f_target, n_real + live_index[model.tau_axis[keep]]))
+    val = np.concatenate((model.f_value, model.tau_value[keep]))
+    order = np.argsort(row, kind="stable")
+    row_tgt = np.ascontiguousarray(tgt[order], dtype=np.int64)
+    row_val = np.ascontiguousarray(val[order], dtype=np.int64)
+    row_ptr = np.zeros(n_rows + 1, dtype=np.int64)
+    np.cumsum(np.bincount(row, minlength=n_rows), out=row_ptr[1:])
+    return row_ptr, row_tgt, row_val, live_axis
+
+
+def _sampler_arrays(model) -> _SamplerArrays:
     """
     Packs a model for `_magic_chunks`, in time and memory linear in its rows, axes and gauge entries.
 
-    Live axes. An axis whose row img is empty adds nothing to any outcome (equation (6.4)), so its
-    entries are dropped from the rows tau. The other axes are the live axes, numbered in axis
-    order, and a tau entry on live axis a becomes an entry on target n_real + a. A row of a
+    Live axes. The rows come from `_live_rows`: the entries on axes with an empty row img are
+    dropped, and a tau entry on live axis a is an entry on target n_real + a. A row of a
     subgroup mechanism that is empty after this is no generator, as in `sdim.dem`: it adds
     nothing, and leaving it out keeps the walk of a model without live tau entries equal to the
     walk of the detector error model of its rows f. A table mechanism keeps one generator per
@@ -2285,31 +2342,14 @@ def _sampler_arrays(model: MagicModel) -> _SamplerArrays:
     Raises:
         ValueError: If a mechanism probability is NaN or a table cannot be packed.
     """
-    an = model.analysis
+    an = model._axes
     d = int(an.dimension)
     n_real = an.num_targets
-    n_rows = model.num_rows
     n_mech = model.num_mechanisms
 
-    live = np.diff(an.img_ptr) > 0
-    live_axis = np.flatnonzero(live)
+    row_ptr, row_tgt, row_val, live_axis = _live_rows(model)
     n_live = len(live_axis)
-    live_index = np.full(an.num_axes, -1, dtype=np.int64)
-    live_index[live_axis] = np.arange(n_live, dtype=np.int64)
-
-    # The fault table with the live tau entries after the f entries of each row.
-    f_row = np.repeat(np.arange(n_rows, dtype=np.int64), np.diff(model.f_ptr))
-    tau_row = np.repeat(np.arange(n_rows, dtype=np.int64), np.diff(model.tau_ptr))
-    keep = live[model.tau_axis]
-    row = np.concatenate((f_row, tau_row[keep]))
-    tgt = np.concatenate((model.f_target, n_real + live_index[model.tau_axis[keep]]))
-    val = np.concatenate((model.f_value, model.tau_value[keep]))
-    order = np.argsort(row, kind="stable")
-    row_tgt = np.ascontiguousarray(tgt[order], dtype=np.int64)
-    row_val = np.ascontiguousarray(val[order], dtype=np.int64)
-    row_len = np.bincount(row, minlength=n_rows).astype(np.int64)
-    row_ptr = np.zeros(n_rows + 1, dtype=np.int64)
-    np.cumsum(row_len, out=row_ptr[1:])
+    row_len = np.diff(row_ptr)
 
     # Generators: the non-empty rows of a subgroup mechanism, every row of a table mechanism.
     mech_of_row = np.repeat(np.arange(n_mech, dtype=np.int64), np.diff(model.generator_ptr))
@@ -2430,7 +2470,7 @@ class MagicSampler:
     each with its own seed.
 
     Args:
-        model (MagicModel): The model to sample.
+        model (MagicModel or MagicDetectorErrorModel): The model to sample.
         seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the stream, as
             for `sdim.dem.DetectorErrorModel.sample`. Fresh entropy is used if None.
         dtype (optional): Integer dtype of the arrays `sample` returns, or "auto" for the
@@ -2444,17 +2484,17 @@ class MagicSampler:
         dimension (int): The qudit dimension d (read-only).
 
     Raises:
-        TypeError: If `model` is not a `MagicModel`.
+        TypeError: If `model` is neither a `MagicModel` nor a `MagicDetectorErrorModel`.
         ValueError: If dtype is not "auto" or an integer dtype in native byte order, or cannot
             hold d - 1, or a mechanism probability is NaN.
     """
 
     def __init__(self, model: MagicModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                  dtype=np.int64):
-        if not isinstance(model, MagicModel):
-            raise TypeError(f"MagicSampler takes a MagicModel, not {type(model).__name__}; use "
-                            "sdim.magic.compile_sampler(circuit) for a circuit")
-        an = model.analysis
+        if not isinstance(model, _FaultTable):
+            raise TypeError(f"MagicSampler takes a MagicModel or a MagicDetectorErrorModel, not "
+                            f"{type(model).__name__}; use sdim.magic.compile_sampler(circuit) for a circuit")
+        an = model._axes
         self._dimension = int(an.dimension)
         self._dtype = _sample_dtype(dtype, self._dimension)
         self._num_detectors = an.num_detectors
