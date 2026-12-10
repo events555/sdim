@@ -881,9 +881,11 @@ class DetectorErrorModel:
     A mechanism is a subgroup mechanism or, for a general Pauli channel, a
     table mechanism (see `ErrorMechanism`). `sample` and `compile_sampler`
     draw both kinds from their exact laws. `to_lines` and
-    `to_generator_lines` read subgroup mechanisms only and raise a
-    ValueError for a model with a table mechanism. `merge_lines` leaves
-    table mechanisms as they are.
+    `to_generator_lines` raise a ValueError for a model with a table
+    mechanism, unless they are called with `approximate=True`, which
+    replaces each table mechanism by first-order lines and marks the
+    result with `approximate`. `merge_lines` leaves table mechanisms as
+    they are.
 
     Build one from a circuit with `from_circuit`, or load one with
     `read_from_file`. The constructor turns NumPy integers in the dimension,
@@ -915,6 +917,15 @@ class DetectorErrorModel:
             num_detectors entries, as `read_from_file` and `from_circuit` give.
         observable_labels (list[str]): Label of each logical observable, "" if
             it has none, padded the same way.
+        approximate (bool): True when the model is an approximation of
+            another model and not the same channel: a result of `to_lines`
+            or `to_generator_lines` that replaced a table mechanism, or a
+            mechanism of rank 2 or more in `to_generator_lines`, by lines.
+            Defaults to False. `merge_lines` keeps it, `to_lines` and
+            `to_generator_lines` pass it on to their result, and `str`,
+            `write_to_file` and `read_from_file` keep it as an
+            `APPROXIMATE` line. `sample` and `compile_sampler` raise a
+            ValueError while it is True.
     """
 
     dimension: int
@@ -923,6 +934,10 @@ class DetectorErrorModel:
     mechanisms: list = field(default_factory=list)
     detector_labels: list = field(default_factory=list)
     observable_labels: list = field(default_factory=list)
+    approximate: bool = False
+
+    # The method that makes approximate models of this class, for the message of `_refuse_sampling`.
+    _approximated_by = "to_lines or to_generator_lines"
 
     def __post_init__(self):
         # NumPy integers have no three-argument pow and overflow int64 (d ** k in to_lines, say).
@@ -1068,7 +1083,7 @@ class DetectorErrorModel:
             self.mechanisms = list(merged.values()) + others
 
     # -------------------------------------------------------- decorrelation
-    def to_lines(self, max_lines_per_mechanism: int = 10 ** 6) -> "DetectorErrorModel":
+    def to_lines(self, max_lines_per_mechanism: int = 10 ** 6, *, approximate: bool = False) -> "DetectorErrorModel":
         """
         Expands the model into independent rank-1 (line) mechanisms.
 
@@ -1088,37 +1103,95 @@ class DetectorErrorModel:
         move along one direction of detector space, and for comparing with
         stim at d = 2.
 
+        Table mechanisms. A general Pauli channel has no exact split into
+        independent lines, so a model with a table mechanism is refused
+        unless `approximate` is True. Then each table mechanism becomes
+        first-order lines, as follows:
+
+        1. Row k of the table, with probability p_k and coefficients c_k,
+           shifts the detectors and observables by s_k = sum_j c_kj g_j mod d,
+           g_j being the mechanism's generators. Rows with s_k = 0 are dropped.
+        2. The rows are grouped by the line their shift spans, so s and a * s
+           (a a unit mod d) are in one group. Let q be the sum of the
+           probabilities of a group.
+        3. Each group becomes one line mechanism on its shift, scaled so its
+           first coefficient is 1, with probability
+           pi = min(1, q * d / (d - 1)).
+
+        The table mechanism moves along a group's line with probability q,
+        and a line mechanism with probability pi moves along its line with
+        probability pi * (d - 1) / d, so this pi matches q exactly while
+        q <= (d - 1) / d. What the lines keep, at every d: the probability
+        that the mechanism's shift is a non-zero point of a given line, and
+        so the probability that a detector or observable changes, to first
+        order in the probabilities of the table. Two lines of one table both
+        fire with probability of order q**2, where the rows of the table are
+        disjoint, so the joint law agrees to first order only. Within a line
+        the shift becomes uniform on the d - 1 non-zero multiples, so the
+        law of the values themselves agrees to first order only at d = 2, or
+        when the rows of each group put equal probability on all d - 1
+        multiples of its shift. A table with one such group is copied
+        exactly. A table mechanism gives at most one line per row, whatever
+        d is, and the lines go through the same merging as the others. The
+        result is marked `approximate`.
+
         Args:
             max_lines_per_mechanism (int): Raise instead of expanding a
                 mechanism into more lines than this. Defaults to 10**6.
+            approximate (bool): Replace each table mechanism by the
+                first-order lines above. Defaults to False, which refuses a
+                model with a table mechanism. A model without one gives the
+                same result either way.
 
         Returns:
             DetectorErrorModel: A new model in which every mechanism has rank 1.
+                Its `approximate` is True when a table mechanism was replaced
+                or this model is approximate itself, and False otherwise.
 
         Raises:
             ValueError: If the dimension is not prime (the line decomposition
                 needs Z_d to be a field), a mechanism needs more than
                 `max_lines_per_mechanism` lines, a probability is not in
-                [0, 1], or the model has a table mechanism, which has no
-                exact split into independent lines.
+                [0, 1], or the model has a table mechanism and `approximate`
+                is False. With `approximate` True, also if a table mechanism
+                is not consistent with its table (see `ErrorMechanism`) or a
+                table fails `PauliTable.check`.
         """
         d = _plain_int(self.dimension)
         if not _is_prime(d):
             raise ValueError(f"to_lines needs a prime dimension, not {d}: the split into independent line "
                              "mechanisms only holds when Z_d is a field")
-        self._refuse_tables("to_lines", "A general Pauli channel has no exact split into independent line "
-                            "mechanisms.")
+        has_tables = any(mech.table is not None for mech in self.mechanisms)
+        if has_tables and not approximate:
+            self._refuse_tables("to_lines", "A general Pauli channel has no exact split into independent line "
+                                "mechanisms. Pass approximate=True for first-order lines, at most one per row "
+                                "of the table.")
+        if has_tables:
+            # Checks every table, and that each table mechanism has its table's total and coordinates.
+            self._tables()
         out = DetectorErrorModel(d, self.num_detectors, self.num_observables, [],
-                                 list(self.detector_labels), list(self.observable_labels))
-        mechs = self.mechanisms
+                                 list(self.detector_labels), list(self.observable_labels),
+                                 approximate=bool(self.approximate) or has_tables)
         with _gc_paused():
-            # The checks and line probabilities, mechanism by mechanism.
+            # The checks and line probabilities, mechanism by mechanism. A table mechanism is
+            # replaced by its first-order lines, whose probabilities are used as they are.
+            mechs = []
             pls = []
-            for mech in mechs:
+            rows: dict = {}
+            for mech in self.mechanisms:
+                if mech.table is not None:
+                    lines = _table_lines(mech, d, rows)
+                    if len(lines) > max_lines_per_mechanism:
+                        raise ValueError(f"{len(lines)} lines for one table mechanism, above "
+                                         f"max_lines_per_mechanism = {max_lines_per_mechanism}")
+                    mechs.extend(lines)
+                    pls.extend(line.probability for line in lines)
+                    continue
                 k = mech.rank
                 num_lines = (d ** k - 1) // (d - 1)
                 if num_lines > max_lines_per_mechanism:
                     raise ValueError(f"{num_lines} lines for one mechanism; use the compact form for this dimension")
+                mechs.append(mech)
                 pls.append(line_probability(mech.probability, d, k))
             lines = _lines_from_arrays(mechs, pls, d)
             if lines is not None:
@@ -1140,7 +1213,7 @@ class DetectorErrorModel:
             out.merge_lines()
         return out
 
-    def to_generator_lines(self) -> "GeneratorLineModel":
+    def to_generator_lines(self, *, approximate: bool = False) -> "GeneratorLineModel":
         """
         Replaces every mechanism by one line per basis vector of its subgroup.
 
@@ -1201,35 +1274,58 @@ class DetectorErrorModel:
         result to merge them. A line that touches no detector (it moves
         observables only) is kept, since it is part of the subgroup.
 
+        Table mechanisms. A general Pauli channel is not a subgroup, so it
+        has no basis of lines, and a model with a table mechanism is refused
+        unless `approximate` is True. Then each table mechanism becomes the
+        first-order lines that `to_lines` makes from it, by the same rule:
+        the rows are grouped by the line their shift spans, rows with no
+        shift are dropped, and a group with total probability q gets
+        pi = min(1, q * d / (d - 1)). That is at most one line per row,
+        whatever d is, and the result is marked `approximate`.
+
         Use this as the input of a decoder at large d, where `to_lines` cannot
         be built. It is not for sampling: `sample` and `compile_sampler` of an
         approximate result raise a ValueError, since they would draw the lines
         independently. Sample this model instead.
 
+        Args:
+            approximate (bool): Replace each table mechanism by first-order
+                lines (see above). Defaults to False, which refuses a model
+                with a table mechanism. A model without one gives the same
+                result either way.
+
         Returns:
             GeneratorLineModel: A new model in which every mechanism has rank
                 1. `line_mechanism[i]` is the index in this model of the
                 mechanism that line i came from, and `approximate` is True
-                when some mechanism has rank 2 or more.
+                when some mechanism has rank 2 or more, a table mechanism was
+                replaced, or this model is approximate itself.
 
         Raises:
             ValueError: If the dimension is not prime (a basis needs Z_d to be
-                a field), or a target or coefficient is not an integer.
-                A model with a table mechanism is refused too: a general Pauli
-                channel is not a subgroup, so it has no basis of lines.
+                a field), a target or coefficient is not an integer, or the
+                model has a table mechanism and `approximate` is False. With
+                `approximate` True, also if a table mechanism is not
+                consistent with its table (see `ErrorMechanism`) or a table
+                fails `PauliTable.check`.
         """
-        self._refuse_tables("to_generator_lines", "A general Pauli channel is not a subgroup, so it has no "
-                            "basis of lines.")
+        has_tables = any(mech.table is not None for mech in self.mechanisms)
+        if has_tables and not approximate:
+            self._refuse_tables("to_generator_lines", "A general Pauli channel is not a subgroup, so it has no "
+                                "basis of lines. Pass approximate=True for first-order lines, at most one per row "
+                                "of the table.")
         d = _plain_int(self.dimension)
         if not _is_prime(d):
             raise ValueError(f"to_generator_lines needs a prime dimension, not {d}: a subgroup has a basis "
                              "only when Z_d is a field")
+        if has_tables:
+            self._tables()
         nd = _plain_int(self.num_detectors)
         with _gc_paused():
-            mechanisms, line_mechanism, approximate = _generator_lines(self.mechanisms, d, nd)
+            mechanisms, line_mechanism, replaced = _generator_lines(self.mechanisms, d, nd)
         return GeneratorLineModel(d, self.num_detectors, self.num_observables, mechanisms,
                                   list(self.detector_labels), list(self.observable_labels),
-                                  approximate=approximate, line_mechanism=line_mechanism)
+                                  approximate=bool(self.approximate) or replaced, line_mechanism=line_mechanism)
 
     # ---------------------------------------------------------------- sample
     def _flatten(self):
@@ -1339,6 +1435,19 @@ class DetectorErrorModel:
         tab_alias = np.concatenate(aliases) if aliases else np.zeros(0, dtype=np.int64)
         tab_coef = (np.concatenate(coefs) if coefs else np.zeros(0, dtype=np.int64)).astype(np.uint64)
         return mech_table, info, tab_keep, tab_alias, tab_coef
+
+    def _refuse_sampling(self, method: str) -> None:
+        """
+        Raises if the model is approximate, for `sample` and `compile_sampler`.
+
+        Raises:
+            ValueError: Naming the method and the model it approximates.
+        """
+        if self.approximate:
+            raise ValueError(f"{method} refuses an approximate {type(self).__name__}: its lines are independent, "
+                             "while the mechanisms of rank 2 or more they came from fire their lines together and "
+                             "a table mechanism applies one row at a time, so the samples would follow another "
+                             f"distribution. Sample the model that {self._approximated_by} was called on")
 
     def _refuse_tables(self, method: str, reason: str) -> None:
         """
@@ -1467,13 +1576,15 @@ class DetectorErrorModel:
                 dtype.
 
         Raises:
-            ValueError: If dtype is not "auto" or an integer dtype in
-                native byte order, or cannot hold d - 1, the dimension is
-                not between 1 and 2**31 - 1, a mechanism probability is
+            ValueError: If the model is `approximate` (sample the model it
+                approximates instead), dtype is not "auto" or an integer
+                dtype in native byte order, or cannot hold d - 1, the
+                dimension is not between 1 and 2**31 - 1, a mechanism probability is
                 NaN, a target or coefficient is not an integer, or a
                 generator refers to a target outside
                 0 .. num_detectors + num_observables - 1.
         """
+        self._refuse_sampling("sample")
         dtype = _sample_dtype(dtype, self.dimension)
         nd = self.num_detectors
         det = np.zeros((shots, nd), dtype=dtype)
@@ -1570,10 +1681,12 @@ class DetectorErrorModel:
             CompiledDemSampler: The sampler.
 
         Raises:
-            ValueError: If dtype is not "auto" or an integer dtype in
-                native byte order, or cannot hold d - 1, and as `sample` if
-                the model has a mechanism and cannot be sampled.
+            ValueError: If the model is `approximate`, dtype is not "auto"
+                or an integer dtype in native byte order, or cannot hold
+                d - 1, and as `sample` if the model has a mechanism and
+                cannot be sampled.
         """
+        self._refuse_sampling("compile_sampler")
         return CompiledDemSampler(self, seed, dtype)
 
     # -------------------------------------------------------------------- io
@@ -1585,6 +1698,10 @@ class DetectorErrorModel:
         character escaped), so any label, including one with line breaks,
         '#' or leading and trailing spaces, reads back exactly. A source is a
         comment: line breaks in it are written as spaces.
+
+        An approximate model (see `approximate`) has an `APPROXIMATE` line
+        after the counts. A model that is not approximate has none, so its
+        text is what it was before the line existed.
 
         Each distinct table is written once, as a `TABLE Tk n p:c_1,...,c_n ...`
         line before the first ERROR line, with one `p:c_1,...,c_n` item per
@@ -1601,6 +1718,8 @@ class DetectorErrorModel:
         lines = [f"DIMENSION {self.dimension}",
                  f"DETECTORS {self.num_detectors}",
                  f"OBSERVABLES {self.num_observables}"]
+        if self.approximate:
+            lines.append("APPROXIMATE")
         for i, label in enumerate(self.detector_labels):
             if label:
                 lines.append(f"DETECTOR D{i} {json.dumps(str(label))}")
@@ -1660,6 +1779,11 @@ class DetectorErrorModel:
                 "# ERROR[Tk] g_1 | ... | g_n : with probability p of a row, add sum_j c_j g_j; a generator",
                 "#   written 0 is empty.  With 1 minus the total of the table, add nothing.",
             ]
+        if self.approximate:
+            header += [
+                "# APPROXIMATE : the model is an approximation of another one (lines from to_lines or",
+                "#   to_generator_lines that replace table mechanisms or mechanisms of rank 2 or more).",
+            ]
         if comment:
             header += ["# " + line for line in comment.splitlines()]
         Path(path).write_text("\n".join(header) + "\n#\n" + str(self), encoding="utf-8")
@@ -1679,7 +1803,8 @@ class DetectorErrorModel:
         coordinates, and an `ERROR[Tk] g_1 | ... | g_n` line a mechanism on
         it with exactly n generators. An empty generator is written `0`,
         and a blank one (nothing between two `|`, or after the last) reads
-        as empty as well.
+        as empty as well. An `APPROXIMATE` line, with nothing after it,
+        marks the model as `approximate`.
 
         Args:
             path (str or Path): Input path, a UTF-8 text file.
@@ -1692,8 +1817,8 @@ class DetectorErrorModel:
 
         Raises:
             ValueError: If the file is not in the format, DIMENSION is not an
-                integer of at least 2 (or not prime), a header line is
-                repeated, a line refers to a detector or observable outside
+                integer of at least 2 (or not prime), a header line
+                (APPROXIMATE included) is repeated, a line refers to a detector or observable outside
                 the declared counts, a TABLE line comes after an ERROR line,
                 repeats a name or holds a table that fails `PauliTable.check`,
                 or an ERROR[Tk] line names an unknown table or does not have
@@ -1750,6 +1875,13 @@ class DetectorErrorModel:
                     dem.num_detectors = value
                 else:
                     dem.num_observables = value
+            elif head == "APPROXIMATE":
+                if line != "APPROXIMATE":
+                    raise ValueError(f"line {number}: expected APPROXIMATE with nothing after it, not {line!r}")
+                if head in seen:
+                    raise ValueError(f"line {number}: {head} is given twice")
+                seen.add(head)
+                dem.approximate = True
             elif head == "TABLE":
                 fields = line.split()
                 if (len(fields) < 3 or fields[1][:1] != "T" or not fields[1][1:].isascii()
@@ -4850,24 +4982,27 @@ class GeneratorLineModel(DetectorErrorModel):
 
     It is a `DetectorErrorModel` in which every mechanism has rank 1, so
     everything that reads line mechanisms reads it. Unlike the result of
-    `to_lines` it is not the same channel as the model it came from when
-    `approximate` is True (see `to_generator_lines` for what is kept).
-    `sample` and `compile_sampler` then raise a ValueError. With `approximate`
-    False they work as on any model.
-    `str` and `write_to_file` write the mechanisms only, so a file read back
-    with `read_from_file` is a plain `DetectorErrorModel` without the mark.
+    `to_lines` without tables it is not the same channel as the model it
+    came from when `approximate` is True (see `to_generator_lines` for what
+    is kept). `sample` and `compile_sampler` then raise a ValueError, as
+    for any approximate model. With `approximate` False they work as on any
+    model. `str` and `write_to_file` write the mechanisms and the
+    `APPROXIMATE` line, so a file read back with `read_from_file` is a plain
+    `DetectorErrorModel` that keeps `approximate` but not `line_mechanism`.
 
     Attributes:
-        approximate (bool): True when a source mechanism had rank 2 or more,
-            so its lines are an approximation of it. False when every source
-            mechanism had rank at most 1 and the model is exact.
+        approximate (bool): True when a source mechanism had rank 2 or more
+            or was a table mechanism, so its lines are an approximation of
+            it, or when the source model was approximate itself. False when
+            every source mechanism had rank at most 1 and the model is exact.
         line_mechanism (list[int]): For each mechanism of this model, the
             index of the source mechanism in the model it came from.
             `merge_lines` empties it, since a merged line has several sources.
     """
 
-    approximate: bool = False
     line_mechanism: list = field(default_factory=list)
+
+    _approximated_by = "to_generator_lines"
 
     def merge_lines(self) -> None:
         """
@@ -4878,36 +5013,6 @@ class GeneratorLineModel(DetectorErrorModel):
         """
         super().merge_lines()
         self.line_mechanism = []
-
-    def _refuse_sampling(self, method: str) -> None:
-        if self.approximate:
-            raise ValueError(f"{method} refuses an approximate GeneratorLineModel: its lines are independent, "
-                             "while the mechanisms of rank 2 or more they came from fire their lines together, "
-                             "so the samples would follow another distribution. Sample the model that "
-                             "to_generator_lines was called on")
-
-    def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None):
-        """
-        `DetectorErrorModel.sample`, for an exact model only.
-
-        Raises:
-            ValueError: If `approximate` is True. Sample the source model
-                instead. Otherwise as `DetectorErrorModel.sample`.
-        """
-        self._refuse_sampling("sample")
-        return super().sample(shots, seed)
-
-    def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None) -> "CompiledDemSampler":
-        """
-        `DetectorErrorModel.compile_sampler`, for an exact model only.
-
-        Raises:
-            ValueError: If `approximate` is True. Compile a sampler from
-                the source model instead. Otherwise as
-                `DetectorErrorModel.compile_sampler`.
-        """
-        self._refuse_sampling("compile_sampler")
-        return super().compile_sampler(seed)
 
 
 def _insert_reduced(rref: dict, vec: dict, d: int) -> bool:
@@ -5008,18 +5113,72 @@ def _reduced_basis(gens: list, d: int, nd: int) -> list:
     return basis
 
 
+def _table_lines(mech, d: int, rows: dict) -> list:
+    """
+    The first-order lines of a table mechanism for a prime d (see `DetectorErrorModel.to_lines`).
+
+    Row k shifts by s_k = sum_j c_kj g_j mod d. Rows with s_k = 0 are dropped. The others are
+    grouped by the line s_k spans (the key of `_canonical_line`, so s and a * s for a unit a
+    share a group), and each group, in order of its first row, becomes one line mechanism on its
+    scaled shift with probability min(1, q * d / (d - 1)), q being the `math.fsum` of the
+    group's probabilities. Every line has the mechanism's source. `rows` caches the rows of each
+    table as Python lists, by id(table), while the caller keeps the tables alive. The cost is the
+    number of rows times the entries of the generators, whatever d is, and scaling a shift takes
+    one `pow(a, -1, d)`.
+
+    Raises:
+        ValueError: If a target or coefficient of a generator is not an integer.
+    """
+    table = mech.table
+    cached = rows.get(id(table))
+    if cached is None:
+        cached = rows[id(table)] = (table.coefficients.tolist(), table.probabilities.tolist())
+    coefficients, probabilities = cached
+    gens = []
+    for g in mech.generators:
+        if not (set(map(type, g)) <= {int} and set(map(type, g.values())) <= {int}):
+            g = {_as_integer(t, "target"): _as_integer(v, "coefficient") for t, v in g.items()}
+        gens.append([(t, r) for t, v in g.items() if (r := v % d)])
+    groups: dict = {}
+    for row, p in zip(coefficients, probabilities):
+        shift: dict = {}
+        for c, gen in zip(row, gens):
+            c %= d
+            if c:
+                for t, v in gen:
+                    shift[t] = (shift.get(t, 0) + c * v) % d
+        key, scaled = _canonical_line(shift, d)
+        if key is None:
+            continue                            # the row does not move anything
+        group = groups.get(key)
+        if group is None:
+            groups[key] = (scaled, [p])
+        else:
+            group[1].append(p)
+    return [ErrorMechanism(min(1.0, math.fsum(ps) * d / (d - 1)), [scaled], mech.source)
+            for scaled, ps in groups.values()]
+
+
 def _generator_lines(mechs: list, d: int, nd: int):
     """
     The mechanisms of `DetectorErrorModel.to_generator_lines` for a prime d.
 
     Returns (lines, line_mechanism, approximate): the line mechanisms, the index in `mechs` of the
-    source of each, and whether some mechanism of `mechs` has rank 2 or more.
+    source of each, and whether some mechanism of `mechs` has rank 2 or more or is a table
+    mechanism. A table mechanism gives the lines of `_table_lines`; the caller has checked it.
     """
     _normalize_generators(mechs)
     lines = []
     line_mechanism = []
     approximate = False
+    rows: dict = {}
     for i, mech in enumerate(mechs):
+        if mech.table is not None:
+            approximate = True
+            table_lines = _table_lines(mech, d, rows)
+            lines.extend(table_lines)
+            line_mechanism.extend([i] * len(table_lines))
+            continue
         gens = []
         for g in mech.generators:
             if not (set(map(type, g)) <= {int} and set(map(type, g.values())) <= {int}):
