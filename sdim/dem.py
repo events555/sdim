@@ -3028,6 +3028,19 @@ def _scale_lines(cptr, cval, d: int):
     return cval * np.repeat(inv, np.diff(cptr)) % d, solo
 
 
+def _line_hashes(cptr, ctgt, cval) -> np.ndarray:
+    """A 64-bit hash of each line (entries cptr[i]:cptr[i + 1] of ctgt / cval). Equal lines get equal hashes."""
+    with np.errstate(over="ignore"):
+        x = ctgt.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+        x ^= cval.astype(np.uint64) * np.uint64(0xBF58476D1CE4E5B9)
+        x ^= x >> np.uint64(31)
+        x *= np.uint64(0x94D049BB133111EB)
+        x ^= x >> np.uint64(29)
+        total = np.zeros(len(x) + 1, dtype=np.uint64)
+        np.cumsum(x, out=total[1:])
+        return total[cptr[1:]] - total[cptr[:-1]] + np.diff(cptr).astype(np.uint64) * np.uint64(0xD6E8FEB86659FD93)
+
+
 def _line_groups(cptr, ctgt, cval, solo=None) -> np.ndarray:
     """
     Numbers equal lines (entries cptr[i]:cptr[i + 1] of ctgt / cval) in order of first appearance.
@@ -3043,15 +3056,7 @@ def _line_groups(cptr, ctgt, cval, solo=None) -> np.ndarray:
     if n <= 64:
         return _exact_line_groups(cptr, ctgt, cval, solo)
     sizes = np.diff(cptr)
-    with np.errstate(over="ignore"):
-        x = ctgt.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
-        x ^= cval.astype(np.uint64) * np.uint64(0xBF58476D1CE4E5B9)
-        x ^= x >> np.uint64(31)
-        x *= np.uint64(0x94D049BB133111EB)
-        x ^= x >> np.uint64(29)
-        total = np.zeros(len(x) + 1, dtype=np.uint64)
-        np.cumsum(x, out=total[1:])
-        h = total[cptr[1:]] - total[cptr[:-1]] + sizes.astype(np.uint64) * np.uint64(0xD6E8FEB86659FD93)
+    h = _line_hashes(cptr, ctgt, cval)
     line = np.arange(n, dtype=np.int64)
     rep = line.copy()
     normal = line if solo is None else np.flatnonzero(~solo)

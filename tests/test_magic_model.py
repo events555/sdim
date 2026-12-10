@@ -443,6 +443,57 @@ def test_gauge_shift_rule_is_exact(d, compress):
     assert dropped >= 10
 
 
+def grouped_gauge_shifts(cptr, ctgt, cval, row_ptr, row_tgt, row_val, d):
+    """The gauge-shift rule by grouping all scaled columns and rows together (`sdim.dem._line_groups`)."""
+    from sdim.dem import _line_groups, _scale_lines
+    n_cols = len(cptr) - 1
+    row_sizes = np.diff(row_ptr)
+    rows = np.flatnonzero(row_sizes > 0)
+    out = np.zeros(len(row_sizes), dtype=bool)
+    if n_cols == 0 or len(rows) == 0:
+        return out
+    ptr = np.zeros(n_cols + len(rows) + 1, dtype=np.int64)
+    np.cumsum(np.concatenate((np.diff(cptr), row_sizes[rows])), out=ptr[1:])
+    scaled, _ = _scale_lines(ptr, np.concatenate((cval, row_val)), d)
+    group = _line_groups(ptr, np.concatenate((ctgt, row_tgt)), scaled)
+    is_gauge = np.zeros(int(group.max()) + 1, dtype=bool)
+    is_gauge[group[:n_cols]] = True
+    out[rows] = is_gauge[group[n_cols:]]
+    return out
+
+
+@pytest.mark.parametrize("d", SMALL)
+@pytest.mark.parametrize("collide", (False, True))
+def test_gauge_shift_lookup_matches_grouping(d, collide, monkeypatch):
+    """
+    The hash lookup of `_gauge_shifts` drops the same rows as grouping the columns and rows
+    together. With every hash equal, each row that hits is checked against every column.
+    """
+    calls = []
+    lookup = magic._gauge_shifts
+
+    def recording(*args):
+        out = lookup(*args)
+        calls.append((args, out))
+        return out
+
+    monkeypatch.setattr(magic, "_gauge_shifts", recording)
+    if collide:
+        monkeypatch.setattr(magic, "_line_hashes", lambda ptr, tgt, val: np.zeros(len(ptr) - 1, dtype=np.uint64))
+    circs = oracle_circuits(d)[:4] + [circuits.shared_gauge(d), circuits.mid_measure(d)]
+    for circ in circs:
+        circuit, _ = noisy(circ, everywhere=True)
+        for compress in (True, False):
+            magic.model(circuit, merge=False, compress=compress)
+    magic.model(noisy_memory(d, 3, 3))
+    assert len(calls) == 2 * len(circs) + 1
+    dropped = 0
+    for args, out in calls:
+        np.testing.assert_array_equal(out, grouped_gauge_shifts(*args))
+        dropped += int(out.sum())
+    assert dropped > 0
+
+
 @pytest.mark.parametrize("d", SMALL + LARGE)
 def test_faults_that_a_measurement_cannot_see_are_left_out(d):
     """
