@@ -1,5 +1,8 @@
 from .circuit import Circuit
+from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
+from .pauli_channel import format_pauli_key as _format_pauli_key
 from .unitary import *
+from .gatedata import _check_t_dimension
 import cirq
 import numpy as np
 import os
@@ -12,26 +15,46 @@ import shlex
 #   - None, booleans and numbers:    key=value, unquoted, the repr of the plain Python value (also for
 #                                    NumPy scalars and subclasses of int and float);
 #   - an N2 prob_dist (any sequence): key="[p0, p1, ...]", read back as a float64 array;
+#   - an N1 or N2 pauli_probs:       key="X:0.001 X2Z:0.0005" on N1 and key="I,Z3:0.0001 Z,Z:0.002" on
+#                                    N2, one entry per Pauli, read back as a dict that add_gate checks
+#                                    and stores (see below);
 #   - anything else:                 key="str(value)", read back as text.
 # Older versions wrote every value as key="str(value)".  For those files (and quoted values in
 # general), prob, a and scalar are read as numbers and prob_dist as an array; the rest stays text.
+#
+# A pauli_probs value holds one entry word:probability per Pauli, separated by single spaces, in the
+# order of the stored dict, which is sorted by exponents.  word is the shortest string key of
+# sdim.pauli_channel (format_pauli_key: X2Z for (2, 1), I,Z3 for (0, 0, 0, 3)) and probability is
+# the repr of the float.  A channel without entries is written pauli_probs="".  read_circuit turns
+# the entries into a dict from word to float and checks it with canonical_pauli_probs, as add_gate
+# does, so the reader accepts every key that add_gate accepts, and writing what it read gives the
+# same text again.  Each distinct text is parsed once, and all its gates of one kind (N1 or N2)
+# share one stored dict, so the cost is the number of gates plus the entries of distinct texts.
 _NUMBER_PARAMS = {"prob", "a", "scalar"}
 _FLOAT_LIST_PARAMS = {"prob_dist"}
+_PAULI_PROBS_PARAMS = {"pauli_probs"}
+# One probability of a pauli_probs entry: a plain decimal or exponent float literal, as repr writes
+# it (float() would also take underscores, "inf" and "nan").
+_PROBABILITY = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", re.ASCII)
 _LITERALS = {"None": None, "True": True, "False": False}
 
 # One whitespace-separated token of a gate line as write_circuit writes it: a word (gate name or
-# qudit index), key="text" (only \\ and \" escaped, as shlex reads them) or key=text.
-_TOKEN = re.compile(r'([^\s"\'\\=]+)(?:=(?:"((?:[^"\\]|\\.)*)"|([^\s"\'\\]*)))?(?=\s|$)')
+# qudit index), key="text" (only \\ and \" escaped, as shlex reads them) or key=text.  The quoted text
+# is matched as runs of plain characters between escapes, which takes one step per run instead of
+# one per character, so long values such as a pauli_probs table or a prob_dist read fast.
+_TOKEN = re.compile(r'([^\s"\'\\=]+)(?:=(?:"([^"\\]*(?:\\.[^"\\]*)*)"|([^\s"\'\\]*)))?(?=\s|$)')
 
 
-def _format_param(key, value) -> str:
+def _format_param(key, value, pauli_texts: dict = None) -> str:
     """
     Formats one gate parameter for a .chp line (see the table above).
 
     Floats are written with repr, which reads back as the same float.  A prob_dist is written as
     a bracketed, comma-separated list on one line, like str() of a list of floats.  Subclasses of
     int and float (an IntEnum, ...) are written as the plain int or float, since their own repr
-    need not read back as a number.
+    need not read back as a number.  A pauli_probs dict is written as its word:probability
+    entries, with each exponent tuple as its shortest word.  pauli_texts, when given, keeps the
+    text of each pauli_probs dict by id, so a table that many gates share is formatted once.
     """
     if isinstance(value, np.generic):
         value = value.item()
@@ -43,6 +66,17 @@ def _format_param(key, value) -> str:
         return f"{key}={int(value)!r}"
     elif isinstance(value, float):
         return f"{key}={float(value)!r}"
+    elif key in _PAULI_PROBS_PARAMS and isinstance(value, dict):
+        # Tested after the numbers, so other parameters do not pay for it.  The cache holds the dict
+        # too, so its id is not reused while the cache lives.
+        known = pauli_texts.get(id(value)) if pauli_texts is not None else None
+        if known is not None and known[0] is value:
+            text = known[1]
+        else:
+            text = " ".join(f"{_format_pauli_key(pauli) if isinstance(pauli, tuple) else pauli}:{float(probability)!r}"
+                            for pauli, probability in value.items())
+            if pauli_texts is not None:
+                pauli_texts[id(value)] = (value, text)
     else:
         text = str(value)
     if "\n" in text or "\r" in text:
@@ -106,6 +140,26 @@ def _parse_float_list(text: str):
     return np.array([float(item) for item in items], dtype=np.float64)
 
 
+def _parse_pauli_probs(text: str) -> dict:
+    """
+    Reads a pauli_probs value written by _format_param: entries word:probability separated by
+    whitespace, into a dict from word to float.  add_gate then checks the words and the sum.
+
+    Raises:
+        ValueError: If an entry is not word:probability, a probability is not a decimal number, or
+            a word appears twice.
+    """
+    probabilities = {}
+    for entry in text.split():
+        word, colon, number = entry.partition(":")
+        if not colon or not word or _PROBABILITY.fullmatch(number) is None:
+            raise ValueError(f"pauli_probs entry {entry!r} is not word:probability, such as X2Z:0.001.")
+        if word in probabilities:
+            raise ValueError(f"pauli_probs lists {word} twice.")
+        probabilities[word] = float(number)
+    return probabilities
+
+
 def _parse_param(key: str, text: str, quoted: bool, cache: dict):
     """
     Converts the text of a gate parameter back to its value (see the table above).
@@ -114,7 +168,20 @@ def _parse_param(key: str, text: str, quoted: bool, cache: dict):
     otherwise.  A quoted value is text, except that prob, a and scalar become numbers and
     prob_dist a float array (None for "None").  Text that does not convert is returned as it
     is, so the gate reports it the same way it did before.  Equal prob_dist texts share one array.
+    pauli_probs, quoted or not, becomes a dict from word to float (None for "None"), and equal
+    pauli_probs texts share one dict, which is parsed once.
+
+    Raises:
+        ValueError: If a pauli_probs value is not a list of word:probability entries.
     """
+    if key in _PAULI_PROBS_PARAMS:
+        if text == "None":
+            return None
+        # Keyed apart from the prob_dist texts, which are plain strings.
+        cache_key = (key, text)
+        if cache_key not in cache:
+            cache[cache_key] = _parse_pauli_probs(text)
+        return cache[cache_key]
     if key in _FLOAT_LIST_PARAMS:
         if text == "None":
             return None
@@ -135,6 +202,23 @@ def _parse_param(key: str, text: str, quoted: bool, cache: dict):
     return text
 
 
+def _share_pauli_probs(circuit: Circuit, gate_name: str, params: dict, stored_tables: dict) -> None:
+    """
+    Replaces the pauli_probs read for an N1 or N2 gate by its stored form, made once for each
+    parsed dict and gate kind and kept in stored_tables, so the gates share it.  The parsed dicts
+    stay alive in read_circuit's cache, so their ids are not reused while it runs.
+    """
+    table = params["pauli_probs"]
+    gate = circuit.gate_data.gateMap.get(circuit.gate_data.aliasMap.get(gate_name, gate_name))
+    if type(table) is not dict or gate is None or gate.name not in ("N1", "N2"):
+        return
+    stored = stored_tables.get((id(table), gate.name))
+    if stored is None:
+        stored = _canonical_pauli_probs(table, circuit.dimension, gate.arg_count, f"{gate.name} pauli_probs")
+        stored_tables[(id(table), gate.name)] = stored
+    params["pauli_probs"] = stored
+
+
 def read_circuit(filename):
     """
     Reads a circuit from a file and creates a Circuit object.
@@ -144,7 +228,10 @@ def read_circuit(filename):
     the gate name, its qudit indices (negative ones count back from the end), and its parameters
     as key="text" or key=value (see write_circuit for which values come back with which type).
     Files written by older versions hold only key="text": prob, a / scalar and prob_dist are read
-    from them as numbers, and the other parameters as text.  The file is read as UTF-8.
+    from them as numbers, and the other parameters as text.  A pauli_probs value lists one
+    word:probability entry per Pauli, such as pauli_probs="X:0.001 X2Z:0.0005" on N1 or
+    pauli_probs="I,Z3:0.0001 Z,Z:0.002" on N2, and add_gate reads the words as Pauli keys (see
+    sdim.pauli_channel.parse_pauli_key).  The file is read as UTF-8.
 
     Args:
         filename (str): Path to the file, absolute or relative to the current working directory.
@@ -157,7 +244,8 @@ def read_circuit(filename):
     Raises:
         FileNotFoundError: If the file exists in neither place.
         ValueError: If the file has no line with only '#', a gate has more than two qudit indices,
-            or a gate line is not a valid gate (Circuit.add_gate rejects it).
+            a pauli_probs value is not a list of word:probability entries, or a gate line is not
+            a valid gate (Circuit.add_gate rejects it).
     """
     path = filename
     if not os.path.exists(path):
@@ -211,7 +299,10 @@ def read_circuit(filename):
                 raise ValueError("Extra parameter doesn't have the correct format.")
             if params_dict is None:
                 params_dict = dict()
-            params_dict[key] = _parse_param(key, value, quoted, prob_dist_cache)
+            try:
+                params_dict[key] = _parse_param(key, value, quoted, prob_dist_cache)
+            except ValueError as error:
+                raise ValueError(f"{filename}: gate line {line.strip()!r}: {error}") from error
         gates.append((gate_name, gate_qubits, params_dict, line.strip()))
 
     # Negative indices count back from the end, so they leave a declared count as it is; without one, -k needs k qudits.
@@ -219,10 +310,15 @@ def read_circuit(filename):
                                              for _, qubits, _, _ in gates for q in qubits])
     circuit = Circuit(num_qudits, dimension)
 
-    # Append the gates to the circuit
+    # Append the gates to the circuit.  The gates whose pauli_probs have the same text share one
+    # parsed dict (see _parse_param), which becomes one stored table here, checked once per gate
+    # kind.  add_gate then keeps that table as it is, so all these gates share it.
+    stored_tables = {}
     for gate_name, gate_qubits, params_dict, line in gates:
         try:
             if params_dict is not None:
+                if "pauli_probs" in params_dict:
+                    _share_pauli_probs(circuit, gate_name, params_dict, stored_tables)
                 circuit.add_gate(gate_name, *gate_qubits, **params_dict)
             else:
                 circuit.add_gate(gate_name, *gate_qubits)
@@ -238,9 +334,11 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     Every gate parameter is written, and read_circuit reads the circuit back with the same
     gates and qudit count.  Parameters that are numbers, booleans or None come back with the
     same value and type (a NumPy scalar, or a subclass of int or float such as an IntEnum, as
-    the matching Python int, float or bool), and an N2 prob_dist as a float64 array with the same
-    entries.  Text comes back as the same text, except under the keys prob, a and scalar, where
-    text that reads as a number comes back as that number (prob="0.1" as the float 0.1, a="2"
+    the matching Python int, float or bool), an N2 prob_dist as a float64 array with the same
+    entries, and a pauli_probs channel as the same dict, with the same keys and the same floats in
+    the same order, written again as the same text.  Text comes back as the same text, except
+    under the keys prob, a and scalar, where text that reads as a number comes back as that
+    number (prob="0.1" as the float 0.1, a="2"
     as the int 2), the way files of older versions are read; the simulators convert these
     parameters to numbers anyway.  A value of any other type is written as its str() and comes
     back as that text (under prob, a and scalar, as a number when the text reads as one).
@@ -266,6 +364,7 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     # Older readers take the dimension from the second token and ignore the rest of the line.
     chp_content += f"d {circuit.dimension} qudits={circuit.num_qudits}\n"
 
+    pauli_texts = {}
     for gate in circuit.operations:
         gate_str = gate.gate_name
         if gate.target_index is not None:
@@ -275,7 +374,7 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
         # Writing extra parameters
         if not (gate.params is None):
             for key, value in gate.params.items():
-                gate_str += " " + _format_param(key, value)
+                gate_str += " " + _format_param(key, value, pauli_texts)
 
         chp_content += f"{gate_str}\n"
 
@@ -323,6 +422,72 @@ class GeneralizedSwapGate(cirq.Gate):
         return (f"SWAP_{self.d}", f"SWAP_{self.d}")
 
 
+class GeneralizedTGate(cirq.Gate):
+    """
+    The qudit T gate (see sdim.gatedata.t_phase_exponent), for an odd prime dimension d.
+
+    It lives here rather than in sdim.unitary, whose gates exist at every dimension: the
+    constructor refuses d = 2 and composite d with a ValueError.  Its matrix is
+    sdim.unitary.generate_t_matrix.
+    """
+
+    def __init__(self, d):
+        super(GeneralizedTGate, self).__init__()
+        _check_t_dimension(d)
+        self.d = d
+
+    def _qid_shape_(self):
+        return (self.d,)
+
+    def _has_unitary_(self):
+        return True
+
+    def _unitary_(self):
+        return generate_t_matrix(self.d)
+
+    def __pow__(self, exponent):
+        if exponent == 0:
+            return IdentityGate(self.d)
+        if exponent == 1:
+            return self
+        if exponent == -1:
+            return GeneralizedTGateInverse(self.d)
+        return NotImplemented
+
+    def _circuit_diagram_info_(self, args):
+        return f"T_{self.d}"
+
+
+class GeneralizedTGateInverse(cirq.Gate):
+    """T_INV, the inverse of the qudit T gate, for an odd prime dimension d."""
+
+    def __init__(self, d):
+        super(GeneralizedTGateInverse, self).__init__()
+        _check_t_dimension(d, "T_INV")
+        self.d = d
+
+    def _qid_shape_(self):
+        return (self.d,)
+
+    def _has_unitary_(self):
+        return True
+
+    def _unitary_(self):
+        return generate_t_inv_matrix(self.d)
+
+    def __pow__(self, exponent):
+        if exponent == 0:
+            return IdentityGate(self.d)
+        if exponent == 1:
+            return self
+        if exponent == -1:
+            return GeneralizedTGate(self.d)
+        return NotImplemented
+
+    def _circuit_diagram_info_(self, args):
+        return f"T_{self.d}†"
+
+
 def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ignore_noise=True):
     """
     Converts a Circuit object to a Cirq Circuit object.
@@ -332,7 +497,9 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
     eigenstate) and RESET (the pre-reset outcome, then cirq.ResetChannel).  The k-th instance of
     key f"m_{q}" in Cirq's records is then measurement round k of qudit q in sdim's results.
     With measurement=False, M and M_X are left out and RESET is only the reset channel.
-    TICK, DETECTOR and LOGICAL_OBSERVABLE do not act on the state and are skipped.
+    TICK, DETECTOR and LOGICAL_OBSERVABLE do not act on the state and are skipped.  T and T_INV
+    become GeneralizedTGate and GeneralizedTGateInverse (see sdim.gatedata.t_phase_exponent), so
+    Cirq can simulate circuits that sdim's stabilizer simulators refuse.
     The noise gates N1 and N2 are left out as well, so the result is the noiseless circuit,
     unless ignore_noise=False.
 
@@ -348,6 +515,7 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
 
     Raises:
         NotImplementedError: For a noise gate (N1, N2) when ignore_noise=False.
+        ValueError: For T or T_INV when d is not an odd prime (add_gate refuses those already).
     """
     d = circuit.dimension
     # Create a list of qudits.
@@ -400,6 +568,9 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
         # Choose the appropriate gate.
         if op.name in gate_map:
             gate = gate_map[op.name]
+        elif op.name in ("T", "T_INV"):
+            # Built on first use: the T gates exist only for odd prime d (the constructors check).
+            gate = gate_map[op.name] = (GeneralizedTGate if op.name == "T" else GeneralizedTGateInverse)(d)
         elif op.name == "MUL":
             if op.params is None:
                 raise ValueError("Multiplication gate requires an 'a' parameter.")
