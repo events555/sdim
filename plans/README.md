@@ -123,6 +123,15 @@ user's other work. From now on:
   only when the new commits touch a file your branch changes. Otherwise re-run the tests of the
   files the new commits touch, then push.
 
+## Decisions by the user (2026-12-10)
+
+- Union-find uses generator edges by default at every q. "auto" picks generators wherever the
+  model allows them. "lines" stays available as an explicit setting.
+- Result ids do not depend on decoder settings. The edge model leaves `Task.strong_id`. Results
+  collected with line edges must not merge silently with generator results, so the change bumps the
+  union-find decoder version (a version is not a setting), and the stats file keeps refusing to sum
+  rows of one id whose prediction-changing settings differ.
+
 ## Scaling requirement (added by the user on 2026-12-08, applies to every task)
 
 Everything in this plan must work well at asymptotically large q and at asymptotically large code
