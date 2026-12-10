@@ -2,9 +2,9 @@
 noise_model.py -- noise models for qudit simulations.
 
 Reads, validates, generates, writes and applies noise models. A NoiseModel records,
-for each gate name, which Pauli channel ("flip", "phase" or "dep") is associated with
-it, with what probability, and whether it acts before or after the gate; and which
-channel applies to idling qudits. `NoiseModel.apply(circuit)` turns a noiseless sdim
+for each gate name, which Pauli channel ("flip", "phase", "dep" or a "pauli" table) is
+associated with it, with what probability, and whether it acts before or after the gate;
+and which channel applies to idling qudits. `NoiseModel.apply(circuit)` turns a noiseless sdim
 circuit into a noisy one (see "Applying a model" below).
 
 JSON format (schema_version 1)
@@ -19,7 +19,11 @@ JSON format (schema_version 1)
     "CNOT": {"channel": "dep", "when": "after", "two_qudit_channel": false,
              "single_qudit_noise_gate_target": "target", "p": 0.001},
     "M":    {"channel": "flip", "when": "before", "p": 0.002},
-    "RESET": {"channel": "flip", "when": "after", "p": 0.001}
+    "RESET": {"channel": "flip", "when": "after", "p": 0.001},
+    "I":    {"channel": "pauli", "when": "after",
+             "pauli_probs": {"Z*": 0.001, "X*": 1e-05, "X*Z*": 2e-05}},
+    "CNOT_INV": {"channel": "pauli", "when": "after", "two_qudit_channel": true,
+                 "pauli_probs": {"I,Z": 0.0001, "Z,Z": 0.002, "X2Z,I": 0.0001}}
   },
   "idle": {
     "default":     {"channel": "phase", "p": 5e-05},
@@ -30,11 +34,24 @@ JSON format (schema_version 1)
 Gates
 -----
 * "channel" is "flip", "phase" or "dep"; "p" is that channel's probability.
+* "channel": "pauli" gives a per-Pauli channel in "pauli_probs" instead of "p": an object
+  from Pauli keys to probabilities, which sdim's N1 or N2 receives as its pauli_probs (see
+  sdim.pauli_channel). A key is a Pauli ("X", "X2Z", "Z,Z", "I,Z3") or a class of Paulis
+  ("X*", "Z*", "X*Z*", "Z*,Z*", "X*,I"), whose probability is spread uniformly over the
+  class, and one table holds Pauli keys only or class keys only. The entries are disjoint
+  outcomes whose sum, at most 1, is the probability that the channel applies a Pauli. The
+  model checks the keys against its dimension and writes them as sdim's circuit files do,
+  in the order of sdim's stored table, so other spellings ("X^2Z", the tuple form) read
+  back in that form, and zero entries are dropped. Class keys cost one entry whatever the
+  dimension is, and DetectorErrorModel.from_circuit splits a table of class keys exactly
+  into independent mechanisms when the split has no negative rate (see sdim.dem); a table
+  of Pauli keys becomes a table mechanism, which decoders read to first order.
 * "when" is "before" or "after" the gate. Measurement errors belong "before" the
   measurement: "flip" for a Z-basis measurement, "phase" for an X-basis one.
 * A two-qudit gate (CNOT, ...) must say "two_qudit_channel": true or false.
-    true  -> the channel acts on both qudits of the gate (sdim's N2, which is two-qudit
-             depolarizing, so the channel must be "dep" when the model is applied).
+    true  -> the channel acts on both qudits of the gate (sdim's N2, which takes two-qudit
+             depolarizing or a pauli_probs table, so the channel must be "dep" or "pauli"
+             when the model is applied; a "pauli" table then has two-qudit keys).
     false -> a single-qudit channel on one qudit of the gate, named by
              "single_qudit_noise_gate_target": "control" or "target", or an independent copy
              on each of them: "both".
@@ -53,7 +70,8 @@ Applying a model
 ----------------
 `apply` copies the circuit instruction by instruction. Each gate with an entry gets its
 channel immediately before or after it (N1 with 'f', 'p' or 'd'; N2 for a two-qudit
-channel); gates without an entry, annotations (DETECTOR, LOGICAL_OBSERVABLE) and noise
+channel; N1 or N2 with pauli_probs for a "pauli" channel, where every gate given equal
+tables shares one stored dict); gates without an entry, annotations (DETECTOR, LOGICAL_OBSERVABLE) and noise
 already in the circuit are copied unchanged. Idle noise needs layers: if the circuit has
 TICKs, the instructions between two TICKs (and before the first and after the last) are a
 layer, and every qudit no gate in a layer touches gets the idle channel for that layer, at
