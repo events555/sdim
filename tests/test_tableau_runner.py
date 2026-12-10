@@ -399,3 +399,31 @@ def test_narrow_copy_at_each_width(always_compile, d, width):
             for mode in (dict(shots=3, raw_detector_output=True), dict(shots=1)):
                 assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
     assert runs[0] > 0
+
+
+def _pauli_table(d, width, seed):
+    """A few distinct non-identity Paulis (tuples of `width` exponents) with probabilities summing to 0.4."""
+    rng = random.Random(seed)
+    keys = set()
+    while len(keys) < min(4, d ** width - 1):
+        key = tuple(rng.randrange(d) for _ in range(width))
+        if any(key):
+            keys.add(key)
+    return {key: 0.1 for key in sorted(keys)}
+
+
+@pytest.mark.parametrize("d", [2, 3, 5] + LARGE_PRIMES)
+def test_pauli_table_noise_matches_gate_loop(always_compile, d):
+    # N1 and N2 with pauli_probs go through Program.apply_gate while noise is on, and are skipped in
+    # the reference shot, as in the gate loop.
+    with counting_runs() as runs:
+        for seed in range(4):
+            circuit = build_circuit(d, 4, 60, 3000 + seed)
+            circuit.add_gate("N1", [0, 1], pauli_probs=_pauli_table(d, 2, seed))
+            circuit.add_gate("CNOT", 0, 2)
+            circuit.add_gate("N2", 0, 2, pauli_probs=_pauli_table(d, 4, seed))
+            circuit.add_gate("M", [0, 1, 2, 3])
+            for mode in (dict(shots=1), dict(shots=4, raw_detector_output=True),
+                         dict(shots=2, force_tableau=True)):
+                assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
+    assert runs[0] > 0
