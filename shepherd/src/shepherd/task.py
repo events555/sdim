@@ -9,11 +9,12 @@ metadata.
 
 A circuit with T or T_INV gates is sampled exactly by `sdim.magic`: its model is the
 `MagicDetectorErrorModel` of the circuit instead of the `DetectorErrorModel`, and decoders are
-compiled from that model's first-order lines (`decoder_model`). Post-selection works the same
-way for both. Decoder settings are not part of it. Every results row records the settings it was
-decoded with, and rows of one id whose settings change predictions are not summed (see
-stats.py). Two tasks with the same strong_id are the same experiment, so their results can be
-added together; change any of those and the id changes.
+compiled from that model's first-order lines (`decoder_model`, built once per model and only for
+a decoder that reads mechanisms). Post-selection works the same way for both. Decoder settings
+are not part of it. Every results row records the settings it was decoded with, and rows of one
+id whose settings change predictions are not summed (see stats.py). Two tasks with the same
+strong_id are the same experiment, so their results can be added together; change any of those
+and the id changes.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import weakref
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -28,6 +30,7 @@ import numpy as np
 
 from sdim import Circuit
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
+from sdim.gatedata import NON_CLIFFORD_GATES
 
 # Prepend to strong_id to avoid diluting results from different versions
 STRONG_ID_SCHEMA = "shepherd-task-v2"     # v2: decoder version in the id
@@ -53,9 +56,6 @@ def _decoder_version(name: str) -> int | None:
         return None
 
 
-_T_GATES = frozenset({"T", "T_INV"})
-
-
 def has_t_gates(circuit: Circuit) -> bool:
     """
     Whether the circuit has a T or T_INV gate, so that `sdim.magic` samples it.
@@ -64,9 +64,31 @@ def has_t_gates(circuit: Circuit) -> bool:
         circuit: An sdim circuit.
 
     Returns:
-        bool: True if any instruction is T or T_INV. One pass over the instructions.
+        bool: True if any instruction is in `sdim.gatedata.NON_CLIFFORD_GATES` (T and T_INV).
+        One pass over the instructions.
     """
-    return any(op.name in _T_GATES for op in circuit.operations)
+    return any(op.name in NON_CLIFFORD_GATES for op in circuit.operations)
+
+
+def circuit_model(circuit: Circuit) -> Any:
+    """
+    The model a task samples a circuit from, as `Task.dem` builds it.
+
+    Args:
+        circuit: A noisy sdim circuit with detectors and observables.
+
+    Returns:
+        DetectorErrorModel, or the `sdim.magic.MagicDetectorErrorModel` (`sdim.magic.to_dem`) of a
+        circuit with T or T_INV gates.
+
+    Raises:
+        sdim.magic.MagicCircuitError: A ValueError, for a circuit with T gates outside the class
+            that `sdim.magic` accepts.
+    """
+    if has_t_gates(circuit):
+        from sdim.magic import to_dem
+        return to_dem(circuit)
+    return DetectorErrorModel.from_circuit(circuit)
 
 
 def is_magic_model(model: Any) -> bool:
@@ -75,24 +97,43 @@ def is_magic_model(model: Any) -> bool:
     return magic is not None and isinstance(model, magic.MagicDetectorErrorModel)
 
 
-def decoder_model(model: Any) -> DetectorErrorModel | GeneratorLineModel:
+# id(model) -> the first-order decoder model of a MagicDetectorErrorModel, kept while the model
+# lives. The settings collect writes, the decoder cache key and the compiled decoder all read it,
+# and it takes seconds to build for a large circuit, so it is built once.
+_decoder_models: dict[int, GeneratorLineModel] = {}
+
+
+def decoder_model(model: Any, decoder: Any = None) -> Any:
     """
     The model a decoder is compiled from, for the model a task samples from.
 
     A `DetectorErrorModel` is returned as it is. For a `MagicDetectorErrorModel` (a circuit with
     T gates) it is the first-order decoder model `to_generator_lines(approximate=True)`: for each
     mechanism, lines whose span holds every outcome of its faults, without the law of a rotating
-    fault (see `sdim.magic`). Sampling always uses the exact model.
+    fault (see `sdim.magic`). It is built on the first call for a model and the same object is
+    returned while the model lives; the model must not be changed in place after that. A decoder
+    with `reads_mechanisms = False` (see `shepherd.decoder.Decoder`), such as "none", gets the
+    exact model itself, and nothing is built. Sampling always uses the exact model.
 
     Args:
         model: A `DetectorErrorModel` or a `MagicDetectorErrorModel`.
+        decoder: The decoder (or its class) that will read the result. None for one that reads
+            the mechanisms.
 
     Returns:
-        DetectorErrorModel or GeneratorLineModel: What `compile_decoder_for_dem` takes.
+        DetectorErrorModel, GeneratorLineModel or MagicDetectorErrorModel: What the decoder's
+        `compile_decoder_for_dem` and `resolved_params` take.
     """
-    if is_magic_model(model):
-        return model.to_generator_lines(approximate=True)
-    return model
+    if not is_magic_model(model) or not getattr(decoder, "reads_mechanisms", True):
+        return model
+    key = id(model)
+    lines = _decoder_models.get(key)
+    if lines is None:
+        lines = model.to_generator_lines(approximate=True)
+        _decoder_models[key] = lines
+        # Runs before the id can be reused by another object.
+        weakref.finalize(model, _decoder_models.pop, key, None)
+    return lines
 
 
 def compile_task_sampler(model: Any, dtype: Any = np.int64) -> Any:
@@ -176,12 +217,7 @@ class Task:
                 with T gates outside the class that `sdim.magic` accepts).
         """
         if self.detector_error_model is None:
-            if has_t_gates(self.circuit):
-                from sdim.magic import to_dem
-                model = to_dem(self.circuit)
-            else:
-                model = DetectorErrorModel.from_circuit(self.circuit)
-            object.__setattr__(self, "detector_error_model", model)
+            object.__setattr__(self, "detector_error_model", circuit_model(self.circuit))
         dem = self.detector_error_model
         bad = [i for i in self.postselection if not 0 <= i < dem.num_detectors]
         if bad:

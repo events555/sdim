@@ -14,6 +14,9 @@ The checks:
   * a batch of the worker counts exactly the discards and errors of the magic sampler's rows
     for the same seed, filtered by the post-selected detectors,
   * `collect` runs such tasks at small and large d, with "none" and "union_find",
+  * the first-order decoder model is built once per model, in the collecting process, and not at
+    all for "none" or for settings that read no model,
+  * a Study whose experiment has T gates runs through the same tasks,
   * a circuit outside the class of `sdim.magic` and a bad postselection are refused by name.
 """
 
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import pickle
 
 import numpy as np
 import pytest
@@ -30,13 +34,26 @@ from sdim import Circuit  # noqa: E402
 from sdim.dem import DetectorErrorModel  # noqa: E402
 
 import shepherd.worker as worker  # noqa: E402
-from shepherd.collect import collect  # noqa: E402
+from shepherd.codes.css import repetition_code  # noqa: E402
+from shepherd.collect import _resolved_settings, collect  # noqa: E402
 from shepherd.decoder import Decoder  # noqa: E402
+from shepherd.experiment import Experiment  # noqa: E402
 from shepherd.noise_model import NoiseModel  # noqa: E402
+from shepherd.study import Study, run_study  # noqa: E402
 from shepherd.task import Task, decoder_model, has_t_gates  # noqa: E402
 
 
+def noise(q: int, p: float) -> NoiseModel:
+    return NoiseModel.standard(q, p_1q=p, p_2q=p, p_meas=p, p_reset=p, p_idle=p,
+                               single_qudit_gates=("H", "T", "T_INV"), measurements={"M_X": "X"},
+                               resets={"RESET": "Z"})
+
+
 def verification(q: int, rounds: int, p: float = 0.003, t_gates: bool = True) -> Circuit:
+    return noise(q, p).apply(noiseless_verification(q, rounds, t_gates))
+
+
+def noiseless_verification(q: int, rounds: int, t_gates: bool = True) -> Circuit:
     c = Circuit(2, q)
     c.add_gate("H", 0)
     if t_gates:
@@ -59,13 +76,10 @@ def verification(q: int, rounds: int, p: float = 0.003, t_gates: bool = True) ->
         c.add_gate("T_INV", 0)
     c.add_gate("M_X", 0)
     c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
-    noise = NoiseModel.standard(q, p_1q=p, p_2q=p, p_meas=p, p_reset=p, p_idle=p,
-                                single_qudit_gates=("H", "T", "T_INV"), measurements={"M_X": "X"},
-                                resets={"RESET": "Z"})
-    return noise.apply(c)
+    return c
 
 
-@pytest.mark.parametrize("q", [3, 65537])
+@pytest.mark.parametrize("q", [3, 65537, 1000003])
 def test_task_picks_the_model_by_its_gates(q):
     with_t = Task(verification(q, 2), "none")
     without = Task(verification(q, 2, t_gates=False), "none")
@@ -88,7 +102,7 @@ def _clifford_id(circuit, decoder, postselection, metadata):
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-@pytest.mark.parametrize("q", [3, 2147483629])
+@pytest.mark.parametrize("q", [3, 1000003, 2147483629])
 @pytest.mark.parametrize("decoder, postselection", [("none", (0, 1)), ("union_find", ())])
 def test_a_task_without_t_gates_keeps_its_id(q, decoder, postselection):
     circuit = verification(q, 2, t_gates=False)
@@ -98,7 +112,7 @@ def test_a_task_without_t_gates_keeps_its_id(q, decoder, postselection):
     assert decoder_model(task.dem()) is task.dem() and str(task.dem()) == str(DetectorErrorModel.from_circuit(circuit))
 
 
-@pytest.mark.parametrize("q", [3, 5, 2147483629])
+@pytest.mark.parametrize("q", [3, 5, 1000003, 2147483629])
 @pytest.mark.parametrize("decoder", ["none", "union_find"])
 def test_worker_batch_counts_the_rows_of_the_magic_sampler(q, decoder, monkeypatch):
     """With the sampler's seed fixed, a batch counts exactly what the sampler's rows give."""
@@ -117,7 +131,7 @@ def test_worker_batch_counts_the_rows_of_the_magic_sampler(q, decoder, monkeypat
     assert stats.errors == int(np.any((predictions - obs[keep]) % q != 0, axis=1).sum())
 
 
-@pytest.mark.parametrize("q", [3, 5, 65537])
+@pytest.mark.parametrize("q", [3, 5, 65537, 1000003])
 def test_collect_runs_post_selected_magic_tasks(q):
     tasks = [Task(verification(q, 3, p=0.01), "none", {"q": q}, postselection=range(3)),
              Task(verification(q, 3, p=0.01), "union_find", {"q": q, "decoded": True})]
@@ -131,6 +145,78 @@ def test_collect_runs_post_selected_magic_tasks(q):
     kept = post.shots - post.discards
     assert abs(post.errors / kept - rate) < 5 * np.sqrt(rate * (1 - rate) / kept) + 1e-3
     assert abs(post.discards / post.shots - discarded / 200_000) < 0.01
+
+
+@pytest.fixture
+def builds(monkeypatch):
+    """The ids of the models whose first-order decoder model is built, one entry per build."""
+    calls: list[int] = []
+    build = magic.MagicDetectorErrorModel.to_generator_lines
+
+    def counted(self, *args, **kwargs):
+        calls.append(id(self))
+        return build(self, *args, **kwargs)
+
+    monkeypatch.setattr(magic.MagicDetectorErrorModel, "to_generator_lines", counted)
+    return calls
+
+
+class _DefaultSettings(Decoder):
+    """Keeps the default resolved_params, which reads no model; compiles what "union_find" does."""
+
+    def compile_decoder_for_dem(self, dem):
+        return Decoder.create("union_find").compile_decoder_for_dem(dem)
+
+
+@pytest.mark.parametrize("decoder, expected", [("none", 0), ("union_find", 1), ("default_settings", 1)])
+def test_the_decoder_model_is_built_once_and_only_for_a_decoder_that_reads_it(decoder, expected, builds):
+    custom = {"default_settings": _DefaultSettings()} if decoder == "default_settings" else {}
+    task = Task(verification(3, 3, p=0.01), decoder, postselection=range(3))
+    _resolved_settings({task.strong_id(): task}, custom)
+    assert len(builds) == (1 if decoder == "union_find" else 0)
+    collect(tasks=[task], custom_decoders=custom, num_workers=0, max_shots=2000)
+    collect(tasks=[task], custom_decoders=custom, num_workers=0, max_shots=2000)
+    assert len(builds) == expected
+    reader = custom.get(decoder) or Decoder.lookup(decoder)
+    assert (decoder_model(task.dem(), reader) is task.dem()) == (expected == 0)
+    assert len(builds) == expected
+
+
+def test_a_worker_compiles_from_the_decoder_model_it_is_sent(builds):
+    task = Task(verification(5, 3, p=0.01), "union_find")
+    i = task.strong_id()
+    lines = decoder_model(task.dem())
+    # As a spawned worker gets it: a copy of the model, whose id the collecting process never saw.
+    sent = pickle.loads(pickle.dumps(worker.WorkerTask(i, 5, task.dem(), "union_find", (), lines)))
+    worker.init_worker({i: sent}, {})
+    _, stats = worker.run_batch(i, 500)
+    assert stats.shots == 500 and len(builds) == 1
+
+
+class _Verification(Experiment, name="t_state_verification_test"):
+    """The circuit of `verification` as an experiment (the code only sets the dimension)."""
+
+    def __init__(self, dimension: int, rounds: int = 2):
+        self.dimension, self.rounds = dimension, rounds
+
+    def build(self, code) -> Circuit:
+        return noiseless_verification(self.dimension, self.rounds)
+
+    def expected_observables(self, code) -> np.ndarray:
+        return np.zeros(1, dtype=np.int64)
+
+
+def test_a_study_with_t_gates_runs_its_magic_tasks(tmp_path, builds):
+    study = Study(name="t_state_verification", description="", experiment="t_state_verification_test",
+                  experiment_params={"rounds": 3}, codes=lambda: [repetition_code(3, 3), repetition_code(3, 5)],
+                  noise=noise, ps=[0.01], decoders=["none", "union_find"], max_shots=2000, max_errors=None)
+    points = study.points()
+    assert [pt.task.decoder for pt in points] == ["none", "union_find"] * 2
+    for a, b in zip(points[::2], points[1::2]):
+        assert isinstance(a.task.dem(), magic.MagicDetectorErrorModel) and a.task.dem() is b.task.dem()
+    stats = run_study(study, results_dir=tmp_path, num_workers=0, print_progress=False)
+    assert len(stats) == 4 and all(s.shots == 2000 for s in stats)
+    assert len(builds) == 2       # one per model, for "union_find" only
 
 
 def test_a_circuit_outside_the_class_is_refused_by_name():
