@@ -473,6 +473,7 @@ Notation: $G$ gates, $N$ `T` and `T_INV` gates, $n$ detectors and observables. A
 | Totals $(F, T)$ of $k$ fired faults | $O(\sum_i\lvert\tau_i\rvert + \sum_i\lvert f_i\rvert)$, no sort | the same | none |
 | One sample (6.4) | $O(\sum_{g\ \mathrm{rotated}}(\lvert\kappa_g\rvert + \lvert\mathrm{img}_g\rvert))$ | the same | none |
 | Law as offset and basis (6.1), (6.2) | the sample cost plus an elimination of at most $\min(n, a)$ pivots on rows of the rotated axes, $a$ their number | the coin rows | none |
+| Exact correction of one shot (14.5) | the totals, plus $O(\sum_{g\ \mathrm{rotated}}\lvert\mathrm{img}_g\rvert(1 + \lvert\kappa_g\rvert))$, plus an elimination on the coin rows when there are any | the coin rows of the shot | none |
 | Reduced operator model (5.4) | elimination over $N$ sparse rows, up to $O(N\,r\,w)$ for row width $w$ | $N \times r$ in the worst case | none |
 
 Remarks:
@@ -510,6 +511,8 @@ All tests are in `tests/test_magic_theory.py`. The dense oracle is the shared st
 | Section 9 | `test_s9_*` | 3 |
 | Section 10 | `test_s10_worked_example` | 3, 5, 7 |
 | Section 6.6: the lines of each mechanism hold the support of its exact law, and equal the lines of `sdim.dem` when no axis is rotated | `tests/test_magic_dem.py` | 3, 5, 7 (statevector and law) and the three large primes (law) |
+| Section 14: Proposition 14.1 (probability of the syndrome, support and uniformity of the observables given it, outside shots), Proposition 14.2 (the prediction and its tie rule), faults of different mechanisms that combine | `tests/test_magic_correction.py` | 3, 5, 7 (statevector, every syndrome), and the batch kernel against `MagicAnalysis.law` at the three large primes |
+| Proposition 14.3 and exact correction without T gates | `test_lines_read_as_the_coefficients_of_the_fault`, `test_t_free_circuit_gives_the_first_order_prediction` | 3, 5, 7 and the three large primes |
 | The same reference code with no statevector: acceptance and values, closed forms of single-fault laws, composite identities, agreement of zero-exponent faults with the unit responses of `sdim.dem`, no slowdown in $d$ | `test_s11_*` | 65537, 1000003, 2147483629 (and 3, 5, 7) |
 
 The fixed circuits are a two-qudit magic state protocol with two checks and an observable, a circuit with `T` and `T_INV` on the axes $Z_0$, $Z_1$, $Z_0Z_1$ that share two gauge directions, a circuit with a hidden qudit, a circuit with detectors measured in the middle, the same with a `RESET` and reuse of the ancilla, circuits that use measured qudits again without a `RESET`, and a circuit whose axes carry phases $b_g \ne 0$. Random circuits are a random Clifford, a random diagonal Clifford+T circuit and their inverses.
@@ -524,10 +527,90 @@ One larger sweep was run once with the same code (it is not part of the committe
 
 ### 13. Open points
 
-1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$, so a mechanism "offset plus uniform subgroup" describes one value of $c$ only. Section 6.6 writes each mechanism as the lines of the smallest span (6.6) of its outcomes. The lines keep the support and not the law. A decoder model that keeps more of the law, the weight of each line within $S$, is not worked out.
+1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$, so a mechanism "offset plus uniform subgroup" describes one value of $c$ only. Section 6.6 writes each mechanism as the lines of the smallest span (6.6) of its outcomes. The lines keep the support and not the law. A decoder model that keeps more of the law, the weight of each line within $S$, is not worked out. Section 14 uses the exact law after decoding instead.
 2. The triangular change of gauge columns of section 5.5, for circuits with T layers at several rounds, is not implemented in the reference code.
 3. Corrections that depend on measured detectors (Corollary 1 of the paper) are not treated. They need the operator model of 5.4.
 4. Gates that multiply to a Clifford (`T; T_INV`, three `T` at $d = 3$) are not merged before the commutation test (section 8).
+
+### 14. Exact correction after decoding
+
+A decoder compiled on the first-order model of 6.6 treats the lines of a mechanism as independent, so it ignores how the lines of a rotating fault are tied together. Correction can then be done in two steps, as in section 4.1 of [1] and section 4 of `docs/xdem.md` in [2]. The decoder names the faults it believes fired: the hypothesis. The exact law of those faults, conditioned on the syndrome, gives the prediction of the observables. This section works out the second step: the law, when the readout is determined, the best prediction, and the cost. `sdim.magic.ExactCorrector` implements it.
+
+#### 14.1 Hypotheses
+
+A hypothesis is a vector $C \in \mathbb{F}_d^R$ on the $R$ rows of the fault table: unit fault $r$ is taken $C_r$ times. A fault of a subgroup mechanism with coefficients $c$ is $C_r = c_i$ on its rows $r = r_i$. A row of a table is the same with the table's coefficients, and faults of several mechanisms add. By section 4 the hypothesis acts through its totals only,
+
+$$F = \sum_r C_rf_r, \qquad T = \sum_r C_r\tau_r .$$
+
+Only the live axes, those with $\mathrm{img}_g \ne 0$, enter below.
+
+#### 14.2 The law given the hypothesis and the syndrome
+
+By (6.1) and (6.2) at $(F, T)$, the outcome $x = (x_D, x_L)$ of the detectors $D$ and the observables $L$ is uniform on $o + K$ with $o$ the offset and $K$ the coin space. Written by rows, with $A$, $B$, $w$ and $\beta$ as in 6.6 but over all rows of the table,
+
+$$o = \sum_r C_rA_r + \sum_{r \le r'}\beta_{rr'}\,C_rC_{r'}\,B_{rr'}, \qquad \text{coin row } k = \sum_r C_r\,w_{rk}. \tag{14.1}$$
+
+The cross term $B_{rr'} = \sum_g\sigma_g\tau_{rg}\tau_{r'g}\,\mathrm{img}_g$ is non-zero for any two rows that rotate a common live axis, also when they belong to different mechanisms. The diagonal term of one row with coefficient $c$ is $c^2B'$ of 6.6. The coin space is that of the summed $T$, and it can be smaller than the sum of the coin spaces of the faults: when $T_g = 0$ on an axis that each of two faults rotates, neither the offset nor the coins of the pair have a term on $g$. So the law of a hypothesis is not made from the laws of its mechanisms; it is (6.1), (6.2) at the totals. `test_faults_of_different_mechanisms_combine` has pairs of faults that each leave the readout random and that together determine it.
+
+Let $K^0 = \{k \in K : k_D = 0\}$ and let $\pi_D$, $\pi_L$ be the projections onto the detector and observable coordinates.
+
+**Proposition 14.1.** Let $s \in \mathbb{F}_d^D$ be the syndrome, as a shift from the noiseless values.
+
+1. $P(x_D = s \mid C) = d^{-\dim\pi_DK}$ if $s - o_D \in \pi_DK$, and 0 otherwise. In the second case we say that the shot is outside the hypothesis.
+2. Otherwise, given $x_D = s$, $x_L$ is uniform on $\ell + \pi_LK^0$, where $\ell = o_L + k_L$ for any $k \in K$ with $k_D = s - o_D$. $\pi_L$ is injective on $K^0$, so every point has conditional probability $d^{-\rho}$ with $\rho = \dim K^0 = \dim K - \dim\pi_DK$.
+
+*Proof.* $x = o + k$ with $k$ uniform on $K$, and $x_D = s$ exactly when $k_D = s - o_D$. The map $\pi_D : K \to \pi_DK$ is linear and onto, and its fibres are the cosets of its kernel $K^0$, so the image of the uniform law on $K$ is uniform on $\pi_DK$. This is part 1. Given $k_D = s - o_D$, $k$ is uniform on $k^* + K^0$ for any one solution $k^*$, so $x_L = o_L + k^*_L + k'_L$ with $k'$ uniform on $K^0$. A vector of $K^0$ with $k_L = 0$ is zero, since $x$ has no other coordinates, so $\pi_L$ is injective on $K^0$ and $k'_L$ is uniform on $\pi_LK^0$. $\square$
+
+So the readout is **determined** by the hypothesis and the syndrome exactly when $K^0 = 0$, that is when every coin direction of the hypothesis reaches a detector. Otherwise it is **lossy**: observable $j$ is undetermined exactly when some vector of $K^0$ has a non-zero entry $j$, and the undetermined observables can still have determined combinations. Whether a hypothesis is lossy depends on $T$ only, not on $F$, on the syndrome or on the offset. A hypothesis that rotates no live axis has $K = 0$: its law is the plain shift $F$ (6.3), the readout is determined, and the shot is outside unless $F_D = s$. On a circuit without T gates this is the first-order prediction itself (14.4).
+
+#### 14.3 The best prediction
+
+**Proposition 14.2.** Given the hypothesis and a syndrome that is not outside, every point of $\ell + \pi_LK^0$ has the largest conditional probability $d^{-\rho}$, and every other value has probability 0. Among them let $p$ be the point for which $p - p_0$ is lexicographically least, observable 0 first and residues ordered $0 < 1 < \dots < d - 1$, for a reference prediction $p_0$. Let $v_1, \dots, v_\rho$ be the basis of $\pi_LK^0$ in reduced row echelon form, with pivots $j_1 < \dots < j_\rho$, and let $\mathrm{red}(u) = u - \sum_iu_{j_i}v_i$. Then
+
+$$p = p_0 + \mathrm{red}(\ell - p_0),$$
+
+and $p = p_0$ whenever $p_0$ is in the support.
+
+*Proof.* The first claim is Proposition 14.1. The points minus $p_0$ form the coset $u + \pi_LK^0$, $u = \ell - p_0$. $u' = \mathrm{red}(u)$ lies in it and is zero on every pivot, because $v_i$ is 1 on $j_i$ and 0 on the other pivots. Any other point of the coset is $u' + \sum_ia_iv_i$ with $a \ne 0$. Let $i$ be the least index with $a_i \ne 0$. Every $v_{i'}$ with $i' \ge i$ is zero before $j_i$, so the point agrees with $u'$ before $j_i$, and at $j_i$ it is $a_i \ne 0$ while $u'$ is 0. So $u'$ is the least point, and it is unique. If $p_0$ is in the support then $u \in \pi_LK^0$ and $\mathrm{red}(u) = 0$. $\square$
+
+Each point of the support is a best prediction for this hypothesis, so the choice among them is a tie, and any rule is as good on average. The rule is the one of `docs/xdem.md` in [2] for lossy observables, and $p_0$ is the decoder's own prediction when the caller gives it, otherwise the observable part $F_L$ of the hypothesis's totals (xtim's flips of the hypothesis). When the readout is determined, $p = \ell$. When the shot is outside, the law says nothing; `ExactCorrector` returns $p_0$ and flags the shot, where xtim returns 0. A decoder that explains the syndrome by faults whose law cannot produce it has found a wrong hypothesis, and its own prediction is kept.
+
+The computation needs neither $\pi_DK$ nor $K^0$ explicitly. Bring the coin rows of (14.1) to reduced row echelon form on the targets they touch, detectors first, and let $z = (s - o_D, 0)$. Reducing $z$ by the rows whose pivot is a detector gives $z_D = 0$ exactly when the shot is not outside: the rows with a detector pivot are the reduced basis of a complement of $K^0$, and their detector parts are a reduced basis of $\pi_DK$. Then $z_L = -k_L$ for the $k$ that the reduction subtracted, so $\ell = o_L - z_L$. The rows whose pivot is an observable are zero on the detectors and are the reduced basis of $\pi_LK^0$, and $\rho$ is their number. A detector with $s_j \ne o_j$ that no coin row touches puts the shot outside at once.
+
+#### 14.4 Reading a decoder
+
+A decoder compiled on the lines of 6.6 returns, per shot, lines with powers. A line comes from one mechanism and is a vector of its span $S$. The lines do not say which outcome of the mechanism was seen, so they must be read back as coefficients on its rows. Choose a basis of $S$ made of the $A_i$ that are independent, in row order, completed by vectors $B_{ii'}$ and $w_{ik}$. A vector of $S$ has unique coordinates in it, and its **reading** $\alpha$ is its coordinates on the $A_i$. A line $l$ with power $a$ reads as $a\,\alpha(v_l)$, and the hypothesis of a shot is the sum of the readings of its lines. The reading is linear, so any way of writing a vector on the lines reads the same.
+
+**Proposition 14.3.** Let a mechanism satisfy (R1) its $A_i$ are independent and (R2) $\mathrm{span}\{A_i\} \cap \mathrm{span}\{B_{ii'}, w_{ik}\} = 0$. Then every outcome $x$ of its fault $c$ reads as $\alpha(x) = c$.
+
+*Proof.* By (14.1) for one mechanism, $x = \sum_ic_iA_i + y$ with $y \in \mathrm{span}\{B, w\}$. Write $y$ in the basis: $y = \sum_ia_iA_i + \sum_jb_ju_j$ with $u_j$ the chosen $B$ and $w$ vectors. Then $\sum_ia_iA_i = y - \sum_jb_ju_j$ lies in both spans, so it is 0 by (R2) and $a = 0$ by (R1). So the $A$ coordinates of $x$ are $c$. $\square$
+
+So a decoder that names the right outcome of each fired mechanism gives the true hypothesis, and the prediction of 14.3 then has the largest probability given the faults that fired. The lines that the decoder fires along $B$ and $w$ directions are not read: the law fixes those parts from $c$. That is where exact correction can differ from first order. A row whose $A_i$ is 0 or depends on earlier ones gets no coefficient. Without (R1) or (R2) the reading is still linear and well defined but can name the wrong rows, and the shot may then be outside or have a wrong law. Reading $c$ from the $B$ part as well would need a square root of $c^2$, whose sign the lines do not fix, so it is not done.
+
+Without T gates every $\tau$ is zero, $S = \mathrm{span}\{f_i\}$ and every line is in $\mathrm{span}\{A_i\}$, so $F$ is the sum of the fired lines, the decoder's correction. When that explains the syndrome, $p = F_L$, the decoder's prediction; otherwise the shot is outside and keeps $p_0$, the decoder's prediction again. So exact correction is the first-order prediction, shot for shot, on a circuit without T gates, and also on any shot whose read hypothesis rotates no live axis.
+
+A row with $A_i = 0$ has a law that depends on $c^2$ only, and no line reads as it. On the memories of `benchmarks/bench_magic_dem.py`, a T gadget that acts as the identity on every data qudit, every rotating row is of this kind, also with noise between the T gates of the gadget. So every read hypothesis rotates no live axis, and the prediction is the first-order one unless the reading drops a part of a fired line, along $B$ or $w$, that touches an observable; that did not happen on any shot measured. A rotating row with $A_i \ne 0$, as in the magic state protocol of the tests, is read, and there a single fault already leaves the readout lossy.
+
+Where rotating rows are read, a hypothesis that names one rotating fault has, on every circuit of the tests and of `benchmarks/bench_magic_dem.py`, an offset equal to $F$ on the detectors and observables, and its prediction is $F_L$ when determined (measured on every row and coefficient at $d = 3, 5, 7$, not proved in general). The prediction can then differ from first order only through the cross term $B_{rr'}$ or the coins of two or more read faults on a common axis. A decoder that explains each syndrome with as few lines as it can rarely names such a pair: on the syndromes of the pairs of the magic state protocol at $d = 3$ whose exact prediction differs from $F_L$, union-find and matching name no rotating row and keep their first-order prediction, which the exact correction of the true pair would change on about half of them. So exact correction is only as good as the hypothesis; with a minimum-weight decoder it has not changed a prediction on any circuit measured (`benchmarks/README.md`).
+
+#### 14.5 Cost
+
+Per shot, with $h$ entries in the hypothesis:
+
+1. Totals: $O(\sum_{\text{entries}}(\lvert f_r\rvert + \lvert\tau_r\rvert))$, the cost of section 11.
+2. Offset and coin rows of (14.1): $O(\sum_{g\ \mathrm{rotated}}\lvert\mathrm{img}_g\rvert(1 + \lvert\kappa_g\rvert))$ over the live axes that the hypothesis rotates.
+3. Only when a coin row is non-zero, an elimination on the coin rows over the targets they touch. Two coin rows that share a target are joined by a union-find, at $O(\alpha)$ per entry. Once its rows and columns are grouped by component the matrix is block diagonal, and its reduced row echelon form is that of each block, so each component $a$ is eliminated alone: $O(\sum_aR_aC_a\rho_a)$ for $R_a$ rows on $C_a$ targets of rank $\rho_a \le \min(R_a, C_a)$, and the reductions of $z$ and of $\ell - p_0$ by its rows touch its own targets. The number of rows is at most the number of gauge columns of the rotated axes and the number of targets at most $\sum\lvert\mathrm{img}_g\rvert$. Faults far apart in a circuit give separate components, so the cost grows with the number of fired faults as long as the components stay bounded.
+4. The syndrome: $O(\mathrm{nnz}(s))$, after one pass over a dense syndrome to find its non-zero entries, $O(\lvert D\rvert)$ like any reading of a dense array.
+
+A shot whose hypothesis rotates no live axis costs steps 1 and 4 only. Every number is a residue below $d < 2^{31}$, every product of two residues is reduced at once in 64 bits, and an inverse is one extended Euclid of at most $O(\log d)$ steps per pivot, as in `sdim.dem`. There is no table indexed by a residue and no loop over $\mathbb{F}_d$. At $d = 3$ the formulas are the same with $\lambda = 2$; the $\mathbb{Z}_9$ phases do not enter (section 9).
+
+Reading: compiling builds the first-order model once and, per mechanism with a line, eliminates its $r + r(r+1)/2 + rK$ vectors of 6.6 once. Per shot, reading costs the length of the readings of the fired lines and a sort of the entries.
+
+#### 14.6 What is not covered
+
+1. The correction is a prediction of the observables, a Pauli frame. Corrections that apply Cliffords before the readout to undo the rotation of the hypothesis, xtim's `"optimal"` and `"r2b"`, can turn a lossy readout into a determined one. They are not treated.
+2. The hypothesis is the one that the decoder returns. No search over hypotheses near it is made, and the probabilities of the faults do not enter the prediction.
+3. Rows that fail (R1) or (R2) are read as 14.4 says, which can name the wrong rows.
 
 ### References
 

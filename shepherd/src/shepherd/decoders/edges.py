@@ -38,6 +38,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
 
@@ -123,3 +125,50 @@ def edge_model(dem: DetectorErrorModel, resolved: str) -> DetectorErrorModel:
     if resolved == "generators":
         return dem.to_generator_lines(approximate=True)
     raise ValueError(f"edges must resolve to 'lines' or 'generators', got {resolved!r}")
+
+
+def edge_sources(dem: DetectorErrorModel, keys: list[tuple]) -> tuple:
+    """
+    The line of `dem` behind each edge of a decoder, so that a decoder can name the lines of
+    its correction (`decode_shots_with_lines`).
+
+    A decoder's edge is a vector of `dem`'s targets (detectors, then observables at
+    num_detectors + o), scaled so that its first coefficient is 1. Its source is a mechanism of
+    `dem` with one generator and no table whose generator spans the same vector. Of those, the
+    one with the largest probability is taken, the first in `dem` on ties. The decoder keeps the
+    edge of the likeliest line among lines that share its detectors, so the source is that line
+    whenever `dem` is a model of lines, such as a `to_generator_lines` model. The power of the
+    source per unit power of the edge is the inverse of the generator's first coefficient.
+
+    Args:
+        dem: The model the decoder was compiled on.
+        keys: One per edge: ((target, coefficient), ...) by increasing target, coefficients in
+            [1, q), the first equal to 1.
+
+    Returns:
+        tuple: (line, scale), int64 arrays of len(keys). line[k] is the index of edge k's source
+            in `dem.mechanisms`, or -1 when no mechanism of one generator spans it (for example a
+            line of a rank-2 mechanism, which the "generators" form splits off). scale[k] is the
+            power of that line per unit power of the edge, in [1, q), and 0 where line[k] is -1.
+            One pass over the mechanisms and their generators.
+    """
+    q = int(dem.dimension)
+    best: dict[tuple, tuple[float, int, int]] = {}
+    for i, mech in enumerate(dem.mechanisms):
+        if getattr(mech, "table", None) is not None or len(mech.generators) != 1:
+            continue
+        items = sorted((int(t), int(v) % q) for t, v in mech.generators[0].items() if int(v) % q)
+        if not items:
+            continue
+        inv = pow(items[0][1], -1, q)
+        key = tuple((t, v * inv % q) for t, v in items)
+        prev = best.get(key)
+        if prev is None or mech.probability > prev[0]:
+            best[key] = (mech.probability, i, inv)
+    line = np.full(len(keys), -1, dtype=np.int64)
+    scale = np.zeros(len(keys), dtype=np.int64)
+    for k, key in enumerate(keys):
+        found = best.get(tuple(key))
+        if found is not None:
+            line[k], scale[k] = found[1], found[2]
+    return line, scale

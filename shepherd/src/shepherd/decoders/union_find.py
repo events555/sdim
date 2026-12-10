@@ -172,6 +172,7 @@ from sdim._jit import _kernel
 from shepherd import gf_q
 from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.edges import check_edges, edge_model, has_tables
+from shepherd.decoders.edges import edge_sources
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -944,7 +945,7 @@ def _dense_to_sparse(det, q):
 @_kernel
 def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, edge_ptr, edge_det,
                   edge_coef, edge_obs, cap, max_cells, fallback_cells, max_nodes, out, sparse_rows,
-                  info):
+                  info, record=None, record_count=None):
     """
     Union-find decoding of a batch, with the predictions of `decode_correction` (see the module
     docstring, "Two implementations").
@@ -972,6 +973,11 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
             of at most fallback_cells cells, which is freed afterwards.
         info: int64 array of length 3. The first two entries are passed on to
             `_sparse_cluster`, and info[2] counts the eliminations that fell back to dense.
+        record, record_count: Optional. record is a (capacity, 3) int64 array and record_count
+            an int64 array of length 1 holding 0. Every edge of the correction with a non-zero
+            power x is counted in record_count[0], and while there is room it is written as the
+            row (shot, edge, x) of record, in the order the predictions sum them. Without them
+            (the default) nothing is recorded, and numba compiles the kernel without the steps.
 
     Returns:
         -1 when every shot was decoded. Otherwise the shot in which a sparse elimination
@@ -1198,6 +1204,13 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
                     e = col_edge[j]
                     for o in range(no):
                         out[shot, o] = (out[shot, o] + xj * edge_obs[e, o]) % q
+                    if record is not None:
+                        k = record_count[0]
+                        if k < record.shape[0]:
+                            record[k, 0] = shot
+                            record[k, 1] = e
+                            record[k, 2] = xj
+                        record_count[0] = k + 1
     return -1
 
 
@@ -1212,6 +1225,12 @@ class CompiledUnionFind(CompiledDecoder):
 
     # A decoder pickled before the attribute existed was built from a model without tables.
     approximate_tables = False
+
+    # The line of the compiled model behind each edge, and its power per unit power of the edge
+    # (see `edges.edge_sources`), set by `compile_decoder_for_dem`. None on a decoder built
+    # directly or pickled before they existed: `decode_shots_with_lines` then refuses.
+    edge_line = None
+    edge_line_scale = None
 
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_dets: list[tuple[int, ...]], edge_coefs: list[tuple[int, ...]],
@@ -1360,8 +1379,61 @@ class CompiledUnionFind(CompiledDecoder):
                 raise ValueError("the detectors of each shot must be strictly increasing")
         return self._decode_sparse(ptr, idx, val)
 
+    def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
+        """
+        The predictions of `decode_shots`, with the lines of the compiled model behind them.
+
+        The correction of a shot is a power x_e of a few edges, and its prediction is the sum
+        of x_e * edge_obs[e]. Each edge is a line of the model the decoder was compiled on
+        (`edges.edge_sources`), and this method names it with its power on that line's
+        generator. Over the entries of a shot, the sum of power * generator is the correction:
+        its observable part is the prediction, and on every cluster the decoder solved its
+        detector part is the syndrome. `sdim.magic.ExactCorrector.read_lines` reads such
+        lines, of the model `ExactCorrector.lines`, as a hypothesis.
+
+        The kernel is the one of `decode_shots`, with a step that writes each edge of the
+        correction out, so the predictions are equal. The written entries take O(1) each. When
+        they do not fit the first guess of their number, the batch is decoded once more with
+        room for all of them.
+
+        Args:
+            detections: As for `decode_shots`.
+
+        Returns:
+            tuple: (predictions, shot_ptr, line, power). predictions is what `decode_shots`
+                returns. Shot r has the entries shot_ptr[r]:shot_ptr[r + 1] of line and power
+                (int64), in the order the kernel sums them, one per edge with a non-zero power.
+                line is an index into the compiled model's `mechanisms`, and power is in
+                [1, dimension). An edge without a source line (a line of a mechanism of rank 2
+                or more in the compiled model) has line -1 and power 0.
+
+        Raises:
+            ValueError: As for `decode_shots`, and when the decoder was not compiled by
+                `compile_decoder_for_dem`, so it does not know its lines.
+        """
+        if self.edge_line is None:
+            raise ValueError("this decoder does not know the lines behind its edges: compile it with "
+                             "compile_decoder_for_dem")
+        det = self._as_detections(detections)
+        shot_ptr, defect_det, defect_val = _dense_to_sparse(det, self.dimension)
+        capacity = 2 * defect_det.size + 16
+        while True:
+            record = np.zeros((capacity, 3), dtype=np.int64)
+            count = np.zeros(1, dtype=np.int64)
+            out = self._decode_sparse(shot_ptr, defect_det, defect_val, (record, count))
+            if count[0] <= capacity:
+                break
+            capacity = int(count[0])
+        record = record[:count[0]]
+        ptr = np.zeros(det.shape[0] + 1, dtype=np.int64)
+        np.cumsum(np.bincount(record[:, 0], minlength=det.shape[0]), out=ptr[1:])
+        edge = record[:, 1]
+        line = np.asarray(self.edge_line, dtype=np.int64)[edge]
+        power = record[:, 2] % self.dimension * np.asarray(self.edge_line_scale, dtype=np.int64)[edge]
+        return out, ptr, line, power % self.dimension
+
     def _decode_sparse(self, shot_ptr: np.ndarray, defect_det: np.ndarray,
-                       defect_val: np.ndarray) -> np.ndarray:
+                       defect_val: np.ndarray, record: tuple = ()) -> np.ndarray:
         shots = shot_ptr.size - 1
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         sparse_rows = np.zeros(shots, dtype=np.bool_)
@@ -1370,7 +1442,7 @@ class CompiledUnionFind(CompiledDecoder):
             shot_ptr, defect_det, defect_val, self.num_detectors, self.dimension, self._det_ptr,
             self._det_edge, self._edge_ptr, self._edge_det, self._edge_coef, self._edge_obs,
             ENUM_CAP, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, MAX_SPARSE_NODES, out,
-            sparse_rows, info)
+            sparse_rows, info, *record)
         self.last_sparse_rows = sparse_rows
         self.last_sparse_fill = (int(info[0]), int(info[1]))
         self.last_dense_fallbacks = int(info[2])
@@ -1614,6 +1686,9 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     # different budgets belong to the same decoder.
     settings_without_effect_on_predictions = ("max_cluster_cells",)
 
+    # Compiled decoders have decode_shots_with_lines, for correction="exact".
+    names_lines = True
+
     def __init__(self, max_cluster_cells: int = DEFAULT_MAX_CLUSTER_CELLS, edges: str = "auto"):
         """
         Raises:
@@ -1675,4 +1750,6 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             max_cluster_cells=self.params["max_cluster_cells"])
         compiled.edges = resolved              # "lines" or "generators": what the edges came from
         compiled.approximate_tables = has_tables(dem)
+        compiled.edge_line, compiled.edge_line_scale = edge_sources(
+            dem, [key + tuple((nd + o, int(v)) for o, v in enumerate(obs) if v) for _, key, obs in items])
         return compiled
