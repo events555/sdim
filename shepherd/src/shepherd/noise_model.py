@@ -21,7 +21,7 @@ JSON format (schema_version 1)
     "M":    {"channel": "flip", "when": "before", "p": 0.002},
     "RESET": {"channel": "flip", "when": "after", "p": 0.001},
     "I":    {"channel": "pauli", "when": "after",
-             "pauli_probs": {"Z*": 0.001, "X*": 1e-05, "X*Z*": 2e-05}},
+             "pauli_probs": {"Z*": 0.001, "X*": 3e-05, "X*Z*": 2e-05}},
     "CNOT_INV": {"channel": "pauli", "when": "after", "two_qudit_channel": true,
                  "pauli_probs": {"I,Z": 0.0001, "Z,Z": 0.002, "X2Z,I": 0.0001}}
   },
