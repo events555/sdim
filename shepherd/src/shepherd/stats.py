@@ -10,6 +10,13 @@ A row also has "decoder_settings" when the decoder has settings: the settings as
 for the task's model (for "union_find" and "pymatching", `edges` is there as "lines" or
 "generators", never "auto"). Rows written before that key existed read back without it. Rows
 of one strong_id whose settings differ are refused with a ValueError when they are summed.
+A setting that changes no prediction does not count as a difference: a decoder names those in
+`Decoder.settings_without_effect_on_predictions` (for "union_find", `max_cluster_cells`). Such
+a setting is still written into every row, and the sum keeps the value of its first row.
+
+A row has "sparse_path_shots" when it is not zero: the number of sampled shots of the batch
+that the decoder solved on its sparse path (for "union_find", shots with a cluster above
+`max_cluster_cells`). Rows without the key read back as zero.
 
 Rows with the same strong_id are summed to get a task's totals, so a file can be appended to by
 any number of runs, and resuming a run is just reading the file back.
@@ -24,13 +31,49 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-def same_settings(a: Any, b: Any) -> bool:
+def same_settings(a: Any, b: Any, ignore: Iterable[str] = ()) -> bool:
     """
     Whether two decoder settings are equal once both have been through JSON. Settings read
     back from a results file have lists for tuples and strings for integer keys, so they are
     compared in that form with the settings a decoder reports in Python.
+
+    Args:
+        a, b: The settings, normally dicts.
+        ignore: Names of settings that are left out of both sides before comparing, when
+            both are dicts: the settings that change no prediction.
     """
-    return json.loads(json.dumps(a, sort_keys=True)) == json.loads(json.dumps(b, sort_keys=True))
+    a = json.loads(json.dumps(a, sort_keys=True))
+    b = json.loads(json.dumps(b, sort_keys=True))
+    ignore = set(ignore)
+    if ignore and isinstance(a, dict) and isinstance(b, dict):
+        a = {k: v for k, v in a.items() if k not in ignore}
+        b = {k: v for k, v in b.items() if k not in ignore}
+    return a == b
+
+
+# Decoder name -> settings that change no prediction, for names that are not in the registry
+# (`collect` records its custom decoders here before it reads a results file).
+_settings_without_effect: dict[str, tuple[str, ...]] = {}
+
+
+def note_settings_without_effect(decoder_name: str, names: Iterable[str]) -> None:
+    """Records the settings of a decoder given by name that change no prediction."""
+    _settings_without_effect[decoder_name] = tuple(names)
+
+
+def settings_without_effect(decoder_name: str) -> tuple[str, ...]:
+    """
+    The settings of the named decoder that change no prediction: what was recorded with
+    `note_settings_without_effect`, else `settings_without_effect_on_predictions` of the
+    registered decoder class, else none (for a name that is neither).
+    """
+    if decoder_name in _settings_without_effect:
+        return _settings_without_effect[decoder_name]
+    from shepherd.decoder import Decoder
+    try:
+        return tuple(Decoder.lookup(decoder_name).settings_without_effect_on_predictions)
+    except (KeyError, ImportError, RuntimeError):
+        return ()
 
 
 @dataclass
@@ -41,10 +84,12 @@ class AnonTaskStats:
     errors: int = 0      # kept shots where the decoder got an observable wrong
     discards: int = 0    # shots rejected by postselection
     seconds: float = 0.0
+    sparse_path_shots: int = 0   # kept shots the decoder solved on its sparse path
 
     def __add__(self, other: AnonTaskStats) -> AnonTaskStats:
         return AnonTaskStats(self.shots + other.shots, self.errors + other.errors,
-                             self.discards + other.discards, self.seconds + other.seconds)
+                             self.discards + other.discards, self.seconds + other.seconds,
+                             self.sparse_path_shots + other.sparse_path_shots)
 
 
 @dataclass
@@ -60,20 +105,24 @@ class TaskStats:
     seconds: float = 0.0
     # The decoder's settings as resolved for this task's model, or None when it has none.
     decoder_settings: dict | None = None
+    # Kept shots the decoder solved on its sparse path (see the module docstring).
+    sparse_path_shots: int = 0
 
     def __add__(self, other: TaskStats | AnonTaskStats) -> TaskStats:
         if isinstance(other, TaskStats) and other.strong_id != self.strong_id:
             raise ValueError(f"cannot add stats of different tasks ({self.strong_id[:12]}... and "
                              f"{other.strong_id[:12]}...)")
         theirs = getattr(other, "decoder_settings", None)
-        if self.decoder_settings and theirs and not same_settings(self.decoder_settings, theirs):
+        if self.decoder_settings and theirs and not same_settings(
+                self.decoder_settings, theirs, settings_without_effect(self.decoder)):
             raise ValueError(f"cannot add stats of task {self.strong_id[:12]}... decoded with different "
                              f"decoder settings ({self.decoder_settings} and {theirs}): they are "
                              f"different decoders")
         return TaskStats(self.strong_id, self.decoder, self.json_metadata,
                          self.shots + other.shots, self.errors + other.errors,
                          self.discards + other.discards, self.seconds + other.seconds,
-                         self.decoder_settings or theirs)
+                         self.decoder_settings or theirs,
+                         self.sparse_path_shots + getattr(other, "sparse_path_shots", 0))
 
     @property
     def kept(self) -> int:
@@ -97,6 +146,8 @@ class TaskStats:
         row = asdict(self)
         if not row["decoder_settings"]:
             del row["decoder_settings"]       # rows of decoders without settings stay as they were
+        if not row["sparse_path_shots"]:
+            del row["sparse_path_shots"]
         return row
 
     @classmethod
@@ -105,7 +156,8 @@ class TaskStats:
                    json_metadata=row.get("json_metadata"), shots=int(row["shots"]),
                    errors=int(row["errors"]), discards=int(row.get("discards", 0)),
                    seconds=float(row.get("seconds", 0.0)),
-                   decoder_settings=row.get("decoder_settings") or None)
+                   decoder_settings=row.get("decoder_settings") or None,
+                   sparse_path_shots=int(row.get("sparse_path_shots", 0)))
 
 
 def wilson_interval(errors: int, trials: int, z: float = 1.96) -> tuple[float, float]:
