@@ -268,7 +268,8 @@ def collect(
             by later runs. With num_workers > 0, missing entries are compiled before sampling
             starts, each by one worker. None compiles every decoder in every worker.
         start_batch_shots: Size of a task's first batches, before its speed is known.
-        max_batch_shots: Upper limit on any batch.
+        max_batch_shots: Upper limit on any batch, except the first fault-count batch of a task
+            (see `sampling`).
         target_batch_seconds: Batches are sized to take about this long once a task's speed is
             known: long enough that scheduling overhead is small, short enough that the shot and
             error limits are not overshot by much.
@@ -278,8 +279,10 @@ def collect(
             the rate as sum_k P(K = k) f_k (see the module docstring). Then `max_shots` and
             `max_errors` count the shots and errors of all strata of a task, each batch is
             spread over the strata as `FaultCountSampling.split` says, and its rows and totals
-            carry the per-k counts (`TaskStats.fault_count`). A first batch covers at least
-            `start_batch_shots` shots per stratum.
+            carry the per-k counts (`TaskStats.fault_count`). The first batch of a task in a
+            run covers at least `start_batch_shots` shots per stratum, above
+            `max_batch_shots` if need be; later batches obey `max_batch_shots` and
+            `target_batch_seconds` as in the direct mode.
 
     Returns:
         Totals for each distinct task, in the order the tasks were given, including results
@@ -358,8 +361,12 @@ def collect(
             if expected_left <= 0:
                 return 0                  # enough errors are probably already on their way
             n = min(n, int(expected_left * shots_per_error))
-        smallest = start_batch_shots * (max(1, sampling.num_strata(plans[i])) if by_fault_count else 1)
-        return max(1, min(max(n, smallest), max(max_batch_shots, smallest), left))
+        if by_fault_count and run_shots[i] == 0 and in_flight[i] == 0:
+            # A task's first fault-count batch of this run covers every stratum with
+            # start_batch_shots shots, whatever the caps; later batches obey them.
+            smallest = start_batch_shots * max(1, sampling.num_strata(plans[i]))
+            return max(1, min(max(n, smallest), left))
+        return max(1, min(max(n, start_batch_shots), max_batch_shots, left))
 
     def fault_count_counts(i: str) -> FaultCountStats:
         """Task i's counts so far on its plan's window, with the shots in flight."""
