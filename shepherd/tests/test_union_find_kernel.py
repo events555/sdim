@@ -15,6 +15,13 @@ The test counts, on the reference, the syndromes with a cluster that is still in
 growth step, the syndromes that end incomplete, and the clusters solved by each branch of
 `min_weight_solution`, and requires all four counts to be positive.
 
+Every comparison runs the kernel three times: with the default `max_cluster_cells`, with a
+budget that sends every cluster to the dense elimination, and with a budget of 1 cell, which
+sends every cluster with a grown edge to the sparse elimination. All three must equal the
+reference. Further down, the sparse elimination is held to `gf_q` on random sparse systems
+(the chosen solution itself, not only its observables), and a distance 21 surface code is
+decoded above threshold.
+
 The reference is slow, so it runs once per distinct syndrome. The number of syndromes per
 (code, q) is 3,000 by default. Set SHEPHERD_UF_EQUIVALENCE_SHOTS=100000 for the full run:
 
@@ -50,6 +57,7 @@ CASES = {
 SAMPLE_PS = (0.02, 0.08, 0.2)
 FAULT_WEIGHTS = (1, 2, 3, 4, 6, 9)
 DENSITIES = (0.05, 0.15, 0.4, 1.0)
+ALL_DENSE = 1 << 28     # a max_cluster_cells that no cluster of these tests reaches
 
 
 def _compile(code, rounds, p=0.05):
@@ -171,6 +179,25 @@ def _compare(compiled: CompiledUnionFind, det: np.ndarray, monkeypatch) -> dict[
                              f"{det[wrong[0]].tolist()}: kernel {predicted[wrong[0]].tolist()}, "
                              f"reference {reference[wrong[0]].tolist()}")
     assert predicted.min(initial=0) >= 0 and predicted.max(initial=0) < q
+
+    # The same predictions from the dense elimination alone and from the sparse one alone.
+    budget = compiled.max_cluster_cells
+    try:
+        compiled.max_cluster_cells = ALL_DENSE
+        assert np.array_equal(compiled.decode_shots(det), reference)
+        assert not compiled.last_sparse_rows.any()
+        compiled.max_cluster_cells = 1
+        by_sparse = compiled.decode_shots(det)
+        wrong = np.nonzero((by_sparse != reference).any(axis=1))[0]
+        assert wrong.size == 0, (f"sparse path: {wrong.size} of {len(det)} predictions differ, "
+                                 f"first at syndrome {det[wrong[0]].tolist()}")
+        # A cluster with a grown edge has at least 2 cells. Only a syndrome whose defects all
+        # sit on detectors without edges grows none.
+        nonzero = (det % q != 0).any(axis=1)
+        assert not compiled.last_sparse_rows[~nonzero].any()
+        assert compiled.last_sparse_rows.sum() > 0.9 * nonzero.sum()
+    finally:
+        compiled.max_cluster_cells = budget
     return seen
 
 
@@ -363,6 +390,41 @@ def _kernel_solution(a, b, q, cap):
     return x[:n]
 
 
+def _sparse_solution(a, b, q, cap):
+    """
+    What `_sparse_cluster` computes for H = a, s = b: the chosen solution, or None. The cluster
+    is every row of a in order, and its grown edges are the columns of a in order.
+    """
+    m, n = a.shape
+    if n == 0:
+        return None if (b % q).any() else np.zeros(0, dtype=np.int64)
+    a = a % q
+    mnext = np.append(np.arange(1, m), -1).astype(np.int64)
+    gnext = np.append(np.arange(1, n), -1).astype(np.int64)
+    ghead = np.zeros(m, dtype=np.int64)
+    columns = [np.nonzero(a[:, j])[0] for j in range(n)]
+    edge_ptr = np.zeros(n + 1, dtype=np.int64)
+    edge_ptr[1:] = np.cumsum([len(c) for c in columns])
+    edge_det = np.concatenate(columns).astype(np.int64)
+    edge_coef = np.concatenate([a[c, j] for j, c in enumerate(columns)]).astype(np.int64)
+    sval = (b % q).astype(np.int64)
+    row_of, col_edge = np.empty(m, dtype=np.int64), np.empty(n, dtype=np.int64)
+    x, info = np.full(n, -1, dtype=np.int64), np.zeros(2, dtype=np.int64)
+    args = (mnext, sval, row_of, ghead, gnext, edge_ptr, edge_det, edge_coef, col_edge, x, info)
+    solvable = uf._sparse_cluster(0, m, n, q, cap, False, *args)
+    assert (x == -1).all()                                  # a validity test writes no solution
+    assert uf._sparse_cluster(0, m, n, q, cap, True, *args) == solvable
+    if not solvable:
+        return None
+    assert np.array_equal(col_edge, np.arange(n)) and info[0] >= m
+    return x
+
+
+def _residual(a, x, b, q):
+    """(a @ x - b) mod q in Python integers: at q near 2**31 the sum overflows int64."""
+    return (a.astype(object) @ x.astype(object) - b.astype(object)) % q
+
+
 @pytest.mark.parametrize("q", (2, 3, 5, 7))
 @pytest.mark.parametrize("cap", (uf.ENUM_CAP, 30, 1))
 def test_elimination_and_min_weight_match_reference(q, cap):
@@ -382,10 +444,49 @@ def test_elimination_and_min_weight_match_reference(q, cap):
         if expected is None:
             unsolvable += 1
             assert got is None
+            assert _sparse_solution(a, b, q, cap) is None
         else:
             solvable += 1
             assert np.array_equal(got, uf.min_weight_solution(*expected, q, cap)), (a, b)
+            assert np.array_equal(_sparse_solution(a, b, q, cap), got), (a, b)
     assert solvable > 100 and unsolvable > 20
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 7, 65537, 1000003, 2147483629))
+@pytest.mark.parametrize("cap", (uf.ENUM_CAP, 1))
+def test_sparse_elimination_matches_gf_q_on_sparse_systems(q, cap):
+    # Larger systems than above, with columns on 1 to 4 rows as the edges of a decoder have.
+    # The sparse elimination must return a correction that reproduces the right-hand side, and
+    # the very solution `min_weight_solution` picks from what `gf_q` returns, whether the
+    # kernel is trivial or not. An unsolvable system must be reported as such.
+    rng = np.random.default_rng([q, cap, 5])
+    solvable = unsolvable = trivial_kernel = large_kernel = 0
+    for _ in range(150):
+        m = int(rng.integers(2, 40))
+        # A third of the systems have fewer columns than rows, so some have no solution.
+        n = int(rng.integers(1, m)) if rng.random() < 0.33 else int(rng.integers(1, 80))
+        a = np.zeros((m, n), dtype=np.int64)
+        for j in range(n):
+            rows = rng.choice(m, size=min(m, int(rng.integers(1, 5))), replace=False)
+            a[rows, j] = rng.integers(1, q, size=len(rows))
+        if rng.random() < 0.75:
+            b = _residual(a, rng.integers(0, q, size=n) * (rng.random(n) < 0.3),
+                          np.zeros(m, dtype=np.int64), q).astype(np.int64)
+        else:
+            b = rng.integers(0, q, size=m)
+        expected = gf_q.solve_with_kernel(a, b, q)
+        got = _sparse_solution(a, b, q, cap)
+        if expected is None:
+            unsolvable += 1
+            assert got is None
+            continue
+        solvable += 1
+        trivial_kernel += expected[1].shape[0] == 0
+        large_kernel += expected[1].shape[0] > 12
+        assert got.min() >= 0 and got.max() < q
+        assert not _residual(a, got, b, q).any()            # the correction reproduces s
+        assert np.array_equal(got, uf.min_weight_solution(*expected, q, cap)), (a, b)
+    assert solvable > 60 and unsolvable > 5 and trivial_kernel > 5 and large_kernel > 20
 
 
 # -- the greedy descent of the reference against the loop over every a it replaced ----------------
@@ -507,7 +608,7 @@ def test_shapes_and_empty_models():
 
 def test_max_cluster_cells_setting_is_checked():
     assert QuditUnionFindDecoder().params == {"max_cluster_cells": uf.DEFAULT_MAX_CLUSTER_CELLS, "edges": "auto"}
-    assert uf.DEFAULT_MAX_CLUSTER_CELLS * 4 == 1 << 30          # int32 cells: 1 GiB
+    assert uf.DEFAULT_MAX_CLUSTER_CELLS * 4 == 1 << 16          # int32 cells: 64 KiB
     assert QuditUnionFindDecoder(max_cluster_cells=7).params == {"max_cluster_cells": 7, "edges": "auto"}
     dem, _ = _compile(repetition_code(3, 3), 0)
     compiled = QuditUnionFindDecoder(max_cluster_cells=7).compile_decoder_for_dem(dem)
@@ -528,9 +629,9 @@ def _hand_built_with_budget(budget, q=3, seed=3):
         edge_prob=base.edge_prob, max_cluster_cells=budget)
 
 
-@pytest.mark.parametrize("q", (3, 2147483629))
-def test_cluster_above_the_budget_is_refused(q):
-    default = _hand_built_with_budget(uf.DEFAULT_MAX_CLUSTER_CELLS, q)
+@pytest.mark.parametrize("q", (3, 65537, 1000003, 2147483629))
+def test_cluster_above_the_budget_takes_the_sparse_path(q):
+    default = _hand_built_with_budget(ALL_DENSE, q)
     nd, ne = default.num_detectors, default.num_edges
     rng = np.random.default_rng(q)
     spanning = rng.integers(1, q, size=(1, nd))                 # every detector fires
@@ -540,6 +641,7 @@ def test_cluster_above_the_budget_is_refused(q):
     det = np.vstack([sparse[:40], spanning, sparse[40:]])
     expected = default.decode_shots_reference(det)
     assert np.array_equal(default.decode_shots(det), expected)
+    assert not default.last_sparse_rows.any() and default.last_sparse_fill == (0, 0)
 
     # The largest matrix the reference builds for the spanning syndrome, in cells.
     sizes = []
@@ -550,24 +652,85 @@ def test_cluster_above_the_budget_is_refused(q):
     del default._cluster_matrix
     cells = max(sizes)
     assert cells > nd * ne // 2
-    exact = _hand_built_with_budget(cells, q)
-    assert np.array_equal(exact.decode_shots(det), expected)   # the budget itself is allowed
+    only_row_40 = np.arange(len(det)) == 40
 
-    tiny = _hand_built_with_budget(200, q)
-    with pytest.raises(ValueError) as error:
-        tiny.decode_shots(det)
-    message = str(error.value)
-    assert "max_cluster_cells = 200" in message and "shot 40:" in message and "task 3.5" in message
-    m, n, need = (int(v) for v in __import__("re").search(
-        r"cluster of (\d+) detectors and (\d+) grown edges needs (\d+) cells", message).groups())
-    assert need == m * (n + 1) > 200 and m <= nd and n <= ne
-    with pytest.raises(ValueError, match="shot 0: .*max_cluster_cells = 200"):
-        tiny.decode_shots_sparse([0, nd], np.arange(nd), spanning[0])
-    # Shots whose clusters fit decode as before, and one cell below the need of the spanning
-    # cluster is refused.
-    assert np.array_equal(tiny.decode_shots(sparse), default.decode_shots(sparse))
-    with pytest.raises(ValueError, match="shot 40: .*max_cluster_cells"):
-        _hand_built_with_budget(cells - 1, q).decode_shots(det)
+    exact = _hand_built_with_budget(cells, q)
+    assert np.array_equal(exact.decode_shots(det), expected)   # the budget itself is dense
+    assert not exact.last_sparse_rows.any()
+
+    # One cell below the need of the spanning cluster, and far below it: only that shot takes
+    # the sparse path, nothing is refused and no prediction changes.
+    for budget in (cells - 1, 200):
+        tight = _hand_built_with_budget(budget, q)
+        assert np.array_equal(tight.decode_shots(det), expected)
+        assert np.array_equal(tight.last_sparse_rows, only_row_40)
+        nodes, entries = tight.last_sparse_fill
+        assert nd <= nodes <= nd * nd and 0 < entries <= nd * ne
+        assert np.array_equal(tight.decode_shots_sparse(*_to_sparse(det, q)), expected)
+        assert np.array_equal(tight.last_sparse_rows, only_row_40)
+        assert np.array_equal(tight.decode_shots(sparse), default.decode_shots(sparse))
+        assert not tight.last_sparse_rows.any()
+    # Neither attribute is pickled.
+    assert pickle.loads(pickle.dumps(tight)).last_sparse_rows is None
+
+
+def test_sparse_path_shots_reach_the_results():
+    from shepherd import worker
+    from shepherd.stats import AnonTaskStats, TaskStats
+
+    compiled = _hand_built_with_budget(200)
+    nd, q = compiled.num_detectors, compiled.dimension
+    rng = np.random.default_rng(11)
+    spanning = rng.integers(1, q, size=nd)
+    single = np.asarray(_edge_vectors(compiled)[3])
+    det = np.array([single, spanning, single, spanning, spanning, 0 * single])
+    assert compiled.deduplicate_syndromes
+    # The worker decodes the 3 distinct rows, and the count is over the 6 shots.
+    predictions, count = worker._decode_batch_counted(compiled, det, compiled.num_observables)
+    assert np.array_equal(predictions, compiled.decode_shots(det)) and count == 3
+    assert np.array_equal(worker.decode_batch(compiled, det, compiled.num_observables), predictions)
+
+    class Plain:                                            # a decoder without the attribute
+        deduplicate_syndromes = False
+
+        def decode_shots(self, detections):
+            return np.zeros((len(detections), 2), dtype=np.int64)
+
+    assert worker._decode_batch_counted(Plain(), det, 2)[1] == 0
+
+    batch = AnonTaskStats(shots=6, errors=1, seconds=0.5, sparse_path_shots=3)
+    assert (batch + batch).sparse_path_shots == 6
+    total = TaskStats("id", "union_find", shots=6, errors=1, sparse_path_shots=3) + batch
+    assert total.sparse_path_shots == 6 and total.to_row()["sparse_path_shots"] == 6
+    assert TaskStats.from_row(total.to_row()) == total
+    old_row = TaskStats("id", "union_find", shots=6, errors=1).to_row()
+    assert "sparse_path_shots" not in old_row               # rows without sparse shots are unchanged
+    assert TaskStats.from_row(old_row).sparse_path_shots == 0
+
+
+def test_distance_21_decodes_above_threshold():
+    # A distance 21 surface code memory experiment with circuit-level noise far above threshold.
+    # Almost every detector fires and one cluster spans the model: its dense matrix would have
+    # more than 10**8 cells. The sparse elimination holds a few megabytes.
+    from shepherd.benchmarking.ler import LogicalErrorRate
+    from shepherd.noise_model import NoiseModel
+
+    q, L = 3, 21
+    code = LogicalErrorRate(q, rounds="d").build(surface_code(L, q))
+    for p in (0.02, 0.05):
+        dem = DetectorErrorModel.from_circuit(NoiseModel.circuit_level(q, p, two_qudit="N2").apply(code))
+        compiled = QuditUnionFindDecoder().compile_decoder_for_dem(dem)
+        assert compiled.max_cluster_cells == uf.DEFAULT_MAX_CLUSTER_CELLS
+        det = np.asarray(dem.sample(3, seed=5)[0], dtype=np.int64)
+        predictions = compiled.decode_shots(det)
+        assert predictions.shape == (3, dem.num_observables)
+        assert compiled.last_sparse_rows.all()
+        nodes, entries = compiled.last_sparse_fill
+        assert nodes > dem.num_detectors                    # a cluster of the size of the model
+        assert 28 * nodes + 8 * entries < 64 * 2 ** 20      # bytes held by one elimination
+        # The same shots with every cluster on the sparse path.
+        compiled.max_cluster_cells = 1
+        assert np.array_equal(compiled.decode_shots(det), predictions)
 
 
 def test_version_is_3():
