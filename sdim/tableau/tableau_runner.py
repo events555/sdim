@@ -27,9 +27,9 @@ and the exponentiation terms carry an X power as a factor.  When every stabilize
 has `xcount == 0` the phase is that sum, in O(n) time instead of O(n * k) strided reads.  Otherwise
 the runner calls the same kernel as `ExtendedTableau.measure`.
 
-Without noise gates to apply (the reference shot of the frame sampler), the loop works on a copy
-of the tableau in the narrowest of int8, int16 and int32 that holds every residue mod the phase
-order, and writes it back at the end.  All arithmetic is still exact in int64; only the storage is
+Without noise gates to apply (the reference shot of the frame sampler), a shot of at least 2 n
+operations works on a copy of the tableau in the narrowest of int8, int16 and int32 that holds
+every residue mod the phase order, and writes it back at the end.  All arithmetic is still exact in int64; only the storage is
 narrower, so a gate moves 2 to 8 times fewer bytes.  Noise gates go through `Program.apply_gate`,
 which needs the tableau's own int64 arrays, so with noise on the loop works on those.
 
@@ -363,6 +363,11 @@ class TableauRunner:
 
     Build one with `TableauRunner.compile`, which returns None when the compiled loop does not
     apply, and run a shot with `run`.
+
+    A shot costs O(G n) time for G operations on n qudits, because a gate on the dense tableau
+    touches the n entries of each row it changes, plus O(n**2) to set up the shot.  The time does
+    not depend on d.  The reference shot of the Pauli frame sampler is one such shot, run once per
+    call to `Program.simulate`, whatever the number of shots.
 
     Attributes:
         dimension (int): The prime qudit dimension d.
