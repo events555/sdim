@@ -165,8 +165,16 @@ when it is empty. `read_from_file` reads a blank generator, such as the
 second one of `ERROR[T0] D4=1 |`, as empty too. With the probability of a row the mechanism adds
 `c_1*g_1 + ... + c_n*g_n`, and with 1 minus the total of the table it adds
 nothing. Gates whose tables have the same rows share one `PauliTable`, and a
-table costs its listed rows whatever d is. `sample` and `to_lines` refuse a
-model with a table mechanism.
+table costs its listed rows whatever d is.
+
+`sample` and `compile_sampler` draw a table mechanism from its exact law.
+The mechanism fires with the total of its table, in the same probability
+bins as every other mechanism. When it fires, the sampler draws one row
+from the alias table of its `PauliTable` (`PauliTable.alias_table`, built
+once per table in time linear in its rows) and adds that row's combination
+of the generators. A firing costs two random draws and the entries of the
+generators, whatever the number of rows and whatever d. `to_lines` and
+`to_generator_lines` refuse a model with a table mechanism.
 
 ## Limitations
 
@@ -179,8 +187,8 @@ model with a table mechanism.
   one of at most 10**7 entries (d up to 56) and keeps its non-zero entries
   as a table. Use `pauli_probs`, which lists only the Paulis that can occur,
   at larger d.
-- `sample`, `compile_sampler` and `to_lines` raise a ValueError for a model
-  with a table mechanism.
+- `to_lines` and `to_generator_lines` raise a ValueError for a model with a
+  table mechanism.
 - Detector and observable expressions must be linear in their measurement
   records, with no constant term. `from_circuit` checks this exactly for
   plain arithmetic at prime d (and at any d when it has degree at most 1)
@@ -868,10 +876,11 @@ class DetectorErrorModel:
     A detector error model made of independent `ErrorMechanism`s.
 
     A mechanism is a subgroup mechanism or, for a general Pauli channel, a
-    table mechanism (see `ErrorMechanism`). `sample`, `compile_sampler` and
-    `to_lines` read subgroup mechanisms only and raise a ValueError for a
-    model with a table mechanism. `merge_lines` leaves table mechanisms as
-    they are.
+    table mechanism (see `ErrorMechanism`). `sample` and `compile_sampler`
+    draw both kinds from their exact laws. `to_lines` and
+    `to_generator_lines` read subgroup mechanisms only and raise a
+    ValueError for a model with a table mechanism. `merge_lines` leaves
+    table mechanisms as they are.
 
     Build one from a circuit with `from_circuit`, or load one with
     `read_from_file`. The constructor turns NumPy integers in the dimension,
@@ -1418,6 +1427,16 @@ class DetectorErrorModel:
         Targets and coefficients must be integers (Python or NumPy). Every
         target must be a detector or observable of the model, and
         coefficients are reduced mod d, whatever their size.
+
+        A table mechanism fires with the total of its table, in the same
+        bins. When it fires, one row of the table is drawn from the table's
+        alias table (`PauliTable.alias_table`) and the mechanism adds that
+        row's combination of its generators. This is the exact law of the
+        channel. The alias table is built once per `PauliTable`, in time
+        linear in its rows, and a firing costs two draws and the entries of
+        the generators, whatever the number of rows. A model without a
+        table mechanism draws the same samples for a seed as it did before
+        tables existed.
 
         Every call checks and packs the whole model before it draws. To
         draw many small batches, use `compile_sampler`, which does that once.
@@ -4736,7 +4755,7 @@ def _sample_chunks(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_l
                 coef = -1     # the next coefficient of the row of a table mechanism, -1 for a subgroup mechanism
                 if n_gen < 0:
                     tb = -n_gen - 1
-                    row = np.int64(0)
+                    alt = np.int64(0)
                     n_rows = tab_info[tb, 1]
                     if n_rows > 1:
                         while True:
@@ -4744,12 +4763,12 @@ def _sample_chunks(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_l
                             prod = (r >> np.uint64(32)) * np.uint64(n_rows)
                             if (prod & low32) >= np.uint64(tab_info[tb, 4]):
                                 break
-                        row = np.int64(prod >> np.uint64(32))
+                        alt = np.int64(prod >> np.uint64(32))
                         r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                        if r >= tab_keep[tab_info[tb, 0] + row]:
-                            row = tab_alias[tab_info[tb, 0] + row]
+                        if r >= tab_keep[tab_info[tb, 0] + alt]:
+                            alt = tab_alias[tab_info[tb, 0] + alt]
                     n_gen = tab_info[tb, 3]
-                    coef = tab_info[tb, 2] + row * n_gen
+                    coef = tab_info[tb, 2] + alt * n_gen
                 for _ in range(n_gen):
                     n_ent = np.int64(pack[kk])
                     kk += 1
