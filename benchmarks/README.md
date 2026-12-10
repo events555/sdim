@@ -9,8 +9,8 @@ memory circuits. It runs two sweeps and fits the exponent of each row against th
 | distance | q = 3, L = 5, 7, 11, 15, 21, 31 |
 | dimension | L = 5, q = 3, 5, 17, 257, 65537, 1000003, 2147483629 |
 
-The plan for this repository asks every change to work at asymptotically large q and code distance.
-These sweeps show where each step stands, and later tasks add their rows here.
+Every step of sdim and shepherd should work at asymptotically large q and code distance. These
+sweeps show where each step stands, and new features add their rows here.
 
 ## Running
 
@@ -119,6 +119,8 @@ cells with a value. When some cells have none, it shows how many it used, such a
 | `dem_sampler_auto` | DEM sampler, compile_sampler (dtype="auto") | us/shot | The same with `dem.compile_sampler(seed=1, dtype="auto")`, which stores each value in the narrowest of uint8, uint16 and uint32 that holds d - 1, so the budget holds more shots. |
 | `tableau_shot` | tableau shot, simulate(shots=1) | s | `Program(circuit).simulate(shots=1)`, one shot on the tableau. The frame simulator runs the same tableau pass, without noise, as its reference shot. A call on the L = 3 circuit warms it up. |
 | `frame` | frame simulator, simulate(shots), marginal | us/shot | The marginal cost of a frame shot of `Program(circuit).simulate(shots=n + 1, raw_detector_output=True)`, which runs one reference shot and n frame shots. Calls with n / 5 and n frame shots are timed, and the cost is their time difference over their shot difference. The shot count grows until the frame shots of a call take the target time and as long as the call's fixed cost. The budget caps it at about 150 bytes per measurement record per shot. When the frame shots that fit the budget cost too little next to the fixed cost, the cell is `n/a`. A failed `tableau_shot` blocks this row. |
+| `sample_detectors` | frame simulator, sample_detectors (dtype="auto"), marginal | us/shot | The marginal cost of a frame shot of `Program(circuit).sample_detectors(n, dtype="auto")`, which runs the reference shot and n frame shots and returns the detector and observable values as arrays. Timed as the frame row is, apart from the reference shot. The budget caps n at its output, one to four bytes per detector and observable per shot. A failed `tableau_shot` blocks this row. |
+| `sample_measurements` | frame simulator, sample_measurements (dtype="auto"), marginal | us/shot | The same for `Program(circuit).sample_measurements(n, dtype="auto")`, which returns every M, M_X and RESET record of the n frame shots as one array. |
 | `to_lines` | dem.to_lines() | s | One call of `dem.to_lines()`, which expands every mechanism into its lines. The decoders compile from it where their `edges` setting resolves to "lines". |
 | `to_generator_lines` | dem.to_generator_lines() | s | One call of `dem.to_generator_lines()`, one line per basis vector of each mechanism. The decoders compile from it where their `edges` setting resolves to "generators". |
 | `union_find` | union-find decoder | us/shot | `decode_shots(detectors[:shots])` for `QuditUnionFindDecoder().compile_decoder_for_dem(dem)`, on detector samples of `dem.sample(n, seed=1)` with n set by the budget. Compiling is outside the timing. The decoder's default `edges="auto"` resolves to "lines" while no mechanism expands to more than 8 lines, which holds at q = 3 and 5 here, and to "generators" from q = 17 up. A failed `to_lines` or `to_generator_lines` row blocks the decoder that compiles from it. |
@@ -130,8 +132,8 @@ and the DEM sampler spreads large jobs over them.
 
 ## Measured scaling
 
-The default run below ran at commit 10096f1, merged with `test`, on a 4-core Linux container with
-15 GB of memory and Python 3.13. It took 287 s. These are its value tables. The run also prints
+The default run below ran at commit 10096f1, before the `sample_detectors` and `sample_measurements`
+rows, on a 4-core Linux container with 15 GB of memory and Python 3.13. It took 287 s. These are its value tables. The run also prints
 the peak RSS and the shots of each cell.
 
 Distance sweep, q = 3:
@@ -179,22 +181,26 @@ pymatching decoder                           us/shot     33.1     39.6     53.7 
 The peak RSS of every stage stayed at or below 1.3 GB, except `dem.to_lines()` at q = 65537. That
 stage grew to the 7.9 GB address-space cap, peaked at 6.3 GB of RSS and ended in MemoryError.
 
-Next to the improvement plan's baselines for the same circuits:
+Next to earlier measurements of the same circuits, taken before the faster circuit construction,
+the numba union-find kernel, generator edges and the narrow-dtype sampler:
 
-| Step | Plan | This run |
+| Step | Earlier | This run |
 |---|---|---|
 | DEM sampler, int64 | 0.67 us/shot at L = 7, 17 at L = 21 | 0.353 at L = 7, 16.2 at L = 21 |
 | DEM sampler, narrow dtype | 2.2x to 3.9x faster than int64 | 1.6x to 3.2x over the distance sweep. 3x at q up to 257 (uint8), 1.1x to 1.3x from q = 65537 (uint32) |
 | frame simulator | 165 us/shot at L = 7 | 165 at L = 7 |
 | tableau shot | 0.6 s at L = 15, 5.2 s at L = 21, about L^6.5 | 0.90 s at L = 15, 7.2 s at L = 21, exponent 5.4 over L = 5 to 21, over 60 s at L = 31 |
-| circuit construction | 1.3 s at L = 21 | 0.16 s at L = 21, 0.51 s at L = 31, after task 1.5 |
-| union-find decoder | 1.0 ms/shot at L = 7, 35 ms at L = 21, over 60 s per batch at q = 257 | 21 us at L = 7, 0.95 ms at L = 21, 5.6 us at q = 257, with the numba kernel and generator edges from `test` |
+| circuit construction | 1.3 s at L = 21 | 0.16 s at L = 21, 0.51 s at L = 31, with the faster circuit construction |
+| union-find decoder | 1.0 ms/shot at L = 7, 35 ms at L = 21, over 60 s per batch at q = 257 | 21 us at L = 7, 0.95 ms at L = 21, 5.6 us at q = 257, with the numba kernel and generator edges |
 | pymatching decoder | 5.7 ms/shot at L = 21 | 6.4 ms at L = 21, flat in q with generator edges |
 
 The frame simulator row is noisy from L = 15 up. There the frame shots that fit the 256 MB budget
 add little time to a call next to its fixed cost, the reference tableau shot. In this run L = 15
-reads 646 us/shot, below the 776 of L = 11, and L = 21 is `n/a`. Task 1.1's array output lifts
-the memory limit on the shots, and task 1.4 works on the reference shot.
+reads 646 us/shot, below the 776 of L = 11, and L = 21 is `n/a`. In `--quick`, whose budget is
+64 MB, the frame row can read `n/a` already at L = 11. The array output of the frame simulator,
+which the `sample_detectors` and `sample_measurements` rows time, keeps a few bytes per detector or
+record instead of a Python object per record, so the budget holds far more shots. The reference
+tableau shot stays the fixed cost of every call.
 
 ## Adding a row
 

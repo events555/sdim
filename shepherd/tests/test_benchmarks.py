@@ -224,6 +224,21 @@ def test_time_per_shot_sizes_the_shots():
     assert bench.shots_in_budget(replace(settings, budget_mb=1), 8 * 1024) == 128
 
 
+def test_auto_itemsize_matches_the_sampler():
+    bench = _load_script()
+    np = pytest.importorskip("numpy")
+    from sdim.dem import DetectorErrorModel
+    from sdim.circuit import Circuit
+    for q in (3, 256, 257, 65536, 65537, 2147483629):
+        circuit = Circuit(2, q)
+        circuit.add_gate("N1", 0, prob=0.5)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+        sampler = DetectorErrorModel.from_circuit(circuit, check_dimension_prime=False).compile_sampler(
+            seed=1, dtype="auto")
+        assert bench.auto_itemsize(q) == np.dtype(sampler.dtype).itemsize, q
+
+
 def test_command_line_errors():
     result = _run("--rows", "no_such_row")
     assert result.returncode == 2
