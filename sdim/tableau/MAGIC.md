@@ -326,6 +326,26 @@ $$\mathbb{E}\,\omega^{J\cdot x} = \omega^{[o_J,P]-\sum_g\eta_gs_g^2/2}\,\langle 
 
 In the first case $Q^{e}$ is a stabilizer of $\lvert S\rangle$ up to a phase and a product of axes, so it has $\lvert\Psi\rangle$ as an eigenvector. $O^J$ has it too, so the two commute: $\sum_g\eta_gs_g^2 = 0$. With $[o_J, P] = J\cdot F + \sum_g M_g\,J\cdot\mathrm{img}_g$ the exponent is $J\cdot\text{offset}$. The set of $J$ of the first case is the annihilator of the coin space. A law with this characteristic function is uniform on $\text{offset} + \text{coins}$.
 
+#### 6.6 A first-order model for decoders
+
+A decoder that reads independent line mechanisms needs, for each mechanism, lines whose span holds every outcome the mechanism can cause. Let a mechanism have the rows $(f_i, \tau_i)$, $i = 1, \dots, r$, and let the sums run over the axes $g$ with $\mathrm{img}_g \ne 0$. A fault with coefficients $c$ has $F = \sum_i c_if_i$ and $T = \sum_i c_i\tau_i$. Inserting these into (6.1) and (6.2) gives
+
+$$\text{offset}(c) = \sum_i c_iA_i + \sum_{i \le i'} c_ic_{i'}\,\beta_{ii'}B_{ii'}, \qquad \text{coin row } k = \sum_i c_iw_{ik},$$
+
+$$A_i = f_i + \lambda\sum_g\sigma_g\tau_{ig}b_g\,\mathrm{img}_g, \qquad B_{ii'} = \sum_g\sigma_g\tau_{ig}\tau_{i'g}\,\mathrm{img}_g, \qquad w_{ik} = \sum_g\sigma_g\tau_{ig}\kappa_{gk}\,\mathrm{img}_g,$$
+
+with $\beta_{ii} = \lambda/2$ and $\beta_{ii'} = \lambda$ for $i < i'$. Let
+
+$$S = \mathrm{span}\{A_i,\ B_{ii'},\ w_{ik}\}. \tag{6.6}$$
+
+$S$ is the smallest subspace that holds every outcome of every fault of a subgroup mechanism. Every outcome is $\text{offset}(c)$ plus a coin vector, so it lies in $S$. Conversely, $\text{offset}(c)$ is an outcome of $c$, and so is $\text{offset}(c)$ plus any coin row. Let a linear form vanish on every outcome. It then vanishes on every coin row, so on every $w_{ik}$ (take $c$ a unit vector). It also vanishes on $\text{offset}(c)$ for all $c \in \mathbb{F}_d^r$, a polynomial of degree at most 2 in each $c_i$. For $d \ge 3$ the monomials $c_i$ and $c_ic_{i'}$ are linearly independent functions on $\mathbb{F}_d^r$, so the form vanishes on every $A_i$ and $B_{ii'}$.
+
+`to_generator_lines` of `sdim.magic` gives one line per basis vector of $S$, each with the probability of the mechanism, by the basis rule of `DetectorErrorModel.to_generator_lines`. It reads at most $r + r(r+1)/2 + rK$ generators, $K$ the gauge columns in the rows $\kappa_g$ of the rotated axes, and no value of $c$. We call it the first-order decoder model. The lines contain the support of each mechanism and do not keep its law. For one row the exact offset is $cA + c^2B'$ with $B' = \lambda\sum_g\sigma_g\tau_g^2/2\;\mathrm{img}_g$, and the lines replace the law by independent uniform coefficients on a basis of $S$. The quadratic term $c^2B'$ is therefore not a term of the model, only a direction of $S$. At $d = 3$, $c^2 = 1$ for $c = 1, 2$, and the offset is $cA + B'$. A mechanism with every $\tau_i = 0$ has $S = \mathrm{span}\{f_i\}$ and the lines of `sdim.dem`, which are exact for a mechanism of rank 1. A mechanism whose faults change nothing has $S = 0$ and no line. Sampling always uses the exact law.
+
+A table mechanism fires the rows of its table, not every combination of its coordinates. Row $k$ with probability $p_k$ has an exact law of its own. Its shift or offset spans one line, and its coin space a basis of lines. These lines are grouped as `sdim.dem` groups the shifts of a table, and a line gets $\pi = \min(1, qd/(d-1) + s)$, with $q$ the total of the rows whose shift or offset lies on it and $s$ the total of the rows that have it as a coin line. A line with probability $\pi$ is non-zero with probability $\pi(1 - 1/d)$, which is $q$ for the shifts and $p_k(1 - 1/d)$ for a coin line. A table whose rows rotate no axis gets the lines of `sdim.dem`.
+
+The span of the rows $f_i$ and the rows $\mathrm{img}_g$ of the rotated axes also holds every outcome, but it can be much larger than $S$. On the surface code memory with a layer of T gadgets, which act as the identity, $S$ adds no direction to the lines of the circuit without the gadgets, while the larger span does.
+
 ### 7. The determinism test
 
 The test is on the real circuit, not on its T-free skeleton. For detector or observable $j$ let $A_j$ be the set of axes with $\mathrm{img}_{gj} \ne 0$ and $s_g = -\mathrm{img}_{gj}$. The outcome is deterministic without noise if and only if both of the following hold:
@@ -489,6 +509,7 @@ All tests are in `tests/test_magic_theory.py`. The dense oracle is the shared st
 | The class and the control circuit | `test_s8_*` | 3, 5, 7 |
 | Section 9 | `test_s9_*` | 3 |
 | Section 10 | `test_s10_worked_example` | 3, 5, 7 |
+| Section 6.6: the lines of each mechanism hold the support of its exact law, and equal the lines of `sdim.dem` when no axis is rotated | `tests/test_magic_dem.py` | 3, 5, 7 (statevector and law) and the three large primes (law) |
 | The same reference code with no statevector: acceptance and values, closed forms of single-fault laws, composite identities, agreement of zero-exponent faults with the unit responses of `sdim.dem`, no slowdown in $d$ | `test_s11_*` | 65537, 1000003, 2147483629 (and 3, 5, 7) |
 
 The fixed circuits are a two-qudit magic state protocol with two checks and an observable, a circuit with `T` and `T_INV` on the axes $Z_0$, $Z_1$, $Z_0Z_1$ that share two gauge directions, a circuit with a hidden qudit, a circuit with detectors measured in the middle, the same with a `RESET` and reuse of the ancilla, circuits that use measured qudits again without a `RESET`, and a circuit whose axes carry phases $b_g \ne 0$. Random circuits are a random Clifford, a random diagonal Clifford+T circuit and their inverses.
@@ -503,7 +524,7 @@ One larger sweep was run once with the same code (it is not part of the committe
 
 ### 13. Open points
 
-1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$. A mechanism "offset plus uniform subgroup" therefore describes one value of $c$, or all values when the quadratic and $b$ terms lie in the coin space. The first-order decoder model has to decide how to write a channel with several coefficients.
+1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$, so a mechanism "offset plus uniform subgroup" describes one value of $c$ only. Section 6.6 writes each mechanism as the lines of the smallest span (6.6) of its outcomes. The lines keep the support and not the law. A decoder model that keeps more of the law, the weight of each line within $S$, is not worked out.
 2. The triangular change of gauge columns of section 5.5, for circuits with T layers at several rounds, is not implemented in the reference code.
 3. Corrections that depend on measured detectors (Corollary 1 of the paper) are not treated. They need the operator model of 5.4.
 4. Gates that multiply to a Clifford (`T; T_INV`, three `T` at $d = 3$) are not merged before the commutation test (section 8).
