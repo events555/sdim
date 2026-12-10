@@ -524,6 +524,15 @@ def dem_sampler(case: Case) -> Measured:
     return time_per_shot(sampler.sample, shots_in_budget(case.settings, 8 * width), case.settings)
 
 
+@row("dem_sampler_auto", 'DEM sampler, compile_sampler (dtype="auto")', "us/shot")
+def dem_sampler_auto(case: Case) -> Measured:
+    # The narrowest of uint8, uint16 and uint32 that holds d - 1, so the budget holds more shots.
+    sampler = case.dem.compile_sampler(seed=1, dtype="auto")
+    width = case.dem.num_detectors + case.dem.num_observables
+    cap = shots_in_budget(case.settings, sampler.dtype.itemsize * width)
+    return time_per_shot(sampler.sample, cap, case.settings)
+
+
 @row("tableau_shot", "tableau shot, simulate(shots=1)", "s")
 def tableau_shot(case: Case) -> float:
     from sdim import Program
@@ -578,13 +587,20 @@ def to_lines(case: Case) -> float:
     return case.shared("dem.to_lines()", lambda: elapsed(case.dem.to_lines))
 
 
+@row("to_generator_lines", "dem.to_generator_lines()", "s")
+def to_generator_lines(case: Case) -> float:
+    return case.shared("dem.to_generator_lines()", lambda: elapsed(case.dem.to_generator_lines))
+
+
 def decoder_cost(case: Case, decoder) -> Measured:
     """
     Microseconds per shot that `decoder` takes on the point's detector samples.
 
-    The decoder is compiled for the point's DEM outside the timing. Every
-    decoder of shepherd calls `dem.to_lines()` when it compiles, so a failed
-    to_lines row blocks the decoder rows.
+    The decoder is compiled for the point's DEM outside the timing. A decoder
+    whose `edges` setting resolves to "lines" for this DEM compiles from
+    `dem.to_lines()`, so a failed to_lines row blocks it. With "generators"
+    it compiles from `dem.to_generator_lines()`, and a failed row of that
+    blocks it.
 
     Args:
         case (Case): The point.
@@ -593,7 +609,8 @@ def decoder_cost(case: Case, decoder) -> Measured:
     Returns:
         Measured: Microseconds per shot, and the shots of each timed call.
     """
-    case.check("dem.to_lines()")
+    edges = decoder.resolved_params(case.dem).get("edges", "lines")
+    case.check("dem.to_lines()" if edges == "lines" else "dem.to_generator_lines()")
     compiled = decoder.compile_decoder_for_dem(case.dem)
     samples = case.decoder_detectors
     return time_per_shot(lambda shots: compiled.decode_shots(samples[:shots]), len(samples), case.settings)
