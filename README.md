@@ -274,22 +274,23 @@ A circuit is accepted when all of the following hold:
 - The T gates commute. The axis of a `T` or `T_INV` gate is the Z of its qudit pushed forward through the later Clifford gates, and the axes of every pair of T gates must commute. The test is pairwise on the gates as written.
 - Every detector and observable is deterministic without noise. The test is on the circuit with its T gates (conditions (D1) and (D2) of section 7 of `MAGIC.md`). A detector whose noiseless value is a non-zero constant is accepted, and its samples are shifts from that value like every sdim sample. Removing the T gates and asking `sdim.dem` is not the same test: an accepted circuit can fail it.
 
-A circuit with no T gate is accepted exactly when `sdim.dem` accepts it, and its model is the one of `DetectorErrorModel.from_circuit`. For an accepted circuit, every finite set of Pauli faults gives detectors and observables whose joint law is uniform on a coset, an offset plus a coin space over F_d (Theorem of section 8 of `MAGIC.md`). That is what makes the sampler exact. Without commuting axes this fails: the tests hold a circuit with deterministic detectors and non-commuting axes in which some fault sets give a law that is not uniform on a coset.
+At an odd prime d, a circuit with no T gate is accepted exactly when `sdim.dem` accepts it, and its model is the one of `DetectorErrorModel.from_circuit`. For an accepted circuit, every finite set of Pauli faults gives detectors and observables whose joint law is uniform on a coset, an offset plus a coin space over F_d (Theorem of section 8 of `MAGIC.md`). That is what makes the sampler exact. Without commuting axes this fails: the tests hold a circuit with deterministic detectors and non-commuting axes in which some fault sets give a law that is not uniform on a coset.
 
 ### What is refused
 
-Every refusal is a `ValueError` (`MagicCircuitError` is a subclass whose message starts with its name, also in `err.code`), raised before anything is sampled.
+Every refusal is a `ValueError` (`MagicCircuitError` is a subclass whose message starts with its name, also in `err.code`). Most are raised when a model, sampler or task is built, before anything is sampled; a mismatch between a decoder's lines and the model is found only when the lines are read (`read_lines`).
 
 | Where | Refused | Error |
 |---|---|---|
 | `Circuit.add_gate`, circuit files | `T` or `T_INV` at d = 2 or at composite d: sdim has no T gate there | `ValueError` |
 | `Program` (tableau and Pauli frame simulators), `sdim.dem`, `sdim.dem_legacy` | any circuit with `T` or `T_INV`, before any other work. The message names the gate and its instruction and points to `sdim.magic` | `ValueError` |
-| `sdim.magic` | d = 2 or composite d (only a circuit without T gates gets this far, since `add_gate` refuses T there), or d >= 2**31 | `MagicCircuitError` `UNSUPPORTED_DIMENSION` |
+| `sdim.magic` | d = 2 or composite d (only a circuit without T gates gets this far, since `add_gate` refuses T there), or d >= 2**31 (not reachable through `Circuit`, which refuses that dimension first) | `MagicCircuitError` `UNSUPPORTED_DIMENSION` |
 | `sdim.magic` | two T gates whose axes do not commute. The message names both gates, and `err.gates` holds their instruction indices. Gates that multiply to a Clifford are not merged first, so `T; H; T; T_INV` on one qudit at d = 5 and `T; H; T; T; T` at d = 3 are refused although their last gates cancel or make `Z`; merge such gates by hand | `MagicCircuitError` `NONCOMMUTING_T_GATES` |
 | `sdim.magic` | detectors or observables that are random without noise. The message names them (`D0`, `L1`, ...), and `err.targets` holds every one | `MagicCircuitError` `NONDETERMINISTIC_DETECTOR` |
-| `sdim.magic.model`, `to_dem`, `compile_sampler` | a noise gate that `sdim.dem` refuses (an unknown channel, an `N2` on one qudit twice, ...) | `ValueError` |
+| `sdim.magic.model`, `to_dem`, `compile_sampler` | a noise gate that `sdim.dem` refuses, for example a `pauli_probs` channel of class keys with no exact split into independent mechanisms (`analyze` also refuses an `N2` on one qudit twice) | `ValueError` |
 | `to_generator_lines()` | a model with table mechanisms (`pauli_probs` with Pauli keys, or `prob_dist`) unless `approximate=True` | `ValueError` |
 | `compile_corrector(dem, lines=...)` | first-order lines of a model of another dimension or size | `ValueError` |
+| `ExactCorrector.read_lines` | lines of the right sizes that do not belong to the model: a line that is not in the span of the outcomes of its mechanism | `ValueError` |
 | shepherd `collect` | `sampling="fault_count"` for a task with T gates: the exact sampler draws no shots of a fixed fault count | `ValueError` |
 | shepherd `collect` | a decoder that reads the fired mechanisms of each shot (`needs_fired`, the `genie`) for a task with T gates: the exact sampler reports none | `ValueError` |
 | `shepherd.debug.failed_shots` | a task with T gates, for the same reason | `ValueError` |
@@ -315,7 +316,7 @@ Not covered, so not offered: d = 2 (xtim simulates qubits), the gates CS and CCZ
 
 ### The analysis
 
-`sdim.magic.analyze` is the first step. It ignores noise gates:
+`sdim.magic.analyze` is the first step. It takes no part of the noise gates into the analysis, and only refuses an `N2` that acts on one qudit twice:
 
 ```python
 from sdim import Circuit
@@ -385,7 +386,7 @@ detectors, observables = sampler.sample(100_000)
 detectors, observables, discarded = sampler.sample(100_000, postselect=range(sampler.num_detectors))
 ```
 
-The notebook [`examples/magic_state_verification.ipynb`](https://github.com/events555/sdim/tree/main/examples/magic_state_verification.ipynb) checks a noisy magic state several times and post-selects it through shepherd at d = 3, 5 and 2147483629, and times the sampler as the circuit grows.
+The notebook [`examples/magic_state_verification.ipynb`](https://github.com/events555/sdim/blob/main/examples/magic_state_verification.ipynb) checks a noisy magic state several times and post-selects it through shepherd at d = 3, 5 and 2147483629, and times the sampler as the circuit grows.
 
 The faults of a shot come from the walk of `sdim.dem`'s compiled sampler, with the same seeding by blocks of 256 shots, so the rows do not depend on the number of threads, and on a circuit whose faults rotate no T gate's axis the rows are those of `CompiledDemSampler` for the same seed. A shot adds the rows `f` of its faults and their rows `tau`. If a summed `tau` is not zero, the shot draws a uniform coin for each gauge column of the rotated axes and adds the rotation term of section 6.4 of `sdim/tableau/MAGIC.md`. A shot costs its fired faults and the rows of the axes they rotate, and nothing depends on d.
 
@@ -407,7 +408,7 @@ A decoder compiled on these lines ignores how the lines of a rotating fault are 
 
 - `lossy` marks shots whose readout the hypothesis and the syndrome do not determine. Every point of the coset is then equally likely, and the point whose difference from a reference prediction is lexicographically least, observable 0 first, is returned. The reference is `first_order`, the decoder's own prediction, when it is given, so the decoder's prediction is kept whenever it is in the coset.
 - `outside` marks shots whose syndrome the hypothesis cannot produce. The reference prediction is kept there.
-- Without T gates, and on every shot whose hypothesis rotates no axis that reaches a detector or observable, the result is the decoder's prediction.
+- Without T gates, and on every shot whose hypothesis rotates no axis that reaches a detector or observable, the result is the decoder's prediction, unless the reading drops a part of a fired line (along the quadratic or coin directions B and w of section 14.4 of `MAGIC.md`) that touches an observable. That did not happen on any shot measured.
 
 shepherd's `union_find` and `pymatching` decoders return their lines with `decode_shots_with_lines`:
 
@@ -420,7 +421,7 @@ decoder = QuditUnionFindDecoder().compile_decoder_for_dem(corrector.lines)
 det, obs = dem.sample(1000, seed=1)
 predictions, shot_ptr, line, power = decoder.decode_shots_with_lines(det)
 result = corrector.correct(det, corrector.read_lines(shot_ptr, line, power), first_order=predictions)
-result.predictions, result.lossy, result.outside
+print(result.predictions.shape, result.lossy.shape, result.outside.shape)  # (1000, 0) (1000,) (1000,)
 ```
 
 `sdim.magic.exact_correction(dem, syndromes, hypothesis)` is the one-call form for a `Hypothesis` built by hand, and shepherd's `Task(circuit, decoder, correction="exact")` runs the same steps in its workers.
@@ -430,7 +431,7 @@ What it measured: the exact correction has not beaten first-order decoding on an
 - On the surface memory with a T layer, at L = 3 and 5, d = 3, 5 and 7 and p = 0.005, with union-find and with matching (100,000 exact samples each), the logical error rates with and without it are equal, and no shot was lossy or outside. Every rotating fault of that circuit has a law that depends only on the square of its coefficient, so no fired line reads as one, and the hypotheses hold Clifford faults only.
 - On one copy of the magic state verification protocol at p = 0.01 (50,000 shots at d = 3, 5 and 7), the hypothesis holds one rotating fault on 7.4% to 9.1% of the shots, and never two, and both decoders still predict exactly as first order. A single rotating fault has, on every circuit measured, an offset equal to its first-order shift (measured, not proved in general), so a change needs two read faults on a common axis. Union-find and matching explain a syndrome with as few lines as they can and do not name such pairs: on the 458 syndromes of pairs at d = 3 whose exact prediction differs from first order, neither named a rotating fault, while the exact correction of the true pair would have changed the prediction on about half of them.
 
-So exact correction is only as good as the decoder's hypothesis. It is exact and cheap: about 0.4 us plus 0.09 us per fired row per shot at both d = 3 and d = 2147483629, 1.3% to 31% on top of union-find decoding on the L = 7 memory, the larger figure at the lowest noise. No search over hypotheses and no Clifford correction is made (section 14.6 of `MAGIC.md`).
+So exact correction is only as good as the decoder's hypothesis. It is exact and cheap. On the L = 7 surface memory it costs about 0.4 us plus 0.09 us per fired row per shot at both d = 3 and d = 2147483629, 1.3% to 31% on top of union-find decoding, the larger figure at the lowest noise. Where coins survive and the elimination runs (64 copies of the magic state protocol) it costs about 0.8 us plus 0.3 us per row. No search over hypotheses and no Clifford correction is made (section 14.6 of `MAGIC.md`).
 
 
 ## shepherd: large-scale studies
