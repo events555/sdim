@@ -32,8 +32,8 @@ slowly: a ValueError that starts with "the statevector oracle is a small-d test 
 state or a gate matrix would hold more than 2**22 entries (`MAX_ENTRIES`), and when the branch
 tree has more than `max_branches` leaves.
 
-The `Sim` class is ported from the prototype plans/prototypes/qudit_xdem_check.py of the sdim
-improvement plan.
+The `Sim` class is a plain dense statevector: one tensor axis per qudit, gates applied by tensor
+contraction.
 """
 
 from __future__ import annotations
@@ -168,8 +168,8 @@ class Sim:
     """
     A statevector of n qudits of dimension d, as a tensor of shape (d,) * n (axis q is qudit q).
 
-    Ported from the prototype plans/prototypes/qudit_xdem_check.py, with two-qudit gates given by
-    their matrices and with projective measurement.
+    Gates are applied as matrices by tensor contraction, and `outcomes` gives the projective Z
+    measurement of one qudit.
     """
 
     def __init__(self, d: int, n: int, psi: np.ndarray | None = None):
@@ -513,7 +513,7 @@ def detector_law(circuit, faults=(), with_noise: bool = True, reference=None,
 
 def flat_on_coset(law: np.ndarray, d: int, tol: float = 1e-9) -> tuple:
     """
-    Tests whether a law over Z_d^m is uniform on a coset offset + S of a subgroup S, as the prototype's test does.
+    Tests whether a law over Z_d^m is uniform on a coset offset + S of a subgroup S.
 
     Args:
         law (np.ndarray): Probabilities of shape (d,) * m.
