@@ -3,6 +3,7 @@ import cirq
 import operator
 from itertools import product
 from sympy import isprime
+from .gatedata import t_phase_exponent, t_phase_order
 
 def generate_tau(d):
     """
@@ -124,6 +125,47 @@ def generate_cnot_matrix(d):
     CNOT = CNOT.reshape(d**2, d**2)
     CNOT = CNOT.transpose()
     return CNOT
+
+
+def _t_diagonal(d, inverse):
+    """The diagonal of T (or T_INV) at a small odd prime d, from the integer phases of sdim.gatedata."""
+    order = t_phase_order(d)
+    exponents = np.array([t_phase_exponent(k, d, inverse) for k in range(d)], dtype=np.float64)
+    return np.exp(2j * np.pi * exponents / order)
+
+
+def generate_t_matrix(d):
+    """
+    Generates the qudit T gate, diag(exp(2 pi i e_k / m)), for an odd prime dimension d.
+
+    The definition, with its relation to other qudit T gates in the literature, is
+    sdim.gatedata.t_phase_exponent: T = diag(w^(k^3 / 6)) for d >= 5, and T = diag(1, xi, xi^-1)
+    with xi = exp(2 pi i / 9) at d = 3.  Like the other matrices here, this is a dense d x d array
+    for Cirq, so it is only practical at small d.  The Cirq gates are GeneralizedTGate and
+    GeneralizedTGateInverse in sdim.circuit_io, which exist only at odd prime d.
+
+    Args:
+        d: The dimension of the T gate, an odd prime.
+    Returns:
+        The T matrix of dimension d
+    Raises:
+        ValueError: If d is 2 or not prime.
+    """
+    return np.diag(_t_diagonal(d, inverse=False))
+
+
+def generate_t_inv_matrix(d):
+    """
+    Generates T_INV, the inverse (and conjugate transpose) of the qudit T gate.
+
+    Args:
+        d: The dimension of the gate, an odd prime.
+    Returns:
+        The T_INV matrix of dimension d
+    Raises:
+        ValueError: If d is 2 or not prime.
+    """
+    return np.diag(_t_diagonal(d, inverse=True))
 
 
 class GeneralizedHadamardGate(cirq.Gate):

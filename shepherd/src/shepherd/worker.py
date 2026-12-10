@@ -74,6 +74,22 @@ def _resolve_decoder(name: str) -> Any:
     return decoder
 
 
+def sampler_dtype(compiled_decoder: Any) -> Any:
+    """
+    The dtype the worker samples a task in, for its compiled decoder.
+
+    "auto" (the narrowest unsigned dtype that holds d - 1, uint8 up to d = 256) when the decoder
+    takes narrow detections, or deduplicates syndromes so that only the distinct rows are
+    converted to int64 (see `decode_batch`). Narrow arrays make sampling, postselection and
+    finding the distinct syndromes faster. Any other decoder gets every row as int64, so the
+    worker samples int64 for it, and the decoder gets the sampler's arrays with no copy.
+    """
+    if (getattr(compiled_decoder, "takes_narrow_detections", False)
+            or getattr(compiled_decoder, "deduplicate_syndromes", True)):
+        return "auto"
+    return np.dtype(np.int64)
+
+
 def _get_compiled(strong_id: str) -> _Compiled:
     if strong_id in _compiled:
         _compiled.move_to_end(strong_id)
@@ -85,11 +101,10 @@ def _get_compiled(strong_id: str) -> _Compiled:
     else:
         compiled_decoder = decoder.compile_decoder_for_dem(task.dem)
     compiled = _Compiled(
-        # seed=None: fresh entropy, so every worker draws its own stream. dtype="auto": the narrowest
-        # unsigned dtype that holds d - 1 (uint8 up to d = 256), which makes sampling, postselection
-        # and finding the distinct syndromes faster. decode_batch and run_batch widen to int64 where
-        # unsigned arithmetic would wrap around: in uint8, (0 - 1) % 3 is 255 % 3 = 0.
-        sampler=task.dem.compile_sampler(seed=None, dtype="auto"),
+        # seed=None: fresh entropy, so every worker draws its own stream. With a narrow dtype,
+        # decode_batch and run_batch widen to int64 where unsigned arithmetic would wrap around:
+        # in uint8, (0 - 1) % 3 is 255 % 3 = 0.
+        sampler=task.dem.compile_sampler(seed=None, dtype=sampler_dtype(compiled_decoder)),
         decoder=compiled_decoder,
         postselection=np.asarray(task.postselection, dtype=np.int64),
         dimension=task.dimension,
