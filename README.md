@@ -159,7 +159,18 @@ print(m.f(z), m.tau(z))          # {0: 2, 1: 1} {}: the Z fault is a plain shift
 print(m.law([(0, (1, 0))]))      # CosetLaw(offset={}, basis=[{0: 1, 1: 2}]): a fair three-sided coin
 ```
 
-A fault that only acts on a freshly prepared qudit, or on the eigenstate that a measurement left, changes nothing although its row is not zero. The model leaves such rows out (see `MagicModel`). The exact sampler built on this model is not in this release yet.
+A fault that only acts on a freshly prepared qudit, or on the eigenstate that a measurement left, changes nothing although its row is not zero. The model leaves such rows out (see `MagicModel`).
+
+`sdim.magic.compile_sampler(circuit, seed=...)` samples the detectors and observables of such a circuit exactly, as shifts from their noiseless values like every sdim sampler:
+
+```python
+from sdim.magic import compile_sampler
+
+sampler = compile_sampler(noisy, seed=5, dtype="auto")
+detectors, observables = sampler.sample(100_000)
+```
+
+The faults of a shot come from the walk of `sdim.dem`'s compiled sampler, with the same seeding by blocks of 256 shots, so the rows do not depend on the number of threads, and on a circuit whose faults rotate no T gate's axis the rows are those of `CompiledDemSampler` for the same seed. A shot adds the rows `f` of its faults and their rows `tau`. If a summed `tau` is not zero, the shot draws a uniform coin for each gauge column of the rotated axes and adds the rotation term of section 6.4 of `sdim/tableau/MAGIC.md`. A shot costs its fired faults and the rows of the axes they rotate, and nothing depends on d.
 
 
 ## shepherd: large-scale studies
