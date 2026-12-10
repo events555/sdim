@@ -538,6 +538,76 @@ def dem_sampler_auto(case: Case) -> Measured:
     return time_per_shot(sampler.sample, cap, case.settings)
 
 
+def table_circuit(circuit):
+    """
+    The benchmark circuit with every noise gate replaced by a general Pauli channel.
+
+    An N1 gate of probability p becomes `pauli_probs` with p split over X, X**-1, Z and X Z**-1
+    (X, Z and XZ at q = 2), and an N2 gate becomes six two-qudit Paulis. The tables list the same
+    number of rows at every q, and all gates of one kind share one table.
+
+    Args:
+        circuit (sdim.Circuit): The circuit of `build_circuit`.
+
+    Returns:
+        sdim.Circuit: The same gates with table noise.
+    """
+    from sdim import Circuit
+    d = circuit.dimension
+    m = d - 1
+    one = {(1, 0): 0.3, (m, 0): 0.2, (0, 1): 0.4, (1, m): 0.1} if d > 2 else {(1, 0): 0.5, (0, 1): 0.4, (1, 1): 0.1}
+    two = {(1, 0, 0, 0): 0.2, (0, 1, 0, m): 0.2, (m, 0, 1, 0): 0.2, (0, 0, 0, 1): 0.2, (1, 1, 1, 1): 0.1}
+    two[(0, 0, 1, m) if d > 2 else (0, 0, 1, 0)] = 0.1
+    tables: dict = {}
+    out = Circuit(circuit.num_qudits, d)
+    for op in circuit.operations:
+        params = op.params or {}
+        if op.name in ("N1", "N2"):
+            shape = one if op.name == "N1" else two
+            key = (op.name, params["prob"])
+            if key not in tables:
+                tables[key] = {k: w * params["prob"] for k, w in shape.items()}
+            params = {"pauli_probs": tables[key]}
+        if op.target_index is None:
+            out.add_gate(op.name, op.qudit_index, **params)
+        else:
+            out.add_gate(op.name, op.qudit_index, op.target_index, **params)
+    return out
+
+
+def table_dem(case: Case):
+    """The DEM of `table_circuit(case.circuit)`, built once per point."""
+    from sdim.dem import DetectorErrorModel
+    return case.shared("table_dem", lambda: DetectorErrorModel.from_circuit(table_circuit(case.circuit)))
+
+
+@row("table_mechanisms", "table DEM mechanisms (pauli_probs on every noise gate)", "count")
+def table_mechanisms(case: Case) -> float:
+    return sum(m.table is not None for m in table_dem(case).mechanisms)
+
+
+@row("table_compile", "table DEM, compile_sampler", "s")
+def table_compile(case: Case) -> float:
+    dem = table_dem(case)
+    return best_time(lambda: dem.compile_sampler(seed=1), case.settings)
+
+
+@row("table_sampler", "table DEM sampler, compile_sampler (int64)", "us/shot")
+def table_sampler(case: Case) -> Measured:
+    dem = table_dem(case)
+    sampler = dem.compile_sampler(seed=1)
+    width = dem.num_detectors + dem.num_observables
+    return time_per_shot(sampler.sample, shots_in_budget(case.settings, 8 * width), case.settings)
+
+
+@row("table_sampler_auto", 'table DEM sampler, compile_sampler (dtype="auto")', "us/shot")
+def table_sampler_auto(case: Case) -> Measured:
+    dem = table_dem(case)
+    sampler = dem.compile_sampler(seed=1, dtype="auto")
+    width = dem.num_detectors + dem.num_observables
+    return time_per_shot(sampler.sample, shots_in_budget(case.settings, sampler.dtype.itemsize * width), case.settings)
+
+
 @row("tableau_shot", "tableau shot, simulate(shots=1)", "s")
 def tableau_shot(case: Case) -> float:
     from sdim import Program

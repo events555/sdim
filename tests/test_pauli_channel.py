@@ -25,7 +25,7 @@ from sdim.pauli_channel import canonical_pauli_probs, format_pauli_key, parse_pa
 from sdim.program import Program
 from sdim.tableau.tableau_prime import ExtendedTableau
 
-# The large primes of the plan's scaling requirement, and the largest dimension sdim accepts.
+# Large primes the package supports, and the largest dimension sdim accepts.
 LARGE_PRIMES = [65537, 1000003, 2147483629, 2 ** 31 - 1]
 DIMENSIONS = [2, 3, 5] + LARGE_PRIMES
 
