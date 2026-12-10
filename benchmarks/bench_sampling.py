@@ -48,6 +48,10 @@ from dataclasses import asdict, dataclass, replace
 from typing import Callable
 
 NOISE = 0.003
+# Default noise of the above-threshold rows, well above the surface code's threshold.
+ABOVE_NOISE = 0.05
+# Shots that the sparse-fill row decodes. The fill is the largest over them.
+FILL_SHOTS = 8
 # Canonical names of the gates that add a measurement record to each shot of Program.simulate.
 MEASUREMENT_GATES = frozenset({"M", "M_X", "RESET"})
 # Bytes that Program.simulate keeps per measurement record per frame shot: one MeasurementResult
@@ -128,6 +132,8 @@ class Settings:
         time_limit (float): Seconds a stage may take before it is stopped.
         memory_limit_gb (float): Address-space cap (RLIMIT_AS) of each
             point's process, in GB. 0 sets no cap.
+        above_noise (float): Noise p of the circuit that the above-threshold
+            rows decode.
     """
     target: float
     repeats: int
@@ -135,6 +141,7 @@ class Settings:
     budget_mb: float
     time_limit: float
     memory_limit_gb: float
+    above_noise: float = ABOVE_NOISE
 
 
 FULL = Settings(target=0.5, repeats=3, max_shots=100_000, budget_mb=256, time_limit=60,
@@ -176,13 +183,14 @@ class Measured:
     shots: int | None = None
 
 
-def build_circuit(q: int, L: int):
+def build_circuit(q: int, L: int, noise: float = NOISE):
     """
     The benchmark circuit for dimension q and code size L.
 
     Args:
         q (int): Qudit dimension.
         L (int): Side length of the surface code, also the number of rounds.
+        noise (float): The circuit-level noise p.
 
     Returns:
         sdim.Circuit: The noisy Z-basis memory circuit.
@@ -191,7 +199,7 @@ def build_circuit(q: int, L: int):
     from shepherd.codes.css import surface_code
     from shepherd.noise_model import NoiseModel
     noiseless = LogicalErrorRate(q, rounds="d").build(surface_code(L, q))
-    return NoiseModel.circuit_level(q, NOISE, two_qudit="N2").apply(noiseless)
+    return NoiseModel.circuit_level(q, noise, two_qudit="N2").apply(noiseless)
 
 
 def elapsed(call: Callable, *args) -> float:
@@ -433,6 +441,30 @@ class Case:
             return self.dem.sample(shots, seed=1)[0]
         return self.shared("decoder samples", draw)
 
+    @property
+    def small_dem(self):
+        """The DEM of the L = 3 circuit, for warm-up calls of the decoders' compile step."""
+        def build():
+            from sdim.dem import DetectorErrorModel
+            return DetectorErrorModel.from_circuit(self.small_circuit)
+        return self.shared("L = 3 DEM", build)
+
+    @property
+    def above_dem(self):
+        """The DEM of the circuit at noise `settings.above_noise`, above the threshold."""
+        def build():
+            from sdim.dem import DetectorErrorModel
+            return DetectorErrorModel.from_circuit(build_circuit(self.q, self.L, self.settings.above_noise))
+        return self.shared("DEM above threshold", build)
+
+    @property
+    def above_detectors(self):
+        """Detector samples of `above_dem`, as many as the budget allows, drawn with seed 1."""
+        def draw():
+            shots = shots_in_budget(self.settings, 8 * self.above_dem.num_detectors)
+            return self.above_dem.sample(shots, seed=1)[0]
+        return self.shared("decoder samples above threshold", draw)
+
 
 # ------------------------------------------------------------------ rows
 
@@ -450,17 +482,22 @@ class Row:
         measure (callable): Takes a `Case` and returns the value as a number
             or a `Measured`. It raises `Skip` when there is nothing to
             measure in this run.
+        option (str or None): The command-line option that adds the row to
+            a run, such as "--above-threshold", for a row too slow for the
+            default run. None for a row that runs by default. `--rows` runs
+            any row.
     """
     key: str
     label: str
     unit: str
     measure: Callable[[Case], "float | Measured"]
+    option: str | None = None
 
 
 ROWS: list[Row] = []
 
 
-def row(key: str, label: str, unit: str):
+def row(key: str, label: str, unit: str, option: str | None = None):
     """
     Registers the decorated function as a row, after the rows defined before it.
 
@@ -468,6 +505,8 @@ def row(key: str, label: str, unit: str):
         key (str): Short name for `--rows`, unique among the rows.
         label (str): Text in the tables' first column.
         unit (str): Unit of the values (see `Row`).
+        option (str, optional): The command-line option that adds the row to
+            a run (see `Row`). None for a row that runs by default.
 
     Returns:
         callable: A decorator that registers its function and returns it unchanged.
@@ -478,7 +517,7 @@ def row(key: str, label: str, unit: str):
     def register(measure: Callable[[Case], "float | Measured"]):
         if any(r.key == key for r in ROWS):
             raise ValueError(f"a row with key {key!r} is already registered")
-        ROWS.append(Row(key, label, unit, measure))
+        ROWS.append(Row(key, label, unit, measure, option))
         return measure
     return register
 
@@ -592,43 +631,159 @@ def to_generator_lines(case: Case) -> float:
     return case.shared("dem.to_generator_lines()", lambda: elapsed(case.dem.to_generator_lines))
 
 
-def decoder_cost(case: Case, decoder) -> Measured:
+def check_edge_model(case: Case, decoder, dem) -> None:
     """
-    Microseconds per shot that `decoder` takes on the point's detector samples.
+    Raises `Blocked` if the edge model that `decoder` compiles from for `dem` failed in its row.
 
-    The decoder is compiled for the point's DEM outside the timing. A decoder
-    whose `edges` setting resolves to "lines" for this DEM compiles from
-    `dem.to_lines()`, so a failed to_lines row blocks it. With "generators"
-    it compiles from `dem.to_generator_lines()`, and a failed row of that
-    blocks it.
+    A decoder whose `edges` setting resolves to "lines" (or that has no such
+    setting) compiles from `dem.to_lines()`, and one on "generators" from
+    `dem.to_generator_lines()`. The above-threshold DEM has the mechanisms of
+    the point's DEM with other probabilities, so the same rows stand for it.
+    """
+    edges = decoder.resolved_params(dem).get("edges", "lines")
+    case.check("dem.to_lines()" if edges == "lines" else "dem.to_generator_lines()")
+
+
+def _settings_text(decoder, dem) -> str:
+    """The decoder's settings as they resolve for `dem`, as "name=value, ...", sorted by name."""
+    return ", ".join(f"{k}={v}" for k, v in sorted(decoder.resolved_params(dem).items()))
+
+
+def compiled_decoder(case: Case, label: str, decoder, above: bool = False) -> tuple[object, float]:
+    """
+    `decoder` compiled for the point's DEM, and the seconds of its fastest compile.
+
+    One call of `compile_decoder_for_dem` on the L = 3 DEM warms up the
+    imports and numba kernels. Then `best_time` times the compile for the
+    point's DEM. The compiled decoder is shared under the label and the
+    settings as they resolve for the DEM, so the compile row and the decode
+    row of a decoder compile once, and a row whose settings resolve to those
+    of an earlier row reuses its decoder.
 
     Args:
         case (Case): The point.
+        label (str): Name of the decoder in the shared value's name.
         decoder (shepherd.decoder.Decoder): The decoder, with its settings.
+        above (bool): Compile for `case.above_dem` instead of `case.dem`.
+
+    Returns:
+        tuple: The compiled decoder and the seconds of the fastest compile.
+    """
+    dem = case.above_dem if above else case.dem
+    name = f"{label} compile{' above threshold' if above else ''} ({_settings_text(decoder, dem)})"
+
+    def build():
+        check_edge_model(case, decoder, dem)
+        decoder.compile_decoder_for_dem(case.small_dem)
+        out = [None]
+
+        def call():
+            out[0] = None                     # free the last decoder before the next compile
+            out[0] = decoder.compile_decoder_for_dem(dem)
+        seconds = best_time(call, case.settings)
+        return out[0], seconds
+    return case.shared(name, build)
+
+
+def decode_cost(case: Case, label: str, decoder, above: bool = False) -> Measured:
+    """
+    Microseconds per shot that `decoder` takes on the point's detector samples.
+
+    The decoder comes from `compiled_decoder`, compiled outside the timing.
+    The measurement is shared like the compiled decoder, so a row whose
+    settings resolve to those of an earlier row repeats its value.
+
+    Args:
+        case (Case): The point.
+        label (str): Name of the decoder in the shared values' names.
+        decoder (shepherd.decoder.Decoder): The decoder, with its settings.
+        above (bool): Decode samples of `case.above_dem` instead of `case.dem`.
 
     Returns:
         Measured: Microseconds per shot, and the shots of each timed call.
     """
-    edges = decoder.resolved_params(case.dem).get("edges", "lines")
-    case.check("dem.to_lines()" if edges == "lines" else "dem.to_generator_lines()")
-    compiled = decoder.compile_decoder_for_dem(case.dem)
-    samples = case.decoder_detectors
-    return time_per_shot(lambda shots: compiled.decode_shots(samples[:shots]), len(samples), case.settings)
+    compiled = compiled_decoder(case, label, decoder, above)[0]
+    samples = case.above_detectors if above else case.decoder_detectors
+    dem = case.above_dem if above else case.dem
+    name = f"{label} decode{' above threshold' if above else ''} ({_settings_text(decoder, dem)})"
+    return case.shared(name, lambda: time_per_shot(lambda shots: compiled.decode_shots(samples[:shots]),
+                                                   len(samples), case.settings))
+
+
+def _need_pymatching() -> None:
+    import importlib.util
+    if importlib.util.find_spec("pymatching") is None:
+        raise Skip('pymatching is not installed. Install it with: pip install -e "./shepherd[mwpm]"')
+
+
+@row("union_find_compile", "union-find compile, compile_decoder_for_dem", "s")
+def union_find_compile(case: Case) -> float:
+    from shepherd.decoders.union_find import QuditUnionFindDecoder
+    return compiled_decoder(case, "union-find", QuditUnionFindDecoder())[1]
 
 
 @row("union_find", "union-find decoder", "us/shot")
 def union_find(case: Case) -> Measured:
     from shepherd.decoders.union_find import QuditUnionFindDecoder
-    return decoder_cost(case, QuditUnionFindDecoder())
+    return decode_cost(case, "union-find", QuditUnionFindDecoder())
+
+
+@row("union_find_generators", 'union-find decoder, edges="generators"', "us/shot")
+def union_find_generators(case: Case) -> Measured:
+    # From q = 17 up the default edges="auto" resolves to "generators" too, and this row repeats
+    # the union_find row's value.
+    from shepherd.decoders.union_find import QuditUnionFindDecoder
+    return decode_cost(case, "union-find", QuditUnionFindDecoder(edges="generators"))
+
+
+@row("union_find_above", "union-find decoder, above threshold", "us/shot", option="--above-threshold")
+def union_find_above(case: Case) -> Measured:
+    # Above threshold one cluster spans most of the model and takes the sparse elimination.
+    from shepherd.decoders.union_find import QuditUnionFindDecoder
+    return decode_cost(case, "union-find", QuditUnionFindDecoder(), above=True)
+
+
+@row("union_find_above_fill", "union-find sparse fill, above threshold", "MB", option="--above-threshold")
+def union_find_above_fill(case: Case) -> Measured:
+    # The live bytes of the largest sparse elimination over the first FILL_SHOTS shots: 28 per
+    # node of E and 8 per entry of R. The arrays that hold them can be up to twice that.
+    from shepherd.decoders.union_find import QuditUnionFindDecoder
+    compiled = compiled_decoder(case, "union-find", QuditUnionFindDecoder(), above=True)[0]
+    samples = case.above_detectors[:FILL_SHOTS]
+    compiled.decode_shots(samples)
+    if not compiled.last_sparse_rows.any():
+        raise Skip(f"no cluster of the first {len(samples)} shots took the sparse elimination")
+    nodes, entries = compiled.last_sparse_fill
+    return Measured((28 * nodes + 8 * entries) / 2 ** 20, len(samples))
+
+
+@row("pymatching_compile", "pymatching compile, compile_decoder_for_dem", "s")
+def pymatching_compile(case: Case) -> float:
+    _need_pymatching()
+    from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder
+    return compiled_decoder(case, "pymatching", MatchingDecoder())[1]
 
 
 @row("pymatching", "pymatching decoder", "us/shot")
 def pymatching(case: Case) -> Measured:
-    import importlib.util
-    if importlib.util.find_spec("pymatching") is None:
-        raise Skip('pymatching is not installed. Install it with: pip install -e "./shepherd[mwpm]"')
+    _need_pymatching()
     from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder
-    return decoder_cost(case, MatchingDecoder())
+    return decode_cost(case, "pymatching", MatchingDecoder())
+
+
+@row("pymatching_keppens", "pymatching_keppens decoder", "us/shot")
+def pymatching_keppens(case: Case) -> Measured:
+    # Its node and pair caps refuse a graph that grows with q before it calls dem.to_lines(),
+    # with a ValueError that names the decoders to use instead, so the cell reads "refused".
+    # So it compiles before it checks the to_lines row, which would otherwise block it at the
+    # q where to_lines fails. Within the caps the DEM has at most 2**21 (line, power) pairs, so
+    # its to_lines call is small.
+    _need_pymatching()
+    from shepherd.decoders.pymatching_keppens import KeppensMatchingDecoder
+    decoder = KeppensMatchingDecoder()
+    compiled = decoder.compile_decoder_for_dem(case.dem)
+    samples = case.decoder_detectors
+    return time_per_shot(lambda shots: compiled.decode_shots(samples[:shots]), len(samples), case.settings)
 
 
 # ------------------------------------------------------------------ one point, in its own process
@@ -1047,7 +1202,7 @@ def sweep_report(sweep: Sweep, rows: list[Row], cells: list[dict[str, dict]]) ->
     return lines, result
 
 
-def header_lines(hello: dict, settings: Settings) -> list[str]:
+def header_lines(hello: dict, settings: Settings, rows: list[Row] = ()) -> list[str]:
     """The lines above the tables: versions, cores, numba threads, circuit and settings."""
     cores = os.cpu_count()
     available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else cores
@@ -1059,6 +1214,9 @@ def header_lines(hello: dict, settings: Settings) -> list[str]:
               if hello.get("memory_capped") else "no memory cap")
     peak = ("peak RSS reset at the start of each stage" if hello.get("stage_peak")
             else "peak RSS since the point's process started")
+    above = ([f"above-threshold rows: the same circuit at p = {settings.above_noise:g}, "
+              f"the sparse fill over the first {FILL_SHOTS} shots"]
+             if any(r.option == "--above-threshold" for r in rows) else [])
     return [
         "sdim sampling benchmark",
         versions,
@@ -1069,7 +1227,7 @@ def header_lines(hello: dict, settings: Settings) -> list[str]:
         f"{settings.time_limit:g} s is stopped with its process, and the later stages run in a new one",
         f"timed calls aim at {settings.target:g} s, best of up to {settings.repeats}, at most "
         f"{settings.max_shots:,} shots and {settings.budget_mb:g} MB of output each",
-    ]
+    ] + above
 
 
 # ------------------------------------------------------------------ command line
@@ -1143,8 +1301,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                              f"(default {FULL.memory_limit_gb:g}, half the physical memory up to 8)")
     parser.add_argument("--threads", type=_positive_int,
                         help="numba threads (default: numba's, which is NUMBA_NUM_THREADS or the core count)")
+    parser.add_argument("--above-threshold", nargs="?", type=_positive_float, const=ABOVE_NOISE,
+                        dest="above_noise", metavar="P",
+                        help=f"also run the above-threshold rows, which decode the circuit at noise P "
+                             f"(default {ABOVE_NOISE:g}). They are slow at large L")
     parser.add_argument("--rows", nargs="+", metavar="KEY",
-                        help="measure only these rows, by key (see --list-rows)")
+                        help="measure only these rows, by key (see --list-rows), including rows that "
+                             "an option adds")
     parser.add_argument("--list-rows", action="store_true", help="print the row keys and exit")
     parser.add_argument("--json", metavar="PATH", help="also write the results to this JSON file")
     # Used by run_point: measure one point in this process and write result lines.
@@ -1161,7 +1324,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def settings_from(args: argparse.Namespace) -> Settings:
     """The run's settings: `QUICK` or `FULL`, with the options given on the command line."""
-    names = ("target", "repeats", "max_shots", "budget_mb", "time_limit", "memory_limit_gb")
+    names = ("target", "repeats", "max_shots", "budget_mb", "time_limit", "memory_limit_gb", "above_noise")
     given = {name: getattr(args, name) for name in names if getattr(args, name) is not None}
     return replace(QUICK if args.quick else FULL, **given)
 
@@ -1194,10 +1357,12 @@ def main(argv: list[str] | None = None) -> int:
     """
     args = parse_args(argv)
     if args.list_rows:
+        width = max(len(r.key) for r in ROWS)
         for r in ROWS:
-            print(f"{r.key:<16} {r.unit:<8} {r.label}")
+            print(f"{r.key:<{width}}  {r.unit:<8} {r.label}" + (f" (with {r.option})" if r.option else ""))
         return 0
-    rows = [r for r in ROWS if not args.rows or r.key in args.rows]
+    options = {"--above-threshold": args.above_noise is not None}
+    rows = [r for r in ROWS if (r.key in args.rows if args.rows else r.option is None or options[r.option])]
     if args.point:
         settings = Settings(**json.loads(args.point_settings))
         return point_main(*args.point, settings, [r.key for r in rows], json.loads(args.point_failures))
@@ -1221,7 +1386,7 @@ def main(argv: list[str] | None = None) -> int:
         reports.append(lines + ["", f"{sweep.name} sweep took {result['seconds']:.0f} s"])
         results.append(result)
 
-    print("\n".join(header_lines(hello, settings)))
+    print("\n".join(header_lines(hello, settings, rows)))
     for lines in reports:
         print()
         print("\n".join(lines))
