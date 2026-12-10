@@ -1686,6 +1686,9 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     # different budgets belong to the same decoder.
     settings_without_effect_on_predictions = ("max_cluster_cells",)
 
+    # Compiled decoders have decode_shots_with_lines, for correction="exact".
+    names_lines = True
+
     def __init__(self, max_cluster_cells: int = DEFAULT_MAX_CLUSTER_CELLS, edges: str = "auto"):
         """
         Raises:

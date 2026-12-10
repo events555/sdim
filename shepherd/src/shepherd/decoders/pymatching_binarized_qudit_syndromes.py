@@ -618,6 +618,9 @@ class MatchingDecoder(Decoder, name="pymatching"):
     # them with rows decoded on generators.
     version = 2
 
+    # Compiled decoders have decode_shots_with_lines, for correction="exact".
+    names_lines = True
+
     def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4, edges: str = "auto"):
         check_edges(edges)
         if hyperedges not in HYPEREDGE_MODES:

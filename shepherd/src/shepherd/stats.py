@@ -8,7 +8,9 @@ Every finished batch is appended to the results file as one JSON object on its o
 
 A row also has "decoder_settings" when the decoder has settings: the settings as they resolved
 for the task's model (for "union_find" and "pymatching", `edges` is there as "lines" or
-"generators", never "auto"). Rows written before that key existed read back without it. Rows
+"generators", never "auto"). Rows written before that key existed read back without it. The
+settings of a task with T gates and correction="exact" (see task.py) also hold "correction":
+"exact", so a row says how it was decoded; first-order rows hold no such entry. Rows
 of one strong_id whose settings differ are refused with a ValueError when they are summed.
 A setting that changes no prediction does not count as a difference: a decoder names those in
 `Decoder.settings_without_effect_on_predictions` (for "union_find", `max_cluster_cells`). Such
