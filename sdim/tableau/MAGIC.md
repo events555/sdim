@@ -383,11 +383,11 @@ Condition 1 cannot be dropped. The control circuit of `test_s8_noncommuting_cont
 
 So $d = 3$ needs no different class of circuits and no different model. The $\mathbb{Z}_9$ phases enter the law nowhere. They enter one place only, the noiseless value $r_j$.
 
-The four statements of the plan hold at $d = 3$:
+The following four statements hold at $d = 3$:
 
 1. The exponent of the rotation that a fault leaves is in $\mathbb{Z}_3$ and linear in the fault: $E_g = 2\sigma_g\tau_g$.
 2. The Pauli left behind is quadratic in the fault: $Q_g^{E_g\tau_g/2} = Q_g^{\sigma_g\tau_g^2}$.
-3. An X part does not negate later exponents. It adds the Pauli $Q_g^{E\tau}$ of (4.2). In a composite these Paulis are the cross terms of $(\sum_i\tau_{ig})^2$, so the composite (4.1) does not depend on the order of the faults. The plan expected an order dependence. There is none.
+3. An X part does not negate later exponents. It adds the Pauli $Q_g^{E\tau}$ of (4.2). In a composite these Paulis are the cross terms of $(\sum_i\tau_{ig})^2$, so the composite (4.1) does not depend on the order of the faults. One could expect an order dependence, as for qubits. There is none.
 4. The T phases live in $\mathbb{Z}_9$. They are global in (3.1) and (3.4) and appear only in $r_j$.
 
 ### 10. A worked example at d = 3
@@ -456,11 +456,12 @@ Remarks:
 1. Arithmetic. Every stored number is a residue below $d < 2^{31}$. A product of two residues needs 62 bits and is reduced at once. The constants $1/2$, $1/6$ and $1/12$ are single modular inverses. There is no table indexed by a residue and no loop over residues. At $d = 3$ one sum is taken mod 9.
 2. No dense tableau is needed, and the fresh qudits of the normal form are never allocated. An operator lives from its measurement or gate back to the preparations of the qudits it reaches.
 3. $P_{\mathrm{ax}}$ can exceed $G$. An axis on a data qudit meets every earlier fault place in its backward cone, so with T gates in many rounds $P_{\mathrm{ax}}$ grows like (T gates) times (rounds before them). This is the number of (axis, fault) pairs that meet, and it is inside the target "gates plus pairs that meet".
-4. Tasks 5.3 and 5.4 must keep, per qudit, the list of operators with a component there, as `_backward_kernel` does, so that a gate touches only the operators on its qudits. They must not port the loop of `tests/_magic_sparse.py`: that reference has no cost in $d$, but every gate loops over all detectors and all live axes, which is $O(G(n + N))$, and it stores every component at every place.
+4. An implementation of the analysis and of the fault table must keep, per qudit, the list of operators with a component there, as `_backward_kernel` does, so that a gate touches only the operators on its qudits. It must not port the loop of `tests/_magic_sparse.py`: that reference has no cost in $d$, but every gate loops over all detectors and all live axes, which is $O(G(n + N))$, and it stores every component at every place.
 5. Per shot the cost is the number of rotated axes of the fired faults times their compressed row lengths $\lvert\kappa_g\rvert + \lvert\mathrm{img}_g\rvert$. It does not follow the detector count. Without the compression it would grow with the number of rounds through the raw gauge rows. A shot in which no fired fault has a $\tau$ row costs what it costs today.
 6. (D1) is a pair sum over the entries of each compressed row. With raw rows it grows faster than the gate count on a memory circuit, which is one reason for the compression.
 7. The reduced model of 5.4 is the one object with two possibly large dimensions. It is isolated as one function and the sampler does not call it.
 8. The reference shot of the tableau simulator is not needed. The law is on shifts, and the noiseless values $r_j$ come from section 7.
+9. $P_{\det}$ counts the components of the detectors in the T-free skeleton. When a detector crosses a T layer, that count can exceed the count in the real circuit, by up to the sum over the crossing detectors of the backward cones of the axes they see. Folding the Clifford that completes a T gadget into the axes would remove the excess. It matters only for detectors that span many rounds across a T layer.
 
 ### 12. Tests
 
@@ -470,7 +471,7 @@ All tests are in `tests/test_magic_theory.py`. The dense oracle is the shared st
 |---|---|---|
 | Gate conventions, T, (1.2), conjugation rules against dense matrices and against sdim's prime tableau | `test_s1_*` | 3, 5, 7 |
 | (2.1) and the commutation criterion | `test_s2_*` | 3, 5, 7 |
-| (3.1), (3.2) for all $a$, $b$, $\sigma$ | `test_s3_single_gate_identity`, `test_s3_qutrit_identity_of_the_plan` | 3, 5, 7 |
+| (3.1), (3.2) for all $a$, $b$, $\sigma$ | `test_s3_single_gate_identity`, `test_s3_qutrit_identity_t_x_t_dag` | 3, 5, 7 |
 | (3.4) for single faults, exact with its scalar | `test_s3_pushed_through_fault_exact` | 3, 5, 7 |
 | (4.1) for sets of 2 to 4 faults, (4.2) | `test_s4_*` | 3, 5, 7 |
 | The law depends on $(F, T)$ only. The ordered product gives $\eta_g = \lambda\sigma_gT_g$, $M_g = \eta_gT_g/2$ | `test_s11_law_depends_on_the_summed_rows_only` | 3, 5, 7 and the three large primes |
@@ -498,7 +499,7 @@ One larger sweep was run once with the same code (it is not part of the committe
 
 ### 13. Open points
 
-1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$. A mechanism "offset plus uniform subgroup" therefore describes one value of $c$, or all values when the quadratic and $b$ terms lie in the coin space. Task 5.6 has to decide how to write a channel with several coefficients.
+1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$. A mechanism "offset plus uniform subgroup" therefore describes one value of $c$, or all values when the quadratic and $b$ terms lie in the coin space. The first-order decoder model has to decide how to write a channel with several coefficients.
 2. The triangular change of gauge columns of section 5.5, for circuits with T layers at several rounds, is not implemented in the reference code.
 3. Corrections that depend on measured detectors (Corollary 1 of the paper) are not treated. They need the operator model of 5.4.
 4. Gates that multiply to a Clifford (`T; T_INV`, three `T` at $d = 3$) are not merged before the commutation test (section 8).

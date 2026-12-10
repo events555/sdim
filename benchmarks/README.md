@@ -9,8 +9,8 @@ memory circuits. It runs two sweeps and fits the exponent of each row against th
 | distance | q = 3, L = 5, 7, 11, 15, 21, 31 |
 | dimension | L = 5, q = 3, 5, 17, 257, 65537, 1000003, 2147483629 |
 
-Every step should cost nothing in q and grow near-linearly with the circuit. These sweeps show
-where each step stands.
+Every step of sdim and shepherd should work at asymptotically large q and code distance. These
+sweeps show where each step stands, and new features add their rows here.
 
 ## Which decoder at large q
 
@@ -137,6 +137,8 @@ cells with a value. When some cells have none, it shows how many it used, such a
 | `dem_sampler_auto` | DEM sampler, compile_sampler (dtype="auto") | us/shot | The same with `dem.compile_sampler(seed=1, dtype="auto")`, which stores each value in the narrowest of uint8, uint16 and uint32 that holds d - 1, so the budget holds more shots. |
 | `tableau_shot` | tableau shot, simulate(shots=1) | s | `Program(circuit).simulate(shots=1)`, one shot on the tableau. The frame simulator runs the same tableau pass, without noise, as its reference shot. A call on the L = 3 circuit warms it up. |
 | `frame` | frame simulator, simulate(shots), marginal | us/shot | The marginal cost of a frame shot of `Program(circuit).simulate(shots=n + 1, raw_detector_output=True)`, which runs one reference shot and n frame shots. Calls with n / 5 and n frame shots are timed, and the cost is their time difference over their shot difference. The shot count grows until the frame shots of a call take the target time and as long as the call's fixed cost. The budget caps it at about 150 bytes per measurement record per shot. When the frame shots that fit the budget cost too little next to the fixed cost, the cell is `n/a`. A failed `tableau_shot` blocks this row. |
+| `sample_detectors` | frame simulator, sample_detectors (dtype="auto"), marginal | us/shot | The marginal cost of a frame shot of `Program(circuit).sample_detectors(n, dtype="auto")`, which runs the reference shot and n frame shots and returns the detector and observable values as arrays. Timed as the frame row is, apart from the reference shot. The budget caps n at its output, one to four bytes per detector and observable per shot. A failed `tableau_shot` blocks this row. |
+| `sample_measurements` | frame simulator, sample_measurements (dtype="auto"), marginal | us/shot | The same for `Program(circuit).sample_measurements(n, dtype="auto")`, which returns every M, M_X and RESET record of the n frame shots as one array. |
 | `to_lines` | dem.to_lines() | s | One call of `dem.to_lines()`, which expands every mechanism into its lines. The decoders compile from it where their `edges` setting resolves to "lines". |
 | `to_generator_lines` | dem.to_generator_lines() | s | One call of `dem.to_generator_lines()`, one line per basis vector of each mechanism. The decoders compile from it where their `edges` setting resolves to "generators". |
 | `union_find_compile` | union-find compile, compile_decoder_for_dem | s | `QuditUnionFindDecoder().compile_decoder_for_dem(dem)`, the fastest of up to `--repeats` calls after a warm-up call on the L = 3 DEM. It includes the decoder's call of `dem.to_lines()` or `dem.to_generator_lines()`. The `union_find` row decodes with the decoder this row compiled. |
@@ -262,7 +264,10 @@ generator edges and the faster circuit construction:
 
 The frame simulator row is noisy from L = 15 up. There the frame shots that fit the 256 MB budget
 add little time to a call next to its fixed cost, the reference tableau shot. In this run L = 21
-is `n/a`.
+is `n/a`. In `--quick`, whose budget is 64 MB, the frame row can read `n/a` already at L = 11. The
+array output of the frame simulator, which the `sample_detectors` and `sample_measurements` rows
+time, keeps a few bytes per detector or record instead of a Python object per record, so the
+budget holds far more shots. The reference tableau shot stays the fixed cost of every call.
 
 ## Adding a row
 
@@ -306,3 +311,42 @@ The rules are as follows:
 
 `shepherd/tests/test_benchmarks.py` runs the script on small points of both sweeps and checks every
 registered row, so a new row needs no new test there.
+
+## Clifford+T analysis
+
+`bench_magic_analysis.py` times `sdim.magic.analyze` on an X-basis repetition memory of distance L
+with L rounds and one layer of T gadgets (T, X, T_INV, X_INV and a diagonal Clifford on every data
+qudit) after half of the rounds. A detector compares each ancilla record with the round before.
+Each point runs in its own process, and the memory column is the growth of the peak resident
+memory during the call. The time is split into `Program._build_ir`, an existing step that compiles
+the detector expressions, and the new code: the backward sweep, the column basis and the
+determinism test. "new" is the whole call without `_build_ir`.
+
+    python benchmarks/bench_magic_analysis.py --distances 21 41 81 161 321 641 --d 3 2147483629
+
+Measured on a 4-core machine with 15 GB of memory, at d = 3:
+
+| L | gates | T gates | detectors and observables | gauge columns | total | `_build_ir` | new | sweep | column basis | determinism | memory |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 21 | 2,773 | 42 | 421 | 21 | 0.018 s | 0.013 s | 0.0050 s | 0.0006 s | 0.0004 s | 0.0002 s | 1.4 MiB |
+| 41 | 10,333 | 82 | 1,641 | 41 | 0.061 s | 0.049 s | 0.012 s | 0.0019 s | 0.0011 s | 0.0003 s | 5.7 MiB |
+| 81 | 39,853 | 162 | 6,481 | 81 | 0.25 s | 0.20 s | 0.054 s | 0.0092 s | 0.0035 s | 0.0004 s | 21 MiB |
+| 161 | 156,493 | 322 | 25,761 | 161 | 0.99 s | 0.79 s | 0.20 s | 0.032 s | 0.012 s | 0.0009 s | 82 MiB |
+| 321 | 620,173 | 642 | 102,721 | 321 | 3.9 s | 3.2 s | 0.71 s | 0.11 s | 0.044 s | 0.0029 s | 322 MiB |
+| 641 | 2,469,133 | 1,282 | 410,241 | 641 | 16.1 s | 13.4 s | 2.7 s | 0.44 s | 0.17 s | 0.011 s | 1273 MiB |
+| exponent against gates | | | | | 1.01 | 1.02 | 0.94 | 0.97 | 0.88 | 0.57 | 1.00 |
+
+At d = 2147483629 the same sweep gives 15.8 s in total at L = 641 (`_build_ir` 12.6 s, new 3.1 s,
+sweep 0.53 s, column basis 0.37 s, determinism 0.006 s, 1293 MiB), with exponents 0.99 for the
+total, 0.95 for the new code, 0.99 for the sweep and 1.00 for the memory. Over the last three
+points the exponents of the new code are 0.96 at d = 3 and 1.04 at d = 2147483629.
+
+With detectors that read a single round (`--single-round`), the sweep costs the (detector, gate)
+pairs that meet, about L**3 for a memory, as the DEM build of `sdim.dem` does on such detectors.
+At d = 3 the sweep then takes 1.12 s at L = 321 instead of 0.11 s, with an exponent of 1.34
+against the gate count, and the memory stays linear (314 MiB).
+
+A surface code memory with a layer of T gates about an X axis was measured in review with the
+same code, up to L = 51 and 1.2 million gates, at d = 3 and d = 2147483629: exponent 1.01 for
+`analyze`, 1.00 to 1.01 for the sweep and 1.00 for the memory, with gauge rows of at most one
+entry. That family is not in the script.
