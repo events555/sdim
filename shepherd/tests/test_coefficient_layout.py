@@ -309,7 +309,7 @@ def _builtin_noisy_models(q):
 
 
 def _n1_after_mul(noisy) -> tuple[int, int]:
-    """(number of MUL gates, number of MUL gates followed at once by one N1 on the same qudit)."""
+    """(number of MUL gates, number of MUL gates followed at once by exactly one N1 on that qudit)."""
     ops = noisy.operations
     num_mul = sum(op.name == "MUL" for op in ops)
     hits = 0
@@ -325,22 +325,77 @@ def _n1_after_mul(noisy) -> tuple[int, int]:
     return num_mul, hits
 
 
+def test_mul_rule_order():
+    q = 5
+    cl = NoiseModel.circuit_level(q, 0.003)
+    assert cl.mul_rule() is cl.gate("I")
+    st = _builtin_noisy_models(q)[2]
+    assert st.mul_rule() is st.gate("H")
+    only_z = NoiseModel(q, gates={"Z": GateNoise(Channel("phase", 0.01), "after"),
+                                  "P": GateNoise(Channel("flip", 0.02), "after")})
+    assert only_z.mul_rule() is only_z.gate("P")
+    own = NoiseModel(q, gates={"MUL": GateNoise(Channel("flip", 0.04), "after"),
+                               "H": GateNoise(Channel("dep", 0.01), "after")})
+    assert own.mul_rule() is own.gate("MUL") and own.with_mul_noise() is own
+    for perfect in (NoiseModel.code_capacity(q, 0.01), NoiseModel.phenomenological(q, 0.01)):
+        assert perfect.mul_rule() is None and perfect.with_mul_noise() is perfect
+
+
+def test_noise_model_changes_only_under_multiply():
+    q = 5
+    for model in _builtin_noisy_models(q) + [NoiseModel.phenomenological(q, 0.01)]:
+        before = model.fingerprint()
+        repeat = LogicalErrorRate(q, rounds=1).noise_model(model)
+        assert repeat is model and model.fingerprint() == before and model.gate("MUL") is None
+        mult = LogicalErrorRate(q, rounds=1, coefficient_layout="multiply").noise_model(model)
+        assert model.fingerprint() == before and "MUL" not in model.gates
+        if model.mul_rule() is not None:
+            assert mult.fingerprint() != before and mult.gate("MUL") is model.mul_rule()
+
+
 @pytest.mark.parametrize("q", (5, 7))
 def test_builtin_models_put_single_qudit_noise_after_mul(q):
     for code in _codes(q):
-        clean = LogicalErrorRate(q, rounds=2, coefficient_layout="multiply").build(code)
+        exp = LogicalErrorRate(q, rounds=2, coefficient_layout="multiply")
+        clean = exp.build(code)
         for model in _builtin_noisy_models(q):
-            assert model.gate("MUL") is not None
-            noisy = model.apply(clean)
+            charged = exp.noise_model(model)
+            channel = charged.gate("MUL").channel
+            assert channel.kind == "dep" and not channel.two_qudit
+            noisy = charged.apply(clean)
             num_mul, hits = _n1_after_mul(noisy)
             assert num_mul > 0 and hits == num_mul
-            channel = model.gate("MUL").channel
             for i, op in enumerate(noisy.operations[:-1]):
                 if op.name == "MUL":
                     n1 = noisy.operations[i + 1]
-                    assert n1.params["prob"] == channel.p
+                    assert n1.params["noise_channel"] == "d" and n1.params["prob"] == channel.p
             dem = DetectorErrorModel.from_circuit(noisy)
             assert len(dem.mechanisms) > 0
+
+
+@pytest.mark.parametrize("q", (5, 7))
+def test_multiply_study_charges_mul(q):
+    from shepherd.study import Study
+    for noise in (lambda q, p: NoiseModel.circuit_level(q, p),
+                  lambda q, p: NoiseModel.circuit_level(q, p, two_qudit="N2"),
+                  lambda q, p: NoiseModel.standard(q, p_1q=p, p_2q=p, p_meas=p, p_reset=p,
+                                                   p_idle=p, two_qudit_gates=("CNOT", "CNOT_INV"))):
+        ids = {}
+        for layout in ("repeat", "multiply"):
+            study = Study(name="m", description="", experiment="ler",
+                          experiment_params={"rounds": 2, "coefficient_layout": layout},
+                          codes=lambda: [_random_code(q, 1)], noise=noise, ps=[0.01])
+            (pt,) = study.points()
+            ids[layout] = (pt.task.strong_id(), pt.task.json_metadata["noise_fingerprint"])
+            if layout == "multiply":
+                num_mul, hits = _n1_after_mul(pt.task.circuit)
+                assert num_mul > 0 and hits == num_mul
+                assert all(b.params["prob"] == 0.01 and b.params["noise_channel"] == "d"
+                           for a, b in zip(pt.task.circuit.operations, pt.task.circuit.operations[1:])
+                           if a.name == "MUL")
+        assert ids["repeat"][0] != ids["multiply"][0]
+        assert ids["repeat"][1] != ids["multiply"][1]
+        assert ids["repeat"][1] == noise(q, 0.01).fingerprint()[:16]
 
 
 @pytest.mark.parametrize("q", LARGE)
@@ -349,16 +404,18 @@ def test_builtin_mul_noise_is_flat_in_q(q):
     pattern = np.array([[1, 1, 0, 1], [0, 1, 1, 1]])
     h1 = pattern * np.random.default_rng(3).integers(2, q - 1, size=pattern.shape)
     code = hgp(h1, h1, q, distance=None)
+    exp = LogicalErrorRate(q, rounds=3, coefficient_layout="multiply")
     start = time.perf_counter()
-    clean = LogicalErrorRate(q, rounds=3, coefficient_layout="multiply").build(code)
+    clean = exp.build(code)
     sizes = []
     for model in _builtin_noisy_models(q):
-        noisy = model.apply(clean)
+        noisy = exp.noise_model(model).apply(clean)
         num_mul, hits = _n1_after_mul(noisy)
         assert num_mul > 0 and hits == num_mul
         sizes.append(len(noisy.operations))
     elapsed = time.perf_counter() - start
-    small = LogicalErrorRate(7, rounds=3, coefficient_layout="multiply").build(
-        hgp(pattern * 3, pattern * 3, 7, distance=None))
-    assert sizes == [len(m.apply(small).operations) for m in _builtin_noisy_models(7)]
+    exp7 = LogicalErrorRate(7, rounds=3, coefficient_layout="multiply")
+    small = exp7.build(hgp(pattern * 3, pattern * 3, 7, distance=None))
+    assert sizes == [len(exp7.noise_model(m).apply(small).operations)
+                     for m in _builtin_noisy_models(7)]
     assert elapsed < 5
