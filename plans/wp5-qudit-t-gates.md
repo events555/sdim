@@ -80,9 +80,20 @@ Tests: for every single fault and for random multi-fault sets, the sampler's law
 statevector law (exact comparison of the computed law, then chi-square on samples), at d = 3, 5, 7.
 
 ### 5.6 First-order DEM for decoders (model A), after 5.4
-`ErrorMechanism` gains an optional offset: when it fires it adds offset + a uniform element of its
-subgroup (xtim's `erasure=True` mode). `magic.to_dem()` writes one such mechanism per rotating fault.
-Mark the model first-order. Tests: agreement with the exact sampler at first order in p.
+Changed on 2026-12-10. A rotating fault's law is an offset quadratic in its coefficients plus a
+uniform element of a coin space (MAGIC.md (6.3)), so it is not one offset-plus-subgroup mechanism,
+and one mechanism per coefficient value would cost O(d) or more.
+
+1. `magic.to_dem()` exports the MagicModel mechanisms exactly, in residue form: probability, rows
+   (f_i, tau_i), and per rotated axis img, kappa and lam sigma_g. A text form round-trips.
+   `ErrorMechanism` is unchanged.
+2. The decoder view is a linearization costing O(r + rotated axes) per mechanism, never O(d):
+   `to_generator_lines()` gives the span of the rows f_i and the coin-space generators
+   eta_g kappa_g img_g, with the mechanism's probability. The quadratic offset is dropped there, and
+   the docs call it a first-order decoder model. Sampling always uses the exact form.
+3. Tests: the lines agree with the exact law wherever the quadratic term vanishes (d = 3, or no
+   rotated axis). Report the decoder's logical error rate on exact samples against the Clifford-only
+   model at d = 3, 5, 7 on one small circuit.
 
 ### 5.7 Showcase (model A), after 5.5 and WP4 task 4.4
 A qudit magic-state distillation or verification circuit at d = 3 and d = 5 under circuit-level
