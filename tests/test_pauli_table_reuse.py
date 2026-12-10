@@ -141,3 +141,19 @@ def test_dem_samples_and_text_unchanged():
         np.random.seed(7)
         samples.append(repr(Program(c).simulate(shots=50)))
     assert samples[0] == samples[1] == samples[2]
+
+
+def test_registry_is_bounded_in_entries():
+    big = [canonical_pauli_probs({key: 1e-6 for key in itertools.product(range(7), repeat=4) if any(key)}, 7, 2)
+           for _ in range(40)]
+    entries = sum(entry[3] for entry in pauli_channel._VALIDATED.values())
+    newest = len(big[-1])
+    assert entries <= pauli_channel._VALIDATED_ENTRIES + newest
+    assert sum(1 for table in big if id(table) in pauli_channel._VALIDATED) < 40
+    assert id(big[-1]) in pauli_channel._VALIDATED
+    # A single table above the bound is still listed while it is the newest.
+    huge = {key: 1e-9 for key in itertools.product(range(17), repeat=4) if any(key)}
+    assert len(huge) > pauli_channel._VALIDATED_ENTRIES
+    assert canonical_pauli_probs(huge, 17, 2) is huge
+    assert list(pauli_channel._VALIDATED) == [id(huge)]
+    assert _reuse_or_canonical(huge, 17, 2, "pauli_probs") is huge
