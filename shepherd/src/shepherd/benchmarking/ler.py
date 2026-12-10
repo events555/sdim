@@ -47,11 +47,29 @@ Data qudits start in |0...0>, so every Z check and every Z logical is determinis
 * rounds = 0: I on every data qudit (where the data waits), then a transversal Z measurement.
   Detectors are the rows of H_Z evaluated on the outcomes.
 * rounds >= 1, each round: I on every data qudit; every Z check measured into a fresh ancilla
-  with SUM gates (data control, ancilla target; a coefficient c is |c| SUM or SUM_INV gates,
-  c taken in (-q/2, q/2]); M and RESET on the ancillas. Round 0 detectors are the outcomes, later
-  ones the change since the previous round. A final transversal data measurement closes every
+  with SUM gates (data control, ancilla target; coefficient_layout, below, sets how a
+  coefficient becomes gates); M and RESET on the ancillas. Round 0 detectors are the outcomes,
+  later ones the change since the previous round. A final transversal data measurement closes every
   check against its last outcome.
 * Observables are the rows of L_Z (`CSSCode.logical_matrices`) on the final data outcomes.
+
+Check coefficients (coefficient_layout)
+---------------------------------------
+Let s be the representative of a check coefficient c in (-q/2, q/2].
+
+* "repeat" (the default): |s| SUM gates for s > 0 and |s| SUM_INV gates for s < 0. A coefficient
+  far from 0 mod q costs O(q) gates, so the build refuses a code with a coefficient whose |s|
+  exceeds MAX_REPEAT_GATES (256) and names "multiply". Every q below 512 is below that limit.
+* "multiply": one SUM for s = 1 and one SUM_INV for s = -1, as in "repeat". Any other
+  coefficient becomes MUL by c on the data qudit, one SUM, and MUL by c^-1 on the data qudit.
+  MUL a maps |j> to |a j mod q>, so the SUM adds c j to the ancilla and the second MUL restores
+  the data. The gate count does not depend on q.
+
+The two layouts give the same circuit for a code whose coefficients are all 1 and -1, which is
+every built-in family (surface, repetition, LaCross). For other codes they are different circuits
+under circuit-level noise. The multiply layout has one two-qudit gate per coefficient where the
+repeat layout has |s|, and its MUL gates are single-qudit gates whose noise is whatever the noise
+model gives the gate "MUL" (the built-in models give it none).
 
 TICKs separate the phases of a round (wait, SUMs, measure), so a model with idle noise sees
 them as layers; the SUMs of a round share one layer, which is not a hardware schedule.
@@ -70,7 +88,7 @@ Noise models (NoiseModel.code_capacity / phenomenological / circuit_level) give:
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Iterable, NamedTuple
 
 import numpy as np
 from sdim import Circuit
@@ -94,23 +112,161 @@ def _expr(terms: Iterable[tuple[int, int]], q: int, num_meas: int) -> str:
     return " + ".join(parts)
 
 
+class _Layer(NamedTuple):
+    """
+    The gates of one SUM layer.
+
+    groups: (gate name, controls, targets, params) for each `Circuit.add_gates` call, in call order.
+    order: None when the calls already append the gates in layer order. Otherwise order[k] is the
+        index, among the gates the calls append, of the gate at position k of the layer.
+    """
+    groups: list
+    order: list | None
+
+
+def _repeat_layer(hz, q: int, n: int) -> _Layer:
+    """
+    The SUM layer of the "repeat" layout, check by check and qudit by qudit: |s| gates for a
+    coefficient with signed representative s, SUM for s > 0 and SUM_INV for s < 0. The gates of
+    each kind are added in one call and then put in this order.
+
+    Raises:
+        ValueError: If a coefficient has |s| > MAX_REPEAT_GATES. The check runs on the nnz entries,
+            before the arrays of length sum |s| are made.
+    """
+    signed = np.where(hz.vals > q // 2, hz.vals - q, hz.vals)
+    reps = np.abs(signed)
+    if reps.size and int(reps.max()) > MAX_REPEAT_GATES:
+        k = int(np.argmax(reps))
+        raise ValueError(
+            f"check coefficient {int(hz.vals[k])} mod {q} (row {int(hz.row_indices()[k])}, "
+            f"column {int(hz.cols[k])}) needs {int(reps[k])} SUM gates in the repeat layout, "
+            f"more than the limit of {MAX_REPEAT_GATES}; use coefficient_layout=\"multiply\", "
+            f"which needs one SUM and two MUL gates per coefficient")
+    inverse = np.repeat(signed < 0, reps)
+    controls = np.repeat(hz.cols, reps)
+    targets = np.repeat(hz.row_indices() + n, reps)
+    plain = ~inverse
+    num_plain = int(plain.sum())
+    groups = []
+    if num_plain:
+        groups.append(("CNOT", controls[plain], targets[plain], {}))
+    if num_plain < inverse.size:
+        groups.append(("CNOT_INV", controls[inverse], targets[inverse], {}))
+    order = None
+    if 0 < num_plain < inverse.size:
+        order = np.where(inverse, num_plain + np.cumsum(inverse) - 1,
+                         np.cumsum(plain) - 1).tolist()
+    return _Layer(groups, order)
+
+
+def _multiply_layer(hz, q: int, n: int) -> _Layer:
+    """
+    The SUM layer of the "multiply" layout, check by check and qudit by qudit. A coefficient with
+    signed representative 1 is one SUM and -1 one SUM_INV. Any other coefficient c is MUL c on the
+    data qudit, one SUM onto the ancilla, and MUL c^-1 on the data qudit, so the ancilla gains
+    c times the data value and the data is unchanged.
+
+    The gates of each kind, and the MUL gates of each scalar, are added in one call and then put
+    in layer order. The cost is O(nnz log nnz) plus one modular inverse per distinct coefficient.
+    """
+    vals = hz.vals.astype(np.int64)
+    cols = hz.cols.astype(np.int64)
+    rows = hz.row_indices().astype(np.int64) + n
+    nnz = vals.size
+    plus = vals == 1
+    minus = (vals == q - 1) & ~plus                  # at q = 2, 1 = -1 and counts as plus
+    special = ~(plus | minus)
+    length = np.where(special, 3, 1)
+    offset = np.cumsum(length) - length
+    total = int(length.sum())
+
+    # Per position of the layer: the group key, the control (or MUL qudit) and the target.
+    # Keys 0 and 1 are SUM and SUM_INV, key 2 + g is MUL by the g-th distinct scalar.
+    key = np.empty(total, dtype=np.int64)
+    control = np.empty(total, dtype=np.int64)
+    target = np.full(total, -1, dtype=np.int64)
+    key[offset] = np.where(minus, 1, 0)
+    control[offset] = cols
+    target[offset] = rows
+
+    scalars = np.empty(0, dtype=np.int64)
+    if special.any():
+        sv = vals[special]
+        distinct, where = np.unique(sv, return_inverse=True)
+        inverses = np.array([pow(int(v), -1, q) for v in distinct.tolist()], dtype=np.int64)
+        scalars, back = np.unique(np.concatenate([distinct, inverses]), return_inverse=True)
+        fwd_key = 2 + back[:distinct.size][where]
+        inv_key = 2 + back[distinct.size:][where]
+        so, sc, sr = offset[special], cols[special], rows[special]
+        key[so], control[so] = fwd_key, sc
+        key[so + 1], control[so + 1], target[so + 1] = 0, sc, sr
+        key[so + 2], control[so + 2] = inv_key, sc
+
+    perm = np.argsort(key, kind="stable")            # layer positions in the order of the calls
+    sorted_keys = key[perm]
+    bounds = np.flatnonzero(np.diff(sorted_keys)) + 1
+    starts = np.concatenate([[0], bounds]).tolist()
+    stops = np.concatenate([bounds, [total]]).tolist()
+    groups = []
+    for a, b in zip(starts, stops):
+        k = int(sorted_keys[a])
+        idx = perm[a:b]
+        if k == 0:
+            groups.append(("CNOT", control[idx], target[idx], {}))
+        elif k == 1:
+            groups.append(("CNOT_INV", control[idx], target[idx], {}))
+        else:
+            groups.append(("MUL", control[idx], None, {"a": int(scalars[k - 2])}))
+    order = None
+    if total and np.any(perm != np.arange(total)):
+        src = np.empty(total, dtype=np.int64)
+        src[perm] = np.arange(total)
+        order = src.tolist()
+    return _Layer(groups, order)
+
+
+# The largest number of SUM or SUM_INV gates the "repeat" layout emits for one check coefficient.
+# It is |s| for a coefficient with representative s in (-q/2, q/2], so every q below 512 builds.
+MAX_REPEAT_GATES = 256
+
+COEFFICIENT_LAYOUTS = ("repeat", "multiply")
+
+
 class LogicalErrorRate(Experiment, name="ler"):
     """
     Z-basis memory of a CSS code.
 
-    rounds: number of syndrome rounds, or "d" for the code's distance (0 means code capacity:
-        no syndrome rounds, only the final transversal measurement).
-    basis: "Z" (the only basis implemented).
+    Args:
+        dimension: Prime q.
+        rounds: Number of syndrome rounds, or "d" for the code's distance (0 means code capacity:
+            no syndrome rounds, only the final transversal measurement).
+        basis: "Z" (the only basis implemented).
+        coefficient_layout: How a check coefficient becomes gates (see "Check coefficients" in
+            the module docstring). "repeat", the default, emits |s| SUM or SUM_INV gates for a
+            coefficient with representative s in (-q/2, q/2]. "multiply" emits one SUM between
+            a MUL by the coefficient and a MUL by its inverse, so the gate count does not depend
+            on q. The two give the same circuit when every coefficient is 1 or -1.
+
+    Raises:
+        NotImplementedError: If basis is not "Z".
+        ValueError: If rounds is not a non-negative integer or "d", or coefficient_layout is not
+            "repeat" or "multiply".
     """
 
-    def __init__(self, dimension: int, *, rounds: int | str = 0, basis: str = "Z"):
+    def __init__(self, dimension: int, *, rounds: int | str = 0, basis: str = "Z",
+                 coefficient_layout: str = "repeat"):
         if basis != "Z":
             raise NotImplementedError("only the Z-basis memory is implemented")
         if rounds != "d" and (not isinstance(rounds, int) or rounds < 0):
             raise ValueError(f"rounds must be a non-negative integer or 'd', got {rounds!r}")
+        if coefficient_layout not in COEFFICIENT_LAYOUTS:
+            raise ValueError(f"coefficient_layout must be 'repeat' or 'multiply', "
+                             f"got {coefficient_layout!r}")
         self.dimension = dimension
         self.rounds = rounds
         self.basis = basis
+        self.coefficient_layout = coefficient_layout
 
     def rounds_for(self, code: CSSCode) -> int:
         if self.rounds == "d":
@@ -130,7 +286,10 @@ class LogicalErrorRate(Experiment, name="ler"):
         The noiseless memory circuit of `code` (see the module docstring for its layout).
 
         The checks are read in sparse form and the gates of a round are added in bulk, so the time
-        and memory are linear in the number of operations of the circuit.
+        and memory are linear in the number of operations of the circuit. With the "multiply"
+        layout that is O(rounds * nnz + n + m) operations for m checks with nnz non-zero entries,
+        plus one modular inverse per distinct coefficient, and nothing that grows with q. With
+        "repeat" the nnz term is the sum of |s| over the entries, at most MAX_REPEAT_GATES * nnz.
 
         The cyclic garbage collector is switched off while the circuit is built, because the
         build allocates millions of objects and no reference cycle. The switch is process-wide.
@@ -147,7 +306,9 @@ class LogicalErrorRate(Experiment, name="ler"):
         Raises:
             TypeError: If `code` is not a CSSCode.
             ValueError: If the code is over another dimension, has no finite distance while
-                rounds is "d", or has a check or a logical operator that is zero.
+                rounds is "d", or has a check or a logical operator that is zero. With the
+                "repeat" layout and at least one round, also if a coefficient needs more than
+                MAX_REPEAT_GATES gates. That check runs before any gate array is allocated.
         """
         self._check(code)
         with _gc_paused():
@@ -168,34 +329,18 @@ class LogicalErrorRate(Experiment, name="ler"):
         prev: list[int] | None = None       # absolute index of each check's last ancilla outcome
 
         if rounds:
-            # The SUM layer of a round, check by check and qudit by qudit: |s| gates for a
-            # coefficient with signed representative s, SUM for s > 0 and SUM_INV for s < 0.
-            # The gates of each kind are added in one call and then put in this order.
-            signed = np.where(hz.vals > q // 2, hz.vals - q, hz.vals)
-            reps = np.abs(signed)
-            inverse = np.repeat(signed < 0, reps)
-            controls = np.repeat(hz.cols, reps)
-            targets = np.repeat(hz.row_indices() + n, reps)
-            plain = ~inverse
-            sums = (controls[plain], targets[plain])
-            sum_invs = (controls[inverse], targets[inverse])
-            num_plain = int(plain.sum())
-            mixed = 0 < num_plain < inverse.size
-            if mixed:
-                order = np.where(inverse, num_plain + np.cumsum(inverse) - 1,
-                                 np.cumsum(plain) - 1).tolist()
+            layer = (_repeat_layer(hz, q, n) if self.coefficient_layout == "repeat"
+                     else _multiply_layer(hz, q, n))
 
         for _ in range(rounds):
             c.add_gates("I", data)
             c.add_gate("TICK")
             start = len(ops)
-            if num_plain:
-                c.add_gates("CNOT", *sums)
-            if num_plain < inverse.size:
-                c.add_gates("CNOT_INV", *sum_invs)
-            if mixed:
+            for name, controls, targets, params in layer.groups:
+                c.add_gates(name, controls, targets, **params)
+            if layer.order is not None:
                 block = ops[start:]
-                ops[start:] = [block[k] for k in order]
+                ops[start:] = [block[k] for k in layer.order]
             c.add_gate("TICK")
             c.add_gates("M", anc)
             cur = list(range(num_meas, num_meas + m))
@@ -224,19 +369,37 @@ class LogicalErrorRate(Experiment, name="ler"):
         return c
 
     def metadata(self, code: CSSCode) -> dict:
-        return {**super().metadata(code), "rounds": self.rounds_for(code), "basis": self.basis}
+        """
+        What this experiment adds to a task's json_metadata.
+
+        The coefficient layout is recorded only when it is "multiply", so the metadata, and the
+        ids of tasks built with the default layout, are those of earlier versions.
+
+        Args:
+            code: The CSS code.
+
+        Returns:
+            The experiment name, the number of rounds, the basis, and "coefficient_layout" when
+            it is not "repeat".
+        """
+        out = {**super().metadata(code), "rounds": self.rounds_for(code), "basis": self.basis}
+        if self.coefficient_layout != "repeat":
+            out["coefficient_layout"] = self.coefficient_layout
+        return out
 
     def expected_observables(self, code: CSSCode) -> np.ndarray:
         return np.zeros(code.k, dtype=np.int64)
 
 
 def z_memory_circuit(code: CSSCode, *, p: float, rounds: int = 0,
-                     p_meas: float | None = None) -> Circuit:
+                     p_meas: float | None = None, coefficient_layout: str = "repeat") -> Circuit:
     """
     Shortcut for the two simplest models: code capacity (rounds = 0) or phenomenological
     (rounds >= 1, measurement flips p_meas, default p), applied to the ler circuit.
+    coefficient_layout is passed to LogicalErrorRate.
     """
     q = code.dimension
     model = (NoiseModel.code_capacity(q, p) if rounds == 0
              else NoiseModel.phenomenological(q, p, p_meas))
-    return model.apply(LogicalErrorRate(q, rounds=rounds).build(code))
+    exp = LogicalErrorRate(q, rounds=rounds, coefficient_layout=coefficient_layout)
+    return model.apply(exp.build(code))
