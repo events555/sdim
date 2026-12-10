@@ -17,6 +17,7 @@ from sdim.tableau.tableau_prime import ExtendedTableau
 from . import _magic_circuits as circuits
 from . import _magic_reference as ref
 from . import _magic_sparse as sparse
+from . import _statevector as sv
 from ._magic_reference import Circuit, Pauli
 
 DIMS = (3, 5, 7)
@@ -592,8 +593,7 @@ def test_s8_noncommuting_control(d):
     rng = np.random.default_rng(800 + d)
     failures = 0
     for fs in single_faults(circ, rng, {3: None, 5: 250, 7: 120}[d]):
-        points, flat = ref.law_support(ref.oracle_law(circ, fs))
-        failures += not (flat and ref.is_coset(points, d))
+        failures += not sv.flat_on_coset(ref.oracle_law(circ, fs), d)[0]
     assert failures > 0
 
 
@@ -678,11 +678,10 @@ def test_s5_sparse_law_matches_statevector(d):
     for circ in sparse_circuits(d):
         an = sparse_analysis(circ)
         assert sparse.accepted(an) == (True, "accepted"), circ.name
-        normal, map_faults = ref.normalize(circ)
         reference = tuple(sparse.determinism(an, j)[1] for j in range(an.n_det))
-        assert ref.law_support(ref.oracle_law(normal))[0] == {reference}, circ.name
+        assert ref.law_support(ref.oracle_law(circ))[0] == {reference}, circ.name
         for fs in single_faults(circ, rng, n_single) + multi_faults(circ, rng, n_multi):
-            support, flat = ref.law_support(ref.oracle_law(normal, map_faults(fs)))
+            support, flat = ref.law_support(ref.oracle_law(circ, fs))
             assert flat and support == sparse_points(an, fs, reference), (circ.name, fs)
             if len(fs) == 1:
                 assert sparse.single_fault_law(an, *fs[0]) == sparse.law(an, fs)
@@ -764,14 +763,12 @@ def test_s5_measured_qudit_is_used_again(d):
     it. Without this rule the sweep would call the second record of H, M, H, M deterministic.
     """
     circ = Circuit(d, 1, [("H", 0), ("M", 0), ("H", 0), ("M", 0)], [{1: 1}])
-    normal, _ = ref.normalize(circ)
     assert sparse.determinism(sparse_analysis(circ), 0) == (False, None)
-    assert np.allclose(ref.oracle_law(normal), 1 / d)
+    assert np.allclose(ref.oracle_law(circ), 1 / d)
     circ = Circuit(d, 1, [("H", 0), ("M_X", 0), ("H", 0), ("M_X", 0), ("M_X", 0)], [{0: 1}, {1: 1}, {1: -1, 2: 1}])
-    normal, _ = ref.normalize(circ)
     an = sparse_analysis(circ)
     assert [sparse.determinism(an, j)[0] for j in range(3)] == [True, False, True]
-    law = ref.oracle_law(normal)
+    law = ref.oracle_law(circ)
     assert np.allclose(law.sum(axis=(1, 2)), np.eye(d)[0]) and np.allclose(law.sum(axis=(0, 2)), 1 / d)
     assert np.allclose(law.sum(axis=(0, 1)), np.eye(d)[0])
     rng = np.random.default_rng(990 + d)
@@ -782,11 +779,10 @@ def test_s5_measured_qudit_is_used_again(d):
         an = sparse_analysis(circ)
         assert sparse.accepted(an) == (True, "accepted"), circ.name
         with_records += any(k[0] == "record" for row in an.kappa for k in row)
-        normal, map_faults = ref.normalize(circ)
         reference = tuple(sparse.determinism(an, j)[1] for j in range(an.n_det))
-        assert ref.law_support(ref.oracle_law(normal))[0] == {reference}
+        assert ref.law_support(ref.oracle_law(circ))[0] == {reference}
         for fs in single_faults(circ, rng, n_single) + multi_faults(circ, rng, n_multi):
-            support, flat = ref.law_support(ref.oracle_law(normal, map_faults(fs)))
+            support, flat = ref.law_support(ref.oracle_law(circ, fs))
             assert flat and support == sparse_points(an, fs, reference), (circ.name, fs)
     assert with_records > 0
 
