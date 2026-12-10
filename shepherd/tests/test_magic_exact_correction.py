@@ -9,7 +9,8 @@ The decoders name the lines behind their correction, and `sdim.magic.ExactCorrec
   * on a circuit without T gates, the exact correction of the lines read as a hypothesis is the
     decoder's prediction, shot for shot,
   * a decoder that was not compiled from a model refuses,
-  * the lines are read on the first call, and a decoder pickled before it carries them,
+  * the lines are read on the first call, also when threads make it together, and a decoder
+    pickled before it carries them,
   * a shot on which the matching passes leave a residual is outside the hypothesis, and keeps the
     decoder's prediction.
 
@@ -27,6 +28,8 @@ from __future__ import annotations
 import hashlib
 import json
 import pickle
+import sys
+import threading
 
 import numpy as np
 import pytest
@@ -93,6 +96,40 @@ def test_lines_are_read_on_first_use_and_pickled_without_the_model(decoder):
     assert "_lines_model" not in vars(loaded) and loaded.edge_line is not None
     for got, want in zip(loaded.decode_shots_with_lines(det), expected):
         assert np.array_equal(got, want)
+
+
+@pytest.mark.parametrize("decoder", [QuditUnionFindDecoder(), MatchingDecoder()], ids=lambda d: type(d).__name__)
+def test_threads_that_make_the_first_call_together_all_name_the_lines(decoder):
+    dem = magic.to_dem(memory(5))
+    lines = magic.compile_corrector(dem).lines
+    det, _ = dem.sample(50, seed=3)
+    expected = decoder.compile_decoder_for_dem(lines).decode_shots_with_lines(det)
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)        # switch threads often, inside the first call too
+    try:
+        for _ in range(10):
+            compiled = decoder.compile_decoder_for_dem(lines)
+            barrier = threading.Barrier(4)
+            results, errors = [], []
+
+            def first_call(compiled=compiled, barrier=barrier, results=results, errors=errors):
+                barrier.wait()
+                try:
+                    results.append(compiled.decode_shots_with_lines(det))
+                except Exception as e:      # noqa: BLE001 - reported by the assert below
+                    errors.append(e)
+
+            threads = [threading.Thread(target=first_call) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert not errors, errors
+            for got in results:
+                for a, b in zip(got, expected):
+                    assert np.array_equal(a, b)
+    finally:
+        sys.setswitchinterval(interval)
 
 
 def test_a_shot_that_matching_leaves_a_residual_on_is_outside_and_keeps_its_prediction():
