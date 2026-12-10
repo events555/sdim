@@ -194,7 +194,7 @@ from numba import njit
 from ._jit import _kernel
 from .circuit import Circuit
 from .pauli_channel import canonical_pauli_probs
-from .program import Program, _detector_mod, _prob_dist_cdf
+from .program import Program, _detector_mod, _prob_dist_cdf, _refuse_non_clifford_gates
 
 # Gate ids, in the order GateData registers the gates.
 _X, _X_INV, _Z, _Z_INV = 1, 2, 3, 4
@@ -892,7 +892,8 @@ class DetectorErrorModel:
                 targets in increasing order.
 
         Raises:
-            ValueError: If the dimension is not prime, an N1 gate has an
+            ValueError: If the circuit holds T or T_INV (not Clifford gates;
+                see sdim.magic), the dimension is not prime, an N1 gate has an
                 unknown noise channel, a `pauli_probs` table is not valid
                 (it is checked again here, since a stored table is kept
                 without a copy), a `prob_dist` is not valid or has more
@@ -1045,6 +1046,93 @@ class DetectorErrorModel:
                         out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
             out.merge_lines()
         return out
+
+    def to_generator_lines(self) -> "GeneratorLineModel":
+        """
+        Replaces every mechanism by one line per basis vector of its subgroup.
+
+        `to_lines` is exact and makes (d**k - 1) / (d - 1) lines from a rank-k
+        mechanism. This method makes k of them, so the size of its result does
+        not depend on d. The price is that the result is an approximation of
+        the model whenever a mechanism has rank 2 or more. The returned
+        `GeneratorLineModel` says so in its `approximate` attribute.
+
+        The basis. For each mechanism the method computes a basis b_1, ..., b_r
+        of the subgroup S spanned by its generators (r is the rank of S, which
+        is below the number of generators when they are linearly dependent).
+        Count the detectors a vector touches and call that its weight
+        (observables do not count). The basis is chosen greedily by weight
+        from the generators themselves, the rows of the reduced row echelon
+        form of S, and differences of two such rows whose entries outside
+        their pivots are parallel. This makes the number of basis vectors of
+        weight 0, of weight at most 1 and of weight at most 2 as large as any
+        basis of S allows: if S has two independent vectors that touch at most
+        two detectors each, the basis has two such vectors. Among candidates
+        of equal weight the mechanism's own generators come first. Vectors of
+        weight 3 or more are rows of the reduced row echelon form, which is a
+        heuristic and not a minimum. Every basis vector is sorted by target
+        and scaled so that its first coefficient is 1, as `merge_lines` does.
+        The work for one mechanism is polynomial in its number of generators
+        and in the number of targets they touch, and nothing depends on d.
+
+        The probability rule. A mechanism that fires with probability pi adds
+        a_1 * b_1 + ... + a_r * b_r with (a_1, ..., a_r) uniform on Z_d^r. Its
+        coordinate a_j is therefore zero with probability 1 - pi * (1 - 1/d)
+        and takes each non-zero value with probability pi / d. That is the law
+        of a line mechanism on b_j with probability pi, so every line gets
+
+            probability(line j) = pi.
+
+        The same number comes out of the exact decomposition: d**(r - 1) of
+        the lines of `to_lines` have a non-zero j-th coordinate, each has
+        probability 1 - (1 - pi) ** (d ** (1 - r)), and merging them with
+        `merge_subgroup_probabilities` gives 1 - (1 - pi) = pi.
+
+        What is exact and what is not. Each line alone has the exact law of
+        its coordinate, for every pi. So the probability that line j carries a
+        non-zero shift, pi * (1 - 1/d), is exact, and so is the expected
+        number of lines that do, r * pi * (1 - 1/d). A detector touched by
+        exactly one line of a mechanism fires with its exact probability. The
+        joint law is not kept: the r lines fire independently, while the r
+        coordinates of the mechanism fire together. Two coordinates are both
+        non-zero with probability pi * (1 - 1/d)**2 in the mechanism and
+        pi**2 * (1 - 1/d)**2 in the result, and a detector touched by m lines
+        of one mechanism fires with probability (1 - (1 - pi)**m) * (1 - 1/d)
+        in place of pi * (1 - 1/d). No choice of r independent lines can match
+        the joint law to first order in pi when r >= 2, because the mechanism
+        puts first-order weight on all (d**r - 1) / (d - 1) lines of S. A
+        mechanism of rank 1 is copied exactly.
+
+        Lines of different mechanisms that coincide are not merged, so the
+        number of lines is the sum of the ranks. Call `merge_lines` on the
+        result to merge them. A line that touches no detector (it moves
+        observables only) is kept, since it is part of the subgroup.
+
+        Use this as the input of a decoder at large d, where `to_lines` cannot
+        be built. It is not for sampling: `sample` and `compile_sampler` of an
+        approximate result raise a ValueError, since they would draw the lines
+        independently. Sample this model instead.
+
+        Returns:
+            GeneratorLineModel: A new model in which every mechanism has rank
+                1. `line_mechanism[i]` is the index in this model of the
+                mechanism that line i came from, and `approximate` is True
+                when some mechanism has rank 2 or more.
+
+        Raises:
+            ValueError: If the dimension is not prime (a basis needs Z_d to be
+                a field), or a target or coefficient is not an integer.
+        """
+        d = _plain_int(self.dimension)
+        if not _is_prime(d):
+            raise ValueError(f"to_generator_lines needs a prime dimension, not {d}: a subgroup has a basis "
+                             "only when Z_d is a field")
+        nd = _plain_int(self.num_detectors)
+        with _gc_paused():
+            mechanisms, line_mechanism, approximate = _generator_lines(self.mechanisms, d, nd)
+        return GeneratorLineModel(d, self.num_detectors, self.num_observables, mechanisms,
+                                  list(self.detector_labels), list(self.observable_labels),
+                                  approximate=approximate, line_mechanism=line_mechanism)
 
     # ---------------------------------------------------------------- sample
     def _flatten(self):
@@ -1221,7 +1309,7 @@ class DetectorErrorModel:
                 generator refers to a target outside
                 0 .. num_detectors + num_observables - 1.
         """
-        dtype = _sample_dtype(dtype, int(self.dimension))
+        dtype = _sample_dtype(dtype, self.dimension)
         nd = self.num_detectors
         det = np.zeros((shots, nd), dtype=dtype)
         obs = np.zeros((shots, self.num_observables), dtype=dtype)
@@ -1569,7 +1657,7 @@ class CompiledDemSampler:
 
     def __init__(self, dem: DetectorErrorModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                  dtype=np.int64):
-        self._dtype = _sample_dtype(dtype, int(dem.dimension))
+        self._dtype = _sample_dtype(dtype, dem.dimension)
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
         self._num_detectors = dem.num_detectors
         self._num_observables = dem.num_observables
@@ -1654,7 +1742,7 @@ class CompiledDemSampler:
 _AUTO_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32))
 
 
-def _sample_dtype(dtype, d: int) -> np.dtype:
+def _sample_dtype(dtype, d) -> np.dtype:
     """
     The dtype of arrays of sampled residues mod d: checks a given dtype, or picks one for "auto".
 
@@ -1665,15 +1753,16 @@ def _sample_dtype(dtype, d: int) -> np.dtype:
     above, which covers every dimension up to 2**31 - 1.
 
     The check applies to the dimensions the sampler draws from, 1 to
-    2**31 - 1. A model of another dimension either has no mechanism, so
-    every value is 0, or fails the dimension check of `_sampler_arrays`, so
-    any integer dtype passes here, and "auto" gives int64, the default, when
-    d - 1 does not fit uint32.
+    2**31 - 1, after int(d), the conversion `_sampler_arrays` makes. A model
+    of another dimension, or of one that int() rejects (None, NaN, "x"),
+    either has no mechanism, so every value is 0, or fails in
+    `_sampler_arrays`. So any integer dtype passes here, and "auto" gives
+    int64, the default, when int() rejects d or d - 1 does not fit uint32.
 
     Args:
         dtype: "auto", or anything np.dtype reads as an integer dtype (np.uint8,
             "int32", int, ...).
-        d (int): The dimension.
+        d: The dimension of the model, as it is stored.
 
     Returns:
         np.dtype: The dtype.
@@ -1684,9 +1773,13 @@ def _sample_dtype(dtype, d: int) -> np.dtype:
             value NumPy does not read as a dtype, None included), or if it
             cannot hold d - 1.
     """
+    try:
+        d = int(d)
+    except (TypeError, ValueError, OverflowError):
+        d = None
     if isinstance(dtype, str) and dtype == "auto":
         for dt in _AUTO_DTYPES:
-            if d - 1 <= np.iinfo(dt).max:
+            if d is not None and d - 1 <= np.iinfo(dt).max:
                 return dt
         return np.dtype(np.int64)
     if dtype is None:
@@ -1700,7 +1793,7 @@ def _sample_dtype(dtype, d: int) -> np.dtype:
         raise ValueError(f'dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, not {dt}')
     if not dt.isnative:
         raise ValueError(f"dtype must be in the machine's byte order, not {dt.str}")
-    if 1 <= d <= _MAX_SAMPLE_DIMENSION and d - 1 > np.iinfo(dt).max:
+    if d is not None and 1 <= d <= _MAX_SAMPLE_DIMENSION and d - 1 > np.iinfo(dt).max:
         raise ValueError(f"dtype {dt} cannot hold the residues mod {d}: its largest value is "
                          f"{np.iinfo(dt).max}, below {d - 1}")
     return dt
@@ -2908,6 +3001,8 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     when that does not change what it returns or raises, since it would
     otherwise draw a noise sample for each of them.
     """
+    # Before any other work: T and T_INV are not Clifford gates (see sdim.magic).
+    _refuse_non_clifford_gates([circuit], "sdim.dem")
     if backward is None:
         backward = _BACKWARD
     # A NumPy integer dimension would overflow in the coefficient arithmetic below.
@@ -3158,7 +3253,8 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
             per noise gate.
 
     Raises:
-        ValueError: If an N1 gate has an unknown noise channel, a
+        ValueError: If the circuit holds T or T_INV (not Clifford gates; see
+            sdim.magic), an N1 gate has an unknown noise channel, a
             `pauli_probs` table or a `prob_dist` is not valid, a noise
             probability is above the fully mixing
             value, a two-qudit gate acts on one qudit twice, a detector or
@@ -4262,3 +4358,201 @@ def _projective_points(d: int, k: int):
     for lead in range(k):
         for tail in itertools.product(range(d), repeat=k - lead - 1):
             yield (0,) * lead + (1,) + tail
+
+
+# ------------------------------------------------------------ generator lines
+@dataclass
+class GeneratorLineModel(DetectorErrorModel):
+    """
+    The result of `DetectorErrorModel.to_generator_lines`: one line per basis vector of each mechanism.
+
+    It is a `DetectorErrorModel` in which every mechanism has rank 1, so
+    everything that reads line mechanisms reads it. Unlike the result of
+    `to_lines` it is not the same channel as the model it came from when
+    `approximate` is True (see `to_generator_lines` for what is kept).
+    `sample` and `compile_sampler` then raise a ValueError. With `approximate`
+    False they work as on any model.
+    `str` and `write_to_file` write the mechanisms only, so a file read back
+    with `read_from_file` is a plain `DetectorErrorModel` without the mark.
+
+    Attributes:
+        approximate (bool): True when a source mechanism had rank 2 or more,
+            so its lines are an approximation of it. False when every source
+            mechanism had rank at most 1 and the model is exact.
+        line_mechanism (list[int]): For each mechanism of this model, the
+            index of the source mechanism in the model it came from.
+            `merge_lines` empties it, since a merged line has several sources.
+    """
+
+    approximate: bool = False
+    line_mechanism: list = field(default_factory=list)
+
+    def merge_lines(self) -> None:
+        """
+        Merges lines that coincide, as `DetectorErrorModel.merge_lines` does, and empties `line_mechanism`.
+
+        Raises:
+            ValueError: If two merged mechanisms have probabilities outside [0, 1].
+        """
+        super().merge_lines()
+        self.line_mechanism = []
+
+    def _refuse_sampling(self, method: str) -> None:
+        if self.approximate:
+            raise ValueError(f"{method} refuses an approximate GeneratorLineModel: its lines are independent, "
+                             "while the mechanisms of rank 2 or more they came from fire their lines together, "
+                             "so the samples would follow another distribution. Sample the model that "
+                             "to_generator_lines was called on")
+
+    def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None):
+        """
+        `DetectorErrorModel.sample`, for an exact model only.
+
+        Raises:
+            ValueError: If `approximate` is True. Sample the source model
+                instead. Otherwise as `DetectorErrorModel.sample`.
+        """
+        self._refuse_sampling("sample")
+        return super().sample(shots, seed)
+
+    def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None) -> "CompiledDemSampler":
+        """
+        `DetectorErrorModel.compile_sampler`, for an exact model only.
+
+        Raises:
+            ValueError: If `approximate` is True. Compile a sampler from
+                the source model instead. Otherwise as
+                `DetectorErrorModel.compile_sampler`.
+        """
+        self._refuse_sampling("compile_sampler")
+        return super().compile_sampler(seed)
+
+
+def _insert_reduced(rref: dict, vec: dict, d: int) -> bool:
+    """
+    Adds `vec` to a reduced row echelon basis mod the prime d, if it is independent of it.
+
+    `rref` maps a pivot target to a row whose smallest target is that pivot, with coefficient 1
+    there and 0 at every other pivot. `vec` holds non-zero residues. Returns whether the basis
+    grew. `vec` is not changed.
+    """
+    v = dict(vec)
+    for p in [t for t in v if t in rref]:
+        # Rows are zero at each other's pivots, so v[p] is still the entry vec had there.
+        c = v[p]
+        for t, x in rref[p].items():
+            y = (v.get(t, 0) - c * x) % d
+            if y:
+                v[t] = y
+            else:
+                del v[t]
+    if not v:
+        return False
+    p = min(v)
+    inv = pow(v[p], -1, d)
+    if inv != 1:
+        v = {t: x * inv % d for t, x in v.items()}
+    # A row with a larger pivot is zero at p already. One with a smaller pivot gets entries at
+    # targets of v only, none of which is a pivot.
+    for row in rref.values():
+        c = row.get(p)
+        if c:
+            for t, x in v.items():
+                y = (row.get(t, 0) - c * x) % d
+                if y:
+                    row[t] = y
+                else:
+                    del row[t]
+    rref[p] = v
+    return True
+
+
+def _reduced_basis(gens: list, d: int, nd: int) -> list:
+    """
+    A basis of the span of `gens` mod the prime d with as many vectors of small detector weight as possible.
+
+    `gens` are sparse vectors of non-zero residues, none empty. Targets below nd are detectors,
+    and the weight of a vector is the number of detectors it touches. The result has, for
+    w = 0, 1 and 2, as many vectors of weight at most w as any basis of the span.
+
+    Why the candidates suffice. Put the span in reduced row echelon form, targets in increasing
+    order (detectors first). A row whose pivot is an observable has weight 0, and these rows
+    span the weight-0 vectors. Write a row with a detector pivot p as e_p + N_p + (observables),
+    N_p being its entries at detectors that are not pivots. A vector of the span is the sum of
+    its pivot entries times the rows. So a weight-1 vector is a multiple of a row with N_p = 0,
+    and a weight-2 vector is, up to weight-0 vectors, either a multiple of a row whose N_p has
+    one entry, or a combination x * row_p + y * row_p' with x * N_p + y * N_p' = 0, which needs
+    N_p and N_p' parallel. Differences of consecutive rows of a parallel class span all of
+    those. Taking candidates in order of weight and keeping the independent ones is the greedy
+    algorithm of the matroid of linear independence, which is optimal for every weight bound at
+    once.
+    """
+    rref: dict = {}
+    for g in gens:
+        _insert_reduced(rref, g, d)
+    rank = len(rref)
+    candidates = list(gens)
+    classes: dict = {}
+    for p in sorted(rref):
+        row = rref[p]
+        candidates.append(row)
+        if p >= nd:
+            continue
+        rest = sorted((t, x) for t, x in row.items() if t != p and t < nd)
+        if len(rest) < 2:
+            continue
+        inv = pow(rest[0][1], -1, d)
+        classes.setdefault(tuple((t, x * inv % d) for t, x in rest), []).append((p, inv))
+    for members in classes.values():
+        for (p1, c1), (p2, c2) in zip(members, members[1:]):
+            # c1 * row_p1 - c2 * row_p2: the parts outside the pivots cancel on the detectors.
+            diff = {t: x * c1 % d for t, x in rref[p1].items()}
+            for t, x in rref[p2].items():
+                y = (diff.get(t, 0) - c2 * x) % d
+                if y:
+                    diff[t] = y
+                else:
+                    diff.pop(t, None)
+            candidates.append(diff)
+    weights = [sum(1 for t in c if t < nd) for c in candidates]
+    chosen: dict = {}
+    basis = []
+    # sorted is stable: among equal weights the generators come first, then the rows.
+    for i in sorted(range(len(candidates)), key=weights.__getitem__):
+        if _insert_reduced(chosen, candidates[i], d):
+            basis.append(_canonical_line(candidates[i], d)[1])
+            if len(basis) == rank:
+                break
+    return basis
+
+
+def _generator_lines(mechs: list, d: int, nd: int):
+    """
+    The mechanisms of `DetectorErrorModel.to_generator_lines` for a prime d.
+
+    Returns (lines, line_mechanism, approximate): the line mechanisms, the index in `mechs` of the
+    source of each, and whether some mechanism of `mechs` has rank 2 or more.
+    """
+    _normalize_generators(mechs)
+    lines = []
+    line_mechanism = []
+    approximate = False
+    for i, mech in enumerate(mechs):
+        gens = []
+        for g in mech.generators:
+            if not (set(map(type, g)) <= {int} and set(map(type, g.values())) <= {int}):
+                for t, v in g.items():
+                    _as_integer(t, "target")
+                    _as_integer(v, "coefficient")
+            g = {t: r for t, v in g.items() if (r := v % d)}
+            if g:
+                gens.append(g)
+        if not gens:
+            continue
+        basis = [_canonical_line(gens[0], d)[1]] if len(gens) == 1 else _reduced_basis(gens, d, nd)
+        if len(basis) > 1:
+            approximate = True
+        for b in basis:
+            lines.append(ErrorMechanism(mech.probability, [b], mech.source))
+            line_mechanism.append(i)
+    return lines, line_mechanism, approximate

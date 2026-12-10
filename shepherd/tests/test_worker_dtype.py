@@ -1,5 +1,6 @@
-"""The worker samples with dtype="auto", the narrowest unsigned dtype for the task's dimension, and must count
-exactly what int64 counts.
+"""The worker samples with dtype="auto", the narrowest unsigned dtype for the task's dimension, for a decoder that
+deduplicates syndromes or takes narrow detections, and in int64 for any other. It must count exactly what int64
+counts.
 
 Each test runs the worker's own functions (`run_batch`, `decode_batch`) twice on the same seeded stream, once
 with a narrow sampler and once with an int64 sampler, and compares errors, discards and predictions.
@@ -16,7 +17,7 @@ from shepherd import worker
 from shepherd.benchmarking.ler import z_memory_circuit
 from shepherd.codes.css import surface_code
 from shepherd.decoder import CompiledDecoder, Decoder
-from shepherd.worker import WorkerTask, decode_batch, run_batch
+from shepherd.worker import WorkerTask, decode_batch, run_batch, sampler_dtype
 
 from test_collect import DECODERS, repetition_circuit
 
@@ -96,10 +97,36 @@ def _run(dem, decoder, dtype, shots, seed, postselection=(), cache_dir=None):
     worker.init_worker({"t": WorkerTask("t", dem.dimension, dem, decoder, tuple(postselection))}, _DECODERS,
                        cache_dir)
     compiled = worker._get_compiled("t")
-    assert compiled.sampler.dtype == dem.compile_sampler(0, dtype="auto").dtype
+    assert compiled.sampler.dtype == dem.compile_sampler(0, dtype=sampler_dtype(compiled.decoder)).dtype
     compiled.sampler = dem.compile_sampler(seed, dtype=dtype)
     _, stats = run_batch("t", shots)
     return stats, compiled.decoder
+
+
+class _NarrowRecordingDecoder:
+    def compile_decoder_for_dem(self, dem):
+        return _NarrowRecordingCompiled(dem.num_observables, dem.dimension, False)
+
+
+_DECODERS["narrow_all"] = _NarrowRecordingDecoder()
+
+
+@pytest.mark.parametrize("q, decoder, dtype", [
+    (3, "none", np.uint8), (3, "union_find", np.uint8), (3, "lookup", np.uint8), (3, "recording_dedup", np.uint8),
+    (3, "cached_recording", np.uint8), (3, "narrow_all", np.uint8), (3, "recording_all", np.int64),
+    (3, "unsigned_zero", np.int64), (257, "none", np.uint16), (257, "recording_all", np.int64),
+    (65537, "recording_dedup", np.uint32), (65537, "narrow_all", np.uint32), (65537, "recording_all", np.int64)])
+def test_the_sampler_dtype_follows_the_decoder(q, decoder, dtype):
+    """Narrow for a decoder that deduplicates or takes narrow detections, int64 for one that gets every row."""
+    dem = DetectorErrorModel.from_circuit(repetition_circuit(d=q, p=0.05))
+    worker.init_worker({"t": WorkerTask("t", q, dem, decoder, ())}, _DECODERS)
+    compiled = worker._get_compiled("t")
+    assert compiled.sampler.dtype == np.dtype(dtype)
+    _, stats = run_batch("t", 2000)
+    assert stats.shots == 2000 and stats.errors > 0
+    if hasattr(compiled.decoder, "dtypes"):
+        takes_narrow = getattr(compiled.decoder, "takes_narrow_detections", False)
+        assert set(compiled.decoder.dtypes) == {np.dtype(dtype) if takes_narrow else np.dtype(np.int64)}
 
 
 @pytest.mark.parametrize("d, dtype", [(2, np.uint8), (3, np.uint8), (251, np.uint8), (257, np.uint16),
