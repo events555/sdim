@@ -77,9 +77,11 @@ A_m. At the default limits a call takes a few seconds at most (a chain of
 
 ## Table mechanisms
 
-Table mechanisms (work package 2) need two additions, one in each function
-that lists alternatives, plus the count in `alternative_count`. The places
-carry a comment that starts with "Table support".
+A table mechanism of a DEM and a noise gate with `pauli_probs` both list
+their alternatives directly, one per row or entry, so their cost is the
+number of listed entries. The places that read them carry a comment that
+starts with "Table support": one in each function that lists alternatives,
+plus the counts in `alternative_count` and `dem_law`.
 """
 
 from __future__ import annotations
@@ -239,9 +241,15 @@ def mechanism_alternatives(mechanism, dimension: int, num_targets: int) -> list:
     included, so each of the d**k coefficient tuples has probability
     pi / d**k.
 
+    A table mechanism does nothing with probability 1 - pi too. Row
+    (c_1, ..., c_k) of its table adds c_1 g_1 + ... + c_k g_k mod d with the
+    probability of that row.
+
     Args:
-        mechanism: A `sdim.dem.ErrorMechanism`. Only its `probability` and
-            `generators` (sparse dicts {target: coefficient}) are read.
+        mechanism: A `sdim.dem.ErrorMechanism`. Its `probability`,
+            `generators` (sparse dicts {target: coefficient}) and `table`
+            (None, or an object with `num_coords`, `coefficients` and
+            `probabilities`) are read.
         dimension (int): Qudit dimension d.
         num_targets (int): Number of detectors plus observables.
 
@@ -251,8 +259,9 @@ def mechanism_alternatives(mechanism, dimension: int, num_targets: int) -> list:
 
     Raises:
         ValueError: If the probability is outside [0, 1], a generator names a
-            target outside 0 .. num_targets - 1, or the mechanism has more
-            than MAX_ALTERNATIVES alternatives.
+            target outside 0 .. num_targets - 1, the mechanism has more
+            than MAX_ALTERNATIVES alternatives, or a table does not have
+            one coordinate per generator and rows of residues mod d.
     """
     pi = float(mechanism.probability)
     if not 0.0 <= pi <= 1.0:
@@ -270,19 +279,31 @@ def mechanism_alternatives(mechanism, dimension: int, num_targets: int) -> list:
     zero = (0,) * num_targets
     alternatives = [(1.0 - pi, zero)]
 
-    # Table support goes here. A mechanism with a table fires with the table's
-    # total probability and applies sum_j c_j g_j for the alternative
-    # (c_1, ..., c_k) with that alternative's probability. So for it, the loop
-    # below runs over the rows of mechanism.table.coefficients with their own
-    # probabilities instead of all d**k coefficient tuples with pi / d**k.
-    # Three points for that branch:
-    #   1. The generators are positional, one per coordinate, so check that
-    #      len(mechanism.generators) == mechanism.table.num_coords.
-    #   2. The non-firing entry above stays 1 - mechanism.probability. The sum
-    #      check in law_from_alternatives then catches a probability that
-    #      disagrees with the total of the table rows.
-    #   3. The count to check against MAX_ALTERNATIVES is the number of rows.
-    #      dem_law's listing cost uses the same count.
+    # Table support. A mechanism with a table fires with the table's total
+    # probability and applies sum_j c_j g_j for the row (c_1, ..., c_k) with
+    # that row's probability. The generators are positional, one per
+    # coordinate. The non-firing entry above stays 1 - mechanism.probability,
+    # so the sum check in law_from_alternatives catches a probability that
+    # disagrees with the total of the rows.
+    table = getattr(mechanism, "table", None)
+    if table is not None:
+        if len(generators) != int(table.num_coords):
+            raise ValueError(f"The mechanism {mechanism.source!r} has {len(generators)} generators, but its table "
+                             f"has {table.num_coords} coordinates.")
+        rows = np.asarray(table.coefficients).tolist()
+        probabilities = np.asarray(table.probabilities, dtype=np.float64).tolist()
+        if len(rows) != len(probabilities):
+            raise ValueError(f"The table of the mechanism {mechanism.source!r} has {len(rows)} rows and "
+                             f"{len(probabilities)} probabilities.")
+        if len(rows) > MAX_ALTERNATIVES:
+            raise ValueError(f"The mechanism {mechanism.source!r} has {len(rows)} alternatives, "
+                             f"above the limit of {MAX_ALTERNATIVES}.")
+        for probability, row in zip(probabilities, rows):
+            if len(row) != len(generators) or not all(0 <= int(c) < dimension for c in row):
+                raise ValueError(f"The table of the mechanism {mechanism.source!r} has the row {row}, which is "
+                                 f"not {len(generators)} residues mod {dimension}.")
+            alternatives.append((probability, _combination(row, generators, dimension, num_targets)))
+        return alternatives
     count = dimension ** len(generators)
     if count > MAX_ALTERNATIVES:
         raise ValueError(f"The mechanism {mechanism.source!r} has {dimension}**{len(generators)} alternatives, "
@@ -321,7 +342,8 @@ def dem_law(dem, max_outcomes: int = MAX_OUTCOMES, max_work: int = MAX_CONVOLUTI
         max_outcomes (int): Largest allowed number of outcomes
             d**(num_detectors + num_observables).
         max_work (int): Largest total work. Listing the alternatives of a
-            rank k mechanism costs d**k * (n + 1), and convolving them costs
+            rank k mechanism costs d**k * (n + 1) (rows * (n + 1) for a
+            table mechanism), and convolving them costs
             (distinct shifts) * d**n.
 
     Returns:
@@ -336,7 +358,9 @@ def dem_law(dem, max_outcomes: int = MAX_OUTCOMES, max_work: int = MAX_CONVOLUTI
     num_targets = int(dem.num_detectors) + int(dem.num_observables)
     _check_size(dimension, num_targets, max_outcomes)
     # The cost of listing every alternative is known from the ranks alone, so it is checked first.
-    listing = sum(dimension ** len(mechanism.generators) for mechanism in dem.mechanisms) * (num_targets + 1)
+    # Table support: a table mechanism lists one alternative per row.
+    listing = sum(dimension ** len(mechanism.generators) if getattr(mechanism, "table", None) is None
+                  else len(mechanism.table.probabilities) for mechanism in dem.mechanisms) * (num_targets + 1)
     if listing > max_work:
         raise ValueError(
             f"Listing the alternatives of the {len(dem.mechanisms)} mechanisms costs {listing} steps, above the "
@@ -745,6 +769,8 @@ def channel_alternatives(instruction, dimension: int) -> list:
         N2, prob_dist: entry i is the probability of the i-th tuple
             (x1, z1, x2, z2) in lexicographic order, z2 fastest. Entry 0 is
             the identity and is left out.
+        N1 or N2, pauli_probs: each entry is one Pauli, (x, z) or
+            (x1, z1, x2, z2), with its own probability.
 
     The lists come in the order `Program.simulate(building_error_mechanism=True)`
     enumerates them: (x, z) with z fastest for N1 'd', and (x1, z1, x2, z2)
@@ -769,15 +795,25 @@ def channel_alternatives(instruction, dimension: int) -> list:
     # The count is computed and checked before any list is built.
     count = _checked_alternative_count(instruction, d)
 
-    # Table support goes here. A gate with params["pauli_probs"] lists its
-    # entries directly: one (probability, exponents) pair per entry, with
-    # exponents (x, z) or (x1, z1, x2, z2). Read them from the canonical
-    # exponent tuples the circuit stores, and do not call the product's
-    # parse_pauli_key, so that the oracle stays independent of it. The "*"
-    # keys of task 2.7 expand here into d - 1 uniform entries ("X*", "Z*") or
-    # (d - 1)**2 uniform entries ("X*Z*", "Z*,Z*"), at small d only:
-    # alternative_count must give the expanded count so that the refusal
-    # still comes before any list is built.
+    # Table support. A gate with params["pauli_probs"] lists its entries
+    # directly: one (probability, exponents) pair per entry, with exponents
+    # (x, z) or (x1, z1, x2, z2). They are read from the exponent tuples the
+    # circuit stores, without the product's parse_pauli_key, so that the
+    # oracle stays independent of it. If the circuit ever stores a shorthand
+    # for many Paulis (a uniform "*" exponent, say), it expands here, at small
+    # d only, and alternative_count must give the expanded count so that the
+    # refusal still comes before any list is built.
+    table = params.get("pauli_probs")
+    if table is not None:
+        width = 2 if name == "N1" else 4
+        alternatives = []
+        for exponents, probability in table.items():
+            exponents = tuple(int(e) for e in exponents)
+            if len(exponents) != width or not all(0 <= e < d for e in exponents) or not any(exponents):
+                raise ValueError(f"{name} pauli_probs has the key {exponents}, which is not a non-identity "
+                                 f"tuple of {width} exponents mod {d}.")
+            alternatives.append((float(probability), exponents))
+        return alternatives
     if name == "N1":
         channel = params.get("noise_channel", params.get("channel", "d"))
         p = float(params["prob"])
@@ -839,8 +875,8 @@ def alternative_count(instruction, dimension: int) -> int:
 
     Returns:
         int: d**2 - 1 for N1 'd', d - 1 for N1 'f' and 'p', d**4 - 1 for N2
-            with prob, and the number of positive non-identity entries for N2
-            with prob_dist.
+            with prob, the number of positive non-identity entries for N2
+            with prob_dist, and the number of entries for pauli_probs.
 
     Raises:
         ValueError: If the instruction is not N1 or N2, or its parameters are
@@ -849,8 +885,9 @@ def alternative_count(instruction, dimension: int) -> int:
     name = instruction.name
     params = instruction.params or {}
     d = int(dimension)
-    # Table support: a gate with params["pauli_probs"] counts its listed entries,
-    # with each "*" key of task 2.7 counted as d - 1 or (d - 1)**2.
+    # Table support: a gate with params["pauli_probs"] counts its listed entries.
+    if name in ("N1", "N2") and params.get("pauli_probs") is not None:
+        return len(params["pauli_probs"])
     if name == "N1":
         channel = params.get("noise_channel", params.get("channel", "d"))
         if channel == "d":
