@@ -108,7 +108,7 @@ class Study:
             grid = ps if ps is not None else (self.ps(code) if callable(self.ps) else self.ps)
             noiseless = None
             for p in (clean_p(x) for x in grid):
-                model = self.noise(q, p)
+                model = exp.noise_model(self.noise(q, p))
                 meta = {**base, "noise": model.name, "noise_fingerprint": model.fingerprint()[:16],
                         "p": p}
                 decoders = [d for d in self.decoders if _matches({**meta, "decoder": d}, where)]

@@ -68,9 +68,13 @@ Let s be the representative of a check coefficient c in (-q/2, q/2].
 The two layouts give the same circuit for a code whose coefficients are all 1 and -1, which is
 every built-in family (surface, repetition, LaCross). For other codes they are different circuits
 under circuit-level noise. The multiply layout has one two-qudit gate per coefficient where the
-repeat layout has |s|, and its MUL gates are single-qudit gates whose noise is whatever the noise
-model gives the gate "MUL". The built-in models circuit_level and standard give MUL the same
-single-qudit noise as their other single-qudit gates.
+repeat layout has |s|. Its MUL gates are charged as single-qudit Cliffords:
+LogicalErrorRate.noise_model, which Study.points calls, gives MUL the rule of
+NoiseModel.mul_rule. That is the model's own "MUL" entry, else the first of H, P, X and Z it
+lists, else I in a model with a noisy two-qudit gate (circuit_level: depolarizing p after each
+MUL). Models with perfect gates (code_capacity, phenomenological) leave MUL noiseless. The
+charged model has its own fingerprint, so "multiply" tasks get their own ids, and "repeat" uses
+the model unchanged. A caller that applies a model by hand calls exp.noise_model(model) first.
 
 TICKs separate the phases of a round (wait, SUMs, measure), so a model with idle noise sees
 them as layers; the SUMs of a round share one layer, which is not a hardware schedule.
@@ -247,7 +251,8 @@ class LogicalErrorRate(Experiment, name="ler"):
             the module docstring). "repeat", the default, emits |s| SUM or SUM_INV gates for a
             coefficient with representative s in (-q/2, q/2]. "multiply" emits one SUM between
             a MUL by the coefficient and a MUL by its inverse, so the gate count does not depend
-            on q. The two give the same circuit when every coefficient is 1 or -1.
+            on q. The two give the same circuit when every coefficient is 1 or -1. Under
+            "multiply", `noise_model` charges each MUL as a single-qudit Clifford.
 
     Raises:
         NotImplementedError: If basis is not "Z".
@@ -369,6 +374,15 @@ class LogicalErrorRate(Experiment, name="ler"):
             c.add_gate("LOGICAL_OBSERVABLE", expr=_expr(terms, q, num_meas))
         return c
 
+    def noise_model(self, model: NoiseModel) -> NoiseModel:
+        """
+        `model` for "repeat". For "multiply", `model.with_mul_noise()`: each MUL gets the rule
+        of NoiseModel.mul_rule, the model's own single-qudit Clifford noise.
+        """
+        if self.coefficient_layout == "multiply":
+            return model.with_mul_noise()
+        return model
+
     def metadata(self, code: CSSCode) -> dict:
         """
         What this experiment adds to a task's json_metadata.
@@ -403,4 +417,4 @@ def z_memory_circuit(code: CSSCode, *, p: float, rounds: int = 0,
     model = (NoiseModel.code_capacity(q, p) if rounds == 0
              else NoiseModel.phenomenological(q, p, p_meas))
     exp = LogicalErrorRate(q, rounds=rounds, coefficient_layout=coefficient_layout)
-    return model.apply(exp.build(code))
+    return exp.noise_model(model).apply(exp.build(code))
