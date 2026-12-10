@@ -1562,25 +1562,28 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     not what was measured.
 
     Measured, lines against generators. Surface code, circuit-level noise with N2 after each
-    two-qudit gate, p = 0.006, d rounds, the same 40,000 DEM-sampled shots for both settings.
-    Errors out of 40,000, and decode time per shot of the kernel on one core:
+    two-qudit gate, p = 0.006, d rounds. Errors out of 40,000 DEM-sampled shots per seed
+    (`dem.compile_sampler(seed).sample(40000)`, the same shots for both settings), as the mean
+    and, in parentheses, the range over seeds 1 to 8, and the decode time per shot of the kernel
+    on one core:
 
-        L  q   no decoding   lines             generators
-        7  3   13355         199   58 us       81   25 us
-        7  5   15219         287  131 us       66   32 us
-        7  7   16235         259  207 us       77   38 us
-        9  3   17866          97  149 us       35   56 us
-        9  5   21049         173  338 us       28   76 us
-        9  7   22452         217  552 us       33   87 us
+        L  q   no decoding            lines                    generators
+        7  3   13376 (13239-13590)    178 (167-189)    58 us    84 (72-93)    25 us
+        7  5   15318 (15118-15487)    272 (251-303)   131 us    80 (68-94)    32 us
+        7  7   16260 (16083-16353)    337 (298-371)   207 us    88 (71-107)   38 us
+        9  3   17999 (17855-18170)     96 (80-118)    149 us    34 (26-42)    56 us
+        9  5   20956 (20864-21036)    166 (147-188)   338 us    34 (23-41)    76 us
+        9  7   22268 (22156-22459)    199 (180-227)   552 us    38 (29-44)    87 us
 
-    Generators made 2.5 to 6.6 times fewer errors and decoded 2.3 to 6.3 times faster. The
-    time with lines grows with q (2563, 4747 and 6931 edges at L = 7) and the time with
-    generators almost does not (1471 edges at every q). The gap is not a fault of the kernel on
-    lines: `decode_shots_reference` gave identical predictions on all 40,000 shots at L = 7 and
-    on the first 4,000 at L = 9. With generators every decode was complete and every
-    correction of `decode_correction` added up to its syndrome (40,000 shots at L = 7, 4,000 at
-    L = 9). At p = 0.003 and distance 3 and 5, q = 3, 5, 7 and 17, generators were equal or
-    better as well.
+    The times are from one earlier run on a single set of 40,000 shots; a time per shot does not
+    depend on the seed. Generators made 2.1 to 5.3 times fewer errors (the totals over the eight
+    seeds), fewer on every seed, and decoded 2.3 to 6.3 times faster. The time with lines grows
+    with q (2563, 4747 and 6931 edges at L = 7) and the time with generators almost does not
+    (1471 edges at every q). The gap is not a fault of the kernel on lines: in the earlier run
+    `decode_shots_reference` gave identical predictions on all 40,000 shots at L = 7 and on the
+    first 4,000 at L = 9. With generators every decode was complete and every correction of
+    `decode_correction` added up to its syndrome (40,000 shots at L = 7, 4,000 at L = 9). At
+    p = 0.003 and distance 3 and 5, q = 3, 5, 7 and 17, generators were equal or better as well.
 
     At large q, where only generators can be built (p = 0.003, 40,000 shots, errors and time
     per shot): L = 5 gives 5, 8 and 9 errors at q = 65537, 1000003 and 2147483629 against about
