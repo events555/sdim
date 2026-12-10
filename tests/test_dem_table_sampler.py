@@ -21,6 +21,7 @@ import pytest
 
 from sdim import Circuit, Program
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
+import sdim.dem as dem_module
 
 from . import _law as law
 
@@ -504,12 +505,29 @@ def test_compiled_batches_equal_one_sample_call_in_every_dtype(d):
         assert (whole[0] == det).all() and (whole[1] == obs).all()
 
 
-def test_threads_do_not_change_the_samples_of_a_table_model():
+@pytest.mark.parametrize("threads", [2, 4])
+def test_threads_do_not_change_the_samples_of_a_table_model(monkeypatch, threads):
+    """One call on one thread against compiled batches on several, one batch above the parallel threshold."""
     dem = hand_model(1000003)
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: 1)
     whole = dem.sample(300_000, seed=5)
+    used = []
+
+    def run_tasks(task, n_tasks, n_threads):
+        used.append(n_threads)
+        return real_run_tasks(task, n_tasks, n_threads)
+
+    real_run_tasks = dem_module._run_tasks
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: threads)
+    monkeypatch.setattr(dem_module, "_run_tasks", run_tasks)
     sampler = dem.compile_sampler(seed=5)
-    first = sampler.sample(4096)
-    assert (first[0] == whole[0][:4096]).all() and (first[1] == whole[1][:4096]).all()
+    parts = [sampler.sample(n) for n in (1000, 250_000, 7, 48_993)]
+    assert max(used) == threads and min(used) == 1
+    assert (np.concatenate([p[0] for p in parts]) == whole[0]).all()
+    assert (np.concatenate([p[1] for p in parts]) == whole[1]).all()
+    again = dem.sample(300_000, seed=5)
+    assert used[-1] == threads
+    assert (again[0] == whole[0]).all() and (again[1] == whole[1]).all()
 
 
 def large_circuit(d):
