@@ -116,6 +116,31 @@ increasing order (detectors first, then observables). Detector and
 observable coefficients are read from sdim's own compiled detector
 expressions.
 
+## General Pauli channels
+
+An N1 or N2 gate with `pauli_probs`, and an N2 gate with `prob_dist`, gives
+one probability per Pauli. Such a channel is not a subgroup mechanism, and
+in general it is no product of independent mechanisms either: if X is listed
+and X**2 is not, the exact split gives X**2 a negative rate. `from_circuit`
+stores it as a table mechanism, which is exact:
+
+```plaintext
+TABLE T0 2 0.001:1,0 0.001:2,0 0.01:0,1 0.0005:2,1
+ERROR[T0] D0=1 L0=2 | D1=1 # N1@3:q0
+ERROR[T0] D4=1 | 0 # N1@9:q2
+```
+
+A `TABLE Tk n` line lists the alternatives of one channel as
+`probability:c_1,...,c_n` items, where the coordinates are the exponents of
+X then Z on each qudit (n = 2 for N1, 4 for N2). An `ERROR[Tk]` line has
+one generator per coordinate, the response of that unit fault, written `0`
+when it is empty. `read_from_file` reads a blank generator, such as the
+second one of `ERROR[T0] D4=1 |`, as empty too. With the probability of a row the mechanism adds
+`c_1*g_1 + ... + c_n*g_n`, and with 1 minus the total of the table it adds
+nothing. Gates whose tables have the same rows share one `PauliTable`, and a
+table costs its listed rows whatever d is. `sample` and `to_lines` refuse a
+model with a table mechanism.
+
 ## Limitations
 
 - The dimension must be prime, so that Z_d is a field. `from_circuit` with
@@ -123,8 +148,12 @@ expressions.
   (the frame rules and the subgroup argument hold over Z_d), but `merge_lines`
   then leaves lines whose leading coefficient is not a unit unmerged, and
   `to_lines` refuses composite dimensions.
-- N2 gates must use `prob`. A custom `prob_dist` is not a subgroup mechanism.
-  `sdim.dem_legacy` handles those for small d.
+- An N2 `prob_dist` lists all d**4 two-qudit Paulis, so `from_circuit` reads
+  one of at most 10**7 entries (d up to 56) and keeps its non-zero entries
+  as a table. Use `pauli_probs`, which lists only the Paulis that can occur,
+  at larger d.
+- `sample`, `compile_sampler` and `to_lines` raise a ValueError for a model
+  with a table mechanism.
 - Detector and observable expressions must be linear in their measurement
   records, with no constant term. `from_circuit` checks this exactly for
   plain arithmetic at prime d (and at any d when it has degree at most 1)
@@ -165,7 +194,8 @@ from numba import njit
 
 from ._jit import _kernel
 from .circuit import Circuit
-from .program import Program, _detector_mod, _refuse_non_clifford_gates
+from .pauli_channel import canonical_pauli_probs
+from .program import Program, _detector_mod, _prob_dist_cdf, _refuse_non_clifford_gates
 
 # Gate ids, in the order GateData registers the gates.
 _X, _X_INV, _Z, _Z_INV = 1, 2, 3, 4
@@ -187,6 +217,8 @@ _SAMPLE_TASKS_PER_THREAD = 8
 _MAX_SAMPLE_DIMENSION = 2 ** 31 - 1
 # With fewer unit-fault probes than this, the forward kernel runs them on the calling thread.
 _PROBE_PARALLEL_MIN = 2048
+# from_circuit reads an N2 prob_dist, which lists all d**4 two-qudit Paulis, up to this many entries.
+_MAX_PROB_DIST_ENTRIES = 10 ** 7
 # Compute unit-fault responses with one backward sweep (True) or by pushing every unit fault forward
 # to the end of the circuit (False). Both give the same model; the forward kernel is the reference.
 _BACKWARD = True
@@ -559,31 +591,201 @@ def _merge_pair(a: float, b: float) -> float:
     return merge_subgroup_probabilities(a, b)
 
 
+@dataclass(frozen=True, eq=False)
+class PauliTable:
+    """
+    The alternatives of a general Pauli channel, shared by the mechanisms that use it.
+
+    Row k says that the channel applies the Pauli with exponents
+    `coefficients[k]` with probability `probabilities[k]`. The coordinates
+    are X then Z on each qudit: (x, z) for a one-qudit channel and
+    (x1, z1, x2, z2) for a two-qudit channel. The rows are disjoint
+    outcomes, so the channel applies a listed Pauli with probability
+    `probability`, the sum of the rows, and no Pauli otherwise.
+
+    A table holds the rows that were written down and nothing else. Its
+    size does not depend on the dimension, and it does not know the
+    dimension: `check` tests the rows against one.
+
+    A table cannot be changed. The constructor copies both arrays and
+    marks the copies read-only, so many mechanisms can share one table.
+    Two tables are equal when they have the same rows in the same order
+    (probabilities compared bit for bit), and equal tables have equal
+    hashes.
+
+    Attributes:
+        num_coords (int): Number of coordinates, 2 for N1 and 4 for N2.
+        coefficients (np.ndarray): int64 array of shape
+            (alternatives, num_coords) with residues mod d.
+        probabilities (np.ndarray): float64 array of shape (alternatives,).
+
+    Raises:
+        ValueError: If num_coords is not 2 or 4, the
+            coefficients are not integers that fit in int64 or do not have
+            num_coords columns, or the number of probabilities is not the
+            number of rows.
+    """
+
+    num_coords: int
+    coefficients: np.ndarray
+    probabilities: np.ndarray
+
+    def __post_init__(self):
+        n = _plain_int(self.num_coords)
+        if type(n) is not int or n not in (2, 4):
+            raise ValueError("a PauliTable needs num_coords = 2 (one qudit) or 4 (two qudits), not "
+                             f"{self.num_coords!r}")
+        try:
+            coefficients = np.array(self.coefficients)
+        except (ValueError, OverflowError):
+            raise ValueError("the coefficients of a PauliTable must be a rectangular array of integers") from None
+        if coefficients.size == 0:
+            coefficients = np.zeros((0, n), dtype=np.int64)
+        elif coefficients.dtype.kind not in "iu" or (coefficients.dtype.kind == "u" and coefficients.dtype.itemsize == 8
+                                                     and int(coefficients.max()) > np.iinfo(np.int64).max):
+            raise ValueError("the coefficients of a PauliTable must be integers that fit in int64, not "
+                             f"an array of dtype {coefficients.dtype}")
+        if coefficients.ndim != 2 or coefficients.shape[1] != n:
+            raise ValueError(f"the coefficients of a PauliTable with num_coords = {n} must have shape "
+                             f"(alternatives, {n}), not {coefficients.shape}")
+        coefficients = np.ascontiguousarray(coefficients, dtype=np.int64)
+        try:
+            probabilities = np.array(self.probabilities, dtype=np.float64)
+        except (TypeError, ValueError):
+            raise ValueError("the probabilities of a PauliTable must be real numbers") from None
+        if probabilities.shape != (coefficients.shape[0],):
+            raise ValueError(f"a PauliTable with {coefficients.shape[0]} rows of coefficients needs "
+                             f"{coefficients.shape[0]} probabilities, not an array of shape {probabilities.shape}")
+        coefficients.flags.writeable = False
+        probabilities.flags.writeable = False
+        object.__setattr__(self, "num_coords", n)
+        object.__setattr__(self, "coefficients", coefficients)
+        object.__setattr__(self, "probabilities", probabilities)
+        object.__setattr__(self, "_total", None)
+        object.__setattr__(self, "_hash", None)
+
+    @property
+    def num_alternatives(self) -> int:
+        """Number of rows."""
+        return self.coefficients.shape[0]
+
+    @property
+    def probability(self) -> float:
+        """
+        The probability that the channel applies one of its rows: `math.fsum`
+        of the probabilities, computed once.
+
+        Returns:
+            float: The total. For a table that passes `check` it is at most 1.0.
+        """
+        total = self._total
+        if total is None:
+            total = math.fsum(self.probabilities.tolist())
+            object.__setattr__(self, "_total", total)
+        return total
+
+    def check(self, dimension: int) -> None:
+        """
+        Checks the rows against a dimension.
+
+        The cost is linear in the number of entries and does not depend on
+        the dimension.
+
+        Args:
+            dimension (int): Qudit dimension d.
+
+        Raises:
+            ValueError: If a coefficient is outside 0 .. d - 1, a row is all
+                zero (the identity is the outcome that no row lists), a
+                probability is NaN, infinite, zero or negative, or the
+                probabilities sum to more than 1. The sum is tested exactly:
+                1 is allowed and anything above it is refused.
+        """
+        d = _plain_int(dimension)
+        coefficients, probabilities = self.coefficients, self.probabilities
+        if not len(probabilities):
+            return
+        if int(coefficients.min()) < 0 or int(coefficients.max()) >= d:
+            row = int(np.flatnonzero(((coefficients < 0) | (coefficients >= d)).any(axis=1))[0])
+            raise ValueError(f"row {row} of the table is {coefficients[row].tolist()}, with a coefficient outside "
+                             f"0 .. {d - 1}")
+        zero = np.flatnonzero(~coefficients.any(axis=1))
+        if len(zero):
+            raise ValueError(f"row {int(zero[0])} of the table is the identity (all coefficients zero); the identity "
+                             "is the outcome that no row lists, so leave it out")
+        bad = np.flatnonzero(~(np.isfinite(probabilities) & (probabilities > 0.0)))
+        if len(bad):
+            raise ValueError(f"row {int(bad[0])} of the table has probability {float(probabilities[bad[0]])!r}; "
+                             "a probability must be finite and above 0")
+        excess = math.fsum(itertools.chain(probabilities.tolist(), (-1.0,)))
+        if excess > 0.0:
+            raise ValueError(f"the probabilities of the table sum to {self.probability!r}, which is more than 1 by "
+                             f"{excess!r}; the rows are disjoint outcomes")
+
+    def __eq__(self, other):
+        if other is self:
+            return True
+        if not isinstance(other, PauliTable):
+            return NotImplemented
+        return (self.num_coords == other.num_coords
+                and np.array_equal(self.coefficients, other.coefficients)
+                and np.array_equal(self.probabilities.view(np.uint64), other.probabilities.view(np.uint64)))
+
+    def __hash__(self):
+        value = self._hash
+        if value is None:
+            value = hash((self.num_coords, self.coefficients.tobytes(), self.probabilities.tobytes()))
+            object.__setattr__(self, "_hash", value)
+        return value
+
+    def __reduce__(self):
+        return PauliTable, (self.num_coords, self.coefficients, self.probabilities)
+
+
 @dataclass
 class ErrorMechanism:
     """
     One independent error mechanism in a `DetectorErrorModel`.
 
-    With probability `probability` the mechanism fires and adds
+    Without a table this is a subgroup mechanism. With probability
+    `probability` it fires and adds
     a_1 * generators[0] + a_2 * generators[1] + ... to the detector and
     observable values, with each a_j uniform on Z_d. Zero is included, so a
     mechanism can fire and still change nothing.
 
+    With a table this is a table mechanism, the exact form of a general
+    Pauli channel. `generators` is then positional: generators[j] is the
+    response of a unit fault on coordinate j of the table (X then Z on each
+    qudit), and it is an empty dict when no detector or observable sees
+    that fault. There are exactly `table.num_coords` generators. With
+    probability `table.probabilities[k]` the mechanism adds
+    sum_j table.coefficients[k, j] * generators[j], and with probability
+    1 - `probability` it adds nothing. The alternatives are disjoint, and
+    `probability` must equal `table.probability`, the `math.fsum` of the
+    rows. The constructor does not check this. `str` and `write_to_file`
+    raise a ValueError for a table mechanism whose probability differs
+    from its table's total or that does not have one generator per
+    coordinate.
+
     Attributes:
-        probability (float): Firing probability pi.
+        probability (float): Firing probability. For a table mechanism, the
+            total of the table.
         generators (list[dict[int, int]]): Sparse vectors {target: coefficient mod d}.
             Targets 0 to num_detectors - 1 are detectors, and target
             num_detectors + k is logical observable k.
         source (str): Name of the noise gate(s) the mechanism came from.
+        table (PauliTable, optional): The table of a table mechanism, None
+            for a subgroup mechanism. Mechanisms can share one table.
     """
 
     probability: float
     generators: list
     source: str = ""
+    table: PauliTable | None = None
 
     @property
     def rank(self) -> int:
-        """Number of generators."""
+        """Number of generators. For a table mechanism this is `table.num_coords`."""
         return len(self.generators)
 
 
@@ -591,6 +793,12 @@ class ErrorMechanism:
 class DetectorErrorModel:
     """
     A detector error model made of independent `ErrorMechanism`s.
+
+    A mechanism is a subgroup mechanism or, for a general Pauli channel, a
+    table mechanism (see `ErrorMechanism`). `sample`, `compile_sampler` and
+    `to_lines` read subgroup mechanisms only and raise a ValueError for a
+    model with a table mechanism. `merge_lines` leaves table mechanisms as
+    they are.
 
     Build one from a circuit with `from_circuit`, or load one with
     `read_from_file`. The constructor turns NumPy integers in the dimension,
@@ -648,6 +856,14 @@ class DetectorErrorModel:
 
         Every N1 or N2 gate with non-zero probability and a visible effect
         becomes one mechanism, so the size of the model does not depend on d.
+        A gate with `pauli_probs`, and an N2 gate with `prob_dist`, becomes a
+        table mechanism (see `ErrorMechanism` and `PauliTable`): its
+        generators are the responses of the X and Z unit faults on each of
+        its qudits, in that order, and its table lists the Paulis of the
+        channel with their probabilities. Gates whose tables have the same
+        rows share one `PauliTable`. A `pauli_probs` table costs its listed
+        entries. A `prob_dist` costs its d**4 entries and is refused above
+        10**7 of them.
         Negative qudit indices count back from the end of the circuit's
         qudits, as in `Program`.
 
@@ -686,7 +902,10 @@ class DetectorErrorModel:
         Raises:
             ValueError: If the circuit holds T or T_INV (not Clifford gates;
                 see sdim.magic), the dimension is not prime, an N1 gate has an
-                unknown noise channel, an N2 gate uses `prob_dist`, a noise
+                unknown noise channel, a `pauli_probs` table is not valid
+                (it is checked again here, since a stored table is kept
+                without a copy), a `prob_dist` is not valid or has more
+                than 10**7 entries, a noise
                 probability is above the fully mixing value, a two-qudit gate
                 acts on one qudit twice, or a detector or observable has a
                 non-zero constant term, is found not to be linear in its
@@ -721,7 +940,9 @@ class DetectorErrorModel:
         merged mechanisms with "+", in order; each source goes into exactly
         one merged source, so the sources take no more room than before.
         Mechanisms of rank 2 or more come after the lines, as they are,
-        since two of them almost never share a subgroup.
+        since two of them almost never share a subgroup. Table mechanisms
+        are never merged, whatever their number of generators: they stay
+        as they are, among the mechanisms that come after the lines.
 
         A generator with no non-zero coefficient, or (composite d only) one
         whose first coefficient is not a unit mod d, cannot be scaled that
@@ -738,7 +959,7 @@ class DetectorErrorModel:
         others: list = []
         with _gc_paused():
             for mech in self.mechanisms:
-                (lines if len(mech.generators) == 1 else others).append(mech)
+                (lines if len(mech.generators) == 1 and mech.table is None else others).append(mech)
             # Mechanisms added after the constructor may hold NumPy integers, which overflow here.
             _normalize_generators(lines)
             for mech in lines:
@@ -792,12 +1013,16 @@ class DetectorErrorModel:
         Raises:
             ValueError: If the dimension is not prime (the line decomposition
                 needs Z_d to be a field), a mechanism needs more than
-                `max_lines_per_mechanism` lines, or a probability is not in [0, 1].
+                `max_lines_per_mechanism` lines, a probability is not in
+                [0, 1], or the model has a table mechanism, which has no
+                exact split into independent lines.
         """
         d = _plain_int(self.dimension)
         if not _is_prime(d):
             raise ValueError(f"to_lines needs a prime dimension, not {d}: the split into independent line "
                              "mechanisms only holds when Z_d is a field")
+        self._refuse_tables("to_lines", "A general Pauli channel has no exact split into independent line "
+                            "mechanisms.")
         out = DetectorErrorModel(d, self.num_detectors, self.num_observables, [],
                                  list(self.detector_labels), list(self.observable_labels))
         mechs = self.mechanisms
@@ -905,7 +1130,11 @@ class DetectorErrorModel:
         Raises:
             ValueError: If the dimension is not prime (a basis needs Z_d to be
                 a field), or a target or coefficient is not an integer.
+                A model with a table mechanism is refused too: a general Pauli
+                channel is not a subgroup, so it has no basis of lines.
         """
+        self._refuse_tables("to_generator_lines", "A general Pauli channel is not a subgroup, so it has no "
+                            "basis of lines.")
         d = _plain_int(self.dimension)
         if not _is_prime(d):
             raise ValueError(f"to_generator_lines needs a prime dimension, not {d}: a subgroup has a basis "
@@ -918,9 +1147,12 @@ class DetectorErrorModel:
                                   approximate=approximate, line_mechanism=line_mechanism)
 
     # ---------------------------------------------------------------- sample
-    def _flatten(self):
+    def _flatten(self, method: str = "sample"):
         """
         Packs the mechanisms into flat arrays for the numba sampler, checking every entry.
+
+        `method` is the public method the caller runs, named in the refusal
+        of a model with a table mechanism.
 
         Returns mech_prob (probability of each mechanism), n_gens (number of
         generators of each mechanism), sizes (number of entries of each
@@ -929,8 +1161,10 @@ class DetectorErrorModel:
 
         Raises:
             ValueError: If a target or coefficient is not an integer, or a
-                target is outside 0 .. num_detectors + num_observables - 1.
+                target is outside 0 .. num_detectors + num_observables - 1,
+                or the model has a table mechanism.
         """
+        self._refuse_tables(method, "The sampler draws subgroup mechanisms only.")
         mechs = self.mechanisms
         d = int(self.dimension)
         n_targets = int(self.num_detectors) + int(self.num_observables)
@@ -969,6 +1203,66 @@ class DetectorErrorModel:
         # Coefficients as residues mod d (np.remainder by a positive int64 is never negative).
         np.remainder(ent_val, d, out=ent_val)
         return mech_prob, n_gens, sizes, ent_tgt, ent_val
+
+    def _refuse_tables(self, method: str, reason: str) -> None:
+        """
+        Raises if the model has a table mechanism, for a method that reads subgroup mechanisms only.
+
+        Args:
+            method (str): Name of the public method, for the message.
+            reason (str): One sentence on why the method cannot read a table.
+
+        Raises:
+            ValueError: Naming the method and the first table mechanism.
+        """
+        for index, mech in enumerate(self.mechanisms):
+            if mech.table is not None:
+                name = f" ({mech.source})" if mech.source else ""
+                raise ValueError(f"{method} does not support table mechanisms, and mechanism {index}{name} is one. "
+                                 f"{reason} from_circuit makes a table mechanism (an ERROR[T] line) for every "
+                                 "N1 or N2 gate with pauli_probs and every N2 gate with prob_dist.")
+
+    def _tables(self) -> tuple:
+        """
+        The distinct tables of the model, checked, with the names they are written under.
+
+        Tables are told apart by identity, so two mechanisms share a name
+        only when they hold the same `PauliTable` object. The names are
+        T0, T1, ... in order of first use.
+
+        Returns:
+            tuple[list, dict]: The tables in order, and {id(table): name}.
+
+        Raises:
+            ValueError: If a mechanism's table is not a PauliTable or fails
+                its `check`, a table mechanism does not have one generator
+                per coordinate, or its probability is not the table's total.
+        """
+        tables: list = []
+        names: dict = {}
+        for index, mech in enumerate(self.mechanisms):
+            table = mech.table
+            if table is None:
+                continue
+            what = f"mechanism {index}" + (f" ({mech.source})" if mech.source else "")
+            if id(table) not in names:
+                if not isinstance(table, PauliTable):
+                    raise ValueError(f"{what} has a table of type {type(table).__name__}, not a PauliTable")
+                try:
+                    table.check(self.dimension)
+                except ValueError as error:
+                    raise ValueError(f"{what}: {error}") from None
+                names[id(table)] = f"T{len(tables)}"
+                tables.append(table)
+            if len(mech.generators) != table.num_coords:
+                raise ValueError(f"{what} has {len(mech.generators)} generators, but its table has "
+                                 f"{table.num_coords} coordinates; a table mechanism has one generator per "
+                                 "coordinate, empty ones included")
+            if mech.probability != table.probability:
+                raise ValueError(f"{what} has probability {mech.probability!r}, but its table sums to "
+                                 f"{table.probability!r}; the probability of a table mechanism is the total "
+                                 "of its table")
+        return tables, names
 
     def _bad_target_message(self, target) -> str:
         return (f"a generator refers to target {target!r}, but the model has {self.num_detectors} detectors "
@@ -1081,6 +1375,18 @@ class DetectorErrorModel:
         character escaped), so any label, including one with line breaks,
         '#' or leading and trailing spaces, reads back exactly. A source is a
         comment: line breaks in it are written as spaces.
+
+        Each distinct table is written once, as a `TABLE Tk n p:c_1,...,c_n ...`
+        line before the first ERROR line, with one `p:c_1,...,c_n` item per
+        row. A table mechanism is an `ERROR[Tk] g_1 | ... | g_n` line with
+        one generator per coordinate, an empty one written as `0`
+        (`read_from_file` also reads a blank between two `|` as empty).
+        Probabilities are written by `repr`, so they read back exactly.
+
+        Raises:
+            ValueError: If a table mechanism is not consistent with its
+                table (see `ErrorMechanism`), or a table fails
+                `PauliTable.check`.
         """
         lines = [f"DIMENSION {self.dimension}",
                  f"DETECTORS {self.num_detectors}",
@@ -1095,11 +1401,21 @@ class DetectorErrorModel:
         # num_detectors is a float under NumPy 1.x).
         _normalize_generators(self.mechanisms)
         nd = _plain_int(self.num_detectors)
+        tables, names = self._tables()
+        for table in tables:
+            rows = [f"{p!r}:{','.join(map(str, row))}"
+                    for p, row in zip(table.probabilities.tolist(), table.coefficients.tolist())]
+            lines.append(" ".join([f"TABLE {names[id(table)]} {table.num_coords}"] + rows))
         for m in self.mechanisms:
-            gens = " | ".join([" ".join([f"D{t}={v}" if t < nd else f"L{t - nd}={v}"
-                                         for t, v in sorted(g.items())]) for g in m.generators])
             tag = f" # {' '.join(str(m.source).splitlines())}" if m.source else ""
-            lines.append(f"ERROR({float(m.probability)!r}) {gens}{tag}")
+            if m.table is None:
+                gens = " | ".join([" ".join([f"D{t}={v}" if t < nd else f"L{t - nd}={v}"
+                                             for t, v in sorted(g.items())]) for g in m.generators])
+                lines.append(f"ERROR({float(m.probability)!r}) {gens}{tag}")
+            else:
+                gens = " | ".join([" ".join([f"D{t}={v}" if t < nd else f"L{t - nd}={v}"
+                                             for t, v in sorted(g.items())]) or "0" for g in m.generators])
+                lines.append(f"ERROR[{names[id(m.table)]}] {gens}{tag}")
         return "\n".join(lines) + "\n"
 
     def write_to_file(self, path: str | Path, comment: str = "") -> None:
@@ -1115,6 +1431,7 @@ class DetectorErrorModel:
                 lone low surrogate (a Python str can hold them). A JSON
                 string literal cannot tell them from the one character
                 they encode in UTF-16, so the label would not read back.
+                Also as `str(self)`, for a model with table mechanisms.
         """
         for label in itertools.chain(self.detector_labels, self.observable_labels):
             if label and _SURROGATE_PAIR.search(str(label)):
@@ -1127,6 +1444,12 @@ class DetectorErrorModel:
             "# Coefficients are residues mod DIMENSION.  Targets Dk are detectors, Lk observables.",
             "# Labels are JSON string literals.",
         ]
+        if any(m.table is not None for m in self.mechanisms):
+            header += [
+                "# TABLE Tk n p:c_1,...,c_n ... : the disjoint alternatives of a general Pauli channel.",
+                "# ERROR[Tk] g_1 | ... | g_n : with probability p of a row, add sum_j c_j g_j; a generator",
+                "#   written 0 is empty.  With 1 minus the total of the table, add nothing.",
+            ]
         if comment:
             header += ["# " + line for line in comment.splitlines()]
         Path(path).write_text("\n".join(header) + "\n#\n" + str(self), encoding="utf-8")
@@ -1142,6 +1465,12 @@ class DetectorErrorModel:
         included. In any other file, a label that is not a valid JSON string
         literal is read verbatim as well.
 
+        A `TABLE Tk n p:c_1,...,c_n ...` line gives a table with n = 2 or 4
+        coordinates, and an `ERROR[Tk] g_1 | ... | g_n` line a mechanism on
+        it with exactly n generators. An empty generator is written `0`,
+        and a blank one (nothing between two `|`, or after the last) reads
+        as empty as well.
+
         Args:
             path (str or Path): Input path, a UTF-8 text file.
             check_dimension_prime (bool): Raise if DIMENSION is not prime.
@@ -1154,10 +1483,14 @@ class DetectorErrorModel:
         Raises:
             ValueError: If the file is not in the format, DIMENSION is not an
                 integer of at least 2 (or not prime), a header line is
-                repeated, or a line refers to a detector or observable outside
-                the declared counts.
+                repeated, a line refers to a detector or observable outside
+                the declared counts, a TABLE line comes after an ERROR line,
+                repeats a name or holds a table that fails `PauliTable.check`,
+                or an ERROR[Tk] line names an unknown table or does not have
+                one generator per coordinate.
         """
         dem = None
+        tables: dict = {}
         det_labels: dict = {}
         obs_labels: dict = {}
         mechanisms = []
@@ -1207,18 +1540,68 @@ class DetectorErrorModel:
                     dem.num_detectors = value
                 else:
                     dem.num_observables = value
-            elif head.startswith("ERROR("):
-                prob_text, closed, rest = line[len("ERROR("):].partition(")")
+            elif head == "TABLE":
+                fields = line.split()
+                if (len(fields) < 3 or fields[1][:1] != "T" or not fields[1][1:].isascii()
+                        or not fields[1][1:].isdigit() or not fields[2].isascii() or not fields[2].isdigit()):
+                    raise ValueError(f"line {number}: expected TABLE T<index> <coordinates> <probability>:"
+                                     f"<c_1>,...,<c_n> ..., not {line!r}")
+                if fields[1] in tables:
+                    raise ValueError(f"line {number}: table {fields[1]} is given twice")
+                if mechanisms:
+                    raise ValueError(f"line {number}: TABLE lines must come before the first ERROR line")
+                if fields[2] not in ("2", "4"):
+                    raise ValueError(f"line {number}: table {fields[1]} has {fields[2][:20]} coordinates; a table "
+                                     "has 2 (one qudit) or 4 (two qudits)")
+                width = int(fields[2])
+                rows, row_probs = [], []
+                for item in fields[3:]:
+                    prob_text, _, coeff_text = item.partition(":")
+                    coeffs = coeff_text.split(",")
+                    try:
+                        row_probs.append(float(prob_text))
+                    except ValueError:
+                        coeffs = ()
+                    if len(coeffs) != width or not all(c.isascii() and c.isdigit() for c in coeffs):
+                        raise ValueError(f"line {number}: bad table row {item[:80]!r}; expected <probability>:"
+                                         f"<c_1>,...,<c_{width}> with coefficients written as residues")
+                    rows.append([int(c) for c in coeffs])
                 try:
-                    probability = float(prob_text) if closed else None
-                except ValueError:
-                    probability = None
-                if probability is None:
-                    raise ValueError(f"line {number}: expected ERROR(<probability>), not {line!r}")
-                if not 0.0 <= probability <= 1.0:
-                    raise ValueError(f"line {number}: probability {probability} is not in [0, 1]")
+                    if rows and max(map(max, rows)) >= dem.dimension:
+                        # Before NumPy sees it: a coefficient may not fit in int64.
+                        raise ValueError(f"a coefficient is outside 0 .. {dem.dimension - 1}")
+                    table = PauliTable(width, rows, row_probs)
+                    table.check(dem.dimension)
+                except ValueError as error:
+                    raise ValueError(f"line {number}: table {fields[1]}: {error}") from None
+                tables[fields[1]] = table
+            elif head.startswith("ERROR(") or head.startswith("ERROR["):
+                if head[5] == "(":
+                    table = None
+                    prob_text, closed, rest = line[len("ERROR("):].partition(")")
+                    try:
+                        probability = float(prob_text) if closed else None
+                    except ValueError:
+                        probability = None
+                    if probability is None:
+                        raise ValueError(f"line {number}: expected ERROR(<probability>), not {line!r}")
+                    if not 0.0 <= probability <= 1.0:
+                        raise ValueError(f"line {number}: probability {probability} is not in [0, 1]")
+                    chunks = rest.split("|")
+                else:
+                    name, closed, rest = line[len("ERROR["):].partition("]")
+                    table = tables.get(name) if closed else None
+                    if table is None:
+                        raise ValueError(f"line {number}: expected ERROR[<table>] with a table from an earlier "
+                                         f"TABLE line, not {line!r}")
+                    probability = table.probability
+                    # One generator per coordinate, so the empty ones are kept. They are written 0.
+                    chunks = ["" if chunk.strip() == "0" else chunk for chunk in rest.split("|")]
+                    if len(chunks) != table.num_coords:
+                        raise ValueError(f"line {number}: table {name} has {table.num_coords} coordinates, but "
+                                         f"the line has {len(chunks)} generators")
                 gens = []
-                for chunk in rest.split("|"):
+                for chunk in chunks:
                     gen = {}
                     for item in chunk.split():
                         name, _, value = item.partition("=")
@@ -1232,9 +1615,9 @@ class DetectorErrorModel:
                         t = idx if name[0] == "D" else dem.num_detectors + idx
                         gen[t] = (gen.get(t, 0) + int(value)) % dem.dimension
                     gen = {t: v for t, v in gen.items() if v}
-                    if gen:
+                    if gen or table is not None:
                         gens.append(gen)
-                mechanisms.append(ErrorMechanism(probability, gens, source))
+                mechanisms.append(ErrorMechanism(probability, gens, source, table))
             else:
                 raise ValueError(f"line {number}: unrecognized DEM line: {raw}")
         if dem is None:
@@ -1306,7 +1689,7 @@ class CompiledDemSampler:
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
         self._num_detectors = dem.num_detectors
         self._num_observables = dem.num_observables
-        self._arrays = _sampler_arrays(dem) if dem.mechanisms else None
+        self._arrays = _sampler_arrays(dem, "compile_sampler") if dem.mechanisms else None
         self._stream = _BlockStream(seed, ahead=64)
         self._next_block = 0
         # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned).
@@ -1444,7 +1827,7 @@ def _sample_dtype(dtype, d) -> np.dtype:
     return dt
 
 
-def _sampler_arrays(dem: DetectorErrorModel) -> tuple:
+def _sampler_arrays(dem: DetectorErrorModel, method: str = "sample") -> tuple:
     """
     Checks a model that has mechanisms and packs it for `_sample_chunks`.
 
@@ -1457,7 +1840,7 @@ def _sampler_arrays(dem: DetectorErrorModel) -> tuple:
     d = int(dem.dimension)
     if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
         raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
-    mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
+    mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten(method)
     n_targets = dem.num_detectors + dem.num_observables
     montgomery = d % 2 == 1
     # int32 pack entries halve the sampler's memory traffic; they hold targets below n_targets and
@@ -1515,13 +1898,19 @@ class NoiseLocation:
         ir_index (int): Position of the gate in the program IR.
         gate_id (int): 17 for N1, 18 for N2.
         qudits (tuple): Qudits the gate acts on (a negative index as the qudit it counts back to).
-        channel (str): "d", "f" or "p" for N1, and "d2" for N2.
-        probability (float): The gate's `prob` parameter.
-        subgroup_probability (float): Probability of the equivalent subgroup mechanism.
+        channel (str): "d", "f" or "p" for N1, and "d2" for N2. A gate with a
+            general Pauli channel (`pauli_probs`, or `prob_dist` on N2) has
+            "table" for N1 and "table2" for N2.
+        probability (float): The gate's `prob` parameter. For a table gate,
+            the total of its table.
+        subgroup_probability (float): Probability of the equivalent subgroup
+            mechanism. For a table gate, the total of its table again.
         responses (list[dict[int, int]]): Sparse response of each unit fault. The
             order is X then Z on each qudit, with only X for "f" and only Z for "p".
             Each dict lists its targets in increasing order.
         source (str): Name of the gate as written in DEM files.
+        table (PauliTable, optional): The table of a table gate, whose
+            coordinates are in the order of `responses`. None for the others.
     """
     ir_index: int
     gate_id: int
@@ -1531,6 +1920,7 @@ class NoiseLocation:
     subgroup_probability: float
     responses: list
     source: str
+    table: PauliTable | None = None
 
 
 @dataclass
@@ -2151,25 +2541,24 @@ def _detector_coefficients(detector_info, dimension: int):
 
 def _plain_noise_gate(instr) -> bool:
     """
-    True if `Program._build_ir` handles this N1 / N2 gate without raising.
+    True if `_compile` can leave this N1 / N2 gate out of the circuit it hands to `Program._build_ir`.
 
-    Such gates only add to the IR's noise samples, which the DEM does not use,
-    so `_compile` can leave them out of the circuit it hands to `_build_ir`.
-
-    Raises:
-        ValueError: For a gate with pauli_probs, which the DEM does not support yet.
+    That holds for a gate `_build_ir` handles without raising, since such a
+    gate only adds to the IR's noise samples, which the DEM does not use. It
+    also holds for a gate with pauli_probs or prob_dist: `_compile` checks
+    those tables itself when it turns them into a `PauliTable`.
     """
-    if instr.params and instr.params.get("pauli_probs") is not None:
-        raise ValueError(f"{instr.name} with pauli_probs is not supported by sdim.dem yet.")
     try:
         params = instr.params
+        if params.get("pauli_probs") is not None:
+            return True
         if instr.gate_id == _N1:
             if params.get("noise_channel", params.get("channel", "d")) not in ("d", "f", "p"):
                 return False
             float(params["prob"])
         else:
             if params.get("prob_dist", None) is not None:
-                return False
+                return True
             float(params.get("prob", 0.0))
     except Exception:
         return False
@@ -2238,12 +2627,105 @@ def _qudit_op_lists(gid, qa, qb, frame_ops, two_ops, n_qudits: int):
     return qptr, qops, posa, posb
 
 
-# Unit faults of each noise-gate code: 0 = N1 'd', 1 = N1 'f', 2 = N1 'p', 3 = N2. Probe j of a
-# gate is a fault of kind _PROBE_KIND (0 = X, 1 = Z) on its first (_PROBE_QUDIT = 0) or second qudit.
+# Unit faults of each noise-gate code: 0 = N1 'd', 1 = N1 'f', 2 = N1 'p', 3 = N2, 4 = N1 with a
+# table, 5 = N2 with a table. Probe j of a gate is a fault of kind _PROBE_KIND (0 = X, 1 = Z) on its
+# first (_PROBE_QUDIT = 0) or second qudit. A table gate probes X and Z on every qudit, as codes 0
+# and 3 do, so its probes are the coordinates of its table, in order.
 _N1_CODES = {"d": 0, "f": 1, "p": 2}
-_PROBE_COUNT = np.array([2, 1, 1, 4], dtype=np.int64)
-_PROBE_QUDIT = np.array([[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 1, 1]], dtype=np.int64)
-_PROBE_KIND = np.array([[0, 1, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 1]], dtype=np.int64)
+_N1_TABLE, _N2_TABLE = 4, 5
+_PROBE_COUNT = np.array([2, 1, 1, 4, 2, 4], dtype=np.int64)
+_PROBE_QUDIT = np.array([[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 1, 1], [0, 0, 0, 0], [0, 0, 1, 1]],
+                        dtype=np.int64)
+_PROBE_KIND = np.array([[0, 1, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 1], [0, 1, 0, 0], [0, 1, 0, 1]],
+                       dtype=np.int64)
+
+
+def _table_of_pauli_probs(pauli_probs, d: int, num_qudits: int, name: str) -> PauliTable:
+    """
+    The table of a gate's `pauli_probs`, after checking it again.
+
+    `Circuit.add_gate` keeps a table that is already in the stored form
+    without a copy, so it can have changed since. `canonical_pauli_probs`
+    checks every key and the exact sum, in time linear in the entries.
+
+    Args:
+        pauli_probs: The gate's params["pauli_probs"].
+        d (int): Qudit dimension.
+        num_qudits (int): 1 for N1, 2 for N2.
+        name (str): The gate's name in DEM files, for error messages.
+
+    Returns:
+        PauliTable: One row per entry, in the sorted order of the stored form.
+
+    Raises:
+        ValueError: Naming the gate, if the table is not valid.
+    """
+    entries = canonical_pauli_probs(pauli_probs, d, num_qudits, f"{name} pauli_probs")
+    try:
+        return PauliTable(2 * num_qudits, list(entries), list(entries.values()))
+    except ValueError as error:
+        raise ValueError(f"{name} pauli_probs: {error}") from None
+
+
+def _table_of_prob_dist(distribution, d: int, name: str) -> PauliTable:
+    """
+    The table of an N2 `prob_dist`: its non-zero entries other than the identity.
+
+    Entry i of the distribution is the probability of the i-th tuple
+    (x1, z1, x2, z2) in lexicographic order, so the rows come out sorted, as
+    the rows of a `pauli_probs` table are. The simulators draw from the
+    distribution divided by its sum (NumPy accepts a sum within about 1e-8
+    of 1), so the rows are divided by that sum too. The divisor is raised by
+    a few units in the last place when that is needed to keep the exact sum
+    of the rows at most 1.
+
+    Reading the d**4 entries costs d**4 steps, whatever the number of
+    non-zero ones, so a distribution of more than `_MAX_PROB_DIST_ENTRIES`
+    entries is refused.
+
+    Args:
+        distribution: The gate's params["prob_dist"], d**4 probabilities.
+        d (int): Qudit dimension.
+        name (str): The gate's name in DEM files, for error messages.
+
+    Returns:
+        PauliTable: A table with four coordinates, one row per non-zero
+            entry other than the identity.
+
+    Raises:
+        ValueError: Naming the gate, if the distribution does not have d**4
+            entries, has more than `_MAX_PROB_DIST_ENTRIES`, or fails the
+            checks of the simulators (`sdim.program._prob_dist_cdf`).
+    """
+    try:
+        dist = np.asarray(distribution, dtype=np.float64)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name}: prob_dist must be an array of d**4 probabilities.") from None
+    if dist.ndim != 1 or dist.shape[0] != d ** 4:
+        raise ValueError(f"{name}: N2 prob_dist has length {dist.size} instead of the required {d ** 4}.")
+    if dist.shape[0] > _MAX_PROB_DIST_ENTRIES:
+        raise ValueError(f"{name}: a prob_dist lists all {d}**4 = {d ** 4} two-qudit Paulis, and from_circuit "
+                         f"reads at most {_MAX_PROB_DIST_ENTRIES} entries. Use pauli_probs, which lists only "
+                         "the Paulis with a non-zero probability and works at any d.")
+    try:
+        _prob_dist_cdf(dist, d)
+    except ValueError as error:
+        raise ValueError(f"{name}: {error}") from None
+    index = np.flatnonzero(dist[1:] > 0.0) + 1
+    values = dist[index]
+    divisor = total = math.fsum(itertools.chain(values.tolist(), (float(dist[0]),)))
+    step = 2.0 ** -52
+    while True:
+        probabilities = values if divisor == 1.0 else values / divisor
+        if math.fsum(itertools.chain(probabilities.tolist(), (-1.0,))) <= 0.0:
+            break
+        divisor = total * (1.0 + step)
+        step *= 2.0
+    coefficients = np.empty((len(index), 4), dtype=np.int64)
+    for column in (3, 2, 1, 0):
+        coefficients[:, column] = index % d
+        index = index // d
+    return PauliTable(4, coefficients, probabilities)
 
 
 def _merge_groups(group, probs, sources, ct, cv, cp) -> list:
@@ -2409,6 +2891,27 @@ def _segments(starts, counts):
     return np.repeat(np.asarray(starts, dtype=np.int64) - offsets, counts) + np.arange(total, dtype=np.int64)
 
 
+def _noise_source(code: int, channel: str, ir_index: int, q0: int, q1: int) -> str:
+    """
+    The name of a noise gate in DEM files: its channel (for a subgroup N1), IR index and qudits.
+
+    Args:
+        code (int): The gate's code (see `_PROBE_COUNT`).
+        channel (str): The gate's channel name, read for a subgroup N1 only.
+        ir_index (int): Position of the gate in the program IR.
+        q0 (int): First qudit.
+        q1 (int): Second qudit of an N2 gate, not read for N1.
+
+    Returns:
+        str: Such as "N1[f]@3:q0", "N1@3:q0" for an N1 table, or "N2@7:q1,q2".
+    """
+    if code == 3 or code == _N2_TABLE:
+        return f"N2@{ir_index}:q{q0},q{q1}"
+    if code == _N1_TABLE:
+        return f"N1@{ir_index}:q{q0}"
+    return f"N1[{channel}]@{ir_index}:q{q0}"
+
+
 class _Compiled:
     """
     Unit-fault responses of every noise gate, as flat arrays.
@@ -2421,7 +2924,7 @@ class _Compiled:
     """
 
     def __init__(self, dimension, num_detectors, num_observables, detector_labels, observable_labels,
-                 ir_index, gate_id, codes, channels, q0, q1, prob, pi, probe_start, ptr, tgt, val):
+                 ir_index, gate_id, codes, channels, q0, q1, prob, pi, tables, probe_start, ptr, tgt, val):
         self.dimension = dimension
         self.num_detectors = num_detectors
         self.num_observables = num_observables
@@ -2435,15 +2938,14 @@ class _Compiled:
         self.q1 = q1
         self.prob = prob
         self.pi = pi
+        self.tables = tables              # the PauliTable of a table gate, None for the others
         self.probe_start = probe_start    # arrays
         self.ptr = ptr
         self.tgt = tgt
         self.val = val
 
     def source(self, i: int) -> str:
-        if self.codes[i] == 3:
-            return f"N2@{self.ir_index[i]}:q{self.q0[i]},q{self.q1[i]}"
-        return f"N1[{self.channels[i]}]@{self.ir_index[i]}:q{self.q0[i]}"
+        return _noise_source(self.codes[i], self.channels[i], self.ir_index[i], self.q0[i], self.q1[i])
 
     def locations(self) -> list:
         """The `NoiseLocation` list that `compile_unit_responses` returns."""
@@ -2452,12 +2954,12 @@ class _Compiled:
         start = self.probe_start.tolist()
         out = []
         for i in range(len(self.codes)):
-            if self.codes[i] == 3:
-                qudits, channel = (self.q0[i], self.q1[i]), "d2"
+            if self.gate_id[i] == _N2:
+                qudits = (self.q0[i], self.q1[i])
             else:
-                qudits, channel = (self.q0[i],), self.channels[i]
-            out.append(NoiseLocation(self.ir_index[i], self.gate_id[i], qudits, channel, self.prob[i], self.pi[i],
-                                     responses[start[i]:start[i + 1]], self.source(i)))
+                qudits = (self.q0[i],)
+            out.append(NoiseLocation(self.ir_index[i], self.gate_id[i], qudits, self.channels[i], self.prob[i],
+                                     self.pi[i], responses[start[i]:start[i + 1]], self.source(i), self.tables[i]))
         return out
 
     def mechanisms(self, merge: bool) -> list:
@@ -2465,9 +2967,14 @@ class _Compiled:
         The mechanisms of `DetectorErrorModel.from_circuit`.
 
         Every noise gate with prob > 0 and a visible unit fault gives one mechanism whose
-        generators are its non-empty responses. With `merge`, the result is the one
-        `DetectorErrorModel.merge_lines` gives: rank-1 mechanisms scaled so their first
-        coefficient is 1 and merged by line in order of first appearance, then the others.
+        generators are its non-empty responses. A table gate gives a table mechanism instead:
+        its generators are all its responses, in the order of the table's coordinates, the
+        empty ones included, and its probability is the total of its table. It is left out
+        when every row of its table is zero on the responses that are not empty, since no
+        detector or observable sees such a gate. With `merge`, the
+        result is the one `DetectorErrorModel.merge_lines` gives: rank-1 subgroup mechanisms
+        scaled so their first coefficient is 1 and merged by line in order of first
+        appearance, then the others, table mechanisms among them, in circuit order.
         """
         n_loc = len(self.codes)
         if n_loc == 0:
@@ -2483,16 +2990,43 @@ class _Compiled:
         nonempty_list = nonempty.tolist()
         start_list = start.tolist()
         pi = self.pi
+        tables = self.tables
+        has_table = np.array(self.codes, dtype=np.int64) >= _N1_TABLE
+        any_table = bool(has_table.any())
+        # A table gate with an empty response is seen only if a row of its table has a non-zero
+        # coefficient on a response that is not empty. This is looked up once per table and
+        # pattern of empty responses (at most 2**num_coords patterns), not once per gate.
+        seen_rows: dict = {}
+        for i in np.flatnonzero(keep & has_table & (rank < np.diff(start))).tolist():
+            pattern = tuple(nonempty_list[start_list[i]:start_list[i + 1]])
+            key = (id(tables[i]), pattern)
+            seen = seen_rows.get(key)
+            if seen is None:
+                seen = seen_rows[key] = bool(tables[i].coefficients[:, np.array(pattern)].any())
+            keep[i] = seen
 
         def generators(i):
             return [dict(zip(tgt[ptr[k]:ptr[k + 1]], val[ptr[k]:ptr[k + 1]]))
                     for k in range(start_list[i], start_list[i + 1]) if nonempty_list[k]]
 
-        if not merge:
-            return [ErrorMechanism(pi[i], generators(i), self.source(i)) for i in np.flatnonzero(keep).tolist()]
+        def mechanism(i):
+            table = tables[i]
+            if table is None:
+                return ErrorMechanism(pi[i], generators(i), self.source(i))
+            # Positional generators: one per coordinate of the table, empty or not.
+            return ErrorMechanism(pi[i], [dict(zip(tgt[ptr[k]:ptr[k + 1]], val[ptr[k]:ptr[k + 1]]))
+                                          for k in range(start_list[i], start_list[i + 1])], self.source(i), table)
 
-        ones = np.flatnonzero(keep & (rank == 1))
-        higher = np.flatnonzero(keep & (rank > 1)).tolist()
+        if not any_table:
+            # No table gate: every gate takes the subgroup form directly.
+            def mechanism(i):
+                return ErrorMechanism(pi[i], generators(i), self.source(i))
+
+        if not merge:
+            return [mechanism(i) for i in np.flatnonzero(keep).tolist()]
+
+        ones = np.flatnonzero(keep & (rank == 1) & ~has_table)
+        higher = np.flatnonzero(keep & ((rank > 1) | has_table)).tolist()
         # The one non-empty probe of each rank-1 gate (only read for those gates).
         probe_loc = np.repeat(np.arange(n_loc, dtype=np.int64), np.diff(start))
         nonempty_probe = np.full(n_loc, -1, dtype=np.int64)
@@ -2512,7 +3046,7 @@ class _Compiled:
         ones = ones.tolist()
         out = _merge_groups(group.tolist(), [pi[i] for i in ones], [self.source(i) for i in ones],
                             ctgt.tolist(), cval.tolist(), cptr.tolist())
-        out += [ErrorMechanism(pi[i], generators(i), self.source(i)) for i in higher]
+        out += [mechanism(i) for i in higher]
         return out
 
 
@@ -2626,33 +3160,70 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     rows = []
     add_row = rows.append
     parsed_params = parsed_gate = parsed = None
+    # Tables are shared by content: gates whose tables have the same rows get one PauliTable. A
+    # table object seen before is not read again; the entry keeps it alive, so its id stays its own.
+    seen_tables: dict = {}
+    shared_tables: dict = {}
+    gate_tables: dict = {}
+    parsed_table = table = None
+
+    def table_of(source, num_qudits, name):
+        seen = seen_tables.get((id(source), num_qudits))
+        if seen is not None:
+            return seen[1]
+        if num_qudits:
+            table = _table_of_pauli_probs(source, d, num_qudits, name)
+        else:
+            table = _table_of_prob_dist(source, d, name)
+        table = shared_tables.setdefault(table, table)
+        seen_tables[(id(source), num_qudits)] = (source, table)
+        return table
+
     for instr, ir_index, before in noise:
         params = instr.params
         g = instr.gate_id
         if params is not parsed_params or g != parsed_gate:
             parsed = None
         if g == _N1:
+            q0 = int(instr.qudit_index)
             if parsed is None:
-                channel = params.get("noise_channel", params.get("channel", "d"))
-                p = float(params.get("prob", 0.0))
-                q0 = int(instr.qudit_index)
-                if channel not in ("d", "f", "p"):
-                    raise ValueError(f"N1 noise_channel must be 'd', 'f' or 'p', not {channel!r}.")
-                code = _N1_CODES[channel]
-                rank = 2 if code == 0 else 1
-                pi = p / den[rank]
-            else:
-                q0 = int(instr.qudit_index)
+                if params.get("pauli_probs") is not None:
+                    if len(params) != 1:
+                        raise ValueError(f"N1@{ir_index}:q{q0}: pauli_probs gives the whole channel and cannot be "
+                                         f"combined with {' or '.join(sorted(set(params) - {'pauli_probs'}))}.")
+                    table = table_of(params["pauli_probs"], 1, f"N1@{ir_index}:q{q0}")
+                    channel, code, rank = "table", _N1_TABLE, 0
+                    p = pi = table.probability
+                else:
+                    channel = params.get("noise_channel", params.get("channel", "d"))
+                    p = float(params.get("prob", 0.0))
+                    if channel not in ("d", "f", "p"):
+                        raise ValueError(f"N1 noise_channel must be 'd', 'f' or 'p', not {channel!r}.")
+                    code = _N1_CODES[channel]
+                    rank = 2 if code == 0 else 1
+                    pi = p / den[rank]
             q1 = -1
         else:
-            if parsed is None:
-                if params.get("prob_dist", None) is not None:
-                    raise ValueError("Compact DEMs support N2 with prob=... (uniform non-identity depolarizing); "
-                                     "use sdim.dem_legacy for arbitrary prob_dist at small d.")
-                p = float(params.get("prob", 0.0))
-                channel, code, rank = "d2", 3, 4
-                pi = p / den[rank]
             q0, q1 = int(instr.qudit_index), int(instr.target_index)
+            if parsed is None:
+                if params.get("pauli_probs") is not None:
+                    if len(params) != 1:
+                        raise ValueError(f"N2@{ir_index}:q{q0},q{q1}: pauli_probs gives the whole channel and "
+                                         "cannot be combined with "
+                                         f"{' or '.join(sorted(set(params) - {'pauli_probs'}))}.")
+                    table = table_of(params["pauli_probs"], 2, f"N2@{ir_index}:q{q0},q{q1}")
+                    channel, code, rank = "table2", _N2_TABLE, 0
+                    p = pi = table.probability
+                elif params.get("prob_dist", None) is not None:
+                    # A general two-qudit channel: a table of its non-zero entries. params["prob"],
+                    # if there is one, is not read, as in the simulators.
+                    table = table_of(params["prob_dist"], 0, f"N2@{ir_index}:q{q0},q{q1}")
+                    channel, code, rank = "table2", _N2_TABLE, 0
+                    p = pi = table.probability
+                else:
+                    p = float(params.get("prob", 0.0))
+                    channel, code, rank = "d2", 3, 4
+                    pi = p / den[rank]
             if q1 < 0 and q1 >= -n_qudits:
                 q1 += n_qudits
         # Negative indices count back from the end of the circuit (N2's second one just above), as
@@ -2660,18 +3231,25 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
         if q0 < 0 and q0 >= -n_qudits:
             q0 += n_qudits
         if parsed is None:
-            if pi > 1.0 + 1e-12:
+            if rank and pi > 1.0 + 1e-12:
                 name = f"N2@{ir_index}:q{q0},q{q1}" if code == 3 else f"N1[{channel}]@{ir_index}:q{q0}"
                 raise ValueError(f"{name}: prob={p} is above the fully mixing value {den[rank]}. "
                                  "The compact DEM can only represent noise up to full mixing.")
             parsed = (channel, code, p, min(pi, 1.0))
             parsed_params, parsed_gate = params, g
+            parsed_table = table if code >= _N1_TABLE else None
+        if parsed_table is not None:
+            gate_tables[len(rows)] = parsed_table
         # The fault sits right after the gate: the kernel starts at the first op after probe_op.
         add_row((ir_index, g, q0, q1, before - 1 if plain else ir_index) + parsed)
     if rows:
         ir_indices, gate_ids, q0s, q1s, probe_ops, channels, codes, probs, pis = (list(col) for col in zip(*rows))
     else:
         ir_indices, gate_ids, q0s, q1s, probe_ops, channels, codes, probs, pis = ([] for _ in range(9))
+    # The PauliTable of each table gate, None for the others. Only the table gates were recorded.
+    tables = [None] * len(rows)
+    for row, table in gate_tables.items():
+        tables[row] = table
 
     # Unit-fault probes of the noise gates. A probe (qudit, 0) is an X fault and (qudit, 1) a Z fault.
     code_arr = np.array(codes, dtype=np.int64)
@@ -2700,7 +3278,7 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
         bad = int(probe_qudit.min() if probe_qudit.min() < 0 else probe_qudit.max())
         raise IndexError(f"a gate acts on qudit {bad}, but the circuit has {n_qudits} qudits")
     # add_gate cannot see that two indices, one of them negative, are the same qudit.
-    twice = np.flatnonzero((code_arr == 3) & (q0_arr == q1_arr))
+    twice = np.flatnonzero(((code_arr == 3) | (code_arr == _N2_TABLE)) & (q0_arr == q1_arr))
     if len(twice):
         i = int(twice[0])
         raise ValueError(f"N2@{ir_indices[i]} acts on qudit {q0s[i]} twice; "
@@ -2724,7 +3302,7 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     end = int(ptr[n_noise_probes])
     ptr = ptr[:n_noise_probes + 1]
     return _Compiled(d, n_det, len(obs), det_labels, obs_labels, ir_indices, gate_ids, codes, channels,
-                     q0s, q1s, probs, pis, probe_start, ptr, tgt[:end], val[:end])
+                     q0s, q1s, probs, pis, tables, probe_start, ptr, tgt[:end], val[:end])
 
 
 def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
@@ -2747,8 +3325,9 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
 
     Raises:
         ValueError: If the circuit holds T or T_INV (not Clifford gates; see
-            sdim.magic), an N1 gate has an unknown noise channel, an N2 gate
-            uses `prob_dist`, a noise probability is above the fully mixing
+            sdim.magic), an N1 gate has an unknown noise channel, a
+            `pauli_probs` table or a `prob_dist` is not valid, a noise
+            probability is above the fully mixing
             value, a two-qudit gate acts on one qudit twice, a detector or
             observable expression has a non-zero constant term, is found not
             to be linear in its records or is plain arithmetic too large to
