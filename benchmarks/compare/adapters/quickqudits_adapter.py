@@ -209,10 +209,12 @@ def check_translation(ir: MemoryCircuit, qc) -> dict:
     return {"ops": len(ops), "noise_models": len(seen)}
 
 
-def convention_check(d: int) -> list[int]:
+def convention_check(d: int, engine: str = "python") -> list[int]:
     """
     Outcomes of X(0), H Z H^-1 (1), CXdag(0, 2), CX(0, 3) on |0000>, which are [1, 1, d - 1, 1]
-    under the IR's conventions (H X H^-1 = Z, H Z H^-1 = X^-1, CX |c, t> = |c, t + c>).
+    under the IR's conventions (H X H^-1 = Z, H Z H^-1 = X^-1, CX |c, t> = |c, t + c>), on one of
+    QuickQudits' two tableau engines: "python" (the per-gate rules its Pauli frame sampler uses) or
+    "numba" (its `apply_circuit` default, used by `tableau_run`).
     """
     import quickqudits as qq
     qc = qq.QuantumCircuit(4, d)
@@ -223,7 +225,7 @@ def convention_check(d: int) -> list[int]:
     qc.CXdag(0, 2)
     qc.CX(0, 3)
     tab = qq.Tableau(4, d)
-    tab.apply_circuit(qc)
+    tab.apply_circuit(qc, engine=engine)
     return [int(v) for v in tab.measure_all(seed=1)[1]]
 
 
@@ -288,7 +290,9 @@ def step_build(ctx):
     reuse = ctx.settings.options.get("reuse_noise", True)
     out = time_call(lambda: to_qq(ctx.ir, reuse), ctx.settings)
     extra = check_translation(ctx.ir, to_qq(ctx.ir, reuse))
-    got = convention_check(ctx.ir.d)
+    # The Python engine here, so that the build step does not load the Numba kernels of `tableau_run`
+    # before that step's first call; `tableau_run` checks the Numba engine after its timing.
+    got = convention_check(ctx.ir.d, "python")
     want = [1, 1, ctx.ir.d - 1, 1]
     assert got == want, f"gate conventions differ: {got}, expected {want}"
     out["extra"] = {**extra, "translation": "checked op by op", "conventions": "ok", "reuse_noise": reuse}
@@ -316,7 +320,9 @@ def step_tableau_run(ctx):
     m = tab.measure_all(rng=rng, in_place=True)[1]
     t2 = time.perf_counter()
     dets, obs = detector_values(ir, np.asarray(m, dtype=np.int64)[None, ir.record_qudit])
-    out["extra"] = {"apply_circuit_s": t1 - t0, "measure_all_s": t2 - t1, "qudits": n,
+    got = convention_check(d, "numba")
+    assert got == [1, 1, d - 1, 1], f"gate conventions of the Numba engine differ: {got}"
+    out["extra"] = {"conventions_numba": "ok", "apply_circuit_s": t1 - t0, "measure_all_s": t2 - t1, "qudits": n,
                     "tableau_dtype": str(tab.X.dtype), "nonzero_detectors": int(np.count_nonzero(dets)),
                     "nonzero_observables": int(np.count_nonzero(obs)), "detectors": int(dets.shape[1])}
     return out

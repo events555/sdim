@@ -140,7 +140,9 @@ Check command (about 2 minutes of CPU):
 nice -n 10 python benchmarks/compare/run.py --quick --suites quickqudits
 ```
 
-The full suite is `nice -n 10 python benchmarks/compare/run.py --suites quickqudits`. QuickQudits
+The full suite is `nice -n 10 python benchmarks/compare/run.py --suites quickqudits` (about 25 minutes
+of CPU). Its slowest cells, QuickQudits' samplers at q = 1031, take a few minutes each, so on a busy
+machine add `--timeout 600`. QuickQudits
 stores each noise channel as a dense table of d^2 probabilities, so its noisy circuits at
 q >= 65537 are marked `memory` before they run (the reason gives the size). `PROVISIONAL` in
 `suite_quickqudits.py` puts a "Timings measured on a loaded machine" line above every timing table.
