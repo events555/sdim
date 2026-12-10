@@ -157,10 +157,11 @@ def test_truncated_last_row_is_skipped_and_run_continues(tmp_path):
 
 
 def test_max_errors_stops_early_without_large_overshoot(tmp_path):
-    # Every batch has 60 shots. Otherwise collect sizes a batch from the measured time of the
-    # earlier ones and from their shots per error, and a first batch with no error, or one, gave
-    # a next batch far past the limit. With a fixed size the run must stop at the first batch
-    # that reaches max_errors, which adds at most its 60 shots of errors, on any machine.
+    # Every batch has 60 shots. Otherwise collect sizes the next batch from the shots per error
+    # of the earlier ones (and from their measured time). A first batch of 256 shots with few
+    # errors, 16 to 19 where 28 is the mean, overestimates the shots per error, and the second
+    # batch then ended at 163 to 177 errors (3 runs in 200). With a fixed size the run must
+    # stop at the first batch that reaches max_errors, which adds at most its 60 shots of errors.
     path = tmp_path / "results.jsonl"
     (s,) = collect(tasks=[task(p=0.05)], num_workers=0, max_shots=10**7, max_errors=100,
                    custom_decoders=DECODERS, save_resume_filepath=path,
