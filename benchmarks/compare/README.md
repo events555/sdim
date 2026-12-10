@@ -140,10 +140,15 @@ What the adapter calls, per step:
   which decomposes nothing. `extra` holds the time with `decompose_errors=True`, the model
   PyMatching is built from.
 - `frame_compile`, `frame_sample`: `compile_detector_sampler()` plus one shot, and
-  `sample(n, separate_observables=True, bit_packed=True)`. `extra` holds the time unpacked.
+  `sample(n, separate_observables=True, bit_packed=True)`.
 - `measure_sample`: `compile_sampler()` and `sample(n, bit_packed=True)`.
 - `dem_compile`, `dem_sample`: `dem.compile_sampler()` plus one shot, and
-  `sample(n, bit_packed=True)`. `extra` holds the time unpacked.
+  `sample(n, bit_packed=True)`.
+- `frame_sample_unpacked`, `measure_sample_unpacked`, `dem_sample_unpacked` (steps of this
+  adapter only): the same samplers with `bit_packed=False`, the form sdim returns. List them
+  after every other step of a job: once an unpacked batch of about 10^6 shots is freed, glibc's
+  dynamic mmap threshold is raised, and bit-packed sampling later in the same process ran 3 to 5
+  times slower.
 - `decoder_compile`, `decode`: `pymatching.Matching.from_detector_error_model` on the decomposed
   model, and `decode_batch` on bit-packed shots.
 - `ler`, `stats_frame`, `stats_dem`, `dem_lines`: the samplers above, and the flattened model
