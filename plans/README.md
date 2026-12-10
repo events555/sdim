@@ -46,7 +46,7 @@ Effort (user, 2026-12-10): model claude-opus-5-5, effort set per session as foll
 
 | Effort | Sessions |
 |---|---|
-| xhigh | 2.7, 5.5, 5.6, and the reviews of those three |
+| xhigh | 2.7, 5.5, 5.6, 5.9, and the reviews of those four |
 | high | 1.6, 2.6, 4.1 fixes, 4.3, 4.4, 4.5, 5.7, and every other review |
 | medium | 2.8, 5.8, 3.6, the Ctrl-C follow-up, the fault-count table follow-up, review-fix sessions, benchmark and docs work |
 

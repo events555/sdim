@@ -102,11 +102,50 @@ A qudit magic-state distillation or verification circuit at d = 3 and d = 5 unde
 noise, run with post-selection through shepherd: acceptance and output error against p. An example
 notebook in `examples/`.
 
+### 5.9 Exact correction after decoding, after 5.6 and 5.7, before 5.8 (added 2026-12-10, user)
+xtim decodes in two steps (arXiv 2612.09313 Sec. 4.1, xtim `docs/xdem.md` Sec. 4): a decoder
+names the fired mechanisms from the syndrome, then the exact model gives one correction for that
+hypothesis, which can be a Clifford, not only a Pauli. Its default rule ("r2b") is truncated, and an
+opt-in "optimal" rule is exact. sdim's first-order decoder view (5.6) is the decoder's input. This
+task adds the second step, exact, with no cost in d.
+
+1. Theory first, in `sdim/tableau/MAGIC.md` (new section): given a hypothesis, a set of fired
+   mechanisms with coefficients c (the coefficients the decoder's lines imply), derive the exact
+   law of the observables conditioned on the hypothesis and the syndrome: the offset
+   sum_i (c_i A_i + c_i^2 B_i) plus the cross terms of multi-row mechanisms, and the coin space.
+   State when the readout is determined (the observable is not in the coin span) and when it is
+   lossy (xtim's word), and what the best correction is then: the value of largest conditional
+   probability, with ties stated. Prove it, and check it numerically against `tests/_statevector.py`
+   at d = 3, 5, 7.
+2. API: a function in `sdim.magic` that takes the exact export (5.6), a syndrome and a hypothesis,
+   and returns the predicted observables and a lossy flag. It also gives the hypothesis's
+   coefficients from what shepherd's decoders return, so union_find and pymatching on the 5.6 view
+   plug in unchanged. If a decoder returns only an observable prediction and no mechanisms, extend
+   it to return the mechanisms behind its correction, with every existing output frozen (prove with
+   fingerprints).
+3. shepherd: an option on the T-gate decoding path, correction="first_order"|"exact", default
+   "first_order" so every existing id is unchanged; "exact" gets its own fingerprint.
+4. Cost: O(r + rotated axes) per fired mechanism and O(nnz) per shot, never O(d). Modular
+   arithmetic only, no enumeration of F_d, no residue tables. Batch over shots in numba. Measure
+   the time per shot against the number of fired mechanisms at d = 3 and 2147483629 with fitted
+   exponents, and the overhead against first-order decoding alone.
+5. Tests: exact agreement of the conditional law with the statevector oracle on every small
+   circuit of the 5.6 tests at d = 3, 5, 7; the same predictions at all six d (3, 5, 7, 65537,
+   1000003, 2147483629) on circuits where the readout is determined; a T-free circuit gives the
+   first-order prediction exactly.
+6. Measurement to report, not a gate: logical error rate and lossy fraction, exact versus first
+   order, on the surface memory with a T layer at d = 3, 5, 7, with union_find and pymatching.
+   If the exact step does not beat first order anywhere, say so plainly.
+
+Refuse by name what the theory does not cover. If MAGIC.md or the 5.6 export cannot support this,
+the session stops and reports the smallest circuit. Effort: xhigh, review xhigh.
+
 ### 5.8 Docs (model A), last
-README section, CHANGELOG, the class of circuits accepted and every refusal.
+README section, CHANGELOG, the class of circuits accepted and every refusal, and the exact
+correction (5.9).
 
 ## Later, not in this plan
-CS and CCZ (they need 1/6 mod d, so d >= 5), classically controlled Paulis, Clifford corrections.
+CS and CCZ (they need 1/6 mod d, so d >= 5), classically controlled Paulis. (Clifford corrections moved into 5.9.)
 
 ## Scaling requirements for this work package (added 2026-12-08)
 
