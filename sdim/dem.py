@@ -270,6 +270,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 import contextlib
 import copy
@@ -3230,16 +3231,22 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
     The split exists, and is unique, when every lambda_T is at least 0. At d = 2 it gives the
     independent mechanisms of stim's DEM for PAULI_CHANNEL_1 and PAULI_CHANNEL_2.
 
-    Rounding. log F(U) = log1p(x_U) with x_U = sum over S != {} of p_S ((-1/(d - 1))**|S and U| - 1),
-    a sum of terms that are all at most 0, added exactly (math.fsum), and each lambda_T is an
-    exact sum (math.fsum) of its 2**|T| terms. 1 / (d - 1) is tiny at large d, and this keeps
-    every rate to a few units in the last place of the largest |log F(U)|, call it L, even at
-    d = 2147483629. A rate with |lambda_T| <= CLASS_SPLIT_TOLERANCE * L (2**-44 L) is rounding
-    and becomes 0. Dropping such rates moves no log F(U) by more than 15 * 2**-44 L, below 1e-12 L.
+    Rounding. x_U = F(U) - 1 = sum over S != {} of p_S ((-1/(d - 1))**|S and U| - 1) is computed
+    exactly, in fractions, from the float probabilities. Then log F(U) is log1p(float(x_U)) when
+    x_U > -1/2 and log(float(1 + x_U)) otherwise. Either way it is within a few units in the last
+    place of its own value or of 2**-53, near full mixing too, where F(U) is close to 0 and a
+    rounded x_U would lose about 2**-53 / F(U). 1 / (d - 1) is tiny at large d, and the exact sum
+    keeps it at d = 2147483629. Each lambda_T is an exact sum (math.fsum) of its 2**|T| terms, so
+    every rate is within a few units in the last place of the largest |log F(U)|, call it L. A
+    rate far below L therefore keeps its absolute precision, about 2**-50 L, not its relative
+    precision. A rate with |lambda_T| <= CLASS_SPLIT_TOLERANCE * L (2**-44 L) is rounding and
+    becomes 0. Dropping such rates moves no log F(U) by more than 15 * 2**-44 L, below 1e-12 L.
     A rate below -CLASS_SPLIT_TOLERANCE * L is a negative rate, and the split is refused. Then
     pi_T = -expm1(-lambda_T).
 
-    The cost is (2**k)**2 terms for k = 2 * num_qudits coordinates (256 for N2), whatever d is.
+    The cost is (2**k)**2 terms for k = 2 * num_qudits coordinates (256 for N2), in fractions
+    whose size does not grow with d beyond the 31 bits of d - 1, so well below a millisecond per
+    distinct table whatever d is.
 
     Args:
         entries (dict): The stored table of class keys (tuples of 0 and '*') to probabilities.
@@ -3258,20 +3265,25 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
     """
     width = 2 * num_qudits
     full = (1 << width) - 1
-    classes = [(sum(1 << j for j in range(width) if key[j] == STAR), float(p)) for key, p in entries.items()]
+    classes = [(sum(1 << j for j in range(width) if key[j] == STAR), Fraction(float(p))) for key, p in entries.items()]
     if not classes:
         return ()
-    c = -1.0 / (d - 1)
-    shrink = [0.0] + [c ** m - 1.0 for m in range(1, width + 1)]
+    c = Fraction(-1, d - 1)
+    shrink = [Fraction(0)] + [c ** m - 1 for m in range(1, width + 1)]
     popcount = [bin(m).count("1") for m in range(full + 1)]
+    half = Fraction(-1, 2)
     log_f = [0.0] * (full + 1)
     for u in range(1, full + 1):
-        x = math.fsum(p * shrink[popcount[mask & u]] for mask, p in classes)
-        if not x > -1.0:
+        # The exact x_U, with the weights of the classes that meet U in m coordinates summed first.
+        weights = [Fraction(0)] * (width + 1)
+        for mask, p in classes:
+            weights[popcount[mask & u]] += p
+        x = sum(weights[m] * shrink[m] for m in range(1, width + 1))
+        if x <= -1:
             raise ValueError(f"{name} pauli_probs: this channel of class keys is fully mixing on a subgroup, or "
                              "beyond, so it has no split into independent subgroup mechanisms. List its Paulis "
                              "in a pauli_probs table, which compiles to an exact table mechanism at small d.")
-        log_f[u] = math.log1p(x)
+        log_f[u] = math.log1p(float(x)) if x > half else math.log(float(1 + x))
     tolerance = CLASS_SPLIT_TOLERANCE * max(-value for value in log_f)
     out = []
     for t in range(1, full + 1):
