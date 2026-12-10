@@ -489,6 +489,14 @@ class MatchingDecoder(Decoder, name="pymatching"):
             The compiled decoder holds the resolved choice in its `edges` attribute.
     """
 
+    # 2: predictions are those of version 1. The bump keeps results apart now that the task id
+    # holds no decoder setting. Version 1 hashed the edge model into the id when "auto" resolved
+    # to "generators" (a mechanism with more than 8 lines, such as rank 2 at q >= 11). Without
+    # that term such a task would get the id that results decoded on lines had before the
+    # `edges` setting existed, and those rows record no settings, so nothing would refuse to sum
+    # them with rows decoded on generators.
+    version = 2
+
     def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4, edges: str = "auto"):
         check_edges(edges)
         if hyperedges not in HYPEREDGE_MODES:

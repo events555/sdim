@@ -16,6 +16,9 @@ a setting is still written into every row, and the sum keeps the value of its fi
 whose decoder has such settings also names them, as "settings_without_effect":
 ["max_cluster_cells"] next to "decoder_settings", so that a file written for a custom decoder
 name sums in a process that has not seen that decoder. Rows of other decoders have no such key.
+A process that knows the decoder (it is registered, or `collect` was given it) ignores the names
+in the rows and uses only the ones the decoder declares, so a row cannot excuse a setting that
+changes predictions by naming it.
 
 A row has "sparse_path_shots" when it is not zero: the number of sampled shots of the batch
 that the decoder solved on its sparse path (for "union_find", shots with a cluster above
@@ -64,11 +67,12 @@ def note_settings_without_effect(decoder_name: str, names: Iterable[str]) -> Non
     _settings_without_effect[decoder_name] = tuple(names)
 
 
-def settings_without_effect(decoder_name: str) -> tuple[str, ...]:
+def known_settings_without_effect(decoder_name: str) -> tuple[str, ...] | None:
     """
-    The settings of the named decoder that change no prediction: what was recorded with
-    `note_settings_without_effect`, else `settings_without_effect_on_predictions` of the
-    registered decoder class, else none (for a name that is neither).
+    The settings of the named decoder that change no prediction, as this process knows them:
+    what was recorded with `note_settings_without_effect`, else
+    `settings_without_effect_on_predictions` of the registered decoder class. None for a name
+    that is neither, so the caller can tell "none" from "not known".
     """
     if decoder_name in _settings_without_effect:
         return _settings_without_effect[decoder_name]
@@ -76,7 +80,15 @@ def settings_without_effect(decoder_name: str) -> tuple[str, ...]:
     try:
         return tuple(Decoder.lookup(decoder_name).settings_without_effect_on_predictions)
     except (KeyError, ImportError, RuntimeError):
-        return ()
+        return None
+
+
+def settings_without_effect(decoder_name: str) -> tuple[str, ...]:
+    """
+    The settings of the named decoder that change no prediction: `known_settings_without_effect`,
+    or none for a name this process does not know.
+    """
+    return known_settings_without_effect(decoder_name) or ()
 
 
 @dataclass
@@ -120,8 +132,11 @@ class TaskStats:
                              f"{other.strong_id[:12]}...)")
         theirs = getattr(other, "decoder_settings", None)
         their_names = tuple(getattr(other, "settings_without_effect", ()))
-        ignore = (set(self.settings_without_effect) | set(their_names)
-                  | set(settings_without_effect(self.decoder)))
+        # The names a row carries only stand in for a decoder this process does not know. When
+        # it knows the decoder, its class decides, so a row cannot excuse a setting (say
+        # `edges`) by naming it.
+        known = known_settings_without_effect(self.decoder)
+        ignore = set(known) if known is not None else set(self.settings_without_effect) | set(their_names)
         if self.decoder_settings and theirs and not same_settings(self.decoder_settings, theirs, ignore):
             raise ValueError(f"cannot add stats of task {self.strong_id[:12]}... decoded with different "
                              f"decoder settings ({self.decoder_settings} and {theirs}): they are "
