@@ -2,6 +2,7 @@ from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension
 from .pauli_channel import canonical_pauli_probs
 from dataclasses import dataclass
 from typing import Union, Optional, List
+import gc
 import math
 import numpy as np
 import operator
@@ -44,6 +45,26 @@ def _qudit_list(qudits, name: str, _index=operator.index):
         if any(q is None for q in qudits):
             raise ValueError(f"The {name} list holds None; give a qudit index for each entry.") from None
         raise
+
+
+def _bulk_qudit_list(qudits, name: str):
+    """
+    The control or target argument of add_gates as a list of Python ints, or None for None.
+
+    A one-dimensional NumPy integer array is converted in one step.  Everything else goes through
+    _qudit_list, so the result and the errors are those of add_gate.
+
+    Raises:
+        ValueError: If a list holds None.
+        TypeError: If an index is not an integer.
+    """
+    if qudits is None:
+        return None
+    if type(qudits) is int:
+        return [qudits]
+    if isinstance(qudits, np.ndarray) and qudits.ndim == 1 and qudits.dtype.kind in "iu":
+        return qudits.tolist()
+    return _qudit_list(qudits, name)
 
 
 @dataclass
@@ -285,6 +306,100 @@ class Circuit:
         for c, t in qubit_pairs:
             self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
         return
+
+    def add_gates(self, gate_name: str, control=None, target=None, **kwargs):
+        """
+        Adds many gates of one kind in one call.  The bulk form of add_gate.
+
+        The arguments mean what they mean for add_gate, and the operations appended are equal,
+        one for one, to those add_gate(gate_name, control, target, **kwargs) appends.  The
+        difference is the cost per gate.  The gate name and the parameters are checked once, by
+        add_gate itself on a scratch circuit, and the instructions are then copied from that one
+        checked instruction.  The qudit indices are checked for every gate.
+
+        All instructions of one call share one params dict, as they do for add_gate with a list.
+
+        The cyclic garbage collector is switched off while the instructions are created, because
+        the loop allocates one object per gate and no reference cycle.  The switch is
+        process-wide.  On return the collector is enabled again if it was enabled at the call, so
+        a gc.disable() issued by another thread during the call is undone.
+
+        Args:
+            gate_name (str): The name of the gate to add.
+            control (int, iterable of int, or None): The control qudits, or the qudits of a
+                one-qudit gate.  A one-dimensional NumPy integer array is read directly.
+            target (int, iterable of int, or None): The target qudits of a two-qudit gate.  One
+                qudit on either side is paired with each entry of the other, and two lists of the
+                same length are paired up in order.
+            **kwargs: The gate parameters, as for add_gate.
+
+        Returns:
+            None: The operations are appended to this circuit in place.
+
+        Raises:
+            ValueError: In the cases where add_gate raises it, with the same message: an unknown
+                gate, a missing or surplus qudit argument, an unknown or invalid parameter, lists
+                that cannot be paired, the same qudit twice in a pair, or None in a list of qudits.
+            TypeError: If a qudit index is not an integer.
+        """
+        controls = _bulk_qudit_list(control, "control")
+        targets = _bulk_qudit_list(target, "target")
+        if (controls is not None and not controls) or (targets is not None and not targets):
+            # An empty list adds nothing.  add_gate still checks the rest of the call.
+            self.add_gate(gate_name, controls, targets, **kwargs)
+            return
+
+        name_upper = gate_name.upper()
+        if self.gate_data.aliasMap.get(name_upper, name_upper) not in self.gate_data.gateMap:
+            # An unknown gate.  add_gate reports a pairing or repeated-qudit error before it
+            # reports the name, and adds nothing when there are no qudits, so it decides.
+            self.add_gate(gate_name, controls, targets, **kwargs)
+            return
+
+        # The existing checks, run once.  Qudits 0 and 1 stand in for the real ones: add_gate
+        # looks at a qudit only to tell whether it is given and whether a pair repeats one.
+        probe = Circuit(2, self.dimension, None, self.gate_data)
+        probe.add_gate(gate_name, None if controls is None else 0,
+                       None if targets is None else 1, **kwargs)
+        template = probe.operations[0]
+
+        if controls is None:
+            # A gate without qudits (DETECTOR, LOGICAL_OBSERVABLE, TICK).  add_gate refuses a
+            # target without a control, so the probe has already raised in that case.
+            self.operations.append(template)
+            return
+        if targets is None:
+            targets = [None] * len(controls)
+        else:
+            if len(controls) == 1:
+                controls = controls * len(targets)
+            elif len(targets) == 1:
+                targets = targets * len(controls)
+            elif len(controls) != len(targets):
+                raise ValueError("Invalid combination of control and target qubits")
+            if any(map(operator.eq, controls, targets)):
+                raise ValueError(f"{template.name} needs two different qudits.")
+
+        base = template.__dict__
+        new = CircuitInstruction.__new__
+        operations = []
+        append = operations.append
+        # The cyclic garbage collector runs every few thousand allocations and finds nothing to
+        # free here.  With it on, this loop takes about seven times as long.
+        collecting = gc.isenabled()
+        gc.disable()
+        try:
+            for c, t in zip(controls, targets):
+                instruction = new(CircuitInstruction)
+                fields = base.copy()
+                fields["qudit_index"] = c
+                fields["target_index"] = t
+                instruction.__dict__ = fields
+                append(instruction)
+        finally:
+            if collecting:
+                gc.enable()
+        self.operations.extend(operations)
 
     def __mul__(self, repetitions:int):
         """
