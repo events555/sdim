@@ -816,3 +816,73 @@ def _timed(function):
     start = time.perf_counter()
     function()
     return time.perf_counter() - start
+
+
+# --------------------------------------------------------------------------
+# Near full mixing: F(U) close to 0, where a rounded x_U = F(U) - 1 would lose 2**-53 / F(U)
+
+def test_near_full_mixing_tables_from_the_review():
+    # Exact rates X 0.9999 and Z 0.001: a split exists, and a rounded x_U used to refuse it.
+    circuit = _bell_readout(3, "N1", {"X*": 0.6661556, "Z*": 0.00022226666666666666, "X*Z*": 0.0004444})
+    dem = DetectorErrorModel.from_circuit(circuit, merge=False)
+    split = _split_of(dem, 2)
+    assert split.keys() == {1, 2}
+    assert split[1] == pytest.approx(0.9999, abs=1e-13) and split[2] == pytest.approx(0.001, rel=1e-10)
+    assert np.abs(np.asarray(law.dem_law(dem)) - np.asarray(law.circuit_law(circuit))).max() < 1e-13
+    # The exact rate of X*Z* is about -2.1e-12, beyond the tolerance (about 2.8e-13 here), and a
+    # rounded x_U used to accept it with a spurious pi of 2.8e-10.
+    circuit = _bell_readout(3, "N1", {"X*": 0.662222156, "Z*": 0.0022222226666666666, "X*Z*": 0.004444444})
+    _, rates = _decimal_split(_stored(circuit), 3, 2)
+    assert -3e-12 < float(rates[3]) < -1e-12
+    with pytest.raises(ValueError, match=r"N1@2:q0 pauli_probs: .* subgroup on X\*Z\* would get the negative rate"):
+        DetectorErrorModel.from_circuit(circuit)
+
+
+@pytest.mark.parametrize("d", [3, 5, 1000003, 2147483629])
+@pytest.mark.parametrize("width", [2, 4])
+def test_rates_near_one_against_the_exact_split(d, width):
+    """
+    One random rate pi_T in [0.99, 0.9999999] and up to two small ones, as fractions, rounded to a
+    float table. The model is checked against the 50-digit split of that float table: each pi_T
+    is within (1 - pi_T) 2**-47 L + 2**-52 of it (a rate keeps the absolute precision of L, the
+    largest |log F(U)|), a subgroup is in the model exactly when its 50-digit rate is above the
+    rounding tolerance, and a 50-digit rate below twice the tolerance means a refusal. At d = 3
+    the model's law is the circuit's law.
+    """
+    rng = np.random.default_rng([d % 10007, width])
+    gate = "N1" if width == 2 else "N2"
+    checked = 0
+    for _ in range(12):
+        subgroups = rng.choice(np.arange(1, 1 << width), size=3, replace=False).tolist() if width == 4 else \
+            rng.permutation([1, 2, 3]).tolist()
+        gap = Fraction(10) ** -int(rng.integers(2, 8)) * Fraction(int(rng.integers(1, 10)), 10)
+        rates = {subgroups[0]: 1 - gap}
+        for t in subgroups[1:int(rng.integers(1, 4))]:
+            rates[t] = Fraction(int(rng.integers(1, 200)), 10000)
+        circuit = _bell_readout(d, gate, _channel_from_rates(rates, d, width))
+        log_f, exact = _decimal_split(_stored(circuit), d, width)
+        scale = max(-float(value) for value in log_f)
+        lowest = min(float(rate) for rate in exact.values())
+        if lowest < -2 * CLASS_SPLIT_TOLERANCE * scale:
+            # The rounded weights moved the channel off the product form: it must be refused.
+            with pytest.raises(ValueError, match="negative rate"):
+                DetectorErrorModel.from_circuit(circuit)
+            continue
+        if lowest < -CLASS_SPLIT_TOLERANCE * scale / 2:
+            continue  # within a factor 2 of the tolerance, where either answer is right
+        dem = DetectorErrorModel.from_circuit(circuit, merge=False)
+        split = _split_of(dem, width)
+        for t, rate in exact.items():
+            if abs(float(rate)) > 2 * CLASS_SPLIT_TOLERANCE * scale:
+                assert t in split, t
+                with localcontext() as context:
+                    context.prec = 50
+                    pi = float(1 - (-rate).exp())
+                assert abs(split[t] - pi) <= (1 - pi) * 2.0 ** -47 * scale + 2.0 ** -52, (t, split[t], pi)
+            elif abs(float(rate)) < CLASS_SPLIT_TOLERANCE * scale / 2:
+                assert t not in split, t
+        if d == 3:
+            exact_law = np.asarray(law.circuit_law(circuit))
+            assert np.abs(np.asarray(law.dem_law(dem)) - exact_law).max() < 1e-12
+        checked += 1
+    assert checked >= 8
