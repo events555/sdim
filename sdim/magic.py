@@ -891,7 +891,12 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         return _analyze(circuit, compress)
 
 
-def _analyze(circuit: Circuit, compress: bool) -> MagicAnalysis:
+def _analyze(circuit: Circuit, compress: bool, check: bool = True) -> MagicAnalysis:
+    """
+    `analyze` without the garbage collector pause. With `check=False` a circuit with random
+    detectors or observables is not refused: its objects are returned, with c_j in place of
+    r_j for the random ones, for tests that compare the objects themselves.
+    """
     sweep = _Sweep(circuit)
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -971,7 +976,7 @@ def _analyze(circuit: Circuit, compress: bool) -> MagicAnalysis:
     random, reference = _determinism(d, lam, n_real, max(n_cols, 1), sweep.axis_sign, b, phase, img_ptr, img_tgt,
                                      img_val, kappa_ptr, col[split:], value[split:], zeta_ptr, col[:split],
                                      value[:split])
-    if random.any():
+    if check and random.any():
         bad = np.flatnonzero(random).tolist()
         names = [_target_name(j, n_det) for j in bad]
         raise MagicCircuitError(
