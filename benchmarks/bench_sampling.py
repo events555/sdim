@@ -622,6 +622,51 @@ def dem_sampler_postselect(case: Case) -> Measured:
     return time_per_shot(lambda shots: sampler.sample(shots, postselect=mask), cap, case.settings)
 
 
+def sparse_bytes_per_shot(case: Case) -> float:
+    """Output bytes per shot of `sample_sparse` (dtype="auto"): CSR rows and dense observables, from 1024 shots."""
+    if "sparse_bytes" not in case.__dict__:
+        sparse, obs = case.dem.compile_sampler(seed=1, dtype="auto").sample_sparse(1024)
+        case.__dict__["sparse_bytes"] = (sum(array.nbytes for array in sparse) + obs.nbytes) / 1024
+    return case.__dict__["sparse_bytes"]
+
+
+@row("dem_sparse", 'DEM sampler, sample_sparse (dtype="auto")', "us/shot")
+def dem_sparse(case: Case) -> Measured:
+    # The non-zero detectors of each shot in CSR form. A shot costs its fired mechanisms and a sort
+    # of the detectors they touched, not the number of detectors.
+    sampler = case.dem.compile_sampler(seed=1, dtype="auto")
+    cap = shots_in_budget(case.settings, sparse_bytes_per_shot(case))
+    return time_per_shot(sampler.sample_sparse, cap, case.settings)
+
+
+@row("dem_sparse_postselect", 'DEM sampler, sample_sparse, every detector post-selected (dtype="auto")', "us/shot")
+def dem_sparse_postselect(case: Case) -> Measured:
+    # Time per attempted shot. A shot is dropped at its first listed detector.
+    import numpy as np
+    sampler = case.dem.compile_sampler(seed=1, dtype="auto")
+    mask = np.ones(case.dem.num_detectors, dtype=bool)
+    cap = shots_in_budget(case.settings, sparse_bytes_per_shot(case))
+    return time_per_shot(lambda shots: sampler.sample_sparse(shots, postselect=mask), cap, case.settings)
+
+
+@row("dense_bytes", "DEM sampler output, dense int64, bytes per shot", "bytes/shot")
+def dense_bytes(case: Case) -> float:
+    return 8.0 * (case.dem.num_detectors + case.dem.num_observables)
+
+
+@row("dense_auto_bytes", 'DEM sampler output, dense dtype="auto", bytes per shot', "bytes/shot")
+def dense_auto_bytes(case: Case) -> float:
+    import numpy as np
+    from sdim.dem import _sample_dtype
+    itemsize = np.dtype(_sample_dtype("auto", case.dem.dimension)).itemsize
+    return float(itemsize * (case.dem.num_detectors + case.dem.num_observables))
+
+
+@row("sparse_bytes", 'DEM sampler output, sample_sparse (dtype="auto"), bytes per shot', "bytes/shot")
+def sparse_bytes(case: Case) -> float:
+    return sparse_bytes_per_shot(case)
+
+
 def fired_batch(case: Case) -> tuple:
     """One batch of at most 1024 shots with its fired lists, for the rows that size or replay them."""
     if "fired_batch" not in case.__dict__:
