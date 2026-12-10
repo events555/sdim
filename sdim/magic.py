@@ -2961,8 +2961,8 @@ def _forced_shot(det, obs, rows, coefs, row_ptr, row_tgt, row_val, n_real, d, in
     Adds coefs[i] times row rows[i] of the sampler's fault table (targets, then n_real + live
     axis) to row 0 of det and obs and to the axis totals, as a firing in the sampler's walk
     (`sdim.dem._sample_chunks_magic`) does, then adds the rotation term with `sdim.dem._rotate`,
-    the function the walk calls. Returns the live axes with T != 0, whose rows kappa name the
-    coins that the shot reads.
+    the function the walk calls, with every coin marked as drawn so that it reads uval. Returns
+    the live axes with T != 0, whose rows kappa name the coins that the shot reads.
     """
     nd = det.shape[1]
     n_ax = ax_scale.shape[0]
@@ -2988,8 +2988,9 @@ def _forced_shot(det, obs, rows, coefs, row_ptr, row_tgt, row_val, n_real, d, in
                     tlist[nt] = g
                     nt += 1
                 tval[g] = (tval[g] + inc) % d
-    _rotate(det, obs, 0, nd, d, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
-            kap_col, kap_val, uval)
+    zero = np.uint64(0)
+    _rotate(det, obs, 0, nd, d, zero, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
+            kap_col, kap_val, uval, np.zeros(uval.shape[0], dtype=np.int64), zero, zero, zero, zero)
     out = np.empty(nt, dtype=np.int64)
     m = 0
     for i in range(nt):
