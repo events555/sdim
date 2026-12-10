@@ -187,13 +187,18 @@ def logical_error_rates(code, length, p, shots, decoder_name, dims=(3, 5, 7)):
 
 
 def best_time(step, repeats=5):
-    """The best of `repeats` timed calls of step, in seconds, after one untimed call."""
+    """
+    The best of `repeats` timed calls of step, in CPU seconds of this process, after one untimed call.
+
+    CPU time and not wall time, so that the time the scheduler gives other processes on a shared
+    machine is not counted: wall time jumps by the load factor once a call outlasts a time slice.
+    """
     step()
     best = math.inf
     for _ in range(repeats):
-        start = time.perf_counter()
+        start = time.process_time()
         step()
-        best = min(best, time.perf_counter() - start)
+        best = min(best, time.process_time() - start)
     return best
 
 

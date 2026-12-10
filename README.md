@@ -323,6 +323,20 @@ assert MagicDetectorErrorModel.read_from_file("model.qxdem") == dem
 lines = dem.to_generator_lines(approximate=True)   # the input of a decoder
 ```
 
+A decoder compiled on these lines ignores how the lines of a rotating fault are tied together. `sdim.magic.compile_corrector(dem)` adds the second step of section 14 of `sdim/tableau/MAGIC.md`: the lines that the decoder fired are read as faults of the exact model, and the prediction is the one with the largest probability given those faults and the syndrome. `lossy` marks shots whose readout the faults and the syndrome do not determine, and `outside` marks shots whose syndrome the faults cannot give, where the decoder's prediction is kept. Without T gates the result is the decoder's prediction. shepherd's `union_find` and `pymatching` decoders return their lines with `decode_shots_with_lines`:
+
+```python
+from sdim.magic import compile_corrector
+from shepherd.decoders.union_find import QuditUnionFindDecoder
+
+corrector = compile_corrector(dem)
+decoder = QuditUnionFindDecoder().compile_decoder_for_dem(corrector.lines)
+det, obs = dem.sample(1000, seed=1)
+predictions, shot_ptr, line, power = decoder.decode_shots_with_lines(det)
+result = corrector.correct(det, corrector.read_lines(shot_ptr, line, power), first_order=predictions)
+result.predictions, result.lossy, result.outside
+```
+
 
 ## shepherd: large-scale studies
 shepherd is sdim's large-scale study tool. It builds qudit error-correction experiments for codes over a prime dimension q, turns them into detector error models with `sdim.dem`, samples and decodes them in parallel, keeps the statistics in resumable results files, and turns those into threshold plots and crossing estimates. It lives in [`shepherd/`](https://github.com/events555/sdim/tree/main/shepherd), next to the `sdim` package, as its own project: sdim is the core simulator, shepherd the task automation on top of it.
