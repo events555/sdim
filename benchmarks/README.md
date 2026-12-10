@@ -232,3 +232,31 @@ The rules are as follows:
 
 `shepherd/tests/test_benchmarks.py` runs the script on small points of both sweeps and checks every
 registered row, so a new row needs no new test there.
+
+## Clifford+T analysis
+
+`bench_magic_analysis.py` times `sdim.magic.analyze` on an X-basis repetition memory of distance L
+with L rounds and one layer of T gadgets (T, X, T_INV, X_INV and a diagonal Clifford on every data
+qudit) after half of the rounds. Each point runs in its own process, and the memory column is the
+growth of the peak resident memory during the call.
+
+    python benchmarks/bench_magic_analysis.py --distances 21 41 81 161 241 321 --d 3 2147483629
+
+Measured on a 4-core machine with 15 GB of memory:
+
+| L | gates | T gates | detectors and observables | gauge events | gauge columns | d = 3 | d = 2147483629 |
+|---|---|---|---|---|---|---|---|
+| 21 | 2,773 | 42 | 421 | 221 | 21 | 0.015 s, 1.5 MiB | 0.016 s, 1.4 MiB |
+| 41 | 10,333 | 82 | 1,641 | 841 | 41 | 0.062 s, 6.1 MiB | 0.057 s, 6.3 MiB |
+| 81 | 39,853 | 162 | 6,481 | 3,281 | 81 | 0.22 s, 23 MiB | 0.23 s, 22 MiB |
+| 161 | 156,493 | 322 | 25,761 | 12,961 | 161 | 0.99 s, 83 MiB | 0.98 s, 84 MiB |
+| 241 | 349,933 | 482 | 57,841 | 29,041 | 241 | 2.3 s, 180 MiB | 2.4 s, 178 MiB |
+| 321 | 620,173 | 642 | 102,721 | 51,521 | 321 | 4.5 s, 310 MiB | 4.6 s, 321 MiB |
+
+The fitted exponent against the gate count is 1.04 for the time (1.09 and 1.12 over the last three
+points) and 0.96 for the memory. In this circuit every detector after the T layer keeps a Z
+component on two data qudits through all earlier rounds, so the number of (detector, gate) pairs
+that meet grows like L**3, which is gates**1.5. The sweep visits each pair, so the time exponent
+rises slowly toward 1.5 at larger L. Building the IR and compiling the detector expressions
+(`Program._build_ir`) is about half of the time at L = 161.
+
