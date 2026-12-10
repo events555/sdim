@@ -285,6 +285,64 @@ def step_dem_lines(ctx):
     return {"unit": "lines", "values": [], "extra": {"lines": out, "mechanisms": len(dem.mechanisms)}}
 
 
+def _without_fresh_resets(ir: MemoryCircuit) -> MemoryCircuit:
+    """The circuit without the R ops that come before any other use of their qudit (they act on |0>)."""
+    import dataclasses
+    used, ops = set(), []
+    for op in ir.ops:
+        if op.name == "R" and not used & set(op.targets):
+            used.update(op.targets)
+            continue
+        used.update(op.targets)
+        ops.append(op)
+    return dataclasses.replace(ir, ops=ops)
+
+
+def _record_values(circuit, results) -> list[int]:
+    """The M records of a one-shot `Program.simulate` in record order (RESET adds a round too)."""
+    rounds: dict[int, int] = {}
+    values = []
+    for op in circuit.operations:
+        if op.name in ("M", "M_X", "RESET"):
+            q = op.qudit_index
+            k = rounds.get(q, 0)
+            rounds[q] = k + 1
+            if op.name != "RESET":
+                values.append(int(results[q][k][0].measurement_value))
+    return values
+
+
+def step_tableau_run(ctx):
+    """
+    One noiseless shot on the tableau, `Program(circuit).simulate(shots=1)`, of the spec without
+    noise. With `options["tableau_resets"]` False (the default) the R ops that only act on |0>
+    (every R of the fresh_ancillas form) are left out, so the gate list is the one a simulator
+    without reset runs; extra["with_resets_s"] is one run with them.
+    """
+    import time
+    import numpy as np
+    from sdim import Program
+    from circuits import build, detector_values
+    ir = build(ctx.spec.replace(noise="none"))
+    keep = ctx.settings.options.get("tableau_resets", False)
+    c = to_sdim(ir if keep else _without_fresh_resets(ir))
+    _seed(ctx.settings, 5)
+    out = time_call(lambda: Program(c).simulate(shots=1), ctx.settings)
+    program = Program(c)
+    program.simulate(shots=1)
+    m = np.array([_record_values(c, program.measurement_results)], dtype=np.int64)
+    dets, obs = detector_values(ir, m)
+    extra = {"qudits": ir.num_qudits, "resets": keep, "nonzero_detectors": int(np.count_nonzero(dets)),
+             "nonzero_observables": int(np.count_nonzero(obs)), "detectors": int(dets.shape[1])}
+    if not keep:
+        full = to_sdim(ir)
+        t = time.perf_counter()
+        Program(full).simulate(shots=1)
+        extra["with_resets_s"] = time.perf_counter() - t
+    out["extra"] = extra
+    return out
+
+
 STEPS = {
     "build": Step(step_build),
     "dem": Step(step_dem, ("build",)),
@@ -300,6 +358,7 @@ STEPS = {
     "stats_dem": Step(step_stats_dem, ("dem",)),
     "stats_measure": Step(step_stats_measure, ("build",)),
     "dem_lines": Step(step_dem_lines, ("dem",)),
+    "tableau_run": Step(step_tableau_run),
 }
 
 
