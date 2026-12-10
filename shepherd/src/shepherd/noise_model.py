@@ -237,10 +237,14 @@ def _pauli_items(table: Any, where: str) -> tuple:
                                   "tuple of exponents")
         if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
             raise NoiseModelError(f"{where}: pauli_probs[{key!r}] must be a number, got {value!r}")
-        if not math.isfinite(value) or value < 0:
+        try:
+            probability = float(value)
+        except OverflowError:
+            probability = math.inf
+        if not math.isfinite(probability) or probability < 0:
             raise NoiseModelError(f"{where}: pauli_probs[{key!r}] must be finite and not negative, "
                                   f"got {value}")
-        items.append((key, float(value)))
+        items.append((key, probability))
     return tuple(items)
 
 
