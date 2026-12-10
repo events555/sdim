@@ -3351,6 +3351,38 @@ def _live_rows(model) -> tuple:
     return row_ptr, row_tgt, row_val, live_axis
 
 
+def _live_axis_arrays(an, live_axis: np.ndarray) -> tuple:
+    """
+    The rotation data of the live axes (see `_live_rows`), packed for the compiled kernels.
+
+    Args:
+        an (MagicAnalysis or MagicDetectorErrorModel): What holds the axes.
+        live_axis (np.ndarray): The axis index of each live axis, from `_live_rows`.
+
+    Returns:
+        tuple: (ax_scale, ax_phase, img_ptr, img_target, img_value, kappa_ptr, kappa_column,
+            kappa_value), int64 arrays: lam sigma_g and b_g of each live axis, then its rows img_g
+            and kappa_g as CSR arrays over the live axes. Every value is a residue below d.
+    """
+    d = int(an.dimension)
+    sign = an.axis_sign[live_axis]
+    ax_scale = np.where(sign > 0, an.lam % d, (d - an.lam) % d).astype(np.int64)
+    ax_phase = np.ascontiguousarray(an.axis_phase[live_axis] % d, dtype=np.int64)
+    img_len = np.diff(an.img_ptr)[live_axis]
+    img_ptr = np.zeros(len(live_axis) + 1, dtype=np.int64)
+    np.cumsum(img_len, out=img_ptr[1:])
+    img_ent = _segments(an.img_ptr[live_axis], img_len)
+    kap_len = np.diff(an.kappa_ptr)[live_axis]
+    kap_ptr = np.zeros(len(live_axis) + 1, dtype=np.int64)
+    np.cumsum(kap_len, out=kap_ptr[1:])
+    kap_ent = _segments(an.kappa_ptr[live_axis], kap_len)
+    return (ax_scale, ax_phase, img_ptr,
+            np.ascontiguousarray(an.img_target[img_ent], dtype=np.int64),
+            np.ascontiguousarray(an.img_value[img_ent] % d, dtype=np.int64), kap_ptr,
+            np.ascontiguousarray(an.kappa_column[kap_ent], dtype=np.int64),
+            np.ascontiguousarray(an.kappa_value[kap_ent] % d, dtype=np.int64))
+
+
 def _sampler_arrays(model) -> _SamplerArrays:
     """
     Packs a model for `_magic_chunks`, in time and memory linear in its rows, axes and gauge entries.
@@ -3392,22 +3424,9 @@ def _sampler_arrays(model) -> _SamplerArrays:
     tab = _pack_tables(model, d) if len(model.tables) else _NO_TABLES
 
     # The live axes: lam sigma_g, b_g, img_g and kappa_g.
-    sign = an.axis_sign[live_axis]
-    ax_scale = np.where(sign > 0, an.lam % d, (d - an.lam) % d).astype(np.int64)
-    ax_phase = np.ascontiguousarray(an.axis_phase[live_axis] % d, dtype=np.int64)
-    img_len = np.diff(an.img_ptr)[live_axis]
-    img_ptr = np.zeros(n_live + 1, dtype=np.int64)
-    np.cumsum(img_len, out=img_ptr[1:])
-    img_ent = _segments(an.img_ptr[live_axis], img_len)
-    kap_len = np.diff(an.kappa_ptr)[live_axis]
-    kap_ptr = np.zeros(n_live + 1, dtype=np.int64)
-    np.cumsum(kap_len, out=kap_ptr[1:])
-    kap_ent = _segments(an.kappa_ptr[live_axis], kap_len)
-    axes = (n_real, (d + 1) // 2, ax_scale, ax_phase, img_ptr,
-            np.ascontiguousarray(an.img_target[img_ent], dtype=np.int64),
-            np.ascontiguousarray(an.img_value[img_ent], dtype=np.int64), kap_ptr,
-            np.ascontiguousarray(an.kappa_column[kap_ent], dtype=np.int64),
-            np.ascontiguousarray(an.kappa_value[kap_ent], dtype=np.int64), an.num_gauge_columns)
+    packed = _live_axis_arrays(an, live_axis)
+    img_len, kap_len = np.diff(packed[2]), np.diff(packed[5])
+    axes = (n_real, (d + 1) // 2) + packed + (an.num_gauge_columns,)
 
     # The rotation work: an entry on live axis a costs its row kappa and its row img once per shot.
     weight = np.concatenate((np.zeros(n_real), 1.0 + img_len + kap_len))
@@ -3870,22 +3889,8 @@ class ExactCorrector:
         self.num_rows = int(model.num_rows)
         row_ptr, row_tgt, row_val, live_axis = _live_rows(model)
         self._rows = (row_ptr, row_tgt, row_val % d)
-        sign = an.axis_sign[live_axis]
-        ax_scale = np.where(sign > 0, an.lam % d, (d - an.lam) % d).astype(np.int64)
-        ax_phase = np.ascontiguousarray(an.axis_phase[live_axis] % d, dtype=np.int64)
-        img_len = np.diff(an.img_ptr)[live_axis]
-        img_ptr = np.zeros(len(live_axis) + 1, dtype=np.int64)
-        np.cumsum(img_len, out=img_ptr[1:])
-        img_ent = _segments(an.img_ptr[live_axis], img_len)
-        kap_len = np.diff(an.kappa_ptr)[live_axis]
-        kap_ptr = np.zeros(len(live_axis) + 1, dtype=np.int64)
-        np.cumsum(kap_len, out=kap_ptr[1:])
-        kap_ent = _segments(an.kappa_ptr[live_axis], kap_len)
-        self._axes = (int(an.num_targets), self.num_detectors, d, (d + 1) // 2, ax_scale, ax_phase, img_ptr,
-                      np.ascontiguousarray(an.img_target[img_ent], dtype=np.int64),
-                      np.ascontiguousarray(an.img_value[img_ent] % d, dtype=np.int64), kap_ptr,
-                      np.ascontiguousarray(an.kappa_column[kap_ent], dtype=np.int64),
-                      np.ascontiguousarray(an.kappa_value[kap_ent] % d, dtype=np.int64), int(an.num_gauge_columns))
+        self._axes = ((int(an.num_targets), self.num_detectors, d, (d + 1) // 2) + _live_axis_arrays(an, live_axis)
+                      + (int(an.num_gauge_columns),))
         self._lines = lines
         self._reading = None
 
@@ -4005,13 +4010,23 @@ class ExactCorrector:
         Raises:
             ValueError: If the arrays are not 1-D CSR arrays of matching lengths, or a line index
                 is not in [0, len(lines.mechanisms)). A decoder returns -1 for an edge that is no
-                line of the model it was compiled on, and such a shot cannot be read.
+                line of the model it was compiled on, which cannot happen on `lines` (see the
+                code), so a -1 says that the decoder was compiled on another model.
         """
         d = self.dimension
         ptr, idx, val = (np.ascontiguousarray(a, dtype=np.int64) for a in (shot_ptr, line, power))
         _check_csr(ptr, idx, val, "line", "power")
         rptr, rrow, rcoef = self._reading_map()
         n_lines = len(rptr) - 1
+        if idx.size and idx.min() == -1:
+            # shepherd's decoders name line -1 for an edge whose vector is the generator of no
+            # mechanism of one generator and no table (`edges.edge_sources`), such as a line that
+            # only a mechanism of rank 2 or more holds. Every mechanism of `lines` is one line
+            # without a table, and the decoder keeps for each edge the vector of one of them, so a
+            # decoder compiled on `lines` (or an equal model) never names -1.
+            raise ValueError("a decoder named line -1, an edge it found no line of its model behind: it was not "
+                             "compiled on this corrector's first-order model `lines` (or an equal model), whose "
+                             "every mechanism is one line")
         if idx.size and (idx.min() < 0 or idx.max() >= n_lines):
             raise ValueError(f"line indices must lie in [0, {n_lines}), the lines of the first-order model; "
                              f"got {int(idx.min())} to {int(idx.max())}")
