@@ -388,6 +388,18 @@ def test_t_free_circuit_gives_the_first_order_prediction(d):
 
 
 # ------------------------------------------------------------------------------ refusals
+def test_syndromes_are_read_mod_d_in_any_dtype():
+    """Unsigned, negative and unreduced syndromes give the result of their residues."""
+    d = 5
+    _, model = with_observables(circuits.magic_protocol(d))
+    per_shot, syn = batch(model, np.random.default_rng(4), 40)
+    corrector = ExactCorrector(model)
+    want = corrector.correct(syn, hypothesis(per_shot))
+    for other in (syn.astype(np.uint8), syn.astype(np.uint64) + np.uint64(3 * d), syn - 2 * d, syn.astype(float)):
+        got = corrector.correct(other, hypothesis(per_shot))
+        assert all(np.array_equal(a, b) for a, b in zip(got, want))
+
+
 def test_bad_inputs_raise():
     d = 5
     _, model = with_observables(circuits.worked_example(d))
