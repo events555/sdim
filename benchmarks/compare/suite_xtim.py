@@ -37,8 +37,8 @@ STATS_STEPS = ["stats_frame", "stats_dem", "dem_lines"]
 LOADED = "Timings measured on a loaded machine; to be re-run."
 
 # (family, rotated) -> distances of the speed sweep (full size)
-SPEED_L = {("surface", True): (3, 5, 7, 9, 11, 13, 15),
-           ("surface", False): (3, 5, 7, 9, 11),
+SPEED_L = {("surface", True): (3, 5, 7, 9, 11, 13, 15, 17, 19),
+           ("surface", False): (3, 5, 7, 9, 11, 13),
            ("repetition", True): (3, 9, 27, 81)}
 
 
@@ -50,9 +50,9 @@ QUICK_SPEED = (("surface", True, "biased"), ("repetition", True, "dep"))
 def jobs(quick: bool):
     from run import Job
     out = []
-    # Correctness: frequent events (p = 0.01), so a million shots resolve differences of 1e-3 of a rate.
+    # Correctness: frequent events (p = 0.01), a million shots per sampler detect differences of about 2e-3 in a rate.
     for L in ((3,) if quick else (3, 5)):
-        shots = 20_000 if quick else (1_000_000 if L == 3 else 400_000)
+        shots = 20_000 if quick else 1_000_000
         for family, rotated in CODES:
             for noise in NOISES:
                 if quick and (family, rotated, noise) not in QUICK_STATS:
@@ -218,6 +218,31 @@ def speed_table(records, step: str, *, first: bool = False) -> str:
     return markdown_table(head, body)
 
 
+def speed_summary(records) -> str:
+    """Per step: on how many circuits each tool is faster, and the range of the ratio sdim / xtim."""
+    idx = index(records)
+    out = []
+    for step in SPEED_STEPS:
+        ratios = []
+        for key in _speed_rows(records):
+            s, x = idx.get(("sdim", key, step)), idx.get(("xtim", key, step))
+            if s and x and s.get("status") == "ok" and x.get("status") == "ok" and s.get("median") and x.get("median"):
+                ratios.append(s["median"] / x["median"])
+        if not ratios:
+            continue
+        fast = sum(r > 1 for r in ratios)
+        out.append(f"- `{step}`: xtim faster on {fast} of {len(ratios)} circuits, sdim on {len(ratios) - fast}; "
+                   f"sdim / xtim from {min(ratios):.3g} to {max(ratios):.3g}.")
+    return "\n".join(out)
+
+
+def _verdicts(rows, key: str = "verdict") -> str:
+    counts = OrderedDict()
+    for c in rows:
+        counts[c.get(key, "error")] = counts.get(c.get(key, "error"), 0) + 1
+    return ", ".join(f"{n} {v}" for v, n in counts.items()) or "none"
+
+
 def _stats_table(rows) -> str:
     body = [[c["key"], c["pair"], c["verdict"], f"{c['tests']:,}", f"{c['max_abs_z']:.2f}", f"{c['threshold']:.2f}",
              f"{c['mean_z2']:.2f}", f"{c['shots'][0]:,} / {c['shots'][1]:,}", f"{c['median_rate']:.4f}",
@@ -302,11 +327,15 @@ def report(data, out_dir) -> str:
         "Correctness at p = 0.01. Two-proportion z-tests of the detector and observable statistics of two samplers: "
         "every column's non-zero rate, every pair's joint non-zero rate and every histogram cell, with a Bonferroni "
         "threshold at family-wise level 1e-3. `xtim twirl` is xtim's twirl record sampler, which draws each noise "
-        "channel as one mechanism with its disjoint alternatives; `sdim frame` is sdim's circuit (Pauli frame) "
-        "sampler; `DEM` is each tool's DEM sampler. `resolution` is the standard error of the difference of a rate "
-        "at the median rate, so differences of a few times it are detected. `biased10` is PAULI_CHANNEL_1 with "
-        "px = py = p / 22 and pz = 10 p / 11 after every gate and on idle qubits, plus X errors on reset and "
-        "measurement; sdim gets it as N1 with class keys, which its DEM splits exactly into subgroup mechanisms.\n")
+        "channel as one mechanism with its disjoint alternatives; `sdim frame` is sdim's circuit sampler "
+        "(`Program.sample_detectors`); `DEM` is each tool's DEM sampler. `resolution` is the standard error of the "
+        "difference of a rate at the median rate, so differences of a few times it are detected. `dep` is "
+        "stim-style circuit noise "
+        "(DEPOLARIZE1(p) on the data at the start of each round and after every H, DEPOLARIZE2(p) after every CX, "
+        "X_ERROR(p) after every reset and before every measurement). `biased10` is the same with every "
+        "DEPOLARIZE1(p) replaced by PAULI_CHANNEL_1(p / 22, p / 22, 10 p / 11), a Z bias of 10; sdim gets that "
+        "channel as N1 with per-class probabilities, which its DEM splits exactly into subgroup mechanisms.\n")
+    text.append(f"Verdicts: {_verdicts(a.get('stats', []))} (of {len(a.get('stats', []))} comparisons).\n")
     text.append(_stats_table(a.get("stats", [])))
     text.append(
         "\nDEM lines. sdim's lines are `DetectorErrorModel.to_lines()` (each with the probability that it moves "
@@ -314,6 +343,7 @@ def report(data, out_dir) -> str:
         "disjoint errors, no decomposition). The lines of each tool are grouped by symptom and the lines of a "
         "group combined as independent events (p + q - 2pq). `only` counts symptoms that one tool has and the "
         "other does not; the differences are over the common symptoms, relative to xtim's probability.\n")
+    text.append(f"Verdicts: {_verdicts(a.get('lines', []))} (of {len(a.get('lines', []))} circuits).\n")
     text.append(_lines_table(a.get("lines", [])))
     text.append(
         "\nxtim's decomposed DEM (`decompose_errors=True`, the form a matching decoder reads): each line's "
@@ -326,8 +356,14 @@ def report(data, out_dir) -> str:
         "xtim is faster, below 1 sdim is faster. xtim's samplers return bit-packed bytes (stim's b8 order); sdim's "
         "return one byte per value. `xtim + unpack` adds the time of `numpy.unpackbits` to one byte per value. "
         "xtim's `build` is `xtim.Circuit(to_stim_text(ir))` (writing the text and parsing it); sdim's builds an "
-        "`sdim.Circuit` from the IR. xtim's frame sampler is its twirl record sampler (self-check off), its DEM "
-        "sampler `XdemSampler` with `status=False, compute_cspace=False`.\n")
+        "`sdim.Circuit` from the IR. `dem` is xtim's `detector_error_model_text()` (the stim-format text) and "
+        "sdim's `DetectorErrorModel.from_circuit`. xtim's frame sampler is its twirl record sampler (self-check "
+        "off), sdim's its compiled `Program`; xtim's DEM sampler is `XdemSampler` with `status=False, "
+        "compute_cspace=False`, sdim's `DetectorErrorModel.compile_sampler`. The compile steps include one "
+        "sampled shot.\n")
+    summary = speed_summary(records)
+    if summary:
+        text.append(f"{LOADED}\n\n{summary}\n")
     for step in SPEED_STEPS:
         text.append(f"\n#### {step}\n\n{LOADED}\n")
         text.append(speed_table(records, step))
