@@ -118,6 +118,10 @@ user's other work. From now on:
   reason sent to the planner.
 - Leads keep their turns short: read state from git and `list_sessions`, not long event logs, and
   do not re-run both full suites more often than a merge needs.
+- Pushes to `test` race when several leads merge at once. After a merge, fetch `origin/test` just
+  before the full suites. If `test` moves while they run, merge it again and re-run the full suites
+  only when the new commits touch a file your branch changes. Otherwise re-run the tests of the
+  files the new commits touch, then push.
 
 ## Scaling requirement (added by the user on 2026-12-08, applies to every task)
 
