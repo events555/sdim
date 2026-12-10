@@ -63,6 +63,29 @@ def _circuit(two_qudit: str):
     return lambda q, p: NoiseModel.circuit_level(q, p, two_qudit=two_qudit)
 
 
+# The bias of surface_biased (NoiseModel.biased_circuit_level with axis="X": p / bias outside the
+# X classes).
+SURFACE_BIASED_BIAS = 100
+
+
+def _biased(bias: float, axis: str, two_qudit: str = "independent"):
+    """
+    The noise of a biased study, as a function of (q, p).
+
+    Args:
+        bias: The bias of NoiseModel.biased_circuit_level.
+        axis: "Z" or "X", the letter whose classes get the biased part.
+        two_qudit: "independent" or "N2".
+
+    Returns:
+        A function (q, p) -> NoiseModel.biased_circuit_level(q, p, bias, two_qudit=..., axis=...).
+
+    Raises:
+        Nothing itself. The returned function raises NoiseModelError where biased_circuit_level does.
+    """
+    return lambda q, p: NoiseModel.biased_circuit_level(q, p, bias, two_qudit=two_qudit, axis=axis)
+
+
 STUDIES: dict[str, Study] = {s.name: s for s in [
     Study(
         name="rep_phenom",
@@ -144,6 +167,19 @@ STUDIES: dict[str, Study] = {s.name: s for s in [
         # at <1 shot/s per core at n = 20, so the grid stops ~1.3x above it.
         ps=[0.0015, 0.002, 0.0025, 0.003, 0.0035, 0.004],
         max_shots=20_000, max_errors=200),
+    Study(
+        name="surface_biased",
+        description=f"planar surface code, X-biased circuit-level noise (bias {SURFACE_BIASED_BIAS} on "
+                    "class totals, axis X, independent single-qudit channels on each SUM qudit), d "
+                    "rounds, q = 2, 3, 5. The Z-basis memory counts shift (X-type) errors, so the "
+                    "bias is on the errors it sees: almost all gate noise is a pure shift",
+        experiment="ler", experiment_params={"rounds": "d"},
+        codes=lambda: [surface_code(L, q) for q in (2, 3, 5) for L in (3, 5, 7, 9)],
+        noise=_biased(SURFACE_BIASED_BIAS, "X"),
+        # Coarse pass at q = 3 (L = 3, 5, 7; 4000 shots; union-find): crossings near 0.0065 to 0.007,
+        # below circuit_level's at the same p.
+        ps=_grid(0.003, 0.012, 7),
+        max_shots=30_000, max_errors=300),
 
 ]}
 
