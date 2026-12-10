@@ -1,0 +1,416 @@
+"""
+Suite "stim": sdim against stim at d = 2, for correctness and for speed.
+
+Correctness, on the same circuits in both tools:
+
+(a) Statistics. Detector and observable marginals and pairwise joint rates of stim's circuit
+    sampler against sdim's, and of stim's DEM sampler against sdim's, plus sdim's DEM sampler
+    against stim's circuit sampler, by `harness.compare_stats` (two-proportion z-tests with a
+    Bonferroni threshold). Rotated, unrotated and repetition codes at L = 3 (10**7 shots) and
+    L = 5 (10**6 shots), noise dep, dep1 and biased, p = 0.01.
+(b) DEMs mechanism by mechanism. sdim's line mechanisms (`dem_lines`, from `to_lines`) against
+    stim's undecomposed model, flattened. Both are grouped by symptom (the detectors and
+    observables flipped), the probabilities in a group are combined as independent events
+    (p + q - 2pq), and the groups are matched; the table gives the counts and the largest
+    absolute and relative difference of matched probabilities.
+(c) Logical error rate with PyMatching (2.4.0 in both environments): sdim's circuit sampler
+    decoded by shepherd's "pymatching" decoder built from sdim's DEM, against stim's circuit
+    sampler decoded by `pymatching.Matching.from_detector_error_model` on stim's model with
+    `decompose_errors=True`, 10**6 shots each, compared by Wilson intervals and a z-score.
+
+Speed: the steps build, dem, frame_compile, frame_sample, dem_compile, dem_sample,
+decoder_compile and decode of both tools against L, at p = 0.001 with noise dep, one thread
+each. stim simulates qubits only: a few stim jobs at d > 2 record "not supported".
+
+`analyse` keeps its verdicts in the records ("compare" in the extra of sdim's records) and
+drops the raw counts (pair counts, histograms, DEM lines), so that the saved JSON stays small;
+`--report-only` reuses the stored verdicts.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import OrderedDict
+from pathlib import Path
+
+from circuits import Spec
+from harness import compare_rates, compare_stats, z_threshold
+from report import cell, exponent_table, fmt_seconds, markdown_table, plot, reasons
+
+TITLE = "stim at d = 2: sdim against stim"
+ORDER = 20
+
+TOOLS = ["sdim", "stim"]
+CODES = (("rotated", "surface", True), ("unrotated", "surface", False), ("repetition", "repetition", True))
+NOISES = ("dep", "dep1", "biased")
+STATS_P = 0.01
+LER_P = {"surface": 0.005, "repetition": 0.01}
+SPEED_P = 0.001
+SPEED_L = {"rotated": (3, 5, 7, 9, 11, 13, 15, 17, 21, 25),
+           "unrotated": (3, 5, 7, 9, 11, 13, 15, 17, 21),
+           "repetition": (3, 5, 9, 15, 25, 41, 65, 101)}
+SPEED_STEPS = ["build", "dem", "frame_compile", "frame_sample", "dem_compile", "dem_sample",
+               "decoder_compile", "decode"]
+PER_SHOT = ("frame_sample", "dem_sample", "decode")
+QUDIT_D = (3, 5, 65537, 2147483629)
+LOADED = "Timings measured on a loaded machine; to be re-run."
+
+
+def _spec(code: str, L: int, **kw) -> Spec:
+    family, rotated = {c: (f, r) for c, f, r in CODES}[code]
+    return Spec(family, L, rotated=rotated, **kw)
+
+
+def jobs(quick: bool):
+    from run import Job
+    out = []
+    # (a) and (b): statistics and DEM lines.
+    sizes = ((3, 20_000),) if quick else ((3, 10_000_000), (5, 1_000_000))
+    noises = ("dep", "biased") if quick else NOISES
+    for L, shots in sizes:
+        for code, _, _ in CODES:
+            for noise in noises:
+                spec = _spec(code, L, noise=noise, p=STATS_P)
+                for tool in TOOLS:
+                    out.append(Job(tool, spec, ["dem_lines", "stats_frame", "stats_dem"],
+                                   {"shots": shots, "chunk": 1 << 16}, group="stats"))
+    # (c): logical error rates.
+    for L in ((3,) if quick else (3, 5)):
+        for code, family, _ in CODES:
+            spec = _spec(code, L, noise="dep", p=LER_P[family])
+            for tool in TOOLS:
+                out.append(Job(tool, spec, ["ler"],
+                               {"shots": 20_000 if quick else 1_000_000, "chunk": 1 << 15,
+                                "options": {"ler_sampler": "frame"}}, group="ler"))
+    # Speed against L.
+    for code, _, _ in CODES:
+        for L in ((3, 5) if quick else SPEED_L[code]):
+            spec = _spec(code, L, noise="dep", p=SPEED_P)
+            settings = {"target": 0.05, "repeats": 3, "min_batch": 1024} if quick else {}
+            for tool in TOOLS:
+                out.append(Job(tool, spec, SPEED_STEPS, settings, group="speed"))
+    # stim at d > 2.
+    for d in ((3,) if quick else QUDIT_D):
+        out.append(Job("stim", _spec("rotated", 3, d=d, noise="dep", p=SPEED_P), ["build"], {}, group="qudit"))
+    return out
+
+
+# --------------------------------------------------------------------------------------------
+# Analysis
+
+
+def _by_key(records, group):
+    out = OrderedDict()
+    for r in records:
+        if r.get("group") == group and r.get("step"):
+            out.setdefault(r["key"], {})[(r["tool"], r["step"])] = r
+    return out
+
+
+def _symptoms(lines) -> dict:
+    """{(detectors, observables): probability}, lines with one symptom combined as independent."""
+    groups: dict = {}
+    for p, dets, obs in lines:
+        key = (tuple(sorted(t for t, c in dets if c % 2)), tuple(sorted(t for t, c in obs if c % 2)))
+        if key == ((), ()):
+            continue
+        q = groups.get(key, 0.0)
+        groups[key] = q + p - 2 * q * p
+    return groups
+
+
+def compare_dem_lines(sdim_lines, stim_lines) -> dict:
+    """Matches two DEMs by symptom (see the module docstring)."""
+    a, b = _symptoms(sdim_lines), _symptoms(stim_lines)
+    both = a.keys() & b.keys()
+    abs_diff = max((abs(a[k] - b[k]) for k in both), default=0.0)
+    rel_diff = max((abs(a[k] - b[k]) / max(a[k], b[k]) for k in both if max(a[k], b[k]) > 0), default=0.0)
+    only_a = [a[k] for k in a.keys() - both]
+    only_b = [b[k] for k in b.keys() - both]
+    return {"sdim_lines": len(sdim_lines), "stim_errors": len(stim_lines), "sdim_symptoms": len(a),
+            "stim_symptoms": len(b), "matched": len(both), "only_sdim": len(only_a), "only_stim": len(only_b),
+            "only_max_p": max(only_a + only_b, default=0.0), "max_abs_diff": abs_diff,
+            "max_rel_diff": rel_diff, "max_p": max(list(a.values()) + list(b.values()), default=0.0),
+            "verdict": "agree" if not only_a and not only_b and rel_diff < 1e-9 else "differ"}
+
+
+STATS_PAIRS = (("frame vs frame", "stats_frame", "stats_frame"),
+               ("DEM vs DEM", "stats_dem", "stats_dem"),
+               ("sdim DEM vs stim frame", "stats_dem", "stats_frame"))
+
+
+def analyse(records, quick):
+    stats_rows, dem_rows, ler_rows = [], [], []
+    for key, recs in _by_key(records, "stats").items():
+        anchor = next((recs[("sdim", s)] for s in ("dem_lines", "stats_frame", "stats_dem")
+                       if recs.get(("sdim", s), {}).get("status") == "ok"), None)
+        stored = (anchor or {}).get("extra", {}).get("compare", {})
+        row = {"key": key, "spec": next(iter(recs.values()))["spec"]}
+        for name, a_step, b_step in STATS_PAIRS:
+            a, b = recs.get(("sdim", a_step)), recs.get(("stim", b_step))
+            if a and b and a.get("status") == "ok" and b.get("status") == "ok" and "pairs" in a["extra"]["stats"]:
+                row[name] = compare_stats(a["extra"]["stats"], b["extra"]["stats"])
+            elif name in stored:
+                row[name] = stored[name]
+        a, b = recs.get(("sdim", "dem_lines")), recs.get(("stim", "dem_lines"))
+        if a and b and a.get("status") == "ok" and b.get("status") == "ok" and "lines" in a["extra"]:
+            row["dem"] = compare_dem_lines(a["extra"]["lines"], b["extra"]["lines"])
+        elif "dem" in stored:
+            row["dem"] = stored["dem"]
+        if anchor is not None:
+            anchor.setdefault("extra", {})["compare"] = {k: v for k, v in row.items() if k not in ("key", "spec")}
+        for r in recs.values():
+            extra = r.get("extra", {})
+            extra.pop("lines", None)
+            if "stats" in extra:
+                extra["stats"].pop("pairs", None)
+                extra["stats"].pop("hist", None)
+        if any(name in row for name, _, _ in STATS_PAIRS):
+            stats_rows.append(row)
+        if "dem" in row:
+            dem_rows.append({"key": key, "spec": row["spec"], **row["dem"]})
+    pairs = []
+    for key, recs in _by_key(records, "ler").items():
+        a, b = recs.get(("sdim", "ler")), recs.get(("stim", "ler"))
+        if a and b and a.get("status") == "ok" and b.get("status") == "ok":
+            ea, eb = a["extra"], b["extra"]
+            pairs.append((key, a["spec"], ea, eb, compare_rates(ea["errors"], ea["shots"], eb["errors"], eb["shots"])))
+    threshold = z_threshold(len(pairs)) if pairs else 0.0
+    for key, spec, ea, eb, c in pairs:
+        ler_rows.append({"key": key, "spec": spec, "sdim": [ea["errors"], ea["shots"]], "stim": [eb["errors"], eb["shots"]],
+                         **c, "threshold": threshold, "verdict": "agree" if abs(c["z"]) <= threshold else "differ"})
+    return {"stats": stats_rows, "dem": dem_rows, "ler": ler_rows}
+
+
+# --------------------------------------------------------------------------------------------
+# Report
+
+
+def _label(spec: dict) -> str:
+    s = Spec.from_dict(spec)
+    text = f"{s.code} L={s.L}"
+    if s.noise != "dep" or s.p != SPEED_P:
+        text += f" {s.noise if s.noise != 'biased' else f'biased eta={s.bias:g}'} p={s.p:g}"
+    return text
+
+
+def _stats_section(rows) -> str:
+    if not rows:
+        return "No statistics."
+    out = []
+    total_tests, worst, verdicts = 0, 0.0, []
+    for row in rows:
+        cells = [_label(row["spec"])]
+        first = next(row[n] for n, _, _ in STATS_PAIRS if n in row)
+        cells += [f"{first['shots'][0]:,} / {first['shots'][1]:,}", f"{first['tests']:,}", f"{first['threshold']:.2f}"]
+        for name, _, _ in STATS_PAIRS:
+            c = row.get(name)
+            if c is None:
+                cells.append("-")
+                continue
+            total_tests += c["tests"]
+            worst = max(worst, c["max_abs_z"])
+            verdicts.append(c["verdict"])
+            mark = "" if c["verdict"] == "agree" else " **differ**"
+            cells.append(f"{c['max_abs_z']:.2f} ({c['mean_z2']:.2f}){mark}")
+        cells += [f"{first['median_rate']:.4f}", f"{first['resolution']:.1e}",
+                  f"{first['threshold'] * first['resolution']:.1e}"]
+        out.append(cells)
+    head = ["circuit", "shots sdim / stim", "tests", "threshold"] + \
+           [f"{n}: max abs z (mean z^2)" for n, _, _ in STATS_PAIRS] + \
+           ["median rate", "resolution", "threshold x resolution"]
+    agree = verdicts.count("agree")
+    text = ("Two-proportion z-tests of every detector's and the observable's non-zero rate, every "
+            "pair's joint non-zero rate and the value histogram (at d = 2 the same as the rate), "
+            "sdim against stim. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 "
+            "over the `tests` of one comparison; a comparison agrees when its largest |z| stays "
+            "below it. `mean z^2` is near 1 when the two samplers agree. `resolution` is the "
+            "standard error of the difference of two rates at the median rate, so "
+            "`threshold x resolution` is the difference that one test detects for sure. "
+            "frame is the circuit (Pauli frame) sampler, DEM the detector-error-model sampler.\n\n")
+    text += markdown_table(head, out)
+    text += (f"\n\n{agree} of {len(verdicts)} comparisons agree. The largest |z| over all "
+             f"{total_tests:,} tests is {worst:.2f}; the Bonferroni threshold for all of them at "
+             f"family-wise level 1e-3 is {z_threshold(total_tests):.2f}.")
+    return text
+
+
+def _dem_section(rows) -> str:
+    if not rows:
+        return "No DEMs."
+    out = []
+    for r in rows:
+        out.append([_label(r["spec"]), f"{r['sdim_lines']:,}", f"{r['stim_errors']:,}", f"{r['matched']:,}",
+                    f"{r['only_sdim']:,}", f"{r['only_stim']:,}", f"{r['max_p']:.3g}",
+                    f"{r['max_abs_diff']:.1e}", f"{r['max_rel_diff']:.1e}", r["verdict"]])
+    head = ["circuit", "sdim lines", "stim errors", "symptoms matched", "only sdim", "only stim",
+            "largest p", "max abs diff", "max rel diff", "verdict"]
+    text = ("sdim's model expanded into independent lines (`to_lines`) against stim's "
+            "`detector_error_model()` without decomposition, flattened. Each side is grouped by "
+            "symptom (the set of detectors and observables a mechanism flips), probabilities in "
+            "a group combined as independent events (p + q - 2pq), and the groups matched. "
+            "`only sdim` / `only stim` count symptoms that one model has and the other has not; "
+            "the differences are over the matched symptoms. The verdict is \"agree\" when every "
+            "symptom matches and the relative differences are below 1e-9.\n\n")
+    return text + markdown_table(head, out)
+
+
+def _ler_section(rows) -> str:
+    if not rows:
+        return "No logical error rates."
+    out = []
+    for r in rows:
+        (ka, na), (kb, nb) = r["sdim"], r["stim"]
+        (la, ha), (lb, hb) = r["interval"]
+        out.append([_label(r["spec"]), f"{na:,}", f"{ka:,}", f"{ka / na:.5f} [{la:.5f}, {ha:.5f}]", f"{kb:,}",
+                    f"{kb / nb:.5f} [{lb:.5f}, {hb:.5f}]", f"{r['z']:+.2f}", r["verdict"]])
+    head = ["circuit", "shots each", "sdim failures", "sdim rate [95%]", "stim failures", "stim rate [95%]",
+            "z", "verdict"]
+    text = ("Both tools sample the circuit (frame sampler) and decode with PyMatching 2.4.0. sdim: "
+            "shepherd's \"pymatching\" decoder compiled from sdim's DEM (`Decoder.create(\"pymatching\")"
+            ".compile_decoder_for_dem`). stim: `pymatching.Matching.from_detector_error_model` on "
+            "`detector_error_model(decompose_errors=True)`, `decode_batch` on bit-packed shots. "
+            "A shot fails when the predicted observable differs from the sampled one. Intervals are "
+            "Wilson 95%; `z` is the two-proportion z-score, and the verdict uses the Bonferroni "
+            f"threshold over the {len(rows)} comparisons at family-wise level 1e-3 "
+            f"(|z| <= {rows[0]['threshold']:.2f}).\n\n")
+    return text + markdown_table(head, out)
+
+
+def _ratio(a, b) -> str:
+    if not a or not b or a.get("status") != "ok" or b.get("status") != "ok" or "median" not in a or "median" not in b:
+        return "-"
+    return f"{a['median'] / b['median']:.3g}"
+
+
+def _speed_rows(records):
+    keys = OrderedDict()
+    for r in records:
+        if r.get("group") == "speed":
+            keys.setdefault(r["key"], r["spec"])
+    return keys
+
+
+def _extra_cell(rec, name: str) -> str:
+    if not rec or rec.get("status") != "ok":
+        return "-"
+    x = rec.get("extra", {}).get(name)
+    if not x or "median" not in x:
+        return "-"
+    return f"{fmt_seconds(x['median'])} ({fmt_seconds(x['min'])} - {fmt_seconds(x['max'])})"
+
+
+def _step_section(records, step: str) -> str:
+    idx = {(r["tool"], r["key"], r["step"]): r for r in records if r.get("group") == "speed" and r.get("step")}
+    keys = _speed_rows(records)
+    extra_col = {"build": ("stim parse only", "parse"), "dem": ("stim with decompose_errors=True", "decomposed"),
+                 "frame_sample": ("stim unpacked", "unpacked"), "dem_sample": ("stim unpacked", "unpacked")}.get(step)
+    head = ["circuit", "sdim", "stim", "sdim / stim"] + ([extra_col[0]] if extra_col else [])
+    rows = []
+    for key, spec in keys.items():
+        a, b = idx.get(("sdim", key, step)), idx.get(("stim", key, step))
+        if a is None and b is None:
+            continue
+        row = [_label(spec), cell(a), cell(b), _ratio(a, b)]
+        if extra_col:
+            row.append(_extra_cell(b, extra_col[1]))
+        rows.append(row)
+    return markdown_table(head, rows)
+
+
+def _first_section(records) -> str:
+    idx = {(r["tool"], r["key"], r["step"]): r for r in records if r.get("group") == "speed" and r.get("step")}
+    rows = []
+    for key, spec in _speed_rows(records).items():
+        for tool in TOOLS:
+            rows.append([_label(spec), tool] + [cell(idx.get((tool, key, s)), first=True) for s in SPEED_STEPS])
+    return markdown_table(["circuit", "tool"] + SPEED_STEPS, rows)
+
+
+def _who_is_faster(records) -> str:
+    idx = {(r["tool"], r["key"], r["step"]): r for r in records if r.get("group") == "speed" and r.get("step")}
+    keys = _speed_rows(records)
+    lines = []
+    for step in SPEED_STEPS:
+        ratios = []
+        for key, spec in keys.items():
+            a, b = idx.get(("sdim", key, step)), idx.get(("stim", key, step))
+            if a and b and a.get("status") == "ok" and b.get("status") == "ok" and "median" in a and "median" in b:
+                ratios.append((a["median"] / b["median"], _label(spec)))
+        if not ratios:
+            continue
+        stim_faster = [r for r in ratios if r[0] > 1]
+        sdim_faster = [r for r in ratios if r[0] < 1]
+        lo, hi = min(ratios), max(ratios)
+        text = f"- {step}: stim faster in {len(stim_faster)} of {len(ratios)} circuits"
+        text += f" (sdim / stim from {lo[0]:.3g} at {lo[1]} to {hi[0]:.3g} at {hi[1]})"
+        if sdim_faster:
+            text += "; sdim faster at " + ", ".join(f"{lab} ({1 / x:.3g}x)" for x, lab in sorted(sdim_faster))
+        lines.append(text + ".")
+    return "\n".join(lines)
+
+
+def _qudit_section(records) -> str:
+    rows = []
+    for r in records:
+        if r.get("group") == "qudit":
+            rows.append([f"rotated L=3 d={r['spec']['d']}", r["step"], r["status"], (r.get("reason") or "")[:120]])
+    if not rows:
+        return ""
+    return markdown_table(["circuit", "step", "stim", "reason"], rows)
+
+
+def report(data, out_dir) -> str:
+    records = data["records"]
+    analysis = data.get("analysis", {})
+    threads = data.get("threads", 1)
+    parts = []
+    parts.append("### Correctness\n")
+    parts.append("#### Detector and observable statistics\n\n" + _stats_section(analysis.get("stats", [])))
+    parts.append("#### Detector error models, mechanism by mechanism\n\n" + _dem_section(analysis.get("dem", [])))
+    parts.append("#### Logical error rate with the same decoder\n\n" + _ler_section(analysis.get("ler", [])))
+    speed = [r for r in records if r.get("group") == "speed"]
+    if speed:
+        parts.append("### Speed\n")
+        parts.append(
+            f"Noise dep at p = {SPEED_P:g}, L rounds at distance L, {threads} thread(s) per tool. "
+            "Each cell is the median of the timed calls after a warm-up, with the minimum and maximum "
+            "in parentheses; per-shot steps are in seconds per shot. `sdim / stim` above 1 means stim "
+            "is faster by that factor. stim's samplers return bit-packed arrays (`bit_packed=True`, "
+            "its fastest in-memory output); the `stim unpacked` column gives the same batch as one "
+            "bool per detector, the form sdim returns (sdim returns uint8 arrays, `dtype=\"auto\"`). "
+            "sdim's DEM step does not decompose errors, so stim's `dem` column is "
+            "`detector_error_model()` without `decompose_errors`; the decomposed model that "
+            "PyMatching needs is in its own column. sdim's `decoder_compile` builds shepherd's "
+            "matching graph from the undecomposed model (it decomposes hyperedges itself); stim's is "
+            "`pymatching.Matching.from_detector_error_model` on the decomposed model. `decode` "
+            "decodes detection events of the DEM sampler: shepherd's `decode_shots` (one PyMatching "
+            "call per shot, then lifting) against `decode_batch` on bit-packed shots.")
+        parts.append(f"{LOADED}\n\nWho is faster, by step:\n\n" + _who_is_faster(records))
+        for step in SPEED_STEPS:
+            parts.append(f"#### {step}\n\n{LOADED}\n\n" + _step_section(records, step))
+        parts.append(f"#### First call (compile or JIT included)\n\n{LOADED}\n\n"
+                     "Per-call steps: the first call alone. Per-shot steps: the first call of "
+                     f"{16} shots, which holds any JIT compilation.\n\n" + _first_section(records))
+        parts.append(f"#### Fitted exponents\n\n{LOADED}\n\nLeast-squares slope b of log(time) "
+                     "against log(L), over the circuits of one code (at least 3 points).\n\n"
+                     + exponent_table(speed, SPEED_STEPS, TOOLS))
+        images = []
+        for code, family, rotated in CODES:
+            for kind, steps in (("per_shot", list(PER_SHOT)), ("per_call", [s for s in SPEED_STEPS if s not in PER_SHOT])):
+                name = f"stim_{code}_{kind}.png"
+                where = (lambda spec, f=family, r=rotated: spec["family"] == f and spec["rotated"] == r)
+                if plot(speed, steps, TOOLS, Path(out_dir) / name, where=where,
+                        title=f"{code}, noise dep p={SPEED_P:g}, {kind.replace('_', ' ')}"):
+                    images.append(f"![{code} {kind}]({name})")
+        if images:
+            parts.append(f"#### Plots\n\n{LOADED}\n\n" + "\n".join(images))
+    qudit = _qudit_section(records)
+    if qudit:
+        parts.append("### d > 2\n\nstim simulates qubits only. At d > 2 its adapter reports the circuit "
+                     "itself (`build`) as \"not supported\", and every other step needs it. The sdim suite "
+                     "covers sdim at d > 2.\n\n" + qudit)
+    why = reasons([r for r in records if r.get("group") != "qudit"])
+    if why:
+        parts.append("### Cells that are not numbers\n\n" + why)
+    return "\n\n".join(parts)
