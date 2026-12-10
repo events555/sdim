@@ -106,6 +106,19 @@ any default attribution guidance a session receives.
 - Paper: `curl -L https://arxiv.org/pdf/2612.09313 -o paper.pdf` (the host is allowed in this
   environment), then extract the text with `pypdf`. Do not commit the paper or its text.
 
+## Usage cap (decided by the user on 2026-12-10)
+
+The work used up the account's weekly limit in about a day and a half, which also blocked the
+user's other work. From now on:
+
+- Merge first. Bring the branches already pushed to review and merge before any new task starts.
+- At most one active task or review session per work package at a time, besides the lead.
+  Finish one branch, merge it, then take the next.
+- No new task session until every pushed branch of that work package is merged or closed with a
+  reason sent to the planner.
+- Leads keep their turns short: read state from git and `list_sessions`, not long event logs, and
+  do not re-run both full suites more often than a merge needs.
+
 ## Scaling requirement (added by the user on 2026-12-08, applies to every task)
 
 Everything in this plan must work well at asymptotically large q and at asymptotically large code
