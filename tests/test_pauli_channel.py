@@ -848,9 +848,9 @@ def test_old_noise_forms_store_the_same_params():
 
 
 # --------------------------------------------------------------------------
-# Every simulator path runs pauli_probs gates. sdim.dem and sdim.dem_legacy do not read the tables
-# yet and refuse them: without that guard, sdim.dem would treat N2 as no noise and other paths
-# would raise KeyError('prob'). tests/test_pauli_simulators.py checks the sampled laws.
+# Every simulator path runs pauli_probs gates, and sdim.dem compiles them into table mechanisms.
+# sdim.dem_legacy refuses them: without that guard, other paths would raise KeyError('prob').
+# tests/test_pauli_simulators.py checks the sampled laws.
 
 
 def _guarded_circuit(gate, noise_first=True, d=3):
@@ -896,24 +896,23 @@ def test_simulators_run_pauli_probs(gate, run, noise_first):
 
 @pytest.mark.parametrize("gate", ["N1", "N2"])
 @pytest.mark.parametrize("noise_first", [True, False])
-def test_dem_refuses_pauli_probs(gate, noise_first):
-    with pytest.raises(ValueError, match=f"{gate} with pauli_probs is not supported by sdim.dem yet"):
-        DetectorErrorModel.from_circuit(_guarded_circuit(gate, noise_first))
+def test_dem_compiles_pauli_probs(gate, noise_first):
+    """sdim.dem turns the gate into table mechanisms, one per gate that a detector or observable sees."""
+    dem = DetectorErrorModel.from_circuit(_guarded_circuit(gate, noise_first))
+    tables = [m.table for m in dem.mechanisms if m.table is not None]
+    assert len(tables) == (2 if gate == "N1" else 1)
+    assert all(table is tables[0] and table.probability == 0.5 for table in tables)
 
 
-def test_dem_refuses_pauli_probs_after_a_prob_dist_gate():
-    """
-    After an N2 prob_dist, sdim.dem no longer checks the later noise gates itself and hands the
-    whole circuit to Program._build_ir, which samples the pauli_probs gate like any other.  The
-    prob_dist gate is then refused, so the DEM is never built.
-    """
+def test_dem_compiles_pauli_probs_after_a_prob_dist_gate():
+    """A prob_dist gate becomes a table mechanism as well, so the gates after it are still compiled."""
     c = Circuit(2, 2)
     c.add_gate("N2", 0, 1, prob_dist=np.full(16, 1 / 16))
-    c.add_gate("N2", 0, 1, pauli_probs={"Z,Z": 0.5})
+    c.add_gate("N2", 0, 1, pauli_probs={"X,X": 0.5})
     c.add_gate("M", [0, 1])
     c.add_gate("DETECTOR", expr="rec[-1]")
-    with pytest.raises(ValueError, match="pauli_probs is not supported|prob_dist"):
-        DetectorErrorModel.from_circuit(c)
+    dem = DetectorErrorModel.from_circuit(c)
+    assert [m.table.num_alternatives for m in dem.mechanisms] == [15, 1]
 
 
 @pytest.mark.parametrize("gate", ["N1", "N2"])
@@ -924,12 +923,12 @@ def test_legacy_dem_refuses_pauli_probs(gate):
 
 @pytest.mark.parametrize("d", LARGE_PRIMES)
 @pytest.mark.parametrize("gate", ["N1", "N2"])
-def test_large_d_runs_and_dem_guard(d, gate):
-    """The simulators run the channel at large d, and sdim.dem refuses before any work that depends on d."""
+def test_large_d_runs_in_the_simulators_and_the_dem(d, gate):
+    """The simulators and sdim.dem run the channel at large d."""
     for run in ("tableau", "force_tableau", "frame", "frame_raw", "initial_tableau"):
         SIMULATOR_RUNS[run](_guarded_circuit(gate, noise_first=False, d=d))
-    with pytest.raises(ValueError, match=f"{gate} with pauli_probs is not supported by sdim.dem yet"):
-        DetectorErrorModel.from_circuit(_guarded_circuit(gate, noise_first=False, d=d))
+    dem = DetectorErrorModel.from_circuit(_guarded_circuit(gate, noise_first=False, d=d))
+    assert sum(m.table is not None for m in dem.mechanisms) == (2 if gate == "N1" else 1)
 
 
 @pytest.mark.parametrize("run", sorted(SIMULATOR_RUNS))

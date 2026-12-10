@@ -8,7 +8,8 @@ qudits and for hypergraphs alike.
 
 The model
 ---------
-Every line of `dem.to_lines()` is an edge: when it fires it adds a * v to the detectors and
+Every line of `dem.to_lines()` is an edge (or, with the `edges` setting, every line of
+`dem.to_generator_lines()`: see `QuditUnionFindDecoder`): when it fires it adds a * v to the detectors and
 observables, a uniform on Z_q. An edge may touch 1 detector (a boundary edge), 2, or more (a
 hyperedge). Lines that move the same detectors by the same vector but the observables
 differently are the same edge to the decoder; the most likely one is kept (`num_ambiguous` counts
@@ -109,6 +110,7 @@ from sdim._jit import _kernel
 
 from shepherd import gf_q
 from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoders.edges import check_edges, edge_model, resolve_edges
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -1007,28 +1009,87 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     Union-find over Z_q with linear-algebra cluster validity.
 
     Settings:
+        edges: Where the edges come from (see decoders/edges.py).
+            "lines": every line of `dem.to_lines()`. Exact, and it grows with q.
+            "generators": one edge per basis vector of each mechanism, from
+                `dem.to_generator_lines()`. Its size does not depend on q.
+            "auto" (default): "lines" when no mechanism makes more than
+                `edges.AUTO_MAX_LINES_PER_MECHANISM` lines, "generators" otherwise. This depends
+                on q and the ranks of the noise model, not on the size of the code.
+            The compiled decoder holds the resolved choice in its `edges` attribute.
         max_cluster_cells: The largest cluster matrix, in cells, that `decode_shots` eliminates:
             (detectors of the cluster) * (grown edges + 1). A cell takes 4 bytes, and the
             default of 2**28 cells is 1 GiB. A shot with a larger cluster raises ValueError
             (see the module docstring, "Cost"). The setting changes no prediction.
+
+    What "generators" changes. Cluster validity over the whole model loses nothing: every line of
+    a mechanism is a combination over Z_q of its basis vectors, so the edges span the same
+    syndromes and a syndrome the lines can explain is one the generators can explain. Growth
+    changes. A line a * b_1 + c * b_2 is one edge that joins every detector of b_1 and b_2 when it
+    is fully grown. With generators a cluster reaches the detectors of b_2 only through b_1 and
+    then b_2, one growth step later when they share no detector, so clusters merge later and the
+    grown edge sets differ. The solution changes too. `min_weight_solution` counts edges, and a
+    fault a * b_1 + c * b_2 that was one edge now costs two. A fault of weight w in mechanisms can
+    cost up to w times the largest rank in edges, so the weight up to which correction is
+    guaranteed on a topological code falls by that factor in the worst case. That is a bound,
+    not what was measured.
+
+    Measured, lines against generators. Surface code, circuit-level noise with N2 after each
+    two-qudit gate, p = 0.006, d rounds, the same 40,000 DEM-sampled shots for both settings.
+    Errors out of 40,000, and decode time per shot of the kernel on one core:
+
+        L  q   no decoding   lines             generators
+        7  3   13355         199   58 us       81   25 us
+        7  5   15219         287  131 us       66   32 us
+        7  7   16235         259  207 us       77   38 us
+        9  3   17866          97  149 us       35   56 us
+        9  5   21049         173  338 us       28   76 us
+        9  7   22452         217  552 us       33   87 us
+
+    Generators made 2.5 to 6.6 times fewer errors and decoded 2.3 to 6.3 times faster. The
+    time with lines grows with q (2563, 4747 and 6931 edges at L = 7) and the time with
+    generators almost does not (1471 edges at every q). The gap is not a fault of the kernel on
+    lines: `decode_shots_reference` gave identical predictions on all 40,000 shots at L = 7 and
+    on the first 4,000 at L = 9. With generators every decode was complete and every
+    correction of `decode_correction` added up to its syndrome (40,000 shots at L = 7, 4,000 at
+    L = 9). At p = 0.003 and distance 3 and 5, q = 3, 5, 7 and 17, generators were equal or
+    better as well.
+
+    At large q, where only generators can be built (p = 0.003, 40,000 shots, errors and time
+    per shot): L = 5 gives 5, 8 and 9 errors at q = 65537, 1000003 and 2147483629 against about
+    6,140 without decoding, at 4 us. L = 7 gives 4, 1 and 0 errors against about 10,800, at
+    10 us. The time per shot does not depend on q.
+
+    "auto" still picks "lines" where it can, so that results collected before the setting
+    existed keep their predictions.
     """
 
     # 2: minimum-weight solution inside each cluster (see the module docstring, step 4).
     # 3: decode_shots runs the numba kernel. Predictions are those of version 2.
+    # The `edges` setting did not bump the version: on "lines" the decoder builds what it built
+    # before, and a task on "generators" has its edge model in its id (see Task.strong_id).
     version = 3
 
-    def __init__(self, max_cluster_cells: int = DEFAULT_MAX_CLUSTER_CELLS):
+    def __init__(self, max_cluster_cells: int = DEFAULT_MAX_CLUSTER_CELLS, edges: str = "auto"):
         """
         Raises:
-            ValueError: max_cluster_cells is not a positive int.
+            ValueError: max_cluster_cells is not a positive int, or edges is not one of
+                "auto", "lines", "generators".
         """
-        super().__init__(max_cluster_cells=_checked_max_cluster_cells(max_cluster_cells))
+        check_edges(edges)
+        super().__init__(max_cluster_cells=_checked_max_cluster_cells(max_cluster_cells), edges=edges)
+        self.edges = edges
+
+    def resolved_params(self, dem: DetectorErrorModel) -> dict:
+        """The settings with `edges` resolved for this model ("auto" becomes what it picks)."""
+        return {**self.params, "edges": resolve_edges(self.edges, dem)}
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledUnionFind:
         q, nd, no = dem.dimension, dem.num_detectors, dem.num_observables
+        resolved = resolve_edges(self.edges, dem)
         best: dict[tuple, tuple[float, tuple, np.ndarray]] = {}
         invisible = ambiguous = 0
-        for mech in dem.to_lines().mechanisms:
+        for mech in edge_model(dem, resolved).mechanisms:
             g = {t: v % q for t, v in mech.generators[0].items() if v % q}
             dets = sorted((t, v) for t, v in g.items() if t < nd)
             if not dets:
@@ -1048,7 +1109,7 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
                 if not np.array_equal(prev[2], obs) and mech.probability > prev[0]:
                     best[key] = (mech.probability, key, obs)
         items = list(best.values())
-        return CompiledUnionFind(
+        compiled = CompiledUnionFind(
             dimension=q, num_detectors=nd, num_observables=no,
             edge_dets=[tuple(t for t, _ in key) for _, key, _ in items],
             edge_coefs=[tuple(c for _, c in key) for _, key, _ in items],
@@ -1056,3 +1117,5 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             edge_prob=np.array([p for p, _, _ in items], dtype=np.float64),
             num_ambiguous=ambiguous, num_invisible=invisible,
             max_cluster_cells=self.params["max_cluster_cells"])
+        compiled.edges = resolved              # "lines" or "generators": what the edges were built from
+        return compiled
