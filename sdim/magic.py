@@ -1652,6 +1652,110 @@ class _FaultTable:
         """
         return self.compile_sampler(seed, dtype).sample(shots)
 
+    def to_generator_lines(self, *, approximate: bool = False) -> GeneratorLineModel:
+        """
+        The first-order decoder model: one line per basis vector of a subspace per mechanism.
+
+        This is the input of a decoder (union-find, matching) that reads independent line
+        mechanisms, as `DetectorErrorModel.to_generator_lines` gives them for a Clifford circuit.
+        The decoders of shepherd take the result as they take any detector error model. It is
+        not for sampling: sampling always uses the exact form (`sample`, `compile_sampler`).
+
+        The subspace of a mechanism. Write f_i, tau_i for its rows and G for the live axes it
+        can rotate: the axes with a non-empty row img on which some tau_i is not zero. A fault
+        with coefficients c on the rows has the totals F = sum_i c_i f_i and T = sum_i c_i tau_i,
+        and its outcomes lie on offset + coins of equations (6.1) and (6.2) of `MAGIC.md`. The
+        offset is F plus multiples of img_g for g in G, and the coin space is spanned by sums of
+        multiples of img_g, g in G. So the support of every fault of the mechanism, for every c,
+        lies in
+
+            S = span{f_i} + span{img_g : g in G}.
+
+        The method gives S, with the mechanism's probability, to the basis rule of
+        `DetectorErrorModel.to_generator_lines`: one line per basis vector, each with probability
+        pi, chosen greedily by weight from the generators f_i and img_g, and nothing depends on
+        d. An axis with an empty row img changes no outcome and is left out.
+
+        What is kept and what is not. On a mechanism that rotates no live axis this is exactly
+        what `DetectorErrorModel.to_generator_lines` gives for the mechanisms f_i, so on a
+        circuit without T gates the result is that of the detector error model of the circuit.
+        A mechanism that rotates a live axis keeps its support and loses its law within S. The
+        exact offset is c A + q(c), with A linear and q(c) = lam sum_g sigma_g T_g**2 / 2 img_g
+        quadratic in c, and the outcome is uniform on that offset plus the coin space. The lines
+        hold the span of all of these, with independent uniform coefficients. In particular
+        the quadratic term q(c) is dropped as a term of the law and is only kept inside the
+        span. This is why it is called a first-order decoder model. The result is then marked
+        `approximate`, and its `sample` and `compile_sampler` refuse.
+
+        Cost. A mechanism with r rows and |G| rotated live axes gives r + |G| generators: its
+        rows f and one row img per axis, and no line depends on a coefficient value. The time is
+        that of `DetectorErrorModel.to_generator_lines` on these generators, polynomial in r +
+        |G| and in the targets they touch per mechanism, and linear in the number of
+        mechanisms. The memory is the generators, the entries of f plus the entries of img_g per
+        pair (mechanism, rotated live axis). Nothing depends on d.
+
+        Args:
+            approximate (bool): Replace each table mechanism by first-order lines, as
+                `DetectorErrorModel.to_generator_lines` does. A table mechanism that rotates a
+                live axis is read as a subgroup mechanism on S with the table's total as its
+                probability. Defaults to False, which refuses a model with a table mechanism.
+                Decoders pass True.
+
+        Returns:
+            sdim.dem.GeneratorLineModel: Line mechanisms. `line_mechanism[i]` is the mechanism
+                of this model that line i came from. `approximate` is True when a mechanism
+                rotates a live axis, has a subspace of rank 2 or more, or is a table mechanism.
+
+        Raises:
+            ValueError: If the model has a table mechanism and `approximate` is False, or a
+                table mechanism that rotates no live axis is not consistent with its table.
+        """
+        an = self._axes
+        n_real = an.num_targets
+        if not approximate:
+            tabled = np.flatnonzero(self.table_index >= 0)
+            if len(tabled):
+                m = int(tabled[0])
+                name = f" ({self.source(m)})" if self.source(m) else ""
+                raise ValueError(f"to_generator_lines does not support table mechanisms unless approximate=True, "
+                                 f"and mechanism {m}{name} is one. A general Pauli channel is not a subgroup, so it "
+                                 "has no basis of lines. Pass approximate=True for first-order lines, at most one "
+                                 "per row of the table.")
+        row_ptr, row_tgt, row_val, live_axis = _live_rows(self)
+        rptr, rtgt, rval = row_ptr.tolist(), row_tgt.tolist(), row_val.tolist()
+        gptr, tindex, prob = self.generator_ptr.tolist(), self.table_index.tolist(), self.probability.tolist()
+        live = live_axis.tolist()
+        images: dict = {}
+        mechanisms = []
+        rotating = False
+        for m in range(self.num_mechanisms):
+            rows, axes = [], set()
+            for r in range(gptr[m], gptr[m + 1]):
+                row = {}
+                for e in range(rptr[r], rptr[r + 1]):
+                    t = rtgt[e]
+                    if t < n_real:
+                        row[t] = rval[e]
+                    else:
+                        axes.add(t - n_real)
+                rows.append(row)
+            if axes:
+                rotating = True
+                for a in axes:
+                    if a not in images:
+                        images[a] = an.img(live[a])
+                generators = [row for row in rows if row] + [images[a] for a in sorted(axes)]
+                mechanisms.append(ErrorMechanism(prob[m], generators, self.source(m)))
+            elif tindex[m] >= 0:
+                mechanisms.append(ErrorMechanism(prob[m], rows, self.source(m), self.tables[tindex[m]]))
+            else:
+                mechanisms.append(ErrorMechanism(prob[m], [row for row in rows if row], self.source(m)))
+        dem = DetectorErrorModel(int(an.dimension), an.num_detectors, an.num_observables, mechanisms,
+                                 list(an.detector_labels), list(an.observable_labels))
+        lines = dem.to_generator_lines(approximate=bool(approximate))
+        lines.approximate = lines.approximate or rotating
+        return lines
+
 
 @dataclass(eq=False)
 class MagicModel(_FaultTable):
