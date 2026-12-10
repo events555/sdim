@@ -4,13 +4,16 @@ task.py -- one unit of work for the collector, modeled on sinter.Task.
 A Task is a noisy sdim circuit plus the name of the decoder to run on it. Its strong_id is a
 hash of everything that determines its statistics: the detector error model the shots are drawn
 from, the decoder (its name, and its `version` when it is a registered Decoder, so results from
-before and after a change to a decoder are not added together), the postselection, and the
-metadata.
+before and after a change to a decoder are not added together), the postselection, the
+metadata, and the correction when it is "exact".
 
 A circuit with T or T_INV gates is sampled exactly by `sdim.magic`: its model is the
 `MagicDetectorErrorModel` of the circuit instead of the `DetectorErrorModel`, and decoders are
 compiled from that model's first-order lines (`decoder_model`, built once per model and only for
-a decoder that reads mechanisms). Post-selection works the same way for both. Decoder settings
+a decoder that reads mechanisms). Post-selection works the same way for both. With
+`correction="exact"` the decoder's prediction is corrected after decoding: the lines it fired
+are read as a hypothesis, and the prediction is the readout of largest probability given that
+hypothesis and the syndrome under the exact law (`sdim.magic.ExactCorrector`). Decoder settings
 are not part of it. Every results row records the settings it was decoded with, and rows of one
 id whose settings change predictions are not summed (see stats.py). Two tasks with the same
 strong_id are the same experiment, so their results can be added together; change any of those
@@ -34,6 +37,9 @@ from sdim.gatedata import NON_CLIFFORD_GATES
 
 # Prepend to strong_id to avoid diluting results from different versions
 STRONG_ID_SCHEMA = "shepherd-task-v2"     # v2: decoder version in the id
+
+# The values of `Task.correction`.
+CORRECTIONS = ("first_order", "exact")
 
 
 def _is_prime(n: int) -> bool:
@@ -171,6 +177,18 @@ class Task:
             when omitted: `DetectorErrorModel.from_circuit` for a Clifford circuit, and
             `sdim.magic.to_dem` (a `MagicDetectorErrorModel`, exact for circuits with T gates
             in the class of `sdim.magic`) when the circuit has a T or T_INV gate.
+        correction: For a circuit with T gates, how a prediction is made. "first_order" (the
+            default) takes the decoder's prediction on the first-order decoder model as it is.
+            "exact" also reads the lines the decoder fired as a hypothesis, and predicts the
+            readout of largest probability given it and the syndrome under the exact law of the
+            circuit (`sdim.magic.ExactCorrector`, section 14 of `sdim/tableau/MAGIC.md`). It
+            needs a decoder that names its lines (`Decoder.names_lines`: "union_find" and
+            "pymatching"). The id of an "exact" task covers the word, so its rows never add to
+            those of a first-order task; a first-order task has the id it had before the option.
+
+    Raises:
+        ValueError: If correction is not "first_order" or "exact", or is "exact" for a circuit
+            without T gates, whose first-order prediction is already exact.
     """
 
     circuit: Circuit
@@ -178,6 +196,7 @@ class Task:
     json_metadata: Any = None
     postselection: tuple[int, ...] = ()
     detector_error_model: Any = None
+    correction: str = "first_order"
     _strong_id: str | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -198,6 +217,12 @@ class Task:
 
         if self.detector_error_model is not None and self.detector_error_model.dimension != d:
             raise ValueError("detector_error_model and circuit have different dimensions")
+
+        if self.correction not in CORRECTIONS:
+            raise ValueError(f"correction must be one of {CORRECTIONS}, not {self.correction!r}")
+        if self.correction == "exact" and not has_t_gates(self.circuit):
+            raise ValueError("correction='exact' is for a circuit with T gates: this circuit has none, so its "
+                             "DetectorErrorModel is exact and the first-order prediction is the exact one")
 
     @property
     def dimension(self) -> int:
@@ -227,7 +252,9 @@ class Task:
 
     def strong_id(self, sampling: str = "direct") -> str:
         """
-        SHA-256 over the DEM text, decoder and its version, postselection and metadata.
+        SHA-256 over the DEM text, decoder and its version, postselection and metadata, and the
+        correction when it is "exact" (a first-order task, the default, hashes the payload it
+        hashed before `correction` existed).
 
         `sampling` is how `collect` draws the task's shots: "direct" (the default) or
         "fault_count". A fault-count id also covers the word "fault_count", so the two kinds of
@@ -259,6 +286,8 @@ class Task:
                 "postselection": list(self.postselection),
                 "json_metadata": self.json_metadata,
             }
+            if self.correction != "first_order":
+                payload["correction"] = self.correction
             blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
             object.__setattr__(self, "_strong_id", hashlib.sha256(blob.encode()).hexdigest())
 

@@ -113,6 +113,12 @@ class Decoder(ABC):
     # anything: the exact sampler of such a task (`sdim.magic`) reports no fired mechanisms.
     needs_fired: ClassVar[bool] = False
 
+    # True for a decoder whose compiled decoders have `decode_shots_with_lines`: the predictions
+    # of `decode_shots`, with the lines of the decoder model behind each shot's correction. A task
+    # with `correction="exact"` reads them (see `shepherd.task.Task`), and `collect` refuses such
+    # a task for a decoder that says False before compiling anything.
+    names_lines: ClassVar[bool] = False
+
     @classmethod
     def lookup(cls, name: str) -> type[Decoder]:
         if name not in cls.registry:
