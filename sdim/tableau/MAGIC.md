@@ -312,6 +312,8 @@ $$x = F + \lambda\sum_g \sigma_g\,T_g\Big(\frac{T_g}{2} + j_g(u)\Big)\,\mathrm{i
 
 is a sample of the law. No elimination and no time sort is needed for a sample.
 
+`sdim.magic.compile_sampler` implements (6.4). The faults of a shot come from the walk of `sdim.dem`'s compiled sampler, and a coin is drawn only for a gauge column in the row $\kappa_g$ of an axis with $T_g \ne 0$ and $\mathrm{img}_g \ne 0$. An axis with $\mathrm{img}_g = 0$ adds nothing to (6.4), so the sampler drops its entries from the rows $\tau$ when it is compiled.
+
 #### 6.5 Proof
 
 Let $E \propto W(P)\prod_g S_{Q_g}(\eta_g)$ as in (4.1) and $\lvert\Psi\rangle = RC\lvert 0\rangle$. The law of $x$ has the characteristic function $\mathbb{E}\,\omega^{J\cdot x} = \omega^{-J\cdot r}\langle\Psi\rvert E^{\dagger}O^{J}E\lvert\Psi\rangle$ for $J \in \mathbb{Z}_d^n$, with $O^J = \prod_j O_j^{J_j}$ of label $o_J = \sum_j J_j o_j$ and $r$ the noiseless outcomes. Let $s_g = [v_g, o_J] = -J\cdot\mathrm{img}_g$. By (4.2),
