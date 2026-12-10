@@ -461,6 +461,7 @@ Remarks:
 6. (D1) is a pair sum over the entries of each compressed row. With raw rows it grows faster than the gate count on a memory circuit, which is one reason for the compression.
 7. The reduced model of 5.4 is the one object with two possibly large dimensions. It is isolated as one function and the sampler does not call it.
 8. The reference shot of the tableau simulator is not needed. The law is on shifts, and the noiseless values $r_j$ come from section 7.
+9. $P_{\det}$ counts the components of the detectors in the T-free skeleton. When a detector crosses a T layer, that count can exceed the count in the real circuit, by up to the sum over the crossing detectors of the backward cones of the axes they see. Folding the Clifford that completes a T gadget into the axes would remove the excess. It matters only for detectors that span many rounds across a T layer.
 
 ### 12. Tests
 
