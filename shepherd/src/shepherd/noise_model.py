@@ -69,17 +69,18 @@ import hashlib
 import itertools
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 import numpy as np
 from sdim import Circuit
 from sdim.gatedata import GateData
+from sdim.pauli_channel import canonical_pauli_probs, format_pauli_key
 
 SCHEMA_VERSION = 1
 
-CHANNEL_KINDS = ("flip", "phase", "dep")
+CHANNEL_KINDS = ("flip", "phase", "dep", "pauli")
 WHEN_VALUES = ("before", "after")
 TWO_QUDIT_KEY = "two_qudit_channel"
 TARGET_KEY = "single_qudit_noise_gate_target"
@@ -129,31 +130,104 @@ def _check_probability(p: Any, where: str) -> float:
 
 @dataclass(frozen=True)
 class Channel:
-    """A named noise channel ("flip", "phase" or "dep") on one qudit, or on two (two_qudit)."""
+    """
+    A noise channel on one qudit, or on two (two_qudit).
+
+    kind: "flip", "phase" or "dep" with the probability p, or "pauli" with a per-Pauli table.
+    pauli_probs: only for "pauli": the table, as (key, probability) pairs or a mapping. A key is
+        a Pauli key or a class key of `sdim.pauli_channel` ("X2Z", "Z,Z", "Z*", "Z*,Z*"), and
+        the probabilities are disjoint outcomes. A "pauli" channel takes no p: its p is set to
+        the exact sum of the table. The keys are checked against the dimension by the
+        NoiseModel that holds the channel, which also writes them in the canonical form that
+        sdim's circuit files use.
+    """
     kind: str
-    p: float
+    p: float | None = None
     two_qudit: bool = False
+    pauli_probs: Any = None
 
     def __post_init__(self) -> None:
         if self.kind not in CHANNEL_KINDS:
             raise NoiseModelError(f"unknown channel {self.kind!r}; known channels are {list(CHANNEL_KINDS)}")
         if not isinstance(self.two_qudit, bool):
             raise NoiseModelError(f"two_qudit must be true or false, got {self.two_qudit!r}")
-        _check_probability(self.p, f"channel {self.kind}")
+        if self.kind != "pauli":
+            if self.pauli_probs is not None:
+                raise NoiseModelError(f"channel {self.kind}: pauli_probs belongs to the channel 'pauli' only")
+            _check_probability(self.p, f"channel {self.kind}")
+            return
+        if self.p is not None:
+            raise NoiseModelError("channel pauli: give the table in pauli_probs and no p; p is the sum "
+                                  "of the table")
+        items = _pauli_items(self.pauli_probs, "channel pauli")
+        object.__setattr__(self, "pauli_probs", items)
+        object.__setattr__(self, "p", math.fsum(value for _, value in items))
 
     @classmethod
     def from_dict(cls, obj: Any, where: str, *, extra_keys: Iterable[str] = (),
                   two_qudit: bool = False) -> Channel:
+        kind = obj.get("channel") if isinstance(obj, Mapping) else None
+        if kind == "pauli":
+            _check_keys(obj, allowed={"channel", "pauli_probs", *extra_keys},
+                        required={"channel", "pauli_probs"}, where=where)
+            table = obj["pauli_probs"]
+            if not isinstance(table, Mapping):
+                raise NoiseModelError(f"{where}: 'pauli_probs' must be an object from Pauli keys to "
+                                      f"probabilities, got {type(table).__name__}")
+            for key in table:
+                if not isinstance(key, str):
+                    raise NoiseModelError(f"{where}: a key of 'pauli_probs' must be a string such as "
+                                          f"\"X2Z\" or \"Z*,Z*\", got {key!r}")
+            return cls("pauli", None, two_qudit, _pauli_items(table, where))
         _check_keys(obj, allowed={"channel", "p", *extra_keys},
                     required={"channel", "p"}, where=where)
-        kind = obj["channel"]
         if kind not in CHANNEL_KINDS:
             raise NoiseModelError(f"{where}: unknown channel {kind!r}; "
                                   f"known channels are {list(CHANNEL_KINDS)}")
         return cls(kind, _check_probability(obj["p"], where), two_qudit)
 
     def to_dict(self) -> dict:
+        if self.kind == "pauli":
+            return {"channel": self.kind, "pauli_probs": _pauli_json(self.pauli_probs)}
         return {"channel": self.kind, "p": self.p}
+
+
+def _pauli_items(table: Any, where: str) -> tuple:
+    """
+    A pauli_probs table as a tuple of (key, probability) pairs, in the order given.
+
+    A key is a string or a tuple of exponents, and a probability a finite real number that is not
+    negative. The keys themselves, the dimension and the sum are checked by the model
+    (`NoiseModel.validate`), which knows the dimension and the arity of the gate.
+    """
+    if isinstance(table, tuple):
+        try:
+            table = dict(table)
+        except (TypeError, ValueError):
+            raise NoiseModelError(f"{where}: pauli_probs must be a mapping or (key, probability) "
+                                  "pairs") from None
+    if not isinstance(table, Mapping):
+        raise NoiseModelError(f"{where}: pauli_probs must be a mapping from Pauli keys to "
+                              f"probabilities, got {type(table).__name__}")
+    items = []
+    for key, value in table.items():
+        if isinstance(key, list):
+            key = tuple(key)
+        if not isinstance(key, (str, tuple)):
+            raise NoiseModelError(f"{where}: Pauli key {key!r} must be a string such as \"X2Z\" or a "
+                                  "tuple of exponents")
+        if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+            raise NoiseModelError(f"{where}: pauli_probs[{key!r}] must be a number, got {value!r}")
+        if not math.isfinite(value) or value < 0:
+            raise NoiseModelError(f"{where}: pauli_probs[{key!r}] must be finite and not negative, "
+                                  f"got {value}")
+        items.append((key, float(value)))
+    return tuple(items)
+
+
+def _pauli_json(items: tuple) -> dict:
+    """The JSON object of a table: each key as a string, each probability as a float."""
+    return {key if isinstance(key, str) else format_pauli_key(key): value for key, value in items}
 
 
 @dataclass(frozen=True)
@@ -176,8 +250,8 @@ class GateNoise:
 
     @classmethod
     def from_dict(cls, obj: Any, gate_name: str, where: str) -> GateNoise:
-        _check_keys(obj, allowed={"channel", "p", "when", TWO_QUDIT_KEY, TARGET_KEY},
-                    required={"channel", "p"}, where=where)
+        _check_keys(obj, allowed={"channel", "p", "pauli_probs", "when", TWO_QUDIT_KEY, TARGET_KEY},
+                    required={"channel"}, where=where)
         gate_arity = KNOWN_GATE_ARITY.get(gate_name)
         has_flag = TWO_QUDIT_KEY in obj
         if gate_arity == 2 and not has_flag:
@@ -203,7 +277,10 @@ class GateNoise:
             out[TWO_QUDIT_KEY] = self.channel.two_qudit
         if self.target is not None:
             out[TARGET_KEY] = self.target
-        out["p"] = self.channel.p
+        if self.channel.kind == "pauli":
+            out["pauli_probs"] = _pauli_json(self.channel.pauli_probs)
+        else:
+            out["p"] = self.channel.p
         return out
 
     def validate(self, gate_name: str, where: str) -> None:
@@ -245,23 +322,32 @@ _N1_CODE = {"flip": "f", "phase": "p", "dep": "d"}
 _MEASUREMENTS = frozenset({"M", "M_X", "RESET"})
 
 
-def _emit(out: Circuit, gate_name: str, noise: GateNoise, qudits: list[int]) -> None:
-    """Appends the noise of one gate entry acting on `qudits` to `out`."""
+def _emit(out: Circuit, gate_name: str, noise: GateNoise, qudits: list[int], params_of) -> None:
+    """
+    Appends the noise of one gate entry acting on `qudits` to `out`.
+
+    params_of(channel, two_qudit) gives the parameters of the noise gate (`NoiseModel._noise_params`).
+    """
     ch = noise.channel
     if ch.p == 0:
         return
     if len(qudits) == 1:
-        out.add_gate("N1", qudits[0], noise_channel=_N1_CODE[ch.kind], prob=ch.p)
+        out.add_gate("N1", qudits[0], **params_of(ch, False))
         return
     if ch.two_qudit:
-        if ch.kind != "dep":
-            raise NoiseModelError(f"gates.{gate_name}: a two-qudit channel becomes sdim's N2, which is "
-                                  f"two-qudit depolarizing; {ch.kind!r} is not available")
-        out.add_gate("N2", qudits[0], qudits[1], prob=ch.p)
+        _check_two_qudit_kind(gate_name, ch)
+        out.add_gate("N2", qudits[0], qudits[1], **params_of(ch, True))
         return
     picked = {"control": qudits[:1], "target": qudits[1:], "both": qudits}[noise.target]
     for qd in picked:
-        out.add_gate("N1", qd, noise_channel=_N1_CODE[ch.kind], prob=ch.p)
+        out.add_gate("N1", qd, **params_of(ch, False))
+
+
+def _check_two_qudit_kind(gate_name: str, ch: Channel) -> None:
+    """Refuses a two-qudit channel that sdim's N2 cannot apply: N2 takes "dep" and "pauli"."""
+    if ch.kind not in ("dep", "pauli"):
+        raise NoiseModelError(f"gates.{gate_name}: a two-qudit channel becomes sdim's N2, which is "
+                              f"two-qudit depolarizing; {ch.kind!r} is not available")
 
 
 _NO_QUDITS = ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE")
@@ -285,7 +371,7 @@ def _gc_paused():
 
 
 def _noise_groups(gate_name: str, noise: GateNoise, controls: list[int],
-                  targets: list[int] | None) -> list[tuple]:
+                  targets: list[int] | None, params_of) -> list[tuple]:
     """
     The noise of one gate entry on a run of gates, as arguments for `Circuit.add_gates`.
 
@@ -294,27 +380,27 @@ def _noise_groups(gate_name: str, noise: GateNoise, controls: list[int],
         noise: The entry.
         controls: The first qudit of each gate of the run.
         targets: The second qudit of each gate, or None for one-qudit gates.
+        params_of: params_of(channel, two_qudit) gives the parameters of the noise gate
+            (`NoiseModel._noise_params`).
 
     Returns:
         A list of (name, controls, targets, params) groups, each with one noise instruction per
         gate. For one gate the groups come in the order the instructions are placed.
 
     Raises:
-        NoiseModelError: If the entry asks for a two-qudit channel that is not depolarizing.
+        NoiseModelError: If the entry asks for a two-qudit channel that is neither depolarizing
+            nor a pauli_probs table.
     """
     ch = noise.channel
     if ch.p == 0:
         return []
     if targets is None:
-        return [("N1", controls, None, {"noise_channel": _N1_CODE[ch.kind], "prob": ch.p})]
+        return [("N1", controls, None, params_of(ch, False))]
     if ch.two_qudit:
-        if ch.kind != "dep":
-            raise NoiseModelError(f"gates.{gate_name}: a two-qudit channel becomes sdim's N2, which is "
-                                  f"two-qudit depolarizing; {ch.kind!r} is not available")
-        return [("N2", controls, targets, {"prob": ch.p})]
+        _check_two_qudit_kind(gate_name, ch)
+        return [("N2", controls, targets, params_of(ch, True))]
     picked = {"control": [controls], "target": [targets], "both": [controls, targets]}[noise.target]
-    return [("N1", qudits, None, {"noise_channel": _N1_CODE[ch.kind], "prob": ch.p})
-            for qudits in picked]
+    return [("N1", qudits, None, params_of(ch, False)) for qudits in picked]
 
 
 _PLAIN_TYPES = (int, float, str, bool, type(None))
@@ -355,9 +441,13 @@ class NoiseModel:
     idle: IdleNoise = field(default_factory=IdleNoise)
     name: str = "unnamed"
     description: str = ""
+    # The stored pauli_probs dict of each distinct table, keyed by its content, so that equal
+    # tables reach Circuit.add_gate as one shared dict (see _stored_table).
+    _tables: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.validate()
+        self._canonicalize_pauli_channels()
 
     # -- queries ------------------------------------------------------------
 
@@ -375,9 +465,72 @@ class NoiseModel:
             raise NoiseModelError(f"dimension must be an integer >= 2, got {self.dimension!r}")
         for name, g in self.gates.items():
             g.validate(name, f"gates.{name}")
+            if g.channel.kind == "pauli":
+                self._stored_table(g.channel, g.channel.two_qudit, f"gates.{name}")
         for context, ch in self.idle.contexts.items():
             if ch.two_qudit:
                 raise NoiseModelError(f"idle.{context}: idle noise must be a single-qudit channel")
+            if ch.kind == "pauli":
+                self._stored_table(ch, False, f"idle.{context}")
+
+    # -- pauli_probs tables --------------------------------------------------------
+
+    def _stored_table(self, ch: Channel, two_qudit: bool, where: str = "pauli channel") -> dict:
+        """
+        The pauli_probs dict that `Circuit.add_gate` stores for a "pauli" channel.
+
+        Tables with the same content, whatever their key spelling or order, give the same dict
+        object, so the gates of every entry and every call share it, and sdim checks it in time
+        linear in its entries and compiles it once. The cost is linear in the entries of the
+        table and does not depend on the dimension.
+
+        Raises:
+            NoiseModelError: If sdim refuses the table at this dimension and arity (a key out of
+                range, the identity, a key given twice, class keys mixed with Pauli keys, or a sum
+                above 1).
+        """
+        num_qudits = 2 if two_qudit else 1
+        stored = self._tables.get((ch.pauli_probs, num_qudits))
+        if stored is not None:
+            return stored
+        try:
+            stored = canonical_pauli_probs(dict(ch.pauli_probs), self.dimension, num_qudits,
+                                           f"{where} pauli_probs")
+        except ValueError as e:
+            raise NoiseModelError(str(e)) from None
+        # Two kinds of key share the cache: (items of the channel, num_qudits) for the lookup
+        # above, and (num_qudits, items of the stored table) for content. One starts with a
+        # tuple and the other with an int, so they never collide.
+        stored = self._tables.setdefault((num_qudits, tuple(stored.items())), stored)
+        self._tables[(ch.pauli_probs, num_qudits)] = stored
+        return stored
+
+    def _noise_params(self, ch: Channel, two_qudit: bool) -> dict:
+        """The parameters of the N1 (two_qudit False) or N2 gate that applies `ch`."""
+        if ch.kind == "pauli":
+            return {"pauli_probs": self._stored_table(ch, two_qudit)}
+        if two_qudit:
+            return {"prob": ch.p}
+        return {"noise_channel": _N1_CODE[ch.kind], "prob": ch.p}
+
+    def _canonicalize_pauli_channels(self) -> None:
+        """
+        Rewrites each "pauli" channel with the keys and order of its stored table, the strings
+        sdim's circuit files write (`format_pauli_key`), so that equal tables give equal models,
+        equal JSON and equal fingerprints. Zero entries are dropped, as sdim drops them.
+        """
+        def canonical(ch: Channel, two_qudit: bool) -> Channel:
+            if ch.kind != "pauli":
+                return ch
+            stored = self._stored_table(ch, two_qudit)
+            return Channel("pauli", None, ch.two_qudit,
+                           tuple((format_pauli_key(key), value) for key, value in stored.items()))
+
+        if any(g.channel.kind == "pauli" for g in self.gates.values()):
+            self.gates = {n: replace(g, channel=canonical(g.channel, g.channel.two_qudit))
+                          for n, g in self.gates.items()}
+        if any(ch.kind == "pauli" for ch in self.idle.contexts.values()):
+            self.idle = IdleNoise({c: canonical(ch, False) for c, ch in self.idle.contexts.items()})
 
     # -- JSON ------------------------------------------------------------------
 
@@ -496,6 +649,7 @@ class NoiseModel:
         use_idle = bool(self.idle.contexts) and any(op.name == "TICK" for op in ops)
         touched: set[int] = set()
         measures = False
+        params_of = self._noise_params
 
         def end_layer() -> None:
             nonlocal measures
@@ -503,7 +657,7 @@ class NoiseModel:
                 ch = self.idle_channel("measurement" if measures else "default")
                 idle = [i for i in range(n) if i not in touched]
                 if ch is not None and ch.p > 0 and idle:
-                    out.add_gates("N1", idle, noise_channel=_N1_CODE[ch.kind], prob=ch.p)
+                    out.add_gates("N1", idle, **params_of(ch, False))
             touched.clear()
             measures = False
 
@@ -519,10 +673,10 @@ class NoiseModel:
             measures = measures or name in _MEASUREMENTS
             noise = self.gate(name)
             if noise is not None and noise.when == "before":
-                _emit(out, name, noise, qudits)
+                _emit(out, name, noise, qudits, params_of)
             out.add_gate(name, *qudits, **params)
             if noise is not None and noise.when == "after":
-                _emit(out, name, noise, qudits)
+                _emit(out, name, noise, qudits, params_of)
 
         def flush(segment: list) -> None:
             """Copies a stretch of gate instructions, with their noise."""
@@ -577,7 +731,7 @@ class NoiseModel:
                     measures = measures or name in _MEASUREMENTS
                     noise = self.gate(name)
                     if noise is not None:
-                        extra = _noise_groups(name, noise, controls, targets)
+                        extra = _noise_groups(name, noise, controls, targets, params_of)
                         parts = extra + parts if noise.when == "before" else parts + extra
                 count = len(parts)
                 for s in where:
