@@ -7,6 +7,7 @@ from typing import ClassVar
 import numpy as np
 from sdim import Circuit
 
+from shepherd.noise_model import NoiseModel
 from shepherd.qecc import QECC
 
 
@@ -67,6 +68,14 @@ class Experiment(ABC):
         `NoiseModel.apply`, so an experiment marks where qudits wait with I gates (and layers with
         TICK) and leaves the rest to the model.
         """
+
+    def noise_model(self, model: NoiseModel) -> NoiseModel:
+        """
+        The model to apply to this experiment's circuits. The default is `model` itself. An
+        experiment that emits gates the model may not list overrides it. Callers take the
+        noise fingerprint of the returned model.
+        """
+        return model
 
     def metadata(self, code: QECC) -> dict:
         """What this experiment contributes to a task's json_metadata. Extend in subclasses."""
