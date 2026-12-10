@@ -38,8 +38,8 @@ Run it from the repository root, with sdim and shepherd installed:
     python benchmarks/bench_sampling.py --sweeps distance --distances 5 7 11 --rows dem_sampler frame
     python benchmarks/bench_sampling.py --sweeps distance --above-threshold --rows union_find_above
 
-On a 4-core machine with 15 GB of memory the default run takes about 6 minutes and `--quick` about
-45 s. `--above-threshold` adds about 2 minutes. The first run after an install also compiles sdim's and shepherd's numba kernels into
+On a 4-core machine with 15 GB of memory the default run takes about 7 minutes and `--quick` about
+a minute. `--above-threshold` adds about 2 minutes. The first run after an install also compiles sdim's and shepherd's numba kernels into
 numba's cache, and a stage that compiles can run past the 5 s stage limit of `--quick`. Run once
 without `--quick` first, or give `--time-limit 300`. Progress lines go to stderr and the tables to stdout, so
 `python benchmarks/bench_sampling.py > tables.txt` keeps only the tables. `--json PATH` also writes
@@ -156,58 +156,62 @@ and the DEM sampler spreads large jobs over them.
 
 ## Measured scaling
 
-The default run below ran at commit 9a9cba1 on a 4-core Linux container with 15 GB of memory and
-Python 3.13. It took 349 s. These are its value tables. The run also prints the peak RSS and the
+The default run below ran at commit ef47bf8 on a 4-core Linux container with 15 GB of memory and
+Python 3.13. It took 440 s. These are its value tables. The run also prints the peak RSS and the
 shots of each cell.
 
 Distance sweep, q = 3:
 
 ```
-row                                          unit         L=5     L=7    L=11    L=15     L=21     L=31  exponent in L
--------------------------------------------  -------  -------  ------  ------  ------  -------  -------  -------------
-circuit construction (shepherd)              s         0.0104  0.0134  0.0313  0.0651    0.265    0.742           2.43
-circuit operations                           count      1,748   5,078  20,738  53,838  150,468  491,198           3.09
-DEM build, first call in the process         s          0.130   0.145   0.206   0.417    0.751     2.17           1.54
-detectors                                    count        120     336   1,320   3,360    9,240   29,760           3.02
-DEM mechanisms                               count        706   2,066   8,482  22,066   61,762  201,842           3.10
-DEM build, warm                              s        0.00676  0.0217  0.0801   0.205    0.528     2.00           3.06
-DEM sampler, compile_sampler (int64)         us/shot    0.221   0.407    1.69    5.25     17.2      105           3.39
-DEM sampler, compile_sampler (dtype="auto")  us/shot   0.0665   0.222   0.684    1.48     7.45     34.7           3.34
-tableau shot, simulate(shots=1)              s        0.00334  0.0128   0.125   0.953     8.72  timeout     5.50 (5/6)
-frame simulator, simulate(shots), marginal   us/shot     60.2     169     641    1383      n/a  blocked     2.87 (4/6)
-dem.to_lines()                               s         0.0102  0.0163  0.0507   0.112    0.417     1.36           2.74
-dem.to_generator_lines()                     s        0.00787  0.0152  0.0688   0.159    0.536     1.68           3.01
-union-find compile, compile_decoder_for_dem  s        0.00547  0.0164  0.0783   0.248    0.747     3.01           3.47
-union-find decoder                           us/shot     6.85    21.6    93.8     281      942     4078           3.48
-union-find decoder, edges="lines"            us/shot     6.85    21.6    93.8     281      942     4078           3.48
-pymatching compile, compile_decoder_for_dem  s        0.00829  0.0238   0.118   0.340     1.07     4.12           3.42
-pymatching decoder                           us/shot     9.09    31.5     213     980     4414    31228           4.48
-pymatching_keppens decoder                   us/shot     5.18    22.6     177     776     3336    22042           4.58
+row                                                            unit         L=5     L=7    L=11    L=15     L=21     L=31  exponent in L
+-------------------------------------------------------------  -------  -------  ------  ------  ------  -------  -------  -------------
+circuit construction (shepherd)                                s        0.00918  0.0153  0.0352  0.0718    0.203    0.711           2.37
+circuit operations                                             count      1,748   5,078  20,738  53,838  150,468  491,198           3.09
+DEM build, first call in the process                           s          0.154   0.149   0.218   0.382    0.717     2.16           1.44
+detectors                                                      count        120     336   1,320   3,360    9,240   29,760           3.02
+DEM mechanisms                                                 count        706   2,066   8,482  22,066   61,762  201,842           3.10
+DEM build, warm                                                s        0.00708  0.0228  0.0730   0.180    0.528     1.91           3.01
+DEM sampler, compile_sampler (int64)                           us/shot    0.216   0.466    1.88    5.84     20.9      103           3.40
+DEM sampler, compile_sampler (dtype="auto")                    us/shot   0.0690   0.260   0.621    1.66     7.54     33.2           3.28
+tableau shot, simulate(shots=1)                                s        0.00415  0.0129   0.151   0.843     9.13  timeout     5.38 (5/6)
+frame simulator, simulate(shots), marginal                     us/shot     60.2     157     909    2967      n/a  blocked     3.59 (4/6)
+frame simulator, sample_detectors (dtype="auto"), marginal     us/shot    0.806    2.61    13.0    35.4      n/a  blocked     3.46 (4/6)
+frame simulator, sample_measurements (dtype="auto"), marginal  us/shot    0.986    3.26    14.3    50.1      n/a  blocked     3.53 (4/6)
+dem.to_lines()                                                 s         0.0113  0.0234  0.0501   0.142    0.365     1.29           2.58
+dem.to_generator_lines()                                       s        0.00765  0.0157  0.0652   0.176    0.501     1.61           3.00
+union-find compile, compile_decoder_for_dem                    s        0.00577  0.0170  0.0811   0.237    0.732     2.40           3.34
+union-find decoder                                             us/shot     6.78    20.4    90.3     291      946     3610           3.46
+union-find decoder, edges="lines"                              us/shot     6.78    20.4    90.3     291      946     3610           3.46
+pymatching compile, compile_decoder_for_dem                    s         0.0123  0.0210   0.119   0.364     1.04     4.09           3.29
+pymatching decoder                                             us/shot     9.75    30.7     236    1020     4223    25451           4.37
+pymatching_keppens decoder                                     us/shot     5.43    22.5     192     839     3512    19439           4.52
 ```
 
 Dimension sweep, L = 5:
 
 ```
-row                                          unit         q=3      q=5     q=17    q=257      q=65537  q=1000003  q=2147483629  exponent in q
--------------------------------------------  -------  -------  -------  -------  -------  -----------  ---------  ------------  -------------
-circuit construction (shepherd)              s        0.00878  0.00929  0.00878  0.00918      0.00915     0.0109       0.00885           0.00
-circuit operations                           count      1,748    1,748    1,748    1,748        1,748      1,748         1,748           0.00
-DEM build, first call in the process         s          0.126    0.144    0.129    0.132        0.138      0.239         0.121           0.01
-detectors                                    count        120      120      120      120          120        120           120           0.00
-DEM mechanisms                               count        706      706      706      706          706        706           706           0.00
-DEM build, warm                              s        0.00652  0.00736  0.00683  0.00710      0.00778    0.00742       0.00661           0.00
-DEM sampler, compile_sampler (int64)         us/shot    0.212    0.219    0.210    0.272        0.203      0.223         0.209          -0.00
-DEM sampler, compile_sampler (dtype="auto")  us/shot   0.0751   0.0563   0.0853   0.0888        0.156      0.163         0.182           0.05
-tableau shot, simulate(shots=1)              s        0.00448  0.00330  0.00388  0.00358      0.00362    0.00418       0.00409           0.00
-frame simulator, simulate(shots), marginal   us/shot     56.7     56.5     60.1     52.3         58.9       63.2          58.7           0.00
-dem.to_lines()                               s        0.00955   0.0116   0.0176    0.175  MemoryError    refused       refused     0.66 (4/7)
-dem.to_generator_lines()                     s        0.00513  0.00553  0.00526  0.00556      0.00589    0.00644       0.00567           0.01
-union-find compile, compile_decoder_for_dem  s        0.00540  0.00883  0.00823  0.00871      0.00839    0.00895       0.00864           0.01
-union-find decoder                           us/shot     6.14     16.8     3.96     5.62         4.38       4.42          3.76          -0.04
-union-find decoder, edges="lines"            us/shot     6.14     16.8     64.8     1129      blocked    blocked       blocked     1.13 (4/7)
-pymatching compile, compile_decoder_for_dem  s        0.00813   0.0133  0.00775  0.00903      0.00918     0.0107       0.00811          -0.00
-pymatching decoder                           us/shot     9.37     12.6     17.9     19.0         19.9       18.9          19.1           0.02
-pymatching_keppens decoder                   us/shot     5.24     7.70     26.0  refused      refused    refused       refused     0.94 (3/7)
+row                                                            unit         q=3      q=5     q=17    q=257      q=65537  q=1000003  q=2147483629  exponent in q
+-------------------------------------------------------------  -------  -------  -------  -------  -------  -----------  ---------  ------------  -------------
+circuit construction (shepherd)                                s        0.00862  0.00818  0.00939  0.00956      0.00915    0.00819       0.00869          -0.00
+circuit operations                                             count      1,748    1,748    1,748    1,748        1,748      1,748         1,748           0.00
+DEM build, first call in the process                           s          0.122    0.120    0.136    0.148        0.131      0.122         0.114          -0.00
+detectors                                                      count        120      120      120      120          120        120           120           0.00
+DEM mechanisms                                                 count        706      706      706      706          706        706           706           0.00
+DEM build, warm                                                s        0.00666  0.00639  0.00702  0.00711      0.00746    0.00713       0.00606          -0.00
+DEM sampler, compile_sampler (int64)                           us/shot    0.178    0.209    0.266    0.166        0.197      0.205         0.187          -0.00
+DEM sampler, compile_sampler (dtype="auto")                    us/shot   0.0555   0.0597   0.0576   0.0625        0.135      0.155         0.191           0.07
+tableau shot, simulate(shots=1)                                s        0.00307  0.00367  0.00362  0.00406      0.00315    0.00354       0.00390           0.00
+frame simulator, simulate(shots), marginal                     us/shot     50.8     57.5     48.2     60.0         71.5       58.5          67.1           0.01
+frame simulator, sample_detectors (dtype="auto"), marginal     us/shot    0.874    0.829    0.824    0.793        0.816      0.981         0.840           0.00
+frame simulator, sample_measurements (dtype="auto"), marginal  us/shot    0.976    0.971    0.979    0.970         1.08       1.08          1.21           0.01
+dem.to_lines()                                                 s        0.00924   0.0103   0.0171    0.149  MemoryError    refused       refused     0.64 (4/7)
+dem.to_generator_lines()                                       s        0.00483  0.00506  0.00494  0.00434      0.00571    0.00805       0.00605           0.02
+union-find compile, compile_decoder_for_dem                    s        0.00524  0.00879  0.00805  0.00676      0.00809    0.00935       0.00932           0.02
+union-find decoder                                             us/shot     6.24     15.0     3.96     5.26         4.52       4.42          4.29          -0.03
+union-find decoder, edges="lines"                              us/shot     6.24     15.0     49.9     1118      blocked    blocked       blocked     1.14 (4/7)
+pymatching compile, compile_decoder_for_dem                    s        0.00825   0.0125  0.00695  0.00920      0.00867    0.00926       0.00897          -0.00
+pymatching decoder                                             us/shot     8.50     11.1     15.5     18.6         16.1       17.3          15.9           0.02
+pymatching_keppens decoder                                     us/shot     5.06     7.71     22.8  refused      refused    refused       refused     0.87 (3/7)
 ```
 
 The peak RSS of every stage stayed at or below 1.4 GB, except `dem.to_lines()` at q = 65537. That
@@ -216,18 +220,18 @@ later stages of that point start from the 1 GB it left behind.
 
 The decoder rows show the following:
 
-1. Union-find compiles and decodes in time that grows as L^3.5 at q = 3, where the detector count
-   grows as L^3.0, and neither grows with q (exponents 0.01 and -0.04). On lines its time per shot
-   grows as q^1.1 from q = 3 to 257, 1.1 ms at q = 257 against 5.6 us on generators, and from
+1. Union-find compiles as L^3.3 and decodes as L^3.5 at q = 3, where the detector count grows as
+   L^3.0, and neither grows with q (exponents 0.02 and -0.03). On lines its time per shot grows
+   as q^1.1 from q = 3 to 257, 1.1 ms at q = 257 against 5.3 us on generators, and from
    q = 65537 it is `blocked` because `dem.to_lines()` fails. Where the default `edges` resolves to
    lines, at q = 3 and 5, the two union-find rows are the same measurement.
-2. pymatching compiles as L^3.4 and decodes as L^4.5, and is flat in q. Its speed says nothing of
+2. pymatching compiles as L^3.3 and decodes as L^4.4, and is flat in q. Its speed says nothing of
    its corrections: at large q it is worse than not decoding from distance 7 on (see "Which
    decoder at large q").
-3. pymatching_keppens decodes as L^4.6 at q = 3, and its caps refuse it from q = 257 at L = 5.
+3. pymatching_keppens decodes as L^4.5 at q = 3, and its caps refuse it from q = 257 at L = 5.
 
-With `--above-threshold`, at p = 0.05 and the same commit, the two above-threshold rows gave the
-following. The run took 117 s.
+With `--above-threshold`, at p = 0.05 and commit 9a9cba1, which has the same rows, the two
+above-threshold rows gave the following. The run took 117 s.
 
 ```
 row                                      unit         L=5     L=7    L=11   L=15    L=21     L=31  exponent in L
@@ -254,13 +258,13 @@ generator edges and the faster circuit construction:
 
 | Step | Earlier | This run |
 |---|---|---|
-| DEM sampler, int64 | 0.67 us/shot at L = 7, 17 at L = 21 | 0.407 at L = 7, 17.2 at L = 21 |
-| DEM sampler, narrow dtype | 2.2x to 3.9x faster than int64 | 1.8x to 3.5x over the distance sweep. 2.5x to 3.9x at q up to 257 (uint8), 1.1x to 1.4x from q = 65537 (uint32) |
-| frame simulator | 165 us/shot at L = 7 | 169 at L = 7 |
-| tableau shot | 0.6 s at L = 15, 5.2 s at L = 21, about L^6.5 | 0.95 s at L = 15, 8.7 s at L = 21, exponent 5.5 over L = 5 to 21, over 60 s at L = 31 |
-| circuit construction | 1.3 s at L = 21 | 0.27 s at L = 21, 0.74 s at L = 31 |
-| union-find decoder | 1.0 ms/shot at L = 7, 35 ms at L = 21, over 60 s per batch at q = 257 | 22 us at L = 7, 0.94 ms at L = 21, 5.6 us at q = 257 |
-| pymatching decoder | 5.7 ms/shot at L = 21 | 4.4 ms at L = 21, flat in q with generator edges |
+| DEM sampler, int64 | 0.67 us/shot at L = 7, 17 at L = 21 | 0.466 at L = 7, 20.9 at L = 21 |
+| DEM sampler, narrow dtype | 2.2x to 3.9x faster than int64 | 1.8x to 3.5x over the distance sweep. 2.7x to 4.6x at q up to 257 (uint8), 1.0x to 1.5x from q = 65537 (uint32) |
+| frame simulator | 165 us/shot at L = 7 | 157 at L = 7 |
+| tableau shot | 0.6 s at L = 15, 5.2 s at L = 21, about L^6.5 | 0.84 s at L = 15, 9.1 s at L = 21, exponent 5.4 over L = 5 to 21, over 60 s at L = 31 |
+| circuit construction | 1.3 s at L = 21 | 0.20 s at L = 21, 0.71 s at L = 31 |
+| union-find decoder | 1.0 ms/shot at L = 7, 35 ms at L = 21, over 60 s per batch at q = 257 | 20 us at L = 7, 0.95 ms at L = 21, 5.3 us at q = 257 |
+| pymatching decoder | 5.7 ms/shot at L = 21 | 4.2 ms at L = 21, flat in q with generator edges |
 
 The frame simulator row is noisy from L = 15 up. There the frame shots that fit the 256 MB budget
 add little time to a call next to its fixed cost, the reference tableau shot. In this run L = 21
