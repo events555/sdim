@@ -69,6 +69,20 @@ SURFACE_BIASED_BIAS = 100
 
 
 def _biased(bias: float, axis: str, two_qudit: str = "independent"):
+    """
+    The noise of a biased study, as a function of (q, p).
+
+    Args:
+        bias: The bias of NoiseModel.biased_circuit_level.
+        axis: "Z" or "X", the letter whose classes get the biased part.
+        two_qudit: "independent" or "N2".
+
+    Returns:
+        A function (q, p) -> NoiseModel.biased_circuit_level(q, p, bias, two_qudit=..., axis=...).
+
+    Raises:
+        Nothing itself. The returned function raises NoiseModelError where biased_circuit_level does.
+    """
     return lambda q, p: NoiseModel.biased_circuit_level(q, p, bias, two_qudit=two_qudit, axis=axis)
 
 
