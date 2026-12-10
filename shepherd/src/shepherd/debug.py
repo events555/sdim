@@ -27,7 +27,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from shepherd.task import Task
+from shepherd.task import Task, is_magic_model
 from shepherd.worker import _decode_batch_counted, decode_fired, needs_fired, sampler_dtype
 
 
@@ -107,7 +107,8 @@ def failed_shots(task: Task, shots: int, seed: int | Sequence[int], limit: int |
         The failed shots, in batch order.
 
     Raises:
-        ValueError: If shots or limit is negative, or as the sampler raises.
+        ValueError: If shots or limit is negative, if the task's circuit has T gates (its exact
+            sampler, `sdim.magic`, gives no fired lists), or as the sampler raises.
         KeyError: If the decoder name is neither given nor registered.
     """
     if shots < 0:
@@ -121,6 +122,9 @@ def failed_shots(task: Task, shots: int, seed: int | Sequence[int], limit: int |
         from shepherd.decoder import Decoder
         decoder = Decoder.lookup(task.decoder)()
     dem = task.dem()
+    if is_magic_model(dem):
+        raise ValueError("failed_shots lists the fired mechanisms of each shot, which a circuit with "
+                         "T gates does not give: its task is sampled by sdim.magic, which reports none")
     compiled = decoder.compile_decoder_for_dem(dem)
     sampler = dem.compile_sampler(seed, dtype=sampler_dtype(compiled))
     mask = np.asarray(task.postselection, dtype=np.int64)
