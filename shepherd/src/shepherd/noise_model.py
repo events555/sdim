@@ -95,6 +95,7 @@ from typing import Any, Iterable, Mapping
 import numpy as np
 from sdim import Circuit
 from sdim.gatedata import GateData
+from sdim.dem import _class_split
 from sdim.pauli_channel import STAR, canonical_pauli_probs, format_pauli_key
 
 SCHEMA_VERSION = 1
@@ -218,6 +219,18 @@ def _pauli_items(table: Any, where: str) -> tuple:
     A key is a string or a tuple of exponents, and a probability a finite real number that is not
     negative. The keys themselves, the dimension and the sum are checked by the model
     (`NoiseModel.validate`), which knows the dimension and the arity of the gate.
+
+    Args:
+        table: A mapping from Pauli keys to probabilities, or a tuple of (key, probability)
+            pairs. A key given as a list is read as a tuple.
+        where: What the error messages call the table, such as "gates.H".
+
+    Returns:
+        A tuple of (key, probability) pairs, each probability a Python float.
+
+    Raises:
+        NoiseModelError: If the table is not a mapping or pairs, a key is neither a string nor a
+            tuple, or a probability is not a number, is negative, or is not finite as a float.
     """
     if isinstance(table, tuple):
         try:
@@ -249,7 +262,19 @@ def _pauli_items(table: Any, where: str) -> tuple:
 
 
 def _pauli_json(items: tuple) -> dict:
-    """The JSON object of a table: each key as a string, each probability as a float."""
+    """
+    The JSON object of a table: each key as a string, each probability as a float.
+
+    Args:
+        items: The (key, probability) pairs of a channel. A tuple key is written with
+            `format_pauli_key`.
+
+    Returns:
+        A dict from key strings to floats, in the order of the pairs.
+
+    Raises:
+        ValueError: From `format_pauli_key`, for a tuple key that is not 2 or 4 exponents or '*'.
+    """
     return {key if isinstance(key, str) else format_pauli_key(key): value for key, value in items}
 
 
@@ -347,9 +372,23 @@ _MEASUREMENTS = frozenset({"M", "M_X", "RESET"})
 
 def _emit(out: Circuit, gate_name: str, noise: GateNoise, qudits: list[int], params_of) -> None:
     """
-    Appends the noise of one gate entry acting on `qudits` to `out`.
+    Appends the noise of one gate entry acting on `qudits` to `out`, through `Circuit.add_gate`.
 
-    params_of(channel, two_qudit) gives the parameters of the noise gate (`NoiseModel._noise_params`).
+    Args:
+        out: The circuit being built.
+        gate_name: The gate the entry belongs to (for the error message).
+        noise: The entry.
+        qudits: The qudits of the gate, one or two.
+        params_of: params_of(channel, two_qudit) gives the parameters of the noise gate
+            (`NoiseModel._noise_params`).
+
+    Returns:
+        None. Nothing is added for a channel of probability 0.
+
+    Raises:
+        NoiseModelError: If the entry asks for a two-qudit channel that is neither depolarizing
+            nor a pauli_probs table (`_check_two_qudit_kind`).
+        ValueError: From `Circuit.add_gate`, for qudits it refuses.
     """
     ch = noise.channel
     if ch.p == 0:
@@ -367,7 +406,19 @@ def _emit(out: Circuit, gate_name: str, noise: GateNoise, qudits: list[int], par
 
 
 def _check_two_qudit_kind(gate_name: str, ch: Channel) -> None:
-    """Refuses a two-qudit channel that sdim's N2 cannot apply: N2 takes "dep" and "pauli"."""
+    """
+    Refuses a two-qudit channel that sdim's N2 cannot apply. N2 takes "dep" and "pauli".
+
+    Args:
+        gate_name: The gate the channel belongs to (for the error message).
+        ch: The two-qudit channel.
+
+    Returns:
+        None.
+
+    Raises:
+        NoiseModelError: If the channel is "flip" or "phase".
+    """
     if ch.kind not in ("dep", "pauli"):
         raise NoiseModelError(f"gates.{gate_name}: a two-qudit channel becomes sdim's N2, which is "
                               f"two-qudit depolarizing; {ch.kind!r} is not available")
@@ -459,10 +510,28 @@ def _biased_class_weights(d: int, p: float, bias: float, num_qudits: int, axis: 
     weights: p / bias spread over all classes by their share of the Paulis, plus p (1 - 1/bias)
     over the classes of the axis (the Z classes for "Z", the X classes for "X") by their share of
     the Paulis that are powers of that letter only. Each weight is its exact value, computed in
-    fractions, rounded once. The cost does not depend on d.
+    fractions, rounded once.
+
+    The exact weights always have a split into independent subgroup mechanisms below full mixing,
+    but sdim splits the rounded floats, and within a few units in the last place of a fully mixing
+    limit the floats can cross it. So the weights also go through sdim.dem's split of class
+    tables, the step that DetectorErrorModel.from_circuit runs, and a refusal there is refused
+    here. The cost is at most 256 terms for N2, whatever d is.
+
+    Args:
+        d: The qudit dimension.
+        p: The total probability of the channel.
+        bias: At least 1, or math.inf (checked by the caller).
+        num_qudits: 1 for N1, 2 for N2.
+        axis: "Z" or "X", the letter whose classes get the biased part.
+
+    Returns:
+        A dict from class keys ("Z*", "X*,Z*", ...) to float weights, with zero weights left out.
 
     Raises:
-        NoiseModelError: If the depolarizing part or the biased part is fully mixing or beyond.
+        NoiseModelError: If d is not an integer of at least 2, if the depolarizing part or the
+            biased part is fully mixing or beyond, or if sdim refuses to split the rounded
+            weights (then the message is sdim's).
     """
     if not _is_int(d) or d < 2:
         raise NoiseModelError(f"dimension must be an integer >= 2, got {d!r}")
@@ -495,6 +564,14 @@ def _biased_class_weights(d: int, p: float, bias: float, num_qudits: int, axis: 
         if weight:
             key = tuple(STAR if mask >> j & 1 else 0 for j in range(width))
             weights[format_pauli_key(key)] = float(weight)
+    # The split that from_circuit runs, on the float weights it will see. sdim.dem has no public
+    # name for it; its refusal names the class and the missing weight.
+    name = f"biased_circuit_level {'N2' if num_qudits == 2 else 'N1'}"
+    try:
+        _class_split(canonical_pauli_probs(weights, d, num_qudits, name), d, num_qudits, name)
+    except ValueError as e:
+        raise NoiseModelError(f"{e} The exact weights are within rounding of a limit here; use a "
+                              "smaller p.") from None
     return weights
 
 
@@ -549,8 +626,18 @@ class NoiseModel:
 
         Tables with the same content, whatever their key spelling or order, give the same dict
         object, so the gates of every entry and every call share it, and sdim checks it in time
-        linear in its entries and compiles it once. The cost is linear in the entries of the
-        table and does not depend on the dimension.
+        linear in its entries and compiles it once. The cache is keyed by the dimension too, so a
+        model whose dimension changed after construction checks its tables again. The cost is
+        linear in the entries of the table and does not depend on the dimension.
+
+        Args:
+            ch: A "pauli" channel.
+            two_qudit: True for an N2 table, False for an N1 table.
+            where: What the error messages call the channel, such as "gates.CNOT".
+
+        Returns:
+            The stored dict (see `sdim.pauli_channel.canonical_pauli_probs`), shared by all equal
+            tables of this model at this dimension.
 
         Raises:
             NoiseModelError: If sdim refuses the table at this dimension and arity (a key out of
@@ -558,7 +645,8 @@ class NoiseModel:
                 above 1).
         """
         num_qudits = 2 if two_qudit else 1
-        stored = self._tables.get((ch.pauli_probs, num_qudits))
+        d = self.dimension
+        stored = self._tables.get((ch.pauli_probs, num_qudits, d))
         if stored is not None:
             return stored
         try:
@@ -566,15 +654,28 @@ class NoiseModel:
                                            f"{where} pauli_probs")
         except ValueError as e:
             raise NoiseModelError(str(e)) from None
-        # Two kinds of key share the cache: (items of the channel, num_qudits) for the lookup
-        # above, and (num_qudits, items of the stored table) for content. One starts with a
+        # Two kinds of key share the cache: (items of the channel, num_qudits, d) for the lookup
+        # above, and (num_qudits, d, items of the stored table) for content. One starts with a
         # tuple and the other with an int, so they never collide.
-        stored = self._tables.setdefault((num_qudits, tuple(stored.items())), stored)
-        self._tables[(ch.pauli_probs, num_qudits)] = stored
+        stored = self._tables.setdefault((num_qudits, d, tuple(stored.items())), stored)
+        self._tables[(ch.pauli_probs, num_qudits, d)] = stored
         return stored
 
     def _noise_params(self, ch: Channel, two_qudit: bool) -> dict:
-        """The parameters of the N1 (two_qudit False) or N2 gate that applies `ch`."""
+        """
+        The parameters of the N1 or N2 gate that applies `ch`.
+
+        Args:
+            ch: The channel.
+            two_qudit: True for N2, False for N1.
+
+        Returns:
+            {"pauli_probs": stored dict} for a "pauli" channel (`_stored_table`), {"prob": p} for
+            N2, and {"noise_channel": code, "prob": p} for N1, in that key order.
+
+        Raises:
+            NoiseModelError: From `_stored_table`, for a table sdim refuses at this dimension.
+        """
         if ch.kind == "pauli":
             return {"pauli_probs": self._stored_table(ch, two_qudit)}
         if two_qudit:
@@ -585,7 +686,15 @@ class NoiseModel:
         """
         Rewrites each "pauli" channel with the keys and order of its stored table, the strings
         sdim's circuit files write (`format_pauli_key`), so that equal tables give equal models,
-        equal JSON and equal fingerprints. Zero entries are dropped, as sdim drops them.
+        equal JSON and equal fingerprints. Zero entries are dropped, as sdim drops them. New
+        dicts replace `gates` and `idle` only when they hold a "pauli" channel, so the dicts the
+        caller passed are not changed.
+
+        Returns:
+            None.
+
+        Raises:
+            NoiseModelError: From `_stored_table`, for a table sdim refuses at this dimension.
         """
         def canonical(ch: Channel, two_qudit: bool) -> Channel:
             if ch.kind != "pauli":
@@ -931,10 +1040,15 @@ class NoiseModel:
 
         Each channel is depolarizing (one subgroup mechanism on every coordinate) composed with
         an independent Z-only depolarizing channel (one subgroup mechanism on the Z coordinates),
-        so its class weights have an exact split into independent subgroup mechanisms with no
-        negative rate (see sdim.dem), and DetectorErrorModel.from_circuit compiles it exactly at
-        every d. The weights are the exact values rounded once to floats. The cost is a few
-        fractions per call, whatever d is.
+        so its exact class weights have a split into independent subgroup mechanisms with no
+        negative rate (see sdim.dem). The weights are the exact values rounded once to floats,
+        and within a few units in the last place of a fully mixing limit the rounded weights can
+        lose that split. So each table also goes through sdim.dem's split, the step that
+        DetectorErrorModel.from_circuit runs on it, and the call refuses a table that fails
+        there. The I and SUM channels of a model this returns therefore compile exactly at every
+        d. The shift before M and after RESET is the "flip" channel of circuit_level, which
+        from_circuit refuses above its fully mixing value 1 - 1/d, as it does for circuit_level.
+        The cost is a few fractions and at most 256 terms of the split per call, whatever d is.
 
         Args:
             dimension: The prime qudit dimension q.
@@ -956,7 +1070,9 @@ class NoiseModel:
                 their depolarizing share, which needs a negative Z rate and has no exact split).
                 Also when a channel would be fully mixing: when the depolarizing part reaches
                 1 - 1/d**2 (one qudit) or 1 - 1/d**4 (two), or the biased part reaches the fully
-                mixing value of the Paulis of its axis, which has no split either.
+                mixing value of the Paulis of its axis, which has no split either, or when sdim's
+                split refuses the rounded weights, which happens only within rounding of those
+                limits.
         """
         if two_qudit not in ("independent", "N2"):
             raise NoiseModelError(f"two_qudit must be 'independent' or 'N2', got {two_qudit!r}")

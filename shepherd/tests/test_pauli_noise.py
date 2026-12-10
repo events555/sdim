@@ -291,6 +291,69 @@ def test_biased_circuit_level_refusals():
     DetectorErrorModel.from_circuit(NoiseModel.biased_circuit_level(2, 0.49, 1000).apply(c))
 
 
+def _gate_noise_only(model):
+    """The model's I and SUM channels, without the shift before M and after RESET."""
+    return NoiseModel(model.dimension, gates={g: model.gates[g] for g in ("I", "CNOT", "CNOT_INV")})
+
+
+def _compiles(model) -> bool:
+    c = Circuit(2, model.dimension)
+    c.add_gate("I", 0)
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gate("DETECTOR", expr="rec[-2]")
+    try:
+        DetectorErrorModel.from_circuit(_gate_noise_only(model).apply(c))
+    except ValueError:
+        return False
+    return True
+
+
+def test_a_model_within_rounding_of_a_limit_is_refused_as_from_circuit_refuses_it():
+    # The exact weights are below full mixing, and the rounded ones are not.
+    with pytest.raises(NoiseModelError, match="within rounding of a limit"):
+        NoiseModel.biased_circuit_level(2, 0.5254006293053956, 6.894850556501645)
+
+
+@pytest.mark.parametrize("axis", ["Z", "X"])
+def test_the_constructor_accepts_what_from_circuit_compiles_at_the_limit(axis):
+    # Bisect p to the last value the constructor accepts, where rounding decides, and compile it.
+    rng = np.random.default_rng(3)
+    for _ in range(12):
+        d = int(rng.choice([2, 3, 5]))
+        bias = float(np.exp(rng.uniform(0, math.log(1000))))
+        two_qudit = str(rng.choice(["independent", "N2"]))
+        lo, hi = 0.0, 1.0
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            try:
+                NoiseModel.biased_circuit_level(d, mid, bias, two_qudit=two_qudit, axis=axis)
+                lo = mid
+            except NoiseModelError:
+                hi = mid
+        for p in (lo, math.nextafter(lo, 0), math.nextafter(math.nextafter(lo, 0), 0)):
+            assert _compiles(NoiseModel.biased_circuit_level(d, p, bias, two_qudit=two_qudit, axis=axis)), \
+                (d, p, bias, two_qudit)
+
+
+def test_tables_are_checked_again_after_the_dimension_changes():
+    model = NoiseModel(3, gates={"H": GateNoise(Channel("pauli", pauli_probs={"X2": 0.1}), "after")})
+    c = Circuit(1, 3)
+    c.add_gate("H", 0)
+    model.apply(c)
+    model.dimension = 2
+    with pytest.raises(NoiseModelError, match="X2"):
+        model.validate()
+    c2 = Circuit(1, 2)
+    c2.add_gate("H", 0)
+    with pytest.raises(NoiseModelError, match="X2"):
+        model.apply(c2)
+    model.dimension = 3
+    model.validate()
+    assert [op.params for op in model.apply(c).operations][1] == {"pauli_probs": {(2, 0): 0.1}}
+
+
 def _z_sensitive_circuit(q):
     """A small circuit whose detectors see Z errors (X-basis readout) and X errors (Z-basis readout)."""
     c = Circuit(4, q)
