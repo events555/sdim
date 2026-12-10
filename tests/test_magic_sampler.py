@@ -312,6 +312,9 @@ def test_merged_memory_faults_have_the_statevector_law(d):
     model = magic.model(circuit)
     sampler = magic.compile_sampler(circuit)
     assert sampler._arrays.row_ptr.shape == magic.compile_sampler(model)._arrays.row_ptr.shape
+    unit = magic.model(circuit, merge=False)
+    unit_row = {(int(g), int(q), int(k)): r
+                for r, (g, q, k) in enumerate(zip(unit.fault_gate, unit.fault_qudit, unit.fault_kind))}
     rng = np.random.default_rng(d)
     rotating = 0
     picks = rng.choice(model.num_mechanisms, size=min(model.num_mechanisms, {3: 30, 5: 12, 7: 5}[d]), replace=False)
@@ -324,9 +327,7 @@ def test_merged_memory_faults_have_the_statevector_law(d):
         for r, c in zip(rows, coefficients):
             # The row of a merged line is the unit fault of its first gate, scaled to a leading 1.
             gate, q, kind = int(model.fault_gate[r]), int(model.fault_qudit[r]), int(model.fault_kind[r])
-            unit = magic.model(circuit, merge=False)
-            row = next(k for k in range(unit.num_rows) if (int(unit.fault_gate[k]), int(unit.fault_qudit[k]),
-                                                             int(unit.fault_kind[k])) == (gate, q, kind))
+            row = unit_row[(gate, q, kind)]
             first = {**unit.f(row), **{-1 - g: v for g, v in unit.tau(row).items()}}
             mine = {**model.f(r), **{-1 - g: v for g, v in model.tau(r).items()}}
             scale = next(iter(mine.values())) * pow(next(iter(first.values())), -1, d) % d
@@ -493,10 +494,11 @@ def test_large_d_sampling_has_no_cost_in_d(d):
 
 
 # ------------------------------------------------------------------------------ the stream
-@pytest.mark.parametrize("threads", (1, 2, 3, 5))
-def test_the_rows_do_not_depend_on_threads_or_calls(monkeypatch, threads):
+@pytest.mark.parametrize("d", (5, 2147483629))
+@pytest.mark.parametrize("threads", (1, 2, 5))
+def test_the_rows_do_not_depend_on_threads_or_calls(monkeypatch, d, threads):
     """A fixed seed gives the same rows on any number of threads and however the shots are split between calls."""
-    circuit = noisy_memory(5, 4, 4)
+    circuit = noisy_memory(d, 4, 4)
     expect = magic.compile_sampler(circuit, seed=21).sample(3000)
     monkeypatch.setattr(dem_module, "_SAMPLE_PARALLEL_WORK", -1.0)
     monkeypatch.setattr(dem_module, "_thread_count", lambda: threads)
