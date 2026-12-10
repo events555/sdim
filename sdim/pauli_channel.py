@@ -16,8 +16,18 @@ times X^a2 Z^b2 on the second.  A key is written in one of two forms:
 2. A tuple of exponents: `(a, b)` for one qudit and `(a1, b1, a2, b2)` for two, which is the
    (x1, z1, x2, z2) order of N2's `prob_dist`.
 
-Every key names one Pauli, and nothing is guessed: a key that could mean something else or that
-leaves the range is refused with a ValueError (see `parse_pauli_key`).
+A class key writes `*` in place of every exponent it has: `X*`, `Z*` and `X*Z*` on one qudit, and
+words such as `Z*,Z*`, `X*,I` or `X*Z*,X*Z*` on two (a caret is allowed, `X^*`).  It names a class
+of Paulis: those whose non-zero exponents sit exactly on the starred coordinates.  `X*` is the
+class of X^a for a = 1 .. d - 1, and `X*Z*` the (d - 1)**2 Paulis X^a Z^b with a and b both
+non-zero.  The probability of a class key is the total of its class, spread uniformly over the
+Paulis in it.  As a tuple, a class key holds the string `*` on each starred coordinate and 0 on
+the others, such as `("*", 0)` for `X*` or `(0, "*", 0, "*")` for `Z*,Z*`.  A class key does not
+mix `*` with a fixed exponent (`X*Z` and `X*,Z` are refused), and one mapping holds either class
+keys only or Pauli keys only (see `canonical_pauli_probs`).
+
+Every key names one Pauli or one class, and nothing is guessed: a key that could mean something
+else or that leaves the range is refused with a ValueError (see `parse_pauli_key`).
 """
 
 import bisect
@@ -29,8 +39,8 @@ from collections.abc import Mapping
 
 import numpy as np
 
-__all__ = ["parse_pauli_key", "format_pauli_key", "canonical_pauli_probs", "PauliTableSampler",
-           "pauli_table_sampler"]
+__all__ = ["parse_pauli_key", "format_pauli_key", "canonical_pauli_probs", "is_class_table", "PauliTableSampler",
+           "pauli_table_sampler", "STAR"]
 
 _DIGITS = "0123456789"
 # A valid word other than I: X, then Z, each with an optional caret and exponent without a leading
@@ -38,6 +48,11 @@ _DIGITS = "0123456789"
 # valid words fast and leaves every other word to _parse_word_slowly, which names the problem.
 _WHITESPACE = re.compile(r"\s")
 _WORD = re.compile(r"(X(?:\^?([1-9][0-9]*))?)?(Z(?:\^?([1-9][0-9]*))?)?", re.ASCII)
+# A class word other than I: X* then Z*, each with an optional caret before the *.  It also matches
+# the empty string, which _parse_class_word refuses.
+_CLASS_WORD = re.compile(r"(X\^?\*)?(Z\^?\*)?", re.ASCII)
+# The entry of a class key on a starred coordinate, in strings and tuples alike.
+STAR = "*"
 
 
 def _check_dimension_and_arity(d, num_qudits) -> int:
@@ -84,9 +99,11 @@ def _word_error(word: str, position: int, key) -> ValueError:
 
 
 def _parse_word(word: str, d: int, key) -> tuple:
-    """The exponents (a, b) of one word X^a Z^b, or of I."""
+    """The exponents (a, b) of one word X^a Z^b, of I, or of a class word such as X*Z* (see _parse_class_word)."""
     if word == "I":
         return 0, 0
+    if STAR in word:
+        return _parse_class_word(word, key)
     match = _WORD.fullmatch(word)
     if match is not None and word:
         x, a, z, b = match.groups()
@@ -98,6 +115,36 @@ def _parse_word(word: str, d: int, key) -> tuple:
             if a < d and b < d:
                 return a, b
     return _parse_word_slowly(word, d, key)
+
+
+def _parse_class_word(word: str, key) -> tuple:
+    """
+    The entries (a, b) of a class word: STAR for a starred letter and 0 for a missing one.
+
+    Raises:
+        ValueError: If the word puts * on I, mixes * with a fixed exponent (X*Z, XZ*), or is not
+            X*, Z* or X*Z* with optional carets.
+    """
+    match = _CLASS_WORD.fullmatch(word)
+    if match is not None and word:
+        x, z = match.groups()
+        return (STAR if x else 0), (STAR if z else 0)
+    if word in ("I*", "I^*"):
+        raise ValueError(f"Pauli key {key!r} has the word {word!r}, which puts * on I. * stands for the non-zero "
+                         "exponents of X or Z, and I, the identity on its qudit, has none.")
+    if re.fullmatch(r"(X(\^?(\*|[0-9]+))?)?(Z(\^?(\*|[0-9]+))?)?", word):
+        raise ValueError(f"Pauli key {key!r} has the word {word!r}, which mixes * with a fixed exponent. A class "
+                         "key puts * on every letter it has, such as X*Z* or X*, and names the Paulis whose "
+                         "non-zero exponents sit exactly there.")
+    raise ValueError(f"Pauli key {key!r} has the word {word!r}, which is not a class word. A class word is X*, "
+                     "Z* or X*Z* (X first, a caret allowed, as in X^*), and I stands alone for no Pauli on its qudit.")
+
+
+def _word_kind(exponents) -> int:
+    """0 for the identity word, 1 for a class word, 2 for a word that names one Pauli."""
+    if not any(exponents):
+        return 0
+    return 1 if STAR in exponents else 2
 
 
 def _parse_word_slowly(word: str, d: int, key) -> tuple:
@@ -146,8 +193,14 @@ def _parse_string_key(key: str, d: int, num_qudits: int) -> tuple:
         raise ValueError(f"Pauli key {key!r} has {len(words)} word{'s' if len(words) > 1 else ''}, but N2 "
                          "acts on two qudits. Write two words joined by a comma, such as 'X,I' or 'Z,Z'.")
     exponents = ()
+    kinds = set()
     for word in words:
-        exponents += _parse_word(word, d, key)
+        entries = _parse_word(word, d, key)
+        kinds.add(_word_kind(entries))
+        exponents += entries
+    if 1 in kinds and 2 in kinds:
+        raise ValueError(f"Pauli key {key!r} mixes a class word with * and a word with fixed exponents. A class "
+                         "key puts * on every letter it has, such as 'X*,Z*', or I on a qudit, such as 'X*,I'.")
     return exponents
 
 
@@ -158,13 +211,20 @@ def _parse_tuple_key(key: tuple, d: int, num_qudits: int) -> tuple:
         raise ValueError(f"Pauli key {key!r} has {len(key)} exponents. A tuple key is {form}.")
     exponents = []
     for value in key:
+        if type(value) is str and value == STAR:
+            exponents.append(STAR)
+            continue
         if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Integral):
-            raise ValueError(f"Pauli key {key!r} holds {value!r}. The exponents of a tuple key are integers.")
+            raise ValueError(f"Pauli key {key!r} holds {value!r}. The exponents of a tuple key are integers, "
+                             f"or '{STAR}' on every coordinate of a class key that is not 0.")
         value = int(value)
         if not 0 <= value < d:
             raise ValueError(f"Pauli key {key!r} holds the exponent {value}, which is not in 0 to "
                              f"d - 1 = {d - 1}. Exponents are not reduced mod d.")
         exponents.append(value)
+    if STAR in exponents and any(value != 0 and value != STAR for value in exponents):
+        raise ValueError(f"Pauli key {key!r} mixes '{STAR}' with a fixed exponent. A class key holds '{STAR}' on "
+                         "each coordinate of its class and 0 on the others.")
     return tuple(exponents)
 
 
@@ -175,7 +235,9 @@ def parse_pauli_key(key, d, num_qudits) -> tuple:
     The key is a string or a tuple of exponents, as the module docstring describes.  For one qudit
     the result is (a, b), the Pauli X^a Z^b.  For two qudits it is (a1, b1, a2, b2), the Pauli
     X^a1 Z^b1 on the first qudit times X^a2 Z^b2 on the second.  Every entry is a Python int in
-    0 to d - 1, and at least one entry is non-zero.
+    0 to d - 1, and at least one entry is non-zero.  For a class key (`X*`, `Z*,Z*`, ...) every
+    entry is the string '*' (STAR) on a starred coordinate and the int 0 elsewhere, and at least
+    one entry is '*'.
 
     The function refuses a key rather than guess what it means.  It raises for:
 
@@ -189,6 +251,8 @@ def parse_pauli_key(key, d, num_qudits) -> tuple:
        empty word.
     5. Whitespace anywhere in the key.
     6. A one-word key for two qudits, and a key of two or more words for one qudit.
+    7. A class key that puts * on I (`I*`), mixes * with a fixed exponent (`X*Z`, `X*,Z`,
+       `("*", 2)`), or writes its letters in another way (`Z*X*`, `X**`, `*`).
 
     Args:
         key (str or tuple): The Pauli key.
@@ -196,7 +260,8 @@ def parse_pauli_key(key, d, num_qudits) -> tuple:
         num_qudits (int): 1 for an N1 key, 2 for an N2 key.
 
     Returns:
-        tuple: The exponents (a, b) or (a1, b1, a2, b2) as Python ints.
+        tuple: The exponents (a, b) or (a1, b1, a2, b2) as Python ints, with '*' in place of the
+            starred exponents of a class key.
 
     Raises:
         ValueError: If the key is not a valid key for this d and qudit count (see the list above),
@@ -222,56 +287,108 @@ def _parse_key(key, d: int, num_qudits: int) -> tuple:
 
 def format_pauli_key(exponents) -> str:
     """
-    Writes exponents as the shortest string key: (2, 1) as 'X2Z', (0, 0, 0, 3) as 'I,Z3'.
+    Writes exponents as the shortest string key: (2, 1) as 'X2Z', (0, 0, 0, 3) as 'I,Z3', and
+    a class key ('*', 0) as 'X*' or (0, '*', 0, '*') as 'Z*,Z*'.
 
     The result reads back with `parse_pauli_key` as the same exponents whenever they are a valid
     key for the dimension, so the two functions are inverse to each other on valid keys.  The
     identity is written 'I' or 'I,I'.
 
     Args:
-        exponents (tuple): (a, b) or (a1, b1, a2, b2), non-negative integers.
+        exponents (tuple): (a, b) or (a1, b1, a2, b2), non-negative integers or the string '*'.
 
     Returns:
         str: One word per qudit, joined by a comma.  An exponent of 1 is left out, and so is a
-            letter with exponent 0.
+            letter with exponent 0.  A '*' entry is written after its letter, as in 'X*'.
 
     Raises:
-        ValueError: If there are not 2 or 4 exponents, or one is not a non-negative integer.
+        ValueError: If there are not 2 or 4 exponents, or one is neither a non-negative integer
+            nor '*'.
     """
     exponents = tuple(exponents)
     # type() first: the isinstance test against the numbers ABCs is slow.
     if len(exponents) not in (2, 4) or any(
-            type(value) is not int and (isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Integral))
-            or value < 0 for value in exponents):
+            not (type(value) is str and value == STAR)
+            and (type(value) is not int and (isinstance(value, (bool, np.bool_))
+                                             or not isinstance(value, numbers.Integral)) or value < 0)
+            for value in exponents):
         raise ValueError(f"Cannot write {exponents!r} as a Pauli key: give (a, b) or (a1, b1, a2, b2), "
-                         "non-negative integers.")
+                         f"non-negative integers or '{STAR}'.")
     words = []
     for a, b in zip(exponents[0::2], exponents[1::2]):
-        word = ("X" if a == 1 else f"X{int(a)}" if a else "") + ("Z" if b == 1 else f"Z{int(b)}" if b else "")
+        word = _format_letter("X", a) + _format_letter("Z", b)
         words.append(word or "I")
     return ",".join(words)
+
+
+def _format_letter(letter: str, exponent) -> str:
+    """One letter of a word: '' for exponent 0, the letter alone for 1, and letter + exponent else."""
+    if exponent == STAR:
+        return letter + STAR
+    return letter if exponent == 1 else f"{letter}{int(exponent)}" if exponent else ""
+
+
+def _order(key: tuple) -> tuple:
+    """
+    The sort key of a stored key: the key itself, with 1 for a '*' entry.  Class keys therefore
+    sort as their 0 / 1 support patterns, in the order the exponent tuples of single Paulis sort.
+    """
+    return tuple(1 if entry == STAR else entry for entry in key) if STAR in key else key
+
+
+def is_class_table(pauli_probs) -> bool:
+    """
+    Whether a stored `pauli_probs` table (see `canonical_pauli_probs`) holds class keys.
+
+    A stored table holds class keys only or Pauli keys only, so its first key tells.  An empty
+    table holds neither and gives False.
+
+    Args:
+        pauli_probs (dict): A table in the stored form.
+
+    Returns:
+        bool: True if the first key holds '*'.
+    """
+    for key in pauli_probs:
+        return STAR in key
+    return False
 
 
 def _is_stored_form(pauli_probs, d: int, num_qudits: int) -> bool:
     """
     Whether pauli_probs is already a dict in the form that canonical_pauli_probs returns: exponent
     tuples of Python ints in 0 to d - 1, not all zero, in increasing order, each with a Python float
-    in (0, 1], and an exact sum of at most 1.  The cost is linear in the number of entries.
+    in (0, 1], and an exact sum of at most 1.  A table of class keys has tuples of 0 and '*' with at
+    least one '*' instead, in the order of their support patterns (see _order).  The cost is
+    linear in the number of entries.
     """
     if type(pauli_probs) is not dict:
         return False
     width = 2 * num_qudits
     previous = None
+    classes = None
     for key, value in pauli_probs.items():
-        if (type(key) is not tuple or len(key) != width or type(value) is not float
-                or not 0.0 < value <= 1.0 or (previous is not None and key <= previous)):
+        if type(key) is not tuple or len(key) != width or type(value) is not float or not 0.0 < value <= 1.0:
             return False
-        for entry in key:
-            if type(entry) is not int or not 0 <= entry < d:
+        if classes is None:
+            classes = STAR in key
+        if classes:
+            for entry in key:
+                if not (entry == 0 and type(entry) is int) and not (type(entry) is str and entry == STAR):
+                    return False
+            if STAR not in key:
                 return False
-        if not any(key):
+            order = _order(key)
+        else:
+            for entry in key:
+                if type(entry) is not int or not 0 <= entry < d:
+                    return False
+            if not any(key):
+                return False
+            order = key
+        if previous is not None and order <= previous:
             return False
-        previous = key
+        previous = order
     return _excess_over_one(pauli_probs.values()) <= 0.0
 
 
@@ -294,10 +411,17 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
     a non-identity Pauli, must not exceed 1.  The check is exact: a sum of exactly 1 is allowed and
     any larger sum is refused, however small the excess (1.0 and 5e-324, say).
 
+    A mapping of class keys (`X*`, `Z*,Z*`, see the module docstring) gives each class its total
+    probability, spread uniformly over the Paulis of the class, and the same rules apply to these
+    totals.  One mapping holds class keys only or Pauli keys only: a mapping that mixes them is
+    refused, since its channel is not uniform on classes and has no exact split into independent
+    subgroup mechanisms (see `sdim.dem`).  List every Pauli instead, which compiles to an exact
+    table mechanism.
+
     The cost is linear in the number of entries and does not depend on d: nothing loops over the
-    residues or lists the Paulis that the mapping leaves out.  A mapping that is already in the
-    returned form is returned as it is, without a copy, so the gates that are given one table
-    share it.
+    residues or lists the Paulis that the mapping leaves out, not even the Paulis of a class.  A
+    mapping that is already in the returned form is returned as it is, without a copy, so the
+    gates that are given one table share it.
 
     Args:
         pauli_probs (Mapping): Pauli keys (see `parse_pauli_key`) to probabilities.  A probability
@@ -309,13 +433,16 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
     Returns:
         dict: A dict that maps each exponent tuple (Python ints, see `parse_pauli_key`) to its
             probability as a Python float, with the keys in sorted order and the zero entries left
-            out.  An empty dict is a channel that never applies a Pauli.  This is pauli_probs itself
-            when it is already such a dict, and a new dict otherwise.
+            out.  An empty dict is a channel that never applies a Pauli.  The keys of a class table
+            are tuples of 0 and '*', such as ('*', 0) for X*, sorted as their 0 / 1 support
+            patterns: Z*, X*, X*Z* on N1.  This is pauli_probs itself when it is already such a
+            dict, and a new dict otherwise.
 
     Raises:
         ValueError: If pauli_probs is not a mapping, if a key is not valid (see `parse_pauli_key`),
-            if two keys name the same Pauli (such as 'X' and (1, 0)), if a probability is not a
-            real number or is negative, NaN or infinite, or if the probabilities sum to more than 1.
+            if two keys name the same Pauli or class (such as 'X' and (1, 0)), if class keys and
+            Pauli keys are mixed, if a probability is not a real number or is negative, NaN or
+            infinite, or if the probabilities sum to more than 1.
     """
     d = _check_dimension_and_arity(d, num_qudits)
     if _is_stored_form(pauli_probs, d, num_qudits):
@@ -325,15 +452,27 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
                          f"not {type(pauli_probs).__name__}.")
     keys = {}
     probabilities = {}
+    first_class = first_pauli = None
     for key, value in pauli_probs.items():
         try:
             exponents = _parse_key(key, d, num_qudits)
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from None
         if exponents in keys:
-            raise ValueError(f"{name} names the Pauli {format_pauli_key(exponents)} twice, as {keys[exponents]!r} "
+            what = "class" if STAR in exponents else "Pauli"
+            raise ValueError(f"{name} names the {what} {format_pauli_key(exponents)} twice, as {keys[exponents]!r} "
                              f"and as {key!r}.")
         keys[exponents] = key
+        if STAR in exponents:
+            first_class = key if first_class is None else first_class
+        elif first_pauli is None:
+            first_pauli = key
+        if first_class is not None and first_pauli is not None:
+            raise ValueError(f"{name} mixes the class key {first_class!r} with the Pauli key {first_pauli!r}. A "
+                             "channel of class keys is uniform on each class, which the detector error model "
+                             "splits exactly into independent mechanisms, and a mixed one has no such split. Give "
+                             "class keys "
+                             "only, or list every Pauli, which compiles to an exact table mechanism at small d.")
         # type() first: the isinstance test against the numbers ABCs is slow.
         if type(value) is not float and (isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real)):
             raise ValueError(f"{name}[{key!r}] is {value!r}, which is not a real number.")
@@ -350,7 +489,7 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
         total = math.fsum(probabilities.values())
         raise ValueError(f"{name} sums to {total!r}, which is more than 1 by {excess!r}. The entries are disjoint "
                          "outcomes, and their sum is the probability that the gate applies a non-identity Pauli.")
-    return {exponents: probabilities[exponents] for exponents in sorted(probabilities)}
+    return {exponents: probabilities[exponents] for exponents in sorted(probabilities, key=_order)}
 
 
 class PauliTableSampler:
@@ -363,6 +502,11 @@ class PauliTableSampler:
     A simulator that decides first whether the gate fires, with probability total, picks the entry
     with `conditional` instead.
 
+    A table of class keys (uniform is True) picks a class the same way.  The simulator then draws
+    each starred exponent uniformly from 1 .. d - 1, independently, which applies every Pauli of
+    the class with the same probability.  For such a table, exponents holds the support pattern
+    of each class: 1 on a starred coordinate and 0 elsewhere.
+
     Every array holds one row per listed entry, so the memory is linear in the number of entries
     and does not depend on d.
 
@@ -370,9 +514,12 @@ class PauliTableSampler:
         num_qudits (int): 1 for N1, 2 for N2.
         key (tuple): The table's (exponents, probability) pairs in its order.  Two tables with
             equal content have equal keys, so the key can deduplicate tables by content.
-        paulis (list): The exponent tuples (a, b) or (a1, b1, a2, b2) of the entries, as Python ints.
+        paulis (list): The exponent tuples (a, b) or (a1, b1, a2, b2) of the entries, as Python
+            ints, or the class keys, tuples of 0 and '*'.
+        uniform (bool): True for a table of class keys.
         exponents (np.ndarray): The same exponents as an int64 array of shape
-            (entries, 2 * num_qudits).
+            (entries, 2 * num_qudits), or for a table of class keys their support patterns,
+            1 for '*' and 0 for 0.
         probabilities (np.ndarray): The entries' probabilities, float64.
         total (float): The exactly rounded sum of the probabilities (math.fsum), the probability
             that the gate applies a non-identity Pauli.  It is at most 1.
@@ -382,7 +529,7 @@ class PauliTableSampler:
             distribution of the entry given that the gate fires.
     """
 
-    __slots__ = ("num_qudits", "key", "paulis", "exponents", "probabilities", "total", "cumulative",
+    __slots__ = ("num_qudits", "key", "paulis", "uniform", "exponents", "probabilities", "total", "cumulative",
                  "conditional", "_cumulative_list")
 
     def __init__(self, table: dict, num_qudits: int):
@@ -406,8 +553,10 @@ class PauliTableSampler:
         self.num_qudits = num_qudits
         self.key = tuple(table.items())
         self.paulis = list(table)
+        self.uniform = is_class_table(table)
         width = 2 * num_qudits
-        self.exponents = np.array(self.paulis, dtype=np.int64).reshape(len(self.paulis), width)
+        rows = [_order(key) for key in self.paulis] if self.uniform else self.paulis
+        self.exponents = np.array(rows, dtype=np.int64).reshape(len(self.paulis), width)
         self.probabilities = np.array(list(table.values()), dtype=np.float64)
         self.total = math.fsum(table.values())
         if self.paulis:
