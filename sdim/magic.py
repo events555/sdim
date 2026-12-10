@@ -710,11 +710,15 @@ def _column_basis(cptr, ctgt, cval, d: int) -> np.ndarray:
     group = _line_groups(cptr, ctgt, scaled)
     _, first = np.unique(group, return_index=True)
     first.sort()
-    ptr, tgt, val = cptr.tolist(), ctgt.tolist(), scaled.tolist()
+    # Only the distinct columns are turned into Python objects.
+    sizes = cptr[first + 1] - cptr[first]
+    entries = _segments(cptr[first], sizes)
+    tgt, val = ctgt[entries].tolist(), scaled[entries].tolist()
+    ptr = np.concatenate(([0], np.cumsum(sizes))).tolist()
     basis: dict = {}
     kept = []
-    for i in first.tolist():
-        a, b = ptr[i], ptr[i + 1]
+    for n, i in enumerate(first.tolist()):
+        a, b = ptr[n], ptr[n + 1]
         if b - a == 1:
             # A column with one entry: independent exactly when its row is not a pivot yet.
             if tgt[a] not in basis:
