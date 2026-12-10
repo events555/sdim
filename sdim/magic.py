@@ -1620,16 +1620,24 @@ class MagicModel:
 
         Raises:
             IndexError: If m is not in [0, num_mechanisms).
+            TypeError: If a coefficient is not an integer (a Python or NumPy integer).
             ValueError: If the number of coefficients is not the number of rows.
         """
         rows = self.rows(m)
         if len(coefficients) != len(rows):
             raise ValueError(f"mechanism {m} has {len(rows)} rows, but {len(coefficients)} coefficients were given")
+        values = []
+        for j, c in enumerate(coefficients):
+            try:
+                values.append(operator.index(c))
+            except TypeError:
+                raise TypeError(f"coefficient {j} of mechanism {m} is {c!r} of type {type(c).__name__}, "
+                                "but coefficients must be integers") from None
         d = self.dimension
         f, tau = {}, {}
-        for r, c in zip(rows, coefficients):
-            _add_row(f, self.f(r), _plain_int(c), d)
-            _add_row(tau, self.tau(r), _plain_int(c), d)
+        for r, c in zip(rows, values):
+            _add_row(f, self.f(r), c, d)
+            _add_row(tau, self.tau(r), c, d)
         return f, tau
 
     def totals(self, faults) -> tuple:
@@ -1643,6 +1651,11 @@ class MagicModel:
         Returns:
             tuple: (F, T) as dicts {target: value} and {axis: value}. The order of the faults
                 does not enter.
+
+        Raises:
+            IndexError: If a mechanism is not in [0, num_mechanisms).
+            TypeError: If a coefficient is not an integer.
+            ValueError: If a mechanism gets a number of coefficients other than its number of rows.
         """
         d = self.dimension
         F, T = {}, {}
@@ -1663,6 +1676,11 @@ class MagicModel:
 
         Returns:
             CosetLaw: The offset and the coin space, see `MagicAnalysis.law`.
+
+        Raises:
+            IndexError: If a mechanism is not in [0, num_mechanisms).
+            TypeError: If a coefficient is not an integer.
+            ValueError: If a mechanism gets a number of coefficients other than its number of rows.
         """
         return self.analysis.law(*self.totals(faults))
 

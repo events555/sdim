@@ -732,3 +732,20 @@ def test_indices_out_of_range_raise(d):
         for call in (model.f, model.tau):
             with pytest.raises(IndexError, match=rf"row {bad} is out of range.*{k} rows"):
                 call(bad)
+
+
+@pytest.mark.parametrize("d", (5, 65537))
+def test_non_integer_coefficients_raise(d):
+    """A float or a string coefficient raises a named TypeError. NumPy integers are accepted."""
+    model = magic.model(noisy_memory(d, 3, 2))
+    m = next(m for m in range(model.num_mechanisms) if len(model.rows(m)) >= 1)
+    k = len(model.rows(m))
+    ones = [1] * k
+    assert model.fault(m, [np.int64(1)] * k) == model.fault(m, ones)
+    assert model.law([(m, np.ones(k, dtype=np.int32))]) == model.law([(m, ones)])
+    for bad in (1.5, 1.0, "1", np.float64(2.0)):
+        coefficients = ones[:-1] + [bad]
+        for call in (lambda: model.fault(m, coefficients), lambda: model.totals([(m, coefficients)]),
+                     lambda: model.law([(m, coefficients)])):
+            with pytest.raises(TypeError, match=rf"coefficient {k - 1} of mechanism {m} .* must be integers"):
+                call()
