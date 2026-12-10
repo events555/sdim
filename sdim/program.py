@@ -103,21 +103,24 @@ class NoiseModel:
 
     Entry j describes the j-th noise gate (N1 or N2) of the IR, in circuit order:
         kind[j]: 0 = N1 'd', 1 = N1 'f', 2 = N1 'p', 3 = N2 with prob, 4 = N2 with prob_dist,
-            5 = N1 or N2 with pauli_probs.
+            5 = N1 or N2 with pauli_probs, 6 = N1 or N2 with a pauli_probs table of class keys.
         mode[j]: 0 = never fires, 1 = fires on every shot, 2 = fires with probability p
             (sampled by geometric skipping with log_q[j] = log(1 - p)), 3 = prob_dist draw per shot.
             For kind 5, p is the table's total probability.
         log_q[j]: log(1 - p) when mode[j] == 2.
         cdf_offset[j]: start of this gate's cumulative distribution in cdf_data (kind 4 only, else -1).
-        table_offset[j]: start of this gate's table in table_cdf and table_exponents (kind 5 only,
-            else -1).
-        table_size[j]: the number of entries of this gate's table (kind 5 only, else 0).
+        table_offset[j]: start of this gate's table in table_cdf and table_exponents (kinds 5 and 6
+            only, else -1).
+        table_size[j]: the number of entries of this gate's table (kinds 5 and 6 only, else 0).
     cdf_data holds the normalized cumulative distributions over the d**4 two-qudit Paulis, each
     computed exactly as np.random.choice computes it.
     table_cdf holds, for each distinct pauli_probs table, the cumulative distribution of its entry
     given that the gate fires, ending in 1.0, and table_exponents (shape (entries, 4)) holds the
-    exponents (x1, z1, x2, z2) of each entry, with x2 = z2 = 0 for N1.  Gates whose tables have
-    equal content share one copy.  The table fields may be left out (None) when no gate has kind 5.
+    exponents (x1, z1, x2, z2) of each entry, with x2 = z2 = 0 for N1.  For a table of class keys
+    (kind 6) a row holds the class's support pattern instead, 1 on a starred coordinate and 0
+    elsewhere, and the kernel draws each starred exponent uniformly from 1 .. d - 1.  Gates whose
+    tables have equal content share one copy.  The table fields may be left out (None) when no
+    gate has kind 5 or 6.
     """
     kind: np.ndarray
     mode: np.ndarray
@@ -137,6 +140,7 @@ _NOISE_N1_P = 2
 _NOISE_N2_UNIFORM = 3
 _NOISE_N2_DIST = 4
 _NOISE_PAULI_TABLE = 5
+_NOISE_PAULI_CLASS = 6
 
 # Noise modes in NoiseModel.mode
 _NOISE_NEVER = 0
@@ -437,7 +441,10 @@ def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng, table_st
 
     A pauli_probs gate (kind 5) picks its entry with one draw and a binary search of its
     conditional cumulative distribution, table_cdf[table_start:table_start + table_len], so the
-    cost is logarithmic in the number of entries and does not depend on d.
+    cost is logarithmic in the number of entries and does not depend on d.  A table of class keys
+    (kind 6) picks its class the same way, and then draws an exponent uniformly from 1 .. d - 1
+    for each starred coordinate (each 1 of the row), with _rng_below, which is exact for every d
+    below 2**63.  It draws one number per starred coordinate whether or not the Z part is live.
     """
     if kind == _NOISE_N1_D:
         r = 1 + _rng_below(rng, d * d - 1)  # uniform non-identity (a, b), r = a + d * b
@@ -450,7 +457,7 @@ def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng, table_st
         v = 1 + _rng_below(rng, d - 1)
         if za_live:
             _add_one(z[a], s, v, d)
-    elif kind == _NOISE_PAULI_TABLE:
+    elif kind == _NOISE_PAULI_TABLE or kind == _NOISE_PAULI_CLASS:
         u = _rng_double(rng)
         lo = table_start
         hi = table_start + table_len - 1
@@ -464,6 +471,17 @@ def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng, table_st
         z1 = table_exponents[lo, 1]
         x2 = table_exponents[lo, 2]
         z2 = table_exponents[lo, 3]
+        if kind == _NOISE_PAULI_CLASS:
+            # The row is the class's support pattern: each starred coordinate gets an exponent
+            # uniform on 1 .. d - 1.
+            if x1 != 0:
+                x1 = 1 + _rng_below(rng, d - 1)
+            if z1 != 0:
+                z1 = 1 + _rng_below(rng, d - 1)
+            if x2 != 0:
+                x2 = 1 + _rng_below(rng, d - 1)
+            if z2 != 0:
+                z2 = 1 + _rng_below(rng, d - 1)
         if x1 != 0:
             _add_one(x[a], s, x1, d)
         if za_live and z1 != 0:
@@ -731,9 +749,10 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
     The pauli_probs table arrays of a NoiseModel for the frame kernel, checked against kinds and
     modes, since the kernel does not bounds-check.
 
-    Every gate of kind 5 that can fire must have a table inside table_cdf whose slice is a
-    cumulative distribution: finite, non-decreasing and ending at exactly 1.0.  The checks cost
-    one pass over the gates and one over the table entries, and nothing in d.
+    Every gate of kind 5 or 6 that can fire must have a table inside table_cdf whose slice is a
+    cumulative distribution: finite, non-decreasing and ending at exactly 1.0.  The rows of a
+    gate of kind 6 are support patterns, with entries 0 and 1 only.  The checks cost one pass over
+    the gates and one over the table entries, and nothing in d.
 
     Args:
         noise_model (NoiseModel): The noise model, with the table fields set or all None.
@@ -747,10 +766,11 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
             the gates get offset -1 and size 0 and the tables are empty.
 
     Raises:
-        ValueError: If a gate of kind 5 has mode 3 (a prob_dist draw), a gate of kind 5 that can
-            fire has no table, a table reaches outside table_cdf, a used slice of table_cdf is not
-            finite, non-decreasing and ending at 1.0, table_exponents is not of shape
-            (len(table_cdf), 4), or an exponent is outside 0 .. d - 1.
+        ValueError: If a gate of kind 5 or 6 has mode 3 (a prob_dist draw), a gate of kind 5 or 6
+            that can fire has no table, a table reaches outside table_cdf, a used slice of
+            table_cdf is not finite, non-decreasing and ending at 1.0, table_exponents is not of
+            shape (len(table_cdf), 4), an exponent is outside 0 .. d - 1, or a row used by a gate
+            of kind 6 holds an entry other than 0 and 1.
     """
     num = kinds.shape[0]
     fields = (noise_model.table_offset, noise_model.table_size, noise_model.table_cdf,
@@ -772,7 +792,7 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
                              f"not ({table_cdf.shape[0]}, 4).")
         if table_exponents.size and (table_exponents.min() < 0 or table_exponents.max() >= d):
             raise ValueError(f"The noise model's table_exponents must be in 0 .. {d - 1}.")
-    tables = kinds == _NOISE_PAULI_TABLE
+    tables = (kinds == _NOISE_PAULI_TABLE) | (kinds == _NOISE_PAULI_CLASS)
     if (tables & (modes == _NOISE_PER_SHOT)).any():
         k = int(np.argmax(tables & (modes == _NOISE_PER_SHOT)))
         raise ValueError(f"Noise gate {k} has a pauli_probs table and mode {_NOISE_PER_SHOT}, which is for "
@@ -803,6 +823,16 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
             k = int(used[np.argmax(bad)])
             raise ValueError(f"Noise gate {k} has a pauli_probs table whose cumulative distribution in "
                              "table_cdf is not finite, non-decreasing and ending at 1.0.")
+        # The rows of a class table are support patterns: entries 0 and 1 only.
+        classes = kinds[used] == _NOISE_PAULI_CLASS
+        if classes.any():
+            not_pattern = np.zeros(n + 1, dtype=np.int64)
+            np.cumsum((table_exponents > 1).any(axis=1), out=not_pattern[1:])
+            bad = classes & (not_pattern[end] - not_pattern[start] > 0)
+            if bad.any():
+                k = int(used[np.argmax(bad)])
+                raise ValueError(f"Noise gate {k} has a pauli_probs table of class keys whose rows in "
+                                 "table_exponents are not support patterns of 0 and 1.")
     return table_offset, table_size, table_cdf, table_exponents
 
 
@@ -3272,9 +3302,10 @@ class Program:
             width = 2 * num_table_qudits
             if lazy_noise:
                 # The gate fires with the table's total probability, and the kernel then picks the
-                # entry from its conditional cumulative distribution.
+                # entry from its conditional cumulative distribution (and, for a class, draws the
+                # starred exponents).
                 mode, log_q = _event_probability_mode(sampler.total)
-                noise_kind.append(_NOISE_PAULI_TABLE)
+                noise_kind.append(_NOISE_PAULI_CLASS if sampler.uniform else _NOISE_PAULI_TABLE)
                 noise_mode.append(mode)
                 noise_log_q.append(log_q)
                 noise_cdf_offset.append(-1)
@@ -3286,7 +3317,31 @@ class Program:
                 draws = np.random.uniform(0.0, 1.0, size=extra_shots)
                 index = np.searchsorted(sampler.cumulative, draws, side='right')
                 fired = index < len(sampler)
-                noise_array[noise_counter][fired, :width] = sampler.exponents[index[fired]]
+                rows = sampler.exponents[index[fired]]
+                if sampler.uniform:
+                    # Each starred coordinate of a fired class gets an exponent uniform on
+                    # 1 .. d - 1, column by column (NumPy's randint is exact).
+                    for column in range(width):
+                        starred = np.flatnonzero(rows[:, column])
+                        rows[starred, column] = np.random.randint(1, dimension, size=starred.shape[0])
+                noise_array[noise_counter][fired, :width] = rows
+            elif sampler.uniform:
+                # One shot for each Pauli of each class, in the table's order, and within a class
+                # with the last starred exponent fastest.  A class of k starred coordinates has
+                # (d - 1)**k Paulis, and the count is checked against the shots before anything
+                # is built, so the cost is at most the number of shots.
+                sizes = [(dimension - 1) ** int(pattern.sum()) for pattern in sampler.exponents]
+                if error_skip_offset + sum(sizes) > extra_shots:
+                    raise ValueError(f"Building error mechanisms needs a shot for each noise event, but the "
+                                     f"N{num_table_qudits} pauli_probs gate of class keys has {sum(sizes)} Paulis "
+                                     f"and {extra_shots - error_skip_offset} of the {extra_shots} shots are left. "
+                                     "A class of k starred exponents has (d - 1)**k Paulis.")
+                for pattern, size in zip(sampler.exponents, sizes):
+                    columns = np.flatnonzero(pattern)
+                    grid = np.indices((dimension - 1,) * columns.shape[0]).reshape(columns.shape[0], -1).T + 1
+                    block = noise_array[noise_counter, error_skip_offset:error_skip_offset + size]
+                    block[:, columns] = grid
+                    error_skip_offset += size
             else:
                 # One shot for each listed entry, in the table's order.
                 count = len(sampler)

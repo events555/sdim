@@ -574,8 +574,11 @@ def apply_pauli_table_noise(tableau: Tableau, qudit_index: int, target_index: Op
     with the table's total probability, and then applies X^a Z^b to the qudit (N1), or X^a1 Z^b1 to
     the first qudit and X^a2 Z^b2 to the second (N2), with the probability the table gives for the
     exponents.  N1 draws u from Python's random module and N2 from NumPy's global generator, the
-    generators the other channels of N1 and N2 use on the tableau.  Beyond the tableau update, the
-    cost is a binary search over the table's entries and does not depend on d.
+    generators the other channels of N1 and N2 use on the tableau.  For a table of class keys
+    (sampler.uniform), u picks a class, and each starred exponent is then drawn uniformly from
+    1 .. d - 1 from the same generator (random.randrange or np.random.randint, both exact at any
+    d).  Beyond the tableau update, the cost is a binary search over the table's entries and does
+    not depend on d.
 
     Args:
         tableau (Tableau): The quantum tableau.
@@ -596,6 +599,12 @@ def apply_pauli_table_noise(tableau: Tableau, qudit_index: int, target_index: Op
     if i < 0:
         return None
     pauli = sampler.paulis[i]
+    if sampler.uniform:
+        d = tableau.dimension
+        if two_qudit:
+            pauli = tuple(int(np.random.randint(1, d)) if entry else 0 for entry in sampler.exponents[i].tolist())
+        else:
+            pauli = tuple(random.randrange(1, d) if entry else 0 for entry in sampler.exponents[i].tolist())
     if pauli[0] or pauli[1]:
         _apply_pauli_powers(tableau, qudit_index, pauli[0], pauli[1])
     if two_qudit and (pauli[2] or pauli[3]):
