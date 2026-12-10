@@ -129,9 +129,11 @@ forest. Column t of E is then the path from detector t to the root of its tree, 
 of R is the tree path between the two ends of a free edge. So nnz(E) is the sum of the depths
 of the detectors, nnz(R) is the sum of those path lengths, and both follow the cluster's size
 times its diameter in edges, not its size squared. On a circuit-level surface code memory
-experiment at q = 3 with lines as edges (41% of them on three detectors) the measured fill
-stays near 30 entries of E per detector of the model and near 2 to 10 entries of R per edge
-(see `benchmarks/bench_union_find.py clusters`).
+experiment at q = 3 with lines as edges (41% of them on three detectors), at p = 0.02 and
+0.05 and distance 11 to 21, the largest elimination of a shot held 14 to 54 nodes of E per
+detector of the model and 1 to 5 entries of R per edge, 16 MB at distance 21 where the dense
+matrix has 2 * 10**8 cells. Fill and time per shot grew as the detector count to the power 1.4
+to 1.5, and the time did not grow with q (`benchmarks/bench_union_find.py clusters`).
 
 The fill has no bound better than the dense size. A cluster that is one long chain of m
 detectors has nnz(E) near m**2 / 2 nodes, which at 28 bytes a node is more memory than the
