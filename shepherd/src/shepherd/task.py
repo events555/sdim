@@ -4,8 +4,8 @@ task.py -- one unit of work for the collector, modeled on sinter.Task.
 A Task is a noisy sdim circuit plus the name of the decoder to run on it. Its strong_id is a
 hash of everything that determines its statistics: the detector error model the shots are drawn
 from, the decoder (its name, and its `version` when it is a registered Decoder, so results from
-before and after a change to a decoder are not added together), the postselection, and the
-metadata. Two tasks with the same strong_id are the
+before and after a change to a decoder are not added together, and the edge model its `edges`
+setting resolves to when that is not "lines"), the postselection, and the metadata. Two tasks with the same strong_id are the
 same experiment, so their results can be added together; change any of those and the id changes.
 """
 
@@ -41,6 +41,22 @@ def _decoder_version(name: str) -> int | None:
         return Decoder.lookup(name).version
     except KeyError:
         return None
+
+
+def _decoder_edge_model(name: str, dem: DetectorErrorModel) -> str | None:
+    """
+    The edge model the registered Decoder called `name` resolves to for `dem` with its default
+    settings ("lines" or "generators", from `Decoder.resolved_params`), or None when the decoder
+    has no `edges` setting, is not registered, or cannot be built without arguments.
+
+    This costs one pass over the mechanisms and builds no decoder input.
+    """
+    from shepherd.decoder import Decoder
+    try:
+        decoder = Decoder.lookup(name)()
+    except (KeyError, TypeError):
+        return None
+    return decoder.resolved_params(dem).get("edges")
 
 
 @dataclass(frozen=True, eq=False)
@@ -100,16 +116,33 @@ class Task:
         return dem
 
     def strong_id(self) -> str:
-        """SHA-256 over the DEM text, decoder and its version, postselection and metadata."""
+        """
+        SHA-256 over the DEM text, decoder and its version, postselection and metadata.
+
+        When the decoder's `edges` setting resolves to something other than "lines" for this
+        model, the resolved value is hashed too, so results decoded on generator edges never
+        share an id with results decoded on lines. A task on "lines" (the setting itself, or
+        "auto" resolving to it) has the id it had before the setting existed.
+
+        The id covers the registered decoder at its default settings, which is what a task's
+        decoder name builds. It cannot see a decoder instance passed to `collect` through
+        `custom_decoders` under its own name, nor that instance's settings. Those are covered by
+        the settings guard: every results row records the resolved settings, and `collect` and
+        `TaskStats.__add__` refuse to combine rows of one id whose settings differ.
+        """
         if self._strong_id is None:
+            dem = self.dem()
             payload = {
                 "schema": STRONG_ID_SCHEMA,
-                "dem": str(self.dem()),
+                "dem": str(dem),
                 "decoder": self.decoder,
                 "decoder_version": _decoder_version(self.decoder),
                 "postselection": list(self.postselection),
                 "json_metadata": self.json_metadata,
             }
+            edge_model = _decoder_edge_model(self.decoder, dem)
+            if edge_model not in (None, "lines"):
+                payload["decoder_edges"] = edge_model
 
             blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
             object.__setattr__(self, "_strong_id", hashlib.sha256(blob.encode()).hexdigest())

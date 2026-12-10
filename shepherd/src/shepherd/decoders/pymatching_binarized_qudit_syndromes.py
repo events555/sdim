@@ -28,13 +28,29 @@ how much. Compiling and decoding go like this:
    qudit repetition code in the tests, a second pass cuts the logical error rate about 4x.
 
 Limitations:
+- Not the decoder for large d. Use "union_find" there. Binarizing keeps which detectors fired and
+  drops their values, and at large d almost every fired mechanism of rank 2 lights three
+  detectors whose values add to zero, which matching cannot pair. This decoder compiles and
+  decodes at any prime d below 2**31 (see the `edges` setting), but from distance 7 on it is
+  worse than not decoding at large d. Logical error rates on circuit-level surface codes at
+  p = 0.003:
+    distance 5, lines, 200,000 shots: 0.037 at d = 3, 0.072 at d = 5, 0.092 at d = 7 and 0.121
+      at d = 17, against 0.112, 0.127, 0.134 and 0.145 without decoding. Union-find on the same
+      model gives 0.0004, 0.0013, 0.0002 and 0.003 (1,000 to 10,000 shots).
+    distance 5, generators, 20,000 shots: 0.146 at d = 65537 and 0.147 at d = 2147483629,
+      against 0.155 and 0.151 without decoding.
+    distance 7, large d: 0.29 to 0.30, against 0.25 to 0.275 without decoding.
+    distance 11, large d: 0.69 to 0.77, against 0.49 to 0.54 without decoding.
+    distance 7, d = 257, 2,000 shots: 596 errors on lines and 577 on generators, against 547
+      without decoding.
 - Even with re-matching, this is a baseline, not an optimal qudit decoder. Detection events
   whose values add to zero mod d (D0=D1=D2=1 at d = 3) need no boundary, but their binarized
   count is odd, so matching sends one of them to the boundary anyway.
 - A shot whose fired detectors have odd parity in a component with no boundary cannot be matched.
   It is predicted as "no logical shift" (and will usually count as an error).
 - to_lines makes (d**k - 1) / (d - 1) lines from a rank-k mechanism, and an N2 mechanism has rank
-  up to 4, so compiling gets slow for large d.
+  up to 4, so compiling from lines gets slow for large d. The `edges` setting switches step 1 to
+  `dem.to_generator_lines()`, whose size does not depend on d (see `MatchingDecoder`).
 """
 
 from __future__ import annotations
@@ -56,6 +72,7 @@ from sdim._jit import _kernel
 from sdim.dem import _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoders.edges import check_edges, edge_model, resolve_edges
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -456,21 +473,42 @@ class MatchingDecoder(Decoder, name="pymatching"):
         matching_passes: How many times to match and peel each shot (at least 1). Every pass
             after the first works on the residual the passes before it left (see the module
             docstring).
+        edges: Where the lines come from (see decoders/edges.py).
+            "lines": `dem.to_lines()`. Exact, and it grows with q.
+            "generators": `dem.to_generator_lines()`, one line per basis vector of each
+                mechanism, with the mechanism's probability. Its size does not depend on q. The
+                basis prefers vectors on one or two detectors, so most of its lines are edges,
+                and the rest go through `hyperedges` like any other line. An edge that is a
+                basis vector gets the weight "lines" would give it when the other lines of its
+                mechanism decompose onto the basis (those lines merge to the mechanism's
+                probability). Edges that only exist as combinations of basis vectors are missing
+                from the graph, so a fault along one is matched as two edges.
+            "auto" (default): "lines" when no mechanism makes more than
+                `edges.AUTO_MAX_LINES_PER_MECHANISM` lines, "generators" otherwise. This depends
+                on q and the ranks of the noise model, not on the size of the code.
+            The compiled decoder holds the resolved choice in its `edges` attribute.
     """
 
-    def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4):
+    def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4, edges: str = "auto"):
+        check_edges(edges)
         if hyperedges not in HYPEREDGE_MODES:
             raise ValueError(f"hyperedges must be one of {HYPEREDGE_MODES}, got {hyperedges!r}")
         if not isinstance(matching_passes, int) or isinstance(matching_passes, bool) or matching_passes < 1:
             raise ValueError(f"matching_passes must be an integer >= 1, got {matching_passes!r}")
-        super().__init__(hyperedges=hyperedges, matching_passes=matching_passes)
+        super().__init__(hyperedges=hyperedges, matching_passes=matching_passes, edges=edges)
         self.hyperedges = hyperedges
         self.matching_passes = matching_passes
+        self.edges = edges
+
+    def resolved_params(self, dem: DetectorErrorModel) -> dict:
+        """The settings with `edges` resolved for this model ("auto" becomes what it picks)."""
+        return {**self.params, "edges": resolve_edges(self.edges, dem)}
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledMatchingDecoder:
         d = dem.dimension
         nd, no = dem.num_detectors, dem.num_observables
-        lines = dem.to_lines()
+        resolved = resolve_edges(self.edges, dem)
+        lines = edge_model(dem, resolved)
 
         # 1. Edges (lines on 1 or 2 detectors), merged by line.
         edge_prob: dict[tuple, float] = {}
@@ -535,12 +573,14 @@ class MatchingDecoder(Decoder, name="pymatching"):
             q = min(max(q, _MIN_Q), 0.5)
             edge_weight[k] = math.log((1.0 - q) / q)
 
-        return CompiledMatchingDecoder(
+        compiled = CompiledMatchingDecoder(
             dimension=d, num_detectors=nd, num_observables=no,
             edge_u=edge_u, edge_cu=edge_cu, edge_v=edge_v, edge_cv=edge_cv,
             edge_obs=edge_obs, edge_weight=edge_weight, num_dropped_hyperedges=dropped,
             matching_passes=self.matching_passes)
 
+        compiled.edges = resolved              # "lines" or "generators": what the lines were built from
+        return compiled
 
 def _decompose(vec: dict[int, int], nd: int, d: int,
                by_detector: dict[int, list[tuple]]) -> list[tuple] | None:
