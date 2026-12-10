@@ -253,7 +253,7 @@ A gate entry with `"channel": "pauli"` gives a per-Pauli channel in `"pauli_prob
 
 ```json
 "I":    {"channel": "pauli", "when": "after",
-         "pauli_probs": {"Z*": 0.001, "X*": 1e-05, "X*Z*": 2e-05}},
+         "pauli_probs": {"Z*": 0.001, "X*": 3e-05, "X*Z*": 2e-05}},
 "CNOT": {"channel": "pauli", "when": "after", "two_qudit_channel": true,
          "pauli_probs": {"I,Z*": 0.001, "Z*,I": 0.001, "Z*,Z*": 0.001}}
 ```
