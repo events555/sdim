@@ -758,12 +758,13 @@ def union_find(case: Case) -> Measured:
     return decode_cost(case, "union-find", QuditUnionFindDecoder())
 
 
-@row("union_find_generators", 'union-find decoder, edges="generators"', "us/shot")
-def union_find_generators(case: Case) -> Measured:
-    # From q = 17 up the default edges="auto" resolves to "generators" too, and this row repeats
-    # the union_find row's value.
+@row("union_find_lines", 'union-find decoder, edges="lines"', "us/shot")
+def union_find_lines(case: Case) -> Measured:
+    # Compiles from dem.to_lines() at every q, so the to_lines row blocks it where to_lines
+    # fails. Where the union_find row's default edges resolve to "lines" as well, this row
+    # repeats that row's value.
     from shepherd.decoders.union_find import QuditUnionFindDecoder
-    return decode_cost(case, "union-find", QuditUnionFindDecoder(edges="generators"))
+    return decode_cost(case, "union-find", QuditUnionFindDecoder(edges="lines"))
 
 
 @row("union_find_above", "union-find decoder, above threshold", "us/shot", option="--above-threshold")

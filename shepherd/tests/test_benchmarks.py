@@ -74,9 +74,10 @@ def test_small_sweeps_fill_every_row(tmp_path):
         assert dimension["rows"][key]["exponent"] == pytest.approx(0, abs=1e-12)
     assert distance["rows"]["dem_sampler"]["cells"][0]["shots"] > 0
 
-    # Every row but dem.to_lines() and pymatching_keppens works at the largest dimensions: the
-    # other decoders resolve their edges to "generators" there and do not need to_lines, which
-    # refuses. pymatching_keppens has a node per detector and value, and its cap refuses.
+    # Every row but dem.to_lines(), union-find on lines and pymatching_keppens works at the
+    # largest dimensions: the other decoders resolve their edges to "generators" there and do not
+    # need to_lines, which refuses. pymatching_keppens has a node per detector and value, and its
+    # cap refuses.
     rows = dimension["rows"]
     for key, row in rows.items():
         q3, *large = row["cells"]
@@ -84,6 +85,9 @@ def test_small_sweeps_fill_every_row(tmp_path):
         if key in ("to_lines", "pymatching_keppens"):
             assert [c["status"] for c in large] == ["refused", "refused"]
             assert all("ValueError" in c["message"] for c in large)
+        elif key == "union_find_lines":
+            assert [c["status"] for c in large] == ["blocked", "blocked"]
+            assert all(c["message"].startswith("needs dem.to_lines()") for c in large)
         else:
             assert all(allowed(c) for c in large), (key, large)
     assert "refused: ValueError" in result.stdout
