@@ -22,6 +22,7 @@ from sdim.dem import DetectorErrorModel
 
 from shepherd import decoder_cache
 from shepherd.stats import AnonTaskStats
+from shepherd.task import compile_task_sampler, decoder_model
 
 # Compiled (sampler, decoder) pairs kept per worker. Older ones are dropped beyond this.
 MAX_COMPILED_TASKS = 8
@@ -33,14 +34,14 @@ class WorkerTask:
 
     strong_id: str
     dimension: int
-    dem: DetectorErrorModel
+    dem: Any        # DetectorErrorModel, or the MagicDetectorErrorModel of a circuit with T gates
     decoder: str
     postselection: tuple[int, ...]
 
 
 @dataclass
 class _Compiled:
-    sampler: Any   # sdim CompiledDemSampler: cannot be pickled, so it is made inside the worker
+    sampler: Any   # CompiledDemSampler or MagicSampler: cannot be pickled, so it is made inside the worker
     decoder: Any   # CompiledDecoder
     postselection: np.ndarray
     dimension: int
@@ -96,15 +97,17 @@ def _get_compiled(strong_id: str) -> _Compiled:
         return _compiled[strong_id]
     task = _tasks[strong_id]
     decoder = _resolve_decoder(task.decoder)
+    # A Clifford task's DEM is its own decoder model; a task with T gates gives first-order lines.
+    model = decoder_model(task.dem)
     if _cache_dir is not None and decoder_cache.is_cacheable(decoder):
-        compiled_decoder = decoder_cache.load_or_compile(_cache_dir, decoder, task.dem)
+        compiled_decoder = decoder_cache.load_or_compile(_cache_dir, decoder, model)
     else:
-        compiled_decoder = decoder.compile_decoder_for_dem(task.dem)
+        compiled_decoder = decoder.compile_decoder_for_dem(model)
     compiled = _Compiled(
         # seed=None: fresh entropy, so every worker draws its own stream. With a narrow dtype,
         # decode_batch and run_batch widen to int64 where unsigned arithmetic would wrap around:
         # in uint8, (0 - 1) % 3 is 255 % 3 = 0.
-        sampler=task.dem.compile_sampler(seed=None, dtype=sampler_dtype(compiled_decoder)),
+        sampler=compile_task_sampler(task.dem, sampler_dtype(compiled_decoder)),
         decoder=compiled_decoder,
         postselection=np.asarray(task.postselection, dtype=np.int64),
         dimension=task.dimension,
@@ -221,7 +224,9 @@ def run_batch(strong_id: str, shots: int) -> tuple[str, AnonTaskStats]:
     start = time.perf_counter()
     # The sampler drops the shots in which a post-selected detector is non-zero. `shots` counts the
     # attempted shots, so the stream and the statistics are those of sampling them all and filtering.
-    if callable(getattr(compiled.decoder, "decode_shots_sparse", None)):
+    # The exact sampler of a circuit with T gates has no sparse form, so its batches are dense.
+    if (callable(getattr(compiled.decoder, "decode_shots_sparse", None))
+            and callable(getattr(compiled.sampler, "sample_sparse", None))):
         # The decoder reads the non-zero detectors of each shot, so the batch never becomes a dense
         # (shots, num_detectors) array. The shots are those of the dense path for the same stream.
         sparse, observables, discards = compiled.sampler.sample_sparse(

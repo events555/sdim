@@ -29,7 +29,7 @@ from typing import Any, Iterable
 
 from shepherd.stats import (StatsWriter, TaskStats, note_settings_without_effect, read_stats_file,
                             same_settings, settings_without_effect)
-from shepherd.task import Task
+from shepherd.task import Task, decoder_model
 from shepherd import decoder_cache
 from shepherd.worker import WorkerTask, init_worker, run_batch, warm_decoder_cache
 
@@ -253,7 +253,7 @@ def _resolved_settings(by_id: dict[str, Task], custom_decoders: dict[str, Any]) 
             decoders[t.decoder] = (custom_decoders[t.decoder] if t.decoder in custom_decoders
                                    else Decoder.lookup(t.decoder)())
         resolve = getattr(decoders[t.decoder], "resolved_params", None)
-        out[i] = (resolve(t.dem()) or None) if callable(resolve) else None
+        out[i] = (resolve(decoder_model(t.dem())) or None) if callable(resolve) else None
     return out
 
 
@@ -270,7 +270,7 @@ def _missing_cache_entries(by_id: dict[str, Task], custom_decoders: dict[str, An
         decoder = decoders[t.decoder]
         if not decoder_cache.is_cacheable(decoder):
             continue
-        key = decoder_cache.cache_key(decoder, t.dem())
+        key = decoder_cache.cache_key(decoder, decoder_model(t.dem()))
         if key not in missing and not decoder_cache.has_entry(cache_dir, decoder, key):
             missing[key] = i
     return list(missing.values())
