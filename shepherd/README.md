@@ -15,3 +15,8 @@ For rare logical errors, `collect(..., sampling="fault_count")` samples each tas
 mechanisms that fire and records per-k statistics in the results file. The `genie` decoder, which
 never fails, tests the pipeline, and `shepherd.debug.failed_shots` lists the fired mechanisms of the
 shots a decoder gets wrong. See "Rare events" in the sdim README.
+
+A task whose circuit has `T` or `T_INV` gates is sampled exactly by `sdim.magic` and decoded on its
+first-order model, optionally with `correction="exact"`. Fault-count sampling, the `genie` and
+`failed_shots` are refused for it. See "Non-Clifford circuits" and "Circuits with T gates" in the
+sdim README.
