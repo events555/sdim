@@ -28,11 +28,15 @@ def _dense_batch(compiled, shots):
 
 @pytest.mark.parametrize("q", [3, 65537])
 @pytest.mark.parametrize("postselection", [(), (1,), (0, 3)])
-def test_union_find_sparse_path_counts_as_the_dense_path(q, postselection):
+@pytest.mark.parametrize("max_cluster_cells", [None, 0])
+def test_union_find_sparse_path_counts_as_the_dense_path(q, postselection, max_cluster_cells):
     dem = DetectorErrorModel.from_circuit(repetition_circuit(d=q, p=0.04, rounds=3))
     worker.init_worker({"t": WorkerTask("t", q, dem, "union_find", postselection)}, {})
     compiled = worker._get_compiled("t")
     assert callable(getattr(compiled.decoder, "decode_shots_sparse", None))
+    if max_cluster_cells is not None:
+        # Every cluster goes through the sparse elimination, so `sparse_path_shots` is not 0.
+        compiled.decoder.max_cluster_cells = max_cluster_cells
     dtype = compiled.sampler.dtype
     for shots in (1, 300, 4000):
         compiled.sampler = dem.compile_sampler(7 + shots, dtype=dtype)
@@ -43,6 +47,7 @@ def test_union_find_sparse_path_counts_as_the_dense_path(q, postselection):
                                                                                          sparse)
         if shots == 4000:
             assert stats.errors > 0
+            assert (stats.sparse_path_shots > 0) == (max_cluster_cells == 0)
             assert (stats.discards > 0) == bool(postselection)
 
 
