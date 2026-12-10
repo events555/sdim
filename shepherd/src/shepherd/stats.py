@@ -315,7 +315,7 @@ class TaskStats:
         from the law of a plain shot.
         """
         if self.fault_count is not None:
-            return self.fault_count.estimate().estimate if self.shots else math.nan
+            return self.fault_count.estimate().estimate if self.kept else math.nan
         return self.errors / self.kept if self.kept else math.nan
 
     @property

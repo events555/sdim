@@ -106,7 +106,7 @@ def load_results(*paths: str | Path) -> list[dict]:
             if s.fault_count is not None:
                 # Shots drawn by fault count: the stratified estimate and its interval, and the
                 # counts that stand in for errors / kept shots in the fits.
-                lo, hi = s.error_rate_interval() if s.shots else (0.0, 1.0)
+                lo, hi = s.error_rate_interval() if s.kept else (0.0, 1.0)
                 ler = s.logical_error_rate
                 n_eff, e_eff = s.effective_counts()
                 extra = {"discard_rate": s.discard_rate, "effective_shots": n_eff, "effective_errors": e_eff}
