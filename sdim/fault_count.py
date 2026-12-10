@@ -21,9 +21,12 @@ bound on the part of the sum that was left out. The public entry points are
 ## What K counts
 
 K counts the mechanisms with 0 < pi < 1 and at least one generator entry
-that fire. These are the counted mechanisms. A firing is a firing in the
-subgroup sense: the mechanism draws its coefficients uniformly on Z_d, and
-they may all be 0, so a shot with K = k can still have no visible change. A
+that fire. These are the counted mechanisms. A subgroup mechanism that
+fires draws its coefficients uniformly on Z_d, and they may all be 0. A
+table mechanism counts once, whatever its number of rows. When it fires it
+draws row k of its table with probability p_k / P, P being the total of the
+table, and adds that row's combination of its generators, which can be
+zero. So a shot with K = k can still have no visible change. A
 mechanism with pi >= 1 fires in every shot, conditional shots included, and
 is not counted. A mechanism with pi <= 0 or with no generator entry never
 changes a shot and is not counted either. This is the split that
@@ -877,7 +880,8 @@ def _select_by_poisson(c_lo, c_hi, shots, chunk, states, k, bin_ptr, bin_pmax, b
 
 
 @_kernel(nogil=True)
-def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, block_of, pack, d, thresh, nprime):
+def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, block_of, pack, d, thresh, nprime,
+                 tab_info, tab_keep, tab_alias, tab_coef):
     """
     Fires the listed mechanisms of blocks c_lo .. c_hi - 1 and adds them to the rows of det and obs.
 
@@ -894,9 +898,11 @@ def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, 
     Z_d, drawn and multiplied exactly as in `sdim.dem._sample_chunks`
     (Lemire's method with thresh = 2**32 mod d, and for odd d a Montgomery
     product with nprime = -d^-1 mod 2**32 on values packed as v * 2**32
-    mod d). det and obs may have any integer dtype that holds d - 1: each
-    entry is read into an int64, added to and reduced there, and stored
-    back.
+    mod d). A fired table mechanism, whose block starts with -(t + 1),
+    adds the combination of one row of table t, drawn from the table's
+    alias table as in `sdim.dem._sample_chunks`. det and obs may have any
+    integer dtype that holds d - 1: each entry is read into an int64, added
+    to and reduced there, and stored back.
     """
     shots = det.shape[0]
     nd = det.shape[1]
@@ -916,15 +922,36 @@ def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, 
                 kk = block_of[mechanism_index[e]]
                 n_gen = np.int64(pack[kk])
                 kk += 1
+                coef = -1     # the next coefficient of the row of a table mechanism, -1 for a subgroup mechanism
+                if n_gen < 0:
+                    tb = -n_gen - 1
+                    alt = np.int64(0)
+                    n_rows = tab_info[tb, 1]
+                    if n_rows > 1:
+                        while True:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            prod = (r >> np.uint64(32)) * np.uint64(n_rows)
+                            if (prod & low32) >= np.uint64(tab_info[tb, 4]):
+                                break
+                        alt = np.int64(prod >> np.uint64(32))
+                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                        if r >= tab_keep[tab_info[tb, 0] + alt]:
+                            alt = tab_alias[tab_info[tb, 0] + alt]
+                    n_gen = tab_info[tb, 3]
+                    coef = tab_info[tb, 2] + alt * n_gen
                 for _ in range(n_gen):
                     n_ent = np.int64(pack[kk])
                     kk += 1
-                    while True:
-                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                        prod = (r >> np.uint64(32)) * d_u
-                        if (prod & low32) >= thresh:
-                            break
-                    a = prod >> np.uint64(32)
+                    if coef < 0:
+                        while True:
+                            r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                            prod = (r >> np.uint64(32)) * d_u
+                            if (prod & low32) >= thresh:
+                                break
+                        a = prod >> np.uint64(32)
+                    else:
+                        a = tab_coef[coef]
+                        coef += 1
                     if a == 0:
                         kk += 2 * n_ent
                         continue
@@ -1297,9 +1324,9 @@ class _FaultCountDraws:
                     self._stream = _BlockStream(_fault_count_seed(self._seed), ahead=64)
                 if self._blocks is None:
                     prob, counted, always, _, _ = self._counted()
-                    _, (_, _, _, info, _, always_off, pack, d, thresh, nprime) = arrays
+                    _, (_, _, _, info, _, always_off, pack, d, thresh, nprime, *tables) = arrays
                     self._blocks = (_mechanism_blocks(prob, counted, always, info, always_off), pack, d, thresh,
-                                    nprime)
+                                    nprime, *tables)
                 n_chunks = -(-shots // _SAMPLE_CHUNK)
                 # Block c of the call chooses with stream block 2c and fires with stream block 2c + 1.
                 states = self._stream.states(self._next_block, 2 * n_chunks)
@@ -1332,7 +1359,7 @@ class _FaultCountDraws:
                 `_MAX_ATTEMPTS` attempts. With the default retry factor
                 this takes an event of probability far below 1e-300.
         """
-        block_of, pack, d, thresh, nprime = self._blocks
+        block_of, pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef = self._blocks
         _, counted, always, groups, members = self._counted()
         k = plan.k
         per = k + len(always)
@@ -1407,7 +1434,7 @@ class _FaultCountDraws:
             if index is None:
                 offsets = np.arange(last - first + 1, dtype=np.int64) * per
                 _fire_listed(c_lo, c_hi, det, obs, _SAMPLE_CHUNK, fire_states, offsets, chosen, block_of, pack, d,
-                             thresh, nprime)
+                             thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef)
 
         _run_tasks(task, n_tasks, n_threads)
 
