@@ -62,6 +62,9 @@ jobs:
         os: [ubuntu-latest, macos-15, windows-latest]
     env:
       TESTS: tests/test_native.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py
+      # See the Windows override under [tool.cibuildwheel] in pyproject.toml: a last-bit libm
+      # difference in one to_lines test, which still runs on Linux and macOS arm64.
+      PYTEST_ADDOPTS: ${{ matrix.os == 'windows-latest' && '--deselect tests/test_dem_compact.py::test_to_lines_is_exact_for_dimensions_above_int32' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
