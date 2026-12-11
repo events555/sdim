@@ -17,7 +17,10 @@ For each size and each d the script measures:
   detector, the best of `--repeats` calls of `--shots` shots, one thread;
 - correct us: the time per shot of `ExactCorrector.correct` on hypotheses read from union-find
   (shepherd's `QuditUnionFindDecoder` on the first-order lines, `decode_shots_with_lines`, then
-  `read_lines`), the best of `--repeats` calls; build s is `compile_corrector` plus its lines.
+  `read_lines`), the best of `--repeats` calls; build s is `compile_corrector` plus its lines;
+- drawn us: the same on hypotheses drawn from the model itself, each mechanism firing in a shot
+  with its probability and uniform coefficients, with zero syndromes. Union-find names few
+  rotating rows on this circuit, and these hypotheses hold every fault, rotating ones included.
 
 The last lines fit a power law in the size (rounds or copies) over the last 4 sizes. Times are
 CPU times of the process, so that other processes of a shared machine count less.
@@ -111,8 +114,39 @@ def measure(d, circuit, shots, repeats):
     predictions, ptr, line, power = decoder.decode_shots_with_lines(det)
     hyp = corrector.read_lines(ptr, line, power)
     t_correct = best_cpu(lambda: corrector.correct(det, hyp, first_order=predictions), repeats) / shots
+    drawn = drawn_hypotheses(model, shots, np.random.default_rng(7))
+    zeros = np.zeros((shots, model.analysis.num_detectors), dtype=np.int64)
+    t_drawn = best_cpu(lambda: corrector.correct(zeros, drawn), repeats) / shots
     return dict(ops=len(circuit.operations), entries=entries, model=build, sample=t_sample, build=t_build,
-                correct=t_correct)
+                correct=t_correct, drawn=t_drawn)
+
+
+def drawn_hypotheses(model, shots, rng):
+    """Hypotheses of the faults of `shots` shots: each subgroup mechanism fires with its probability."""
+    from sdim import magic
+
+    d = model.dimension
+    subgroup = np.flatnonzero(model.table_index < 0)
+    counts = rng.binomial(shots, np.minimum(model.probability[subgroup], 1.0))
+    mech = np.repeat(subgroup, counts)
+    shot = rng.integers(shots, size=len(mech))
+    rows_per = np.diff(model.generator_ptr)[mech]
+    row = np.concatenate([np.arange(model.generator_ptr[m], model.generator_ptr[m + 1]) for m in mech]) \
+        if len(mech) else np.zeros(0, dtype=np.int64)
+    row_shot = np.repeat(shot, rows_per)
+    coef = rng.integers(d, size=len(row))
+    order = np.lexsort((row, row_shot))
+    row_shot, row, coef = row_shot[order], row[order], coef[order]
+    # A mechanism that fires twice in a shot adds its rows: merge equal (shot, row) pairs.
+    key = row_shot * max(model.num_rows, 1) + row
+    starts = np.flatnonzero(np.r_[True, key[1:] != key[:-1]]) if len(key) else np.zeros(0, dtype=np.int64)
+    coef = np.add.reduceat(coef, starts) % d if len(key) else coef
+    row_shot, row = row_shot[starts], row[starts]
+    keep = coef != 0
+    row_shot, row, coef = row_shot[keep], row[keep], coef[keep]
+    ptr = np.zeros(shots + 1, dtype=np.int64)
+    np.cumsum(np.bincount(row_shot, minlength=shots), out=ptr[1:])
+    return magic.Hypothesis(ptr, row.astype(np.int64), coef.astype(np.int64))
 
 
 def slope(xs, ys):
@@ -139,18 +173,18 @@ def main():
         for d in args.d:
             print(f"d = {d}, sweep in {kind}, p = {args.p}, {args.shots} shots")
             print(f"{kind:>7} {'ops':>7} {'entries':>9} {'model s':>8} {'sample us':>10} {'build s':>8} "
-                  f"{'correct us':>11}")
+                  f"{'correct us':>11} {'drawn us':>9}")
             rows = []
             for size in sizes:
                 circuit = verification(d, args.p, size) if kind == "rounds" else verification(d, args.p, 2, size)
                 r = measure(d, circuit, args.shots, args.repeats)
                 rows.append((size, r))
                 print(f"{size:>7} {r['ops']:>7} {r['entries']:>9} {r['model']:>8.3f} {r['sample'] * 1e6:>10.3f} "
-                      f"{r['build']:>8.3f} {r['correct'] * 1e6:>11.3f}", flush=True)
+                      f"{r['build']:>8.3f} {r['correct'] * 1e6:>11.3f} {r['drawn'] * 1e6:>9.3f}", flush=True)
             last = rows[-4:]
             xs = [s for s, _ in last]
             fit = {key: slope(xs, [r[key] for _, r in last]) for key in ("entries", "model", "sample", "build",
-                                                                         "correct")}
+                                                                         "correct", "drawn")}
             print("  exponents in " + kind + " (last 4 sizes): "
                   + ", ".join(f"{key} {value:.2f}" for key, value in fit.items()))
             print()

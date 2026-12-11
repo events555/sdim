@@ -1190,6 +1190,16 @@ def _chains_of(axes) -> _Chains:
     return found
 
 
+def _chain_lists(axes) -> tuple:
+    """(order, position, ch_end, live_prefix) of the chain form as Python lists, built once and kept."""
+    found = axes.__dict__.get("_chain_lists")
+    if found is None:
+        ch = _chains_of(axes)
+        found = (ch.order.tolist(), ch.position.tolist(), ch.ch_end.tolist(), ch.live_prefix.tolist())
+        axes.__dict__["_chain_lists"] = found
+    return found
+
+
 def _true_kappa(axes, g: int) -> dict:
     """kappa_g of axis g: the sum of the chain rows kappa~ of g and of the axes before it on its chain (15.1)."""
     d = int(axes.dimension)
@@ -1209,10 +1219,9 @@ def _expand(axes, increments: dict) -> dict:
     this is for the per-axis views (`tau`, `totals`), not for the law.
     """
     d = int(axes.dimension)
-    ch = _chains_of(axes)
-    by_position = sorted((int(ch.position[g]), v % d) for g, v in increments.items() if v % d)
+    order, position, ch_end, _ = _chain_lists(axes)
+    by_position = sorted((position[g], v % d) for g, v in increments.items() if v % d)
     out: dict = {}
-    order, ch_end = ch.order.tolist(), ch.ch_end.tolist()
     i = 0
     while i < len(by_position):
         p, total = by_position[i][0], 0
@@ -1252,11 +1261,12 @@ def _terms(axes, increments: list) -> list:
     """
     d = int(axes.dimension)
     ch = _chains_of(axes)
+    position = _chain_lists(axes)[1]
     ptr, tgt, val = [0], [], []
     for inc in increments:
         for g, v in inc.items():
             if v % d:
-                tgt.append(int(ch.position[g]))
+                tgt.append(position[g])
                 val.append(v % d)
         ptr.append(len(tgt))
     n_sets = len(increments)
@@ -2269,11 +2279,9 @@ def _product_increments(axes, first: dict, second: dict) -> dict:
     sums along each chain are tau_g tau'_g.
     """
     d = int(axes.dimension)
-    ch = _chains_of(axes)
-    entries = sorted([(int(ch.position[g]), 0, v) for g, v in first.items()]
-                     + [(int(ch.position[g]), 1, v) for g, v in second.items()])
+    order, position, ch_end, _ = _chain_lists(axes)
+    entries = sorted([(position[g], 0, v) for g, v in first.items()] + [(position[g], 1, v) for g, v in second.items()])
     out: dict = {}
-    order, ch_end = ch.order.tolist(), ch.ch_end.tolist()
     i = 0
     while i < len(entries):
         end = ch_end[entries[i][0]]
@@ -2406,12 +2414,11 @@ def _support_parts(rows, d: int, lam: int, axis) -> tuple:
 def _rotates_live(axes, chain: dict) -> bool:
     """Whether the prefix sums of a chain row {axis: value} are non-zero on an axis with a non-empty row img."""
     d = int(axes.dimension)
-    ch = _chains_of(axes)
-    entries = sorted((int(ch.position[g]), v % d) for g, v in chain.items() if v % d)
-    live = ch.live_prefix
+    _, position, ch_end, live = _chain_lists(axes)
+    entries = sorted((position[g], v % d) for g, v in chain.items() if v % d)
     i = 0
     while i < len(entries):
-        end = int(ch.ch_end[entries[i][0]])
+        end = ch_end[entries[i][0]]
         total = 0
         while i < len(entries) and entries[i][0] < end:
             p, v = entries[i]
