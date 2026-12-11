@@ -122,21 +122,10 @@ test-command = [
 
 [[tool.cibuildwheel.overrides]]
 # numba's newest releases have no macOS x86_64 wheels, and pip would build llvmlite from source
-# for them. Wheels only lets pip go back to the newest numba that has them. For PYTEST_ADDOPTS see
-# the Windows override below.
+# for them. Wheels only lets pip go back to the newest numba that has them.
 select = "*-macosx_x86_64"
 inherit.test-environment = "append"
-test-environment = { PIP_ONLY_BINARY = "numba,llvmlite", PYTEST_ADDOPTS = "--deselect tests/test_dem_compact.py::test_to_lines_is_exact_for_dimensions_above_int32 --deselect tests/test_dem_generator_lines.py::test_rank_one_model_is_exact_and_unchanged" }
-
-[[tool.cibuildwheel.overrides]]
-# On Windows and macOS x86_64, test_to_lines_is_exact_for_dimensions_above_int32 and
-# test_rank_one_model_is_exact_and_unchanged get 0.19999999999999998 instead of 0.2: a rank-1 line
-# probability is -expm1(log1p(-p)), which their math libraries round differently from glibc in
-# the last bit. Both tests run on Linux and macOS arm64. The change that makes a rank-1 line
-# probability p on every platform is on its own branch; this deselect goes when it is merged.
-select = "*-win_amd64"
-inherit.test-environment = "append"
-test-environment = { PYTEST_ADDOPTS = "--deselect tests/test_dem_compact.py::test_to_lines_is_exact_for_dimensions_above_int32 --deselect tests/test_dem_generator_lines.py::test_rank_one_model_is_exact_and_unchanged" }
+test-environment = { PIP_ONLY_BINARY = "numba,llvmlite" }
 
 [tool.cibuildwheel.macos]
 # nanobind's C++17 and C++20 library features need macOS 10.15.
