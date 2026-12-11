@@ -1190,6 +1190,40 @@ def _resolve_record_references(source: str, num_records: int, name: str) -> tupl
     return _RECORD_REFERENCE.sub(resolve, source), arguments
 
 
+# Gates that _build_ir does more for than append them to the IR (besides the measurements).
+_IR_BUILD_GATES = frozenset((17, 18, 19, 20))
+_NOISE_N1_KIND = {'d': _NOISE_N1_D, 'f': _NOISE_N1_F, 'p': _NOISE_N1_P}
+
+
+def _record_template(source: str):
+    """
+    What `_resolve_record_references` makes of `source` at any number of records, or None.
+
+    When every record reference of `source` is an integer literal and all of them have the same
+    sign, the rewritten expression does not depend on the number of records n, and the record
+    indices only shift with n: rec[-k] is record n - k, rec[k] is record k.  Returns (rewritten
+    source, the indices at `needed` records, needed, shift), `needed` being the fewest records
+    for which every reference is in range and `shift` 1 for negative references (the indices
+    move with n) or 0.  For n >= needed records, `_resolve_record_references(source, n, name)`
+    returns (rewritten source, [i + shift * (n - needed) for each index i]).  For other sources
+    (a non-literal index, mixed signs, no reference) it returns None.
+    """
+    ks = []
+    for match in _REC_INDEXING.finditer(source):
+        reference = _RECORD_REFERENCE.match(source, match.start())
+        if reference is None:
+            return None
+        ks.append(int(reference.group(1) + reference.group(2)))
+    if not ks:
+        return None
+    negative = ks[0] < 0
+    if any((k < 0) != negative for k in ks):
+        return None
+    needed = max(-k if k < 0 else k + 1 for k in ks)
+    rewritten, arguments = _resolve_record_references(source, needed, "")
+    return rewritten, arguments, needed, int(negative)
+
+
 def _records_needed(source: str) -> int | None:
     """
     The fewest measurement records before a detector with this expression for all of its record
@@ -3225,6 +3259,18 @@ class Program:
         ir_list  = []
         detector_list = []
         detector_data = []
+        # Per expression: its record template (see _record_template), and per resolved source its
+        # compiled function, so a detector repeated over the rounds is parsed and compiled once.
+        record_templates = {}
+        compiled_detectors = {}
+        # (mode, log(1 - p)) per noise probability: most gates share a few probabilities.
+        probability_modes = {}
+
+        def _probability_mode(probability):
+            mode = probability_modes.get(probability)
+            if mode is None:
+                mode = probability_modes[probability] = _event_probability_mode(probability)
+            return mode
         dimension = circuits[0].dimension
         if num_qudits is None:
             num_qudits = max(circuit.num_qudits for circuit in circuits)
@@ -3385,7 +3431,8 @@ class Program:
 
             #TODO: Repeater blocks for detectors that link detectors to earlier detector expressions
             for instruction in circuit.operations:
-                if instruction.gate_id == 0:
+                gate_id = instruction.gate_id
+                if gate_id == 0:
                     continue
                 
                 control_index = instruction.qudit_index
@@ -3402,7 +3449,7 @@ class Program:
                 elif target_index < 0 and target_index >= -num_qudits:
                     target_index += num_qudits
                 scalar = -1
-                if instruction.gate_id == 22:  # MUL carries its multiplier in the IR scalar field
+                if gate_id == 22:  # MUL carries its multiplier in the IR scalar field
                     if instruction.params is None:
                         raise ValueError("Multiplication gate requires an 'a' parameter.")
                     scalar = instruction.params.get('a', instruction.params.get('scalar'))
@@ -3414,11 +3461,14 @@ class Program:
                     if math.gcd(scalar, dimension) != 1:
                         raise ValueError(f"Scalar {scalar} is not coprime with the dimension {dimension}.")
 
-                ir_list.append((instruction.gate_id, control_index, target_index, scalar))
+                ir_list.append((gate_id, control_index, target_index, scalar))
 
                 # Count measurements here in order to properly track measurements in detector expressions
-                if (instruction.gate_id == 14 or instruction.gate_id == 15):
+                if gate_id == 14 or gate_id == 15:
                     seen_measurements += 1
+                    continue
+                if gate_id not in _IR_BUILD_GATES:
+                    continue
 
                 if instruction.gate_id == 17 and instruction.params.get('pauli_probs') is not None:
                     _pauli_table_noise(instruction, 1)
@@ -3432,8 +3482,8 @@ class Program:
                     if lazy_noise:
                         # The sampled path applies the error when U >= 1 - prob.
                         probability = float(instruction.params['prob'])
-                        mode, log_q = _event_probability_mode(probability)
-                        noise_kind.append({'d': _NOISE_N1_D, 'f': _NOISE_N1_F, 'p': _NOISE_N1_P}[channel])
+                        mode, log_q = _probability_mode(probability)
+                        noise_kind.append(_NOISE_N1_KIND[channel])
                         noise_mode.append(mode)
                         noise_log_q.append(log_q)
                         noise_cdf_offset.append(-1)
@@ -3510,7 +3560,7 @@ class Program:
                         if distribution is None:
                             # The sampled path applies the error when U < prob.
                             probability = float(instruction.params.get('prob', 0.0))
-                            mode, log_q = _event_probability_mode(probability)
+                            mode, log_q = _probability_mode(probability)
                             noise_kind.append(_NOISE_N2_UNIFORM)
                             noise_mode.append(mode)
                             noise_log_q.append(log_q)
@@ -3574,13 +3624,27 @@ class Program:
                         raise ValueError("No detector provided.")
                     is_logical = instruction.gate_id == 20
                     label = instruction.params['label'] if 'label' in instruction.params else ''
-                    name = _detector_name(instruction, num_logical_operators if is_logical else num_detector_events)
                     # TODO: Sanitize input; the expression is evaluated as Python code.
-                    source, arguments = _resolve_record_references(
-                        str(instruction.params['expr']), seen_measurements, name)
+                    expression = str(instruction.params['expr'])
+                    template = record_templates.get(expression, False)
+                    if template is False:
+                        template = record_templates[expression] = _record_template(expression)
+                    if template is not None and seen_measurements >= template[2]:
+                        # The usual case: a repeated expression is parsed and compiled once.
+                        source, arguments, needed, shift = template
+                        if shift:
+                            arguments = [a + seen_measurements - needed for a in arguments]
+                        else:
+                            arguments = list(arguments)
+                    else:
+                        name = _detector_name(instruction, num_logical_operators if is_logical else num_detector_events)
+                        source, arguments = _resolve_record_references(expression, seen_measurements, name)
+                    function = compiled_detectors.get(source)
+                    if function is None:
+                        function = compiled_detectors[source] = _compile_detector(source, dimension)
                     # Store the compiled function, and the detector data that points to it
                     detector_data.append((len(detector_list), label, arguments, is_logical))
-                    detector_list.append(_compile_detector(source, dimension))
+                    detector_list.append(function)
 
                     if instruction.gate_id == 19:
                         num_detector_events += 1
