@@ -4,6 +4,8 @@ Kept current by the WP7 lead. q is the qudit dimension, d the code distance. Cop
 sessions share one branch per task; read the branch before starting, fetch and merge before every
 push, never force push.
 
+**Since 20:30 UTC on 11 December** a background workflow in the planner's session owns 7.0, 7.2, 7.3, 7.5 and 7.7: it finishes each branch, has it reviewed independently, fixes what the review requires, and merges into test one at a time (7.3 before 7.2 and 7.5, 7.0 before 7.5). The sessions above are idle and are not resumed. Copilot pushes to these branches still merge in, but each of its pushes needs a manual Actions approval, so the workflow does not wait for them.
+
 | Task | Branch | Active | State | Next step |
 |---|---|---|---|---|
 | 7.0 native build | test-wp7-0-native-build | our session | review fixes in at ddd8e3d; 1452 fingerprints (234 new T-gate keys) equal | green CI, merge |
