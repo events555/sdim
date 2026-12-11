@@ -84,3 +84,35 @@ def test_build_ir_errors_unchanged(expr):
     c.add_gate("DETECTOR", expr=expr)
     with pytest.raises(ValueError, match="DETECTOR 1"):
         Program(c).sample_detectors(2)
+
+
+def _noise_circuit(d):
+    c = Circuit(4, d)
+    table = {(1, 0): 0.01, (0, 1): 0.02}
+    for _ in range(3):
+        c.add_gate("N1", [0, 1, 2, 3], prob=0.01)                 # one params dict for four gates
+        c.add_gate("N1", [0, 1], prob=0.01, noise_channel="f")
+        c.add_gate("N1", 2, pauli_probs=table)
+        c.add_gate("N2", [0, 2], [1, 3], prob=0.03)
+        c.add_gate("N2", 0, 1, prob_dist=[0.0] + [1.0 / (d ** 4 - 1)] * (d ** 4 - 1))
+        c.add_gate("M", [0, 1, 2, 3])
+    return c
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_shared_noise_params_give_the_same_noise_model(d):
+    # Gates that share a params dict reuse its noise row; with a copy per gate every row is computed.
+    shared = _noise_circuit(d)
+    copied = _noise_circuit(d)
+    for instruction in copied.operations:
+        if instruction.params is not None:
+            instruction.params = dict(instruction.params)
+    assert len({id(i.params) for i in shared.operations}) < len({id(i.params) for i in copied.operations})
+    a = Program._build_ir([shared], 4, sample_noise=False, num_qudits=4)
+    b = Program._build_ir([copied], 4, sample_noise=False, num_qudits=4)
+    assert a[0].tobytes() == b[0].tobytes()
+    for field in ("kind", "mode", "log_q", "cdf_offset", "cdf_data", "table_offset", "table_size",
+                  "table_cdf", "table_exponents"):
+        x, y = getattr(a[3], field), getattr(b[3], field)
+        assert x.dtype == y.dtype and x.shape == y.shape and x.tobytes() == y.tobytes(), field
+    assert len(a[3].kind) == sum(i.gate_id in (17, 18) for i in shared.operations)
