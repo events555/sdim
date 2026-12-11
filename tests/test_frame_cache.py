@@ -1,0 +1,260 @@
+"""
+Tests for the frame samplers' cache of one Program between calls (`sdim.program._FrameCache`).
+
+The oracle is a fresh Program per call, which builds everything again and runs the reference
+shot: every call on one Program must return the same arrays, leave Python's `random` and NumPy's
+global generator in the same states, and leave the same `measurement_results` and
+`stabilizer_tableau`, as a fresh Program called from the same states. That holds across
+changes to the circuits, their instructions and params, and the initial tableau between calls.
+"""
+
+import copy
+import pickle
+import random
+
+import numpy as np
+import pytest
+
+from sdim import Circuit, Program
+
+DIMENSIONS = (2, 3, 5, 65537, 1000003, 2147483629)
+
+
+def _memory(d, rounds=3, n=4, p=0.02):
+    """A repetition code memory with X-basis checks, so the reference shot has random outcomes."""
+    data, anc = list(range(n)), list(range(n, 2 * n - 1))
+    c = Circuit(2 * n - 1, d)
+    c.add_gates("H", data)
+    for r in range(rounds):
+        c.add_gates("RESET", anc)
+        c.add_gates("N1", data, prob=p)
+        for i, a in enumerate(anc):
+            c.add_gate("CZ", data[i], a)
+            c.add_gate("CZ_INV", data[i + 1], a)
+            c.add_gate("N2", data[i], a, prob=p)
+        c.add_gates("M", anc)
+        for i in range(n - 1):
+            c.add_gate("DETECTOR", expr=f"rec[{-(n - 1) + i}]" if r == 0 else
+                       f"rec[{-(n - 1) + i}] - rec[{-2 * (n - 1) + i}]")
+    c.add_gates("M_X", data)
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return c
+
+
+def _state():
+    return random.getstate(), np.random.get_state()
+
+
+def _set(state):
+    random.setstate(state[0])
+    np.random.set_state(state[1])
+
+
+def _values(results):
+    return [[[m.measurement_value for m in shots] for shots in rounds] for rounds in results]
+
+
+def _tableau(program):
+    t = program.stabilizer_tableau
+    return [np.array(a) for a in (t.x_block, t.z_block, t.phase_vector, t.destab_x_block, t.destab_z_block,
+                                  t.destab_phase_vector)]
+
+
+def _call(program, method, shots):
+    """The arrays of one call, the chunks of an iterator joined."""
+    if method.startswith("sample"):
+        out = getattr(program, method)(shots, dtype="auto")
+        return out if isinstance(out, tuple) else (out,)
+    chunks = [c if isinstance(c, tuple) else (c,) for c in getattr(program, method)(shots, chunk_size=64, dtype="auto")]
+    return tuple(np.concatenate(parts) for parts in zip(*chunks))
+
+
+def _same_arrays(a, b):
+    return len(a) == len(b) and all(x.dtype == y.dtype and x.shape == y.shape and np.array_equal(x, y)
+                                    for x, y in zip(a, b))
+
+
+def _check_against_fresh(program, method, shots, make_fresh):
+    """One call on `program`, and one on a fresh program from the same states: equal in every way."""
+    start = _state()
+    got = _call(program, method, shots)
+    after = _state()
+    fresh = make_fresh()
+    _set(start)
+    want = _call(fresh, method, shots)
+    assert _same_arrays(got, want)
+    assert random.getstate() == after[0]
+    assert np.array_equal(np.random.get_state()[1], after[1][1]) and np.random.get_state()[2] == after[1][2]
+    _set(after)
+    return fresh
+
+
+@pytest.mark.parametrize("d", DIMENSIONS)
+def test_repeated_calls_equal_fresh_programs(d):
+    c = _memory(d)
+    random.seed(d)
+    np.random.seed(d % 2 ** 32)
+    program = Program(c)
+    methods = ["sample_detectors", "sample_detectors", "sample_detectors", "sample_measurements",
+               "iter_detectors", "sample_detectors", "iter_measurements", "sample_measurements"]
+    for k, method in enumerate(methods):
+        fresh = _check_against_fresh(program, method, 50 + 13 * k, lambda: Program(c))
+        assert _values(program.measurement_results) == _values(fresh.measurement_results)
+        assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
+    assert program._frame_cache is not None
+
+
+def test_same_random_state_reuses_the_reference_outcomes():
+    """sample_measurements from the cached shot's own state takes its outcomes from the cache."""
+    c = _memory(3)
+    program = Program(c)
+    for _ in range(4):
+        random.seed(7)
+        np.random.seed(7)
+        got = program.sample_measurements(40)
+        random.seed(7)
+        np.random.seed(7)
+        assert np.array_equal(got, Program(c).sample_measurements(40))
+    assert program._frame_cache is not None
+
+
+@pytest.mark.parametrize("change", ["add_gate", "params_in_place", "params_replaced", "instruction_in_place",
+                                    "initial_tableau", "append_circuit", "dimension_of_params"])
+def test_changes_between_calls(change):
+    d = 3
+    c = _memory(d)
+    random.seed(1)
+    np.random.seed(1)
+    program = Program(c)
+    for _ in range(3):
+        _call(program, "sample_detectors", 30)
+    assert program._frame_cache is not None
+    if change == "add_gate":
+        c.add_gate("N1", 0, prob=0.3)
+        c.add_gate("M", 1)
+        c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    elif change == "params_in_place":
+        noise = next(op for op in c.operations if op.name == "N1")
+        noise.params["prob"] = 0.4
+    elif change == "params_replaced":
+        for op in c.operations:
+            if op.name == "N2":
+                op.params = dict(op.params, prob=0.3)
+    elif change == "instruction_in_place":
+        h = next(op for op in c.operations if op.name == "H")
+        h.qudit_index = 2
+    elif change == "initial_tableau":
+        program.initial_tableau.phase_vector[0] = 1
+    elif change == "append_circuit":
+        extra = Circuit(c.num_qudits, d)
+        extra.add_gates("M", [0, 1])
+        extra.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+        program.append_circuit(extra)
+    elif change == "dimension_of_params":
+        det = next(op for op in c.operations if op.name == "DETECTOR")
+        det.params["expr"] = "2 * " + det.params["expr"]
+    snapshot_initial = copy.deepcopy(program.initial_tableau)
+    circuits = list(program.circuits)
+
+    def fresh():
+        f = Program(circuits[0], tableau=copy.deepcopy(snapshot_initial))
+        for extra in circuits[1:]:
+            f.append_circuit(extra)
+        f.initial_tableau = copy.deepcopy(snapshot_initial)
+        return f
+
+    for _ in range(3):
+        f = _check_against_fresh(program, "sample_detectors", 30, fresh)
+        assert _values(program.measurement_results) == _values(f.measurement_results)
+
+
+def test_pending_reference_after_the_circuit_changes():
+    """The reference shot left pending by a call is that call's, even if the circuit changes before it is read."""
+    c = _memory(5)
+    random.seed(3)
+    np.random.seed(3)
+    program = Program(c)
+    for _ in range(3):
+        program.sample_detectors(20)
+    start = _state()
+    program.sample_detectors(20)
+    assert program._pending_reference is not None
+    want_circuit = copy.deepcopy(c)
+    for op in c.operations:
+        if op.name == "H":
+            op.qudit_index = (op.qudit_index + 1) % 4
+    c.add_gate("M", 0)
+    results = _values(program.measurement_results)
+    tableau = _tableau(program)
+    _set(start)
+    fresh = Program(want_circuit)
+    fresh.sample_detectors(20)
+    assert results == _values(fresh.measurement_results)
+    assert all(np.array_equal(a, b) for a, b in zip(tableau, _tableau(fresh)))
+
+
+def test_simulate_copy_and_pickle_after_a_cached_call():
+    c = _memory(3)
+    random.seed(11)
+    np.random.seed(11)
+    program = Program(c)
+    for _ in range(3):
+        program.sample_detectors(25)
+    start = _state()
+    program.sample_detectors(25)
+    clone = copy.copy(program)
+    restored = pickle.loads(pickle.dumps(program))
+    after = _state()
+    fresh = Program(c)
+    _set(start)
+    fresh.sample_detectors(25)
+    for p in (program, clone, restored):
+        assert _values(p.measurement_results) == _values(fresh.measurement_results)
+        assert all(np.array_equal(a, b) for a, b in zip(_tableau(p), _tableau(fresh)))
+    _set(after)
+    got = program.simulate(shots=5, raw_detector_output=True)
+    _set(after)
+    want = fresh.simulate(shots=5, raw_detector_output=True)
+    assert _values(got[0]) == _values(want[0])
+    assert all(np.array_equal(a, b) for a, b in zip(got[1], want[1]))
+
+
+def test_measurement_results_set_by_hand_stay():
+    """A value set by hand after a cached call is kept, and the other attribute still comes from the reference."""
+    c = _memory(3)
+    program = Program(c)
+    for _ in range(3):
+        program.sample_detectors(10)
+    start = _state()
+    program.sample_detectors(10)
+    program.measurement_results = ["mine"]
+    tableau = _tableau(program)
+    assert program.measurement_results == ["mine"]
+    _set(start)
+    fresh = Program(c)
+    fresh.sample_detectors(10)
+    assert all(np.array_equal(a, b) for a, b in zip(tableau, _tableau(fresh)))
+
+
+def test_program_not_in_a_basis_state_is_not_cached():
+    c = _memory(3)
+    program = Program(c)
+    program.initial_tableau.x_block[0, 0] = 1
+    program.initial_tableau.z_block[0, 0] = 0
+    program.initial_tableau.destab_x_block[0, 0] = 0
+    program.initial_tableau.destab_z_block[0, 0] = 1
+    for _ in range(3):
+        program.sample_detectors(5)
+    assert program._frame_cache is None
+
+
+@pytest.mark.parametrize("d", (3, 65537))
+def test_nonlinear_detectors(d):
+    """Detectors evaluated by their compiled functions give the fresh values too."""
+    c = _memory(d)
+    c.add_gate("DETECTOR", expr="rec[-1] * rec[-2]")
+    random.seed(2)
+    np.random.seed(2)
+    program = Program(c)
+    for _ in range(4):
+        _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
