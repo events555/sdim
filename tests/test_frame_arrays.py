@@ -11,8 +11,8 @@ the large dimensions 65537, 1000003 and 2147483629.  The linear detector forms a
 against the compiled detector functions on random records.
 """
 
+import ast
 import random
-import sys
 import tracemalloc
 
 import numpy as np
@@ -574,14 +574,33 @@ def test_linear_forms_match_the_compiled_functions(d):
         assert _linear_form(source, d) is None, source
 
 
+def _long_sum(terms):
+    return " + ".join(f"{k}*rec[{k % 50}]" for k in range(terms))
+
+
+def _longest_sum_python_handles(candidates):
+    """
+    The first of `candidates` (numbers of terms) that this Python parses and compiles as a chain of
+    operators: Python 3.11 stops at about 3000, and Python 3.13 on Windows at about 3000 too (a
+    RecursionError), while 3.12 on Linux and macOS and 3.14 take 5000 and more.
+    """
+    for terms in candidates:
+        source = _long_sum(terms)
+        try:
+            ast.parse("(" + source + ")", mode="eval")
+            compile("lambda rec: (" + source + ")", "<sum>", "eval")
+        except RecursionError:
+            continue
+        return terms
+    raise AssertionError("no candidate length of sum compiles")
+
+
 def test_long_and_deep_linear_sources():
     """A long sum and a right-nested difference as deep as Python parses (200 parentheses)."""
     d = 1000003
-    # Python 3.11, and Python on Windows with its smaller C stack, parse at most about 3000 operators
-    # in a chain (a RecursionError, in ast.parse and in compile). Such a source is still evaluated,
-    # by the compiled function, and only its linear form is missing.
-    terms = 5000 if sys.version_info >= (3, 12) and sys.platform != "win32" else 2500
-    long_sum = " + ".join(f"{k}*rec[{k % 50}]" for k in range(terms))
+    # Longer than the default recursion limit of 1000 in any case: the form is built without recursion.
+    terms = _longest_sum_python_handles((5000, 2500, 1500))
+    long_sum = _long_sum(terms)
     deep = "rec[0]" + "".join(f" - (rec[{k % 50}]" for k in range(1, 150)) + ")" * 149
     rng = np.random.default_rng(0)
     rows = [rng.integers(0, d, size=50).astype(np.int64) for _ in range(50)]
