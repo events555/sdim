@@ -31,7 +31,7 @@ def to_sdim(circuit: MemoryCircuit):
     from sdim import Circuit
     c = Circuit(circuit.num_qudits, circuit.d)
     d = circuit.d
-    records = observables = 0
+    records = 0
     for op in circuit.ops:
         name = op.name
         t = list(op.targets)
@@ -56,10 +56,9 @@ def to_sdim(circuit: MemoryCircuit):
         elif name == "DETECTOR":
             c.add_gate("DETECTOR", expr=record_expression(op.terms, records, d))
         elif name == "OBSERVABLE":
-            if op.index != observables:
+            if op.index != sum(1 for o in c.operations if o.name == "LOGICAL_OBSERVABLE"):
                 raise NotSupported("sdim numbers observables in order of appearance")
             c.add_gate("LOGICAL_OBSERVABLE", expr=record_expression(op.terms, records, d))
-            observables += 1
         else:
             raise ValueError(f"unknown operation {name}")
     return c
