@@ -1,8 +1,8 @@
 """
 The stim adapter: runs the comparison's steps with stim, and decodes with PyMatching.
 
-Run by run.py with the Python of the stim environment (/root/venv-stim by default, see the
-"stim" section of the README); see harness.py for the protocol. stim simulates qubits only, so
+Run by run.py with the Python of the stim environment (--python stim=PATH or COMPARE_PYTHON_STIM,
+see the "stim" section of the README); see harness.py for the protocol. stim simulates qubits only, so
 every step of a circuit with d > 2 reports "not supported".
 
 What each step does, through stim's Python API:
@@ -28,7 +28,9 @@ What each step does, through stim's Python API:
 - decode: `matching.decode_batch(dets, bit_packed_shots=True, bit_packed_predictions=True)` on
   bit-packed detection events from the DEM sampler.
 - ler: failures of that decoder in `shots` shots of the circuit sampler (option
-  `ler_sampler="frame"`) or of the DEM sampler (the default, as in the sdim adapter).
+  `ler_sampler="frame"`) or of the DEM sampler (the default, as in the sdim adapter). With the
+  option `export_dem`, the decomposed model is also written to the runner's exchange directory
+  (`harness.decomposed_dem_path`), where the sdim adapter's `ler` with `stim_graph` reads it.
 - stats_frame, stats_dem: unpacked samples of either sampler into a `StatsAccumulator`.
 - dem_lines: the undecomposed model, flattened, as [probability, detectors, observables] per
   error instruction, in the form of the sdim adapter's `dem_lines`.
@@ -43,8 +45,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from circuits import MemoryCircuit, stim_instructions, to_stim_text  # noqa: E402
-from harness import (NotSupported, Settings, Step, StatsAccumulator, serve, time_call,  # noqa: E402
-                     time_per_shot, wilson)
+from harness import (NotSupported, Settings, Step, StatsAccumulator, decomposed_dem_path, serve,  # noqa: E402
+                     time_call, time_per_shot, wilson)
 
 
 def check_parsed(parsed, ir: MemoryCircuit) -> int:
@@ -140,7 +142,6 @@ def _summary(out: dict) -> dict:
     import statistics
     v = out["values"]
     return {"first": out["first"], "median": statistics.median(v), "min": min(v), "max": max(v)}
-
 
 
 def step_build(ctx):
@@ -266,6 +267,14 @@ def step_ler(ctx):
     else:
         dem_sampler = _dem(ctx).compile_sampler(seed=ctx.settings.seed + 1)
         draw = lambda n: dem_sampler.sample(n, bit_packed=True)[:2]   # noqa: E731
+    extra = {}
+    if ctx.settings.options.get("export_dem"):
+        path = decomposed_dem_path(_text(ctx))
+        if path:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            _dem_decomposed(ctx).to_file(path + ".part")
+            os.replace(path + ".part", path)
+            extra["exported_dem"] = os.path.basename(path)
     errors = done = 0
     t = time.perf_counter()
     while done < ctx.settings.shots:
@@ -276,7 +285,7 @@ def step_ler(ctx):
         done += n
     return {"unit": "rate", "values": [], "shots": done,
             "extra": {"errors": errors, "shots": done, "rate": errors / done, "interval": wilson(errors, done),
-                      "sampler": source, "decoder": "pymatching", "seconds": time.perf_counter() - t}}
+                      "sampler": source, "decoder": "pymatching", "seconds": time.perf_counter() - t, **extra}}
 
 
 def _stats(ctx, draw) -> dict:

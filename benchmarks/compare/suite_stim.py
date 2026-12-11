@@ -13,10 +13,15 @@ Correctness, on the same circuits in both tools:
     observables flipped), the probabilities in a group are combined as independent events
     (p + q - 2pq), and the groups are matched; the table gives the counts and the largest
     absolute and relative difference of matched probabilities.
-(c) Logical error rate with PyMatching (2.4.0 in both environments): sdim's circuit sampler
-    decoded by shepherd's "pymatching" decoder built from sdim's DEM, against stim's circuit
-    sampler decoded by `pymatching.Matching.from_detector_error_model` on stim's model with
-    `decompose_errors=True`, 10**6 shots each, compared by Wilson intervals and a z-score.
+(c) Logical error rate with PyMatching (2.4.0 in both environments), 10**6 shots each, compared
+    by Wilson intervals and z-scores. stim's circuit sampler is decoded by
+    `pymatching.Matching.from_detector_error_model` on stim's model with `decompose_errors=True`;
+    the stim job also writes that model to the runner's exchange directory. sdim's circuit
+    sampler is decoded twice, shot by shot: by shepherd's "pymatching" decoder built from sdim's
+    DEM (each tool with its own decoder), and by PyMatching built from stim's file (the same
+    decoder as stim's, so that a difference in rate is the samplers'). The verdict uses the
+    second; McNemar's z on the shots where the two decoders of sdim's shots disagree measures
+    the decoders' difference. The stim job runs first, so that its model is there.
 
 Speed: the steps build, dem, frame_compile, frame_sample, dem_compile, dem_sample,
 decoder_compile and decode of both tools against L, at p = 0.001 with noise dep, one thread
@@ -36,7 +41,8 @@ from pathlib import Path
 
 from circuits import Spec
 from harness import compare_rates, compare_stats, z_threshold
-from report import cell, exponent_table, fmt_seconds, markdown_table, plot, reasons
+from report import (STATS_COLUMNS, STATS_TESTS, cell, detectable_cell, exponent_table, fmt_seconds, loaded,
+                    markdown_table, plot, reasons)
 
 TITLE = "stim at d = 2: sdim against stim"
 ORDER = 20
@@ -58,7 +64,6 @@ PER_SHOT = ("frame_sample", "dem_sample", "decode")
 # stim's samplers with bit_packed=False, run after the other steps (see the stim adapter).
 UNPACKED = {"frame_sample": "frame_sample_unpacked", "dem_sample": "dem_sample_unpacked"}
 QUDIT_D = (3, 5, 65537, 2147483629)
-LOADED = "Timings measured on a loaded machine; to be re-run."
 
 
 def _spec(code: str, L: int, **kw) -> Spec:
@@ -83,10 +88,11 @@ def jobs(quick: bool):
     for L in ((3,) if quick else (3, 5)):
         for code, family, _ in CODES:
             spec = _spec(code, L, noise="dep", p=LER_P[family])
-            for tool in TOOLS:
+            # stim first: its job writes the decomposed model that sdim's shots are also decoded with.
+            for tool, option in (("stim", "export_dem"), ("sdim", "stim_graph")):
                 out.append(Job(tool, spec, ["ler"],
                                {"shots": 20_000 if quick else 1_000_000, "chunk": 1 << 15,
-                                "options": {"ler_sampler": "frame"}}, group="ler"))
+                                "options": {"ler_sampler": "frame", option: True}}, group="ler"))
     # Speed against L.
     for code, _, _ in CODES:
         for L in ((3, 5) if quick else SPEED_L[code]):
@@ -183,9 +189,19 @@ def analyse(records, quick):
             pairs.append((key, a["spec"], ea, eb, compare_rates(ea["errors"], ea["shots"], eb["errors"], eb["shots"])))
     threshold = z_threshold(len(pairs)) if pairs else 0.0
     for key, spec, ea, eb, c in pairs:
-        ler_rows.append({"key": key, "spec": spec, "sdim": [ea["errors"], ea["shots"]],
-                         "stim": [eb["errors"], eb["shots"]],
-                         **c, "threshold": threshold, "verdict": "agree" if abs(c["z"]) <= threshold else "differ"})
+        row = {"key": key, "spec": spec, "sdim": [ea["errors"], ea["shots"]], "stim": [eb["errors"], eb["shots"]],
+               **c, "threshold": threshold}
+        z = c["z"]
+        if "errors_stim_graph" in ea:
+            same = compare_rates(ea["errors_stim_graph"], ea["shots"], eb["errors"], eb["shots"])
+            n10, n01 = ea["discordant"]
+            row["same_graph"] = {"sdim": [ea["errors_stim_graph"], ea["shots"]], "rate": same["rate"][0],
+                                 "interval": same["interval"][0], "z": same["z"]}
+            row["decoders"] = {"discordant": [n10, n01],
+                               "mcnemar_z": (n10 - n01) / math.sqrt(n10 + n01) if n10 + n01 else 0.0}
+            z = same["z"]
+        row["verdict"] = "agree" if abs(z) <= threshold else "differ"
+        ler_rows.append(row)
     return {"stats": stats_rows, "dem": dem_rows, "ler": ler_rows}
 
 
@@ -201,6 +217,11 @@ def _label(spec: dict) -> str:
     return text
 
 
+def _span(values, fmt: str) -> str:
+    """One value, or "min - max" of sorted values."""
+    return fmt.format(values[0]) if len(values) == 1 else f"{fmt.format(values[0])} - {fmt.format(values[-1])}"
+
+
 def _stats_section(rows) -> str:
     if not rows:
         return "No statistics."
@@ -209,7 +230,11 @@ def _stats_section(rows) -> str:
     for row in rows:
         cells = [_label(row["spec"])]
         first = next(row[n] for n, _, _ in STATS_PAIRS if n in row)
-        cells += [f"{first['shots'][0]:,} / {first['shots'][1]:,}", f"{first['tests']:,}", f"{first['threshold']:.2f}"]
+        present = [row[n] for n, _, _ in STATS_PAIRS if n in row]
+        tests = sorted({c["tests"] for c in present})
+        thresholds = sorted({round(c["threshold"], 2) for c in present})
+        # Pairs of samplers can test different numbers of pairs (those zero on both sides are skipped).
+        cells += [f"{first['shots'][0]:,} / {first['shots'][1]:,}", _span(tests, "{:,}"), _span(thresholds, "{:.2f}")]
         for name, _, _ in STATS_PAIRS:
             c = row.get(name)
             if c is None:
@@ -220,21 +245,16 @@ def _stats_section(rows) -> str:
             verdicts.append(c["verdict"])
             mark = "" if c["verdict"] == "agree" else " **differ**"
             cells.append(f"{c['max_abs_z']:.2f} ({c['mean_z2']:.2f}){mark}")
-        cells += [f"{first['median_rate']:.4f}", f"{first['resolution']:.1e}",
-                  f"{first['threshold'] * first['resolution']:.1e}"]
+        cells += [f"{first['median_rate']:.4f}", f"{first['resolution']:.1e}", detectable_cell(first)]
         out.append(cells)
     head = ["circuit", "shots sdim / stim", "tests", "threshold"] + \
            [f"{n}: max abs z (mean z^2)" for n, _, _ in STATS_PAIRS] + \
-           ["median rate", "resolution", "threshold x resolution"]
+           ["median rate", "resolution", "detectable"]
     agree = verdicts.count("agree")
-    text = ("Two-proportion z-tests of every detector's and the observable's non-zero rate, every "
-            "pair's joint non-zero rate and the value histogram (at d = 2 the same as the rate), "
-            "sdim against stim. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 "
-            "over the `tests` of one comparison; a comparison agrees when its largest |z| stays "
-            "below it. `mean z^2` is near 1 when the two samplers agree. `resolution` is the "
-            "standard error of the difference of two rates at the median rate, so "
-            "`threshold x resolution` is the difference that one test detects for sure. "
-            "frame is the circuit (Pauli frame) sampler, DEM the detector-error-model sampler.\n\n")
+    text = (f"Two-proportion z-tests, sdim against stim, of {STATS_TESTS}. At d = 2 only the rates and "
+            f"joint rates apply: the value 1 is the non-zero rate, and D_i + D_j != 0 follows from the "
+            f"rates and the joint rate. {STATS_COLUMNS}. frame is the circuit (Pauli frame) sampler, DEM the "
+            "detector-error-model sampler.\n\n")
     text += markdown_table(head, out)
     text += (f"\n\n{agree} of {len(verdicts)} comparisons agree. The largest |z| over all "
              f"{total_tests:,} tests is {worst:.2f}; the Bonferroni threshold for all of them at "
@@ -266,24 +286,44 @@ def _ler_section(rows) -> str:
     if not rows:
         return "No logical error rates."
     out = []
+    same = all("same_graph" in r for r in rows)
+
+    def rate(k, n, interval):
+        return f"{k / n:.5f} [{interval[0]:.5f}, {interval[1]:.5f}]"
+
     for r in rows:
         (ka, na), (kb, nb) = r["sdim"], r["stim"]
-        (la, ha), (lb, hb) = r["interval"]
-        out.append([_label(r["spec"]), f"{na:,}", f"{ka:,}", f"{ka / na:.5f} [{la:.5f}, {ha:.5f}]", f"{kb:,}",
-                    f"{kb / nb:.5f} [{lb:.5f}, {hb:.5f}]", f"{r['z']:+.2f}", r["verdict"]])
-    head = ["circuit", "shots each", "sdim failures", "sdim rate [95%]", "stim failures", "stim rate [95%]",
-            "z", "verdict"]
-    text = ("Both tools sample the circuit (frame sampler) and decode with PyMatching 2.4.0. sdim: "
-            "shepherd's \"pymatching\" decoder compiled from sdim's DEM (`Decoder.create(\"pymatching\")"
-            ".compile_decoder_for_dem`). stim: `pymatching.Matching.from_detector_error_model` on "
-            "`detector_error_model(decompose_errors=True)`, `decode_batch` on bit-packed shots. "
-            "A shot fails when the predicted observable differs from the sampled one. The two matching "
-            "graphs are built differently (shepherd decomposes sdim's hyperedges into edges itself, "
-            "stim's model is decomposed by stim), so the decoders can decide some shots differently, "
-            "and part of a difference in rate can be the decoders' rather than the samplers'. Intervals are "
-            "Wilson 95%; `z` is the two-proportion z-score, and the verdict uses the Bonferroni "
-            f"threshold over the {len(rows)} comparisons at family-wise level 1e-3 "
-            f"(|z| <= {rows[0]['threshold']:.2f}).\n\n")
+        ia, ib = r["interval"]
+        cells = [_label(r["spec"]), f"{na:,}", rate(kb, nb, ib), rate(ka, na, ia), f"{r['z']:+.2f}"]
+        if same:
+            g, dec = r["same_graph"], r["decoders"]
+            k = g["sdim"][0]
+            cells += [rate(k, na, g["interval"]), f"{g['z']:+.2f}",
+                      f"{dec['discordant'][0]:,} / {dec['discordant'][1]:,}", f"{dec['mcnemar_z']:+.2f}"]
+        out.append(cells + [r["verdict"]])
+    head = ["circuit", "shots each", "stim [95%]", "sdim, shepherd's decoder [95%]", "z"]
+    if same:
+        head += ["sdim, stim's graph [95%]", "z (same decoder)",
+                 "sdim shots: only shepherd fails / only stim's graph fails", "McNemar z"]
+    head.append("verdict")
+    text = ("Both tools sample the circuit (frame sampler) and decode with PyMatching 2.4.0; a shot fails when "
+            "the predicted observable differs from the sampled one. stim's shots: "
+            "`pymatching.Matching.from_detector_error_model` on `detector_error_model(decompose_errors=True)`, "
+            "`decode_batch` on bit-packed shots. sdim's shots: shepherd's \"pymatching\" decoder compiled from "
+            "sdim's DEM (`Decoder.create(\"pymatching\").compile_decoder_for_dem`), which decomposes sdim's "
+            "hyperedges into edges itself, so its matching graph is not stim's. ")
+    if same:
+        text += ("Every sdim shot is also decoded by PyMatching built from stim's decomposed model (the file "
+                 "the stim job wrote, `Matching.from_detector_error_model_file`), the same decoder as stim's "
+                 "shots get: `z (same decoder)` compares the samplers alone and gives the verdict. `McNemar z` "
+                 "compares the two decoders on the same sdim shots, (b - c) / sqrt(b + c) over the shots where "
+                 "exactly one of them fails; `z` with shepherd's decoder mixes both differences. ")
+    else:
+        text += ("The two matching graphs are built differently, so part of a difference in rate can be the "
+                 "decoders' rather than the samplers'. ")
+    text += ("Intervals are Wilson 95%; `z` is the two-proportion z-score, and the verdict uses the Bonferroni "
+             f"threshold over the {len(rows)} comparisons at family-wise level 1e-3 "
+             f"(|z| <= {rows[0]['threshold']:.2f}).\n\n")
     return text + markdown_table(head, out)
 
 
@@ -393,7 +433,7 @@ def report(data, out_dir) -> str:
     parts.append("### Correctness\n")
     parts.append("#### Detector and observable statistics\n\n" + _stats_section(analysis.get("stats", [])))
     parts.append("#### Detector error models, mechanism by mechanism\n\n" + _dem_section(analysis.get("dem", [])))
-    parts.append("#### Logical error rate with the same decoder\n\n" + _ler_section(analysis.get("ler", [])))
+    parts.append("#### Logical error rate\n\n" + _ler_section(analysis.get("ler", [])))
     speed = [r for r in records if r.get("group") == "speed"]
     if speed:
         parts.append("### Speed\n")
@@ -416,13 +456,14 @@ def report(data, out_dir) -> str:
             "`pymatching.Matching.from_detector_error_model` on the decomposed model. `decode` "
             "decodes detection events of the DEM sampler: shepherd's `decode_shots` (one PyMatching "
             "call per shot, then lifting) against `decode_batch` on bit-packed shots.")
-        parts.append(f"{LOADED}\n\nWho is faster, by step:\n\n" + _who_is_faster(records))
+        note = loaded(data)
+        parts.append(f"{note}Who is faster, by step:\n\n" + _who_is_faster(records))
         for step in SPEED_STEPS:
-            parts.append(f"#### {step}\n\n{LOADED}\n\n" + _step_section(records, step))
-        parts.append(f"#### First call (compile or JIT included)\n\n{LOADED}\n\n"
+            parts.append(f"#### {step}\n\n{note}" + _step_section(records, step))
+        parts.append(f"#### First call (compile or JIT included)\n\n{note}"
                      "Per-call steps: the first call alone. Per-shot steps: the first call of "
                      f"{16} shots, which holds any JIT compilation.\n\n" + _first_section(records))
-        parts.append(f"#### Fitted exponents\n\n{LOADED}\n\nLeast-squares slope b of log(time) "
+        parts.append(f"#### Fitted exponents\n\n{note}Least-squares slope b of log(time) "
                      "against log(L), over the circuits of one code (at least 3 points).\n\n"
                      + exponent_table(speed, SPEED_STEPS, TOOLS))
         images = []
@@ -435,7 +476,7 @@ def report(data, out_dir) -> str:
                         title=f"{code}, noise dep p={SPEED_P:g}, {kind.replace('_', ' ')}"):
                     images.append(f"![{code} {kind}]({name})")
         if images:
-            parts.append(f"#### Plots\n\n{LOADED}\n\n" + "\n".join(images))
+            parts.append(f"#### Plots\n\n{note}" + "\n".join(images))
     qudit = _qudit_section(records)
     if qudit:
         parts.append("### d > 2\n\nstim simulates qubits only. At d > 2 its adapter reports the circuit "

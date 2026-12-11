@@ -332,73 +332,73 @@ Every other comparison relies on sdim's two samplers agreeing, so this suite che
 each other on the same statistics, at d = 2 to 2147483629.
 
 <!-- BEGIN suite:sdim -->
-Run 2026-12-10T22:57:18 to 2026-12-10T23:02:57: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 2.6/2.8/3.5 at the start and 4.1/3.5/3.6 at the end; 1 thread(s) per tool; timeout 300.0 s per cell. sdim from commit 6c36dc89e59b (taken from the adapter's version line after the run; the sdim and shepherd code of 85ea26f).
+Run 2026-12-10T22:57:18 to 2026-12-10T23:02:57: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 2.6/2.8/3.5 at the start and 4.1/3.5/3.6 at the end; 1 thread(s) per tool; timeout 300.0 s per cell. Code (sdim and this harness) from commit 6c36dc89e59b. Timings provisional: measured on a loaded machine, to be re-run.
 - sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (checkout), sdim_commit 6c36dc8
 
-Two-proportion z-tests of the circuit sampler (frame) against the DEM sampler: every detector's and observable's non-zero rate, every pair's joint non-zero rate and, for d <= 16, every non-zero value of every detector. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over all `tests`; `mean z^2` is near 1 when the samplers agree. `resolution` is the standard error of the difference of a rate at the median rate, so differences of a few times it are detected.
+Two-proportion z-tests of the circuit sampler (frame) against the DEM sampler, of every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every non-zero value of every column, and for d > 2 the joint values: the rate of D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are zero on both sides are not tested. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 when the two agree (lower when many tests are on rates near 0 or 1). `resolution` is the standard error of the difference of two rates at the median rate of the tested columns, and `detectable` = (threshold + 1.96) x resolution is the difference of a rate near that median that its own test detects with probability about 97.5% (a rate further from 1/2 has a smaller standard error).
 
-| circuit | verdict | tests | max abs z | threshold | mean z^2 | shots each | median rate | resolution |
-|---|---|---|---|---|---|---|---|---|
-| repetition-L3-r3-d2-dep-p0.01 | agree | 54 | 2.42 | 4.28 | 1.06 | 1,000,000 | 0.0650 | 3.5e-04 |
-| repetition-L3-r3-d2-biased10-p0.01 | agree | 54 | 4.15 | 4.28 | 2.76 | 1,000,000 | 0.0431 | 2.9e-04 |
-| repetition-L3-r3-d2-dep1-p0.01 | agree | 54 | 2.84 | 4.28 | 1.28 | 1,000,000 | 0.0687 | 3.6e-04 |
-| repetition-L3-r3-d3-dep-p0.01 | agree | 63 | 2.47 | 4.32 | 0.84 | 1,000,000 | 0.0715 | 3.6e-04 |
-| repetition-L3-r3-d3-biased10-p0.01 | agree | 63 | 2.88 | 4.32 | 1.26 | 1,000,000 | 0.0435 | 2.9e-04 |
-| repetition-L3-r3-d3-dep1-p0.01 | agree | 63 | 2.59 | 4.32 | 1.08 | 1,000,000 | 0.0736 | 3.7e-04 |
-| repetition-L3-r3-d5-dep-p0.01 | agree | 81 | 3.13 | 4.37 | 1.33 | 1,000,000 | 0.0772 | 3.8e-04 |
-| repetition-L3-r3-d5-biased10-p0.01 | agree | 81 | 2.69 | 4.37 | 1.07 | 1,000,000 | 0.0436 | 2.9e-04 |
-| repetition-L3-r3-d5-dep1-p0.01 | agree | 81 | 2.22 | 4.37 | 0.79 | 1,000,000 | 0.0780 | 3.8e-04 |
-| repetition-L3-r3-d7-dep-p0.01 | agree | 99 | 2.41 | 4.41 | 1.27 | 1,000,000 | 0.0797 | 3.8e-04 |
-| repetition-L3-r3-d7-biased10-p0.01 | agree | 99 | 2.76 | 4.41 | 0.88 | 1,000,000 | 0.0439 | 2.9e-04 |
-| repetition-L3-r3-d7-dep1-p0.01 | agree | 99 | 2.47 | 4.41 | 1.01 | 1,000,000 | 0.0803 | 3.8e-04 |
-| repetition-L3-r3-d65537-dep-p0.01 | agree | 45 | 2.26 | 4.24 | 0.81 | 1,000,000 | 0.0861 | 4.0e-04 |
-| repetition-L3-r3-d65537-biased10-p0.01 | agree | 45 | 2.25 | 4.24 | 1.11 | 1,000,000 | 0.0438 | 2.9e-04 |
-| repetition-L3-r3-d65537-dep1-p0.01 | agree | 45 | 1.50 | 4.24 | 0.50 | 1,000,000 | 0.0868 | 4.0e-04 |
-| repetition-L3-r3-d2147483629-dep-p0.01 | agree | 45 | 2.24 | 4.24 | 0.87 | 1,000,000 | 0.0861 | 4.0e-04 |
-| repetition-L3-r3-d2147483629-biased10-p0.01 | agree | 45 | 2.36 | 4.24 | 1.20 | 1,000,000 | 0.0438 | 2.9e-04 |
-| repetition-L3-r3-d2147483629-dep1-p0.01 | agree | 45 | 1.62 | 4.24 | 0.50 | 1,000,000 | 0.0868 | 4.0e-04 |
-| rotated-L3-r3-d2-dep-p0.01 | agree | 350 | 2.65 | 4.68 | 1.02 | 1,000,000 | 0.1096 | 4.4e-04 |
-| rotated-L3-r3-d2-biased10-p0.01 | agree | 350 | 2.81 | 4.68 | 0.83 | 1,000,000 | 0.0665 | 3.5e-04 |
-| rotated-L3-r3-d2-dep1-p0.01 | agree | 350 | 2.63 | 4.68 | 0.84 | 1,000,000 | 0.1329 | 4.8e-04 |
-| rotated-L3-r3-d3-dep-p0.01 | agree | 375 | 3.20 | 4.69 | 0.93 | 1,000,000 | 0.1260 | 4.7e-04 |
-| rotated-L3-r3-d3-biased10-p0.01 | agree | 375 | 3.51 | 4.69 | 0.84 | 1,000,000 | 0.0675 | 3.5e-04 |
-| rotated-L3-r3-d3-dep1-p0.01 | agree | 375 | 3.38 | 4.69 | 0.99 | 1,000,000 | 0.1489 | 5.0e-04 |
-| rotated-L3-r3-d5-dep-p0.01 | agree | 425 | 3.08 | 4.72 | 0.86 | 1,000,000 | 0.1409 | 4.9e-04 |
-| rotated-L3-r3-d5-biased10-p0.01 | agree | 425 | 3.94 | 4.72 | 0.89 | 1,000,000 | 0.0679 | 3.6e-04 |
-| rotated-L3-r3-d5-dep1-p0.01 | agree | 425 | 2.76 | 4.72 | 1.05 | 1,000,000 | 0.1633 | 5.2e-04 |
-| rotated-L3-r3-d7-dep-p0.01 | agree | 475 | 3.52 | 4.74 | 1.02 | 1,000,000 | 0.1474 | 5.0e-04 |
-| rotated-L3-r3-d7-biased10-p0.01 | agree | 475 | 3.31 | 4.74 | 0.99 | 1,000,000 | 0.0684 | 3.6e-04 |
-| rotated-L3-r3-d7-dep1-p0.01 | agree | 475 | 3.15 | 4.74 | 0.87 | 1,000,000 | 0.1702 | 5.3e-04 |
-| rotated-L3-r3-d65537-dep-p0.01 | agree | 325 | 3.99 | 4.67 | 1.41 | 1,000,000 | 0.1657 | 5.3e-04 |
-| rotated-L3-r3-d65537-biased10-p0.01 | agree | 325 | 2.50 | 4.67 | 0.86 | 1,000,000 | 0.0685 | 3.6e-04 |
-| rotated-L3-r3-d65537-dep1-p0.01 | agree | 325 | 3.32 | 4.67 | 1.10 | 1,000,000 | 0.1900 | 5.5e-04 |
-| rotated-L3-r3-d2147483629-dep-p0.01 | agree | 325 | 3.73 | 4.67 | 1.36 | 1,000,000 | 0.1655 | 5.3e-04 |
-| rotated-L3-r3-d2147483629-biased10-p0.01 | agree | 325 | 3.67 | 4.67 | 1.05 | 1,000,000 | 0.0685 | 3.6e-04 |
-| rotated-L3-r3-d2147483629-dep1-p0.01 | agree | 325 | 3.26 | 4.67 | 1.13 | 1,000,000 | 0.1901 | 5.5e-04 |
-| unrotated-L3-r3-d2-dep-p0.01 | agree | 740 | 3.03 | 4.83 | 0.99 | 1,000,000 | 0.1187 | 4.6e-04 |
-| unrotated-L3-r3-d2-biased10-p0.01 | agree | 740 | 2.91 | 4.83 | 0.99 | 1,000,000 | 0.0648 | 3.5e-04 |
-| unrotated-L3-r3-d2-dep1-p0.01 | agree | 740 | 2.99 | 4.83 | 1.01 | 1,000,000 | 0.1521 | 5.1e-04 |
-| unrotated-L3-r3-d3-dep-p0.01 | agree | 777 | 2.60 | 4.84 | 0.78 | 1,000,000 | 0.1357 | 4.8e-04 |
-| unrotated-L3-r3-d3-biased10-p0.01 | agree | 777 | 3.09 | 4.84 | 1.04 | 1,000,000 | 0.0658 | 3.5e-04 |
-| unrotated-L3-r3-d3-dep1-p0.01 | agree | 777 | 3.31 | 4.84 | 1.00 | 1,000,000 | 0.1719 | 5.3e-04 |
-| unrotated-L3-r3-d5-dep-p0.01 | agree | 851 | 3.06 | 4.86 | 1.01 | 1,000,000 | 0.1532 | 5.1e-04 |
-| unrotated-L3-r3-d5-biased10-p0.01 | agree | 851 | 3.39 | 4.86 | 0.99 | 1,000,000 | 0.0662 | 3.5e-04 |
-| unrotated-L3-r3-d5-dep1-p0.01 | agree | 851 | 3.26 | 4.86 | 0.92 | 1,000,000 | 0.1891 | 5.5e-04 |
-| unrotated-L3-r3-d7-dep-p0.01 | agree | 925 | 3.14 | 4.88 | 1.04 | 1,000,000 | 0.1613 | 5.2e-04 |
-| unrotated-L3-r3-d7-biased10-p0.01 | agree | 925 | 3.54 | 4.88 | 0.97 | 1,000,000 | 0.0666 | 3.5e-04 |
-| unrotated-L3-r3-d7-dep1-p0.01 | agree | 925 | 3.18 | 4.88 | 1.00 | 1,000,000 | 0.1975 | 5.6e-04 |
-| unrotated-L3-r3-d65537-dep-p0.01 | agree | 703 | 2.87 | 4.82 | 0.82 | 1,000,000 | 0.1825 | 5.5e-04 |
-| unrotated-L3-r3-d65537-biased10-p0.01 | agree | 703 | 3.59 | 4.82 | 0.90 | 1,000,000 | 0.0668 | 3.5e-04 |
-| unrotated-L3-r3-d65537-dep1-p0.01 | agree | 703 | 2.74 | 4.82 | 0.90 | 1,000,000 | 0.2221 | 5.9e-04 |
-| unrotated-L3-r3-d2147483629-dep-p0.01 | agree | 703 | 3.34 | 4.82 | 1.02 | 1,000,000 | 0.1826 | 5.5e-04 |
-| unrotated-L3-r3-d2147483629-biased10-p0.01 | agree | 703 | 3.05 | 4.82 | 0.99 | 1,000,000 | 0.0668 | 3.5e-04 |
-| unrotated-L3-r3-d2147483629-dep1-p0.01 | agree | 703 | 2.77 | 4.82 | 0.91 | 1,000,000 | 0.2221 | 5.9e-04 |
+| circuit | verdict | tests | max abs z | threshold | mean z^2 | shots each | median rate | resolution | detectable |
+|---|---|---|---|---|---|---|---|---|---|
+| repetition-L3-r3-d2-dep-p0.01 | agree | 45 | 2.42 | 4.24 | 1.00 | 1,000,000 | 0.0650 | 3.5e-04 | 2.2e-03 |
+| repetition-L3-r3-d2-biased10-p0.01 | agree | 45 | 4.15 | 4.24 | 2.32 | 1,000,000 | 0.0431 | 2.9e-04 | 1.8e-03 |
+| repetition-L3-r3-d2-dep1-p0.01 | agree | 45 | 2.84 | 4.24 | 1.18 | 1,000,000 | 0.0687 | 3.6e-04 | 2.2e-03 |
+| repetition-L3-r3-d3-dep-p0.01 | agree | 63 | 2.47 | 4.32 | 0.84 | 1,000,000 | 0.0715 | 3.6e-04 | 2.3e-03 |
+| repetition-L3-r3-d3-biased10-p0.01 | agree | 63 | 2.88 | 4.32 | 1.26 | 1,000,000 | 0.0435 | 2.9e-04 | 1.8e-03 |
+| repetition-L3-r3-d3-dep1-p0.01 | agree | 63 | 2.59 | 4.32 | 1.08 | 1,000,000 | 0.0736 | 3.7e-04 | 2.3e-03 |
+| repetition-L3-r3-d5-dep-p0.01 | agree | 81 | 3.13 | 4.37 | 1.33 | 1,000,000 | 0.0772 | 3.8e-04 | 2.4e-03 |
+| repetition-L3-r3-d5-biased10-p0.01 | agree | 81 | 2.69 | 4.37 | 1.07 | 1,000,000 | 0.0436 | 2.9e-04 | 1.8e-03 |
+| repetition-L3-r3-d5-dep1-p0.01 | agree | 81 | 2.22 | 4.37 | 0.79 | 1,000,000 | 0.0780 | 3.8e-04 | 2.4e-03 |
+| repetition-L3-r3-d7-dep-p0.01 | agree | 99 | 2.41 | 4.41 | 1.27 | 1,000,000 | 0.0797 | 3.8e-04 | 2.4e-03 |
+| repetition-L3-r3-d7-biased10-p0.01 | agree | 99 | 2.76 | 4.41 | 0.88 | 1,000,000 | 0.0439 | 2.9e-04 | 1.8e-03 |
+| repetition-L3-r3-d7-dep1-p0.01 | agree | 99 | 2.47 | 4.41 | 1.01 | 1,000,000 | 0.0803 | 3.8e-04 | 2.4e-03 |
+| repetition-L3-r3-d65537-dep-p0.01 | agree | 45 | 2.26 | 4.24 | 0.81 | 1,000,000 | 0.0861 | 4.0e-04 | 2.5e-03 |
+| repetition-L3-r3-d65537-biased10-p0.01 | agree | 45 | 2.25 | 4.24 | 1.11 | 1,000,000 | 0.0438 | 2.9e-04 | 1.8e-03 |
+| repetition-L3-r3-d65537-dep1-p0.01 | agree | 45 | 1.50 | 4.24 | 0.50 | 1,000,000 | 0.0868 | 4.0e-04 | 2.5e-03 |
+| repetition-L3-r3-d2147483629-dep-p0.01 | agree | 45 | 2.24 | 4.24 | 0.87 | 1,000,000 | 0.0861 | 4.0e-04 | 2.5e-03 |
+| repetition-L3-r3-d2147483629-biased10-p0.01 | agree | 45 | 2.36 | 4.24 | 1.20 | 1,000,000 | 0.0438 | 2.9e-04 | 1.8e-03 |
+| repetition-L3-r3-d2147483629-dep1-p0.01 | agree | 45 | 1.62 | 4.24 | 0.50 | 1,000,000 | 0.0868 | 4.0e-04 | 2.5e-03 |
+| rotated-L3-r3-d2-dep-p0.01 | agree | 325 | 2.65 | 4.67 | 1.01 | 1,000,000 | 0.1096 | 4.4e-04 | 2.9e-03 |
+| rotated-L3-r3-d2-biased10-p0.01 | agree | 325 | 2.81 | 4.67 | 0.84 | 1,000,000 | 0.0665 | 3.5e-04 | 2.3e-03 |
+| rotated-L3-r3-d2-dep1-p0.01 | agree | 325 | 2.63 | 4.67 | 0.84 | 1,000,000 | 0.1329 | 4.8e-04 | 3.2e-03 |
+| rotated-L3-r3-d3-dep-p0.01 | agree | 375 | 3.20 | 4.69 | 0.93 | 1,000,000 | 0.1260 | 4.7e-04 | 3.1e-03 |
+| rotated-L3-r3-d3-biased10-p0.01 | agree | 375 | 3.51 | 4.69 | 0.84 | 1,000,000 | 0.0675 | 3.5e-04 | 2.4e-03 |
+| rotated-L3-r3-d3-dep1-p0.01 | agree | 375 | 3.38 | 4.69 | 0.99 | 1,000,000 | 0.1489 | 5.0e-04 | 3.4e-03 |
+| rotated-L3-r3-d5-dep-p0.01 | agree | 425 | 3.08 | 4.72 | 0.86 | 1,000,000 | 0.1409 | 4.9e-04 | 3.3e-03 |
+| rotated-L3-r3-d5-biased10-p0.01 | agree | 425 | 3.94 | 4.72 | 0.89 | 1,000,000 | 0.0679 | 3.6e-04 | 2.4e-03 |
+| rotated-L3-r3-d5-dep1-p0.01 | agree | 425 | 2.76 | 4.72 | 1.05 | 1,000,000 | 0.1633 | 5.2e-04 | 3.5e-03 |
+| rotated-L3-r3-d7-dep-p0.01 | agree | 475 | 3.52 | 4.74 | 1.02 | 1,000,000 | 0.1474 | 5.0e-04 | 3.4e-03 |
+| rotated-L3-r3-d7-biased10-p0.01 | agree | 475 | 3.31 | 4.74 | 0.99 | 1,000,000 | 0.0684 | 3.6e-04 | 2.4e-03 |
+| rotated-L3-r3-d7-dep1-p0.01 | agree | 475 | 3.15 | 4.74 | 0.87 | 1,000,000 | 0.1702 | 5.3e-04 | 3.6e-03 |
+| rotated-L3-r3-d65537-dep-p0.01 | agree | 325 | 3.99 | 4.67 | 1.41 | 1,000,000 | 0.1657 | 5.3e-04 | 3.5e-03 |
+| rotated-L3-r3-d65537-biased10-p0.01 | agree | 325 | 2.50 | 4.67 | 0.86 | 1,000,000 | 0.0685 | 3.6e-04 | 2.4e-03 |
+| rotated-L3-r3-d65537-dep1-p0.01 | agree | 325 | 3.32 | 4.67 | 1.10 | 1,000,000 | 0.1900 | 5.5e-04 | 3.7e-03 |
+| rotated-L3-r3-d2147483629-dep-p0.01 | agree | 325 | 3.73 | 4.67 | 1.36 | 1,000,000 | 0.1655 | 5.3e-04 | 3.5e-03 |
+| rotated-L3-r3-d2147483629-biased10-p0.01 | agree | 325 | 3.67 | 4.67 | 1.05 | 1,000,000 | 0.0685 | 3.6e-04 | 2.4e-03 |
+| rotated-L3-r3-d2147483629-dep1-p0.01 | agree | 325 | 3.26 | 4.67 | 1.13 | 1,000,000 | 0.1901 | 5.5e-04 | 3.7e-03 |
+| unrotated-L3-r3-d2-dep-p0.01 | agree | 703 | 3.03 | 4.82 | 1.01 | 1,000,000 | 0.1187 | 4.6e-04 | 3.1e-03 |
+| unrotated-L3-r3-d2-biased10-p0.01 | agree | 703 | 2.91 | 4.82 | 0.99 | 1,000,000 | 0.0648 | 3.5e-04 | 2.4e-03 |
+| unrotated-L3-r3-d2-dep1-p0.01 | agree | 703 | 2.99 | 4.82 | 1.01 | 1,000,000 | 0.1521 | 5.1e-04 | 3.4e-03 |
+| unrotated-L3-r3-d3-dep-p0.01 | agree | 777 | 2.60 | 4.84 | 0.78 | 1,000,000 | 0.1357 | 4.8e-04 | 3.3e-03 |
+| unrotated-L3-r3-d3-biased10-p0.01 | agree | 777 | 3.09 | 4.84 | 1.04 | 1,000,000 | 0.0658 | 3.5e-04 | 2.4e-03 |
+| unrotated-L3-r3-d3-dep1-p0.01 | agree | 777 | 3.31 | 4.84 | 1.00 | 1,000,000 | 0.1719 | 5.3e-04 | 3.6e-03 |
+| unrotated-L3-r3-d5-dep-p0.01 | agree | 851 | 3.06 | 4.86 | 1.01 | 1,000,000 | 0.1532 | 5.1e-04 | 3.5e-03 |
+| unrotated-L3-r3-d5-biased10-p0.01 | agree | 851 | 3.39 | 4.86 | 0.99 | 1,000,000 | 0.0662 | 3.5e-04 | 2.4e-03 |
+| unrotated-L3-r3-d5-dep1-p0.01 | agree | 851 | 3.26 | 4.86 | 0.92 | 1,000,000 | 0.1891 | 5.5e-04 | 3.8e-03 |
+| unrotated-L3-r3-d7-dep-p0.01 | agree | 925 | 3.14 | 4.88 | 1.04 | 1,000,000 | 0.1613 | 5.2e-04 | 3.6e-03 |
+| unrotated-L3-r3-d7-biased10-p0.01 | agree | 925 | 3.54 | 4.88 | 0.97 | 1,000,000 | 0.0666 | 3.5e-04 | 2.4e-03 |
+| unrotated-L3-r3-d7-dep1-p0.01 | agree | 925 | 3.18 | 4.88 | 1.00 | 1,000,000 | 0.1975 | 5.6e-04 | 3.8e-03 |
+| unrotated-L3-r3-d65537-dep-p0.01 | agree | 703 | 2.87 | 4.82 | 0.82 | 1,000,000 | 0.1825 | 5.5e-04 | 3.7e-03 |
+| unrotated-L3-r3-d65537-biased10-p0.01 | agree | 703 | 3.59 | 4.82 | 0.90 | 1,000,000 | 0.0668 | 3.5e-04 | 2.4e-03 |
+| unrotated-L3-r3-d65537-dep1-p0.01 | agree | 703 | 2.74 | 4.82 | 0.90 | 1,000,000 | 0.2221 | 5.9e-04 | 4.0e-03 |
+| unrotated-L3-r3-d2147483629-dep-p0.01 | agree | 703 | 3.34 | 4.82 | 1.02 | 1,000,000 | 0.1826 | 5.5e-04 | 3.7e-03 |
+| unrotated-L3-r3-d2147483629-biased10-p0.01 | agree | 703 | 3.05 | 4.82 | 0.99 | 1,000,000 | 0.0668 | 3.5e-04 | 2.4e-03 |
+| unrotated-L3-r3-d2147483629-dep1-p0.01 | agree | 703 | 2.77 | 4.82 | 0.91 | 1,000,000 | 0.2221 | 5.9e-04 | 4.0e-03 |
 <!-- END suite:sdim -->
 
 ## stim at d = 2: sdim against stim
 
 <!-- BEGIN suite:stim -->
-Run 2026-12-10T21:47:17 to 2026-12-10T22:44:20: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 5.7/4.9/5.1 at the start and 4.0/4.3/4.5 at the end; 1 thread(s) per tool; timeout 300.0 s per cell. sdim from commit daa50a02ee1b (taken from the adapter's version line after the run; the sdim and shepherd code of 85ea26f).
+Run 2026-12-10T21:47:17 to 2026-12-10T22:44:20: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 5.7/4.9/5.1 at the start and 4.0/4.3/4.5 at the end; 1 thread(s) per tool; timeout 300.0 s per cell. Code (sdim and this harness) from commit daa50a02ee1b. Timings provisional: measured on a loaded machine, to be re-run.
 - sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (checkout), sdim_commit daa50a0
 - stim: numpy 2.5.5, pymatching 2.4.0, stim 1.16.0, stim_module stim._stim_sse2
 
@@ -407,28 +407,28 @@ Run 2026-12-10T21:47:17 to 2026-12-10T22:44:20: AMD EPYC 9V74 80-Core Processor,
 
 #### Detector and observable statistics
 
-Two-proportion z-tests of every detector's and the observable's non-zero rate, every pair's joint non-zero rate and the value histogram (at d = 2 the same as the rate), sdim against stim. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 when the two samplers agree. `resolution` is the standard error of the difference of two rates at the median rate, so `threshold x resolution` is the difference that one test detects for sure. frame is the circuit (Pauli frame) sampler, DEM the detector-error-model sampler.
+Two-proportion z-tests, sdim against stim, of every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every non-zero value of every column, and for d > 2 the joint values: the rate of D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are zero on both sides are not tested. At d = 2 only the rates and joint rates apply: the value 1 is the non-zero rate, and D_i + D_j != 0 follows from the rates and the joint rate. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 when the two agree (lower when many tests are on rates near 0 or 1). `resolution` is the standard error of the difference of two rates at the median rate of the tested columns, and `detectable` = (threshold + 1.96) x resolution is the difference of a rate near that median that its own test detects with probability about 97.5% (a rate further from 1/2 has a smaller standard error). frame is the circuit (Pauli frame) sampler, DEM the detector-error-model sampler.
 
-| circuit | shots sdim / stim | tests | threshold | frame vs frame: max abs z (mean z^2) | DEM vs DEM: max abs z (mean z^2) | sdim DEM vs stim frame: max abs z (mean z^2) | median rate | resolution | threshold x resolution |
+| circuit | shots sdim / stim | tests | threshold | frame vs frame: max abs z (mean z^2) | DEM vs DEM: max abs z (mean z^2) | sdim DEM vs stim frame: max abs z (mean z^2) | median rate | resolution | detectable |
 |---|---|---|---|---|---|---|---|---|---|
-| rotated L=3 dep p=0.01 | 10,000,000 / 10,000,000 | 350 | 4.68 | 3.12 (0.98) | 3.61 (1.27) | 2.34 (0.89) | 0.1095 | 1.4e-04 | 6.5e-04 |
-| rotated L=3 dep1 p=0.01 | 10,000,000 / 10,000,000 | 350 | 4.68 | 2.72 (0.90) | 2.62 (0.84) | 3.32 (0.97) | 0.1329 | 1.5e-04 | 7.1e-04 |
-| rotated L=3 biased eta=10 p=0.01 | 10,000,000 / 10,000,000 | 350 | 4.68 | 3.30 (0.81) | 2.79 (1.10) | 2.70 (0.72) | 0.0666 | 1.1e-04 | 5.2e-04 |
-| unrotated L=3 dep p=0.01 | 10,000,000 / 10,000,000 | 740 | 4.83 | 3.75 (1.12) | 3.23 (0.95) | 2.71 (0.92) | 0.1188 | 1.4e-04 | 7.0e-04 |
-| unrotated L=3 dep1 p=0.01 | 10,000,000 / 10,000,000 | 740 | 4.83 | 3.30 (1.01) | 3.34 (0.89) | 3.37 (1.22) | 0.1521 | 1.6e-04 | 7.8e-04 |
-| unrotated L=3 biased eta=10 p=0.01 | 10,000,000 / 10,000,000 | 740 | 4.83 | 3.19 (0.88) | 3.12 (0.97) | 3.50 (0.99) | 0.0649 | 1.1e-04 | 5.3e-04 |
-| repetition L=3 dep p=0.01 | 10,000,000 / 10,000,000 | 54 | 4.28 | 2.49 (0.73) | 1.59 (0.48) | 2.09 (0.82) | 0.0652 | 1.1e-04 | 4.7e-04 |
-| repetition L=3 dep1 p=0.01 | 10,000,000 / 10,000,000 | 54 | 4.28 | 2.92 (1.36) | 1.98 (0.67) | 2.01 (0.87) | 0.0688 | 1.1e-04 | 4.8e-04 |
-| repetition L=3 biased eta=10 p=0.01 | 10,000,000 / 10,000,000 | 54 | 4.28 | 2.30 (0.92) | 3.04 (1.11) | 2.03 (0.81) | 0.0430 | 9.1e-05 | 3.9e-04 |
-| rotated L=5 dep p=0.01 | 1,000,000 / 1,000,000 | 7,502 | 5.27 | 4.04 (1.04) | 3.83 (0.99) | 3.84 (0.98) | 0.1358 | 4.8e-04 | 2.6e-03 |
-| rotated L=5 dep1 p=0.01 | 1,000,000 / 1,000,000 | 7,502 | 5.27 | 4.06 (1.12) | 3.83 (1.01) | 3.96 (1.08) | 0.1833 | 5.5e-04 | 2.9e-03 |
-| rotated L=5 biased eta=10 p=0.01 | 1,000,000 / 1,000,000 | 7,502 | 5.27 | 4.04 (1.03) | 4.66 (0.99) | 4.72 (1.01) | 0.0692 | 3.6e-04 | 1.9e-03 |
-| unrotated L=5 dep p=0.01 | 1,000,000 / 1,000,000 | 20,502 | 5.46 | 3.74 (1.00) | 3.84 (0.95) | 3.64 (0.93) | 0.1390 | 4.9e-04 | 2.7e-03 |
-| unrotated L=5 dep1 p=0.01 | 1,000,000 / 1,000,000 | 20,502 | 5.46 | 4.74 (1.01) | 4.77 (1.06) | 3.94 (0.98) | 0.1749 | 5.4e-04 | 2.9e-03 |
-| unrotated L=5 biased eta=10 p=0.01 | 1,000,000 / 1,000,000 | 20,502 | 5.46 | 4.36 (1.00) | 3.73 (0.99) | 4.48 (1.01) | 0.0690 | 3.6e-04 | 2.0e-03 |
-| repetition L=5 dep p=0.01 | 1,000,000 / 1,000,000 | 350 | 4.68 | 2.87 (0.85) | 3.01 (0.94) | 3.18 (1.02) | 0.0745 | 3.7e-04 | 1.7e-03 |
-| repetition L=5 dep1 p=0.01 | 1,000,000 / 1,000,000 | 350 | 4.68 | 2.73 (0.75) | 3.42 (1.09) | 3.29 (0.88) | 0.0913 | 4.1e-04 | 1.9e-03 |
-| repetition L=5 biased eta=10 p=0.01 | 1,000,000 / 1,000,000 | 350 | 4.68 | 3.70 (1.25) | 2.64 (0.76) | 3.54 (1.14) | 0.0463 | 3.0e-04 | 1.4e-03 |
+| rotated L=3 dep p=0.01 | 10,000,000 / 10,000,000 | 350 | 4.68 | 3.12 (0.98) | 3.61 (1.27) | 2.34 (0.89) | 0.1095 | 1.4e-04 | 9.3e-04 |
+| rotated L=3 dep1 p=0.01 | 10,000,000 / 10,000,000 | 350 | 4.68 | 2.72 (0.90) | 2.62 (0.84) | 3.32 (0.97) | 0.1329 | 1.5e-04 | 1.0e-03 |
+| rotated L=3 biased eta=10 p=0.01 | 10,000,000 / 10,000,000 | 350 | 4.68 | 3.30 (0.81) | 2.79 (1.10) | 2.70 (0.72) | 0.0666 | 1.1e-04 | 7.4e-04 |
+| unrotated L=3 dep p=0.01 | 10,000,000 / 10,000,000 | 740 | 4.83 | 3.75 (1.12) | 3.23 (0.95) | 2.71 (0.92) | 0.1188 | 1.4e-04 | 9.8e-04 |
+| unrotated L=3 dep1 p=0.01 | 10,000,000 / 10,000,000 | 740 | 4.83 | 3.30 (1.01) | 3.34 (0.89) | 3.37 (1.22) | 0.1521 | 1.6e-04 | 1.1e-03 |
+| unrotated L=3 biased eta=10 p=0.01 | 10,000,000 / 10,000,000 | 740 | 4.83 | 3.19 (0.88) | 3.12 (0.97) | 3.50 (0.99) | 0.0649 | 1.1e-04 | 7.5e-04 |
+| repetition L=3 dep p=0.01 | 10,000,000 / 10,000,000 | 54 | 4.28 | 2.49 (0.73) | 1.59 (0.48) | 2.09 (0.82) | 0.0652 | 1.1e-04 | 6.9e-04 |
+| repetition L=3 dep1 p=0.01 | 10,000,000 / 10,000,000 | 54 | 4.28 | 2.92 (1.36) | 1.98 (0.67) | 2.01 (0.87) | 0.0688 | 1.1e-04 | 7.1e-04 |
+| repetition L=3 biased eta=10 p=0.01 | 10,000,000 / 10,000,000 | 54 | 4.28 | 2.30 (0.92) | 3.04 (1.11) | 2.03 (0.81) | 0.0430 | 9.1e-05 | 5.7e-04 |
+| rotated L=5 dep p=0.01 | 1,000,000 / 1,000,000 | 7,502 | 5.27 | 4.04 (1.04) | 3.83 (0.99) | 3.84 (0.98) | 0.1358 | 4.8e-04 | 3.5e-03 |
+| rotated L=5 dep1 p=0.01 | 1,000,000 / 1,000,000 | 7,502 | 5.27 | 4.06 (1.12) | 3.83 (1.01) | 3.96 (1.08) | 0.1833 | 5.5e-04 | 4.0e-03 |
+| rotated L=5 biased eta=10 p=0.01 | 1,000,000 / 1,000,000 | 7,502 | 5.27 | 4.04 (1.03) | 4.66 (0.99) | 4.72 (1.01) | 0.0692 | 3.6e-04 | 2.6e-03 |
+| unrotated L=5 dep p=0.01 | 1,000,000 / 1,000,000 | 20,502 | 5.46 | 3.74 (1.00) | 3.84 (0.95) | 3.64 (0.93) | 0.1390 | 4.9e-04 | 3.6e-03 |
+| unrotated L=5 dep1 p=0.01 | 1,000,000 / 1,000,000 | 20,502 | 5.46 | 4.74 (1.01) | 4.77 (1.06) | 3.94 (0.98) | 0.1749 | 5.4e-04 | 4.0e-03 |
+| unrotated L=5 biased eta=10 p=0.01 | 1,000,000 / 1,000,000 | 20,502 | 5.46 | 4.36 (1.00) | 3.73 (0.99) | 4.48 (1.01) | 0.0690 | 3.6e-04 | 2.7e-03 |
+| repetition L=5 dep p=0.01 | 1,000,000 / 1,000,000 | 350 | 4.68 | 2.87 (0.85) | 3.01 (0.94) | 3.18 (1.02) | 0.0745 | 3.7e-04 | 2.5e-03 |
+| repetition L=5 dep1 p=0.01 | 1,000,000 / 1,000,000 | 350 | 4.68 | 2.73 (0.75) | 3.42 (1.09) | 3.29 (0.88) | 0.0913 | 4.1e-04 | 2.7e-03 |
+| repetition L=5 biased eta=10 p=0.01 | 1,000,000 / 1,000,000 | 350 | 4.68 | 3.70 (1.25) | 2.64 (0.76) | 3.54 (1.14) | 0.0463 | 3.0e-04 | 2.0e-03 |
 
 54 of 54 comparisons agree. The largest |z| over all 265,482 tests is 4.77; the Bonferroni threshold for all of them at family-wise level 1e-3 is 5.89.
 
@@ -457,18 +457,18 @@ sdim's model expanded into independent lines (`to_lines`) against stim's `detect
 | repetition L=5 dep1 p=0.01 | 65 | 65 | 65 | 0 | 0 | 0.0325 | 1.0e-16 | 8.1e-15 | agree |
 | repetition L=5 biased eta=10 p=0.01 | 65 | 65 | 65 | 0 | 0 | 0.0215 | 1.2e-16 | 6.6e-14 | agree |
 
-#### Logical error rate with the same decoder
+#### Logical error rate
 
-Both tools sample the circuit (frame sampler) and decode with PyMatching 2.4.0. sdim: shepherd's "pymatching" decoder compiled from sdim's DEM (`Decoder.create("pymatching").compile_decoder_for_dem`). stim: `pymatching.Matching.from_detector_error_model` on `detector_error_model(decompose_errors=True)`, `decode_batch` on bit-packed shots. A shot fails when the predicted observable differs from the sampled one. The two matching graphs are built differently (shepherd decomposes sdim's hyperedges into edges itself, stim's model is decomposed by stim), so the decoders can decide some shots differently, and part of a difference in rate can be the decoders' rather than the samplers'. Intervals are Wilson 95%; `z` is the two-proportion z-score, and the verdict uses the Bonferroni threshold over the 6 comparisons at family-wise level 1e-3 (|z| <= 3.76).
+Both tools sample the circuit (frame sampler) and decode with PyMatching 2.4.0; a shot fails when the predicted observable differs from the sampled one. stim's shots: `pymatching.Matching.from_detector_error_model` on `detector_error_model(decompose_errors=True)`, `decode_batch` on bit-packed shots. sdim's shots: shepherd's "pymatching" decoder compiled from sdim's DEM (`Decoder.create("pymatching").compile_decoder_for_dem`), which decomposes sdim's hyperedges into edges itself, so its matching graph is not stim's. The two matching graphs are built differently, so part of a difference in rate can be the decoders' rather than the samplers'. Intervals are Wilson 95%; `z` is the two-proportion z-score, and the verdict uses the Bonferroni threshold over the 6 comparisons at family-wise level 1e-3 (|z| <= 3.76).
 
-| circuit | shots each | sdim failures | sdim rate [95%] | stim failures | stim rate [95%] | z | verdict |
-|---|---|---|---|---|---|---|---|
-| rotated L=3 dep p=0.005 | 1,000,000 | 18,119 | 0.01812 [0.01786, 0.01838] | 17,531 | 0.01753 [0.01728, 0.01779] | +3.14 | agree |
-| unrotated L=3 dep p=0.005 | 1,000,000 | 23,474 | 0.02347 [0.02318, 0.02377] | 23,770 | 0.02377 [0.02347, 0.02407] | -1.38 | agree |
-| repetition L=3 dep p=0.01 | 1,000,000 | 6,845 | 0.00685 [0.00669, 0.00701] | 7,073 | 0.00707 [0.00691, 0.00724] | -1.94 | agree |
-| rotated L=5 dep p=0.005 | 1,000,000 | 14,170 | 0.01417 [0.01394, 0.01440] | 14,141 | 0.01414 [0.01391, 0.01437] | +0.17 | agree |
-| unrotated L=5 dep p=0.005 | 1,000,000 | 15,308 | 0.01531 [0.01507, 0.01555] | 15,439 | 0.01544 [0.01520, 0.01568] | -0.75 | agree |
-| repetition L=5 dep p=0.01 | 1,000,000 | 1,396 | 0.00140 [0.00132, 0.00147] | 1,459 | 0.00146 [0.00139, 0.00154] | -1.18 | agree |
+| circuit | shots each | stim [95%] | sdim, shepherd's decoder [95%] | z | verdict |
+|---|---|---|---|---|---|
+| rotated L=3 dep p=0.005 | 1,000,000 | 0.01753 [0.01728, 0.01779] | 0.01812 [0.01786, 0.01838] | +3.14 | agree |
+| unrotated L=3 dep p=0.005 | 1,000,000 | 0.02377 [0.02347, 0.02407] | 0.02347 [0.02318, 0.02377] | -1.38 | agree |
+| repetition L=3 dep p=0.01 | 1,000,000 | 0.00707 [0.00691, 0.00724] | 0.00685 [0.00669, 0.00701] | -1.94 | agree |
+| rotated L=5 dep p=0.005 | 1,000,000 | 0.01414 [0.01391, 0.01437] | 0.01417 [0.01394, 0.01440] | +0.17 | agree |
+| unrotated L=5 dep p=0.005 | 1,000,000 | 0.01544 [0.01520, 0.01568] | 0.01531 [0.01507, 0.01555] | -0.75 | agree |
+| repetition L=5 dep p=0.01 | 1,000,000 | 0.00146 [0.00139, 0.00154] | 0.00140 [0.00132, 0.00147] | -1.18 | agree |
 
 ### Speed
 
@@ -852,64 +852,64 @@ stim simulates qubits only. At d > 2 its adapter reports the circuit itself (`bu
 ## xtim at d = 2: per-Pauli and biased channels, DEM lines, speed
 
 <!-- BEGIN suite:xtim -->
-Run 2026-12-10T20:30:17 to 2026-12-10T21:15:37: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 7.6/8.0/7.2 at the start and 6.8/7.5/7.6 at the end; 1 thread(s) per tool; timeout 300.0 s per cell. sdim from commit 63d124bb771b (taken from the adapter's version line after the run; the sdim and shepherd code of 85ea26f).
+Run 2026-12-10T20:30:17 to 2026-12-10T21:15:37: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 7.6/8.0/7.2 at the start and 6.8/7.5/7.6 at the end; 1 thread(s) per tool; timeout 300.0 s per cell. Code (sdim and this harness) from commit 63d124bb771b. Timings provisional: measured on a loaded machine, to be re-run.
 - sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (checkout), sdim_commit 63d124b
 - xtim: engine xtim-engine-19, numpy 2.5.5, xtim 4.4.0
 
-Correctness at p = 0.01. Two-proportion z-tests of the detector and observable statistics of two samplers: every column's non-zero rate, every pair's joint non-zero rate and every histogram cell, with a Bonferroni threshold at family-wise level 1e-3. `xtim twirl` is xtim's twirl record sampler, which draws each noise channel as one mechanism with its disjoint alternatives; `sdim frame` is sdim's circuit sampler (`Program.sample_detectors`); `DEM` is each tool's DEM sampler. `resolution` is the standard error of the difference of a rate at the median rate, so differences of a few times it are detected. `dep` is stim-style circuit noise (DEPOLARIZE1(p) on the data at the start of each round and after every H, DEPOLARIZE2(p) after every CX, X_ERROR(p) after every reset and before every measurement). `biased10` is the same with every DEPOLARIZE1(p) replaced by PAULI_CHANNEL_1(p / 22, p / 22, 10 p / 11), a Z bias of 10; sdim gets that channel as N1 with per-class probabilities, which its DEM splits exactly into subgroup mechanisms.
+Correctness at p = 0.01. Two-proportion z-tests of the detector and observable statistics of two samplers: every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every non-zero value of every column, and for d > 2 the joint values: the rate of D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are zero on both sides are not tested. At d = 2 only the rates and joint rates apply. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 when the two agree (lower when many tests are on rates near 0 or 1). `resolution` is the standard error of the difference of two rates at the median rate of the tested columns, and `detectable` = (threshold + 1.96) x resolution is the difference of a rate near that median that its own test detects with probability about 97.5% (a rate further from 1/2 has a smaller standard error). `xtim twirl` is xtim's twirl record sampler, which draws each noise channel as one mechanism with its disjoint alternatives; `sdim frame` is sdim's circuit sampler (`Program.sample_detectors`); `DEM` is each tool's DEM sampler. `dep` is stim-style circuit noise (DEPOLARIZE1(p) on the data at the start of each round and after every H, DEPOLARIZE2(p) after every CX, X_ERROR(p) after every reset and before every measurement). `biased10` is the same with every DEPOLARIZE1(p) replaced by PAULI_CHANNEL_1(p / 22, p / 22, 10 p / 11), a Z bias of 10; sdim gets that channel as N1 with per-class probabilities, which its DEM splits exactly into subgroup mechanisms.
 
 Verdicts: 48 agree (of 48 comparisons).
 
-| circuit | samplers | verdict | tests | max abs z | threshold | mean z^2 | shots | median rate | resolution |
-|---|---|---|---|---|---|---|---|---|---|
-| repetition-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 54 | 2.39 | 4.28 | 1.40 | 1,000,000 / 1,000,000 | 0.0431 | 2.9e-04 |
-| repetition-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 54 | 2.86 | 4.28 | 1.79 | 1,000,000 / 1,000,000 | 0.0431 | 2.9e-04 |
-| repetition-L3-r3-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 54 | 3.29 | 4.28 | 1.24 | 1,000,000 / 1,000,000 | 0.0431 | 2.9e-04 |
-| repetition-L3-r3-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 54 | 2.79 | 4.28 | 1.07 | 1,000,000 / 1,000,000 | 0.0431 | 2.9e-04 |
-| repetition-L3-r3-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 54 | 1.79 | 4.28 | 0.78 | 1,000,000 / 1,000,000 | 0.0651 | 3.5e-04 |
-| repetition-L3-r3-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 54 | 2.92 | 4.28 | 0.81 | 1,000,000 / 1,000,000 | 0.0651 | 3.5e-04 |
-| repetition-L3-r3-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 54 | 2.43 | 4.28 | 1.01 | 1,000,000 / 1,000,000 | 0.0651 | 3.5e-04 |
-| repetition-L3-r3-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 54 | 2.44 | 4.28 | 0.64 | 1,000,000 / 1,000,000 | 0.0651 | 3.5e-04 |
-| rotated-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 350 | 2.59 | 4.68 | 0.83 | 1,000,000 / 1,000,000 | 0.0665 | 3.5e-04 |
-| rotated-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 350 | 2.64 | 4.68 | 0.91 | 1,000,000 / 1,000,000 | 0.0665 | 3.5e-04 |
-| rotated-L3-r3-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 350 | 2.95 | 4.68 | 1.09 | 1,000,000 / 1,000,000 | 0.0666 | 3.5e-04 |
-| rotated-L3-r3-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 350 | 2.67 | 4.68 | 0.90 | 1,000,000 / 1,000,000 | 0.0666 | 3.5e-04 |
-| rotated-L3-r3-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 350 | 3.50 | 4.68 | 1.30 | 1,000,000 / 1,000,000 | 0.1098 | 4.4e-04 |
-| rotated-L3-r3-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 350 | 3.61 | 4.68 | 1.15 | 1,000,000 / 1,000,000 | 0.1095 | 4.4e-04 |
-| rotated-L3-r3-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 350 | 3.10 | 4.68 | 1.07 | 1,000,000 / 1,000,000 | 0.1094 | 4.4e-04 |
-| rotated-L3-r3-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 350 | 4.19 | 4.68 | 1.50 | 1,000,000 / 1,000,000 | 0.1096 | 4.4e-04 |
-| unrotated-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 740 | 2.84 | 4.83 | 0.94 | 1,000,000 / 1,000,000 | 0.0649 | 3.5e-04 |
-| unrotated-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 740 | 3.56 | 4.83 | 1.02 | 1,000,000 / 1,000,000 | 0.0648 | 3.5e-04 |
-| unrotated-L3-r3-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 740 | 2.97 | 4.83 | 0.99 | 1,000,000 / 1,000,000 | 0.0649 | 3.5e-04 |
-| unrotated-L3-r3-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 740 | 3.24 | 4.83 | 1.07 | 1,000,000 / 1,000,000 | 0.0649 | 3.5e-04 |
-| unrotated-L3-r3-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 740 | 3.70 | 4.83 | 1.05 | 1,000,000 / 1,000,000 | 0.1188 | 4.6e-04 |
-| unrotated-L3-r3-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 740 | 3.17 | 4.83 | 0.88 | 1,000,000 / 1,000,000 | 0.1189 | 4.6e-04 |
-| unrotated-L3-r3-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 740 | 2.93 | 4.83 | 0.96 | 1,000,000 / 1,000,000 | 0.1187 | 4.6e-04 |
-| unrotated-L3-r3-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 740 | 3.31 | 4.83 | 0.88 | 1,000,000 / 1,000,000 | 0.1187 | 4.6e-04 |
-| repetition-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 350 | 2.64 | 4.68 | 0.89 | 1,000,000 / 1,000,000 | 0.0463 | 3.0e-04 |
-| repetition-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 350 | 2.85 | 4.68 | 0.84 | 1,000,000 / 1,000,000 | 0.0463 | 3.0e-04 |
-| repetition-L5-r5-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 350 | 2.76 | 4.68 | 0.93 | 1,000,000 / 1,000,000 | 0.0463 | 3.0e-04 |
-| repetition-L5-r5-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 350 | 2.88 | 4.68 | 0.83 | 1,000,000 / 1,000,000 | 0.0464 | 3.0e-04 |
-| repetition-L5-r5-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 350 | 2.98 | 4.68 | 1.18 | 1,000,000 / 1,000,000 | 0.0745 | 3.7e-04 |
-| repetition-L5-r5-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 350 | 2.93 | 4.68 | 0.93 | 1,000,000 / 1,000,000 | 0.0745 | 3.7e-04 |
-| repetition-L5-r5-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 350 | 3.32 | 4.68 | 0.95 | 1,000,000 / 1,000,000 | 0.0744 | 3.7e-04 |
-| repetition-L5-r5-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 350 | 2.99 | 4.68 | 1.01 | 1,000,000 / 1,000,000 | 0.0744 | 3.7e-04 |
-| rotated-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 7,502 | 4.71 | 5.27 | 1.01 | 1,000,000 / 1,000,000 | 0.0695 | 3.6e-04 |
-| rotated-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 7,502 | 3.66 | 5.27 | 1.04 | 1,000,000 / 1,000,000 | 0.0696 | 3.6e-04 |
-| rotated-L5-r5-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 7,502 | 3.75 | 5.27 | 0.96 | 1,000,000 / 1,000,000 | 0.0695 | 3.6e-04 |
-| rotated-L5-r5-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 7,502 | 4.69 | 5.27 | 0.97 | 1,000,000 / 1,000,000 | 0.0694 | 3.6e-04 |
-| rotated-L5-r5-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 7,502 | 3.64 | 5.27 | 0.91 | 1,000,000 / 1,000,000 | 0.1358 | 4.8e-04 |
-| rotated-L5-r5-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 7,502 | 3.47 | 5.27 | 0.96 | 1,000,000 / 1,000,000 | 0.1358 | 4.8e-04 |
-| rotated-L5-r5-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 7,502 | 3.80 | 5.27 | 1.01 | 1,000,000 / 1,000,000 | 0.1358 | 4.8e-04 |
-| rotated-L5-r5-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 7,502 | 3.65 | 5.27 | 0.95 | 1,000,000 / 1,000,000 | 0.1358 | 4.8e-04 |
-| unrotated-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 20,502 | 3.73 | 5.46 | 0.96 | 1,000,000 / 1,000,000 | 0.0692 | 3.6e-04 |
-| unrotated-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 20,502 | 3.96 | 5.46 | 0.99 | 1,000,000 / 1,000,000 | 0.0691 | 3.6e-04 |
-| unrotated-L5-r5-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 20,502 | 4.56 | 5.46 | 0.98 | 1,000,000 / 1,000,000 | 0.0689 | 3.6e-04 |
-| unrotated-L5-r5-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 20,502 | 3.99 | 5.46 | 0.95 | 1,000,000 / 1,000,000 | 0.0690 | 3.6e-04 |
-| unrotated-L5-r5-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 20,502 | 4.16 | 5.46 | 1.00 | 1,000,000 / 1,000,000 | 0.1389 | 4.9e-04 |
-| unrotated-L5-r5-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 20,502 | 4.02 | 5.46 | 1.00 | 1,000,000 / 1,000,000 | 0.1389 | 4.9e-04 |
-| unrotated-L5-r5-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 20,502 | 4.95 | 5.46 | 1.00 | 1,000,000 / 1,000,000 | 0.1389 | 4.9e-04 |
-| unrotated-L5-r5-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 20,502 | 4.29 | 5.46 | 1.02 | 1,000,000 / 1,000,000 | 0.1389 | 4.9e-04 |
+| circuit | samplers | verdict | tests | max abs z | threshold | mean z^2 | shots | median rate | resolution | detectable |
+|---|---|---|---|---|---|---|---|---|---|---|
+| repetition-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 45 | 2.39 | 4.24 | 1.37 | 1,000,000 / 1,000,000 | 0.0431 | 2.9e-04 | 1.8e-03 |
+| repetition-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 45 | 2.86 | 4.24 | 1.79 | 1,000,000 / 1,000,000 | 0.0431 | 2.9e-04 | 1.8e-03 |
+| repetition-L3-r3-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 45 | 3.29 | 4.24 | 1.21 | 1,000,000 / 1,000,000 | 0.0431 | 2.9e-04 | 1.8e-03 |
+| repetition-L3-r3-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 45 | 2.79 | 4.24 | 1.08 | 1,000,000 / 1,000,000 | 0.0431 | 2.9e-04 | 1.8e-03 |
+| repetition-L3-r3-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 45 | 1.79 | 4.24 | 0.73 | 1,000,000 / 1,000,000 | 0.0651 | 3.5e-04 | 2.2e-03 |
+| repetition-L3-r3-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 45 | 2.92 | 4.24 | 0.82 | 1,000,000 / 1,000,000 | 0.0651 | 3.5e-04 | 2.2e-03 |
+| repetition-L3-r3-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 45 | 2.43 | 4.24 | 0.91 | 1,000,000 / 1,000,000 | 0.0651 | 3.5e-04 | 2.2e-03 |
+| repetition-L3-r3-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 45 | 2.44 | 4.24 | 0.65 | 1,000,000 / 1,000,000 | 0.0651 | 3.5e-04 | 2.2e-03 |
+| rotated-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 325 | 2.59 | 4.67 | 0.83 | 1,000,000 / 1,000,000 | 0.0665 | 3.5e-04 | 2.3e-03 |
+| rotated-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 325 | 2.64 | 4.67 | 0.91 | 1,000,000 / 1,000,000 | 0.0665 | 3.5e-04 | 2.3e-03 |
+| rotated-L3-r3-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 325 | 2.95 | 4.67 | 1.10 | 1,000,000 / 1,000,000 | 0.0666 | 3.5e-04 | 2.3e-03 |
+| rotated-L3-r3-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 325 | 2.67 | 4.67 | 0.93 | 1,000,000 / 1,000,000 | 0.0666 | 3.5e-04 | 2.3e-03 |
+| rotated-L3-r3-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 325 | 3.50 | 4.67 | 1.30 | 1,000,000 / 1,000,000 | 0.1098 | 4.4e-04 | 2.9e-03 |
+| rotated-L3-r3-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 325 | 3.61 | 4.67 | 1.14 | 1,000,000 / 1,000,000 | 0.1095 | 4.4e-04 | 2.9e-03 |
+| rotated-L3-r3-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 325 | 3.10 | 4.67 | 1.06 | 1,000,000 / 1,000,000 | 0.1094 | 4.4e-04 | 2.9e-03 |
+| rotated-L3-r3-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 325 | 4.19 | 4.67 | 1.50 | 1,000,000 / 1,000,000 | 0.1096 | 4.4e-04 | 2.9e-03 |
+| unrotated-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 703 | 2.84 | 4.82 | 0.95 | 1,000,000 / 1,000,000 | 0.0649 | 3.5e-04 | 2.4e-03 |
+| unrotated-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 703 | 3.56 | 4.82 | 1.01 | 1,000,000 / 1,000,000 | 0.0648 | 3.5e-04 | 2.4e-03 |
+| unrotated-L3-r3-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 703 | 2.97 | 4.82 | 0.97 | 1,000,000 / 1,000,000 | 0.0649 | 3.5e-04 | 2.4e-03 |
+| unrotated-L3-r3-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 703 | 3.24 | 4.82 | 1.07 | 1,000,000 / 1,000,000 | 0.0649 | 3.5e-04 | 2.4e-03 |
+| unrotated-L3-r3-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 703 | 3.70 | 4.82 | 1.06 | 1,000,000 / 1,000,000 | 0.1188 | 4.6e-04 | 3.1e-03 |
+| unrotated-L3-r3-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 703 | 3.17 | 4.82 | 0.90 | 1,000,000 / 1,000,000 | 0.1189 | 4.6e-04 | 3.1e-03 |
+| unrotated-L3-r3-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 703 | 2.93 | 4.82 | 0.97 | 1,000,000 / 1,000,000 | 0.1187 | 4.6e-04 | 3.1e-03 |
+| unrotated-L3-r3-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 703 | 3.31 | 4.82 | 0.89 | 1,000,000 / 1,000,000 | 0.1187 | 4.6e-04 | 3.1e-03 |
+| repetition-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 325 | 2.64 | 4.67 | 0.90 | 1,000,000 / 1,000,000 | 0.0463 | 3.0e-04 | 2.0e-03 |
+| repetition-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 325 | 2.85 | 4.67 | 0.87 | 1,000,000 / 1,000,000 | 0.0463 | 3.0e-04 | 2.0e-03 |
+| repetition-L5-r5-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 325 | 2.76 | 4.67 | 0.95 | 1,000,000 / 1,000,000 | 0.0463 | 3.0e-04 | 2.0e-03 |
+| repetition-L5-r5-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 325 | 2.88 | 4.67 | 0.83 | 1,000,000 / 1,000,000 | 0.0464 | 3.0e-04 | 2.0e-03 |
+| repetition-L5-r5-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 325 | 2.98 | 4.67 | 1.17 | 1,000,000 / 1,000,000 | 0.0745 | 3.7e-04 | 2.5e-03 |
+| repetition-L5-r5-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 325 | 2.93 | 4.67 | 0.95 | 1,000,000 / 1,000,000 | 0.0745 | 3.7e-04 | 2.5e-03 |
+| repetition-L5-r5-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 325 | 3.32 | 4.67 | 0.98 | 1,000,000 / 1,000,000 | 0.0744 | 3.7e-04 | 2.5e-03 |
+| repetition-L5-r5-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 325 | 2.99 | 4.67 | 1.02 | 1,000,000 / 1,000,000 | 0.0744 | 3.7e-04 | 2.5e-03 |
+| rotated-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 7,381 | 4.71 | 5.27 | 1.01 | 1,000,000 / 1,000,000 | 0.0695 | 3.6e-04 | 2.6e-03 |
+| rotated-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 7,381 | 3.66 | 5.27 | 1.04 | 1,000,000 / 1,000,000 | 0.0696 | 3.6e-04 | 2.6e-03 |
+| rotated-L5-r5-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 7,381 | 3.75 | 5.27 | 0.97 | 1,000,000 / 1,000,000 | 0.0695 | 3.6e-04 | 2.6e-03 |
+| rotated-L5-r5-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 7,381 | 4.69 | 5.27 | 0.97 | 1,000,000 / 1,000,000 | 0.0694 | 3.6e-04 | 2.6e-03 |
+| rotated-L5-r5-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 7,381 | 3.64 | 5.27 | 0.91 | 1,000,000 / 1,000,000 | 0.1358 | 4.8e-04 | 3.5e-03 |
+| rotated-L5-r5-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 7,381 | 3.47 | 5.27 | 0.96 | 1,000,000 / 1,000,000 | 0.1358 | 4.8e-04 | 3.5e-03 |
+| rotated-L5-r5-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 7,381 | 3.80 | 5.27 | 1.01 | 1,000,000 / 1,000,000 | 0.1358 | 4.8e-04 | 3.5e-03 |
+| rotated-L5-r5-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 7,381 | 3.65 | 5.27 | 0.95 | 1,000,000 / 1,000,000 | 0.1358 | 4.8e-04 | 3.5e-03 |
+| unrotated-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 20,301 | 3.73 | 5.45 | 0.96 | 1,000,000 / 1,000,000 | 0.0692 | 3.6e-04 | 2.7e-03 |
+| unrotated-L5-r5-d2-biased10-p0.01 | xtim twirl / sdim DEM | agree | 20,301 | 3.96 | 5.45 | 0.99 | 1,000,000 / 1,000,000 | 0.0691 | 3.6e-04 | 2.7e-03 |
+| unrotated-L5-r5-d2-biased10-p0.01 | xtim DEM / sdim DEM | agree | 20,301 | 4.56 | 5.45 | 0.98 | 1,000,000 / 1,000,000 | 0.0689 | 3.6e-04 | 2.7e-03 |
+| unrotated-L5-r5-d2-biased10-p0.01 | xtim twirl / xtim DEM | agree | 20,301 | 3.99 | 5.45 | 0.95 | 1,000,000 / 1,000,000 | 0.0690 | 3.6e-04 | 2.7e-03 |
+| unrotated-L5-r5-d2-dep-p0.01 | xtim twirl / sdim frame | agree | 20,301 | 4.16 | 5.45 | 1.00 | 1,000,000 / 1,000,000 | 0.1389 | 4.9e-04 | 3.6e-03 |
+| unrotated-L5-r5-d2-dep-p0.01 | xtim twirl / sdim DEM | agree | 20,301 | 4.02 | 5.45 | 1.00 | 1,000,000 / 1,000,000 | 0.1389 | 4.9e-04 | 3.6e-03 |
+| unrotated-L5-r5-d2-dep-p0.01 | xtim DEM / sdim DEM | agree | 20,301 | 4.95 | 5.45 | 1.00 | 1,000,000 / 1,000,000 | 0.1389 | 4.9e-04 | 3.6e-03 |
+| unrotated-L5-r5-d2-dep-p0.01 | xtim twirl / xtim DEM | agree | 20,301 | 4.29 | 5.45 | 1.02 | 1,000,000 / 1,000,000 | 0.1389 | 4.9e-04 | 3.6e-03 |
 
 DEM lines. sdim's lines are `DetectorErrorModel.to_lines()` (each with the probability that it moves the outcome); xtim's are the `error(p)` lines of `detector_error_model_text()` (exact: no approximation of disjoint errors, no decomposition). The lines of each tool are grouped by symptom and the lines of a group combined as independent events (p + q - 2pq). `only` counts symptoms that one tool has and the other does not; the differences are over the common symptoms, relative to xtim's probability.
 
@@ -1443,7 +1443,7 @@ axes of (|kappa_g| + |img_g|)), with nothing that depends on d (`MAGIC.md` secti
 ## sdim against QuickQudits at prime d
 
 <!-- BEGIN suite:quickqudits -->
-Run 2026-12-10T22:00:13 to 2026-12-10T22:53:46: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 4.6/6.1/5.9 at the start and 3.3/3.0/3.7 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. sdim from commit 0b1879cace02 (taken from the adapter's version line after the run; the sdim and shepherd code of 85ea26f).
+Run 2026-12-10T22:00:13 to 2026-12-10T22:53:46: AMD EPYC 9V74 80-Core Processor, 2 cores, 7641 MB, Python 3.12.3; load average 4.6/6.1/5.9 at the start and 3.3/3.0/3.7 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. Code (sdim and this harness) from commit 0b1879cace02. Timings provisional: measured on a loaded machine, to be re-run.
 - quickqudits: llvmlite 0.50.0, matplotlib 3.11.2, numba 0.68.1, numpy 2.5.5, quickqudits 1.0.1
 - sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (checkout), sdim_commit 0b1879c
 
@@ -1487,62 +1487,62 @@ Modelling differences, all forced by what QuickQudits 1.0.1 supports:
 
 ### Correctness: noisy statistics
 
-Two-proportion z-tests of sdim's frame sampler against QuickQudits' Pauli frame sampler on the same circuits: for detectors and the observable (`stats_frame`) and for the measurement records (`stats_measure`, record k is the k-th M of the circuit on both sides), every column's non-zero rate, every pair's joint non-zero rate and, for d <= 16, every non-zero value of every column. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over all `tests`; `mean z^2` is near 1 when the two agree (it is lower when many tests are on rates near 0 or 1). `resolution` is the standard error of the difference of a rate at the median rate, so a difference of about threshold x resolution would be detected.
+Two-proportion z-tests of sdim's frame sampler against QuickQudits' Pauli frame sampler on the same circuits, for detectors and the observable (`stats_frame`) and for the measurement records (`stats_measure`, record k is the k-th M of the circuit on both sides): every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every non-zero value of every column, and for d > 2 the joint values: the rate of D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are zero on both sides are not tested. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 when the two agree (lower when many tests are on rates near 0 or 1). `resolution` is the standard error of the difference of two rates at the median rate of the tested columns, and `detectable` = (threshold + 1.96) x resolution is the difference of a rate near that median that its own test detects with probability about 97.5% (a rate further from 1/2 has a smaller standard error).
 
-| circuit | statistics | verdict | tests | max abs z | threshold | mean z^2 | shots each | median rate | resolution |
-|---|---|---|---|---|---|---|---|---|---|
-| repetition L=3 d=3 dep1 p=0.01 | detectors | agree | 63 | 3.19 | 4.32 | 1.12 | 300,000 | 0.0741 | 6.8e-04 |
-| repetition L=3 d=3 dep1 p=0.01 | measurements | agree | 63 | 1.82 | 4.32 | 0.49 | 300,000 | 0.0825 | 7.1e-04 |
-| repetition L=3 d=3 biased(10) p=0.01 | detectors | agree | 63 | 2.99 | 4.32 | 1.48 | 300,000 | 0.0439 | 5.3e-04 |
-| repetition L=3 d=3 biased(10) p=0.01 | measurements | agree | 63 | 2.90 | 4.32 | 2.38 | 300,000 | 0.0433 | 5.3e-04 |
-| rotated L=3 d=3 dep1 p=0.01 | detectors | agree | 375 | 3.08 | 4.69 | 0.80 | 300,000 | 0.1487 | 9.2e-04 |
-| rotated L=3 d=3 dep1 p=0.01 | measurements | agree | 627 | 3.24 | 4.80 | 1.16 | 300,000 | 0.6662 | 1.2e-03 |
-| rotated L=3 d=3 biased(10) p=0.01 | detectors | agree | 375 | 3.73 | 4.69 | 1.09 | 300,000 | 0.0679 | 6.5e-04 |
-| rotated L=3 d=3 biased(10) p=0.01 | measurements | agree | 627 | 3.52 | 4.80 | 0.93 | 300,000 | 0.6660 | 1.2e-03 |
-| unrotated L=3 d=3 dep1 p=0.01 | detectors | agree | 777 | 2.68 | 4.84 | 0.73 | 300,000 | 0.1722 | 9.7e-04 |
-| unrotated L=3 d=3 dep1 p=0.01 | measurements | agree | 1,323 | 3.57 | 4.95 | 0.97 | 300,000 | 0.6662 | 1.2e-03 |
-| unrotated L=3 d=3 biased(10) p=0.01 | detectors | agree | 777 | 2.88 | 4.84 | 0.91 | 300,000 | 0.0662 | 6.4e-04 |
-| unrotated L=3 d=3 biased(10) p=0.01 | measurements | agree | 1,323 | 3.22 | 4.95 | 1.15 | 300,000 | 0.6659 | 1.2e-03 |
-| repetition L=3 d=5 dep1 p=0.01 | detectors | agree | 81 | 2.63 | 4.37 | 0.95 | 100,000 | 0.0787 | 1.2e-03 |
-| repetition L=3 d=5 dep1 p=0.01 | measurements | agree | 81 | 2.16 | 4.37 | 0.91 | 100,000 | 0.0904 | 1.3e-03 |
-| repetition L=3 d=5 biased(10) p=0.01 | detectors | agree | 81 | 2.84 | 4.37 | 1.36 | 100,000 | 0.0436 | 9.1e-04 |
-| repetition L=3 d=5 biased(10) p=0.01 | measurements | agree | 81 | 2.86 | 4.37 | 1.48 | 100,000 | 0.0437 | 9.1e-04 |
-| rotated L=3 d=5 dep1 p=0.01 | detectors | agree | 425 | 3.08 | 4.72 | 0.90 | 100,000 | 0.1640 | 1.7e-03 |
-| rotated L=3 d=5 dep1 p=0.01 | measurements | agree | 693 | 2.83 | 4.82 | 0.88 | 100,000 | 0.7993 | 1.8e-03 |
-| rotated L=3 d=5 biased(10) p=0.01 | detectors | agree | 425 | 3.87 | 4.72 | 1.07 | 100,000 | 0.0680 | 1.1e-03 |
-| rotated L=3 d=5 biased(10) p=0.01 | measurements | agree | 693 | 3.03 | 4.82 | 0.91 | 100,000 | 0.7997 | 1.8e-03 |
-| unrotated L=3 d=5 dep1 p=0.01 | detectors | agree | 851 | 3.57 | 4.86 | 0.94 | 100,000 | 0.1895 | 1.8e-03 |
-| unrotated L=3 d=5 dep1 p=0.01 | measurements | agree | 1,421 | 3.23 | 4.96 | 1.12 | 100,000 | 0.7994 | 1.8e-03 |
-| unrotated L=3 d=5 biased(10) p=0.01 | detectors | agree | 851 | 3.16 | 4.86 | 0.93 | 100,000 | 0.0670 | 1.1e-03 |
-| unrotated L=3 d=5 biased(10) p=0.01 | measurements | agree | 1,421 | 3.10 | 4.96 | 0.87 | 100,000 | 0.8000 | 1.8e-03 |
-| repetition L=3 d=7 dep1 p=0.01 | detectors | agree | 99 | 2.36 | 4.41 | 0.98 | 100,000 | 0.0810 | 1.2e-03 |
-| repetition L=3 d=7 dep1 p=0.01 | measurements | agree | 99 | 2.21 | 4.41 | 0.89 | 100,000 | 0.0940 | 1.3e-03 |
-| repetition L=3 d=7 biased(10) p=0.01 | detectors | agree | 99 | 3.25 | 4.41 | 1.37 | 100,000 | 0.0436 | 9.1e-04 |
-| repetition L=3 d=7 biased(10) p=0.01 | measurements | agree | 99 | 2.89 | 4.41 | 1.40 | 100,000 | 0.0437 | 9.1e-04 |
-| rotated L=3 d=7 dep1 p=0.01 | detectors | agree | 475 | 3.06 | 4.74 | 0.91 | 100,000 | 0.1704 | 1.7e-03 |
-| rotated L=3 d=7 dep1 p=0.01 | measurements | agree | 759 | 2.77 | 4.84 | 0.92 | 100,000 | 0.8573 | 1.6e-03 |
-| rotated L=3 d=7 biased(10) p=0.01 | detectors | agree | 475 | 4.00 | 4.74 | 1.09 | 100,000 | 0.0682 | 1.1e-03 |
-| rotated L=3 d=7 biased(10) p=0.01 | measurements | agree | 759 | 2.64 | 4.84 | 0.98 | 100,000 | 0.8568 | 1.6e-03 |
-| unrotated L=3 d=7 dep1 p=0.01 | detectors | agree | 925 | 3.37 | 4.88 | 0.96 | 100,000 | 0.1983 | 1.8e-03 |
-| unrotated L=3 d=7 dep1 p=0.01 | measurements | agree | 1,519 | 3.34 | 4.97 | 1.19 | 100,000 | 0.8565 | 1.6e-03 |
-| unrotated L=3 d=7 biased(10) p=0.01 | detectors | agree | 925 | 3.05 | 4.88 | 0.93 | 100,000 | 0.0672 | 1.1e-03 |
-| unrotated L=3 d=7 biased(10) p=0.01 | measurements | agree | 1,519 | 2.90 | 4.97 | 0.83 | 100,000 | 0.8564 | 1.6e-03 |
-| rotated L=5 d=3 dep1 p=0.01 | detectors | agree | 7,623 | 4.26 | 5.28 | 1.06 | 100,000 | 0.2099 | 1.8e-03 |
-| rotated L=5 d=3 dep1 p=0.01 | measurements | agree | 10,875 | 3.85 | 5.34 | 1.10 | 100,000 | 0.6658 | 2.1e-03 |
-| rotated L=5 d=5 biased(10) p=0.01 | detectors | agree | 7,865 | 3.86 | 5.28 | 1.13 | 100,000 | 0.0710 | 1.1e-03 |
-| rotated L=5 d=5 biased(10) p=0.01 | measurements | agree | 11,165 | 3.93 | 5.35 | 1.25 | 100,000 | 0.7991 | 1.8e-03 |
-| unrotated L=5 d=7 dep1 p=0.01 | detectors | agree | 21,507 | 4.81 | 5.46 | 1.05 | 100,000 | 0.2323 | 1.9e-03 |
-| unrotated L=5 d=7 dep1 p=0.01 | measurements | agree | 30,607 | 3.69 | 5.53 | 1.04 | 100,000 | 0.8561 | 1.6e-03 |
-| repetition L=5 d=3 biased(10) p=0.01 | detectors | agree | 375 | 3.27 | 4.69 | 1.06 | 100,000 | 0.0466 | 9.4e-04 |
-| repetition L=5 d=3 biased(10) p=0.01 | measurements | agree | 375 | 2.15 | 4.69 | 0.70 | 100,000 | 0.0483 | 9.6e-04 |
-| rotated L=3 d=257 dep1 p=0.01 | detectors | agree | 325 | 3.45 | 4.67 | 1.01 | 100,000 | 0.1900 | 1.8e-03 |
-| rotated L=3 d=257 dep1 p=0.01 | measurements | agree | 561 | 2.51 | 4.78 | 1.10 | 100,000 | 0.9960 | 2.8e-04 |
-| rotated L=3 d=257 biased(10) p=0.01 | detectors | agree | 325 | 3.77 | 4.67 | 0.96 | 100,000 | 0.0686 | 1.1e-03 |
-| rotated L=3 d=257 biased(10) p=0.01 | measurements | agree | 561 | 2.05 | 4.78 | 0.78 | 100,000 | 0.9960 | 2.8e-04 |
-| rotated L=3 d=1031 dep1 p=0.01 | detectors | agree | 325 | 4.06 | 4.67 | 1.10 | 100,000 | 0.1903 | 1.8e-03 |
-| rotated L=3 d=1031 dep1 p=0.01 | measurements | agree | 561 | 3.20 | 4.78 | 1.24 | 100,000 | 0.9990 | 1.4e-04 |
-| rotated L=3 d=1031 biased(10) p=0.01 | detectors | agree | 325 | 3.77 | 4.67 | 0.96 | 100,000 | 0.0686 | 1.1e-03 |
-| rotated L=3 d=1031 biased(10) p=0.01 | measurements | agree | 561 | 2.62 | 4.78 | 0.97 | 100,000 | 0.9989 | 1.5e-04 |
+| circuit | statistics | verdict | tests | max abs z | threshold | mean z^2 | shots each | median rate | resolution | detectable |
+|---|---|---|---|---|---|---|---|---|---|---|
+| repetition L=3 d=3 dep1 p=0.01 | detectors | agree | 63 | 3.19 | 4.32 | 1.12 | 300,000 | 0.0741 | 6.8e-04 | 4.2e-03 |
+| repetition L=3 d=3 dep1 p=0.01 | measurements | agree | 63 | 1.82 | 4.32 | 0.49 | 300,000 | 0.0825 | 7.1e-04 | 4.5e-03 |
+| repetition L=3 d=3 biased(10) p=0.01 | detectors | agree | 63 | 2.99 | 4.32 | 1.48 | 300,000 | 0.0439 | 5.3e-04 | 3.3e-03 |
+| repetition L=3 d=3 biased(10) p=0.01 | measurements | agree | 63 | 2.90 | 4.32 | 2.38 | 300,000 | 0.0433 | 5.3e-04 | 3.3e-03 |
+| rotated L=3 d=3 dep1 p=0.01 | detectors | agree | 375 | 3.08 | 4.69 | 0.80 | 300,000 | 0.1487 | 9.2e-04 | 6.1e-03 |
+| rotated L=3 d=3 dep1 p=0.01 | measurements | agree | 627 | 3.24 | 4.80 | 1.16 | 300,000 | 0.6662 | 1.2e-03 | 8.2e-03 |
+| rotated L=3 d=3 biased(10) p=0.01 | detectors | agree | 375 | 3.73 | 4.69 | 1.09 | 300,000 | 0.0679 | 6.5e-04 | 4.3e-03 |
+| rotated L=3 d=3 biased(10) p=0.01 | measurements | agree | 627 | 3.52 | 4.80 | 0.93 | 300,000 | 0.6660 | 1.2e-03 | 8.2e-03 |
+| unrotated L=3 d=3 dep1 p=0.01 | detectors | agree | 777 | 2.68 | 4.84 | 0.73 | 300,000 | 0.1722 | 9.7e-04 | 6.6e-03 |
+| unrotated L=3 d=3 dep1 p=0.01 | measurements | agree | 1,323 | 3.57 | 4.95 | 0.97 | 300,000 | 0.6662 | 1.2e-03 | 8.4e-03 |
+| unrotated L=3 d=3 biased(10) p=0.01 | detectors | agree | 777 | 2.88 | 4.84 | 0.91 | 300,000 | 0.0662 | 6.4e-04 | 4.4e-03 |
+| unrotated L=3 d=3 biased(10) p=0.01 | measurements | agree | 1,323 | 3.22 | 4.95 | 1.15 | 300,000 | 0.6659 | 1.2e-03 | 8.4e-03 |
+| repetition L=3 d=5 dep1 p=0.01 | detectors | agree | 81 | 2.63 | 4.37 | 0.95 | 100,000 | 0.0787 | 1.2e-03 | 7.6e-03 |
+| repetition L=3 d=5 dep1 p=0.01 | measurements | agree | 81 | 2.16 | 4.37 | 0.91 | 100,000 | 0.0904 | 1.3e-03 | 8.1e-03 |
+| repetition L=3 d=5 biased(10) p=0.01 | detectors | agree | 81 | 2.84 | 4.37 | 1.36 | 100,000 | 0.0436 | 9.1e-04 | 5.8e-03 |
+| repetition L=3 d=5 biased(10) p=0.01 | measurements | agree | 81 | 2.86 | 4.37 | 1.48 | 100,000 | 0.0437 | 9.1e-04 | 5.8e-03 |
+| rotated L=3 d=5 dep1 p=0.01 | detectors | agree | 425 | 3.08 | 4.72 | 0.90 | 100,000 | 0.1640 | 1.7e-03 | 1.1e-02 |
+| rotated L=3 d=5 dep1 p=0.01 | measurements | agree | 693 | 2.83 | 4.82 | 0.88 | 100,000 | 0.7993 | 1.8e-03 | 1.2e-02 |
+| rotated L=3 d=5 biased(10) p=0.01 | detectors | agree | 425 | 3.87 | 4.72 | 1.07 | 100,000 | 0.0680 | 1.1e-03 | 7.5e-03 |
+| rotated L=3 d=5 biased(10) p=0.01 | measurements | agree | 693 | 3.03 | 4.82 | 0.91 | 100,000 | 0.7997 | 1.8e-03 | 1.2e-02 |
+| unrotated L=3 d=5 dep1 p=0.01 | detectors | agree | 851 | 3.57 | 4.86 | 0.94 | 100,000 | 0.1895 | 1.8e-03 | 1.2e-02 |
+| unrotated L=3 d=5 dep1 p=0.01 | measurements | agree | 1,421 | 3.23 | 4.96 | 1.12 | 100,000 | 0.7994 | 1.8e-03 | 1.2e-02 |
+| unrotated L=3 d=5 biased(10) p=0.01 | detectors | agree | 851 | 3.16 | 4.86 | 0.93 | 100,000 | 0.0670 | 1.1e-03 | 7.6e-03 |
+| unrotated L=3 d=5 biased(10) p=0.01 | measurements | agree | 1,421 | 3.10 | 4.96 | 0.87 | 100,000 | 0.8000 | 1.8e-03 | 1.2e-02 |
+| repetition L=3 d=7 dep1 p=0.01 | detectors | agree | 99 | 2.36 | 4.41 | 0.98 | 100,000 | 0.0810 | 1.2e-03 | 7.8e-03 |
+| repetition L=3 d=7 dep1 p=0.01 | measurements | agree | 99 | 2.21 | 4.41 | 0.89 | 100,000 | 0.0940 | 1.3e-03 | 8.3e-03 |
+| repetition L=3 d=7 biased(10) p=0.01 | detectors | agree | 99 | 3.25 | 4.41 | 1.37 | 100,000 | 0.0436 | 9.1e-04 | 5.8e-03 |
+| repetition L=3 d=7 biased(10) p=0.01 | measurements | agree | 99 | 2.89 | 4.41 | 1.40 | 100,000 | 0.0437 | 9.1e-04 | 5.8e-03 |
+| rotated L=3 d=7 dep1 p=0.01 | detectors | agree | 475 | 3.06 | 4.74 | 0.91 | 100,000 | 0.1704 | 1.7e-03 | 1.1e-02 |
+| rotated L=3 d=7 dep1 p=0.01 | measurements | agree | 759 | 2.77 | 4.84 | 0.92 | 100,000 | 0.8573 | 1.6e-03 | 1.1e-02 |
+| rotated L=3 d=7 biased(10) p=0.01 | detectors | agree | 475 | 4.00 | 4.74 | 1.09 | 100,000 | 0.0682 | 1.1e-03 | 7.6e-03 |
+| rotated L=3 d=7 biased(10) p=0.01 | measurements | agree | 759 | 2.64 | 4.84 | 0.98 | 100,000 | 0.8568 | 1.6e-03 | 1.1e-02 |
+| unrotated L=3 d=7 dep1 p=0.01 | detectors | agree | 925 | 3.37 | 4.88 | 0.96 | 100,000 | 0.1983 | 1.8e-03 | 1.2e-02 |
+| unrotated L=3 d=7 dep1 p=0.01 | measurements | agree | 1,519 | 3.34 | 4.97 | 1.19 | 100,000 | 0.8565 | 1.6e-03 | 1.1e-02 |
+| unrotated L=3 d=7 biased(10) p=0.01 | detectors | agree | 925 | 3.05 | 4.88 | 0.93 | 100,000 | 0.0672 | 1.1e-03 | 7.7e-03 |
+| unrotated L=3 d=7 biased(10) p=0.01 | measurements | agree | 1,519 | 2.90 | 4.97 | 0.83 | 100,000 | 0.8564 | 1.6e-03 | 1.1e-02 |
+| rotated L=5 d=3 dep1 p=0.01 | detectors | agree | 7,623 | 4.26 | 5.28 | 1.06 | 100,000 | 0.2099 | 1.8e-03 | 1.3e-02 |
+| rotated L=5 d=3 dep1 p=0.01 | measurements | agree | 10,875 | 3.85 | 5.34 | 1.10 | 100,000 | 0.6658 | 2.1e-03 | 1.5e-02 |
+| rotated L=5 d=5 biased(10) p=0.01 | detectors | agree | 7,865 | 3.86 | 5.28 | 1.13 | 100,000 | 0.0710 | 1.1e-03 | 8.3e-03 |
+| rotated L=5 d=5 biased(10) p=0.01 | measurements | agree | 11,165 | 3.93 | 5.35 | 1.25 | 100,000 | 0.7991 | 1.8e-03 | 1.3e-02 |
+| unrotated L=5 d=7 dep1 p=0.01 | detectors | agree | 21,507 | 4.81 | 5.46 | 1.05 | 100,000 | 0.2323 | 1.9e-03 | 1.4e-02 |
+| unrotated L=5 d=7 dep1 p=0.01 | measurements | agree | 30,607 | 3.69 | 5.53 | 1.04 | 100,000 | 0.8561 | 1.6e-03 | 1.2e-02 |
+| repetition L=5 d=3 biased(10) p=0.01 | detectors | agree | 375 | 3.27 | 4.69 | 1.06 | 100,000 | 0.0466 | 9.4e-04 | 6.3e-03 |
+| repetition L=5 d=3 biased(10) p=0.01 | measurements | agree | 375 | 2.15 | 4.69 | 0.70 | 100,000 | 0.0483 | 9.6e-04 | 6.4e-03 |
+| rotated L=3 d=257 dep1 p=0.01 | detectors | agree | 325 | 3.45 | 4.67 | 1.01 | 100,000 | 0.1900 | 1.8e-03 | 1.2e-02 |
+| rotated L=3 d=257 dep1 p=0.01 | measurements | agree | 561 | 2.51 | 4.78 | 1.10 | 100,000 | 0.9960 | 2.8e-04 | 1.9e-03 |
+| rotated L=3 d=257 biased(10) p=0.01 | detectors | agree | 325 | 3.77 | 4.67 | 0.96 | 100,000 | 0.0686 | 1.1e-03 | 7.5e-03 |
+| rotated L=3 d=257 biased(10) p=0.01 | measurements | agree | 561 | 2.05 | 4.78 | 0.78 | 100,000 | 0.9960 | 2.8e-04 | 1.9e-03 |
+| rotated L=3 d=1031 dep1 p=0.01 | detectors | agree | 325 | 4.06 | 4.67 | 1.10 | 100,000 | 0.1903 | 1.8e-03 | 1.2e-02 |
+| rotated L=3 d=1031 dep1 p=0.01 | measurements | agree | 561 | 3.20 | 4.78 | 1.24 | 100,000 | 0.9990 | 1.4e-04 | 9.6e-04 |
+| rotated L=3 d=1031 biased(10) p=0.01 | detectors | agree | 325 | 3.77 | 4.67 | 0.96 | 100,000 | 0.0686 | 1.1e-03 | 7.5e-03 |
+| rotated L=3 d=1031 biased(10) p=0.01 | measurements | agree | 561 | 2.62 | 4.78 | 0.97 | 100,000 | 0.9989 | 1.5e-04 | 9.8e-04 |
 
 ### Correctness: noiseless determinism
 
@@ -1603,23 +1603,23 @@ Detectors and the observable of the noiseless circuits must all be 0. `tableau r
 | rotated L=5 d=1000003 dep1 p=0.001 | tableau run | all 0 (1 shot) | all 0 (1 shot) |
 | rotated L=5 d=2147483629 dep1 p=0.001 | tableau run | all 0 (1 shot) | all 0 (1 shot) |
 
-Measurement records of the noiseless circuits (which outcomes are random, and their pairwise correlations; histograms for d <= 16), sdim against QuickQudits:
+Measurement records of the noiseless circuits (which outcomes are random, and their pairwise correlations and joint values; histograms for d <= 16), sdim against QuickQudits:
 
 | circuit | verdict | tests | max abs z | threshold | shots each |
 |---|---|---|---|---|---|
-| rotated L=3 d=3 none | agree | 285 | 2.11 | 4.64 | 20,000 |
-| rotated L=3 d=65537 none | agree | 243 | 1.73 | 4.61 | 20,000 |
-| rotated L=3 d=1000003 none | agree | 243 | 0.00 | 4.61 | 20,000 |
-| rotated L=3 d=2147483629 none | agree | 243 | 0.00 | 4.61 | 20,000 |
-| repetition L=3 d=65537 none | agree | 9 | 0.00 | 3.86 | 20,000 |
-| unrotated L=3 d=65537 none | agree | 514 | 1.41 | 4.76 | 20,000 |
-| repetition L=3 d=1000003 none | agree | 9 | 0.00 | 3.86 | 20,000 |
-| unrotated L=3 d=1000003 none | agree | 514 | 0.00 | 4.76 | 20,000 |
-| repetition L=3 d=2147483629 none | agree | 9 | 0.00 | 3.86 | 20,000 |
-| unrotated L=3 d=2147483629 none | agree | 514 | 0.00 | 4.76 | 20,000 |
-| rotated L=7 d=65537 none | agree | 23,821 | 1.41 | 5.48 | 20,000 |
-| rotated L=7 d=1000003 none | agree | 23,821 | 1.41 | 5.48 | 20,000 |
-| rotated L=7 d=2147483629 none | agree | 23,821 | 0.00 | 5.48 | 20,000 |
+| rotated L=3 d=3 none | agree | 273 | 2.11 | 4.63 | 20,000 |
+| rotated L=3 d=65537 none | agree | 231 | 1.73 | 4.59 | 20,000 |
+| rotated L=3 d=1000003 none | agree | 231 | 0.00 | 4.59 | 20,000 |
+| rotated L=3 d=2147483629 none | agree | 231 | 0.00 | 4.59 | 20,000 |
+| repetition L=3 d=65537 none | agree | 0 | 0.00 | 3.29 | 20,000 |
+| unrotated L=3 d=65537 none | agree | 496 | 1.41 | 4.75 | 20,000 |
+| repetition L=3 d=1000003 none | agree | 0 | 0.00 | 3.29 | 20,000 |
+| unrotated L=3 d=1000003 none | agree | 496 | 0.00 | 4.75 | 20,000 |
+| repetition L=3 d=2147483629 none | agree | 0 | 0.00 | 3.29 | 20,000 |
+| unrotated L=3 d=2147483629 none | agree | 496 | 0.00 | 4.75 | 20,000 |
+| rotated L=7 d=65537 none | agree | 23,653 | 1.41 | 5.48 | 20,000 |
+| rotated L=7 d=1000003 none | agree | 23,653 | 1.41 | 5.48 | 20,000 |
+| rotated L=7 d=2147483629 none | agree | 23,653 | 0.00 | 5.48 | 20,000 |
 
 The QuickQudits build step checked the translation op by op and the gate conventions in 49 of 49 circuits it built.
 
