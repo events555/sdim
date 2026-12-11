@@ -15,6 +15,8 @@ You can install the `sdim` Python module directly from [PyPI](https://pypi.org/p
 
 The first run after installing compiles sdim's numba kernels, a few seconds for each part of sdim you use (up to about 20 seconds for all of them). Later runs load them from numba's cache.
 
+The wheels on PyPI (Linux, macOS and Windows) also hold an optional C++ extension, `sdim._native`, whose kernels pick AVX-512, AVX2, SSE2 or NEON for the CPU they run on. Installing from source (`pip install .` or `pip install -e .` in a checkout) builds it when a C++20 compiler is present. Without one, the install still works and sdim runs its numba kernels, which give the same output. `SDIM_BUILD_NATIVE=OFF` at install time skips the extension, and `SDIM_NATIVE=0` at run time switches it off. `sdim._accel.native_available()` says whether it is in use.
+
 ## How to use sdim?
 Take a look at the notebooks in [`examples/`](https://github.com/events555/sdim/tree/main/examples) for in-depth examples.
 ```python
