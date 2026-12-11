@@ -468,9 +468,11 @@ reading drops a part of a line that touches an observable.
 Where rotating rows are read the result is the same. On one copy of the magic state protocol of
 `--correction` at p = 0.01 (50,000 shots at d = 3, 5, 7), the hypothesis holds one rotating row
 on 7.4%, 8.6% and 9.1% of the shots and never two, and both decoders still predict exactly as
-first order, with no lossy or outside shot. One rotating fault has, on every circuit measured, an offset equal to
-its first-order shift on the detectors and observables, so a change needs two read faults on a
-common axis. On the 458 syndromes of such pairs of the tests' protocol at d = 3 whose exact
+first order, with no lossy or outside shot. One rotating fault has, on the circuits measured here,
+an offset equal to its first-order shift on the detectors and observables, so here a change needs
+two read faults on a common axis. This does not hold on every circuit: on some random circuits of
+the tests one read fault has a determined law whose observable part is not its first-order shift
+(section 14.4 of `sdim/tableau/MAGIC.md`). On the 458 syndromes of such pairs of the tests' protocol at d = 3 whose exact
 prediction differs from first order, neither decoder names a rotating row (most get one line,
 of a row that rotates nothing), so both keep their first-order prediction; the exact correction
 of the true pair would change it on 218 (union-find) and 210 (matching) of them. Through shepherd (`Task(..., correction="exact")`, same seeded stream for both

@@ -225,6 +225,44 @@ def test_faults_of_different_mechanisms_combine(d):
     assert min(found.values()) == 3 and seen["determined"] >= 1, (found, seen)
 
 
+@pytest.mark.parametrize("d, seed", [(3, 155), (5, 15), (7, 155)])
+def test_one_read_fault_can_change_the_prediction(d, seed):
+    """
+    One rotating fault, of a row that the lines read, whose law is a plain shift with an
+    observable part other than F_L: by (6.3) its offset is c A + c**2 B', and here B' reaches the
+    observable. The exact correction of that one fault predicts the value the statevector gives,
+    and the first-order prediction F_L is wrong, so a change of prediction does not need two
+    read faults (section 14.4 of the note).
+    """
+    circuit, model = with_observables(circuits.compute_uncompute(d, seed), 1)
+    an = model.analysis
+    nd, no = an.num_detectors, an.num_observables
+    corrector = ExactCorrector(model)
+    read = set()
+    for i in range(len(corrector.lines.mechanisms)):
+        read |= set(corrector.line_rows(i))
+    found = 0
+    for r in sorted(read):
+        if not any(an.img(g) for g in model.tau(r)):
+            continue
+        F, T = totals(model, {r: 1})
+        law = an.law(F, T)
+        first_order = [F.get(nd + j, 0) for j in range(no)]
+        if law.basis or [law.offset.get(nd + j, 0) for j in range(no)] == first_order:
+            continue
+        g, q, kind = int(model.fault_gate[r]), int(model.fault_qudit[r]), int(model.fault_kind[r])
+        fault = sv.Fault(int(model.noise_instruction[g]), q, 1 - kind, kind)
+        joint = sv.detector_law(circuit, [fault], with_noise=False)
+        support = np.argwhere(joint > 1e-9)
+        assert len(support) == 1
+        syndrome, truth = support[0][:nd], support[0][nd:].tolist()
+        got = corrector.correct(syndrome[None, :], hypothesis([{r: 1}]), first_order=np.array([first_order]))
+        assert not got.outside[0] and not got.lossy[0]
+        assert got.predictions[0].tolist() == truth != first_order, (r, truth, first_order)
+        found += 1
+    assert found >= 1
+
+
 # ------------------------------------------------------------------------------ every d
 def batch(model, rng, shots, most=4):
     """Random hypotheses and syndromes: half in the support of the hypothesis, half random."""
