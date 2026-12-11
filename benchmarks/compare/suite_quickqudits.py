@@ -219,7 +219,8 @@ def _timing_tables(records, steps, threads, note: str) -> str:
             continue
         unit = next((r.get("unit") for r in records if r["step"] == step and r.get("unit")), "s")
         parts.append(f"**{step}** ({'per shot' if unit == 's/shot' else 'per call'}; median (min - max) of "
-                     f"the repeats; {threads} thread(s) per tool)\n")
+                     f"the repeats; {threads} thread(s) per tool; `quickqudits / sdim` above 1 means sdim "
+                     f"is faster)\n")
         parts.append(note)
         parts.append(markdown_table(["circuit", "sdim", "quickqudits", "quickqudits / sdim"], rows) + "\n")
     return "\n".join(parts)

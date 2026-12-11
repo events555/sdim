@@ -81,7 +81,7 @@ Where each tool is ahead, at the sizes run here (all timings provisional):
   xtim has no raw measurement sampler and no decoder of its own. It runs T gates on qubits only,
   and sdim runs them at odd prime d only, so no T-gate circuit runs in both.
 - **sdim is faster than QuickQudits at every step except building the circuit at small d.**
-  QuickQudits / sdim:
+  QuickQudits' time divided by sdim's (above 1, sdim is faster):
   - Building the circuit: QuickQudits is faster in 14 of the 15 cells of the L sweep at d = 3
     (0.41 to 0.89 times sdim's time) and at d = 5 to 31 (0.60 to 0.68 times). sdim is faster at
     rotated L = 11 (2.1 times) and from d = 127 on, because QuickQudits' build grows with d: 1.4
@@ -1689,7 +1689,7 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 ### Speed against L (d = 3, noise dep1, p = 0.001)
 
-**build** (per call; median (min - max) of the repeats; 1 thread(s) per tool)
+**build** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1711,7 +1711,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | unrotated L=5 d=3 dep1 p=0.001 | 2.49 ms (2.39 ms - 2.68 ms) | 2.07 ms (1.97 ms - 2.9 ms) | 0.831 |
 | unrotated L=7 d=3 dep1 p=0.001 | 7.01 ms (6.93 ms - 73.6 ms) | 6.2 ms (6.06 ms - 27.2 ms) | 0.885 |
 
-**tableau_run** (per call; median (min - max) of the repeats; 1 thread(s) per tool)
+**tableau_run** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1733,7 +1733,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | unrotated L=5 d=3 dep1 p=0.001 | 2.43 ms (2.4 ms - 2.58 ms) | 28.4 ms (28.3 ms - 28.4 ms) | 11.7 |
 | unrotated L=7 d=3 dep1 p=0.001 | 22 ms (21.7 ms - 22.4 ms) | 129 ms (129 ms - 129 ms) | 5.87 |
 
-**frame_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool)
+**frame_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1755,7 +1755,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | unrotated L=5 d=3 dep1 p=0.001 | 15.3 ms (15.2 ms - 19.9 ms) | 72.7 ms (72.6 ms - 72.8 ms) | 4.76 |
 | unrotated L=7 d=3 dep1 p=0.001 | 48.9 ms (48.8 ms - 70.4 ms) | 277 ms (277 ms - 277 ms) | 5.66 |
 
-**frame_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool)
+**frame_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1777,7 +1777,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | unrotated L=5 d=3 dep1 p=0.001 | 1.75 us (1.72 us - 1.76 us) | 95.3 us (95 us - 95.6 us) | 54.5 |
 | unrotated L=7 d=3 dep1 p=0.001 | 6.54 us (6.53 us - 6.56 us) | 277 us (276 us - 277 us) | 42.3 |
 
-**measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool)
+**measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1799,7 +1799,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | unrotated L=5 d=3 dep1 p=0.001 | 1.89 us (1.89 us - 1.9 us) | 91.6 us (90.6 us - 93.5 us) | 48.4 |
 | unrotated L=7 d=3 dep1 p=0.001 | 7.03 us (6.97 us - 7.32 us) | 295 us (295 us - 296 us) | 42 |
 
-**dem** (per call; median (min - max) of the repeats; 1 thread(s) per tool)
+**dem** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1821,7 +1821,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | unrotated L=5 d=3 dep1 p=0.001 | 12.5 ms (12.4 ms - 12.6 ms) | not supported | - |
 | unrotated L=7 d=3 dep1 p=0.001 | 35.6 ms (35.6 ms - 35.9 ms) | not supported | - |
 
-**dem_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool)
+**dem_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1843,7 +1843,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | unrotated L=5 d=3 dep1 p=0.001 | 1.61 ms (1.59 ms - 1.71 ms) | not supported | - |
 | unrotated L=7 d=3 dep1 p=0.001 | 4.81 ms (4.69 ms - 4.94 ms) | not supported | - |
 
-**dem_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool)
+**dem_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1868,7 +1868,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 
 ### Speed against q (rotated surface code, L = 5, noise dep1, p = 0.001)
 
-**build** (per call; median (min - max) of the repeats; 1 thread(s) per tool)
+**build** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1887,7 +1887,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | rotated L=5 d=1000003 dep1 p=0.001 | 1.79 ms (1.69 ms - 1.83 ms) | memory | - |
 | rotated L=5 d=2147483629 dep1 p=0.001 | 1.79 ms (1.72 ms - 1.88 ms) | memory | - |
 
-**tableau_run** (per call; median (min - max) of the repeats; 1 thread(s) per tool)
+**tableau_run** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1906,7 +1906,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | rotated L=5 d=1000003 dep1 p=0.001 | 1.36 ms (1.31 ms - 1.51 ms) | 31.2 ms (31.1 ms - 31.4 ms) | 22.9 |
 | rotated L=5 d=2147483629 dep1 p=0.001 | 1.38 ms (1.31 ms - 1.41 ms) | 53.4 ms (53.2 ms - 54 ms) | 38.6 |
 
-**frame_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool)
+**frame_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1925,7 +1925,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | rotated L=5 d=1000003 dep1 p=0.001 | 9.23 ms (9.15 ms - 9.41 ms) | memory | - |
 | rotated L=5 d=2147483629 dep1 p=0.001 | 9.16 ms (9.07 ms - 9.88 ms) | memory | - |
 
-**frame_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool)
+**frame_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1944,7 +1944,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | rotated L=5 d=1000003 dep1 p=0.001 | 1.07 us (1.06 us - 1.08 us) | memory | - |
 | rotated L=5 d=2147483629 dep1 p=0.001 | 1.06 us (1.06 us - 1.09 us) | memory | - |
 
-**measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool)
+**measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1963,7 +1963,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | rotated L=5 d=1000003 dep1 p=0.001 | 1.22 us (1.21 us - 1.23 us) | memory | - |
 | rotated L=5 d=2147483629 dep1 p=0.001 | 1.19 us (1.18 us - 1.2 us) | memory | - |
 
-**dem** (per call; median (min - max) of the repeats; 1 thread(s) per tool)
+**dem** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -1982,7 +1982,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | rotated L=5 d=1000003 dep1 p=0.001 | 7.8 ms (7.77 ms - 7.97 ms) | not supported | - |
 | rotated L=5 d=2147483629 dep1 p=0.001 | 7.89 ms (7.82 ms - 8.17 ms) | not supported | - |
 
-**dem_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool)
+**dem_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -2001,7 +2001,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | rotated L=5 d=1000003 dep1 p=0.001 | 1.07 ms (1.01 ms - 1.2 ms) | not supported | - |
 | rotated L=5 d=2147483629 dep1 p=0.001 | 1.02 ms (992 us - 1.09 ms) | not supported | - |
 
-**dem_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool)
+**dem_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -2023,7 +2023,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 
 ### Sampling against q without noise (rotated, L = 5)
 
-**frame_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool)
+**frame_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
@@ -2035,7 +2035,7 @@ Provisional timings: measured on a shared machine; to be re-run.
 | rotated L=5 d=1000003 none | 882 ns (857 ns - 888 ns) | 17.2 us (16.8 us - 17.5 us) | 19.5 |
 | rotated L=5 d=2147483629 none | 884 ns (878 ns - 895 ns) | 17.4 us (17.2 us - 17.7 us) | 19.7 |
 
-**measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool)
+**measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 Provisional timings: measured on a shared machine; to be re-run.
 
