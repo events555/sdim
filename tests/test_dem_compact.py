@@ -711,9 +711,8 @@ def test_to_lines_is_exact_for_dimensions_above_int32():
     def expand(d, first):
         dem = DetectorErrorModel(d, 2, 0, [ErrorMechanism(0.2, [{0: first, 1: d - 2}], "b")])
         (line,) = dem.to_lines(max_lines_per_mechanism=10).mechanisms
-        # The probability goes through log1p and expm1, which round the last bit differently on Windows and
-        # on Intel macOS than in glibc, so only the residues are compared exactly.
-        assert line.probability == pytest.approx(0.2, rel=1e-14)
+        # A rank-1 line keeps the probability of its mechanism exactly, on every platform.
+        assert line.probability == 0.2
         return line.generators, line.source
 
     d = 1099511627791        # prime, about 2**40
