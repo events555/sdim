@@ -309,13 +309,16 @@ def run_warm(args):
         if step == "build":
             # Garbage collection: collector time during the timed calls, and the calls without it.
             gc_time = [0.0]
+            gens = []
             starts = {}
 
             def cb(phase, info):
                 if phase == "start":
                     starts[0] = time.perf_counter()
                 else:
-                    gc_time[0] += time.perf_counter() - starts[0]
+                    dt = time.perf_counter() - starts[0]
+                    gc_time[0] += dt
+                    gens.append((info["generation"], dt))
             gc.callbacks.append(cb)
             runs = []
             for _ in range(args.repeats * 2):
@@ -327,7 +330,10 @@ def run_warm(args):
             nogc = [once(step) for _ in range(args.repeats * 2)]
             gc.enable()
             rec["gc"] = {"with_gc": [r[0] for r in runs], "gc_seconds": [r[1] for r in runs],
-                         "no_gc": nogc, "thresholds": gc.get_threshold()}
+                         "no_gc": nogc, "thresholds": gc.get_threshold(),
+                         "collections": {g: [sum(1 for x in gens if x[0] == g), sum(x[1] for x in gens if x[0] == g)]
+                                         for g in (0, 1, 2)},
+                         "tracked_objects": len(gc.get_objects())}
         out["steps"][step] = rec
 
     # Kernel time: wrapped dispatchers, timed without the profiler, then one profiled call.
