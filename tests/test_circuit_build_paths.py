@@ -203,3 +203,21 @@ def test_add_gates_is_add_gate_under_its_own_name():
     assert Circuit.add_gates.__code__.co_name == "add_gates"
     assert "bulk form" in Circuit.add_gates.__doc__
     assert Circuit.add_gates.__code__.co_code == Circuit.add_gate.__code__.co_code
+
+
+@pytest.mark.parametrize("q", (2, 3, 5) + LARGE)
+def test_the_default_gate_table_equals_the_one_built_gate_by_gate(monkeypatch, q):
+    import sdim.gatedata as gatedata
+    copied = gatedata.GateData(q)
+    monkeypatch.setattr(gatedata, "_DEFAULT_GATES", [])
+    built = gatedata.GateData(q)
+    assert pickle.dumps(copied) == pickle.dumps(built) and copied == built
+    assert list(vars(copied).items()) == list(vars(built).items())
+    for a, b in zip(copied.gateMap.values(), built.gateMap.values()):
+        assert list(vars(a).items()) == list(vars(b).items())
+    # Each table has its own gates and defaults, which a caller may change.
+    other = gatedata.GateData(q)
+    assert other.gateMap["N1"] is not copied.gateMap["N1"]
+    assert other.gateMap["N1"].defaults is not copied.gateMap["N1"].defaults
+    other.gateMap["N1"].defaults["prob"] = 0.5
+    assert gatedata.GateData(q).gateMap["N1"].defaults["prob"] == 0.01

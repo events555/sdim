@@ -28,8 +28,8 @@ circuit.add_gate('H', 0)  # Hadamard gate on qubit 0
 circuit.add_gate('CNOT', 0, 1)  # CNOT gate with control on qubit 0 and target on qubit 1
 circuit.add_gate('CNOT', 0, [2, 3]) # Short-hand for multiple target qubits, applies CNOT between 0 -> 2 and 0 -> 3
 circuit.add_gate('MEASURE', [0, 1, 2, 3]) # Short-hand for multiple single-qubit gates
-# add_gates takes the same arguments and also reads a NumPy integer array of qudits in one step:
-# circuit.add_gates('CNOT', controls, targets)
+# add_gates is the same method under a name for bulk calls; both read a NumPy integer array of
+# qudits in one step: circuit.add_gates('CNOT', controls, targets)
 
 # Create a program and add the circuit
 program = Program(circuit) # Must be given an initial circuit as a constructor argument
