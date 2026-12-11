@@ -118,3 +118,18 @@ def test_runs_in_worker_processes():
     task = Task(repetition_circuit(p=0.02), "pymatching", json_metadata={})
     (stats,) = collect(tasks=[task], num_workers=2, max_shots=4_000, start_batch_shots=500)
     assert stats.shots == 4_000
+
+
+def test_canonical_matches_the_full_reduction():
+    import random
+
+    from shepherd.decoders.pymatching_binarized_qudit_syndromes import _canonical, _canonical_slow
+    rng = random.Random(1)
+    for d in (2, 3, 7, 2147483629):
+        for _ in range(500):
+            gen = {t: rng.choice([1, 2, d - 1, d, d + 1, 0, 3 * d + 2])
+                   for t in rng.sample(range(-2, 9), rng.randint(0, 4))}
+            if rng.random() < 0.5:
+                gen = dict(sorted(gen.items()))
+            assert _canonical(gen, d) == _canonical_slow(gen, d)
+            assert _canonical(dict(_canonical_slow(gen, d)), d) == _canonical_slow(gen, d)
