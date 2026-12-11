@@ -31,6 +31,8 @@ _TRUE = {"1", "true", "yes", "on"}
 _native_module = None
 # Why the extension is not used, once it has been looked up and is not.
 _native_error = None
+# The instruction set of `native_isa()`, read once from SDIM_NATIVE_ISA or the CPU.
+_default_isa = None
 
 
 def _native():
@@ -83,7 +85,7 @@ def native_supported_isas() -> list[str]:
 
 def native_isa() -> str | None:
     """
-    The instruction set the native kernels use by default.
+    The instruction set the native kernels use by default, read once, at the first call.
 
     Returns:
         str or None: SDIM_NATIVE_ISA when it is set, else the widest the CPU supports ("avx512",
@@ -93,15 +95,19 @@ def native_isa() -> str | None:
         ValueError: If SDIM_NATIVE_ISA names an instruction set that is not in
             `native_supported_isas()`.
     """
+    global _default_isa
+    if _default_isa is not None:
+        return _default_isa
     module = _native()
     if module is None:
         return None
     chosen = os.environ.get("SDIM_NATIVE_ISA", "").strip().lower()
     if not chosen:
-        return module.best_isa()
+        chosen = module.best_isa()
     supported = module.supported_isas()
     if chosen not in supported:
         raise ValueError(f"SDIM_NATIVE_ISA={chosen!r} is not supported here; use one of {supported}")
+    _default_isa = chosen
     return chosen
 
 
@@ -132,10 +138,23 @@ def _choose(backend: str):
 
 @_kernel(nogil=True)
 def _axpy_mod_numba(y, x, c, q):
-    """The numba twin of the native axpy_mod: y[i] = (y[i] + c * x[i]) mod q, in int64."""
+    """
+    The numba twin of the native axpy_mod: y[i] = (y[i] + c * x[i]) mod q, in int64.
+
+    Checks the entries it reads in the same pass and returns 1 | 2 for the arrays (1 for y, 2 for
+    x) that had an entry outside [0, q), as the native kernel does.
+    """
+    bad = 0
     for i in range(y.shape[0]):
-        s = y[i] + (c * x[i]) % q
+        a = y[i]
+        b = x[i]
+        if a < 0 or a >= q:
+            bad |= 1
+        if b < 0 or b >= q:
+            bad |= 2
+        s = a + (c * b) % q
         y[i] = s - q if s >= q else s
+    return bad
 
 
 def axpy_mod(y: np.ndarray, x: np.ndarray, c: int, q: int, *, backend: str = "auto",
@@ -145,7 +164,10 @@ def axpy_mod(y: np.ndarray, x: np.ndarray, c: int, q: int, *, backend: str = "au
 
     The product c * x[i] of two residues is below 2**62, so it is exact in 64 bits. The native
     kernel and its numba twin give the same bytes for every valid input. Time O(n) for n entries,
-    whatever q is.
+    whatever q is, in one pass that also checks the entries.
+
+    x may be y itself. If x and y overlap otherwise (two different views of one buffer), x is
+    copied first, so the result is y plus c times x as it was before the call.
 
     Args:
         y (numpy.ndarray): One-dimensional, C-contiguous, writable int64 array with entries in
@@ -162,8 +184,9 @@ def axpy_mod(y: np.ndarray, x: np.ndarray, c: int, q: int, *, backend: str = "au
 
     Raises:
         ValueError: If q is outside 2 .. 2**31 - 1, the arrays have another dtype, shape or
-            layout, an entry is outside [0, q), y is read-only, the backend is unknown, or
-            backend is "native" without the extension, or the isa is not supported.
+            layout, y is read-only, the backend is unknown, or backend is "native" without the
+            extension, or the isa is not supported. Also if an entry of x or y is outside [0, q):
+            that check runs in the same pass as the arithmetic, so y then holds unspecified values.
     """
     q = int(q)
     if not 2 <= q < 2 ** 31:
@@ -175,12 +198,17 @@ def axpy_mod(y: np.ndarray, x: np.ndarray, c: int, q: int, *, backend: str = "au
         raise ValueError(f"x and y must have the same length, not {x.shape[0]} and {y.shape[0]}")
     if not y.flags.writeable:
         raise ValueError("y must be writable")
-    for name, a in (("y", y), ("x", x)):
-        if a.size and (a.min() < 0 or a.max() >= q):
-            raise ValueError(f"every entry of {name} must be in [0, q)")
+    # The SIMD loops read a block of x before they write the block of y, and numba runs entry by
+    # entry, so they agree only when x is y or does not overlap it.
+    if x is not y and np.may_share_memory(x, y) and x.ctypes.data != y.ctypes.data:
+        x = x.copy()
     c = int(c) % q
     module = _choose(backend)
     if module is not None:
         module.axpy_mod(y, x, c, q, native_isa() if isa is None else isa)
-    else:
-        _axpy_mod_numba(y, x, np.int64(c), np.int64(q))
+        return
+    bad = _axpy_mod_numba(y, x, np.int64(c), np.int64(q))
+    if bad & 1:
+        raise ValueError("every entry of y must be in [0, q)")
+    if bad & 2:
+        raise ValueError("every entry of x must be in [0, q)")
