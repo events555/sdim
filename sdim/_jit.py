@@ -6,10 +6,10 @@ when numba has nowhere to write its cache and when its JIT is switched off.
 
 Kernels load from numba's cache through `_QuickLoadCache`, which skips numba's typing and lowering
 registries, and into `_LazyLinkLibrary`s, which parse a kernel's LLVM bitcode only when a kernel
-compiled later links it.  Both use numba internals.  `_LazyLinkLibrary` repeats part of numba's
-`JITCodeLibrary._unserialize`, so it is used only with the numba releases in `_LAZY_LINK_NUMBA`
-(0.57 to 0.68, each tested), whose code for it is the same; with any other numba, or one missing
-an internal either needs, kernels load numba's own way.  The machine code is the same either way.
+compiled later links it.  Both use numba internals, and so does `_CheckedCacheFile`, which reads
+the cache files.  They are used only with the numba releases in `_TESTED_NUMBA` (0.57 to 0.68,
+each tested), whose code for them is the same; with any other numba, or one missing an internal
+they need, kernels load numba's own way.  The machine code is the same either way.
 """
 
 import functools
@@ -18,9 +18,11 @@ import threading
 import numba
 import numpy as np
 from numba import njit
-from numba.core.caching import FunctionCache
+from numba.core import sigutils
+from numba.core.caching import FunctionCache, IndexDataCacheFile
 from numba.core.compiler_lock import global_compiler_lock
 from numba.core.dispatcher import Dispatcher
+from numba.core.typing.templates import Signature
 
 try:
     from numba.core.runtime import rtsys as _rtsys
@@ -36,17 +38,11 @@ except (ImportError, AttributeError):  # a numba without this JIT code library l
 # Whether a kernel without the JIT is running on this thread, with overflow warnings off.
 _quiet = threading.local()
 
-# Whether this numba has the two steps of `FunctionCache.load_overload` that `_QuickLoadCache`
-# calls apart.  Without them every kernel loads the usual way.
-_QUICK_LOAD = (_rtsys is not None and hasattr(_rtsys, "initialize")
-               and callable(getattr(FunctionCache, "_load_overload", None))
-               and callable(getattr(FunctionCache, "_guard_against_spurious_io_errors", None)))
-
-
-# The numba releases (major, minor) whose code libraries `_LazyLinkLibrary` was checked against:
-# it repeats the machine-code branch of their `JITCodeLibrary._unserialize` and looks up entry
-# points in their JIT engine directly.  Any other numba loads every kernel's library its own way.
-_LAZY_LINK_NUMBA = {(0, minor) for minor in range(57, 69)}
+# The numba releases (major, minor) whose internals `_QuickLoadCache`, `_CheckedCacheFile` and
+# `_LazyLinkLibrary` were checked against: the steps of `FunctionCache.load_overload`, the cache
+# files of `IndexDataCacheFile`, the machine-code branch of `JITCodeLibrary._unserialize` and the
+# symbol lookups of the JIT engine.  Any other numba loads every kernel its own way.
+_TESTED_NUMBA = {(0, minor) for minor in range(57, 69)}
 
 
 def _numba_release():
@@ -56,10 +52,23 @@ def _numba_release():
         return None
 
 
+_TESTED = _numba_release() in _TESTED_NUMBA
+
+# Whether this numba is one of those and has the two steps of `FunctionCache.load_overload` that
+# `_QuickLoadCache` calls apart.  Without them every kernel loads the usual way.
+_QUICK_LOAD = (_TESTED and _rtsys is not None and hasattr(_rtsys, "initialize")
+               and callable(getattr(FunctionCache, "_load_overload", None))
+               and callable(getattr(FunctionCache, "_guard_against_spurious_io_errors", None)))
+
+# Whether this numba is one of those and reads its cache files as `_CheckedCacheFile` expects.
+_CHECKED_FILES = (_TESTED and all(callable(getattr(IndexDataCacheFile, name, None))
+                                  for name in ("load", "_load_index", "_load_data")))
+
+
 # Whether this numba is one of those, and builds code libraries, unserializes cached ones and looks
 # up their symbols as `_LazyLinkLibrary` expects.
 _LAZY_LINK = (_JITCodeLibrary is not None
-              and _numba_release() in _LAZY_LINK_NUMBA
+              and _TESTED
               and callable(getattr(getattr(_codegen, "ll", None), "parse_bitcode", None))
               and all(callable(getattr(_JITCodeLibrary, name, None)) for name in (
                   "_unserialize", "_get_module_for_linking", "get_pointer_to_function",
@@ -123,6 +132,64 @@ if _LAZY_LINK:
             return self._codegen._engine.get_function_address(name)
 
 
+def _holds_overload_of(data, sig) -> bool:
+    """
+    Whether `data`, a kernel's overload as numba's cache stores it, is the overload of the argument
+    types `sig`.
+
+    Args:
+        data (tuple): The unpickled data file (`CompileResult._reduce`), which holds the
+            overload's `Signature`.
+        sig: The argument types, as `Dispatcher.compile` passes them to the cache.
+
+    Returns:
+        bool: False if the data holds a signature with other argument types.
+    """
+    args, _ = sigutils.normalize_signature(sig)
+    for item in data:
+        if isinstance(item, Signature):
+            return tuple(item.args) == tuple(args)
+    return True
+
+
+class _CheckedCacheFile(IndexDataCacheFile):
+    """
+    The index and data files of one kernel in numba's cache, where a file that cannot be used reads
+    as a missing entry.
+
+    numba raises when an index or data file does not unpickle, for example a file left empty or
+    cut short by a full disk or a crash, and the kernel then fails on every call until the cache is
+    deleted.  numba also trusts its index.  When two processes add entries to one kernel's index at
+    the same moment, the index keeps one of them and both processes write the same data file.  The
+    entry left can then name the data that the other process wrote, which holds the kernel for
+    other argument types, and its machine code would run on arguments of the wrong types.
+
+    Here an index that does not unpickle reads as empty, as numba reads the index of another numba
+    release, and a data file that does not unpickle or holds the overload of other argument types
+    reads as missing.  The kernel then compiles, and numba's save writes a new index or rewrites
+    that data file.  Errors of the file system (OSError) are raised or handled as numba does.
+    """
+
+    def _load_index(self):
+        try:
+            return super()._load_index()
+        except OSError:
+            raise
+        except Exception:
+            return {}
+
+    def load(self, key):
+        try:
+            data = super().load(key)
+        except OSError:
+            raise
+        except Exception:
+            return None
+        if data is not None and not _holds_overload_of(data, key[0]):
+            return None
+        return data
+
+
 class _QuickLoadCache(FunctionCache):
     """
     numba's on-disk cache of one kernel, which loads a cached kernel without loading all of numba.
@@ -135,8 +202,14 @@ class _QuickLoadCache(FunctionCache):
     compiler loads the registries itself then.
 
     The kernel's code library is a `_LazyLinkLibrary`, which parses the kernel's LLVM bitcode only
-    if a kernel compiled later links it.
+    if a kernel compiled later links it.  The cache reads its files through `_CheckedCacheFile`,
+    which compiles the kernel again in place of an entry that it cannot use.
     """
+
+    def __init__(self, py_func):
+        super().__init__(py_func)
+        if _CHECKED_FILES and type(getattr(self, "_cache_file", None)) is IndexDataCacheFile:
+            self._cache_file.__class__ = _CheckedCacheFile
 
     def load_overload(self, sig, target_context):
         if not _QUICK_LOAD:

@@ -285,6 +285,8 @@ def _sample_dem_and_report(path):
         "loaded": sorted(name for name, kernel in used if kernel.stats.cache_hits),
         # numba imports numba.np.linalg when it loads its registries (BaseContext.refresh).
         "registries_loaded": "numba.np.linalg" in sys.modules,
+        # Whether this numba is one that sdim's loads were checked against, and which of them it uses.
+        "flags": [getattr(sdim._jit, name, None) for name in ("_TESTED", "_QUICK_LOAD", "_CHECKED_FILES", "_LAZY_LINK")],
         # Loaded kernels whose LLVM bitcode is not parsed: every one, until something links it.
         "unparsed": _unparsed_kernels(used),
     }
@@ -316,15 +318,20 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
     registries (no numba.np.linalg, hence no scipy.linalg) and samples exactly what the process that
     compiled them sampled, at q = 5, 65537, 1000003 and 2147483629. The loads leave the kernels'
     LLVM bitcode unparsed. A kernel compiled after the loads still works and calls a loaded one,
-    whose bitcode it then parses to link it. With the lazy bitcode switched off (as for a numba
-    release it was not checked against), the kernels load numba's own way and sample the same.
+    whose bitcode it then parses to link it. With the lazy bitcode switched off, the kernels load
+    without the registries and parse their bitcode, and sample the same. Under a numba release that
+    sdim was not checked against (here a faked version number), the kernels load numba's own way:
+    numba loads its registries before the first load and parses the bitcode, and they sample the same.
     """
     env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"))
     env.pop("NUMBA_DISABLE_JIT", None)
     env["PYTHONPATH"] = os.pathsep.join([_TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p])
     reports = []
     stock_setup = "import sdim._jit\nsdim._jit._LAZY_LINK = False\n"
-    for run, setup in (("compile", ""), ("load", ""), ("stock", stock_setup)):
+    # The version is faked only while sdim._jit reads it: numba's cache files record the real one.
+    untested_setup = ("import numba\nversion = numba.__version__\nnumba.__version__ = '0.999.0'\n"
+                      "import sdim._jit\nnumba.__version__ = version\n")
+    for run, setup in (("compile", ""), ("load", ""), ("stock", stock_setup), ("untested", untested_setup)):
         path = tmp_path / f"{run}.json"
         script = f"{setup}import test_jit_modes as t\nt._sample_dem_and_report({str(path)!r})\n"
         result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
@@ -332,7 +339,7 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
         assert result.returncode == 0, result.stdout + result.stderr
         with open(path) as f:
             reports.append(json.load(f))
-    compiled, loaded, stock = reports
+    compiled, loaded, stock, untested = reports
     assert compiled["compiled"] and compiled["quick"]
     for run in (loaded, stock):
         assert run["quick"] and run["compiled"] == [] and run["loaded"] == compiled["compiled"]
@@ -353,6 +360,11 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
         assert loaded["linked"] == [True, [["_LazyLinkLibrary", True]]]
     else:
         assert loaded["unparsed"] == [] and loaded["linked"] == stock["linked"]
+    assert untested["registries_loaded"] and untested["unparsed"] == []
+    assert untested["flags"] == [False, False, False, False]
+    assert untested["compiled"] == [] and untested["loaded"] == compiled["compiled"]
+    assert untested["samples"] == compiled["samples"]
+    assert untested["new_kernel"] == 5 and untested["new_kernel_again"] == 11
 
 
 def _link_while_looking_up_and_report(path):
@@ -414,6 +426,72 @@ def test_loaded_kernel_entry_points_resolve_while_another_thread_links_them(tmp_
     if sdim._jit._LAZY_LINK:
         assert loaded["libraries"] > 0 and loaded["lookups"] > loaded["libraries"]
     assert loaded["misses"] == 0
+
+
+_SUM_KERNEL = ("import numpy as np\n"
+               "from sdim._jit import _kernel\n"
+               "\n"
+               "@_kernel\n"
+               "def total(values):\n"
+               "    out = 0\n"
+               "    for value in values:\n"
+               "        out += value\n"
+               "    return out\n")
+
+# Child processes of the next test.  Each calls `total` on int16 then int8 values and prints the
+# sums and the signatures that compiled; the index rewrite points the int16 entry at the int8 data.
+_SUM_CALLS = ("import numpy as np, sum_kernel\n"
+              "a = np.array([300, 400, -500], dtype=np.int16)\n"
+              "b = np.array([1, 2, 3], dtype=np.int8)\n"
+              "print(int(sum_kernel.total(a)), int(sum_kernel.total(b)),\n"
+              "      sorted(str(s[0].dtype) for s in sum_kernel.total.stats.cache_misses))\n")
+_POINT_INT16_AT_INT8 = ("from numba import types\n"
+                        "import sum_kernel\n"
+                        "files = sum_kernel.total._cache._cache_file\n"
+                        "(key, name), = files._load_index().items()\n"
+                        "assert str(key[0][0].dtype) == 'int8', key\n"
+                        "files._save_index({((types.Array(types.int16, 1, 'C'),),) + key[1:]: name})\n")
+
+
+@pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
+@pytest.mark.skipif(not sdim._jit._CHECKED_FILES, reason="numba's own cache files: a numba release sdim was not checked against")
+@pytest.mark.parametrize("damage", ["empty index", "garbage index", "cut data", "data of another signature"])
+def test_kernel_compiles_again_in_place_of_a_cache_entry_it_cannot_use(tmp_path, damage):
+    """
+    A cache index or data file that does not unpickle, and an index entry that names the data of
+    other argument types (what two processes saving entries of one kernel at once can leave), read
+    as missing: the kernel compiles, returns the right values, and a later process loads it again.
+    numba itself raises on such files, or runs the other signature's machine code.
+    """
+    (tmp_path / "sum_kernel.py").write_text(_SUM_KERNEL)
+    cache = tmp_path / "cache"
+    env = dict(os.environ, NUMBA_CACHE_DIR=str(cache))
+    env.pop("NUMBA_DISABLE_JIT", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path)] + [p for p in [env.get("PYTHONPATH")] if p])
+
+    def run(code):
+        result = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path),
+                                capture_output=True, text=True, timeout=600)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout.strip()
+
+    if damage == "data of another signature":
+        run("import numpy as np, sum_kernel\nsum_kernel.total(np.array([1], dtype=np.int8))\n")
+        run(_POINT_INT16_AT_INT8)
+        repaired = "['int16', 'int8']"
+    else:
+        assert run(_SUM_CALLS) == "200 6 ['int16', 'int8']"
+        index, = cache.rglob("*.nbi")
+        data = sorted(cache.rglob("*.nbc"))
+        if damage == "empty index":
+            index.write_bytes(b"")
+        elif damage == "garbage index":
+            index.write_bytes(b"not a pickle")
+        else:
+            data[0].write_bytes(data[0].read_bytes()[:100])
+        repaired = "['int16', 'int8']" if "index" in damage else "['int16']"
+    assert run(_SUM_CALLS) == f"200 6 {repaired}"
+    assert run(_SUM_CALLS) == "200 6 []"
 
 
 # --------------------------------------------------------------------------
