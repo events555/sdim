@@ -13,7 +13,7 @@ The following are relevant details for the project:
 ## Project Installation
 You can install the `sdim` Python module directly from [PyPI](https://pypi.org/project/sdim/) using `pip install sdim`. It needs Python 3.11 or newer and installs numpy, sympy, numba and cirq-core. sdim only uses cirq-core; install `cirq` as well if you want Cirq's hardware vendor packages.
 
-The first run after installing compiles sdim's numba kernels, a few seconds for each part of sdim you use (up to about 20 seconds for all of them). Later runs load them from numba's cache.
+The first run after installing compiles sdim's numba kernels, a few seconds for each part of sdim you use (up to about 20 seconds for all of them). Later runs load them from numba's cache. To compile them all at once instead, run `python -m sdim.precompile` after installing (about a minute, also covering shepherd's decoders when shepherd is installed). numba keeps the cache in the package's `__pycache__` directories, or in the user-wide cache directory (`~/.cache/numba` on Linux) when the install is read-only, or in `NUMBA_CACHE_DIR` if it is set.
 
 ## How to use sdim?
 Take a look at the notebooks in [`examples/`](https://github.com/events555/sdim/tree/main/examples) for in-depth examples.

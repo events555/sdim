@@ -12,12 +12,6 @@ See README.md, or `python -m shepherd --help`.
 from __future__ import annotations
 
 import importlib
-from importlib.metadata import PackageNotFoundError, version as _version
-
-try:
-    __version__ = _version("shepherd")
-except PackageNotFoundError:            # running from a source tree that is not installed
-    __version__ = "0.0.0+unknown"
 
 # public name -> module that defines it
 _EXPORTS = {
@@ -43,11 +37,23 @@ _EXPORTS = {
 __all__ = sorted(_EXPORTS) + ["__version__"]
 
 
+def _package_version() -> str:
+    # importlib.metadata takes about 40 ms to import, so __version__ is read on first access.
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return version("shepherd")
+    except PackageNotFoundError:        # running from a source tree that is not installed
+        return "0.0.0+unknown"
+
+
 def __getattr__(name: str):
-    module = _EXPORTS.get(name)
-    if module is None:
-        raise AttributeError(f"module 'shepherd' has no attribute {name!r}")
-    value = getattr(importlib.import_module(module), name)
+    if name == "__version__":
+        value = _package_version()
+    else:
+        module = _EXPORTS.get(name)
+        if module is None:
+            raise AttributeError(f"module 'shepherd' has no attribute {name!r}")
+        value = getattr(importlib.import_module(module), name)
     globals()[name] = value             # later lookups skip __getattr__
     return value
 
