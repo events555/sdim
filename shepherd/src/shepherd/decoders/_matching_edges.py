@@ -18,9 +18,9 @@ It returns None wherever the Python walk must run instead, which then gives its 
 error:
 
 - a model with a table mechanism, a probability that is not a Python float, or entries that
-  sdim's array paths do not take (see `_generator_line_arrays` and `_line_arrays`);
+  sdim's array paths do not take (see `_generator_line_arrays` and `_line_arrays`).
 - a line that touches three detectors or more and has no split into edges, when `hyperedges` is
-  "raise";
+  "raise".
 - two lines of one key whose merge has a probability outside [0, 1], where the Python walk
   raises its ValueError.
 
