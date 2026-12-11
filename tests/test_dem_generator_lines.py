@@ -499,3 +499,23 @@ def test_approximate_model_refuses_to_sample():
     assert np.array_equal(det, ref_det) and np.array_equal(obs, ref_obs)
     sampler = exact.compile_sampler(seed=3)
     assert np.array_equal(sampler.sample(256)[0], ref_det[:256])
+
+
+@pytest.mark.parametrize("d", (2, 3, 7, 2147483629))
+def test_relabelled_basis_matches_the_direct_one(d):
+    # Mechanisms of one shape at different targets share a cached basis, which must be the basis
+    # `_reduced_basis` gives at those targets, entry order included.
+    from sdim.dem import _reduced_basis, _reduced_basis_relabelled
+    rng = random.Random(d)
+    bases = {}
+    nd = 100
+    for _ in range(400):
+        shape = [{t: rng.randrange(1, min(d, 5)) for t in rng.sample(range(6), rng.randint(1, 4))}
+                 for _ in range(rng.randint(2, 4))]
+        shape = [dict(sorted(g.items(), key=lambda kv: rng.random())) for g in shape]
+        for offset in (0, rng.randrange(1, 50)):
+            gens = [{t + offset if t < 4 else nd + t + offset: v for t, v in g.items()} for g in shape]
+            got = _reduced_basis_relabelled(gens, d, nd, bases)
+            want = _reduced_basis(gens, d, nd)
+            assert [list(b.items()) for b in got] == [list(b.items()) for b in want]
+    assert len(bases) <= 400
