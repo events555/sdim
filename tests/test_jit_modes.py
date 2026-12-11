@@ -218,23 +218,31 @@ def _check_kernels_load_from_the_user_cache(root, cache):
     except ImportError:
         return
     assert os.path.abspath(sys.modules["shepherd"].__file__).startswith(root), sys.modules["shepherd"].__file__
+    from sdim.dem import ErrorMechanism
     from sdim.precompile import _DECODERS
-    detectors, _ = dem.compile_sampler(0, dtype="auto").sample(5)
-    for name in _DECODERS:
-        try:
-            decoder = Decoder.create(name)
-        except ImportError:
-            continue
-        decoder.compile_decoder_for_dem(dem).decode_shots(detectors)
+    # A model with a line on four detectors and the observable, which the matching decoder splits
+    # into two edges, decoded with every edge setting.
+    hyperedge = DetectorErrorModel(7, 4, 1, [ErrorMechanism(0.01, [{0: 1, 1: 1}]),
+                                             ErrorMechanism(0.01, [{2: 1, 3: 1}]),
+                                             ErrorMechanism(0.01, [{0: 1, 1: 1, 2: 1, 3: 1, 4: 1}])])
+    for model in (dem, hyperedge):
+        detectors, _ = model.compile_sampler(0, dtype="auto").sample(5)
+        for name in _DECODERS:
+            for edges in ("auto", "lines", "generators"):
+                try:
+                    decoder = Decoder.create(name, edges=edges)
+                except ImportError:
+                    break
+                decoder.compile_decoder_for_dem(model).decode_shots(detectors)
     used = [(f"{module_name}.{name}", kernel) for module_name, module in list(sys.modules.items())
-            if module_name.startswith("shepherd.") and module is not None
+            if module_name.split(".")[0] in ("sdim", "shepherd") and module is not None
             for name, kernel in vars(module).items()
             if isinstance(kernel, CPUDispatcher) and kernel.signatures]
-    assert used
+    assert any(name.startswith("shepherd.") for name, _ in used)
     for name, kernel in used:
         assert kernel.stats.cache_path.startswith(cache), (name, kernel.stats.cache_path)
     compiled = [name for name, kernel in used if kernel.stats.cache_misses]
-    assert not compiled, f"decoder kernels compiled again after sdim.precompile: {compiled}"
+    assert not compiled, f"kernels compiled again after sdim.precompile: {compiled}"
 
 
 @pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")

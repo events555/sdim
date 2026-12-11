@@ -90,14 +90,24 @@ def _compile_dimension(q: int) -> None:
         decoder_module = importlib.import_module("shepherd.decoder")
     except ImportError:
         return
-    detectors, _ = dem.compile_sampler(0, dtype="auto").sample(4)
+    from sdim.dem import ErrorMechanism
+
+    # The circuit's model has no line on more than two detectors.  This one has a line on four
+    # detectors and the observable, which the matching decoder splits into the two edges.
+    hyperedge = DetectorErrorModel(q, 4, 1, [ErrorMechanism(0.01, [{0: 1, 1: 1}]),
+                                             ErrorMechanism(0.01, [{2: 1, 3: 1}]),
+                                             ErrorMechanism(0.01, [{0: 1, 1: 1, 2: 1, 3: 1, 4: 1}])])
+    models = [(dem, ("auto",)), (hyperedge, ("auto", "lines", "generators"))]
     for name in _DECODERS:
-        try:
-            decoder = decoder_module.Decoder.create(name)
-        except ImportError:
-            # A decoder whose optional dependency (pymatching) is missing.
-            continue
-        decoder.compile_decoder_for_dem(dem).decode_shots(detectors)
+        for model, edge_settings in models:
+            detectors, _ = model.compile_sampler(0, dtype="auto").sample(4)
+            for edges in edge_settings:
+                try:
+                    decoder = decoder_module.Decoder.create(name, edges=edges)
+                except ImportError:
+                    # A decoder whose optional dependency (pymatching) is missing.
+                    break
+                decoder.compile_decoder_for_dem(model).decode_shots(detectors)
 
 
 def _compile_in_subprocess(dimensions: list) -> None:
