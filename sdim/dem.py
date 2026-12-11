@@ -373,6 +373,7 @@ import operator
 import re
 import threading
 import types
+import warnings
 from typing import NamedTuple
 
 import numba
@@ -383,6 +384,9 @@ from ._jit import _kernel
 from .circuit import Circuit
 from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
 from .program import Program, _detector_mod, _prob_dist_cdf, _refuse_non_clifford_gates
+
+# NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
+_VISIBLE_DEPRECATION_WARNING = getattr(np, "exceptions", np).VisibleDeprecationWarning
 
 # Gate ids, in the order GateData registers the gates.
 _X, _X_INV, _Z, _Z_INV = 1, 2, 3, 4
@@ -823,8 +827,11 @@ class PauliTable:
             raise ValueError("a PauliTable needs num_coords = 2 (one qudit) or 4 (two qudits), not "
                              f"{self.num_coords!r}")
         try:
-            coefficients = np.array(self.coefficients)
-        except (ValueError, OverflowError):
+            # NumPy before 1.24 warns about ragged input instead of raising ValueError.
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", _VISIBLE_DEPRECATION_WARNING)
+                coefficients = np.array(self.coefficients)
+        except (ValueError, OverflowError, _VISIBLE_DEPRECATION_WARNING):
             raise ValueError("the coefficients of a PauliTable must be a rectangular array of integers") from None
         if coefficients.size == 0:
             coefficients = np.zeros((0, n), dtype=np.int64)
