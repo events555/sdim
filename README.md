@@ -30,6 +30,7 @@ circuit.add_gate('CNOT', 0, [2, 3]) # Short-hand for multiple target qubits, app
 circuit.add_gate('MEASURE', [0, 1, 2, 3]) # Short-hand for multiple single-qubit gates
 # add_gates takes the same arguments and also reads a NumPy integer array of qudits in one step:
 # circuit.add_gates('CNOT', controls, targets)
+# A large circuit builds faster with the garbage collector paused: `with circuit.building(): ...`
 
 # Create a program and add the circuit
 program = Program(circuit) # Must be given an initial circuit as a constructor argument
