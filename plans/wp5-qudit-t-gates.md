@@ -170,3 +170,16 @@ Read "Scaling requirement" in `plans/README.md`. For this work package it means:
   behind one function, and report the largest L it reaches.
 - The fault table of task 5.4 is sparse (CSR): a fault lists only the axes it rotates.
 - The showcase of task 5.7 includes one run at a large prime d and a sweep in circuit size.
+
+### 5.10 Linear cost in rounds of T gates (added 2026-12-11, user), after 5.9
+The review of 2026-12-11 measured the magic model, sampler and exact correction as quadratic in
+rounds of T gates on one qudit (table entries exponent 1.97, time per shot 1.6 to 1.96, 33,412
+entries at 128 rounds, reproducer examples/magic_state_verification.ipynb cell 20). Each X fault
+carries a tau row over every later T and T_INV, and each axis a kappa row of about R/2. This
+breaks the scaling requirement in distance. Fix it: theory first in sdim/tableau/MAGIC.md (open
+point 4 of section 13, merging the T that ends a check with the T_INV that starts the next, and
+the rule for faults between merged gates, or another construction if that one fails), checked
+against tests/_statevector.py at d = 3, 5, 7. Then code. Seeded outputs and ids frozen where the
+model does not change, or the change proven law-equal. Gate: model size, sampling and exact
+correction linear in rounds at d = 3 and 2147483629, with fitted exponents. Effort xhigh, review
+xhigh.
