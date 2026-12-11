@@ -127,6 +127,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
     edge_line = None
     edge_line_scale = None
     _lines_model = None
+    # True when the decoder was compiled with decode_batch=True at q = 2 (see `MatchingDecoder`).
+    decode_batch = False
 
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_u: np.ndarray, edge_cu: np.ndarray, edge_v: np.ndarray, edge_cv: np.ndarray,
@@ -258,11 +260,65 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # Blocks of shots, so that the int64 residuals and the fired masks take about
         # _BLOCK_ENTRIES entries whatever the batch size.
         step = max(1, _BLOCK_ENTRIES // max(1, detections.shape[1]))
+        batch = self.decode_batch and self.dimension == 2
         for start in range(0, shots, step):
             block = detections[start:start + step]
             residuals = _residuals(block, self.dimension)
-            self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
+            if batch:
+                self._match_batch(residuals, out[start:start + step])
+            else:
+                self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
         return out
+
+    def _match_batch(self, residuals: np.ndarray, out: np.ndarray) -> None:
+        """
+        The decode_batch=True path at q = 2: one `pymatching.Matching.decode_batch` call for the
+        fired rows of the block, on a second graph whose edges carry their observables as fault
+        ids.
+
+        Over Z_2 every edge coefficient is 1, so peeling a matching gives each matched edge power
+        1, leaves no residual on a matchable detector, and predicts the sum of the matched edges'
+        observables mod 2. That is what decode_batch returns for the matching it finds. Where
+        two matchings have equal weight, decode_batch may pick another one than
+        `decode_to_edges_array`, so predictions can differ from the default path on such shots.
+
+        A shot that cannot be matched predicts 0. When decode_batch raises ValueError for the
+        block, the block's shots are decoded one at a time, so a shot's prediction does not
+        depend on the other shots of the block.
+
+        Args:
+            residuals: (shots, num_detectors) C-contiguous int64 array of values mod 2.
+            out: (shots, num_observables) int64 array of zeros, written in place.
+        """
+        matching = self.__dict__.get("_batch_matching")
+        if matching is None:
+            matching = pymatching.Matching()
+            obs = self._obs % 2
+            for k, (u, v, w) in enumerate(zip(self.edge_u.tolist(), self.edge_v.tolist(),
+                                              self.edge_weight.tolist())):
+                faults = set(np.flatnonzero(obs[k]).tolist())
+                if v < 0:
+                    matching.add_boundary_edge(u, fault_ids=faults, weight=w, merge_strategy="disallow")
+                else:
+                    matching.add_edge(u, v, fault_ids=faults, weight=w, merge_strategy="disallow")
+            self._batch_matching = matching
+        kept, fired = _fired_rows(residuals, np.arange(residuals.shape[0], dtype=np.int64),
+                                  self._matchable)
+        if len(kept) == 0:
+            return
+        try:
+            predicted = matching.decode_batch(fired)
+        except ValueError:
+            predicted = np.zeros((len(kept), self.num_observables), dtype=np.uint8)
+            for i in range(len(kept)):
+                try:
+                    row = matching.decode(fired[i])
+                except ValueError:
+                    continue
+                predicted[i, :len(row)] = row
+        # PyMatching gives one column per fault id up to the largest one any edge carries.
+        width = min(predicted.shape[1], self.num_observables)
+        out[kept, :width] = predicted[:, :width]
 
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
         """
@@ -297,6 +353,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
             KeyError, ValueError: As for `decode_shots`, and ValueError when the decoder was not
                 compiled by `compile_decoder_for_dem`, so it does not know its lines.
         """
+        if self.decode_batch and self.dimension == 2:
+            raise ValueError("a decoder compiled with decode_batch=True does not know which edges "
+                             "it matched: compile it without decode_batch to name lines")
         self._find_edge_lines()
         if self.edge_line is None:
             raise ValueError("this decoder does not know the lines behind its edges: compile it with "
@@ -423,7 +482,7 @@ def _residuals(block, d: int) -> np.ndarray:
 
 
 # Derived attributes: _build makes them, and pickles leave them out.
-_DERIVED = ("_matching", "_num_nodes", "_matchable", "_adj_start", "_adj_other", "_adj_edge",
+_DERIVED = ("_matching", "_batch_matching", "_num_nodes", "_matchable", "_adj_start", "_adj_other", "_adj_edge",
             "_edge_u", "_edge_v", "_coef_u", "_coef_v", "_inv_u", "_inv_v", "_obs")
 
 # decode_shots works on blocks of about this many (shot, detector) entries.
@@ -793,6 +852,16 @@ class MatchingDecoder(Decoder, name="pymatching"):
             choice, at most one per row of the table (see decoders/edges.py). The compiled
             decoder then has `approximate_tables = True`, and the results rows of the task have
             `"approximate_tables": true` in their settings.
+        decode_batch: False (default) or True. Only q = 2 reads it. With True, `decode_shots`
+            matches each block of shots in one `pymatching.Matching.decode_batch` call, which
+            returns the predicted observables without the matched edges, instead of one
+            `decode_to_edges_array` call per distinct syndrome followed by lifting. Over Z_2 one
+            pass explains every matchable detector, so `matching_passes` has no effect then.
+            PyMatching may break a tie between matchings of equal weight differently in the two
+            calls, so a few predictions can differ from the default (on the unrotated surface
+            code at distance 4 and p = 0.03 to 0.15, 6 to 92 shots in 50,000), and the setting is never
+            on by itself. It is part of the fingerprint and of the results rows only when True.
+            `decode_shots_with_lines` refuses a decoder compiled with it.
     """
 
     # 2: predictions are those of version 1. The bump keeps results apart now that the task id
@@ -806,13 +875,20 @@ class MatchingDecoder(Decoder, name="pymatching"):
     # Compiled decoders have decode_shots_with_lines, for correction="exact".
     names_lines = True
 
-    def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4, edges: str = "auto"):
+    def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4, edges: str = "auto",
+                 decode_batch: bool = False):
         check_edges(edges)
+        if not isinstance(decode_batch, bool):
+            raise ValueError(f"decode_batch must be True or False, got {decode_batch!r}")
         if hyperedges not in HYPEREDGE_MODES:
             raise ValueError(f"hyperedges must be one of {HYPEREDGE_MODES}, got {hyperedges!r}")
         if not isinstance(matching_passes, int) or isinstance(matching_passes, bool) or matching_passes < 1:
             raise ValueError(f"matching_passes must be an integer >= 1, got {matching_passes!r}")
-        super().__init__(hyperedges=hyperedges, matching_passes=matching_passes, edges=edges)
+        # decode_batch joins the settings only when it is on, so the fingerprint and the results
+        # rows of the default decoder stay what they were before the setting existed.
+        extra = {"decode_batch": True} if decode_batch else {}
+        super().__init__(hyperedges=hyperedges, matching_passes=matching_passes, edges=edges, **extra)
+        self.decode_batch = decode_batch
         self.hyperedges = hyperedges
         self.matching_passes = matching_passes
         self.edges = edges
@@ -820,9 +896,13 @@ class MatchingDecoder(Decoder, name="pymatching"):
     def resolved_params(self, dem: DetectorErrorModel) -> dict:
         """
         The settings with `edges` resolved for this model ("auto" becomes what it picks), and
-        `"approximate_tables": True` when the model has a table mechanism.
+        `"approximate_tables": True` when the model has a table mechanism. decode_batch is left
+        out at q != 2, where it has no effect.
         """
-        return resolved_settings(self.params, self.edges, dem)
+        params = dict(self.params)
+        if dem.dimension != 2:
+            params.pop("decode_batch", None)
+        return resolved_settings(params, self.edges, dem)
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledMatchingDecoder:
         d = dem.dimension
@@ -902,6 +982,8 @@ class MatchingDecoder(Decoder, name="pymatching"):
         compiled.edges = resolved              # "lines" or "generators": what the lines were built from
         compiled.approximate_tables = has_tables(dem)
         compiled._lines_model = dem            # read on the first decode_shots_with_lines call
+        if self.decode_batch and d == 2:
+            compiled.decode_batch = True
         return compiled
 
 def _decompose(vec: dict[int, int], nd: int, d: int,
