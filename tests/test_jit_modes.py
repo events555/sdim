@@ -262,6 +262,12 @@ def test_precompile_skips_a_decoder_whose_optional_dependency_is_missing(tmp_pat
     assert "sdim kernels compiled" in result.stdout
 
 
+def _unparsed_kernels(used):
+    return sorted(name for name, kernel in used
+                  if all(getattr(cres.library, "_linking_bitcode", None) is not None
+                         for cres in kernel.overloads.values()))
+
+
 def _sample_dem_and_report(path):
     """Runs in each child process of the next test: samples DEMs and writes what it saw to `path`."""
     from sdim._jit import _QuickLoadCache
@@ -279,6 +285,8 @@ def _sample_dem_and_report(path):
         "loaded": sorted(name for name, kernel in used if kernel.stats.cache_hits),
         # numba imports numba.np.linalg when it loads its registries (BaseContext.refresh).
         "registries_loaded": "numba.np.linalg" in sys.modules,
+        # Loaded kernels whose LLVM bitcode is not parsed: every one, until something links it.
+        "unparsed": _unparsed_kernels(used),
     }
     # A kernel compiled now, after the quick loads, calls one of the loaded kernels.
     out = np.empty(3, dtype=np.int64)
@@ -289,7 +297,14 @@ def _sample_dem_and_report(path):
         return out.sum()
 
     report["new_kernel"] = int(call_loaded(np.array([-7, 0, 12], dtype=np.int64), 5, out))
+    report["new_kernel_again"] = int(call_loaded(np.array([3, -1, 9], dtype=np.int64), 7, out))
     report["registries_loaded_after_compile"] = "numba.np.linalg" in sys.modules
+    report["unparsed_after_compile"] = _unparsed_kernels(used)
+    # The loaded kernel that the new one links: loaded from the cache, then its bitcode parsed.
+    linked = sdim.program._floor_mod_int64
+    report["linked"] = [linked.stats.cache_hits != {}, sorted(
+        (type(cres.library).__name__, getattr(cres.library, "_linking_bitcode", None) is None)
+        for cres in linked.overloads.values())]
     with open(path, "w") as f:
         json.dump(report, f)
 
@@ -299,8 +314,9 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
     """
     A process whose kernels are all in numba's cache loads them without numba's typing and lowering
     registries (no numba.np.linalg, hence no scipy.linalg) and samples exactly what the process that
-    compiled them sampled, at q = 5, 65537, 1000003 and 2147483629. A kernel compiled after the
-    loads still works and calls a loaded one.
+    compiled them sampled, at q = 5, 65537, 1000003 and 2147483629. The loads leave the kernels'
+    LLVM bitcode unparsed. A kernel compiled after the loads still works and calls a loaded one,
+    whose bitcode it then parses to link it.
     """
     env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"))
     env.pop("NUMBA_DISABLE_JIT", None)
@@ -320,6 +336,13 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
     assert not loaded["registries_loaded"]
     assert loaded["registries_loaded_after_compile"]
     assert loaded["new_kernel"] == compiled["new_kernel"] == 5
+    assert loaded["new_kernel_again"] == compiled["new_kernel_again"] == 11
+    # The loads leave each kernel's LLVM bitcode unparsed, and linking a loaded kernel into a new
+    # one parses that kernel's bitcode only.
+    assert compiled["unparsed"] == [] and loaded["unparsed"] == loaded["loaded"]
+    assert loaded["unparsed_after_compile"] == loaded["unparsed"]
+    assert compiled["linked"] == [False, [["JITCodeLibrary", True]]]
+    assert loaded["linked"] == [True, [["_LazyLinkLibrary", True]]]
     assert list(loaded["samples"]) == ["5", "65537", "1000003", "2147483629"]
     assert loaded["samples"] == compiled["samples"]
 
