@@ -77,7 +77,8 @@ jobs:
       - run: python -m pytest -q
         working-directory: shepherd
 
-  # The wheel publish.yml would upload, installed without -e and tested from site-packages.
+  # A wheel built from the sdist with this runner's compiler, so with the C++ extension,
+  # installed without -e and tested from site-packages. wheels.yml builds the published ones.
   wheel:
     runs-on: ubuntu-latest
     steps:
@@ -87,11 +88,14 @@ jobs:
           python-version: "3.13"
       - run: pip install build twine
       - run: python -m build
+        env:
+          SDIM_REQUIRE_NATIVE: "1"
       - run: twine check --strict dist/*
       - run: pip install dist/*.whl pytest stim
       # -P keeps the working directory off sys.path and --import-mode=append puts the checkout
       # after site-packages, so the tests import the installed sdim rather than the sources.
       - run: python -P -c "import sdim; assert 'site-packages' in sdim.__file__, sdim.__file__"
+      - run: python -P -c "import sdim._backend as b; print(b.report()); assert b.backend() == 'native'"
       - run: python -P -m pytest -q --import-mode=append --ignore=tests/test_tomography.py
 
   # The next Python with pre-releases of every dependency, so upcoming breakage shows up early.
