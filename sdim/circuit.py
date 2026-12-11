@@ -188,7 +188,8 @@ def _make_instructions(head: tuple, gate_name_upper: str, controls, targets, par
         head (tuple): (gate_data, gate_id, name) of the gate, name being the gate table's object.
         gate_name_upper (str): The gate name in upper case.
         controls (sequence): The qudit of each instruction (None for a gate without qudits).
-        targets (sequence or None): The target of each instruction, or None for none.
+        targets (sequence or None): The target of each instruction, as long as controls, or None
+            for none.
         params (dict): The parameters.
 
     Returns:
@@ -196,12 +197,10 @@ def _make_instructions(head: tuple, gate_name_upper: str, controls, targets, par
     """
     gate_data, gate_id, name = head
     cls = CircuitInstruction
-    new = cls.__new__
-    instructions = []
-    append = instructions.append
+    # The instances are allocated in C, with no Python call per instance; the loop fills them in.
+    instructions = list(map(cls.__new__, repeat(cls, len(controls))))
     if targets is None:
-        for c in controls:
-            instruction = new(cls)
+        for instruction, c in zip(instructions, controls):
             instruction.gate_data = gate_data
             instruction.gate_name = gate_name_upper
             instruction.qudit_index = c
@@ -209,10 +208,8 @@ def _make_instructions(head: tuple, gate_name_upper: str, controls, targets, par
             instruction.gate_id = gate_id
             instruction.name = name
             instruction.params = params
-            append(instruction)
     else:
-        for c, t in zip(controls, targets):
-            instruction = new(cls)
+        for instruction, c, t in zip(instructions, controls, targets):
             instruction.gate_data = gate_data
             instruction.gate_name = gate_name_upper
             instruction.qudit_index = c
@@ -220,7 +217,6 @@ def _make_instructions(head: tuple, gate_name_upper: str, controls, targets, par
             instruction.gate_id = gate_id
             instruction.name = name
             instruction.params = params
-            append(instruction)
     return instructions
 
 
