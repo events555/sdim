@@ -3379,13 +3379,13 @@ def to_dem(source, *, merge: bool = True, compress: bool = True) -> MagicDetecto
 # ------------------------------------------------------------------------------ the sampler
 class _SamplerArrays(NamedTuple):
     """
-    A `MagicModel` packed for `sdim.dem._sample_chunks_magic`, the walk of `sdim.dem` with live axes.
+    A `MagicModel` packed for `sdim.dem._sample_chunks_magic`, the walk of `sdim.dem` with axes in chain form.
 
     bins and walk hold the arguments of the walk that `sdim.dem._sample_chunks` also takes, from
     `bin_ptr` to `always_off` and from `pack` to `tab_coef`, built by `sdim.dem._sample_plan`
-    from the generators of the mechanisms with the live axes as extra targets. axes holds the
-    arguments that come after them. The fault table (row_ptr, row_tgt, row_val) is kept for
-    `MagicSampler`'s test hook.
+    from the generators of the mechanisms with the chain positions as extra targets. axes holds
+    the arguments that come after them, starting with n_real. The fault table (row_ptr, row_tgt,
+    row_val) is kept for `MagicSampler`'s test hook.
     """
 
     cost: float
@@ -3395,7 +3395,6 @@ class _SamplerArrays(NamedTuple):
     row_ptr: np.ndarray
     row_tgt: np.ndarray
     row_val: np.ndarray
-    live_axis: np.ndarray
 
 
 def _pack_tables(model: MagicModel, d: int) -> tuple:
@@ -3430,92 +3429,95 @@ def _pack_tables(model: MagicModel, d: int) -> tuple:
     return info, tab_keep, tab_alias, tab_coef
 
 
-def _live_rows(model) -> tuple:
+def _chain_rows(model) -> tuple:
     """
-    The fault table of a model with each row's entries on the live axes after its entries f.
+    The fault table of a model with each row's chain entries after its entries f.
 
-    An axis is live when its row img is not empty. An axis with an empty row img adds nothing to
-    any outcome (equation (6.4) of `MAGIC.md`), so its entries are dropped from the rows tau. The
-    live axes are numbered in axis order, and a tau entry on live axis a becomes an entry on
-    target n_real + a, n_real being the number of detectors and observables. The exact sampler
-    and the first-order decoder model both read the table in this form.
+    A chain entry on axis g becomes an entry on target n_real + p, p the position of g in the
+    chain form (section 15 of `MAGIC.md`), n_real being the number of detectors and observables.
+    The exact sampler, the first-order decoder model and the exact correction all read the table
+    in this form. Two kinds of chain entries are dropped, since they change no outcome: those at
+    or after the last position of their chain with a non-empty row img, and all chain entries
+    of a row whose tau (the prefix sums of its chain row) is zero on every axis with a non-empty
+    row img. Such a row rotates no live axis, as in the per-axis form.
 
-    Time and memory are linear in the entries of the table and the number of axes.
+    Time and memory are linear in the entries of the table and the number of axes, plus a sort
+    of the chain entries of each row.
 
     Args:
         model (MagicModel or MagicDetectorErrorModel): The model.
 
     Returns:
-        tuple: (row_ptr, row_tgt, row_val, live_axis): the rows as CSR arrays of int64, the
-            entries f of a row first in target order and then its live tau entries in axis
-            order, and the axis index of each live axis.
+        tuple: (row_ptr, row_tgt, row_val, rotates): the rows as CSR arrays of int64, the entries
+            f of a row first in target order and then its chain entries in position order, and
+            per row whether its tau is non-zero on an axis with a non-empty row img.
     """
     an = model._axes
+    d = int(an.dimension)
+    ch = _chains_of(an)
     n_real = an.num_targets
     n_rows = model.num_rows
-    live = np.diff(an.img_ptr) > 0
-    live_axis = np.flatnonzero(live)
-    live_index = np.full(an.num_axes, -1, dtype=np.int64)
-    live_index[live_axis] = np.arange(len(live_axis), dtype=np.int64)
     f_row = np.repeat(np.arange(n_rows, dtype=np.int64), np.diff(model.f_ptr))
     tau_row = np.repeat(np.arange(n_rows, dtype=np.int64), np.diff(model.tau_ptr))
-    keep = live[model.tau_axis]
-    row = np.concatenate((f_row, tau_row[keep]))
-    tgt = np.concatenate((model.f_target, n_real + live_index[model.tau_axis[keep]]))
-    val = np.concatenate((model.f_value, model.tau_value[keep]))
+    pos = ch.position[model.tau_axis]
+    keep = pos < ch.useful_end[pos]
+    tau_row, pos, val = tau_row[keep], pos[keep], model.tau_value[keep] % d
+    by = np.lexsort((pos, tau_row))
+    tau_row, pos, val = tau_row[by], pos[by], val[by]
+    # The prefix sums of each row along each chain, and whether a piece with a non-zero total
+    # holds a live position.
+    rotates = np.zeros(n_rows, dtype=bool)
+    if len(val):
+        group = tau_row * (len(ch.order) + 1) + ch.ch_end[pos]
+        change = group[1:] != group[:-1]
+        starts = np.flatnonzero(np.r_[True, change])
+        first = np.repeat(starts, np.diff(np.r_[starts, len(val)]))
+        cum = np.cumsum(val)
+        total = (cum - (cum[first] - val[first])) % d
+        stop = np.where(np.r_[change, True], ch.ch_end[pos], np.r_[pos[1:], 0])
+        live = ch.live_prefix[stop] - ch.live_prefix[pos] > 0
+        rotates[tau_row[(total != 0) & live]] = True
+    kept = rotates[tau_row]
+    row = np.concatenate((f_row, tau_row[kept]))
+    tgt = np.concatenate((model.f_target, n_real + pos[kept]))
+    val = np.concatenate((model.f_value % d, val[kept]))
     order = np.argsort(row, kind="stable")
     row_tgt = np.ascontiguousarray(tgt[order], dtype=np.int64)
     row_val = np.ascontiguousarray(val[order], dtype=np.int64)
     row_ptr = np.zeros(n_rows + 1, dtype=np.int64)
     np.cumsum(np.bincount(row, minlength=n_rows), out=row_ptr[1:])
-    return row_ptr, row_tgt, row_val, live_axis
+    return row_ptr, row_tgt, row_val, rotates
 
 
-def _live_axis_arrays(an, live_axis: np.ndarray) -> tuple:
+def _chain_arrays(an) -> tuple:
     """
-    The rotation data of the live axes (see `_live_rows`), packed for the compiled kernels.
-
-    Args:
-        an (MagicAnalysis or MagicDetectorErrorModel): What holds the axes.
-        live_axis (np.ndarray): The axis index of each live axis, from `_live_rows`.
+    The chain form of the axes (see `_Chains`), packed for the compiled kernels.
 
     Returns:
-        tuple: (ax_scale, ax_phase, img_ptr, img_target, img_value, kappa_ptr, kappa_column,
-            kappa_value), int64 arrays: lam sigma_g and b_g of each live axis, then its rows img_g
-            and kappa_g as CSR arrays over the live axes. Every value is a residue below d.
+        tuple: (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase,
+            img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val), int64 arrays (lam an int).
+            Every value is a residue below d.
     """
-    d = int(an.dimension)
-    sign = an.axis_sign[live_axis]
-    ax_scale = np.where(sign > 0, an.lam % d, (d - an.lam) % d).astype(np.int64)
-    ax_phase = np.ascontiguousarray(an.axis_phase[live_axis] % d, dtype=np.int64)
-    img_len = np.diff(an.img_ptr)[live_axis]
-    img_ptr = np.zeros(len(live_axis) + 1, dtype=np.int64)
-    np.cumsum(img_len, out=img_ptr[1:])
-    img_ent = _segments(an.img_ptr[live_axis], img_len)
-    kap_len = np.diff(an.kappa_ptr)[live_axis]
-    kap_ptr = np.zeros(len(live_axis) + 1, dtype=np.int64)
-    np.cumsum(kap_len, out=kap_ptr[1:])
-    kap_ent = _segments(an.kappa_ptr[live_axis], kap_len)
-    return (ax_scale, ax_phase, img_ptr,
-            np.ascontiguousarray(an.img_target[img_ent], dtype=np.int64),
-            np.ascontiguousarray(an.img_value[img_ent] % d, dtype=np.int64), kap_ptr,
-            np.ascontiguousarray(an.kappa_column[kap_ent], dtype=np.int64),
-            np.ascontiguousarray(an.kappa_value[kap_ent] % d, dtype=np.int64))
+    ch = _chains_of(an)
+    return (int(an.lam), ch.ch_end, ch.run_of, ch.run_start, ch.run_end, ch.sign_prefix, ch.net_runs, ch.run_live,
+            ch.run_phase, ch.img_ptr, ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col, ch.kap_val)
 
 
 def _sampler_arrays(model) -> _SamplerArrays:
     """
     Packs a model for `sdim.dem._sample_chunks_magic`, in time and memory linear in its rows, axes and gauge entries.
 
-    Live axes. The rows come from `_live_rows`: the entries on axes with an empty row img are
-    dropped, and a tau entry on live axis a is an entry on target n_real + a. A row of a
-    subgroup mechanism that is empty after this is no generator, as in `sdim.dem`: it adds
-    nothing, and leaving it out keeps the walk of a model without live tau entries equal to the
-    walk of the detector error model of its rows f. A table mechanism keeps one generator per
-    coordinate, empty ones included.
+    Chain form. The rows come from `_chain_rows`: a chain entry on the axis at chain position p
+    is an entry on target n_real + p, and the chain entries that change no outcome are dropped. A
+    row of a subgroup mechanism is a generator when its row f is not empty or its tau is not zero
+    on an axis with a non-empty row img, as in `sdim.dem`: a row that adds nothing is left out,
+    which keeps the walk of a model without rotating faults equal to the walk of the detector
+    error model of its rows f. A table mechanism keeps one generator per coordinate, empty ones
+    included.
 
-    The rows kappa of the live axes keep their gauge columns. Their values, b_g and lam sigma_g
-    are residues below d < 2**31.
+    The runs carry b, img and kappa' (section 15.4 of `MAGIC.md`), and lam, the signs and the
+    prefix sums of the signs give the weights of the terms. Every value is a residue below
+    d < 2**31.
 
     Raises:
         ValueError: If a mechanism probability is NaN or a table cannot be packed.
@@ -3524,32 +3526,33 @@ def _sampler_arrays(model) -> _SamplerArrays:
     d = int(an.dimension)
     n_real = an.num_targets
     n_mech = model.num_mechanisms
+    ch = _chains_of(an)
+    n_pos = len(ch.order)
 
-    row_ptr, row_tgt, row_val, live_axis = _live_rows(model)
-    n_live = len(live_axis)
+    row_ptr, row_tgt, row_val, rotates = _chain_rows(model)
     row_len = np.diff(row_ptr)
+    f_len = np.diff(model.f_ptr)
 
-    # Generators: the non-empty rows of a subgroup mechanism, every row of a table mechanism.
+    # Generators: a subgroup mechanism's rows that change an outcome, every row of a table mechanism.
     mech_of_row = np.repeat(np.arange(n_mech, dtype=np.int64), np.diff(model.generator_ptr))
-    is_gen = (model.table_index[mech_of_row] >= 0) | (row_len > 0)
+    is_gen = (model.table_index[mech_of_row] >= 0) | (f_len > 0) | rotates
     gens = np.flatnonzero(is_gen)
     n_gens = np.bincount(mech_of_row[gens], minlength=n_mech).astype(np.int64)
     sizes = row_len[gens]
     ents = _segments(row_ptr[gens], sizes)
     ent_tgt, ent_val = row_tgt[ents], row_val[ents]
     tables = model.table_index if len(model.tables) else None
-    pack_dtype = np.int32 if n_real + n_live <= np.iinfo(np.int32).max else np.int64
+    pack_dtype = np.int32 if n_real + n_pos <= np.iinfo(np.int32).max else np.int64
     pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, _ = _sample_plan(
         np.asarray(model.probability, dtype=np.float64), n_gens, sizes, ent_tgt, ent_val, d, True, pack_dtype, tables)
     tab = _pack_tables(model, d) if len(model.tables) else _NO_TABLES
 
-    # The live axes: lam sigma_g, b_g, img_g and kappa_g.
-    packed = _live_axis_arrays(an, live_axis)
-    img_len, kap_len = np.diff(packed[2]), np.diff(packed[5])
+    packed = _chain_arrays(an)
     axes = (n_real, (d + 1) // 2) + packed + (an.num_gauge_columns,)
 
-    # The rotation work: an entry on live axis a costs its row kappa and its row img once per shot.
-    weight = np.concatenate((np.zeros(n_real), 1.0 + img_len + kap_len))
+    # The rotation work: an entry on a chain position costs the rows img and kappa' of its run once per shot.
+    run_cost = 1.0 + np.diff(ch.img_ptr) + np.diff(ch.kap_ptr)
+    weight = np.concatenate((np.zeros(n_real), run_cost[ch.run_of] if n_pos else np.zeros(0)))
     ent_mech = np.repeat(mech_of_row[gens], sizes)
     prob = np.minimum(np.asarray(model.probability, dtype=np.float64), 1.0)
     cost += float((np.nan_to_num(prob[ent_mech]) * weight[ent_tgt]).sum())
@@ -3558,7 +3561,7 @@ def _sampler_arrays(model) -> _SamplerArrays:
     thresh = np.uint64((1 << 32) % d)
     walk = (pack, d, thresh, nprime) + tuple(tab)
     return _SamplerArrays(cost, (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off), walk,
-                          axes, row_ptr, row_tgt, row_val, live_axis)
+                          axes, row_ptr, row_tgt, row_val)
 
 
 class MagicSampler:
@@ -3764,9 +3767,10 @@ class MagicSampler:
         Test hook: the value of one shot with exactly these faults and these coins.
 
         It runs the per-shot code of the sampler without its random draws: the firing of each
-        fault into the outcomes and the axis totals, and `sdim.dem._rotate` with the given coins. The
-        law of the sampler for this fault set is the law of the result with each coin of the
-        returned columns uniform on Z_d.
+        fault into the outcomes and the chain totals, and `sdim.dem._rotate` with the given coins.
+        The coins are in the gauge coordinates of section 15.4 of `MAGIC.md`. The law of the
+        sampler for this fault set is the law of the result with each coin of the returned
+        columns uniform on Z_d.
 
         Args:
             faults: Pairs (mechanism, coefficients), as `MagicModel.fault` takes them.
@@ -3779,15 +3783,17 @@ class MagicSampler:
         """
         rows, coefs = self._fault_rows(faults)
         a = self._arrays
-        n_real, inv2, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols = a.axes
-        uval = np.zeros(n_cols, dtype=np.int64)
+        n_real, inv2 = a.axes[:2]
+        chain = a.axes[2:-1]
+        kap_ptr, kap_col = chain[12], chain[13]
+        uval = np.zeros(a.axes[-1], dtype=np.int64)
         for k, v in (coins or {}).items():
             uval[operator.index(k)] = operator.index(v) % self._dimension
         det = np.zeros((1, self._num_detectors), dtype=np.int64)
         obs = np.zeros((1, self._num_observables), dtype=np.int64)
-        rotated = _forced_shot(det, obs, rows, coefs, a.row_ptr, a.row_tgt, a.row_val, n_real, self._dimension, inv2,
-                               ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, uval)
-        columns = sorted({int(k) for g in rotated.tolist() for k in kap_col[kap_ptr[g]:kap_ptr[g + 1]].tolist()})
+        runs = _forced_shot(det, obs, rows, coefs, a.row_ptr, a.row_tgt, a.row_val, n_real, self._dimension, inv2,
+                            *chain, uval)
+        columns = sorted({int(k) for r in runs.tolist() for k in kap_col[kap_ptr[r]:kap_ptr[r + 1]].tolist()})
         return np.concatenate((det[0], obs[0])), columns
 
 
