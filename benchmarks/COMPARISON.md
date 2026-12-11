@@ -287,19 +287,22 @@ the runner takes each tool's Python from `--python TOOL=PATH` or `COMPARE_PYTHON
 ### Which code
 
 Every table below comes from one full run, `run.py --timeout 600`, of all four suites at commit
-ea24424. That commit has the sdim and shepherd code of `test` at 3f80dee and this harness as
-committed with this report. Each suite's header names the commit, and its summary in
+ea24424. That commit has the sdim and shepherd code of `test` at 3f80dee. Each suite's header names the commit, and its summary in
 `compare/results/` records it as `sdim_commit`. The runner reads it from the checkout's HEAD and
 sets `sdim_dirty` when `sdim/`, `shepherd/src` or `benchmarks/compare` (outside `results/`) have
 uncommitted changes. It was false for every suite of this run.
+
+The commits named in this section are on the branch where the harness was developed, not in the
+history of `test`. The harness committed with this report differs from the one at ea24424 only
+in the wording of the provisional note and in `compare/README.md`.
 
 Earlier versions of this report used full runs at commits 6c36dc8, daa50a0, 63d124b and 0b1879c,
 with the sdim and shepherd code of `test` at 85ea26f. Those runs had no joint-value tests, no
 same-decoder logical error rate and no reruns of the closest circuit. A full run at 1eab851 was
 stopped during its third suite: without the cap on values per batch (see "Fair-comparison
 rules"), four of sdim's `dem_sample` cells on the largest circuits went past the memory limit.
-Every check of its first two suites (sdim and stim) agreed. An independent review
-re-ran `run.py --quick` on commit 8bab5b0 (sdim and shepherd of `test` at c1934a4), and 18 of 18
+Every check of its first two suites (sdim and stim) agreed. An independent review re-ran
+`run.py --quick` on commit 8bab5b0 (sdim and shepherd of `test` at c1934a4), and 18 of 18
 statistical comparisons agreed.
 
 `run.py --quick` on the code of this run ran every step of every suite, and every check agreed:
