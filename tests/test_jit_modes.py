@@ -262,6 +262,55 @@ def test_precompile_skips_a_decoder_whose_optional_dependency_is_missing(tmp_pat
     assert "sdim kernels compiled" in result.stdout
 
 
+def _probe_which_sdim(seen):
+    """
+    A stand-in for `subprocess.run` that starts the same interpreter in the same working directory
+    and environment, asks it which sdim it imports, records the answer in `seen` and reports success.
+    """
+    real_run = subprocess.run
+
+    def run(command, **kwargs):
+        probe = [command[0], "-c", "import sdim; print(sdim.__file__)"]
+        result = real_run(probe, **{**kwargs, "capture_output": True, "text": True})
+        seen.append(os.path.abspath(result.stdout.strip()))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    return run
+
+
+def _decoy_sdim(directory):
+    """A directory holding an empty package named sdim."""
+    (directory / "sdim").mkdir(parents=True)
+    (directory / "sdim" / "__init__.py").write_text("")
+    return directory
+
+
+def test_precompile_processes_compile_the_sdim_that_started_them(tmp_path, monkeypatch):
+    """
+    The processes that sdim.precompile starts import the sdim it was imported from, also when the
+    working directory holds another package named sdim, which `python -m` puts first on the path.
+    """
+    import sdim.precompile as precompile
+    monkeypatch.chdir(_decoy_sdim(tmp_path / "decoy"))
+    seen = []
+    monkeypatch.setattr(subprocess, "run", _probe_which_sdim(seen))
+    precompile._compile_in_subprocess([3])
+    assert seen == [os.path.join(_SDIM_DIR, "__init__.py")]
+
+
+def test_first_call_benchmark_precompiles_the_sdim_it_measures(tmp_path, monkeypatch):
+    """`bench_first_call.py --sdim-root R --modes precompiled` runs sdim.precompile on the sdim of R."""
+    benchmarks = os.path.join(os.path.dirname(_TESTS_DIR), "benchmarks")
+    monkeypatch.syspath_prepend(os.path.join(benchmarks, "compare"))
+    monkeypatch.syspath_prepend(benchmarks)
+    import bench_first_call
+    other = _decoy_sdim(tmp_path / "other")
+    seen = []
+    monkeypatch.setattr(subprocess, "run", _probe_which_sdim(seen))
+    bench_first_call._precompiled_cache(str(tmp_path), sys.executable, str(other))
+    assert seen == [str(other / "sdim" / "__init__.py")]
+
+
 def _unparsed_kernels(used):
     return sorted(name for name, kernel in used
                   if all(getattr(cres.library, "_linking_bitcode", None) is not None
