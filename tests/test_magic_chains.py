@@ -19,6 +19,7 @@ import pytest
 
 import sdim
 from sdim import magic
+from sdim.magic import MagicDetectorErrorModel
 
 from . import _magic_chains as chains
 from . import _magic_reference as ref
@@ -281,3 +282,202 @@ def test_chain_rows_stay_quadratic_for_a_long_lived_control(d):
             faults = [(int(r), int(rng.integers(1, d))) for r in rng.choice(model.num_rows, size=3, replace=False)]
             assert form.law(faults) == _per_axis(model, faults)
     assert sizes[16] > 3 * sizes[8] and sizes[32] > 3 * sizes[16], sizes
+
+
+# ------------------------------------------------------------------------------ sdim.magic itself
+def per_axis_model(circuit, merge=True):
+    """The model of `circuit` with no chain parents: every chain row is the per-axis row of section 5."""
+    analysis, faults = magic._analyze(circuit, True, noise=True, chains=False)
+    return magic._build_model(analysis, faults, merge)
+
+
+def production_cases(d):
+    out = [verification(d, 4), verification(d, 3, gates=2), verification(d, 3, extra=("Z", "P", "P_INV")),
+           long_lived_control(d, 4)]
+    for circ in fixed_circuits(d):
+        circuit, _ = noisy(circ, everywhere=True)
+        try:
+            magic.analyze(circuit)
+        except magic.MagicCircuitError:
+            continue
+        out.append(circuit)
+    return out
+
+
+@pytest.mark.parametrize("d", SMALL + LARGE)
+def test_stored_chain_rows_add_up_to_the_per_axis_rows(d):
+    """
+    The analysis and the fault table of sdim.magic in chain form give the per-axis rows of a sweep
+    without chains: kappa_g, b_g, img_g, tau of every row, the noiseless values and the gauge
+    columns, and the same laws, with fewer stored entries.
+    """
+    rng = np.random.default_rng(31 + d % 1000)
+    for circuit in production_cases(d):
+        chain, plain = magic.model(circuit), per_axis_model(circuit)
+        a, b = chain.analysis, plain.analysis
+        assert (b.axis_parent < 0).all()
+        for g in range(a.num_axes):
+            assert a.img(g) == b.img(g) and a.kappa(g) == b.kappa(g)
+            if a.axis_parent[g] >= 0:
+                assert a.axis_qudit[a.axis_parent[g]] == a.axis_qudit[g]
+        for name in ("axis_phase", "reference", "gauge_instruction", "gauge_kind", "zeta_ptr", "zeta_column",
+                     "zeta_value", "target_phase"):
+            assert np.array_equal(getattr(a, name), getattr(b, name)), name
+        assert len(a.kappa_value) <= len(b.kappa_value) * 2 and len(chain.tau_value) <= 2 * len(plain.tau_value)
+        assert chain.num_rows == plain.num_rows and chain.num_gauge_shifts == plain.num_gauge_shifts
+        assert np.array_equal(chain.probability, plain.probability)
+        assert np.array_equal(chain.generator_ptr, plain.generator_ptr)
+        for r in range(chain.num_rows):
+            assert chain.f(r) == plain.f(r) and chain.tau(r) == plain.tau(r)
+        for _ in range(25):
+            picks = rng.choice(chain.num_mechanisms, size=min(3, chain.num_mechanisms), replace=False)
+            faults = []
+            for m in picks.tolist():
+                table = chain.table(m)
+                if table is None:
+                    faults.append((m, [int(c) for c in rng.integers(d, size=len(chain.rows(m)))]))
+                else:
+                    faults.append((m, [int(c) for c in table.coefficients[int(rng.integers(len(table.coefficients)))]]))
+            assert chain.law(faults) == plain.law(faults)
+            assert chain.totals(faults) == plain.totals(faults)
+            F, T = chain.totals(faults)
+            assert a.law(F, T) == plain.law(faults)
+
+
+@pytest.mark.parametrize("d", SMALL + LARGE)
+def test_lines_and_corrections_do_not_depend_on_the_form(d):
+    """The first-order lines, their reading and the exact corrections are those of the per-axis form."""
+    rng = np.random.default_rng(d % 1000)
+    for circuit in production_cases(d)[:8]:
+        chain, plain = magic.model(circuit).to_dem(), per_axis_model(circuit).to_dem()
+        lines, plain_lines = chain.to_generator_lines(approximate=True), plain.to_generator_lines(approximate=True)
+        assert [(m.probability, m.generators, m.source) for m in lines.mechanisms] == [
+            (m.probability, m.generators, m.source) for m in plain_lines.mechanisms]
+        assert lines.line_mechanism == plain_lines.line_mechanism and lines.approximate == plain_lines.approximate
+        if not (chain.num_detectors and chain.num_observables and lines.mechanisms):
+            continue
+        corrector, plain_corrector = magic.compile_corrector(chain), magic.compile_corrector(plain)
+        assert all(corrector.line_rows(i) == plain_corrector.line_rows(i) for i in range(len(lines.mechanisms)))
+        shots = 300
+        syndromes = np.where(rng.random((shots, chain.num_detectors)) < 0.2,
+                             rng.integers(1, d, size=(shots, chain.num_detectors)), 0)
+        ptr = np.concatenate(([0], np.cumsum(rng.integers(0, 4, size=shots))))
+        line = rng.integers(len(lines.mechanisms), size=int(ptr[-1]))
+        power = rng.integers(1, d, size=int(ptr[-1]))
+        read, plain_read = corrector.read_lines(ptr, line, power), plain_corrector.read_lines(ptr, line, power)
+        assert all(np.array_equal(x, y) for x, y in zip(read, plain_read))
+        # Hypotheses of random rows, rotating ones included, one entry per row.
+        rows = [sorted(set(rng.integers(chain.num_rows, size=int(k)).tolist())) for k in rng.integers(0, 4, shots)]
+        drawn = magic.Hypothesis(np.concatenate(([0], np.cumsum([len(r) for r in rows]))),
+                                 np.array([r for shot in rows for r in shot], dtype=np.int64),
+                                 rng.integers(1, d, size=sum(map(len, rows))))
+        for hypothesis in (read, drawn):
+            mine, theirs = corrector.correct(syndromes, hypothesis), plain_corrector.correct(syndromes, hypothesis)
+            for x, y in zip(mine, theirs):
+                assert np.array_equal(np.asarray(x), np.asarray(y))
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_shot_law_of_the_sampler_is_the_law(d):
+    """
+    The per-shot code of the sampler, over every value of the coins it reads (in the coordinates of
+    section 15.4), is uniform on the law of the model, for single faults and random sets.
+    """
+    rng = np.random.default_rng(70 + d)
+    for circuit in production_cases(d)[:5]:
+        model = magic.model(circuit, merge=False)
+        sampler = magic.compile_sampler(model, seed=1)
+        n = model.analysis.num_targets
+        for _ in range(30):
+            ms = rng.choice(model.num_mechanisms, size=min(int(rng.integers(1, 4)), model.num_mechanisms),
+                            replace=False)
+            faults = [(int(m), [int(c) for c in rng.integers(d, size=len(model.rows(int(m))))]) for m in ms]
+            law = model.law(faults)
+            _, columns = sampler._shot(faults)
+            assert d ** len(columns) <= 5000
+            seen = set()
+            for values in itertools.product(range(d), repeat=len(columns)):
+                x, _ = sampler._shot(faults, dict(zip(columns, values)))
+                seen.add(tuple(int(v) for v in x))
+            span = ref.span_points([[row.get(j, 0) for j in range(n)] for row in law.basis], d, n)
+            assert seen == {tuple((law.offset.get(j, 0) + c[j]) % d for j in range(n)) for c in span}
+
+
+def test_text_form_with_chain_parents():
+    """
+    A model with parents writes `parent=A<h>` and reads back equal, and its file says qxdem v2. A
+    model without parents writes the v1 text, and the parents are checked when a model is built.
+    """
+    for d in (3, 2147483629):
+        dem = magic.to_dem(verification(d, 3))
+        text = str(dem)
+        assert "parent=A" in text and MagicDetectorErrorModel.from_text(text) == dem
+        assert (dem.axis_parent >= 0).sum() == dem.num_axes - 1
+        plain = per_axis_model(verification(d, 3)).to_dem()
+        assert "parent=" not in str(plain) and MagicDetectorErrorModel.from_text(str(plain)) == plain
+        assert [dem.kappa(g) for g in range(dem.num_axes)] == [plain.kappa(g) for g in range(plain.num_axes)]
+        assert [dem.tau(r) for r in range(dem.num_rows)] == [plain.tau(r) for r in range(plain.num_rows)]
+    bad = text.replace("parent=A0", "parent=A5", 1)
+    with pytest.raises(ValueError, match="earlier axis"):
+        MagicDetectorErrorModel.from_text(bad)
+    parts = {f.name: getattr(dem, f.name) for f in dem.__dataclass_fields__.values()}
+    twice = dem.axis_parent.copy()
+    twice[2] = twice[1]
+    with pytest.raises(ValueError, match="parent of two axes"):
+        MagicDetectorErrorModel(**{**parts, "axis_parent": twice})
+    with pytest.raises(ValueError, match="earlier axis"):
+        MagicDetectorErrorModel(**{**parts, "axis_parent": np.arange(dem.num_axes)})
+
+
+def test_text_file_header_names_the_version(tmp_path):
+    """write_to_file says qxdem v2 for a model with parents and v1 for one without, and both read back."""
+    dem = magic.to_dem(verification(5, 2))
+    plain = per_axis_model(verification(5, 2)).to_dem()
+    for model, version in ((dem, "v2"), (plain, "v1")):
+        path = tmp_path / f"{version}.qxdem"
+        model.write_to_file(path)
+        assert path.read_text().splitlines()[0].endswith(f"(format: qxdem {version})")
+        assert MagicDetectorErrorModel.read_from_file(path) == model
+
+
+@pytest.mark.parametrize("d", (3, 2147483629))
+def test_model_and_sampler_are_linear_in_rounds(d):
+    """
+    The stored rows of the verification circuit grow linearly in the rounds, a fault rotates at
+    most one run, and the sampler reads at most one gauge coin per term.
+    """
+    sizes = {}
+    for rounds in (64, 128, 256):
+        model = magic.model(verification(d, rounds))
+        sampler = magic.compile_sampler(model, seed=1)
+        an = model.analysis
+        sizes[rounds] = len(model.tau_value) + len(an.kappa_value)
+        assert np.diff(model.tau_ptr).max() <= 1 and np.diff(an.kappa_ptr).max() <= 1
+        chain = sampler._arrays.axes[2:-1]
+        assert np.diff(chain[12]).max() <= 1          # every row kappa' has at most one entry
+        det, obs = sampler.sample(2000)
+        assert det.shape == (2000, rounds)
+    assert sizes[256] <= 2 * sizes[128] + 8 and sizes[128] <= 2 * sizes[64] + 8, sizes
+
+
+# sha256 (first 16 hex digits) of seeded samples of the verification circuit with 3 rounds, 1000
+# shots from seed 7 in two calls (300 and 700), in the chain form of section 15.
+_SAMPLE_DIGESTS = {3: "0cd613828e750b05", 5: "a038ac3cae8d34ca", 7: "8670061c85365e3f", 65537: "f7c01561ed51ea58",
+                   1000003: "76cc208c32c10f81", 2147483629: "eaf1e125bb6ce88c"}
+
+
+def _sample_digest(d):
+    import hashlib
+    sampler = magic.compile_sampler(verification(d, 3), seed=7)
+    h = hashlib.sha256()
+    for shots in (300, 700):
+        det, obs = sampler.sample(shots)
+        h.update(det.astype("<i8").tobytes())
+        h.update(obs.astype("<i8").tobytes())
+    return h.hexdigest()[:16]
+
+
+@pytest.mark.parametrize("d", sorted(_SAMPLE_DIGESTS))
+def test_seeded_samples_of_the_chain_form_are_frozen(d):
+    """A fixed seed gives these samples. The digest changes only with the stream of the sampler."""
+    assert _sample_digest(d) == _SAMPLE_DIGESTS[d]
