@@ -445,6 +445,37 @@ same code, up to L = 51 and 1.2 million gates, at d = 3 and d = 2147483629: expo
 `analyze`, 1.00 to 1.01 for the sweep and 1.00 for the memory, with gauge rows of at most one
 entry. That family is not in the script.
 
+## Rounds of T gates on one qudit
+
+`bench_magic_rounds.py` measures `sdim.magic` on the verification circuit of
+`examples/magic_state_verification.ipynb`: a qudit in T|+> checked `rounds` times, with a `T_INV`
+before and a `T` after each check, at p = 0.001. Its columns are the stored entries of the fault
+table and of the gauge rows (`tau_value` and `kappa_value`), the time of `sdim.magic.model`, the
+time per attempted shot of `MagicSampler.sample` with post-selection, the build of an
+`ExactCorrector` with its lines, and the time per shot of `correct` on union-find hypotheses and on
+hypotheses drawn from the model (which hold the rotating faults), all in CPU time:
+
+    python benchmarks/bench_magic_rounds.py --rounds 16 32 64 128 256 512 1024 --d 3 2147483629
+    python benchmarks/bench_magic_rounds.py --copies 1 4 16 64 256 --d 3 2147483629
+
+Measured on a 4-core machine, 100,000 shots, d = 3 (d = 2147483629 gives the same entries and
+times within 20%):
+
+| rounds | entries | model s | sample us | build s | correct us | drawn us |
+|---|---|---|---|---|---|---|
+| 128 | 259 | 0.008 | 0.641 | 0.016 | 0.559 | 0.404 |
+| 256 | 515 | 0.015 | 1.048 | 0.032 | 0.905 | 0.591 |
+| 512 | 1027 | 0.025 | 1.539 | 0.060 | 1.619 | 0.936 |
+| 1024 | 2051 | 0.048 | 2.516 | 0.120 | 2.946 | 1.750 |
+
+Fitted exponents in the rounds over these four sizes: entries 1.00, model 0.87, sample 0.65, build
+0.96, correct 0.80, drawn 0.70 at d = 3, and 1.00, 0.91, 0.66, 1.01, 0.85, 0.74 at d = 2147483629.
+Before the chain form of section 15 of `sdim/tableau/MAGIC.md` the same circuit at 512 rounds had
+526,852 entries, and took 16.2 s to model, 219 us per attempted shot and 48.8 s to build the
+corrector, with exponents 1.98 (entries), 3.0 (model), 2.5 (sample) and 2.9 (build). The sweep in
+copies (independent states of 2 rounds) is linear before and after: exponents 1.00 (entries), 0.6
+(model), 1.0 to 1.1 (sample), 0.9 (build) and 0.5 to 1.0 (correct) from 4 to 256 copies.
+
 ## Exact correction after decoding
 
 `bench_magic_dem.py --correction` times `sdim.magic.ExactCorrector` behind shepherd's union-find
