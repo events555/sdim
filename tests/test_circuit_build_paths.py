@@ -14,7 +14,7 @@ import sys
 import pytest
 
 from sdim import Circuit
-from sdim.circuit import CircuitInstruction, _CHECKED
+from sdim.circuit import CircuitInstruction
 from sdim.pauli_channel import _reuse_or_canonical
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -116,14 +116,13 @@ def _types(circuit):
     return [[type(v) for v in op.params.values()] for op in circuit.operations]
 
 
-def test_equal_parameters_reuse_the_check_and_keep_their_own_values():
+def test_equal_parameters_keep_their_own_values():
     c = Circuit(4, 3)
     c.add_gates("N1", [0, 1], prob=1)
     c.add_gates("N1", [2], prob=True)
     c.add_gates("N1", [3], prob=1.0)
     assert _params(c) == [[("prob", 1), ("noise_channel", "d")]] * 4
     assert _types(c) == [[int, str]] * 2 + [[bool, str], [float, str]]
-    assert len(_CHECKED["N1", True, False, id(c.gate_data)][9]) == 1
 
 
 def test_the_older_channel_name_is_renamed_on_every_call():
