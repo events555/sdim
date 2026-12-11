@@ -464,7 +464,7 @@ class _Sweep:
     target n_real + g is axis g.
     """
 
-    def __init__(self, circuit: Circuit, chains: bool = True):
+    def __init__(self, circuit: Circuit):
         if not isinstance(circuit, Circuit):
             raise TypeError(f"sdim.magic.analyze needs a Circuit, not {type(circuit).__name__}")
         d = _plain_int(circuit.dimension)
@@ -500,7 +500,7 @@ class _Sweep:
                 t_instr.append(index)
                 t_qudit.append(int(q) + n_qudits if q < 0 else int(q))
                 t_sign.append(1 if g == _T else -1)
-                t_parent.append(last_t.get(t_qudit[-1], -1) if chains else -1)
+                t_parent.append(last_t.get(t_qudit[-1], -1))
                 last_t[t_qudit[-1]] = len(t_parent) - 1
             else:
                 if g == _RESET:
@@ -548,9 +548,10 @@ class _Sweep:
             instruction = np.array(kept_instr, dtype=np.int64)
         n_ops = len(gid)
 
-        # Records: the M and M_X outcomes in order, then one virtual record per T gate. The record of
-        # gate g is read by axis g with coefficient 1 and by the next gate of its chain with
-        # coefficient -1, so that the target of an axis holds its chain row (section 15.1 of the note).
+        # Records: the M and M_X outcomes in order, then one virtual record per T gate, read by its
+        # axis. In the chain form the record of gate g is also read by the next gate of its chain
+        # with coefficient -1, so that the target of an axis holds its chain row (section 15.1 of
+        # the note).
         is_meas = (gid == _M) | (gid == _M_X)
         is_t = (gid == _T) | (gid == _T_INV)
         n_recs = int(is_meas.sum())
@@ -571,12 +572,18 @@ class _Sweep:
         has_child = (child >= 0).astype(np.int64)
         rptr = np.zeros(n_recs + n_axes + 1, dtype=np.int64)
         rptr[1:n_recs + 1] = np.cumsum(np.bincount(inc_rec, minlength=n_recs))
-        rptr[n_recs + 1:] = rptr[n_recs] + np.cumsum(1 + has_child)
+        rptr[n_recs + 1:] = rptr[n_recs] + 1 + np.arange(n_axes, dtype=np.int64)
+        real_tgt = np.array(inc_tgt, dtype=np.int64)[by_rec]
+        real_coef = np.array(inc_coef, dtype=np.int64)[by_rec] % d
+        rtgt = np.concatenate((real_tgt, n_real + np.arange(n_axes, dtype=np.int64)))
+        rcoef = np.concatenate((real_coef, np.ones(n_axes, dtype=np.int64)))
+        chain_rptr = rptr.copy()
+        chain_rptr[n_recs + 1:] = rptr[n_recs] + np.cumsum(1 + has_child)
         axis_tgt = np.stack((n_real + np.arange(n_axes, dtype=np.int64), n_real + child), axis=1)
         axis_coef = np.stack((np.ones(n_axes, dtype=np.int64), np.full(n_axes, d - 1, dtype=np.int64)), axis=1)
         keep = np.stack((np.ones(n_axes, dtype=bool), has_child > 0), axis=1)
-        rtgt = np.concatenate((np.array(inc_tgt, dtype=np.int64)[by_rec], axis_tgt[keep]))
-        rcoef = np.concatenate((np.array(inc_coef, dtype=np.int64)[by_rec] % d, axis_coef[keep]))
+        self.chain_records = (chain_rptr, np.concatenate((real_tgt, axis_tgt[keep])),
+                              np.concatenate((real_coef, axis_coef[keep])))
 
         self.dimension = d
         self.num_qudits = n_qudits
@@ -599,9 +606,13 @@ class _Sweep:
         # the identity, which is the IR index of sdim.dem) of every noise gate, in circuit order.
         self.noise = noise
 
-    def run(self, probe_op, probe_qudit, probe_kind, probe_dedupe=None):
+    def run(self, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chains: bool = False):
         """
         Sweeps backward and reads the probes.
+
+        With `chains` the targets of the axes hold their chain rows (section 15.1 of the note):
+        the record of a T gate is also read by the next gate of its chain with coefficient -1.
+        Without it every axis target is its own axis, as in section 5.1.
 
         Probe k reads, right after op probe_op[k] (-1: at the start of the circuit), the response
         of every target to a unit fault on qudit probe_qudit[k]: an X fault for kind 0 and a Z
@@ -623,8 +634,9 @@ class _Sweep:
         probe_op = np.ascontiguousarray(probe_op, dtype=np.int64)
         visit = np.argsort(-probe_op, kind="stable")
         n_targets = self.num_detectors + self.num_observables + self.num_axes
-        return _magic_kernel(self.gid, self.qa, self.qb, self.mul_a, self.mul_inv, self.rec_of_op, self.rptr,
-                             self.rtgt, self.rcoef, visit, probe_op,
+        rptr, rtgt, rcoef = self.chain_records if chains else (self.rptr, self.rtgt, self.rcoef)
+        return _magic_kernel(self.gid, self.qa, self.qb, self.mul_a, self.mul_inv, self.rec_of_op, rptr,
+                             rtgt, rcoef, visit, probe_op,
                              np.ascontiguousarray(probe_qudit, dtype=np.int64),
                              np.ascontiguousarray(probe_kind, dtype=np.int64),
                              np.ascontiguousarray(probe_dedupe, dtype=np.int64), self.dimension, self.num_qudits,
@@ -1482,7 +1494,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     With `chains=False` no axis gets a parent, so every chain has one axis and the chain rows are
     the per-axis rows of section 5. The law is the same. Tests compare the two forms.
     """
-    sweep = _Sweep(circuit, chains)
+    sweep = _Sweep(circuit)
     parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -1511,7 +1523,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
         probe_qudit = np.concatenate((probe_qudit, parsed.probe_qudit))
         probe_kind = np.concatenate((probe_kind, parsed.probe_kind))
         probe_dedupe = np.concatenate((probe_dedupe, np.zeros(len(parsed.probe_op), dtype=np.int64)))
-    ptr, tgt, val, phase, rep = sweep.run(probe_op, probe_qudit, probe_kind, probe_dedupe)
+    ptr, tgt, val, phase, rep = sweep.run(probe_op, probe_qudit, probe_kind, probe_dedupe, chains=chains)
 
     # Commutation: no later axis has an X component on the qudit of an earlier T gate.
     end = int(ptr[n_axes])
@@ -1574,7 +1586,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     lam = 2 if d == 3 else 1
     # The sweep gives the chain rows of the phases. b_g is their prefix sum along the chain (15.1).
     b = phase[n_real:].copy()
-    parent = sweep.axis_parent
+    parent = sweep.axis_parent if chains else np.full(n_axes, -1, dtype=np.int64)
     for g in np.flatnonzero(parent >= 0).tolist():
         b[g] = (b[g] + b[parent[g]]) % d
     kappa_col, kappa_val = col[split:].copy(), value[split:].copy()
@@ -2184,42 +2196,21 @@ class _FaultTable:
         The mechanisms whose generator lines `to_generator_lines` takes, the mechanism of this model each came from, and whether one rotates a live axis.
 
         A subgroup mechanism whose rows rotate a live axis becomes a subgroup mechanism on the
-        generators of `_support_generators`. A table mechanism with a row of its table that
+        generators of `_chain_support_generators`. A table mechanism with a row of its table that
         rotates a live axis becomes the line mechanisms of `_rotating_table_lines`. Any other
         mechanism keeps its rows f, and its table.
         """
         an = self._axes
         d = int(an.dimension)
-        row_ptr, row_tgt, row_val, live_axis = _live_rows(self)
-        rptr, rtgt, rval = row_ptr.tolist(), row_tgt.tolist(), row_val.tolist()
+        rows_of = _mechanism_rows(self)
         gptr, tindex, prob = self.generator_ptr.tolist(), self.table_index.tolist(), self.probability.tolist()
-        live = live_axis.tolist()
-        axes: dict = {}
-
-        def axis(a):
-            """(sigma_g, b_g, img_g, kappa_g) of live axis a, read once."""
-            found = axes.get(a)
-            if found is None:
-                g = live[a]
-                found = axes[a] = (int(an.axis_sign[g]), int(an.axis_phase[g]), an.img(g), an.kappa(g))
-            return found
-
         mechanisms, origin = [], []
         rotating = False
         for m in range(self.num_mechanisms):
-            rows = []
-            for r in range(gptr[m], gptr[m + 1]):
-                f, tau = {}, {}
-                for e in range(rptr[r], rptr[r + 1]):
-                    t = rtgt[e]
-                    if t < n_real:
-                        f[t] = rval[e]
-                    else:
-                        tau[t - n_real] = rval[e]
-                rows.append((f, tau))
+            rows, rotates = rows_of(m)
             if tindex[m] >= 0:
                 table = self.tables[tindex[m]]
-                found = _rotating_table_lines(table, rows, d, an, live)
+                found = _rotating_table_lines(table, rows, d, an)
                 if found is None:
                     mechanisms.append(ErrorMechanism(prob[m], [f for f, _ in rows], self.source(m), table))
                     origin.append(m)
@@ -2227,9 +2218,9 @@ class _FaultTable:
                     rotating = True
                     mechanisms.extend(ErrorMechanism(pi, [line], self.source(m)) for line, pi in found)
                     origin.extend([m] * len(found))
-            elif any(tau for _, tau in rows):
+            elif rotates:
                 rotating = True
-                mechanisms.append(ErrorMechanism(prob[m], _support_generators(rows, d, an.lam, axis), self.source(m)))
+                mechanisms.append(ErrorMechanism(prob[m], _chain_support_generators(rows, d, an), self.source(m)))
                 origin.append(m)
             else:
                 mechanisms.append(ErrorMechanism(prob[m], [f for f, _ in rows if f], self.source(m)))
@@ -2237,44 +2228,154 @@ class _FaultTable:
         return mechanisms, origin, rotating
 
 
-def _support_generators(rows, d: int, lam: int, axis) -> list:
+def _mechanism_rows(model):
+    """
+    A function of a mechanism m that returns (rows, rotates): its rows as pairs (f, chain row)
+    of dicts, the chain row keyed by axis, and whether one of them rotates an axis with a
+    non-empty row img. The chain rows are those of `_chain_rows`, so a row that rotates no live
+    axis has an empty chain row.
+    """
+    an = model._axes
+    d = int(an.dimension)
+    n_real = an.num_targets
+    order = _chains_of(an).order.tolist()
+    row_ptr, row_tgt, row_val, rotates = _chain_rows(model)
+    rptr, rtgt, rval, rot = row_ptr.tolist(), row_tgt.tolist(), row_val.tolist(), rotates.tolist()
+    gptr = model.generator_ptr.tolist()
+
+    def rows_of(m):
+        rows, any_rotates = [], False
+        for r in range(gptr[m], gptr[m + 1]):
+            f, chain = {}, {}
+            for e in range(rptr[r], rptr[r + 1]):
+                t = rtgt[e]
+                if t < n_real:
+                    f[t] = rval[e] % d
+                else:
+                    chain[order[t - n_real]] = rval[e] % d
+            rows.append((f, chain))
+            any_rotates = any_rotates or rot[r]
+        return rows, any_rotates
+
+    return rows_of
+
+
+def _product_increments(axes, first: dict, second: dict) -> dict:
+    """
+    The chain totals of the product tau tau' of two rows given by their chain rows (section 15.3).
+
+    tau and tau' are constant between the positions of their entries, so their product is too.
+    The result has, at each such position, the change of the product there, so that its prefix
+    sums along each chain are tau_g tau'_g.
+    """
+    d = int(axes.dimension)
+    ch = _chains_of(axes)
+    entries = sorted([(int(ch.position[g]), 0, v) for g, v in first.items()]
+                     + [(int(ch.position[g]), 1, v) for g, v in second.items()])
+    out: dict = {}
+    order, ch_end = ch.order.tolist(), ch.ch_end.tolist()
+    i = 0
+    while i < len(entries):
+        end = ch_end[entries[i][0]]
+        values = [0, 0]
+        product = 0
+        while i < len(entries) and entries[i][0] < end:
+            p = entries[i][0]
+            while i < len(entries) and entries[i][0] == p:
+                values[entries[i][1]] = (values[entries[i][1]] + entries[i][2]) % d
+                i += 1
+            new = values[0] * values[1] % d
+            if new != product:
+                out[order[p]] = (new - product) % d
+                product = new
+    return out
+
+
+def _chain_support_generators(rows, d: int, axes) -> list:
     """
     Generators of the smallest subspace that holds every outcome of a subgroup mechanism.
 
-    Write the rows of the mechanism as (f_i, tau_i), tau_i over the live axes, and sum over the
-    live axes g. A fault with coefficients c has the offset sum_i c_i A_i + sum_(i <= i')
-    c_i c_i' B_ii' (up to a non-zero scale of each B) and the coin rows sum_i c_i w_ik, by
-    equations (6.1) and (6.2) of `MAGIC.md`, with
+    Write the rows of the mechanism as (f_i, tau_i) and sum over the axes g with a non-empty row
+    img. A fault with coefficients c has the offset sum_i c_i A_i + sum_(i <= i') c_i c_i' B_ii'
+    (up to a non-zero scale of each B) and the coin rows sum_i c_i w_ik, by equations (6.1) and
+    (6.2) of `MAGIC.md`, with
 
         A_i   = f_i + lam sum_g sigma_g tau_ig b_g img_g,
         B_ii' = sum_g sigma_g tau_ig tau_i'g img_g,       for i <= i',
         w_ik  = sum_g sigma_g tau_ig kappa_gk img_g,      for each gauge column k.
 
-    For d >= 3 the monomials c_i and c_i c_i' are linearly independent functions on F_d^r, so the
-    span of these vectors is the span of all outcomes of all faults (section 6.6 of the note). The
-    zero vectors are left out.
+    The sums are computed in chain form (section 15.3): the sum over g of sigma_g times a
+    function that is constant on the pieces of tau_i (or of tau_i tau_i') is the sum over its
+    terms (run, W, A) of W A times the run's rows. kappa is read in the coordinates of section
+    15.4, which changes the vectors w_ik but not their span over k. For d >= 3 the monomials c_i
+    and c_i c_i' are linearly independent functions on F_d^r, so the span of these vectors is the
+    span of all outcomes of all faults (section 6.6 of the note). The zero vectors are left out.
 
     Args:
-        rows (list): (f, tau) dicts per row, tau keyed by live axis.
+        rows (list): (f, chain row) dicts per row, as `_mechanism_rows` gives them.
         d (int): The dimension.
-        lam (int): lam of the note.
-        axis: Function of a live axis that returns (sigma_g, b_g, img_g, kappa_g).
+        axes: The `MagicAnalysis` or `MagicDetectorErrorModel` with the axes.
 
     Returns:
         list: The non-zero generators as dicts, A first, then B, then w.
     """
-    a_rows, others = _support_parts(rows, d, lam, axis)
+    a_rows, others = _chain_support_parts(rows, d, axes)
     return [g for g in a_rows + others if g]
 
 
-def _support_parts(rows, d: int, lam: int, axis) -> tuple:
+def _chain_support_parts(rows, d: int, axes) -> tuple:
     """
-    The vectors of `_support_generators`, with the zero ones kept: (A, others).
+    The vectors of `_chain_support_generators`, with the zero ones kept: (A, others).
 
     A[i] is A_i of row i, an empty dict when it is zero. `others` lists the B_ii' for i <= i' in
     the order (0, 0), (0, 1), ..., (1, 1), ..., then the w_ik row by row in gauge column order.
     `ExactCorrector` reads the coefficient of a line of the first-order model on the A_i, so it
     needs A_i at its row.
+    """
+    lam = int(axes.lam)
+    ch = _chains_of(axes)
+    pairs = [(i, j) for i in range(len(rows)) for j in range(i, len(rows))]
+    increments = [chain for _, chain in rows]
+    increments += [_product_increments(axes, rows[i][1], rows[j][1]) for i, j in pairs]
+    terms = _terms(axes, increments) if any(increments) else [[] for _ in increments]
+    run_rows: dict = {}
+
+    def run(r):
+        found = run_rows.get(r)
+        if found is None:
+            found = run_rows[r] = _run_rows(ch, r)
+        return found
+
+    gens = []
+    for (f, _), row_terms in zip(rows, terms):
+        a_row = dict(f)
+        for r, w, a in row_terms:
+            phase, img, _ = run(r)
+            _add_row(a_row, img, lam * w * a % d * phase, d)
+        gens.append(a_row)
+    for row_terms in terms[len(rows):]:
+        b_row: dict = {}
+        for r, w, a in row_terms:
+            _add_row(b_row, run(r)[1], w * a, d)
+        gens.append(b_row)
+    for row_terms in terms[:len(rows)]:
+        coins: dict = {}
+        for r, w, a in row_terms:
+            _, img, kap = run(r)
+            for k, y in kap.items():
+                _add_row(coins.setdefault(k, {}), img, w * a % d * y, d)
+        gens.extend(coins[k] for k in sorted(coins))
+    return gens[:len(rows)], gens[len(rows):]
+
+
+def _support_parts(rows, d: int, lam: int, axis) -> tuple:
+    """
+    The vectors A_i, B_ii' and w_ik of `_chain_support_parts` from per-axis rows, by the formulas of section 6.6.
+
+    This is the per-axis form, kept as a reference for tests: rows are (f, tau) dicts with tau
+    keyed by axis, and `axis(g)` returns (sigma_g, b_g, img_g, kappa_g) with kappa_g in the
+    coordinates of section 5.5. The cost grows with the axes that tau reaches, so `sdim.magic`
+    itself uses the chain form.
     """
     gens = []
     for f, tau in rows:
@@ -2302,15 +2403,36 @@ def _support_parts(rows, d: int, lam: int, axis) -> tuple:
     return gens[:len(rows)], gens[len(rows):]
 
 
-def _rotating_table_lines(table, rows, d: int, axes, live: list):
+def _rotates_live(axes, chain: dict) -> bool:
+    """Whether the prefix sums of a chain row {axis: value} are non-zero on an axis with a non-empty row img."""
+    d = int(axes.dimension)
+    ch = _chains_of(axes)
+    entries = sorted((int(ch.position[g]), v % d) for g, v in chain.items() if v % d)
+    live = ch.live_prefix
+    i = 0
+    while i < len(entries):
+        end = int(ch.ch_end[entries[i][0]])
+        total = 0
+        while i < len(entries) and entries[i][0] < end:
+            p, v = entries[i]
+            total = (total + v) % d
+            stop = entries[i + 1][0] if i + 1 < len(entries) and entries[i + 1][0] < end else end
+            i += 1
+            if total and live[stop] > live[p]:
+                return True
+    return False
+
+
+def _rotating_table_lines(table, rows, d: int, axes):
     """
     The first-order lines of a table mechanism whose table has a row that rotates a live axis.
 
     Row k of the table, with coefficients c_k and probability p_k, adds F_k = sum_j c_kj f_j and
-    T_k = sum_j c_kj tau_j. A row with T_k = 0 is the plain shift F_k. A row that rotates a live
-    axis has the exact law of `MagicAnalysis.law` at (F_k, T_k): its offset, and the basis of its
-    coin space. The vectors are grouped by the line they span, as `sdim.dem` groups the shifts of
-    a table (`DetectorErrorModel.to_lines`), in order of first appearance. A line gets
+    T_k = sum_j c_kj tau_j. A row with T_k = 0 on every live axis is the plain shift F_k. A row
+    that rotates a live axis has the exact law of `MagicAnalysis.law` at (F_k, T_k): its offset,
+    and the basis of its coin space. The vectors are grouped by the line they span, as `sdim.dem`
+    groups the shifts of a table (`DetectorErrorModel.to_lines`), in order of first appearance. A
+    line gets
 
         pi = min(1, q d / (d - 1) + s),
 
@@ -2322,10 +2444,9 @@ def _rotating_table_lines(table, rows, d: int, axes, live: list):
 
     Args:
         table (PauliTable): The table.
-        rows (list): (f, tau) dicts of the coordinates, tau keyed by live axis.
+        rows (list): (f, chain row) dicts of the coordinates, as `_mechanism_rows` gives them.
         d (int): The dimension.
-        axes: The object with the axes, for `_law`.
-        live (list): The axis of each live axis.
+        axes: The object with the axes, for the law.
 
     Returns:
         list or None: (line, pi) pairs, or None if no row with a positive probability rotates a
@@ -2336,20 +2457,21 @@ def _rotating_table_lines(table, rows, d: int, axes, live: list):
     rotates = False
     for row, p in zip(coefficients, probabilities):
         F, T = {}, {}
-        for c, (f, tau) in zip(row, rows):
+        for c, (f, chain) in zip(row, rows):
             if c % d:
                 _add_row(F, f, c, d)
-                _add_row(T, tau, c, d)
-        totals.append((p, F, T))
-        rotates = rotates or bool(T and p > 0)
+                _add_row(T, chain, c, d)
+        live = _rotates_live(axes, T) if T else False
+        totals.append((p, F, T, live))
+        rotates = rotates or (live and p > 0)
     if not rotates:
         return None
     groups: dict = {}
-    for p, F, T in totals:
-        if not T:
+    for p, F, T, live in totals:
+        if not live:
             vectors = [(F, 0)]
         elif p > 0:
-            law = _law(axes, F, {live[a]: t for a, t in T.items()})
+            law = _law_chain(axes, F, T)
             vectors = [(law.offset, 0)] + [(row, 1) for row in law.basis]
         else:
             continue
@@ -2512,7 +2634,8 @@ class MagicModel(_FaultTable):
             an.kappa_column, an.kappa_value, self.probability, self.generator_ptr, self.table_index, self.tables,
             self.f_ptr, self.f_target, self.f_value, self.tau_ptr, self.tau_axis, self.tau_value,
             sources=[self.source(m) for m in range(self.num_mechanisms)],
-            detector_labels=list(an.detector_labels), observable_labels=list(an.observable_labels))
+            detector_labels=list(an.detector_labels), observable_labels=list(an.observable_labels),
+            axis_parent=an.axis_parent)
 
 
 def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool) -> MagicModel:
@@ -2689,6 +2812,9 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> Mag
 # ------------------------------------------------------------------------------ the exported model
 # The first line of a file written by `MagicDetectorErrorModel.write_to_file`.
 _TEXT_HEADER = "# sdim extended qudit detector error model (format: qxdem v1)"
+# A model with chain parents (`parent=A<h>` on an AXIS line) is written as qxdem v2. The body of a
+# model without parents is the same in both versions.
+_TEXT_HEADER_V2 = "# sdim extended qudit detector error model (format: qxdem v2)"
 _HEADER_NAMES = ("DIMENSION", "DETECTORS", "OBSERVABLES", "AXES", "GAUGE")
 _SIGN_NAMES = {1: "T", -1: "T_INV"}
 _SIGN_OF_NAME = {"T": 1, "T_INV": -1}
@@ -2868,6 +2994,7 @@ class MagicDetectorErrorModel(_FaultTable):
     sources: list = field(default_factory=list)
     detector_labels: list = field(default_factory=list)
     observable_labels: list = field(default_factory=list)
+    axis_parent: np.ndarray = None
 
     def __post_init__(self):
         d = self.dimension = operator.index(self.dimension)
@@ -2898,6 +3025,18 @@ class MagicDetectorErrorModel(_FaultTable):
             raise ValueError(f"axis_phase has {len(self.axis_phase)} entries for {n_axes} axes")
         if n_axes and (self.axis_phase.min() < 0 or self.axis_phase.max() >= d):
             raise ValueError(f"axis_phase must hold residues in [0, {d})")
+        if self.axis_parent is None:
+            self.axis_parent = np.full(n_axes, -1, dtype=np.int64)
+        self.axis_parent = parent = _int_array(self.axis_parent, "axis_parent")
+        if len(parent) != n_axes:
+            raise ValueError(f"axis_parent has {len(parent)} entries for {n_axes} axes")
+        if n_axes and ((parent < -1) | (parent >= np.arange(n_axes))).any():
+            g = int(np.flatnonzero((parent < -1) | (parent >= np.arange(n_axes)))[0])
+            raise ValueError(f"axis_parent[{g}] is {int(parent[g])}; the parent of an axis is -1 or an earlier axis")
+        linked = parent[parent >= 0]
+        if len(np.unique(linked)) != len(linked):
+            raise ValueError("axis_parent names an axis as the parent of two axes; a chain is a list of axes, so "
+                             "each axis is the parent of at most one")
         _check_rows("img", self.img_ptr, self.img_target, self.img_value, n_axes, n_real, d, "target")
         _check_rows("kappa", self.kappa_ptr, self.kappa_column, self.kappa_value, n_axes, self.num_gauge_columns, d,
                     "gauge column")
@@ -3005,8 +3144,7 @@ class MagicDetectorErrorModel(_FaultTable):
         g = operator.index(g)
         if not 0 <= g < self.num_axes:
             raise IndexError(f"axis {g} is out of range: the model has {self.num_axes} axes")
-        a, b = int(self.kappa_ptr[g]), int(self.kappa_ptr[g + 1])
-        return dict(zip(self.kappa_column[a:b].tolist(), self.kappa_value[a:b].tolist()))
+        return _true_kappa(self, g)
 
     def source(self, m: int) -> str:
         """
@@ -3072,9 +3210,10 @@ class MagicDetectorErrorModel(_FaultTable):
 
         img = (self.img_ptr.tolist(), self.img_target.tolist(), self.img_value.tolist())
         kap = (self.kappa_ptr.tolist(), self.kappa_column.tolist(), self.kappa_value.tolist())
-        for g, (sign, phase) in enumerate(zip(self.axis_sign.tolist(), self.axis_phase.tolist())):
-            lines.append(" ".join([f"AXIS A{g} {_SIGN_NAMES[sign]} {phase}"] + entries(*img, g) + ["|"]
-                                  + entries(*kap, g, "K")))
+        for g, (sign, phase, parent) in enumerate(zip(self.axis_sign.tolist(), self.axis_phase.tolist(),
+                                                     self.axis_parent.tolist())):
+            head = [f"AXIS A{g} {_SIGN_NAMES[sign]} {phase}"] + ([f"parent=A{parent}"] if parent >= 0 else [])
+            lines.append(" ".join(head + entries(*img, g) + ["|"] + entries(*kap, g, "K")))
         for k, table in enumerate(self.tables):
             rows = [f"{p!r}:{','.join(map(str, row))}"
                     for p, row in zip(table.probabilities.tolist(), table.coefficients.tolist())]
@@ -3102,8 +3241,9 @@ class MagicDetectorErrorModel(_FaultTable):
         Raises:
             ValueError: As `str(self)` raises.
         """
+        chained = bool((self.axis_parent >= 0).any())
         header = [
-            _TEXT_HEADER,
+            _TEXT_HEADER_V2 if chained else _TEXT_HEADER,
             "# AXIS A<g> T|T_INV b img | kappa : axis g with sign, phase b_g, img_g over D<j> and L<k>,",
             "#   and kappa_g over the gauge columns K<k> (MAGIC.md section 5.2).",
             "# ERROR(p) row_1 | row_2 | ... : with probability p, add sum_j a_j row_j to (F, T),",
@@ -3111,6 +3251,12 @@ class MagicDetectorErrorModel(_FaultTable):
             "# A row lists f over D<j> and L<k> and tau over A<g>; 0 is an empty row.",
             "# The law of a fault set is uniform on offset + coins (MAGIC.md section 6).",
         ]
+        if chained:
+            header += [
+                "# AXIS A<g> T|T_INV b parent=A<h> img | kappa : axis g follows axis h on its chain. Its kappa",
+                "#   entries, and the A<g> entries of every row, are then differences: kappa_g = kappa_h + kappa",
+                "#   and tau_g = tau_h + (entry), the chain form of MAGIC.md section 15.",
+            ]
         if comment:
             header += ["# " + line for line in comment.splitlines()]
         Path(path).write_text("\n".join(header) + "\n#\n" + str(self), encoding="utf-8")
@@ -3166,7 +3312,7 @@ class MagicDetectorErrorModel(_FaultTable):
         """The body of `from_text`."""
         header: dict = {}
         labels: tuple = ({}, {})
-        axis_sign, axis_phase = [], []
+        axis_sign, axis_phase, axis_parent = [], [], []
         img = ([0], [], [])
         kap = ([0], [], [])
         tables, table_names = [], {}
@@ -3268,9 +3414,17 @@ class MagicDetectorErrorModel(_FaultTable):
                 plain = fields_[3][1:] if fields_[3].startswith("-") else fields_[3]
                 if not plain.isascii() or not plain.isdigit():
                     raise ValueError(f"line {number}: the phase of {fields_[1]} must be an integer, not {fields_[3]!r}")
+                parent, rest = -1, fields_[4:]
+                if rest and rest[0].startswith("parent="):
+                    name = rest[0][len("parent="):]
+                    if name[:1] != "A" or not name[1:].isascii() or not name[1:].isdigit() or int(name[1:]) >= g:
+                        raise ValueError(f"line {number}: the parent of {fields_[1]} must be an earlier axis "
+                                         f"A<h> with h < {g}, not {rest[0]!r}")
+                    parent, rest = int(name[1:]), rest[1:]
                 axis_sign.append(_SIGN_OF_NAME[fields_[2]])
                 axis_phase.append(int(fields_[3]) % d)
-                add_row(img, parse(number, fields_[4:], ("D", "L")), {"D": 0, "L": nd})
+                axis_parent.append(parent)
+                add_row(img, parse(number, rest, ("D", "L")), {"D": 0, "L": nd})
                 add_row(kap, parse(number, kappa_text.split(), ("K",)), {"K": 0})
             elif head == "TABLE":
                 fields_ = line.split()
@@ -3346,7 +3500,8 @@ class MagicDetectorErrorModel(_FaultTable):
         return cls(d, nd, header["OBSERVABLES"], header["GAUGE"], axis_sign, axis_phase, *img, *kap,
                    np.array(probability, dtype=np.float64), generator_ptr, table_index, tables, *f, *tau,
                    sources=sources, detector_labels=[labels[0].get(j, "") for j in range(nd)],
-                   observable_labels=[labels[1].get(k, "") for k in range(header["OBSERVABLES"])])
+                   observable_labels=[labels[1].get(k, "") for k in range(header["OBSERVABLES"])],
+                   axis_parent=np.array(axis_parent, dtype=np.int64))
 
 
 def to_dem(source, *, merge: bool = True, compress: bool = True) -> MagicDetectorErrorModel:
@@ -3989,10 +4144,12 @@ class ExactCorrector:
         self.num_detectors = int(an.num_detectors)
         self.num_observables = int(an.num_observables)
         self.num_rows = int(model.num_rows)
-        row_ptr, row_tgt, row_val, live_axis = _live_rows(model)
+        row_ptr, row_tgt, row_val, _ = _chain_rows(model)
         self._rows = (row_ptr, row_tgt, row_val % d)
-        self._axes = ((int(an.num_targets), self.num_detectors, d, (d + 1) // 2) + _live_axis_arrays(an, live_axis)
-                      + (int(an.num_gauge_columns),))
+        ch = _chains_of(an)
+        self._chain = (ch.ch_end, ch.run_of, ch.run_start, ch.run_end, ch.sign_prefix, ch.net_runs, ch.run_live)
+        self._axes = ((int(an.num_targets), self.num_detectors, d, (d + 1) // 2, int(an.lam), ch.run_phase, ch.img_ptr,
+                       ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col, ch.kap_val, int(an.num_gauge_columns)))
         self._lines = lines
         self._reading = None
 
@@ -4033,7 +4190,7 @@ class ExactCorrector:
         """
         CSR arrays (ptr, row, coefficient) of `line_rows` for every line of `lines`.
 
-        For each mechanism with a line, the vectors of `_support_parts` are put into a basis of S
+        For each mechanism with a line, the vectors of `_chain_support_parts` are put into a basis of S
         with the A_i first in row order, tracking for each basis vector its coordinates on the
         A_i it was made from. Each line is then reduced to 0 on this basis, and the A coordinates
         add up to its coefficients. The time is that of an elimination per mechanism, on the
@@ -4045,38 +4202,17 @@ class ExactCorrector:
         model = self._model
         an = model._axes
         d = self.dimension
-        n_real = an.num_targets
         lines = self.lines
-        row_ptr, row_tgt, row_val, live_axis = _live_rows(model)
-        rptr, rtgt, rval = row_ptr.tolist(), row_tgt.tolist(), row_val.tolist()
+        rows_of = _mechanism_rows(model)
         gptr = model.generator_ptr.tolist()
-        live = live_axis.tolist()
-        axes: dict = {}
-
-        def axis(a):
-            found = axes.get(a)
-            if found is None:
-                g = live[a]
-                found = axes[a] = (int(an.axis_sign[g]), int(an.axis_phase[g]), an.img(g), an.kappa(g))
-            return found
-
         by_mechanism: dict = {}
         for i, m in enumerate(lines.line_mechanism):
             by_mechanism.setdefault(int(m), []).append(i)
         out = [None] * len(lines.mechanisms)
         for m, members in by_mechanism.items():
             first = gptr[m]
-            rows = []
-            for r in range(first, gptr[m + 1]):
-                f, tau = {}, {}
-                for e in range(rptr[r], rptr[r + 1]):
-                    t = rtgt[e]
-                    if t < n_real:
-                        f[t] = rval[e] % d
-                    else:
-                        tau[t - n_real] = rval[e] % d
-                rows.append((f, tau))
-            a_rows, others = _support_parts(rows, d, an.lam, axis)
+            rows, _ = rows_of(m)
+            a_rows, others = _chain_support_parts(rows, d, an)
             basis: dict = {}
             for i, vector in enumerate(a_rows):
                 _insert_tracked(basis, vector, {first + i: 1}, d)
@@ -4205,7 +4341,9 @@ class ExactCorrector:
         out = np.zeros((shots, no), dtype=np.int64)
         rank = np.zeros(shots, dtype=np.int64)
         outside = np.zeros(shots, dtype=np.bool_)
-        _correct_batch(ptr, row, coef % d, syn_ptr, syn_det, syn_val, p0, use_p0, *self._rows,
+        n_real = self._axes[0]
+        terms = _hypothesis_terms(ptr, row, coef % d, *self._rows, n_real, d, *self._chain)
+        _correct_batch(ptr, row, coef % d, syn_ptr, syn_det, syn_val, p0, use_p0, *self._rows, *terms,
                        *self._axes, out, rank, outside)
         return ExactCorrection(out, rank > 0, outside, rank)
 
@@ -4347,15 +4485,16 @@ def _find(parent, r):
 
 @_kernel
 def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, use_p0, row_ptr, row_tgt, row_val,
-                   n_real, nd, d, inv2, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val,
-                   n_cols, out, rank, outside):
+                   term_ptr, term_run, term_w, term_a, n_real, nd, d, inv2, lam, run_phase, img_ptr, img_tgt, img_val,
+                   kap_ptr, kap_col, kap_val, n_cols, out, rank, outside):
     """
     `ExactCorrector.correct` for a batch (section 14 of `MAGIC.md`).
 
-    Per shot: the totals F (targets) and T (live axes) of the hypothesis; the offset o = F plus
-    lam sigma_g T_g (T_g / 2 + b_g) img_g over the rotated live axes; the coin rows, one per
-    gauge column k of those axes, sum_g lam sigma_g T_g kappa_gk img_g (lam sigma_g is a unit, so
-    the span is that of (6.2)); then x = o - s on the detectors. Without a coin row the shot is
+    Per shot: the totals F (targets) of the hypothesis, and its terms (run, W, A) in chain form
+    (section 15.3), which `sdim.dem._hypothesis_terms` computed from the same rows; the offset
+    o = F plus lam W A (A / 2 + b) img over the terms; the coin rows, one per gauge column k of
+    the rows kappa' of the terms (the coordinates of section 15.4), sum lam W A kappa'_k img,
+    whose span is that of (6.2); then x = o - s on the detectors. Without a coin row the shot is
     outside when x_D != 0, and the prediction is o_L. Otherwise the coin rows on the targets they
     touch, detectors first, go to reduced row echelon form. The rows with a detector pivot reduce
     z = s - o_D; a detector left in z, or a detector with x != 0 that no coin row touches, puts
@@ -4375,13 +4514,9 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
     """
     shots = hyp_ptr.size - 1
     no = out.shape[1]
-    n_live = ax_scale.size
     x = np.zeros(n_real, dtype=np.int64)
     x_seen = np.zeros(n_real, dtype=np.int64)
     x_list = np.empty(n_real, dtype=np.int64)
-    tv = np.zeros(n_live, dtype=np.int64)
-    t_seen = np.zeros(n_live, dtype=np.int64)
-    t_list = np.empty(n_live, dtype=np.int64)
     row_seen = np.zeros(max(n_cols, 1), dtype=np.int64)
     row_of = np.empty(max(n_cols, 1), dtype=np.int64)
     col_seen = np.zeros(n_real, dtype=np.int64)
@@ -4410,7 +4545,6 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
     for shot in range(shots):
         stamp = shot + 1
         nx = 0
-        nt = 0
         for k in range(hyp_ptr[shot], hyp_ptr[shot + 1]):
             c = hyp_coef[k]
             if c == 0:
@@ -4418,11 +4552,8 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
             r = hyp_row[k]
             for e in range(row_ptr[r], row_ptr[r + 1]):
                 t = row_tgt[e]
-                inc = (c * row_val[e]) % d
                 if t < n_real:
-                    nx = _add_entry(x, x_seen, x_list, nx, t, inc, d, stamp)
-                else:
-                    nt = _add_entry(tv, t_seen, t_list, nt, t - n_real, inc, d, stamp)
+                    nx = _add_entry(x, x_seen, x_list, nx, t, (c * row_val[e]) % d, d, stamp)
         if use_p0:
             for j in range(no):
                 out[shot, j] = p0[shot, j]
@@ -4434,13 +4565,11 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
         nrow = 0
         ncol = 0
         nent = 0
-        for i in range(nt):
-            a = t_list[i]
-            tg = tv[a]
-            if tg == 0:
-                continue
-            ea = (ax_scale[a] * tg) % d
-            acc = (tg * inv2) % d + ax_phase[a]
+        for i in range(term_ptr[shot], term_ptr[shot + 1]):
+            a = term_run[i]
+            tg = term_a[i]
+            ea = (((lam * term_w[i]) % d) * tg) % d
+            acc = (tg * inv2) % d + run_phase[a]
             if acc >= d:
                 acc -= d
             c = (ea * acc) % d
@@ -4611,8 +4740,6 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
         rank[shot] = rk
         for i in range(nx):
             x[x_list[i]] = 0
-        for i in range(nt):
-            tv[t_list[i]] = 0
 
 
 def compile_corrector(model, *, lines=None) -> ExactCorrector:
