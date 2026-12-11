@@ -480,9 +480,9 @@ Remarks:
 
 1. Arithmetic. Every stored number is a residue below $d < 2^{31}$. A product of two residues needs 62 bits and is reduced at once. The constants $1/2$, $1/6$ and $1/12$ are single modular inverses. There is no table indexed by a residue and no loop over residues. At $d = 3$ one sum is taken mod 9.
 2. No dense tableau is needed, and the fresh qudits of the normal form are never allocated. An operator lives from its measurement or gate back to the preparations of the qudits it reaches.
-3. $P_{\mathrm{ax}}$ can exceed $G$. An axis on a data qudit meets every earlier fault place in its backward cone, so with T gates in many rounds $P_{\mathrm{ax}}$ grows like (T gates) times (rounds before them). This is the number of (axis, fault) pairs that meet, and it is inside the target "gates plus pairs that meet".
+3. $P_{\mathrm{ax}}$ can exceed $G$. An axis on a data qudit meets every earlier fault place in its backward cone, so with T gates in many rounds $P_{\mathrm{ax}}$ grows like (T gates) times (rounds before them). This is the number of (axis, fault) pairs that meet, and it is inside the target "gates plus pairs that meet". Section 15 replaces the axes by their differences along each qudit, which removes this growth when consecutive T gates of a qudit have axes that differ by a short-lived Pauli, as in a qudit that is checked many times.
 4. An implementation of the analysis and of the fault table must keep, per qudit, the list of operators with a component there, as `_backward_kernel` does, so that a gate touches only the operators on its qudits. It must not port the loop of `tests/_magic_sparse.py`: that reference has no cost in $d$, but every gate loops over all detectors and all live axes, which is $O(G(n + N))$, and it stores every component at every place.
-5. Per shot the cost is the number of rotated axes of the fired faults times their compressed row lengths $\lvert\kappa_g\rvert + \lvert\mathrm{img}_g\rvert$. It does not follow the detector count. Without the compression it would grow with the number of rounds through the raw gauge rows. A shot in which no fired fault has a $\tau$ row costs what it costs today.
+5. Per shot the cost of the per-axis form is the number of rotated axes of the fired faults times their compressed row lengths $\lvert\kappa_g\rvert + \lvert\mathrm{img}_g\rvert$. It does not follow the detector count. Without the compression it would grow with the number of rounds through the raw gauge rows. A shot in which no fired fault has a $\tau$ row costs what it costs today. `sdim.magic` evaluates the law in the chain form of section 15, whose cost per shot follows the terms of section 15.3 instead of the rotated axes.
 6. (D1) is a pair sum over the entries of each compressed row. With raw rows it grows faster than the gate count on a memory circuit, which is one reason for the compression.
 7. The reduced model of 5.4 is the one object with two possibly large dimensions. It is isolated as one function and the sampler does not call it.
 8. The reference shot of the tableau simulator is not needed. The law is on shifts, and the noiseless values $r_j$ come from section 7.
@@ -528,9 +528,9 @@ One larger sweep was run once with the same code (it is not part of the committe
 ### 13. Open points
 
 1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$, so a mechanism "offset plus uniform subgroup" describes one value of $c$ only. Section 6.6 writes each mechanism as the lines of the smallest span (6.6) of its outcomes. The lines keep the support and not the law. A decoder model that keeps more of the law, the weight of each line within $S$, is not worked out. Section 14 uses the exact law after decoding instead.
-2. The triangular change of gauge columns of section 5.5, for circuits with T layers at several rounds, is not implemented in the reference code.
+2. The triangular change of gauge columns of section 5.5, for circuits with T layers at several rounds, is not implemented in the reference code of section 12. Section 15.4 gives one such change, per chain, and `sdim.magic` uses it for the law.
 3. Corrections that depend on measured detectors (Corollary 1 of the paper) are not treated. They need the operator model of 5.4.
-4. Gates that multiply to a Clifford (`T; T_INV`, three `T` at $d = 3$) are not merged before the commutation test (section 8).
+4. Gates that multiply to a Clifford (`T; T_INV`, three `T` at $d = 3$) are not merged before the commutation test (section 8). Section 15.3 gives the rule for faults between such gates in the law and shows that merging before the test would accept circuits whose laws are not uniform on a coset.
 
 ### 14. Exact correction after decoding
 
@@ -611,6 +611,136 @@ Reading: compiling builds the first-order model once and, per mechanism with a l
 1. The correction is a prediction of the observables, a Pauli frame. Corrections that apply Cliffords before the readout to undo the rotation of the hypothesis, xtim's `"optimal"` and `"r2b"`, can turn a lossy readout into a determined one. They are not treated.
 2. The hypothesis is the one that the decoder returns. No search over hypotheses near it is made, and the probabilities of the faults do not enter the prediction.
 3. Rows that fail (R1) or (R2) are read as 14.4 says, which can name the wrong rows.
+
+### 15. Linear cost in rounds of T gates
+
+The model of section 5.3 lists, for each fault, its shift $\tau_g$ of every later axis, and each axis has a gauge row $\kappa_g$ over the gauge events of its backward cone. Take a qudit that is checked $R$ times, with a `T_INV` before and a `T` after each check, as in `examples/magic_state_verification.ipynb`. An $X$ fault on it early in the circuit then shifts about $2R$ axes, the gauge row of the axis of check $r$ has about $r$ entries, and a shot with such a fault reads all of them. The table grows like $R^2$ and so does the cost of such a shot. Almost all of this work cancels: the `T` that ends check $r$ and the `T_INV` that starts check $r + 1$ have equal axes and opposite signs.
+
+This section gives a form of the same model whose rows do not grow with the number of rounds on that circuit, and computes the law of a fault set from it alone. We call it the chain form. It changes no law, no accepted circuit and no refusal. It answers open points 2 and 4 of section 13 as far as the cost goes.
+
+#### 15.1 Chains and chain rows
+
+A chain is the list of the `T` and `T_INV` gates of one qudit in circuit order, cut at every `RESET` of that qudit. The parent of gate $h$ is the gate before it on its chain, and the first gate of a chain has none. For a quantity $L_g$ that is linear in the label and the phase of axis $g$, we define its chain row
+
+$$\tilde L_h = L_h - L_{\mathrm{parent}(h)}, \qquad \tilde L_h = L_h \text{ for the first gate of a chain}.$$
+
+Then for every gate $g$
+
+$$L_g = \sum_{h \le g \text{ on the chain of } g} \tilde L_h . \tag{15.1}$$
+
+We apply this to the shift $\tau_g$ of a fault ($\rho_h = \tilde\tau_h$), to the gauge row $\kappa_g$ ($\tilde\kappa_h$) and to the phase $b_g$ ($\tilde b_h$). The rows $\mathrm{img}_g$ are not changed.
+
+The backward sweep of section 5.1 gives the chain rows directly, with one change at event 2: at gate $g$ on qudit $q$, the axis of $g$ starts as $(0, 1)$ on $q$ with $c = 0$, and the axis of the child of $g$ (the next gate of the chain, if there is one) gets $(0, -1)$ added on $q$. In the words of 5.1, the virtual record of gate $g$ is read by axis $g$ with coefficient 1 and by its child with coefficient $-1$.
+
+Proof. Write $c$ for the child of $g$. Between $g$ and $c$ the target of $c$ is the axis $v_c$ pulled back, as before. Right before $g$ it becomes $v_c - Z_q$, and $Z_q$ is the axis $v_g$ pulled back to that point. Every rule of the sweep before that point (towards the start) is linear in the components $(x, z)$ and the phase of a target, and so is every entry that a target writes: the response to a unit fault, a gauge entry, the phase at the end. So every entry of the target of $c$ written before $g$ is the entry of $v_c$ minus the entry of $v_g$. An entry written between $g$ and $c$ is the entry of $v_c$, and the target of $g$ writes nothing there, because it is not yet live. This is (15.1) for every place of a fault, every gauge event and the phase.
+
+The commutation test of event 2 reads, right after gate $g'$, the targets with a component on its qudit. In chain form these are chain targets, not axes. Each later axis $v_h$ is the sum of the chain targets of the gates of its chain from $h$ back to the first one after $g'$, a unitriangular relation, so some later axis fails to commute with the axis of $g'$ exactly when some chain target has a component there. The smallest such target is itself an axis that fails, since the chain targets before it on its chain read zero there, so the test refuses the same circuits and names the same pair of gates as section 5.1.
+
+Sizes. $\tilde L_h$ is non-zero only if $L_h$ or $L_{\mathrm{parent}(h)}$ is, so the chain rows never have more than twice the entries of the rows they replace, for every circuit. They have far fewer when the axes of two consecutive gates of a chain differ by a Pauli that lives only for a few gates. In the verification circuit the axis of the `T` that ends check $r$ and the axis of the `T_INV` that starts it differ by a $Z$ on the ancilla of check $r$, picked up at its `CNOT`, and the backward sweep drops it at the preparation of that ancilla. So every fault has at most one entry $\rho$, and every chain row $\tilde\kappa$ at most one entry, whatever $R$ is.
+
+#### 15.2 Runs
+
+A run is a maximal stretch of consecutive gates of a chain whose rows $\mathrm{img}_g$, $\kappa_g$ and phases $b_g$ are equal. Its net sign is $W = \sum_g \sigma_g$ over the run.
+
+The law reads axis $g$ only through $\sigma_g$, $T_g$, $\mathrm{img}_g$, $\kappa_g$ and $b_g$, in the terms $\sigma_gT_g(T_g/2 + b_g + \kappa_g\cdot u)\,\mathrm{img}_g$ of (6.4), whose offset and coefficients of $u$ are (6.1) and (6.2). If the gates of a run all have the same total $T$, their terms add up to
+
+$$W\,T\Big(\frac{T}{2} + b + \kappa\cdot u\Big)\,\mathrm{img}. \tag{15.2}$$
+
+When $W = 0 \pmod d$ this is zero for every total and every $u$. $\lambda$ is a unit, so the weight $\lambda W$ of the run vanishes only then. The term can still vanish for other reasons, for example when $\mathrm{img} = 0$, and the code leaves out such runs too.
+
+The gates of a run are found by comparing rows. One case gives long runs in practice. If every gate on qudit $q$ between a gate $g$ and its child maps $Z_q$ to itself with phase 0 (`P`, `P_INV`, `Z`, `Z_INV`, `CZ`, `CZ_INV`, `CNOT` and `CNOT_INV` with $q$ as control, `M` of $q$, and gates on other qudits), then the two axes are the same Pauli with the same phase, so their rows and phases are equal. The `T` that ends check $r$ and the `T_INV` that starts check $r + 1$ form such a run, with $W = 0$: they multiply to the identity.
+
+#### 15.3 Pieces and terms
+
+Let a set of faults fire with coefficients $c_i$, and let $\tilde R = \sum_i c_i\rho_i$ be the sum of their chain rows. Take one chain $h_1, h_2, \dots$ and let $p_1 < \dots < p_s$ be the positions where $\tilde R$ is not zero. By (15.1) the totals of the gates of the chain are
+
+$$T_{h_k} = A_t = \sum_{t' \le t}\tilde R_{h_{p_{t'}}} \quad\text{for } p_t \le k < p_{t+1},$$
+
+and $T_{h_k} = 0$ for $k < p_1$. We call the stretch from $p_t$ to $p_{t+1} - 1$ (to the end of the chain for $t = s$) a piece. A piece with $A_t \ne 0$ adds $\lambda A_t\sum_g\sigma_g(A_t/2 + b_g + \kappa_g\cdot u)\,\mathrm{img}_g$ over its gates. We split it into runs as follows:
+
+1. The run that holds the first gate of the piece adds (15.2) with $W$ the sum of the signs of its gates inside the piece.
+2. The run that holds the last gate of the piece does the same, if it is another run.
+3. Every run that lies wholly inside the piece adds (15.2) with its net sign. Only the runs whose net sign is not 0 mod $d$ and whose row $\mathrm{img}$ is not empty need a term.
+
+A term is a triple (representative gate of the run, weight $W$, total $A$). The law of the fault set is (6.1), (6.2) and (6.4) with the sum over the rotated axes replaced by the sum over the terms:
+
+$$x = F + \lambda\sum_{\text{terms}} W A\Big(\frac{A}{2} + b + \kappa\cdot u\Big)\,\mathrm{img}, \tag{15.3}$$
+
+with $b$, $\kappa$ and $\mathrm{img}$ read at the representative gate. Proof: (15.3) is the sum (6.4) over the gates of every piece, grouped by run, by (15.1) and (15.2). Its offset and its coefficients of $u$ are (6.1) and (6.2), so the offset and the coin space are those of section 6.
+
+A piece has at most two terms plus one per run inside it with a net sign. A sign sum over part of a run is a difference of the prefix sums of $\sigma$ along the chain, and the runs with a net sign inside a piece are found by two binary searches in the sorted list of such runs of the chain.
+
+Faults between the gates of a run (open point 4 of section 13). A fault between two gates of a run has its chain entry at the second gate. A piece then starts in the middle of the run, and items 1 and 2 cut the run there: its gates before the fault and its gates after the fault get different totals. This is the rule for faults between merged gates. Nothing is merged in the model. A run is a statement about a sum, and the pieces cut it wherever the summed chain row of the shot is not zero. So the `T` and the `T_INV` of a run cancel in a shot when the summed chain row has no non-zero entry at the second gate, in particular when no fault falls between them. A $Z$ fault on the qudit between them has a zero entry there, and so do an $X$ fault and an $X^{-1}$ fault together.
+
+The commutation test stays pairwise on the gates as written. Merging the gates of a run before the test would accept `T; H; T; T_INV` on one qudit. A fault $X^aZ^b$ with $a \ne 0$ between the last two gates rotates their axis, which does not commute with the axis of the first gate, and its law is not uniform on a coset. On the circuit `H; T; H; T; T_INV; H_INV; T_INV; H_INV; M` with the fault between the last two gates, exactly the Paulis with $a \ne 0$ give a law that is not uniform on a coset: 6 of the 8 non-identity Paulis at $d = 3$, 20 of 24 at $d = 5$ and 42 of 48 at $d = 7$ (`test_merging_gates_does_not_relax_the_commutation_test`). So the circuits that section 8 refuses stay refused.
+
+#### 15.4 Gauge coordinates
+
+By (15.1) the gauge row $\kappa_g$ is a prefix sum of chain rows, and it is long when the chain is long: in the verification circuit it has one entry per earlier check. The law depends on $\kappa$ only through the law of the values $\kappa_g\cdot u$ with $u$ uniform, so any invertible change of the coordinates $u$ may be used (section 5.5). We choose one that makes the rows short, as follows.
+
+A gauge column $k$ is private to gate $h$ when $\tilde\kappa_h$ is the only chain row $\tilde\kappa$ with an entry in column $k$. For every gate $h$ with a private column we pick one of them, $k(h)$, and set
+
+$$u'_{k(h)} = \kappa_h\cdot u, \qquad u'_k = u_k \text{ for every other column}.$$
+
+Then $u'$ is uniform, and in the coordinates $u'$
+
+$$\kappa'_g = e_{k(h^*)} + \sum_{h^* < h \le g}\tilde\kappa_h, \tag{15.4}$$
+
+where $h^*$ is the last gate at or before $g$ on its chain that has a private column. If there is none, $\kappa'_g = \kappa_g$.
+
+Proof. Take the gates with a private column in chain order. $u'_{k(h)}$ has the coefficient $\tilde\kappa_{h,k(h)} \ne 0$ on $u_{k(h)}$, and its other coefficients lie on columns of the chain rows of $h$ and of earlier gates of its chain. The only private columns among them are those of earlier gates. So the map $u \mapsto u'$ is triangular with a non-zero diagonal, it is invertible, and $u'$ is uniform. For (15.4), $\kappa_g\cdot u = \kappa_{h^*}\cdot u + \sum_{h^* < h \le g}\tilde\kappa_h\cdot u$ by (15.1). The first term is $u'_{k(h^*)}$. A chain row in the sum has no private column of any gate: no gate in the range has one, and a private column of another gate appears in no other row. So on the columns of the sum $u' = u$.
+
+The proof works for any subset of the gates with a private column: a restart is made at the chosen ones only, $h^*$ in (15.4) is the last chosen gate, and the map stays triangular with a non-zero diagonal. A row (15.4) can be much longer than $\kappa_g$: when the chain row of $h^*$ is long and the later chain rows cancel most of it, $\kappa'_g$ holds $\kappa_g - \kappa_{h^*}$ (`test_gauge_rows_of_the_runs_are_never_longer_than_per_axis`). So `sdim.magic` chooses the restarts along each chain as follows:
+
+1. The gates with a private column cut the chain into segments. Before the first one, the rows are $\kappa_g$.
+2. At the start of a segment it either keeps the current restart (or none) or makes a new one. Each choice is allowed when it gives every live run of the segment a row with at most one entry more than its $\kappa_g$. A run is live when its row $\mathrm{img}$ is not empty. Of the allowed choices it takes the one with fewer entries over the live runs of the segment, the new restart on a tie.
+3. When neither choice is allowed, it undoes every restart made so far on the chain. The runs up to there then have the rows $\kappa_g$, which are always allowed.
+
+Every live run then has a row $\kappa'$ with at most one entry more than its $\kappa_g$. A run that is not live is never a term of (15.3), so it gets an empty row and does not take part in the choice. Otherwise such a run could force step 3 and undo restarts that the live runs need (`test_runs_with_an_empty_img_do_not_force_an_undo`). The rule reads three rows kept up to date along the chain (the rows $\kappa_g$, the row since the current restart, and the row since a new one) and only their sizes, so it costs the entries of the chain rows. On the verification circuit it restarts at every check, and every $\kappa'_g$ has one entry. When a run near the start of a chain would get a long row from a restart, the chain keeps $\kappa_g$ there and restarts at the checks after it (`test_restarts_are_chosen_per_segment`).
+
+The gauge rows $\zeta_j$ of the detectors do not enter the law, so the test of privacy reads the rows $\tilde\kappa$ only. In the verification circuit the chain row of the `T` that ends check $r$ is the column of the preparation of the ancilla of check $r$, which no other row has, so every $\kappa'_g$ has one entry. This is the triangular change of columns of section 5.5 (open point 2 of section 13), found per chain. The determinism test of section 7 keeps the coordinates of section 5.5. (D1) and (D2) are sums over the axes of $\sigma_g$ times a function of $\mathrm{img}_g$, $\kappa_g$ and $b_g$, so the argument of (15.2) groups them by runs with the net signs mod $d$, and only runs with a net sign enter. Their $\kappa_g$ are read as prefix sums. The noiseless value $r_j$ is summed over every gate: at $d = 3$ it holds a sum mod 9, and a run of three `T` has $W = 3$, which is 0 mod 3 and not mod 9.
+
+#### 15.5 What is stored, and the cost
+
+`sdim.magic` stores the chain form: per axis $\sigma_g$, $b_g$, $\mathrm{img}_g$, its parent and its chain row $\tilde\kappa_g$, and per row of the fault table its rows $f$ and $\rho$. The exported model and its text form store the same, with the parent of each axis. A sampler, a decoder model or a corrector derives once the runs, the prefix sums of the signs, the runs with a net sign, the private columns and $\kappa'$ of each run. $\tau_g$ and $\kappa_g$ are prefix sums, computed when asked for.
+
+Per shot the cost is as follows:
+
+1. The totals $F$ and $\tilde R$: the entries of the fired rows.
+2. The positions of $\tilde R$ sorted per chain: $O(s\log s)$ for $s$ entries.
+3. The terms: two per piece, plus one per run with a net sign inside a piece.
+4. Per term $\lvert\mathrm{img}\rvert + \lvert\kappa'\rvert$, and one coin per column of $\kappa'$ that the shot has not drawn. By the choice of 15.4, $\lvert\kappa'\rvert$ is at most one more than $\lvert\kappa_g\rvert$ of the run, so a term costs at most what one rotated axis of the run costs in the per-axis form, plus one.
+
+Nothing reads a gate of a chain that no fault reaches, apart from the runs with a net sign inside a piece, and each of those is a term of the law: it rotates its own row $\mathrm{img}$. So the cost per shot follows the fired faults and the terms of their law. It is linear in the rounds when three things hold:
+
+1. The axes of consecutive gates of a chain differ by a Pauli that lives for a bounded number of gates, so the chain rows are short.
+2. The runs inside a piece have net sign 0, as for checks that undo their `T` gates.
+3. The chain rows $\tilde\kappa$ have private columns often enough that (15.4) is short.
+
+All three hold on the verification circuit, at every $d$, and the cost measured there is linear in the rounds (`benchmarks/bench_magic_rounds.py`). Where item 1 fails, the chain rows stay long. The smallest circuit we know has two qudits $A$ and $B$, with $B$ in $\lvert+\rangle$ and $A$ in $T\lvert+\rangle$, and $R$ rounds of `T_INV A; CNOT B A; T A` (a controlled $TXT^{\dagger}$ that $T\lvert+\rangle$ does not see), then `T_INV A; M_X A; M_X B`. Consecutive axes of $A$ differ by a $Z$ on $B$, which lives back to the start of $B$, and an $X$ fault on $B$ in round $t$ shifts the axes of all later rounds by different amounts. Its chain row has about $R - t$ entries, so the chain rows have about $R^2/2$ entries in all: 2209 at $R = 64$ and $d = 3$, against 15275 entries $\tau$ in the per-axis form (`test_chain_rows_stay_quadratic_for_a_long_lived_control`). The terms of such a fault cancel by item 2, so the cost of its law is small, but the fault table is not. A form that keeps this table linear would need differences of a higher order along the chain, which this note does not treat. The chain form is exact on it, as on every accepted circuit, and nothing is refused.
+
+#### 15.6 Tests
+
+| Formula | Test | Dimensions |
+|---|---|---|
+| (15.1) to (15.4), the law of the chain form against the statevector on circuits with rounds of `T` and `T_INV` on one qudit, runs of 2 and 4 gates, Z-preserving gates inside runs, every Pauli at every noise place and random sets of 2 and 3 | `test_chain_form_law_matches_the_statevector` | 3, 5, 7 |
+| (15.3) with the coins in the coordinates of (15.4), over every coin value | `test_sampling_formula_in_the_new_coordinates` | 3, 5, 7 |
+| The law of the chain form against the per-axis law, on every circuit of `fixed_circuits` with noise at every place | `test_chain_form_law_matches_the_per_axis_law` | 3, 5, 7 and the three large primes |
+| Rows, $\kappa'$ and terms of one fault do not grow with the rounds | `test_chain_form_is_linear_in_rounds` | 3, 2147483629 |
+| The choice of restarts of 15.4: no row $\kappa'$ has more than one entry beyond the $\kappa_g$ of its run, the rows stay linear in the rounds after a long chain row, and a run that is not live forces no undo | `test_gauge_rows_of_the_runs_are_never_longer_than_per_axis`, `test_each_gauge_row_is_at_most_one_entry_longer_than_per_axis`, `test_restarts_are_chosen_per_segment`, `test_runs_with_an_empty_img_do_not_force_an_undo` | 3, 5, 2147483629 |
+| Merging does not relax the commutation test | `test_merging_gates_does_not_relax_the_commutation_test` | 3, 5, 7 |
+| The chain rows stay quadratic, and exact, when consecutive axes differ by a long-lived Pauli (15.5) | `test_chain_rows_stay_quadratic_for_a_long_lived_control` | 3, 2147483629 |
+
+These tests use the reference code `tests/_magic_chains.py`, which builds the chain form from the per-axis rows. The tests of `sdim.magic` itself, in the same file, compare it with a sweep without chains, where every axis has no parent and the chain rows are the per-axis rows of section 5:
+
+| What | Test | Dimensions |
+|---|---|---|
+| The stored chain rows add up to the per-axis rows, the phases, noiseless values and gauge columns are equal, and so are the laws and totals of random fault sets | `test_stored_chain_rows_add_up_to_the_per_axis_rows` | 3, 5, 7 and the three large primes |
+| The first-order lines, their reading and the exact corrections are those of the per-axis form | `test_lines_and_corrections_do_not_depend_on_the_form` | 3, 5, 7 and the three large primes |
+| The per-shot code of the sampler is uniform on the law, over every coin value | `test_shot_law_of_the_sampler_is_the_law` | 3, 5, 7 |
+| The text form with `parent=A<h>` (qxdem v2), and v1 for a model without parents | `test_text_form_with_chain_parents`, `test_text_file_header_names_the_version` | 3, 5, 2147483629 |
+| The stored rows of the verification circuit grow linearly in the rounds | `test_model_and_sampler_are_linear_in_rounds` | 3, 2147483629 |
+| Seeded samples of the chain form | `test_seeded_samples_of_the_chain_form_are_frozen` | 3, 5, 7 and the three large primes |
 
 ### References
 
