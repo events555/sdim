@@ -71,9 +71,11 @@ if.state = "wheel"
 if.env.SDIM_NO_NATIVE = true
 wheel.cmake = false
 
-# CMakeLists.txt skips the extension when it finds no C++20 compiler. A build of the extension
-# that fails anyway (a compiler error, say) is retried once without CMake, which gives sdim
-# without the extension, unless SDIM_REQUIRE_NATIVE is set.
+# CMakeLists.txt skips the extension when it finds no C++20 compiler, and for an editable install
+# also when the sources do not compile. A build of the extension that fails anyway (a compiler
+# error in a regular install, a link error) is retried once without CMake, which gives sdim
+# without the extension, unless SDIM_REQUIRE_NATIVE is set. For an editable install that retry
+# has no .pth file and uses scikit-build-core's own import hook instead.
 [[tool.scikit-build.overrides]]
 if.failed = true
 if.env.SDIM_REQUIRE_NATIVE = false
