@@ -112,6 +112,25 @@ def _compile_in_subprocess(dimensions: list) -> None:
         raise RuntimeError(f"compiling the kernels at d = {dimensions} failed:\n{result.stderr}")
 
 
+def _check_cache() -> None:
+    """
+    Raises if numba would not store the compiled kernels: its JIT is switched off, or no cache
+    directory is writable (sdim's kernels then compile in every process).
+
+    Raises:
+        RuntimeError: If the kernels would not be stored.
+    """
+    from numba.core.dispatcher import Dispatcher
+
+    from sdim.program import _rng_seed
+
+    if not isinstance(_rng_seed, Dispatcher):
+        raise RuntimeError("numba's JIT is switched off (NUMBA_DISABLE_JIT), so there are no kernels to compile")
+    if _rng_seed.stats.cache_path is None:
+        raise RuntimeError("numba has no writable cache directory, so the compiled kernels would not be kept: "
+                           "set NUMBA_CACHE_DIR to a writable directory, here and in the processes that use sdim")
+
+
 def precompile(dimensions=DIMENSIONS, processes: int | None = None) -> None:
     """
     Compiles the kernels that circuits of the given dimensions use, into numba's on-disk cache.
@@ -121,7 +140,11 @@ def precompile(dimensions=DIMENSIONS, processes: int | None = None) -> None:
     (default: the number of CPUs) at a time.
     The cache index of a kernel is rewritten by every process that adds to it, so a last pass in this
     process loads every kernel and compiles again any whose entry another process overwrote.
+
+    Raises:
+        RuntimeError: If numba's JIT is switched off or numba has no writable cache directory.
     """
+    _check_cache()
     dimensions = list(dict.fromkeys(int(d) for d in dimensions))
     processes = processes or os.cpu_count() or 1
     groups = {}
@@ -142,7 +165,10 @@ def main(argv=None) -> None:
                         help="processes compiling at the same time (default: the number of CPUs)")
     args = parser.parse_args(argv)
     start = time.perf_counter()
-    precompile(args.dimensions, args.processes)
+    try:
+        precompile(args.dimensions, args.processes)
+    except RuntimeError as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")
     print(f"sdim kernels compiled in {time.perf_counter() - start:.1f} s")
 
 

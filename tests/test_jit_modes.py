@@ -131,15 +131,12 @@ def _check_kernels_without_cache(root):
     assert out.tolist() == [3, 0, 2]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="numba's user-wide cache directory on Windows does not follow HOME")
-def test_package_imports_and_runs_without_a_writable_cache_directory(tmp_path):
+def _install_without_a_writable_cache_directory(tmp_path):
     """
-    A read-only install with a read-only home directory and NUMBA_CACHE_DIR unset: `import sdim`
-    used to raise "RuntimeError: cannot cache function '_rng_seed': no locator available".
-
-    The package is copied with a regular file in place of each __pycache__ directory, and HOME
-    and XDG_CACHE_HOME point below a regular file, so numba finds no cache directory even when
-    the tests run as root.
+    (root, env): a copy of sdim under root, with a regular file in place of each __pycache__
+    directory, and an environment whose HOME and XDG_CACHE_HOME point below a regular file and
+    which leaves NUMBA_CACHE_DIR unset, so numba finds no cache directory even when the tests
+    run as root.
     """
     root = tmp_path / "site"
     shutil.copytree(_SDIM_DIR, root / "sdim", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -158,10 +155,35 @@ def test_package_imports_and_runs_without_a_writable_cache_directory(tmp_path):
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": os.pathsep.join([str(root), _TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p]),
     })
+    return root, env
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="numba's user-wide cache directory on Windows does not follow HOME")
+def test_package_imports_and_runs_without_a_writable_cache_directory(tmp_path):
+    """
+    A read-only install with a read-only home directory and NUMBA_CACHE_DIR unset: `import sdim`
+    used to raise "RuntimeError: cannot cache function '_rng_seed': no locator available".
+    """
+    root, env = _install_without_a_writable_cache_directory(tmp_path)
     script = f"import test_jit_modes as t\nt._check_kernels_without_cache({str(root)!r})\n"
     result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
                             capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
+@pytest.mark.skipif(sys.platform == "win32", reason="numba's user-wide cache directory on Windows does not follow HOME")
+def test_precompile_refuses_when_numba_has_no_writable_cache_directory(tmp_path):
+    """
+    With no cache directory the compiled kernels would be lost when the process ends, so
+    `python -m sdim.precompile` says so and fails at once instead of compiling and reporting success.
+    """
+    root, env = _install_without_a_writable_cache_directory(tmp_path)
+    command = [sys.executable, "-m", "sdim.precompile", "--dimensions", "3", "--processes", "1"]
+    result = subprocess.run(command, env=env, cwd=str(root), capture_output=True, text=True, timeout=600)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "numba has no writable cache directory" in result.stderr and "NUMBA_CACHE_DIR" in result.stderr
+    assert "sdim kernels compiled" not in result.stdout
 
 
 def _check_kernels_load_from_the_user_cache(root, cache):
