@@ -1,7 +1,7 @@
 """
 NumPy's legacy np.random.randint draws a C long without a dtype: 32 bits on Windows. sdim's draws
-of random Pauli exponents must not raise there at large dimension (d**2 passes 2**31 from
-d = 46341 on), and must keep the default dtype, and so their stream, wherever the bound fits in
+of random Pauli exponents must not raise there at a large qudit dimension q (q**2 passes 2**31
+from q = 46341 on), and must keep the default dtype, and so their stream, wherever the bound fits in
 32 bits. The fixture gives np.random.randint Windows' default on any platform.
 """
 
@@ -26,9 +26,9 @@ def windows_default(monkeypatch):
     return calls
 
 
-def _noisy_circuit(d):
+def _noisy_circuit(q):
     """Every N1 channel and N2 at probability 1/2, so that every kind of draw happens."""
-    c = Circuit(2, d)
+    c = Circuit(2, q)
     c.add_gate("H", 0)
     c.add_gate("N1", [0, 1], prob=0.5, noise_channel="d")
     c.add_gate("N1", 0, prob=0.5, noise_channel="f")
@@ -39,18 +39,18 @@ def _noisy_circuit(d):
     return c
 
 
-@pytest.mark.parametrize("d", [46341, 1000003, 2147483647])
-def test_noise_draws_at_large_dimension_with_a_32_bit_default(windows_default, d):
+@pytest.mark.parametrize("q", [46341, 1000003, 2147483647])
+def test_noise_draws_at_large_dimension_with_a_32_bit_default(windows_default, q):
     np.random.seed(1)
-    Program._build_ir([_noisy_circuit(d)], 50)  # raised "high is out of bounds for int32" before
-    assert (d ** 2, np.int64) in windows_default
+    Program._build_ir([_noisy_circuit(q)], 50)  # raised "high is out of bounds for int32" before
+    assert (q ** 2, np.int64) in windows_default
     assert all(dtype is None for high, dtype in windows_default if high <= 2 ** 31)
 
 
-@pytest.mark.parametrize("d", [2, 3, 7, 46340])
-def test_noise_draws_keep_the_default_dtype_below_2_31(windows_default, d):
+@pytest.mark.parametrize("q", [2, 3, 7, 46340])
+def test_noise_draws_keep_the_default_dtype_below_2_31(windows_default, q):
     np.random.seed(1)
-    Program._build_ir([_noisy_circuit(d)], 50)
+    Program._build_ir([_noisy_circuit(q)], 50)
     assert windows_default and all(dtype is None for _, dtype in windows_default)
 
 

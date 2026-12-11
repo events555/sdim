@@ -3,8 +3,8 @@ NumPy's legacy integer draws, at every dimension sdim supports.
 
 `np.random.randint` without a dtype draws NumPy's default integer type, a C long: 64 bits on
 Linux and macOS, 32 bits on Windows, where an upper bound above 2**31 raises "high is out of
-bounds for int32". sdim draws its random Pauli exponents with it, and d**2 passes 2**31 from
-d = 46341 on.
+bounds for int32". sdim draws its random Pauli exponents with it, and q**2 for the qudit dimension q passes 2**31
+from q = 46341 on.
 """
 
 import numpy as np
