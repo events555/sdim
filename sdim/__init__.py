@@ -77,3 +77,27 @@ from .tableau.tableau_composite import WeylTableau
 from .tableau.dataclasses import MeasurementResult, Tableau
 from .tableau.tableau_prime import ExtendedTableau
 
+
+def _lazy_submodule(name):
+    """
+    The submodule `name`, loaded on the first access to one of its attributes.
+
+    `sdim.unitary` defines Cirq gates, and Cirq takes about a second to import, which most uses of
+    sdim never need.  The submodule is still bound here, so `sdim.unitary`, `import sdim.unitary`
+    and `from sdim import *` work as before.
+    """
+    import importlib.util
+    import sys
+    fullname = f"{__name__}.{name}"
+    if fullname in sys.modules:
+        return sys.modules[fullname]
+    spec = importlib.util.find_spec(fullname)
+    spec.loader = importlib.util.LazyLoader(spec.loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[fullname] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+unitary = _lazy_submodule("unitary")
+
