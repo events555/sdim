@@ -15,13 +15,14 @@ push, never force push.
 | 7.4 batch decoding | test-wp7-4-batch-decode | done | merged into test (402529d); decode 1.26x to 1.57x behind stim, reason measured (65 fault ids) | small docstring polish left for the notation rename |
 | 7.5 packed sampling | test-wp7-5-packed-sampling (57f91d3) | Copilot | local check passed (4491, 991+2); recheck against the 1452-key fingerprints after merging test | merges after 7.3 and 7.0; our session joins when a slot frees |
 | 7.7 first call | test-wp7-7-first-call (in test up to 8fdfca7 via Copilot merge 93cde3a) | hard review running (test-wp7-review-first-call) | b782805, 85dabad, 62da489 (numba internals) not in test yet | review fixes, then merge the review branch |
+| 7.10 opt-in fast decode (1 fault id) | test-wp7-10-fast-decode | our session (started 22:25) | user approved; off by default, own fingerprint keys, tie-only differences proven, LER within statistical error | build, review, merge |
 | 7.8, 7.6, 7.9 | not started | | | after the above |
 
 ## Cross-platform identity (user, 2026-12-11: "everything should match")
 
 | Item | Branch | State | Next step |
 |---|---|---|---|
-| rank-1 line probability returns p exactly | test-wp7-0-rank1-lines (48d98e9) | review running; the to_lines test is exact again | merge before 7.0 |
+| rank-1 line probability returns p exactly | test-wp7-0-rank1-lines | merged into test (df75f2d); no decoder prediction moved | none |
 | seeded draws int64 at every q | in 7.0 | in progress | Linux bytes identical; Windows small-q changes once |
-| fingerprint check in CI on every platform, native and numba, every SIMD level | in 7.0 | in progress | part of 7.0's green gate |
+| fingerprint check in CI on every platform, native and numba, every SIMD level | in 7.0 | Linux x86_64 and aarch64 all modes equal; Windows and macOS not reached yet (test-only failures, fixed) | add to_lines and to_generator_lines keys, drop interim deselects, green CI |
 | reading audit: libm calls reaching outputs, C long and default int dtypes, float sum order SIMD vs scalar, hash and set order, long double | not started | open | one session when a slot frees; Linux-changing fixes on their own small branches |
