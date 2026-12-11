@@ -7,6 +7,7 @@ compiled kernels sample.
 
 import importlib
 import importlib.util
+import json
 import os
 import pkgutil
 import random
@@ -31,6 +32,19 @@ from sdim.tableau.tableau_optimized import JIT_ENABLED
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _SDIM_DIR = os.path.dirname(os.path.abspath(sdim.__file__))
+
+
+def _installed_shepherd_dir():
+    """
+    The directory of the shepherd package if it is installed, else None. The shepherd/ directory of
+    a checkout has no __init__.py, so it is importable as a namespace package, which has no origin
+    and is not the package.
+    """
+    spec = importlib.util.find_spec("shepherd")
+    return None if spec is None or spec.origin is None else os.path.dirname(spec.origin)
+
+
+_SHEPHERD_DIR = _installed_shepherd_dir()
 
 
 def _package_kernels():
@@ -161,6 +175,165 @@ def test_package_imports_and_runs_without_a_writable_cache_directory(tmp_path):
     result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
                             capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _check_kernels_load_from_the_user_cache(root, cache):
+    """Runs in the second child process of the next test."""
+    assert os.path.abspath(sdim.__file__).startswith(root), sdim.__file__
+    c = _dem_circuit(7)
+    Program(c).sample_detectors(5, dtype="auto")
+    Program(c).sample_measurements(5, dtype="auto")
+    dem = DetectorErrorModel.from_circuit(c)
+    dem.compile_sampler(0, dtype="auto").sample(5)
+    used = [(name, kernel) for name, kernel in _package_kernels() if kernel.signatures]
+    assert used
+    for name, kernel in used:
+        assert kernel.stats.cache_path.startswith(cache), (name, kernel.stats.cache_path)
+    compiled = [name for name, kernel in used if kernel.stats.cache_misses]
+    assert not compiled, f"kernels compiled again after sdim.precompile: {compiled}"
+    try:
+        from shepherd.decoder import Decoder
+    except ImportError:
+        return
+    assert os.path.abspath(sys.modules["shepherd"].__file__).startswith(root), sys.modules["shepherd"].__file__
+    from sdim.precompile import _DECODERS
+    detectors, _ = dem.compile_sampler(0, dtype="auto").sample(5)
+    for name in _DECODERS:
+        try:
+            decoder = Decoder.create(name)
+        except ImportError:
+            continue
+        decoder.compile_decoder_for_dem(dem).decode_shots(detectors)
+    used = [(f"{module_name}.{name}", kernel) for module_name, module in list(sys.modules.items())
+            if module_name.startswith("shepherd.") and module is not None
+            for name, kernel in vars(module).items()
+            if isinstance(kernel, CPUDispatcher) and kernel.signatures]
+    assert used
+    for name, kernel in used:
+        assert kernel.stats.cache_path.startswith(cache), (name, kernel.stats.cache_path)
+    compiled = [name for name, kernel in used if kernel.stats.cache_misses]
+    assert not compiled, f"decoder kernels compiled again after sdim.precompile: {compiled}"
+
+
+@pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
+@pytest.mark.skipif(sys.platform == "win32", reason="numba's user-wide cache directory on Windows does not follow HOME")
+def test_read_only_install_caches_precompiled_kernels_in_the_user_cache_directory(tmp_path):
+    """
+    A read-only install with a writable home directory: numba keeps the cache in the user-wide cache
+    directory, `python -m sdim.precompile` fills it, and a later process loads every kernel it
+    uses from it, at another dimension of the same tableau width, without compiling any.
+    """
+    root = tmp_path / "site"
+    # shepherd too, if it is installed: sdim.precompile compiles its decoders, whose cache must not
+    # land in a writable checkout.
+    packages = {"sdim": _SDIM_DIR}
+    if _SHEPHERD_DIR is not None:
+        packages["shepherd"] = _SHEPHERD_DIR
+    for name, source in packages.items():
+        shutil.copytree(source, root / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        for directory, _, _ in os.walk(root / name):
+            open(os.path.join(directory, "__pycache__"), "w").close()
+    cache = tmp_path / "cache"
+    env = dict(os.environ)
+    for name in ("NUMBA_CACHE_DIR", "NUMBA_DISABLE_JIT"):
+        env.pop(name, None)
+    env.update({
+        "HOME": str(tmp_path / "home"),
+        "XDG_CACHE_HOME": str(cache),
+        "PYTHONUSERBASE": site.getuserbase(),
+        "MPLCONFIGDIR": str(tmp_path / "matplotlib"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": os.pathsep.join([str(root), _TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p]),
+    })
+    steps = [[sys.executable, "-m", "sdim.precompile", "--dimensions", "5", "--processes", "1"],
+             [sys.executable, "-c", "import test_jit_modes as t\n"
+                                    f"t._check_kernels_load_from_the_user_cache({str(root)!r}, {str(cache)!r})\n"]]
+    for command in steps:
+        result = subprocess.run(command, env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=600)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert any(cache.rglob("*.nbi"))
+
+
+@pytest.mark.skipif(_SHEPHERD_DIR is None, reason="shepherd is not installed")
+def test_precompile_skips_a_decoder_whose_optional_dependency_is_missing(tmp_path):
+    """shepherd without pymatching (an optional extra): sdim.precompile compiles the other decoders and succeeds."""
+    blocker = tmp_path / "blocker"
+    blocker.mkdir()
+    (blocker / "pymatching.py").write_text("raise ImportError('pymatching is not installed')\n")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(blocker), os.path.dirname(_SDIM_DIR)]
+                                        + [p for p in [env.get("PYTHONPATH")] if p])
+    code = ("import sys\n"
+            "from sdim.precompile import main\n"
+            "main(['--dimensions', '2', '3', '--processes', '1'])\n"
+            "import shepherd.decoders.union_find\n"
+            "assert sys.modules.get('pymatching') is None\n")
+    result = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path),
+                            capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "sdim kernels compiled" in result.stdout
+
+
+def _sample_dem_and_report(path):
+    """Runs in each child process of the next test: samples DEMs and writes what it saw to `path`."""
+    from sdim._jit import _QuickLoadCache
+    samples = {}
+    for d in (5, 65537, 1000003, 2147483629):
+        dem = DetectorErrorModel.from_circuit(_dem_circuit(d))
+        detectors, observables = dem.compile_sampler(11, dtype="auto").sample(50)
+        samples[d] = [str(dem), detectors.tolist(), observables.tolist(), str(detectors.dtype),
+                      str(observables.dtype)]
+    used = [(name, kernel) for name, kernel in _package_kernels() if kernel.signatures]
+    report = {
+        "samples": samples,
+        "quick": all(isinstance(kernel._cache, _QuickLoadCache) for _, kernel in used),
+        "compiled": sorted(name for name, kernel in used if kernel.stats.cache_misses),
+        "loaded": sorted(name for name, kernel in used if kernel.stats.cache_hits),
+        # numba imports numba.np.linalg when it loads its registries (BaseContext.refresh).
+        "registries_loaded": "numba.np.linalg" in sys.modules,
+    }
+    # A kernel compiled now, after the quick loads, calls one of the loaded kernels.
+    out = np.empty(3, dtype=np.int64)
+
+    @numba.njit
+    def call_loaded(values, d, out):
+        sdim.program._floor_mod_int64(values, d, out)
+        return out.sum()
+
+    report["new_kernel"] = int(call_loaded(np.array([-7, 0, 12], dtype=np.int64), 5, out))
+    report["registries_loaded_after_compile"] = "numba.np.linalg" in sys.modules
+    with open(path, "w") as f:
+        json.dump(report, f)
+
+
+@pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
+def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_path):
+    """
+    A process whose kernels are all in numba's cache loads them without numba's typing and lowering
+    registries (no numba.np.linalg, hence no scipy.linalg) and samples exactly what the process that
+    compiled them sampled, at q = 5, 65537, 1000003 and 2147483629. A kernel compiled after the
+    loads still works and calls a loaded one.
+    """
+    env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"))
+    env.pop("NUMBA_DISABLE_JIT", None)
+    env["PYTHONPATH"] = os.pathsep.join([_TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p])
+    reports = []
+    for run in ("compile", "load"):
+        path = tmp_path / f"{run}.json"
+        script = f"import test_jit_modes as t\nt._sample_dem_and_report({str(path)!r})\n"
+        result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
+                                capture_output=True, text=True, timeout=600)
+        assert result.returncode == 0, result.stdout + result.stderr
+        with open(path) as f:
+            reports.append(json.load(f))
+    compiled, loaded = reports
+    assert compiled["compiled"] and compiled["quick"]
+    assert loaded["quick"] and loaded["compiled"] == [] and loaded["loaded"] == compiled["compiled"]
+    assert not loaded["registries_loaded"]
+    assert loaded["registries_loaded_after_compile"]
+    assert loaded["new_kernel"] == compiled["new_kernel"] == 5
+    assert list(loaded["samples"]) == ["5", "65537", "1000003", "2147483629"]
+    assert loaded["samples"] == compiled["samples"]
 
 
 # --------------------------------------------------------------------------

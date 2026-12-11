@@ -383,3 +383,62 @@ def test_detections_of_the_wrong_shape_are_refused(shape):
     with pytest.raises(ValueError, match=r"shape \(shots, 4\)"):
         compiled.decode_shots(np.ones(shape, dtype=np.int64))
     assert compiled.decode_shots(np.ones((5, 4), dtype=np.int64)).shape == (5, 1)
+
+
+# -- decode_batch at d = 2 -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("code", ["repetition", "surface"])
+def test_decode_batch_at_d2_matches_the_per_shot_path(code, monkeypatch):
+    """
+    At d = 2, decode_shots decodes a block with one decode_batch call. The hand-built graphs have
+    small integer weights, so equal-weight paths are common: PyMatching's 64-bit observable masks
+    disagree with decode_to_edges_array on some of these shots, and the batch path must not.
+    """
+    compiled = hand_built(code, 2, seed=7 + (code == "surface"))
+    assert compiled._batch
+    detections = hand_built_faults(compiled, 20_000, seed=11)
+    predictions, _, counts = reference_decode(compiled, detections, PASSES)
+    assert counts["ValueError", 0] > 500
+    assert np.count_nonzero(predictions[PASSES - 1]) > 2000
+
+    per_shot = []
+    match_and_lift = CompiledMatchingDecoder._match_and_lift
+    monkeypatch.setattr(CompiledMatchingDecoder, "_match_and_lift",
+                        lambda self, *a: per_shot.append(1) or match_and_lift(self, *a))
+
+    # Shots PyMatching can match: one decode_batch call, no per-shot matching.
+    chain = detections[:, -3:].sum(axis=1) % 2 == 1
+    clean = detections[~chain]
+    np.testing.assert_array_equal(compiled.decode_shots(clean), predictions[PASSES - 1][~chain])
+    assert not per_shot
+
+    # A block with a shot PyMatching refuses goes shot by shot, with the same predictions.
+    np.testing.assert_array_equal(compiled.decode_shots(detections), predictions[PASSES - 1])
+    assert per_shot
+    again = pickle.loads(pickle.dumps(compiled))
+    assert again._batch
+    np.testing.assert_array_equal(again.decode_shots(clean.astype(np.uint8)),
+                                  predictions[PASSES - 1][~chain])
+
+
+def test_decode_batch_needs_d2_and_positive_weights():
+    """
+    The batch path is taken only at d = 2 and only when no edge weight rounds to zero in
+    PyMatching. Elsewhere decode_shots matches shot by shot as before.
+    """
+    for d in (3, 65537, 2147483629):
+        assert not hand_built("repetition", d, seed=3)._batch
+    compiled = hand_built("repetition", 2, seed=3)
+    weights = compiled.edge_weight.copy()
+    weights[0] = 0.0
+    tiny = weights.copy()
+    tiny[0] = weights.max() * 1e-8
+    for w in (weights, tiny):
+        zero = CompiledMatchingDecoder(
+            dimension=2, num_detectors=compiled.num_detectors, num_observables=2,
+            edge_u=compiled.edge_u, edge_cu=compiled.edge_cu, edge_v=compiled.edge_v,
+            edge_cv=compiled.edge_cv, edge_obs=compiled.edge_obs, edge_weight=w)
+        assert not zero._batch
+        detections = hand_built_faults(zero, 2000, seed=5)
+        expected, _, _ = reference_decode(zero, detections, 4)
+        np.testing.assert_array_equal(zero.decode_shots(detections), expected[3])
