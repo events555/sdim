@@ -269,5 +269,5 @@ docs. Plan text written before that date uses d for the dimension and L for the 
 Co-authored-by trailer and web merges have committer GitHub. Once, after the last WP7 merge and
 with no session running, plans/scrub-history.sh rewrites origin/main..origin/test into test-clean
 (same tree, Sohan100 only, no trailer). The planner then replaces `test` with it (a one-time force
-push the user asked for), deletes the merged task branches that still hold the old commits, and
-opens the PR test -> main. No session names a branch or commit after Copilot.
+push, approved by the user on 2026-12-11: "yes force push is fine"), deletes the merged task
+branches that still hold the old commits, and opens the PR test -> main. No session names a branch or commit after Copilot.
