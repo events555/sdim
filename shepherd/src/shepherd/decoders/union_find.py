@@ -1761,23 +1761,29 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
                 continue
             inv = pow(dets[0][1], -1, q)       # scale so the first detector coefficient is 1
             key = tuple((t, v * inv % q) for t, v in dets)
-            obs = np.zeros(no, dtype=np.int64)
-            for t, v in g.items():
-                if t >= nd:
-                    obs[t - nd] = v * inv % q
+            # The observable shift as (observable, non-zero coefficient) pairs: a unit times a
+            # non-zero residue is non-zero, so two shifts are equal when their pairs are.
+            obs = {t - nd: v * inv % q for t, v in g.items() if t >= nd}
+            for o in obs:
+                if o >= no:
+                    np.zeros(no, dtype=np.int64)[o] = 0     # the IndexError of an observable out of range
             prev = best.get(key)
             if prev is None:
                 best[key] = (mech.probability, key, obs)
             else:
                 ambiguous += 1
-                if not np.array_equal(prev[2], obs) and mech.probability > prev[0]:
+                if prev[2] != obs and mech.probability > prev[0]:
                     best[key] = (mech.probability, key, obs)
         items = list(best.values())
+        edge_obs = np.zeros((len(items), no), dtype=np.int64)
+        for k, (_, _, obs) in enumerate(items):
+            for o, v in obs.items():
+                edge_obs[k, o] = v
         compiled = CompiledUnionFind(
             dimension=q, num_detectors=nd, num_observables=no,
             edge_dets=[tuple(t for t, _ in key) for _, key, _ in items],
             edge_coefs=[tuple(c for _, c in key) for _, key, _ in items],
-            edge_obs=(np.array([obs for _, _, obs in items], dtype=np.int64).reshape(len(items), no)),
+            edge_obs=edge_obs,
             edge_prob=np.array([p for p, _, _ in items], dtype=np.float64),
             num_ambiguous=ambiguous, num_invisible=invisible,
             max_cluster_cells=self.params["max_cluster_cells"])

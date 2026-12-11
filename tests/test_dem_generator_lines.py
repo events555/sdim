@@ -499,3 +499,84 @@ def test_approximate_model_refuses_to_sample():
     assert np.array_equal(det, ref_det) and np.array_equal(obs, ref_obs)
     sampler = exact.compile_sampler(seed=3)
     assert np.array_equal(sampler.sample(256)[0], ref_det[:256])
+
+
+# ------------------------------------------------- the numba kernel against the Python path
+def _python_lines(dem):
+    """The lines of the Python path (`_generator_lines`), as plain tuples."""
+    from sdim.dem import _generator_lines
+    mechs, line_mechanism, approximate = _generator_lines(dem.mechanisms, dem.dimension, dem.num_detectors)
+    return ([(m.probability, list(m.generators[0].items()), m.source) for m in mechs], line_mechanism,
+            bool(dem.approximate) or approximate)
+
+
+def _random_model(rng, d):
+    nd = rng.randint(1, 9)
+    no = rng.randint(0, 3)
+    mechs = []
+    for i in range(rng.randint(1, 8)):
+        gens = []
+        for _ in range(rng.randint(1, 6)):
+            gen = {}
+            for t in rng.sample(range(nd + no), rng.randint(0, min(5, nd + no))):
+                gen[t] = rng.choice([0, 1, d - 1, rng.randrange(d), rng.randrange(-3 * d, 3 * d)])
+            gens.append(gen)
+        if len(gens) > 1 and rng.random() < 0.4:
+            # A generator that depends on the first two.
+            a, b = rng.randrange(d), rng.randrange(d)
+            gens.append({t: (a * gens[0].get(t, 0) + b * gens[1].get(t, 0)) % d
+                         for t in set(gens[0]) | set(gens[1])})
+        mechs.append(ErrorMechanism(rng.random() * 0.1, gens, f"m{i}"))
+    return DetectorErrorModel(d, nd, no, mechs)
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 7, 11) + LARGE)
+def test_numba_lines_equal_the_python_lines(d):
+    """The numba kernel gives the lines, sources, line_mechanism and approximate flag of the Python path."""
+    from sdim.dem import _generator_line_arrays
+    rng = random.Random(1000 + d)
+    for _ in range(300):
+        dem = _random_model(rng, d)
+        nd, no = dem.num_detectors, dem.num_observables
+        assert _generator_line_arrays(dem.mechanisms, d, nd, nd + no) is not None
+        model = dem.to_generator_lines()
+        got = ([(m.probability, list(m.generators[0].items()), m.source) for m in model.mechanisms],
+               model.line_mechanism, model.approximate)
+        assert got == _python_lines(dem)
+        assert all(type(t) is int and type(v) is int for m in model.mechanisms for t, v in m.generators[0].items())
+
+
+@pytest.mark.parametrize("d", (2, 3) + LARGE)
+def test_numba_lines_equal_the_python_lines_on_circuits(d):
+    """Surface code circuits with depolarizing noise: the same lines on both paths."""
+    from sdim.dem import _generator_line_arrays
+    dem = DetectorErrorModel.from_circuit(_surface_code_circuit(3, d, 2, 0.01))
+    nd, no = dem.num_detectors, dem.num_observables
+    assert _generator_line_arrays(dem.mechanisms, d, nd, nd + no) is not None
+    model = dem.to_generator_lines()
+    got = ([(m.probability, list(m.generators[0].items()), m.source) for m in model.mechanisms],
+           model.line_mechanism, model.approximate)
+    assert got == _python_lines(dem)
+
+
+def test_python_path_where_the_kernel_does_not_apply():
+    """NumPy integers, targets outside the model and very large mechanisms take the Python path."""
+    from sdim.dem import _DENSE_MECHANISM_LIMIT, _generator_line_arrays
+    dem = DetectorErrorModel(3, 3, 0, [ErrorMechanism(0.1, [{0: 1, 1: 2}, {1: 1}])])
+    dem.mechanisms.append(ErrorMechanism(0.2, [{np.int64(1): np.int64(2)}, {2: 1}]))
+    assert _generator_line_arrays(dem.mechanisms, 3, 3, 3) is None
+    expected = _python_lines(DetectorErrorModel(3, 3, 0, [ErrorMechanism(0.1, [{0: 1, 1: 2}, {1: 1}]),
+                                                         ErrorMechanism(0.2, [{1: 2}, {2: 1}])]))
+    model = dem.to_generator_lines()
+    assert ([(m.probability, list(m.generators[0].items()), m.source) for m in model.mechanisms],
+            model.line_mechanism, model.approximate) == expected
+    # The Python path also turns the NumPy integers of the model into Python ints, as before.
+    assert all(type(t) is int for m in dem.mechanisms for g in m.generators for t in g)
+    outside = DetectorErrorModel(3, 2, 0, [ErrorMechanism(0.1, [{0: 1}, {1: 1}])])
+    outside.mechanisms.append(ErrorMechanism(0.1, [{5: 1}, {1: 1}]))
+    assert _generator_line_arrays(outside.mechanisms, 3, 2, 2) is None
+    assert len(outside.to_generator_lines().mechanisms) == 4
+    side = int(math.isqrt(_DENSE_MECHANISM_LIMIT)) + 2
+    big = DetectorErrorModel(3, side, 0, [ErrorMechanism(0.1, [{t: 1 for t in range(side)} for _ in range(side)])])
+    assert _generator_line_arrays(big.mechanisms, 3, side, side) is None
+    assert len(big.to_generator_lines().mechanisms) == 1
