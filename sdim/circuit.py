@@ -8,6 +8,8 @@ import gc
 import math
 import numpy as np
 import operator
+import os
+import threading
 
 # Keyword parameters accepted by gates that take any.  Catches typos such as probability=0.1,
 # which would otherwise be stored silently while the default prob is used.
@@ -21,6 +23,51 @@ _GATE_PARAMS = {
 _INTEGER_TYPES = (int, np.integer)
 
 _index = operator.index
+
+# The pauses of the cyclic garbage collector by add_gates and Circuit.building, counted over all
+# threads.  The first pause to begin switches the collector off, and the last one to end switches
+# it back on if it was on when the first began.  Two pauses that each read and set the collector
+# on their own can leave it off: one reads it as off while the other has it paused, and does not
+# switch it back on.  The lock is reentrant, so a signal handler that builds a circuit does not
+# wait on its own thread.
+_pause_lock = threading.RLock()
+_pauses = 0
+_resume_collector = False
+
+
+def _pause_collector():
+    """Begins one pause of the collector.  Every call is matched by one _end_pause call."""
+    global _pauses, _resume_collector
+    with _pause_lock:
+        if _pauses:
+            _pauses += 1
+        else:
+            collecting = gc.isenabled()
+            _pauses = 1
+            _resume_collector = collecting
+            gc.disable()
+
+
+def _end_pause():
+    """Ends one pause, and switches the collector back on after the last one if it was on before."""
+    global _pauses
+    with _pause_lock:
+        resume = _resume_collector
+        _pauses -= 1
+        if resume and not _pauses:
+            gc.enable()
+
+
+def _new_pause_lock_after_fork():
+    # A thread that held the lock at the fork does not exist in the child, which would wait for it
+    # forever.  The pauses of such threads never end in the child, which keeps the collector as
+    # the fork left it.
+    global _pause_lock
+    _pause_lock = threading.RLock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_new_pause_lock_after_fork)
 
 
 def _qudit_list(qudits, name: str, _index=operator.index):
@@ -461,10 +508,12 @@ class Circuit:
         times as fast inside the block.  Reference counting still frees everything that is not in a
         reference cycle, and the next collection after the block finds the cycles made in it.
 
-        The pause is process-wide, as gc.disable() is.  On exit the collector is enabled again if
-        it was enabled on entry, also when the block raises, so a gc.disable() issued by another
-        thread meanwhile is undone.  Blocks can be nested.  The circuit is complete at every
-        point: the block only changes when the collector runs.
+        The pause is process-wide, as gc.disable() is, and is shared with the blocks and the
+        add_gates calls in progress in every thread: the collector is switched off when the first
+        of them begins and switched back on when the last of them ends, also when it raises, if it
+        was on when the first began.  A gc.disable() issued by another thread meanwhile is undone.
+        Blocks can be nested.  The circuit is complete at every point: the block only changes when
+        the collector runs.
 
         Example:
             circuit = Circuit(3, 3)
@@ -475,13 +524,11 @@ class Circuit:
         Returns:
             contextlib.AbstractContextManager: A context manager whose value is this circuit.
         """
-        collecting = gc.isenabled()
-        gc.disable()
+        _pause_collector()
         try:
             yield self
         finally:
-            if collecting:
-                gc.enable()
+            _end_pause()
 
     def add_gates(self, gate_name: str, control=None, target=None, **kwargs):
         """
@@ -497,9 +544,10 @@ class Circuit:
 
         The cyclic garbage collector is switched off while the instructions are created, because
         the loop allocates one object per gate and no reference cycle.  The switch is
-        process-wide.  On return the collector is enabled again if it was enabled at the call, so
-        a gc.disable() issued by another thread during the call is undone.  To keep it off across
-        many calls, build inside Circuit.building().
+        process-wide, and is shared with the add_gates calls and Circuit.building blocks in
+        progress in other threads: the collector is switched back on when the last of them ends,
+        if it was on when the first began, so a gc.disable() issued by another thread during the
+        call is undone.  To keep it off across many calls, build inside Circuit.building().
 
         Args:
             gate_name (str): The name of the gate to add.
@@ -559,15 +607,13 @@ class Circuit:
 
         # The cyclic garbage collector runs every few thousand allocations and finds nothing to
         # free here.  With it on, this loop takes about seven times as long.
-        collecting = gc.isenabled()
-        gc.disable()
+        _pause_collector()
         try:
             # The fields of the template, in the same order, so the pickles are those of copies.
             operations = _make_instructions((template.gate_data, template.gate_id, template.name),
                                             template.gate_name, controls, targets, template.params)
         finally:
-            if collecting:
-                gc.enable()
+            _end_pause()
         self.operations.extend(operations)
 
     def __mul__(self, repetitions:int):

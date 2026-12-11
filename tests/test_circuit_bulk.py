@@ -529,7 +529,7 @@ def test_threads_keep_every_call_whole():
             len(c.operations)
 
     interval = sys.getswitchinterval()
-    collecting = gc.isenabled()
+    assert gc.isenabled()
     sys.setswitchinterval(1e-6)
     try:
         reader = threading.Thread(target=read)
@@ -541,15 +541,107 @@ def test_threads_keep_every_call_whole():
             thread.join()
         stop.set()
         reader.join()
+        # The calls overlap, and the last one to end switches the collector back on.
+        collecting = gc.isenabled()
     finally:
         sys.setswitchinterval(interval)
-        # Concurrent add_gates calls can leave the collector off: one reads it as off while
-        # another has paused it, and so does not switch it back on.
-        if collecting:
-            gc.enable()
+        gc.enable()
+    assert collecting
     qudits = [op.qudit_index for op in c.operations]
     assert len(qudits) == 3 * calls * threads_count
     assert all(qudits[i] == qudits[i + 1] == qudits[i + 2] for i in range(0, len(qudits), 3))
+
+
+def test_a_pause_that_begins_inside_another_and_ends_after_it_switches_the_collector_back_on(monkeypatch):
+    """
+    One thread builds inside Circuit.building(), and another thread's add_gates call begins while
+    the block is open and ends after it.  The collector stays off until the call ends, and is then
+    switched back on.  Each reading the collector on its own, the call read it as off, switched
+    it off once more after the block had switched it on, and left it off.
+    """
+    import sdim.circuit as circuit_module
+    worker_paused, block_ended = threading.Event(), threading.Event()
+    make_instructions = circuit_module._make_instructions
+
+    def hold_the_worker():
+        if threading.current_thread() is worker:
+            worker_paused.set()
+            block_ended.wait(10)
+
+    class Collector:
+        isenabled = staticmethod(gc.isenabled)
+        enable = staticmethod(gc.enable)
+
+        @staticmethod
+        def disable():
+            hold_the_worker()
+            gc.disable()
+
+    def held_make_instructions(*args):
+        hold_the_worker()
+        return make_instructions(*args)
+
+    def add():
+        try:
+            c.add_gates("H", [0, 1, 2])
+        finally:
+            worker_paused.set()
+
+    monkeypatch.setattr(circuit_module, "gc", Collector)
+    monkeypatch.setattr(circuit_module, "_make_instructions", held_make_instructions)
+    c = Circuit(3, 3)
+    worker = threading.Thread(target=add)
+    assert gc.isenabled()
+    try:
+        with c.building():
+            worker.start()
+            assert worker_paused.wait(10)
+        collecting_after_the_block = gc.isenabled()
+        block_ended.set()
+        worker.join(10)
+        collecting = gc.isenabled()
+    finally:
+        block_ended.set()
+        gc.enable()
+    assert not collecting_after_the_block
+    assert collecting and len(c.operations) == 3
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks a process with threads")
+def test_a_child_forked_while_another_thread_pauses_the_collector_can_build():
+    import os
+    import warnings
+    import sdim.circuit as circuit_module
+    holding, release = threading.Event(), threading.Event()
+
+    def hold():
+        with circuit_module._pause_lock:
+            holding.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert holding.wait(10)
+        with warnings.catch_warnings():
+            # Python 3.12 warns that a child of a process with threads may deadlock.
+            warnings.simplefilter("ignore", DeprecationWarning)
+            pid = os.fork()
+        if pid == 0:
+            code = 1
+            try:
+                signal.alarm(10)       # the default action ends the child, should it wait forever
+                c = Circuit(3, 3)
+                with c.building():
+                    c.add_gates("H", [0, 1, 2])
+                code = 0 if len(c.operations) == 3 and gc.isenabled() else 3
+            finally:
+                os._exit(code)
+        _, status = os.waitpid(pid, 0)
+    finally:
+        release.set()
+        holder.join()
+    assert os.waitstatus_to_exitcode(status) == 0
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
@@ -566,11 +658,13 @@ def test_an_interrupted_read_keeps_the_gates_added():
         c.add_gates("H", np.zeros(25000, dtype=int))
     previous = signal.signal(signal.SIGALRM, ring)
     try:
-        signal.setitimer(signal.ITIMER_REAL, 0.005)
         try:
+            # Armed and disarmed inside this try, so that the alarm cannot ring outside it.
+            signal.setitimer(signal.ITIMER_REAL, 0.005)
             deadline = time.perf_counter() + 5
             while time.perf_counter() < deadline:
                 len(c.operations)
+            signal.setitimer(signal.ITIMER_REAL, 0)
         except Alarm:
             pass
     finally:
