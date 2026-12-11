@@ -360,7 +360,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
-import bisect
 import contextlib
 import copy
 import dis
@@ -7558,27 +7557,6 @@ def _reduced_basis(gens: list, d: int, nd: int) -> list:
     return basis
 
 
-def _reduced_basis_relabelled(gens: list, d: int, nd: int, bases: dict) -> list:
-    """
-    `_reduced_basis(gens, d, nd)` for generators of Python ints, through `bases`, a cache kept by the caller for one d.
-
-    `_reduced_basis` only compares targets with each other and with nd, so it commutes with any
-    relabelling of the targets that keeps their order and keeps detectors below nd. The
-    generators are relabelled to 0, 1, ... in sorted order (the a detectors first, nd becoming
-    a), and the basis of that relabelled shape, computed once, is mapped back. Its vectors are
-    in sorted target order, which the map keeps. Mechanisms of a circuit repeat a few shapes
-    (a surface code has under a hundred at any distance), so most calls are a dictionary lookup.
-    """
-    targets = sorted({t for g in gens for t in g})
-    label = {t: i for i, t in enumerate(targets)}
-    a = bisect.bisect_left(targets, nd)
-    key = (a, tuple(tuple((label[t], v) for t, v in g.items()) for g in gens))
-    basis = bases.get(key)
-    if basis is None:
-        basis = bases[key] = _reduced_basis([{label[t]: v for t, v in g.items()} for g in gens], d, a)
-    return [{targets[t]: v for t, v in b.items()} for b in basis]
-
-
 def _table_lines(mech, d: int, rows: dict) -> list:
     """
     The first-order lines of a table mechanism for a prime d (see `DetectorErrorModel.to_lines`).
@@ -7638,7 +7616,6 @@ def _generator_lines(mechs: list, d: int, nd: int):
     line_mechanism = []
     approximate = False
     rows: dict = {}
-    bases: dict = {}
     for i, mech in enumerate(mechs):
         if mech.table is not None:
             approximate = True
@@ -7647,10 +7624,8 @@ def _generator_lines(mechs: list, d: int, nd: int):
             line_mechanism.extend([i] * len(table_lines))
             continue
         gens = []
-        plain = True
         for g in mech.generators:
             if not all_plain and not (set(map(type, g)) <= {int} and set(map(type, g.values())) <= {int}):
-                plain = False
                 for t, v in g.items():
                     _as_integer(t, "target")
                     _as_integer(v, "coefficient")
@@ -7659,12 +7634,7 @@ def _generator_lines(mechs: list, d: int, nd: int):
                 gens.append(g)
         if not gens:
             continue
-        if len(gens) == 1:
-            basis = [_canonical_line(gens[0], d)[1]]
-        elif plain:
-            basis = _reduced_basis_relabelled(gens, d, nd, bases)
-        else:
-            basis = _reduced_basis(gens, d, nd)
+        basis = [_canonical_line(gens[0], d)[1]] if len(gens) == 1 else _reduced_basis(gens, d, nd)
         if len(basis) > 1:
             approximate = True
         for b in basis:
