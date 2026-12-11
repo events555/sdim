@@ -32,7 +32,7 @@ def _reference_frame(ir_array, reference_results, n_qudits, d, shots, noise_arra
     rows.
     """
     x = np.zeros((n_qudits, shots), dtype=object)
-    z = np.random.randint(0, d, size=(n_qudits, shots)).astype(object)
+    z = np.random.randint(0, d, size=(n_qudits, shots), dtype=np.int64).astype(object)
     counts = [0] * n_qudits
     shifts = []
     values = {}
@@ -74,7 +74,7 @@ def _reference_frame(ir_array, reference_results, n_qudits, d, shots, noise_arra
             else:
                 x[a] = 0
             counts[a] += 1
-            z[a] = np.random.randint(0, d, size=shots).astype(object)
+            z[a] = np.random.randint(0, d, size=shots, dtype=np.int64).astype(object)
             if gate_id == 15:   # rotate back with H: the qudit is left in an X eigenstate
                 x[a], z[a] = -z[a], x[a].copy()
         elif gate_id == 17:
@@ -200,10 +200,9 @@ def test_injected_noise_matches_exact_reference(d, seed):
     ir, sampled, info = Program._build_ir([c], shots)
     num_noise = sum(1 for op in c.operations if op.name in ("N1", "N2"))
     gen = np.random.RandomState(seed)
-    # The default dtype of the legacy randint is 32 bits on Windows; above 2**31 ask for int64,
-    # which is the default elsewhere, so the draws there do not change.
-    wide = {"dtype": np.int64} if 2 * d > 2 ** 31 else {}
-    injected = gen.randint(-d, 2 * d, size=(max(num_noise, 1), shots, 4), **wide).astype(np.int64)
+    # The default dtype of the legacy randint is 32 bits on Windows; int64, the default elsewhere,
+    # gives the same draws on every platform.
+    injected = gen.randint(-d, 2 * d, size=(max(num_noise, 1), shots, 4), dtype=np.int64)
     for noise in (sampled, injected, np.zeros_like(injected)):
         _check_against_reference(c, ref, ir, info, shots, noise, seed + 17)
 
