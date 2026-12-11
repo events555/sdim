@@ -8,7 +8,7 @@ push, never force push.
 
 | Task | Branch | Active | State | Next step |
 |---|---|---|---|---|
-| 7.0 native build | test-wp7-0-native-build | our session | suites pass, 1452 fingerprints equal; CI: only the to_lines last-bit case failed on Windows and macOS Intel (fixed by the rank-1 branch) | int64 draws at every q; fingerprint check in CI on every platform, native and numba, every SIMD level; green, merge after the rank-1 branch |
+| 7.0 native build | test-wp7-0-native-build (84a324a) | our session | interim deselects dropped; fingerprints 1582 keys (130 new to_lines and to_generator_lines keys taken on df75f2d), all modes equal on Linux | green CI with Windows and macOS fingerprints, then merge |
 | 7.1 profile | test-wp7-1-profile | done | merged into test (a708bb7), benchmarks/PROFILE.md | none |
 | 7.2 circuit build | test-wp7-2-circuit-build (9fad39d) | paused for us; open to Copilot | MUST-FIX before merge: the gc pause and restore in Circuit.add_gates and Circuit.building is not thread-safe (test_building_pauses_the_collector_and_restores_it fails depending on order; the Alarm in test_an_interrupted_read_keeps_the_gates_added escapes its try). Fix: a process-wide pause counter under a lock, so only the outermost pause restores the GC | fix, merge test, check the 1452-key fingerprints, review, merge (after 7.3) |
 | 7.3 compile and set-up | test-wp7-3-compile-setup | done | merged into test (5c1d6d6) | none |
@@ -26,3 +26,12 @@ push, never force push.
 | seeded draws int64 at every q | in 7.0 | in progress | Linux bytes identical; Windows small-q changes once |
 | fingerprint check in CI on every platform, native and numba, every SIMD level | in 7.0 | Linux x86_64 and aarch64 all modes equal; Windows and macOS not reached yet (test-only failures, fixed) | add to_lines and to_generator_lines keys, drop interim deselects, green CI |
 | portability audit | Copilot: test-wp7-xplat-exact-merge (line merges), test-wp7-xplat-det-log (geometric skips), test-wp7-xplat-text-io (line endings, encodings, int widths), test-wp7-xplat-class-split (correctly rounded log1p, log, expm1 in decimal) | in progress (Copilot) | each: changed-key list and changelog entry where Linux output moves; fresh review; class-split speed and cost in q measured |
+
+## Pre-existing failures seen in CI (they fail on test too; open to anyone)
+
+| Item | Where | Notes |
+|---|---|---|
+| numba 0.57: test_dem_sparse fails at random with "can't unbox array from PyObject" | sdim/dem.py _draw_blocks_sparse calling _sample_chunks_sparse and _sample_chunks_sparse_fired with det=None (4 compiled signatures) | floors job only; never with numba 0.68. Likely fix: a separate kernel or a typed empty array instead of None; check fingerprints |
+| shepherd test_fault_count_collect::test_fits_on_fault_count_rows_agree_with_direct_rows | statistical interval missed by 4e-5 | flaky |
+| shepherd test_fault_count_collect::test_max_errors_counts_effective_errors_of_the_stratified_estimate | "450.13 < 400" | flaky |
+| test_dem_backward::test_compile_time_is_linear_in_rounds | timing, canary 3.15 and 3.11 newest | flaky timing |
