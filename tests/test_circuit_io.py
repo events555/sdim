@@ -380,6 +380,41 @@ def test_sdim_unitary_and_star_imports_still_work():
     assert lines[2] == "True"
 
 
+def test_lazy_cirq_names_raise_again_while_cirq_is_missing_and_load_once_it_is_back():
+    """
+    A failed first import of the Cirq-backed names (Cirq missing, or the import interrupted) must
+    not leave a broken module behind: every access raises ModuleNotFoundError again, and the names
+    load once Cirq can be imported.
+    """
+    import sdim
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    env = dict(os.environ, PYTHONPATH=root + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    code = "\n".join([
+        "import sys",
+        "sys.modules['cirq'] = None",
+        "import sdim, sdim.circuit_io",
+        "assert sdim.__file__.startswith(sys.argv[1]), sdim.__file__",
+        "reads = [lambda: sdim.unitary, lambda: sdim.unitary.IdentityGate,",
+        "         lambda: sdim.circuit_io.GeneralizedHadamardGate, lambda: sdim.circuit_io.GeneralizedSwapGate]",
+        "for _ in range(3):",
+        "    for read in reads:",
+        "        try:",
+        "            read()",
+        "        except ModuleNotFoundError:",
+        "            pass",
+        "        else:",
+        "            raise AssertionError('read without cirq')",
+        "assert 'sdim.unitary' not in sys.modules and 'sdim._circuit_io_cirq' not in sys.modules",
+        "del sys.modules['cirq']",
+        "print(sdim.unitary.IdentityGate.__name__, sdim.circuit_io.GeneralizedSwapGate.__name__,",
+        "      sdim.circuit_io.GeneralizedHadamardGate is sdim.unitary.GeneralizedHadamardGate)",
+    ])
+    out = subprocess.run([sys.executable, "-c", code, root], env=env, capture_output=True, text=True,
+                         cwd=os.path.dirname(root))
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["IdentityGate", "GeneralizedSwapGate", "True"]
+
+
 def test_import_sdim_leaves_cirq_and_sympy_unimported():
     """Cirq and SymPy take over a second to import, and sdim loads them only when they are used."""
     import sdim

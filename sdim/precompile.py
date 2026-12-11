@@ -14,6 +14,7 @@ installed.
 
 import argparse
 import concurrent.futures
+import importlib
 import os
 import subprocess
 import sys
@@ -22,6 +23,8 @@ import time
 # 3 and 257 are the smallest odd primes whose tableaus are int8 and int16, 65537 is int32; 2 adds the
 # qubit paths and 4 the composite tableau.
 DIMENSIONS = (2, 3, 257, 65537, 4)
+# shepherd's decoders with numba kernels.
+_DECODERS = ("pymatching", "union_find")
 
 
 def _circuit(d: int):
@@ -82,11 +85,18 @@ def _compile_dimension(d: int) -> None:
         sampler.sample(4)
         sampler.sample_sparse(4)
     try:
-        from shepherd.decoder import Decoder
+        # shepherd is optional and depends on sdim, so it is not imported by name.
+        decoder_module = importlib.import_module("shepherd.decoder")
     except ImportError:
         return
     detectors, _ = dem.compile_sampler(0, dtype="auto").sample(4)
-    Decoder.create("pymatching").compile_decoder_for_dem(dem).decode_shots(detectors)
+    for name in _DECODERS:
+        try:
+            decoder = decoder_module.Decoder.create(name)
+        except ImportError:
+            # A decoder whose optional dependency (pymatching) is missing.
+            continue
+        decoder.compile_decoder_for_dem(dem).decode_shots(detectors)
 
 
 def _compile_in_subprocess(dimensions: list) -> None:

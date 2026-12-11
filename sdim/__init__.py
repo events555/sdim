@@ -78,26 +78,22 @@ from .tableau.dataclasses import MeasurementResult, Tableau
 from .tableau.tableau_prime import ExtendedTableau
 
 
-def _lazy_submodule(name):
-    """
-    The submodule `name`, loaded on the first access to one of its attributes.
-
-    `sdim.unitary` defines Cirq gates, and Cirq takes about a second to import, which most uses of
-    sdim never need.  The submodule is still bound here, so `sdim.unitary`, `import sdim.unitary`
-    and `from sdim import *` work as before.
-    """
-    import importlib.util
-    import sys
-    fullname = f"{__name__}.{name}"
-    if fullname in sys.modules:
-        return sys.modules[fullname]
-    spec = importlib.util.find_spec(fullname)
-    spec.loader = importlib.util.LazyLoader(spec.loader)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[fullname] = module
-    spec.loader.exec_module(module)
-    return module
+# Submodules loaded on first access.  `sdim.unitary` defines Cirq gates, and Cirq takes about a
+# second to import, which most uses of sdim never need.  `sdim.unitary`, `import sdim.unitary` and
+# `from sdim import *` work as before.  A failed import (Cirq missing, or interrupted) leaves nothing
+# behind, so the next access tries again.
+_LAZY_SUBMODULES = frozenset({"unitary"})
 
 
-unitary = _lazy_submodule("unitary")
+def __getattr__(name):
+    if name == "__all__":
+        # What `from sdim import *` gave when the submodules were imported with the package.
+        return sorted({n for n in globals() if not n.startswith("_")} | _LAZY_SUBMODULES)
+    if name in _LAZY_SUBMODULES:
+        import importlib
+        return importlib.import_module(f"{__name__}.{name}")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
+
+def __dir__():
+    return sorted(set(globals()) | _LAZY_SUBMODULES)
