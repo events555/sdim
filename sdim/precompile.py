@@ -67,6 +67,7 @@ def _compile_dimension(d: int) -> None:
     Program(c).simulate(shots=8)
     program = Program(c)
     program.sample_measurements(4)
+    program.sample_measurements(4, dtype="auto")
     program.sample_detectors(4)
     program.sample_detectors(4, dtype="auto")
     if not isprime(d):

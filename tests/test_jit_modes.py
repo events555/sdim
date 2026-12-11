@@ -169,6 +169,7 @@ def _check_kernels_load_from_the_user_cache(root, cache):
     assert os.path.abspath(sdim.__file__).startswith(root), sdim.__file__
     c = _dem_circuit(7)
     Program(c).sample_detectors(5, dtype="auto")
+    Program(c).sample_measurements(5, dtype="auto")
     dem = DetectorErrorModel.from_circuit(c)
     dem.compile_sampler(0, dtype="auto").sample(5)
     used = [(name, kernel) for name, kernel in _package_kernels() if kernel.signatures]
