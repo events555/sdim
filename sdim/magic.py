@@ -67,6 +67,15 @@ updates only the maps of its qudits.
 After the sweep the gauge columns are restricted to a column basis (section 5.5 of the note),
 and the determinism test runs on the compressed rows.
 
+The axes are kept in chain form (section 15 of the note). The `T` and `T_INV` gates of one qudit,
+cut at its `RESET`s, form a chain, and the sweep reads the virtual record of each gate also on the
+next gate of its chain with coefficient -1. So the rows tau of a fault, the gauge row kappa and
+the phase b of an axis come out as differences along the chain, and the per-axis rows are their
+prefix sums. On a qudit that is checked many times, with a `T_INV` before and a `T` after each
+check, the chain rows have one entry where the per-axis rows have one per later gate or per earlier
+check, and the law of a fault set reads only the stretches of the chains whose totals change
+(`MagicAnalysis.axis_parent`, `MagicAnalysis.kappa`, `MagicModel.tau`).
+
 ## The model of a noisy circuit
 
 `model(circuit)` returns a `MagicModel`: the analysis, the fault table and the mechanisms. The
@@ -152,11 +161,15 @@ Write G for the gates, N for the T gates, n for the detectors and observables, a
 number of pairs (target, gate) where the backward propagated detector or axis has a component
 on a qudit of the gate.
 
-- Sweep: O(G + P) time. Memory is the live maps plus the output rows.
+- Sweep: O(G + P) time. Memory is the live maps plus the output rows. P counts the chain targets
+  (section 15 of the note): never more than twice the pairs of the per-axis form, and a bounded
+  number per gate on a qudit that is checked many times.
 - Compression: one hash per gauge column, then an elimination over the distinct columns. The
   elimination costs the fill it meets, at most (distinct columns) x (rank) x (column length).
-- Determinism test: (D2) costs the sum over the pairs (axis g, detector j) with `img[g, j] != 0`
-  of the length of `kappa_g`, and (D1) the sum of its square, each times a log for a sort.
+- Determinism test: (D2) costs the sum over the pairs (run of equal axes with a net sign, detector
+  j) with `img[g, j] != 0` of the length of `kappa_g`, and (D1) the sum of its square, each times a
+  log for a sort. Runs whose signs add up to 0 mod d (a `T` and the `T_INV` that undoes it) cost
+  nothing.
 - Fault table: the sweep also costs the pairs (detector or axis, unit fault) that meet, and
   the table is linear in its entries, in time and in memory.
 - Export: `to_dem` shares the arrays of the model and writes one name per mechanism. The text
@@ -166,8 +179,9 @@ on a qudit of the gate.
   basis rule of `DetectorErrorModel.to_generator_lines` on at most r + r (r + 1) / 2 + r K
   generators. Linear in the mechanisms when their sizes are bounded.
 - Sampler: compiling is linear in the rows and entries of the fault table and the entries of
-  img and kappa. A shot costs the walk of `sdim.dem` and the entries of its fired generators,
-  plus, for each rotated axis, the entries of its rows kappa and img.
+  img and kappa, plus the entries of the rows kappa' of section 15.4 that it writes. A shot costs
+  the walk of `sdim.dem` and the entries of its fired generators, a sort of the chain positions
+  they touch, and for each term of section 15.3 the entries of its rows kappa' and img.
 - Nothing depends on d. Every stored number is a residue below d < 2**31, a product of two
   residues is reduced at once, and inverses come from `pow(a, -1, d)` or one modular power.
   There is no table indexed by a residue and no array with two circuit-sized dimensions.
@@ -197,9 +211,9 @@ from .circuit import Circuit
 from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK, _SURROGATE_PAIR,
                   _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
                   _BlockStream, _canonical_line, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
-                  _gc_paused, _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse, _noise_probes,
-                  _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate, _postselect_indices,
-                  _postselected, _sample_dtype, _sample_plan, _scale_lines, _segments)
+                  _gc_paused, _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
+                  _noise_probes, _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate,
+                  _postselect_indices, _postselected, _sample_dtype, _sample_plan, _scale_lines, _segments)
 from .program import Program
 
 __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
@@ -2506,14 +2520,19 @@ class MagicModel(_FaultTable):
 
     - f: its shift of the detectors and observables, entries f_ptr[r]:f_ptr[r + 1] of f_target
       and f_value. This is the generator that `sdim.dem` gives.
-    - tau: its shift of the axes of the later T gates, entries tau_ptr[r]:tau_ptr[r + 1] of
-      tau_axis and tau_value. A fault lists only the axes it rotates.
+    - tau: its shift of the axes of the later T gates in chain form (section 15.1 of
+      `MAGIC.md`), entries tau_ptr[r]:tau_ptr[r + 1] of tau_axis and tau_value. The entry on
+      axis g is tau_g minus tau of the parent of g (`MagicAnalysis.axis_parent`), or tau_g for
+      an axis without a parent, so tau_g is the sum of the entries of g and of the axes before
+      it on its chain. `tau(r)` returns tau_g per axis. On a qudit with many T gates in a row of
+      checks the chain row has one entry where tau has one per later gate.
 
     Both are CSR arrays of int64 with indices in increasing order and values in [1, d). The
     quadratic Pauli term of a fault is not stored. It is M_g = lam sigma_g T_g**2 / 2 of the
     totals T_g = sum of tau over all fired faults (section 4 of `MAGIC.md`), so it has cross
     terms between the faults of one shot and is only defined per shot. `law` and `MagicAnalysis.law`
-    compute it from the totals with one product per rotated axis.
+    compute it from the totals, by the terms of section 15.3: one per stretch of a chain whose
+    total is constant and whose signs do not add up to 0 mod d.
 
     The mechanisms. Mechanism m fires with probability probability[m], independently of the
     others, and has the rows generator_ptr[m]:generator_ptr[m + 1] as its generators.
@@ -2547,7 +2566,7 @@ class MagicModel(_FaultTable):
         tables (list): The distinct `sdim.dem.PauliTable` objects.
         f_ptr, f_target, f_value (np.ndarray): f of each row over the targets (detector j, or
             `num_detectors` plus an observable index).
-        tau_ptr, tau_axis, tau_value (np.ndarray): tau of each row over the axes.
+        tau_ptr, tau_axis, tau_value (np.ndarray): tau of each row over the axes, in chain form.
         fault_gate (np.ndarray): The noise gate (an index in the `noise_*` arrays) of the unit
             fault of each row. For a merged line, the first gate on the line.
         fault_qudit (np.ndarray): The qudit of that unit fault.
@@ -2789,8 +2808,9 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> Mag
 
     Cost. The analysis costs what `analyze` costs. The fault table adds the entries of its
     rows: time and memory are linear in the number of noise gates plus the pairs (detector or
-    axis, unit fault) that meet. Nothing depends on d, and no array has two circuit-sized
-    dimensions.
+    chain target, unit fault) that meet. The chain targets of section 15 of `MAGIC.md` keep this
+    linear in the rounds of a qudit that is checked many times with T gates around each check.
+    Nothing depends on d, and no array has two circuit-sized dimensions.
 
     Args:
         circuit (Circuit): The noisy circuit.
@@ -2901,6 +2921,12 @@ class MagicDetectorErrorModel(_FaultTable):
     outcome, and the sampler and `to_generator_lines` leave it out, but its entries tau are part
     of the fault table: an operator form of the model (section 5.4 of the note) reads them.
 
+    The axes are in chain form (section 15 of the note): `axis_parent` names the previous axis
+    of each axis's chain, or -1. The rows kappa and the entries tau of an axis with a parent are
+    differences: kappa_g is the sum of the stored rows of g and of the axes before it on its
+    chain, and so is tau_g. `kappa(g)` and `tau(r)` return the sums. A model whose axes have no
+    parent stores kappa_g and tau_g themselves.
+
     The mechanisms are those of `MagicModel`: mechanism m fires with probability probability[m]
     and has the rows generator_ptr[m]:generator_ptr[m + 1]. A subgroup mechanism (table_index[m]
     = -1) adds a_1 row_1 + a_2 row_2 + ... to the totals (F, T) with each a_j uniform on Z_d. A
@@ -2924,13 +2950,17 @@ class MagicDetectorErrorModel(_FaultTable):
         LOGICAL_OBSERVABLE L0 "label"
         AXIS A0 T b D0=1 D3=2 L0=1 | K0=1 K5=4
         AXIS A1 T_INV b | K2=1
+        AXIS A2 T_INV b parent=A0 D3=1 | K6=2
         TABLE T0 2 p:c_1,c_2 p:c_1,c_2 ...
         ERROR(p) D0=1 A1=2 | D2=4 # source
         ERROR[T0] D0=1 | 0 # source
 
     The five header lines come first, DIMENSION first. `AXIS A<g>` lines come in axis order,
-    one per axis: the gate kind (`T` for sigma_g = +1, `T_INV` for -1), b_g, the entries of img_g
-    and, after the `|`, the entries of kappa_g over the gauge columns `K<k>`. A `TABLE` line is a
+    one per axis: the gate kind (`T` for sigma_g = +1, `T_INV` for -1), b_g, `parent=A<h>` for
+    an axis with a parent h < g, the entries of img_g and, after the `|`, the stored row kappa
+    over the gauge columns `K<k>` (kappa_g itself for an axis without a parent). A text with a
+    `parent=` is format qxdem v2, and `write_to_file` says so in its header; a model without
+    parents writes the text of qxdem v1 unchanged, and v1 text reads as before. A `TABLE` line is a
     table of `sdim.dem` in the format of `DetectorErrorModel.__str__`, and every `TABLE` line
     comes before the first `ERROR` line. An `ERROR(p)` line is a subgroup mechanism with
     probability p, an `ERROR[T<k>]` line a table mechanism on table k with the table's total as
@@ -2949,19 +2979,21 @@ class MagicDetectorErrorModel(_FaultTable):
         axis_phase (np.ndarray): b_g of each axis, a residue in [0, d).
         img_ptr, img_target, img_value (np.ndarray): img_g of each axis as CSR rows over the
             targets.
-        kappa_ptr, kappa_column, kappa_value (np.ndarray): kappa_g of each axis as CSR rows over
-            the gauge columns.
+        kappa_ptr, kappa_column, kappa_value (np.ndarray): The stored gauge row of each axis as
+            CSR rows over the gauge columns: kappa_g, or its chain row for an axis with a parent.
         probability (np.ndarray): float64, the firing probability of each mechanism, in [0, 1].
             For a table mechanism, the total of its table.
         generator_ptr (np.ndarray): The rows of each mechanism.
         table_index (np.ndarray): Index in `tables` of the table of each mechanism, or -1.
         tables (list): `sdim.dem.PauliTable` objects.
         f_ptr, f_target, f_value (np.ndarray): f of each row over the targets.
-        tau_ptr, tau_axis, tau_value (np.ndarray): tau of each row over the axes.
+        tau_ptr, tau_axis, tau_value (np.ndarray): tau of each row over the axes, in chain form.
         sources (list): The name of each mechanism, "" if it has none. A shorter list is padded
             with "".
         detector_labels (list): Label of each detector, "" if it has none, padded the same way.
         observable_labels (list): Label of each observable, padded the same way.
+        axis_parent (np.ndarray): The parent of each axis in its chain, or -1. None (the default)
+            gives every axis no parent.
 
     Raises:
         MagicCircuitError: `UNSUPPORTED_DIMENSION`, if d is not an odd prime below 2**31.
@@ -2970,10 +3002,11 @@ class MagicDetectorErrorModel(_FaultTable):
         ValueError: If a count is negative, an array has the wrong length, a pointer array is not
             non-decreasing from 0 to the number of entries, an index is out of range or not
             increasing within its row, a value is not a residue in [1, d) (b_g in [0, d)), a sign
-            is not +1 or -1, a probability is NaN or outside [0, 1], a table fails
-            `PauliTable.check`, a table mechanism does not have one row per coordinate of its
-            table or a probability other than its total, or there are more sources or labels than
-            mechanisms, detectors or observables.
+            is not +1 or -1, a parent is not -1 or an earlier axis or is the parent of two axes, a
+            probability is NaN or outside [0, 1], a table fails `PauliTable.check`, a table
+            mechanism does not have one row per coordinate of its table or a probability other than
+            its total, or there are more sources or labels than mechanisms, detectors or
+            observables.
     """
 
     dimension: int
@@ -3740,14 +3773,17 @@ class MagicSampler:
        `sdim.dem.CompiledDemSampler`: mechanisms in bins of similar probability, a geometric
        skip to the next candidate in a bin, uniform coefficients on Z_d for a subgroup mechanism
        and one row of the alias table for a table mechanism.
-    2. Each fired generator adds its row f to the detectors and observables and its row tau to
-       the totals T of the axes. The sums do not depend on the order of the faults, so nothing is
-       sorted.
-    3. If every T_g is zero the shot is the plain shift F. Otherwise, for each axis with
-       T_g != 0, the sampler draws a coin u_k uniform on Z_d for every gauge column k in the row
-       kappa_g, and adds eta_g (T_g / 2 + b_g + kappa_g . u) img_g with eta_g = lam sigma_g T_g,
-       all mod d. An axis whose row img is empty is dropped when the sampler is compiled, since
-       it adds nothing.
+    2. Each fired generator adds its row f to the detectors and observables and its chain row
+       tau to the chain totals (section 15 of `MAGIC.md`). The sums do not depend on the order of
+       the faults.
+    3. The chain positions that the shot touched are sorted, and their prefix sums along each
+       chain give the totals T_g, constant on pieces. Each piece with T != 0 gives a term for
+       each run of equal axes that it cuts at its ends and for each run inside it whose signs do
+       not add up to 0 mod d (section 15.3). For each term (run, W, A) the sampler draws a coin u_k
+       uniform on Z_d for every gauge column k of the run's row kappa' (the coordinates of
+       section 15.4) that the shot has not drawn, and adds lam W A (A / 2 + b + kappa' . u) img,
+       all mod d. A shot without terms is the plain shift F. Chain entries that reach no axis
+       with a non-empty row img are dropped when the sampler is compiled.
 
     Seeding and threads are those of `sdim.dem.CompiledDemSampler`: shots come in blocks of 256,
     block c drawn from a xoshiro256** state that depends on the seed and c alone, made by
@@ -3760,14 +3796,16 @@ class MagicSampler:
     stream after its faults.
 
     Cost. Compiling is linear in the rows, entries and mechanisms of the model and in the
-    entries of img and kappa. A shot costs the walk of `sdim.dem` (the firings, plus one skip per
-    bin per block), the entries of the fired generators, and for each rotated axis the entries
-    of its rows kappa and img. It does not grow with the number of detectors, gates or T gates
-    beyond what the fired faults touch, and nothing depends on d: every value is a residue
-    below d < 2**31, a product of two residues is reduced before the next, and no table is
-    indexed by a residue. Each call allocates its output, shots x (detectors + observables) in
-    the sampler's dtype, and per task the scratch of the walk plus three int64 values per live
-    axis and two per gauge column.
+    entries of img and kappa, plus the entries of the rows kappa' that it writes. A shot costs
+    the walk of `sdim.dem` (the firings, plus one skip per bin per block), the entries of the
+    fired generators, a sort of the chain positions they touch, and for each term the entries of
+    its rows kappa' and img. It does not grow with the number of detectors, gates or T gates
+    beyond what the fired faults touch: on a qudit checked R times with a `T_INV` before and a
+    `T` after each check, a fault rotates one run whatever R is, where the per-axis form rotates
+    about 2 R axes. Nothing depends on d: every value is a residue below d < 2**31, a product of
+    two residues is reduced before the next, and no table is indexed by a residue. Each call
+    allocates its output, shots x (detectors + observables) in the sampler's dtype, and per task
+    the scratch of the walk plus a few int64 values per axis, per run and per gauge column.
 
     A sampler cannot be copied or pickled (copy.copy, copy.deepcopy and pickle raise TypeError),
     since a copy would return the same rows as the original. Compile one sampler per consumer,
@@ -4104,11 +4142,12 @@ class ExactCorrector:
 
     Cost. Compiling reads the fault table, the axes and, for `read_lines`, builds the first-order
     model once and expresses each of its lines in the basis of its mechanism. Per shot,
-    `correct` costs O(sum over the entries of the hypothesis of the row lengths |f| + |tau|),
-    then O(|img_g| + |kappa_g| |img_g|) per rotated live axis, then, only when a coin row is not
-    zero, an elimination on the coin rows of the shot, split into components of rows that share
-    a target: O(R_a C_a rho_a) summed over the components, for R_a coin rows on C_a targets of
-    rank rho_a, then O(nnz) for the syndrome, after one compiled pass over each dense row to find
+    `correct` costs O(sum over the entries of the hypothesis of the row lengths |f| + |tau|) with
+    tau in chain form, a sort of the chain positions they touch, then O(|img| + |kappa'| |img|)
+    per term of section 15.3 of `MAGIC.md`, then, only when a coin row is not zero, an
+    elimination on the coin rows of the shot, split into components of rows that share a target:
+    O(R_a C_a rho_a) summed over the components, for R_a coin rows on C_a targets of rank rho_a,
+    then O(nnz) for the syndrome, after one compiled pass over each dense row to find
     its non-zero entries. `read_lines` costs the coefficients of the fired lines and a sort. Nothing
     depends on d: every number is a residue below d < 2**31, products of two residues are
     reduced at once, an inverse is extended Euclid, and there is no table indexed by a residue.
