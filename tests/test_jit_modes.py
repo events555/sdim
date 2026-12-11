@@ -187,8 +187,10 @@ def _check_kernels_load_from_the_user_cache(root, cache):
     dem.compile_sampler(0, dtype="auto").sample(5)
     used = [(name, kernel) for name, kernel in _package_kernels() if kernel.signatures]
     assert used
+    # realpath: on macOS the temporary directory /var/... is /private/var/... to numba.
+    cache = os.path.realpath(cache)
     for name, kernel in used:
-        assert kernel.stats.cache_path.startswith(cache), (name, kernel.stats.cache_path)
+        assert os.path.realpath(kernel.stats.cache_path).startswith(cache), (name, kernel.stats.cache_path)
     compiled = [name for name, kernel in used if kernel.stats.cache_misses]
     assert not compiled, f"kernels compiled again after sdim.precompile: {compiled}"
     try:
@@ -209,8 +211,10 @@ def _check_kernels_load_from_the_user_cache(root, cache):
             for name, kernel in vars(module).items()
             if isinstance(kernel, CPUDispatcher) and kernel.signatures]
     assert used
+    # realpath: on macOS the temporary directory /var/... is /private/var/... to numba.
+    cache = os.path.realpath(cache)
     for name, kernel in used:
-        assert kernel.stats.cache_path.startswith(cache), (name, kernel.stats.cache_path)
+        assert os.path.realpath(kernel.stats.cache_path).startswith(cache), (name, kernel.stats.cache_path)
     compiled = [name for name, kernel in used if kernel.stats.cache_misses]
     assert not compiled, f"decoder kernels compiled again after sdim.precompile: {compiled}"
 

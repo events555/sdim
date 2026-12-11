@@ -577,8 +577,10 @@ def test_linear_forms_match_the_compiled_functions(d):
 def test_long_and_deep_linear_sources():
     """A long sum and a right-nested difference as deep as Python parses (200 parentheses)."""
     d = 1000003
-    # Python 3.11 compiles at most about 3000 operators in a chain (a RecursionError, in compile too).
-    terms = 5000 if sys.version_info >= (3, 12) else 2500
+    # Python 3.11, and Python on Windows with its smaller C stack, parse at most about 3000 operators
+    # in a chain (a RecursionError, in ast.parse and in compile). Such a source is still evaluated,
+    # by the compiled function, and only its linear form is missing.
+    terms = 5000 if sys.version_info >= (3, 12) and sys.platform != "win32" else 2500
     long_sum = " + ".join(f"{k}*rec[{k % 50}]" for k in range(terms))
     deep = "rec[0]" + "".join(f" - (rec[{k % 50}]" for k in range(1, 150)) + ")" * 149
     rng = np.random.default_rng(0)
