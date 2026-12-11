@@ -13,9 +13,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from circuits import MemoryCircuit, record_expression  # noqa: E402
-from harness import (NotSupported, Settings, Step, StatsAccumulator, serve, time_call,  # noqa: E402
-                     time_per_shot, wilson)
+from circuits import MemoryCircuit, record_expression, to_stim_text  # noqa: E402
+from harness import (NotSupported, Settings, Step, StatsAccumulator, decomposed_dem_path, serve,  # noqa: E402
+                     time_call, time_per_shot, wilson)
 
 # The sdim gate of each IR operation. R is sdim's RESET (sdim's "R" is an alias of H).
 GATE_NAMES = {"R": "RESET", "M": "M", "H": "H", "H_INV": "H_INV", "CX": "CNOT", "CX_INV": "CNOT_INV"}
@@ -204,8 +204,28 @@ def step_decode(ctx):
     return out
 
 
+def _stim_graph(ctx):
+    """
+    PyMatching built from stim's decomposed DEM of this circuit, which the stim adapter's `ler`
+    (option `export_dem`) left in the exchange directory; a string saying why not otherwise.
+    """
+    if ctx.ir.d != 2:
+        return "stim's graph is for d = 2 only"
+    path = decomposed_dem_path(to_stim_text(ctx.ir))
+    if not path or not os.path.exists(path):
+        return f"no decomposed DEM from stim at {path} (run the stim job with export_dem first)"
+    import pymatching
+    return pymatching.Matching.from_detector_error_model_file(path)
+
+
 def step_ler(ctx):
-    """Failures of the decoder on `shots` shots of the DEM sampler (or the frame sampler)."""
+    """
+    Failures of the decoder on `shots` shots of the DEM sampler (or the frame sampler).
+
+    With the option `stim_graph`, the same shots are also decoded by PyMatching built from stim's
+    decomposed DEM (see `_stim_graph`): extra "errors_stim_graph", and "discordant", the numbers of
+    shots that only the first decoder fails and that only stim's graph fails.
+    """
     import numpy as np
     decoder = _decoder(ctx)
     source = ctx.settings.options.get("ler_sampler", "dem")
@@ -216,16 +236,30 @@ def step_ler(ctx):
     else:
         sampler = _dem(ctx).compile_sampler(ctx.settings.seed + 1, dtype="auto")
         draw = sampler.sample
-    errors = done = 0
+    graph = _stim_graph(ctx) if ctx.settings.options.get("stim_graph") else None
+    extra = {}
+    if isinstance(graph, str):
+        extra["stim_graph"] = graph
+        graph = None
+    errors = done = errors_graph = only_first = only_graph = 0
     while done < ctx.settings.shots:
         n = min(ctx.settings.chunk, ctx.settings.shots - done)
         dets, obs = draw(n)
         pred = decoder.decode_shots(dets)
-        errors += int(np.any((np.asarray(pred) - np.asarray(obs)) % ctx.ir.d != 0, axis=1).sum())
+        failed = np.any((np.asarray(pred) - np.asarray(obs)) % ctx.ir.d != 0, axis=1)
+        errors += int(failed.sum())
+        if graph is not None:
+            other = np.any(graph.decode_batch(np.asarray(dets, dtype=np.uint8)) != np.asarray(obs) % 2, axis=1)
+            errors_graph += int(other.sum())
+            only_first += int((failed & ~other).sum())
+            only_graph += int((other & ~failed).sum())
         done += n
+    if graph is not None:
+        extra.update(errors_stim_graph=errors_graph, interval_stim_graph=wilson(errors_graph, done),
+                     discordant=[only_first, only_graph])
     return {"unit": "rate", "values": [], "shots": done,
             "extra": {"errors": errors, "shots": done, "rate": errors / done, "interval": wilson(errors, done),
-                      "sampler": source, "decoder": ctx.settings.options.get("decoder", "pymatching")}}
+                      "sampler": source, "decoder": ctx.settings.options.get("decoder", "pymatching"), **extra}}
 
 
 def _stats(ctx, draw) -> dict:

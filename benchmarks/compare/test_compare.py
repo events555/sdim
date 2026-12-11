@@ -20,7 +20,8 @@ sys.path.insert(0, HERE)
 
 from adapters.sdim_adapter import GATE_NAMES, measurement_columns, to_sdim  # noqa: E402
 from circuits import Spec, build, check_matrices, detector_values, record_expression, signed, to_stim_text  # noqa: E402
-from harness import Settings, StatsAccumulator, compare_stats, fit_exponent, time_per_shot  # noqa: E402
+import harness  # noqa: E402
+from harness import Settings, StatsAccumulator, compare_stats, fit_exponent, linear_coeffs, time_per_shot  # noqa: E402
 
 CODES = [("repetition", True), ("surface", True), ("surface", False)]
 
@@ -200,6 +201,58 @@ def test_compare_stats_agrees_and_differs():
         accs.append(acc.to_dict())
     assert compare_stats(accs[0], accs[1])["verdict"] == "agree"
     assert compare_stats(accs[0], accs[2])["verdict"] == "differ"
+
+
+@pytest.mark.parametrize("d", [3, 4, 65537])
+def test_joint_value_counts(monkeypatch, d):
+    monkeypatch.setattr(harness, "_PAIR_BLOCK", 7)   # many small blocks
+    rng = np.random.default_rng(d)
+    x = rng.integers(0, d, (500, 5)) * (rng.random((500, 5)) < 0.4)
+    acc = StatsAccumulator(4, 1, d)
+    acc.add(x[:300, :4], x[:300, 4:])
+    acc.add(x[300:, :4], x[300:, 4:])
+    out = acc.to_dict()
+    assert out["coeffs"] == linear_coeffs(d)
+    pairs = [(i, j) for i in range(5) for j in range(i + 1, 5)]
+    for c, counts in zip(out["coeffs"], out["linear"]):
+        assert counts == [int(((x[:, i] + c * x[:, j]) % d != 0).sum()) for i, j in pairs]
+
+
+def test_d2_tests_each_rate_once():
+    rng = np.random.default_rng(4)
+    accs = []
+    for _ in range(2):
+        acc = StatsAccumulator(3, 1, 2)
+        x = (rng.random((5000, 4)) < 0.2).astype(np.int64)
+        x[:, 1] = 0   # a column that is zero on both sides is not tested
+        acc.add(x[:, :3], x[:, 3:])
+        accs.append(acc.to_dict())
+    c = compare_stats(*accs)
+    assert "linear" not in accs[0] and c["tests_by_kind"]["values"] == 0
+    assert c["tests_by_kind"]["columns"] == 3 and c["tests"] == 3 + c["tests_by_kind"]["pairs"]
+
+
+def test_negated_columns_are_caught():
+    """Negating every other column of sdim's d = 3 samples keeps every rate, joint rate and value
+    histogram (the noise is symmetric) but not the joint values."""
+    from sdim import Program
+    spec = Spec("repetition", 3, d=3, noise="dep1", p=0.01)
+    program = Program(to_sdim(build(spec)))
+    stats = []
+    for seed in (1, 2):
+        random.seed(seed)
+        np.random.seed(seed)
+        dets, obs = program.sample_detectors(100_000, dtype="auto")
+        if seed == 2:
+            dets = np.asarray(dets, dtype=np.int64).copy()
+            dets[:, 1::2] = -dets[:, 1::2] % 3
+        acc = StatsAccumulator(dets.shape[1], obs.shape[1], 3)
+        acc.add(dets, obs)
+        stats.append(acc.to_dict())
+    caught = compare_stats(*stats)
+    assert caught["verdict"] == "differ" and "*" in caught["where"]
+    blind = [{k: v for k, v in s.items() if k not in ("coeffs", "linear")} for s in stats]
+    assert compare_stats(*blind)["verdict"] == "agree"
 
 
 def test_time_per_shot_batches():

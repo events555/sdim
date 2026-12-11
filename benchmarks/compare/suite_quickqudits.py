@@ -23,15 +23,14 @@ from collections import OrderedDict
 
 from circuits import Spec
 from harness import compare_stats
-from report import cell, exponent_table, fmt_seconds, index, markdown_table, plot, reasons
+from report import (STATS_COLUMNS, STATS_TESTS, cell, detectable_cell, exponent_table, fmt_seconds, index, loaded,
+                    markdown_table, plot, reasons)
 
 TITLE = "sdim against QuickQudits at prime d"
 ORDER = 40
 TOOLS = ["sdim", "quickqudits"]
 
 # Set to False once the full suite has been re-run on a quiet machine.
-PROVISIONAL = True
-LOADED = "Timings measured on a loaded machine; to be re-run."
 
 CODES = (("repetition", True), ("surface", True), ("surface", False))
 LARGE = (65537, 1000003, 2147483629)
@@ -212,7 +211,7 @@ def _step_rows(records, step, first=False):
     return rows
 
 
-def _timing_tables(records, steps, threads) -> str:
+def _timing_tables(records, steps, threads, note: str) -> str:
     parts = []
     for step in steps:
         rows = _step_rows(records, step)
@@ -221,13 +220,12 @@ def _timing_tables(records, steps, threads) -> str:
         unit = next((r.get("unit") for r in records if r["step"] == step and r.get("unit")), "s")
         parts.append(f"**{step}** ({'per shot' if unit == 's/shot' else 'per call'}; median (min - max) of "
                      f"the repeats; {threads} thread(s) per tool)\n")
-        if PROVISIONAL:
-            parts.append(LOADED + "\n")
+        parts.append(note)
         parts.append(markdown_table(["circuit", "sdim", "quickqudits", "quickqudits / sdim"], rows) + "\n")
     return "\n".join(parts)
 
 
-def _first_tables(records, steps, threads) -> str:
+def _first_tables(records, steps, threads, note: str) -> str:
     parts = []
     for step in steps:
         rows = [r for r in _step_rows(records, step, first=True) if r[1] not in ("-", "not supported")
@@ -235,8 +233,7 @@ def _first_tables(records, steps, threads) -> str:
         if not rows:
             continue
         parts.append(f"**{step}**, first call ({threads} thread(s) per tool)\n")
-        if PROVISIONAL:
-            parts.append(LOADED + "\n")
+        parts.append(note)
         parts.append(markdown_table(["circuit", "sdim", "quickqudits"], rows) + "\n")
     return "\n".join(parts)
 
@@ -248,17 +245,14 @@ def _stats_section(data) -> str:
             continue
         rows.append([_label(c["spec"]), "detectors" if c["step"] == "stats_frame" else "measurements",
                      c["verdict"], f"{c['tests']:,}", f"{c['max_abs_z']:.2f}", f"{c['threshold']:.2f}",
-                     f"{c['mean_z2']:.2f}", f"{c['shots'][0]:,}", f"{c['median_rate']:.4f}", f"{c['resolution']:.1e}"])
+                     f"{c['mean_z2']:.2f}", f"{c['shots'][0]:,}", f"{c['median_rate']:.4f}", f"{c['resolution']:.1e}",
+                     detectable_cell(c)])
     text = ("Two-proportion z-tests of sdim's frame sampler against QuickQudits' Pauli frame sampler on the "
-            "same circuits: for detectors and the observable (`stats_frame`) and for the measurement records "
-            "(`stats_measure`, record k is the k-th M of the circuit on both sides), every column's non-zero "
-            "rate, every pair's joint non-zero rate and, for d <= 16, every non-zero value of every column. "
-            "`threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over all `tests`; `mean z^2` "
-            "is near 1 when the two agree (it is lower when many tests are on rates near 0 or 1). "
-            "`resolution` is the standard error of the difference of a rate at the median rate, so a "
-            "difference of about threshold x resolution would be detected.\n\n")
+            "same circuits, for detectors and the observable (`stats_frame`) and for the measurement records "
+            f"(`stats_measure`, record k is the k-th M of the circuit on both sides): {STATS_TESTS}. "
+            f"{STATS_COLUMNS}.\n\n")
     text += markdown_table(["circuit", "statistics", "verdict", "tests", "max abs z", "threshold", "mean z^2",
-                            "shots each", "median rate", "resolution"], rows)
+                            "shots each", "median rate", "resolution", "detectable"], rows)
     return text
 
 
@@ -285,7 +279,7 @@ def _determinism_section(data) -> str:
     text += markdown_table(["circuit", "path"] + TOOLS, rows)
     if meas:
         text += ("\n\nMeasurement records of the noiseless circuits (which outcomes are random, and their "
-                 "pairwise correlations; histograms for d <= 16), sdim against QuickQudits:\n\n")
+                 "pairwise correlations and joint values; histograms for d <= 16), sdim against QuickQudits:\n\n")
         text += markdown_table(["circuit", "verdict", "tests", "max abs z", "threshold", "shots each"],
                                [[_label(c["spec"]), c["verdict"], f"{c['tests']:,}", f"{c['max_abs_z']:.2f}",
                                  f"{c['threshold']:.2f}", f"{c['shots'][0]:,}"] for c in meas])
@@ -351,6 +345,7 @@ def report(data, out_dir) -> str:
     records = data["records"]
     quick = data.get("quick", False)
     threads = data.get("threads", 1)
+    note = loaded(data, "\n")
     parts = [NOTES]
 
     parts.append("### Correctness: noisy statistics\n\n" + _stats_section(data))
@@ -366,26 +361,24 @@ def report(data, out_dir) -> str:
                          ("speed-q", f"Speed against q (rotated surface code, L = {Lq}, noise dep1, p = 0.001)"),
                          ("speed-q-noiseless", f"Sampling against q without noise (rotated, L = {Lq})")):
         steps = SPEED_STEPS if group != "speed-q-noiseless" else ["frame_sample", "measure_sample"]
-        body = _timing_tables(_select(records, group, quick), steps, threads)
+        body = _timing_tables(_select(records, group, quick), steps, threads, note)
         if body:
             parts.append(f"### {title}\n\n" + body)
 
     parts.append("### First calls\n\nThe first call of each step, timed alone: it holds Numba compilation "
                  "(or loading Numba's on-disk cache), lazy imports (QuickQudits imports Matplotlib in its "
                  "first `add_noise_channel`) and first-touch allocation.\n\n"
-                 + _first_tables(_select(records, "speed-L", quick), SPEED_STEPS, threads)
+                 + _first_tables(_select(records, "speed-L", quick), SPEED_STEPS, threads, note)
                  + "\n" + _first_tables([r for r in _select(records, "speed-q", quick) if r["spec"]["d"] != 3],
-                                         SPEED_STEPS, threads))
+                                         SPEED_STEPS, threads, note))
 
-    parts.append("### Tableau run in detail\n\n" + (LOADED + "\n\n" if PROVISIONAL else "") + _tableau_split(records))
+    parts.append("### Tableau run in detail\n\n" + loaded(data) + _tableau_split(records))
 
     exp = ["### Fitted exponents\n\nLeast-squares b in median time ~ x^b over the sizes that ran.\n"]
-    if PROVISIONAL:
-        exp.append(LOADED + "\n")
+    exp.append(note)
     exp.append(exponent_table([r for r in records if r.get("group") == "speed-L"], SPEED_STEPS, TOOLS, x="L",
                               group=("family", "rotated", "d", "noise")) + "\n")
-    if PROVISIONAL:
-        exp.append(LOADED + "\n")
+    exp.append(note)
     exp.append(exponent_table(_select(records, "speed-q", quick) + _select(records, "speed-q-noiseless", quick),
                               SPEED_STEPS, TOOLS, x="d", group=("family", "rotated", "L", "noise")))
     exp.append("\nQuickQudits' noisy fits against q leave out q >= 65537, where its noise tables do not fit in "
@@ -404,7 +397,7 @@ def report(data, out_dir) -> str:
             out_dir / "quickqudits_q.png", x="d", title=f"rotated surface code, L = {Lq}, fresh ancillas"):
         plots.append("![time against q](quickqudits_q.png)")
     if plots:
-        parts.append("### Plots\n\n" + ("" if not PROVISIONAL else LOADED + "\n\n") + "\n\n".join(plots))
+        parts.append("### Plots\n\n" + loaded(data) + "\n\n".join(plots))
 
     why = reasons(records)
     if why:

@@ -24,7 +24,8 @@ from collections import OrderedDict
 
 from circuits import Spec
 from harness import compare_stats
-from report import cell, exponent_table, fmt_seconds, index, markdown_table, plot, reasons
+from report import (STATS_COLUMNS, STATS_TESTS, cell, detectable_cell, exponent_table, fmt_seconds, index, loaded,
+                    markdown_table, plot, reasons)
 
 TITLE = "xtim at d = 2: per-Pauli and biased channels, DEM lines, speed"
 ORDER = 30
@@ -34,7 +35,6 @@ CODES = (("repetition", True), ("surface", True), ("surface", False))
 NOISES = ("biased", "dep")
 SPEED_STEPS = ["build", "dem", "frame_compile", "frame_sample", "dem_compile", "dem_sample"]
 STATS_STEPS = ["stats_frame", "stats_dem", "dem_lines"]
-LOADED = "Timings measured on a loaded machine; to be re-run."
 
 # (family, rotated) -> distances of the speed sweep (full size)
 SPEED_L = {("surface", True): (3, 5, 7, 9, 11, 13, 15, 17, 19),
@@ -246,9 +246,9 @@ def _verdicts(rows, key: str = "verdict") -> str:
 def _stats_table(rows) -> str:
     body = [[c["key"], c["pair"], c["verdict"], f"{c['tests']:,}", f"{c['max_abs_z']:.2f}", f"{c['threshold']:.2f}",
              f"{c['mean_z2']:.2f}", f"{c['shots'][0]:,} / {c['shots'][1]:,}", f"{c['median_rate']:.4f}",
-             f"{c['resolution']:.1e}"] for c in rows]
+             f"{c['resolution']:.1e}", detectable_cell(c)] for c in rows]
     return markdown_table(["circuit", "samplers", "verdict", "tests", "max abs z", "threshold", "mean z^2",
-                           "shots", "median rate", "resolution"], body)
+                           "shots", "median rate", "resolution", "detectable"], body)
 
 
 def _lines_table(rows) -> str:
@@ -325,12 +325,10 @@ def report(data, out_dir) -> str:
     a = data.get("analysis", {})
     text = []
     text.append(
-        "Correctness at p = 0.01. Two-proportion z-tests of the detector and observable statistics of two samplers: "
-        "every column's non-zero rate, every pair's joint non-zero rate and every histogram cell, with a Bonferroni "
-        "threshold at family-wise level 1e-3. `xtim twirl` is xtim's twirl record sampler, which draws each noise "
+        f"Correctness at p = 0.01. Two-proportion z-tests of the detector and observable statistics of two samplers: "
+        f"{STATS_TESTS}. At d = 2 only the rates and joint rates apply. {STATS_COLUMNS}. `xtim twirl` is xtim's twirl record sampler, which draws each noise "
         "channel as one mechanism with its disjoint alternatives; `sdim frame` is sdim's circuit sampler "
-        "(`Program.sample_detectors`); `DEM` is each tool's DEM sampler. `resolution` is the standard error of the "
-        "difference of a rate at the median rate, so differences of a few times it are detected. `dep` is "
+        "(`Program.sample_detectors`); `DEM` is each tool's DEM sampler. `dep` is "
         "stim-style circuit noise "
         "(DEPOLARIZE1(p) on the data at the start of each round and after every H, DEPOLARIZE2(p) after every CX, "
         "X_ERROR(p) after every reset and before every measurement). `biased10` is the same with every "
@@ -371,19 +369,20 @@ def report(data, out_dir) -> str:
         "off), sdim's its compiled `Program`; xtim's DEM sampler is `XdemSampler` with `status=False, "
         "compute_cspace=False`, sdim's `DetectorErrorModel.compile_sampler`. The compile steps include one "
         "sampled shot.\n")
+    note = loaded(data, "\n")
     summary = speed_summary(records)
     if summary:
-        text.append(f"{LOADED}\n\n{summary}\n")
+        text.append(f"{loaded(data)}{summary}\n")
     for step in SPEED_STEPS:
-        text.append(f"\n#### {step}\n\n{LOADED}\n")
+        text.append(f"\n#### {step}\n\n{note}")
         text.append(speed_table(records, step))
     text.append(f"\n#### First calls\n\nThe first call of each set-up step, which holds sdim's JIT compilation "
-                f"(numba, cached on disk after the first process) and xtim's first parse.\n\n{LOADED}\n")
+                f"(numba, cached on disk after the first process) and xtim's first parse.\n\n{note}")
     for step in ("frame_compile", "dem_compile"):
         text.append(f"\n{step}, first call:\n")
         text.append(speed_table(records, step, first=True))
     text.append(f"\n#### Fitted exponents\n\nb in time ~ L^b, a least-squares fit over the distances of each "
-                f"family.\n\n{LOADED}\n")
+                f"family.\n\n{note}")
     speed = [r for r in records if r.get("group") == "speed"]
     text.append(exponent_table(speed, SPEED_STEPS, TOOLS))
     plots = []
@@ -397,7 +396,7 @@ def report(data, out_dir) -> str:
                     title=f"sdim and xtim, {title}, {noise}, p = 0.001"):
                 plots.append(f"![{name} {noise}]({path.name})")
     if plots:
-        text.append(f"\n{LOADED}\n\n" + "\n".join(plots))
+        text.append("\n" + loaded(data) + "\n".join(plots))
 
     text.append("\n### Steps xtim has no equivalent of, and d > 2\n")
     text.append(_qudit_table(records))

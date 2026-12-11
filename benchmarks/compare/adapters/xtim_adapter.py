@@ -31,22 +31,17 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from circuits import stim_instructions, to_stim_text  # noqa: E402
-from harness import NotSupported, Refused, Settings, Step, StatsAccumulator, serve, time_call, time_per_shot  # noqa: E402
+from harness import (NotSupported, Refused, Settings, Step, StatsAccumulator, installed_commit, serve,  # noqa: E402
+                     time_call, time_per_shot)
 
 
 def versions() -> dict:
-    import json
     import numpy
     import xtim
     out = {"xtim": xtim.__version__, "engine": xtim.ENGINE_VERSION, "numpy": numpy.__version__}
-    try:
-        from importlib.metadata import distribution
-        url = json.loads(distribution("xtim").read_text("direct_url.json") or "{}")
-        commit = url.get("vcs_info", {}).get("commit_id")
-        if commit:
-            out["xtim_commit"] = commit[:12]
-    except Exception:
-        pass
+    commit = installed_commit("xtim")
+    if commit:
+        out["xtim_commit"] = commit
     return out
 
 

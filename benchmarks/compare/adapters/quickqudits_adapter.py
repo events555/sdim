@@ -39,7 +39,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from circuits import MemoryCircuit, build, detector_values  # noqa: E402
-from harness import NotSupported, Settings, Step, StatsAccumulator, serve, time_call, time_per_shot  # noqa: E402
+from harness import (NotSupported, Settings, Step, StatsAccumulator, installed_commit, serve, time_call,  # noqa: E402
+                     time_per_shot)
 
 NO_DEM = ("QuickQudits 1.0.1 has no detector error model, no detectors and no decoder interface "
           "(it samples measurement outcomes only)")
@@ -211,8 +212,9 @@ def check_translation(ir: MemoryCircuit, qc) -> dict:
 
 def convention_check(d: int, engine: str = "python") -> list[int]:
     """
-    Outcomes of X(0), H Z H^-1 (1), CXdag(0, 2), CX(0, 3) on |0000>, which are [1, 1, d - 1, 1]
-    under the IR's conventions (H X H^-1 = Z, H Z H^-1 = X^-1, CX |c, t> = |c, t + c>), on one of
+    Outcomes of X(0); H, Z, H^-1 in that order on qudit 1, the operator H^-1 Z H = X; CXdag(0, 2);
+    CX(0, 3) on |0000>, which are [1, 1, d - 1, 1] under the IR's conventions (H X H^-1 = Z,
+    H Z H^-1 = X^-1, CX |c, t> = |c, t + c>), on one of
     QuickQudits' two tableau engines: "python" (the per-gate rules its Pauli frame sampler uses) or
     "numba" (its `apply_circuit` default, used by `tableau_run`).
     """
@@ -238,6 +240,9 @@ def versions() -> dict:
             out[name] = md.version(name)
         except Exception:
             pass
+    commit = installed_commit("quickqudits")
+    if commit:
+        out["quickqudits_commit"] = commit
     return out
 
 

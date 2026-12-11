@@ -20,9 +20,17 @@ the machine and the sdim commit. The tables are always made from the summary: <s
 summary otherwise.
 
 The Python of each tool: sdim runs under this interpreter, with the checkout and shepherd/src on
-PYTHONPATH. The others run under /root/venv-<tool>/bin/python unless --python TOOL=PATH or the
-environment variable COMPARE_PYTHON_<TOOL> says otherwise. A tool whose Python is missing gets
-"unavailable" cells.
+PYTHONPATH. Each other tool runs under the Python of its own environment, given by --python
+TOOL=PATH or the environment variable COMPARE_PYTHON_<TOOL> (for example
+COMPARE_PYTHON_STIM=/root/venv-stim/bin/python). A tool with no Python given, or whose Python is
+missing, gets "unavailable" cells.
+
+Adapters of later jobs can read files that earlier jobs left in <out>/raw/exchange (the
+environment variable COMPARE_EXCHANGE): the stim suite decodes sdim's shots with stim's matching
+graph that way.
+
+Timing tables carry a line saying they were measured on a loaded machine unless the run was made
+with --quiet-machine (the flag "provisional" of the summary).
 """
 
 from __future__ import annotations
@@ -54,12 +62,15 @@ from harness import THREAD_ENV, Settings, machine_info  # noqa: E402
 REPORT = REPO / "benchmarks" / "COMPARISON.md"
 STARTUP_TIMEOUT = 120.0
 
+# Only sdim has a default Python; the others need --python TOOL=PATH or COMPARE_PYTHON_<TOOL>.
 TOOLS = {
     "sdim": {"python": sys.executable, "pythonpath": [str(REPO), str(REPO / "shepherd" / "src")]},
-    "stim": {"python": "/root/venv-stim/bin/python"},
-    "xtim": {"python": "/root/venv-xtim/bin/python"},
-    "quickqudits": {"python": "/root/venv-qq/bin/python"},
+    "stim": {},
+    "xtim": {},
+    "quickqudits": {},
 }
+# How often the runner checks a running adapter's time and memory.
+POLL_SECONDS = 0.5
 
 CSV_FIELDS = ["suite", "group", "tool", "key", "family", "code", "L", "rounds", "d", "noise", "p", "bias",
               "fresh_ancillas", "step", "status", "unit", "threads", "first", "median", "min", "max", "shots",
@@ -67,7 +78,7 @@ CSV_FIELDS = ["suite", "group", "tool", "key", "family", "code", "L", "rounds", 
 
 # The fields of a cell in a summary; "extra" keeps only scalars, short lists and dicts of scalars.
 SUMMARY_COLUMNS = ["tool", "key", "step", "group", "status", "unit", "shots", "first", "median", "min", "max",
-                   "rss_mb", "reason", "extra"]
+                   "rss_mb", "seed", "repeats", "target", "reason", "extra"]
 # Enough digits that a value printed to 3 digits reads the same from the summary as from the raw data.
 SIGNIFICANT_DIGITS = 10
 _SCALARS = (str, int, float, bool, type(None))
@@ -93,11 +104,11 @@ class Job:
     group: str = ""
 
 
-def tool_python(tool: str, overrides: dict) -> str:
+def tool_python(tool: str, overrides: dict) -> str | None:
+    """The Python of a tool: --python, else COMPARE_PYTHON_<TOOL>, else the default (sdim only)."""
     if tool in overrides:
         return overrides[tool]
-    env = os.environ.get(f"COMPARE_PYTHON_{tool.upper()}")
-    return env or TOOLS[tool]["python"]
+    return os.environ.get(f"COMPARE_PYTHON_{tool.upper()}") or TOOLS[tool].get("python")
 
 
 def _rss_mb(pid: int) -> float:
@@ -111,8 +122,10 @@ def _rss_mb(pid: int) -> float:
     return 0.0
 
 
-def _env(tool: str, threads: int) -> dict:
+def _env(tool: str, threads: int, exchange: Path | None = None) -> dict:
     env = dict(os.environ)
+    if exchange is not None:
+        env["COMPARE_EXCHANGE"] = str(exchange)
     paths = [str(HERE)] + TOOLS[tool].get("pythonpath", [])
     if tool == "sdim" and env.get("PYTHONPATH"):
         paths.append(env["PYTHONPATH"])
@@ -134,10 +147,15 @@ def run_job(job: Job, base: Settings, args, log) -> tuple[dict | None, list[dict
     adapter = HERE / "adapters" / f"{job.tool}_adapter.py"
     records: list[dict] = []
     hello = None
-    if not Path(python).exists() or not adapter.exists():
-        missing = python if not Path(python).exists() else str(adapter)
+    stamp = {"seed": settings.seed, "repeats": settings.repeats, "target": settings.target}
+    if python is None or not Path(python).exists() or not adapter.exists():
+        if python is None:
+            why = (f"no Python for {job.tool}: pass --python {job.tool}=PATH or set "
+                   f"COMPARE_PYTHON_{job.tool.upper()}")
+        else:
+            why = f"{python if not Path(python).exists() else adapter} not found"
         for step in job.steps:
-            records.append({"step": step, "status": "unavailable", "reason": f"{missing} not found"})
+            records.append({"step": step, "status": "unavailable", "reason": why, **stamp})
         return hello, records
     remaining = list(job.steps)
     while remaining:
@@ -147,7 +165,8 @@ def run_job(job: Job, base: Settings, args, log) -> tuple[dict | None, list[dict
         log.write(f"\n=== {job.tool} {job.spec.key()} {remaining} {datetime.datetime.now().isoformat()}\n")
         log.flush()
         proc = subprocess.Popen([python, str(adapter)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=log, env=_env(job.tool, settings.threads), cwd=str(REPO), text=True)
+                                stderr=log, env=_env(job.tool, settings.threads, getattr(args, "exchange", None)),
+                                cwd=str(REPO), text=True)
         proc.stdin.write(payload)
         proc.stdin.close()
         lines: queue.Queue = queue.Queue()
@@ -161,17 +180,24 @@ def run_job(job: Job, base: Settings, args, log) -> tuple[dict | None, list[dict
         current, failure = None, None
         # Start-up (interpreter, imports, version lookup) is not part of any cell.
         deadline = time.monotonic() + max(settings.timeout, STARTUP_TIMEOUT)
+        next_check = time.monotonic()
         while True:
             try:
-                line = lines.get(timeout=0.5)
+                line = lines.get(timeout=POLL_SECONDS)
             except queue.Empty:
-                if time.monotonic() > deadline:
+                line = ""
+            # Time and memory are checked every POLL_SECONDS, also while the adapter is writing lines.
+            now = time.monotonic()
+            if now >= next_check:
+                next_check = now + POLL_SECONDS
+                if now > deadline:
                     failure = ("timeout", f"no result within {settings.timeout:g} s")
                 elif _rss_mb(proc.pid) > settings.memory_mb:
                     failure = ("memory", f"resident memory above {settings.memory_mb} MB")
                 if failure:
                     proc.kill()
                     break
+            if line == "":
                 continue
             if line is None:
                 proc.wait()
@@ -184,6 +210,8 @@ def run_job(job: Job, base: Settings, args, log) -> tuple[dict | None, list[dict
                 log.write("protocol: " + line)
                 continue
             event = msg.pop("event", None)
+            if event == "result":
+                msg.update(stamp)
             if event == "hello":
                 hello = msg
                 deadline = time.monotonic() + settings.timeout
@@ -214,7 +242,7 @@ def run_job(job: Job, base: Settings, args, log) -> tuple[dict | None, list[dict
         step = current if current is not None else (remaining[0] if remaining else None)
         if step is None:
             break
-        rec = {"step": step, "status": status, "reason": reason}
+        rec = {"step": step, "status": status, "reason": reason, **stamp}
         records.append(rec)
         print(f"  {job.tool:12s} {job.spec.key():45s} {step:16s} {status}", flush=True)
         remaining.remove(step)
@@ -360,12 +388,16 @@ def load_summary(path: Path) -> dict:
 
 
 def sdim_commit() -> dict:
-    """The commit of the checkout that sdim runs from, and whether sdim/ or shepherd/ differ from it."""
+    """
+    The commit of the checkout that sdim and this harness run from, and whether sdim/, shepherd/
+    or the harness (results/ aside) differ from it.
+    """
     def git(*a):
         return subprocess.run(["git", "-C", str(REPO), *a], capture_output=True, text=True, timeout=30).stdout
     try:
         head = git("rev-parse", "HEAD").strip()
-        dirty = bool(git("status", "--porcelain", "--", "sdim", "shepherd/src").strip())
+        dirty = bool(git("status", "--porcelain", "--", "sdim", "shepherd/src", "benchmarks/compare",
+                         ":(exclude)benchmarks/compare/results").strip())
     except (OSError, subprocess.SubprocessError):
         return {}
     return {"sdim_commit": head, "sdim_dirty": dirty} if head else {}
@@ -386,10 +418,12 @@ def header(data: dict) -> str:
              f"{m.get('memory_mb', '?')} MB, Python {m.get('python', '?')}; load average "
              f"{_load(load.get('start'))} at the start and {_load(load.get('end'))} at the end; "
              f"{data.get('threads', 1)} thread(s) per tool; timeout {data.get('timeout', '?')} s per cell."]
-    if data.get("sdim_commit"):
-        dirty = " with uncommitted changes in sdim/ or shepherd/" if data.get("sdim_dirty") else ""
-        note = f" ({data['sdim_commit_note']})" if data.get("sdim_commit_note") else ""
-        lines[0] += f" sdim from commit {data['sdim_commit'][:12]}{dirty}{note}."
+    commit = data.get("sdim_commit") or data.get("versions", {}).get("sdim", {}).get("sdim_commit")
+    if commit:
+        dirty = " with uncommitted changes" if data.get("sdim_dirty") else ""
+        lines[0] += f" Code (sdim and this harness) from commit {commit[:12]}{dirty}."
+    if data.get("provisional", True):
+        lines[0] += " Timings provisional: measured on a loaded machine, to be re-run."
     for tool, v in sorted(data.get("versions", {}).items()):
         lines.append(f"- {tool}: " + ", ".join(f"{k} {val}" for k, val in sorted(v.items())))
     return "\n".join(lines)
@@ -454,9 +488,12 @@ def main(argv=None) -> int:
     ap.add_argument("--update-report", action="store_true",
                     help="also write the tables into benchmarks/COMPARISON.md (default for full runs)")
     ap.add_argument("--list", action="store_true", help="print the jobs and exit")
+    ap.add_argument("--quiet-machine", action="store_true",
+                    help="the machine was otherwise idle: timing tables are not marked provisional")
     args = ap.parse_args(argv)
     args.python = dict(item.split("=", 1) for item in args.python)
     out = Path(args.out) if args.out else HERE / "results" / ("quick" if args.quick else "")
+    args.exchange = (out / "raw" / "exchange").resolve()
     suites = load_suites(args.suites.split(",") if args.suites else None)
     tools = set(args.tools.split(",")) if args.tools else None
     try:
@@ -493,7 +530,8 @@ def main(argv=None) -> int:
                     "started": datetime.datetime.now().isoformat(timespec="seconds"),
                     "machine": machine_info(), "load": {"start": os.getloadavg()},
                     "threads": base.threads, "timeout": base.timeout, "memory_mb": base.memory_mb,
-                    **sdim_commit(), "versions": {}, "records": []}
+                    "provisional": not args.quiet_machine, **sdim_commit(), "versions": {}, "records": []}
+            args.exchange.mkdir(parents=True, exist_ok=True)
             log_dir = out / "logs"
             log_dir.mkdir(parents=True, exist_ok=True)
             with open(log_dir / f"{name}.log", "w") as log:

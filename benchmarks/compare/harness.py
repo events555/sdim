@@ -232,16 +232,46 @@ def peak_rss_mb() -> float:
 # Statistics
 
 
+# Coefficients c of the joint-value tests (the rate of D_i + c D_j != 0 mod d) when d is larger
+# than an accumulator's hist_max_d; at smaller d every c in 1..d-1 is tested.
+LARGE_D_COEFFS = (1, -1, 2)
+# Pair entries (shots x co-firing pairs) handled at once by the joint-value counts.
+_PAIR_BLOCK = 1 << 21
+
+
+def linear_coeffs(d: int, hist_max_d: int = 16) -> list[int]:
+    """
+    The coefficients c of the joint-value tests at dimension d: every c in 1..d-1 when d is at
+    most hist_max_d, the residues of LARGE_D_COEFFS otherwise, and none at d = 2 (there
+    D_i + D_j != 0 is the exclusive or of two columns, fixed by their rates and joint rate).
+    """
+    if d <= 2:
+        return []
+    if d <= hist_max_d:
+        return list(range(1, d))
+    return sorted({c % d for c in LARGE_D_COEFFS})
+
+
 class StatsAccumulator:
     """
     Counts, over shots, how often each column (detectors, then observables) is non-zero, how
-    often each pair of columns is non-zero together, and at small d the histogram of each
-    column's value.
+    often each pair of columns is non-zero together, at small d the histogram of each column's
+    value, and for d > 2 how often D_i + c D_j != 0 (mod d) for each pair i < j and each
+    coefficient c of `linear_coeffs`.
+
+    The last counts see the joint values: a sampler that negates some columns, or mixes up which
+    values occur together, keeps every rate, joint rate and (for symmetric noise) histogram but
+    changes them. They are counted from the shots where both columns are non-zero, as
+
+        #{D_i + c D_j != 0} = nz_i + nz_j - joint_ij - A_j(c) + B_ij(c) - E_ij(c),
+
+    with A_j(c) = #{D_j != 0, c D_j = 0}, B_ij(c) = #{D_i != 0, D_j != 0, c D_j = 0} and
+    E_ij(c) = #{D_i != 0, D_j != 0, D_i + c D_j = 0} (A and B vanish at prime d).
 
     Args:
         num_detectors (int), num_observables (int), d (int): The shape of the samples.
-        pairs (bool): Count pairs. They cost (D + K)**2 per shot in a matrix product.
-        hist_max_d (int): Histograms only when d is at most this.
+        pairs (bool): Count pairs and joint values. They cost (D + K)**2 per shot.
+        hist_max_d (int): Histograms, and every coefficient c, only when d is at most this.
     """
 
     def __init__(self, num_detectors: int, num_observables: int, d: int, pairs: bool = True,
@@ -256,6 +286,11 @@ class StatsAccumulator:
         self.nonzero = np.zeros(n, dtype=np.int64)
         self.pairs = np.zeros((n, n), dtype=np.int64) if pairs else None
         self.hist = np.zeros((n, d), dtype=np.int64) if d <= hist_max_d else None
+        self.coeffs = linear_coeffs(d, hist_max_d) if pairs else []
+        # A and B count values that c sends to 0, which only exist when c and d share a factor.
+        self.zero_divisors = any(math.gcd(c, d) > 1 for c in self.coeffs)
+        self.lin_a = np.zeros((len(self.coeffs), n), dtype=np.int64)
+        self.lin_be = np.zeros((len(self.coeffs), n * n), dtype=np.int64)
 
     def add(self, detectors, observables) -> None:
         """Adds samples: integer arrays (shots, D) and (shots, K) with values mod d."""
@@ -274,6 +309,44 @@ class StatsAccumulator:
             n = values.shape[1]
             flat = values + self.d * np.arange(n)[None, :]
             self.hist += np.bincount(flat.ravel(), minlength=n * self.d).reshape(n, self.d)
+        if self.coeffs:
+            self._add_linear(values, nz)
+
+    def _add_linear(self, values, nz) -> None:
+        np = self.np
+        d, n = self.d, values.shape[1]
+        if self.zero_divisors:
+            for k, c in enumerate(self.coeffs):
+                self.lin_a[k] += (nz & ((c * values) % d == 0)).sum(axis=0)
+        per_shot = nz.sum(axis=1)
+        work = per_shot * (per_shot - 1) // 2
+        start = 0
+        while start < len(values):
+            # Shots whose co-firing pairs fit in one block (at least one shot).
+            stop = start + max(1, int(np.searchsorted(np.cumsum(work[start:]), _PAIR_BLOCK, side="right")))
+            self._add_pairs(values[start:stop], nz[start:stop], n, d)
+            start = stop
+
+    def _add_pairs(self, values, nz, n: int, d: int) -> None:
+        np = self.np
+        rows, cols = np.nonzero(nz)                  # row by row, columns in increasing order
+        if len(rows) < 2:
+            return
+        ends = np.cumsum(np.bincount(rows, minlength=len(values)))[rows]
+        later = ends - np.arange(len(rows)) - 1       # entries after each one in its shot
+        total = int(later.sum())
+        if total == 0:
+            return
+        first = np.repeat(np.arange(len(rows)), later)
+        second = first + 1 + np.arange(total) - np.repeat(np.cumsum(later) - later, later)
+        a = values[rows[first], cols[first]]
+        b = values[rows[first], cols[second]]
+        index = cols[first] * n + cols[second]
+        for k, c in enumerate(self.coeffs):
+            cb = (c * b) % d
+            if self.zero_divisors:
+                self.lin_be[k] += np.bincount(index[cb == 0], minlength=n * n)
+            self.lin_be[k] -= np.bincount(index[(a + cb) % d == 0], minlength=n * n)
 
     def to_dict(self) -> dict:
         np = self.np
@@ -282,13 +355,22 @@ class StatsAccumulator:
         if self.pairs is not None:
             iu = np.triu_indices(len(self.nonzero), k=1)
             out["pairs"] = self.pairs[iu].tolist()
+            if self.coeffs:
+                n = len(self.nonzero)
+                i, j = iu
+                base = self.nonzero[i] + self.nonzero[j] - self.pairs[iu]
+                out["coeffs"] = self.coeffs
+                out["linear"] = [(base - self.lin_a[k][j] + self.lin_be[k].reshape(n, n)[iu]).tolist()
+                                 for k in range(len(self.coeffs))]
         if self.hist is not None:
             out["hist"] = self.hist.tolist()
         return out
 
 
 def _z(k1: int, n1: int, k2: int, n2: int) -> float:
-    """Two-proportion z-score of k1 / n1 against k2 / n2 (0 when both are 0 or 1)."""
+    """Two-proportion z-score of k1 / n1 against k2 / n2 (0 when both are 0 or 1, or a side has no shots)."""
+    if n1 <= 0 or n2 <= 0:
+        return 0.0
     p = (k1 + k2) / (n1 + n2)
     var = p * (1 - p) * (1 / n1 + 1 / n2)
     if var <= 0:
@@ -301,42 +383,86 @@ def z_threshold(tests: int, alpha: float = 1e-3) -> float:
     return statistics.NormalDist().inv_cdf(1 - alpha / (2 * max(tests, 1)))
 
 
+# A true difference of (threshold + DETECT_Z) x resolution in a rate near the median rate is
+# found by its own test with probability about 97.5%.
+DETECT_Z = 1.96
+
+
+def detectable(threshold: float, resolution: float) -> float:
+    """The difference in a rate near the median rate that one test detects with probability about 97.5%."""
+    return (threshold + DETECT_Z) * resolution
+
+
+def _pair_names(n: int):
+    return [(i, j) for i in range(n) for j in range(i + 1, n)]
+
+
 def compare_stats(a: dict, b: dict, alpha: float = 1e-3) -> dict:
     """
     Compares two `StatsAccumulator.to_dict` results of the same circuit by two-proportion
-    z-tests: every column's non-zero rate, every pair's joint non-zero rate, and at small d every
-    histogram cell. The verdict is "agree" when no |z| passes the Bonferroni threshold for all the
-    tests at family-wise level `alpha`.
+    z-tests:
+
+    - columns: every column's non-zero rate (columns non-zero on at least one side);
+    - pairs: every pair's joint non-zero rate (pairs non-zero together on at least one side);
+    - values: for 2 < d <= 16, every non-zero value of every column (at d = 2 the value 1 is the
+      non-zero rate, already tested);
+    - linear: for d > 2, the rate of D_i + c D_j != 0 for every tested pair and every stored c
+      (a pair that is never non-zero together on either side is left out: there the rate
+      follows from the column counts).
+
+    The verdict is "agree" when no |z| passes the Bonferroni threshold for all the tests at
+    family-wise level `alpha`.
 
     Returns:
-        dict: The verdict, the number of tests, the threshold, the largest |z| and where, the mean
-            z**2 (near 1 when the two agree), and `resolution`: the standard error of the
-            difference of a rate near the median non-zero rate, so a difference of about
-            threshold * resolution would be detected.
+        dict: The verdict, the number of tests (and by kind), the threshold, the largest |z| and
+            where, the mean z**2 (near 1 when the two agree), `resolution` (the standard error of
+            the difference of a rate at the median rate of the tested columns) and `detectable`:
+            (threshold + 1.96) x resolution, the difference of a rate near the median rate that
+            one test detects with probability about 97.5%.
     """
     if (a["num_detectors"], a["num_observables"], a["d"]) != (b["num_detectors"], b["num_observables"], b["d"]):
         raise ValueError("the two statistics are of different circuits")
     n1, n2 = a["shots"], b["shots"]
     zs = []
+    kinds = {"columns": 0, "pairs": 0, "values": 0, "linear": 0}
+
+    def test(kind, k1, k2, where):
+        kinds[kind] += 1
+        zs.append((_z(k1, n1, k2, n2), where))
+
+    tested_cols = []
     for i, (k1, k2) in enumerate(zip(a["nonzero"], b["nonzero"])):
-        zs.append((_z(k1, n1, k2, n2), f"col{i}"))
+        if k1 or k2:
+            tested_cols.append((k1, k2))
+            test("columns", k1, k2, f"col{i}")
+    names = _pair_names(len(a["nonzero"]))
+    tested_pairs = []
     if "pairs" in a and "pairs" in b:
-        for i, (k1, k2) in enumerate(zip(a["pairs"], b["pairs"])):
+        for p, (k1, k2) in enumerate(zip(a["pairs"], b["pairs"])):
             if k1 or k2:
-                zs.append((_z(k1, n1, k2, n2), f"pair{i}"))
-    if "hist" in a and "hist" in b:
+                tested_pairs.append(p)
+                i, j = names[p]
+                test("pairs", k1, k2, f"col{i}&col{j}")
+    if "hist" in a and "hist" in b and a["d"] > 2:
         for i, (r1, r2) in enumerate(zip(a["hist"], b["hist"])):
             for v, (k1, k2) in enumerate(zip(r1, r2)):
                 if v and (k1 or k2):
-                    zs.append((_z(k1, n1, k2, n2), f"col{i}={v}"))
+                    test("values", k1, k2, f"col{i}={v}")
+    if "linear" in a and "linear" in b and a.get("coeffs") == b.get("coeffs"):
+        for c, l1, l2 in zip(a["coeffs"], a["linear"], b["linear"]):
+            for p in tested_pairs:
+                i, j = names[p]
+                test("linear", l1[p], l2[p], f"col{i}+{c}*col{j}")
     m = len(zs)
     threshold = z_threshold(m, alpha)
     worst = max(zs, key=lambda t: abs(t[0])) if zs else (0.0, "")
-    rates = sorted((k1 + k2) / (n1 + n2) for k1, k2 in zip(a["nonzero"], b["nonzero"]))
+    rates = sorted((k1 + k2) / (n1 + n2) for k1, k2 in tested_cols) if n1 + n2 else []
     p = rates[len(rates) // 2] if rates else 0.0
+    resolution = math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2)) if p and n1 and n2 else 0.0
     return {
         "verdict": "agree" if abs(worst[0]) <= threshold else "differ",
         "tests": m,
+        "tests_by_kind": kinds,
         "alpha": alpha,
         "threshold": threshold,
         "max_abs_z": abs(worst[0]),
@@ -345,7 +471,8 @@ def compare_stats(a: dict, b: dict, alpha: float = 1e-3) -> dict:
         "mean_z2": sum(z * z for z, _ in zs) / m if m else 0.0,
         "shots": [n1, n2],
         "median_rate": p,
-        "resolution": math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2)) if p else 0.0,
+        "resolution": resolution,
+        "detectable": detectable(threshold, resolution),
     }
 
 
@@ -419,6 +546,35 @@ def machine_info() -> dict:
         pass
     return {"cpu": cpu, "cores": os.cpu_count(), "load": load, "memory_mb": mem,
             "python": platform.python_version(), "platform": platform.platform()}
+
+
+def installed_commit(dist: str) -> str | None:
+    """
+    The git commit an installed distribution was built from (the first 12 digits), as pip records
+    it in direct_url.json for an install from a git URL; None for any other install.
+    """
+    from importlib.metadata import PackageNotFoundError, distribution
+    try:
+        url = json.loads(distribution(dist).read_text("direct_url.json") or "{}")
+    except (PackageNotFoundError, ValueError):
+        return None
+    commit = url.get("vcs_info", {}).get("commit_id")
+    return commit[:12] if commit else None
+
+
+def exchange_path(name: str) -> str | None:
+    """
+    A file of the runner's exchange directory (COMPARE_EXCHANGE), through which one adapter can
+    leave a file for another tool's adapter in a later job; None when the runner set none.
+    """
+    root = os.environ.get("COMPARE_EXCHANGE")
+    return os.path.join(root, name) if root else None
+
+
+def decomposed_dem_path(stim_text: str) -> str | None:
+    """Where the stim adapter leaves stim's decomposed DEM of a circuit, by the circuit's stim text."""
+    import hashlib
+    return exchange_path(hashlib.sha256(stim_text.encode()).hexdigest()[:20] + ".decomposed.dem")
 
 
 def serve(tool: str, versions: Callable[[], dict] | dict, steps: dict) -> None:

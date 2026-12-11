@@ -11,9 +11,43 @@ import io
 import math
 from collections import OrderedDict
 
-from harness import fit_exponent
+from harness import detectable, fit_exponent
 
 TIME_UNITS = ("s", "s/shot")
+# Under every timing table while the run's "provisional" flag is set (run.py --quiet-machine clears it).
+LOADED = "Timings measured on a loaded machine; to be re-run."
+
+# What `harness.compare_stats` tests and what the columns of its tables mean.
+STATS_TESTS = ("every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every "
+               "non-zero value of every column, and for d > 2 the joint values: the rate of "
+               "D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with "
+               "every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are "
+               "zero on both sides are not tested")
+STATS_COLUMNS = ("`threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one "
+                 "comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 "
+                 "when the two agree (lower when many tests are on rates near 0 or 1). `resolution` is the "
+                 "standard error of the difference of two rates at the median rate of the tested columns, "
+                 "and `detectable` = (threshold + 1.96) x resolution is the difference of a rate near that "
+                 "median that its own test detects with probability about 97.5% (a rate further from 1/2 "
+                 "has a smaller standard error)")
+
+
+def provisional(data: dict) -> bool:
+    """Whether the run's timings are marked provisional (the default)."""
+    return data.get("provisional", True)
+
+
+def loaded(data: dict, sep: str = "\n\n") -> str:
+    """LOADED and `sep` when the run's timings are provisional, else nothing."""
+    return LOADED + sep if provisional(data) else ""
+
+
+def detectable_cell(c: dict) -> str:
+    """The `detectable` difference of a `compare_stats` result."""
+    value = c.get("detectable")
+    if value is None:
+        value = detectable(c["threshold"], c["resolution"])
+    return f"{value:.1e}"
 # When False, `plot` decides whether there is something to plot but draws and writes nothing (tests).
 WRITE_PLOTS = True
 PLOT_DPI = 90

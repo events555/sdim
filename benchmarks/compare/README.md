@@ -12,10 +12,19 @@ nice -n 10 python benchmarks/compare/run.py --quick    # a smoke run of every su
 ```
 
 Run it from the repository root with the sdim environment active and the checkout on the path
-(`export PYTHONPATH=$PWD:$PWD/shepherd/src`). The other tools run in their own virtual
-environments, by default `/root/venv-stim`, `/root/venv-xtim` and `/root/venv-qq`. Use
-`--python TOOL=PATH` or `COMPARE_PYTHON_<TOOL>=PATH` to point elsewhere. If a tool's Python is
-missing, its cells say `unavailable`. See "Environments" below for how to install each tool.
+(`export PYTHONPATH=$PWD:$PWD/shepherd/src`). Each other tool runs in its own virtual
+environment, whose Python the runner takes from `--python TOOL=PATH` or the environment variable
+`COMPARE_PYTHON_<TOOL>`. There are no defaults. The results in `results/` were made with these
+environments (installed as in "Environments" below):
+
+```bash
+export COMPARE_PYTHON_STIM=/root/venv-stim/bin/python
+export COMPARE_PYTHON_XTIM=/root/venv-xtim/bin/python
+export COMPARE_PYTHON_QUICKQUDITS=/root/venv-qq/bin/python
+```
+
+A tool with no Python given, or whose Python is missing, gets `unavailable` cells, and the
+reason says how to set it.
 
 Useful options:
 
@@ -28,17 +37,23 @@ Useful options:
 - `--report-only`: rebuild the summaries, tables and plots from saved results without running
   anything: from `results/raw/` when it is there, from the summaries otherwise.
 - `--list`: print the jobs and exit.
+- `--quiet-machine`: the machine was otherwise idle. Without it, the summary's flag `provisional`
+  is set and every timing table says that it was measured on a loaded machine.
 
 A run writes, per suite:
 
 - `results/raw/<suite>.json`: everything the adapters returned, including every timed repeat,
   the per-detector statistics and the DEM lines. It can be tens of megabytes, so git ignores it.
 - `results/<suite>.json`: the summary, which is kept in git. It holds the run's header (machine,
-  load average, threads, timeout, tool versions, the sdim commit and whether `sdim/` or
-  `shepherd/` had uncommitted changes), the suite's analysis (every verdict, rate and z value),
-  the circuits by key, and one row per cell: status, unit, shots, first call, median, minimum,
-  maximum, resident memory, reason and the cell's small extras. Floats keep 10 significant
-  digits.
+  load average, threads, timeout, the `provisional` flag, tool versions with the commit each tool
+  was installed from where pip recorded it, the commit of the checkout that sdim and the harness
+  ran from and whether `sdim/`, `shepherd/src` or the harness had uncommitted changes), the
+  suite's analysis (every verdict, rate and z value), the circuits by key, and one row per cell:
+  status, unit, shots, first call, median, minimum, maximum, resident memory, the job's seed,
+  repeats and target, reason and the cell's small extras. Floats keep 10 significant digits.
+- `results/raw/exchange/`: files that one job leaves for a later job of another tool (the stim
+  job's decomposed DEM, which the sdim job decodes with). The adapters find it through the
+  environment variable `COMPARE_EXCHANGE`.
 - `results/<suite>.md` (the tables), `results/<suite>.csv` (one row per cell) and the plots.
   These are made from the summary, never from the raw data, so `--report-only` remakes them
   exactly from a summary alone. Git keeps the plots and ignores the `.md` and `.csv` files.
@@ -116,8 +131,9 @@ An adapter calls `harness.serve(tool, versions, steps)`, where `steps` maps step
 `harness.Step(run, needs)`. `run(ctx)` gets a `harness.Context` holding `ctx.spec`,
 `ctx.settings`, `ctx.ir` (the built circuit) and a cache. It returns `time_call(...)` or
 `time_per_shot(...)` results, or a dict with `extra`. To mark a cell, it raises
-`harness.NotSupported` or `harness.Refused`. Register the tool's default Python in
-`run.TOOLS`. A new suite is a new `suite_<name>.py`, which the runner finds by itself.
+`harness.NotSupported` or `harness.Refused`. Add the tool to `run.TOOLS`; its Python comes from
+`--python` or `COMPARE_PYTHON_<TOOL>`. A new suite is a new `suite_<name>.py`, which the runner
+finds by itself.
 
 ## Environments
 
@@ -128,7 +144,7 @@ version, its install commands and a check command.
 
 stim is a qubit-only stabilizer simulator, so it is compared with sdim at d = 2 only
 (`suite_stim.py`, adapter `adapters/stim_adapter.py`). The runner starts it with
-`/root/venv-stim/bin/python`.
+`COMPARE_PYTHON_STIM`, here `/root/venv-stim/bin/python`.
 
 Pinned versions: stim 1.16.0, PyMatching 2.4.0, numpy 2.5.5, on Python 3.12.3. PyMatching has
 the same version as in sdim's environment, so both tools decode with the same matcher.
@@ -167,6 +183,11 @@ What the adapter calls, per step:
   model, and `decode_batch` on bit-packed shots.
 - `ler`, `stats_frame`, `stats_dem`, `dem_lines`: the samplers above, and the flattened model
   without decomposition (one line per error: probability, detectors, observables).
+- In the suite's `ler` jobs the stim job runs first and writes its decomposed model to
+  `results/raw/exchange/` (option `export_dem`). The sdim job (option `stim_graph`) then decodes
+  each of its shots twice: with shepherd's decoder and with PyMatching built from stim's file.
+  The verdict compares sdim's shots and stim's shots under that same decoder, and McNemar's test
+  on sdim's shots compares the two decoders.
 
 Check command (a few minutes) and full run:
 
@@ -185,18 +206,20 @@ detector error model.
 
 Pinned versions: quickqudits 1.0.1 (commit 20094b0b), numpy 2.5.5, numba 0.68.1, llvmlite 0.50.0,
 matplotlib 3.11.2 (QuickQudits imports it when it adds a noise channel), sympy 1.14.0. The suite
-runs under `/root/venv-qq/bin/python`.
+runs under `COMPARE_PYTHON_QUICKQUDITS`, here `/root/venv-qq/bin/python`.
 
-Install it from a copy of the source, so that pip writes no build files into the clone:
+Install it from the clone through a git URL: pip builds from its own copy (nothing is written into
+the clone) and records the commit, which the adapter reports as `quickqudits_commit`. The clone
+must be a full clone, not a shallow one (pip's partial clone of a shallow repository can fetch
+without end).
 
 ```bash
 git clone https://github.com/QUICK-JKU/QuickQudits /workspaces/sdim/ext/QuickQudits
-git -C /workspaces/sdim/ext/QuickQudits checkout 20094b0b
 python3 -m venv /root/venv-qq
-cp -r /workspaces/sdim/ext/QuickQudits /root/qq-src-copy && rm -rf /root/qq-src-copy/.git
 mkdir -p /root/pip-tmp
-TMPDIR=/root/pip-tmp /root/venv-qq/bin/pip install --no-cache-dir "/root/qq-src-copy[numba,plot]"
-rm -rf /root/qq-src-copy /root/pip-tmp
+TMPDIR=/root/pip-tmp /root/venv-qq/bin/pip install --no-cache-dir \
+    "git+file:///workspaces/sdim/ext/QuickQudits@20094b0bb533ca8a32b0199ca92ac95e31a46415#egg=quickqudits[numba,plot]"
+rm -rf /root/pip-tmp
 ```
 
 Check command (about 2 minutes of CPU):
@@ -209,27 +232,29 @@ The full suite is `nice -n 10 python benchmarks/compare/run.py --suites quickqud
 of CPU). Its slowest cells, QuickQudits' samplers at q = 1031, take a few minutes each, so on a busy
 machine add `--timeout 600`. QuickQudits
 stores each noise channel as a dense table of d^2 probabilities, so its noisy circuits at
-q >= 65537 are marked `memory` before they run (the reason gives the size). `PROVISIONAL` in
-`suite_quickqudits.py` puts a "Timings measured on a loaded machine" line above every timing table.
-Set it to `False` after a re-run on a quiet machine.
+q >= 65537 are marked `memory` before they run (the reason gives the size). Like every suite, its
+timing tables say "Timings measured on a loaded machine" unless the run was made with
+`--quiet-machine`.
 
 ## xtim
 
 xtim (https://github.com/ikim-quantum/xtim, MIT licence) is version 4.4.0 (engine
 `xtim-engine-19`), built from source at commit `112136dcacde6f0d49e66dfce5e0a5c27a25f0f0`.
 PyPI has only 4.3.0, so it is built from a clone. It runs in its own virtual environment,
-`/root/venv-xtim`, which `run.TOOLS["xtim"]` points to. The build compiles about 80 C++ files
-with `-O3 -march=native`, in serial. That took 19 minutes on a loaded 2-core machine. It needs a
-C++17 compiler and the Python headers.
+`/root/venv-xtim`, which the runner gets from `COMPARE_PYTHON_XTIM`. The build compiles about 80
+C++ files with `-O3 -march=native`, in serial. That took 19 minutes on a loaded 2-core machine.
+It needs a C++17 compiler and the Python headers. pip installs from a full clone through a git
+URL, so that it records the commit, which the adapter reports as `xtim_commit`. Do not point it
+at a shallow clone: pip's partial clone of a shallow repository can spawn fetches without end.
 
 ```bash
 python3 -m venv /root/venv-xtim
 /root/venv-xtim/bin/pip install --no-cache-dir numpy pybind11 setuptools wheel
 git clone https://github.com/ikim-quantum/xtim /root/build-xtim
-git -C /root/build-xtim checkout 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0
-cd /root/build-xtim && TMPDIR=/root/build-tmp nice -n 10 \
-    /root/venv-xtim/bin/pip install --no-cache-dir --no-build-isolation .
-rm -rf /root/build-xtim /root/build-tmp
+mkdir -p /root/pip-tmp
+TMPDIR=/root/pip-tmp nice -n 10 /root/venv-xtim/bin/pip install --no-cache-dir --no-build-isolation \
+    "git+file:///root/build-xtim@112136dcacde6f0d49e66dfce5e0a5c27a25f0f0#egg=xtim"
+rm -rf /root/build-xtim /root/pip-tmp
 /root/venv-xtim/bin/python -c "import xtim; print(xtim.__version__, xtim.ENGINE_VERSION)"
 ```
 
