@@ -261,6 +261,15 @@ def test_time_per_shot_batches():
     assert out["shots"] >= 64 and len(out["values"]) == 3 and calls[0] == 16
 
 
+def test_batches_capped_by_circuit_width():
+    spec = Spec("repetition", 9, rotated=True)
+    width = build(spec).num_records
+    settings = Settings(min_batch=64, max_shots=1 << 20, max_values=1000 * width)
+    assert harness.Context(spec, settings).settings.max_shots == 1000
+    assert harness.Context(spec, Settings(min_batch=4096, max_values=width)).settings.max_shots == 4096
+    assert harness.Context(spec, Settings(max_shots=512)).settings.max_shots == 512
+
+
 def test_fit_exponent():
     assert fit_exponent([2, 4, 8], [3 * 2 ** 2.5, 3 * 4 ** 2.5, 3 * 8 ** 2.5]) == pytest.approx(2.5)
 
