@@ -76,7 +76,7 @@ except ImportError as e:
     ) from e
 
 from sdim._jit import _kernel
-from sdim.dem import _mod_inverse, merge_subgroup_probabilities
+from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.edges import check_edges, edge_model, has_tables, resolve_edges, resolved_settings
@@ -95,6 +95,21 @@ _MIN_Q = 1e-300
 
 def _canonical(gen: dict[int, int], d: int) -> tuple[tuple[int, int], ...]:
     """The line spanned by `gen`, as a hashable key: sorted, reduced mod d, first coefficient 1."""
+    items = tuple(gen.items())
+    if items and items[0][1] == 1:
+        # The lines of `edge_model` are in this form already (`_canonical_slow` gives them back).
+        previous = -1
+        for t, v in items:
+            if type(v) is not int or not 0 < v < d or not t > previous:
+                break
+            previous = t
+        else:
+            return items
+    return _canonical_slow(gen, d)
+
+
+def _canonical_slow(gen: dict[int, int], d: int) -> tuple[tuple[int, int], ...]:
+    """`_canonical` for any `gen`: sorts, reduces and scales it."""
     items = sorted((t, v % d) for t, v in gen.items() if v % d)
     if not items:
         return ()
@@ -696,8 +711,7 @@ class MatchingDecoder(Decoder, name="pymatching"):
                 continue                  # moves only observables: no decoder can see it
             if n_det <= 2:
                 prev = edge_prob.get(key)
-                edge_prob[key] = (mech.probability if prev is None
-                                  else merge_subgroup_probabilities(prev, mech.probability))
+                edge_prob[key] = mech.probability if prev is None else _merge_pair(prev, mech.probability)
             else:
                 hyper.append((key, mech.probability))
 
@@ -718,7 +732,7 @@ class MatchingDecoder(Decoder, name="pymatching"):
                 dropped += 1
                 continue
             for part in parts:
-                edge_prob[part] = merge_subgroup_probabilities(edge_prob[part], p)
+                edge_prob[part] = _merge_pair(edge_prob[part], p)
 
         # 3. One matching edge per detector pair.
         groups: dict[tuple[int, int], list[tuple[tuple, float]]] = defaultdict(list)
