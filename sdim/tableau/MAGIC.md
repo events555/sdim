@@ -720,7 +720,16 @@ All three hold on the verification circuit, at every $d$, and the cost measured 
 | Merging does not relax the commutation test | `test_merging_gates_does_not_relax_the_commutation_test` | 3, 5, 7 |
 | The chain rows stay quadratic, and exact, when consecutive axes differ by a long-lived Pauli (15.5) | `test_chain_rows_stay_quadratic_for_a_long_lived_control` | 3, 2147483629 |
 
-These tests use the reference code `tests/_magic_chains.py`, which builds the chain form from the per-axis rows. The tests of `sdim.magic` itself compare its chain rows with the per-axis rows of a sweep without chains, and its laws, samples and corrections with those of the per-axis formulas.
+These tests use the reference code `tests/_magic_chains.py`, which builds the chain form from the per-axis rows. The tests of `sdim.magic` itself, in the same file, compare it with a sweep without chains, where every axis has no parent and the chain rows are the per-axis rows of section 5:
+
+| What | Test | Dimensions |
+|---|---|---|
+| The stored chain rows add up to the per-axis rows, the phases, noiseless values and gauge columns are equal, and so are the laws and totals of random fault sets | `test_stored_chain_rows_add_up_to_the_per_axis_rows` | 3, 5, 7 and the three large primes |
+| The first-order lines, their reading and the exact corrections are those of the per-axis form | `test_lines_and_corrections_do_not_depend_on_the_form` | 3, 5, 7 and the three large primes |
+| The per-shot code of the sampler is uniform on the law, over every coin value | `test_shot_law_of_the_sampler_is_the_law` | 3, 5, 7 |
+| The text form with `parent=A<h>` (qxdem v2), and v1 for a model without parents | `test_text_form_with_chain_parents`, `test_text_file_header_names_the_version` | 3, 5, 2147483629 |
+| The stored rows of the verification circuit grow linearly in the rounds | `test_model_and_sampler_are_linear_in_rounds` | 3, 2147483629 |
+| Seeded samples of the chain form | `test_seeded_samples_of_the_chain_form_are_frozen` | 3, 5, 7 and the three large primes |
 
 ### References
 
