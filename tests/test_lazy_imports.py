@@ -104,3 +104,40 @@ def test_shepherd_reads_its_version_on_first_access():
         "print(names['__version__'] == shepherd.__version__)",
     ]))
     assert lines == ["True", "True True", "True"]
+
+
+def test_common_paths_leave_the_optional_dependencies_unimported():
+    """
+    Sampling a circuit, building and sampling its DEM and decoding with union-find import neither
+    matplotlib nor PyMatching (nor Cirq and SymPy). The PyMatching decoder imports PyMatching when it
+    is created, and without it raises the same ImportError there as before.
+    """
+    lines = _run("\n".join([
+        "import sys",
+        "optional = ('matplotlib', 'pymatching', 'cirq', 'sympy', 'networkx')",
+        "import sdim, shepherd, shepherd.analysis, shepherd.decoders",
+        "from sdim import Circuit, Program",
+        "from sdim.dem import DetectorErrorModel",
+        "from shepherd.decoder import Decoder",
+        "c = Circuit(3, 3)",
+        "c.add_gate('N1', [0, 2], noise_channel='f', prob=0.1)",
+        "c.add_gate('CNOT', 0, 1)",
+        "c.add_gate('CNOT_INV', 2, 1)",
+        "c.add_gate('M', [0, 1, 2])",
+        "c.add_gate('DETECTOR', expr='rec[-2] - rec[-3] + rec[-1]')",
+        "c.add_gate('LOGICAL_OBSERVABLE', expr='rec[-3]')",
+        "Program(c).sample_detectors(4)",
+        "dem = DetectorErrorModel.from_circuit(c)",
+        "detectors, _ = dem.compile_sampler(1).sample(4)",
+        "Decoder.create('union_find').compile_decoder_for_dem(dem).decode_shots(detectors)",
+        "print([m for m in optional if m in sys.modules])",
+        "sys.modules['pymatching'] = None",
+        "try:",
+        "    Decoder.create('pymatching')",
+        "except ImportError as error:",
+        "    print(type(error).__name__, error)",
+    ]))
+    assert lines == [
+        "[]",
+        "ImportError The 'pymatching' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\"",
+    ]
