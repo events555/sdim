@@ -232,3 +232,52 @@ def test_merging_gates_does_not_relax_the_commutation_test(d):
     with pytest.raises(magic.MagicCircuitError) as caught:
         magic.analyze(c)
     assert caught.value.code == "NONCOMMUTING_T_GATES"
+
+
+def long_lived_control(d, rounds):
+    """
+    Qudit A in T|+> and qudit B in |+>, then `rounds` times T_INV A; CNOT B A; T A, a controlled
+    T X T^dag that T|+> does not see, then T_INV A and M_X of both. An N1 follows every gate.
+    """
+    c = sdim.Circuit(2, d)
+
+    def op(name, *qudits):
+        c.add_gate(name, *qudits)
+        for q in qudits:
+            c.add_gate("N1", q, prob=0.01)
+
+    op("H", 0)
+    op("H", 1)
+    op("T", 0)
+    for _ in range(rounds):
+        op("T_INV", 0)
+        op("CNOT", 1, 0)
+        op("T", 0)
+    c.add_gate("T_INV", 0)
+    c.add_gate("M_X", 0)
+    c.add_gate("M_X", 1)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-2]")
+    return c
+
+
+@pytest.mark.parametrize("d", (3, 2147483629))
+def test_chain_rows_stay_quadratic_for_a_long_lived_control(d):
+    """
+    Consecutive axes of A differ by a Z on B, which lives back to the start of B, so the chain
+    rows of the X faults on B grow with the rounds after them: the chain form stays quadratic
+    there, smaller than the per-axis form, and exact.
+    """
+    rng = np.random.default_rng(5)
+    sizes = {}
+    for rounds in (8, 16, 32):
+        circuit = long_lived_control(d, rounds)
+        model = magic.model(circuit, merge=False)
+        form = chains.from_model(model, circuit)
+        per_axis = sum(len(model.tau(r)) for r in range(model.num_rows))
+        sizes[rounds] = form.sizes()["rho"]
+        assert sizes[rounds] < per_axis
+        for _ in range(20):
+            faults = [(int(r), int(rng.integers(1, d))) for r in rng.choice(model.num_rows, size=3, replace=False)]
+            assert form.law(faults) == _per_axis(model, faults)
+    assert sizes[16] > 3 * sizes[8] and sizes[32] > 3 * sizes[16], sizes
