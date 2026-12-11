@@ -88,6 +88,30 @@ SPECS = (
 )
 
 
+# A directory to write the hashed values into (--dump), or None.
+DUMP_DIR = None
+
+
+def record(out: dict, key: str, value) -> None:
+    """out[key] = digest(value), and with --dump the value itself into DUMP_DIR, readable."""
+    out[key] = digest(value)
+    if DUMP_DIR is not None:
+        path = os.path.join(DUMP_DIR, key.replace("/", "__") + ".txt")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(_readable(value))
+
+
+def _readable(value) -> str:
+    """A text form of a hashed value that shows every bit: floats as float.hex."""
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind == "f":
+            return f"{value.dtype} {value.shape}\n" + "\n".join(float(x).hex() for x in value.ravel())
+        return f"{value.dtype} {value.shape}\n" + np.array2string(value, threshold=10 ** 9)
+    if isinstance(value, (tuple, list)):
+        return "\n--\n".join(_readable(v) for v in value)
+    return str(value)
+
+
 def digest(value) -> str:
     """SHA-256 of an array (dtype, shape and bytes), a string, or a tuple of them."""
     h = hashlib.sha256()
@@ -170,7 +194,7 @@ def circuit_fingerprints(circuit, out: dict, prefix: str) -> None:
 
     def put(name, fn):
         try:
-            out[f"{prefix}/{name}"] = digest(fn())
+            record(out, f"{prefix}/{name}", fn())
         except Exception as error:  # a refusal is part of the behaviour that is fingerprinted
             out[f"{prefix}/{name}"] = _reason(error)
 
@@ -253,17 +277,17 @@ def shepherd_fingerprints(q: int, out: dict) -> None:
         except Exception as error:
             out[f"{prefix}/points"] = _reason(error)
             continue
-        out[f"{prefix}/circuit_text"] = digest(str(points[0].task.circuit))
-        out[f"{prefix}/dem/text"] = digest(str(points[0].task.dem()))
+        record(out, f"{prefix}/circuit_text", str(points[0].task.circuit))
+        record(out, f"{prefix}/dem/text", str(points[0].task.dem()))
         for key, lines in (("to_lines", lambda dem: dem.to_lines(approximate=True)),
                            ("to_generator_lines", lambda dem: dem.to_generator_lines(approximate=True))):
             try:
-                out[f"{prefix}/dem/{key}"] = digest(line_model(lines(points[0].task.dem())))
+                record(out, f"{prefix}/dem/{key}", line_model(lines(points[0].task.dem())))
             except Exception as error:
                 out[f"{prefix}/dem/{key}"] = _reason(error)
         for pt in points:
             try:
-                out[f"{prefix}/task_id/{pt.task.decoder}"] = digest(pt.task.strong_id())
+                record(out, f"{prefix}/task_id/{pt.task.decoder}", pt.task.strong_id())
             except Exception as error:
                 out[f"{prefix}/task_id/{pt.task.decoder}"] = _reason(error)
 
@@ -345,7 +369,7 @@ def magic_fingerprints(q: int, out: dict) -> None:
 
         def put(key, fn):
             try:
-                out[f"{prefix}/{key}"] = digest(fn())
+                record(out, f"{prefix}/{key}", fn())
             except Exception as error:  # a refusal is part of the behaviour that is fingerprinted
                 out[f"{prefix}/{key}"] = _reason(error)
 
@@ -405,10 +429,11 @@ def _all_modes(args) -> int:
         modes.insert(0, (f"native {best}", {"SDIM_NATIVE_ISA": best}, args.q))
         modes += [(f"native {isa}", {"SDIM_NATIVE_ISA": isa}, args.isa_q) for isa in isas if isa != best]
     failed = []
-    for name, env, qs in modes:
+    for k, (name, env, qs) in enumerate(modes):
         print(f"--- {name}, q = {' '.join(map(str, qs))}", flush=True)
         full_env = {k: v for k, v in os.environ.items() if k not in ("SDIM_NO_NATIVE", "SDIM_NATIVE_ISA")}
-        result = subprocess.run(base + ["--q", *map(str, qs)], env={**full_env, **env})
+        dump = ["--dump", args.dump] if args.dump and k == 0 else []
+        result = subprocess.run(base + dump + ["--q", *map(str, qs)], env={**full_env, **env})
         if result.returncode != 0:
             failed.append(name)
     print(f"modes: {len(modes)}, failed: {', '.join(failed) if failed else 'none'}", flush=True)
@@ -423,6 +448,9 @@ def main(argv=None) -> int:
     parser.add_argument("--check", nargs="?", const=DEFAULT_PATH, metavar="PATH",
                         help="compare against a JSON written by --write")
     parser.add_argument("--quiet", action="store_true", help="do not print every fingerprint")
+    parser.add_argument("--dump", metavar="DIR",
+                        help="also write every hashed value into DIR, one readable file per key (with "
+                             "--all-modes, for the first mode only)")
     parser.add_argument("--all-modes", action="store_true",
                         help="run the check once per backend and instruction set (needs --check)")
     parser.add_argument("--isa-q", type=int, nargs="+", default=[2, 3, 65537, 2147483629],
@@ -432,6 +460,10 @@ def main(argv=None) -> int:
         if not args.check:
             parser.error("--all-modes needs --check")
         return _all_modes(args)
+    if args.dump:
+        global DUMP_DIR
+        os.makedirs(args.dump, exist_ok=True)
+        DUMP_DIR = args.dump
 
     start = time.perf_counter()
     log = lambda msg: print(msg, file=sys.stderr, flush=True)  # noqa: E731

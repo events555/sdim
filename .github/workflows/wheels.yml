@@ -49,6 +49,13 @@ jobs:
         with:
           name: dist-${{ matrix.os }}
           path: wheelhouse/*.whl
+      # The values behind the fingerprints, to compare a platform's mismatch with Linux.
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fingerprint-dump-${{ matrix.os }}
+          path: fingerprint-dump/
+          if-no-files-found: ignore
 
   # Install from source on each runner with its own compiler, then with SDIM_NO_NATIVE=1, and
   # time both installs and the same tests.

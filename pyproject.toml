@@ -109,7 +109,9 @@ test-command = [
 # extension at its default instruction set, numba alone, and every other instruction set of the
 # runner's CPU), so that every output is the same on every platform, then the full test suite
 # (test_tomography.py takes about 15 minutes). The fingerprints run first, so that a failing test
-# does not hide them. They need shepherd (installed from the checkout, without its dependencies,
+# does not hide them, and the hashed values of the first mode go to fingerprint-dump/, which the
+# workflow uploads (on Linux the tests run in a container, so only macOS and Windows upload it).
+# They need shepherd (installed from the checkout, without its dependencies,
 # so the wheel under test stays) and pymatching (built from source where it has no wheel, as on
 # Linux aarch64).
 select = "cp313-*"
@@ -117,7 +119,7 @@ test-requires = ["pytest", "pymatching"]
 test-command = [
     'python -P -c "import sdim._backend as b; print(b.report())"',
     "python -m pip install --no-deps {project}/shepherd",
-    "python -P {project}/benchmarks/fingerprints.py --check {project}/benchmarks/fingerprints.json --all-modes",
+    "python -P {project}/benchmarks/fingerprints.py --check {project}/benchmarks/fingerprints.json --all-modes --dump {project}/fingerprint-dump",
     "python -P -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 {project}/tests --ignore={project}/tests/test_tomography.py",
 ]
 
