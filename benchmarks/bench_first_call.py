@@ -152,8 +152,9 @@ def _precompiled_cache(scratch: str, python: str, sdim_root: str) -> str:
     """A numba cache that `python -m sdim.precompile` filled, made on first use."""
     path = os.path.join(scratch, "precompiled")
     if not os.path.isdir(path):
+        # `python -m` puts the working directory first on the path: sdim_root, the measured checkout.
         out = subprocess.run([python, "-m", "sdim.precompile"], capture_output=True, text=True,
-                             env=_env("sdim", sdim_root, path), cwd=ROOT)
+                             env=_env("sdim", sdim_root, path), cwd=sdim_root)
         if out.returncode != 0:
             raise RuntimeError(f"python -m sdim.precompile failed: {out.stderr[-2000:]}")
     return path

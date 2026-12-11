@@ -102,11 +102,12 @@ def _compile_dimension(d: int) -> None:
 
 def _compile_in_subprocess(dimensions: list) -> None:
     command = [sys.executable, "-m", "sdim.precompile", "--dimensions", *map(str, dimensions), "--processes", "1"]
-    # The child compiles this copy of sdim, wherever it was imported from.
+    # The child compiles this copy of sdim, wherever it was imported from.  `python -m` puts the
+    # working directory first on the path, so the child runs in the directory that holds this copy.
     package_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(
         [package_root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
-    result = subprocess.run(command, capture_output=True, text=True, env=env)
+    result = subprocess.run(command, capture_output=True, text=True, env=env, cwd=package_root)
     if result.returncode:
         raise RuntimeError(f"compiling the kernels at d = {dimensions} failed:\n{result.stderr}")
 
