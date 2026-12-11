@@ -529,6 +529,7 @@ def test_threads_keep_every_call_whole():
             len(c.operations)
 
     interval = sys.getswitchinterval()
+    collecting = gc.isenabled()
     sys.setswitchinterval(1e-6)
     try:
         reader = threading.Thread(target=read)
@@ -542,6 +543,10 @@ def test_threads_keep_every_call_whole():
         reader.join()
     finally:
         sys.setswitchinterval(interval)
+        # Concurrent add_gates calls can leave the collector off: one reads it as off while
+        # another has paused it, and so does not switch it back on.
+        if collecting:
+            gc.enable()
     qudits = [op.qudit_index for op in c.operations]
     assert len(qudits) == 3 * calls * threads_count
     assert all(qudits[i] == qudits[i + 1] == qudits[i + 2] for i in range(0, len(qudits), 3))
