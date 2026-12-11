@@ -3090,8 +3090,9 @@ class Program:
         plan = _prepare_frame(ir_array, reference_array, num_qudits, dimension, shots)
         stream = _FrameStream(plan, noise_model)
         # Read from the reference shot's result objects, so every record must have one.
+        results = self._measurement_results
         reference = np.array(
-            [self.measurement_results[q][m][0].measurement_value % dimension
+            [results[q][m][0].measurement_value % dimension
              for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
             dtype=np.int64)
         # A call on the circuits of the call before it, by identity and number of instructions, keeps
