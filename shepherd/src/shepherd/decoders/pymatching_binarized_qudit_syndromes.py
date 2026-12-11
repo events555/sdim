@@ -277,12 +277,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
         step = max(1, _BLOCK_ENTRIES // max(1, detections.shape[1]))
         for start in range(0, shots, step):
             block = detections[start:start + step]
+            if self._batch:
+                fired = _fired_mod2(block, self._matchable)
+                if fired is not None and self._decode_batch(fired, out[start:start + step]):
+                    continue
             residuals = _residuals(block, self.dimension)
-            if not (self._batch and self._decode_batch(residuals, out[start:start + step])):
-                self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
+            self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
         return out
 
-    def _decode_batch(self, residuals: np.ndarray, out: np.ndarray) -> bool:
+    def _decode_batch(self, fired: np.ndarray, out: np.ndarray) -> bool:
         """
         The predictions of `_match_and_lift` at d = 2 from one `decode_batch` call, when the
         decoder qualifies (`_batch_applies`).
@@ -296,7 +299,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         which is what decode_batch returns, and the later passes have nothing to do.
 
         Args:
-            residuals: (shots, num_detectors) C-contiguous int64 array of values mod 2.
+            fired: (shots, matching nodes) uint8 array from `_fired_mod2`, 1 where a matchable
+                detector has an odd value.
             out: (shots, num_observables) int64 array of zeros, filled in place.
 
         Returns:
@@ -304,15 +308,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 parity in a component without a boundary). The caller then decodes the block
                 shot by shot, which predicts no shift for such a shot.
         """
-        kept, fired = _fired_rows(residuals, np.arange(residuals.shape[0], dtype=np.int64),
-                                  self._matchable)
-        if len(kept) == 0:
-            return True
         try:
             predictions = self._matching.decode_batch(fired)
         except ValueError:
             return False
-        out[kept] = predictions[:, :self.num_observables]
+        out[:] = predictions[:, :self.num_observables]
         return True
 
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
@@ -470,6 +470,35 @@ def _residuals(block, d: int) -> np.ndarray:
     if reduce:
         np.remainder(residuals, d, out=residuals)
     return residuals
+
+
+def _fired_mod2(block, matchable: np.ndarray) -> np.ndarray | None:
+    """
+    The binarized syndromes of a block at d = 2, read from the caller's array without an int64
+    copy, or None when `block` is not an integer or boolean array (the caller then takes the
+    path through `_residuals`).
+
+    For an integer x of any width and sign, x mod 2 is x & 1 (two's complement), so the result
+    equals what `_fired_rows` gives on `_residuals(block, 2)`, with a row of zeros for each shot
+    that has no fired matchable detector.
+
+    Args:
+        block: (shots, num_detectors) array of detector values.
+        matchable: (matching nodes,) bool, True for the detectors that have an edge.
+
+    Returns:
+        (shots, matching nodes) uint8 array, or None.
+    """
+    if not (isinstance(block, np.ndarray) and block.dtype.kind in "biu"):
+        return None
+    head = block[:, :matchable.shape[0]]
+    if block.dtype.kind == "b":
+        fired = head.astype(np.uint8)
+    else:
+        fired = np.bitwise_and(head, 1).astype(np.uint8, copy=False)   # a new array
+    if not matchable.all():
+        fired[:, ~matchable] = 0
+    return fired
 
 
 def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
