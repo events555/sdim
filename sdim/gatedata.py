@@ -204,6 +204,11 @@ class GateData:
         self.gateMap = {}
         self.aliasMap = {}
         self.dimension = dimension
+        if type(self) is GateData and _DEFAULT_GATES:
+            # The table below, which does not depend on the dimension, copied from the one built
+            # at import: the same gates, ids, defaults and aliases in the same order.
+            _copy_default_table(self)
+            return
         self.add_gate_data_pauli(dimension)
         self.add_gate_hada(dimension)
         self.add_gate_controlled(dimension)
@@ -325,3 +330,37 @@ class GateData:
             if gate.gate_id == gate_id:
                 return gate.unitary_matrix
         raise ValueError(f"Gate ID {gate_id} not found")
+
+
+# The default gate table of GateData: (name, arg_count, defaults) in id order, and the aliases in
+# the order they are registered.  Filled once at import from a GateData built gate by gate.
+_DEFAULT_GATES: list = []
+_DEFAULT_ALIASES: dict = {}
+
+
+def _copy_default_table(gate_data: GateData) -> None:
+    """
+    Fills a new GateData with the default table, equal field for field and in the same order to
+    the one its add_gate_* methods build (so the pickles are equal), with its own Gate objects
+    and defaults dicts.  It costs about half as much.
+    """
+    gate_map = gate_data.gateMap
+    new = Gate.__new__
+    for gate_id, (name, arg_count, defaults) in enumerate(_DEFAULT_GATES):
+        gate = new(Gate)
+        gate.name = name
+        gate.arg_count = arg_count
+        gate.gate_id = gate_id
+        gate.defaults = None if defaults is None else dict(defaults)
+        gate_map[name] = gate
+    gate_data.aliasMap.update(_DEFAULT_ALIASES)
+    gate_data.num_gates = len(_DEFAULT_GATES)
+
+
+def _record_default_table() -> None:
+    reference = GateData()
+    _DEFAULT_GATES[:] = [(gate.name, gate.arg_count, gate.defaults) for gate in reference.gateMap.values()]
+    _DEFAULT_ALIASES.update(reference.aliasMap)
+
+
+_record_default_table()

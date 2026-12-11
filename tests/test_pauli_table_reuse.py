@@ -157,3 +157,78 @@ def test_registry_is_bounded_in_entries():
     assert canonical_pauli_probs(huge, 17, 2) is huge
     assert list(pauli_channel._VALIDATED) == [id(huge)]
     assert _reuse_or_canonical(huge, 17, 2, "pauli_probs") is huge
+
+
+LARGE = (65537, 1000003, 2147483629)
+
+
+def _class_channel(d):
+    return {"X*": 1e-4, "X*Z*": 2e-4, "Z*": 1e-3}
+
+
+@pytest.mark.parametrize("d", (2, 3, 5) + LARGE)
+@pytest.mark.parametrize("probs, num_qudits", [
+    ({"X*": 1e-4, "X*Z*": 2e-4, "Z*": 1e-3}, 1),
+    ({"Z*": 1e-3, "X*": 0.0, "X*Z*": 2e-4}, 1),
+    ({"X": 0.25, "Z": 0.125}, 1),
+    ({"X*,I": 1e-4, "Z*,Z*": 1e-3, "I,X*Z*": 5e-4}, 2),
+    ({"X,I": 0.1, "Z,Z": 0.2}, 2),
+])
+def test_an_equal_dict_of_string_keys_is_checked_once(monkeypatch, d, probs, num_qudits):
+    """The table made from the cache equals a checked one, and shares no key object with it."""
+    first = _reuse_or_canonical(dict(probs), d, num_qudits, "N1 pauli_probs")
+    calls = _count_checks(monkeypatch)
+    second = _reuse_or_canonical(dict(probs), d, num_qudits, "N1 pauli_probs")
+    assert calls == []
+    assert second == first == canonical_pauli_probs(dict(probs), d, num_qudits)
+    assert list(second) == list(first) and second is not first
+    assert all(a is not b for a, b in zip(first, second))
+    assert all(type(v) is float for v in second.values())
+    # Listed as returned: passed back, it is taken as it is.
+    assert _reuse_or_canonical(second, d, num_qudits, "N1 pauli_probs") is second
+
+
+@pytest.mark.parametrize("d", (3,) + LARGE)
+def test_gates_of_equal_channels_pickle_as_checked_ones(d):
+    import pickle
+    circuit = Circuit(4, d)
+    for q in range(4):
+        circuit.add_gate("N1", q, pauli_probs=_class_channel(d))
+    tables = [op.params["pauli_probs"] for op in circuit.operations]
+    assert len({id(t) for t in tables}) == 4
+    reference = Circuit(4, d)
+    reference.operations = [type(op)(reference.gate_data, op.gate_name, op.qudit_index,
+                                     params={"pauli_probs": canonical_pauli_probs(_class_channel(d), d, 1)})
+                            for op in circuit.operations]
+    assert pickle.dumps(circuit.operations) == pickle.dumps(reference.operations)
+
+
+def test_only_equal_items_in_the_same_order_and_of_str_and_float_reuse_a_check(monkeypatch):
+    d = 5
+    _reuse_or_canonical({"X": 0.25, "Z": 0.125}, d, 1, "N1 pauli_probs")
+    calls = _count_checks(monkeypatch)
+    for probs in ({"Z": 0.125, "X": 0.25}, {"X": 0.25, "Z": 0.5}, {"X": 0.25, "Z": 0}, {(1, 0): 0.25, "Z": 0.125}):
+        assert _reuse_or_canonical(probs, d, 1, "N1 pauli_probs") == canonical_pauli_probs(probs, d, 1)
+    assert len(calls) == 8
+    _reuse_or_canonical({"X": 0.25, "Z": 0.125}, 7, 1, "N1 pauli_probs")
+    assert len(calls) == 9
+
+
+def test_refused_dicts_are_refused_every_time():
+    for _ in range(2):
+        with pytest.raises(ValueError, match="more than 1"):
+            _reuse_or_canonical({"X": 0.75, "Z": 0.5}, 3, 1, "N1 pauli_probs")
+        with pytest.raises(ValueError):
+            _reuse_or_canonical({"X3": 0.1}, 3, 1, "N1 pauli_probs")
+    empty = {}
+    assert _reuse_or_canonical(empty, 3, 1, "N1 pauli_probs") is empty
+
+
+def test_the_registry_stays_within_its_bounds_with_reused_checks():
+    for i in range(3 * pauli_channel._VALIDATED_SIZE):
+        _reuse_or_canonical({"X": 0.25, "Z": 0.125}, 3, 1, "N1 pauli_probs")
+    assert len(pauli_channel._VALIDATED) <= pauli_channel._VALIDATED_SIZE
+    assert pauli_channel._validated_entries == sum(e[3] for e in pauli_channel._VALIDATED.values())
+    for i in range(2 * pauli_channel._RECIPES_SIZE):
+        _reuse_or_canonical({"X": 0.25, "Z": i / 1e6}, 3, 1, "N1 pauli_probs")
+    assert len(pauli_channel._RECIPES) <= pauli_channel._RECIPES_SIZE
