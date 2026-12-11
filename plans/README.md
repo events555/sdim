@@ -257,3 +257,8 @@ The planner tracks state in its own session. Ask it, or read `git log origin/tes
 
 WP7 (plans/wp7-speed.md) closes speed gaps found by the comparison. It starts after task 5.10
 merges and runs before the PR to `main`.
+
+## Notation (user, 2026-12-11)
+
+From 2026-12-11, q is the qudit dimension and d the code distance in plan text, reports and new
+docs. Plan text written before that date uses d for the dimension and L for the distance.
