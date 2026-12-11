@@ -62,6 +62,13 @@ sdist.exclude = ["/.github", "/benchmarks", "/circuits", "/docs", "/examples", "
 [tool.scikit-build.cmake.define]
 SDIM_NATIVE = {env = "SDIM_BUILD_NATIVE", default = "ON"}
 
+# native/CMakeLists.txt skips the extension when it finds no C++20 compiler. A build of the
+# extension that fails anyway (a compiler error, say) is retried once without CMake, which gives
+# sdim without the extension.
+[[tool.scikit-build.overrides]]
+if.failed = true
+wheel.cmake = false
+
 [tool.cibuildwheel]
 build = "cp311-* cp312-* cp313-* cp314-*"
 skip = "*-musllinux_* *-win32 *_i686"

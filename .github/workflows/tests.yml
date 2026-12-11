@@ -14,6 +14,10 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # The runner has a C++ compiler, so the install builds the extension sdim._native, and
+    # tests/test_native.py fails instead of skipping if it is missing.
+    env:
+      SDIM_REQUIRE_NATIVE: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -80,6 +84,8 @@ jobs:
   # The wheel publish.yml would upload, installed without -e and tested from site-packages.
   wheel:
     runs-on: ubuntu-latest
+    env:
+      SDIM_REQUIRE_NATIVE: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
