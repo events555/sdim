@@ -137,6 +137,8 @@ BAD = [
     ("CNOT", ([0, 1], [None, 2]), {}),
     ("H", ([0, 1.5],), {}),
     ("H", (["a"],), {}),
+    ("H", ([[0]],), {}),
+    ("CNOT", (None, [1.5]), {}),
     ("H", (np.array([0.0, 1.0]),), {}),
     ("CNOT", ([0, 1], [2, "x"]), {}),
     ("TICK", (None, [1, 2]), {}),
@@ -292,6 +294,16 @@ def test_large_calls_leave_the_collector_as_they_found_it():
     finally:
         gc.enable()
     assert len(c.operations) == 96
+
+
+@pytest.mark.parametrize("method", ("add_gate", "add_gates"))
+@pytest.mark.parametrize("name, args", [("CNOT", (None, [1.5])), ("H", ([0, 1.5],)), ("H", (["a"],)), ("H", ([[0]],))])
+def test_an_index_that_is_not_an_integer_is_refused_without_a_context(method, name, args):
+    # An error raised inside an except block carries the earlier one as its __context__, and the
+    # traceback then prints twice.
+    with pytest.raises(TypeError) as refused:
+        getattr(Circuit(3, 3), method)(name, *args)
+    assert refused.value.__context__ is None
 
 
 _INSTRUCTION_SIZES = """
