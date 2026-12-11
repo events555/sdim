@@ -1231,7 +1231,7 @@ def _bulk_ir_fields(operations, num_qudits: int):
     The indices follow the rule of Program._build_ir: None becomes -1, a negative index from
     -num_qudits on becomes the qudit it counts back to, and any other index stays as it is.
     Returns None unless every gate id is a Python int and every index a Python int or None, all
-    of them in int64; the caller then takes its loop, which keeps its own handling of anything
+    of them in int64.  The caller then takes its loop, which keeps its own handling of anything
     else.  Every pass runs in C.
     """
     gate_ids = list(map(_GATE_ID_FIELD, operations))
@@ -2408,8 +2408,8 @@ class _FrameCache:
 
     * every circuit, its size, dimension and gate data, and the fields of each instruction
       (gate_name, qudit_index, target_index, gate_id, name, params), with a copy of each params
-      dict, so a change to a circuit, an instruction or its params is seen;
-    * the program's initial tableau, copied;
+      dict, so a change to a circuit, an instruction or its params is seen.
+    * the program's initial tableau, copied.
     * the number of qudits and the dimension of the current tableau, which size the IR.
 
     A later call uses the cache only when all of these are unchanged, and then builds nothing.
@@ -3149,7 +3149,7 @@ class Program:
         What _frame_shots returns, from a cache that matches the program: the reference shot's
         draws are replayed and the shot itself is left pending (see _FrameCache), unless
         measurements are sampled from a state of `random` other than the cached shot's, whose
-        outcomes they need; then the shot runs as in _frame_shots.
+        outcomes they need.  Then the shot runs as in _frame_shots.
         """
         state = random.getstate()
         same = state == cache.state_before

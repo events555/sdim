@@ -7657,7 +7657,7 @@ def _flat_generators(mechs: list) -> tuple | None:
     Returns (n_gens, sizes, ent_tgt, ent_val): the number of generators of each mechanism, the
     number of entries of each generator, and the targets and coefficients (not reduced) of all
     entries, generator by generator, in dict order. Returns None when an entry is not a Python
-    int (a NumPy integer, a bool, a float) or does not fit in int64; the caller then takes its
+    int (a NumPy integer, a bool, a float) or does not fit in int64. The caller then takes its
     entry-by-entry path, which keeps its own checks and messages. Every step runs in C over the
     lists of the model, a few passes over its entries in all.
     """
