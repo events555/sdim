@@ -323,6 +323,99 @@ def test_checks_follow_the_dimension_and_the_gate_data():
         c.add_gate(None, 0)
 
 
+def _names(circuit):
+    return [(op.name, op.gate_id) for op in circuit.operations]
+
+
+def test_an_alias_redefined_in_place_is_looked_up_again():
+    gd = GateData(3)
+    c = Circuit(2, 3, None, gd)
+    c.add_gate("MX", 0)
+    gd.add_gate_alias("X", ["MX"])
+    c.add_gate("MX", 0)
+    gd.add_gate("MX", 1)
+    c.add_gate("MX", 0)
+    assert _names(c) == [("M_X", 15), ("X", 1), ("MX", gd.num_gates - 1)]
+
+
+def test_a_gate_replaced_or_renumbered_in_place_is_looked_up_again():
+    gd = GateData(3)
+    c = Circuit(2, 3, None, gd)
+    c.add_gate("H", 0)
+    gd.gateMap["H"].gate_id = 7
+    c.add_gate("H", 0)
+    gd.add_gate("H", 1)
+    c.add_gate("H", 0)
+    assert _names(c) == [("H", 5), ("H", 7), ("H", gd.num_gates - 1)]
+
+
+def test_new_defaults_are_used_and_checked():
+    c = Circuit(2, 3)
+    c.add_gate("DETECTOR")
+    c.gate_data.gateMap["DETECTOR"].defaults = {"expr": "1"}
+    c.add_gate("DETECTOR")
+    c.add_gate("N1", 0)
+    c.gate_data.gateMap["N1"].defaults["prob"] = 0.5
+    c.add_gate("N1", 0)
+    assert [op.params for op in c.operations] == [
+        {"expr": "0"}, {"expr": "1"}, {"noise_channel": "d", "prob": 0.01}, {"noise_channel": "d", "prob": 0.5}]
+    c.add_gate("N1", 0, prob=0.1)
+    c.gate_data.gateMap["N1"].defaults = {"noise_channel": "x", "prob": 0.0}
+    with pytest.raises(ValueError, match="N1 noise_channel must be 'd', 'f' or 'p', not 'x'"):
+        c.add_gate("N1", 0, prob=0.1)
+
+
+def test_a_new_arity_is_checked():
+    c = Circuit(2, 3)
+    c.add_gate("H", 0)
+    c.gate_data.gateMap["H"].arg_count = 2
+    with pytest.raises(ValueError, match="H acts on two qudits"):
+        c.add_gate("H", 0)
+
+
+def test_a_gate_data_subclass_answers_for_its_gates():
+    class Custom(GateData):
+        def get_gate_name(self, gate_id):
+            return "custom_" + super().get_gate_name(gate_id)
+
+        def get_gate_id(self, gate_name):
+            return 0 if gate_name == "FOO" else super().get_gate_id(gate_name)
+
+    c = Circuit(3, 3, None, Custom(3))
+    for _ in range(2):
+        c.add_gate("H", 0)
+    c.add_gate("H", [0, 1])
+    c.add_gates("H", list(range(3)) * 7)
+    c.add_gate("FOO", 2)
+    assert [op.name for op in c.operations] == ["custom_H"] * 25 + ["custom_I"]
+
+
+def test_only_add_gates_switches_the_collector(monkeypatch):
+    import sdim.circuit as circuit_module
+    calls = []
+
+    class Spy:
+        isenabled = staticmethod(gc.isenabled)
+
+        @staticmethod
+        def disable():
+            calls.append("disable")
+
+        @staticmethod
+        def enable():
+            calls.append("enable")
+
+    monkeypatch.setattr(circuit_module, "gc", Spy)
+    c = Circuit(40, 3)
+    c.add_gate("H", list(range(40)))
+    c.add_gate("CNOT", 0, list(range(1, 40)))
+    assert calls == []
+    c.add_gates("H", list(range(16)))
+    assert calls == []
+    c.add_gates("CNOT", 0, list(range(1, 40)))
+    assert calls == (["disable", "enable"] if gc.isenabled() else [])
+
+
 def test_operations_is_a_plain_attribute():
     assert Circuit.operations is None
     for method in ("add_gate", "add_gates"):
