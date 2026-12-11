@@ -22,6 +22,8 @@ loads its kernels from the cache that earlier jobs filled. That is the `warm` mo
     warm    NUMBA_CACHE_DIR is a directory that one untimed run of the same job filled
     cold    NUMBA_CACHE_DIR is a new empty directory for every run, as after installing the tool
             or changing its source (every kernel compiles)
+    precompiled  (sdim only) NUMBA_CACHE_DIR is a directory that `python -m sdim.precompile`
+            filled once, as after installing sdim and running it; a kernel it missed compiles
 
 stim and xtim have no JIT, so their runs have no cache mode ("none").
 
@@ -146,6 +148,17 @@ def _run(job: dict, python: str, sdim_root: str, cache_dir: str | None) -> dict:
     return data
 
 
+def _precompiled_cache(scratch: str, python: str, sdim_root: str) -> str:
+    """A numba cache that `python -m sdim.precompile` filled, made on first use."""
+    path = os.path.join(scratch, "precompiled")
+    if not os.path.isdir(path):
+        out = subprocess.run([python, "-m", "sdim.precompile"], capture_output=True, text=True,
+                             env=_env("sdim", sdim_root, path), cwd=ROOT)
+        if out.returncode != 0:
+            raise RuntimeError(f"python -m sdim.precompile failed: {out.stderr[-2000:]}")
+    return path
+
+
 def _fmt(seconds: float) -> str:
     if seconds >= 1:
         return f"{seconds:.2f} s"
@@ -194,8 +207,8 @@ def main(argv=None) -> int:
     parser.add_argument("--filter", nargs="+", default=[], help="keep circuits whose key contains one of these")
     parser.add_argument("--tools", nargs="+", default=["sdim", "stim", "xtim", "quickqudits"])
     parser.add_argument("--runs", type=int, default=5, help="fresh processes per job and cache mode")
-    parser.add_argument("--modes", nargs="+", default=["warm", "cold"], choices=["warm", "cold"],
-                        help="numba cache modes of sdim and QuickQudits")
+    parser.add_argument("--modes", nargs="+", default=["warm", "cold"], choices=["warm", "cold", "precompiled"],
+                        help="numba cache modes of sdim and QuickQudits (precompiled: sdim only)")
     parser.add_argument("--python", action="append", default=[], metavar="TOOL=PATH")
     parser.add_argument("--sdim-root", default=ROOT, help="checkout whose sdim and shepherd the sdim runs import")
     parser.add_argument("--json", default=None, help="write every run to this file")
@@ -211,7 +224,10 @@ def main(argv=None) -> int:
             if python is None or not os.path.exists(python):
                 print(f"skip {job['tool']} {job['key']}: no Python (--python {job['tool']}=PATH)", file=sys.stderr)
                 continue
-            for mode in (args.modes if job["tool"] in NUMBA_TOOLS else ["none"]):
+            modes = args.modes if job["tool"] in NUMBA_TOOLS else ["none"]
+            if job["tool"] != "sdim":
+                modes = [m for m in modes if m != "precompiled"]
+            for mode in modes:
                 runs = []
                 warm_cache = os.path.join(scratch, "warm")
                 if mode == "warm":
@@ -221,6 +237,8 @@ def main(argv=None) -> int:
                     cache = None
                     if mode == "warm":
                         cache = warm_cache
+                    elif mode == "precompiled":
+                        cache = _precompiled_cache(scratch, python, sdim_root)
                     elif mode == "cold":
                         cache = os.path.join(scratch, f"cold-{k}")
                         shutil.rmtree(cache, ignore_errors=True)
