@@ -123,7 +123,7 @@ def test_equal_parameters_reuse_the_check_and_keep_their_own_values():
     c.add_gates("N1", [3], prob=1.0)
     assert _params(c) == [[("prob", 1), ("noise_channel", "d")]] * 4
     assert _types(c) == [[int, str]] * 2 + [[bool, str], [float, str]]
-    assert len(_CHECKED["N1", True, False, id(c.gate_data)][5]) == 1
+    assert len(_CHECKED["N1", True, False, id(c.gate_data)][9]) == 1
 
 
 def test_the_older_channel_name_is_renamed_on_every_call():
@@ -195,12 +195,6 @@ def test_add_gate_reads_a_numpy_array_as_add_gates_does():
         assert pickle.dumps(one) == pickle.dumps(bulk)
 
 
-def test_add_gates_is_add_gate_under_its_own_name():
-    assert Circuit.add_gates.__name__ == "add_gates"
-    assert Circuit.add_gates.__qualname__ == "Circuit.add_gates"
-    assert Circuit.add_gates.__code__.co_name == "add_gates"
-    assert "bulk form" in Circuit.add_gates.__doc__
-    assert Circuit.add_gates.__code__.co_code == Circuit.add_gate.__code__.co_code
 
 
 @pytest.mark.parametrize("q", (2, 3, 5) + LARGE)
