@@ -110,7 +110,10 @@ Every adapter reports every step it is asked to run. `harness.STEP_INFO` lists t
 A timing cell shows the median of `repeats` (5) timed runs after a warm-up, with the minimum and
 maximum in parentheses. The first call is reported separately, because it includes any compile or
 JIT time. Per-shot steps grow the batch until one call takes `target` seconds (default 1 s) and
-holds at least `min_batch` shots (default 4096).
+holds at least `min_batch` shots (default 4096). A batch stops growing at `max_shots` (default
+2^20), which is lowered to `max_values` (default 2^28) over the circuit's widest record
+(measurements, or detectors plus observables) but not below `min_batch`. The cap is the same for
+every tool and keeps a fast sampler on a large circuit inside the memory limit.
 
 A cell that is not a number shows its status instead:
 

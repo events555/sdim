@@ -37,7 +37,7 @@ import statistics
 import sys
 import time
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 PROTOCOL = 1
@@ -91,6 +91,10 @@ class Settings:
         min_batch (int): Smallest batch for per-shot timing, so that a fixed cost per call (a
             reference shot, a conversion) is spread over many shots as in real use.
         max_shots (int): Largest batch for per-shot timing.
+        max_values (int): Largest batch for per-shot timing in values: `Context` lowers
+            `max_shots` to this over the circuit's widest record (its measurements, or its
+            detectors and observables), the same for every tool, so that a batch of a large
+            circuit stays well inside the memory limit (not below `min_batch`).
         shots (int): Shots of the statistics and logical-error-rate steps.
         chunk (int): Shots per sampling call in those steps.
         seed (int): Base seed.
@@ -105,6 +109,7 @@ class Settings:
     min_shots: int = 16
     min_batch: int = 4096
     max_shots: int = 1 << 20
+    max_values: int = 1 << 28
     shots: int = 100_000
     chunk: int = 1 << 16
     seed: int = 12345
@@ -142,14 +147,17 @@ class Context:
     What the steps of one job share: the spec, the settings, the IR circuit, and a cache.
 
     `get(name, make)` returns the cached value of `name`, calling `make()` the first time, so a
-    step can use what an earlier step built and still run alone after a timeout.
+    step can use what an earlier step built and still run alone after a timeout. Its settings
+    are the job's, with `max_shots` lowered by `max_values` (see `Settings`).
     """
 
     def __init__(self, spec, settings: Settings):
         from circuits import build
         self.spec = spec
-        self.settings = settings
         self.ir = build(spec)
+        width = max(self.ir.num_records, self.ir.num_detectors + self.ir.num_observables, 1)
+        cap = max(settings.min_batch, settings.max_values // width)
+        self.settings = replace(settings, max_shots=min(settings.max_shots, cap))
         self.cache: dict = {}
 
     def get(self, name: str, make: Callable):
