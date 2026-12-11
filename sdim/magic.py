@@ -181,7 +181,9 @@ on a qudit of the gate.
 - Sampler: compiling is linear in the rows and entries of the fault table and the entries of
   img and kappa, plus the entries of the rows kappa' of section 15.4 that it writes. A shot costs
   the walk of `sdim.dem` and the entries of its fired generators, a sort of the chain positions
-  they touch, and for each term of section 15.3 the entries of its rows kappa' and img.
+  they touch, and for each term of section 15.3 the entries of its rows kappa' and img. The rows
+  kappa' are chosen chain by chain so that each has at most one entry more than the per-axis row
+  kappa_g of its run, and all of them together no more entries than the rows kappa_g.
 - Nothing depends on d. Every stored number is a residue below d < 2**31, a product of two
   residues is reduced at once, and inverses come from `pow(a, -1, d)` or one modular power.
   There is no table indexed by a residue and no array with two circuit-sized dimensions.
@@ -1144,7 +1146,8 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
 
     # kappa' of each run (15.4): a private column of a run's first axis restarts the row there. A
     # private column appears only in rows of its own chain, so the change of coordinates is made per
-    # chain, and only on a chain where it gives fewer entries over the chain's runs than kappa_g.
+    # chain, and only on a chain where it gives fewer entries over the chain's runs than kappa_g and
+    # no run a row more than one entry longer than its kappa_g.
     holders = np.bincount(kap_col, minlength=max(n_cols, 1))
     private = np.full(n, -1, dtype=np.int64)
     first_private = np.flatnonzero(holders[kap_col] == 1)
@@ -1176,6 +1179,7 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
             stop += 1
         plain, restarted = {}, {}
         size_plain = size_restarted = 0
+        dominated = True
         for q in range(r, stop):
             g = order_l[run_start_l[q]]
             add_chain_row(plain, g)
@@ -1185,7 +1189,8 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
                 add_chain_row(restarted, g)
             size_plain += len(plain)
             size_restarted += len(restarted)
-        use_private = size_restarted < size_plain
+            dominated = dominated and len(restarted) <= len(plain) + 1
+        use_private = dominated and size_restarted < size_plain
         acc: dict = {}
         for q in range(r, stop):
             g = order_l[run_start_l[q]]
@@ -3857,7 +3862,8 @@ class MagicSampler:
     entries of img and kappa, plus the entries of the rows kappa' that it writes. A shot costs
     the walk of `sdim.dem` (the firings, plus one skip per bin per block), the entries of the
     fired generators, a sort of the chain positions they touch, and for each term the entries of
-    its rows kappa' and img. It does not grow with the number of detectors, gates or T gates
+    its rows kappa' and img, where kappa' has at most one entry more than the per-axis row kappa_g
+    of the run (section 15.4). It does not grow with the number of detectors, gates or T gates
     beyond what the fired faults touch: on a qudit checked R times with a `T_INV` before and a
     `T` after each check, a fault rotates one run whatever R is, where the per-axis form rotates
     about 2 R axes. Nothing depends on d: every value is a residue below d < 2**31, a product of

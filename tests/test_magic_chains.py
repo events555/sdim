@@ -536,3 +536,44 @@ def test_gauge_rows_of_the_runs_are_never_longer_than_per_axis(d):
     for circuit in production_cases(d):
         an = magic.model(circuit).analysis
         assert len(magic._chains_of(an).kap_col) <= sum(len(an.kappa(g)) for g in range(an.num_axes))
+
+
+def long_restart(d, m):
+    """
+    The circuit of the review: the first T on qudit 0 has a private column (the start of qudit 1)
+    and m columns of the qudits in T|+>, and the last run's row kappa_g is one entry.
+    """
+    c = sdim.Circuit(m + 2, d)
+    c.add_gate("H", 1)
+    for i in range(m):
+        c.add_gate("H", 2 + i)
+        c.add_gate("T", 2 + i)
+    c.add_gate("CNOT", 1, 0)
+    for i in range(m):
+        c.add_gate("CNOT", 2 + i, 0)
+    c.add_gate("T", 0)
+    c.add_gate("T_INV", 0)
+    for i in range(m):
+        c.add_gate("CNOT_INV", 2 + i, 0)
+    c.add_gate("T_INV", 0)
+    c.add_gate("N1", 0, prob=0.5, noise_channel="f")
+    c.add_gate("T", 0)
+    c.add_gate("M_X", 0)
+    c.add_gate("M_X", 1)
+    c.add_gate("DETECTOR", expr="rec[0] + rec[1]")
+    return c
+
+
+@pytest.mark.parametrize("d", (3, 5, 2147483629))
+def test_each_gauge_row_is_at_most_one_entry_longer_than_per_axis(d):
+    """
+    Every row kappa' of a run has at most one entry more than kappa_g of the run's axes, so a
+    rotating fault never reads a row that grows with the circuit where the per-axis form reads one
+    entry.
+    """
+    for circuit in [long_restart(d, m) for m in (4, 16, 64)] + [cancelling_chain(d, 8, 8)] + production_cases(d):
+        an = magic.model(circuit).analysis
+        ch = magic._chains_of(an)
+        lengths = np.diff(ch.kap_ptr)
+        for r, g in enumerate(ch.run_axis.tolist()):
+            assert lengths[r] <= len(an.kappa(g)) + 1
