@@ -725,7 +725,10 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
     A mechanism with probability pi on a rank-k subgroup is the same channel as
     (d**k - 1) / (d - 1) independent mechanisms, one per line of the subgroup,
     each with probability 1 - (1 - pi) ** (d ** (1 - k)). For d = 2 this is
-    Gidney's decorrelated depolarization.
+    Gidney's decorrelated depolarization. A rank-1 mechanism is its own only
+    line, so its line probability is pi exactly; the formula, evaluated in
+    floating point, can change the last bit, and differently on different
+    platforms.
 
     Args:
         pi (float): Probability of the rank-k mechanism.
@@ -745,6 +748,8 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
     if pi == 1.0:
         # Uniform on the subgroup: every line is uniform too, and their sum is uniform again.
         return 1.0
+    if subgroup_rank == 1:
+        return float(pi)
     # expm1/log1p keep full precision when pi is tiny.
     exponent = float(dimension) ** (1 - subgroup_rank)
     return -math.expm1(exponent * math.log1p(-pi))
