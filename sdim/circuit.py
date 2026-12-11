@@ -329,9 +329,12 @@ class Circuit:
                 control = [control]
             elif type(control) is list:
                 try:
-                    control = [*map(_index, control)]
+                    converted = [*map(_index, control)]
                 except TypeError:
-                    control = _qudit_list(control, "control")
+                    # _qudit_list raises the error, outside this block: inside it, the error would
+                    # carry this one as its __context__ and print the traceback twice.
+                    converted = None
+                control = _qudit_list(control, "control") if converted is None else converted
             else:
                 control = _exact_array_qudit_list(control, "control")
         if target is None:
@@ -342,9 +345,10 @@ class Circuit:
                 target = [target]
             elif type(target) is list:
                 try:
-                    target = [*map(_index, target)]
+                    converted = [*map(_index, target)]
                 except TypeError:
-                    target = _qudit_list(target, "target")
+                    converted = None
+                target = _qudit_list(target, "target") if converted is None else converted
             else:
                 target = _exact_array_qudit_list(target, "target")
 
