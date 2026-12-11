@@ -8,7 +8,11 @@ The decoders name the lines behind their correction, and `sdim.magic.ExactCorrec
     part the syndrome,
   * on a circuit without T gates, the exact correction of the lines read as a hypothesis is the
     decoder's prediction, shot for shot,
-  * a decoder that was not compiled from a model refuses.
+  * a decoder that was not compiled from a model refuses,
+  * the lines are read on the first call, also when threads make it together, and a decoder
+    pickled before it carries them,
+  * a shot on which the matching passes leave a residual is outside the hypothesis, and keeps the
+    decoder's prediction.
 
 A task with T gates and `correction="exact"` is decoded that way by the worker:
   * its id is the first-order id with the word "exact" added, and a first-order task keeps the
@@ -24,6 +28,8 @@ from __future__ import annotations
 import hashlib
 import json
 import pickle
+import sys
+import threading
 
 import numpy as np
 import pytest
@@ -75,6 +81,78 @@ def test_lines_add_up_to_the_correction(q, decoder):
     assert np.array_equal(shift[:, nd:], predictions)
     assert np.array_equal(shift[:, :nd], det % q)
 
+
+@pytest.mark.parametrize("decoder", [QuditUnionFindDecoder(), MatchingDecoder()], ids=lambda d: type(d).__name__)
+def test_lines_are_read_on_first_use_and_pickled_without_the_model(decoder):
+    dem = magic.to_dem(memory(5))
+    lines = magic.compile_corrector(dem).lines
+    det, _ = dem.sample(300, seed=3)
+    compiled = decoder.compile_decoder_for_dem(lines)
+    assert compiled.edge_line is None
+    expected = compiled.decode_shots_with_lines(det)
+    assert compiled.edge_line is not None and "_lines_model" not in vars(compiled)
+    # A worker may get a decoder pickled before its first call: the pickle carries the lines.
+    loaded = pickle.loads(pickle.dumps(decoder.compile_decoder_for_dem(lines)))
+    assert "_lines_model" not in vars(loaded) and loaded.edge_line is not None
+    for got, want in zip(loaded.decode_shots_with_lines(det), expected):
+        assert np.array_equal(got, want)
+
+
+@pytest.mark.parametrize("decoder", [QuditUnionFindDecoder(), MatchingDecoder()], ids=lambda d: type(d).__name__)
+def test_threads_that_make_the_first_call_together_all_name_the_lines(decoder):
+    dem = magic.to_dem(memory(5))
+    lines = magic.compile_corrector(dem).lines
+    det, _ = dem.sample(50, seed=3)
+    expected = decoder.compile_decoder_for_dem(lines).decode_shots_with_lines(det)
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)        # switch threads often, inside the first call too
+    try:
+        for _ in range(10):
+            compiled = decoder.compile_decoder_for_dem(lines)
+            barrier = threading.Barrier(4)
+            results, errors = [], []
+
+            def first_call(compiled=compiled, barrier=barrier, results=results, errors=errors):
+                barrier.wait()
+                try:
+                    results.append(compiled.decode_shots_with_lines(det))
+                except Exception as e:      # noqa: BLE001 - reported by the assert below
+                    errors.append(e)
+
+            threads = [threading.Thread(target=first_call) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert not errors, errors
+            for got in results:
+                for a, b in zip(got, expected):
+                    assert np.array_equal(a, b)
+    finally:
+        sys.setswitchinterval(interval)
+
+
+def test_a_shot_that_matching_leaves_a_residual_on_is_outside_and_keeps_its_prediction():
+    # Shot 1061 of seed 31 at p = 0.02: the matching passes leave detector 1 unexplained, so the
+    # lines they name are no hypothesis of the syndrome.
+    q = 2147483629
+    dem = magic.to_dem(memory(q, p=0.02))
+    corrector = magic.compile_corrector(dem)
+    nd = dem.num_detectors
+    det = np.zeros((1, nd), dtype=np.int64)
+    for t, v in {1: 840365885, 2: 1083769255, 4: 1551642668, 5: 2125642653, 6: 1588052546, 7: 1367025688,
+                 8: 42964986, 9: 1357496523, 11: 134444888, 13: 1335962093, 14: 840242592, 15: 517844412,
+                 16: 1105751950, 17: 754445930, 18: 776409105, 19: 256337282}.items():
+        det[0, t] = v
+    compiled = MatchingDecoder().compile_decoder_for_dem(corrector.lines)
+    predictions, ptr, line, power = compiled.decode_shots_with_lines(det)
+    shift = correction(corrector.lines, 1, ptr, line, power, q)
+    assert np.array_equal(shift[:, nd:], predictions)
+    assert np.flatnonzero((det - shift[:, :nd]) % q).tolist() == [1]
+    result = corrector.correct(det, corrector.read_lines(ptr, line, power), first_order=predictions)
+    assert result.outside.tolist() == [True] and not result.lossy.any()
+    assert np.array_equal(result.predictions, predictions)
+    assert np.array_equal(worker.decode_exact(compiled, corrector, det), predictions)
 
 @pytest.mark.parametrize("q", [3, 5, 65537])
 @pytest.mark.parametrize("decoder", [QuditUnionFindDecoder(), MatchingDecoder(edges="generators")],
