@@ -11,7 +11,7 @@ from .pauli_channel import pauli_table_sampler
 from .tableau._draws import private_draws
 from ._jit import _kernel
 from itertools import product, repeat
-from sympy import isprime
+from ._primes import isprime
 from numba import prange
 from numba.core import types
 from numba.typed import Dict
