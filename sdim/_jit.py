@@ -11,12 +11,19 @@ import threading
 import numpy as np
 from numba import njit
 from numba.core.caching import FunctionCache
+from numba.core.compiler_lock import global_compiler_lock
 from numba.core.dispatcher import Dispatcher
 
 try:
     from numba.core.runtime import rtsys as _rtsys
 except ImportError:  # a numba without its runtime here loads every kernel the usual way
     _rtsys = None
+
+try:
+    from numba.core import codegen as _codegen
+    _JITCodeLibrary = _codegen.JITCodeLibrary
+except (ImportError, AttributeError):  # a numba without this JIT code library loads kernels the usual way
+    _JITCodeLibrary = None
 
 # Whether a kernel without the JIT is running on this thread, with overflow warnings off.
 _quiet = threading.local()
@@ -26,6 +33,65 @@ _quiet = threading.local()
 _QUICK_LOAD = (_rtsys is not None and hasattr(_rtsys, "initialize")
                and callable(getattr(FunctionCache, "_load_overload", None))
                and callable(getattr(FunctionCache, "_guard_against_spurious_io_errors", None)))
+
+
+# Whether this numba builds code libraries, unserializes cached ones and looks up their symbols as
+# `_LazyLinkLibrary` expects.  Without that every kernel's library loads the usual way.
+_LAZY_LINK = (_JITCodeLibrary is not None
+              and callable(getattr(getattr(_codegen, "ll", None), "parse_bitcode", None))
+              and all(callable(getattr(_JITCodeLibrary, name, None)) for name in (
+                  "_unserialize", "_get_module_for_linking", "get_pointer_to_function",
+                  "enable_object_caching", "_set_compiled_object", "_finalize_final_module",
+                  "_ensure_finalized")))
+
+
+if _LAZY_LINK:
+    class _LazyLinkLibrary(_JITCodeLibrary):
+        """
+        The code library of a kernel loaded from numba's cache, which parses its LLVM bitcode only
+        when a kernel compiled later links it.
+
+        numba's cache stores a kernel's machine code and the bitcode of its LLVM module.  Running the
+        kernel needs only the machine code.  The bitcode is there to be linked into a kernel that
+        calls this one and compiles later, yet numba parses it when it loads the kernel and walks
+        it to record the kernel's symbols: about half the load time of a kernel.  This library keeps
+        the bytes and parses them on the first link (`_get_module_for_linking`) instead.  It looks
+        up the kernel's entry point in the JIT engine itself, which holds the machine code.
+        """
+
+        _linking_bitcode = None
+
+        @classmethod
+        def _unserialize(cls, codegen, state):
+            name, kind, data = state
+            if kind != "object":
+                return super()._unserialize(codegen, state)
+            # What JITCodeLibrary._unserialize does for machine code, without parsing the bitcode.
+            object_code, linking_bitcode = data
+            self = codegen.create_library(name)
+            self.enable_object_caching()
+            self._set_compiled_object(object_code)
+            self._linking_bitcode = linking_bitcode
+            self._finalize_final_module()
+            return self
+
+        def _parse_linking_bitcode(self):
+            if self._linking_bitcode is not None:
+                # numba's own llvmlite.binding, as in JITCodeLibrary._unserialize.
+                self._shared_module = _codegen.ll.parse_bitcode(self._linking_bitcode)
+                self._linking_bitcode = None
+                self._codegen._engine._load_defined_symbols(self._shared_module)
+
+        def _get_module_for_linking(self):
+            self._parse_linking_bitcode()
+            return super()._get_module_for_linking()
+
+        def get_pointer_to_function(self, name):
+            if self._linking_bitcode is None:
+                return super().get_pointer_to_function(name)
+            # The engine does not list this library's symbols yet; it finds them in the machine code.
+            self._ensure_finalized()
+            return self._codegen._engine.get_function_address(name)
 
 
 class _QuickLoadCache(FunctionCache):
@@ -38,6 +104,9 @@ class _QuickLoadCache(FunctionCache):
     runtime (NRT), whose functions its code calls, so this cache starts the runtime and then loads
     the kernel as numba does.  A kernel that is not in the cache compiles as before, and numba's
     compiler loads the registries itself then.
+
+    The kernel's code library is a `_LazyLinkLibrary`, which parses the kernel's LLVM bitcode only
+    if a kernel compiled later links it.
     """
 
     def load_overload(self, sig, target_context):
@@ -46,6 +115,20 @@ class _QuickLoadCache(FunctionCache):
         _rtsys.initialize(target_context)
         with self._guard_against_spurious_io_errors():
             return self._load_overload(sig, target_context)
+
+    def _load_overload(self, sig, target_context):
+        codegen = target_context.codegen()
+        if (not _LAZY_LINK or "_library_class" in vars(codegen)
+                or type(codegen)._library_class is not _JITCodeLibrary):
+            return super()._load_overload(sig, target_context)
+        # The JIT codegen is one object for the whole process.  It makes `_LazyLinkLibrary`s only
+        # while this kernel loads, under the lock that every numba compile and load holds.
+        with global_compiler_lock:
+            codegen._library_class = _LazyLinkLibrary
+            try:
+                return super()._load_overload(sig, target_context)
+            finally:
+                del codegen._library_class
 
 
 def _kernel(func=None, **options):
