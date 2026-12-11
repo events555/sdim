@@ -237,13 +237,17 @@ def test_read_only_install_caches_precompiled_kernels_in_the_user_cache_director
         shutil.copytree(source, root / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         for directory, _, _ in os.walk(root / name):
             open(os.path.join(directory, "__pycache__"), "w").close()
-    cache = tmp_path / "cache"
+    # numba's user-wide cache directory: XDG_CACHE_HOME on Linux, ~/Library/Caches on macOS.
+    if sys.platform == "darwin":
+        cache = tmp_path / "home" / "Library" / "Caches"
+    else:
+        cache = tmp_path / "cache"
     env = dict(os.environ)
     for name in ("NUMBA_CACHE_DIR", "NUMBA_DISABLE_JIT"):
         env.pop(name, None)
     env.update({
         "HOME": str(tmp_path / "home"),
-        "XDG_CACHE_HOME": str(cache),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
         "PYTHONUSERBASE": site.getuserbase(),
         "MPLCONFIGDIR": str(tmp_path / "matplotlib"),
         "PYTHONDONTWRITEBYTECODE": "1",

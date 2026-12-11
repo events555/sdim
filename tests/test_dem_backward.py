@@ -18,6 +18,8 @@ import time
 import numpy as np
 import pytest
 
+from ._timing import cpu_clock
+
 import sdim.dem as dem_module
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, compile_unit_responses
@@ -384,9 +386,9 @@ def test_compile_time_is_linear_in_rounds():
         times = []
         for _ in range(3):
             # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = time.process_time()
+            t = cpu_clock()
             dem_module._compile(c).mechanisms(True)
-            times.append(time.process_time() - t)
+            times.append(cpu_clock() - t)
         return min(times)
 
     best(20)
@@ -407,9 +409,9 @@ def test_compile_time_is_linear_in_rounds_with_spanning_observables():
         times = []
         for _ in range(3):
             # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = time.process_time()
+            t = cpu_clock()
             DetectorErrorModel.from_circuit(c, merge=False)
-            times.append(time.process_time() - t)
+            times.append(cpu_clock() - t)
         return min(times)
 
     best(20)
@@ -431,9 +433,9 @@ def test_compile_time_is_linear_in_rounds_with_idle_qudits():
         times = []
         for _ in range(3):
             # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = time.process_time()
+            t = cpu_clock()
             fn(c)
-            times.append(time.process_time() - t)
+            times.append(cpu_clock() - t)
         return min(times)
 
     for fn in (lambda c: DetectorErrorModel.from_circuit(c, merge=False), compile_unit_responses):
