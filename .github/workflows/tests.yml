@@ -63,9 +63,8 @@ jobs:
             extras: "test,mwpm"
           - python-version: "3.13"
             extras: "test,mwpm"
-          # pymatching may have no wheels for the newest Python yet; its tests skip without it.
           - python-version: "3.14"
-            extras: "test"
+            extras: "test,mwpm"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

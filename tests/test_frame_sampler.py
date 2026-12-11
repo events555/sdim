@@ -200,7 +200,10 @@ def test_injected_noise_matches_exact_reference(d, seed):
     ir, sampled, info = Program._build_ir([c], shots)
     num_noise = sum(1 for op in c.operations if op.name in ("N1", "N2"))
     gen = np.random.RandomState(seed)
-    injected = gen.randint(-d, 2 * d, size=(max(num_noise, 1), shots, 4)).astype(np.int64)
+    # The default dtype of the legacy randint is 32 bits on Windows; above 2**31 ask for int64,
+    # which is the default elsewhere, so the draws there do not change.
+    wide = {"dtype": np.int64} if 2 * d > 2 ** 31 else {}
+    injected = gen.randint(-d, 2 * d, size=(max(num_noise, 1), shots, 4), **wide).astype(np.int64)
     for noise in (sampled, injected, np.zeros_like(injected)):
         _check_against_reference(c, ref, ir, info, shots, noise, seed + 17)
 
