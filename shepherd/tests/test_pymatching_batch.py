@@ -24,7 +24,7 @@ import pytest
 from sdim.dem import DetectorErrorModel
 
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
-    MatchingDecoder, _edges_call, _event_hashes, _first_equal)
+    MatchingDecoder, _distinct_events, _edges_call, _event_hashes, _first_equal)
 
 from test_collect import repetition_circuit
 from test_pymatching_lift import (PASSES, decoder_for, hand_built, hand_built_faults, injected_faults,
@@ -54,11 +54,29 @@ def test_first_equal_finds_the_first_row_with_the_same_events(collide):
     hashes = _event_hashes(ptr, events)
     if collide:
         hashes = hashes % np.uint64(3)    # many unequal rows share a hash
-    rep = _first_equal(ptr, events, hashes, np.argsort(hashes, kind="stable"))
+    rep = _first_equal(ptr, events, hashes)
 
     first: dict[bytes, int] = {}
     expected = [first.setdefault(r.tobytes(), i) for i, r in enumerate(rows)]
     np.testing.assert_array_equal(rep, expected)
+
+
+def test_distinct_events_are_the_fired_matchable_detectors():
+    rng = np.random.default_rng(8)
+    residuals = (rng.random((500, 9)) < 0.15) * rng.integers(1, 5, size=(500, 9))
+    residuals = np.ascontiguousarray(residuals[rng.integers(0, 500, size=2000)], dtype=np.int64)
+    matchable = rng.random(7) < 0.8              # two detectors past the matching nodes
+    active = np.flatnonzero(rng.random(2000) < 0.9).astype(np.int64)
+    kept, ptr, events, rep = _distinct_events(residuals, active, matchable)
+    rows = [np.flatnonzero((residuals[s, :7] != 0) & matchable) for s in active]
+    expected_kept = [s for s, r in zip(active, rows) if len(r)]
+    np.testing.assert_array_equal(kept, expected_kept)
+    got = [events[ptr[i]:ptr[i + 1]] for i in range(len(kept))]
+    np.testing.assert_array_equal(np.concatenate(got), np.concatenate([r for r in rows if len(r)]))
+    first: dict[bytes, int] = {}
+    np.testing.assert_array_equal(rep, [first.setdefault(g.tobytes(), i) for i, g in enumerate(got)])
+    empty = _distinct_events(residuals, active[:0], matchable)
+    assert [len(x) for x in empty] == [0, 1, 0, 0]
 
 
 def test_edges_call_without_the_compiled_graph_gives_the_same_edges():
