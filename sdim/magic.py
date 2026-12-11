@@ -181,9 +181,9 @@ on a qudit of the gate.
 - Sampler: compiling is linear in the rows and entries of the fault table and the entries of
   img and kappa, plus the entries of the rows kappa' of section 15.4 that it writes. A shot costs
   the walk of `sdim.dem` and the entries of its fired generators, a sort of the chain positions
-  they touch, and for each term of section 15.3 the entries of its rows kappa' and img. The rows
-  kappa' are chosen chain by chain so that each has at most one entry more than the per-axis row
-  kappa_g of its run, and all of them together no more entries than the rows kappa_g.
+  they touch, and for each term of section 15.3 the entries of its rows kappa' and img. The
+  restarts of the rows kappa' are chosen along each chain so that each row has at most one entry
+  more than the per-axis row kappa_g of its run.
 - Nothing depends on d. Every stored number is a residue below d < 2**31, a product of two
   residues is reduced at once, and inverses come from `pow(a, -1, d)` or one modular power.
   There is no table indexed by a residue and no array with two circuit-sized dimensions.
@@ -1144,10 +1144,9 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
     np.cumsum(r_img_len, out=r_img_ptr[1:])
     ents = _segments(img_ptr[run_axis], r_img_len)
 
-    # kappa' of each run (15.4): a private column of a run's first axis restarts the row there. A
-    # private column appears only in rows of its own chain, so the change of coordinates is made per
-    # chain, and only on a chain where it gives fewer entries over the chain's runs than kappa_g and
-    # no run a row more than one entry longer than its kappa_g.
+    # kappa' of each run (15.4): a private column of a run's first axis can restart the row there.
+    # Any subset of the restarts is a valid change of coordinates. `_restarts` picks one per chain
+    # so that no run gets a row more than one entry longer than its kappa_g.
     holders = np.bincount(kap_col, minlength=max(n_cols, 1))
     private = np.full(n, -1, dtype=np.int64)
     first_private = np.flatnonzero(holders[kap_col] == 1)
@@ -1172,35 +1171,25 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
     out_ptr, out_col, out_val = [0], [], []
     r = 0
     while r < len(run_start_l):
-        # The runs r .. stop - 1 of one chain. First the sizes of both forms, then the smaller one.
         end = ch_end_l[run_start_l[r]]
         stop = r
         while stop < len(run_start_l) and run_start_l[stop] < end:
             stop += 1
-        plain, restarted = {}, {}
-        size_plain = size_restarted = 0
-        dominated = True
-        for q in range(r, stop):
-            g = order_l[run_start_l[q]]
-            add_chain_row(plain, g)
-            if private_l[g] >= 0:
-                restarted = {private_l[g]: 1}
-            else:
-                add_chain_row(restarted, g)
-            size_plain += len(plain)
-            size_restarted += len(restarted)
-            dominated = dominated and len(restarted) <= len(plain) + 1
-        use_private = dominated and size_restarted < size_plain
+        firsts = [order_l[run_start_l[q]] for q in range(r, stop)]
+        restart = _restarts(firsts, private_l, add_chain_row)
+        plain: dict = {}
         acc: dict = {}
-        for q in range(r, stop):
-            g = order_l[run_start_l[q]]
-            if use_private and private_l[g] >= 0:
-                acc = {private_l[g]: 1}
-            else:
+        anchored = False
+        for q, g in enumerate(firsts):
+            add_chain_row(plain, g)
+            if restart[q]:
+                acc, anchored = {private_l[g]: 1}, True
+            elif anchored:
                 add_chain_row(acc, g)
-            for k in sorted(acc):
+            row = acc if anchored else plain
+            for k in sorted(row):
                 out_col.append(k)
-                out_val.append(acc[k])
+                out_val.append(row[k])
             out_ptr.append(len(out_col))
         r = stop
 
@@ -1221,6 +1210,60 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
                    np.ascontiguousarray(img_val[ents] % d, dtype=np.int64),
                    np.array(out_ptr, dtype=np.int64), np.array(out_col, dtype=np.int64),
                    np.array(out_val, dtype=np.int64), live_prefix, useful_end)
+
+
+def _restarts(firsts: list, private: list, add_chain_row) -> list:
+    """
+    Which runs of one chain restart their gauge row at a private column (section 15.4 of `MAGIC.md`).
+
+    `firsts` holds the first axis of each run of the chain in order, `private[g]` the private
+    column of axis g or -1, and `add_chain_row(acc, g)` adds the chain row kappa~_g to a dict.
+    Without a restart before it, the row of a run is kappa_g. After the last restart, at a run h,
+    it is e_k(h) + kappa_g - kappa_h. The chain is cut into segments that start at the runs with a
+    private column. At the start of each segment the rule keeps the current restart or makes a
+    new one, whichever gives every run of the segment a row at most one entry longer than its
+    kappa_g, and of those the one with fewer entries over the segment, the new one on a tie. When
+    neither does, every
+    restart made so far is undone, so the chain up to there keeps kappa_g, which always meets the
+    bound. Every row then has at most one entry more than the kappa_g of its run. The time is
+    linear in the runs and the entries of the chain rows: three rows are kept up to date along
+    the chain, and only their sizes are read.
+
+    Returns:
+        list: One bool per run, True where the run restarts.
+    """
+    n = len(firsts)
+    restart = [False] * n
+    bounds = [i for i, g in enumerate(firsts) if private[g] >= 0] + [n]
+    plain: dict = {}
+    for q in range(bounds[0]):
+        add_chain_row(plain, firsts[q])
+    current = None              # the row since the active restart, or None without one
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        new = {private[firsts[a]]: 1}
+        kept_ok = new_ok = True
+        kept_size = new_size = 0
+        for q in range(a, b):
+            g = firsts[q]
+            add_chain_row(plain, g)
+            if q > a:
+                add_chain_row(new, g)
+            if current is not None:
+                add_chain_row(current, g)
+                kept_ok = kept_ok and len(current) <= len(plain) + 1
+                kept_size += len(current)
+            else:
+                kept_size += len(plain)
+            new_ok = new_ok and len(new) <= len(plain) + 1
+            new_size += len(new)
+        if new_ok and (not kept_ok or new_size <= kept_size):
+            restart[a] = True
+            current = new
+        elif not kept_ok:
+            # Neither choice meets the bound: undo every restart so far, so the chain keeps kappa_g.
+            restart = [False] * n
+            current = None
+    return restart
 
 
 def _chains_of(axes) -> _Chains:
