@@ -28,7 +28,8 @@ def section() -> str:
 
 
 def test_section_examples_run_and_print_what_they_say():
-    pytest.importorskip("shepherd")
+    # A checkout without shepherd installed imports its shepherd/ folder as a namespace package.
+    pytest.importorskip("shepherd.decoder")
     blocks = re.findall(r"```python\n(.*?)```", section(), flags=re.S)
     assert len(blocks) >= 6
     expected = [m.group(1) for block in blocks
