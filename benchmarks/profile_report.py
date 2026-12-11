@@ -52,7 +52,7 @@ def short(where):
 def warm_table(folder, tag):
     w = load(os.path.join(folder, f"warm-{tag}.json"))
     lines = [f"Warm calls, {w['detectors']} detectors, {w['mechanisms']} mechanisms "
-             f"(median of 7, min - max; per-shot steps per shot).", "",
+             f"(median of 7 with min - max, per-shot steps per shot).", "",
              "| step | warm | numba kernels | Python and libraries | kernel share | top functions by own time |",
              "|---|---|---|---|---|---|"]
     for s in STEPS:
