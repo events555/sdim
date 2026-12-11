@@ -21,6 +21,9 @@ how much. Compiling and decoding go like this:
    the residuals of both of e's endpoints, the edge is removed, and the next leaf is peeled. The
    prediction is the sum of a * e[observables] over all matched edges. PyMatching is called once
    per shot, and a numba kernel (`_lift_pass`) then peels the matchings of all shots at once.
+   At d = 2 the peeling gives every matched edge power 1, so where nothing rounds an edge weight
+   to zero `decode_shots` asks PyMatching's `decode_batch` for the whole block instead, with the
+   same predictions (see `CompiledMatchingDecoder._decode_batch`).
 5. Binarizing loses the syndrome values while matching. For d > 2 the detectors that fired need
    not pair up the way their values do (an edge moves +a to one end and -a to the other, so it
    cannot explain D3=2, D5=2), and peeling can then leave a non-zero residual. That residual is a
@@ -152,12 +155,26 @@ class CompiledMatchingDecoder(CompiledDecoder):
         unpickling, so a decoder pickled by an older version gets them too.
         """
         d = self.dimension
+        self._batch = _batch_applies(self)
         self._matching = pymatching.Matching()
-        for u, v, w in zip(self.edge_u.tolist(), self.edge_v.tolist(), self.edge_weight.tolist()):
-            if v < 0:
-                self._matching.add_boundary_edge(u, weight=w, merge_strategy="disallow")
-            else:
-                self._matching.add_edge(u, v, weight=w, merge_strategy="disallow")
+        if self._batch:
+            # Each edge carries its observables as fault ids, for decode_batch (see
+            # `_decode_batch`). Fault ids do not change the matching or the edges it returns.
+            obs_ids = [set(np.flatnonzero(row).tolist()) for row in
+                       np.asarray(self.edge_obs, dtype=np.int64).reshape(len(self.edge_u), -1) % 2]
+            for u, v, w, f in zip(self.edge_u.tolist(), self.edge_v.tolist(),
+                                  self.edge_weight.tolist(), obs_ids):
+                if v < 0:
+                    self._matching.add_boundary_edge(u, fault_ids=f, weight=w, merge_strategy="disallow")
+                else:
+                    self._matching.add_edge(u, v, fault_ids=f, weight=w, merge_strategy="disallow")
+            self._matching.ensure_num_fault_ids(max(self.num_observables, _BATCH_MIN_FAULT_IDS))
+        else:
+            for u, v, w in zip(self.edge_u.tolist(), self.edge_v.tolist(), self.edge_weight.tolist()):
+                if v < 0:
+                    self._matching.add_boundary_edge(u, weight=w, merge_strategy="disallow")
+                else:
+                    self._matching.add_edge(u, v, weight=w, merge_strategy="disallow")
         # PyMatching wants syndromes of exactly its own length, which ends at the last detector
         # that has an edge. Detectors without edges can never be matched, so they are left out.
         self._num_nodes = self._matching.num_detectors
@@ -261,8 +278,42 @@ class CompiledMatchingDecoder(CompiledDecoder):
         for start in range(0, shots, step):
             block = detections[start:start + step]
             residuals = _residuals(block, self.dimension)
-            self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
+            if not (self._batch and self._decode_batch(residuals, out[start:start + step])):
+                self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
         return out
+
+    def _decode_batch(self, residuals: np.ndarray, out: np.ndarray) -> bool:
+        """
+        The predictions of `_match_and_lift` at d = 2 from one `decode_batch` call, when the
+        decoder qualifies (`_batch_applies`).
+
+        With more than 64 fault ids, PyMatching's decode_batch XORs the fault ids of the edges
+        on the same shortest paths, between the same matched detection events, that
+        `decode_to_edges_array` returns, on the same graph. With every edge weight positive
+        after PyMatching rounds it, those edges are a forest whose odd-degree detectors are the
+        fired ones. Peeling it at d = 2 then gives every edge power 1 and leaves no residual on
+        a matchable detector, so the lift's prediction is the XOR of the edges' observables,
+        which is what decode_batch returns, and the later passes have nothing to do.
+
+        Args:
+            residuals: (shots, num_detectors) C-contiguous int64 array of values mod 2.
+            out: (shots, num_observables) int64 array of zeros, filled in place.
+
+        Returns:
+            bool: False, with `out` untouched, when PyMatching refused the block (a shot with odd
+                parity in a component without a boundary). The caller then decodes the block
+                shot by shot, which predicts no shift for such a shot.
+        """
+        kept, fired = _fired_rows(residuals, np.arange(residuals.shape[0], dtype=np.int64),
+                                  self._matchable)
+        if len(kept) == 0:
+            return True
+        try:
+            predictions = self._matching.decode_batch(fired)
+        except ValueError:
+            return False
+        out[kept] = predictions[:, :self.num_observables]
+        return True
 
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
         """
@@ -413,8 +464,34 @@ def _residuals(block, d: int) -> np.ndarray:
     return residuals
 
 
+def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
+    """
+    Whether `decode_shots` may decode with one `decode_batch` call (`_decode_batch`): d = 2,
+    observables to predict, every edge coefficient odd (invertible mod 2), and every edge weight
+    at least 1 after PyMatching scales the weights before rounding them to integers (by 1 when
+    they are all integers, else by (2**24 - 1) / the largest weight), so that no edge rounds to
+    weight 0.
+    """
+    if decoder.dimension != 2 or decoder.num_observables == 0 or len(decoder.edge_u) == 0:
+        return False
+    inner = np.asarray(decoder.edge_v) >= 0
+    if not (np.all(np.asarray(decoder.edge_cu) % 2 == 1)
+            and np.all(np.asarray(decoder.edge_cv)[inner] % 2 == 1)):
+        return False
+    w = np.asarray(decoder.edge_weight, dtype=np.float64)
+    if not np.all(np.isfinite(w)) or w.min() <= 0:
+        return False
+    scale = 1.0 if np.all(w == np.round(w)) else (2 ** 24 - 1) / w.max()
+    return bool(w.min() * scale >= 1)
+
+
+# With more than 64 fault ids, PyMatching's decode_batch reads observables off the shortest paths
+# that decode_to_edges_array returns (not off its 64-bit masks, which may take another path of
+# equal weight).
+_BATCH_MIN_FAULT_IDS = 65
+
 # Derived attributes: _build makes them, and pickles leave them out.
-_DERIVED = ("_matching", "_num_nodes", "_matchable", "_adj_start", "_adj_other", "_adj_edge",
+_DERIVED = ("_batch", "_matching", "_num_nodes", "_matchable", "_adj_start", "_adj_other", "_adj_edge",
             "_edge_u", "_edge_v", "_coef_u", "_coef_v", "_inv_u", "_inv_v", "_obs")
 
 # decode_shots works on blocks of about this many (shot, detector) entries.
