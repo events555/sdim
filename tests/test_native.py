@@ -50,6 +50,14 @@ def test_numba_twin_matches_python_integers(q):
         assert _numba(a, b, c, q).tolist() == expected
 
 
+@pytest.mark.skipif(os.environ.get("SDIM_REQUIRE_NATIVE", "") != "1", reason="SDIM_REQUIRE_NATIVE is not 1")
+def test_native_is_loaded_where_required():
+    """The wheel builds set SDIM_REQUIRE_NATIVE=1, so a wheel that lost its extension fails here."""
+    assert _backend.NATIVE is not None, _backend.NATIVE_ERROR
+    assert _backend.backend() == "native"
+    assert _backend.report().startswith(f"sdim backend: native, isa {_backend.native_isa()} ")
+
+
 @needs_native
 @pytest.mark.parametrize("q", QS)
 def test_native_gives_the_bytes_of_numba_at_every_isa(q):
@@ -119,6 +127,8 @@ def test_sdim_no_native_runs_numba():
     result = _run(code, SDIM_NO_NATIVE="1")
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "numba None SDIM_NO_NATIVE is set [4, 2, 4]"
+    result = _run("from sdim import _backend; print(_backend.report())", SDIM_NO_NATIVE="1")
+    assert result.stdout.strip() == "sdim backend: numba (SDIM_NO_NATIVE is set)"
 
 
 @needs_native
