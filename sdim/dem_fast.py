@@ -30,10 +30,11 @@ probability p' / pmax (a 63-bit threshold), so it fires with probability p' to w
 
 The skip after a candidate is floor(ln(u) / ln(1 - pmax)) for u uniform on (0, 1), the number of
 failures before the next success of coins of probability pmax.  u is (2 m + 1) * 2**-54 for the
-top 54 bits m of a generator output, and ln(u) is computed with integer steps, a table of 128
-logarithms and a polynomial of degree 6 (`_log_unit`), using only additions, multiplications and
-conversions.  Its error is below 4e-16 plus 2e-16 * |ln(u)|.  ln(1 - pmax) is rounded correctly
-once per bin, with Python's `decimal`.  So the results do not depend on the platform's math
+top 53 bits m of a generator output, and ln(u) is computed with integer steps, a table of 256
+logarithms and a polynomial of degree 5 (`_log_unit`), using only additions, multiplications and
+conversions in a fixed order.  Its error is below 4e-16 * max(1, |ln(u)|) (2.8e-16 measured), about
+what a correctly rounded logarithm of a float u gives, since u itself is a float.  ln(1 - pmax) is
+rounded correctly once per bin, with Python's `decimal`.  So the results do not depend on the platform's math
 library, and every number the walk computes is the same on every platform, with or without the
 JIT.
 
@@ -438,7 +439,7 @@ def _bin_general(first, total, inv, kind, rank, thr, ent_ptr, ent, gshift, tab_o
 
 @_kernel(nogil=True)
 def _walk_bits(c_lo, c_hi, states, bin_ptr, bin_inv, bin_kind, bin_rank, thr, ent_ptr, ent, gshift, tab_of,
-               tab_info, tab_keep, tab_alias, tab_coef, nd, no, out_det, out_obs, packed, little):
+               tab_info, tab_keep, tab_alias, tab_coef, nd, no, out_det, out_obs, packed, little, byte_rows):
     """
     Draws blocks c_lo .. c_hi - 1 of a model at q = 2 into rows c * 256 onwards of out_det and
     out_obs (those that exist), from the states states[c].
@@ -457,7 +458,9 @@ def _walk_bits(c_lo, c_hi, states, bin_ptr, bin_inv, bin_kind, bin_rank, thr, en
     `packed`, the buffer's bytes are copied to the rows of out_det and out_obs (uint8, ceil(n / 8)
     columns); otherwise each bit becomes one entry of out_det and out_obs (any integer dtype, n
     columns).  `little` says that a uint64 word's byte k holds its bits 8 k .. 8 k + 7, so the
-    bytes are copied as they are; otherwise they are taken out of the words by shifts.
+    bytes are copied as they are; otherwise they are taken out of the words by shifts.  With
+    `byte_rows` (little-endian, and out_det and out_obs C-contiguous uint8), one value per entry is
+    written 8 entries at a time.
     """
     rows = out_obs.shape[0]
     nbd = (nd + 7) >> 3
@@ -499,8 +502,8 @@ def _walk_bits(c_lo, c_hi, states, bin_ptr, bin_inv, bin_kind, bin_rank, thr, en
             _copy_rows(buf, row_bytes, 0, out_det, row0, n_rows, nbd, little)
             _copy_rows(buf, row_bytes, nbd, out_obs, row0, n_rows, nbo, little)
         else:
-            _spread_bits(buf, row_bytes, 0, out_det, row0, n_rows, nd)
-            _spread_bits(buf, row_bytes, nbd, out_obs, row0, n_rows, no)
+            _spread_bits(buf, row_bytes, 0, out_det, row0, n_rows, nd, byte_rows)
+            _spread_bits(buf, row_bytes, nbd, out_obs, row0, n_rows, no, byte_rows)
 
 
 @_kernel(inline="always")
@@ -547,17 +550,50 @@ def _copy_rows(words, row_bytes, offset, out, row0, n_rows, width, little):
 
 
 @_kernel(inline="always")
-def _spread_bits(words, row_bytes, offset, out, row0, n_rows, width):
-    """Writes bit t of byte offset onwards of row s of the buffer into out[row0 + s, t], for t < width."""
+def _spread_byte(b):
+    """A uint64 whose byte k is bit k of the byte b (0 or 1), for k = 0 .. 7."""
+    x = (np.uint64(b) * np.uint64(0x0101010101010101)) & np.uint64(0x8040201008040201)
+    return ((x + np.uint64(0x7F7F7F7F7F7F7F7F)) >> np.uint64(7)) & np.uint64(0x0101010101010101)
+
+
+@_kernel(inline="always")
+def _spread_bits(words, row_bytes, offset, out, row0, n_rows, width, fast):
+    """
+    Writes bit t of byte offset onwards of row s of the buffer (rows of row_bytes bytes) into
+    out[row0 + s, t], for t < width.  With `fast`, which says that out is a C-contiguous uint8
+    array and the machine little-endian, out takes 8 values per store: each byte of bits spreads into the 8 bytes of a word (`_spread_byte`), and a
+    last group of 8 overlaps the one before it.  Any other out takes one value at a time.
+    """
+    one = np.uint64(1)
+    eight = np.uint64(8)
     wu = np.uint64(width)
+    if wu == np.uint64(0) or n_rows <= 0:
+        return
+    if fast and wu >= eight:
+        src = words.view(np.uint8)
+        flat = out.reshape(-1)
+        full = wu >> np.uint64(3)
+        tail = wu - eight
+        for s in range(n_rows):
+            i0 = np.uint64(s * row_bytes + offset)
+            o0 = np.uint64((row0 + s) * width)
+            j = np.uint64(0)
+            while j < full:
+                _store8(flat, o0 + (j << np.uint64(3)), _spread_byte(src[i0 + j]))
+                j += one
+            if wu & np.uint64(7):
+                k = i0 + (tail >> np.uint64(3))
+                b = ((np.uint64(src[k]) | (np.uint64(src[k + one]) << eight)) >> (tail & np.uint64(7))) & np.uint64(255)
+                _store8(flat, o0 + tail, _spread_byte(b))
+        return
     for s in range(n_rows):
         base = np.uint64(8 * (s * row_bytes + offset))
         row = out[row0 + s]
         t = np.uint64(0)
         while t < wu:
             x = base + t
-            row[t] = (words[x >> np.uint64(6)] >> (x & np.uint64(63))) & np.uint64(1)
-            t += np.uint64(1)
+            row[t] = (words[x >> np.uint64(6)] >> (x & np.uint64(63))) & one
+            t += one
 
 
 @_kernel(nogil=True)
@@ -836,12 +872,14 @@ class FastWalk:
         nd, no = self.num_detectors, self.num_observables
         if self.dimension == 2:
             little = sys.byteorder == "little"
+            byte_rows = (little and det.dtype == np.uint8 and obs.dtype == np.uint8 and det.flags.c_contiguous
+                         and obs.flags.c_contiguous)
             tab_info, tab_keep, tab_alias, tab_coef = self.tables
 
             def task(i):
                 _walk_bits(bounds[i], bounds[i + 1], states, self.bin_ptr, self.bin_inv, self.bin_kind,
                            self.bin_rank, self.thr, self.ent_ptr, self.ent, self.gshift, self.tab_of, tab_info,
-                           tab_keep, tab_alias, tab_coef, nd, no, det, obs, bool(bit_packed), little)
+                           tab_keep, tab_alias, tab_coef, nd, no, det, obs, bool(bit_packed), little, byte_rows)
         else:
             tab_info, tab_keep, tab_alias, tab_coef = self.tables
 
