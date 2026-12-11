@@ -2,8 +2,11 @@
 
 import copy
 import gc
+import json
+import os
 import pickle
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -11,6 +14,7 @@ import time
 import numpy as np
 import pytest
 
+import sdim
 from sdim import Circuit
 from sdim.circuit import CircuitInstruction
 from sdim.gatedata import GateData
@@ -288,6 +292,43 @@ def test_large_calls_leave_the_collector_as_they_found_it():
     finally:
         gc.enable()
     assert len(c.operations) == 96
+
+
+_INSTRUCTION_SIZES = """
+import json, sys
+from sdim import Circuit
+from sdim.circuit import CircuitInstruction
+
+c = Circuit(100, 2)
+if sys.argv[1] == "constructor":
+    operations = [CircuitInstruction(c.gate_data, "H", q, params={}) for q in range(41)]
+else:
+    c.add_gate("H", list(range(40)))
+    c.add_gate("H", 40)
+    operations = c.operations
+print(json.dumps([sys.getsizeof(vars(op)) for op in operations]))
+"""
+
+
+def test_a_large_first_call_leaves_the_instructions_as_small_as_the_constructor_s():
+    """
+    Allocating about 24 instances of CircuitInstruction before any has its fields set uses up the
+    room of the class's shared attribute keys.  Every instance then holds its own, larger __dict__,
+    for the rest of the process.  The damage is process-wide, so each side runs in a fresh process.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+
+    def sizes(how):
+        out = subprocess.run([sys.executable, "-c", _INSTRUCTION_SIZES, how], env=env, capture_output=True,
+                             text=True, timeout=600)
+        assert out.returncode == 0, out.stderr
+        return json.loads(out.stdout)
+
+    reference = sizes("constructor")
+    assert len(reference) == 41
+    # The 40 instructions of the first call, then one of a later call.
+    assert sizes("add_gate") == reference
 
 
 def test_a_held_operations_list_sees_every_gate():
