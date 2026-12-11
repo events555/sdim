@@ -1,22 +1,37 @@
 """
-Import time and the first call of every comparison step, each in a fresh process.
+Import time and the first call of every comparison step, each run in a fresh process.
 
-Each run starts a new interpreter that imports the tool, then calls every step of
-benchmarks/compare once, in the order of a user's first session: circuit build, DEM build, frame
-sampler compile + sample(1), frame sample(16), DEM sampler compile + sample(1), DEM sample(16),
-decoder compile and decode(16). It does that twice and reports both passes: the first holds the
-JIT (numba compiles or loads its cache), the second is the warm in-process call.
+Each run starts a new interpreter of the tool's own Python and runs one speed job of a comparison
+suite (compare/suite_*.py) through the tool's adapter (compare/adapters), as the comparison's
+runner does: it imports the tool, calls the adapter's `versions()`, builds the circuit and runs the
+job's steps in order. Every step is called with one timed call after its first one, so a run takes
+seconds, and the first call of each step is timed exactly as the comparison's first-call cells
+time it (`harness.time_call` and `harness.time_per_shot`, 16 shots for a sampler).
 
-The numba cache is chosen with NUMBA_CACHE_DIR:
+Each run reports:
 
-    cold    an empty directory per run (every kernel compiles)
-    warm    a directory filled by one untimed run before the timed ones (every kernel loads)
+    import      `import <tool>` at the start of the fresh process
+    <step>      the step's first call, the cell of the comparison's first-call tables
+    to end      from the start of the process (before the import) to the end of the last step
 
-stim has no JIT, so its runs are the same in both modes; its steps are the stim adapter's.
+The comparison's runner starts one fresh process per tool and circuit, imports the tool and its
+decoder library in `versions()` before the first step, and does not set NUMBA_CACHE_DIR, so its
+first-call cells hold neither the import nor `versions()`, and a numba tool (sdim, QuickQudits)
+loads its kernels from the cache that earlier jobs filled. That is the `warm` mode here:
+
+    warm    NUMBA_CACHE_DIR is a directory that one untimed run of the same job filled
+    cold    NUMBA_CACHE_DIR is a new empty directory for every run, as after installing the tool
+            or changing its source (every kernel compiles)
+
+stim and xtim have no JIT, so their runs have no cache mode ("none").
+
+The other tools run under the Python of `--python TOOL=PATH` or COMPARE_PYTHON_<TOOL>, as in
+compare/run.py. `--sdim-root` names the checkout whose sdim and shepherd the sdim runs import, so
+two commits can be measured on one machine in one session.
 
 Usage:
-    python benchmarks/bench_first_call.py [--runs 5] [--q 2 3] [--distance 5] [--modes cold warm]
-                                          [--tools sdim stim] [--json out.json]
+    python benchmarks/bench_first_call.py [--suites stim xtim quickqudits] [--filter rotated-L3 ...]
+        [--runs 5] [--modes warm cold] [--tools sdim stim] [--sdim-root PATH] [--json out.json]
 """
 
 from __future__ import annotations
@@ -28,86 +43,104 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-STEPS = ("build", "dem", "frame_compile", "frame_sample", "dem_compile", "dem_sample", "decoder_compile", "decode")
+COMPARE = os.path.join(HERE, "compare")
+SUITES = ("stim", "xtim", "quickqudits")
+NUMBA_TOOLS = ("sdim", "quickqudits")
+# The module each tool's process imports first (what `import` times).
+TOOL_MODULE = {"sdim": "sdim", "stim": "stim", "xtim": "xtim", "quickqudits": "quickqudits"}
+# One timed call after the first: enough to run each step as the adapter does, and fast.
+FIRST_CALL_SETTINGS = {"repeats": 1, "warmups": 0, "target": 0.0, "min_batch": 16, "max_shots": 1024}
 
 
-def _child(tool: str, q: int, distance: int) -> dict:
-    t0 = time.perf_counter()
+def _child() -> None:
+    start = time.perf_counter()
+    job = json.loads(sys.stdin.read())
+    tool = job["tool"]
+    __import__(TOOL_MODULE[tool])
+    imported = time.perf_counter()
+    sys.path.insert(0, COMPARE)
+    sys.path.insert(0, os.path.join(COMPARE, "adapters"))
+    from circuits import Spec
+    from harness import Context, NotSupported, Refused, Settings
+    adapter = __import__(f"{tool}_adapter")
+    adapter.versions()
+    versions = time.perf_counter()
+    settings = Settings.from_dict(job["settings"])
+    ctx = Context(Spec.from_dict(job["spec"]), settings)
+    steps = {}
+    for name in job["steps"]:
+        step = adapter.STEPS.get(name)
+        if step is None:
+            steps[name] = {"status": "not supported"}
+            continue
+        try:
+            result = step.run(ctx) or {}
+            steps[name] = {"status": "ok", "first": result["first"]}
+        except (NotSupported, Refused) as error:
+            steps[name] = {"status": type(error).__name__, "reason": str(error)[:200]}
+        steps[name]["since_start"] = time.perf_counter() - start
+    module = sys.modules[TOOL_MODULE[tool]]
+    print(json.dumps({"import": imported - start, "versions": versions - imported,
+                      "to_end": time.perf_counter() - start, "steps": steps,
+                      "module_file": getattr(module, "__file__", None)}))
+
+
+def _jobs(suites, filters, tools) -> list[dict]:
+    """The speed jobs of the suites, as dicts, without stim's unpacked steps (which run last)."""
+    import importlib
+    out = []
+    for suite in suites:
+        module = importlib.import_module(f"suite_{suite}")
+        for job in module.jobs(False):
+            if not job.group.startswith("speed") or job.tool not in tools:
+                continue
+            key = job.spec.key()
+            if filters and not any(f in key for f in filters):
+                continue
+            steps = [s for s in job.steps if not s.endswith("_unpacked")]
+            out.append({"suite": suite, "tool": job.tool, "key": key, "group": job.group,
+                        "spec": job.spec.to_dict(), "steps": steps,
+                        "settings": {**job.settings, **FIRST_CALL_SETTINGS}})
+    return out
+
+
+def _python(tool: str, overrides: dict) -> str | None:
+    if tool in overrides:
+        return overrides[tool]
     if tool == "sdim":
-        import sdim  # noqa: F401
-        t1 = time.perf_counter()
-        import shepherd.decoder  # noqa: F401
-    else:
-        import stim  # noqa: F401
-        t1 = time.perf_counter()
-        import pymatching  # noqa: F401
-    t2 = time.perf_counter()
-    sys.path.insert(0, os.path.join(HERE, "compare"))
-    from circuits import Spec, build
-    ir = build(Spec("surface", distance, d=q, rotated=True, noise="dep", p=0.001))
-    passes = []
-    for _ in range(2):
-        times = {}
-
-        def timed(name, fn):
-            t = time.perf_counter()
-            value = fn()
-            times[name] = time.perf_counter() - t
-            return value
-
-        if tool == "sdim":
-            sys.path.insert(0, os.path.join(HERE, "compare", "adapters"))
-            from sdim_adapter import to_sdim
-            from sdim import Program
-            from sdim.dem import DetectorErrorModel
-            from shepherd.decoder import Decoder
-            c = timed("build", lambda: to_sdim(ir))
-            dem = timed("dem", lambda: DetectorErrorModel.from_circuit(c))
-            program = Program(c)
-            timed("frame_compile", lambda: Program(c).sample_detectors(1, dtype="auto"))
-            timed("frame_sample", lambda: program.sample_detectors(16, dtype="auto"))
-            timed("dem_compile", lambda: dem.compile_sampler(0, dtype="auto").sample(1))
-            sampler = dem.compile_sampler(0, dtype="auto")
-            timed("dem_sample", lambda: sampler.sample(16))
-            decoder = timed("decoder_compile", lambda: Decoder.create("pymatching").compile_decoder_for_dem(dem))
-            dets, _ = sampler.sample(16)
-            timed("decode", lambda: decoder.decode_shots(dets))
-        else:
-            import pymatching
-            import stim
-            from circuits import to_stim_text
-            c = timed("build", lambda: stim.Circuit(to_stim_text(ir)))
-            dem = timed("dem", lambda: c.detector_error_model(decompose_errors=True))
-            sampler = c.compile_detector_sampler(seed=0)
-            timed("frame_compile", lambda: c.compile_detector_sampler(seed=0).sample(
-                1, separate_observables=True, bit_packed=True))
-            timed("frame_sample", lambda: sampler.sample(16, separate_observables=True, bit_packed=True))
-            timed("dem_compile", lambda: dem.compile_sampler(seed=0).sample(1, bit_packed=True))
-            dsampler = dem.compile_sampler(seed=0)
-            timed("dem_sample", lambda: dsampler.sample(16, bit_packed=True))
-            matching = timed("decoder_compile", lambda: pymatching.Matching.from_detector_error_model(dem))
-            dets, _, _ = dsampler.sample(16, bit_packed=True)
-            timed("decode", lambda: matching.decode_batch(dets, bit_packed_shots=True, bit_packed_predictions=True))
-        passes.append(times)
-    return {"import": t1 - t0, "import_decoder": t2 - t1, "first": passes[0], "warm": passes[1]}
+        return sys.executable
+    return os.environ.get(f"COMPARE_PYTHON_{tool.upper()}")
 
 
-def _run(tool: str, q: int, distance: int, cache_dir: str | None) -> dict:
-    env = dict(os.environ, NUMBA_NUM_THREADS="1",
-               PYTHONPATH=os.pathsep.join([ROOT, os.path.join(ROOT, "shepherd", "src"),
-                                           os.environ.get("PYTHONPATH", "")]))
+def _env(tool: str, sdim_root: str, cache_dir: str | None) -> dict:
+    from harness import THREAD_ENV
+    env = dict(os.environ)
+    paths = [COMPARE]
+    if tool == "sdim":
+        paths += [sdim_root, os.path.join(sdim_root, "shepherd", "src")]
+    env["PYTHONPATH"] = os.pathsep.join(paths)
+    for name in THREAD_ENV:
+        env[name] = "1"
+    env["PYTHONHASHSEED"] = "0"
+    env.pop("NUMBA_CACHE_DIR", None)
     if cache_dir is not None:
         env["NUMBA_CACHE_DIR"] = cache_dir
+    return env
+
+
+def _run(job: dict, python: str, sdim_root: str, cache_dir: str | None) -> dict:
+    payload = json.dumps({k: job[k] for k in ("tool", "spec", "steps", "settings")})
     t = time.perf_counter()
-    out = subprocess.run([sys.executable, __file__, "--child", tool, str(q), str(distance)], env=env,
-                         capture_output=True, text=True, cwd=ROOT)
+    out = subprocess.run([python, os.path.abspath(__file__), "--child"], input=payload, capture_output=True,
+                         text=True, env=_env(job["tool"], sdim_root, cache_dir), cwd=ROOT)
     wall = time.perf_counter() - t
     if out.returncode != 0:
-        raise RuntimeError(out.stderr)
+        raise RuntimeError(f"{job['tool']} {job['key']}: {out.stderr[-2000:]}")
     data = json.loads(out.stdout.strip().splitlines()[-1])
     data["process"] = wall
     return data
@@ -121,61 +154,93 @@ def _fmt(seconds: float) -> str:
     return f"{seconds * 1e6:.3g} us"
 
 
-def _cell(values: list[float]) -> str:
+def _cell(values: list) -> str:
+    if not values:
+        return ""
+    if len(values) == 1:
+        return _fmt(values[0])
     return f"{_fmt(statistics.median(values))} ({_fmt(min(values))} - {_fmt(max(values))})"
 
 
-def main() -> None:
+def _step_values(runs: list, step: str) -> list:
+    return [r["steps"][step]["first"] for r in runs if r["steps"].get(step, {}).get("status") == "ok"]
+
+
+def table(results: list) -> str:
+    """One markdown table per suite: median (min - max) of every run of a job and cache mode."""
+    lines = []
+    for suite in dict.fromkeys(r["suite"] for r in results):
+        rows = [r for r in results if r["suite"] == suite]
+        steps = list(dict.fromkeys(s for r in rows for s in r["steps"]))
+        head = ["circuit", "tool", "cache", "import"] + steps + ["to end"]
+        lines += [f"### {suite} suite", "", "| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+        for r in rows:
+            cells = [r["key"], r["tool"], r["mode"], _cell([x["import"] for x in r["runs"]])]
+            for s in steps:
+                status = {x["steps"].get(s, {}).get("status") for x in r["runs"]}
+                cells.append(_cell(_step_values(r["runs"], s)) if "ok" in status else "/".join(sorted(map(str, status))))
+            cells.append(_cell([x["to_end"] for x in r["runs"]]))
+            lines.append("| " + " | ".join(cells) + " |")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--child":
-        print(json.dumps(_child(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))))
-        return
+        _child()
+        return 0
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--q", type=int, nargs="+", default=[2, 3])
-    parser.add_argument("--distance", type=int, default=5)
-    parser.add_argument("--modes", nargs="+", default=["cold", "warm"], choices=["cold", "warm"])
-    parser.add_argument("--tools", nargs="+", default=["sdim", "stim"], choices=["sdim", "stim"])
-    parser.add_argument("--json", default=None)
-    args = parser.parse_args()
-    scratch = os.path.join(HERE, ".first_call_cache")
+    parser.add_argument("--suites", nargs="+", default=list(SUITES), choices=SUITES)
+    parser.add_argument("--filter", nargs="+", default=[], help="keep circuits whose key contains one of these")
+    parser.add_argument("--tools", nargs="+", default=["sdim", "stim", "xtim", "quickqudits"])
+    parser.add_argument("--runs", type=int, default=5, help="fresh processes per job and cache mode")
+    parser.add_argument("--modes", nargs="+", default=["warm", "cold"], choices=["warm", "cold"],
+                        help="numba cache modes of sdim and QuickQudits")
+    parser.add_argument("--python", action="append", default=[], metavar="TOOL=PATH")
+    parser.add_argument("--sdim-root", default=ROOT, help="checkout whose sdim and shepherd the sdim runs import")
+    parser.add_argument("--json", default=None, help="write every run to this file")
+    args = parser.parse_args(argv)
+    sys.path.insert(0, COMPARE)
+    overrides = dict(item.split("=", 1) for item in args.python)
+    sdim_root = os.path.abspath(args.sdim_root)
     results = []
-    for q in args.q:
-        for tool in args.tools:
-            if tool == "stim" and q != 2:
+    scratch = tempfile.mkdtemp(prefix="sdim-first-call-")
+    try:
+        for job in _jobs(args.suites, args.filter, args.tools):
+            python = _python(job["tool"], overrides)
+            if python is None or not os.path.exists(python):
+                print(f"skip {job['tool']} {job['key']}: no Python (--python {job['tool']}=PATH)", file=sys.stderr)
                 continue
-            for mode in (args.modes if tool == "sdim" else ["none"]):
+            for mode in (args.modes if job["tool"] in NUMBA_TOOLS else ["none"]):
                 runs = []
+                warm_cache = os.path.join(scratch, "warm")
+                if mode == "warm":
+                    shutil.rmtree(warm_cache, ignore_errors=True)
+                    _run(job, python, sdim_root, warm_cache)
                 for k in range(args.runs):
                     cache = None
-                    if tool == "sdim":
-                        cache = os.path.join(scratch, f"{mode}-{q}" + (f"-{k}" if mode == "cold" else ""))
-                        if mode == "cold":
-                            shutil.rmtree(cache, ignore_errors=True)
-                        elif k == 0:
-                            shutil.rmtree(cache, ignore_errors=True)
-                            _run(tool, q, args.distance, cache)
-                    runs.append(_run(tool, q, args.distance, cache))
+                    if mode == "warm":
+                        cache = warm_cache
+                    elif mode == "cold":
+                        cache = os.path.join(scratch, f"cold-{k}")
+                        shutil.rmtree(cache, ignore_errors=True)
+                    runs.append(_run(job, python, sdim_root, cache))
                     if mode == "cold":
                         shutil.rmtree(cache, ignore_errors=True)
-                results.append({"tool": tool, "q": q, "distance": args.distance, "mode": mode, "runs": runs})
-    shutil.rmtree(scratch, ignore_errors=True)
-    print(f"surface code, rotated, d = {args.distance}, dep p = 0.001, NUMBA_NUM_THREADS=1, "
-          f"median (min - max) of {args.runs} fresh processes\n")
-    head = ["q", "tool", "cache", "pass", "process", "import", "import decoder"] + list(STEPS) + ["sum of steps"]
-    print("| " + " | ".join(head) + " |\n|" + "---|" * len(head))
-    for r in results:
-        for which in ("first", "warm"):
-            row = [str(r["q"]), r["tool"], r["mode"], which,
-                   _cell([x["process"] for x in r["runs"]]) if which == "first" else "",
-                   _cell([x["import"] for x in r["runs"]]) if which == "first" else "",
-                   _cell([x["import_decoder"] for x in r["runs"]]) if which == "first" else ""]
-            row += [_cell([x[which][s] for x in r["runs"]]) for s in STEPS]
-            row.append(_cell([sum(x[which].values()) for x in r["runs"]]))
-            print("| " + " | ".join(row) + " |")
-    if args.json:
-        with open(args.json, "w") as f:
-            json.dump(results, f, indent=1)
+                results.append({**{k: job[k] for k in ("suite", "tool", "key", "group", "steps")},
+                                "mode": mode, "runs": runs})
+                print(f"{job['tool']:12s} {job['key']:50s} {mode:5s} import {_cell([x['import'] for x in runs])}"
+                      f"  to end {_cell([x['to_end'] for x in runs])}", file=sys.stderr, flush=True)
+                if args.json:
+                    with open(args.json, "w") as f:
+                        json.dump({"sdim_root": sdim_root, "runs": args.runs, "results": results}, f, indent=1)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    print(f"First calls, median (min - max) of {args.runs} fresh processes per row, 1 thread per tool, "
+          f"sdim from {sdim_root}\n")
+    print(table(results))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
