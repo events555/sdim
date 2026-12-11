@@ -2,6 +2,7 @@ import math
 import operator
 import numpy as np
 import random
+from ._draws import measurement_outcome as measurement_outcome_draw
 from dataclasses import dataclass
 from typing import Optional
 from sdim.tableau.dataclasses import MeasurementResult, Tableau
@@ -558,7 +559,7 @@ class ExtendedTableau(Tableau):
             _exponentiate_kernel(x, z, phases, first_xpow, pow(int(xpow), -1, d), d, order, po)
         _random_measure_kernel(x, z, phases, self.destab_x_block, self.destab_z_block,
                                self.destab_phase_vector, q, first_xpow, d, order, po)
-        measurement_outcome = random.choice(range(d))
+        measurement_outcome = measurement_outcome_draw(d)
         phases[first_xpow] = (-measurement_outcome * po) % order
         return MeasurementResult(qudit_index, False, measurement_outcome)
 
@@ -644,7 +645,7 @@ class ExtendedTableau(Tableau):
         self.z_block[:, first_xpow] = 0
         self.z_block[qudit_index, first_xpow] = 1
         self.x_block[:, first_xpow] = 0
-        measurement_outcome = random.choice(range(self.dimension))
+        measurement_outcome = measurement_outcome_draw(self.dimension)
         self.phase_vector[first_xpow] = (-measurement_outcome * self.phase_order) % self.order
         return MeasurementResult(qudit_index, False, measurement_outcome)
 
