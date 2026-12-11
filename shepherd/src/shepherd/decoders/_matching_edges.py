@@ -74,8 +74,8 @@ def _merged_edge_keys(prob, lptr, ltgt, lval, d, nd, rep, merged, hyper, bad):
     """
     Step 1 of the decoder: the distinct keys of the lines on one or two detectors, merged.
 
-    The lines must be canonical: targets strictly increasing, coefficients in [1, d), the first
-    one 1. Then a line is its own key. A line on no detector is left out, and a line on three
+    The lines must be canonical: targets strictly increasing, coefficients in [1, q) for the
+    dimension q (the argument d), the first one 1. Then a line is its own key. A line on no detector is left out, and a line on three
     detectors or more is a hyperedge: hyper[l] is set to 1 for it. The other lines are edges,
     and their keys are numbered in order of first appearance: key g has its first line in rep[g]
     and the probability merged[g], the probabilities of its lines merged in line order as
@@ -294,9 +294,9 @@ def _pair_edges(order, pair_u, pair_v, rep, merged, lptr, ltgt, lval, d, nd, min
     order lists the keys sorted by (pair_u, pair_v) and then by key number, so the keys of one
     pair are consecutive and in order of first appearance. Each pair gives one edge, in that
     order: its coefficients come from the key with the largest probability (the first such key
-    on ties, as Python's max), and its weight is log((1 - q) / q) with
-    q = 1 - prod(1 - p * (d - 1) / d) over the keys of the pair in order, clipped to
-    [min_q, 1/2] as the Python walk does.
+    on ties, as Python's max), and its weight is log((1 - s) / s) with
+    s = 1 - prod(1 - p * (q - 1) / q) over the keys of the pair in order, q being the dimension
+    (the argument d), and s clipped to [min_q, 1/2] as the Python walk does.
 
     Returns:
         int: The number of edges written.
@@ -317,12 +317,12 @@ def _pair_edges(order, pair_u, pair_v, rep, merged, lptr, ltgt, lval, d, nd, min
                 best = g
             keep = keep * (1.0 - p * (d - 1) / d)
             j += 1
-        q = 1.0 - keep
-        if min_q > q:
-            q = min_q
-        if 0.5 < q:
-            q = 0.5
-        edge_weight[k] = math.log((1.0 - q) / q)
+        s = 1.0 - keep
+        if min_q > s:
+            s = min_q
+        if 0.5 < s:
+            s = 0.5
+        edge_weight[k] = math.log((1.0 - s) / s)
         edge_u[k] = u
         edge_v[k] = v
         line = rep[best]
@@ -363,7 +363,16 @@ def _lines(dem, resolved: str):
         line_mech, lptr, ltgt, lval, _ = arrays
         return np.array(probabilities, dtype=np.float64)[line_mech], lptr, ltgt, lval
     if resolved == "lines":
-        return dem._line_arrays(approximate=True)
+        lines = dem._line_arrays(approximate=True)
+        if lines is None:
+            return None
+        # A target outside the model would be written outside the edge arrays: the Python walk
+        # raises its IndexError for it instead.
+        ltgt = lines[2]
+        n_targets = int(dem.num_detectors) + int(dem.num_observables)
+        if ltgt.shape[0] and (int(ltgt.min()) < 0 or int(ltgt.max()) >= n_targets):
+            return None
+        return lines
     return None
 
 
