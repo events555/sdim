@@ -105,11 +105,19 @@ test-command = [
 ]
 
 [[tool.cibuildwheel.overrides]]
-# The full test suite on one Python per platform (test_tomography.py takes about 15 minutes).
+# On one Python per platform: the full test suite (test_tomography.py takes about 15 minutes),
+# then the fingerprints of benchmarks/fingerprints.json in every mode (the extension at its
+# default instruction set, numba alone, and every other instruction set of the runner's CPU), so
+# that every output is the same on every platform. The fingerprints need shepherd (installed
+# from the checkout, without its dependencies, so the wheel under test stays) and pymatching
+# (built from source where it has no wheel, as on Linux aarch64).
 select = "cp313-*"
+test-requires = ["pytest", "pymatching"]
 test-command = [
     'python -P -c "import sdim._backend as b; print(b.report())"',
     "python -P -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 {project}/tests --ignore={project}/tests/test_tomography.py",
+    "python -m pip install --no-deps {project}/shepherd",
+    "python -P {project}/benchmarks/fingerprints.py --check {project}/benchmarks/fingerprints.json --all-modes",
 ]
 
 [[tool.cibuildwheel.overrides]]

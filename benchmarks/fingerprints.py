@@ -34,9 +34,16 @@ Usage:
     python benchmarks/fingerprints.py --write             # write benchmarks/fingerprints.json
     python benchmarks/fingerprints.py --check             # compare against that file
     python benchmarks/fingerprints.py --check --q 3 65537 # only some dimensions
+    python benchmarks/fingerprints.py --check --all-modes # every backend and instruction set
 
 `--check` exits with status 1 if any fingerprint differs from the file or is missing from it, and
 names each one. With `--q`, only the keys of those dimensions are compared.
+
+`--all-modes` runs the check in one process per mode: with the C++ extension at its default
+instruction set (when it is built), with numba alone (SDIM_NO_NATIVE=1), and with every other
+instruction set the extension supports on this CPU (SDIM_NATIVE_ISA), the last ones at the
+dimensions of `--isa-q` only. It exits with status 1 if any mode fails. CI runs it on every
+platform, so every output must be the same on Linux, Windows and macOS.
 """
 
 from __future__ import annotations
@@ -359,6 +366,31 @@ def _commit() -> str:
         return ""
 
 
+def _all_modes(args) -> int:
+    """Runs --check in one subprocess per backend and instruction set. Returns 1 if any fails."""
+    import os
+    try:
+        from sdim import _backend
+        isas = _backend.native_supported_isas()
+        best = _backend.native_isa()
+    except ImportError:  # a checkout from before the extension
+        isas, best = [], None
+    base = [sys.executable, os.path.abspath(__file__), "--quiet", "--check", args.check]
+    modes = [("numba", {"SDIM_NO_NATIVE": "1"}, args.q)]
+    if best is not None:
+        modes.insert(0, (f"native {best}", {"SDIM_NATIVE_ISA": best}, args.q))
+        modes += [(f"native {isa}", {"SDIM_NATIVE_ISA": isa}, args.isa_q) for isa in isas if isa != best]
+    failed = []
+    for name, env, qs in modes:
+        print(f"--- {name}, q = {' '.join(map(str, qs))}", flush=True)
+        full_env = {k: v for k, v in os.environ.items() if k not in ("SDIM_NO_NATIVE", "SDIM_NATIVE_ISA")}
+        result = subprocess.run(base + ["--q", *map(str, qs)], env={**full_env, **env})
+        if result.returncode != 0:
+            failed.append(name)
+    print(f"modes: {len(modes)}, failed: {', '.join(failed) if failed else 'none'}", flush=True)
+    return 1 if failed else 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--q", type=int, nargs="+", default=list(QS), help="dimensions (default: all)")
@@ -367,7 +399,15 @@ def main(argv=None) -> int:
     parser.add_argument("--check", nargs="?", const=DEFAULT_PATH, metavar="PATH",
                         help="compare against a JSON written by --write")
     parser.add_argument("--quiet", action="store_true", help="do not print every fingerprint")
+    parser.add_argument("--all-modes", action="store_true",
+                        help="run the check once per backend and instruction set (needs --check)")
+    parser.add_argument("--isa-q", type=int, nargs="+", default=[2, 3, 65537, 2147483629],
+                        help="dimensions for the extra instruction sets of --all-modes")
     args = parser.parse_args(argv)
+    if args.all_modes:
+        if not args.check:
+            parser.error("--all-modes needs --check")
+        return _all_modes(args)
 
     start = time.perf_counter()
     log = lambda msg: print(msg, file=sys.stderr, flush=True)  # noqa: E731
