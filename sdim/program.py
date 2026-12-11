@@ -2580,12 +2580,12 @@ class _DemCache(_FrameCache):
     qudits and dimension of the program stay unchanged, and builds the model again otherwise.
     The model does not depend on the initial tableau, which these calls only check to be a
     computational basis state.  Memory: the snapshot, a tuple of fields per operation, and the
-    sampler's arrays (`sdim.dem._sampler_arrays`), a few int64 per entry of the model.
+    fast walk's arrays (`sdim.dem_fast.FastWalk`), a few bytes per entry of the model.
     """
 
     def __init__(self, snapshot, size, arrays, num_detectors: int, num_observables: int):
         super().__init__(*snapshot, None, size, None, None, None, None, None, None, None)
-        self.arrays = arrays              # (cost, args) of _sampler_arrays, or None without mechanisms
+        self.arrays = arrays              # the model packed for the fast walk (sdim.dem_fast.FastWalk)
         self.num_detectors = num_detectors
         self.num_observables = num_observables
 
@@ -2941,16 +2941,16 @@ class Program:
         With method="dem" the method samples the program's detector error model instead: the
         model that `sdim.dem.DetectorErrorModel.from_circuit` builds from the program's circuits,
         in order, on the program's qudits (negative indices count back from its last qudit, as
-        above), drawn by the DEM sampler.  That sampler visits only the faults that fire in a
-        shot (see `DetectorErrorModel.sample`), so it is usually much faster than the frame
-        simulator, which runs every gate of every shot.  Where the model exists, its values have
-        the law of the frame simulator's, since both add up the same faults' effects on the
-        detectors and observables.  They come from another random stream, though, so under the
-        same seeds they differ from the default's.  The call runs no reference shot.  It makes
-        one draw from NumPy's global generator, s = int(np.random.randint(0, 2**64,
+        above), drawn by the fast walk of the DEM sampler (`sdim.dem_fast`).  That walk visits
+        only the faults that fire, block by block of 256 shots, so it is usually much faster than
+        the frame simulator, which runs every gate of every shot.  Where the model exists, its
+        values have the law of the frame simulator's, since both add up the same faults' effects
+        on the detectors and observables.  They come from another random stream, though, so under
+        the same seeds they differ from the default's.  The call runs no reference shot.  It
+        makes one draw from NumPy's global generator, s = int(np.random.randint(0, 2**64,
         dtype=np.uint64)), and its rows are those of
-        `DetectorErrorModel.from_circuit(circuit).sample(shots, seed=s)`, whatever chunk_size
-        is.  Python's `random` module, `measurement_results` and `stabilizer_tableau` are left as
+        `DetectorErrorModel.from_circuit(circuit).sample(shots, seed=s, fast=True)`, whatever
+        chunk_size is.  Python's `random` module, `measurement_results` and `stabilizer_tableau` are left as
         they are.  The program keeps the packed model and reuses it while its circuits, their
         instructions and params, and its number of qudits and dimension stay unchanged, at the
         memory of the model's sampler arrays.  The model needs a prime dimension, an initial
@@ -3217,9 +3217,9 @@ class Program:
     def _dem_array_sampler(self, shots, chunk_size, dtype, bit_packed: bool) -> _ArraySampler:
         """
         Checks the arguments of sample_detectors(method="dem"), builds or reuses the program's
-        packed detector error model (see _DemCache), and makes the one draw from NumPy's global
-        generator that seeds the DEM sampler's stream.  The rows are those of
-        `DetectorErrorModel.sample(shots, seed)` for that seed.
+        detector error model packed for the fast walk (see _DemCache), and makes the one draw from
+        NumPy's global generator that seeds the walk's stream.  The rows are those of
+        `DetectorErrorModel.sample(shots, seed, fast=True)` for that seed.
         """
         shots = operator.index(shots)
         if shots < 0:
@@ -3228,7 +3228,7 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
-        from .dem import _SAMPLE_CHUNK, _BlockStream, _check_bit_packed, _draw_blocks, _sample_dtype
+        from .dem import _SAMPLE_CHUNK, _BlockStream, _check_bit_packed, _sample_dtype
         size = self._tableau_size()
         dtype = _sample_dtype(dtype, size[1])
         if bit_packed:
@@ -3241,12 +3241,11 @@ class Program:
             self._dem_cache = None
             cache = self._new_dem_cache(size)
         stream = _BlockStream(int(np.random.randint(0, 2 ** 64, dtype=np.uint64)))
-        arrays = cache.arrays
-        bits = cache.num_detectors if bit_packed else None
+        walk = cache.arrays
 
         def compute(first, outs):
-            if arrays is not None and outs[0].shape[0]:
-                _draw_blocks(arrays, stream, first, outs[0], outs[1], bits=bits)
+            if outs[0].shape[0]:
+                walk.draw(stream, first, outs[0], outs[1], bit_packed)
 
         widths = (cache.num_detectors, cache.num_observables)
         if bit_packed:
@@ -3262,15 +3261,16 @@ class Program:
 
     def _new_dem_cache(self, size: tuple) -> _DemCache:
         """
-        Builds the detector error model of the program's circuits and packs it for the DEM sampler
-        (see _DemCache).  The program keeps it, unless the params of its circuits cannot be copied
+        Builds the detector error model of the program's circuits and packs it for the fast walk of
+        the DEM sampler (see _DemCache).  The program keeps it, unless the params of its circuits cannot be copied
         for the snapshot.
 
         Raises:
             ValueError: If `DetectorErrorModel.from_circuit` or `_sampler_arrays` refuses the circuits.
             IndexError: If a gate acts on a qudit outside the program.
         """
-        from .dem import DetectorErrorModel, _sampler_arrays
+        from .dem import DetectorErrorModel
+        from .dem_fast import FastWalk
         num_qudits, dimension = size
         circuits = self.circuits
         if len(circuits) == 1 and (circuits[0].num_qudits, circuits[0].dimension) == (num_qudits, dimension):
@@ -3281,7 +3281,7 @@ class Program:
             circuit.operations = [instruction for c in circuits for instruction in c.operations]
         try:
             dem = DetectorErrorModel.from_circuit(circuit)
-            arrays = _sampler_arrays(dem) if dem.mechanisms else None
+            arrays = FastWalk(dem)
         except (ValueError, IndexError) as error:
             kind = IndexError if isinstance(error, IndexError) else ValueError
             raise kind(f'method="dem" cannot sample this program: {error}') from error
