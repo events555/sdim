@@ -1,23 +1,49 @@
 # The optional C++ extension sdim._native.
 #
 # scikit-build-core runs this file when sdim is installed from source. The extension is optional:
-# when it cannot be built (no C++ compiler, no C++20 support, no Python headers, or
-# SDIM_NATIVE=OFF), this file builds nothing and the install still succeeds. sdim then runs its
-# numba kernels, which give the same output.
+# when it cannot be built (no C++ compiler, no C++20 support, no Python headers or no nanobind),
+# or SDIM_NO_NATIVE is set, this file builds nothing and the install still succeeds. sdim then runs
+# its numba kernels, which give the same output. With SDIM_REQUIRE_NATIVE set, a missing piece is
+# an error instead (the CI jobs that must ship the extension set it).
 cmake_minimum_required(VERSION 3.18...3.31)
 
 # No language yet: the C++ compiler is looked for below, so that its absence is not an error.
 project(sdim_native LANGUAGES NONE)
 
-option(SDIM_NATIVE "Build the optional C++ extension sdim._native" ON)
+get_filename_component(SDIM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+
+# An editable install (pip install -e .) puts the checkout on sys.path with a plain .pth file, as
+# flit's editable installs did, so that a copy of sdim earlier on PYTHONPATH still takes
+# precedence, and builds the extension next to the sources (below). pyproject.toml gives
+# scikit-build-core no packages to install in this state, so its own import hook is not used.
+# The file is written before the compiler is looked for, so the install works without one.
+if(SKBUILD_STATE STREQUAL "editable")
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/_sdim_checkout.pth" "${SDIM_ROOT}\n")
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/_sdim_checkout.pth" DESTINATION .)
+endif()
+
+function(sdim_env_true name out)
+  string(TOLOWER "$ENV{${name}}" value)
+  if(value MATCHES "^(1|true|yes|on)$")
+    set(${out} TRUE PARENT_SCOPE)
+  else()
+    set(${out} FALSE PARENT_SCOPE)
+  endif()
+endfunction()
+
+sdim_env_true(SDIM_REQUIRE_NATIVE SDIM_REQUIRED)
+sdim_env_true(SDIM_NO_NATIVE SDIM_SKIP)
 
 function(sdim_without_extension reason)
+  if(SDIM_REQUIRED)
+    message(FATAL_ERROR "sdim: SDIM_REQUIRE_NATIVE is set, but sdim._native cannot be built: ${reason}")
+  endif()
   message(WARNING "sdim: building without the C++ extension sdim._native (${reason}). "
                   "sdim runs its numba kernels instead, with the same output.")
 endfunction()
 
-if(NOT SDIM_NATIVE)
-  message(STATUS "sdim: SDIM_NATIVE is OFF, so sdim._native is not built")
+if(SDIM_SKIP)
+  sdim_without_extension("SDIM_NO_NATIVE is set")
   return()
 endif()
 
@@ -63,4 +89,12 @@ set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
 # No -march: the extension targets the baseline of its architecture, and the kernels choose
 # their instruction set at run time (see src/cpu.cpp).
 
-install(TARGETS _native LIBRARY DESTINATION sdim)
+if(SKBUILD_STATE STREQUAL "editable")
+  # Next to the sources. $<1:> keeps multi-config generators (Visual Studio) from adding a
+  # directory per configuration.
+  set_target_properties(_native PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "$<1:${SDIM_ROOT}/sdim>"
+    RUNTIME_OUTPUT_DIRECTORY "$<1:${SDIM_ROOT}/sdim>")
+else()
+  install(TARGETS _native LIBRARY DESTINATION sdim)
+endif()

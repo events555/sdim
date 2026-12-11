@@ -58,16 +58,27 @@ wheel.packages = ["sdim"]
 sdist.exclude = ["/.github", "/benchmarks", "/circuits", "/docs", "/examples", "/shepherd", "/tests",
                  "/CHANGELOG.md", "/CITATION.cff", "/TODO.md", "/poetry.lock", "/.gitignore"]
 
-# SDIM_BUILD_NATIVE=OFF in the environment builds sdim without the extension on purpose.
-[tool.scikit-build.cmake.define]
-SDIM_NATIVE = {env = "SDIM_BUILD_NATIVE", default = "ON"}
+# An editable install puts the checkout on sys.path with a plain .pth file that
+# native/CMakeLists.txt writes, so scikit-build-core gets no packages to redirect.
+[[tool.scikit-build.overrides]]
+if.state = "editable"
+wheel.packages = []
 
-# native/CMakeLists.txt skips the extension when it finds no C++20 compiler. A build of the
-# extension that fails anyway (a compiler error, say) is retried once without CMake, which gives
-# sdim without the extension.
+# SDIM_NO_NATIVE=1 builds a pure-Python wheel, without CMake. (An editable install still runs
+# CMake for its .pth file, and CMakeLists.txt then skips the extension.)
+[[tool.scikit-build.overrides]]
+if.state = "wheel"
+if.env.SDIM_NO_NATIVE = true
+wheel.cmake = false
+
+# CMakeLists.txt skips the extension when it finds no C++20 compiler. A build of the extension
+# that fails anyway (a compiler error, say) is retried once without CMake, which gives sdim
+# without the extension, unless SDIM_REQUIRE_NATIVE is set.
 [[tool.scikit-build.overrides]]
 if.failed = true
+if.env.SDIM_REQUIRE_NATIVE = false
 wheel.cmake = false
+wheel.packages = ["sdim"]
 
 [tool.cibuildwheel]
 build = "cp311-* cp312-* cp313-* cp314-*"

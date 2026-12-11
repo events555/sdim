@@ -157,13 +157,7 @@ def test_package_imports_and_runs_without_a_writable_cache_directory(tmp_path):
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": os.pathsep.join([str(root), _TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p]),
     })
-    # An editable install (pip install -e .) of scikit-build-core puts an import finder ahead of
-    # PYTHONPATH in sys.meta_path, which would import the checkout instead of the copy. The child
-    # drops those finders, matched by class name, so that the copy is the sdim it imports.
-    script = ("import sys\n"
-              "sys.meta_path[:] = [f for f in sys.meta_path if type(f).__name__ not in "
-              "('ScikitBuildRedirectingFinder', 'ScikitBuildInplaceFinder')]\n"
-              f"import test_jit_modes as t\nt._check_kernels_without_cache({str(root)!r})\n")
+    script = f"import test_jit_modes as t\nt._check_kernels_without_cache({str(root)!r})\n"
     result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
                             capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
