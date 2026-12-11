@@ -375,16 +375,41 @@ class CompiledMatchingDecoder(CompiledDecoder):
         power = record[:, 2] % self.dimension * np.asarray(self.edge_line_scale, dtype=np.int64)[edge]
         return out, ptr, line, power % self.dimension
 
+    def _edges_decoder(self):
+        """
+        A function from one shot's detection events (the sorted int64 indices of its fired
+        matchable detectors) to PyMatching's `decode_to_edges_array` of that shot.
+
+        `Matching.decode_to_edges_array` takes a dense syndrome, turns it into these indices and
+        passes them to its compiled graph, checking the syndrome's length on the way, which reads
+        the whole graph. The function passes the indices to the compiled graph itself, so each
+        call costs what matching the shot costs. A stand-in for the graph without PyMatching's
+        compiled graph gets the dense syndrome.
+        """
+        graph = getattr(self._matching, "_matching_graph", None)
+        if graph is not None and hasattr(graph, "decode_to_edges_array"):
+            def decode(events):
+                return graph.decode_to_edges_array(events, enable_correlations=False)
+            return decode
+        n, dense = self._num_nodes, self._matching.decode_to_edges_array
+
+        def decode(events):
+            row = np.zeros(n, dtype=np.uint8)
+            row[events] = 1
+            return dense(row)
+        return decode
+
     def _match_and_lift(self, residuals: np.ndarray, out: np.ndarray, passes: int,
                         record: list | None = None) -> None:
         """
         Runs `passes` matching passes over all shots, one pass at a time.
 
         In each pass, PyMatching matches the fired detectors of every shot that is still active,
-        one shot per call, and one kernel call then peels all of the pass's matchings. A shot stops
-        when no matchable detector has a residual left, or when PyMatching raises ValueError for
-        it (odd parity in a component without a boundary, see the module docstring). Each shot
-        goes through the same steps, in the same order, as it would on its own.
+        one shot per call (see `_edges_decoder`), and one kernel call then peels all of the
+        pass's matchings. A shot stops when no matchable detector has a residual left, or when
+        PyMatching raises ValueError for it (odd parity in a component without a boundary, see
+        the module docstring). Each shot goes through the same steps, in the same order, as it
+        would on its own.
 
         Args:
             residuals: (shots, num_detectors) C-contiguous int64 array of values mod d. Updated
@@ -398,17 +423,17 @@ class CompiledMatchingDecoder(CompiledDecoder):
             KeyError: PyMatching matched a pair of nodes that no edge joins.
             ValueError: an edge coefficient has no inverse mod d (d is not prime).
         """
-        decode = self._matching.decode_to_edges_array
+        decode = self._edges_decoder()
         active = np.arange(residuals.shape[0], dtype=np.int64)
         for _ in range(passes):
-            active, fired = _fired_rows(residuals, active, self._matchable)
+            active, ptr, events = _fired_events(residuals, active, self._matchable)
             if len(active) == 0:
                 return
             found = []
             failed = []
-            for i, row in enumerate(fired):
+            for i in range(len(active)):
                 try:
-                    found.append(decode(row))
+                    found.append(decode(events[ptr[i]:ptr[i + 1]]))
                 except ValueError:
                     found.append(_NO_PAIRS)
                     failed.append(i)
@@ -551,6 +576,49 @@ def _fired_rows(residuals, active, matchable):
             kept[m] = s
             m += 1
     return kept[:m], fired[:m]
+
+
+@_kernel
+def _fired_events(residuals, active, matchable):
+    """
+    The detection events of the shots of `active` that still have a residual on a matchable
+    detector.
+
+    Args:
+        residuals: (shots, num_detectors) int64 values mod d.
+        active: int64 row indices into `residuals`.
+        matchable: (matching nodes,) bool, True for the detectors that have an edge.
+
+    Returns:
+        tuple: (kept, ptr, events). kept lists the rows of `active` with a non-zero residual on
+            a matchable detector, in order. The detection events of row kept[i] are
+            events[ptr[i]:ptr[i + 1]], int64, increasing: the matchable detectors where its
+            residual is non-zero.
+    """
+    n_nodes = matchable.shape[0]
+    total = 0
+    for i in range(active.shape[0]):
+        s = active[i]
+        for t in range(n_nodes):
+            if matchable[t] and residuals[s, t] != 0:
+                total += 1
+    events = np.empty(total, dtype=np.int64)
+    kept = np.empty(active.shape[0], dtype=np.int64)
+    ptr = np.zeros(active.shape[0] + 1, dtype=np.int64)
+    m = 0
+    e = 0
+    for i in range(active.shape[0]):
+        s = active[i]
+        start = e
+        for t in range(n_nodes):
+            if matchable[t] and residuals[s, t] != 0:
+                events[e] = t
+                e += 1
+        if e > start:
+            kept[m] = s
+            m += 1
+            ptr[m] = e
+    return kept[:m], ptr[:m + 1], events
 
 
 @_kernel
