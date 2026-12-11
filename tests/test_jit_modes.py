@@ -7,6 +7,7 @@ compiled kernels sample.
 
 import importlib
 import importlib.util
+import json
 import os
 import pkgutil
 import random
@@ -209,6 +210,66 @@ def test_read_only_install_caches_precompiled_kernels_in_the_user_cache_director
         result = subprocess.run(command, env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=600)
         assert result.returncode == 0, result.stdout + result.stderr
     assert any(cache.rglob("*.nbi"))
+
+
+def _sample_dem_and_report(path):
+    """Runs in each child process of the next test: samples a DEM and writes what it saw to `path`."""
+    from sdim._jit import _QuickLoadCache
+    dem = DetectorErrorModel.from_circuit(_dem_circuit(5))
+    detectors, observables = dem.compile_sampler(11, dtype="auto").sample(50)
+    used = [(name, kernel) for name, kernel in _package_kernels() if kernel.signatures]
+    report = {
+        "dem": str(dem),
+        "detectors": detectors.tolist(),
+        "observables": observables.tolist(),
+        "dtypes": [str(detectors.dtype), str(observables.dtype)],
+        "quick": all(isinstance(kernel._cache, _QuickLoadCache) for _, kernel in used),
+        "compiled": sorted(name for name, kernel in used if kernel.stats.cache_misses),
+        "loaded": sorted(name for name, kernel in used if kernel.stats.cache_hits),
+        # numba imports numba.np.linalg when it loads its registries (BaseContext.refresh).
+        "registries_loaded": "numba.np.linalg" in sys.modules,
+    }
+    # A kernel compiled now, after the quick loads, calls one of the loaded kernels.
+    out = np.empty(3, dtype=np.int64)
+
+    @numba.njit
+    def call_loaded(values, d, out):
+        sdim.program._floor_mod_int64(values, d, out)
+        return out.sum()
+
+    report["new_kernel"] = int(call_loaded(np.array([-7, 0, 12], dtype=np.int64), 5, out))
+    report["registries_loaded_after_compile"] = "numba.np.linalg" in sys.modules
+    with open(path, "w") as f:
+        json.dump(report, f)
+
+
+@pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
+def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_path):
+    """
+    A process whose kernels are all in numba's cache loads them without numba's typing and lowering
+    registries (no numba.np.linalg, hence no scipy.linalg) and samples exactly what the process that
+    compiled them sampled. A kernel compiled after the loads still works and calls a loaded one.
+    """
+    env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"))
+    env.pop("NUMBA_DISABLE_JIT", None)
+    env["PYTHONPATH"] = os.pathsep.join([_TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p])
+    reports = []
+    for run in ("compile", "load"):
+        path = tmp_path / f"{run}.json"
+        script = f"import test_jit_modes as t\nt._sample_dem_and_report({str(path)!r})\n"
+        result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
+                                capture_output=True, text=True, timeout=600)
+        assert result.returncode == 0, result.stdout + result.stderr
+        with open(path) as f:
+            reports.append(json.load(f))
+    compiled, loaded = reports
+    assert compiled["compiled"] and compiled["quick"]
+    assert loaded["quick"] and loaded["compiled"] == [] and loaded["loaded"] == compiled["compiled"]
+    assert not loaded["registries_loaded"]
+    assert loaded["registries_loaded_after_compile"]
+    assert loaded["new_kernel"] == compiled["new_kernel"] == 5
+    for key in ("dem", "detectors", "observables", "dtypes"):
+        assert loaded[key] == compiled[key], key
 
 
 # --------------------------------------------------------------------------
