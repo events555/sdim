@@ -688,6 +688,8 @@ where $h^*$ is the last gate at or before $g$ on its chain that has a private co
 
 Proof. Take the gates with a private column in chain order. $u'_{k(h)}$ has the coefficient $\tilde\kappa_{h,k(h)} \ne 0$ on $u_{k(h)}$, and its other coefficients lie on columns of the chain rows of $h$ and of earlier gates of its chain. The only private columns among them are those of earlier gates. So the map $u \mapsto u'$ is triangular with a non-zero diagonal, it is invertible, and $u'$ is uniform. For (15.4), $\kappa_g\cdot u = \kappa_{h^*}\cdot u + \sum_{h^* < h \le g}\tilde\kappa_h\cdot u$ by (15.1). The first term is $u'_{k(h^*)}$. A chain row in the sum has no private column of any gate: no gate in the range has one, and a private column of another gate appears in no other row. So on the columns of the sum $u' = u$.
 
+A private column appears in no row of another chain, so the change of coordinates can be made for the private columns of some chains and not for others, and the map stays triangular. Chain by chain, `sdim.magic` uses the rows (15.4) when their entries over the runs of the chain are fewer than those of the rows $\kappa_g$, and $\kappa_g$ otherwise. The rows (15.4) can be much longer: when the chain row of $h^*$ is long and the later chain rows cancel most of it, every later $\kappa'_g$ holds $\kappa_g - \kappa_{h^*}$ (`test_gauge_rows_of_the_runs_are_never_longer_than_per_axis`). With the choice per chain the rows $\kappa'$ never have more entries in all than the rows $\kappa_g$, one per run.
+
 The gauge rows $\zeta_j$ of the detectors do not enter the law, so the test of privacy reads the rows $\tilde\kappa$ only. In the verification circuit the chain row of the `T` that ends check $r$ is the column of the preparation of the ancilla of check $r$, which no other row has, so every $\kappa'_g$ has one entry. This is the triangular change of columns of section 5.5 (open point 2 of section 13), found per chain. The determinism test of section 7 keeps the coordinates of section 5.5. It needs $\kappa_g$ only for runs with a net sign, by (15.2), and reads them as prefix sums.
 
 #### 15.5 What is stored, and the cost
@@ -717,6 +719,7 @@ All three hold on the verification circuit, at every $d$, and the cost measured 
 | (15.3) with the coins in the coordinates of (15.4), over every coin value | `test_sampling_formula_in_the_new_coordinates` | 3, 5, 7 |
 | The law of the chain form against the per-axis law, on every circuit of `fixed_circuits` with noise at every place | `test_chain_form_law_matches_the_per_axis_law` | 3, 5, 7 and the three large primes |
 | Rows, $\kappa'$ and terms of one fault do not grow with the rounds | `test_chain_form_is_linear_in_rounds` | 3, 2147483629 |
+| The choice per chain of 15.4: the rows $\kappa'$ are never longer in all than the rows $\kappa_g$ | `test_gauge_rows_of_the_runs_are_never_longer_than_per_axis` | 3, 5, 2147483629 |
 | Merging does not relax the commutation test | `test_merging_gates_does_not_relax_the_commutation_test` | 3, 5, 7 |
 | The chain rows stay quadratic, and exact, when consecutive axes differ by a long-lived Pauli (15.5) | `test_chain_rows_stay_quadratic_for_a_long_lived_control` | 3, 2147483629 |
 
