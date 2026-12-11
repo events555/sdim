@@ -197,7 +197,9 @@ def run_first(args):
     import shepherd.decoder  # noqa: F401
     t_shep = time.perf_counter() - t
     out = {"mode": "first", "q": args.q, "d": args.d, "family": args.family, "noise": args.noise,
-           "unrotated": args.unrotated, "cache_dir": os.environ.get("NUMBA_CACHE_DIR"),
+           "unrotated": args.unrotated,
+           # The folder name only, so that saved results name no machine path.
+           "cache_dir": os.path.basename((os.environ.get("NUMBA_CACHE_DIR") or "").rstrip("/")) or None,
            "import": {"numba": t_numba, "sdim": t_sdim, "sdim_compile": c_sdim, "shepherd": t_shep},
            "steps": {}}
     job = Job(_spec(args))

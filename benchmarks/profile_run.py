@@ -19,8 +19,8 @@ stopped and reported. Then the tables of PROFILE.md (between its `BEGIN profile:
 `END profile:` markers) are rewritten from the folder, together with the scoreboard of
 `compare/results` (`profile_scoreboard.py`).
 
-Run from the repository root with sdim's environment (`PATH=/root/sdim-venv/bin:$PATH`,
-`PYTHONPATH=$PWD:$PWD/shepherd/src`):
+Run from the repository root with sdim's environment active and the checkout on the path
+(`PYTHONPATH=$PWD:$PWD/shepherd/src`):
 
     python benchmarks/profile_run.py            # the full profile, about 25 min on 2 cores
     python benchmarks/profile_run.py --quick    # d = 5 only, 1 run each, into profile_results_quick
