@@ -1,8 +1,8 @@
 """
-NumPy's legacy np.random.randint draws a C long without a dtype: 32 bits on Windows. sdim's draws
-of random Pauli exponents must not raise there at a large qudit dimension q (q**2 passes 2**31
-from q = 46341 on), and must keep the default dtype, and so their stream, wherever the bound fits in
-32 bits. The fixture gives np.random.randint Windows' default on any platform.
+NumPy's legacy np.random.randint draws a C long without a dtype: 32 bits on Windows, 64 bits on
+Linux and macOS. sdim's draws of random Pauli exponents ask for int64 at every bound, so they are
+the same on every platform and do not raise on Windows at a large qudit dimension q (q**2 passes
+2**31 from q = 46341 on). The fixture gives np.random.randint Windows' default on any platform.
 """
 
 import numpy as np
@@ -39,31 +39,40 @@ def _noisy_circuit(q):
     return c
 
 
-@pytest.mark.parametrize("q", [46341, 1000003, 2147483647])
-def test_noise_draws_at_large_dimension_with_a_32_bit_default(windows_default, q):
+def _build_ir_output(q):
     np.random.seed(1)
-    Program._build_ir([_noisy_circuit(q)], 50)  # raised "high is out of bounds for int32" before
-    assert (q ** 2, np.int64) in windows_default
-    assert all(dtype is None for high, dtype in windows_default if high <= 2 ** 31)
+    ir, noise, info = Program._build_ir([_noisy_circuit(q)], 50)
+    return ir, noise
 
 
-@pytest.mark.parametrize("q", [2, 3, 7, 46340])
-def test_noise_draws_keep_the_default_dtype_below_2_31(windows_default, q):
-    np.random.seed(1)
-    Program._build_ir([_noisy_circuit(q)], 50)
-    assert windows_default and all(dtype is None for _, dtype in windows_default)
+@pytest.mark.parametrize("q", [2, 3, 7, 46340, 46341, 1000003, 2147483647])
+def test_noise_draws_ask_for_int64_and_match_the_64_bit_default(monkeypatch, q):
+    """Under Windows' 32-bit default the draws are those of a platform whose default is int64."""
+    expected = _build_ir_output(q)            # this platform, whatever its default
+    real = np.random.randint
+    calls = []
+
+    def windows(low, high=None, size=None, dtype=None):
+        calls.append(dtype)
+        return real(low, high, size=size, dtype=np.int32 if dtype is None else dtype)
+
+    monkeypatch.setattr(np.random, "randint", windows)
+    got = _build_ir_output(q)                 # raised "high is out of bounds for int32" for q >= 46341
+    assert calls and all(dtype is np.int64 for dtype in calls)
+    for a, b in zip(expected, got):
+        assert np.asarray(a).tobytes() == np.asarray(b).tobytes()
 
 
-def test_tableau_noise_draws_at_large_dimension_with_a_32_bit_default(windows_default):
+def test_tableau_noise_draws_ask_for_int64(windows_default):
     np.random.seed(1)
     Program(_noisy_circuit(2147483647)).simulate(shots=2, force_tableau=True)
-    assert windows_default and all(dtype is None for _, dtype in windows_default)
+    assert windows_default and all(dtype is np.int64 for _, dtype in windows_default)
 
 
 @pytest.mark.parametrize("high", [2, 7, 2 ** 31 - 1, 2 ** 31, 2 ** 31 + 1, 2147483647 ** 2])
-def test_randint_draws_what_numpy_draws_here(high):
+def test_randint_draws_int64(high):
     np.random.seed(3)
     out = _random.randint(1, high, size=9)
     np.random.seed(3)
-    expected = np.random.randint(1, high, size=9, dtype=np.int64) if high > 2 ** 31 else np.random.randint(1, high, size=9)
-    assert out.dtype == expected.dtype and out.tobytes() == expected.tobytes()
+    expected = np.random.randint(1, high, size=9, dtype=np.int64)
+    assert out.dtype == np.int64 and out.tobytes() == expected.tobytes()
