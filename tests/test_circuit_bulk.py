@@ -1,12 +1,14 @@
 """Circuit.add_gates, the bulk form of add_gate: same operations, same errors."""
 
 import gc
+import pickle
 import time
 
 import numpy as np
 import pytest
 
 from sdim import Circuit
+from sdim.circuit import CircuitInstruction
 
 LARGE = (65537, 1000003, 2147483629)
 
@@ -192,3 +194,78 @@ def test_add_gates_cost_is_per_gate(d):
     assert len(c.operations) == n
     assert (c.operations[-1].qudit_index, c.operations[-1].target_index) == ((n - 1) % 7, (n - 1) % 7 + 7)
     assert elapsed < 10
+
+
+def _reference(circuit):
+    """
+    The circuit's instructions made again one at a time by CircuitInstruction's constructor, the
+    way add_gate made each of them before it made them in one loop per call.
+    """
+    return [CircuitInstruction(circuit.gate_data, op.gate_name, op.qudit_index, op.target_index, params=op.params)
+            for op in circuit.operations]
+
+
+def _random_calls(rng, d, n_calls, num_qudits=8):
+    """Random add_gate calls (name, args, kwargs) of every gate kind add_gate takes at d."""
+    one = ["I", "X", "X_INV", "Z", "Z_INV", "H", "h", "R", "H_INV", "P", "S_INV", "M", "MZ", "M_X", "RESET", "MR"]
+    two = ["CNOT", "CX", "SUM", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
+    calls = []
+    for _ in range(n_calls):
+        kind = rng.integers(8)
+        qudits = [int(q) for q in rng.choice(num_qudits, size=int(rng.integers(1, num_qudits)), replace=False)]
+        if kind <= 2:
+            arg = qudits if rng.integers(3) else np.array(qudits, dtype=np.int64)
+            calls.append((str(rng.choice(one)), (arg if len(qudits) > 1 else qudits[0],), {}))
+        elif kind <= 4:
+            half = len(qudits) // 2
+            if half == 0:
+                calls.append((str(rng.choice(two)), (0, 1 + int(rng.integers(num_qudits - 1))), {}))
+            else:
+                calls.append((str(rng.choice(two)), (qudits[:half], qudits[half:2 * half]), {}))
+        elif kind == 5:
+            calls.append(("N1", (qudits,), {"noise_channel": str(rng.choice(["d", "f", "p"])),
+                                            "prob": float(rng.random() / 10)}))
+        elif kind == 6:
+            half = max(len(qudits) // 2, 1)
+            if len(qudits) < 2:
+                qudits = [0, 1]
+            calls.append(("N2", (qudits[:half], qudits[half:2 * half]), {"prob": float(rng.random() / 10)}))
+        else:
+            calls.append((str(rng.choice(["DETECTOR", "LOGICAL_OBSERVABLE", "TICK"])), (),
+                          {} if rng.integers(2) else {"expr": f"rec[-1] - rec[-{1 + int(rng.integers(3))}]"}))
+    return calls
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 7) + LARGE)
+@pytest.mark.parametrize("seed", range(4))
+def test_instructions_equal_the_constructor_s(d, seed):
+    """Field for field, in the same order, with the same shared objects: the pickles are equal."""
+    rng = np.random.default_rng(seed)
+    calls = _random_calls(rng, d, 120)
+    if d > 2:
+        calls.append(("MUL", ([0, 1, 2],), {"a": 2}))
+    for method in ("add_gate", "add_gates"):
+        c = Circuit(8, d)
+        for name, args, kwargs in calls:
+            getattr(c, method)(name, *args, **kwargs)
+        reference = _reference(c)
+        assert len(reference) == len(c.operations) > 0
+        for got, want in zip(c.operations, reference):
+            assert type(got) is CircuitInstruction
+            assert list(vars(got).items()) == list(vars(want).items())
+            assert got.name is want.name and got.gate_data is c.gate_data
+        assert pickle.dumps(c.operations) == pickle.dumps(reference)
+        assert str(c) == "\n".join(map(str, reference))
+
+
+def test_large_calls_leave_the_collector_as_they_found_it():
+    c = Circuit(64, 3)
+    c.add_gate("H", list(range(64)))
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        c.add_gate("CNOT", list(range(32)), list(range(32, 64)))
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+    assert len(c.operations) == 96
