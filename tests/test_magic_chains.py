@@ -518,8 +518,8 @@ def cancelling_chain(d, m, rounds):
 @pytest.mark.parametrize("d", (3, 5, 2147483629))
 def test_gauge_rows_of_the_runs_are_never_longer_than_per_axis(d):
     """
-    The rows kappa' of the runs never have more entries in all than the rows kappa_g of the
-    axes, also on a chain where the change of coordinates of section 15.4 would make them grow
+    The rows kappa' of the runs have at most one entry per run more than the rows kappa_g, also
+    on a chain where restarting at every private column (section 15.4) would make them grow
     quadratically, and the law stays that of the per-axis form.
     """
     rng = np.random.default_rng(3)
@@ -527,7 +527,8 @@ def test_gauge_rows_of_the_runs_are_never_longer_than_per_axis(d):
         circuit = cancelling_chain(d, m, m)
         model = magic.model(circuit)
         an = model.analysis
-        assert len(magic._chains_of(an).kap_col) <= sum(len(an.kappa(g)) for g in range(an.num_axes))
+        ch = magic._chains_of(an)
+        assert len(ch.kap_col) <= sum(len(an.kappa(g)) + 1 for g in ch.run_axis.tolist())
         plain = per_axis_model(circuit)
         for _ in range(20):
             faults = [(int(r), [int(c) for c in rng.integers(d, size=len(model.rows(int(r))))])
@@ -535,7 +536,8 @@ def test_gauge_rows_of_the_runs_are_never_longer_than_per_axis(d):
             assert model.law(faults) == plain.law(faults)
     for circuit in production_cases(d):
         an = magic.model(circuit).analysis
-        assert len(magic._chains_of(an).kap_col) <= sum(len(an.kappa(g)) for g in range(an.num_axes))
+        ch = magic._chains_of(an)
+        assert len(ch.kap_col) <= sum(len(an.kappa(g)) + 1 for g in ch.run_axis.tolist())
 
 
 def long_restart(d, m):
@@ -577,3 +579,65 @@ def test_each_gauge_row_is_at_most_one_entry_longer_than_per_axis(d):
         lengths = np.diff(ch.kap_ptr)
         for r, g in enumerate(ch.run_axis.tolist()):
             assert lengths[r] <= len(an.kappa(g)) + 1
+
+
+def checks_after_a_long_prefix(d, rounds, m=2):
+    """
+    Qudit 0 first gets a chain row with a private column and m more columns, through T, T_INV and
+    CNOTs from qudits in T|+>, then `rounds` checks of T X T^dag as in `verification`, with an N1
+    after every gate. Restarting at the first private column breaks the bound of the runs right
+    after it, and restarting at each check keeps every row short.
+    """
+    q, p, anc = 0, 1, 2 + m
+    c = sdim.Circuit(3 + m, d)
+
+    def op(name, *qudits):
+        c.add_gate(name, *qudits)
+        for x in qudits:
+            c.add_gate("N1", x, prob=0.001)
+
+    op("H", p)
+    for i in range(m):
+        op("H", 2 + i)
+        op("T", 2 + i)
+    op("CNOT", p, q)
+    for i in range(m):
+        op("CNOT", 2 + i, q)
+    op("T", q)
+    op("T_INV", q)
+    for i in range(m):
+        op("CNOT_INV", 2 + i, q)
+    for r in range(rounds):
+        op("H", anc)
+        op("T_INV", q)
+        op("CNOT", anc, q)
+        op("T", q)
+        op("M_X", anc)
+        op("RESET", anc)
+        if r:
+            c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    c.add_gate("M_X", q)
+    c.add_gate("M_X", p)
+    return c
+
+
+@pytest.mark.parametrize("d", (3, 2147483629))
+def test_restarts_are_chosen_per_segment(d):
+    """
+    A run near the start of a chain that a restart would make long does not stop the restarts of
+    the checks after it: the rows kappa' stay linear in the rounds, and the law is the per-axis law.
+    """
+    rng = np.random.default_rng(9)
+    sizes = {}
+    for rounds in (16, 32, 64):
+        circuit = checks_after_a_long_prefix(d, rounds)
+        model = magic.model(circuit)
+        ch = magic._chains_of(model.analysis)
+        sizes[rounds] = len(ch.kap_col)
+        assert np.diff(ch.kap_ptr).max() <= 3
+        plain = per_axis_model(circuit)
+        for _ in range(10):
+            faults = [(int(m), [int(c) for c in rng.integers(d, size=len(model.rows(int(m))))])
+                      for m in rng.choice(model.num_mechanisms, size=3, replace=False)]
+            assert model.law(faults) == plain.law(faults)
+    assert sizes[64] <= 2 * sizes[32] + 8 and sizes[32] <= 2 * sizes[16] + 8, sizes
