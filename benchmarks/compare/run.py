@@ -29,8 +29,8 @@ Adapters of later jobs can read files that earlier jobs left in <out>/raw/exchan
 environment variable COMPARE_EXCHANGE): the stim suite decodes sdim's shots with stim's matching
 graph that way.
 
-Timing tables carry a line saying they were measured on a loaded machine unless the run was made
-with --quiet-machine (the flag "provisional" of the summary).
+Timing tables carry a line saying they are provisional (measured on a shared machine) unless the
+run was made with --quiet-machine (the flag "provisional" of the summary).
 """
 
 from __future__ import annotations
@@ -423,7 +423,7 @@ def header(data: dict) -> str:
         dirty = " with uncommitted changes" if data.get("sdim_dirty") else ""
         lines[0] += f" Code (sdim and this harness) from commit {commit[:12]}{dirty}."
     if data.get("provisional", True):
-        lines[0] += " Timings provisional: measured on a loaded machine, to be re-run."
+        lines[0] += " Timings provisional: measured on a shared machine, to be re-run."
     for tool, v in sorted(data.get("versions", {}).items()):
         lines.append(f"- {tool}: " + ", ".join(f"{k} {val}" for k, val in sorted(v.items())))
     return "\n".join(lines)

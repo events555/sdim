@@ -38,7 +38,8 @@ Useful options:
   anything: from `results/raw/` when it is there, from the summaries otherwise.
 - `--list`: print the jobs and exit.
 - `--quiet-machine`: the machine was otherwise idle. Without it, the summary's flag `provisional`
-  is set and every timing table says that it was measured on a loaded machine.
+  is set and every timing table says that its timings are provisional, measured on a shared
+  machine.
 
 A run writes, per suite:
 
@@ -236,8 +237,8 @@ of CPU). Its slowest cells, QuickQudits' samplers at q = 1031, take a few minute
 machine add `--timeout 600`. QuickQudits
 stores each noise channel as a dense table of d^2 probabilities, so its noisy circuits at
 q >= 65537 are marked `memory` before they run (the reason gives the size). Like every suite, its
-timing tables say "Timings measured on a loaded machine" unless the run was made with
-`--quiet-machine`.
+timing tables say "Provisional timings: measured on a shared machine" unless the run was made
+with `--quiet-machine`.
 
 ## xtim
 
