@@ -5,12 +5,9 @@ since other tests import everything.
 """
 
 import ast
-import importlib.metadata
 import os
 import subprocess
 import sys
-
-import pytest
 
 import sdim
 
@@ -94,15 +91,6 @@ def test_missing_names_raise_attribute_error_as_before():
                      "module 'sdim.tableau' has no attribute 'no_such_name'"]
 
 
-def _shepherd_is_installed() -> bool:
-    try:
-        importlib.metadata.version("shepherd")
-    except importlib.metadata.PackageNotFoundError:
-        return False
-    return True
-
-
-@pytest.mark.skipif(not _shepherd_is_installed(), reason="shepherd is not installed")
 def test_shepherd_reads_its_version_on_first_access():
     lines = _run("\n".join([
         "import sys",
