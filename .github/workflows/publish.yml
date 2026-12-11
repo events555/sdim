@@ -10,7 +10,7 @@ permissions:
   id-token: write
 
 jobs:
-  # The wheels of every platform and the sdist, built and tested by wheels.yml.
+  # The binary wheels, the pure-Python wheel and the sdist, built and tested by wheels.yml.
   build:
     uses: ./.github/workflows/wheels.yml
 
@@ -19,6 +19,13 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Download Distributions
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
       - name: Set Up Python
         uses: actions/setup-python@v5
         with:
@@ -27,11 +34,8 @@ jobs:
       - name: Install Dependencies
         run: pip install twine
 
-      - name: Download Wheels and Sdist
-        uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
+      - name: Check Distributions
+        run: twine check --strict dist/*
 
       - name: Publish to PyPI via OIDC
         env:
