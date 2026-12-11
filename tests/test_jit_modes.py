@@ -177,6 +177,28 @@ def _check_kernels_load_from_the_user_cache(root, cache):
         assert kernel.stats.cache_path.startswith(cache), (name, kernel.stats.cache_path)
     compiled = [name for name, kernel in used if kernel.stats.cache_misses]
     assert not compiled, f"kernels compiled again after sdim.precompile: {compiled}"
+    try:
+        from shepherd.decoder import Decoder
+    except ImportError:
+        return
+    assert os.path.abspath(sys.modules["shepherd"].__file__).startswith(root), sys.modules["shepherd"].__file__
+    from sdim.precompile import _DECODERS
+    detectors, _ = dem.compile_sampler(0, dtype="auto").sample(5)
+    for name in _DECODERS:
+        try:
+            decoder = Decoder.create(name)
+        except ImportError:
+            continue
+        decoder.compile_decoder_for_dem(dem).decode_shots(detectors)
+    used = [(f"{module_name}.{name}", kernel) for module_name, module in list(sys.modules.items())
+            if module_name.startswith("shepherd.") and module is not None
+            for name, kernel in vars(module).items()
+            if isinstance(kernel, CPUDispatcher) and kernel.signatures]
+    assert used
+    for name, kernel in used:
+        assert kernel.stats.cache_path.startswith(cache), (name, kernel.stats.cache_path)
+    compiled = [name for name, kernel in used if kernel.stats.cache_misses]
+    assert not compiled, f"decoder kernels compiled again after sdim.precompile: {compiled}"
 
 
 @pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
@@ -188,9 +210,16 @@ def test_read_only_install_caches_precompiled_kernels_in_the_user_cache_director
     uses from it, at another dimension of the same tableau width, without compiling any.
     """
     root = tmp_path / "site"
-    shutil.copytree(_SDIM_DIR, root / "sdim", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    for directory, _, _ in os.walk(root / "sdim"):
-        open(os.path.join(directory, "__pycache__"), "w").close()
+    # shepherd too, if it is installed: sdim.precompile compiles its decoders, whose cache must not
+    # land in a writable checkout.
+    shepherd = importlib.util.find_spec("shepherd")
+    packages = {"sdim": _SDIM_DIR}
+    if shepherd is not None:
+        packages["shepherd"] = os.path.dirname(shepherd.origin)
+    for name, source in packages.items():
+        shutil.copytree(source, root / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        for directory, _, _ in os.walk(root / name):
+            open(os.path.join(directory, "__pycache__"), "w").close()
     cache = tmp_path / "cache"
     env = dict(os.environ)
     for name in ("NUMBA_CACHE_DIR", "NUMBA_DISABLE_JIT"):
@@ -210,6 +239,26 @@ def test_read_only_install_caches_precompiled_kernels_in_the_user_cache_director
         result = subprocess.run(command, env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=600)
         assert result.returncode == 0, result.stdout + result.stderr
     assert any(cache.rglob("*.nbi"))
+
+
+@pytest.mark.skipif(importlib.util.find_spec("shepherd") is None, reason="shepherd is not installed")
+def test_precompile_skips_a_decoder_whose_optional_dependency_is_missing(tmp_path):
+    """shepherd without pymatching (an optional extra): sdim.precompile compiles the other decoders and succeeds."""
+    blocker = tmp_path / "blocker"
+    blocker.mkdir()
+    (blocker / "pymatching.py").write_text("raise ImportError('pymatching is not installed')\n")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(blocker), os.path.dirname(_SDIM_DIR)]
+                                        + [p for p in [env.get("PYTHONPATH")] if p])
+    code = ("import sys\n"
+            "from sdim.precompile import main\n"
+            "main(['--dimensions', '2', '3', '--processes', '1'])\n"
+            "import shepherd.decoders.union_find\n"
+            "assert sys.modules.get('pymatching') is None\n")
+    result = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path),
+                            capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "sdim kernels compiled" in result.stdout
 
 
 def _sample_dem_and_report(path):
