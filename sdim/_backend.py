@@ -1,14 +1,20 @@
 """
-The one place that decides whether sdim runs a kernel from its optional C++ extension
-(`sdim._native`) or the numba twin of that kernel.  Both give the same bytes.
+The one place that decides whether a kernel runs in sdim's optional C++ extension or in numba.
 
-The extension is used when it was built and imports, unless the environment variable
-SDIM_NO_NATIVE is set to 1 (or true, yes, on).  It is absent from a pure-Python install, for
-example one made without a C++20 compiler or with SDIM_NO_NATIVE=1 at build time; sdim then runs
-numba alone.  The extension picks the fastest instruction set the CPU supports (AVX-512, AVX2,
-SSE2, NEON, else portable scalar code); SDIM_NATIVE_ISA names another one from
-`available_isas()`.
+sdim can be built with a C++ extension, `sdim._native`, whose kernels choose the widest
+instruction set the CPU supports when they run (AVX-512, AVX2 or SSE2 on x86-64, NEON on
+AArch64, portable C++ elsewhere). Every native kernel has a numba twin in this module that gives
+the same bytes. The twin runs when the extension was not built (an install without a C++20
+compiler, or with SDIM_NO_NATIVE set at build time) or when the environment variable
+SDIM_NO_NATIVE is 1, true, yes or on when the extension is first asked for. SDIM_NATIVE_ISA names
+the instruction set the native kernels use instead of the widest one, from
+`native_supported_isas()`.
+
+`import sdim` imports neither this module nor the extension, and this module loads the extension
+only on the first call that needs it, so the extension never slows `import sdim`.
 """
+
+from __future__ import annotations
 
 import os
 
@@ -16,120 +22,165 @@ import numpy as np
 
 from ._jit import _kernel
 
+# The values of `backend` in the kernels.
+BACKENDS = ("auto", "native", "numba")
+
 _TRUE = {"1", "true", "yes", "on"}
 
-NATIVE = None
-"""The extension module `sdim._native`, or None when sdim runs numba alone."""
-
-NATIVE_ERROR = None
-"""Why NATIVE is None: the import error, or that SDIM_NO_NATIVE is set. None when it loaded."""
-
-if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() in _TRUE:
-    NATIVE_ERROR = "SDIM_NO_NATIVE is set"
-else:
-    try:
-        from . import _native as NATIVE
-    except ImportError as error:
-        NATIVE_ERROR = f"{type(error).__name__}: {error}"
-
-if NATIVE is not None and os.environ.get("SDIM_NATIVE_ISA"):
-    NATIVE.set_isa(os.environ["SDIM_NATIVE_ISA"].strip().lower())
-
-# Products of two residues stay below 2**62, so every step fits in int64.
-_MAX_Q = 2**31
+# The loaded extension, False when it is missing or switched off, None before the first lookup.
+_native_module = None
+# Why the extension is not used, once it has been looked up and is not.
+_native_error = None
 
 
-def backend():
+def _native():
+    """The module `sdim._native`, or None when it is not built or SDIM_NO_NATIVE is set."""
+    global _native_module, _native_error
+    if _native_module is None:
+        module = False
+        if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() in _TRUE:
+            _native_error = "SDIM_NO_NATIVE is set"
+        else:
+            try:
+                from . import _native as module
+            except ImportError as error:
+                _native_error = f"{type(error).__name__}: {error}"
+                module = False
+        _native_module = module
+    return _native_module or None
+
+
+def backend() -> str:
     """
     Which implementation sdim's dispatched kernels run.
 
     Returns:
-        "native" when the C++ extension is loaded, "numba" otherwise.
+        str: "native" when the C++ extension is loaded, "numba" otherwise.
     """
-    return "native" if NATIVE is not None else "numba"
+    return "native" if _native() is not None else "numba"
 
 
-def native_isa():
+def native_available() -> bool:
     """
-    The instruction set the C++ extension runs with.
+    Whether the C++ extension is built and switched on.
 
     Returns:
-        "avx512", "avx2", "sse2", "neon" or "scalar", or None when the extension is not loaded.
+        bool: True if `sdim._native` imports and SDIM_NO_NATIVE was not set at the first lookup.
     """
-    return NATIVE.isa() if NATIVE is not None else None
+    return _native() is not None
 
 
-@_kernel(nogil=True)
-def _axpy_mod_numba(out, a, b, c, q):
-    """The numba twin of the extension's axpy_mod: the same steps on the same int64 values."""
-    cm = c % q
-    for i in range(out.shape[0]):
-        x = a[i] % q
-        y = b[i] % q
-        out[i] = (x + cm * y) % q
-
-
-def _row(name, row):
-    row = np.asarray(row)
-    if row.ndim != 1:
-        raise ValueError(f"{name} must be a 1-d array, got {row.ndim} dimensions")
-    if row.dtype != np.int64 and not (row.dtype.kind in "iu" and np.can_cast(row.dtype, np.int64)):
-        raise ValueError(f"{name} must hold integers that fit in int64, got dtype {row.dtype}")
-    return np.ascontiguousarray(row, dtype=np.int64)
-
-
-def axpy_mod(a, b, c, q, out=None):
+def native_supported_isas() -> list[str]:
     """
-    The row operation a + c * b mod q, entry by entry, exact for any int64 entries.
-
-    Runs the C++ extension when it is loaded and numba otherwise; both give the same bytes.
-    Time O(n) for rows of n entries, independent of q.
-
-    Args:
-        a: 1-d integer array of n entries.
-        b: 1-d integer array of n entries.
-        c: Integer multiplier; any int64 value, reduced mod q.
-        q: The modulus, 1 <= q < 2**31.
-        out: Optional C-contiguous int64 array of n entries for the result. It may be a or b.
+    Every instruction set that the native kernels can be asked for on this CPU.
 
     Returns:
-        The int64 array of (a[i] + c * b[i]) mod q, each in [0, q): out when given.
+        list[str]: The names, "scalar" first and the widest last, or [] without the extension.
+    """
+    module = _native()
+    return list(module.supported_isas()) if module is not None else []
+
+
+def native_isa() -> str | None:
+    """
+    The instruction set the native kernels use by default.
+
+    Returns:
+        str or None: SDIM_NATIVE_ISA when it is set, else the widest the CPU supports ("avx512",
+            "avx2", "sse2", "neon" or "scalar"). None without the extension.
 
     Raises:
-        ValueError: if q is outside [1, 2**31), c does not fit in int64, the rows are not 1-d
-            integer arrays of one length, or out is not a writable C-contiguous int64 array of
-            that length.
+        ValueError: If SDIM_NATIVE_ISA names an instruction set that is not in
+            `native_supported_isas()`.
     """
-    q = int(q)
-    if not 1 <= q < _MAX_Q:
-        raise ValueError(f"q must be in [1, 2**31), got {q}")
-    c = int(c)
-    if not -2**63 <= c < 2**63:
-        raise ValueError(f"c must fit in int64, got {c}")
-    a = _row("a", a)
-    b = _row("b", b)
-    if a.shape != b.shape:
-        raise ValueError(f"a and b must have the same length, got {a.shape[0]} and {b.shape[0]}")
-    if out is None:
-        out = np.empty_like(a)
-    elif not (isinstance(out, np.ndarray) and out.dtype == np.int64 and out.ndim == 1
-              and out.flags.c_contiguous and out.flags.writeable and out.shape == a.shape):
-        raise ValueError(f"out must be a writable C-contiguous int64 array of {a.shape[0]} entries")
-    if NATIVE is not None:
-        NATIVE.axpy_mod(out, a, b, c, q)
-    else:
-        _axpy_mod_numba(out, a, b, np.int64(c), np.int64(q))
-    return out
+    module = _native()
+    if module is None:
+        return None
+    chosen = os.environ.get("SDIM_NATIVE_ISA", "").strip().lower()
+    if not chosen:
+        return module.best_isa()
+    supported = module.supported_isas()
+    if chosen not in supported:
+        raise ValueError(f"SDIM_NATIVE_ISA={chosen!r} is not supported here; use one of {supported}")
+    return chosen
 
 
-def report():
+def report() -> str:
     """
     One line on what sdim runs here, for logs and bug reports.
 
     Returns:
-        For example "sdim backend: native, isa avx2 (available: avx2, sse2, scalar)", or
-        "sdim backend: numba (SDIM_NO_NATIVE is set)".
+        str: For example "sdim backend: native, isa avx2 (supported: scalar, sse2, avx2)" or
+            "sdim backend: numba (SDIM_NO_NATIVE is set)".
     """
-    if NATIVE is None:
-        return f"sdim backend: numba ({NATIVE_ERROR})"
-    return f"sdim backend: native, isa {NATIVE.isa()} (available: {', '.join(NATIVE.available_isas())})"
+    if _native() is None:
+        return f"sdim backend: numba ({_native_error})"
+    return f"sdim backend: native, isa {native_isa()} (supported: {', '.join(native_supported_isas())})"
+
+
+def _choose(backend: str):
+    if backend not in BACKENDS:
+        raise ValueError(f"backend must be one of {BACKENDS}, not {backend!r}")
+    if backend == "numba":
+        return None
+    module = _native()
+    if module is None and backend == "native":
+        raise ValueError(f"backend='native' needs the C++ extension sdim._native, which is not in use "
+                         f"({_native_error}); use backend='numba' or 'auto'")
+    return module
+
+
+@_kernel(nogil=True)
+def _axpy_mod_numba(y, x, c, q):
+    """The numba twin of the native axpy_mod: y[i] = (y[i] + c * x[i]) mod q, in int64."""
+    for i in range(y.shape[0]):
+        s = y[i] + (c * x[i]) % q
+        y[i] = s - q if s >= q else s
+
+
+def axpy_mod(y: np.ndarray, x: np.ndarray, c: int, q: int, *, backend: str = "auto",
+             isa: str | None = None) -> None:
+    """
+    Adds c times x to y mod q, entry by entry, in place.
+
+    The product c * x[i] of two residues is below 2**62, so it is exact in 64 bits. The native
+    kernel and its numba twin give the same bytes for every valid input. Time O(n) for n entries,
+    whatever q is.
+
+    Args:
+        y (numpy.ndarray): One-dimensional, C-contiguous, writable int64 array with entries in
+            [0, q). It is overwritten with the result.
+        x (numpy.ndarray): One-dimensional, C-contiguous int64 array of the same length, with
+            entries in [0, q).
+        c (int): Any integer. It is reduced mod q first.
+        q (int): The modulus, 2 <= q < 2**31.
+        backend (str): "auto" (the native kernel if it is in use, else numba), "native" or
+            "numba".
+        isa (str or None): The instruction set of the native kernel, one of
+            `native_supported_isas()`, or "auto" for the widest. None means `native_isa()`.
+            Ignored by the numba twin.
+
+    Raises:
+        ValueError: If q is outside 2 .. 2**31 - 1, the arrays have another dtype, shape or
+            layout, an entry is outside [0, q), y is read-only, the backend is unknown, or
+            backend is "native" without the extension, or the isa is not supported.
+    """
+    q = int(q)
+    if not 2 <= q < 2 ** 31:
+        raise ValueError(f"q must be in 2 .. 2**31 - 1, not {q}")
+    for name, a in (("y", y), ("x", x)):
+        if not isinstance(a, np.ndarray) or a.dtype != np.int64 or a.ndim != 1 or not a.flags.c_contiguous:
+            raise ValueError(f"{name} must be a one-dimensional C-contiguous int64 array")
+    if y.shape != x.shape:
+        raise ValueError(f"x and y must have the same length, not {x.shape[0]} and {y.shape[0]}")
+    if not y.flags.writeable:
+        raise ValueError("y must be writable")
+    for name, a in (("y", y), ("x", x)):
+        if a.size and (a.min() < 0 or a.max() >= q):
+            raise ValueError(f"every entry of {name} must be in [0, q)")
+    c = int(c) % q
+    module = _choose(backend)
+    if module is not None:
+        module.axpy_mod(y, x, c, q, native_isa() if isa is None else isa)
+    else:
+        _axpy_mod_numba(y, x, np.int64(c), np.int64(q))

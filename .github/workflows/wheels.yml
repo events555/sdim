@@ -68,11 +68,11 @@ jobs:
             if command -v $cc; then echo "found a compiler: $cc"; exit 1; fi
           done
       - run: time pip install . pytest
-      - run: python -P -c "from sdim import _accel; assert not _accel.native_available(), 'built with a compiler?'"
+      - run: python -P -c "from sdim import _backend; assert not _backend.native_available(), 'built with a compiler?'"
       - run: python -P -m pytest -q -p no:cacheprovider --import-mode=append --ignore=tests/test_tomography.py
       - run: pip uninstall -y sdim && time pip install -e .
       - run: >-
-          python -c "import os, sdim; from sdim import _accel;
+          python -c "import os, sdim; from sdim import _backend;
           assert sdim.__file__.startswith(os.getcwd()), sdim.__file__;
-          assert not _accel.native_available()"
+          assert not _backend.native_available()"
       - run: python -m pytest -q -p no:cacheprovider tests/test_native.py tests/test_frame_sampler.py

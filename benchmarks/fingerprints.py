@@ -277,9 +277,9 @@ def main(argv=None) -> int:
 
     if args.write:
         import numba
-        from sdim import _accel
+        from sdim import _backend
         meta = {"commit": _commit(), "python": sys.version.split()[0], "numpy": np.__version__,
-                "numba": numba.__version__, "native": _accel.native_isa(), "qs": list(args.q)}
+                "numba": numba.__version__, "native": _backend.native_isa(), "qs": list(args.q)}
         with open(args.write, "w") as f:
             json.dump({"meta": meta, "fingerprints": found}, f, indent=1, sort_keys=True)
             f.write("\n")
