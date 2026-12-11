@@ -55,18 +55,29 @@ sdist.exclude = [
     "CHANGELOG.md", "CITATION.cff", "TODO.md", "poetry.lock",
 ]
 
+# An editable install (pip install -e .) puts the checkout on sys.path with a plain .pth file, as
+# flit's did, so a copy of sdim earlier on PYTHONPATH still takes precedence; CMakeLists.txt
+# writes that file and builds the extension into sdim/ in the checkout. scikit-build-core's own
+# editable modes import sdim from the checkout ahead of sys.path, so they get no packages here.
+[[tool.scikit-build.overrides]]
+if.state = "editable"
+wheel.packages = []
+
 # The extension is optional: sdim runs its numba kernels without it, with the same output.
 # SDIM_NO_NATIVE=1 skips it, and a build that fails (no C++20 compiler, for example) is
 # retried without it. Either way the result is a pure-Python wheel. SDIM_REQUIRE_NATIVE=1 turns
 # off the retry, so that a failed build fails (the wheel builds in CI set it).
+# An editable install without it falls back to scikit-build-core's own editable mode.
 [[tool.scikit-build.overrides]]
 if.env.SDIM_NO_NATIVE = true
 wheel.cmake = false
+wheel.packages = ["sdim"]
 
 [[tool.scikit-build.overrides]]
 if.failed = true
 if.env.SDIM_REQUIRE_NATIVE = false
 wheel.cmake = false
+wheel.packages = ["sdim"]
 
 # Wheels for CPython 3.11 to 3.14 on Linux (x86_64, aarch64; glibc), macOS (x86_64, arm64) and
 # Windows (AMD64), built and tested by .github/workflows/wheels.yml. Other platforms install the
