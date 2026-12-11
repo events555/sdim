@@ -21,6 +21,9 @@ What is hashed, for each q and circuit:
 7. The `Task.strong_id` of every shepherd decoder name on the circuit.
 
 shepherd's memory circuits (`Study` with the "ler" experiment) add their DEM text and task ids.
+Circuits with T gates, at every odd q of the list, add the text of their `sdim.magic` detector
+error model, the output of `sdim.magic.compile_sampler`, and their shepherd task ids (every
+decoder, and the exact correction where a decoder offers it).
 
 Every hash covers the dtype and shape of an array as well as its bytes, so a change of dtype
 counts as a change. The random seeds are fixed, so two runs of this script on one checkout print
@@ -64,6 +67,7 @@ SIMULATE_SHOTS = 40
 TABLEAU_SHOTS = 3
 DEM_SHOTS = 2000
 DECODE_SHOTS = 200
+MAGIC_SHOTS = 2000
 
 # The comparison circuits: every code family at a small distance, with the harness's noise models.
 SPECS = (
@@ -234,6 +238,102 @@ def shepherd_fingerprints(q: int, out: dict) -> None:
                 out[f"{prefix}/task_id/{pt.task.decoder}"] = _reason(error)
 
 
+def _magic_circuit(q: int, ops, num_qudits: int, detectors, observables=(), p: float = 0.02):
+    """
+    An sdim circuit with T gates from a list of (gate, qudits...) tuples, with noise.
+
+    Every unitary gate is followed by depolarizing noise (N1 "d") at rate p on its qudits, every
+    measurement is preceded by a shift (N1 "f") at rate p, and every RESET is followed by one.
+    `detectors` and `observables` are dicts {record index: coefficient}, where records count the
+    M and M_X gates from 0, added after the last measurement.
+    """
+    from sdim import Circuit
+    c = Circuit(num_qudits, q)
+    records = 0
+    for gate, *targets in ops:
+        if gate in ("M", "M_X"):
+            c.add_gate("N1", targets[0], noise_channel="f", prob=p)
+            c.add_gate(gate, targets[0])
+            records += 1
+        elif gate == "RESET":
+            c.add_gate(gate, targets[0])
+            c.add_gate("N1", targets[0], noise_channel="f", prob=p)
+        else:
+            c.add_gate(gate, *targets)
+            for t in targets:
+                c.add_gate("N1", t, noise_channel="d", prob=p)
+
+    def expression(terms):
+        return " + ".join(f"{k % q}*rec[{r - records}]" for r, k in sorted(terms.items()))
+
+    for terms in detectors:
+        c.add_gate("DETECTOR", expr=expression(terms))
+    for terms in observables:
+        c.add_gate("LOGICAL_OBSERVABLE", expr=expression(terms))
+    return c
+
+
+def magic_circuits(q: int) -> dict:
+    """Noisy circuits with T gates that `sdim.magic` accepts at an odd prime q, by name."""
+    # The analysis example of the README: two qudits, T gates on qudit 0 before and after a CNOT.
+    readme = [("H", 0), ("H", 1), ("T", 0), ("T_INV", 0), ("CNOT", 1, 0), ("T", 0), ("M_X", 1),
+              ("T_INV", 0), ("M_X", 0)]
+    # A two-qudit magic state protocol: qudits 0 and 1 hold (T x T) sum_k |kk>, ancilla 2 measures
+    # (T X T^dag) x (T X T^dag) in X, ancilla 3 measures Z_0 Z_1^-1, and the observable is
+    # X_0 X_1 after the inverse of the logical T.
+    protocol = [("H", 0), ("CNOT", 0, 1), ("H", 2), ("T", 0), ("T", 1), ("T_INV", 0), ("T_INV", 1),
+                ("CNOT", 2, 0), ("CNOT", 2, 1), ("M_X", 2), ("T", 0), ("T", 1), ("CNOT", 0, 3),
+                ("CNOT_INV", 1, 3), ("M", 3), ("T_INV", 0), ("T_INV", 1), ("M_X", 0), ("M_X", 1)]
+    # An X-basis repetition memory of 3 data qudits and 5 rounds with a T layer after round 2. The
+    # T layer makes the X checks random, so the detectors read single records before it and
+    # compare consecutive rounds after its first round.
+    data, anc, rounds = [0, 1, 2], [3, 4], 5
+    memory = [("H", d) for d in data]
+    for r in range(rounds):
+        for i, a in enumerate(anc):
+            memory += [("H", a), ("CNOT", a, i), ("CNOT_INV", a, i + 1), ("M_X", a), ("RESET", a)]
+        if r == 1:
+            memory += [("T", d) for d in data]
+    memory += [("M_X", d) for d in data]
+    # The ancilla readouts are records 2r and 2r + 1 of round r.
+    memory_detectors = [{2 * r + i: 1} for r in range(2) for i in range(2)]
+    memory_detectors += [{2 * r + i: 1, 2 * (r - 1) + i: -1} for r in range(3, rounds) for i in range(2)]
+    return {
+        "readme": _magic_circuit(q, readme, 2, [{0: 1}, {1: 1}]),
+        "protocol": _magic_circuit(q, protocol, 4, [{0: 1}, {1: 1}], [{2: 1, 3: 1}]),
+        "x_memory": _magic_circuit(q, memory, 5, memory_detectors),
+    }
+
+
+def magic_fingerprints(q: int, out: dict) -> None:
+    """The magic DEM text, sampler output and task ids of the circuits with T gates at odd q."""
+    from shepherd.task import Task
+    from sdim.magic import compile_sampler, to_dem
+
+    for name, circuit in magic_circuits(q).items():
+        prefix = f"q={q}/magic/{name}"
+
+        def put(key, fn):
+            try:
+                out[f"{prefix}/{key}"] = digest(fn())
+            except Exception as error:  # a refusal is part of the behaviour that is fingerprinted
+                out[f"{prefix}/{key}"] = _reason(error)
+
+        put("circuit_text", lambda: str(circuit))
+        put("dem/text", lambda: str(to_dem(circuit)))
+        put("sample", lambda: tuple(compile_sampler(circuit, seed=SEED).sample(MAGIC_SHOTS)))
+        put("sample_auto", lambda: tuple(compile_sampler(circuit, seed=SEED + 1, dtype="auto").sample(MAGIC_SHOTS)))
+        dem = to_dem(circuit)
+        for decoder in _decoder_names():
+            put(f"task_id/{decoder}",
+                lambda decoder=decoder: Task(circuit, decoder, json_metadata={"q": q},
+                                             detector_error_model=dem).strong_id())
+        for decoder in ("union_find", "pymatching"):
+            put(f"task_id_exact/{decoder}",
+                lambda decoder=decoder: Task(circuit, decoder, json_metadata={"q": q}, detector_error_model=dem,
+                                             correction="exact").strong_id())
+
+
 def fingerprints(qs, log=None) -> dict:
     """Every fingerprint at the dimensions `qs`, as {key: hex digest or skip reason}."""
     out: dict[str, str] = {}
@@ -244,6 +344,8 @@ def fingerprints(qs, log=None) -> dict:
             circuit = to_sdim(build(spec))
             circuit_fingerprints(circuit, out, f"q={q}/{spec.key()}")
         shepherd_fingerprints(q, out)
+        if q % 2 == 1:
+            magic_fingerprints(q, out)
         if log:
             log(f"q = {q}: {time.perf_counter() - start:.1f} s")
     return dict(sorted(out.items()))
@@ -277,9 +379,13 @@ def main(argv=None) -> int:
 
     if args.write:
         import numba
-        from sdim import _backend
+        try:
+            from sdim import _backend
+            native = _backend.native_isa()
+        except ImportError:  # a checkout from before the extension
+            native = None
         meta = {"commit": _commit(), "python": sys.version.split()[0], "numpy": np.__version__,
-                "numba": numba.__version__, "native": _backend.native_isa(), "qs": list(args.q)}
+                "numba": numba.__version__, "native": native, "qs": list(args.q)}
         with open(args.write, "w") as f:
             json.dump({"meta": meta, "fingerprints": found}, f, indent=1, sort_keys=True)
             f.write("\n")
