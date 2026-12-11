@@ -70,30 +70,37 @@ Measured qudit (3) as (1) and was deterministic
 """
 
 from .circuit_io import read_circuit, write_circuit, circuit_to_cirq_circuit, cirq_statevector_from_circuit
-from .program import Program
 from .random_circuit import generate_random_clifford_circuit, generate_and_write_random_circuit
 from .circuit import Circuit
 from .tableau.tableau_composite import WeylTableau
 from .tableau.dataclasses import MeasurementResult, Tableau
-from .tableau.tableau_prime import ExtendedTableau
 
-
-# Submodules loaded on first access.  `sdim.unitary` defines Cirq gates, and Cirq takes about a
-# second to import, which most uses of sdim never need.  `sdim.unitary`, `import sdim.unitary` and
-# `from sdim import *` work as before.  A failed import (Cirq missing, or interrupted) leaves nothing
-# behind, so the next access tries again.
-_LAZY_SUBMODULES = frozenset({"unitary"})
+# Program and ExtendedTableau run numba kernels, and numba takes about 0.2 s to import, which
+# building, reading and writing circuits never needs.  They load on first access through
+# __getattr__, and so do the submodules that `import sdim` used to bind, so `from sdim import
+# Program`, `sdim.program` and `from sdim import *` work as before.  `sdim.unitary` defines Cirq
+# gates, and Cirq takes about a second to import.  A failed import (Cirq missing, or interrupted)
+# leaves nothing behind, so the next access tries again.
+_LAZY_NAMES = {"Program": "program", "ExtendedTableau": "tableau.tableau_prime"}
+_LAZY_SUBMODULES = ("_jit", "program", "unitary")
 
 
 def __getattr__(name):
+    import importlib
     if name == "__all__":
-        # What `from sdim import *` gave when the submodules were imported with the package.
-        return sorted({n for n in globals() if not n.startswith("_")} | _LAZY_SUBMODULES)
-    if name in _LAZY_SUBMODULES:
-        import importlib
-        return importlib.import_module(f"{__name__}.{name}")
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        # What `from sdim import *` gives: the public names here and the lazy ones.
+        return sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES)
+                      | {n for n in _LAZY_SUBMODULES if not n.startswith("_")})
+    if name in _LAZY_NAMES:
+        value = getattr(importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
+    elif name in _LAZY_SUBMODULES:
+        value = importlib.import_module(f"{__name__}.{name}")
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
 
 
 def __dir__():
-    return sorted(set(globals()) | _LAZY_SUBMODULES)
+    return sorted(set(globals()) | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES))
+
