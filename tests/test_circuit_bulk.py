@@ -1,5 +1,6 @@
 """Circuit.add_gates, the bulk form of add_gate: same operations, same errors."""
 
+import copy
 import gc
 import pickle
 import time
@@ -9,6 +10,7 @@ import pytest
 
 from sdim import Circuit
 from sdim.circuit import CircuitInstruction
+from sdim.gatedata import GateData
 
 LARGE = (65537, 1000003, 2147483629)
 
@@ -196,13 +198,19 @@ def test_add_gates_cost_is_per_gate(d):
     assert elapsed < 10
 
 
-def _reference(circuit):
+def _reference(circuit, calls_ops):
     """
     The circuit's instructions made again one at a time by CircuitInstruction's constructor, the
-    way add_gate made each of them before it made them in one loop per call.
+    way add_gate made each of them before it made them in one loop per call: one upper-case name
+    per call, shared by the instructions of that call only.
     """
-    return [CircuitInstruction(circuit.gate_data, op.gate_name, op.qudit_index, op.target_index, params=op.params)
-            for op in circuit.operations]
+    reference, start = [], 0
+    for name, count in calls_ops:
+        upper = name.upper()
+        reference += [CircuitInstruction(circuit.gate_data, upper, op.qudit_index, op.target_index, params=op.params)
+                      for op in circuit.operations[start:start + count]]
+        start += count
+    return reference
 
 
 def _random_calls(rng, d, n_calls, num_qudits=8):
@@ -246,9 +254,12 @@ def test_instructions_equal_the_constructor_s(d, seed):
         calls.append(("MUL", ([0, 1, 2],), {"a": 2}))
     for method in ("add_gate", "add_gates"):
         c = Circuit(8, d)
+        calls_ops = []
         for name, args, kwargs in calls:
+            before = len(c.operations)
             getattr(c, method)(name, *args, **kwargs)
-        reference = _reference(c)
+            calls_ops.append((name, len(c.operations) - before))
+        reference = _reference(c, calls_ops)
         assert len(reference) == len(c.operations) > 0
         for got, want in zip(c.operations, reference):
             assert type(got) is CircuitInstruction
@@ -256,6 +267,11 @@ def test_instructions_equal_the_constructor_s(d, seed):
             assert got.name is want.name and got.gate_data is c.gate_data
         assert pickle.dumps(c.operations) == pickle.dumps(reference)
         assert str(c) == "\n".join(map(str, reference))
+        # The same calls recorded, with no read of the operations in between.
+        recorded = Circuit(8, d)
+        for name, args, kwargs in calls:
+            getattr(recorded, method)(name, *args, **kwargs)
+        assert pickle.dumps(recorded) == pickle.dumps(c)
 
 
 def test_large_calls_leave_the_collector_as_they_found_it():
@@ -269,3 +285,54 @@ def test_large_calls_leave_the_collector_as_they_found_it():
     finally:
         gc.enable()
     assert len(c.operations) == 96
+
+
+@pytest.mark.parametrize("d", (2, 3, 65537))
+def test_recorded_calls_equal_appended_ones(d):
+    """Calls recorded while no one holds the operations list make the same instructions."""
+    calls = _random_calls(np.random.default_rng(d), d, 200)
+    recorded, appended = Circuit(8, d), Circuit(8, d)
+    held = appended.operations
+    for name, args, kwargs in calls:
+        recorded.add_gates(name, *args, **kwargs)
+        appended.add_gates(name, *args, **kwargs)
+        assert len(held) == len(appended.operations)
+    assert "_pending" in vars(recorded)
+    # Pickling makes the recorded instructions first, and pickles the same bytes.
+    assert pickle.dumps(recorded) == pickle.dumps(appended)
+    assert "_pending" not in vars(recorded)
+    assert pickle.dumps(recorded.operations) == pickle.dumps(held)
+    assert recorded == appended and str(recorded) == str(appended)
+
+
+def test_a_held_operations_list_sees_every_gate():
+    c = Circuit(3, 3)
+    c.add_gate("H", [0, 1])
+    ops = c.operations
+    c.add_gate("CNOT", 0, [1, 2])
+    assert len(ops) == 4 and ops is c.operations
+    del ops
+    c.add_gate("M", 2)
+    copied = copy.copy(c)
+    assert copied.operations is c.operations and len(c.operations) == 5
+    c.operations = []
+    c.add_gate("X", 0)
+    assert [op.name for op in c.operations] == ["X"]
+    c.operations += c.operations
+    assert len(c.operations) == 2
+
+
+def test_checks_follow_the_dimension_and_the_gate_data():
+    c = Circuit(2, 3)
+    c.add_gate("T", 0)
+    c.dimension = 4
+    with pytest.raises(ValueError, match="odd prime"):
+        c.add_gate("T", 0)
+    c.dimension, c.gate_data = 3, GateData(3)
+    c.add_gate("T", 1)
+    assert c.operations[-1].gate_data is c.gate_data is not c.operations[0].gate_data
+    c.gate_data.add_gate_alias("T", ["FOO"])
+    c.add_gate("foo", 0)
+    assert c.operations[-1].name == "T" and c.operations[-1].gate_name == "FOO"
+    with pytest.raises(AttributeError):
+        c.add_gate(None, 0)
