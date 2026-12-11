@@ -701,6 +701,9 @@ def depolarizing_subgroup_probability(p: float, dimension: int, num_qudits: int)
     Pauli, identity included, with probability pi. One in d**(2n) of those
     draws is the identity, so pi = p / (1 - d**(-2n)).
 
+    d**(2n) is computed in integers and rounded once to a float, so pi is the
+    same on every platform.
+
     Args:
         p (float): Depolarizing probability.
         dimension (int): Qudit dimension d.
@@ -708,8 +711,11 @@ def depolarizing_subgroup_probability(p: float, dimension: int, num_qudits: int)
 
     Returns:
         float: The subgroup mechanism probability pi.
+
+    Raises:
+        OverflowError: If d**(2n) is above the largest float.
     """
-    size = float(dimension) ** (2 * num_qudits)
+    size = float(_plain_int(dimension) ** (2 * _plain_int(num_qudits)))
     return p / (1.0 - 1.0 / size)
 
 
@@ -724,6 +730,14 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
     line, so its line probability is pi exactly; the formula, evaluated in
     floating point, can change the last bit, and differently on different
     platforms.
+
+    For rank 2 or more the formula is evaluated with the `decimal` module at
+    60 significant digits (more when pi or d ** (k - 1) is so small or large
+    that the result loses digits to cancellation) and rounded once to a float.
+    That is the double nearest to the real number unless the number lies
+    within about 1e-40 of the midpoint of two doubles, and either way it is
+    the same on every platform and every Python version, which a formula with
+    `pow`, `log1p` and `expm1` of the C library is not.
 
     Args:
         pi (float): Probability of the rank-k mechanism.
@@ -745,9 +759,33 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
         return 1.0
     if subgroup_rank == 1:
         return float(pi)
-    # expm1/log1p keep full precision when pi is tiny.
-    exponent = float(dimension) ** (1 - subgroup_rank)
-    return -math.expm1(exponent * math.log1p(-pi))
+    if pi == 0.0:
+        return 0.0
+    return _line_probability(float(pi), _plain_int(dimension), _plain_int(subgroup_rank))
+
+
+@functools.lru_cache(maxsize=4096)
+def _line_probability(pi: float, d: int, k: int) -> float:
+    """
+    `line_probability(pi, d, k)` for 0 < pi < 1 and a rank k other than 1: 1 - (1 - pi) ** w
+    with w = d ** (1 - k), from `decimal`'s correctly rounded ln and exp.
+
+    The same arguments give the same result, so it is cached: a circuit has few distinct
+    probabilities, and a call costs tens of microseconds.
+    """
+    import decimal      # about 6 ms to import, and most programs never get here
+
+    power = d ** (k - 1) if k >= 1 else d ** (1 - k)
+    # Leading zeros of pi and digits of d ** (k - 1) are digits that 1 - (1 - pi) ** w loses.
+    lost = (-math.frexp(pi)[1] + power.bit_length()) * 30103 // 100000 + 1
+    context = decimal.Context(prec=60 + lost, rounding=decimal.ROUND_HALF_EVEN, Emin=-999999, Emax=999999,
+                              capitals=1, clamp=0, flags=[],
+                              traps=[decimal.InvalidOperation, decimal.DivisionByZero, decimal.Overflow])
+    one = decimal.Decimal(1)
+    log_keep = context.ln(context.subtract(one, decimal.Decimal(pi)))
+    log_keep_line = context.divide(log_keep, decimal.Decimal(power)) if k >= 1 \
+        else context.multiply(log_keep, decimal.Decimal(power))
+    return float(context.subtract(one, context.exp(log_keep_line)))
 
 
 def merge_subgroup_probabilities(*pis: float) -> float:
@@ -758,6 +796,15 @@ def merge_subgroup_probabilities(*pis: float) -> float:
     At d = 2, where a line that fires with probability pi applies its Pauli
     with probability pi / 2, this is the XOR rule p_1 (1 - p_2) + (1 - p_1) p_2.
 
+    The result is the double nearest to the real number 1 - (1 - pi_1)(1 - pi_2)...
+    (ties to even), found in exact integer arithmetic. It is therefore the same on
+    every platform and every version of Python, NumPy and numba. For two
+    probabilities that is a + b - a * b rounded once. The `log1p` and `expm1` of
+    the C library, which this function used before, are not correctly rounded:
+    they differ in the last bits between libraries, and between CPUs that run
+    the same library. One probability merges to itself, none to 0.0 (never -0.0),
+    and a probability of 1 makes the result 1.0.
+
     Args:
         *pis (float): Probabilities of the mechanisms to merge, each in [0, 1].
 
@@ -767,26 +814,43 @@ def merge_subgroup_probabilities(*pis: float) -> float:
     Raises:
         ValueError: If a probability is not in [0, 1] (NaN included).
     """
+    if len(pis) == 2:
+        return _merge_pair(*pis)
     for pi in pis:
         if not 0.0 <= pi <= 1.0:
             raise ValueError(f"cannot merge a mechanism with probability {pi}: it is not in [0, 1]")
-    if any(pi >= 1.0 for pi in pis):
-        return 1.0
-    log_keep = sum(math.log1p(-pi) for pi in pis)
-    # 0.0 - x turns the -0.0 of an all-zero merge into 0.0 and leaves every other value alone.
-    return 0.0 - math.expm1(log_keep)
+    # Each pi is n / 2**e exactly, so 1 - prod(1 - pi) is (2**E - prod(2**e - n)) / 2**E, E = sum(e),
+    # and the division of two Python ints is correctly rounded.
+    ratios = [pi.as_integer_ratio() for pi in pis]
+    keep = _product([den - num for num, den in ratios])
+    den = 1 << sum(den.bit_length() - 1 for _, den in ratios)
+    return (den - keep) / den
 
 
+def _product(values: list) -> int:
+    """The product of Python ints, multiplied in pairs so that a long list costs about one big product."""
+    while len(values) > 1:
+        half = len(values) // 2
+        values = [x * y for x, y in zip(values[:half], values[half:2 * half])] + values[2 * half:]
+    return values[0] if values else 1
+
+
+@functools.lru_cache(maxsize=4096)
 def _merge_pair(a: float, b: float) -> float:
     """
-    `merge_subgroup_probabilities(a, b)` for two floats, bit for bit.
+    `merge_subgroup_probabilities(a, b)` for two floats, bit for bit: a + b - a * b rounded once.
 
-    For 0 < a, b < 1 neither log1p is -0.0, so summing the two terms directly
-    gives exactly what `sum` does; other inputs go through the general function.
+    A circuit has few distinct pairs of probabilities and a model has many merges, so the
+    results are cached; a hit costs less than the `log1p` and `expm1` that this replaced.
     """
-    if 0.0 < a < 1.0 and 0.0 < b < 1.0:
-        return 0.0 - math.expm1(math.log1p(-a) + math.log1p(-b))
-    return merge_subgroup_probabilities(a, b)
+    if not 0.0 <= a <= 1.0:
+        raise ValueError(f"cannot merge a mechanism with probability {a}: it is not in [0, 1]")
+    if not 0.0 <= b <= 1.0:
+        raise ValueError(f"cannot merge a mechanism with probability {b}: it is not in [0, 1]")
+    na, da = a.as_integer_ratio()
+    nb, db = b.as_integer_ratio()
+    den = da * db
+    return (den - (da - na) * (db - nb)) / den
 
 
 @dataclass(frozen=True, eq=False)
@@ -1403,7 +1467,8 @@ class DetectorErrorModel:
         Returns (probability, lptr, ltgt, lval): line l has the probability probability[l] and
         the entries lptr[l]:lptr[l + 1] of ltgt / lval, and the lines are those of `to_lines`, in
         its order, with the same probabilities bit for bit. Returns None where `to_lines` expands
-        one dict at a time (see `_lines_from_arrays`), and raises what `to_lines` raises.
+        one dict at a time (see `_lines_from_arrays`) or merges lines the kernel leaves to Python
+        (see `_merge_line_groups`), and raises what `to_lines` raises.
         """
         d, _, mechs, pls = self._line_inputs(10 ** 6, approximate)
         expanded = _expanded_lines(mechs, d)
@@ -1416,7 +1481,7 @@ class DetectorErrorModel:
         first = np.empty(n_groups, dtype=np.int64)
         bad = _merge_line_groups(group, np.array(pls, dtype=np.float64)[line_mech], probability, first)
         if bad >= 0:
-            return None             # a probability outside [0, 1]: to_lines raises on it
+            return None             # a probability outside [0, 1], where to_lines raises, or a merge for Python
         sizes = lptr[first + 1] - lptr[first]
         rptr = np.zeros(n_groups + 1, dtype=np.int64)
         np.cumsum(sizes, out=rptr[1:])
@@ -5049,6 +5114,60 @@ def _expanded_lines(mechs: list, d: int):
     return line_mech, lptr, ltgt, lval
 
 
+_SPLIT = 134217729.0      # 2**27 + 1, Veltkamp's constant for 53-bit doubles
+_MERGE_TINY = 2.0 ** -400  # below this the products of `_merge_certified` could leave the normal range
+_MERGE_GUARD = 2.0 ** -40  # the width of its interval of the rounding, relative to its error terms
+
+
+@njit(inline="always")
+def _merge_certified(a, b):
+    """
+    `_merge_pair(a, b)` for a and b in [0, 1] with no libm and no dependence on the CPU, or NaN.
+
+    The merge is the double nearest to x = a + b - a * b, found with + - * only (numba never
+    contracts a * b + c into an FMA without fastmath, and a C++ port must compile with
+    -ffp-contract=off). Error-free transformations make every step exact: s + e1 = a + b
+    (Knuth's TwoSum), m + e2 = a * b (Dekker's product, with Veltkamp's split) and
+    t + e3 = s - m (Fast2Sum, since s >= m). So x = t + (e3 + e1 - e2) exactly. The three error
+    terms are summed in floating point as r, which is within (2 * 2**-53 + 2**-106) S of their
+    exact sum for S = |e1| + |e2| + |e3|, while g = 2**-40 * S (computed with an error of
+    a few 2**-53 relative) is far larger. Hence t + (r - g) <= x <= t + (r + g), the rounding
+    to nearest is monotone, and if both ends round to the same double that double is the
+    nearest to x. If they differ, x lies within about 2**-40 ulp of a midpoint between two
+    doubles (about 1 merge in 2**38 of random ones) and the result is NaN, for the caller to
+    merge in exact integers. A probability below 2**-400 also gives NaN, so that every product
+    is a normal number and exact whatever the flush-to-zero settings. A probability of 1 gives
+    1.0, and one of 0 gives the other, as `_merge_pair` does.
+    """
+    if a >= 1.0 or b >= 1.0:
+        return 1.0
+    if a == 0.0:
+        return b + 0.0
+    if b == 0.0:
+        return a + 0.0
+    if a < _MERGE_TINY or b < _MERGE_TINY:
+        return math.nan
+    s = a + b
+    z = s - a
+    e1 = (a - (s - z)) + (b - z)
+    c = _SPLIT * a
+    a_hi = c - (c - a)
+    a_lo = a - a_hi
+    c = _SPLIT * b
+    b_hi = c - (c - b)
+    b_lo = b - b_hi
+    m = a * b
+    e2 = ((a_hi * b_hi - m) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo
+    t = s - m
+    e3 = -m - (t - s)
+    r = (e3 + e1) - e2
+    g = (abs(e3) + abs(e1) + abs(e2)) * _MERGE_GUARD
+    low = t + (r - g)
+    if low == t + (r + g):
+        return low
+    return math.nan
+
+
 @_kernel
 def _merge_line_groups(group, probs, merged, first):
     """
@@ -5056,9 +5175,9 @@ def _merge_line_groups(group, probs, merged, first):
 
     group[j] is the group of line j, numbered in order of first appearance, and probs[j] its
     probability. merged[g] gets the probability of group g and first[g] its first line. Each
-    merge is `_merge_pair` bit for bit (numba's log1p and expm1 are the C library's, as Python's).
-    Returns -1, or the first line whose merge has a probability outside [0, 1], where
-    `_merge_pair` raises.
+    merge is `_merge_pair` bit for bit, by `_merge_certified`. Returns -1, or the first line whose
+    merge the caller must do in Python: one with a probability outside [0, 1], where
+    `_merge_pair` raises, or one whose rounding `_merge_certified` cannot certify.
     """
     n_groups = 0
     for j in range(group.shape[0]):
@@ -5072,10 +5191,10 @@ def _merge_line_groups(group, probs, merged, first):
         a = merged[g]
         if not (0.0 <= a <= 1.0) or not (0.0 <= p <= 1.0):
             return j
-        if a >= 1.0 or p >= 1.0:
-            merged[g] = 1.0
-        else:
-            merged[g] = 0.0 - math.expm1(math.log1p(-a) + math.log1p(-p))
+        r = _merge_certified(a, p)
+        if r != r:
+            return j
+        merged[g] = r
     return -1
 
 
@@ -5273,7 +5392,7 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
     """
     # Noise gates in IR order. Raise on the first bad one, as compile_unit_responses always has.
     # Consecutive gates that share a params dict (one add_gate call) share its parsed values.
-    den = {1: 1.0 - float(d) ** (-1), 2: 1.0 - float(d) ** (-2), 4: 1.0 - float(d) ** (-4)}
+    den = {k: 1.0 - 1 / d ** k for k in (1, 2, 4)}
     rows = []
     add_row = rows.append
     parsed_params = parsed_gate = parsed = None
