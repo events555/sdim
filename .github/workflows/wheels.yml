@@ -57,6 +57,10 @@ jobs:
   no-compiler:
     runs-on: ubuntu-latest
     container: python:3.13-slim
+    # The image's sh has no `time`.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - run: |

@@ -71,7 +71,9 @@ wheel.cmake = false
 
 [tool.cibuildwheel]
 build = "cp311-* cp312-* cp313-* cp314-*"
-skip = "*-musllinux_* *-win32 *_i686"
+# numba publishes no macOS x86_64 wheels for Python 3.14 (its last ones, 0.62.1, are for 3.11 to
+# 3.13), so sdim's dependencies do not install there without building LLVM.
+skip = "*-musllinux_* *-win32 *_i686 cp314-macosx_x86_64"
 test-requires = ["pytest"]
 # The wheel must hold the extension: test_native.py fails instead of skipping without it.
 test-environment = { SDIM_REQUIRE_NATIVE = "1" }
@@ -83,6 +85,13 @@ test-command = "python -P -m pytest -q -p no:cacheprovider --import-mode=append 
 # The full test suite on one Python per platform (test_tomography.py takes about 15 minutes).
 select = "cp313-*"
 test-command = "python -P -m pytest -q -p no:cacheprovider --import-mode=append {project}/tests --ignore={project}/tests/test_tomography.py"
+
+[[tool.cibuildwheel.overrides]]
+# numba's newest releases have no macOS x86_64 wheels, and pip would build llvmlite from source
+# for them. Wheels only lets pip go back to the newest numba that has them.
+select = "*-macosx_x86_64"
+inherit.test-environment = "append"
+test-environment = { PIP_ONLY_BINARY = "numba,llvmlite" }
 
 [tool.cibuildwheel.macos]
 # nanobind's C++17 and C++20 library features need macOS 10.15.
