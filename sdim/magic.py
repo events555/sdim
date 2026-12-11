@@ -197,7 +197,7 @@ from .circuit import Circuit
 from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK, _SURROGATE_PAIR,
                   _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
                   _BlockStream, _canonical_line, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
-                  _gc_paused, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse, _noise_probes,
+                  _gc_paused, _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse, _noise_probes,
                   _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate, _postselect_indices,
                   _postselected, _sample_dtype, _sample_plan, _scale_lines, _segments)
 from .program import Program
@@ -266,8 +266,10 @@ class MagicAnalysis:
         axis_phase (np.ndarray): b_g, the phase of the backward propagated axis in Weyl form.
         img_ptr, img_target, img_value (np.ndarray): img_g = [o_j, v_g] as CSR rows over targets.
             It is the response of target j to a unit Z fault right after gate g.
-        kappa_ptr, kappa_column, kappa_value (np.ndarray): The gauge row of each axis over the
-            gauge columns.
+        kappa_ptr, kappa_column, kappa_value (np.ndarray): The chain row of the gauge row of each
+            axis over the gauge columns (section 15.1 of the note): kappa_g minus kappa of its
+            parent, or kappa_g for an axis without a parent. `kappa(g)` returns kappa_g, the sum
+            of the chain rows of g and the axes before it on its chain.
         zeta_ptr, zeta_column, zeta_value (np.ndarray): The gauge row of each target over the
             gauge columns. On an accepted circuit with T gates it can be non-zero.
         target_phase (np.ndarray): c_j, the phase of the backward propagated target.
@@ -281,6 +283,8 @@ class MagicAnalysis:
         num_gauge_events (int): Number of gauge events with a non-empty column before the
             compression. `num_gauge_columns` is at most this.
         compressed (bool): Whether the gauge columns were restricted to a column basis.
+        axis_parent (np.ndarray): The previous `T` or `T_INV` gate on the same qudit with no
+            `RESET` of the qudit in between, the parent of the axis in its chain, or -1.
     """
 
     dimension: int
@@ -310,7 +314,12 @@ class MagicAnalysis:
     gauge_qudit: np.ndarray
     num_gauge_events: int
     compressed: bool
+    axis_parent: np.ndarray = None
     _sweep: object = field(default=None, repr=False)
+
+    def __post_init__(self):
+        if self.axis_parent is None:
+            self.axis_parent = np.full(len(self.axis_sign), -1, dtype=np.int64)
 
     @property
     def num_axes(self) -> int:
@@ -344,14 +353,16 @@ class MagicAnalysis:
         """
         The gauge row kappa_g of axis g.
 
+        It is the sum of the stored chain rows of g and of the axes before it on its chain
+        (equation (15.1) of `MAGIC.md`), so it costs the length of the chain up to g.
+
         Args:
             g (int): The axis.
 
         Returns:
             dict: {gauge column: value}, in increasing column order.
         """
-        a, b = int(self.kappa_ptr[g]), int(self.kappa_ptr[g + 1])
-        return dict(zip(self.kappa_column[a:b].tolist(), self.kappa_value[a:b].tolist()))
+        return _true_kappa(self, operator.index(g))
 
     def zeta(self, j: int) -> dict:
         """
@@ -453,7 +464,7 @@ class _Sweep:
     target n_real + g is axis g.
     """
 
-    def __init__(self, circuit: Circuit):
+    def __init__(self, circuit: Circuit, chains: bool = True):
         if not isinstance(circuit, Circuit):
             raise TypeError(f"sdim.magic.analyze needs a Circuit, not {type(circuit).__name__}")
         d = _plain_int(circuit.dimension)
@@ -465,6 +476,9 @@ class _Sweep:
         noise = []
         twice = None
         ir_index = -1
+        # The chains of section 15.1 of the note: the previous T gate of each qudit since its last RESET.
+        last_t: dict = {}
+        t_parent = []
         for index, instr in enumerate(circuit.operations):
             g = instr.gate_id
             q = instr.qudit_index
@@ -486,7 +500,11 @@ class _Sweep:
                 t_instr.append(index)
                 t_qudit.append(int(q) + n_qudits if q < 0 else int(q))
                 t_sign.append(1 if g == _T else -1)
+                t_parent.append(last_t.get(t_qudit[-1], -1) if chains else -1)
+                last_t[t_qudit[-1]] = len(t_parent) - 1
             else:
+                if g == _RESET:
+                    last_t.pop(int(q) % n_qudits, None)
                 kept.append(instr)
                 kept_instr.append(index)
 
@@ -530,7 +548,9 @@ class _Sweep:
             instruction = np.array(kept_instr, dtype=np.int64)
         n_ops = len(gid)
 
-        # Records: the M and M_X outcomes in order, then one virtual record per T gate, read by its axis.
+        # Records: the M and M_X outcomes in order, then one virtual record per T gate. The record of
+        # gate g is read by axis g with coefficient 1 and by the next gate of its chain with
+        # coefficient -1, so that the target of an axis holds its chain row (section 15.1 of the note).
         is_meas = (gid == _M) | (gid == _M_X)
         is_t = (gid == _T) | (gid == _T_INV)
         n_recs = int(is_meas.sum())
@@ -545,11 +565,18 @@ class _Sweep:
             inc_coef += coeffs.values()
         inc_rec = np.array(inc_rec, dtype=np.int64)
         by_rec = np.argsort(inc_rec, kind="stable")
+        parent = np.array(t_parent, dtype=np.int64)
+        child = np.full(n_axes, -1, dtype=np.int64)
+        child[parent[parent >= 0]] = np.flatnonzero(parent >= 0)
+        has_child = (child >= 0).astype(np.int64)
         rptr = np.zeros(n_recs + n_axes + 1, dtype=np.int64)
         rptr[1:n_recs + 1] = np.cumsum(np.bincount(inc_rec, minlength=n_recs))
-        rptr[n_recs + 1:] = rptr[n_recs] + 1 + np.arange(n_axes, dtype=np.int64)
-        rtgt = np.concatenate((np.array(inc_tgt, dtype=np.int64)[by_rec], n_real + np.arange(n_axes, dtype=np.int64)))
-        rcoef = np.concatenate((np.array(inc_coef, dtype=np.int64)[by_rec] % d, np.ones(n_axes, dtype=np.int64)))
+        rptr[n_recs + 1:] = rptr[n_recs] + np.cumsum(1 + has_child)
+        axis_tgt = np.stack((n_real + np.arange(n_axes, dtype=np.int64), n_real + child), axis=1)
+        axis_coef = np.stack((np.ones(n_axes, dtype=np.int64), np.full(n_axes, d - 1, dtype=np.int64)), axis=1)
+        keep = np.stack((np.ones(n_axes, dtype=bool), has_child > 0), axis=1)
+        rtgt = np.concatenate((np.array(inc_tgt, dtype=np.int64)[by_rec], axis_tgt[keep]))
+        rcoef = np.concatenate((np.array(inc_coef, dtype=np.int64)[by_rec] % d, axis_coef[keep]))
 
         self.dimension = d
         self.num_qudits = n_qudits
@@ -564,6 +591,7 @@ class _Sweep:
         self.rec_of_op = rec_of_op
         self.rptr, self.rtgt, self.rcoef = rptr, np.ascontiguousarray(rtgt), np.ascontiguousarray(rcoef)
         self.axis_op = np.flatnonzero(is_t)
+        self.axis_parent = parent
         self.axis_qudit = np.array(t_qudit, dtype=np.int64)
         self.axis_sign = np.array(t_sign, dtype=np.int64)
         self.axis_instruction = np.array(t_instr, dtype=np.int64)
@@ -970,8 +998,310 @@ def _column_basis(cptr, ctgt, cval, d: int) -> np.ndarray:
     return np.array(kept, dtype=np.int64)
 
 
-def _determinism(d, lam, n_real, n_cols, axis_sign, b, c, img_ptr, img_tgt, img_val, kappa_ptr, kappa_col,
-                 kappa_val, zeta_ptr, zeta_col, zeta_val):
+class _Chains(NamedTuple):
+    """
+    The chain form of the axes of a magic model (section 15 of `MAGIC.md`), derived once from its rows.
+
+    The axes are renumbered into chain positions: every chain is a contiguous range of positions,
+    in chain order, and the chains come in the order of their first axes. Runs are contiguous
+    ranges of positions too, numbered in position order. All arrays are int64.
+
+    Attributes:
+        order (np.ndarray): The axis at each position.
+        position (np.ndarray): The position of each axis.
+        child (np.ndarray): The next axis of the chain of each axis, or -1.
+        ch_end (np.ndarray): Per position, the end (exclusive) of its chain.
+        run_of (np.ndarray): Per position, its run.
+        run_start, run_end (np.ndarray): Per run, its first position and its end (exclusive).
+        sign_prefix (np.ndarray): sign_prefix[p] is the sum of sigma over the positions below p.
+        net_runs (np.ndarray): The runs whose net sign is not 0 mod d and whose row img is not
+            empty, increasing.
+        run_live (np.ndarray): 1 for a run whose row img is not empty.
+        run_axis (np.ndarray): The axis of the first position of each run.
+        run_phase (np.ndarray): b of each run, a residue.
+        img_ptr, img_tgt, img_val (np.ndarray): img of each run, as CSR rows over the targets.
+        kap_ptr, kap_col, kap_val (np.ndarray): kappa' of each run (equation (15.4)) over the gauge
+            columns in the coordinates of section 15.4.
+        live_prefix (np.ndarray): live_prefix[p] is the number of positions below p whose row img
+            is not empty.
+        useful_end (np.ndarray): Per position, the end of the stretch of its chain that reaches a
+            position with a non-empty row img: an entry at or after it changes no outcome.
+    """
+
+    order: np.ndarray
+    position: np.ndarray
+    child: np.ndarray
+    ch_end: np.ndarray
+    run_of: np.ndarray
+    run_start: np.ndarray
+    run_end: np.ndarray
+    sign_prefix: np.ndarray
+    net_runs: np.ndarray
+    run_live: np.ndarray
+    run_axis: np.ndarray
+    run_phase: np.ndarray
+    img_ptr: np.ndarray
+    img_tgt: np.ndarray
+    img_val: np.ndarray
+    kap_ptr: np.ndarray
+    kap_col: np.ndarray
+    kap_val: np.ndarray
+    live_prefix: np.ndarray
+    useful_end: np.ndarray
+
+
+def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, parent,
+                  n_cols: int) -> _Chains:
+    """
+    The chain form of a set of axes, from their rows: chains, runs, prefix sums and kappa' (section 15).
+
+    Args:
+        d (int): The dimension.
+        sign, phase (np.ndarray): sigma_g and b_g of each axis.
+        img_ptr, img_tgt, img_val (np.ndarray): img_g as CSR rows.
+        kap_ptr, kap_col, kap_val (np.ndarray): The chain rows kappa~_g as CSR rows.
+        parent (np.ndarray): The previous axis of the chain of each axis, or -1. Each axis is the
+            parent of at most one axis, and a parent comes before its child.
+        n_cols (int): The number of gauge columns.
+
+    Returns:
+        _Chains: The chain form. The time is linear in the axes and the entries of img and
+            kappa~, plus the entries of kappa' that it writes.
+    """
+    n = len(sign)
+    parent = np.asarray(parent, dtype=np.int64)
+    child = np.full(n, -1, dtype=np.int64)
+    child[parent[parent >= 0]] = np.flatnonzero(parent >= 0)
+    order = np.empty(n, dtype=np.int64)
+    ch_end = np.empty(n, dtype=np.int64)
+    child_list = child.tolist()
+    pos = 0
+    for head in np.flatnonzero(parent < 0).tolist():
+        start = pos
+        g = head
+        while g >= 0:
+            order[pos] = g
+            pos += 1
+            g = child_list[g]
+        ch_end[start:pos] = pos
+    position = np.empty(n, dtype=np.int64)
+    position[order] = np.arange(n, dtype=np.int64)
+
+    # Runs: a position joins the run of the one before it on its chain when its chain row kappa~ is
+    # empty and its phase and its row img are those of its parent.
+    img_len = np.diff(img_ptr)
+    kap_len = np.diff(kap_ptr)
+    ptr_l, tgt_l, val_l = img_ptr.tolist(), img_tgt.tolist(), img_val.tolist()
+    order_l, phase_l = order.tolist(), (np.asarray(phase) % d).tolist()
+    joins = np.zeros(n, dtype=bool)
+    for p in range(1, n):
+        g = order_l[p]
+        h = order_l[p - 1]
+        if parent[g] != h or kap_len[g] or phase_l[g] != phase_l[h]:
+            continue
+        a, b, a2, b2 = ptr_l[g], ptr_l[g + 1], ptr_l[h], ptr_l[h + 1]
+        joins[p] = b - a == b2 - a2 and tgt_l[a:b] == tgt_l[a2:b2] and val_l[a:b] == val_l[a2:b2]
+    run_start = np.flatnonzero(~joins)
+    run_end = np.append(run_start[1:], n).astype(np.int64)
+    run_of = np.cumsum(~joins) - 1
+    sign_prefix = np.zeros(n + 1, dtype=np.int64)
+    np.cumsum(np.asarray(sign, dtype=np.int64)[order], out=sign_prefix[1:])
+    run_axis = order[run_start]
+    run_live = (img_len[run_axis] > 0).astype(np.int64)
+    net = (sign_prefix[run_end] - sign_prefix[run_start]) % d != 0
+    net_runs = np.flatnonzero(net & (run_live > 0)).astype(np.int64)
+    run_phase = (np.asarray(phase, dtype=np.int64) % d)[run_axis]
+    r_img_len = img_len[run_axis]
+    r_img_ptr = np.zeros(len(run_axis) + 1, dtype=np.int64)
+    np.cumsum(r_img_len, out=r_img_ptr[1:])
+    ents = _segments(img_ptr[run_axis], r_img_len)
+
+    # kappa' of each run (15.4): a private column of a run's first axis restarts the row there.
+    holders = np.bincount(kap_col, minlength=max(n_cols, 1))
+    private = np.full(n, -1, dtype=np.int64)
+    first_private = np.flatnonzero(holders[kap_col] == 1)
+    if len(first_private):
+        owner = np.repeat(np.arange(n, dtype=np.int64), kap_len)[first_private]
+        # Entries of a row are in increasing column order, so the first hit of an owner is its smallest column.
+        keep = np.r_[True, owner[1:] != owner[:-1]]
+        private[owner[keep]] = kap_col[first_private[keep]]
+    kp_l, kc_l, kv_l = kap_ptr.tolist(), kap_col.tolist(), kap_val.tolist()
+    private_l, ch_end_l = private.tolist(), ch_end.tolist()
+    out_ptr, out_col, out_val = [0], [], []
+    acc: dict = {}
+    for r, start in enumerate(run_start.tolist()):
+        g = order_l[start]
+        if start == 0 or ch_end_l[start - 1] == start:
+            acc = {}
+        if private_l[g] >= 0:
+            acc = {private_l[g]: 1}
+        else:
+            for e in range(kp_l[g], kp_l[g + 1]):
+                k = kc_l[e]
+                y = (acc.get(k, 0) + kv_l[e]) % d
+                if y:
+                    acc[k] = y
+                else:
+                    acc.pop(k, None)
+        for k in sorted(acc):
+            out_col.append(k)
+            out_val.append(acc[k])
+        out_ptr.append(len(out_col))
+
+    live = img_len[order] > 0
+    live_prefix = np.zeros(n + 1, dtype=np.int64)
+    np.cumsum(live, out=live_prefix[1:])
+    # The end of the useful stretch of each chain: one past its last live position.
+    last_live = np.where(live, np.arange(n, dtype=np.int64) + 1, 0)
+    useful_end = np.zeros(n, dtype=np.int64)
+    if n:
+        chain_id = np.cumsum(np.r_[True, ch_end[1:] != ch_end[:-1]]) - 1
+        best = np.zeros(int(chain_id[-1]) + 1, dtype=np.int64)
+        np.maximum.at(best, chain_id, last_live)
+        useful_end = best[chain_id]
+    return _Chains(order, position, child, ch_end, run_of.astype(np.int64), run_start.astype(np.int64), run_end,
+                   sign_prefix, net_runs, run_live, run_axis, run_phase, r_img_ptr,
+                   np.ascontiguousarray(img_tgt[ents], dtype=np.int64),
+                   np.ascontiguousarray(img_val[ents] % d, dtype=np.int64),
+                   np.array(out_ptr, dtype=np.int64), np.array(out_col, dtype=np.int64),
+                   np.array(out_val, dtype=np.int64), live_prefix, useful_end)
+
+
+def _chains_of(axes) -> _Chains:
+    """The chain form of the axes of a `MagicAnalysis` or `MagicDetectorErrorModel`, built once and kept."""
+    found = axes.__dict__.get("_chain_form")
+    if found is None:
+        found = _build_chains(int(axes.dimension), axes.axis_sign, axes.axis_phase, axes.img_ptr, axes.img_target,
+                              axes.img_value, axes.kappa_ptr, axes.kappa_column, axes.kappa_value, axes.axis_parent,
+                              int(axes.num_gauge_columns))
+        axes.__dict__["_chain_form"] = found
+    return found
+
+
+def _true_kappa(axes, g: int) -> dict:
+    """kappa_g of axis g: the sum of the chain rows kappa~ of g and of the axes before it on its chain (15.1)."""
+    d = int(axes.dimension)
+    out: dict = {}
+    while g >= 0:
+        a, b = int(axes.kappa_ptr[g]), int(axes.kappa_ptr[g + 1])
+        _add_row(out, dict(zip(axes.kappa_column[a:b].tolist(), axes.kappa_value[a:b].tolist())), 1, d)
+        g = int(axes.axis_parent[g])
+    return dict(sorted(out.items()))
+
+
+def _expand(axes, increments: dict) -> dict:
+    """
+    The totals T_g per axis of chain totals {axis: value} (the prefix sums (15.1) along each chain).
+
+    The time is the length of the chains from their first entry on, which can be the whole chain:
+    this is for the per-axis views (`tau`, `totals`), not for the law.
+    """
+    d = int(axes.dimension)
+    ch = _chains_of(axes)
+    by_position = sorted((int(ch.position[g]), v % d) for g, v in increments.items() if v % d)
+    out: dict = {}
+    order, ch_end = ch.order.tolist(), ch.ch_end.tolist()
+    i = 0
+    while i < len(by_position):
+        p, total = by_position[i][0], 0
+        end = ch_end[p]
+        while i < len(by_position) and by_position[i][0] < end:
+            p, v = by_position[i]
+            total = (total + v) % d
+            stop = by_position[i + 1][0] if i + 1 < len(by_position) and by_position[i + 1][0] < end else end
+            i += 1
+            if total:
+                for q in range(p, stop):
+                    out[order[q]] = total
+    return dict(sorted(out.items()))
+
+
+def _chain_increments(axes, T: dict) -> dict:
+    """The chain totals {axis: value} of per-axis totals T: T_g at g and -T_g at the next axis of its chain."""
+    d = int(axes.dimension)
+    child = _chains_of(axes).child
+    out: dict = {}
+    for g, t in T.items():
+        t %= d
+        if not t:
+            continue
+        _add_row(out, {g: t}, 1, d)
+        c = int(child[g])
+        if c >= 0:
+            _add_row(out, {c: t}, -1, d)
+    return out
+
+
+def _terms(axes, increments: list) -> list:
+    """
+    The terms (run, W, A) of each set of chain totals in `increments` (a list of {axis: value}), section 15.3.
+
+    One call of `sdim.dem._hypothesis_terms`, the kernel that the sampler's terms come from.
+    """
+    d = int(axes.dimension)
+    ch = _chains_of(axes)
+    ptr, tgt, val = [0], [], []
+    for inc in increments:
+        for g, v in inc.items():
+            if v % d:
+                tgt.append(int(ch.position[g]))
+                val.append(v % d)
+        ptr.append(len(tgt))
+    n_sets = len(increments)
+    term_ptr, run, w, a = _hypothesis_terms(
+        np.arange(n_sets + 1, dtype=np.int64), np.arange(n_sets, dtype=np.int64), np.ones(n_sets, dtype=np.int64),
+        np.array(ptr, dtype=np.int64), np.array(tgt, dtype=np.int64), np.array(val, dtype=np.int64), 0, d,
+        ch.ch_end, ch.run_of, ch.run_start, ch.run_end, ch.sign_prefix, ch.net_runs, ch.run_live)
+    run, w, a, term_ptr = run.tolist(), w.tolist(), a.tolist(), term_ptr.tolist()
+    return [list(zip(run[term_ptr[i]:term_ptr[i + 1]], w[term_ptr[i]:term_ptr[i + 1]], a[term_ptr[i]:term_ptr[i + 1]]))
+            for i in range(n_sets)]
+
+
+def _run_rows(ch: _Chains, r: int) -> tuple:
+    """(b, img, kappa') of run r as (int, dict, dict)."""
+    a, b = int(ch.img_ptr[r]), int(ch.img_ptr[r + 1])
+    img = dict(zip(ch.img_tgt[a:b].tolist(), ch.img_val[a:b].tolist()))
+    a, b = int(ch.kap_ptr[r]), int(ch.kap_ptr[r + 1])
+    return int(ch.run_phase[r]), img, dict(zip(ch.kap_col[a:b].tolist(), ch.kap_val[a:b].tolist()))
+
+
+def _net_run_kappas(d, ch: _Chains, kap_ptr, kap_col, kap_val, n_cols) -> tuple:
+    """
+    kappa_g in the coordinates of section 5.5 for the first axis of every run in `ch.net_runs`, as CSR rows.
+
+    The determinism test reads these rows only (section 15.4): a run with net sign 0 mod d adds
+    nothing to (D1) or (D2). Each chain is walked once, adding its chain rows kappa~, so the time
+    is the entries of kappa~ plus the entries written.
+    """
+    want = np.zeros(len(ch.run_start), dtype=bool)
+    want[ch.net_runs] = True
+    kp_l, kc_l, kv_l = kap_ptr.tolist(), kap_col.tolist(), kap_val.tolist()
+    order_l, ch_end_l = ch.order.tolist(), ch.ch_end.tolist()
+    run_of = ch.run_of.tolist()
+    out_ptr, out_col, out_val = [0], [], []
+    acc: dict = {}
+    for p, g in enumerate(order_l):
+        if p == 0 or ch_end_l[p - 1] == p:
+            acc = {}
+        for e in range(kp_l[g], kp_l[g + 1]):
+            k = kc_l[e]
+            y = (acc.get(k, 0) + kv_l[e]) % d
+            if y:
+                acc[k] = y
+            else:
+                acc.pop(k, None)
+        r = run_of[p]
+        if want[r] and ch.run_start[r] == p:
+            for k in sorted(acc):
+                out_col.append(k)
+                out_val.append(acc[k])
+            out_ptr.append(len(out_col))
+    return (np.array(out_ptr, dtype=np.int64), np.array(out_col, dtype=np.int64),
+            np.array(out_val, dtype=np.int64))
+
+
+def _determinism(d, lam, n_real, n_cols, axis_sign, b, c, img_ptr, img_tgt, img_val, zeta_ptr, zeta_col, zeta_val,
+                 chains: _Chains, net_kappa: tuple):
     """
     The determinism test of section 7 of `MAGIC.md` on every target, and the noiseless values.
 
@@ -980,9 +1310,13 @@ def _determinism(d, lam, n_real, n_cols, axis_sign, b, c, img_ptr, img_tgt, img_
         (D1)  sum_g sigma_g s_g kappa_g kappa_g^T = 0,
         (D2)  zeta_j = lam sum_g sigma_g s_g (b_g + s_g / 2) kappa_g.
 
-    Both sides are expanded as flat lists of (target, column[, column], value) terms, sorted, and
-    summed per key. (D2) costs the sum of len(kappa_g) over the non-zero entries (g, j) of img,
-    and (D1) the sum of len(kappa_g)**2, in chunks of about `_PAIR_CHUNK` terms.
+    The axes of a run have equal rows, so the sums run over the runs with their net signs W in
+    place of sigma_g (section 15.2), and a run with W = 0 mod d drops out. `net_kappa` holds
+    kappa_g of the first axis of each run of `chains.net_runs`. Both sides are expanded as flat
+    lists of (target, column[, column], value) terms, sorted, and summed per key. (D2) costs the
+    sum of len(kappa_g) over the non-zero entries of img of those runs, and (D1) the sum of
+    len(kappa_g)**2, in chunks of about `_PAIR_CHUNK` terms. The noiseless values r_j read every
+    axis.
 
     Returns:
         tuple: (random, reference). random is a bool array marking the targets that fail (D1) or
@@ -991,7 +1325,7 @@ def _determinism(d, lam, n_real, n_cols, axis_sign, b, c, img_ptr, img_tgt, img_
     n_axes = len(axis_sign)
     inv2 = (d + 1) // 2
     random = np.zeros(n_real, dtype=bool)
-    # The entries (g, j) of img, ordered by target.
+    # The entries (g, j) of img, ordered by target: every axis, for the noiseless values.
     entry_axis = np.repeat(np.arange(n_axes, dtype=np.int64), np.diff(img_ptr))
     order = np.argsort(img_tgt, kind="stable")
     eg = entry_axis[order]
@@ -999,13 +1333,28 @@ def _determinism(d, lam, n_real, n_cols, axis_sign, b, c, img_ptr, img_tgt, img_
     es = (d - img_val[order]) % d
     sig = np.where(axis_sign[eg] > 0, 1, d - 1).astype(np.int64)
     eb = b[eg]
+
+    # The entries of the runs with a net sign, ordered by target, for (D1) and (D2). Entry
+    # (n, j) belongs to the n-th run of chains.net_runs and reads row n of net_kappa.
+    kappa_ptr, kappa_col, kappa_val = net_kappa
+    runs = chains.net_runs
+    run_w = (chains.sign_prefix[chains.run_end[runs]] - chains.sign_prefix[chains.run_start[runs]]) % d
+    lens = chains.img_ptr[runs + 1] - chains.img_ptr[runs]
+    ents = _segments(chains.img_ptr[runs], lens)
+    owner = np.repeat(np.arange(len(runs), dtype=np.int64), lens)
+    by_target = np.argsort(chains.img_tgt[ents], kind="stable")
+    dn = owner[by_target]
+    dj = chains.img_tgt[ents][by_target]
+    ds = (d - chains.img_val[ents][by_target]) % d
+    dw = run_w[dn].astype(np.int64)
+    db = chains.run_phase[runs][dn]
     klen = np.diff(kappa_ptr)
 
-    # (D2): lam sigma s (b + s / 2) kappa_g - zeta_j = 0.
-    weight = lam * sig % d * es % d * ((eb + es * inv2) % d) % d
-    counts = klen[eg]
-    idx = _segments(kappa_ptr[eg], counts)
-    key = np.concatenate((np.repeat(ej, counts) * n_cols + kappa_col[idx],
+    # (D2): lam W s (b + s / 2) kappa_g - zeta_j = 0.
+    weight = lam * dw % d * ds % d * ((db + ds * inv2) % d) % d
+    counts = klen[dn]
+    idx = _segments(kappa_ptr[dn], counts)
+    key = np.concatenate((np.repeat(dj, counts) * n_cols + kappa_col[idx],
                           np.repeat(np.arange(n_real, dtype=np.int64), np.diff(zeta_ptr)) * n_cols + zeta_col))
     value = np.concatenate((np.repeat(weight, counts) * kappa_val[idx] % d, d - zeta_val))
     if len(key):
@@ -1015,30 +1364,30 @@ def _determinism(d, lam, n_real, n_cols, axis_sign, b, c, img_ptr, img_tgt, img_
         bad = np.add.reduceat(value, starts) % d != 0
         random[key[starts[bad]] // n_cols] = True
 
-    # (D1): sum_g sigma s kappa_g kappa_g^T = 0, as terms (j, k1, k2) with k1 <= k2.
-    w1 = sig * es % d
+    # (D1): sum_g W s kappa_g kappa_g^T = 0, as terms (j, k1, k2) with k1 <= k2.
+    w1 = dw * ds % d
     squares = counts * counts
     lo = 0
-    n_entries = len(eg)
+    n_entries = len(dn)
     total = np.concatenate(([0], np.cumsum(squares)))
     while lo < n_entries:
         hi = int(np.searchsorted(total, total[lo] + _PAIR_CHUNK, side="right")) - 1
         hi = max(hi, lo + 1)
         # Extend to the end of the target, so that every key is summed within one chunk.
-        while hi < n_entries and ej[hi] == ej[hi - 1]:
+        while hi < n_entries and dj[hi] == dj[hi - 1]:
             hi += 1
         cnt = counts[lo:hi]
-        first = _segments(kappa_ptr[eg[lo:hi]], cnt)
+        first = _segments(kappa_ptr[dn[lo:hi]], cnt)
         owner = np.repeat(np.arange(lo, hi, dtype=np.int64), cnt)
         again = counts[owner]
-        second = _segments(kappa_ptr[eg[owner]], again)
+        second = _segments(kappa_ptr[dn[owner]], again)
         first = np.repeat(first, again)
         owner = np.repeat(owner, again)
         upper = kappa_col[first] <= kappa_col[second]
         first, second, owner = first[upper], second[upper], owner[upper]
         if len(owner):
             value = w1[owner] * kappa_val[first] % d * kappa_val[second] % d
-            k1, k2, jj = kappa_col[first], kappa_col[second], ej[owner]
+            k1, k2, jj = kappa_col[first], kappa_col[second], dj[owner]
             by_key = np.lexsort((k2, k1, jj))
             k1, k2, jj, value = k1[by_key], k2[by_key], jj[by_key], value[by_key]
             new = np.concatenate(([True], (jj[1:] != jj[:-1]) | (k1[1:] != k1[:-1]) | (k2[1:] != k2[:-1])))
@@ -1121,7 +1470,7 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         return _analyze(circuit, compress)
 
 
-def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False):
+def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True):
     """
     `analyze` without the garbage collector pause. With `check=False` a circuit with random
     detectors or observables is not refused: its objects are returned, with c_j in place of
@@ -1129,8 +1478,11 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
 
     With `noise=True` the same sweep also reads the unit faults of every noise gate, and the
     result is the pair (analysis, unit faults) that `_build_model` takes.
+
+    With `chains=False` no axis gets a parent, so every chain has one axis and the chain rows are
+    the per-axis rows of section 5. The law is the same. Tests compare the two forms.
     """
-    sweep = _Sweep(circuit)
+    sweep = _Sweep(circuit, chains)
     parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -1220,10 +1572,17 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     gauge_qudit = np.where(is_start, event, sweep.qa[event_op] if len(gid) else 0)
 
     lam = 2 if d == 3 else 1
+    # The sweep gives the chain rows of the phases. b_g is their prefix sum along the chain (15.1).
     b = phase[n_real:].copy()
+    parent = sweep.axis_parent
+    for g in np.flatnonzero(parent >= 0).tolist():
+        b[g] = (b[g] + b[parent[g]]) % d
+    kappa_col, kappa_val = col[split:].copy(), value[split:].copy()
+    chain_form = _build_chains(d, sweep.axis_sign, b, img_ptr, img_tgt, img_val, kappa_ptr, kappa_col, kappa_val,
+                               parent, n_cols)
+    net_kappa = _net_run_kappas(d, chain_form, kappa_ptr, kappa_col, kappa_val, n_cols)
     random, reference = _determinism(d, lam, n_real, max(n_cols, 1), sweep.axis_sign, b, phase, img_ptr, img_tgt,
-                                     img_val, kappa_ptr, col[split:], value[split:], zeta_ptr, col[:split],
-                                     value[:split])
+                                     img_val, zeta_ptr, col[:split], value[:split], chain_form, net_kappa)
     if check and random.any():
         bad = np.flatnonzero(random).tolist()
         names = [_target_name(j, n_det) for j in bad]
@@ -1239,12 +1598,13 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
         detector_labels=sweep.detector_labels, observable_labels=sweep.observable_labels, lam=lam,
         axis_instruction=sweep.axis_instruction, axis_qudit=sweep.axis_qudit, axis_sign=sweep.axis_sign,
         axis_phase=b, img_ptr=img_ptr, img_target=img_tgt, img_value=img_val,
-        kappa_ptr=kappa_ptr, kappa_column=col[split:].copy(), kappa_value=value[split:].copy(),
+        kappa_ptr=kappa_ptr, kappa_column=kappa_col, kappa_value=kappa_val,
         zeta_ptr=zeta_ptr, zeta_column=col[:split].copy(), zeta_value=value[:split].copy(),
         target_phase=phase[:n_real].copy(), reference=reference,
         gauge_kind=gauge_kind.astype(np.int64), gauge_instruction=gauge_instruction.astype(np.int64),
         gauge_qudit=gauge_qudit.astype(np.int64), num_gauge_events=num_events, compressed=bool(compress),
-        _sweep=sweep)
+        axis_parent=parent, _sweep=sweep)
+    analysis.__dict__["_chain_form"] = chain_form
     if not noise:
         return analysis
     row_ptr = ptr[gauge_end:] - gauge_stop
@@ -1319,9 +1679,8 @@ def _row_reduce(rows, d: int) -> list:
 
 
 def _law(analysis: MagicAnalysis, F: dict, T: dict) -> CosetLaw:
-    """`MagicAnalysis.law`: equations (6.1) and (6.2) of `MAGIC.md` on the rotated axes."""
+    """`MagicAnalysis.law`: equations (6.1) and (6.2) of `MAGIC.md`, computed in chain form (section 15)."""
     d = analysis.dimension
-    inv2 = (d + 1) // 2
     n_real, n_axes = analysis.num_targets, analysis.num_axes
     offset = {}
     for j, y in F.items():
@@ -1330,18 +1689,37 @@ def _law(analysis: MagicAnalysis, F: dict, T: dict) -> CosetLaw:
             raise ValueError(f"F names target {j}, but the circuit has {n_real} detectors and observables")
         if y:
             offset[j] = y
-    coins: dict = {}
+    totals = {}
     for g, t in T.items():
         g, t = _plain_int(g), _plain_int(t) % d
         if not 0 <= g < n_axes:
             raise ValueError(f"T names axis {g}, but the circuit has {n_axes} T and T_INV gates")
-        if not t:
-            continue
-        eta = t if analysis.axis_sign[g] > 0 else d - t         # sigma_g T_g
-        img = analysis.img(g)
-        _add_row(offset, img, analysis.lam * eta % d * ((t * inv2 + int(analysis.axis_phase[g])) % d), d)
-        for k, y in analysis.kappa(g).items():
-            _add_row(coins.setdefault(k, {}), img, eta * y, d)
+        if t:
+            totals[g] = t
+    return _law_chain(analysis, offset, _chain_increments(analysis, totals))
+
+
+def _law_chain(axes, F: dict, increments: dict) -> CosetLaw:
+    """
+    The law of a fault set from its totals F and its chain totals {axis: value} (section 15.3 of `MAGIC.md`).
+
+    The offset is F plus lam W A (A / 2 + b) img over the terms (run, W, A), and the coin rows,
+    one per gauge column k of the rows kappa' of the terms, are sum lam W A kappa'_k img. The
+    coin space is that of (6.2) in the coordinates of section 15.4. The result is canonical, so it
+    does not depend on the coordinates.
+    """
+    d = int(axes.dimension)
+    lam = int(axes.lam)
+    inv2 = (d + 1) // 2
+    ch = _chains_of(axes)
+    offset = dict(F)
+    coins: dict = {}
+    for r, w, a in _terms(axes, [increments])[0]:
+        phase, img, kap = _run_rows(ch, r)
+        scale = lam * w % d * a % d
+        _add_row(offset, img, scale * ((a * inv2 + phase) % d), d)
+        for k, y in kap.items():
+            _add_row(coins.setdefault(k, {}), img, scale * y, d)
     basis = _row_reduce(coins.values(), d)
     for row in basis:
         pivot = min(row)
@@ -1517,6 +1895,9 @@ class _FaultTable:
         """
         The shift tau of row r on the axes of the later T gates.
 
+        The table stores the chain row of tau (section 15.1 of `MAGIC.md`). This is its prefix
+        sum along each chain, so it costs the length of the chains from the row's first entry on.
+
         Args:
             r (int): The row.
 
@@ -1526,7 +1907,10 @@ class _FaultTable:
         Raises:
             IndexError: If r is not in [0, num_rows).
         """
-        r = self._row(r)
+        return _expand(self._axes, self._chain_row(self._row(r)))
+
+    def _chain_row(self, r: int) -> dict:
+        """The stored chain row of tau of row r, {axis: value}."""
         a, b = int(self.tau_ptr[r]), int(self.tau_ptr[r + 1])
         return dict(zip(self.tau_axis[a:b].tolist(), self.tau_value[a:b].tolist()))
 
@@ -1589,12 +1973,17 @@ class _FaultTable:
             except TypeError:
                 raise TypeError(f"coefficient {j} of mechanism {m} is {c!r} of type {type(c).__name__}, "
                                 "but coefficients must be integers") from None
+        f, chain = self._fault_chain(rows, values)
+        return f, _expand(self._axes, chain)
+
+    def _fault_chain(self, rows, values) -> tuple:
+        """(f, chain totals) of the rows with the coefficients `values`."""
         d = self.dimension
-        f, tau = {}, {}
+        f, chain = {}, {}
         for r, c in zip(rows, values):
             _add_row(f, self.f(r), c, d)
-            _add_row(tau, self.tau(r), c, d)
-        return f, tau
+            _add_row(chain, self._chain_row(r), c, d)
+        return f, chain
 
     def totals(self, faults) -> tuple:
         """
@@ -1613,13 +2002,29 @@ class _FaultTable:
             TypeError: If a coefficient is not an integer.
             ValueError: If a mechanism gets a number of coefficients other than its number of rows.
         """
+        F, chain = self._totals_chain(faults)
+        return F, _expand(self._axes, chain)
+
+    def _totals_chain(self, faults) -> tuple:
+        """(F, chain totals) of a set of fired faults, as `totals` takes them."""
         d = self.dimension
-        F, T = {}, {}
+        F, chain = {}, {}
         for m, coefficients in faults:
-            f, tau = self.fault(m, coefficients)
+            rows = self.rows(m)
+            if len(coefficients) != len(rows):
+                raise ValueError(f"mechanism {m} has {len(rows)} rows, but {len(coefficients)} coefficients were "
+                                 "given")
+            values = []
+            for j, c in enumerate(coefficients):
+                try:
+                    values.append(operator.index(c))
+                except TypeError:
+                    raise TypeError(f"coefficient {j} of mechanism {m} is {c!r} of type {type(c).__name__}, "
+                                    "but coefficients must be integers") from None
+            f, part = self._fault_chain(rows, values)
             _add_row(F, f, 1, d)
-            _add_row(T, tau, 1, d)
-        return F, T
+            _add_row(chain, part, 1, d)
+        return F, chain
 
     def law(self, faults) -> CosetLaw:
         """
@@ -1638,7 +2043,7 @@ class _FaultTable:
             TypeError: If a coefficient is not an integer.
             ValueError: If a mechanism gets a number of coefficients other than its number of rows.
         """
-        return _law(self._axes, *self.totals(faults))
+        return _law_chain(self._axes, *self._totals_chain(faults))
 
     def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                         dtype=np.int64) -> "MagicSampler":
