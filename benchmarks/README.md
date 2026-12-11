@@ -17,6 +17,10 @@ they agree statistically and times each step under the same rules. The results a
 [`COMPARISON.md`](COMPARISON.md), and the harness is described in
 [`compare/README.md`](compare/README.md).
 
+[`PROFILE.md`](PROFILE.md) splits sdim's time in each step of that comparison into Python set-up,
+numba compile or cache load, and kernel time, and ranks candidate fixes by their measured payoff.
+`python benchmarks/profile_run.py` reruns it.
+
 ## Which decoder at large q
 
 The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how well a
