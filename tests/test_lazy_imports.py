@@ -12,6 +12,8 @@ import sys
 import sdim
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+# The checkout these tests are in. It is not _ROOT when sdim is installed, as in the wheel job.
+_CHECKOUT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # `from sdim import *` and `from sdim.tableau import *` right after `import sdim`, before these
 # packages loaded numba lazily.
@@ -30,7 +32,7 @@ _TABLEAU_STAR_NAMES = [
 
 def _run(code: str) -> list[str]:
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(
-        [_ROOT, os.path.join(_ROOT, "shepherd", "src")] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+        [_ROOT, os.path.join(_CHECKOUT, "shepherd", "src")] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
     out = subprocess.run([sys.executable, "-c", code, _ROOT], env=env, capture_output=True, text=True,
                          cwd=os.path.dirname(_ROOT), timeout=600)
     assert out.returncode == 0, out.stderr
