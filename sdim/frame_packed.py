@@ -68,16 +68,20 @@ _MASK32 = np.uint64(0xFFFFFFFF)
 
 
 @_kernel
-def _fill_planes(rng, q, lo, hi, off, width):
+def _fill_planes(rng, q, lo, hi, off, width, buf):
     """
     Fills the words lo[off:] (and hi[off:] at q = 3) with `width` values uniform on [0, q), one
-    per shot.
+    per shot.  buf is scratch space for 64 uint64.
 
     The values, and the generator outputs they use, are those of `_rng_fill_below(rng, q, row,
     width)`: Lemire's multiply-and-reject on the top 32 bits of each xoshiro256** output.  At
     q = 2 no output is rejected and the value is the output's top bit.  At q = 3 an output is
     rejected when the low 32 bits of the product are 0 (below (2**32 - 3) % 3 = 1).  The lanes
     past the last shot are 0.
+
+    The generator's state steps through a word's 64 outputs first, then the scrambler and the
+    packing run over them in one loop that the compiler can vectorize.  At q = 3 a word with a
+    rejected output (about one in 2**26) is drawn again from its first state, one output at a time.
     """
     s0 = rng[0]
     s1 = rng[1]
@@ -86,32 +90,61 @@ def _fill_planes(rng, q, lo, hi, off, width):
     nw = (width + 63) >> 6
     for w in range(nw):
         n = min(64, width - 64 * w)
+        t0 = s0
+        t1 = s1
+        t2 = s2
+        t3 = s3
+        for i in range(n):
+            buf[i] = s1
+            t = s1 << np.uint64(17)
+            s2 ^= s0
+            s3 ^= s1
+            s1 ^= s2
+            s0 ^= s3
+            s2 ^= t
+            s3 = (s3 << np.uint64(45)) | (s3 >> np.uint64(19))
         a = np.uint64(0)
         b = np.uint64(0)
-        for i in range(n):
-            out = np.uint64(0)
-            prod = np.uint64(0)
-            while True:
-                m = s1 * np.uint64(5)
+        if q == 2:
+            for i in range(n):
+                m = buf[i] * np.uint64(5)
                 out = ((m << np.uint64(7)) | (m >> np.uint64(57))) * np.uint64(9)
-                t = s1 << np.uint64(17)
-                s2 ^= s0
-                s3 ^= s1
-                s1 ^= s2
-                s0 ^= s3
-                s2 ^= t
-                s3 = (s3 << np.uint64(45)) | (s3 >> np.uint64(19))
-                if q == 2:
-                    break
-                prod = (out >> np.uint64(32)) * np.uint64(3)
-                if (prod & _MASK32) >= _ONE:
-                    break
-            if q == 2:
                 a |= (out >> _TOP) << np.uint64(i)
-            else:
+        else:
+            low = _ALL
+            for i in range(n):
+                m = buf[i] * np.uint64(5)
+                out = ((m << np.uint64(7)) | (m >> np.uint64(57))) * np.uint64(9)
+                prod = (out >> np.uint64(32)) * np.uint64(3)
+                low = min(low, prod & _MASK32)
                 v = prod >> np.uint64(32)
                 a |= (v & _ONE) << np.uint64(i)
                 b |= (v >> _ONE) << np.uint64(i)
+            if low == 0:
+                s0 = t0
+                s1 = t1
+                s2 = t2
+                s3 = t3
+                a = np.uint64(0)
+                b = np.uint64(0)
+                for i in range(n):
+                    prod = np.uint64(0)
+                    while True:
+                        m = s1 * np.uint64(5)
+                        out = ((m << np.uint64(7)) | (m >> np.uint64(57))) * np.uint64(9)
+                        t = s1 << np.uint64(17)
+                        s2 ^= s0
+                        s3 ^= s1
+                        s1 ^= s2
+                        s0 ^= s3
+                        s2 ^= t
+                        s3 = (s3 << np.uint64(45)) | (s3 >> np.uint64(19))
+                        prod = (out >> np.uint64(32)) * np.uint64(3)
+                        if (prod & _MASK32) >= _ONE:
+                            break
+                    v = prod >> np.uint64(32)
+                    a |= (v & _ONE) << np.uint64(i)
+                    b |= (v >> _ONE) << np.uint64(i)
         lo[off + w] = a
         if q == 3:
             hi[off + w] = b
@@ -157,6 +190,42 @@ def _add_lane3(lo, hi, w, bit, v):
 
 
 @_kernel
+def _digits(idx, q):
+    """(x1, z1, x2, z2) for idx = ((x1 * q + z1) * q + x2) * q + z2 at q = 2 or 3."""
+    if q == 2:
+        return idx >> 3, (idx >> 2) & 1, (idx >> 1) & 1, idx & 1
+    return idx // 27, (idx // 9) % 3, (idx // 3) % 3, idx % 3
+
+
+@_kernel
+def _draw_pauli_table(kind, d, rng, table_start, table_len, table_cdf, table_exponents):
+    """The exponents of a firing pauli_probs gate (see _draw_pauli)."""
+    u = _rng_double(rng)
+    lo = table_start
+    hi = table_start + table_len - 1
+    while lo < hi:
+        mid = (lo + hi) >> 1
+        if table_cdf[mid] > u:
+            hi = mid
+        else:
+            lo = mid + 1
+    x1 = table_exponents[lo, 0]
+    z1 = table_exponents[lo, 1]
+    x2 = table_exponents[lo, 2]
+    z2 = table_exponents[lo, 3]
+    if kind == _NOISE_PAULI_CLASS:
+        if x1 != 0:
+            x1 = 1 + _rng_below(rng, d - 1)
+        if z1 != 0:
+            z1 = 1 + _rng_below(rng, d - 1)
+        if x2 != 0:
+            x2 = 1 + _rng_below(rng, d - 1)
+        if z2 != 0:
+            z2 = 1 + _rng_below(rng, d - 1)
+    return x1, z1, x2, z2
+
+
+@_kernel
 def _draw_pauli(kind, d, rng, table_start, table_len, table_cdf, table_exponents):
     """
     The exponents (x1, z1, x2, z2) of the non-identity Pauli of a firing N1, N2-with-prob or
@@ -168,35 +237,18 @@ def _draw_pauli(kind, d, rng, table_start, table_len, table_cdf, table_exponents
     z2 = np.int64(0)
     if kind == _NOISE_N1_D:
         r = 1 + _rng_below(rng, d * d - 1)
-        x1 = r % d
-        z1 = r // d
+        if d == 2:
+            x1 = r & 1
+            z1 = r >> 1
+        else:
+            x1 = r % 3
+            z1 = r // 3
     elif kind == _NOISE_N1_F:
         x1 = 1 + _rng_below(rng, d - 1)
     elif kind == _NOISE_N1_P:
         z1 = 1 + _rng_below(rng, d - 1)
     elif kind == _NOISE_PAULI_TABLE or kind == _NOISE_PAULI_CLASS:
-        u = _rng_double(rng)
-        lo = table_start
-        hi = table_start + table_len - 1
-        while lo < hi:
-            mid = (lo + hi) >> 1
-            if table_cdf[mid] > u:
-                hi = mid
-            else:
-                lo = mid + 1
-        x1 = table_exponents[lo, 0]
-        z1 = table_exponents[lo, 1]
-        x2 = table_exponents[lo, 2]
-        z2 = table_exponents[lo, 3]
-        if kind == _NOISE_PAULI_CLASS:
-            if x1 != 0:
-                x1 = 1 + _rng_below(rng, d - 1)
-            if z1 != 0:
-                z1 = 1 + _rng_below(rng, d - 1)
-            if x2 != 0:
-                x2 = 1 + _rng_below(rng, d - 1)
-            if z2 != 0:
-                z2 = 1 + _rng_below(rng, d - 1)
+        return _draw_pauli_table(kind, d, rng, table_start, table_len, table_cdf, table_exponents)
     else:
         while True:
             x1 = _rng_below(rng, d)
@@ -209,18 +261,20 @@ def _draw_pauli(kind, d, rng, table_start, table_len, table_cdf, table_exponents
 
 
 @_kernel
-def _push_event(events, n, k, s, x1, z1, x2, z2):
+def _event(k, s, x1, z1, x2, z2):
     """
-    Appends the event of noise gate k on shot s with the exponents (x1, z1, x2, z2), each below 4,
-    as entry n of events, doubling it when full, and returns events.  An event is one int64,
-    k << 24 | s << 8 | x1 | z1 << 2 | x2 << 4 | z2 << 6, so the events sort by gate, then shot.
+    The event of noise gate k on shot s with the exponents (x1, z1, x2, z2), each below 4, as one
+    int64, k << 24 | s << 8 | x1 | z1 << 2 | x2 << 4 | z2 << 6, so the events sort by gate, then shot.
     """
-    if n == events.shape[0]:
-        bigger = np.empty(2 * n + 64, dtype=np.int64)
-        bigger[:n] = events[:n]
-        events = bigger
-    events[n] = (k << 24) | (s << 8) | x1 | (z1 << 2) | (x2 << 4) | (z2 << 6)
-    return events
+    return (k << 24) | (s << 8) | x1 | (z1 << 2) | (x2 << 4) | (z2 << 6)
+
+
+@_kernel
+def _grow(events, n):
+    """A copy of events[:n] with room for at least twice as many."""
+    bigger = np.empty(2 * n + 64, dtype=np.int64)
+    bigger[:n] = events[:n]
+    return bigger
 
 
 # --------------------------------------------------------------------------
@@ -237,12 +291,13 @@ def _packed_draw(draw_fill, draw_arg, q, block, col0, end, shots, kinds, modes, 
 
     For each block, the entries e of the draw list run in op order: a fill (draw_fill[e]) of
     slot draw_arg[e] writes the block's words of fill_lo[slot] (and fill_hi at q = 3), and a noise
-    gate k = draw_arg[e] appends an event (see _push_event) on shot - col0 to events for each shot
+    gate k = draw_arg[e] appends an event (see _event) on shot - col0 to events for each shot
     of the block where it fires.  The numbers drawn do not depend on the frame, only on the op order
     and the block size, so the apply pass can then run all the blocks together.
     """
     n = np.int64(0)
     three = q == 3
+    buf = np.empty(64, dtype=np.uint64)
     b0 = np.int64(col0)
     while b0 < end:
         width = min(block, end - b0)
@@ -252,9 +307,9 @@ def _packed_draw(draw_fill, draw_arg, q, block, col0, end, shots, kinds, modes, 
             k = draw_arg[e]
             if draw_fill[e]:
                 if three:
-                    _fill_planes(rng, q, fill_lo[k], fill_hi[k], woff, width)
+                    _fill_planes(rng, q, fill_lo[k], fill_hi[k], woff, width, buf)
                 else:
-                    _fill_planes(rng, q, fill_lo[k], fill_lo[k], woff, width)
+                    _fill_planes(rng, q, fill_lo[k], fill_lo[k], woff, width, buf)
                 continue
             mode = modes[k]
             if mode == _NOISE_GEOMETRIC:
@@ -277,14 +332,10 @@ def _packed_draw(draw_fill, draw_arg, q, block, col0, end, shots, kinds, modes, 
                             hi = mid
                         else:
                             lo = mid + 1
-                    idx = lo
-                    z2 = idx % q
-                    idx //= q
-                    x2 = idx % q
-                    idx //= q
-                    z1 = idx % q
-                    x1 = idx // q
-                    events = _push_event(events, n, k, b0 - col0 + s, x1, z1, x2, z2)
+                    x1, z1, x2, z2 = _digits(lo, q)
+                    if n == events.shape[0]:
+                        events = _grow(events, n)
+                    events[n] = _event(k, b0 - col0 + s, x1, z1, x2, z2)
                     n += 1
             else:
                 geometric = mode == _NOISE_GEOMETRIC
@@ -295,7 +346,9 @@ def _packed_draw(draw_fill, draw_arg, q, block, col0, end, shots, kinds, modes, 
                 while h < bend:
                     x1, z1, x2, z2 = _draw_pauli(kinds[k], q, rng, table_start, table_len, table_cdf,
                                                  table_exponents)
-                    events = _push_event(events, n, k, h - col0, x1, z1, x2, z2)
+                    if n == events.shape[0]:
+                        events = _grow(events, n)
+                    events[n] = _event(k, h - col0, x1, z1, x2, z2)
                     n += 1
                     if geometric:
                         h = _rng_next_hit(rng, lq, h, shots)
@@ -309,7 +362,7 @@ def _packed_draw(draw_fill, draw_arg, q, block, col0, end, shots, kinds, modes, 
 
 @_kernel
 def _event_toggle(e, a, b, f, xl, zl):
-    """Applies the event e (see _push_event) at q = 2, skipping Z parts that are not live."""
+    """Applies the event e (see _event) at q = 2, skipping Z parts that are not live."""
     s = (e >> 8) & 0xFFFF
     w = s >> 6
     m = _ONE << np.uint64(s & 63)
@@ -413,7 +466,7 @@ def _packed_apply2(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, x
 
 @_kernel
 def _event_add3(e, a, b, f, xl, xh, zl, zh):
-    """Applies the event e (see _push_event) at q = 3, skipping Z parts that are not live."""
+    """Applies the event e (see _event) at q = 3, skipping Z parts that are not live."""
     s = (e >> 8) & 0xFFFF
     w = s >> 6
     bit = s & 63
