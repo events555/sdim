@@ -144,15 +144,12 @@ def _check_kernels_without_cache(root):
     assert out.tolist() == [3, 0, 2]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="numba's user-wide cache directory on Windows does not follow HOME")
-def test_package_imports_and_runs_without_a_writable_cache_directory(tmp_path):
+def _install_without_a_writable_cache_directory(tmp_path):
     """
-    A read-only install with a read-only home directory and NUMBA_CACHE_DIR unset: `import sdim`
-    used to raise "RuntimeError: cannot cache function '_rng_seed': no locator available".
-
-    The package is copied with a regular file in place of each __pycache__ directory, and HOME
-    and XDG_CACHE_HOME point below a regular file, so numba finds no cache directory even when
-    the tests run as root.
+    (root, env): a copy of sdim under root, with a regular file in place of each __pycache__
+    directory, and an environment whose HOME and XDG_CACHE_HOME point below a regular file and
+    which leaves NUMBA_CACHE_DIR unset, so numba finds no cache directory even when the tests
+    run as root.
     """
     root = tmp_path / "site"
     shutil.copytree(_SDIM_DIR, root / "sdim", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -171,10 +168,35 @@ def test_package_imports_and_runs_without_a_writable_cache_directory(tmp_path):
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": os.pathsep.join([str(root), _TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p]),
     })
+    return root, env
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="numba's user-wide cache directory on Windows does not follow HOME")
+def test_package_imports_and_runs_without_a_writable_cache_directory(tmp_path):
+    """
+    A read-only install with a read-only home directory and NUMBA_CACHE_DIR unset: `import sdim`
+    used to raise "RuntimeError: cannot cache function '_rng_seed': no locator available".
+    """
+    root, env = _install_without_a_writable_cache_directory(tmp_path)
     script = f"import test_jit_modes as t\nt._check_kernels_without_cache({str(root)!r})\n"
     result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
                             capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
+@pytest.mark.skipif(sys.platform == "win32", reason="numba's user-wide cache directory on Windows does not follow HOME")
+def test_precompile_refuses_when_numba_has_no_writable_cache_directory(tmp_path):
+    """
+    With no cache directory the compiled kernels would be lost when the process ends, so
+    `python -m sdim.precompile` says so and fails at once instead of compiling and reporting success.
+    """
+    root, env = _install_without_a_writable_cache_directory(tmp_path)
+    command = [sys.executable, "-m", "sdim.precompile", "--dimensions", "3", "--processes", "1"]
+    result = subprocess.run(command, env=env, cwd=str(root), capture_output=True, text=True, timeout=600)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "numba has no writable cache directory" in result.stderr and "NUMBA_CACHE_DIR" in result.stderr
+    assert "sdim kernels compiled" not in result.stdout
 
 
 def _check_kernels_load_from_the_user_cache(root, cache):
@@ -196,23 +218,31 @@ def _check_kernels_load_from_the_user_cache(root, cache):
     except ImportError:
         return
     assert os.path.abspath(sys.modules["shepherd"].__file__).startswith(root), sys.modules["shepherd"].__file__
+    from sdim.dem import ErrorMechanism
     from sdim.precompile import _DECODERS
-    detectors, _ = dem.compile_sampler(0, dtype="auto").sample(5)
-    for name in _DECODERS:
-        try:
-            decoder = Decoder.create(name)
-        except ImportError:
-            continue
-        decoder.compile_decoder_for_dem(dem).decode_shots(detectors)
+    # A model with a line on four detectors and the observable, which the matching decoder splits
+    # into two edges, decoded with every edge setting.
+    hyperedge = DetectorErrorModel(7, 4, 1, [ErrorMechanism(0.01, [{0: 1, 1: 1}]),
+                                             ErrorMechanism(0.01, [{2: 1, 3: 1}]),
+                                             ErrorMechanism(0.01, [{0: 1, 1: 1, 2: 1, 3: 1, 4: 1}])])
+    for model in (dem, hyperedge):
+        detectors, _ = model.compile_sampler(0, dtype="auto").sample(5)
+        for name in _DECODERS:
+            for edges in ("auto", "lines", "generators"):
+                try:
+                    decoder = Decoder.create(name, edges=edges)
+                except ImportError:
+                    break
+                decoder.compile_decoder_for_dem(model).decode_shots(detectors)
     used = [(f"{module_name}.{name}", kernel) for module_name, module in list(sys.modules.items())
-            if module_name.startswith("shepherd.") and module is not None
+            if module_name.split(".")[0] in ("sdim", "shepherd") and module is not None
             for name, kernel in vars(module).items()
             if isinstance(kernel, CPUDispatcher) and kernel.signatures]
-    assert used
+    assert any(name.startswith("shepherd.") for name, _ in used)
     for name, kernel in used:
         assert kernel.stats.cache_path.startswith(cache), (name, kernel.stats.cache_path)
     compiled = [name for name, kernel in used if kernel.stats.cache_misses]
-    assert not compiled, f"decoder kernels compiled again after sdim.precompile: {compiled}"
+    assert not compiled, f"kernels compiled again after sdim.precompile: {compiled}"
 
 
 @pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
@@ -274,6 +304,61 @@ def test_precompile_skips_a_decoder_whose_optional_dependency_is_missing(tmp_pat
     assert "sdim kernels compiled" in result.stdout
 
 
+def _probe_which_sdim(seen):
+    """
+    A stand-in for `subprocess.run` that starts the same interpreter in the same working directory
+    and environment, asks it which sdim it imports, records the answer in `seen` and reports success.
+    """
+    real_run = subprocess.run
+
+    def run(command, **kwargs):
+        probe = [command[0], "-c", "import sdim; print(sdim.__file__)"]
+        result = real_run(probe, **{**kwargs, "capture_output": True, "text": True})
+        seen.append(os.path.abspath(result.stdout.strip()))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    return run
+
+
+def _decoy_sdim(directory):
+    """A directory holding an empty package named sdim."""
+    (directory / "sdim").mkdir(parents=True)
+    (directory / "sdim" / "__init__.py").write_text("")
+    return directory
+
+
+def test_precompile_processes_compile_the_sdim_that_started_them(tmp_path, monkeypatch):
+    """
+    The processes that sdim.precompile starts import the sdim it was imported from, also when the
+    working directory holds another package named sdim, which `python -m` puts first on the path.
+    """
+    import sdim.precompile as precompile
+    monkeypatch.chdir(_decoy_sdim(tmp_path / "decoy"))
+    seen = []
+    monkeypatch.setattr(subprocess, "run", _probe_which_sdim(seen))
+    precompile._compile_in_subprocess([3])
+    assert seen == [os.path.join(_SDIM_DIR, "__init__.py")]
+
+
+def test_first_call_benchmark_precompiles_the_sdim_it_measures(tmp_path, monkeypatch):
+    """`bench_first_call.py --sdim-root R --modes precompiled` runs sdim.precompile on the sdim of R."""
+    benchmarks = os.path.join(os.path.dirname(_TESTS_DIR), "benchmarks")
+    monkeypatch.syspath_prepend(os.path.join(benchmarks, "compare"))
+    monkeypatch.syspath_prepend(benchmarks)
+    import bench_first_call
+    other = _decoy_sdim(tmp_path / "other")
+    seen = []
+    monkeypatch.setattr(subprocess, "run", _probe_which_sdim(seen))
+    bench_first_call._precompiled_cache(str(tmp_path), sys.executable, str(other))
+    assert seen == [str(other / "sdim" / "__init__.py")]
+
+
+def _unparsed_kernels(used):
+    return sorted(name for name, kernel in used
+                  if all(getattr(cres.library, "_linking_bitcode", None) is not None
+                         for cres in kernel.overloads.values()))
+
+
 def _sample_dem_and_report(path):
     """Runs in each child process of the next test: samples DEMs and writes what it saw to `path`."""
     from sdim._jit import _QuickLoadCache
@@ -291,6 +376,10 @@ def _sample_dem_and_report(path):
         "loaded": sorted(name for name, kernel in used if kernel.stats.cache_hits),
         # numba imports numba.np.linalg when it loads its registries (BaseContext.refresh).
         "registries_loaded": "numba.np.linalg" in sys.modules,
+        # Whether this numba is one that sdim's loads were checked against, and which of them it uses.
+        "flags": [getattr(sdim._jit, name, None) for name in ("_TESTED", "_QUICK_LOAD", "_CHECKED_FILES", "_LAZY_LINK")],
+        # Loaded kernels whose LLVM bitcode is not parsed: every one, until something links it.
+        "unparsed": _unparsed_kernels(used),
     }
     # A kernel compiled now, after the quick loads, calls one of the loaded kernels.
     out = np.empty(3, dtype=np.int64)
@@ -301,7 +390,14 @@ def _sample_dem_and_report(path):
         return out.sum()
 
     report["new_kernel"] = int(call_loaded(np.array([-7, 0, 12], dtype=np.int64), 5, out))
+    report["new_kernel_again"] = int(call_loaded(np.array([3, -1, 9], dtype=np.int64), 7, out))
     report["registries_loaded_after_compile"] = "numba.np.linalg" in sys.modules
+    report["unparsed_after_compile"] = _unparsed_kernels(used)
+    # The loaded kernel that the new one links: loaded from the cache, then its bitcode parsed.
+    linked = sdim.program._floor_mod_int64
+    report["linked"] = [linked.stats.cache_hits != {}, sorted(
+        (type(cres.library).__name__, getattr(cres.library, "_linking_bitcode", None) is None)
+        for cres in linked.overloads.values())]
     with open(path, "w") as f:
         json.dump(report, f)
 
@@ -311,8 +407,98 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
     """
     A process whose kernels are all in numba's cache loads them without numba's typing and lowering
     registries (no numba.np.linalg, hence no scipy.linalg) and samples exactly what the process that
-    compiled them sampled, at q = 5, 65537, 1000003 and 2147483629. A kernel compiled after the
-    loads still works and calls a loaded one.
+    compiled them sampled, at q = 5, 65537, 1000003 and 2147483629. The loads leave the kernels'
+    LLVM bitcode unparsed. A kernel compiled after the loads still works and calls a loaded one,
+    whose bitcode it then parses to link it. With the lazy bitcode switched off, the kernels load
+    without the registries and parse their bitcode, and sample the same. Under a numba release that
+    sdim was not checked against (here a faked version number), the kernels load numba's own way:
+    numba loads its registries before the first load and parses the bitcode, and they sample the same.
+    """
+    env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"))
+    env.pop("NUMBA_DISABLE_JIT", None)
+    env["PYTHONPATH"] = os.pathsep.join([_TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p])
+    reports = []
+    stock_setup = "import sdim._jit\nsdim._jit._LAZY_LINK = False\n"
+    # The version is faked only while sdim._jit reads it: numba's cache files record the real one.
+    untested_setup = ("import numba\nversion = numba.__version__\nnumba.__version__ = '0.999.0'\n"
+                      "import sdim._jit\nnumba.__version__ = version\n")
+    for run, setup in (("compile", ""), ("load", ""), ("stock", stock_setup), ("untested", untested_setup)):
+        path = tmp_path / f"{run}.json"
+        script = f"{setup}import test_jit_modes as t\nt._sample_dem_and_report({str(path)!r})\n"
+        result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
+                                capture_output=True, text=True, timeout=600)
+        assert result.returncode == 0, result.stdout + result.stderr
+        with open(path) as f:
+            reports.append(json.load(f))
+    compiled, loaded, stock, untested = reports
+    assert compiled["compiled"] and compiled["quick"]
+    for run in (loaded, stock):
+        assert run["quick"] and run["compiled"] == [] and run["loaded"] == compiled["compiled"]
+        assert not run["registries_loaded"]
+        assert run["registries_loaded_after_compile"]
+        assert run["new_kernel"] == compiled["new_kernel"] == 5
+        assert run["new_kernel_again"] == compiled["new_kernel_again"] == 11
+        assert list(run["samples"]) == ["5", "65537", "1000003", "2147483629"]
+        assert run["samples"] == compiled["samples"]
+    # The loads leave each kernel's LLVM bitcode unparsed, and linking a loaded kernel into a new
+    # one parses that kernel's bitcode only.  Without the lazy bitcode numba parses it on load.
+    assert compiled["unparsed"] == [] and stock["unparsed"] == []
+    assert compiled["linked"] == [False, [["JITCodeLibrary", True]]]
+    assert stock["linked"] == [True, [["JITCodeLibrary", True]]]
+    if sdim._jit._LAZY_LINK:
+        assert loaded["unparsed"] == loaded["loaded"]
+        assert loaded["unparsed_after_compile"] == loaded["unparsed"]
+        assert loaded["linked"] == [True, [["_LazyLinkLibrary", True]]]
+    else:
+        assert loaded["unparsed"] == [] and loaded["linked"] == stock["linked"]
+    assert untested["registries_loaded"] and untested["unparsed"] == []
+    assert untested["flags"] == [False, False, False, False]
+    assert untested["compiled"] == [] and untested["loaded"] == compiled["compiled"]
+    assert untested["samples"] == compiled["samples"]
+    assert untested["new_kernel"] == 5 and untested["new_kernel_again"] == 11
+
+
+def _link_while_looking_up_and_report(path):
+    """
+    Runs in the child of the next test. For every kernel loaded from the cache, one thread looks up
+    the kernel's entry point over and over while this thread links the kernel (parses its bitcode),
+    and the report counts lookups that found nothing.
+    """
+    import threading
+    sys.setswitchinterval(1e-6)
+    for d in (5, 65537):
+        DetectorErrorModel.from_circuit(_dem_circuit(d)).compile_sampler(11, dtype="auto").sample(50)
+    libraries = [(cres.library, cres.fndesc.llvm_cpython_wrapper_name)
+                 for _, kernel in _package_kernels() for cres in kernel.overloads.values()
+                 if getattr(cres.library, "_linking_bitcode", None) is not None]
+    misses, lookups = 0, 0
+    for library, wrapper in libraries:
+        started, done = threading.Event(), threading.Event()
+        found = []
+
+        def look_up(library=library, wrapper=wrapper):
+            started.set()
+            while not done.is_set():
+                found.append(library.get_pointer_to_function(wrapper))
+
+        thread = threading.Thread(target=look_up)
+        thread.start()
+        started.wait()
+        library._get_module_for_linking()
+        done.set()
+        thread.join()
+        found.append(library.get_pointer_to_function(wrapper))
+        misses += sum(1 for address in found if not address)
+        lookups += len(found)
+    with open(path, "w") as f:
+        json.dump({"libraries": len(libraries), "lookups": lookups, "misses": misses}, f)
+
+
+@pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
+def test_loaded_kernel_entry_points_resolve_while_another_thread_links_them(tmp_path):
+    """
+    A loaded kernel's entry point resolves at every moment while another thread parses the
+    kernel's bitcode to link it.
     """
     env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"))
     env.pop("NUMBA_DISABLE_JIT", None)
@@ -320,20 +506,83 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
     reports = []
     for run in ("compile", "load"):
         path = tmp_path / f"{run}.json"
-        script = f"import test_jit_modes as t\nt._sample_dem_and_report({str(path)!r})\n"
+        script = f"import test_jit_modes as t\nt._link_while_looking_up_and_report({str(path)!r})\n"
         result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
                                 capture_output=True, text=True, timeout=600)
         assert result.returncode == 0, result.stdout + result.stderr
         with open(path) as f:
             reports.append(json.load(f))
     compiled, loaded = reports
-    assert compiled["compiled"] and compiled["quick"]
-    assert loaded["quick"] and loaded["compiled"] == [] and loaded["loaded"] == compiled["compiled"]
-    assert not loaded["registries_loaded"]
-    assert loaded["registries_loaded_after_compile"]
-    assert loaded["new_kernel"] == compiled["new_kernel"] == 5
-    assert list(loaded["samples"]) == ["5", "65537", "1000003", "2147483629"]
-    assert loaded["samples"] == compiled["samples"]
+    assert compiled["libraries"] == 0
+    if sdim._jit._LAZY_LINK:
+        assert loaded["libraries"] > 0 and loaded["lookups"] > loaded["libraries"]
+    assert loaded["misses"] == 0
+
+
+_SUM_KERNEL = ("import numpy as np\n"
+               "from sdim._jit import _kernel\n"
+               "\n"
+               "@_kernel\n"
+               "def total(values):\n"
+               "    out = 0\n"
+               "    for value in values:\n"
+               "        out += value\n"
+               "    return out\n")
+
+# Child processes of the next test.  Each calls `total` on int16 then int8 values and prints the
+# sums and the signatures that compiled; the index rewrite points the int16 entry at the int8 data.
+_SUM_CALLS = ("import numpy as np, sum_kernel\n"
+              "a = np.array([300, 400, -500], dtype=np.int16)\n"
+              "b = np.array([1, 2, 3], dtype=np.int8)\n"
+              "print(int(sum_kernel.total(a)), int(sum_kernel.total(b)),\n"
+              "      sorted(str(s[0].dtype) for s in sum_kernel.total.stats.cache_misses))\n")
+_POINT_INT16_AT_INT8 = ("from numba import types\n"
+                        "import sum_kernel\n"
+                        "files = sum_kernel.total._cache._cache_file\n"
+                        "(key, name), = files._load_index().items()\n"
+                        "assert str(key[0][0].dtype) == 'int8', key\n"
+                        "files._save_index({((types.Array(types.int16, 1, 'C'),),) + key[1:]: name})\n")
+
+
+@pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
+@pytest.mark.skipif(not sdim._jit._CHECKED_FILES, reason="numba's own cache files: a numba release sdim was not checked against")
+@pytest.mark.parametrize("damage", ["empty index", "garbage index", "cut data", "data of another signature"])
+def test_kernel_compiles_again_in_place_of_a_cache_entry_it_cannot_use(tmp_path, damage):
+    """
+    A cache index or data file that does not unpickle, and an index entry that names the data of
+    other argument types (what two processes saving entries of one kernel at once can leave), read
+    as missing: the kernel compiles, returns the right values, and a later process loads it again.
+    numba itself raises on such files, or runs the other signature's machine code.
+    """
+    (tmp_path / "sum_kernel.py").write_text(_SUM_KERNEL)
+    cache = tmp_path / "cache"
+    env = dict(os.environ, NUMBA_CACHE_DIR=str(cache))
+    env.pop("NUMBA_DISABLE_JIT", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path)] + [p for p in [env.get("PYTHONPATH")] if p])
+
+    def run(code):
+        result = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path),
+                                capture_output=True, text=True, timeout=600)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout.strip()
+
+    if damage == "data of another signature":
+        run("import numpy as np, sum_kernel\nsum_kernel.total(np.array([1], dtype=np.int8))\n")
+        run(_POINT_INT16_AT_INT8)
+        repaired = "['int16', 'int8']"
+    else:
+        assert run(_SUM_CALLS) == "200 6 ['int16', 'int8']"
+        index, = cache.rglob("*.nbi")
+        data = sorted(cache.rglob("*.nbc"))
+        if damage == "empty index":
+            index.write_bytes(b"")
+        elif damage == "garbage index":
+            index.write_bytes(b"not a pickle")
+        else:
+            data[0].write_bytes(data[0].read_bytes()[:100])
+        repaired = "['int16', 'int8']" if "index" in damage else "['int16']"
+    assert run(_SUM_CALLS) == f"200 6 {repaired}"
+    assert run(_SUM_CALLS) == "200 6 []"
 
 
 # --------------------------------------------------------------------------
