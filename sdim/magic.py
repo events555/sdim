@@ -2364,12 +2364,22 @@ def _support_increments(rows, axes) -> list:
 
 
 def _batched_support_parts(mechanism_rows: list, d: int, axes) -> list:
-    """`_chain_support_parts` of each list of rows in `mechanism_rows`, with one call of the terms kernel for all."""
-    increments = [_support_increments(rows, axes) for rows in mechanism_rows]
+    """
+    `_chain_support_parts` of each list of rows in `mechanism_rows`, with one call of the terms kernel for all.
+
+    A mechanism whose chain rows are all empty rotates nothing: its vectors are A_i = f_i and zero
+    vectors B, and it needs no terms.
+    """
+    rotating = [any(chain for _, chain in rows) for rows in mechanism_rows]
+    increments = [_support_increments(rows, axes) if rot else [] for rows, rot in zip(mechanism_rows, rotating)]
     flat = [inc for incs in increments for inc in incs]
     terms = _terms(axes, flat) if any(flat) else [[] for _ in flat]
     out, at = [], 0
-    for rows, incs in zip(mechanism_rows, increments):
+    for rows, rot, incs in zip(mechanism_rows, rotating, increments):
+        if not rot:
+            n = len(rows)
+            out.append(([dict(f) for f, _ in rows], [{} for _ in range(n * (n + 1) // 2)]))
+            continue
         out.append(_chain_support_parts(rows, d, axes, terms[at:at + len(incs)]))
         at += len(incs)
     return out
@@ -4268,6 +4278,12 @@ class ExactCorrector:
         """
         if self._reading is not None:
             return self._reading
+        with _gc_paused():
+            self._reading = self._build_reading_map()
+        return self._reading
+
+    def _build_reading_map(self) -> tuple:
+        """The body of `_reading_map`."""
         model = self._model
         an = model._axes
         d = self.dimension
@@ -4298,8 +4314,7 @@ class ExactCorrector:
         np.cumsum([len(c) if c else 0 for c in out], out=ptr[1:])
         row = np.array([r for c in out if c for r in sorted(c)], dtype=np.int64)
         coef = np.array([c[r] for c in out if c for r in sorted(c)], dtype=np.int64)
-        self._reading = (ptr, row, coef)
-        return self._reading
+        return ptr, row, coef
 
     def read_lines(self, shot_ptr, line, power) -> Hypothesis:
         """

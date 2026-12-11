@@ -6619,20 +6619,6 @@ def _sort_touched(touched, n, spare, digit_count, passes, marks):
 
 
 @njit(inline="always")
-def _put_term(r, w, total, d, run_live, term_run, term_w, term_a, n_terms):
-    """Appends the term (r, w mod d, total) at n_terms unless w = 0 mod d or run r has an empty row img."""
-    w %= d
-    if w < 0:
-        w += d
-    if w == 0 or run_live[r] == 0:
-        return n_terms
-    term_run[n_terms] = r
-    term_w[n_terms] = w
-    term_a[n_terms] = total
-    return n_terms + 1
-
-
-@njit(inline="always")
 def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, term_run,
                  term_w, term_a):
     """
@@ -6658,7 +6644,7 @@ def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_pr
                 j -= 1
             tlist[j + 1] = x
     else:
-        tlist[:nt] = np.sort(tlist[:nt])
+        tlist[:nt].sort()
     n_terms = 0
     i = 0
     while i < nt:
@@ -6666,29 +6652,48 @@ def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_pr
         total = 0
         while i < nt and tlist[i] < end_chain:
             a = tlist[i]
-            total = (total + tval[a]) % d
+            total += tval[a]
+            if total >= d:
+                total -= d
             stop = end_chain
             if i + 1 < nt and tlist[i + 1] < end_chain:
                 stop = tlist[i + 1]
             i += 1
             if total == 0:
                 continue
-            # The piece a .. stop - 1 has the total `total`.
+            # The piece a .. stop - 1 has the total `total`. Its terms are the first run, the runs
+            # strictly between the first and the last one that have a net sign, and the last run.
             first = run_of[a]
             last = run_of[stop - 1]
-            if first == last:
-                n_terms = _put_term(first, sign_prefix[stop] - sign_prefix[a], total, d, run_live, term_run,
-                                    term_w, term_a, n_terms)
-                continue
-            n_terms = _put_term(first, sign_prefix[run_end[first]] - sign_prefix[a], total, d, run_live, term_run,
-                                term_w, term_a, n_terms)
-            # The runs strictly between the first and the last one, with a net sign.
-            for k in range(np.searchsorted(net_runs, first + 1), np.searchsorted(net_runs, last)):
-                r = net_runs[k]
-                n_terms = _put_term(r, sign_prefix[run_end[r]] - sign_prefix[run_start[r]], total, d, run_live,
-                                    term_run, term_w, term_a, n_terms)
-            n_terms = _put_term(last, sign_prefix[stop] - sign_prefix[run_start[last]], total, d, run_live, term_run,
-                                term_w, term_a, n_terms)
+            k_lo = 0
+            k_hi = 0
+            if last > first + 1:
+                k_lo = np.searchsorted(net_runs, first + 1)
+                k_hi = np.searchsorted(net_runs, last)
+            n_cand = 1 + (k_hi - k_lo) + (1 if last != first else 0)
+            for c in range(n_cand):
+                if c == 0:
+                    r = first
+                    w = sign_prefix[stop if first == last else run_end[first]] - sign_prefix[a]
+                elif c <= k_hi - k_lo:
+                    r = net_runs[k_lo + c - 1]
+                    w = sign_prefix[run_end[r]] - sign_prefix[run_start[r]]
+                else:
+                    r = last
+                    w = sign_prefix[stop] - sign_prefix[run_start[last]]
+                # W mod d. |W| is a sum of signs, usually below d, so the division is rarely needed.
+                if w < 0:
+                    w += d
+                if w < 0 or w >= d:
+                    w %= d
+                    if w < 0:
+                        w += d
+                if w == 0 or run_live[r] == 0:
+                    continue
+                term_run[n_terms] = r
+                term_w[n_terms] = w
+                term_a[n_terms] = total
+                n_terms += 1
     return n_terms
 
 
