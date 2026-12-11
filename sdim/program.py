@@ -3285,22 +3285,21 @@ class Program:
         
         # Noise output: the sampled (or enumerated) noise array is allocated once and filled
         # gate by gate; with lazy noise, only each gate's parameters are kept.
-        num_noise_gates = sum(
-            1 for circuit in circuits for instruction in circuit.operations if instruction.gate_id in (17, 18)
-        )
         noise_array = None
         noise_counter = 0
+        num_noise_gates = 0 if lazy_noise else sum(
+            1 for circuit in circuits for instruction in circuit.operations if instruction.gate_id in (17, 18)
+        )
         if not lazy_noise and num_noise_gates:
             noise_array = np.zeros((num_noise_gates, extra_shots, 4), dtype=np.int64)
-        noise_kind = []
-        noise_mode = []
-        noise_log_q = []
-        noise_cdf_offset = []
+        # With lazy noise, one row per noise gate: (kind, mode, log_q, cdf_offset, table_offset,
+        # table_size).  A row depends only on the gate and its params, which circuits often share
+        # between gates, so it is computed once per (gate, params) object.
+        noise_rows = []
+        noise_rows_by_params = {}
         cdf_parts = []
         cdf_offsets_by_distribution = {}
         cdf_size = 0
-        noise_table_offset = []
-        noise_table_size = []
 
         # pauli_probs tables.  Each table object seen in this build is checked once and turned into
         # its sampling form, kept with the object (which keeps its id unique while the build runs)
@@ -3351,12 +3350,8 @@ class Program:
                 # entry from its conditional cumulative distribution (and, for a class, draws the
                 # starred exponents).
                 mode, log_q = _event_probability_mode(sampler.total)
-                noise_kind.append(_NOISE_PAULI_CLASS if sampler.uniform else _NOISE_PAULI_TABLE)
-                noise_mode.append(mode)
-                noise_log_q.append(log_q)
-                noise_cdf_offset.append(-1)
-                noise_table_offset.append(_table_offset(entry))
-                noise_table_size.append(len(sampler))
+                noise_rows.append((_NOISE_PAULI_CLASS if sampler.uniform else _NOISE_PAULI_TABLE, mode, log_q,
+                                   -1, _table_offset(entry), len(sampler)))
             elif not building_error_mechanism:
                 # One uniform draw per shot picks the entry, or the identity when it is at least
                 # the table's total.
@@ -3469,6 +3464,13 @@ class Program:
                     continue
                 if gate_id not in _IR_BUILD_GATES:
                     continue
+                if lazy_noise and (gate_id == 17 or gate_id == 18):
+                    memo = (gate_id, id(instruction.params))
+                    row = noise_rows_by_params.get(memo)
+                    if row is not None:
+                        noise_rows.append(row)
+                        noise_counter += 1
+                        continue
 
                 if instruction.gate_id == 17 and instruction.params.get('pauli_probs') is not None:
                     _pauli_table_noise(instruction, 1)
@@ -3483,12 +3485,7 @@ class Program:
                         # The sampled path applies the error when U >= 1 - prob.
                         probability = float(instruction.params['prob'])
                         mode, log_q = _probability_mode(probability)
-                        noise_kind.append(_NOISE_N1_KIND[channel])
-                        noise_mode.append(mode)
-                        noise_log_q.append(log_q)
-                        noise_cdf_offset.append(-1)
-                        noise_table_offset.append(-1)
-                        noise_table_size.append(0)
+                        noise_rows.append((_NOISE_N1_KIND[channel], mode, log_q, -1, -1, 0))
 
                     elif not building_error_mechanism:
                         if channel == 'd':
@@ -3561,12 +3558,7 @@ class Program:
                             # The sampled path applies the error when U < prob.
                             probability = float(instruction.params.get('prob', 0.0))
                             mode, log_q = _probability_mode(probability)
-                            noise_kind.append(_NOISE_N2_UNIFORM)
-                            noise_mode.append(mode)
-                            noise_log_q.append(log_q)
-                            noise_cdf_offset.append(-1)
-                            noise_table_offset.append(-1)
-                            noise_table_size.append(0)
+                            noise_rows.append((_NOISE_N2_UNIFORM, mode, log_q, -1, -1, 0))
                         else:
                             offset = cdf_offsets_by_distribution.get(id(distribution))
                             if offset is None:
@@ -3575,12 +3567,7 @@ class Program:
                                 cdf_parts.append(cdf)
                                 cdf_size += cdf.shape[0]
                                 cdf_offsets_by_distribution[id(distribution)] = offset
-                            noise_kind.append(_NOISE_N2_DIST)
-                            noise_mode.append(_NOISE_PER_SHOT)
-                            noise_log_q.append(0.0)
-                            noise_cdf_offset.append(offset)
-                            noise_table_offset.append(-1)
-                            noise_table_size.append(0)
+                            noise_rows.append((_NOISE_N2_DIST, _NOISE_PER_SHOT, 0.0, offset, -1, 0))
 
                     elif not building_error_mechanism:
 
@@ -3618,6 +3605,11 @@ class Program:
                         error_skip_offset += two_qudit_number_of_noise_events - 1
 
                     noise_counter += 1
+
+                if lazy_noise and (gate_id == 17 or gate_id == 18):
+                    # The circuits keep the params objects, so their ids stay unique while the build runs.
+                    noise_rows_by_params[memo] = noise_rows[-1]
+                    continue
 
                 if instruction.gate_id in (19, 20):
                     if 'expr' not in instruction.params:
@@ -3672,6 +3664,8 @@ class Program:
         )
 
         if lazy_noise:
+            noise_kind, noise_mode, noise_log_q, noise_cdf_offset, noise_table_offset, noise_table_size = (
+                zip(*noise_rows) if noise_rows else ((),) * 6)
             noise_model = NoiseModel(
                 kind=np.array(noise_kind, dtype=np.int64),
                 mode=np.array(noise_mode, dtype=np.int64),
