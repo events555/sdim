@@ -35,3 +35,9 @@ push, never force push.
 | shepherd test_fault_count_collect::test_fits_on_fault_count_rows_agree_with_direct_rows | statistical interval missed by 4e-5 | flaky |
 | shepherd test_fault_count_collect::test_max_errors_counts_effective_errors_of_the_stratified_estimate | "450.13 < 400" | flaky |
 | test_dem_backward::test_compile_time_is_linear_in_rounds | timing, canary 3.15 and 3.11 newest | flaky timing |
+
+## Release gate (planner, 2026-12-11)
+
+The PR to main waits until the fingerprint step in CI is blocking and equal on every platform (Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows) in every mode (native at each SIMD level, numba). Until then the macOS and Windows fingerprint steps run, upload their dumps and do not block. Every differing class must have a fixing branch before the comparison rerun (7.6).
+
+Libm sites (planner's suggestion): prefer correctly rounded log, log1p and expm1 (double-double with an exact fallback only for hard cases, CORE-MATH style), which match glibc almost everywhere and keep the one-time Linux change small; decimal only as the rare fallback. Measure the Linux changed-key count per option and choose the fewest changes with no measurable hot-path cost. The same for the geometric-skip log in the samplers.
