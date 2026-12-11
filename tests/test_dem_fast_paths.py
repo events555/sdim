@@ -456,11 +456,13 @@ def test_symbolic_forms_take_time_linear_in_the_expression():
     def best(n):
         fn = _compile_detector(" + ".join(f"{j % 5 + 1}*rec[{j}]" for j in range(n)) + " - rec[0]", 3)
         times = []
+        # CPU time: under load a call longer than a scheduler time slice also waits for a core. Windows
+        # counts CPU time in steps of about 16 ms, longer than the small call, so it measures wall time.
+        clock = time.perf_counter if time.get_clock_info("process_time").resolution > 1e-3 else time.process_time
         for _ in range(3):
-            # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = time.process_time()
+            t = clock()
             form = dem_module._symbolic_coefficients(fn, n, 3, {})
-            times.append(time.process_time() - t)
+            times.append(clock() - t)
         assert form[:4] == (0, 0, 2, 0)
         return min(times)
 
