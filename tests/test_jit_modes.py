@@ -214,16 +214,17 @@ def test_read_only_install_caches_precompiled_kernels_in_the_user_cache_director
 
 
 def _sample_dem_and_report(path):
-    """Runs in each child process of the next test: samples a DEM and writes what it saw to `path`."""
+    """Runs in each child process of the next test: samples DEMs and writes what it saw to `path`."""
     from sdim._jit import _QuickLoadCache
-    dem = DetectorErrorModel.from_circuit(_dem_circuit(5))
-    detectors, observables = dem.compile_sampler(11, dtype="auto").sample(50)
+    samples = {}
+    for d in (5, 65537, 1000003, 2147483629):
+        dem = DetectorErrorModel.from_circuit(_dem_circuit(d))
+        detectors, observables = dem.compile_sampler(11, dtype="auto").sample(50)
+        samples[d] = [str(dem), detectors.tolist(), observables.tolist(), str(detectors.dtype),
+                      str(observables.dtype)]
     used = [(name, kernel) for name, kernel in _package_kernels() if kernel.signatures]
     report = {
-        "dem": str(dem),
-        "detectors": detectors.tolist(),
-        "observables": observables.tolist(),
-        "dtypes": [str(detectors.dtype), str(observables.dtype)],
+        "samples": samples,
         "quick": all(isinstance(kernel._cache, _QuickLoadCache) for _, kernel in used),
         "compiled": sorted(name for name, kernel in used if kernel.stats.cache_misses),
         "loaded": sorted(name for name, kernel in used if kernel.stats.cache_hits),
@@ -249,7 +250,8 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
     """
     A process whose kernels are all in numba's cache loads them without numba's typing and lowering
     registries (no numba.np.linalg, hence no scipy.linalg) and samples exactly what the process that
-    compiled them sampled. A kernel compiled after the loads still works and calls a loaded one.
+    compiled them sampled, at q = 5, 65537, 1000003 and 2147483629. A kernel compiled after the
+    loads still works and calls a loaded one.
     """
     env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"))
     env.pop("NUMBA_DISABLE_JIT", None)
@@ -269,8 +271,8 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
     assert not loaded["registries_loaded"]
     assert loaded["registries_loaded_after_compile"]
     assert loaded["new_kernel"] == compiled["new_kernel"] == 5
-    for key in ("dem", "detectors", "observables", "dtypes"):
-        assert loaded[key] == compiled[key], key
+    assert list(loaded["samples"]) == ["5", "65537", "1000003", "2147483629"]
+    assert loaded["samples"] == compiled["samples"]
 
 
 # --------------------------------------------------------------------------
