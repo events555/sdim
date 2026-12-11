@@ -252,3 +252,8 @@ Scripts that produced these are in `plans/prototypes/` (`bench1.py`, `bench_dtyp
 ## Status
 
 The planner tracks state in its own session. Ask it, or read `git log origin/test`.
+
+## Speed work package (user, 2026-12-11)
+
+WP7 (plans/wp7-speed.md) closes speed gaps found by the comparison. It starts after task 5.10
+merges and runs before the PR to `main`.
