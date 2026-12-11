@@ -708,14 +708,18 @@ def test_large_prime_dimensions_are_checked_quickly(tmp_path):
 
 def test_to_lines_is_exact_for_dimensions_above_int32():
     """At d above 2**31 the numba expansion multiplied residues in int64 and overflowed."""
+    def expand(d, first):
+        dem = DetectorErrorModel(d, 2, 0, [ErrorMechanism(0.2, [{0: first, 1: d - 2}], "b")])
+        (line,) = dem.to_lines(max_lines_per_mechanism=10).mechanisms
+        # The probability goes through log1p and expm1, which round the last bit differently on Windows and
+        # on Intel macOS than in glibc, so only the residues are compared exactly.
+        assert line.probability == pytest.approx(0.2, rel=1e-14)
+        return line.generators, line.source
+
     d = 1099511627791        # prime, about 2**40
-    dem = DetectorErrorModel(d, 2, 0, [ErrorMechanism(0.2, [{0: 3, 1: d - 2}], "b")])
-    assert dem.to_lines(max_lines_per_mechanism=10).mechanisms == [
-        ErrorMechanism(0.2, [{0: 1, 1: pow(3, -1, d) * (d - 2) % d}], "b")]
+    assert expand(d, 3) == ([{0: 1, 1: pow(3, -1, d) * (d - 2) % d}], "b")
     d = 2 ** 31 - 1          # the largest dimension the numba expansion takes
-    dem = DetectorErrorModel(d, 2, 0, [ErrorMechanism(0.2, [{0: d - 3, 1: d - 2}], "b")])
-    assert dem.to_lines(max_lines_per_mechanism=10).mechanisms == [
-        ErrorMechanism(0.2, [{0: 1, 1: pow(d - 3, -1, d) * (d - 2) % d}], "b")]
+    assert expand(d, d - 3) == ([{0: 1, 1: pow(d - 3, -1, d) * (d - 2) % d}], "b")
 
 
 def test_v1_labels_that_look_like_json_are_read_verbatim(tmp_path):
