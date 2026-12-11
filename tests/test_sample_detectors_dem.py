@@ -1,13 +1,14 @@
 """
 Tests for `Program.sample_detectors(method="dem")` and `Program.iter_detectors(method="dem")`.
 
-The rows must be those of `DetectorErrorModel.from_circuit(circuit).sample(shots, seed=s)`, where s is
-the one draw the call makes from NumPy's global generator, whatever the chunk size, dtype or number
-of shots, with and without bit_packed.  The call leaves `random`, `measurement_results` and the
+The rows must be those of `DetectorErrorModel.from_circuit(circuit).sample(shots, seed=s, fast=True)`,
+where s is the one draw the call makes from NumPy's global generator, whatever the chunk size, dtype
+or number of shots, with and without bit_packed.  The call leaves `random`, `measurement_results` and the
 tableau alone, keeps the packed model while the program is unchanged and builds it again after any
 change.  The law of the rows must be that of the default frame sampler, the oracle: two-proportion
-tests on every detector and observable marginal and on pairs of them, at dimensions 2 and 3 (and 5),
-and a chi-square test of both methods against the exact law of small circuits (tests/_law.py).
+tests on every detector and observable marginal and on pairs of them, at dimensions 2, 3, 5 and 7,
+and at large dimensions on the events that do not enumerate the residues, and a chi-square test of
+both methods against the exact law of small circuits (tests/_law.py) at dimensions 2, 3, 5 and 7.
 """
 
 import copy
@@ -23,7 +24,7 @@ from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel
 from sdim.program import Program
 from sdim.tableau.tableau_prime import ExtendedTableau
-from tests._law import chi_square_test, circuit_law
+from tests._law import chi_square_survival, chi_square_test, circuit_law
 
 INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "X": "X_INV", "X_INV": "X",
            "Z": "Z_INV", "Z_INV": "Z", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT", "CZ": "CZ_INV",
@@ -129,7 +130,7 @@ def _pack(values):
 def _check_rows(program, circuit, shots, **kwargs):
     """method="dem" returns the model's rows for the call's seed, and its chunks put together equal them."""
     s, state = _seed_of_call(5)
-    expected = DetectorErrorModel.from_circuit(circuit).sample(shots, seed=s, **kwargs)
+    expected = DetectorErrorModel.from_circuit(circuit).sample(shots, seed=s, fast=True, **kwargs)
     np.random.seed(5)
     got = program.sample_detectors(shots, method="dem", **kwargs)
     assert _same_state(np.random.get_state(), state)
@@ -186,7 +187,7 @@ def test_random_state_results_and_tableau_are_left_alone():
         np.random.random(3)
         random.random()
     np.testing.assert_array_equal(np.concatenate(parts), rows[0])
-    np.testing.assert_array_equal(rows[0], DetectorErrorModel.from_circuit(circuit).sample(50, seed=s)[0])
+    np.testing.assert_array_equal(rows[0], DetectorErrorModel.from_circuit(circuit).sample(50, seed=s, fast=True)[0])
 
 
 @pytest.mark.parametrize("q", [2, 3])
@@ -309,7 +310,7 @@ def test_model_is_kept_until_the_program_changes(monkeypatch):
         det, obs = program.sample_detectors(300, method="dem")
         assert len(builds) == expected_builds
         circuit = c if len(program.circuits) == 1 else program.circuits[0] + program.circuits[1]
-        expected = original(circuit).sample(300, seed=s)
+        expected = original(circuit).sample(300, seed=s, fast=True)
         np.testing.assert_array_equal(det, expected[0])
         np.testing.assert_array_equal(obs, expected[1])
 
@@ -388,6 +389,33 @@ def _two_proportion_z(a, b, q):
     return np.array(scores)
 
 
+def _two_sample_chi_square(a, b, min_expected=20.0):
+    """
+    Pearson's chi-square test that the rows of a and b (same columns, same number of rows) have one
+    law: every distinct row is a bin, the bins with fewer than min_expected expected rows in either
+    sample are pooled, and the p-value is that of (bins - 1) degrees of freedom.
+    """
+    rows = np.concatenate([a, b])
+    _, inverse = np.unique(rows, axis=0, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    count_a = np.bincount(inverse[:len(a)], minlength=inverse.max() + 1).astype(float)
+    count_b = np.bincount(inverse[len(a):], minlength=inverse.max() + 1).astype(float)
+    total = count_a + count_b
+    expected_a = total * len(a) / len(rows)
+    expected_b = total * len(b) / len(rows)
+    small = (expected_a < min_expected) | (expected_b < min_expected)
+    bins_a = np.append(count_a[~small], count_a[small].sum())
+    bins_b = np.append(count_b[~small], count_b[small].sum())
+    if bins_a[-1] + bins_b[-1] == 0:
+        bins_a, bins_b = bins_a[:-1], bins_b[:-1]
+    total = bins_a + bins_b
+    exp_a = total * len(a) / len(rows)
+    exp_b = total * len(b) / len(rows)
+    statistic = float((((bins_a - exp_a) ** 2) / exp_a).sum() + (((bins_b - exp_b) ** 2) / exp_b).sum())
+    dof = len(total) - 1
+    return statistic, dof, chi_square_survival(statistic, dof) if dof > 0 else 1.0
+
+
 def _assert_same_law(frame, dem, q, level=1e-6):
     """Every two-proportion test passes at the family-wise level `level` (Bonferroni)."""
     a = np.concatenate(frame, axis=1)
@@ -400,7 +428,7 @@ def _assert_same_law(frame, dem, q, level=1e-6):
     assert abs(scores[worst]) < limit, (worst, scores[worst], limit)
 
 
-@pytest.mark.parametrize("q", [2, 3, 5])
+@pytest.mark.parametrize("q", [2, 3, 5, 7])
 @pytest.mark.parametrize("seed", range(3))
 def test_law_is_the_frame_samplers(q, seed):
     """The frame sampler is the oracle: marginals and pair joints agree at 40,000 shots."""
@@ -413,9 +441,69 @@ def test_law_is_the_frame_samplers(q, seed):
     assert frame[0].shape == dem[0].shape and frame[1].shape == dem[1].shape
     assert np.count_nonzero(dem[0]) and np.count_nonzero(frame[0])
     _assert_same_law(frame, dem, q)
+    # The joint law of whole rows, binned by row.
+    _, dof, p_value = _two_sample_chi_square(np.concatenate(frame, axis=1), np.concatenate(dem, axis=1))
+    assert dof > 0 and p_value > 1e-6, (dof, p_value)
 
 
-@pytest.mark.parametrize("q", [2, 3])
+def _large_q_circuit(q, seed):
+    """A circuit at large q whose noise needs no table of q**4 entries: N1 of every kind, N2 and pauli_probs."""
+    rng = random.Random(seed)
+    n = 4
+    c = Circuit(n, q)
+    for _ in range(3):
+        for _ in range(6):
+            name = rng.choice(TWO_QUDIT)
+            a, b = rng.sample(range(n), 2)
+            c.add_gate(name, a, b)
+            form = rng.randrange(5)
+            k = rng.randrange(n)
+            if form < 3:
+                c.add_gate("N1", k, noise_channel="dfp"[form], prob=0.05)
+            elif form == 3:
+                c.add_gate("N2", a, b, prob=0.05)
+            else:
+                c.add_gate("N1", k, pauli_probs={"X": 0.03, "XZ": 0.02, "Z": 0.02})
+            c.add_gate(INVERSE[name], a, b)
+    c.add_gate("M", list(range(n)))
+    for k in range(n):
+        c.add_gate("DETECTOR", expr=f"rec[{k - n}]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1] + 3*rec[-2]")
+    return c
+
+
+@pytest.mark.parametrize("q", [65537, 1000003, 2147483629])
+def test_law_is_the_frame_samplers_at_large_q(q):
+    """
+    At large q the frame sampler is still the oracle, on events that do not enumerate residues:
+    every column and every pair of columns is non-zero at the same rate, and so is every sum and
+    difference of two columns.
+    """
+    circuit = _large_q_circuit(q, 1)
+    program = Program(circuit)
+    np.random.seed(1)
+    random.seed(1)
+    frame = np.concatenate(program.sample_detectors(30_000), axis=1)
+    dem = np.concatenate(program.sample_detectors(30_000, method="dem"), axis=1)
+    assert np.count_nonzero(dem) and np.count_nonzero(frame)
+    events = []
+    for i in range(frame.shape[1]):
+        events.append(lambda x, i=i: x[:, i] != 0)
+        for j in range(i + 1, frame.shape[1]):
+            events.append(lambda x, i=i, j=j: (x[:, i] != 0) & (x[:, j] != 0))
+            events.append(lambda x, i=i, j=j: (x[:, i] + x[:, j]) % q != 0)
+            events.append(lambda x, i=i, j=j: (x[:, i] - x[:, j]) % q != 0)
+    scores = []
+    for event in events:
+        a, b = np.count_nonzero(event(frame)), np.count_nonzero(event(dem))
+        pooled = (a + b) / (2 * len(frame))
+        variance = pooled * (1 - pooled) * 2 / len(frame)
+        scores.append(0.0 if variance <= 0 else (a - b) / len(frame) / math.sqrt(variance))
+    limit = statistics.NormalDist().inv_cdf(1 - 1e-6 / (2 * len(scores)))
+    assert max(abs(z) for z in scores) < limit
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7])
 def test_law_is_exact(q):
     """Both methods pass a chi-square test against the exact law of a small circuit."""
     circuit = _circuit(q, 3, 7, rounds=1, layer=8)
