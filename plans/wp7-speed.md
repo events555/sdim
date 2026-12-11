@@ -33,7 +33,17 @@ Rules, in addition to plans/README.md:
 - Every claim is a measurement against `benchmarks/compare` with the WP6 fairness rules, single
   thread, median of at least 5 runs with spread.
 - The report states plainly where stim, xtim or QuickQudits stay faster.
-- Lead at high. One active task session at a time. Every task gets a fresh review.
+- Lead at high. Every task gets a fresh review.
+- Parallel work (user, 2026-12-11: "start everything fast"). Up to 3 task sessions at once, on
+  tasks whose files do not overlap. 7.0, 7.1 and 7.4 start at once. 7.2, 7.3, 7.5 and 7.7 start as
+  soon as 7.1 has ordered them and 7.0 has landed for any task that uses native code. 5.10 runs at
+  the same time and owns sdim/magic.py, sdim/tableau/MAGIC.md, tests/test_magic*.py and
+  examples/magic_state_verification.ipynb until it merges: no WP7 session edits those files
+  before then.
+- The user also works with GitHub Copilot. A remote branch named test-wp7-<N>-<slug> is a claim on
+  task 7.N. Before starting a task, the lead runs git ls-remote and skips any task already claimed.
+  When Copilot merges a task into test, the lead runs a fresh review of it afterwards and fixes
+  findings on a branch of its own, as was done on 2026-12-11. Never push to a branch Copilot made.
 
 ## 7.0 Native build (high)
 Add the C++ extension skeleton: scikit-build-core backend in pyproject.toml, nanobind, one trivial
