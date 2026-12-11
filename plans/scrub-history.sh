@@ -17,6 +17,7 @@ import sys, re
 m = sys.stdin.read()
 m = re.sub(r\"(?im)^co-authored-by:.*\n?\", \"\", m)
 m = m.replace(\"post-copilot\", \"post-merge-review\")
+m = re.sub(r\"(?m)^# Conflicts:\\n(^#\\t.*\\n?)*\", \"\", m)
 sys.stdout.write(m.rstrip() + \"\n\")
 "' origin/main..test-clean
 test "$(git rev-parse test-clean^{tree})" = "$(git rev-parse origin/test^{tree})"
