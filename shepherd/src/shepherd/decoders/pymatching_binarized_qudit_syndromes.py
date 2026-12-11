@@ -312,6 +312,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
             block = detections[start:start + step]
             if self._batch:
                 fired = _fired_mod2(block, self._matchable)
+                if fired is None and self.fast:
+                    # A float array: `fast` must not fall back to the lift (see
+                    # `_decode_batch`), so its values go through `_residuals` first.
+                    fired = _fired_mod2(_residuals(block, 2), self._matchable)
                 if fired is not None and self._decode_batch(fired, out[start:start + step]):
                     continue
             residuals = _residuals(block, self.dimension)
@@ -340,6 +344,12 @@ class CompiledMatchingDecoder(CompiledDecoder):
         observables. With more than 64 observables, PyMatching reads the shortest paths as
         above, and `fast` changes nothing.
 
+        A block that PyMatching refuses goes to the lift without `fast`, which gives the same
+        predictions. With `fast` the lift could break a tie another way, and a shot's prediction
+        would then depend on the other shots of its block. So with `fast` each shot of a
+        refused block is decoded alone with `Matching.decode`, which reads the same 64-bit
+        masks as decode_batch, and a shot PyMatching refuses predicts no shift, as in the lift.
+
         Args:
             fired: (shots, matching nodes) uint8 array from `_fired_mod2`, 1 where a matchable
                 detector has an odd value.
@@ -347,14 +357,22 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
         Returns:
             bool: False, with `out` untouched, when PyMatching refused the block (a shot with odd
-                parity in a component without a boundary). The caller then decodes the block
-                shot by shot, which predicts no shift for such a shot.
+                parity in a component without a boundary) and `fast` is off. The caller then
+                decodes the block shot by shot, which predicts no shift for such a shot.
         """
+        no = self.num_observables
         try:
             predictions = self._matching.decode_batch(fired)
         except ValueError:
-            return False
-        out[:] = predictions[:, :self.num_observables]
+            if not self.fast:
+                return False
+            for s in np.flatnonzero(fired.any(axis=1)).tolist():
+                try:
+                    out[s] = self._matching.decode(fired[s])[:no]
+                except ValueError:
+                    pass
+            return True
+        out[:] = predictions[:, :no]
         return True
 
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
@@ -960,16 +978,32 @@ class MatchingDecoder(Decoder, name="pymatching"):
             as its fault ids, as stim does, where the default adds fault ids up to 65 so that
             the predictions are those of the lift (see `CompiledMatchingDecoder._decode_batch`).
             PyMatching then reads the predictions off 64-bit masks, which is faster. The
-            matching and its weight stay the same, but between two matched detection events the
-            masks may follow another path of the same weight, so a prediction can change only
-            on a shot that has two or more corrections of minimum weight with different
-            observables. With the default, the predictions, the fingerprint and the results rows
-            are those of the decoder before this setting existed. True takes effect where
-            `decode_shots` decodes a block with one `decode_batch` call (q = 2, see
-            `_batch_applies`) and the model has at most 64 observables. Elsewhere, and in
-            `decode_shots_with_lines` (correction="exact"), the decoder decodes as the default
-            does. A task decoded with True records `"fast": true` in its settings, so its rows
-            are never summed with rows decoded with the default. To use it, pass an instance:
+            correction it picks has the same total weight, but between two matched detection
+            events the masks may follow another path of the same weight, so a prediction can
+            change only on a shot that has two or more corrections of minimum weight with
+            different observables. Where the minimum-weight correction is unique, the
+            predictions are equal. Fast predictions are deterministic like the default's: the
+            same shots give the same predictions on every platform. With the default, the
+            predictions, the fingerprint and the results rows are those of the decoder before
+            this setting existed. True takes effect where `decode_shots` decodes a block with
+            one `decode_batch` call (q = 2, see `_batch_applies`) and the model has at most 64
+            observables. Elsewhere the decoder decodes as the default does, and the reasons are
+            as follows:
+            1. At q >= 3 every pass must lift each matched edge to a power in Z_q, and only
+               `decode_to_edges_array` returns the matched edges. decode_batch returns the
+               observables mod 2 only.
+            2. At q = 2, a graph with an edge weight that PyMatching rounds to 0 goes shot by
+               shot through the lift in both settings.
+            3. With more than 64 observables, PyMatching needs more than 64 fault ids and reads
+               the observables off the matched edges in both settings.
+            4. `decode_shots_with_lines` (correction="exact") names the lines behind each
+               matched edge, so it lifts shot by shot.
+            In a block that PyMatching refuses (a shot with odd parity in a component without
+            a boundary), True decodes each shot alone with the same masks, so that a shot's
+            prediction does not depend on the other shots of its block, and the shot that
+            PyMatching refuses predicts no shift, as with the default.
+            A task decoded with True records `"fast": true` in its settings, so its rows are
+            never summed with rows decoded with the default. To use it, pass an instance:
             `custom_decoders={"pymatching_fast": MatchingDecoder(fast=True)}`.
     """
 
