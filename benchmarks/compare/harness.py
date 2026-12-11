@@ -32,12 +32,16 @@ import json
 import math
 import os
 import platform
-import resource
 import statistics
 import sys
 import time
 import traceback
 from dataclasses import dataclass, field, replace
+
+try:
+    import resource
+except ImportError:  # Windows: no getrusage, and no peak memory in the results
+    resource = None
 from typing import Callable
 
 PROTOCOL = 1
@@ -232,7 +236,9 @@ def summarize(values) -> dict:
 
 
 def peak_rss_mb() -> float:
-    """Peak resident memory of this process in MB."""
+    """Peak resident memory of this process in MB, NaN where the platform does not say (Windows)."""
+    if resource is None:
+        return float("nan")
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
 
 
