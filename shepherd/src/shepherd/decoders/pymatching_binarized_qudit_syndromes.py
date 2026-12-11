@@ -347,17 +347,26 @@ class CompiledMatchingDecoder(CompiledDecoder):
             KeyError: PyMatching matched a pair of nodes that no edge joins.
             ValueError: an edge coefficient has no inverse mod d (d is not prime).
         """
-        decode = self._matching.decode_to_edges_array
+        decode = _edges_call(self._matching)
         active = np.arange(residuals.shape[0], dtype=np.int64)
         for _ in range(passes):
-            active, fired = _fired_rows(residuals, active, self._matchable)
+            active, ptr, events = _fired_events(residuals, active, self._matchable)
             if len(active) == 0:
                 return
+            # PyMatching is deterministic, so each distinct set of events is decoded once and
+            # its edges are reused for every row that has it.
+            hashes = _event_hashes(ptr, events)
+            rep = _first_equal(ptr, events, hashes, np.argsort(hashes, kind="stable"))
             found = []
             failed = []
-            for i, row in enumerate(fired):
+            for i, r in enumerate(rep.tolist()):
+                if r != i:
+                    found.append(found[r])
+                    if found[r] is _NO_PAIRS:
+                        failed.append(i)
+                    continue
                 try:
-                    found.append(decode(row))
+                    found.append(decode(events[ptr[i]:ptr[i + 1]]))
                 except ValueError:
                     found.append(_NO_PAIRS)
                     failed.append(i)
@@ -474,6 +483,141 @@ def _fired_rows(residuals, active, matchable):
             kept[m] = s
             m += 1
     return kept[:m], fired[:m]
+
+
+def _edges_call(matching):
+    """
+    The function that decodes one shot, given as its sorted fired node indices, to matched edges.
+
+    `pymatching.Matching.decode_to_edges_array` takes a dense syndrome, turns it into these
+    indices with `np.nonzero` and hands them to its compiled graph. This returns the compiled
+    graph's method itself, which skips that conversion and returns the same edges, or a wrapper
+    around the public method when the installed PyMatching has no such graph attribute.
+    """
+    graph = getattr(matching, "_matching_graph", None)
+    if graph is not None and hasattr(graph, "decode_to_edges_array"):
+        return graph.decode_to_edges_array
+    n = matching.num_detectors
+    def decode(events):
+        syndrome = np.zeros(n, dtype=np.uint8)
+        syndrome[events] = 1
+        return matching.decode_to_edges_array(syndrome)
+    return decode
+
+
+@_kernel
+def _fired_events(residuals, active, matchable):
+    """
+    The shots of `active` that still have a residual on a matchable detector, with the indices
+    of those detectors.
+
+    Args:
+        residuals: (shots, num_detectors) int64 values mod d.
+        active: int64 row indices into `residuals`.
+        matchable: (matching nodes,) bool, True for the detectors that have an edge.
+
+    Returns:
+        tuple: (kept, ptr, events). kept lists the rows of `active` with a non-zero residual on
+            a matchable detector, in order. Row kept[i] has the detection events
+            events[ptr[i]:ptr[i + 1]]: its matchable detectors with a non-zero residual, in
+            increasing order, as int64. These are the indices `np.nonzero` gives on the row of
+            `_fired_rows`. Time is linear in len(active) times the number of matching nodes,
+            and memory is linear in the number of events.
+    """
+    n_nodes = matchable.shape[0]
+    kept = np.empty(active.shape[0], dtype=np.int64)
+    ptr = np.zeros(active.shape[0] + 1, dtype=np.int64)
+    total = 0
+    for i in range(active.shape[0]):
+        s = active[i]
+        for t in range(n_nodes):
+            if matchable[t] and residuals[s, t] != 0:
+                total += 1
+    events = np.empty(total, dtype=np.int64)
+    m = 0
+    e = 0
+    for i in range(active.shape[0]):
+        s = active[i]
+        start = e
+        for t in range(n_nodes):
+            if matchable[t] and residuals[s, t] != 0:
+                events[e] = t
+                e += 1
+        if e > start:
+            kept[m] = s
+            m += 1
+            ptr[m] = e
+    return kept[:m], ptr[:m + 1], events
+
+
+@_kernel
+def _event_hashes(ptr, events):
+    """
+    A 64-bit FNV-1a hash of each row's events: row i has events[ptr[i]:ptr[i + 1]].
+
+    Equal rows get equal hashes. Unequal rows may collide, and `_first_equal` compares the
+    events themselves, so a collision costs time and never changes a result.
+    """
+    n = ptr.shape[0] - 1
+    out = np.empty(n, dtype=np.uint64)
+    for i in range(n):
+        h = np.uint64(14695981039346656037)
+        for j in range(ptr[i], ptr[i + 1]):
+            h = (h ^ np.uint64(events[j])) * np.uint64(1099511628211)
+        h = (h ^ np.uint64(ptr[i + 1] - ptr[i])) * np.uint64(1099511628211)
+        out[i] = h
+    return out
+
+
+@_kernel
+def _first_equal(ptr, events, hashes, order):
+    """
+    For each row, the first row (lowest index) with exactly the same events.
+
+    Args:
+        ptr, events: Row i has the events events[ptr[i]:ptr[i + 1]].
+        hashes: `_event_hashes(ptr, events)`.
+        order: The rows sorted by `hashes`, stably, so rows with equal hashes are
+            adjacent and in increasing order.
+
+    Returns:
+        int64 array rep, rep[i] <= i, with rep[rep[i]] == rep[i]: row i and row rep[i] have
+            equal events, and rep[i] is the lowest such row. Time is linear in the number of
+            events plus, within a run of equal hashes, the distinct rows of the run times the
+            run's length, which is the run's length unless hashes collide.
+    """
+    n = order.shape[0]
+    rep = np.arange(n)
+    heads = np.empty(n, dtype=np.int64)   # the distinct rows seen so far in the current run
+    start = 0
+    while start < n:
+        stop = start + 1
+        while stop < n and hashes[order[stop]] == hashes[order[start]]:
+            stop += 1
+        n_heads = 0
+        for k in range(start, stop):
+            i = order[k]
+            found = -1
+            for h in range(n_heads):
+                r = heads[h]
+                length = ptr[i + 1] - ptr[i]
+                if ptr[r + 1] - ptr[r] != length:
+                    continue
+                same = True
+                for j in range(length):
+                    if events[ptr[i] + j] != events[ptr[r] + j]:
+                        same = False
+                        break
+                if same:
+                    found = r
+                    break
+            if found < 0:
+                heads[n_heads] = i
+                n_heads += 1
+            else:
+                rep[i] = found
+        start = stop
+    return rep
 
 
 @_kernel
