@@ -14,8 +14,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # The runner has a C++ compiler, so the install builds the extension sdim._native, and
-    # tests/test_native.py fails instead of skipping if it is missing.
+    # The runner has a C++ compiler, so the install builds the extension sdim._native. The build
+    # fails rather than fall back to pure Python, and tests/test_native.py requires the extension.
     env:
       SDIM_REQUIRE_NATIVE: "1"
     strategy:
@@ -85,6 +85,7 @@ jobs:
   # installed without -e and tested from site-packages. wheels.yml builds the published ones.
   wheel:
     runs-on: ubuntu-latest
+    # The build fails rather than fall back to pure Python, and test_native.py requires the extension.
     env:
       SDIM_REQUIRE_NATIVE: "1"
     steps:
@@ -94,8 +95,6 @@ jobs:
           python-version: "3.13"
       - run: pip install build twine
       - run: python -m build
-        env:
-          SDIM_REQUIRE_NATIVE: "1"
       - run: twine check --strict dist/*
       - run: pip install dist/*.whl pytest stim
       # -P keeps the working directory off sys.path and --import-mode=append puts the checkout

@@ -80,22 +80,35 @@ if.env.SDIM_REQUIRE_NATIVE = false
 wheel.cmake = false
 wheel.packages = ["sdim"]
 
-[tool.cibuildwheel]
-build = "cp311-* cp312-* cp313-* cp314-*"
-# numba publishes no macOS x86_64 wheels for Python 3.14 (its last ones, 0.62.1, are for 3.11 to
+# Wheels for CPython 3.11 to 3.14 on Linux (x86_64, aarch64; glibc), macOS (x86_64, arm64) and
+# Windows (AMD64), built and tested by .github/workflows/wheels.yml. Other platforms install the
+# pure-Python wheel or build from the sdist. numba has no musllinux wheels, so neither has sdim,
+# and it publishes no macOS x86_64 wheels for Python 3.14 (its last ones, 0.62.1, are for 3.11 to
 # 3.13), so sdim's dependencies do not install there without building LLVM.
-skip = "*-musllinux_* *-win32 *_i686 cp314-macosx_x86_64"
-test-requires = ["pytest"]
-# The wheel must hold the extension: test_native.py fails instead of skipping without it.
+[tool.cibuildwheel]
+build = ["cp311-*", "cp312-*", "cp313-*", "cp314-*"]
+skip = ["*-musllinux_*", "*_i686", "*-win32", "cp314-macosx_x86_64"]
+build-verbosity = 1
+# A wheel that lost its extension fails: the build does not fall back to pure Python, and
+# tests/test_native.py fails instead of skipping.
+environment = { SDIM_REQUIRE_NATIVE = "1" }
 test-environment = { SDIM_REQUIRE_NATIVE = "1" }
-# -P keeps the working directory off sys.path and --import-mode=append puts the checkout after
-# site-packages, so the tests import the installed wheel rather than the sources.
-test-command = "python -P -m pytest -q -p no:cacheprovider --import-mode=append {project}/tests/test_native.py {project}/tests/test_frame_sampler.py"
+# The tests run from a copy in a temporary directory, with --import-mode=append, so they import
+# the installed wheel.
+test-sources = ["tests", "pyproject.toml"]
+test-requires = ["pytest"]
+test-command = [
+    'python -c "import sdim._backend as b; print(b.report())"',
+    "python -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 tests/test_native.py tests/test_frame_sampler.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py",
+]
 
 [[tool.cibuildwheel.overrides]]
 # The full test suite on one Python per platform (test_tomography.py takes about 15 minutes).
 select = "cp313-*"
-test-command = "python -P -m pytest -q -p no:cacheprovider --import-mode=append {project}/tests --ignore={project}/tests/test_tomography.py"
+test-command = [
+    'python -c "import sdim._backend as b; print(b.report())"',
+    "python -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 tests --ignore=tests/test_tomography.py",
+]
 
 [[tool.cibuildwheel.overrides]]
 # numba's newest releases have no macOS x86_64 wheels, and pip would build llvmlite from source
@@ -106,7 +119,7 @@ test-environment = { PIP_ONLY_BINARY = "numba,llvmlite" }
 
 [tool.cibuildwheel.macos]
 # nanobind's C++17 and C++20 library features need macOS 10.15.
-environment = { MACOSX_DEPLOYMENT_TARGET = "10.15" }
+environment = { SDIM_REQUIRE_NATIVE = "1", MACOSX_DEPLOYMENT_TARGET = "10.15" }
 
 [tool.pytest.ini_options]
 # Only sdim's tests. shepherd/ is a separate project with its own tests and pytest settings;
