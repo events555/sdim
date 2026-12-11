@@ -36,3 +36,5 @@
 # The C++ extension
 !/CMakeLists.txt
 !/native/**
+# The extension an editable install builds into the checkout
+/sdim/_native.*

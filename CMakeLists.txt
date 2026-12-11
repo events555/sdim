@@ -29,4 +29,14 @@ if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(x64|X86)$")
     set_source_files_properties(native/axpy_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
 endif()
 
-install(TARGETS _native LIBRARY DESTINATION sdim)
+if(SKBUILD_STATE STREQUAL "editable")
+    # The extension goes next to the sources ($<1:> keeps multi-config generators from adding a
+    # per-configuration directory), and a plain .pth file puts the checkout on sys.path.
+    set_target_properties(_native PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_SOURCE_DIR}/sdim>"
+        RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_SOURCE_DIR}/sdim>")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/_sdim_checkout.pth" "${CMAKE_CURRENT_SOURCE_DIR}\n")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/_sdim_checkout.pth" DESTINATION .)
+else()
+    install(TARGETS _native LIBRARY DESTINATION sdim)
+endif()
