@@ -34,6 +34,19 @@ _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _SDIM_DIR = os.path.dirname(os.path.abspath(sdim.__file__))
 
 
+def _installed_shepherd_dir():
+    """
+    The directory of the shepherd package if it is installed, else None. The shepherd/ directory of
+    a checkout has no __init__.py, so it is importable as a namespace package, which has no origin
+    and is not the package.
+    """
+    spec = importlib.util.find_spec("shepherd")
+    return None if spec is None or spec.origin is None else os.path.dirname(spec.origin)
+
+
+_SHEPHERD_DIR = _installed_shepherd_dir()
+
+
 def _package_kernels():
     """(name, dispatcher) for every numba kernel of the package, after importing all of its modules."""
     for info in pkgutil.walk_packages(sdim.__path__, "sdim."):
@@ -213,10 +226,9 @@ def test_read_only_install_caches_precompiled_kernels_in_the_user_cache_director
     root = tmp_path / "site"
     # shepherd too, if it is installed: sdim.precompile compiles its decoders, whose cache must not
     # land in a writable checkout.
-    shepherd = importlib.util.find_spec("shepherd")
     packages = {"sdim": _SDIM_DIR}
-    if shepherd is not None:
-        packages["shepherd"] = os.path.dirname(shepherd.origin)
+    if _SHEPHERD_DIR is not None:
+        packages["shepherd"] = _SHEPHERD_DIR
     for name, source in packages.items():
         shutil.copytree(source, root / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         for directory, _, _ in os.walk(root / name):
@@ -242,7 +254,7 @@ def test_read_only_install_caches_precompiled_kernels_in_the_user_cache_director
     assert any(cache.rglob("*.nbi"))
 
 
-@pytest.mark.skipif(importlib.util.find_spec("shepherd") is None, reason="shepherd is not installed")
+@pytest.mark.skipif(_SHEPHERD_DIR is None, reason="shepherd is not installed")
 def test_precompile_skips_a_decoder_whose_optional_dependency_is_missing(tmp_path):
     """shepherd without pymatching (an optional extra): sdim.precompile compiles the other decoders and succeeds."""
     blocker = tmp_path / "blocker"

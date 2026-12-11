@@ -17,6 +17,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+pytest.importorskip("pymatching")
+
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
     _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
 
