@@ -40,10 +40,17 @@ Rules, in addition to plans/README.md:
   the same time and owns sdim/magic.py, sdim/tableau/MAGIC.md, tests/test_magic*.py and
   examples/magic_state_verification.ipynb until it merges: no WP7 session edits those files
   before then.
-- The user also works with GitHub Copilot. A remote branch named test-wp7-<N>-<slug> is a claim on
-  task 7.N. Before starting a task, the lead runs git ls-remote and skips any task already claimed.
-  When Copilot merges a task into test, the lead runs a fresh review of it afterwards and fixes
-  findings on a branch of its own, as was done on 2026-12-11. Never push to a branch Copilot made.
+- Working with Copilot (user, 2026-12-11: "Work with copilot and have synergy"). Copilot is a
+  teammate, not a rival. One branch per task, test-wp7-<N>-<slug>, shared by whoever works on it:
+  our sessions and Copilot both push to it, always fetch and merge origin/<branch> before a push,
+  never rebase, never force push. Before a session starts or resumes a task, it reads the branch:
+  commits from Copilot are kept, reviewed and built on, not redone. Where both sides wrote the same
+  thing, the faster or more complete version stays (measured), and the other is removed in a
+  commit that says why. A Copilot branch with no commits is an open task: a session may start on
+  that same branch. The lead keeps plans/wp7-status.md on the planning branch current (task,
+  branch, who is active, state, next step), so the user can point Copilot at the open work.
+  Copilot commits may be merged into test; their trailers are removed by the final scrub. Every
+  task, whoever wrote it, gets a fresh review before or after merge.
 
 ## 7.0 Native build (high)
 Add the C++ extension skeleton: scikit-build-core backend in pyproject.toml, nanobind, one trivial
