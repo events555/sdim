@@ -360,7 +360,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
-import bisect
 import contextlib
 import copy
 import dis
@@ -1323,6 +1322,40 @@ class DetectorErrorModel:
                 is not consistent with its table (see `ErrorMechanism`) or a
                 table fails `PauliTable.check`.
         """
+        d, has_tables, mechs, pls = self._line_inputs(max_lines_per_mechanism, approximate)
+        out = DetectorErrorModel(d, self.num_detectors, self.num_observables, [],
+                                 list(self.detector_labels), list(self.observable_labels),
+                                 approximate=bool(self.approximate) or has_tables)
+        with _gc_paused():
+            lines = _lines_from_arrays(mechs, pls, d)
+            if lines is not None:
+                out.mechanisms = lines
+                return out
+            # d above 2**31 - 1, or entries that are not integers: expand one dict at a time.
+            _normalize_generators(mechs)
+            for mech, pl in zip(mechs, pls):
+                for direction in _projective_points(d, mech.rank):
+                    combined: dict = {}
+                    for coeff, gen in zip(direction, mech.generators):
+                        if coeff == 0:
+                            continue
+                        for t, v in gen.items():
+                            combined[t] = (combined.get(t, 0) + coeff * v) % d
+                    combined = {t: v for t, v in combined.items() if v}
+                    if combined:
+                        out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
+            out.merge_lines()
+        return out
+
+    def _line_inputs(self, max_lines_per_mechanism: int, approximate: bool) -> tuple:
+        """
+        The checks of `to_lines` and the mechanisms it expands, before any expansion.
+
+        Returns (d, has_tables, mechs, pls): the dimension as a Python int, whether the model has
+        a table mechanism, the mechanisms to expand (each table mechanism replaced by its
+        first-order lines) and the line probability of each. Raises what `to_lines` raises
+        before it expands anything.
+        """
         d = _plain_int(self.dimension)
         if not _is_prime(d):
             raise ValueError(f"to_lines needs a prime dimension, not {d}: the split into independent line "
@@ -1335,9 +1368,6 @@ class DetectorErrorModel:
         if has_tables:
             # Checks every table, and that each table mechanism has its table's total and coordinates.
             self._tables()
-        out = DetectorErrorModel(d, self.num_detectors, self.num_observables, [],
-                                 list(self.detector_labels), list(self.observable_labels),
-                                 approximate=bool(self.approximate) or has_tables)
         with _gc_paused():
             # The checks and line probabilities, mechanism by mechanism. A table mechanism is
             # replaced by its first-order lines, whose probabilities are used as they are.
@@ -1359,25 +1389,34 @@ class DetectorErrorModel:
                     raise ValueError(f"{num_lines} lines for one mechanism; use the compact form for this dimension")
                 mechs.append(mech)
                 pls.append(line_probability(mech.probability, d, k))
-            lines = _lines_from_arrays(mechs, pls, d)
-            if lines is not None:
-                out.mechanisms = lines
-                return out
-            # d above 2**31 - 1, or entries that are not integers: expand one dict at a time.
-            _normalize_generators(mechs)
-            for mech, pl in zip(mechs, pls):
-                for direction in _projective_points(d, mech.rank):
-                    combined: dict = {}
-                    for coeff, gen in zip(direction, mech.generators):
-                        if coeff == 0:
-                            continue
-                        for t, v in gen.items():
-                            combined[t] = (combined.get(t, 0) + coeff * v) % d
-                    combined = {t: v for t, v in combined.items() if v}
-                    if combined:
-                        out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
-            out.merge_lines()
-        return out
+        return d, has_tables, mechs, pls
+
+    def _line_arrays(self, approximate: bool = False):
+        """
+        The mechanisms of `to_lines(approximate=approximate)` as arrays, without building them.
+
+        Returns (probability, lptr, ltgt, lval): line l has the probability probability[l] and
+        the entries lptr[l]:lptr[l + 1] of ltgt / lval, and the lines are those of `to_lines`, in
+        its order, with the same probabilities bit for bit. Returns None where `to_lines` expands
+        one dict at a time (see `_lines_from_arrays`), and raises what `to_lines` raises.
+        """
+        d, _, mechs, pls = self._line_inputs(10 ** 6, approximate)
+        expanded = _expanded_lines(mechs, d)
+        if expanded is None:
+            return None
+        line_mech, lptr, ltgt, lval = expanded
+        group = _line_groups(lptr, ltgt, lval)
+        n_groups = int(group.max()) + 1 if group.shape[0] else 0
+        probability = np.empty(n_groups, dtype=np.float64)
+        first = np.empty(n_groups, dtype=np.int64)
+        bad = _merge_line_groups(group, np.array(pls, dtype=np.float64)[line_mech], probability, first)
+        if bad >= 0:
+            return None             # a probability outside [0, 1]: to_lines raises on it
+        sizes = lptr[first + 1] - lptr[first]
+        rptr = np.zeros(n_groups + 1, dtype=np.int64)
+        np.cumsum(sizes, out=rptr[1:])
+        take = _segments(lptr[first], sizes)
+        return probability, rptr, ltgt[take], lval[take]
 
     def to_generator_lines(self, *, approximate: bool = False) -> "GeneratorLineModel":
         """
@@ -1487,6 +1526,25 @@ class DetectorErrorModel:
         if has_tables:
             self._tables()
         nd = _plain_int(self.num_detectors)
+        arrays = None if has_tables else _generator_line_arrays(
+            self.mechanisms, d, nd, nd + _plain_int(self.num_observables))
+        if arrays is not None:
+            # The same lines, computed in numba. Their entries are Python ints already.
+            line_mech, lptr, ltgt, lval, replaced = arrays
+            mechs = self.mechanisms
+            line_mechanism = line_mech.tolist()
+            starts, tgt, val = lptr.tolist(), ltgt.tolist(), lval.tolist()
+            with _gc_paused():
+                mechanisms = [ErrorMechanism(mechs[i].probability,
+                                             [dict(zip(tgt[starts[l]:starts[l + 1]], val[starts[l]:starts[l + 1]]))],
+                                             mechs[i].source)
+                              for l, i in enumerate(line_mechanism)]
+            model = GeneratorLineModel(d, self.num_detectors, self.num_observables, [],
+                                       list(self.detector_labels), list(self.observable_labels),
+                                       approximate=bool(self.approximate) or replaced,
+                                       line_mechanism=line_mechanism)
+            model.mechanisms = mechanisms
+            return model
         with _gc_paused():
             mechanisms, line_mechanism, replaced = _generator_lines(self.mechanisms, d, nd)
         return GeneratorLineModel(d, self.num_detectors, self.num_observables, mechanisms,
@@ -1514,7 +1572,12 @@ class DetectorErrorModel:
         mechs = self.mechanisms
         d = int(self.dimension)
         n_targets = int(self.num_detectors) + int(self.num_observables)
-        mech_prob = np.array([m.probability for m in mechs], dtype=np.float64)
+        mech_prob = np.array(list(map(operator.attrgetter("probability"), mechs)), dtype=np.float64)
+        flat = _flat_generators(mechs)
+        if flat is not None:
+            # Plain ints that fit in int64, converted in C (see _flat_generators).
+            n_gens, sizes, ent_tgt, ent_val = flat
+            return self._checked_flat(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, n_targets)
         n_gens = np.fromiter((len(m.generators) for m in mechs), dtype=np.int64, count=len(mechs))
         gens = [g for m in mechs for g in m.generators]
         sizes = np.fromiter(map(len, gens), dtype=np.int64, count=len(gens))
@@ -1543,6 +1606,10 @@ class DetectorErrorModel:
                     # Reduced in Python first, so coefficients of any size are exact.
                     ent_val[k] = _as_integer(v, "coefficient") % d
                     k += 1
+        return self._checked_flat(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, n_targets)
+
+    def _checked_flat(self, mech_prob, n_gens, sizes, ent_tgt, ent_val, d: int, n_targets: int) -> tuple:
+        """The arrays of `_flatten`, once every target is checked and the coefficients are reduced mod the dimension q (`d`)."""
         bad = np.flatnonzero((ent_tgt < 0) | (ent_tgt >= n_targets))
         if len(bad):
             raise ValueError(self._bad_target_message(int(ent_tgt[bad[0]])))
@@ -4918,24 +4985,52 @@ def _lines_from_arrays(mechs: list, pls: list, d: int):
     multiplies residues in int64, so it needs d * d to fit); the caller then
     expands one dict at a time, exactly.
     """
+    expanded = _expanded_lines(mechs, d)
+    if expanded is None:
+        return None
+    line_mech, lptr, ltgt, lval = expanded
+    group = _line_groups(lptr, ltgt, lval)
+    line_mech = line_mech.tolist()
+    return _merge_groups(group.tolist(), [pls[i] for i in line_mech], [mechs[i].source for i in line_mech],
+                         ltgt.tolist(), lval.tolist(), lptr.tolist())
+
+
+def _expanded_lines(mechs: list, d: int):
+    """
+    The lines of `mechs` before merging, from `_expand_lines`: (line_mech, lptr, ltgt, lval).
+
+    Line l came from mechs[line_mech[l]] and has entries lptr[l]:lptr[l + 1] of ltgt / lval, in
+    canonical form. Returns None in the cases where `_lines_from_arrays` does.
+    """
     if d > _MAX_SAMPLE_DIMENSION:
         return None
-    gens = [g for m in mechs for g in m.generators]
-    if not _all_ints(gens):
-        # NumPy integers in mechanisms added after the constructor normalized the rest.
-        gens = [{_plain_int(t): _plain_int(v) for t, v in g.items()} for g in gens]
+    flat = _flat_generators(mechs)
+    if flat is not None:
+        # Plain ints that fit in int64, converted in C. np.remainder gives Python's v % d.
+        n_gens, sizes, ent_tgt, ent_val = flat
+        np.remainder(ent_val, d, out=ent_val)
+        gen_ptr = np.zeros(len(mechs) + 1, dtype=np.int64)
+        np.cumsum(n_gens, out=gen_ptr[1:])
+        ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
+        np.cumsum(sizes, out=ent_ptr[1:])
+    else:
+        gens = [g for m in mechs for g in m.generators]
         if not _all_ints(gens):
+            # NumPy integers in mechanisms added after the constructor normalized the rest.
+            gens = [{_plain_int(t): _plain_int(v) for t, v in g.items()} for g in gens]
+            if not _all_ints(gens):
+                return None
+        gen_ptr = np.zeros(len(mechs) + 1, dtype=np.int64)
+        gen_ptr[1:] = np.cumsum(np.fromiter((len(m.generators) for m in mechs), dtype=np.int64,
+                                            count=len(mechs)))
+        ent_ptr = np.zeros(len(gens) + 1, dtype=np.int64)
+        ent_ptr[1:] = np.cumsum(np.fromiter(map(len, gens), dtype=np.int64, count=len(gens)))
+        n_ent = int(ent_ptr[-1])
+        try:
+            ent_tgt = np.fromiter(itertools.chain.from_iterable(gens), dtype=np.int64, count=n_ent)
+        except OverflowError:
             return None
-    gen_ptr = np.zeros(len(mechs) + 1, dtype=np.int64)
-    gen_ptr[1:] = np.cumsum(np.fromiter((len(m.generators) for m in mechs), dtype=np.int64, count=len(mechs)))
-    ent_ptr = np.zeros(len(gens) + 1, dtype=np.int64)
-    ent_ptr[1:] = np.cumsum(np.fromiter(map(len, gens), dtype=np.int64, count=len(gens)))
-    n_ent = int(ent_ptr[-1])
-    try:
-        ent_tgt = np.fromiter(itertools.chain.from_iterable(gens), dtype=np.int64, count=n_ent)
-    except OverflowError:
-        return None
-    ent_val = np.fromiter((v % d for g in gens for v in g.values()), dtype=np.int64, count=n_ent)
+        ent_val = np.fromiter((v % d for g in gens for v in g.values()), dtype=np.int64, count=n_ent)
     n_lines, n_entries = _line_capacity(gen_ptr, ent_ptr, d)
     line_mech = np.empty(n_lines, dtype=np.int64)
     lptr = np.zeros(n_lines + 1, dtype=np.int64)
@@ -4946,10 +5041,37 @@ def _lines_from_arrays(mechs: list, pls: list, d: int):
     if bad >= 0:
         # Every non-zero residue is invertible mod a prime, and to_lines only takes prime d.
         raise RuntimeError(f"{int(lval[lptr[bad]])} is not invertible mod {d}")
-    group = _line_groups(lptr, ltgt, lval)
-    line_mech = line_mech.tolist()
-    return _merge_groups(group.tolist(), [pls[i] for i in line_mech], [mechs[i].source for i in line_mech],
-                         ltgt.tolist(), lval.tolist(), lptr.tolist())
+    return line_mech, lptr, ltgt, lval
+
+
+@_kernel
+def _merge_line_groups(group, probs, merged, first):
+    """
+    Merges the probabilities of each group of lines in order, as `_merge_groups` does.
+
+    group[j] is the group of line j, numbered in order of first appearance, and probs[j] its
+    probability. merged[g] gets the probability of group g and first[g] its first line. Each
+    merge is `_merge_pair` bit for bit (numba's log1p and expm1 are the C library's, as Python's).
+    Returns -1, or the first line whose merge has a probability outside [0, 1], where
+    `_merge_pair` raises.
+    """
+    n_groups = 0
+    for j in range(group.shape[0]):
+        g = group[j]
+        p = probs[j]
+        if g == n_groups:
+            merged[g] = p
+            first[g] = j
+            n_groups += 1
+            continue
+        a = merged[g]
+        if not (0.0 <= a <= 1.0) or not (0.0 <= p <= 1.0):
+            return j
+        if a >= 1.0 or p >= 1.0:
+            merged[g] = 1.0
+        else:
+            merged[g] = 0.0 - math.expm1(math.log1p(-a) + math.log1p(-p))
+    return -1
 
 
 def _line_capacity(gen_ptr, ent_ptr, d: int) -> tuple:
@@ -7612,27 +7734,6 @@ def _reduced_basis(gens: list, d: int, nd: int) -> list:
     return basis
 
 
-def _reduced_basis_relabelled(gens: list, d: int, nd: int, bases: dict) -> list:
-    """
-    `_reduced_basis(gens, d, nd)` for generators of Python ints, through `bases`, a cache kept by the caller for one d.
-
-    `_reduced_basis` only compares targets with each other and with nd, so it commutes with any
-    relabelling of the targets that keeps their order and keeps detectors below nd. The
-    generators are relabelled to 0, 1, ... in sorted order (the a detectors first, nd becoming
-    a), and the basis of that relabelled shape, computed once, is mapped back. Its vectors are
-    in sorted target order, which the map keeps. Mechanisms of a circuit repeat a few shapes
-    (a surface code has under a hundred at any distance), so most calls are a dictionary lookup.
-    """
-    targets = sorted({t for g in gens for t in g})
-    label = {t: i for i, t in enumerate(targets)}
-    a = bisect.bisect_left(targets, nd)
-    key = (a, tuple(tuple((label[t], v) for t, v in g.items()) for g in gens))
-    basis = bases.get(key)
-    if basis is None:
-        basis = bases[key] = _reduced_basis([{label[t]: v for t, v in g.items()} for g in gens], d, a)
-    return [{targets[t]: v for t, v in b.items()} for b in basis]
-
-
 def _table_lines(mech, d: int, rows: dict) -> list:
     """
     The first-order lines of a table mechanism for a prime d (see `DetectorErrorModel.to_lines`).
@@ -7692,7 +7793,6 @@ def _generator_lines(mechs: list, d: int, nd: int):
     line_mechanism = []
     approximate = False
     rows: dict = {}
-    bases: dict = {}
     for i, mech in enumerate(mechs):
         if mech.table is not None:
             approximate = True
@@ -7701,10 +7801,8 @@ def _generator_lines(mechs: list, d: int, nd: int):
             line_mechanism.extend([i] * len(table_lines))
             continue
         gens = []
-        plain = True
         for g in mech.generators:
             if not all_plain and not (set(map(type, g)) <= {int} and set(map(type, g.values())) <= {int}):
-                plain = False
                 for t, v in g.items():
                     _as_integer(t, "target")
                     _as_integer(v, "coefficient")
@@ -7713,15 +7811,345 @@ def _generator_lines(mechs: list, d: int, nd: int):
                 gens.append(g)
         if not gens:
             continue
-        if len(gens) == 1:
-            basis = [_canonical_line(gens[0], d)[1]]
-        elif plain:
-            basis = _reduced_basis_relabelled(gens, d, nd, bases)
-        else:
-            basis = _reduced_basis(gens, d, nd)
+        basis = [_canonical_line(gens[0], d)[1]] if len(gens) == 1 else _reduced_basis(gens, d, nd)
         if len(basis) > 1:
             approximate = True
         for b in basis:
             lines.append(ErrorMechanism(mech.probability, [b], mech.source))
             line_mechanism.append(i)
     return lines, line_mechanism, approximate
+
+
+# ------------------------------------------------------ generator lines, as arrays
+# The largest generators * entries of one mechanism that `_generator_line_kernel` takes: it holds
+# each mechanism as a dense matrix of that size. A model with a larger mechanism goes through
+# `_generator_lines` in Python, whose sparse rows suit it better.
+_DENSE_MECHANISM_LIMIT = 1 << 16
+
+
+def _flat_generators(mechs: list) -> tuple | None:
+    """
+    The generators of `mechs` as flat int64 arrays, when every target and coefficient is a Python int.
+
+    Returns (n_gens, sizes, ent_tgt, ent_val): the number of generators of each mechanism, the
+    number of entries of each generator, and the targets and coefficients (not reduced) of all
+    entries, generator by generator, in dict order. Returns None when an entry is not a Python
+    int (a NumPy integer, a bool, a float) or does not fit in int64. The caller then takes its
+    entry-by-entry path, which keeps its own checks and messages. Every step runs in C over the
+    lists of the model, a few passes over its entries in all.
+    """
+    gen_lists = list(map(operator.attrgetter("generators"), mechs))
+    n_gens = np.fromiter(map(len, gen_lists), dtype=np.int64, count=len(gen_lists))
+    gens = list(itertools.chain.from_iterable(gen_lists))
+    sizes = np.fromiter(map(len, gens), dtype=np.int64, count=len(gens))
+    targets = list(itertools.chain.from_iterable(gens))
+    values = list(itertools.chain.from_iterable(map(operator.methodcaller("values"), gens)))
+    if not (set(map(type, targets)) <= {int} and set(map(type, values)) <= {int}):
+        return None
+    try:
+        ent_tgt = np.array(targets, dtype=np.int64)
+        ent_val = np.array(values, dtype=np.int64)
+    except OverflowError:
+        return None
+    if ent_tgt.shape[0] != len(targets):
+        return None
+    return n_gens, sizes, ent_tgt, ent_val
+
+
+@njit(inline="always")
+def _sub_mul(x, c, y, d):
+    """(x - c * y) mod q for residues x, c, y in [0, q) with q (the argument d) below 2**31, so c * y stays below 2**62."""
+    r = x - (c * y) % d
+    if r < 0:
+        r += d
+    return r
+
+
+@njit(inline="always")
+def _target_column(cols, m, target):
+    """The index of `target` in the sorted cols[:m], which holds it."""
+    lo = 0
+    hi = m
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if cols[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+@_kernel
+def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech, lptr, ltgt, lval):
+    """
+    The lines of `_generator_lines` for mechanisms without tables, for a prime dimension q (the
+    argument d) below 2**31.
+
+    Mechanism i has generators gen_ptr[i]:gen_ptr[i + 1], and generator g has entries
+    ent_ptr[g]:ent_ptr[g + 1] of ent_tgt / ent_val, with coefficients in [0, q) and distinct
+    targets within a generator. The kernel follows `_generator_lines` and `_reduced_basis` step
+    for step on a dense matrix per mechanism, whose columns are the mechanism's targets in
+    increasing order:
+
+    1. The generators with a non-zero entry, in order. None: no line. One: its canonical line.
+    2. The reduced row echelon form of their span (unique, so equal to the one `_insert_reduced`
+       builds), its rows in order of their pivots.
+    3. The candidates: the generators, the rows, and c1 * row_p1 - c2 * row_p2 for consecutive
+       rows of each class of rows whose entries at detectors outside their pivot are parallel,
+       the classes in order of their first row.
+    4. The candidates, stably sorted by the number of detectors they touch, go one by one into
+       a second reduced row echelon form, and each one that is independent of the earlier ones
+       gives its canonical line (sorted by target, first coefficient 1), until there are as many
+       lines as the rank.
+
+    Line l came from mechanism line_mech[l] and has entries lptr[l]:lptr[l + 1] of ltgt / lval.
+    The caller allocates the output with room for every line and entry, and sets lptr[0] = 0.
+    The kernel returns only integers (see `_expand_lines`).
+
+    Returns:
+        tuple: (n_lines, n_entries, approximate), approximate being 1 when some mechanism gave
+            two lines or more.
+    """
+    n_mech = gen_ptr.shape[0] - 1
+    n_lines = 0
+    w = 0
+    approximate = 0
+    for i in range(n_mech):
+        g0 = gen_ptr[i]
+        k = gen_ptr[i + 1] - g0
+        if k == 0:
+            continue
+        e0 = ent_ptr[g0]
+        e1 = ent_ptr[g0 + k]
+        cols = np.empty(e1 - e0, dtype=np.int64)
+        m = 0
+        for e in range(e0, e1):
+            if ent_val[e] != 0:
+                cols[m] = ent_tgt[e]
+                m += 1
+        if m == 0:
+            continue
+        spare = np.zeros(m, dtype=np.int64)
+        _sort_pairs(cols, spare, 0, m)
+        distinct = 0
+        for e in range(m):
+            if distinct == 0 or cols[e] != cols[distinct - 1]:
+                cols[distinct] = cols[e]
+                distinct += 1
+        m = distinct
+        # 1. The generators with a non-zero entry.
+        n_cand_max = 3 * k
+        cand = np.zeros((n_cand_max, m), dtype=np.int64)
+        kk = 0
+        for j in range(k):
+            nonzero = False
+            for e in range(ent_ptr[g0 + j], ent_ptr[g0 + j + 1]):
+                v = ent_val[e]
+                if v != 0:
+                    cand[kk, _target_column(cols, m, ent_tgt[e])] = v
+                    nonzero = True
+            if nonzero:
+                kk += 1
+        if kk == 1:
+            first = 0
+            while cand[0, first] == 0:
+                first += 1
+            inv = _mod_inverse(cand[0, first], d)
+            for u in range(first, m):
+                if cand[0, u] != 0:
+                    ltgt[w] = cols[u]
+                    lval[w] = (cand[0, u] * inv) % d
+                    w += 1
+            line_mech[n_lines] = i
+            n_lines += 1
+            lptr[n_lines] = w
+            continue
+        # 2. The reduced row echelon form of the span, rows in order of their pivots.
+        rref = np.empty((kk, m), dtype=np.int64)
+        for a in range(kk):
+            for u in range(m):
+                rref[a, u] = cand[a, u]
+        pivot = np.empty(kk, dtype=np.int64)
+        rank = 0
+        for c in range(m):
+            if rank == kk:
+                break
+            p = -1
+            for a in range(rank, kk):
+                if rref[a, c] != 0:
+                    p = a
+                    break
+            if p < 0:
+                continue
+            if p != rank:
+                for u in range(m):
+                    t = rref[p, u]
+                    rref[p, u] = rref[rank, u]
+                    rref[rank, u] = t
+            inv = _mod_inverse(rref[rank, c], d)
+            if inv != 1:
+                for u in range(m):
+                    rref[rank, u] = (rref[rank, u] * inv) % d
+            for a in range(kk):
+                if a != rank:
+                    f = rref[a, c]
+                    if f != 0:
+                        for u in range(m):
+                            rref[a, u] = _sub_mul(rref[a, u], f, rref[rank, u], d)
+            pivot[rank] = c
+            rank += 1
+        # 3. The candidates: generators, rows, and differences within each parallel class.
+        n_cand = kk
+        for a in range(rank):
+            for u in range(m):
+                cand[n_cand, u] = rref[a, u]
+            n_cand += 1
+        cls = np.full(rank, -1, dtype=np.int64)
+        lead_inv = np.zeros(rank, dtype=np.int64)
+        n_cls = 0
+        for a in range(rank):
+            pa = pivot[a]
+            if cols[pa] >= nd:
+                continue
+            count = 0
+            first = -1
+            for u in range(m):
+                if u != pa and cols[u] < nd and rref[a, u] != 0:
+                    count += 1
+                    if first < 0:
+                        first = u
+            if count < 2:
+                continue
+            lead_inv[a] = _mod_inverse(rref[a, first], d)
+            for b in range(a):
+                if cls[b] < 0:
+                    continue
+                pb = pivot[b]
+                same = True
+                for u in range(m):
+                    if u == pa or u == pb or cols[u] >= nd:
+                        continue
+                    if (rref[a, u] * lead_inv[a]) % d != (rref[b, u] * lead_inv[b]) % d:
+                        same = False
+                        break
+                if same:
+                    cls[a] = cls[b]
+                    break
+            if cls[a] < 0:
+                cls[a] = n_cls
+                n_cls += 1
+        for c in range(n_cls):
+            prev = -1
+            for a in range(rank):
+                if cls[a] != c:
+                    continue
+                if prev >= 0:
+                    c1 = lead_inv[prev]
+                    c2 = lead_inv[a]
+                    for u in range(m):
+                        cand[n_cand, u] = _sub_mul((rref[prev, u] * c1) % d, c2, rref[a, u], d)
+                    n_cand += 1
+                prev = a
+        # 4. Greedy by weight, stable: the generators first among equal weights, then the rows.
+        weight = np.zeros(n_cand, dtype=np.int64)
+        for x in range(n_cand):
+            for u in range(m):
+                if cand[x, u] != 0 and cols[u] < nd:
+                    weight[x] += 1
+        order = np.arange(n_cand)
+        for x in range(1, n_cand):
+            t = order[x]
+            y = x
+            while y > 0 and weight[order[y - 1]] > weight[t]:
+                order[y] = order[y - 1]
+                y -= 1
+            order[y] = t
+        chosen = np.zeros((rank, m), dtype=np.int64)
+        chosen_pivot = np.empty(rank, dtype=np.int64)
+        n_chosen = 0
+        v = np.empty(m, dtype=np.int64)
+        for o in range(n_cand):
+            x = order[o]
+            for u in range(m):
+                v[u] = cand[x, u]
+            for b in range(n_chosen):
+                f = v[chosen_pivot[b]]
+                if f != 0:
+                    for u in range(m):
+                        v[u] = _sub_mul(v[u], f, chosen[b, u], d)
+            p = -1
+            for u in range(m):
+                if v[u] != 0:
+                    p = u
+                    break
+            if p < 0:
+                continue
+            inv = _mod_inverse(v[p], d)
+            for u in range(m):
+                v[u] = (v[u] * inv) % d
+            for b in range(n_chosen):
+                f = chosen[b, p]
+                if f != 0:
+                    for u in range(m):
+                        chosen[b, u] = _sub_mul(chosen[b, u], f, v[u], d)
+            for u in range(m):
+                chosen[n_chosen, u] = v[u]
+            chosen_pivot[n_chosen] = p
+            n_chosen += 1
+            # The canonical line of the candidate itself.
+            first = 0
+            while cand[x, first] == 0:
+                first += 1
+            inv = _mod_inverse(cand[x, first], d)
+            for u in range(first, m):
+                if cand[x, u] != 0:
+                    ltgt[w] = cols[u]
+                    lval[w] = (cand[x, u] * inv) % d
+                    w += 1
+            line_mech[n_lines] = i
+            n_lines += 1
+            lptr[n_lines] = w
+            if n_chosen == rank:
+                break
+        if n_chosen > 1:
+            approximate = 1
+    return n_lines, w, approximate
+
+
+def _generator_line_arrays(mechs: list, d: int, nd: int, n_targets: int):
+    """
+    The lines of `_generator_lines` as arrays, computed by `_generator_line_kernel`.
+
+    Returns (line_mech, lptr, ltgt, lval, approximate): line l came from mechs[line_mech[l]] and
+    has entries lptr[l]:lptr[l + 1] of ltgt / lval, sorted by target and scaled so the first
+    coefficient is 1. Returns None when the kernel does not apply and `_generator_lines` must
+    run instead: a dimension q (the argument d) above 2**31 - 1, a table mechanism, an entry that
+    is not a Python int or does not fit in int64, a target outside 0 .. n_targets - 1, or a
+    mechanism above `_DENSE_MECHANISM_LIMIT`. In those cases `_generator_lines` gives the result,
+    or the error, that it always gave. q must be prime.
+    """
+    if d > _MAX_SAMPLE_DIMENSION or any(mech.table is not None for mech in mechs):
+        return None
+    flat = _flat_generators(mechs)
+    if flat is None:
+        return None
+    n_gens, sizes, ent_tgt, ent_val = flat
+    if ent_tgt.shape[0] and (int(ent_tgt.min()) < 0 or int(ent_tgt.max()) >= n_targets):
+        return None
+    gen_ptr = np.zeros(len(mechs) + 1, dtype=np.int64)
+    np.cumsum(n_gens, out=gen_ptr[1:])
+    ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
+    np.cumsum(sizes, out=ent_ptr[1:])
+    per_mech = np.diff(ent_ptr[gen_ptr])
+    if per_mech.shape[0] and int((n_gens * per_mech).max()) > _DENSE_MECHANISM_LIMIT:
+        return None
+    np.remainder(ent_val, d, out=ent_val)
+    n_lines = int(n_gens.sum())
+    n_entries = int((np.minimum(n_gens, per_mech) * per_mech).sum())
+    line_mech = np.empty(n_lines, dtype=np.int64)
+    lptr = np.zeros(n_lines + 1, dtype=np.int64)
+    ltgt = np.empty(n_entries, dtype=np.int64)
+    lval = np.empty(n_entries, dtype=np.int64)
+    n_lines, n_entries, approximate = _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd,
+                                                             line_mech, lptr, ltgt, lval)
+    return (line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:n_entries], lval[:n_entries], bool(approximate))
