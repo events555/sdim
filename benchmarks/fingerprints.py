@@ -437,6 +437,9 @@ def _all_modes(args) -> int:
         if result.returncode != 0:
             failed.append(name)
     print(f"modes: {len(modes)}, failed: {', '.join(failed) if failed else 'none'}", flush=True)
+    if failed and args.no_fail:
+        print("--no-fail: the mismatches above do not fail this run", flush=True)
+        return 0
     return 1 if failed else 0
 
 
@@ -451,6 +454,8 @@ def main(argv=None) -> int:
     parser.add_argument("--dump", metavar="DIR",
                         help="also write every hashed value into DIR, one readable file per key (with "
                              "--all-modes, for the first mode only)")
+    parser.add_argument("--no-fail", action="store_true",
+                        help="report mismatches but exit with status 0 (CI on platforms with open fixes)")
     parser.add_argument("--all-modes", action="store_true",
                         help="run the check once per backend and instruction set (needs --check)")
     parser.add_argument("--isa-q", type=int, nargs="+", default=[2, 3, 65537, 2147483629],
@@ -504,6 +509,9 @@ def main(argv=None) -> int:
         same = len(found.keys() & expected.keys()) - len(changed)
         print(f"check against {args.check}: {same} equal, {len(changed)} changed, "
               f"{len(missing)} missing, {len(extra)} new")
+        if (changed or missing or extra) and args.no_fail:
+            print("--no-fail: the mismatches above do not fail this run")
+            return 0
         return 1 if changed or missing or extra else 0
     return 0
 
