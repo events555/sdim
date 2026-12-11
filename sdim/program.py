@@ -2384,6 +2384,23 @@ class SimulationOptions:
 
 
 
+def _table_content(table, num_qudits: int):
+    """
+    A key for the content of a pauli_probs dict, for `Program._build_ir`: (num_qudits, then each
+    item as its key's type and value, its value's type and repr, in order), or None for a table
+    that is not a plain dict or whose items do not give one.  Two tables with equal keys are
+    read the same by `pauli_table_sampler`.
+    """
+    if type(table) is not dict:
+        return None
+    try:
+        key = (num_qudits, tuple((type(k), k, type(v), repr(v)) for k, v in table.items()))
+        hash(key)
+    except Exception:
+        return None
+    return key
+
+
 # The fields of an instruction that a frame sampler call reads, directly or through the reference
 # shot on the tableau, besides its params (see _FrameCache).
 _INSTRUCTION_FIELDS = operator.attrgetter("gate_name", "qudit_index", "target_index", "gate_id", "name")
@@ -4075,6 +4092,10 @@ class Program:
         table_cdf_parts = []
         table_exponent_parts = []
         table_entries = 0
+        # Gates usually carry equal tables in separate dicts.  A dict whose items (keys and
+        # values, with their types and reprs, in order) match one checked before gets that one's
+        # sampling form: the check reads nothing else, so it would build the same form.
+        table_samplers_by_content = {}
 
         def _table_entry(instruction, num_table_qudits):
             # [table, sampling form, offset in the table arrays or None until the lazy path asks]
@@ -4082,9 +4103,15 @@ class Program:
             memo = (id(table), num_table_qudits)
             entry = table_samplers.get(memo)
             if entry is None:
-                name = "N1" if num_table_qudits == 1 else "N2"
-                sampler = pauli_table_sampler(table, dimension, num_table_qudits, f"{name} pauli_probs")
-                entry = table_samplers[memo] = [table, sampler, None]
+                content = _table_content(table, num_table_qudits)
+                entry = None if content is None else table_samplers_by_content.get(content)
+                if entry is None:
+                    name = "N1" if num_table_qudits == 1 else "N2"
+                    sampler = pauli_table_sampler(table, dimension, num_table_qudits, f"{name} pauli_probs")
+                    entry = [table, sampler, None]
+                    if content is not None:
+                        table_samplers_by_content[content] = entry
+                table_samplers[memo] = entry
             return entry
 
         def _table_offset(entry):

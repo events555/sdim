@@ -360,6 +360,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
+import array
 import contextlib
 import copy
 import dis
@@ -8023,12 +8024,16 @@ def _flat_generators(mechs: list) -> tuple | None:
     gens = list(itertools.chain.from_iterable(gen_lists))
     sizes = np.fromiter(map(len, gens), dtype=np.int64, count=len(gens))
     targets = list(itertools.chain.from_iterable(gens))
-    values = list(itertools.chain.from_iterable(map(operator.methodcaller("values"), gens)))
+    # dict.values is the quickest way to the values of plain dicts; any other mapping goes through its own method.
+    per_generator = map(dict.values, gens) if set(map(type, gens)) <= {dict} else map(
+        operator.methodcaller("values"), gens)
+    values = list(itertools.chain.from_iterable(per_generator))
     if not (set(map(type, targets)) <= {int} and set(map(type, values)) <= {int}):
         return None
     try:
-        ent_tgt = np.array(targets, dtype=np.int64)
-        ent_val = np.array(values, dtype=np.int64)
+        # array.array converts a list of ints in C, faster than np.array, and raises OverflowError the same way.
+        ent_tgt = np.frombuffer(array.array("q", targets), dtype=np.int64)
+        ent_val = np.frombuffer(array.array("q", values), dtype=np.int64)
     except OverflowError:
         return None
     if ent_tgt.shape[0] != len(targets):
