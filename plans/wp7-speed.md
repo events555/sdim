@@ -4,6 +4,17 @@ Starts after task 5.10 is merged into `test`, before the PR to `main`. Source of
 `benchmarks/COMPARISON.md` on `test`. Notation: d is the qudit dimension (shepherd's q), L the
 code distance.
 
+Goal (user, 2026-12-11): sdim beats stim, xtim and QuickQudits at every step of the comparison,
+at every d and L each of them supports, first call and warm call alike. The lead keeps a scoreboard
+of every cell of COMPARISON.md (won, tied, lost with the factor) and works until every cell is won,
+or until a cell is shown to be unwinnable with the reason measured (for example, the decode step
+calls the same PyMatching library on both sides, so its best honest result is a tie unless sdim's
+own decoder is faster at equal accuracy). No cell is hidden or redefined to win it.
+
+Native code: whether hot kernels may move from numba to a compiled extension (C++ or Rust with
+SIMD, built as wheels, numba kept as the fallback) is the user's decision, pending. 7.1 to 7.4 do
+not depend on it. 7.5 and 7.7 do: the lead asks the planner before starting them.
+
 Rules, in addition to plans/README.md:
 - Scaling requirement holds: no cost in d anywhere, near-linear in circuit size.
 - Existing seeded outputs, DEM text, decoder predictions and shepherd ids stay byte-identical,
@@ -39,8 +50,19 @@ A frame sampler path that packs shots into machine words: 64 shots per uint64 wi
 and bit-sliced residues for small odd d (for example 2 bit planes at d = 3), chosen only where it
 pays and only where it gives the same bytes as the existing sampler or is opt-in with its own
 fingerprint. Large d keeps the current path. Measure against stim (packed and unpacked output)
-and xtim at d = 2, and against the current path at d = 3, 5, 7.
+and xtim at d = 2, and against the current path at d = 3, 5, 7. The same packing for the DEM
+sampler, where sdim already wins, so the lead holds. Target: faster than stim and xtim at every L.
 
-## 7.6 Rerun the comparison (medium)
+## 7.7 First-call cost (xhigh)
+Remove the numba JIT cost from every first call: on-disk cache, a precompiled kernel set, or native
+kernels if the user allows them. Import time and first call of every step measured against stim's
+and xtim's, which have no JIT.
+
+## 7.8 Remaining cells (high, repeated)
+After 7.2 to 7.7, rerun the comparison, take every cell still lost, and open one task per cause,
+largest loss first, until the scoreboard is all won or every remaining loss has a measured reason
+the user has seen.
+
+## 7.6 Rerun the comparison (medium), last
 Rerun benchmarks/compare in full with --quiet-machine and update COMPARISON.md, keeping its
 format and honesty rules.
