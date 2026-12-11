@@ -3,6 +3,9 @@
 import copy
 import gc
 import pickle
+import signal
+import sys
+import threading
 import time
 
 import numpy as np
@@ -267,11 +270,11 @@ def test_instructions_equal_the_constructor_s(d, seed):
             assert got.name is want.name and got.gate_data is c.gate_data
         assert pickle.dumps(c.operations) == pickle.dumps(reference)
         assert str(c) == "\n".join(map(str, reference))
-        # The same calls recorded, with no read of the operations in between.
-        recorded = Circuit(8, d)
+        # The same calls with no read of the operations in between.
+        unread = Circuit(8, d)
         for name, args, kwargs in calls:
-            getattr(recorded, method)(name, *args, **kwargs)
-        assert pickle.dumps(recorded) == pickle.dumps(c)
+            getattr(unread, method)(name, *args, **kwargs)
+        assert pickle.dumps(unread) == pickle.dumps(c)
 
 
 def test_large_calls_leave_the_collector_as_they_found_it():
@@ -285,24 +288,6 @@ def test_large_calls_leave_the_collector_as_they_found_it():
     finally:
         gc.enable()
     assert len(c.operations) == 96
-
-
-@pytest.mark.parametrize("d", (2, 3, 65537))
-def test_recorded_calls_equal_appended_ones(d):
-    """Calls recorded while no one holds the operations list make the same instructions."""
-    calls = _random_calls(np.random.default_rng(d), d, 200)
-    recorded, appended = Circuit(8, d), Circuit(8, d)
-    held = appended.operations
-    for name, args, kwargs in calls:
-        recorded.add_gates(name, *args, **kwargs)
-        appended.add_gates(name, *args, **kwargs)
-        assert len(held) == len(appended.operations)
-    assert "_pending" in vars(recorded)
-    # Pickling makes the recorded instructions first, and pickles the same bytes.
-    assert pickle.dumps(recorded) == pickle.dumps(appended)
-    assert "_pending" not in vars(recorded)
-    assert pickle.dumps(recorded.operations) == pickle.dumps(held)
-    assert recorded == appended and str(recorded) == str(appended)
 
 
 def test_a_held_operations_list_sees_every_gate():
@@ -336,3 +321,97 @@ def test_checks_follow_the_dimension_and_the_gate_data():
     assert c.operations[-1].name == "T" and c.operations[-1].gate_name == "FOO"
     with pytest.raises(AttributeError):
         c.add_gate(None, 0)
+
+
+def test_operations_is_a_plain_attribute():
+    assert Circuit.operations is None
+    for method in ("add_gate", "add_gates"):
+        c = Circuit(3, 3)
+        getattr(c, method)("H", [0, 1])
+        getattr(c, method)("DETECTOR", expr="rec[-1]")
+        assert list(vars(c)) == ["num_qudits", "dimension", "operations", "gate_data"]
+        assert vars(c)["operations"] is c.operations and len(c.operations) == 3
+        del c.operations
+        assert c.operations is None
+
+
+def test_threads_keep_every_call_whole():
+    """Calls from several threads while another reads the operations: no gate lost, no call split."""
+    c = Circuit(8, 3)
+    calls, threads_count = 1500, 4
+    stop = threading.Event()
+
+    def add(q):
+        for _ in range(calls):
+            c.add_gates("H", [q] * 3)
+
+    def read():
+        while not stop.is_set():
+            len(c.operations)
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        reader = threading.Thread(target=read)
+        reader.start()
+        adders = [threading.Thread(target=add, args=(q,)) for q in range(threads_count)]
+        for thread in adders:
+            thread.start()
+        for thread in adders:
+            thread.join()
+        stop.set()
+        reader.join()
+    finally:
+        sys.setswitchinterval(interval)
+    qudits = [op.qudit_index for op in c.operations]
+    assert len(qudits) == 3 * calls * threads_count
+    assert all(qudits[i] == qudits[i + 1] == qudits[i + 2] for i in range(0, len(qudits), 3))
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
+def test_an_interrupted_read_keeps_the_gates_added():
+    """An exception raised while the operations are read loses none of the gates added before."""
+    class Alarm(Exception):
+        pass
+
+    def ring(signum, frame):
+        raise Alarm
+
+    c = Circuit(1, 2)
+    for _ in range(8):
+        c.add_gates("H", np.zeros(25000, dtype=int))
+    previous = signal.signal(signal.SIGALRM, ring)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.005)
+        try:
+            deadline = time.perf_counter() + 5
+            while time.perf_counter() < deadline:
+                len(c.operations)
+        except Alarm:
+            pass
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    assert len(c.operations) == 200000
+
+
+def test_building_pauses_the_collector_and_restores_it():
+    c = Circuit(2, 3)
+    assert gc.isenabled()
+    with c.building() as built:
+        assert built is c and not gc.isenabled()
+        with c.building():
+            c.add_gate("CNOT", 0, [1, 1])
+        assert not gc.isenabled()
+    assert gc.isenabled() and len(c.operations) == 2
+    with pytest.raises(ValueError):
+        with c.building():
+            c.add_gate("CNOT", 0, 0)
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        with c.building():
+            pass
+        assert not gc.isenabled()
+    finally:
+        gc.enable()

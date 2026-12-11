@@ -2,8 +2,8 @@ from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension
 from .pauli_channel import _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
+from contextlib import contextmanager
 from itertools import repeat
-from sys import getrefcount
 import gc
 import math
 import numpy as np
@@ -20,7 +20,10 @@ _GATE_PARAMS = {
 # A single qudit index.  NumPy integers come from indexing arrays and from random generators.
 _INTEGER_TYPES = (int, np.integer)
 
-_NO_CHECKS = {}
+# Checks of add_gate calls that need no parameter checked, keyed by the gate name as given,
+# whether a control and a target are given, and the id of the gate table: the table itself,
+# the dimension and the size of the table when checked, and (primary name, gate, defaults).
+_CHECKED = {}
 
 
 def _qudit_list(qudits, name: str, _index=operator.index):
@@ -109,41 +112,6 @@ class CircuitInstruction:
         return f"{self.gate_id} {self.qudit_index} {self.target_index}"
 
 
-
-def _make_instructions(records, operations: list) -> None:
-    """
-    Appends to operations the instructions of add_gate calls recorded as (gate_data,
-    gate_name_upper, gate_id, name, controls, targets, params).
-
-    Each instance is made without __init__, and its fields are set in the order of
-    CircuitInstruction's __init__, so it equals, pickle for pickle, the one the constructor makes.
-    """
-    cls = CircuitInstruction
-    new = cls.__new__
-    append = operations.append
-    # The cyclic garbage collector runs every few hundred allocations and finds nothing to free
-    # here (one object per gate, no reference cycle).  Over a large circuit, its full collections
-    # take longer than the loop.
-    collecting = gc.isenabled()
-    if collecting:
-        gc.disable()
-    try:
-        for gate_data, gate_name_upper, gate_id, name, controls, targets, params in records:
-            for c, t in zip(controls, repeat(None) if targets is None else targets):
-                instruction = new(cls)
-                instruction.gate_data = gate_data
-                instruction.gate_name = gate_name_upper
-                instruction.qudit_index = c
-                instruction.target_index = t
-                instruction.gate_id = gate_id
-                instruction.name = name
-                instruction.params = params
-                append(instruction)
-    finally:
-        if collecting:
-            gc.enable()
-
-
 @dataclass
 class Circuit:
     """
@@ -156,8 +124,6 @@ class Circuit:
         num_qudits (int): The number of qudits in the circuit.
         dimension (int): The dimension of each qudit (default is 2 for qubits).
         operations (list): A list of CircuitInstruction objects representing the circuit operations.
-            add_gate may only record a call, and its instructions are created when the attribute
-            is next read (see add_gates), so read it rather than vars(circuit)["operations"].
         gate_data (GateData): Contains information about available gates.
 
     Raises:
@@ -201,8 +167,7 @@ class Circuit:
         two-qudit gate (CNOT, CNOT_INV, CZ, CZ_INV, SWAP, N2) takes both control and target.  When
         one of them is a list, the other qudit is paired with each entry; two lists of the same
         length are paired up in order.  DETECTOR, LOGICAL_OBSERVABLE and TICK take no qudits.
-        Qudit indices are stored as Python ints, NumPy integers included.  The gate and its
-        parameters are checked here; see add_gates for when the instructions themselves are created.
+        Qudit indices are stored as Python ints, NumPy integers included.
 
         Args:
             gate_name (str): The name of the gate to add.
@@ -237,62 +202,72 @@ class Circuit:
             target = [target]
         elif target is not None:
             target = _qudit_list(target, "target")
+
         self._add(gate_name, control, target, kwargs)
 
-    def _add(self, gate_name: str, control, target, kwargs: dict) -> None:
-        """add_gate with control and target already lists of Python ints (or None)."""
-        fields = self.__dict__
+    def _add(self, gate_name, control, target, kwargs: dict):
+        """
+        add_gate after its qudits are converted: checks the call and appends its instructions.
+
+        The checks of a gate whose parameters are at most filled in with defaults are kept in
+        _CHECKED and reused while the dimension and the gate table keep their size.
+
+        Args:
+            gate_name (str): The gate name as given.
+            control (list of int or None): The control qudits, or the qudits of a one-qudit gate.
+            target (list of int or None): The target qudits.
+            kwargs (dict): The gate parameters, changed in place and shared by the instructions.
+
+        Raises:
+            ValueError, TypeError: As add_gate.
+        """
         gate_data = self.gate_data
-        has_control, has_target = control is not None, target is not None
-        # For a gate without checked parameters (H, CNOT, M, DETECTOR, ...), _check_gate only
-        # fills in the defaults, and passes a call exactly when it passed an earlier one with the
-        # same gate name and the same qudit arguments given, at the same dimension and gate data
-        # (with no gate or alias added since).  The result of that call is reused.
-        known = (fields.get("_checked", _NO_CHECKS).get((gate_name, has_control, has_target))
-                 if type(gate_name) is str else None)
-        if known is not None and known[0] is gate_data and known[1] == (
-                self.dimension, gate_data.num_gates, len(gate_data.aliasMap)):
-            primary_name, defaults = known[2], known[4]
-            # A new upper-case string per call, as before: pickles do not share it between calls.
-            head = (gate_data, gate_name.upper()) + known[3]
-            if defaults:
-                for key, value in defaults.items():
-                    kwargs.setdefault(key, value)
+        has_control = control is not None
+        has_target = target is not None
+        key = (gate_name, has_control, has_target, id(gate_data))
+        known = _CHECKED.get(key) if type(gate_name) is str else None
+        if (known is not None and known[0] is gate_data
+                and known[1] == (self.dimension, gate_data.num_gates, len(gate_data.aliasMap))):
+            # A fresh upper-case name per call, as _check_gate makes: pickles of the instructions
+            # of different calls do not share it.
+            gate_name_upper = gate_name.upper()
+            primary_name, gate, defaults = known[2]
+            for name, value in defaults:
+                kwargs.setdefault(name, value)
         else:
             gate_name_upper, primary_name = self._check_gate(gate_name, has_control, has_target, kwargs)
             gate_map = gate_data.gateMap
             # The lookup of CircuitInstruction.__post_init__: a primary name first, then an alias.
             gate = gate_map.get(gate_name_upper if gate_name_upper in gate_map
                                 else gate_data.aliasMap.get(gate_name_upper))
-            # The name object of the gate table, as get_gate_name returns it (pickles share it).
-            head = None if gate is None else (gate_data, gate_name_upper, gate.gate_id, gate.name)
-            checked = gate_map.get(primary_name)
-            if (head is not None and checked is not None and primary_name not in _GATE_PARAMS
-                    and type(gate_name) is str):
-                fields.setdefault("_checked", {})[gate_name, has_control, has_target] = (
-                    gate_data, (self.dimension, gate_data.num_gates, len(gate_data.aliasMap)),
-                    primary_name, head[2:], checked.defaults)
+            if (gate is not None and primary_name not in _GATE_PARAMS and type(gate_name) is str
+                    and gate_map.get(primary_name) is not None):
+                if len(_CHECKED) >= 1024:
+                    _CHECKED.clear()
+                defaults = tuple(gate_map[primary_name].defaults.items()) if gate_map[primary_name].defaults else ()
+                _CHECKED[key] = (gate_data, (self.dimension, gate_data.num_gates, len(gate_data.aliasMap)),
+                                 (primary_name, gate, defaults))
 
         if not has_control and not has_target: # Detectors only
-            control = target = (None,)
-        elif has_target:
-            # Generate all combinations of control and target qubits
-            if len(control) == 1:
-                control = control * len(target)
-            elif len(target) == 1:
-                target = target * len(control)
-            elif len(control) != len(target):
-                raise ValueError("Invalid combination of control and target qubits")
-
-            if any(map(operator.eq, control, target)):
-                raise ValueError(f"{primary_name} needs two different qudits.")
-
-        if head is None:
-            # An unknown gate: CircuitInstruction raises, unless there is no instruction to make.
-            for c, t in zip(control, repeat(None) if target is None else target):
-                CircuitInstruction(gate_data, gate_name_upper, c, t, params=kwargs)
+            self.operations.append(self._instructions(gate, gate_name_upper, (None,), (None,), kwargs)[0])
             return
-        self._append(head + (control, target, kwargs))
+        elif not has_target:
+            self.operations.extend(self._instructions(gate, gate_name_upper, control, None, kwargs))
+            return
+
+        # Generate all combinations of control and target qubits
+        if len(control) == 1:
+            control = control * len(target)
+        elif len(target) == 1:
+            target = target * len(control)
+        elif len(control) != len(target):
+            raise ValueError("Invalid combination of control and target qubits")
+
+        if any(map(operator.eq, control, target)):
+            raise ValueError(f"{primary_name} needs two different qudits.")
+
+        # Add instructions for all qubit pairs
+        self.operations.extend(self._instructions(gate, gate_name_upper, control, target, kwargs))
 
     def _check_gate(self, gate_name, has_control: bool, has_target: bool, kwargs: dict):
         """
@@ -404,41 +379,95 @@ class Circuit:
 
         return gate_name_upper, primary_name
 
-    def _append(self, record: tuple) -> None:
+    def _instructions(self, gate, gate_name_upper: str, controls, targets, params) -> list:
         """
-        Appends the instructions of one add_gate call, one per qudit or pair of qudits.
+        The instructions of one add_gate or add_gates call, one per qudit or pair of qudits.
 
-        While no one else holds the list of operations, the call is only recorded, and the
-        instructions are made when the operations are next read (see _make_instructions).
+        They are equal, field for field, to CircuitInstruction(self.gate_data, gate_name_upper,
+        c, t, params=params): the fields are set in the order of CircuitInstruction's __init__,
+        and the gate is looked up once instead of once per instruction.  All of them share params.
 
         Args:
-            record (tuple): (gate_data, gate_name_upper, gate_id, name, controls, targets,
-                params), as _make_instructions reads it.
+            gate (Gate or None): The gate gate_name_upper resolves to, as
+                CircuitInstruction.__post_init__ looks it up, or None for an unknown gate.
+            gate_name_upper (str): The gate name in upper case.
+            controls (sequence): The qudit of each instruction (None for a gate without qudits).
+            targets (sequence or None): The target of each instruction, or None for none.
+            params (dict): The parameters, shared by all the instructions.
+
+        Returns:
+            list: The new CircuitInstructions.
+
+        Raises:
+            ValueError: If the gate is unknown and there is at least one instruction to make.
         """
-        fields = self.__dict__
-        pending = fields.get("_pending")
-        if pending is not None:
-            pending.append(record)
-        elif type(fields["operations"]) is list and getrefcount(fields["operations"]) == 2:
-            # Referenced by this circuit only (and getrefcount's argument): no one can see it
-            # change before the next read of self.operations, which makes the instructions.
-            fields["_pending"] = [record]
-        else:
-            _make_instructions((record,), fields["operations"])
+        if targets is None:
+            targets = repeat(None)
+        gate_data = self.gate_data
+        if gate is None:
+            return [CircuitInstruction(gate_data, gate_name_upper, c, t, params=params)
+                    for c, t in zip(controls, targets)]
+        gate_id = gate.gate_id
+        # The name object of the gate table, as get_gate_name returns it (pickles share it).
+        name = gate.name
+        cls = CircuitInstruction
+        new = cls.__new__
+        instructions = []
+        append = instructions.append
+        # The cyclic garbage collector runs every few hundred allocations and finds nothing to
+        # free here (one object per gate, no reference cycle).  Over a large circuit, its full
+        # collections take longer than the loop.
+        collecting = len(controls) > 16 and gc.isenabled()
+        if collecting:
+            gc.disable()
+        try:
+            for c, t in zip(controls, targets):
+                instruction = new(cls)
+                instruction.gate_data = gate_data
+                instruction.gate_name = gate_name_upper
+                instruction.qudit_index = c
+                instruction.target_index = t
+                instruction.gate_id = gate_id
+                instruction.name = name
+                instruction.params = params
+                append(instruction)
+        finally:
+            if collecting:
+                gc.enable()
+        return instructions
 
-    def _flush(self) -> None:
-        """Makes the instructions of the recorded add_gate calls, in order, and appends them."""
-        fields = self.__dict__
-        _make_instructions(fields.pop("_pending"), fields["operations"])
+    @contextmanager
+    def building(self):
+        """
+        Pauses the cyclic garbage collector while a circuit is built, for faster building.
 
-    def __getstate__(self):
-        """The instance dict, as for any object, with the recorded calls made into instructions."""
-        fields = self.__dict__
-        if "_pending" in fields:
-            self._flush()
-        if "_checked" in fields:
-            fields = {key: value for key, value in fields.items() if key != "_checked"}
-        return fields
+        Each instruction is one object that the collector tracks.  Over a large circuit its full
+        collections, each a pass over every tracked object of the process, take longer than
+        add_gate itself: a surface code memory circuit of 10**5 instructions builds about twice
+        as fast inside the block.  Reference counting still frees everything that is not in a
+        reference cycle, and the next collection after the block finds the cycles made in it.
+
+        The pause is process-wide, as gc.disable() is.  On exit the collector is enabled again if
+        it was enabled on entry, also when the block raises, so a gc.disable() issued by another
+        thread meanwhile is undone.  Blocks can be nested.  The circuit is complete at every
+        point: the block only changes when the collector runs.
+
+        Example:
+            circuit = Circuit(3, 3)
+            with circuit.building():
+                for _ in range(1000):
+                    circuit.add_gate("CNOT", 0, [1, 2])
+
+        Returns:
+            contextlib.AbstractContextManager: A context manager whose value is this circuit.
+        """
+        collecting = gc.isenabled()
+        gc.disable()
+        try:
+            yield self
+        finally:
+            if collecting:
+                gc.enable()
 
     def add_gates(self, gate_name: str, control=None, target=None, **kwargs):
         """
@@ -452,15 +481,11 @@ class Circuit:
 
         All instructions of one call share one params dict, as they do for add_gate with a list.
 
-        While nothing else holds the circuit's operations list, both only record the checked
-        call, and the CircuitInstruction objects of all the calls recorded since are created in
-        one loop when the operations are next read (circuit.operations, and anything that reads
-        it: Program, DetectorErrorModel.from_circuit, str, pickling, ...).  A list obtained from
-        circuit.operations and still held sees every gate as soon as it is added.  The cyclic
-        garbage collector is switched off while the instructions are created, because the loop
-        allocates one object per gate and no reference cycle.  The switch is process-wide.
-        Afterwards the collector is enabled again if it was enabled before, so a gc.disable()
-        issued by another thread meanwhile is undone.
+        When a call adds more than 16 gates, the cyclic garbage collector is switched off while
+        their instructions are created, because the loop allocates one object per gate and no
+        reference cycle.  The switch is process-wide.  On return the collector is enabled again
+        if it was enabled at the call, so a gc.disable() issued by another thread during the call
+        is undone.  To keep it off across many calls, build inside Circuit.building().
 
         Args:
             gate_name (str): The name of the gate to add.
@@ -609,23 +634,3 @@ class Circuit:
             else:
                 raise ValueError(f"Unsupported operation type: {type(op)}")
         return circuit
-
-def _get_operations(self) -> list:
-    fields = self.__dict__
-    if "_pending" in fields:
-        self._flush()
-    return fields["operations"]
-
-
-def _set_operations(self, operations) -> None:
-    fields = self.__dict__
-    if "_pending" in fields:
-        # The recorded calls come before the change: `c.operations += more` reads them first.
-        self._flush()
-    fields["operations"] = operations
-
-
-# A property over the dataclass field, so that reading the operations makes the instructions of
-# the add_gate calls recorded since the last read (see Circuit._append).
-Circuit.operations = property(_get_operations, _set_operations,
-                              doc="The list of CircuitInstruction objects of the circuit, in order.")
