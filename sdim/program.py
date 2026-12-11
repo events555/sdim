@@ -2233,6 +2233,28 @@ class _TableauShots:
         return (values - self.reference[:, None]) % self.dimension
 
 
+# The frame samplers run their shots on the packed kernels of sdim.frame_packed at these
+# dimensions, where they give the same values as the int64 kernel faster; False turns them off.
+_PACKED_FRAME = True
+_PACKED_DIMENSIONS = (2, 3)
+
+
+def _bit_packed_compute(compute, widths):
+    """
+    A compute function of _ArraySampler that writes the rows of `compute` (0 or 1 per entry, as
+    uint8) bit-packed: column k is bit k % 8 of byte k // 8, as numpy.packbits with
+    bitorder="little" packs them.
+    """
+    def packed_compute(records, outs):
+        n = outs[0].shape[0]
+        parts = tuple(np.empty((n, width), dtype=np.uint8) for width in widths)
+        compute(records, parts)
+        for out, part in zip(outs, parts):
+            if out.shape[1]:
+                out[...] = np.packbits(part, axis=1, bitorder="little")
+    return packed_compute
+
+
 class _ArraySampler:
     """
     Returns the rows of a call's shots in order, `take(count)` at a time, for the array samplers.
@@ -2730,8 +2752,8 @@ class Program:
         else:
             return self._simulate_tableau(options)
 
-    def sample_detectors(self, shots: int, *, chunk_size: int | None = None,
-                         dtype=np.int64) -> tuple[np.ndarray, np.ndarray]:
+    def sample_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
+                         bit_packed: bool = False) -> tuple[np.ndarray, np.ndarray]:
         """
         Samples detector and observable values with the Pauli frame simulator, as arrays.
 
@@ -2803,10 +2825,11 @@ class Program:
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
         """
-        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=True)
+        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=True, bit_packed=bool(bit_packed))
         return sampler.take(sampler.shots)
 
-    def iter_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64):
+    def iter_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
+                       bit_packed: bool = False):
         """
         Samples detector and observable values like `sample_detectors`, one chunk at a time.
 
@@ -2846,10 +2869,11 @@ class Program:
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
         """
-        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=True)
+        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=True, bit_packed=bool(bit_packed))
         return sampler.chunks(sampler.chunk_size)
 
-    def sample_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64) -> np.ndarray:
+    def sample_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
+                            bit_packed: bool = False) -> np.ndarray:
         """
         Samples measurement outcomes with the Pauli frame simulator, as one array.
 
@@ -2923,10 +2947,11 @@ class Program:
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
         """
-        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False)
+        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed))
         return sampler.take(sampler.shots)[0]
 
-    def iter_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64):
+    def iter_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
+                          bit_packed: bool = False):
         """
         Samples measurement outcomes like `sample_measurements`, one chunk at a time.
 
@@ -2964,10 +2989,10 @@ class Program:
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
         """
-        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False)
+        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed))
         return sampler.chunks(sampler.chunk_size)
 
-    def _array_sampler(self, shots, chunk_size, dtype, detectors: bool) -> _ArraySampler:
+    def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False) -> _ArraySampler:
         """
         Checks the arguments of the array samplers, runs the reference shot and prepares the
         noisy shots, with the random draws of `simulate(shots=shots + 1)` up to its frame run.
@@ -2990,12 +3015,16 @@ class Program:
         # The dtype rule of every sampler of residues mod d.  sdim.dem imports this module, so the
         # helper is imported here.
         from .dem import _sample_dtype
-        dtype = _sample_dtype(dtype, self._tableau_size()[1])
+        dimension = self._tableau_size()[1]
+        dtype = _sample_dtype(dtype, dimension)
+        if bit_packed and dimension != 2:
+            raise ValueError(f"bit_packed=True needs qubits (d = 2), not d = {dimension}.")
         if cache is not None:
             source, detector_info = self._cached_frame_shots(cache, shots, detectors)
         else:
             source, detector_info = (self._frame_shots(shots) if self._starts_in_basis_state()
                                      else self._tableau_shots(shots))
+        program = None
         if detectors:
             cache = self._frame_cache
             program = None if cache is None else cache.detector_program
@@ -3004,18 +3033,28 @@ class Program:
                 if cache is not None:
                     cache.detector_program = program
             widths = (program.num_detectors, program.num_observables)
-
+        else:
+            widths = (source.num_records,)
+        packed = (_PACKED_FRAME and type(source) is _FrameShots and source.dimension in _PACKED_DIMENSIONS
+                  and (program is None or not (program.other[False] or program.other[True])))
+        if packed:
+            source, compute = self._packed_frame(source, program, widths, bit_packed)
+        elif detectors:
             def compute(records, outs):
                 program.fill(records, *outs)
         else:
-            widths = (source.num_records,)
             reference, d = source.reference, source.dimension
 
             def compute(records, outs):
                 if outs[0].size:
                     _records_by_shot(records, reference, d, outs[0])
+        if bit_packed and not packed:
+            compute = _bit_packed_compute(compute, widths)
+        if bit_packed:
+            widths = tuple((width + 7) // 8 for width in widths)
+            dtype = np.dtype(np.uint8)
         alignment = source.alignment
-        piece = _piece_size(source.num_records, source.bytes_per_record, alignment)
+        piece = source.piece if packed else _piece_size(source.num_records, source.bytes_per_record, alignment)
         if chunk_size is None:
             chunk_size = _default_chunk_size(sum(widths), dtype.itemsize, alignment)
         else:
@@ -3023,6 +3062,33 @@ class Program:
         sampler = _ArraySampler(source, compute, widths, dtype, piece)
         sampler.chunk_size = chunk_size
         return sampler
+
+    @staticmethod
+    def _packed_frame(source: _FrameShots, program, widths, bit_packed: bool) -> tuple:
+        """
+        The packed frame source (see sdim.frame_packed) of a frame source at a packed dimension,
+        and the compute function of _ArraySampler on its words, for detectors (program) or
+        measurements (program None).  The values are those of the int64 frame kernel.
+        """
+        from . import frame_packed
+        packed = frame_packed.PackedFrameShots(source.stream, source.reference)
+        q = packed.dimension
+        if program is not None:
+            targets = tuple(frame_packed.PackedTargets(program.linear[is_logical], width, q)
+                            for is_logical, width in zip((False, True), widths))
+
+            def compute(records, outs):
+                rec_lo, rec_hi, count = records
+                for target, out in zip(targets, outs):
+                    target.fill(rec_lo, rec_hi, count, out, bit_packed)
+        else:
+            flip = np.ascontiguousarray(source.reference, dtype=np.int64)
+
+            def compute(records, outs):
+                rec_lo, rec_hi, count = records
+                if count and widths[0]:
+                    frame_packed.write(rec_lo, rec_hi, q, flip, count, outs[0], bit_packed)
+        return packed, compute
 
     def _frame_shots(self, shots: int) -> tuple:
         """Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler)."""
