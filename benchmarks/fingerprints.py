@@ -13,7 +13,8 @@ What is hashed, for each q and circuit:
    dtype="auto"), `Program.sample_measurements`, and the measurement values and detector arrays of
    `Program.simulate(shots, raw_detector_output=True)`.
 3. A tableau run: the values and deterministic flags of `Program.simulate(force_tableau=True)`.
-4. The DEM text (`str(DetectorErrorModel.from_circuit(circuit))`).
+4. The DEM text (`str(DetectorErrorModel.from_circuit(circuit))`), and its `to_lines` and
+   `to_generator_lines` output (probabilities as exact float bytes, and the generators).
 5. The DEM sampler: `CompiledDemSampler.sample` (int64 and dtype="auto"), its fired lists,
    `sample_sparse`, and `DetectorErrorModel.sample`.
 6. The predictions of every shepherd decoder on the DEM sampler's shots. A decoder that refuses
@@ -115,6 +116,20 @@ def _feed(h, value) -> None:
         raise TypeError(f"cannot fingerprint {type(value).__name__}")
 
 
+def line_model(model) -> tuple:
+    """
+    A line model (`to_lines` or `to_generator_lines` output) as hashable parts: the probabilities
+    as exact float64 bytes, then the generators, sources, approximate flag and line_mechanism.
+    """
+    mechs = model.mechanisms
+    probabilities = np.array([m.probability for m in mechs], dtype=np.float64)
+    generators = repr([[sorted((int(t), int(v)) for t, v in g.items()) for g in m.generators] for m in mechs])
+    sources = repr([m.source for m in mechs])
+    line_mechanism = getattr(model, "line_mechanism", None)
+    return (probabilities, generators, sources, repr(bool(model.approximate)),
+            repr(None if line_mechanism is None else [int(i) for i in line_mechanism]))
+
+
 def _reason(error: BaseException) -> str:
     lines = str(error).strip().splitlines()
     return f"skip: {type(error).__name__}: {lines[0] if lines else ''}"
@@ -201,6 +216,8 @@ def circuit_fingerprints(circuit, out: dict, prefix: str) -> None:
     put("dem/sample_fired", lambda: tuple(dem.compile_sampler(SEED + 1).sample(DEM_SHOTS, return_fired=True)))
     put("dem/sample_sparse", lambda: tuple(dem.compile_sampler(SEED + 2).sample_sparse(DEM_SHOTS)))
     put("dem/dem_sample", lambda: dem.sample(DEM_SHOTS, seed=SEED + 3))
+    put("dem/to_lines", lambda: line_model(dem.to_lines(approximate=True)))
+    put("dem/to_generator_lines", lambda: line_model(dem.to_generator_lines(approximate=True)))
 
     # Decoders and task ids.
     sampler = dem.compile_sampler(SEED + 4)
@@ -238,6 +255,12 @@ def shepherd_fingerprints(q: int, out: dict) -> None:
             continue
         out[f"{prefix}/circuit_text"] = digest(str(points[0].task.circuit))
         out[f"{prefix}/dem/text"] = digest(str(points[0].task.dem()))
+        for key, lines in (("to_lines", lambda dem: dem.to_lines(approximate=True)),
+                           ("to_generator_lines", lambda dem: dem.to_generator_lines(approximate=True))):
+            try:
+                out[f"{prefix}/dem/{key}"] = digest(line_model(lines(points[0].task.dem())))
+            except Exception as error:
+                out[f"{prefix}/dem/{key}"] = _reason(error)
         for pt in points:
             try:
                 out[f"{prefix}/task_id/{pt.task.decoder}"] = digest(pt.task.strong_id())
@@ -328,6 +351,7 @@ def magic_fingerprints(q: int, out: dict) -> None:
 
         put("circuit_text", lambda: str(circuit))
         put("dem/text", lambda: str(to_dem(circuit)))
+        put("dem/to_generator_lines", lambda: line_model(to_dem(circuit).to_generator_lines(approximate=True)))
         put("sample", lambda: tuple(compile_sampler(circuit, seed=SEED).sample(MAGIC_SHOTS)))
         put("sample_auto", lambda: tuple(compile_sampler(circuit, seed=SEED + 1, dtype="auto").sample(MAGIC_SHOTS)))
         dem = to_dem(circuit)
