@@ -48,6 +48,8 @@ def detectable_cell(c: dict) -> str:
     if value is None:
         value = detectable(c["threshold"], c["resolution"])
     return f"{value:.1e}"
+
+
 # When False, `plot` decides whether there is something to plot but draws and writes nothing (tests).
 WRITE_PLOTS = True
 PLOT_DPI = 90
