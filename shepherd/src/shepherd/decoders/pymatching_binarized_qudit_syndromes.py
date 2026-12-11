@@ -409,13 +409,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
         decode = _edges_call(self._matching)
         active = np.arange(residuals.shape[0], dtype=np.int64)
         for _ in range(passes):
-            active, ptr, events = _fired_events(residuals, active, self._matchable)
-            if len(active) == 0:
-                return
             # PyMatching is deterministic, so each distinct set of events is decoded once and
             # its edges are reused for every row that has it.
-            hashes = _event_hashes(ptr, events)
-            rep = _first_equal(ptr, events, hashes, np.argsort(hashes, kind="stable"))
+            active, ptr, events, rep = _distinct_events(residuals, active, self._matchable)
+            if len(active) == 0:
+                return
             found = []
             failed = []
             for i, r in enumerate(rep.tolist()):
@@ -610,6 +608,21 @@ def _fired_events(residuals, active, matchable):
 
 
 @_kernel
+def _distinct_events(residuals, active, matchable):
+    """
+    `_fired_events`, and for each kept row the first kept row with the same events.
+
+    One kernel for both steps, so that a process loads one cached kernel for them.
+
+    Returns:
+        tuple: (kept, ptr, events, rep). kept, ptr and events are those of `_fired_events`,
+            and rep is `_first_equal(ptr, events, _event_hashes(ptr, events))`.
+    """
+    kept, ptr, events = _fired_events(residuals, active, matchable)
+    return kept, ptr, events, _first_equal(ptr, events, _event_hashes(ptr, events))
+
+
+@_kernel
 def _event_hashes(ptr, events):
     """
     A 64-bit FNV-1a hash of each row's events: row i has events[ptr[i]:ptr[i + 1]].
@@ -629,53 +642,51 @@ def _event_hashes(ptr, events):
 
 
 @_kernel
-def _first_equal(ptr, events, hashes, order):
+def _first_equal(ptr, events, hashes):
     """
     For each row, the first row (lowest index) with exactly the same events.
 
+    An open-addressing table with linear probing holds the first row of each distinct set of
+    events, at a slot chosen by its hash. A row probes from its own slot, compares the events of
+    every first row with an equal hash it meets, and either finds its first row or takes the
+    empty slot it reaches.
+
     Args:
         ptr, events: Row i has the events events[ptr[i]:ptr[i + 1]].
-        hashes: `_event_hashes(ptr, events)`.
-        order: The rows sorted by `hashes`, stably, so rows with equal hashes are
-            adjacent and in increasing order.
+        hashes: uint64 hash of each row. Equal rows must have equal hashes; any such function
+            gives the same result.
 
     Returns:
         int64 array rep, rep[i] <= i, with rep[rep[i]] == rep[i]: row i and row rep[i] have
-            equal events, and rep[i] is the lowest such row. Time is linear in the number of
-            events plus, within a run of equal hashes, the distinct rows of the run times the
-            run's length, which is the run's length unless hashes collide.
+            equal events, and rep[i] is the lowest such row. Expected time is linear in the
+            number of events when hashes rarely collide, and memory is linear in the rows.
     """
-    n = order.shape[0]
-    rep = np.arange(n)
-    heads = np.empty(n, dtype=np.int64)   # the distinct rows seen so far in the current run
-    start = 0
-    while start < n:
-        stop = start + 1
-        while stop < n and hashes[order[stop]] == hashes[order[start]]:
-            stop += 1
-        n_heads = 0
-        for k in range(start, stop):
-            i = order[k]
-            found = -1
-            for h in range(n_heads):
-                r = heads[h]
-                length = ptr[i + 1] - ptr[i]
-                if ptr[r + 1] - ptr[r] != length:
-                    continue
+    n = ptr.shape[0] - 1
+    size = 2
+    while size < 2 * n:
+        size *= 2
+    mask = np.uint64(size - 1)
+    table = np.full(size, -1, dtype=np.int64)
+    rep = np.empty(n, dtype=np.int64)
+    for i in range(n):
+        slot = np.int64(hashes[i] & mask)
+        length = ptr[i + 1] - ptr[i]
+        while True:
+            r = table[slot]
+            if r < 0:
+                table[slot] = i
+                rep[i] = i
+                break
+            if hashes[r] == hashes[i] and ptr[r + 1] - ptr[r] == length:
                 same = True
                 for j in range(length):
                     if events[ptr[i] + j] != events[ptr[r] + j]:
                         same = False
                         break
                 if same:
-                    found = r
+                    rep[i] = r
                     break
-            if found < 0:
-                heads[n_heads] = i
-                n_heads += 1
-            else:
-                rep[i] = found
-        start = stop
+            slot = (slot + 1) & (size - 1)
     return rep
 
 
