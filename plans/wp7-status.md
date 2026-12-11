@@ -14,7 +14,7 @@ push, never force push.
 | 7.3 compile and set-up | test-wp7-3-compile-setup | done | merged into test (5c1d6d6) | none |
 | 7.4 batch decoding | test-wp7-4-batch-decode | done | merged into test (402529d); decode 1.26x to 1.57x behind stim, reason measured (65 fault ids) | small docstring polish left for the notation rename |
 | 7.5 packed sampling | test-wp7-5-packed-sampling (57f91d3) | Copilot | local check passed (4491, 991+2); recheck against the 1452-key fingerprints after merging test | merges after 7.3 and 7.0; our session joins when a slot frees |
-| 7.7 first call | test-wp7-7-first-call (in test up to 8fdfca7 via Copilot merge 93cde3a) | hard review running (test-wp7-review-first-call) | b782805, 85dabad, 62da489 (numba internals) not in test yet | review fixes, then merge the review branch |
+| 7.7 first call | test-wp7-7-first-call, review fixes on test-wp7-review-first-call | done | merged into test (Copilot 93cde3a, review fixes bc3bd5d); import 62.7 ms, nothing compiles after precompile; cold cache still about 24 to 28 s | native kernels for the cold cache after 7.0 merges (7.8) |
 | 7.10 opt-in fast decode (1 fault id) | test-wp7-10-fast-decode | Copilot (08bceb8) and our session (started 22:25), shared | user approved; off by default, own fingerprint keys, tie-only differences proven, LER within statistical error | build, review, merge |
 | 7.8, 7.6, 7.9 | not started | | | after the above |
 
