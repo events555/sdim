@@ -1,0 +1,248 @@
+"""
+Tests for the packed frame kernels of sdim.frame_packed and the bit_packed output of the array
+samplers.
+
+At dimensions 2 and 3 the array samplers run the frame simulator on words of 64 shots.  The
+oracle is the int64 kernel, which the module flag sdim.program._PACKED_FRAME turns back on: under
+the same seeds both must return the same values, dtypes and shapes, for every gate and noise form,
+chunk size, dtype and number of shots, including shots that do not fill a word and circuits wide
+enough that a block holds 64 shots.  bit_packed=True must equal numpy.packbits of the unpacked
+values, on the packed kernels and on the fallbacks (non-linear detectors, the tableau path), and is
+refused at every other dimension.  The other dimensions keep the int64 kernel.
+"""
+
+import random
+
+import numpy as np
+import pytest
+from sympy import isprime
+
+import sdim.frame_packed as frame_packed
+import sdim.program as program_module
+from sdim.circuit import Circuit
+from sdim.program import Program, _rng_fill_below
+from sdim.tableau.tableau_composite import WeylTableau
+from sdim.tableau.tableau_prime import ExtendedTableau
+
+ONE_QUDIT = ["X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "M", "M_X", "RESET"]
+TWO_QUDIT = ["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
+
+
+def _noise(c, q, n, rng):
+    """One noise gate of a random form: every kind and mode of the frame kernel."""
+    a, b = rng.sample(range(n), 2)
+    form = rng.randrange(9)
+    if form < 3:
+        c.add_gate("N1", a, noise_channel="dfp"[form], prob=rng.choice((0.2, 0.0, 0.03)))
+    elif form == 3:
+        c.add_gate("N2", a, b, prob=0.2)
+    elif form == 4:
+        weights = np.array([rng.random() for _ in range(q ** 4)])
+        weights[0] = 3 * weights.sum()
+        c.add_gate("N2", a, b, prob_dist=list(weights / weights.sum()))
+    elif form == 5:
+        c.add_gate("N1", a, pauli_probs={"X": 0.1, "XZ": 0.05, "Z": 0.02})
+    elif form == 6:
+        c.add_gate("N2", a, b, pauli_probs={"Z,Z": 0.1, "X,I": 0.05, "I,XZ": 0.1})
+    elif form == 7:
+        c.add_gate("N1", a, pauli_probs={"X*": 0.05, "Z*": 0.1, "X*Z*": 0.02})
+    else:
+        c.add_gate("N1", a, pauli_probs={"Z*": 1.0})
+
+
+def _random_circuit(q, n, seed, length=80, width=None):
+    """
+    A random circuit with every Clifford gate, MUL, every noise form, M, M_X, RESET, detectors and
+    observables on qudits 0 .. n - 1 of a circuit of `width` qudits (n by default).
+    """
+    rng = random.Random(seed)
+    c = Circuit(width or n, q)
+    measured = 0
+    for _ in range(length):
+        r = rng.random()
+        if r < 0.45:
+            gate = rng.choice(ONE_QUDIT)
+            c.add_gate(gate, rng.randrange(n))
+            measured += gate in ("M", "M_X")
+        elif r < 0.65:
+            gate, (a, b) = rng.choice(TWO_QUDIT), rng.sample(range(n), 2)
+            c.add_gate(gate, a, b)
+        elif r < 0.7:
+            c.add_gate("MUL", rng.randrange(n), a=rng.randrange(1, q))
+        elif r < 0.9:
+            _noise(c, q, n, rng)
+        elif measured:
+            k = rng.randrange(1, measured + 1)
+            c.add_gate("DETECTOR", expr=f"rec[-{k}] + {rng.randrange(q)}*rec[0] + {rng.randrange(q)}")
+            c.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[-1] - rec[-{k}]")
+    c.add_gate("M", list(range(n)))
+    c.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="2*rec[-1]")
+    return c
+
+
+def _sample(make_program, method, seed, packed, monkeypatch, **kwargs):
+    monkeypatch.setattr(program_module, "_PACKED_FRAME", packed)
+    random.seed(seed)
+    np.random.seed(seed)
+    result = getattr(make_program(), method)(**kwargs)
+    if method.startswith("iter_"):
+        chunks = list(result)
+        if method == "iter_measurements":
+            return (np.concatenate(chunks) if chunks else None,)
+        return tuple(np.concatenate(parts) for parts in zip(*chunks)) if chunks else (None,)
+    return result if isinstance(result, tuple) else (result,)
+
+
+def _assert_same(expected, got):
+    assert len(expected) == len(got)
+    for a, b in zip(expected, got):
+        if a is None:
+            assert b is None
+            continue
+        assert a.dtype == b.dtype and a.shape == b.shape and b.flags.c_contiguous
+        np.testing.assert_array_equal(a, b)
+
+
+def _check(make_program, monkeypatch, seed, method="sample_detectors", **kwargs):
+    expected = _sample(make_program, method, seed, False, monkeypatch, **kwargs)
+    got = _sample(make_program, method, seed, True, monkeypatch, **kwargs)
+    _assert_same(expected, got)
+    return expected
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("method", ["sample_detectors", "sample_measurements"])
+def test_values_equal_int64_kernel(q, seed, method, monkeypatch):
+    """Every gate and noise form, at shots that fill no word, part of one, several and many."""
+    circuit = _random_circuit(q, 6, seed)
+    for shots in (0, 1, 63, 64, 65, 130, 3000):
+        _check(lambda: Program(circuit), monkeypatch, seed, method, shots=shots, dtype="auto")
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("dtype", [np.int64, np.int8, np.uint16, "auto"])
+@pytest.mark.parametrize("chunk_size", [None, 1, 100, 4096])
+def test_dtypes_and_chunks(q, dtype, chunk_size, monkeypatch):
+    circuit = _random_circuit(q, 5, 11)
+    for method in ("sample_detectors", "sample_measurements"):
+        _check(lambda: Program(circuit), monkeypatch, 3, method, shots=777, chunk_size=chunk_size, dtype=dtype)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("method", ["iter_detectors", "iter_measurements"])
+def test_iterators(q, method, monkeypatch):
+    circuit = _random_circuit(q, 5, 12)
+    for shots, chunk_size in ((1000, 64), (1000, 333), (65, 1), (0, 10)):
+        _check(lambda: Program(circuit), monkeypatch, 4, method, shots=shots, chunk_size=chunk_size)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_wide_circuit(q, monkeypatch):
+    """Enough qudits that a block of the frame simulator holds 64 shots and a piece several blocks."""
+    circuit = _random_circuit(q, 40, 5, length=400, width=9000)
+    for shots, chunk_size in ((200, None), (1000, 130)):
+        _check(lambda: Program(circuit), monkeypatch, 6, shots=shots, chunk_size=chunk_size, dtype="auto")
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_zero_detectors_and_observables(q, monkeypatch):
+    c = Circuit(2, q)
+    c.add_gate("H", 0)
+    c.add_gate("N1", 1, prob=0.3)
+    c.add_gate("M", [0, 1])
+    for shots in (0, 65):
+        detectors, observables = _check(lambda: Program(c), monkeypatch, 1, shots=shots)
+        assert detectors.shape == (shots, 0) and observables.shape == (shots, 0)
+        packed = Program(c).sample_detectors(shots, bit_packed=True) if q == 2 else None
+        if packed is not None:
+            assert packed[0].shape == (shots, 0) and packed[0].dtype == np.uint8
+
+
+def _packbits(values):
+    return np.packbits(values.astype(np.uint8), axis=1, bitorder="little")
+
+
+def _plus_tableau(n, q):
+    t = ExtendedTableau(n, q) if isprime(q) else WeylTableau(n, q)
+    t.hadamard(0)
+    return t
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_bit_packed(seed, monkeypatch):
+    """bit_packed=True is numpy.packbits(..., bitorder="little") of the values, row by row."""
+    circuit = _random_circuit(2, 7, seed, length=150)
+    nonlinear = _random_circuit(2, 4, seed)
+    nonlinear.add_gate("DETECTOR", expr="rec[-1] * rec[-2]")
+    makers = (lambda: Program(circuit), lambda: Program(nonlinear),
+              lambda: Program(circuit, tableau=_plus_tableau(7, 2)))
+    for make in makers:
+        for method in ("sample_detectors", "sample_measurements"):
+            for shots, chunk_size in ((0, None), (1, None), (63, None), (65, 64), (500, 100)):
+                values = _sample(make, method, seed, True, monkeypatch, shots=shots, chunk_size=chunk_size)
+                for packed in (True, False):
+                    got = _sample(make, method, seed, packed, monkeypatch, shots=shots, chunk_size=chunk_size,
+                                  bit_packed=True)
+                    for a, b in zip(values, got):
+                        assert b.dtype == np.uint8 and b.flags.c_contiguous
+                        assert b.shape == (shots, (a.shape[1] + 7) // 8)
+                        np.testing.assert_array_equal(b, _packbits(a))
+        values = _sample(make, "iter_detectors", seed, True, monkeypatch, shots=300, chunk_size=70)
+        got = _sample(make, "iter_detectors", seed, True, monkeypatch, shots=300, chunk_size=70, bit_packed=True)
+        for a, b in zip(values, got):
+            np.testing.assert_array_equal(b, _packbits(a))
+
+
+@pytest.mark.parametrize("q", [3, 4, 5, 65537, 2147483629])
+def test_bit_packed_refused_above_qubits(q):
+    c = Circuit(1, q)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    program = Program(c)
+    state = np.random.get_state()
+    for method in ("sample_detectors", "iter_detectors", "sample_measurements", "iter_measurements"):
+        with pytest.raises(ValueError, match=f"bit_packed=True needs qubits .*not dimension {q}"):
+            getattr(program, method)(10, bit_packed=True)
+    # Refused before the frame simulator is seeded.
+    assert np.array_equal(np.random.get_state()[1], state[1])
+
+
+@pytest.mark.parametrize("q", [5, 7, 2147483629])
+def test_other_dimensions_keep_int64_kernel(q, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the packed kernels ran")
+
+    monkeypatch.setattr(frame_packed, "PackedFrameShots", refuse)
+    c = Circuit(2, q)
+    c.add_gate("N1", 0, prob=0.5)
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-2]")
+    detectors, _ = Program(c).sample_detectors(100)
+    assert detectors.shape == (100, 1) and detectors.any()
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_fill_planes_matches_fill_below(q):
+    """Both word paths of _fill_planes, including a rejected output at q = 3 (state word 1 = 0)."""
+    for state in ([1, 0, 2, 3], [5, 6, 7, 8], [0, 0, 0, 1]):
+        for width in (1, 63, 64, 65, 200):
+            a = np.array(state, dtype=np.uint64)
+            b = a.copy()
+            lo = np.zeros(4, dtype=np.uint64)
+            hi = np.zeros(4, dtype=np.uint64)
+            frame_packed._fill_planes(a, q, lo, hi, 0, width, np.empty(64, dtype=np.uint64))
+            row = np.zeros(width, dtype=np.int64)
+            _rng_fill_below(b, q, row, width)
+            np.testing.assert_array_equal(a, b)
+            lanes = np.arange(width)
+            words, bits = lanes >> 6, (lanes & 63).astype(np.uint64)
+            values = ((lo[words] >> bits) & np.uint64(1)).astype(np.int64)
+            if q == 3:
+                values += 2 * ((hi[words] >> bits) & np.uint64(1)).astype(np.int64)
+            np.testing.assert_array_equal(values, row)
+            past = np.uint64(width & 63)
+            if past:
+                assert lo[width >> 6] >> past == 0 and hi[width >> 6] >> past == 0

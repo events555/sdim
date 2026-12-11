@@ -2828,6 +2828,12 @@ class Program:
         number of terms.  Any other expression is evaluated by its compiled function, as in
         `simulate`.
 
+        At dimensions 2 and 3 the frame simulator packs 64 shots into each machine word (one bit
+        plane at dimension 2, two at dimension 3) and runs each gate on whole words.  It makes the
+        same random draws, and so returns the same values, as the kernel of the other dimensions,
+        which keeps one shot per integer.  There a piece of shots keeps one bit per record per
+        shot (two at dimension 3) rather than an int32, in about the same memory.
+
         The frame simulator keeps one piece of shots in memory: an int32 per record (M, M_X or
         RESET) per shot, about 2 MiB by default and at most chunk_size shots, plus a frame of
         about 1 MiB.  So the memory besides the returned array does not grow with shots.
@@ -2859,17 +2865,24 @@ class Program:
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
                 holds d - 1.  Any other integer dtype must hold d - 1.
+            bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
+                `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
+                column c in bit c % 8 (least significant first) of byte c // 8 and the bits
+                past the last column 0.  For qubits (dimension 2) only.  dtype is still checked
+                but not used.  False by default.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors)
                 and observable values with shape (shots, num_observables), as C-contiguous
                 residues mod d of the given dtype.  Columns follow the order of the DETECTOR
-                and LOGICAL_OBSERVABLE gates in the circuits.
+                and LOGICAL_OBSERVABLE gates in the circuits.  With bit_packed=True, uint8 arrays
+                with shapes (shots, ceil(num_detectors / 8)) and (shots, ceil(num_observables / 8)).
 
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds d - 1, or the program has a problem that `simulate`
+                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
+                or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
         """
@@ -2904,16 +2917,22 @@ class Program:
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
                 holds d - 1.  Any other integer dtype must hold d - 1.
+            bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
+                `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
+                column c in bit c % 8 (least significant first) of byte c // 8 and the bits
+                past the last column 0.  For qubits (dimension 2) only.  dtype is still checked
+                but not used.  False by default.
 
         Returns:
             Iterator[tuple[np.ndarray, np.ndarray]]: For each chunk of n shots, detector values
                 with shape (n, num_detectors) and observable values with shape
-                (n, num_observables), as in `sample_detectors`.
+                (n, num_observables), as in `sample_detectors`, or bit-packed with bit_packed=True.
 
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds d - 1, or the program has a problem that `simulate`
+                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
+                or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
         """
@@ -2952,6 +2971,12 @@ class Program:
         `np.random.seed` before the call make the output reproducible, and with the same seeds it
         holds simulate's values.  The values do not depend on chunk_size or dtype.
 
+        At dimensions 2 and 3 the frame simulator packs 64 shots into each machine word (one bit
+        plane at dimension 2, two at dimension 3) and runs each gate on whole words.  It makes the
+        same random draws, and so returns the same values, as the kernel of the other dimensions,
+        which keeps one shot per integer.  There a piece of shots keeps one bit per record per
+        shot (two at dimension 3) rather than an int32, in about the same memory.
+
         The frame simulator keeps one piece of shots in memory: an int32 per record (M, M_X or
         RESET) per shot, about 2 MiB by default and at most chunk_size shots, plus a frame of
         about 1 MiB.  So the memory besides the returned array does not grow with shots.
@@ -2983,15 +3008,22 @@ class Program:
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
                 holds d - 1.  Any other integer dtype must hold d - 1.
+            bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
+                `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
+                column c in bit c % 8 (least significant first) of byte c // 8 and the bits
+                past the last column 0.  For qubits (dimension 2) only.  dtype is still checked
+                but not used.  False by default.
 
         Returns:
             np.ndarray: The outcomes with shape (shots, number of M, M_X and RESET gates), as
-                C-contiguous residues mod d of the given dtype.
+                C-contiguous residues mod d of the given dtype.  With bit_packed=True, a uint8
+                array with shape (shots, ceil(number of those gates / 8)).
 
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds d - 1, or the program has a problem that `simulate`
+                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
+                or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
         """
@@ -3025,15 +3057,22 @@ class Program:
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
                 holds d - 1.  Any other integer dtype must hold d - 1.
+            bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
+                `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
+                column c in bit c % 8 (least significant first) of byte c // 8 and the bits
+                past the last column 0.  For qubits (dimension 2) only.  dtype is still checked
+                but not used.  False by default.
 
         Returns:
             Iterator[np.ndarray]: For each chunk of n shots, the outcomes with shape
-                (n, number of M, M_X and RESET gates), as in `sample_measurements`.
+                (n, number of M, M_X and RESET gates), as in `sample_measurements`, or bit-packed
+                with bit_packed=True.
 
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds d - 1, or the program has a problem that `simulate`
+                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
+                or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
         """
@@ -3062,11 +3101,11 @@ class Program:
             _check_record_references(self.circuits)
         # The dtype rule of every sampler of residues mod d.  sdim.dem imports this module, so the
         # helper is imported here.
-        from .dem import _sample_dtype
+        from .dem import _check_bit_packed, _sample_dtype
         dimension = self._tableau_size()[1]
         dtype = _sample_dtype(dtype, dimension)
-        if bit_packed and dimension != 2:
-            raise ValueError(f"bit_packed=True needs qubits (d = 2), not d = {dimension}.")
+        if bit_packed:
+            _check_bit_packed(dimension)
         if cache is not None:
             source, detector_info = self._cached_frame_shots(cache, shots, detectors)
         else:
