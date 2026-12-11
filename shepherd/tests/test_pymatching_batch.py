@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
-    _distinct_events, _edges_call, _event_hashes, _first_equal)
+    _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
 
 from test_pymatching_lift import (PASSES, decoder_for, hand_built, hand_built_faults, injected_faults,
                                   reference_decode)
@@ -92,6 +92,30 @@ def test_edges_call_without_the_compiled_graph_gives_the_same_edges():
                 continue
             np.testing.assert_array_equal(raw(events), expected)
             np.testing.assert_array_equal(public(events), expected)
+
+
+@pytest.mark.parametrize("dtype", [np.bool_, np.uint8, np.int8, np.uint16, np.int32, np.int64, np.uint64])
+def test_fired_mod2_is_the_binarized_residual(dtype):
+    rng = np.random.default_rng(9)
+    info = np.iinfo(dtype) if dtype is not np.bool_ else None
+    if info is None:
+        values = rng.random((400, 11)) < 0.3
+    else:
+        values = rng.integers(max(info.min, -1000), min(info.max, 1000), size=(400, 11), endpoint=True)
+        values[rng.random((400, 11)) < 0.6] = 0
+    block = np.asarray(values).astype(dtype)
+    if info is not None:
+        block[0, 0] = info.min
+        block[0, 1] = info.max
+    matchable = rng.random(9) < 0.7
+    fired = _fired_mod2(block, matchable)
+    kept, expected = _fired_rows(_residuals(block, 2), np.arange(400, dtype=np.int64), matchable)
+    assert fired.dtype == np.uint8 and fired.shape == (400, 9)
+    np.testing.assert_array_equal(np.flatnonzero(fired.any(axis=1)), kept)
+    np.testing.assert_array_equal(fired[kept], expected)
+    assert not np.shares_memory(fired, block)
+    assert _fired_mod2(block.astype(np.float64), matchable) is None
+    assert _fired_mod2(block.tolist(), matchable) is None
 
 
 # -- the default path against the one-shot-at-a-time reference -------------------------------------
