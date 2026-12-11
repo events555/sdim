@@ -481,3 +481,58 @@ def _sample_digest(d):
 def test_seeded_samples_of_the_chain_form_are_frozen(d):
     """A fixed seed gives these samples. The digest changes only with the stream of the sampler."""
     assert _sample_digest(d) == _SAMPLE_DIGESTS[d]
+
+
+def cancelling_chain(d, m, rounds):
+    """
+    Qudit 0 picks up a gauge row with m entries from m qudits in T|+>, then `rounds` times the
+    gates T, X, T_INV, X_INV, T_INV, X, T, X_INV, whose X gates split it into runs of one gate.
+    The chain row of the first gate has a private column and a long row, and the later rows
+    cancel most of it, so restarting the gauge rows there would make every later row long.
+    """
+    c = sdim.Circuit(m + 2, d)
+    c.add_gate("H", 1)
+    for i in range(m):
+        c.add_gate("H", 2 + i)
+        c.add_gate("T", 2 + i)
+    c.add_gate("CNOT", 1, 0)
+    for i in range(m):
+        c.add_gate("CNOT", 2 + i, 0)
+    c.add_gate("T", 0)
+    c.add_gate("T_INV", 0)
+    for i in range(m):
+        c.add_gate("CNOT_INV", 2 + i, 0)
+    for _ in range(rounds):
+        for name in ("T", "X", "T_INV", "X_INV", "T_INV", "X", "T", "X_INV"):
+            c.add_gate(name, 0)
+            if name == "T_INV":
+                c.add_gate("N1", 0, prob=0.01)
+    c.add_gate("N1", 0, prob=0.01)
+    c.add_gate("N1", 1, prob=0.01)
+    c.add_gate("M_X", 0)
+    c.add_gate("M_X", 1)
+    c.add_gate("DETECTOR", expr="rec[0] + rec[1]")
+    return c
+
+
+@pytest.mark.parametrize("d", (3, 5, 2147483629))
+def test_gauge_rows_of_the_runs_are_never_longer_than_per_axis(d):
+    """
+    The rows kappa' of the runs never have more entries in all than the rows kappa_g of the
+    axes, also on a chain where the change of coordinates of section 15.4 would make them grow
+    quadratically, and the law stays that of the per-axis form.
+    """
+    rng = np.random.default_rng(3)
+    for m in (8, 16, 32):
+        circuit = cancelling_chain(d, m, m)
+        model = magic.model(circuit)
+        an = model.analysis
+        assert len(magic._chains_of(an).kap_col) <= sum(len(an.kappa(g)) for g in range(an.num_axes))
+        plain = per_axis_model(circuit)
+        for _ in range(20):
+            faults = [(int(r), [int(c) for c in rng.integers(d, size=len(model.rows(int(r))))])
+                      for r in rng.choice(model.num_mechanisms, size=min(3, model.num_mechanisms), replace=False)]
+            assert model.law(faults) == plain.law(faults)
+    for circuit in production_cases(d):
+        an = magic.model(circuit).analysis
+        assert len(magic._chains_of(an).kap_col) <= sum(len(an.kappa(g)) for g in range(an.num_axes))

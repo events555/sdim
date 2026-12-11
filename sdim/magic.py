@@ -1142,7 +1142,9 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
     np.cumsum(r_img_len, out=r_img_ptr[1:])
     ents = _segments(img_ptr[run_axis], r_img_len)
 
-    # kappa' of each run (15.4): a private column of a run's first axis restarts the row there.
+    # kappa' of each run (15.4): a private column of a run's first axis restarts the row there. A
+    # private column appears only in rows of its own chain, so the change of coordinates is made per
+    # chain, and only on a chain where it gives fewer entries over the chain's runs than kappa_g.
     holders = np.bincount(kap_col, minlength=max(n_cols, 1))
     private = np.full(n, -1, dtype=np.int64)
     first_private = np.flatnonzero(holders[kap_col] == 1)
@@ -1153,26 +1155,49 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
         private[owner[keep]] = kap_col[first_private[keep]]
     kp_l, kc_l, kv_l = kap_ptr.tolist(), kap_col.tolist(), kap_val.tolist()
     private_l, ch_end_l = private.tolist(), ch_end.tolist()
+    run_start_l = run_start.tolist()
+
+    def add_chain_row(acc, g):
+        for e in range(kp_l[g], kp_l[g + 1]):
+            k = kc_l[e]
+            y = (acc.get(k, 0) + kv_l[e]) % d
+            if y:
+                acc[k] = y
+            else:
+                acc.pop(k, None)
+
     out_ptr, out_col, out_val = [0], [], []
-    acc: dict = {}
-    for r, start in enumerate(run_start.tolist()):
-        g = order_l[start]
-        if start == 0 or ch_end_l[start - 1] == start:
-            acc = {}
-        if private_l[g] >= 0:
-            acc = {private_l[g]: 1}
-        else:
-            for e in range(kp_l[g], kp_l[g + 1]):
-                k = kc_l[e]
-                y = (acc.get(k, 0) + kv_l[e]) % d
-                if y:
-                    acc[k] = y
-                else:
-                    acc.pop(k, None)
-        for k in sorted(acc):
-            out_col.append(k)
-            out_val.append(acc[k])
-        out_ptr.append(len(out_col))
+    r = 0
+    while r < len(run_start_l):
+        # The runs r .. stop - 1 of one chain. First the sizes of both forms, then the smaller one.
+        end = ch_end_l[run_start_l[r]]
+        stop = r
+        while stop < len(run_start_l) and run_start_l[stop] < end:
+            stop += 1
+        plain, restarted = {}, {}
+        size_plain = size_restarted = 0
+        for q in range(r, stop):
+            g = order_l[run_start_l[q]]
+            add_chain_row(plain, g)
+            if private_l[g] >= 0:
+                restarted = {private_l[g]: 1}
+            else:
+                add_chain_row(restarted, g)
+            size_plain += len(plain)
+            size_restarted += len(restarted)
+        use_private = size_restarted < size_plain
+        acc: dict = {}
+        for q in range(r, stop):
+            g = order_l[run_start_l[q]]
+            if use_private and private_l[g] >= 0:
+                acc = {private_l[g]: 1}
+            else:
+                add_chain_row(acc, g)
+            for k in sorted(acc):
+                out_col.append(k)
+                out_val.append(acc[k])
+            out_ptr.append(len(out_col))
+        r = stop
 
     live = img_len[order] > 0
     live_prefix = np.zeros(n + 1, dtype=np.int64)
