@@ -18,7 +18,7 @@ errors (lines / generators) and whether generators made fewer errors on every se
 The error counts depend only on the seeds. With --time the script also prints the wall-clock time
 per shot of `decode_shots` on one core, after a warm-up call that compiles the kernel; these
 depend on the machine and its load, so measure them on a quiet machine. The whole table takes
-about 20 minutes on two busy cores.
+about 8 minutes on two idle cores and about 20 on two busy ones.
 """
 
 from __future__ import annotations
