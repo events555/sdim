@@ -1212,6 +1212,54 @@ def _detector_caches() -> tuple:
         _DETECTOR_CACHES[:] = [makers, templates, functions]
     return templates, functions
 
+# The gates that _build_ir must look at one by one: noise, detectors and observables, and MUL.
+_IR_SPECIAL_GATES = np.array([17, 18, 19, 20, 22], dtype=np.int64)
+_GATE_ID_FIELD = operator.attrgetter("gate_id")
+_QUDIT_FIELD = operator.attrgetter("qudit_index")
+_TARGET_FIELD = operator.attrgetter("target_index")
+_PARAMS_FIELD = operator.attrgetter("params")
+_INT_OR_NONE = {int, type(None)}
+# The int64 that None becomes in _bulk_ir_fields: {None: _NO_QUDIT}.get(x, x) is x for any int x.
+_NO_QUDIT = -(2 ** 62)
+_NONE_AS_NO_QUDIT = {None: _NO_QUDIT}.get
+
+
+def _bulk_ir_fields(operations, num_qudits: int):
+    """
+    The gate ids and the IR qudit and target indices of `operations` as int64 arrays, or None.
+
+    The indices follow the rule of Program._build_ir: None becomes -1, a negative index from
+    -num_qudits on becomes the qudit it counts back to, and any other index stays as it is.
+    Returns None unless every gate id is a Python int and every index a Python int or None, all
+    of them in int64; the caller then takes its loop, which keeps its own handling of anything
+    else.  Every pass runs in C.
+    """
+    gate_ids = list(map(_GATE_ID_FIELD, operations))
+    qudits = list(map(_QUDIT_FIELD, operations))
+    targets = list(map(_TARGET_FIELD, operations))
+    if not (set(map(type, gate_ids)) <= {int} and set(map(type, qudits)) <= _INT_OR_NONE
+            and set(map(type, targets)) <= _INT_OR_NONE):
+        return None
+    count = len(gate_ids)
+    try:
+        gid = np.fromiter(gate_ids, dtype=np.int64, count=count)
+        fields = []
+        for values in (qudits, targets):
+            # None becomes _NO_QUDIT on the way into int64.  An index equal to _NO_QUDIT itself
+            # would be taken for None, which the count of None shows.
+            x = np.fromiter(map(_NONE_AS_NO_QUDIT, values, values), dtype=np.int64, count=count)
+            none = x == _NO_QUDIT
+            if int(np.count_nonzero(none)) != values.count(None):
+                return None
+            back = (x < 0) & (x >= -num_qudits)
+            x[back] += num_qudits
+            x[none] = -1
+            fields.append(x)
+    except OverflowError:
+        return None
+    return gid, fields[0], fields[1]
+
+
 # Gates that _build_ir does more for than append them to the IR (besides the measurements).
 _IR_BUILD_GATES = frozenset((17, 18, 19, 20))
 _NOISE_N1_KIND = {'d': _NOISE_N1_D, 'f': _NOISE_N1_F, 'p': _NOISE_N1_P}
@@ -3108,8 +3156,9 @@ class Program:
         plan = _prepare_frame(ir_array, reference_array, num_qudits, dimension, shots)
         stream = _FrameStream(plan, noise_model)
         # Read from the reference shot's result objects, so every record must have one.
+        results = self._measurement_results
         reference = np.array(
-            [self.measurement_results[q][m][0].measurement_value % dimension
+            [results[q][m][0].measurement_value % dimension
              for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
             dtype=np.int64)
         # A call on the circuits of the call before it, by identity and number of instructions, keeps
@@ -3880,53 +3929,100 @@ class Program:
         # # If we're building a DEM out of this circuit, then we add 1 shot as our reference shot simulates trivial noise
         # extra_shots = extra_shots if not building_error_mechanism else extra_shots + 1
 
+        def _mul_scalar(instruction):
+            # MUL carries its multiplier in the IR scalar field.
+            if instruction.params is None:
+                raise ValueError("Multiplication gate requires an 'a' parameter.")
+            scalar = instruction.params.get('a', instruction.params.get('scalar'))
+            if scalar is None:
+                raise ValueError("Multiplication gate requires an 'a' parameter.")
+            # Only a mod d matters, and reducing it here keeps any integer a (even one
+            # beyond int64) in the int64 IR field.  Same check as the tableau's multiply.
+            scalar = int(scalar) % dimension
+            if math.gcd(scalar, dimension) != 1:
+                raise ValueError(f"Scalar {scalar} is not coprime with the dimension {dimension}.")
+            return scalar
+
+        # The IR of each circuit: a list of rows, or the arrays of _bulk_ir_fields.  A circuit of
+        # plain int gate ids and indices goes in bulk, and then only the instructions that need
+        # more than their row (noise, detectors, MUL) run through the loop, in circuit order,
+        # with the number of measurements before each one taken from the arrays.
+        ir_parts = []
         for circuit in circuits:
+            bulk = _bulk_ir_fields(circuit.operations, num_qudits)
+            noise_keys = None       # in bulk with lazy noise: the noise rows wait for the end of the circuit
+            if bulk is None:
+                instructions = circuit.operations
+                ir_list = []
+                ir_parts.append(ir_list)
+            else:
+                gid_array, qa_array, qb_array = bulk
+                is_special = np.isin(gid_array, _IR_SPECIAL_GATES)
+                if lazy_noise:
+                    # A noise gate's row depends on its gate and params object only (see
+                    # noise_rows_by_params), so only the first gate of each pair runs through the
+                    # loop, and the rows of all of them are added after it, in circuit order.
+                    noise_positions = np.flatnonzero((gid_array == 17) | (gid_array == 18))
+                    if noise_positions.shape[0]:
+                        operations = circuit.operations
+                        params_ids = np.fromiter(map(id, map(_PARAMS_FIELD, operations)), dtype=np.uint64,
+                                                 count=len(operations))[noise_positions]
+                    if noise_positions.shape[0] and int(params_ids.max()) < 2 ** 63:
+                        keys = params_ids * np.uint64(2) + (gid_array[noise_positions] == 18).astype(np.uint64)
+                        unique_keys, first, noise_keys = np.unique(keys, return_index=True, return_inverse=True)
+                        is_special[noise_positions] = False
+                        is_special[noise_positions[first]] = True
+                special = np.flatnonzero(is_special)
+                measured = (gid_array == 14) | (gid_array == 15)
+                measured_before = (np.cumsum(measured) - measured)[special].tolist()
+                scalar_array = np.full(gid_array.shape[0], -1, dtype=np.int64)
+                ir_parts.append((gid_array, qa_array, qb_array, scalar_array))
+                operations = circuit.operations
+                special = special.tolist()
+                instructions = [operations[i] for i in special]
+                measurements_before_circuit = seen_measurements
 
             #TODO: Repeater blocks for detectors that link detectors to earlier detector expressions
-            for instruction in circuit.operations:
+            for position, instruction in enumerate(instructions):
                 gate_id = instruction.gate_id
-                if gate_id == 0:
-                    continue
-                
-                control_index = instruction.qudit_index
-                target_index = instruction.target_index
-                # -1 means no qudit, so negative indices become the qudits they count back to;
-                # out-of-range indices are left as they are.  The sign is tested first because
-                # this runs for every instruction.
-                if control_index is None:
-                    control_index = -1
-                elif control_index < 0 and control_index >= -num_qudits:
-                    control_index += num_qudits
-                if target_index is None:
-                    target_index = -1
-                elif target_index < 0 and target_index >= -num_qudits:
-                    target_index += num_qudits
-                scalar = -1
-                if gate_id == 22:  # MUL carries its multiplier in the IR scalar field
-                    if instruction.params is None:
-                        raise ValueError("Multiplication gate requires an 'a' parameter.")
-                    scalar = instruction.params.get('a', instruction.params.get('scalar'))
-                    if scalar is None:
-                        raise ValueError("Multiplication gate requires an 'a' parameter.")
-                    # Only a mod d matters, and reducing it here keeps any integer a (even one
-                    # beyond int64) in the int64 IR field.  Same check as the tableau's multiply.
-                    scalar = int(scalar) % dimension
-                    if math.gcd(scalar, dimension) != 1:
-                        raise ValueError(f"Scalar {scalar} is not coprime with the dimension {dimension}.")
+                if bulk is not None:
+                    seen_measurements = measurements_before_circuit + measured_before[position]
+                    if gate_id == 22:
+                        scalar_array[special[position]] = _mul_scalar(instruction)
+                        continue
+                else:
+                    if gate_id == 0:
+                        continue
 
-                ir_list.append((gate_id, control_index, target_index, scalar))
+                    control_index = instruction.qudit_index
+                    target_index = instruction.target_index
+                    # -1 means no qudit, so negative indices become the qudits they count back to;
+                    # out-of-range indices are left as they are.  The sign is tested first because
+                    # this runs for every instruction.
+                    if control_index is None:
+                        control_index = -1
+                    elif control_index < 0 and control_index >= -num_qudits:
+                        control_index += num_qudits
+                    if target_index is None:
+                        target_index = -1
+                    elif target_index < 0 and target_index >= -num_qudits:
+                        target_index += num_qudits
+                    scalar = _mul_scalar(instruction) if gate_id == 22 else -1
 
-                # Count measurements here in order to properly track measurements in detector expressions
-                if gate_id == 14 or gate_id == 15:
-                    seen_measurements += 1
-                    continue
+                    ir_list.append((gate_id, control_index, target_index, scalar))
+
+                    # Count measurements here in order to properly track measurements in detector expressions
+                    if gate_id == 14 or gate_id == 15:
+                        seen_measurements += 1
+                        continue
                 if gate_id not in _IR_BUILD_GATES:
                     continue
                 if lazy_noise and (gate_id == 17 or gate_id == 18):
                     memo = (gate_id, id(instruction.params))
                     row = noise_rows_by_params.get(memo)
                     if row is not None:
-                        noise_rows.append(row)
+                        if noise_keys is None:
+                            noise_rows.append(row)
                         noise_counter += 1
                         continue
 
@@ -4066,7 +4162,8 @@ class Program:
 
                 if lazy_noise and (gate_id == 17 or gate_id == 18):
                     # The circuits keep the params objects, so their ids stay unique while the build runs.
-                    noise_rows_by_params[memo] = noise_rows[-1]
+                    # In bulk, the rows are added after the loop (see noise_keys).
+                    noise_rows_by_params[memo] = noise_rows.pop() if noise_keys is not None else noise_rows[-1]
                     continue
 
                 if instruction.gate_id in (19, 20):
@@ -4103,7 +4200,14 @@ class Program:
                         num_detector_events += 1
                     else:
                         num_logical_operators +=1
-                    
+
+            if bulk is not None:
+                seen_measurements = measurements_before_circuit + int(measured.sum())
+                if noise_keys is not None:
+                    rows = [noise_rows_by_params[(18 if key & 1 else 17, key >> 1)] for key in unique_keys.tolist()]
+                    noise_rows.extend(map(rows.__getitem__, noise_keys.reshape(-1).tolist()))
+                    noise_counter += noise_keys.shape[0]
+
         ir_dtype = np.dtype([
             ('gate_id', np.int64),
             ('qudit_index', np.int64),
@@ -4111,7 +4215,20 @@ class Program:
             ('scalar', np.int64)
         ])
 
-        ir_array = np.array(ir_list, dtype=ir_dtype)
+        parts = []
+        for part in ir_parts:
+            if type(part) is list:
+                parts.append(np.array(part, dtype=ir_dtype))
+            else:
+                gid_array, qa_array, qb_array, scalar_array = part
+                keep = gid_array != 0          # the identity has no IR row
+                rows = np.empty(int(np.count_nonzero(keep)), dtype=ir_dtype)
+                rows['gate_id'] = gid_array[keep]
+                rows['qudit_index'] = qa_array[keep]
+                rows['target_index'] = qb_array[keep]
+                rows['scalar'] = scalar_array[keep]
+                parts.append(rows)
+        ir_array = parts[0] if len(parts) == 1 else np.concatenate(parts) if parts else np.array([], dtype=ir_dtype)
 
         if noise_array is None and not lazy_noise:
             noise_array = np.empty((1, extra_shots, 2), dtype=np.int64)
