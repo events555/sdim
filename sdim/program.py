@@ -1192,6 +1192,26 @@ def _resolve_record_references(source: str, num_records: int, name: str) -> tupl
     return _RECORD_REFERENCE.sub(resolve, source), arguments
 
 
+# The record templates and compiled detector functions that _build_ir keeps between builds: by
+# expression, and by (rewritten expression, dimension).  See _detector_caches.
+_DETECTOR_CACHE_LIMIT = 1 << 14
+_DETECTOR_CACHES = [None, {}, {}]
+
+
+def _detector_caches() -> tuple:
+    """
+    The caches of record templates and of compiled detector functions that _build_ir shares
+    between builds.  Both are emptied when one holds more than _DETECTOR_CACHE_LIMIT entries, so a
+    stream of distinct expressions cannot grow them without bound, and when _record_template or
+    _compile_detector is not the function that filled them (a test may replace one).
+    """
+    makers = (_record_template, _compile_detector)
+    owner, templates, functions = _DETECTOR_CACHES
+    if owner != makers or len(templates) > _DETECTOR_CACHE_LIMIT or len(functions) > _DETECTOR_CACHE_LIMIT:
+        templates, functions = {}, {}
+        _DETECTOR_CACHES[:] = [makers, templates, functions]
+    return templates, functions
+
 # Gates that _build_ir does more for than append them to the IR (besides the measurements).
 _IR_BUILD_GATES = frozenset((17, 18, 19, 20))
 _NOISE_N1_KIND = {'d': _NOISE_N1_D, 'f': _NOISE_N1_F, 'p': _NOISE_N1_P}
@@ -3202,20 +3222,25 @@ class Program:
             runner = TableauRunner.compile(self.circuits, self.initial_tableau, self._qudit_positions,
                                            self._tableau_noise_enabled, options.shots)
 
+        # The loops below hold the results and the tableau of the shot in locals: both are
+        # properties, and nothing in a shot replaces the objects.
+        results = self._measurement_results
+
         # Iterate over each shot.
         for shot in range(options.shots):
             self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
+            tableau = self._stabilizer_tableau
             measurement_counts = [0] * num_qudits  
-            if runner is not None and runner.accepts(self.stabilizer_tableau):
-                for gate, measurement_result in runner.run(self.stabilizer_tableau, self.apply_gate,
+            if runner is not None and runner.accepts(tableau):
+                for gate, measurement_result in runner.run(tableau, self.apply_gate,
                                                            self._tableau_noise_enabled):
                     qudit_index = measurement_result.qudit_index
                     measurement_number = measurement_counts[qudit_index]
                     measurement_counts[qudit_index] += 1
-                    if len(self.measurement_results[qudit_index]) <= measurement_number:
-                        self.measurement_results[qudit_index].append([])
-                    self.measurement_results[qudit_index][measurement_number].append(measurement_result)
-                self.stabilizer_tableau.modulo()
+                    if len(results[qudit_index]) <= measurement_number:
+                        results[qudit_index].append([])
+                    results[qudit_index][measurement_number].append(measurement_result)
+                tableau.modulo()
                 if options.show_measurement:
                     self._print_shot(shot)
                 continue
@@ -3223,30 +3248,30 @@ class Program:
                 for time, gate in enumerate(circuit.operations):
                     if time == 0 and options.verbose:
                         print("Initial state")
-                        self.stabilizer_tableau.print_tableau()
+                        tableau.print_tableau()
                         print("\n")
                     if time % 64 == 0:
-                        self.stabilizer_tableau.modulo()
+                        tableau.modulo()
 
                     measurement_result = self.apply_gate(gate)
                     if measurement_result is not None:
                         qudit_index = measurement_result.qudit_index
                         if options.record_tableau:
-                            measurement_result.stabilizer_tableau = copy.deepcopy(self.stabilizer_tableau)
+                            measurement_result.stabilizer_tableau = copy.deepcopy(tableau)
 
                         measurement_number = measurement_counts[qudit_index]
                         measurement_counts[qudit_index] += 1
 
-                        if len(self.measurement_results[qudit_index]) <= measurement_number:
-                            self.measurement_results[qudit_index].append([])
+                        if len(results[qudit_index]) <= measurement_number:
+                            results[qudit_index].append([])
 
-                        self.measurement_results[qudit_index][measurement_number].append(measurement_result)
+                        results[qudit_index][measurement_number].append(measurement_result)
 
                         # Handle reset gate (gate_id == 16)
                         if gate.gate_id == 16:
                             # Shift the measured value back to |0> with a single power of X.
-                            steps_to_zero = (-measurement_result.measurement_value) % self.stabilizer_tableau.dimension
-                            _apply_pauli_powers(self.stabilizer_tableau, gate.qudit_index, steps_to_zero, 0)
+                            steps_to_zero = (-measurement_result.measurement_value) % tableau.dimension
+                            _apply_pauli_powers(tableau, gate.qudit_index, steps_to_zero, 0)
 
                     if options.show_gate:
                         gate_info = gate.target_index if gate.target_index is not None else ""
@@ -3363,7 +3388,8 @@ class Program:
             if instruc.gate_id in NON_CLIFFORD_GATE_IDS:
                 raise _non_clifford_gate_error(instruc.name, "The stabilizer tableau simulator") from None
             raise ValueError("Invalid gate value") from None
-        tableau = self.stabilizer_tableau
+        # The property only when a reference shot is pending (see _FrameCache): this runs per gate.
+        tableau = self._stabilizer_tableau if self._pending_reference is None else self.stabilizer_tableau
         qudit_index, target_index = instruc.qudit_index, instruc.target_index
         n = tableau.num_qudits
         # Checked before noise gates are skipped, so the reference shot rejects the same indices
@@ -3626,8 +3652,9 @@ class Program:
         detector_data = []
         # Per expression: its record template (see _record_template), and per resolved source its
         # compiled function, so a detector repeated over the rounds is parsed and compiled once.
-        record_templates = {}
-        compiled_detectors = {}
+        # Both depend on the expression alone (and the function on d), so they are kept between
+        # builds (see _detector_caches).
+        record_templates, compiled_detectors = _detector_caches()
         # (mode, log(1 - p)) per noise probability: most gates share a few probabilities.
         probability_modes = {}
 
@@ -3985,7 +4012,10 @@ class Program:
                     expression = str(instruction.params['expr'])
                     template = record_templates.get(expression, False)
                     if template is False:
-                        template = record_templates[expression] = _record_template(expression)
+                        template = _record_template(expression)
+                        if template is not None:
+                            template = (template[0], tuple(template[1]), template[2], template[3])
+                        record_templates[expression] = template
                     if template is not None and seen_measurements >= template[2]:
                         # The usual case: a repeated expression is parsed and compiled once.
                         source, arguments, needed, shift = template
@@ -3996,9 +4026,9 @@ class Program:
                     else:
                         name = _detector_name(instruction, num_logical_operators if is_logical else num_detector_events)
                         source, arguments = _resolve_record_references(expression, seen_measurements, name)
-                    function = compiled_detectors.get(source)
+                    function = compiled_detectors.get((source, dimension))
                     if function is None:
-                        function = compiled_detectors[source] = _compile_detector(source, dimension)
+                        function = compiled_detectors[(source, dimension)] = _compile_detector(source, dimension)
                     # Store the compiled function, and the detector data that points to it
                     detector_data.append((len(detector_list), label, arguments, is_logical))
                     detector_list.append(function)
