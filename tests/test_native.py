@@ -213,8 +213,11 @@ def test_an_entry_outside_0_q_raises_on_every_backend(q, bad):
 
 
 def _run(code, **env):
+    # -P keeps the working directory off sys.path, so that the child imports the sdim the tests
+    # import (an installed wheel, say) and not a checkout it happens to run in.
     full_env = {**os.environ, **env}
-    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=full_env, check=True).stdout
+    return subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, env=full_env,
+                          check=True).stdout
 
 
 def test_import_sdim_does_not_load_the_extension():

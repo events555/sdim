@@ -139,11 +139,9 @@ jobs:
           pip install pytest
           run "pip install . (no compiler)" pip install .
           python -P -c "import sdim._backend as b; print(b.report()); assert b.backend() == 'numba'"
-          # The tests run from a copy, as cibuildwheel runs them, so the checkout's shepherd/
-          # folder is not on sys.path. test_tomography.py takes about 15 minutes, as in tests.yml.
-          mkdir -p /tmp/copy && cp -r tests pyproject.toml /tmp/copy/
-          (cd /tmp/copy && run "every test (numba)" python -P -m pytest -q -p no:cacheprovider --import-mode=append --ignore=tests/test_tomography.py)
-          cat /tmp/copy/times.md >> times.md 2>/dev/null || true
+          # -P and --import-mode=append import the installed sdim, not the checkout.
+          # test_tomography.py takes about 15 minutes, as in tests.yml.
+          run "every test (numba)" python -P -m pytest -q -p no:cacheprovider --import-mode=append --ignore=tests/test_tomography.py
           pip uninstall -y sdim
           run "pip install -e . (no compiler)" pip install -e .
           python -c "import os, sdim, sdim._backend as b; assert sdim.__file__.startswith(os.getcwd()), sdim.__file__; assert b.backend() == 'numba'"

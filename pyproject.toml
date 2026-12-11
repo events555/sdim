@@ -95,21 +95,21 @@ build-verbosity = 1
 # tests/test_native.py fails instead of skipping.
 environment = { SDIM_REQUIRE_NATIVE = "1" }
 test-environment = { SDIM_REQUIRE_NATIVE = "1" }
-# The tests run from a copy in a temporary directory, with --import-mode=append, so they import
-# the installed wheel.
-test-sources = ["tests", "pyproject.toml"]
+# -P keeps the working directory off sys.path and --import-mode=append puts the checkout after
+# site-packages, so the tests import the installed wheel. They run from the checkout, since some
+# of them read files next to the tests (README.md, the package's notes and sources).
 test-requires = ["pytest"]
 test-command = [
-    'python -c "import sdim._backend as b; print(b.report())"',
-    "python -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 tests/test_native.py tests/test_frame_sampler.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py",
+    'python -P -c "import sdim._backend as b; print(b.report())"',
+    "python -P -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 {project}/tests/test_native.py {project}/tests/test_frame_sampler.py {project}/tests/test_program.py {project}/tests/test_circuit.py {project}/tests/test_dem_compact.py",
 ]
 
 [[tool.cibuildwheel.overrides]]
 # The full test suite on one Python per platform (test_tomography.py takes about 15 minutes).
 select = "cp313-*"
 test-command = [
-    'python -c "import sdim._backend as b; print(b.report())"',
-    "python -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 tests --ignore=tests/test_tomography.py",
+    'python -P -c "import sdim._backend as b; print(b.report())"',
+    "python -P -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 {project}/tests --ignore={project}/tests/test_tomography.py",
 ]
 
 [[tool.cibuildwheel.overrides]]
