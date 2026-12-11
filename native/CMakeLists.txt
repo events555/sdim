@@ -15,7 +15,8 @@ get_filename_component(SDIM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 # An editable install (pip install -e .) puts the checkout on sys.path with a plain .pth file, as
 # flit's editable installs did, so that a copy of sdim earlier on PYTHONPATH still takes
 # precedence, and builds the extension next to the sources (below). pyproject.toml gives
-# scikit-build-core no packages to install in this state, so its own import hook is not used.
+# scikit-build-core no packages to install in this state: it still writes its own .pth file and
+# import hook, but the hook maps no module, so sdim is imported through the plain path entry.
 # The file is written before the compiler is looked for, so the install works without one.
 if(SKBUILD_STATE STREQUAL "editable")
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/_sdim_checkout.pth" "${SDIM_ROOT}\n")
@@ -79,11 +80,35 @@ if(NOT nanobind_FOUND)
   return()
 endif()
 
+set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp)
+
+# A build that fails is retried without CMake (pyproject.toml), and for an editable install that
+# retry has no .pth file, so it falls back to scikit-build-core's own import hook, which imports
+# the checkout ahead of PYTHONPATH. An editable install therefore compiles the sources once on
+# their own first (a static library, nothing linked) and skips the extension if they do not
+# compile, so that the .pth file stays. Other installs do not need the check: their retry is a
+# plain pure-Python wheel.
+if(SKBUILD_STATE STREQUAL "editable")
+  set(sdim_check_includes "${NB_DIR}/include" "${NB_DIR}/ext/robin_map/include" ${Python_INCLUDE_DIRS})
+  string(REPLACE ";" "\\;" sdim_check_includes "${sdim_check_includes}")
+  list(TRANSFORM SDIM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" OUTPUT_VARIABLE sdim_check_sources)
+  set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+  unset(SDIM_SOURCES_COMPILE CACHE)
+  try_compile(SDIM_SOURCES_COMPILE "${CMAKE_CURRENT_BINARY_DIR}/source_check"
+    SOURCES ${sdim_check_sources}
+    CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${sdim_check_includes}"
+    CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+    OUTPUT_VARIABLE sdim_check_log)
+  unset(CMAKE_TRY_COMPILE_TARGET_TYPE)
+  if(NOT SDIM_SOURCES_COMPILE)
+    message(STATUS "sdim: compiler output of the source check:\n${sdim_check_log}")
+    sdim_without_extension("the C++ sources do not compile with ${CMAKE_CXX_COMPILER}; the compiler output is above")
+    return()
+  endif()
+endif()
+
 # NOMINSIZE: optimize the kernels for speed, not for size (nanobind's default is -Os).
-nanobind_add_module(_native NB_STATIC NOMINSIZE
-  src/module.cpp
-  src/cpu.cpp
-  src/axpy_mod.cpp)
+nanobind_add_module(_native NB_STATIC NOMINSIZE ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
 set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
 # No -march: the extension targets the baseline of its architecture, and the kernels choose
