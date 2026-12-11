@@ -1,0 +1,127 @@
+name: wheels
+
+# Builds and tests what publish.yml uploads: binary wheels with the C++ extension (sdim._native)
+# for Linux, macOS and Windows, the sdist, and a pure-Python wheel that runs on numba alone.
+# Every job writes its install and test times to the run summary.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  # cibuildwheel settings (Python versions, test command) are in pyproject.toml.
+  binary:
+    name: wheels ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu-latest: x86_64; ubuntu-24.04-arm: aarch64 (NEON); macos-15-intel: x86_64;
+        # macos-15: arm64 (NEON); windows-latest: AMD64.
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - id: start
+        shell: bash
+        run: echo "time=$(date +%s)" >> "$GITHUB_OUTPUT"
+      - uses: pypa/cibuildwheel@v4.4.0
+        with:
+          output-dir: wheelhouse
+      - name: Report times
+        shell: bash
+        run: |
+          {
+            echo "### wheels ${{ matrix.os }}"
+            echo "Built, installed and tested $(ls wheelhouse | wc -l) wheels in $(( $(date +%s) - ${{ steps.start.outputs.time }} )) s:"
+            ls wheelhouse | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.os }}
+          path: wheelhouse/*.whl
+
+  # Install from source on each runner with its own compiler, then with SDIM_NO_NATIVE=1, and
+  # time both installs and the same tests.
+  source:
+    name: source install ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    env:
+      TESTS: tests/test_native.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Native and pure-Python installs, timed
+        shell: bash
+        run: |
+          python -m pip install pytest
+          run() {  # label, command...
+            local label=$1; shift
+            local start=$(date +%s)
+            "$@"
+            echo "| $label | $(( $(date +%s) - start )) s |" >> times.md
+          }
+          printf '| step | time |\n|---|---|\n' > times.md
+          export SDIM_REQUIRE_NATIVE=1
+          run "pip install . (with the extension)" python -m pip install .
+          python -P -c "import sdim._backend as b; print(b.report()); assert b.backend() == 'native'"
+          run "tests (native)" python -P -m pytest -q --import-mode=append $TESTS
+          python -m pip uninstall -y sdim
+          unset SDIM_REQUIRE_NATIVE
+          export SDIM_NO_NATIVE=1
+          run "pip install . (SDIM_NO_NATIVE=1)" python -m pip install .
+          python -P -c "import sdim._backend as b; print(b.report()); assert b.backend() == 'numba'"
+          run "tests (numba)" python -P -m pytest -q --import-mode=append $TESTS
+          { echo "### source install ${{ matrix.os }}"; cat times.md; } >> "$GITHUB_STEP_SUMMARY"
+
+  # The sdist, the pure-Python wheel, and an install of the sdist where no C++ compiler can be
+  # found: the build falls back to pure Python and every test passes on numba.
+  pure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install build twine
+      - run: python -m build --sdist
+      - run: SDIM_NO_NATIVE=1 python -m build --wheel
+      - run: twine check --strict dist/*
+      - run: test -f dist/sdim-*-py3-none-any.whl
+      - name: Install the sdist without a compiler, timed
+        env:
+          CC: /nonexistent/cc
+          CXX: /nonexistent/c++
+        run: |
+          start=$(date +%s)
+          python -m pip install dist/*.tar.gz pytest stim
+          echo "install=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+      - run: python -P -c "import sdim._backend as b; print(b.report()); assert b.backend() == 'numba'"
+      # test_tomography.py takes about 15 minutes, as in tests.yml.
+      - name: Every test on numba, timed
+        run: |
+          start=$(date +%s)
+          python -P -m pytest -q --import-mode=append --ignore=tests/test_tomography.py
+          {
+            echo "### pure"
+            echo "| step | time |"; echo "|---|---|"
+            echo "| pip install sdist, no compiler | $install s |"
+            echo "| tests (numba) | $(( $(date +%s) - start )) s |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-pure
+          path: dist/*
