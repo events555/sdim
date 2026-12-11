@@ -93,7 +93,18 @@ against xtim.
 - Kernel time: every numba dispatcher that sdim and shepherd hold as a module attribute is
   replaced by a Python wrapper named `JIT:<kernel>`, and cProfile then separates the kernel
   calls from the Python around them. "Python and libraries" is the warm median less the kernel
-  time. It includes NumPy, PyMatching and the interpreter.
+  time. It includes NumPy, PyMatching and the interpreter. The kernel time comes from 7
+  profiled calls and the warm median from 7 calls without the profiler, so the kernel share is
+  capped at 100%. A step that is all kernel, such as dem_sample, shows 100% even where the two
+  medians differ by a few percent.
+- Batches: frame_sample and dem_sample grow their batch as the harness does (up to about 0.5 s
+  here, 1 s in the harness), and the d = 21 frame_sample batch is 1024 shots here against the
+  harness's 4096. decode draws a pool of 2^14 shots from the DEM sampler, where the adapter
+  draws about 200 MB divided by the detector count (21,000 shots at d = 21, 1.6 million at
+  d = 5), so the decode rows use smaller batches than the comparison.
+- Spread: each min - max range is within one run on one machine. A review rerun on another
+  container came out 10 to 25% faster, so compare factors within this file, not raw times
+  across machines.
 - First calls: 5 fresh processes per configuration with a filled numba cache (what the
   comparison's first-call cells measured, since the cache was filled by earlier runs), and 5
   with an empty `NUMBA_CACHE_DIR` (a fresh install, or the first run after a source change).
@@ -113,9 +124,10 @@ against xtim.
 
 The raw output is in `profile_results/`, and `profile_report.py profile_results` prints the
 tables in the appendix from it. `python benchmarks/profile_run.py` reruns every script above in
-fresh processes and rewrites this file's tables and scoreboard (about 25 minutes on 2 cores;
+fresh processes and rewrites this file's tables and scoreboard, in about 25 minutes on 2 cores.
 `--quick` runs d = 5 only, once each, into `profile_results_quick/`, and `--report-only` only
-rewrites the tables).
+rewrites the tables. `profile_imports.py` writes `profile_results/imports.json` and is run by
+hand.
 
 ## What the profile shows
 
@@ -223,7 +235,9 @@ COMPARISON.md.
 `to_generator_lines` (dem.py:1372) with `_generator_lines`, `_reduced_basis` and
 `_insert_reduced`, then `_canonical` and `_decompose` in
 `shepherd/decoders/pymatching_binarized_qudit_syndromes.py`, then PyMatching's `add_edge`. It
-takes 1.84 s at d = 21 against 148 ms for stim plus PyMatching.
+takes 1.84 s at d = 21 here, against 207 ms for stim's `detector_error_model` plus
+PyMatching's `from_detector_error_model` on this machine (COMPARISON.md: 1.58 s against
+148 ms).
 
 ### decode
 
@@ -234,12 +248,20 @@ to 27% at q = 2. The stim side calls `decode_batch` once with bit-packed shots.
 
 ### First calls and imports
 
-| | time |
+`profile_imports.py` times each import alone in 5 fresh processes (median, min - max) and
+reads the slowest packages under `import sdim` from `python -X importtime`. Its output is
+`profile_results/imports.json`.
+
+| import | time |
 |---|---|
-| `import sdim` | 1.5 s (cirq 1.1 s through `sdim.unitary` and `sdim.circuit_io`, matplotlib.pyplot 0.33 s, numba 0.28 s, sympy 0.25 s) |
-| `import shepherd.decoder` after sdim | 1 ms (0.11 s alone) |
-| `import stim` | 7 ms |
-| `import pymatching` | 0.40 s |
+| `import sdim` | 1.44 s (1.33 s - 3.82 s). `-X importtime`: `sdim.circuit_io` 1.45 s, of which `sdim.unitary` and cirq 0.98 s |
+| `import cirq` alone | 1.28 s |
+| `import matplotlib.pyplot` alone | 0.35 s |
+| `import sympy` alone | 0.24 s |
+| `import numba` alone | 0.23 s |
+| `import shepherd.decoder` alone | 86 ms (1 ms after sdim, inside `profile_steps.py first`) |
+| `import stim` | 6.8 ms |
+| `import pymatching` | 0.33 s |
 
 With a filled cache, loading the kernels costs about 0.17 s per process: `_backward_kernel`
 106 ms in dem, 11 to 12 kernels in 43 ms in frame_compile, 8 ms in decode, 4.5 ms in
@@ -254,23 +276,24 @@ With an empty cache the first process compiles for about 21 s: frame_compile 14.
 ## Ranked candidate fixes
 
 Payoff is the measured time the fix removes, at q = 2 and d = 21 unless noted, on this machine.
-Factors are sdim / stim before and after (estimated from the removed time). The xtim and
-QuickQudits factors follow the same causes.
+Factors are sdim / stim before and after (estimated from the removed time), and each names its
+source: "here" is this machine, otherwise COMPARISON.md at the same d. The xtim and QuickQudits
+factors follow the same causes.
 
 | rank | step | candidate fix | payoff | factor before -> after | group |
 |---|---|---|---|---|---|
-| 1 | decoder_compile | Build PyMatching's edges and the line lift in numba (or straight from the mechanisms at q = 2), not in Python loops over generator lines | about 1.6 s (0.19 s at d = 11, 12 ms at d = 5) | 10.7 -> about 1.2 | compile and set-up |
-| 2 | frame_sample | Keep the reference shot and the frame IR on the `Program` between `sample_detectors` calls | 785 ms per call, about 190 us per shot at the 4096-shot batch (83 ms per call at d = 11) | 7.1 -> about 3 (COMPARISON.md 238 us against 33.6 us, 27.8 here with a 1024-shot batch) | compile and set-up |
-| 3 | frame_sample | Packed shots: bit-sliced frames with XOR over machine words at q = 2, bit planes at small odd q | about 110 us per shot at d = 21, 12 us at d = 11, 1 us at d = 5 | 2.2 to 4 -> about 1 against stim (1.3 to 3.3 here), not enough against xtim (20 to 69) | packed sampling |
-| 4 | frame_compile | Build the frame IR and detector programs in numba or C++, without `eval` per detector | about 0.6 s of 0.77 s | 930 -> about 180, the reference-shot kernel (144 ms) remains | compile and set-up |
+| 1 | decoder_compile | Build PyMatching's edges and the line lift in numba (or straight from the mechanisms at q = 2), not in Python loops over generator lines | about 1.6 s at d = 21 (0.18 s at d = 11, 12 ms at d = 5). Derived as sdim's warm time less stim's on this machine (1.84 s - 0.21 s), which assumes the edges can be built as fast as PyMatching builds them from stim's DEM | at d = 21: 8.9 here, 10.7 in COMPARISON.md, -> about 1 if the assumption holds | compile and set-up |
+| 2 | frame_sample | Keep the reference shot and the frame IR on the `Program` between `sample_detectors` calls | 785 ms per call, about 190 us per shot at the 4096-shot batch (83 ms per call at d = 11) | at d = 21 in COMPARISON.md: 9.46 against stim's faster form (unpacked, 25.1 us), 7.07 against bit-packed (33.6 us). Taking off the fixed share measured here (58% at a 4096-shot batch) leaves about 100 us, so about 4 and about 3 | compile and set-up |
+| 3 | frame_sample | Packed shots: bit-sliced frames with XOR over machine words at q = 2, bit planes at small odd q | about 110 us per shot at d = 21, 12 us at d = 11, 1 us at d = 5 | against stim's faster form after rank 2: 2.2 at d = 5, 3.21 at d = 11 (COMPARISON.md), about 4 at d = 21 (above), -> about 1. Here: 3.3, 1.3 and 4.0 (141 us against 35.2 us). Against xtim (COMPARISON.md, 20 to 69) not enough | packed sampling |
+| 4 | frame_compile | Build the frame IR and detector programs in numba or C++, without `eval` per detector | about 0.6 s of 0.77 s at d = 21 (Python share 81%) | at d = 21: 725 here (0.77 s against 1.06 ms), 909 in COMPARISON.md (932 is its worst cell) -> about 160 here, since the reference-shot kernel (144 ms) remains | compile and set-up |
 | 5 | frame_compile | A faster reference shot (native, or the frame simulator without the tableau for circuits that start in a basis state) | about 0.14 s | needed with rank 4 to come near stim's 0.8 ms | compile and set-up, native |
-| 6 | build | No per-target Python objects (batch append into arrays), so the full collection has nothing to walk, or `gc.freeze()` after import as a stop-gap | 228 to 290 ms (gc) at d = 21, 78 to 142 ms at d = 13 under Python 3.12 | 12 -> about 2.3 | circuit construction |
+| 6 | build | No per-target Python objects (batch append into arrays), so the full collection has nothing to walk, or `gc.freeze()` after import as a stop-gap | 228 to 290 ms (gc) at d = 21, 78 to 142 ms at d = 13 under Python 3.12 | at d = 21: 13.2 here (354 ms against 26.8 ms) -> about 2.5 (68 ms with gc off). COMPARISON.md: 8.72 at d = 21, 12 at d = 13 (its worst cell) | circuit construction |
 | 7 | build | Batch append with array storage on top of rank 6 | the remaining 40 to 50 ms of Python per-op work at d = 21 | 2.3 -> below 1 | circuit construction |
-| 8 | decode | `decode_batch` on the whole batch at q = 2, and a bulk lift at q > 2 | about 150 us per shot at d = 21, 2.8 us at d = 5 | 3.2 to 8.9 -> about 1 (same PyMatching) | batch decoding |
-| 9 | first call, all steps | Import cirq, sympy and matplotlib lazily | about 1.2 s per process | sdim's import 1.5 s against stim's 7 ms | first-call cost |
-| 10 | first call, all steps | Ahead-of-time compiled kernels, or native kernels (no numba compile or cache load) | about 21 s in a process with an empty cache, 0.17 s with a filled one | dem first call 97 ms -> about 0, frame_compile first call minus 43 ms | first-call cost |
-| 11 | dem_compile | Flatten the mechanisms from arrays (or in numba), not from per-mechanism dicts | about 90 ms of 97 ms | 4.5 -> below 1 | compile and set-up |
-| 12 | dem | The set-up of `from_circuit` in numba, with the detector parse shared with frame_compile | about 0.4 s at d = 21, 5 ms at d = 5 | 1.9 at d = 5 -> below 1 | compile and set-up |
+| 8 | decode | `decode_batch` on the whole batch at q = 2, and a bulk lift at q > 2 | about 150 us per shot at d = 21, 2.8 us at d = 5 | 3.23 at d = 21 and 8.94 at d = 5 in COMPARISON.md (3.7 and 8.28 here) -> about 1 (same PyMatching) | batch decoding |
+| 9 | first call, all steps | Import cirq, sympy and matplotlib lazily | about 1.2 s per process | sdim's import 1.44 s against stim's 6.8 ms, both here | first-call cost |
+| 10 | first call, all steps | Ahead-of-time compiled kernels, or native kernels (no numba compile or cache load) | about 21 s in a process with an empty cache, 0.17 s with a filled one | dem's first call loses its cache load, 105 to 118 ms at every size here (`_backward_kernel` 106 ms at q2-d21-dep), and frame_compile's first call loses 43 ms | first-call cost |
+| 11 | dem_compile | Flatten the mechanisms from arrays (or in numba), not from per-mechanism dicts | about 90 ms of 97 ms at d = 21 | at d = 21: 4.32 here, 4.54 in COMPARISON.md -> below 1 | compile and set-up |
+| 12 | dem | The set-up of `from_circuit` in numba, with the detector parse shared with frame_compile | about 0.4 s at d = 21, 5 ms at d = 5 | at d = 5: 1.69 here, 1.87 in COMPARISON.md -> below 1 | compile and set-up |
 | 13 | dem_sample | The same packing for the DEM sampler | about 130 ns of 148 ns per shot at d = 5 (biased), 1.4 us of 1.6 us at d = 11, from xtim's times | already wins against stim, 7.8 to 16 -> about 1 against xtim | packed sampling |
 
 Order by total payoff in seconds: compile and set-up (ranks 1, 2, 4, 5, 11, 12), then packed
@@ -311,29 +334,29 @@ Warm calls, 1320 detectors, 13306 mechanisms (median of 7 with min - max, per-sh
 
 First calls in 5 fresh processes, filled numba cache. `import sdim`: 1.19 s (1.05 s - 1.21 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 22.7 ms (20.4 ms - 34.2 ms) | 0 ns | 22.7 ms | 0 (0) |  |
-| dem | 250 ms (242 ms - 287 ms) | 114 ms | 137 ms | 1 (1) | `_backward_kernel` 106 ms |
-| frame_compile | 305 ms (283 ms - 341 ms) | 45.6 ms | 259 ms | 11 (11) | `_run_kernel` 12 ms, `_frame_ops` 8.15 ms |
+| dem | 250 ms (242 ms - 287 ms) | 114 ms | 137 ms | 1 (1) | `_backward_kernel` 114 ms |
+| frame_compile | 305 ms (283 ms - 341 ms) | 45.6 ms | 259 ms | 11 (11) | `_run_kernel` 12.4 ms, `_frame_ops` 8.15 ms |
 | frame_sample | 109 ms (97.2 ms - 139 ms) | 0 ns | 109 ms | 0 (0) |  |
-| dem_compile | 25.4 ms (21.3 ms - 26.7 ms) | 5.46 ms | 19.9 ms | 1 (1) | `_sample_chunks` 5.74 ms |
+| dem_compile | 25.4 ms (21.3 ms - 26.7 ms) | 5.46 ms | 19.9 ms | 1 (1) | `_sample_chunks` 5.46 ms |
 | dem_sample | 536 us (507 us - 637 us) | 0 ns | 536 us | 0 (0) |  |
-| decoder_compile | 231 ms (214 ms - 251 ms) | 7.71 ms | 223 ms | 2 (2) | `_expand_lines` 4.77 ms, `_inverses` 2.94 ms |
-| decode | 14.9 ms (14.6 ms - 18.3 ms) | 8.02 ms | 6.84 ms | 2 (2) | `_lift_pass` 4.8 ms, `_fired_rows` 3.22 ms |
+| decoder_compile | 231 ms (214 ms - 251 ms) | 7.71 ms | 223 ms | 2 (2) | `_expand_lines` 4.62 ms, `_inverses` 2.95 ms |
+| decode | 14.9 ms (14.6 ms - 18.3 ms) | 8.02 ms | 6.84 ms | 2 (2) | `_lift_pass` 4.8 ms, `_fired_rows` 3.31 ms |
 
 First calls in 5 fresh processes, empty numba cache. `import sdim`: 1.22 s (1.15 s - 1.25 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 24.5 ms (21 ms - 25.5 ms) | 0 ns | 24.5 ms | 0 (0) |  |
-| dem | 1.99 s (1.89 s - 2.13 s) | 1.77 s | 213 ms | 1 (0) | `_backward_kernel` 1.90 s |
-| frame_compile | 15.25 s (14.79 s - 15.45 s) | 15.12 s | 123 ms | 11 (0) | `_run_kernel` 8.88 s, `_frame_ops` 3.15 s |
+| dem | 1.99 s (1.89 s - 2.13 s) | 1.77 s | 213 ms | 1 (0) | `_backward_kernel` 1.77 s |
+| frame_compile | 15.25 s (14.79 s - 15.45 s) | 15.12 s | 123 ms | 11 (0) | `_run_kernel` 8.53 s, `_frame_ops` 3.08 s |
 | frame_sample | 108 ms (104 ms - 118 ms) | 0 ns | 108 ms | 0 (0) |  |
-| dem_compile | 1.70 s (1.48 s - 1.77 s) | 1.67 s | 32.4 ms | 1 (0) | `_sample_chunks` 1.73 s |
+| dem_compile | 1.70 s (1.48 s - 1.77 s) | 1.67 s | 32.4 ms | 1 (0) | `_sample_chunks` 1.67 s |
 | dem_sample | 573 us (494 us - 653 us) | 0 ns | 573 us | 0 (0) |  |
-| decoder_compile | 1.88 s (1.64 s - 2.03 s) | 1.38 s | 498 ms | 2 (0) | `_expand_lines` 1.30 s, `_inverses` 119 ms |
-| decode | 1.06 s (1.04 s - 1.17 s) | 1.05 s | 7.4 ms | 2 (0) | `_lift_pass` 781 ms, `_fired_rows` 255 ms |
+| decoder_compile | 1.88 s (1.64 s - 2.03 s) | 1.38 s | 498 ms | 2 (0) | `_expand_lines` 1.27 s, `_inverses` 116 ms |
+| decode | 1.06 s (1.04 s - 1.17 s) | 1.05 s | 7.4 ms | 2 (0) | `_lift_pass` 807 ms, `_fired_rows` 255 ms |
 
 #### q2-d11-dep
 
@@ -352,29 +375,29 @@ Warm calls, 1320 detectors, 7592 mechanisms (median of 7 with min - max, per-sho
 
 First calls in 5 fresh processes, filled numba cache. `import sdim`: 1.17 s (1.16 s - 1.26 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 19.4 ms (18.3 ms - 20.6 ms) | 0 ns | 19.4 ms | 0 (0) |  |
-| dem | 221 ms (208 ms - 251 ms) | 108 ms | 112 ms | 1 (1) | `_backward_kernel` 106 ms |
-| frame_compile | 266 ms (260 ms - 300 ms) | 43.7 ms | 223 ms | 11 (11) | `_run_kernel` 12.4 ms, `_frame_ops` 7.81 ms |
+| dem | 221 ms (208 ms - 251 ms) | 108 ms | 112 ms | 1 (1) | `_backward_kernel` 108 ms |
+| frame_compile | 266 ms (260 ms - 300 ms) | 43.7 ms | 223 ms | 11 (11) | `_run_kernel` 12.4 ms, `_frame_ops` 7.82 ms |
 | frame_sample | 83.8 ms (82.7 ms - 89.7 ms) | 0 ns | 83.8 ms | 0 (0) |  |
-| dem_compile | 23.2 ms (20.7 ms - 25.8 ms) | 4.59 ms | 18.6 ms | 1 (1) | `_sample_chunks` 6.52 ms |
+| dem_compile | 23.2 ms (20.7 ms - 25.8 ms) | 4.59 ms | 18.6 ms | 1 (1) | `_sample_chunks` 4.59 ms |
 | dem_sample | 471 us (469 us - 572 us) | 0 ns | 471 us | 0 (0) |  |
-| decoder_compile | 203 ms (193 ms - 217 ms) | 3.09 ms | 200 ms | 1 (1) | `_inverses` 3.04 ms |
-| decode | 16.3 ms (13.1 ms - 22.6 ms) | 7.73 ms | 8.6 ms | 2 (2) | `_lift_pass` 4.99 ms, `_fired_rows` 4.29 ms |
+| decoder_compile | 203 ms (193 ms - 217 ms) | 3.09 ms | 200 ms | 1 (1) | `_inverses` 3.09 ms |
+| decode | 16.3 ms (13.1 ms - 22.6 ms) | 7.73 ms | 8.6 ms | 2 (2) | `_lift_pass` 4.44 ms, `_fired_rows` 3.24 ms |
 
 First calls in 5 fresh processes, empty numba cache. `import sdim`: 1.24 s (1.19 s - 1.36 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 20.7 ms (17.1 ms - 26.3 ms) | 0 ns | 20.7 ms | 0 (0) |  |
-| dem | 1.92 s (1.90 s - 2.04 s) | 1.76 s | 158 ms | 1 (0) | `_backward_kernel` 1.74 s |
-| frame_compile | 14.90 s (14.30 s - 15.11 s) | 14.80 s | 102 ms | 11 (0) | `_run_kernel` 8.49 s, `_frame_ops` 2.83 s |
+| dem | 1.92 s (1.90 s - 2.04 s) | 1.76 s | 158 ms | 1 (0) | `_backward_kernel` 1.76 s |
+| frame_compile | 14.90 s (14.30 s - 15.11 s) | 14.80 s | 102 ms | 11 (0) | `_run_kernel` 8.50 s, `_frame_ops` 3.04 s |
 | frame_sample | 89.8 ms (80.5 ms - 98.2 ms) | 0 ns | 89.8 ms | 0 (0) |  |
-| dem_compile | 1.63 s (1.52 s - 1.72 s) | 1.61 s | 15.8 ms | 1 (0) | `_sample_chunks` 1.69 s |
+| dem_compile | 1.63 s (1.52 s - 1.72 s) | 1.61 s | 15.8 ms | 1 (0) | `_sample_chunks` 1.61 s |
 | dem_sample | 486 us (409 us - 592 us) | 0 ns | 486 us | 0 (0) |  |
-| decoder_compile | 715 ms (699 ms - 799 ms) | 224 ms | 491 ms | 1 (0) | `_inverses` 252 ms |
-| decode | 1.19 s (1.17 s - 1.21 s) | 1.18 s | 8.38 ms | 2 (0) | `_lift_pass` 910 ms, `_fired_rows` 283 ms |
+| decoder_compile | 715 ms (699 ms - 799 ms) | 224 ms | 491 ms | 1 (0) | `_inverses` 224 ms |
+| decode | 1.19 s (1.17 s - 1.21 s) | 1.18 s | 8.38 ms | 2 (0) | `_lift_pass` 908 ms, `_fired_rows` 279 ms |
 
 #### q2-d19-biased
 
@@ -393,29 +416,29 @@ Warm calls, 6840 detectors, 72842 mechanisms (median of 7 with min - max, per-sh
 
 First calls in 5 fresh processes, filled numba cache. `import sdim`: 1.22 s (1.17 s - 1.33 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 244 ms (212 ms - 253 ms) | 0 ns | 244 ms | 0 (0) |  |
-| dem | 849 ms (796 ms - 880 ms) | 112 ms | 737 ms | 1 (1) | `_backward_kernel` 108 ms |
-| frame_compile | 882 ms (829 ms - 930 ms) | 44.8 ms | 838 ms | 11 (11) | `_run_kernel` 11.6 ms, `_frame_ops` 7.51 ms |
+| dem | 849 ms (796 ms - 880 ms) | 112 ms | 737 ms | 1 (1) | `_backward_kernel` 112 ms |
+| frame_compile | 882 ms (829 ms - 930 ms) | 44.8 ms | 838 ms | 11 (11) | `_run_kernel` 12.1 ms, `_frame_ops` 7.52 ms |
 | frame_sample | 590 ms (533 ms - 646 ms) | 0 ns | 590 ms | 0 (0) |  |
 | dem_compile | 85.1 ms (75.4 ms - 105 ms) | 4.6 ms | 80.5 ms | 1 (1) | `_sample_chunks` 4.6 ms |
 | dem_sample | 2.6 ms (2.11 ms - 3.72 ms) | 0 ns | 2.6 ms | 0 (0) |  |
-| decoder_compile | 1.48 s (1.34 s - 1.64 s) | 7.71 ms | 1.47 s | 2 (2) | `_expand_lines` 4.76 ms, `_inverses` 2.91 ms |
-| decode | 48.6 ms (44.3 ms - 67.3 ms) | 8.37 ms | 40.3 ms | 2 (2) | `_lift_pass` 4.83 ms, `_fired_rows` 3.42 ms |
+| decoder_compile | 1.48 s (1.34 s - 1.64 s) | 7.71 ms | 1.47 s | 2 (2) | `_expand_lines` 4.84 ms, `_inverses` 2.95 ms |
+| decode | 48.6 ms (44.3 ms - 67.3 ms) | 8.37 ms | 40.3 ms | 2 (2) | `_lift_pass` 4.92 ms, `_fired_rows` 3.42 ms |
 
 First calls in 5 fresh processes, empty numba cache. `import sdim`: 1.25 s (1.17 s - 1.35 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 240 ms (203 ms - 258 ms) | 0 ns | 240 ms | 0 (0) |  |
-| dem | 2.65 s (2.51 s - 2.80 s) | 1.86 s | 789 ms | 1 (0) | `_backward_kernel` 1.96 s |
-| frame_compile | 15.46 s (15.11 s - 15.75 s) | 14.76 s | 705 ms | 11 (0) | `_run_kernel` 8.83 s, `_frame_ops` 3.21 s |
+| dem | 2.65 s (2.51 s - 2.80 s) | 1.86 s | 789 ms | 1 (0) | `_backward_kernel` 1.86 s |
+| frame_compile | 15.46 s (15.11 s - 15.75 s) | 14.76 s | 705 ms | 11 (0) | `_run_kernel` 8.43 s, `_frame_ops` 3.08 s |
 | frame_sample | 600 ms (570 ms - 631 ms) | 0 ns | 600 ms | 0 (0) |  |
-| dem_compile | 1.96 s (1.79 s - 2.10 s) | 1.88 s | 83.6 ms | 1 (0) | `_sample_chunks` 2.00 s |
+| dem_compile | 1.96 s (1.79 s - 2.10 s) | 1.88 s | 83.6 ms | 1 (0) | `_sample_chunks` 1.88 s |
 | dem_sample | 2.46 ms (2.39 ms - 5.49 ms) | 0 ns | 2.46 ms | 0 (0) |  |
-| decoder_compile | 3.12 s (2.90 s - 3.16 s) | 1.26 s | 1.86 s | 2 (0) | `_expand_lines` 1.11 s, `_inverses` 130 ms |
-| decode | 1.14 s (1.10 s - 1.23 s) | 1.09 s | 45.5 ms | 2 (0) | `_lift_pass` 803 ms, `_fired_rows` 259 ms |
+| decoder_compile | 3.12 s (2.90 s - 3.16 s) | 1.26 s | 1.86 s | 2 (0) | `_expand_lines` 1.15 s, `_inverses` 116 ms |
+| decode | 1.14 s (1.10 s - 1.23 s) | 1.09 s | 45.5 ms | 2 (0) | `_lift_pass` 832 ms, `_fired_rows` 270 ms |
 
 #### q2-d21-dep
 
@@ -434,29 +457,29 @@ Warm calls, 9240 detectors, 54182 mechanisms (median of 7 with min - max, per-sh
 
 First calls in 5 fresh processes, filled numba cache. `import sdim`: 1.19 s (1.15 s - 1.25 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 255 ms (250 ms - 267 ms) | 0 ns | 255 ms | 0 (0) |  |
 | dem | 781 ms (733 ms - 804 ms) | 106 ms | 675 ms | 1 (1) | `_backward_kernel` 106 ms |
-| frame_compile | 938 ms (795 ms - 985 ms) | 43.1 ms | 895 ms | 11 (11) | `_run_kernel` 12 ms, `_frame_ops` 7.68 ms |
+| frame_compile | 938 ms (795 ms - 985 ms) | 43.1 ms | 895 ms | 11 (11) | `_run_kernel` 11.8 ms, `_frame_ops` 7.28 ms |
 | frame_sample | 679 ms (595 ms - 763 ms) | 0 ns | 679 ms | 0 (0) |  |
-| dem_compile | 104 ms (93.7 ms - 119 ms) | 4.74 ms | 98.8 ms | 1 (1) | `_sample_chunks` 4.35 ms |
+| dem_compile | 104 ms (93.7 ms - 119 ms) | 4.74 ms | 98.8 ms | 1 (1) | `_sample_chunks` 4.74 ms |
 | dem_sample | 3.38 ms (2.69 ms - 3.67 ms) | 0 ns | 3.38 ms | 0 (0) |  |
-| decoder_compile | 1.75 s (1.60 s - 1.83 s) | 3.08 ms | 1.74 s | 1 (1) | `_inverses` 3.24 ms |
-| decode | 64.5 ms (57.8 ms - 67.1 ms) | 7.9 ms | 56.6 ms | 2 (2) | `_lift_pass` 4.56 ms, `_fired_rows` 3.54 ms |
+| decoder_compile | 1.75 s (1.60 s - 1.83 s) | 3.08 ms | 1.74 s | 1 (1) | `_inverses` 3.08 ms |
+| decode | 64.5 ms (57.8 ms - 67.1 ms) | 7.9 ms | 56.6 ms | 2 (2) | `_lift_pass` 4.55 ms, `_fired_rows` 3.35 ms |
 
 First calls in 5 fresh processes, empty numba cache. `import sdim`: 1.22 s (1.17 s - 1.29 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 247 ms (220 ms - 277 ms) | 0 ns | 247 ms | 0 (0) |  |
-| dem | 2.59 s (2.55 s - 2.61 s) | 1.81 s | 777 ms | 1 (0) | `_backward_kernel` 1.82 s |
-| frame_compile | 15.40 s (15.12 s - 15.79 s) | 14.69 s | 701 ms | 11 (0) | `_run_kernel` 8.62 s, `_frame_ops` 2.87 s |
+| dem | 2.59 s (2.55 s - 2.61 s) | 1.81 s | 777 ms | 1 (0) | `_backward_kernel` 1.81 s |
+| frame_compile | 15.40 s (15.12 s - 15.79 s) | 14.69 s | 701 ms | 11 (0) | `_run_kernel` 8.58 s, `_frame_ops` 3.02 s |
 | frame_sample | 718 ms (667 ms - 737 ms) | 0 ns | 718 ms | 0 (0) |  |
 | dem_compile | 2.01 s (1.96 s - 2.07 s) | 1.91 s | 98.3 ms | 1 (0) | `_sample_chunks` 1.91 s |
 | dem_sample | 3.27 ms (2.92 ms - 3.6 ms) | 0 ns | 3.27 ms | 0 (0) |  |
-| decoder_compile | 2.09 s (2.03 s - 2.16 s) | 218 ms | 1.87 s | 1 (0) | `_inverses` 200 ms |
-| decode | 1.19 s (1.11 s - 1.21 s) | 1.13 s | 54.1 ms | 2 (0) | `_lift_pass` 899 ms, `_fired_rows` 248 ms |
+| decoder_compile | 2.09 s (2.03 s - 2.16 s) | 218 ms | 1.87 s | 1 (0) | `_inverses` 218 ms |
+| decode | 1.19 s (1.11 s - 1.21 s) | 1.13 s | 54.1 ms | 2 (0) | `_lift_pass` 881 ms, `_fired_rows` 248 ms |
 
 #### q2-d5-biased
 
@@ -475,28 +498,28 @@ Warm calls, 120 detectors, 1036 mechanisms (median of 7 with min - max, per-shot
 
 First calls in 5 fresh processes, filled numba cache. `import sdim`: 1.24 s (1.14 s - 1.26 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 3.17 ms (2.9 ms - 3.84 ms) | 0 ns | 3.17 ms | 0 (0) |  |
-| dem | 148 ms (130 ms - 185 ms) | 111 ms | 36.9 ms | 1 (1) | `_backward_kernel` 120 ms |
-| frame_compile | 57.6 ms (50 ms - 89.5 ms) | 41 ms | 16.7 ms | 11 (11) | `_run_kernel` 12.1 ms, `_frame_ops` 6.47 ms |
+| dem | 148 ms (130 ms - 185 ms) | 111 ms | 36.9 ms | 1 (1) | `_backward_kernel` 111 ms |
+| frame_compile | 57.6 ms (50 ms - 89.5 ms) | 41 ms | 16.7 ms | 11 (11) | `_reduce_kernel` 13 ms, `_run_kernel` 12.3 ms |
 | frame_sample | 10.9 ms (9.06 ms - 11.7 ms) | 0 ns | 10.9 ms | 0 (0) |  |
-| dem_compile | 8.63 ms (7.13 ms - 10.1 ms) | 4.06 ms | 4.57 ms | 1 (1) | `_sample_chunks` 3.32 ms |
+| dem_compile | 8.63 ms (7.13 ms - 10.1 ms) | 4.06 ms | 4.57 ms | 1 (1) | `_sample_chunks` 4.06 ms |
 | dem_sample | 83.9 us (75.3 us - 89.4 us) | 0 ns | 83.9 us | 0 (0) |  |
-| decoder_compile | 25.6 ms (19.6 ms - 27.2 ms) | 6.67 ms | 19 ms | 2 (2) | `_expand_lines` 3.72 ms, `_inverses` 1.92 ms |
-| decode | 10.1 ms (6.77 ms - 12.3 ms) | 8.32 ms | 1.78 ms | 2 (2) | `_lift_pass` 3.66 ms, `_fired_rows` 2.1 ms |
+| decoder_compile | 25.6 ms (19.6 ms - 27.2 ms) | 6.67 ms | 19 ms | 2 (2) | `_expand_lines` 4.3 ms, `_inverses` 2.33 ms |
+| decode | 10.1 ms (6.77 ms - 12.3 ms) | 8.32 ms | 1.78 ms | 2 (2) | `_lift_pass` 4.75 ms, `_fired_rows` 2.94 ms |
 
 First calls in 5 fresh processes, empty numba cache. `import sdim`: 1.17 s (1.10 s - 1.26 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 3.08 ms (2.96 ms - 4.88 ms) | 0 ns | 3.08 ms | 0 (0) |  |
 | dem | 1.89 s (1.75 s - 2.00 s) | 1.80 s | 86.8 ms | 1 (0) | `_backward_kernel` 1.80 s |
-| frame_compile | 14.63 s (14.36 s - 14.85 s) | 14.61 s | 20 ms | 11 (0) | `_run_kernel` 8.77 s, `_frame_ops` 2.86 s |
+| frame_compile | 14.63 s (14.36 s - 14.85 s) | 14.61 s | 20 ms | 11 (0) | `_run_kernel` 8.77 s, `_frame_ops` 3.11 s |
 | frame_sample | 12.5 ms (10.1 ms - 12.7 ms) | 0 ns | 12.5 ms | 0 (0) |  |
-| dem_compile | 1.80 s (1.62 s - 2.02 s) | 1.80 s | 6.84 ms | 1 (0) | `_sample_chunks` 1.62 s |
+| dem_compile | 1.80 s (1.62 s - 2.02 s) | 1.80 s | 6.84 ms | 1 (0) | `_sample_chunks` 1.80 s |
 | dem_sample | 111 us (101 us - 171 us) | 0 ns | 111 us | 0 (0) |  |
-| decoder_compile | 1.44 s (1.34 s - 1.50 s) | 1.36 s | 80.1 ms | 2 (0) | `_expand_lines` 1.15 s, `_inverses` 115 ms |
+| decoder_compile | 1.44 s (1.34 s - 1.50 s) | 1.36 s | 80.1 ms | 2 (0) | `_expand_lines` 1.22 s, `_inverses` 126 ms |
 | decode | 1.12 s (1.01 s - 1.21 s) | 1.12 s | 1.52 ms | 2 (0) | `_lift_pass` 862 ms, `_fired_rows` 257 ms |
 
 #### q2-d5-dep
@@ -516,29 +539,29 @@ Warm calls, 120 detectors, 662 mechanisms (median of 7 with min - max, per-shot 
 
 First calls in 5 fresh processes, filled numba cache. `import sdim`: 1.24 s (1.11 s - 1.30 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 3.17 ms (2.04 ms - 3.98 ms) | 0 ns | 3.17 ms | 0 (0) |  |
 | dem | 144 ms (121 ms - 161 ms) | 118 ms | 26.1 ms | 1 (1) | `_backward_kernel` 118 ms |
-| frame_compile | 70.3 ms (66.3 ms - 74.2 ms) | 42.4 ms | 27.9 ms | 11 (11) | `_run_kernel` 13.1 ms, `_frame_ops` 8 ms |
+| frame_compile | 70.3 ms (66.3 ms - 74.2 ms) | 42.4 ms | 27.9 ms | 11 (11) | `_run_kernel` 12.9 ms, `_frame_ops` 8 ms |
 | frame_sample | 8.21 ms (7.03 ms - 9.16 ms) | 0 ns | 8.21 ms | 0 (0) |  |
-| dem_compile | 8.44 ms (7.57 ms - 9.04 ms) | 4.19 ms | 4.25 ms | 1 (1) | `_sample_chunks` 4.28 ms |
+| dem_compile | 8.44 ms (7.57 ms - 9.04 ms) | 4.19 ms | 4.25 ms | 1 (1) | `_sample_chunks` 4.19 ms |
 | dem_sample | 90.1 us (80.4 us - 94.8 us) | 0 ns | 90.1 us | 0 (0) |  |
 | decoder_compile | 21.2 ms (19.5 ms - 24.1 ms) | 2.53 ms | 18.7 ms | 1 (1) | `_inverses` 2.53 ms |
-| decode | 7.91 ms (7.15 ms - 8.36 ms) | 6.51 ms | 1.4 ms | 2 (2) | `_lift_pass` 3.99 ms, `_fired_rows` 2.81 ms |
+| decode | 7.91 ms (7.15 ms - 8.36 ms) | 6.51 ms | 1.4 ms | 2 (2) | `_lift_pass` 3.79 ms, `_fired_rows` 2.74 ms |
 
 First calls in 5 fresh processes, empty numba cache. `import sdim`: 1.33 s (1.17 s - 1.72 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 2.25 ms (1.93 ms - 4.33 ms) | 0 ns | 2.25 ms | 0 (0) |  |
-| dem | 1.99 s (1.75 s - 2.81 s) | 1.92 s | 74.9 ms | 1 (0) | `_backward_kernel` 1.67 s |
-| frame_compile | 15.08 s (14.43 s - 17.36 s) | 15.06 s | 20.5 ms | 11 (0) | `_run_kernel` 10.89 s, `_frame_ops` 3.72 s |
+| dem | 1.99 s (1.75 s - 2.81 s) | 1.92 s | 74.9 ms | 1 (0) | `_backward_kernel` 1.92 s |
+| frame_compile | 15.08 s (14.43 s - 17.36 s) | 15.06 s | 20.5 ms | 11 (0) | `_run_kernel` 8.83 s, `_frame_ops` 3.14 s |
 | frame_sample | 14.9 ms (9.65 ms - 15.6 ms) | 0 ns | 14.9 ms | 0 (0) |  |
 | dem_compile | 2.45 s (1.96 s - 2.86 s) | 2.45 s | 5.02 ms | 1 (0) | `_sample_chunks` 2.45 s |
 | dem_sample | 113 us (90.5 us - 167 us) | 0 ns | 113 us | 0 (0) |  |
 | decoder_compile | 305 ms (232 ms - 370 ms) | 282 ms | 23.4 ms | 1 (0) | `_inverses` 282 ms |
-| decode | 1.14 s (1.04 s - 1.72 s) | 1.14 s | 1.45 ms | 2 (0) | `_lift_pass` 936 ms, `_fired_rows` 396 ms |
+| decode | 1.14 s (1.04 s - 1.72 s) | 1.14 s | 1.45 ms | 2 (0) | `_lift_pass` 893 ms, `_fired_rows` 286 ms |
 
 #### q3-d11-dep
 
@@ -557,29 +580,29 @@ Warm calls, 1320 detectors, 7592 mechanisms (median of 7 with min - max, per-sho
 
 First calls in 5 fresh processes, filled numba cache. `import sdim`: 1.18 s (1.11 s - 1.20 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 19.5 ms (16.8 ms - 27.1 ms) | 0 ns | 19.5 ms | 0 (0) |  |
-| dem | 212 ms (190 ms - 235 ms) | 111 ms | 101 ms | 1 (1) | `_backward_kernel` 123 ms |
-| frame_compile | 268 ms (236 ms - 287 ms) | 47.2 ms | 221 ms | 12 (12) | `_run_kernel` 15.5 ms, `_frame_ops` 8.07 ms |
+| dem | 212 ms (190 ms - 235 ms) | 111 ms | 101 ms | 1 (1) | `_backward_kernel` 111 ms |
+| frame_compile | 268 ms (236 ms - 287 ms) | 47.2 ms | 221 ms | 12 (12) | `_run_kernel` 12.7 ms, `_frame_ops` 8.03 ms |
 | frame_sample | 83.1 ms (78.1 ms - 89.7 ms) | 0 ns | 83.1 ms | 0 (0) |  |
-| dem_compile | 20.6 ms (20.1 ms - 21.7 ms) | 4.5 ms | 16.1 ms | 1 (1) | `_sample_chunks` 4.65 ms |
+| dem_compile | 20.6 ms (20.1 ms - 21.7 ms) | 4.5 ms | 16.1 ms | 1 (1) | `_sample_chunks` 4.5 ms |
 | dem_sample | 401 us (361 us - 455 us) | 0 ns | 401 us | 0 (0) |  |
 | decoder_compile | 208 ms (200 ms - 228 ms) | 2.95 ms | 205 ms | 1 (1) | `_inverses` 2.95 ms |
-| decode | 16.6 ms (13.7 ms - 20 ms) | 7.34 ms | 9.27 ms | 2 (2) | `_lift_pass` 4.49 ms, `_fired_rows` 3.38 ms |
+| decode | 16.6 ms (13.7 ms - 20 ms) | 7.34 ms | 9.27 ms | 2 (2) | `_lift_pass` 4.08 ms, `_fired_rows` 3.26 ms |
 
 First calls in 5 fresh processes, empty numba cache. `import sdim`: 1.16 s (1.15 s - 1.18 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 19.5 ms (18.9 ms - 19.6 ms) | 0 ns | 19.5 ms | 0 (0) |  |
 | dem | 1.89 s (1.88 s - 1.99 s) | 1.74 s | 156 ms | 1 (0) | `_backward_kernel` 1.74 s |
-| frame_compile | 15.17 s (13.91 s - 15.71 s) | 15.06 s | 108 ms | 12 (0) | `_run_kernel` 8.03 s, `_frame_ops` 2.55 s |
+| frame_compile | 15.17 s (13.91 s - 15.71 s) | 15.06 s | 108 ms | 12 (0) | `_run_kernel` 8.66 s, `_frame_ops` 2.92 s |
 | frame_sample | 93.6 ms (86.1 ms - 98.8 ms) | 0 ns | 93.6 ms | 0 (0) |  |
-| dem_compile | 1.67 s (1.62 s - 1.71 s) | 1.65 s | 17.4 ms | 1 (0) | `_sample_chunks` 1.69 s |
+| dem_compile | 1.67 s (1.62 s - 1.71 s) | 1.65 s | 17.4 ms | 1 (0) | `_sample_chunks` 1.65 s |
 | dem_sample | 422 us (365 us - 1.25 ms) | 0 ns | 422 us | 0 (0) |  |
 | decoder_compile | 685 ms (653 ms - 747 ms) | 224 ms | 461 ms | 1 (0) | `_inverses` 224 ms |
-| decode | 1.12 s (901 ms - 1.20 s) | 1.11 s | 10.9 ms | 2 (0) | `_lift_pass` 925 ms, `_fired_rows` 257 ms |
+| decode | 1.12 s (901 ms - 1.20 s) | 1.11 s | 10.9 ms | 2 (0) | `_lift_pass` 843 ms, `_fired_rows` 253 ms |
 
 #### q3-d21-dep
 
@@ -598,29 +621,29 @@ Warm calls, 9240 detectors, 54182 mechanisms (median of 7 with min - max, per-sh
 
 First calls in 5 fresh processes, filled numba cache. `import sdim`: 1.22 s (1.16 s - 1.27 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 258 ms (229 ms - 293 ms) | 0 ns | 258 ms | 0 (0) |  |
-| dem | 766 ms (611 ms - 837 ms) | 105 ms | 661 ms | 1 (1) | `_backward_kernel` 112 ms |
-| frame_compile | 1.00 s (917 ms - 1.03 s) | 47.6 ms | 954 ms | 12 (12) | `_run_kernel` 12 ms, `_frame_ops` 7.72 ms |
+| dem | 766 ms (611 ms - 837 ms) | 105 ms | 661 ms | 1 (1) | `_backward_kernel` 105 ms |
+| frame_compile | 1.00 s (917 ms - 1.03 s) | 47.6 ms | 954 ms | 12 (12) | `_run_kernel` 12 ms, `_frame_ops` 7.29 ms |
 | frame_sample | 713 ms (600 ms - 737 ms) | 0 ns | 713 ms | 0 (0) |  |
-| dem_compile | 100 ms (97.5 ms - 106 ms) | 4.96 ms | 95.5 ms | 1 (1) | `_sample_chunks` 4.53 ms |
+| dem_compile | 100 ms (97.5 ms - 106 ms) | 4.96 ms | 95.5 ms | 1 (1) | `_sample_chunks` 4.96 ms |
 | dem_sample | 3.25 ms (3.11 ms - 4.38 ms) | 0 ns | 3.25 ms | 0 (0) |  |
-| decoder_compile | 1.80 s (1.69 s - 1.84 s) | 3.15 ms | 1.79 s | 1 (1) | `_inverses` 2.94 ms |
-| decode | 114 ms (103 ms - 130 ms) | 8.09 ms | 106 ms | 2 (2) | `_lift_pass` 4.23 ms, `_fired_rows` 3.31 ms |
+| decoder_compile | 1.80 s (1.69 s - 1.84 s) | 3.15 ms | 1.79 s | 1 (1) | `_inverses` 3.15 ms |
+| decode | 114 ms (103 ms - 130 ms) | 8.09 ms | 106 ms | 2 (2) | `_lift_pass` 4.63 ms, `_fired_rows` 3.46 ms |
 
 First calls in 5 fresh processes, empty numba cache. `import sdim`: 1.19 s (1.15 s - 1.30 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 231 ms (221 ms - 302 ms) | 0 ns | 231 ms | 0 (0) |  |
-| dem | 2.46 s (2.33 s - 2.63 s) | 1.72 s | 740 ms | 1 (0) | `_backward_kernel` 1.67 s |
-| frame_compile | 15.24 s (15.02 s - 15.78 s) | 14.45 s | 792 ms | 12 (0) | `_run_kernel` 8.24 s, `_frame_ops` 2.77 s |
+| dem | 2.46 s (2.33 s - 2.63 s) | 1.72 s | 740 ms | 1 (0) | `_backward_kernel` 1.72 s |
+| frame_compile | 15.24 s (15.02 s - 15.78 s) | 14.45 s | 792 ms | 12 (0) | `_run_kernel` 8.34 s, `_frame_ops` 2.89 s |
 | frame_sample | 993 ms (989 ms - 1.05 s) | 0 ns | 993 ms | 0 (0) |  |
-| dem_compile | 1.99 s (1.86 s - 2.04 s) | 1.88 s | 110 ms | 1 (0) | `_sample_chunks` 1.94 s |
+| dem_compile | 1.99 s (1.86 s - 2.04 s) | 1.88 s | 110 ms | 1 (0) | `_sample_chunks` 1.88 s |
 | dem_sample | 2.68 ms (2.62 ms - 3.09 ms) | 0 ns | 2.68 ms | 0 (0) |  |
 | decoder_compile | 2.12 s (2.07 s - 2.24 s) | 219 ms | 1.90 s | 1 (0) | `_inverses` 219 ms |
-| decode | 1.20 s (1.15 s - 1.42 s) | 1.09 s | 111 ms | 2 (0) | `_lift_pass` 972 ms, `_fired_rows` 307 ms |
+| decode | 1.20 s (1.15 s - 1.42 s) | 1.09 s | 111 ms | 2 (0) | `_lift_pass` 847 ms, `_fired_rows` 247 ms |
 
 #### q3-d5-dep
 
@@ -639,29 +662,29 @@ Warm calls, 120 detectors, 662 mechanisms (median of 7 with min - max, per-shot 
 
 First calls in 5 fresh processes, filled numba cache. `import sdim`: 1.22 s (1.10 s - 1.47 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 2.21 ms (2.08 ms - 3.54 ms) | 0 ns | 2.21 ms | 0 (0) |  |
-| dem | 133 ms (116 ms - 173 ms) | 106 ms | 27.4 ms | 1 (1) | `_backward_kernel` 119 ms |
-| frame_compile | 83.1 ms (62.5 ms - 100 ms) | 53.6 ms | 29.5 ms | 12 (12) | `_run_kernel` 15.3 ms, `_frame_ops` 8.02 ms |
+| dem | 133 ms (116 ms - 173 ms) | 106 ms | 27.4 ms | 1 (1) | `_backward_kernel` 106 ms |
+| frame_compile | 83.1 ms (62.5 ms - 100 ms) | 53.6 ms | 29.5 ms | 12 (12) | `_run_kernel` 15.3 ms, `_frame_ops` 8.17 ms |
 | frame_sample | 11.8 ms (7.95 ms - 12.8 ms) | 0 ns | 11.8 ms | 0 (0) |  |
 | dem_compile | 10.6 ms (8.38 ms - 12 ms) | 5.14 ms | 5.49 ms | 1 (1) | `_sample_chunks` 5.14 ms |
 | dem_sample | 81.3 us (73.5 us - 106 us) | 0 ns | 81.3 us | 0 (0) |  |
-| decoder_compile | 23.9 ms (19.7 ms - 32.6 ms) | 3.36 ms | 20.5 ms | 1 (1) | `_inverses` 2.26 ms |
-| decode | 8.04 ms (7.84 ms - 11.6 ms) | 6.69 ms | 1.35 ms | 2 (2) | `_lift_pass` 4.07 ms, `_fired_rows` 2.61 ms |
+| decoder_compile | 23.9 ms (19.7 ms - 32.6 ms) | 3.36 ms | 20.5 ms | 1 (1) | `_inverses` 3.36 ms |
+| decode | 8.04 ms (7.84 ms - 11.6 ms) | 6.69 ms | 1.35 ms | 2 (2) | `_lift_pass` 4.07 ms, `_fired_rows` 2.9 ms |
 
 First calls in 5 fresh processes, empty numba cache. `import sdim`: 1.21 s (1.11 s - 1.28 s).
 
-| step | first call | numba compile or load | rest | kernels (from cache) | largest |
+| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |
 |---|---|---|---|---|---|
 | build | 2.13 ms (2.03 ms - 2.47 ms) | 0 ns | 2.13 ms | 0 (0) |  |
-| dem | 1.93 s (1.73 s - 2.01 s) | 1.86 s | 70.4 ms | 1 (0) | `_backward_kernel` 1.65 s |
-| frame_compile | 14.47 s (13.63 s - 15.89 s) | 14.45 s | 20.5 ms | 12 (0) | `_run_kernel` 9.17 s, `_frame_ops` 3.35 s |
+| dem | 1.93 s (1.73 s - 2.01 s) | 1.86 s | 70.4 ms | 1 (0) | `_backward_kernel` 1.86 s |
+| frame_compile | 14.47 s (13.63 s - 15.89 s) | 14.45 s | 20.5 ms | 12 (0) | `_run_kernel` 8.52 s, `_frame_ops` 2.92 s |
 | frame_sample | 11.4 ms (9.55 ms - 16.6 ms) | 0 ns | 11.4 ms | 0 (0) |  |
-| dem_compile | 1.88 s (1.77 s - 2.03 s) | 1.88 s | 4.71 ms | 1 (0) | `_sample_chunks` 1.93 s |
+| dem_compile | 1.88 s (1.77 s - 2.03 s) | 1.88 s | 4.71 ms | 1 (0) | `_sample_chunks` 1.88 s |
 | dem_sample | 104 us (96.7 us - 162 us) | 0 ns | 104 us | 0 (0) |  |
-| decoder_compile | 238 ms (222 ms - 272 ms) | 217 ms | 20.3 ms | 1 (0) | `_inverses` 244 ms |
-| decode | 1.17 s (1.07 s - 1.24 s) | 1.17 s | 1.76 ms | 2 (0) | `_lift_pass` 869 ms, `_fired_rows` 302 ms |
+| decoder_compile | 238 ms (222 ms - 272 ms) | 217 ms | 20.3 ms | 1 (0) | `_inverses` 217 ms |
+| decode | 1.17 s (1.07 s - 1.24 s) | 1.17 s | 1.76 ms | 2 (0) | `_lift_pass` 869 ms, `_fired_rows` 283 ms |
 
 #### stim on the same machine
 

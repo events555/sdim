@@ -77,13 +77,19 @@ def first_table(folder, tag):
         imp = [r["import"]["sdim"] for r in runs]
         out += ["", f"First calls in {len(runs)} fresh processes, {title}. `import sdim`: "
                 f"{fmt(statistics.median(imp))} ({fmt(min(imp))} - {fmt(max(imp))}).", "",
-                "| step | first call | numba compile or load | rest | kernels (from cache) | largest |",
+                "| step | first call | numba compile or load | rest | kernels (from cache) | largest (median over runs) |",
                 "|---|---|---|---|---|---|"]
         for s in STEPS:
             wl = [r["steps"][s]["wall"] for r in runs]
             cp = [r["steps"][s]["compile"] for r in runs]
             r0 = runs[0]["steps"][s]
-            top = ", ".join(f"`{e[0]}` {fmt(e[1])}" for e in r0["top_compile"][:2])
+            # Each kernel's median over the runs in which it is among the five largest.
+            per = {}
+            for r in runs:
+                for name, sec, _ in r["steps"][s]["top_compile"]:
+                    per.setdefault(name, []).append(sec)
+            largest = sorted(((statistics.median(v), k) for k, v in per.items()), reverse=True)[:2]
+            top = ", ".join(f"`{k}` {fmt(v)}" for v, k in largest)
             out.append(f"| {s} | {fmt(statistics.median(wl))} ({fmt(min(wl))} - {fmt(max(wl))}) | "
                        f"{fmt(statistics.median(cp))} | {fmt(statistics.median(wl) - statistics.median(cp))} | "
                        f"{r0['kernels']} ({r0['loaded']}) | {top} |")
