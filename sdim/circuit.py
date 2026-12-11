@@ -21,12 +21,10 @@ _GATE_PARAMS = {
 # A single qudit index.  NumPy integers come from indexing arrays and from random generators.
 _INTEGER_TYPES = (int, np.integer)
 
-_NO_CHECKS = {}
-
 _index = operator.index
 
 
-# Parameter values that the check cache of Circuit._add compares (see _remember_check).
+# Parameter values that the check cache of Circuit.add_gate compares (see _remember_check).
 _SCALAR_TYPES = frozenset((str, int, float, bool))
 
 # The most parameter sets remembered per gate and qudit form; later ones are checked every time.
@@ -41,7 +39,7 @@ def _remember_check(fields: dict, key: tuple, head: tuple, state: tuple, default
     For a gate without checked parameters, the call's parameters do not matter.  For N1, N2 and
     MUL, the cache remembers the parameters as given (name, order and value) when they are all of
     _SCALAR_TYPES and hold neither pauli_probs nor prob_dist, whose checks read more than a value
-    and change kwargs in more ways than _add repeats.  A later call whose parameters are equal
+    and change kwargs in more ways than add_gate repeats.  A later call whose parameters are equal
     (==, so 1, 1.0 and True match, as do equal NumPy scalars) passes the same checks, which
     compare values only.  Other parameters are not remembered, so such calls are checked every
     time.
@@ -51,7 +49,7 @@ def _remember_check(fields: dict, key: tuple, head: tuple, state: tuple, default
         key (tuple): (gate name as given, control given, target given).
         head (tuple): (gate_data, gate_id, name), the start of the call's record.
         state (tuple): (dimension, num_gates, number of aliases) at the check.
-        defaults (dict or None): The gate's defaults, which _add fills in.
+        defaults (dict or None): The gate's defaults, which add_gate fills in.
         primary_name (str): The primary name of the gate.
         items (tuple): The parameters as given, before _check_gate changed them.
     """
@@ -324,8 +322,10 @@ class Circuit:
         # or alias added since), and, for a gate with checked parameters (N1, N2, MUL), with
         # parameters equal in name, order and value.  Such a call reuses the earlier result, and
         # only the changes _check_gate makes to kwargs are made again (see _remember_check).
-        known = (fields.get("_checked", _NO_CHECKS).get((gate_name, has_control, has_target))
-                 if type(gate_name) is str else None)
+        try:
+            known = fields["_checked"][gate_name, has_control, has_target] if type(gate_name) is str else None
+        except KeyError:
+            known = None
         if known is not None:
             head = known[0]
             gate_data = head[0]
