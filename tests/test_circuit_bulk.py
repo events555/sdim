@@ -410,10 +410,66 @@ def test_only_add_gates_switches_the_collector(monkeypatch):
     c.add_gate("H", list(range(40)))
     c.add_gate("CNOT", 0, list(range(1, 40)))
     assert calls == []
-    c.add_gates("H", list(range(16)))
-    assert calls == []
     c.add_gates("CNOT", 0, list(range(1, 40)))
-    assert calls == (["disable", "enable"] if gc.isenabled() else [])
+    assert calls == (["disable", "enable"] if gc.isenabled() else ["disable"])
+
+
+def test_the_name_is_the_first_gate_table_entry_with_the_id():
+    for change in ("entry", "id"):
+        c = Circuit(6, 3)
+        c.add_gate("H", 0)
+        gate_map = c.gate_data.gateMap
+        if change == "entry":
+            gate_map["I"] = gate_map["H"]
+        else:
+            gate_map["I"].gate_id = gate_map["H"].gate_id
+        c.add_gate("H", 1)
+        c.add_gates("H", [2, 3])
+        assert [op.name for op in c.operations] == ["H", "I", "I", "I"]
+
+
+def test_a_gate_without_an_id_is_not_found():
+    from sdim.gatedata import Gate
+    c = Circuit(6, 3)
+    c.gate_data.gateMap["FOO"] = Gate("FOO", 1, None)
+    for method in ("add_gate", "add_gates"):
+        with pytest.raises(ValueError, match="^Gate FOO not found$"):
+            getattr(c, method)("foo", [1, 2])
+        getattr(c, method)("FOO", [])
+    assert c.operations == []
+
+
+def test_add_gates_does_not_call_an_overridden_add_gate_for_a_known_gate():
+    calls = []
+
+    class Noisy(Circuit):
+        def add_gate(self, gate_name, control=None, target=None, **kwargs):
+            calls.append(gate_name)
+            super().add_gate(gate_name, control, target, **kwargs)
+            if gate_name == "H":
+                super().add_gate("N1", control, prob=0.1)
+
+    c = Noisy(40, 3)
+    c.add_gates("H", range(30))
+    c.add_gates("CNOT", 0, [1, 2])
+    c.add_gates("DETECTOR")
+    assert len(c.operations) == 33 and calls == []
+    # An empty list and an unknown gate are left to add_gate, as they always were.
+    c.add_gates("H", [])
+    with pytest.raises(ValueError, match="Gate FOO not found"):
+        c.add_gates("foo", [1])
+    assert calls == ["H", "foo"] and len(c.operations) == 33
+
+
+def test_a_circuit_does_not_keep_its_gate_table_alive():
+    import weakref
+    c = Circuit(3, 3)
+    c.add_gate("H", 0)
+    c.add_gates("CNOT", 0, [1, 2])
+    table = weakref.ref(c.gate_data)
+    del c
+    gc.collect()
+    assert table() is None
 
 
 def test_operations_is_a_plain_attribute():
