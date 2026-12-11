@@ -79,10 +79,14 @@ def test_small_sweeps_fill_every_row(tmp_path):
     # need to_lines, which refuses. pymatching_keppens has a node per detector and value, and its
     # cap refuses.
     rows = dimension["rows"]
+    has_pymatching = importlib.util.find_spec("pymatching") is not None
     for key, row in rows.items():
         q3, *large = row["cells"]
         assert allowed(q3), (key, q3)
-        if key in ("to_lines", "pymatching_keppens"):
+        if key == "pymatching_keppens" and not has_pymatching:
+            # Without PyMatching the row has nothing to measure, so it never gets to refuse.
+            assert [c["status"] for c in large] == ["n/a", "n/a"]
+        elif key in ("to_lines", "pymatching_keppens"):
             assert [c["status"] for c in large] == ["refused", "refused"]
             assert all("ValueError" in c["message"] for c in large)
         elif key == "union_find_lines":

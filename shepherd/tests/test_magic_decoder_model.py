@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 magic = pytest.importorskip("sdim.magic")
+pytest.importorskip("pymatching")
 from sdim import Circuit  # noqa: E402
 from sdim.dem import DetectorErrorModel  # noqa: E402
 
