@@ -472,6 +472,36 @@ def test_a_circuit_does_not_keep_its_gate_table_alive():
     assert table() is None
 
 
+def test_add_gate_reads_an_array_subclass_entry_by_entry():
+    # Only a plain ndarray is converted in one step; a masked entry is refused, not stored as None.
+    masked = np.ma.masked_array([0, 1, 2], mask=[0, 1, 0])
+    c = Circuit(4, 3)
+    with pytest.raises(TypeError, match="only integer scalar arrays"):
+        c.add_gate("H", masked)
+    with pytest.raises(TypeError, match="only integer scalar arrays"):
+        c.add_gate("CNOT", 0, masked)
+    assert c.operations == []
+    c.add_gate("H", np.ma.masked_array([0, 1, 2], mask=[0, 0, 0]))
+    assert [op.qudit_index for op in c.operations] == [0, 1, 2]
+    assert all(type(op.qudit_index) is int for op in c.operations)
+
+
+def test_a_gate_table_subclass_that_raises_keeps_the_earlier_instructions():
+    class Failing(GateData):
+        calls = 0
+
+        def get_gate_id(self, gate_name):
+            Failing.calls += 1
+            if Failing.calls == 3:
+                raise RuntimeError("no more")
+            return super().get_gate_id(gate_name)
+
+    c = Circuit(4, 3, None, Failing(3))
+    with pytest.raises(RuntimeError, match="no more"):
+        c.add_gate("H", [0, 1, 2, 3])
+    assert [op.qudit_index for op in c.operations] == [0, 1]
+
+
 def test_operations_is_a_plain_attribute():
     assert Circuit.operations is None
     for method in ("add_gate", "add_gates"):
