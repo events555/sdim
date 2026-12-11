@@ -132,10 +132,26 @@ def _dem_sampler(ctx):
     return ctx.get("dem_sampler", lambda: _dem(ctx).compile_sampler(ctx.settings.seed, dtype="auto"))
 
 
+def _decoder_settings(ctx) -> dict:
+    """
+    The decoder's settings from the option `decoder_settings` (none by default), such as
+    {"fast": True} for the "pymatching" decoder.
+    """
+    return dict(ctx.settings.options.get("decoder_settings") or {})
+
+
+def _decoder_extra(ctx) -> dict:
+    """The decoder's name, and its settings when the job gives any, for the records' extra."""
+    extra = {"decoder": ctx.settings.options.get("decoder", "pymatching")}
+    if _decoder_settings(ctx):
+        extra["decoder_settings"] = _decoder_settings(ctx)
+    return extra
+
+
 def _decoder(ctx):
     from shepherd.decoder import Decoder
     name = ctx.settings.options.get("decoder", "pymatching")
-    return ctx.get("decoder", lambda: Decoder.create(name).compile_decoder_for_dem(_dem(ctx)))
+    return ctx.get("decoder", lambda: Decoder.create(name, **_decoder_settings(ctx)).compile_decoder_for_dem(_dem(ctx)))
 
 
 def step_build(ctx):
@@ -184,8 +200,9 @@ def step_decoder_compile(ctx):
     from shepherd.decoder import Decoder
     dem = _dem(ctx)
     name = ctx.settings.options.get("decoder", "pymatching")
-    out = time_call(lambda: Decoder.create(name).compile_decoder_for_dem(dem), ctx.settings)
-    out["extra"] = {"decoder": name}
+    settings = _decoder_settings(ctx)
+    out = time_call(lambda: Decoder.create(name, **settings).compile_decoder_for_dem(dem), ctx.settings)
+    out["extra"] = _decoder_extra(ctx)
     return out
 
 
@@ -200,7 +217,7 @@ def step_decode(ctx):
     dets, _ = _dem_sampler(ctx).sample(n)
     settings = Settings.from_dict({**ctx.settings.to_dict(), "max_shots": n})
     out = time_per_shot(lambda k: decoder.decode_shots(dets[:k]), settings)
-    out["extra"] = {"decoder": ctx.settings.options.get("decoder", "pymatching")}
+    out["extra"] = _decoder_extra(ctx)
     return out
 
 
@@ -259,7 +276,7 @@ def step_ler(ctx):
                      discordant=[only_first, only_graph])
     return {"unit": "rate", "values": [], "shots": done,
             "extra": {"errors": errors, "shots": done, "rate": errors / done, "interval": wilson(errors, done),
-                      "sampler": source, "decoder": ctx.settings.options.get("decoder", "pymatching"), **extra}}
+                      "sampler": source, **_decoder_extra(ctx), **extra}}
 
 
 def _stats(ctx, draw) -> dict:
