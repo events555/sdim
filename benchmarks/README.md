@@ -17,6 +17,10 @@ they agree statistically and times each step under the same rules. The results a
 [`COMPARISON.md`](COMPARISON.md), and the harness is described in
 [`compare/README.md`](compare/README.md).
 
+[`PROFILE.md`](PROFILE.md) splits sdim's time in each step of that comparison into Python set-up,
+numba compile or cache load, and kernel time, and ranks candidate fixes by their measured payoff.
+`python benchmarks/profile_run.py` reruns it.
+
 ## Which decoder at large q
 
 The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how well a
@@ -444,6 +448,39 @@ A surface code memory with a layer of T gates about an X axis was measured in re
 same code, up to L = 51 and 1.2 million gates, at d = 3 and d = 2147483629: exponent 1.01 for
 `analyze`, 1.00 to 1.01 for the sweep and 1.00 for the memory, with gauge rows of at most one
 entry. That family is not in the script.
+
+## Rounds of T gates on one qudit
+
+`bench_magic_rounds.py` measures `sdim.magic` on the verification circuit of
+`examples/magic_state_verification.ipynb`: a qudit in T|+> checked `rounds` times, with a `T_INV`
+before and a `T` after each check, at p = 0.001. Its columns are the stored entries of the fault
+table and of the gauge rows (`tau_value` and `kappa_value`), the time of `sdim.magic.model`, the
+time per attempted shot of `MagicSampler.sample` with post-selection, the build of an
+`ExactCorrector` with its lines, and the time per shot of `correct` on union-find hypotheses and on
+hypotheses drawn from the model (which hold the rotating faults), all in CPU time:
+
+    python benchmarks/bench_magic_rounds.py --rounds 16 32 64 128 256 512 1024 --d 3 2147483629
+    python benchmarks/bench_magic_rounds.py --copies 1 4 16 64 256 --d 3 2147483629
+
+Measured on a 4-core machine, 100,000 shots, d = 3 (d = 2147483629 gives the same entries and
+times within 15%):
+
+| rounds | entries | model s | sample us | build s | correct us | drawn us |
+|---|---|---|---|---|---|---|
+| 128 | 259 | 0.008 | 0.903 | 0.010 | 0.675 | 0.409 |
+| 256 | 515 | 0.014 | 1.302 | 0.022 | 1.125 | 0.578 |
+| 512 | 1027 | 0.026 | 1.846 | 0.044 | 1.988 | 1.008 |
+| 1024 | 2051 | 0.054 | 3.145 | 0.089 | 3.626 | 1.786 |
+
+Fitted exponents in the rounds over these four sizes: entries 1.00, model 0.89, sample 0.59, build
+1.03, correct 0.81, drawn 0.72 at d = 3, and 1.00, 0.88, 0.61, 1.03, 0.80, 0.72 at d = 2147483629.
+Before the chain form of section 15 of `sdim/tableau/MAGIC.md` the same circuit at 512 rounds had
+526,852 entries, and took 16.2 s to model, 219 us per attempted shot and 48.8 s to build the
+corrector, with exponents 1.98 (entries), 3.0 (model), 2.5 (sample) and 2.9 (build). The sweep in
+copies (independent states of 2 rounds) is linear before and after: exponents 1.00 (entries), 0.6
+(model), 1.0 (sample), 0.9 (build) and 0.4 to 0.7 (correct) from 4 to 256 copies. On the surface code
+memory with a T layer of `bench_magic_sampler.py` (L = 15, d = 3, p = 0.003, about 29 rotated axes
+per shot) the sampler takes 17 to 18 us per shot in both forms.
 
 ## Exact correction after decoding
 

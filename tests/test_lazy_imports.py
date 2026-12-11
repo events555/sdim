@@ -1,0 +1,118 @@
+"""
+`import sdim` and `import shepherd` load numba and importlib.metadata only when something needs
+them, and every name of the packages resolves as before. Each check runs in a fresh interpreter,
+since other tests import everything.
+"""
+
+import ast
+import importlib.metadata
+import os
+import subprocess
+import sys
+
+import pytest
+
+import sdim
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+
+# `from sdim import *` and `from sdim.tableau import *` right after `import sdim`, before these
+# packages loaded numba lazily.
+_SDIM_STAR_NAMES = [
+    "Circuit", "ExtendedTableau", "MeasurementResult", "Program", "Tableau", "WeylTableau", "circuit",
+    "circuit_io", "circuit_to_cirq_circuit", "cirq_statevector_from_circuit", "gatedata",
+    "generate_and_write_random_circuit", "generate_random_clifford_circuit", "pauli_channel", "program",
+    "random_circuit", "read_circuit", "tableau", "unitary", "write_circuit",
+]
+_TABLEAU_STAR_NAMES = [
+    "ExtendedTableau", "MeasurementResult", "Tableau", "WeylTableau", "dataclasses", "hadamard_inv_optimized",
+    "hadamard_optimized", "phase_inv_optimized", "phase_optimized", "tableau_composite", "tableau_gates",
+    "tableau_optimized", "tableau_prime",
+]
+
+
+def _run(code: str) -> list[str]:
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+        [_ROOT, os.path.join(_ROOT, "shepherd", "src")] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+    out = subprocess.run([sys.executable, "-c", code, _ROOT], env=env, capture_output=True, text=True,
+                         cwd=os.path.dirname(_ROOT), timeout=600)
+    assert out.returncode == 0, out.stderr
+    return out.stdout.splitlines()
+
+
+def test_import_sdim_and_building_circuits_leave_numba_unimported():
+    lines = _run("\n".join([
+        "import sys, sdim",
+        "assert sdim.__file__.startswith(sys.argv[1]), sdim.__file__",
+        "from sdim import Circuit, MeasurementResult, Tableau, WeylTableau, read_circuit, write_circuit",
+        "c = Circuit(2, 3)",
+        "c.add_gate('H', 0)",
+        "c.add_gate('CNOT', 0, 1)",
+        "c.add_gate('N1', 0, prob=0.1)",
+        "c.add_gate('M', [0, 1])",
+        "str(c)",
+        "print('numba' in sys.modules)",
+        "from sdim import Program",
+        "print('numba' in sys.modules)",
+        "print(sdim.program is sys.modules['sdim.program'], Program is sdim.program.Program)",
+        "print(sdim.ExtendedTableau is sys.modules['sdim.tableau.tableau_prime'].ExtendedTableau)",
+        "print(sdim.tableau.hadamard_optimized is sdim.tableau.tableau_optimized.hadamard_optimized)",
+        "print(len(Program(c).simulate(shots=2)))",
+    ]))
+    assert lines == ["False", "True", "True True", "True", "True", "2"]
+
+
+def test_star_imports_and_dir_give_every_name_as_before():
+    lines = _run("\n".join([
+        "names = {}",
+        "exec('from sdim import *', names)",
+        "print(sorted(n for n in names if n != '__builtins__'))",
+        "names = {}",
+        "exec('from sdim.tableau import *', names)",
+        "print(sorted(n for n in names if n != '__builtins__'))",
+        "import sdim, sdim.tableau",
+        "print(sorted(n for n in dir(sdim) if not n.startswith('_')))",
+        "print(sorted(n for n in dir(sdim.tableau) if not n.startswith('_')))",
+    ]))
+    star_sdim, star_tableau, dir_sdim, dir_tableau = map(ast.literal_eval, lines)
+    assert star_sdim == _SDIM_STAR_NAMES
+    assert star_tableau == _TABLEAU_STAR_NAMES
+    assert set(_SDIM_STAR_NAMES) <= set(dir_sdim)
+    assert set(_TABLEAU_STAR_NAMES) <= set(dir_tableau)
+
+
+def test_missing_names_raise_attribute_error_as_before():
+    lines = _run("\n".join([
+        "import sdim, sdim.tableau",
+        "for module in (sdim, sdim.tableau):",
+        "    try:",
+        "        module.no_such_name",
+        "    except AttributeError as error:",
+        "        print(error)",
+    ]))
+    assert lines == ["module 'sdim' has no attribute 'no_such_name'",
+                     "module 'sdim.tableau' has no attribute 'no_such_name'"]
+
+
+def _shepherd_is_installed() -> bool:
+    try:
+        importlib.metadata.version("shepherd")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(not _shepherd_is_installed(), reason="shepherd is not installed")
+def test_shepherd_reads_its_version_on_first_access():
+    lines = _run("\n".join([
+        "import sys",
+        "before = 'importlib.metadata' in sys.modules",
+        "import shepherd",
+        "print(before or 'importlib.metadata' not in sys.modules)",
+        "from importlib.metadata import version",
+        "print(shepherd.__version__ == version('shepherd'), '__version__' in dir(shepherd))",
+        "names = {}",
+        "exec('from shepherd import *', names)",
+        "print(names['__version__'] == shepherd.__version__)",
+    ]))
+    assert lines == ["True", "True True", "True"]

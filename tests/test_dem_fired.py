@@ -408,7 +408,8 @@ def test_apply_fired_reads_empty_lists_of_any_dtype():
 
 
 def test_sampler_replay_of_one_shot_is_fast_after_the_first_call():
-    pytest.importorskip("shepherd")
+    # A checkout without shepherd installed imports its shepherd/ folder as a namespace package.
+    pytest.importorskip("shepherd.decoder")
     import os
     import sys
     import time
