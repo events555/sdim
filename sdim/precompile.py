@@ -1,0 +1,149 @@
+"""
+Compile sdim's numba kernels ahead of their first use and store them in numba's on-disk cache.
+
+Without it, the first run after installing sdim compiles each kernel when it is first called, about
+20 seconds for each width of the tableau (int8, int16 and int32, picked from the dimension).  Run
+
+    python -m sdim.precompile
+
+once after installing, with the same Python, numba and environment (NUMBA_CACHE_DIR in particular)
+as later runs, and their first calls load the kernels from the cache instead.  The cache stays valid
+until sdim or numba changes.  It also compiles the kernels of shepherd's decoders when shepherd is
+installed.
+"""
+
+import argparse
+import concurrent.futures
+import importlib
+import os
+import subprocess
+import sys
+import time
+
+# 3 and 257 are the smallest odd primes whose tableaus are int8 and int16, 65537 is int32; 2 adds the
+# qubit paths and 4 the composite tableau.
+DIMENSIONS = (2, 3, 257, 65537, 4)
+# shepherd's decoders with numba kernels.
+_DECODERS = ("pymatching", "union_find")
+
+
+def _circuit(d: int):
+    """Every Clifford gate and noise channel, deterministic detectors, and a random measurement."""
+    from sdim import Circuit
+
+    c = Circuit(6, d)
+    c.add_gate("RESET", [0, 1, 2, 3, 4, 5])
+    c.add_gate("H", [4, 5])
+    # Enough operations for the compiled gate loop (see TableauRunner.compile).
+    for _ in range(6):
+        c.add_gate("H", 0)
+        c.add_gate("H_INV", 0)
+        c.add_gate("P", 0)
+        c.add_gate("P_INV", 1)
+        c.add_gate("X", 3)
+        c.add_gate("Z", 3)
+        c.add_gate("N1", [0, 1], noise_channel="d", prob=0.01)
+        c.add_gate("N1", [0, 1], noise_channel="f", prob=0.01)
+        c.add_gate("N1", [0, 1], noise_channel="p", prob=0.01)
+        c.add_gate("CNOT", 0, 2)
+        c.add_gate("CNOT_INV", 1, 2)
+        c.add_gate("CZ", 0, 3)
+        c.add_gate("N2", 1, 2, prob=0.01)
+        c.add_gate("SWAP", 0, 1)
+    c.add_gate("M", [2, 3])
+    c.add_gate("M_X", 4)
+    c.add_gate("M", [0, 1, 5])
+    c.add_gate("DETECTOR", expr="rec[-6]")
+    c.add_gate("DETECTOR", expr="rec[-5]")
+    c.add_gate("DETECTOR", expr="rec[-4]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-3] + rec[-2]")
+    return c
+
+
+def _compile_dimension(d: int) -> None:
+    """Runs every compiled path of sdim (and shepherd's decoders) once on a small circuit of dimension `d`."""
+    from sdim import Program
+    from sdim._primes import isprime
+
+    c = _circuit(d)
+    Program(c).simulate()
+    Program(c).simulate(shots=8)
+    program = Program(c)
+    program.sample_measurements(4)
+    program.sample_measurements(4, dtype="auto")
+    program.sample_detectors(4)
+    program.sample_detectors(4, dtype="auto")
+    if not isprime(d):
+        return
+
+    from sdim.dem import DetectorErrorModel
+
+    dem = DetectorErrorModel.from_circuit(c)
+    dem.sample(4, seed=0)
+    for dtype in (None, "auto"):
+        kwargs = {} if dtype is None else {"dtype": dtype}
+        sampler = dem.compile_sampler(0, **kwargs)
+        sampler.sample(4)
+        sampler.sample_sparse(4)
+    try:
+        # shepherd is optional and depends on sdim, so it is not imported by name.
+        decoder_module = importlib.import_module("shepherd.decoder")
+    except ImportError:
+        return
+    detectors, _ = dem.compile_sampler(0, dtype="auto").sample(4)
+    for name in _DECODERS:
+        try:
+            decoder = decoder_module.Decoder.create(name)
+        except ImportError:
+            # A decoder whose optional dependency (pymatching) is missing.
+            continue
+        decoder.compile_decoder_for_dem(dem).decode_shots(detectors)
+
+
+def _compile_in_subprocess(dimensions: list) -> None:
+    command = [sys.executable, "-m", "sdim.precompile", "--dimensions", *map(str, dimensions), "--processes", "1"]
+    # The child compiles this copy of sdim, wherever it was imported from.
+    package_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+        [package_root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+    result = subprocess.run(command, capture_output=True, text=True, env=env)
+    if result.returncode:
+        raise RuntimeError(f"compiling the kernels at d = {dimensions} failed:\n{result.stderr}")
+
+
+def precompile(dimensions=DIMENSIONS, processes: int | None = None) -> None:
+    """
+    Compiles the kernels that circuits of the given dimensions use, into numba's on-disk cache.
+
+    Dimensions whose tableaus have the same width (about d < 128, d < 32768 and larger) share most
+    kernels and compile in the same process; the widths compile in separate processes, `processes`
+    (default: the number of CPUs) at a time.
+    The cache index of a kernel is rewritten by every process that adds to it, so a last pass in this
+    process loads every kernel and compiles again any whose entry another process overwrote.
+    """
+    dimensions = list(dict.fromkeys(int(d) for d in dimensions))
+    processes = processes or os.cpu_count() or 1
+    groups = {}
+    for d in dimensions:
+        groups.setdefault(0 if d < 128 else 1 if d < 32768 else 2, []).append(d)
+    if processes > 1 and len(groups) > 1:
+        with concurrent.futures.ThreadPoolExecutor(min(processes, len(groups))) as pool:
+            list(pool.map(_compile_in_subprocess, groups.values()))
+    for d in dimensions:
+        _compile_dimension(d)
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(prog="python -m sdim.precompile", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--dimensions", type=int, nargs="+", default=list(DIMENSIONS),
+                        help="dimensions whose kernels to compile (default: %(default)s)")
+    parser.add_argument("--processes", type=int, default=None,
+                        help="processes compiling at the same time (default: the number of CPUs)")
+    args = parser.parse_args(argv)
+    start = time.perf_counter()
+    precompile(args.dimensions, args.processes)
+    print(f"sdim kernels compiled in {time.perf_counter() - start:.1f} s")
+
+
+if __name__ == "__main__":
+    main()

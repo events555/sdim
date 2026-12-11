@@ -46,7 +46,7 @@ import operator
 import random
 
 import numpy as np
-from sympy import isprime
+from .._primes import isprime
 
 from .._jit import _kernel
 from .dataclasses import MeasurementResult

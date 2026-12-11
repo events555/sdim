@@ -4,7 +4,7 @@ from functools import cached_property
 import operator
 import numpy as np
 from math import gcd
-from sympy import isprime
+from .._primes import isprime
 
 @dataclass
 class Tableau:
