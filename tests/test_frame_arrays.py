@@ -12,6 +12,7 @@ against the compiled detector functions on random records.
 """
 
 import random
+import sys
 import tracemalloc
 
 import numpy as np
@@ -576,7 +577,9 @@ def test_linear_forms_match_the_compiled_functions(d):
 def test_long_and_deep_linear_sources():
     """A long sum and a right-nested difference as deep as Python parses (200 parentheses)."""
     d = 1000003
-    long_sum = " + ".join(f"{k}*rec[{k % 50}]" for k in range(5000))
+    # Python 3.11 compiles at most about 3000 operators in a chain (a RecursionError, in compile too).
+    terms = 5000 if sys.version_info >= (3, 12) else 2500
+    long_sum = " + ".join(f"{k}*rec[{k % 50}]" for k in range(terms))
     deep = "rec[0]" + "".join(f" - (rec[{k % 50}]" for k in range(1, 150)) + ")" * 149
     rng = np.random.default_rng(0)
     rows = [rng.integers(0, d, size=50).astype(np.int64) for _ in range(50)]
