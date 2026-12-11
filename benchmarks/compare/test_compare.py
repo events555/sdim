@@ -1,0 +1,341 @@
+"""
+Tests of the comparison harness that need no other simulator: the code layouts, the sdim writer
+(op by op), the stim text writer, noiseless determinism, the statistics helpers, the summaries and
+the report made from them.
+
+    python -m pytest benchmarks/compare/test_compare.py
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import sys
+
+import numpy as np
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from adapters.sdim_adapter import GATE_NAMES, measurement_columns, to_sdim  # noqa: E402
+from circuits import Spec, build, check_matrices, detector_values, record_expression, signed, to_stim_text  # noqa: E402
+import harness  # noqa: E402
+from harness import Settings, StatsAccumulator, compare_stats, fit_exponent, linear_coeffs, time_per_shot  # noqa: E402
+
+CODES = [("repetition", True), ("surface", True), ("surface", False)]
+
+
+def _dot(a: dict, b: dict) -> int:
+    return sum(a[q] * b[q] for q in a if q in b)
+
+
+@pytest.mark.parametrize("family,rotated", CODES)
+@pytest.mark.parametrize("L", [2, 3, 4, 5])
+def test_checks_commute_and_logical_is_valid(family, rotated, L):
+    spec = Spec(family, L, rotated=rotated)
+    z, x, lz = check_matrices(spec)
+    for d in (2, 3, 5, 7, 65537):
+        assert all(_dot(zc, xc) % d == 0 for zc in z for xc in x)
+        assert all(_dot(lz, xc) % d == 0 for xc in x)
+    if family == "repetition":
+        data, checks = L, L - 1
+    elif rotated:
+        data, checks = L * L, L * L - 1
+    else:
+        data, checks = L * L + (L - 1) ** 2, 2 * L * (L - 1)
+    assert build(spec).data == list(range(data))
+    assert len(z) + len(x) == checks
+    assert len(lz) == (1 if family == "repetition" else L)
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+@pytest.mark.parametrize("family,rotated", CODES)
+def test_detector_count_and_records(family, rotated, fresh):
+    spec = Spec(family, 3, rounds=4, rotated=rotated, fresh_ancillas=fresh)
+    ir = build(spec)
+    z, x, _ = check_matrices(spec)
+    assert ir.num_detectors == len(z) + 3 * (len(z) + len(x)) + len(z)
+    assert ir.num_records == 4 * (len(z) + len(x)) + len(ir.data)
+    for terms in ir.detectors() + ir.observables():
+        assert all(0 <= rec < ir.num_records for rec, _ in terms)
+    if fresh:
+        # Every qudit is reset once, before anything else touches it, and measured at most once.
+        seen, measured = set(), set()
+        for op in ir.ops:
+            for q in op.targets:
+                if op.name == "R":
+                    assert q not in seen
+                assert q not in measured
+                seen.add(q)
+            if op.name == "M":
+                measured.update(op.targets)
+
+
+def test_record_expression():
+    assert record_expression([(4, 1), (0, -1)], 5, 3) == "rec[-1] - rec[-5]"
+    assert record_expression([(4, -1), (3, 2)], 5, 7) == "-rec[-1] + 2*rec[-2]"
+    assert record_expression([(4, 3)], 5, 3) == "0"
+    assert signed(65536, 65537) == -1
+
+
+def _expected_sdim_ops(ir):
+    """The (name, qudits, params) of each sdim instruction the writer should make."""
+    out, records = [], 0
+    for op in ir.ops:
+        t = list(op.targets)
+        if op.name in GATE_NAMES:
+            if op.name in ("CX", "CX_INV"):
+                out += [(GATE_NAMES[op.name], [c, q], {}) for c, q in zip(t[0::2], t[1::2])]
+            else:
+                out += [(GATE_NAMES[op.name], [q], {}) for q in t]
+            if op.name == "M":
+                records += len(t)
+        elif op.name == "DEP1":
+            out += [("N1", [q], {"noise_channel": "d", "prob": op.args[0]}) for q in t]
+        elif op.name == "XERR":
+            out += [("N1", [q], {"noise_channel": "f", "prob": op.args[0]}) for q in t]
+        elif op.name == "PAULI1":
+            out += [("N1", [q], {"pauli": op.args}) for q in t]
+        elif op.name == "DEP2":
+            out += [("N2", [c, q], {"prob": op.args[0]}) for c, q in zip(t[0::2], t[1::2])]
+        elif op.name == "TICK":
+            out.append(("TICK", [], {}))
+        else:
+            name = "DETECTOR" if op.name == "DETECTOR" else "LOGICAL_OBSERVABLE"
+            out.append((name, [], {"expr": record_expression(op.terms, records, ir.d)}))
+    return out
+
+
+@pytest.mark.parametrize("noise", ["dep", "biased", "dep1"])
+@pytest.mark.parametrize("family,rotated", CODES)
+def test_sdim_writer_op_by_op(family, rotated, noise):
+    ir = build(Spec(family, 3, d=5, rotated=rotated, noise=noise))
+    circuit = to_sdim(ir)
+    expected = _expected_sdim_ops(ir)
+    assert len(circuit.operations) == len(expected)
+    for inst, (name, qudits, params) in zip(circuit.operations, expected):
+        assert inst.name == name
+        got = [q for q in (inst.qudit_index, inst.target_index) if q is not None]
+        assert got == qudits
+        if "pauli" in params:
+            px, py, pz = params["pauli"]
+            assert inst.params["pauli_probs"] == {(0, "*"): pz, ("*", 0): px, ("*", "*"): py}
+        else:
+            for k, v in params.items():
+                assert inst.params[k] == v
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+@pytest.mark.parametrize("family,rotated", CODES)
+@pytest.mark.parametrize("d", [2, 3, 65537])
+def test_noiseless_circuits_are_deterministic(family, rotated, d, fresh):
+    from sdim import Program
+    from sdim.dem import DetectorErrorModel
+    ir = build(Spec(family, 3, d=d, rotated=rotated, noise="none", fresh_ancillas=fresh))
+    circuit = to_sdim(ir)
+    random.seed(1)
+    np.random.seed(1)
+    dets, obs = Program(circuit).sample_detectors(20)
+    assert not dets.any() and not obs.any()
+    noisy = to_sdim(build(Spec(family, 3, d=d, rotated=rotated, noise="dep", fresh_ancillas=fresh)))
+    DetectorErrorModel.from_circuit(noisy)   # raises for a non-deterministic detector
+
+
+@pytest.mark.parametrize("family,rotated", CODES)
+def test_detector_values_match_sdim(family, rotated):
+    """detector_values on sdim's measurement records gives sdim's own detectors, shot by shot."""
+    from sdim import Program
+    ir = build(Spec(family, 3, d=5, rotated=rotated, noise="dep", p=0.02))
+    circuit = to_sdim(ir)
+    random.seed(7)
+    np.random.seed(7)
+    dets, obs = Program(circuit).sample_detectors(200)
+    random.seed(7)
+    np.random.seed(7)
+    m = Program(circuit).sample_measurements(200)[:, measurement_columns(circuit)]
+    assert m.shape[1] == ir.num_records
+    d2, o2 = detector_values(ir, m)
+    assert dets.any()
+    np.testing.assert_array_equal(d2, dets)
+    np.testing.assert_array_equal(o2, obs)
+
+
+@pytest.mark.parametrize("noise", ["dep", "biased", "none"])
+def test_stim_text(noise):
+    ir = build(Spec("surface", 3, rotated=False, noise=noise))
+    text = to_stim_text(ir)
+    lines = text.strip().splitlines()
+    assert len(lines) == len(ir.ops)
+    records = 0
+    for line, op in zip(lines, ir.ops):
+        head = line.split()[0]
+        if op.name == "M":
+            records += len(op.targets)
+        if op.name in ("DETECTOR", "OBSERVABLE"):
+            looks = [int(t[4:-1]) for t in line.split()[1:]]
+            assert all(-records <= k < 0 for k in looks)
+            assert sorted(records + k for k in looks) == sorted(r for r, c in op.terms if c % 2)
+        elif op.targets:
+            assert [int(t) for t in line.split()[1:]] == list(op.targets)
+        if op.name == "PAULI1":
+            assert head.startswith("PAULI_CHANNEL_1(")
+    with pytest.raises(ValueError):
+        to_stim_text(build(Spec("surface", 3, d=3)))
+
+
+def test_biased_rates():
+    spec = Spec("surface", 3, noise="biased", p=0.01, bias=10)
+    px, py, pz = spec.pauli1_rates()
+    assert px + py + pz == pytest.approx(0.01)
+    assert pz / (px + py) == pytest.approx(10)
+
+
+def test_compare_stats_agrees_and_differs():
+    rng = np.random.default_rng(3)
+    accs = []
+    for p in (0.1, 0.1, 0.13):
+        acc = StatsAccumulator(4, 1, 3)
+        x = (rng.random((20000, 5)) < p) * rng.integers(1, 3, (20000, 5))
+        acc.add(x[:, :4], x[:, 4:])
+        accs.append(acc.to_dict())
+    assert compare_stats(accs[0], accs[1])["verdict"] == "agree"
+    assert compare_stats(accs[0], accs[2])["verdict"] == "differ"
+
+
+@pytest.mark.parametrize("d", [3, 4, 65537])
+def test_joint_value_counts(monkeypatch, d):
+    monkeypatch.setattr(harness, "_PAIR_BLOCK", 7)   # many small blocks
+    rng = np.random.default_rng(d)
+    x = rng.integers(0, d, (500, 5)) * (rng.random((500, 5)) < 0.4)
+    acc = StatsAccumulator(4, 1, d)
+    acc.add(x[:300, :4], x[:300, 4:])
+    acc.add(x[300:, :4], x[300:, 4:])
+    out = acc.to_dict()
+    assert out["coeffs"] == linear_coeffs(d)
+    pairs = [(i, j) for i in range(5) for j in range(i + 1, 5)]
+    for c, counts in zip(out["coeffs"], out["linear"]):
+        assert counts == [int(((x[:, i] + c * x[:, j]) % d != 0).sum()) for i, j in pairs]
+
+
+def test_d2_tests_each_rate_once():
+    rng = np.random.default_rng(4)
+    accs = []
+    for _ in range(2):
+        acc = StatsAccumulator(3, 1, 2)
+        x = (rng.random((5000, 4)) < 0.2).astype(np.int64)
+        x[:, 1] = 0   # a column that is zero on both sides is not tested
+        acc.add(x[:, :3], x[:, 3:])
+        accs.append(acc.to_dict())
+    c = compare_stats(*accs)
+    assert "linear" not in accs[0] and c["tests_by_kind"]["values"] == 0
+    assert c["tests_by_kind"]["columns"] == 3 and c["tests"] == 3 + c["tests_by_kind"]["pairs"]
+
+
+def test_negated_columns_are_caught():
+    """Negating every other column of sdim's d = 3 samples keeps every rate, joint rate and value
+    histogram (the noise is symmetric) but not the joint values."""
+    from sdim import Program
+    spec = Spec("repetition", 3, d=3, noise="dep1", p=0.01)
+    program = Program(to_sdim(build(spec)))
+    stats = []
+    for seed in (1, 2):
+        random.seed(seed)
+        np.random.seed(seed)
+        dets, obs = program.sample_detectors(100_000, dtype="auto")
+        if seed == 2:
+            dets = np.asarray(dets, dtype=np.int64).copy()
+            dets[:, 1::2] = -dets[:, 1::2] % 3
+        acc = StatsAccumulator(dets.shape[1], obs.shape[1], 3)
+        acc.add(dets, obs)
+        stats.append(acc.to_dict())
+    caught = compare_stats(*stats)
+    assert caught["verdict"] == "differ" and "*" in caught["where"]
+    blind = [{k: v for k, v in s.items() if k not in ("coeffs", "linear")} for s in stats]
+    assert compare_stats(*blind)["verdict"] == "agree"
+
+
+def test_time_per_shot_batches():
+    calls = []
+    out = time_per_shot(calls.append, Settings(repeats=3, target=0.0, min_batch=64, max_shots=1024))
+    assert out["shots"] >= 64 and len(out["values"]) == 3 and calls[0] == 16
+
+
+def test_batches_capped_by_circuit_width():
+    spec = Spec("repetition", 9, rotated=True)
+    width = build(spec).num_records
+    settings = Settings(min_batch=64, max_shots=1 << 20, max_values=1000 * width)
+    assert harness.Context(spec, settings).settings.max_shots == 1000
+    assert harness.Context(spec, Settings(min_batch=4096, max_values=width)).settings.max_shots == 4096
+    assert harness.Context(spec, Settings(max_shots=512)).settings.max_shots == 512
+
+
+def test_fit_exponent():
+    assert fit_exponent([2, 4, 8], [3 * 2 ** 2.5, 3 * 4 ** 2.5, 3 * 8 ** 2.5]) == pytest.approx(2.5)
+
+
+def test_report_sections_and_links():
+    from pathlib import Path
+
+    from run import fill_sections, relink
+    here = Path(HERE)
+    body = "![plot](README.md) [missing](nope.png) [web](https://e.org/a.png)"
+    assert relink(body, here, here.parent) == \
+        "![plot](compare/README.md) [missing](nope.png) [web](https://e.org/a.png)"
+    text = "intro\n<!-- BEGIN suite:x -->\nold\n<!-- END suite:x -->\nend\n"
+    assert fill_sections(text, {"x": "\nnew\n", "y": "unused"}) == \
+        ("intro\n<!-- BEGIN suite:x -->\nnew\n<!-- END suite:x -->\nend\n", True)
+    assert fill_sections(text, {"y": "unused"}) == (text, False)
+
+
+def test_summary_keeps_cells_and_drops_raw_data():
+    import json
+
+    from run import dump_summary, expand, summarize
+    spec = Spec("surface", 3).to_dict()
+    timing = {"tool": "stim", "key": "k", "step": "build", "group": "speed", "status": "ok", "unit": "s",
+              "first": 0.5, "median": 0.123456789012345, "min": 0.1, "max": 0.2, "wall": 3.0, "rss_mb": 81.23456,
+              "values": [0.1, 0.12, 0.2], "suite": "x", "threads": 1, "spec": spec,
+              "extra": {"parse": {"median": 0.01, "min": 0.01, "max": 0.02, "values": [0.01, 0.02]},
+                        "interval": [0.1, 0.2], "qubits": 17, "lines": [[0.1, "D0"]] * 9}}
+    stats = {"tool": "stim", "key": "k", "step": "stats_frame", "group": "stats", "status": "ok", "shots": 100,
+             "suite": "x", "threads": 1, "spec": spec, "extra": {"stats": {"nonzero": [1, 2, 3, 4, 5]}}}
+    refused = {"tool": "stim", "key": "k", "step": "dem", "group": "speed", "status": "not supported",
+               "reason": "r" * 400, "suite": "x", "threads": 1, "spec": spec}
+    data = {"suite": "x", "title": "X", "threads": 1, "analysis": {"stats": [{"key": "k", "max_abs_z": 1.5}]},
+            "records": [timing, stats, refused]}
+    summary = summarize(data)
+    text = dump_summary(summary)
+    assert json.loads(text) == summary and "values" not in text and "nonzero" not in text and "D0" not in text
+    back = expand(json.loads(text))["records"]
+    assert back[0] == {**{k: v for k, v in timing.items() if k not in ("values", "wall")},
+                       "median": 0.123456789, "rss_mb": 81.2,
+                       "extra": {"parse": {"median": 0.01, "min": 0.01, "max": 0.02}, "interval": [0.1, 0.2],
+                                 "qubits": 17}}
+    assert back[1] == {k: v for k, v in stats.items() if k != "extra"}
+    assert back[2] == {**refused, "reason": "r" * 300}
+    assert expand(json.loads(text))["analysis"] == data["analysis"]
+
+
+def test_report_from_the_summaries(monkeypatch):
+    """The suites' sections of benchmarks/COMPARISON.md are what the committed summaries give."""
+    from pathlib import Path
+
+    import report
+    from run import REPORT, load_summary, load_suites, relink, suite_markdown
+    monkeypatch.setattr(report, "WRITE_PLOTS", False)
+    results = Path(HERE) / "results"
+    text = REPORT.read_text()
+    checked = []
+    for suite in load_suites(None):
+        name = suite.__name__[len("suite_"):]
+        path = results / f"{name}.json"
+        if not path.exists():
+            continue
+        section = suite_markdown(suite, load_summary(path), results).split("\n", 1)[1]
+        begin, end = f"<!-- BEGIN suite:{name} -->\n", f"\n<!-- END suite:{name} -->"
+        assert begin in text, name
+        kept = text[text.index(begin) + len(begin):text.index(end)]
+        assert relink(section, results, REPORT.parent).strip() == kept, name
+        checked.append(name)
+    assert checked

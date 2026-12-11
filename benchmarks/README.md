@@ -12,6 +12,11 @@ memory circuits. It runs two sweeps and fits the exponent of each row against th
 Every step of sdim and shepherd should work at asymptotically large q and code distance. These
 sweeps show where each step stands, and new features add their rows here.
 
+`compare/` runs the same memory circuits through sdim, stim, xtim and QuickQudits, checks that
+they agree statistically and times each step under the same rules. The results are in
+[`COMPARISON.md`](COMPARISON.md), and the harness is described in
+[`compare/README.md`](compare/README.md).
+
 ## Which decoder at large q
 
 The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how well a
