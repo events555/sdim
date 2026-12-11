@@ -35,6 +35,7 @@ import numpy as np
 import pytest
 
 magic = pytest.importorskip("sdim.magic")
+pytest.importorskip("pymatching")
 from test_magic_decoder_model import memory  # noqa: E402
 from test_magic_tasks import verification  # noqa: E402
 

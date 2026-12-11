@@ -85,7 +85,8 @@ def test_task_id_holds_no_decoder_setting(name, q):
     # Results decoded on lines were written under the earlier version, which is another id.
     assert task.strong_id() != _id_without_settings(task, version - 1)
     assert Decoder.lookup("union_find").version == 4
-    assert Decoder.lookup("pymatching").version == 2
+    if importlib.util.find_spec("pymatching") is not None:
+        assert Decoder.lookup("pymatching").version == 2
 
 
 def test_a_row_cannot_excuse_a_setting_of_a_known_decoder(tmp_path):
