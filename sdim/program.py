@@ -2318,21 +2318,23 @@ class _ArraySampler:
     The shot source simulates pieces of at most `piece` shots, each starting at a multiple of its
     alignment (the frame kernel's block), so the values do not depend on how the rows are taken.
     A take that ends inside a block simulates the whole block and keeps the rows it does not
-    return for the next take: at most one block of rows.
+    return for the next take: at most one block of rows.  With `zeroed`, the rows that `compute`
+    gets are zeros on entry (the DEM sampler adds into them).
     """
 
-    def __init__(self, source, compute, widths, dtype: np.dtype, piece: int):
+    def __init__(self, source, compute, widths, dtype: np.dtype, piece: int, zeroed: bool = False):
         self.source = source
         self.compute = compute
         self.widths = widths
         self.dtype = dtype
         self.piece = piece
+        self.alloc = np.zeros if zeroed else np.empty
         self.shots = source.shots
         self.returned = 0
         self.rest = None
 
     def take(self, count: int) -> tuple:
-        outs = tuple(np.empty((count, width), dtype=self.dtype) for width in self.widths)
+        outs = tuple(self.alloc((count, width), dtype=self.dtype) for width in self.widths)
         done = 0
         if self.rest is not None:
             rest, used = self.rest
@@ -2353,7 +2355,7 @@ class _ArraySampler:
                 done += n
                 continue
             m = min(-(-remaining // alignment) * alignment, left)
-            parts = tuple(np.empty((m, width), dtype=self.dtype) for width in self.widths)
+            parts = tuple(self.alloc((m, width), dtype=self.dtype) for width in self.widths)
             self.compute(source.next(m), parts)
             for out, part in zip(outs, parts):
                 out[done:] = part[:remaining]
@@ -2564,6 +2566,53 @@ class _PendingReference:
         self.tableau = tableau            # whether stabilizer_tableau still waits for it
 
 
+# The detector samplers' values of `method`: the Pauli frame simulator, or the detector error model.
+_DETECTOR_METHODS = ("frame", "dem")
+
+
+class _DemCache(_FrameCache):
+    """
+    What `sample_detectors(method="dem")` and `iter_detectors(method="dem")` keep between calls of
+    one Program: the detector error model of its circuits, packed for the DEM sampler, with the
+    snapshot of the circuits it was built from (see _FrameCache.snapshot).
+
+    A later call uses it while the circuits, their instructions and params, and the number of
+    qudits and dimension of the program stay unchanged, and builds the model again otherwise.
+    The model does not depend on the initial tableau, which these calls only check to be a
+    computational basis state.  Memory: the snapshot, a tuple of fields per operation, and the
+    sampler's arrays (`sdim.dem._sampler_arrays`), a few int64 per entry of the model.
+    """
+
+    def __init__(self, snapshot, size, arrays, num_detectors: int, num_observables: int):
+        super().__init__(*snapshot, None, size, None, None, None, None, None, None, None)
+        self.arrays = arrays              # (cost, args) of _sampler_arrays, or None without mechanisms
+        self.num_detectors = num_detectors
+        self.num_observables = num_observables
+
+    def matches(self, program) -> bool:
+        """Whether the program's size and circuits are those the model was built from."""
+        return program._tableau_size() == self.size and self.same_circuits(program.circuits)
+
+
+class _DemShots:
+    """
+    The shot source of _ArraySampler for `method="dem"`: the blocks of 256 shots of one stream of
+    the DEM sampler (`sdim.dem._BlockStream`).  `next(count)` returns the index of the block the
+    next `count` shots start in, which is where the rows of `_draw_blocks` start.
+    """
+
+    def __init__(self, shots: int, stream, alignment: int):
+        self.shots = shots
+        self.position = 0
+        self.stream = stream
+        self.alignment = alignment
+
+    def next(self, count: int) -> int:
+        first = self.position // self.alignment
+        self.position += count
+        return first
+
+
 class Program:
     """
     Represents a quantum program with a circuit and stabilizer tableau.
@@ -2596,6 +2645,8 @@ class Program:
         self._pending_reference = None
         self._frame_cache = None
         self._frame_signature = None
+        # The packed detector error model of method="dem" (see _DemCache).
+        self._dem_cache = None
         if tableau is None:
             if isprime(circuit.dimension):
                 self.stabilizer_tableau = ExtendedTableau(circuit.num_qudits, circuit.dimension)
@@ -2661,7 +2712,7 @@ class Program:
         for name in ("stabilizer_tableau", "measurement_results"):
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
-        for name in ("_pending_reference", "_frame_cache", "_frame_signature"):
+        for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache"):
             state.pop(name, None)
         return state
 
@@ -2674,6 +2725,7 @@ class Program:
         state.setdefault("_pending_reference", None)
         state.setdefault("_frame_cache", None)
         state.setdefault("_frame_signature", None)
+        state.setdefault("_dem_cache", None)
         self.__dict__.update(state)
 
     def _tableau_size(self) -> tuple:
@@ -2697,7 +2749,7 @@ class Program:
         self._pending_reference = None
         cache = pending.cache
         helper = object.__new__(Program)
-        helper.__dict__.update(_pending_reference=None, _frame_cache=None, _frame_signature=None,
+        helper.__dict__.update(_pending_reference=None, _frame_cache=None, _frame_signature=None, _dem_cache=None,
                                _tableau_noise_enabled=False, _pauli_samplers=None, _measurement_results=[])
         helper.circuits = self.circuits if cache.same_circuits(self.circuits) else cache.frozen_circuits()
         helper.initial_tableau = cache.initial[0]
@@ -2832,7 +2884,7 @@ class Program:
             return self._simulate_tableau(options)
 
     def sample_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
-                         bit_packed: bool = False) -> tuple[np.ndarray, np.ndarray]:
+                         bit_packed: bool = False, method: str = "frame") -> tuple[np.ndarray, np.ndarray]:
         """
         Samples detector and observable values with the Pauli frame simulator, as arrays.
 
@@ -2886,6 +2938,27 @@ class Program:
         would be without the reuse.  The kept build costs memory, about 34 MB more for a program
         of 146,414 operations on 881 qudits (see _FrameCache).
 
+        With method="dem" the method samples the program's detector error model instead: the
+        model that `sdim.dem.DetectorErrorModel.from_circuit` builds from the program's circuits,
+        in order, on the program's qudits (negative indices count back from its last qudit, as
+        above), drawn by the DEM sampler.  That sampler visits only the faults that fire in a
+        shot (see `DetectorErrorModel.sample`), so it is usually much faster than the frame
+        simulator, which runs every gate of every shot.  Where the model exists, its values have
+        the law of the frame simulator's, since both add up the same faults' effects on the
+        detectors and observables.  They come from another random stream, though, so under the
+        same seeds they differ from the default's.  The call runs no reference shot.  It makes
+        one draw from NumPy's global generator, s = int(np.random.randint(0, 2**64,
+        dtype=np.uint64)), and its rows are those of
+        `DetectorErrorModel.from_circuit(circuit).sample(shots, seed=s)`, whatever chunk_size
+        is.  Python's `random` module, `measurement_results` and `stabilizer_tableau` are left as
+        they are.  The program keeps the packed model and reuses it while its circuits, their
+        instructions and params, and its number of qudits and dimension stay unchanged, at the
+        memory of the model's sampler arrays.  The model needs a prime dimension, an initial
+        tableau that is a computational basis state, and detectors and observables that are
+        linear in their records with no constant term and deterministic without noise (see
+        `from_circuit`).  Like the frame simulator's, its values are the shifts from the
+        noiseless values, so a detector that is 1 without noise reads 0 in a shot with no fault.
+
         Args:
             shots (int): Number of noisy shots, a Python or NumPy integer.
             chunk_size (int, optional): Most shots simulated at a time, a Python or NumPy
@@ -2893,7 +2966,8 @@ class Program:
                 block of 64 to 4096 shots, and up to at least one block.  By default a piece
                 holds about 2 MiB of records, which keeps it in cache.  On the tableau path
                 each shot builds a `MeasurementResult` per record, so a default piece holds
-                fewer shots there.
+                fewer shots there.  With method="dem" it only bounds the rows drawn at a
+                time, in whole blocks of 256 shots.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
                 holds d - 1.  Any other integer dtype must hold d - 1.
@@ -2902,6 +2976,8 @@ class Program:
                 column c in bit c % 8 (least significant first) of byte c // 8 and the bits
                 past the last column 0.  For qubits (dimension 2) only.  dtype is still checked
                 but not used.  False by default.
+            method (str, optional): "frame" (the default) samples with the Pauli frame
+                simulator, and "dem" samples the program's detector error model (see above).
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors)
@@ -2914,15 +2990,21 @@ class Program:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
                 integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
-                or the program has a problem that `simulate`
+                method is not "frame" or "dem", or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
-                that refers to a measurement record that does not exist.
+                that refers to a measurement record that does not exist.  With method="dem",
+                also if the initial tableau is not a computational basis state, or the program
+                has no detector error model that the DEM sampler can draw:
+                `DetectorErrorModel.from_circuit` refuses its circuits (a dimension that is not
+                prime, or a detector or observable that is not linear, has a constant term or
+                is not deterministic without noise).
+            IndexError: If a gate acts on a qudit outside the program.
         """
-        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=True, bit_packed=bool(bit_packed))
+        sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method)
         return sampler.take(sampler.shots)
 
     def iter_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
-                       bit_packed: bool = False):
+                       bit_packed: bool = False, method: str = "frame"):
         """
         Samples detector and observable values like `sample_detectors`, one chunk at a time.
 
@@ -2938,6 +3020,12 @@ class Program:
         on the tableau as the iterator goes, so they keep drawing from Python's `random` module
         and NumPy's global generator, and other draws between chunks change them.
 
+        With method="dem" the chunks are drawn from the program's detector error model, as in
+        `sample_detectors(method="dem")`: the call builds or reuses the model and makes the one
+        draw from NumPy's global generator that seeds the stream, and the iterator draws nothing
+        from the global generators, so the chunks put together equal
+        `sample_detectors(shots, method="dem")` under the same seed, whatever chunk_size is.
+
         Args:
             shots (int): Number of noisy shots, a Python or NumPy integer.
             chunk_size (int, optional): Shots per chunk, a Python or NumPy integer of at
@@ -2945,7 +3033,8 @@ class Program:
                 are simulated in pieces of about 2 MiB of records (fewer shots on the tableau
                 path, where each shot builds a `MeasurementResult` per record), and of at most
                 chunk_size shots.  The frame simulator runs whole blocks of 64 to 4096 shots,
-                and keeps the rows of at most one block for the next chunk.
+                and keeps the rows of at most one block for the next chunk.  With method="dem"
+                the blocks hold 256 shots.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
                 holds d - 1.  Any other integer dtype must hold d - 1.
@@ -2954,6 +3043,9 @@ class Program:
                 column c in bit c % 8 (least significant first) of byte c // 8 and the bits
                 past the last column 0.  For qubits (dimension 2) only.  dtype is still checked
                 but not used.  False by default.
+            method (str, optional): "frame" (the default) samples with the Pauli frame
+                simulator, and "dem" samples the program's detector error model, as in
+                `sample_detectors`.
 
         Returns:
             Iterator[tuple[np.ndarray, np.ndarray]]: For each chunk of n shots, detector values
@@ -2964,11 +3056,13 @@ class Program:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
                 integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
-                or the program has a problem that `simulate`
+                method is not "frame" or "dem", or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
-                that refers to a measurement record that does not exist.
+                that refers to a measurement record that does not exist.  With method="dem",
+                also as in `sample_detectors`.
+            IndexError: If a gate acts on a qudit outside the program.
         """
-        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=True, bit_packed=bool(bit_packed))
+        sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method)
         return sampler.chunks(sampler.chunk_size)
 
     def sample_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
@@ -3111,6 +3205,94 @@ class Program:
         """
         sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed))
         return sampler.chunks(sampler.chunk_size)
+
+    def _detector_sampler(self, shots, chunk_size, dtype, bit_packed: bool, method) -> _ArraySampler:
+        """The _ArraySampler of sample_detectors and iter_detectors with `method` (see _DETECTOR_METHODS)."""
+        if not (isinstance(method, str) and method in _DETECTOR_METHODS):
+            raise ValueError(f'method must be "frame" or "dem", not {method!r}.')
+        if method == "dem":
+            return self._dem_array_sampler(shots, chunk_size, dtype, bit_packed)
+        return self._array_sampler(shots, chunk_size, dtype, detectors=True, bit_packed=bit_packed)
+
+    def _dem_array_sampler(self, shots, chunk_size, dtype, bit_packed: bool) -> _ArraySampler:
+        """
+        Checks the arguments of sample_detectors(method="dem"), builds or reuses the program's
+        packed detector error model (see _DemCache), and makes the one draw from NumPy's global
+        generator that seeds the DEM sampler's stream.  The rows are those of
+        `DetectorErrorModel.sample(shots, seed)` for that seed.
+        """
+        shots = operator.index(shots)
+        if shots < 0:
+            raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
+        if chunk_size is not None:
+            chunk_size = operator.index(chunk_size)
+            if chunk_size < 1:
+                raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
+        from .dem import _SAMPLE_CHUNK, _BlockStream, _check_bit_packed, _draw_blocks, _sample_dtype
+        size = self._tableau_size()
+        dtype = _sample_dtype(dtype, size[1])
+        if bit_packed:
+            _check_bit_packed(size[1])
+        if not self._starts_in_basis_state():
+            raise ValueError('method="dem" needs an initial tableau that is a computational basis state, the '
+                             'state a detector error model starts from; method="frame" samples any initial state.')
+        cache = self._dem_cache
+        if cache is None or not cache.matches(self):
+            self._dem_cache = None
+            cache = self._new_dem_cache(size)
+        stream = _BlockStream(int(np.random.randint(0, 2 ** 64, dtype=np.uint64)))
+        arrays = cache.arrays
+        bits = cache.num_detectors if bit_packed else None
+
+        def compute(first, outs):
+            if arrays is not None and outs[0].shape[0]:
+                _draw_blocks(arrays, stream, first, outs[0], outs[1], bits=bits)
+
+        widths = (cache.num_detectors, cache.num_observables)
+        if bit_packed:
+            widths = tuple((width + 7) // 8 for width in widths)
+            dtype = np.dtype(np.uint8)
+        if chunk_size is None:
+            chunk_size = _default_chunk_size(sum(widths), dtype.itemsize, _SAMPLE_CHUNK)
+        # The sampler needs no memory besides the rows, so one piece fills a whole take.
+        piece = max(_SAMPLE_CHUNK, -(-shots // _SAMPLE_CHUNK) * _SAMPLE_CHUNK)
+        sampler = _ArraySampler(_DemShots(shots, stream, _SAMPLE_CHUNK), compute, widths, dtype, piece, zeroed=True)
+        sampler.chunk_size = chunk_size
+        return sampler
+
+    def _new_dem_cache(self, size: tuple) -> _DemCache:
+        """
+        Builds the detector error model of the program's circuits and packs it for the DEM sampler
+        (see _DemCache).  The program keeps it, unless the params of its circuits cannot be copied
+        for the snapshot.
+
+        Raises:
+            ValueError: If `DetectorErrorModel.from_circuit` or `_sampler_arrays` refuses the circuits.
+            IndexError: If a gate acts on a qudit outside the program.
+        """
+        from .dem import DetectorErrorModel, _sampler_arrays
+        num_qudits, dimension = size
+        circuits = self.circuits
+        if len(circuits) == 1 and (circuits[0].num_qudits, circuits[0].dimension) == (num_qudits, dimension):
+            circuit = circuits[0]
+        else:
+            # The circuits in order on the program's qudits, which negative indices count back from.
+            circuit = Circuit(num_qudits, dimension)
+            circuit.operations = [instruction for c in circuits for instruction in c.operations]
+        try:
+            dem = DetectorErrorModel.from_circuit(circuit)
+            arrays = _sampler_arrays(dem) if dem.mechanisms else None
+        except (ValueError, IndexError) as error:
+            kind = IndexError if isinstance(error, IndexError) else ValueError
+            raise kind(f'method="dem" cannot sample this program: {error}') from error
+        try:
+            snapshot = _FrameCache.snapshot(circuits)
+        except Exception:
+            snapshot = None                 # params that cannot be copied: nothing is kept
+        cache = _DemCache(snapshot or ([], [], [], []), size, arrays, dem.num_detectors, dem.num_observables)
+        if snapshot is not None:
+            self._dem_cache = cache
+        return cache
 
     def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False) -> _ArraySampler:
         """
