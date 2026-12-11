@@ -15,7 +15,7 @@ from harness import detectable, fit_exponent
 
 TIME_UNITS = ("s", "s/shot")
 # Under every timing table while the run's "provisional" flag is set (run.py --quiet-machine clears it).
-LOADED = "Timings measured on a loaded machine; to be re-run."
+LOADED = "Provisional timings: measured on a shared machine; to be re-run."
 
 # What `harness.compare_stats` tests and what the columns of its tables mean.
 STATS_TESTS = ("every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every "
