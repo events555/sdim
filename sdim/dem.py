@@ -6744,49 +6744,135 @@ def _sort_touched(touched, n, spare, digit_count, passes, marks):
 
 
 @njit(inline="always")
-def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val,
-            kap_ptr, kap_col, kap_val, uval, ustamp, s0, s1, s2, s3):
+def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, term_run,
+                 term_w, term_a):
     """
-    Adds the rotation term of a magic model's shot (equation (6.4) of `sdim/tableau/MAGIC.md`) to row `shot`.
+    The terms of a magic model's shot in chain form (section 15.3 of `sdim/tableau/MAGIC.md`).
 
-    tlist[:nt] are the axes that the fired faults touched and tval their totals T_g. For each axis
-    with T_g != 0, in the order of tlist, it first draws the coin u_k of each gauge column k of the
-    row kappa_g that the shot has not drawn yet (ustamp[k] != shot), uniform on Z_d from the random
-    state (s0, s1, s2, s3) by the coefficient draw of the walk, and marks it drawn. The coefficient
-    of the axis is then eta_g (T_g / 2 + b_g + kappa_g . u), eta_g = lam sigma_g T_g, and the term
-    is that coefficient times img_g. ax_scale holds lam sigma_g as a residue. Every product of two
-    residues is below 2**62 and is reduced before the next one. Returns the random state.
-    `_sample_chunks_magic` and the test hook `_forced_shot` both call it; the second stamps every
-    column with the shot first, so it draws nothing and reads the coins it is given.
+    tlist[:nt] are distinct chain positions (the axes of a magic model renumbered so that every
+    chain is a contiguous range, in chain order) and tval their summed chain rows. The total of a
+    chain position is the prefix sum of tval along its chain, so it is constant on the pieces
+    between consecutive listed positions. Each piece with a non-zero total A gives a term for the
+    run of its first position, one for the run of its last position if that is another run, and
+    one for every run in between whose net sign is not 0 mod d (net_runs, sorted). A term is
+    (run, W, A), W the sum of the signs of the run's positions inside the piece, from the prefix
+    sums sign_prefix of the signs. Terms with W = 0 mod d or a run with an empty row img
+    (run_live 0) are left out. tlist[:nt] is sorted in place. The terms go to term_run, term_w
+    and term_a, which have room for 2 nt plus the number of runs, and their number is returned.
     """
+    if nt <= 32:
+        for i in range(1, nt):
+            x = tlist[i]
+            j = i - 1
+            while j >= 0 and tlist[j] > x:
+                tlist[j + 1] = tlist[j]
+                j -= 1
+            tlist[j + 1] = x
+    else:
+        tlist[:nt].sort()
+    n_terms = 0
+    i = 0
+    while i < nt:
+        end_chain = ch_end[tlist[i]]
+        total = 0
+        while i < nt and tlist[i] < end_chain:
+            a = tlist[i]
+            total += tval[a]
+            if total >= d:
+                total -= d
+            stop = end_chain
+            if i + 1 < nt and tlist[i + 1] < end_chain:
+                stop = tlist[i + 1]
+            i += 1
+            if total == 0:
+                continue
+            # The piece a .. stop - 1 has the total `total`. Its terms are the first run, the runs
+            # strictly between the first and the last one that have a net sign, and the last run.
+            first = run_of[a]
+            last = run_of[stop - 1]
+            k_lo = 0
+            k_hi = 0
+            if last > first + 1:
+                k_lo = np.searchsorted(net_runs, first + 1)
+                k_hi = np.searchsorted(net_runs, last)
+            n_cand = 1 + (k_hi - k_lo) + (1 if last != first else 0)
+            for c in range(n_cand):
+                if c == 0:
+                    r = first
+                    w = sign_prefix[stop if first == last else run_end[first]] - sign_prefix[a]
+                elif c <= k_hi - k_lo:
+                    r = net_runs[k_lo + c - 1]
+                    w = sign_prefix[run_end[r]] - sign_prefix[run_start[r]]
+                else:
+                    r = last
+                    w = sign_prefix[stop] - sign_prefix[run_start[last]]
+                # W mod d. |W| is a sum of signs, usually below d, so the division is rarely needed.
+                if w < 0:
+                    w += d
+                if w < 0 or w >= d:
+                    w %= d
+                    if w < 0:
+                        w += d
+                if w == 0 or run_live[r] == 0:
+                    continue
+                term_run[n_terms] = r
+                term_w[n_terms] = w
+                term_a[n_terms] = total
+                n_terms += 1
+    return n_terms
+
+
+@njit(inline="always")
+def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, chain, term_run, term_w, term_a, uval, ustamp, s0,
+            s1, s2, s3):
+    """
+    Adds the rotation term of a magic model's shot (equation (15.3) of `sdim/tableau/MAGIC.md`) to row `shot`.
+
+    tlist[:nt] are the chain positions that the fired faults touched and tval their summed chain
+    rows. chain is the tuple (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs,
+    run_live, run_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val) of
+    `sdim.magic._chain_arrays`, one argument because Python compiles a call with more than 30
+    arguments in a form that numba cannot inline. `_chain_terms` turns the totals into terms
+    (run, W, A). For each term, in that order, the
+    function first draws the coin u_k of each gauge column k of the run's row kappa' (the gauge
+    row in the coordinates of section 15.4) that the shot has not drawn yet (ustamp[k] != shot),
+    uniform on Z_d from the random state (s0, s1, s2, s3) by the coefficient draw of the walk,
+    and marks it drawn. The coefficient of the term is lam W A (A / 2 + b + kappa' . u), and the
+    term is that coefficient times the run's row img. Every product of two residues is below
+    2**62 and is reduced before the next one. Returns the random state. `_sample_chunks_magic`
+    and the test hook `_forced_shot` both call it; the second stamps every column with the shot
+    first, so it draws nothing and reads the coins it is given.
+    """
+    (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr, img_tgt, img_val,
+     kap_ptr, kap_col, kap_val) = chain
     d_u = np.uint64(d)
     low32 = np.uint64(0xFFFFFFFF)
-    for i in range(nt):
-        g = tlist[i]
-        tg = tval[g]
-        if tg == 0:
-            continue
-        for e in range(kap_ptr[g], kap_ptr[g + 1]):
+    n_terms = _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live,
+                           term_run, term_w, term_a)
+    for i in range(n_terms):
+        r = term_run[i]
+        tg = term_a[i]
+        for e in range(kap_ptr[r], kap_ptr[r + 1]):
             k = kap_col[e]
             if ustamp[k] != shot:
                 ustamp[k] = shot
                 while True:
-                    r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                    prod = (r >> np.uint64(32)) * d_u
+                    rnd, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                    prod = (rnd >> np.uint64(32)) * d_u
                     if (prod & low32) >= thresh:
                         break
                 uval[k] = np.int64(prod >> np.uint64(32))
-        acc = (tg * inv2) % d + ax_phase[g]
+        acc = (tg * inv2) % d + run_phase[r]
         if acc >= d:
             acc -= d
-        for e in range(kap_ptr[g], kap_ptr[g + 1]):
+        for e in range(kap_ptr[r], kap_ptr[r + 1]):
             acc += (kap_val[e] * uval[kap_col[e]]) % d
             if acc >= d:
                 acc -= d
-        c = (((ax_scale[g] * tg) % d) * acc) % d
+        c = (((((lam * term_w[i]) % d) * tg) % d) * acc) % d
         if c == 0:
             continue
-        for e in range(img_ptr[g], img_ptr[g + 1]):
+        for e in range(img_ptr[r], img_ptr[r + 1]):
             t = img_tgt[e]
             inc = (c * img_val[e]) % d
             if t < nd:
@@ -6799,21 +6885,23 @@ def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, ax_scale, ax_p
 
 
 @_kernel
-def _forced_shot(det, obs, rows, coefs, row_ptr, row_tgt, row_val, n_real, d, inv2, ax_scale, ax_phase, img_ptr,
-                 img_tgt, img_val, kap_ptr, kap_col, kap_val, uval):
+def _forced_shot(det, obs, rows, coefs, row_ptr, row_tgt, row_val, n_real, d, inv2, lam, ch_end, run_of, run_start,
+                 run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col,
+                 kap_val, uval):
     """
     The value of one shot of `sdim.magic.MagicSampler` in which the given faults fire and the coins are uval, for tests.
 
-    Adds coefs[i] times row rows[i] of the sampler's fault table (targets, then n_real + live
-    axis) to row 0 of det and obs and to the axis totals, as a firing in `_sample_chunks_magic`
-    does, then adds the rotation term with `_rotate`, the function the walk calls, with every
-    coin marked as drawn so that it reads uval. Returns the live axes with T != 0, whose rows
-    kappa name the coins that the shot reads. It is in this module, next to `_rotate`, because
-    numba checks a cached kernel against the file that defines it, and a copy of `_rotate`
-    inlined in a kernel of another file would outlive a change to this one.
+    Adds coefs[i] times row rows[i] of the sampler's fault table (targets, then n_real + chain
+    position) to row 0 of det and obs and to the chain totals, as a firing in
+    `_sample_chunks_magic` does, then adds the rotation term with `_rotate`, the function the
+    walk calls, with every coin marked as drawn so that it reads uval. Returns the runs of the
+    terms, whose rows kappa' name the coins that the shot reads. It is in this module, next to
+    `_rotate`, because numba checks a cached kernel against the file that defines it, and a copy
+    of `_rotate` inlined in a kernel of another file would outlive a change to this one.
     """
     nd = det.shape[1]
-    n_ax = ax_scale.shape[0]
+    n_ax = ch_end.shape[0]
+    n_runs = run_start.shape[0]
     tval = np.zeros(n_ax, dtype=np.int64)
     seen = np.zeros(n_ax, dtype=np.bool_)
     tlist = np.empty(n_ax, dtype=np.int64)
@@ -6836,16 +6924,90 @@ def _forced_shot(det, obs, rows, coefs, row_ptr, row_tgt, row_val, n_real, d, in
                     tlist[nt] = g
                     nt += 1
                 tval[g] = (tval[g] + inc) % d
+    term_run = np.empty(2 * n_ax + n_runs + 1, dtype=np.int64)
+    term_w = np.empty_like(term_run)
+    term_a = np.empty_like(term_run)
     zero = np.uint64(0)
-    _rotate(det, obs, 0, nd, d, zero, inv2, tlist, nt, tval, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr,
-            kap_col, kap_val, uval, np.zeros(uval.shape[0], dtype=np.int64), zero, zero, zero, zero)
-    out = np.empty(nt, dtype=np.int64)
-    m = 0
-    for i in range(nt):
-        if tval[tlist[i]] != 0:
-            out[m] = tlist[i]
-            m += 1
-    return out[:m]
+    chain = (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr, img_tgt,
+             img_val, kap_ptr, kap_col, kap_val)
+    _rotate(det, obs, 0, nd, d, zero, inv2, tlist, nt, tval, chain, term_run, term_w, term_a, uval,
+            np.zeros(uval.shape[0], dtype=np.int64), zero, zero, zero, zero)
+    n_terms = _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live,
+                           term_run, term_w, term_a)
+    return term_run[:n_terms].copy()
+
+
+@_kernel(nogil=True)
+def _hypothesis_terms(hyp_ptr, hyp_row, hyp_coef, row_ptr, row_tgt, row_val, n_real, d, ch_end, run_of, run_start,
+                      run_end, sign_prefix, net_runs, run_live):
+    """
+    The terms of every shot of a batch of fault sets in chain form, for `sdim.magic`'s exact law and correction.
+
+    Shot s fires the rows hyp_row[hyp_ptr[s]:hyp_ptr[s + 1]] with the coefficients hyp_coef.
+    The entries of a row with a target below n_real are ignored here, and an entry on
+    n_real + p adds to the chain total of chain position p. The terms of each shot come from
+    `_chain_terms`, the function the sampler calls, so the law, the correction and the sampler
+    read the same terms.
+
+    Returns:
+        tuple: (term_ptr, term_run, term_w, term_a): the terms of shot s are term_ptr[s] to
+            term_ptr[s + 1] of the other three arrays.
+    """
+    shots = hyp_ptr.shape[0] - 1
+    n_ax = ch_end.shape[0]
+    n_runs = run_start.shape[0]
+    tval = np.zeros(n_ax, dtype=np.int64)
+    tstamp = np.full(n_ax, -1, dtype=np.int64)
+    tlist = np.empty(n_ax, dtype=np.int64)
+    scratch_run = np.empty(2 * n_ax + n_runs + 1, dtype=np.int64)
+    scratch_w = np.empty_like(scratch_run)
+    scratch_a = np.empty_like(scratch_run)
+    term_ptr = np.zeros(shots + 1, dtype=np.int64)
+    out_run = np.empty(64, dtype=np.int64)
+    out_w = np.empty(64, dtype=np.int64)
+    out_a = np.empty(64, dtype=np.int64)
+    n_out = 0
+    for shot in range(shots):
+        nt = 0
+        for k in range(hyp_ptr[shot], hyp_ptr[shot + 1]):
+            c = hyp_coef[k] % d
+            if c == 0:
+                continue
+            r = hyp_row[k]
+            for e in range(row_ptr[r], row_ptr[r + 1]):
+                t = row_tgt[e]
+                if t < n_real:
+                    continue
+                g = t - n_real
+                inc = (c * row_val[e]) % d
+                if tstamp[g] != shot:
+                    tstamp[g] = shot
+                    tval[g] = inc
+                    tlist[nt] = g
+                    nt += 1
+                else:
+                    y = tval[g] + inc
+                    tval[g] = y - d if y >= d else y
+        n_terms = _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_prefix, net_runs,
+                               run_live, scratch_run, scratch_w, scratch_a)
+        if n_out + n_terms > out_run.shape[0]:
+            size = max(2 * out_run.shape[0], n_out + n_terms)
+            grown = np.empty(size, dtype=np.int64)
+            grown[:n_out] = out_run[:n_out]
+            out_run = grown
+            grown = np.empty(size, dtype=np.int64)
+            grown[:n_out] = out_w[:n_out]
+            out_w = grown
+            grown = np.empty(size, dtype=np.int64)
+            grown[:n_out] = out_a[:n_out]
+            out_a = grown
+        for i in range(n_terms):
+            out_run[n_out] = scratch_run[i]
+            out_w[n_out] = scratch_w[i]
+            out_a[n_out] = scratch_a[i]
+            n_out += 1
+        term_ptr[shot + 1] = n_out
+    return term_ptr, out_run[:n_out].copy(), out_w[:n_out].copy(), out_a[:n_out].copy()
 
 
 @njit(inline="always")
@@ -6997,17 +7159,20 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
           memory follows the number of non-zero detectors. The values have the
           dtype of `value_like`. The detector arrays come back as the used part
           of the buffers, without a copy.
-        - `_sample_chunks_magic`: (n_real, inv2, ax_scale, ax_phase, img_ptr,
-          img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols), the live axes of
-          a magic model as `sdim.magic._sampler_arrays` packs them. The packed
+        - `_sample_chunks_magic`: (n_real, inv2, lam, ch_end, run_of,
+          run_start, run_end, sign_prefix, net_runs, run_live, run_phase,
+          img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols), the
+          axes of a magic model in chain form as `sdim.magic._sampler_arrays`
+          packs them (section 15 of `sdim/tableau/MAGIC.md`). The packed
           entries have targets 0 .. n_real - 1 (detectors, then observables)
-          and n_real + a for the live axis a. A fired entry on an axis is added
-          to the shot's total T_a, kept in tval for the axes in tlist[:na]. A
-          stamp per axis (the shot it was last touched in) tells a first touch
-          from a later one, so nothing is cleared between shots. When the walk
-          of a shot ends with axes touched, `_rotate` draws the coins u_k of
-          the gauge columns that the axes with T_a != 0 read and adds the
-          rotation term. A shot without such an axis draws nothing more, so on
+          and n_real + a for the chain position a. A fired entry on a chain
+          position is added to the shot's chain total, kept in tval for the
+          positions in tlist[:na]. A stamp per position (the shot it was last
+          touched in) tells a first touch from a later one, so nothing is
+          cleared between shots. When the walk of a shot ends with positions
+          touched, `_rotate` turns the chain totals into terms, draws the
+          coins u_k of the gauge columns that the terms read and adds the
+          rotation term. A shot whose terms are empty draws nothing more, so on
           a model in which no fault rotates a live axis the stream, and every
           row, is the one of `_sample_chunks`.
 
@@ -7033,7 +7198,8 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
             if record:
                 info_mech, always_mech = extra
         if axes:
-            n_real, inv2, ax_scale, ax_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols = extra
+            (n_real, inv2, lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase,
+             img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols) = extra
         n_bins = bin_pmax.shape[0]
         n_always = always_off.shape[0]
         d_u = np.uint64(d)
@@ -7055,7 +7221,12 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
             digit_count, passes, nz_counts, di, dv = _sparse_start(nd, n_rows, capacity, value_like, acc, marks, dirty)
             nz = 0
         if axes:
-            n_ax = ax_scale.shape[0]
+            chain = (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr,
+                     img_tgt, img_val, kap_ptr, kap_col, kap_val)
+            n_ax = ch_end.shape[0]
+            term_run = np.empty(2 * n_ax + run_start.shape[0] + 1, dtype=np.int64)
+            term_w = np.empty_like(term_run)
+            term_a = np.empty_like(term_run)
             tval = np.zeros(n_ax, dtype=np.int64)
             tstamp = np.full(n_ax, -1, dtype=np.int64)
             tlist = np.empty(n_ax, dtype=np.int64)
@@ -7270,9 +7441,8 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                     nz_counts[shot - row0] = nz - nz0
                 if axes:
                     if na != 0:
-                        s0, s1, s2, s3 = _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, na, tval, ax_scale,
-                                                 ax_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, uval,
-                                                 ustamp, s0, s1, s2, s3)
+                        s0, s1, s2, s3 = _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, na, tval, chain,
+                                                 term_run, term_w, term_a, uval, ustamp, s0, s1, s2, s3)
         if sparse:
             dirty[0] = 0
             return nz_counts, di[:nz], dv[:nz], counts, fm[:nf].copy(), fc[:nc].copy()
