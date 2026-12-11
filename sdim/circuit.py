@@ -71,6 +71,24 @@ def _bulk_qudit_list(qudits, name: str):
     return _qudit_list(qudits, name)
 
 
+def _exact_array_qudit_list(qudits, name: str):
+    """
+    The control or target argument of add_gate (not an int, a list or None) as a list of Python
+    ints.
+
+    A one-dimensional integer array of type numpy.ndarray itself is converted in one step.  Its
+    subclasses (masked arrays, ...) and everything else go through _qudit_list, entry by entry, so
+    the result and the errors are those of _qudit_list.
+
+    Raises:
+        ValueError: If a list holds None.
+        TypeError: If an index is not an integer.
+    """
+    if type(qudits) is np.ndarray and qudits.ndim == 1 and qudits.dtype.kind in "iu":
+        return qudits.tolist()
+    return _qudit_list(qudits, name)
+
+
 @dataclass
 class CircuitInstruction:
     """
@@ -243,7 +261,7 @@ class Circuit:
         fields = self.__dict__
         # Lists of Python ints for uniform processing (see _qudit_list).  A list is converted here,
         # and handed to _qudit_list only when that fails, for its error.  A one-dimensional NumPy
-        # integer array is converted in one step (see _bulk_qudit_list), to the same ints.
+        # integer array is converted in one step (see _exact_array_qudit_list), to the same ints.
         if control is None:
             has_control = False
         else:
@@ -256,7 +274,7 @@ class Circuit:
                 except TypeError:
                     control = _qudit_list(control, "control")
             else:
-                control = _bulk_qudit_list(control, "control")
+                control = _exact_array_qudit_list(control, "control")
         if target is None:
             has_target = False
         else:
@@ -269,7 +287,7 @@ class Circuit:
                 except TypeError:
                     target = _qudit_list(target, "target")
             else:
-                target = _bulk_qudit_list(target, "target")
+                target = _exact_array_qudit_list(target, "target")
 
         gate_data = fields["gate_data"]
         gate_name_upper, primary_name = self._check_gate(gate_name, has_control, has_target, kwargs)
@@ -295,9 +313,10 @@ class Circuit:
                 raise ValueError(f"{primary_name} needs two different qudits.")
 
         if type(gate_data) is not GateData:
-            # A subclass may answer get_gate_id and get_gate_name in its own way, every time.
-            self.operations.extend([CircuitInstruction(gate_data, gate_name_upper, c, t, params=kwargs)
-                                    for c, t in zip(control, repeat(None) if target is None else target)])
+            # A subclass may answer get_gate_id and get_gate_name in its own way, every time, and
+            # the instructions made before one of them raises stay in the circuit.
+            for c, t in zip(control, repeat(None) if target is None else target):
+                self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
             return
         if not control:
             return
