@@ -195,10 +195,26 @@ def _make_instructions(head: tuple, gate_name_upper: str, controls, targets, par
     Returns:
         list: The new CircuitInstructions.
     """
+    if not controls:
+        return []
     gate_data, gate_id, name = head
     cls = CircuitInstruction
-    # The instances are allocated in C, with no Python call per instance; the loop fills them in.
-    instructions = list(map(cls.__new__, repeat(cls, len(controls))))
+    # The first instance is filled before the others are allocated.  Each instance that is allocated
+    # shrinks the room that the class's shared attribute keys have for new names, and when about 24
+    # empty instances exist before any attribute is set, the names do not fit: every instance then
+    # holds its own dict, two to three times as large, and the class keeps doing so.
+    first = cls.__new__(cls)
+    first.gate_data = gate_data
+    first.gate_name = gate_name_upper
+    first.qudit_index = controls[0]
+    first.target_index = None if targets is None else targets[0]
+    first.gate_id = gate_id
+    first.name = name
+    first.params = params
+    # The others are allocated in C, with no Python call per instance; the loop fills them in (and
+    # sets the first one again, to the same values).
+    instructions = [first]
+    instructions.extend(map(cls.__new__, repeat(cls, len(controls) - 1)))
     if targets is None:
         for instruction, c in zip(instructions, controls):
             instruction.gate_data = gate_data
