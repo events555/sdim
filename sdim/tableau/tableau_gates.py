@@ -7,6 +7,7 @@ from .tableau_composite import WeylTableau
 from .tableau_prime import ExtendedTableau
 from .dataclasses import MeasurementResult, Tableau
 from ..pauli_channel import PauliTableSampler, pauli_table_sampler
+from .._random import randint as _randint
 import numpy as np
 import random
     
@@ -557,7 +558,7 @@ def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int,
         # Uniform over the d**4 - 1 non-identity Paulis: redraw until not all exponents are zero.
         noise = np.zeros(4, dtype=np.int64)
         while not noise.any():
-            noise = np.random.randint(0, tableau.dimension, size=4)
+            noise = _randint(0, tableau.dimension, size=4)
         x_1, z_1, x_2, z_2 = noise
     else:
         raise ValueError("Two-qudit noise requires either a 'prob' or a 'prob_dist' parameter.")
@@ -604,7 +605,7 @@ def apply_pauli_table_noise(tableau: Tableau, qudit_index: int, target_index: Op
     if sampler.uniform:
         d = tableau.dimension
         if two_qudit:
-            pauli = tuple(int(np.random.randint(1, d)) if entry else 0 for entry in sampler.exponents[i].tolist())
+            pauli = tuple(int(_randint(1, d)) if entry else 0 for entry in sampler.exponents[i].tolist())
         else:
             pauli = tuple(random.randrange(1, d) if entry else 0 for entry in sampler.exponents[i].tolist())
     if pauli[0] or pauli[1]:
