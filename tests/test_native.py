@@ -153,6 +153,63 @@ def test_the_extension_module_checks_its_own_arguments():
         _native.axpy_mod(good.copy(), good[:3].copy(), 1, 7)
     with pytest.raises(TypeError):                      # no silent conversion into a copy
         _native.axpy_mod(good.astype(np.int32), good, 1, 7)
+    buf = np.zeros(9, dtype=np.int64)
+    with pytest.raises(ValueError, match="overlap"):     # views that overlap partly
+        _native.axpy_mod(buf[1:], buf[:-1], 1, 7)
+    _native.axpy_mod(buf, buf, 1, 7)                     # the same array is fine
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
+@pytest.mark.parametrize("shift", [1, -1, 3, -8])
+def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):
+    """
+    y and x two views of one buffer, shifted by `shift` entries: x is read as it was before the
+    call, on every backend and instruction set.
+    """
+    rng = np.random.default_rng([q, shift + 10])
+    buf = rng.integers(0, q, size=1001, dtype=np.int64)
+    k = abs(shift)
+    ys, xs = (slice(k, None), slice(None, -k)) if shift > 0 else (slice(None, -k), slice(k, None))
+    expected = buf.copy()
+    expected[ys] = _oracle(buf[ys], buf[xs].copy(), 3, q)
+    runs = [("numba", "auto")]
+    if _backend.native_available():
+        runs += [("native", isa) for isa in _backend.native_supported_isas()]
+    for backend, isa in runs:
+        b = buf.copy()
+        _backend.axpy_mod(b[ys], b[xs], 3, q, backend=backend, isa=isa)
+        assert b.tobytes() == expected.tobytes(), (backend, isa)
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
+def test_x_that_is_y_doubles_y(q):
+    rng = np.random.default_rng(q)
+    y = rng.integers(0, q, size=257, dtype=np.int64)
+    expected = _oracle(y, y, 1, q)
+    runs = [("numba", "auto")] + [("native", isa) for isa in _backend.native_supported_isas()]
+    for backend, isa in runs:
+        b = y.copy()
+        _backend.axpy_mod(b, b, 1, q, backend=backend, isa=isa)
+        assert b.tobytes() == expected.tobytes(), (backend, isa)
+        b = y.copy()
+        _backend.axpy_mod(b, b[:], 1, q, backend=backend, isa=isa)   # another view of the same entries
+        assert b.tobytes() == expected.tobytes(), (backend, isa)
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
+@pytest.mark.parametrize("bad", [-1, "q", 2 ** 31, np.iinfo(np.int64).min, np.iinfo(np.int64).max])
+def test_an_entry_outside_0_q_raises_on_every_backend(q, bad):
+    """The range check runs in the kernel's pass, at every position and instruction set."""
+    value = q if bad == "q" else bad
+    runs = [("numba", "auto")] + [("native", isa) for isa in _backend.native_supported_isas()]
+    for backend, isa in runs:
+        for position in (0, 5, 16, 17):
+            for name in ("y", "x"):
+                y = np.zeros(18, dtype=np.int64)
+                x = np.ones(18, dtype=np.int64) % q
+                (y if name == "y" else x)[position] = value
+                with pytest.raises(ValueError, match=f"every entry of {name} must be in"):
+                    _backend.axpy_mod(y, x, 1, q, backend=backend, isa=isa)
 
 
 def _run(code, **env):
@@ -186,7 +243,7 @@ def test_sdim_native_isa_selects_and_refuses():
     assert _run(code, SDIM_NATIVE_ISA="no-such-isa").split() == ["refused", "True"]
 
 
-def test_sdim_native_0_selects_the_numba_twin():
+def test_sdim_no_native_selects_the_numba_twin():
     code = ("import numpy as np; from sdim import _backend; print(_backend.native_available(), _backend.native_isa()); "
             "y = np.array([5, 6], dtype=np.int64); _backend.axpy_mod(y, np.array([1, 2], dtype=np.int64), 3, 7); "
             "print(*y)")
