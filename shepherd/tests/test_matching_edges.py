@@ -9,12 +9,13 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit
-from sdim.dem import DetectorErrorModel, ErrorMechanism
-from shepherd.decoders import _matching_edges
-from shepherd.decoders._matching_edges import matching_edge_arrays
-from shepherd.decoders.edges import edge_model, resolve_edges
-from shepherd.decoders.pymatching_binarized_qudit_syndromes import _MIN_Q, MatchingDecoder
+pytest.importorskip("pymatching")
+from sdim import Circuit  # noqa: E402
+from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
+from shepherd.decoders import _matching_edges  # noqa: E402
+from shepherd.decoders._matching_edges import matching_edge_arrays  # noqa: E402
+from shepherd.decoders.edges import edge_model, resolve_edges  # noqa: E402
+from shepherd.decoders.pymatching_binarized_qudit_syndromes import _MIN_Q, MatchingDecoder  # noqa: E402
 
 LARGE = (65537, 1000003, 2147483629)
 
