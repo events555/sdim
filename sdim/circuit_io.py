@@ -1,9 +1,7 @@
 from .circuit import Circuit
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import format_pauli_key as _format_pauli_key
-from .unitary import *
 from .gatedata import _check_t_dimension
-import cirq
 import numpy as np
 import os
 import re
@@ -395,99 +393,6 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     return output_path
 
 
-class GeneralizedSwapGate(cirq.Gate):
-    """Swaps two qudits of dimension d: |i, j> -> |j, i>."""
-
-    def __init__(self, d):
-        super(GeneralizedSwapGate, self).__init__()
-        self.d = d
-
-    def _qid_shape_(self):
-        return (self.d, self.d)
-
-    def _unitary_(self):
-        d = self.d
-        swap = np.zeros((d * d, d * d), dtype=np.complex128)
-        for i in range(d):
-            for j in range(d):
-                swap[j * d + i, i * d + j] = 1
-        return swap
-
-    def __pow__(self, exponent):
-        if exponent in (1, -1):
-            return self
-        return NotImplemented
-
-    def _circuit_diagram_info_(self, args):
-        return (f"SWAP_{self.d}", f"SWAP_{self.d}")
-
-
-class GeneralizedTGate(cirq.Gate):
-    """
-    The qudit T gate (see sdim.gatedata.t_phase_exponent), for an odd prime dimension d.
-
-    It lives here rather than in sdim.unitary, whose gates exist at every dimension: the
-    constructor refuses d = 2 and composite d with a ValueError.  Its matrix is
-    sdim.unitary.generate_t_matrix.
-    """
-
-    def __init__(self, d):
-        super(GeneralizedTGate, self).__init__()
-        _check_t_dimension(d)
-        self.d = d
-
-    def _qid_shape_(self):
-        return (self.d,)
-
-    def _has_unitary_(self):
-        return True
-
-    def _unitary_(self):
-        return generate_t_matrix(self.d)
-
-    def __pow__(self, exponent):
-        if exponent == 0:
-            return IdentityGate(self.d)
-        if exponent == 1:
-            return self
-        if exponent == -1:
-            return GeneralizedTGateInverse(self.d)
-        return NotImplemented
-
-    def _circuit_diagram_info_(self, args):
-        return f"T_{self.d}"
-
-
-class GeneralizedTGateInverse(cirq.Gate):
-    """T_INV, the inverse of the qudit T gate, for an odd prime dimension d."""
-
-    def __init__(self, d):
-        super(GeneralizedTGateInverse, self).__init__()
-        _check_t_dimension(d, "T_INV")
-        self.d = d
-
-    def _qid_shape_(self):
-        return (self.d,)
-
-    def _has_unitary_(self):
-        return True
-
-    def _unitary_(self):
-        return generate_t_inv_matrix(self.d)
-
-    def __pow__(self, exponent):
-        if exponent == 0:
-            return IdentityGate(self.d)
-        if exponent == 1:
-            return self
-        if exponent == -1:
-            return GeneralizedTGate(self.d)
-        return NotImplemented
-
-    def _circuit_diagram_info_(self, args):
-        return f"T_{self.d}†"
-
-
 def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ignore_noise=True):
     """
     Converts a Circuit object to a Cirq Circuit object.
@@ -517,6 +422,13 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
         NotImplementedError: For a noise gate (N1, N2) when ignore_noise=False.
         ValueError: For T or T_INV when d is not an odd prime (add_gate refuses those already).
     """
+    import cirq
+    from .unitary import (GeneralizedCNOTGate, GeneralizedCNOTGateInverse, GeneralizedCZGate,
+                          GeneralizedCZGateInverse, GeneralizedHadamardGate, GeneralizedHadamardGateInverse,
+                          GeneralizedMultiplicationGate, GeneralizedPhaseShiftGate,
+                          GeneralizedPhaseShiftGateInverse, GeneralizedXPauliGate, GeneralizedXPauliGateInverse,
+                          GeneralizedZPauliGate, GeneralizedZPauliGateInverse, IdentityGate)
+    from ._circuit_io_cirq import GeneralizedSwapGate, GeneralizedTGate, GeneralizedTGateInverse
     d = circuit.dimension
     # Create a list of qudits.
     qudits = [cirq.LineQid(i, dimension=d) for i in range(circuit.num_qudits)]
@@ -613,6 +525,7 @@ def cirq_statevector_from_circuit(circuit, print_circuit=False, ignore_noise=Tru
     Returns:
         np.ndarray: The final state vector given by the Cirq simulator.
     """
+    import cirq
     # Start with an initial state. For a quantum computer, this is usually the state |0...0>.
     cirq_circuit = circuit_to_cirq_circuit(circuit, print_circuit=print_circuit, ignore_noise=ignore_noise)
     # Simulate the Cirq circuit.
@@ -621,3 +534,37 @@ def cirq_statevector_from_circuit(circuit, print_circuit=False, ignore_noise=Tru
     
     # Return the final state vector.
     return result.final_state_vector
+
+
+# Cirq takes about a second to import, so this module imports it, sdim.unitary (whose gates are
+# Cirq gates) and its own Cirq gates only when they are used.  The names that
+# `from .unitary import *` used to bring in still resolve here, through __getattr__.
+_CIRQ_GATES = frozenset({"GeneralizedSwapGate", "GeneralizedTGate", "GeneralizedTGateInverse"})
+_UNITARY_NAMES = frozenset({
+    "GeneralizedCNOTGate", "GeneralizedCNOTGateInverse", "GeneralizedCZGate", "GeneralizedCZGateInverse",
+    "GeneralizedHadamardGate", "GeneralizedHadamardGateInverse", "GeneralizedMultiplicationGate",
+    "GeneralizedPhaseShiftGate", "GeneralizedPhaseShiftGateInverse", "GeneralizedXPauliGate",
+    "GeneralizedXPauliGateInverse", "GeneralizedZPauliGate", "GeneralizedZPauliGateInverse", "IdentityGate",
+    "cirq", "generate_cnot_matrix", "generate_h_matrix", "generate_identity_matrix", "generate_m_matrix",
+    "generate_p_matrix", "generate_t_inv_matrix", "generate_t_matrix", "generate_tau", "generate_x_matrix",
+    "generate_z_matrix", "isprime", "operator", "product", "t_phase_exponent", "t_phase_order",
+})
+
+
+def __getattr__(name):
+    if name == "__all__":
+        # What `from sdim.circuit_io import *` gives: the public names of this module and the lazy ones.
+        return sorted({n for n in globals() if not n.startswith("_")} | _UNITARY_NAMES | _CIRQ_GATES)
+    if name in _CIRQ_GATES:
+        from . import _circuit_io_cirq as source
+    elif name in _UNITARY_NAMES:
+        from . import unitary as source
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(source, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | _UNITARY_NAMES | _CIRQ_GATES)

@@ -10,7 +10,7 @@ from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
 from .pauli_channel import pauli_table_sampler
 from ._jit import _kernel
 from itertools import product, repeat
-from sympy import isprime
+from ._primes import isprime
 from numba import prange
 from numba.core import types
 from numba.typed import Dict
