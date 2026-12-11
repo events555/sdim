@@ -1293,12 +1293,17 @@ def _terms(axes, increments: list) -> list:
             for i in range(n_sets)]
 
 
-def _run_rows(ch: _Chains, r: int) -> tuple:
-    """(b, img, kappa') of run r as (int, dict, dict)."""
-    a, b = int(ch.img_ptr[r]), int(ch.img_ptr[r + 1])
-    img = dict(zip(ch.img_tgt[a:b].tolist(), ch.img_val[a:b].tolist()))
-    a, b = int(ch.kap_ptr[r]), int(ch.kap_ptr[r + 1])
-    return int(ch.run_phase[r]), img, dict(zip(ch.kap_col[a:b].tolist(), ch.kap_val[a:b].tolist()))
+def _run_table(axes) -> list:
+    """(b, img, kappa') of every run of the axes as (int, dict, dict), built once and kept, for the Python code."""
+    found = axes.__dict__.get("_run_table")
+    if found is None:
+        ch = _chains_of(axes)
+        ip, it, iv = ch.img_ptr.tolist(), ch.img_tgt.tolist(), ch.img_val.tolist()
+        kp, kc, kv = ch.kap_ptr.tolist(), ch.kap_col.tolist(), ch.kap_val.tolist()
+        found = [(b, dict(zip(it[ip[r]:ip[r + 1]], iv[ip[r]:ip[r + 1]])),
+                  dict(zip(kc[kp[r]:kp[r + 1]], kv[kp[r]:kp[r + 1]]))) for r, b in enumerate(ch.run_phase.tolist())]
+        axes.__dict__["_run_table"] = found
+    return found
 
 
 def _net_run_kappas(d, ch: _Chains, kap_ptr, kap_col, kap_val, n_cols) -> tuple:
@@ -1747,11 +1752,11 @@ def _law_chain(axes, F: dict, increments: dict) -> CosetLaw:
     d = int(axes.dimension)
     lam = int(axes.lam)
     inv2 = (d + 1) // 2
-    ch = _chains_of(axes)
+    runs = _run_table(axes)
     offset = dict(F)
     coins: dict = {}
     for r, w, a in _terms(axes, [increments])[0]:
-        phase, img, kap = _run_rows(ch, r)
+        phase, img, kap = runs[r]
         scale = lam * w % d * a % d
         _add_row(offset, img, scale * ((a * inv2 + phase) % d), d)
         for k, y in kap.items():
@@ -2228,10 +2233,13 @@ class _FaultTable:
         d = int(an.dimension)
         rows_of = _mechanism_rows(self)
         gptr, tindex, prob = self.generator_ptr.tolist(), self.table_index.tolist(), self.probability.tolist()
+        all_rows = [rows_of(m) for m in range(self.num_mechanisms)]
+        batch = [m for m, (_, rotates) in enumerate(all_rows) if rotates and tindex[m] < 0]
+        parts = dict(zip(batch, _batched_support_parts([all_rows[m][0] for m in batch], d, an)))
         mechanisms, origin = [], []
         rotating = False
         for m in range(self.num_mechanisms):
-            rows, rotates = rows_of(m)
+            rows, rotates = all_rows[m]
             if tindex[m] >= 0:
                 table = self.tables[tindex[m]]
                 found = _rotating_table_lines(table, rows, d, an)
@@ -2244,7 +2252,8 @@ class _FaultTable:
                     origin.extend([m] * len(found))
             elif rotates:
                 rotating = True
-                mechanisms.append(ErrorMechanism(prob[m], _chain_support_generators(rows, d, an), self.source(m)))
+                mechanisms.append(ErrorMechanism(prob[m], _chain_support_generators(rows, d, an, parts[m]),
+                                                 self.source(m)))
                 origin.append(m)
             else:
                 mechanisms.append(ErrorMechanism(prob[m], [f for f, _ in rows if f], self.source(m)))
@@ -2313,7 +2322,7 @@ def _product_increments(axes, first: dict, second: dict) -> dict:
     return out
 
 
-def _chain_support_generators(rows, d: int, axes) -> list:
+def _chain_support_generators(rows, d: int, axes, parts=None) -> list:
     """
     Generators of the smallest subspace that holds every outcome of a subgroup mechanism.
 
@@ -2341,32 +2350,46 @@ def _chain_support_generators(rows, d: int, axes) -> list:
     Returns:
         list: The non-zero generators as dicts, A first, then B, then w.
     """
-    a_rows, others = _chain_support_parts(rows, d, axes)
+    a_rows, others = parts if parts is not None else _chain_support_parts(rows, d, axes)
     return [g for g in a_rows + others if g]
 
 
-def _chain_support_parts(rows, d: int, axes) -> tuple:
+def _support_increments(rows, axes) -> list:
+    """
+    The chain totals whose terms `_chain_support_parts` reads: the chain row of each row, then the
+    product of the rows i and i' for i <= i' in the order (0, 0), (0, 1), ..., (1, 1), ...
+    """
+    pairs = [(i, j) for i in range(len(rows)) for j in range(i, len(rows))]
+    return [chain for _, chain in rows] + [_product_increments(axes, rows[i][1], rows[j][1]) for i, j in pairs]
+
+
+def _batched_support_parts(mechanism_rows: list, d: int, axes) -> list:
+    """`_chain_support_parts` of each list of rows in `mechanism_rows`, with one call of the terms kernel for all."""
+    increments = [_support_increments(rows, axes) for rows in mechanism_rows]
+    flat = [inc for incs in increments for inc in incs]
+    terms = _terms(axes, flat) if any(flat) else [[] for _ in flat]
+    out, at = [], 0
+    for rows, incs in zip(mechanism_rows, increments):
+        out.append(_chain_support_parts(rows, d, axes, terms[at:at + len(incs)]))
+        at += len(incs)
+    return out
+
+
+def _chain_support_parts(rows, d: int, axes, terms=None) -> tuple:
     """
     The vectors of `_chain_support_generators`, with the zero ones kept: (A, others).
 
     A[i] is A_i of row i, an empty dict when it is zero. `others` lists the B_ii' for i <= i' in
     the order (0, 0), (0, 1), ..., (1, 1), ..., then the w_ik row by row in gauge column order.
     `ExactCorrector` reads the coefficient of a line of the first-order model on the A_i, so it
-    needs A_i at its row.
+    needs A_i at its row. `terms`, when given, are the terms of `_support_increments(rows, axes)`,
+    so that the terms of many mechanisms come from one call of the kernel.
     """
     lam = int(axes.lam)
-    ch = _chains_of(axes)
-    pairs = [(i, j) for i in range(len(rows)) for j in range(i, len(rows))]
-    increments = [chain for _, chain in rows]
-    increments += [_product_increments(axes, rows[i][1], rows[j][1]) for i, j in pairs]
-    terms = _terms(axes, increments) if any(increments) else [[] for _ in increments]
-    run_rows: dict = {}
-
-    def run(r):
-        found = run_rows.get(r)
-        if found is None:
-            found = run_rows[r] = _run_rows(ch, r)
-        return found
+    if terms is None:
+        increments = _support_increments(rows, axes)
+        terms = _terms(axes, increments) if any(increments) else [[] for _ in increments]
+    run = _run_table(axes).__getitem__
 
     gens = []
     for (f, _), row_terms in zip(rows, terms):
@@ -4255,10 +4278,11 @@ class ExactCorrector:
         for i, m in enumerate(lines.line_mechanism):
             by_mechanism.setdefault(int(m), []).append(i)
         out = [None] * len(lines.mechanisms)
-        for m, members in by_mechanism.items():
+        order = list(by_mechanism)
+        parts = _batched_support_parts([rows_of(m)[0] for m in order], d, an)
+        for m, (a_rows, others) in zip(order, parts):
+            members = by_mechanism[m]
             first = gptr[m]
-            rows, _ = rows_of(m)
-            a_rows, others = _chain_support_parts(rows, d, an)
             basis: dict = {}
             for i, vector in enumerate(a_rows):
                 _insert_tracked(basis, vector, {first + i: 1}, d)
