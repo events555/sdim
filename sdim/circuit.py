@@ -543,8 +543,8 @@ class Circuit:
 
         Each instruction is one object that the collector tracks.  Over a large circuit its full
         collections, each a pass over every tracked object of the process, take longer than
-        add_gate itself: a surface code memory circuit of 10**5 instructions builds several times
-        as fast inside the block.  Reference counting still frees everything that is not in a
+        add_gate itself: a surface code memory circuit of 10**5 instructions builds two to three
+        times as fast inside the block.  Reference counting still frees everything that is not in a
         reference cycle, and the next collection after the block finds the cycles made in it.
 
         The pause is process-wide, as gc.disable() is.  On exit the collector is enabled again if
