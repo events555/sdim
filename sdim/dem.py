@@ -1753,7 +1753,7 @@ class DetectorErrorModel:
                 f"{int(self.num_detectors) + int(self.num_observables) - 1})")
 
     def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
-               dtype=np.int64, *, postselect=None, bit_packed: bool = False):
+               dtype=np.int64, *, postselect=None, bit_packed: bool = False, fast: bool = False):
         """
         Samples detector and observable values.
 
@@ -1808,6 +1808,11 @@ class DetectorErrorModel:
         stim's `bit_packed=True` does, with the values of the call without
         it (see `CompiledDemSampler.sample`).
 
+        `fast` draws with the fast walk of `sdim.dem_fast` instead: the same
+        law from another random stream, so other rows than the default
+        under the same seed, several times faster on large models (see
+        `compile_sampler`).
+
         Args:
             shots (int): Number of samples. With `postselect`, the number
                 of attempted shots.
@@ -1827,6 +1832,8 @@ class DetectorErrorModel:
                 first) of byte c // 8 and the bits past the last column 0.
                 For models at d = 2 only. dtype is still checked but not
                 used. Defaults to False.
+            fast (bool, optional): Whether to draw with the fast walk.
+                Defaults to False.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
@@ -1850,6 +1857,9 @@ class DetectorErrorModel:
                 as in `CompiledDemSampler.sample`.
         """
         self._refuse_sampling("sample")
+        if fast:
+            sampler = CompiledDemSampler(self, seed, dtype, fast=True)
+            return sampler.sample(shots, postselect=postselect, bit_packed=bit_packed)
         dtype = _sample_dtype(dtype, self.dimension)
         if bit_packed:
             _check_bit_packed(self.dimension)
@@ -2003,16 +2013,24 @@ class DetectorErrorModel:
         return _model_distribution(self, window, kmin, kmax)
 
     def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
-                        dtype=np.int64) -> "CompiledDemSampler":
+                        dtype=np.int64, *, fast: bool = False) -> "CompiledDemSampler":
         """
         Checks and packs the model once, for a sampler that draws many batches from it.
 
         The sampler's `sample(shots)` returns what `sample` does, without the
         per-call work on the model. Its calls continue one random stream:
         the rows of consecutive calls, put together, are the rows that
-        `sample(total, seed, dtype)` returns. The sampler keeps its own
-        packed copy of the model, so later changes to the model do not
-        reach it.
+        `sample(total, seed, dtype, fast=fast)` returns. The sampler keeps
+        its own packed copy of the model, so later changes to the model do
+        not reach it.
+
+        With `fast`, the sampler draws with the fast walk of
+        `sdim.dem_fast`: the same law, another random stream, so other rows
+        than the default under the same seed. It visits each block of 256
+        shots mechanism by mechanism, which keeps the rows of the block in
+        cache, and is several times faster on large models. Such a sampler
+        draws dense or bit-packed rows (`sample`, `iter_sample`, with or
+        without `postselect`) and nothing else.
 
         Args:
             seed (int, sequence of ints or np.random.SeedSequence, optional):
@@ -2020,6 +2038,8 @@ class DetectorErrorModel:
                 is used if None.
             dtype (optional): Integer dtype of the arrays the sampler
                 returns, or "auto", as for `sample`. Defaults to np.int64.
+            fast (bool, optional): Whether to draw with the fast walk.
+                Defaults to False.
 
         Returns:
             CompiledDemSampler: The sampler.
@@ -2031,7 +2051,7 @@ class DetectorErrorModel:
                 cannot be sampled.
         """
         self._refuse_sampling("compile_sampler")
-        return CompiledDemSampler(self, seed, dtype)
+        return CompiledDemSampler(self, seed, dtype, fast=fast)
 
     # -------------------------------------------------------------------- io
     def __str__(self) -> str:
@@ -2928,20 +2948,30 @@ class CompiledDemSampler:
     """
 
     def __init__(self, dem: DetectorErrorModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
-                 dtype=np.int64):
+                 dtype=np.int64, *, fast: bool = False):
         self._dtype = _sample_dtype(dtype, dem.dimension)
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
         self._num_detectors = dem.num_detectors
         self._num_observables = dem.num_observables
+        # The model packed for the fast walk (sdim.dem_fast), or None for the default walk.
+        self._fast = None
         flat = []
-        self._arrays = _sampler_arrays(dem, flat) if dem.mechanisms else None
+        if fast:
+            from .dem_fast import FastWalk
+            self._fast = FastWalk(dem)
+            self._arrays = None
+        else:
+            self._arrays = _sampler_arrays(dem, flat) if dem.mechanisms else None
         # One SeedSequence for both streams, so that with seed=None they come from the same fresh entropy.
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         self._stream = _BlockStream(seed, ahead=64)
-        from .fault_count import _FaultCountDraws
-        self._fault_count = _FaultCountDraws(dem.dimension, dem.num_detectors, dem.num_observables,
-                                             flat[0] if flat else None, seed, self._dtype,
-                                             flat[1][2] if flat else None)
+        if fast:
+            self._fault_count = None
+        else:
+            from .fault_count import _FaultCountDraws
+            self._fault_count = _FaultCountDraws(dem.dimension, dem.num_detectors, dem.num_observables,
+                                                 flat[0] if flat else None, seed, self._dtype,
+                                                 flat[1][2] if flat else None)
         # What the fired lists need: the mechanism of every packed block and how many numbers it draws.
         self._fired_arrays = flat[1] if flat else None
         # What `apply_fired` reads on its first call, which builds `_replay` from them and the packed model.
@@ -2976,6 +3006,23 @@ class CompiledDemSampler:
     def dtype(self) -> np.dtype:
         """Dtype of the arrays `sample` returns."""
         return self._dtype
+
+    @property
+    def fast(self) -> bool:
+        """Whether the sampler draws with the fast walk (see `DetectorErrorModel.compile_sampler`)."""
+        return self._fast is not None
+
+    def _refuse_fast(self, what: str) -> None:
+        """Raises ValueError if the sampler draws with the fast walk, which does not offer `what`."""
+        if self._fast is not None:
+            raise ValueError(f"a sampler with fast=True draws dense or bit-packed rows only, not {what}; "
+                             f"compile a sampler with fast=False for that")
+
+    def _draw(self, block: int, det, obs, packed) -> int:
+        """Fills det and obs from blocks block, block + 1, ... of the stream (see `_draw_blocks`), with this sampler's walk."""
+        if self._fast is not None:
+            return self._fast.draw(self._stream, block, det, obs, packed is not None)
+        return _draw_blocks(self._arrays, self._stream, block, det, obs, bits=packed)
 
     def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
         """
@@ -3062,6 +3109,8 @@ class CompiledDemSampler:
             if postselect is not None or return_fired:
                 result = self.sample(shots, return_fired, postselect=postselect)
                 return (_bit_packed_rows(result[0]), _bit_packed_rows(result[1])) + tuple(result[2:])
+        if return_fired:
+            self._refuse_fast("fired lists (return_fired)")
         if postselect is not None:
             mask = _postselect_indices(postselect, self._num_detectors)
             return _postselected(self.sample(shots, return_fired), mask)
@@ -3079,7 +3128,7 @@ class CompiledDemSampler:
                     np.zeros((rows, self._num_observables), dtype=dtype))
 
         det, obs = zeros(shots)
-        if self._arrays is None or shots == 0:
+        if (self._arrays is None and self._fast is None) or shots == 0:
             return det, obs
         with self._lock:
             block, rest = self._next_block, self._rest
@@ -3090,12 +3139,11 @@ class CompiledDemSampler:
                 rest = rest.advanced(done)
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
             if whole:
-                block = _draw_blocks(self._arrays, self._stream, block, det[done:done + whole],
-                                     obs[done:done + whole], bits=packed)
+                block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed)
                 done += whole
             if done < shots:
                 rest_det, rest_obs = zeros(_SAMPLE_CHUNK)
-                block = _draw_blocks(self._arrays, self._stream, block, rest_det, rest_obs, bits=packed)
+                block = self._draw(block, rest_det, rest_obs, packed)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
                 rest = _Rest(rest_det, None, rest_obs, shots - done, packed)
@@ -3221,6 +3269,7 @@ class CompiledDemSampler:
             ValueError: If shots is negative, or `postselect` is not a
                 valid mask, as for `sample`.
         """
+        self._refuse_fast("sparse rows (sample_sparse)")
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
@@ -3321,6 +3370,8 @@ class CompiledDemSampler:
             ValueError: If shots is negative, chunk_size is below 1, or
                 `postselect` is not a valid mask, as for `sample`.
         """
+        if return_fired:
+            self._refuse_fast("fired lists (return_fired)")
         shots, chunk_size = _chunk_arguments(shots, chunk_size)
         mask = None if postselect is None else _postselect_indices(postselect, self._num_detectors)
         return _chunks(lambda n: self.sample(n, return_fired, postselect=mask), shots, chunk_size)
@@ -3352,6 +3403,7 @@ class CompiledDemSampler:
             ValueError: If shots is negative, chunk_size is below 1, or
                 `postselect` is not a valid mask, as for `sample`.
         """
+        self._refuse_fast("sparse rows (iter_sample_sparse)")
         shots, chunk_size = _chunk_arguments(shots, chunk_size)
         if postselect is None:
             return _chunks(lambda n: self._sample_sparse(n, return_fired), shots, chunk_size)
@@ -3385,6 +3437,7 @@ class CompiledDemSampler:
             ValueError: If a bound is negative, kmin is above kmax, or kmin
                 is given by keyword without kmax.
         """
+        self._refuse_fast("the fault-count distribution")
         return self._fault_count.distribution(window, kmin, kmax)
 
     def sample_with_fault_count(self, k: int, shots: int, return_fired: bool = False, *, postselect=None):
@@ -3486,6 +3539,7 @@ class CompiledDemSampler:
                 number of counted mechanisms, or `postselect` is refused
                 as in `sample`.
         """
+        self._refuse_fast("shots with a given fault count")
         if postselect is not None:
             mask = _postselect_indices(postselect, self._num_detectors)
             return _postselected(self._fault_count.draw(self._arrays, k, shots, return_fired=bool(return_fired)),
@@ -3533,6 +3587,7 @@ class CompiledDemSampler:
                 listed mechanism has probability 0 or less and a
                 generator entry.
         """
+        self._refuse_fast("fired lists (apply_fired)")
         dtype = self._dtype if dtype is None else _sample_dtype(dtype, self._dimension)
         n_mech = 0 if self._arrays is None else len(self._fired_arrays[2])
 
