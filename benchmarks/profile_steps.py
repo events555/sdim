@@ -173,7 +173,8 @@ class Job:
 
 def _spec(args):
     from circuits import Spec
-    return Spec(args.family, args.d, d=args.q, rotated=not args.unrotated, noise=args.noise, p=args.p)
+    return Spec(args.family, args.d, d=args.q, rotated=not args.unrotated, noise=args.noise, p=args.p,
+                fresh_ancillas=args.fresh_ancillas)
 
 
 # --------------------------------------------------------------------------------------------
@@ -367,6 +368,8 @@ def main():
     ap.add_argument("--family", default="surface")
     ap.add_argument("--unrotated", action="store_true")
     ap.add_argument("--noise", default="dep")
+    ap.add_argument("--fresh-ancillas", action="store_true",
+                    help="new ancillas each round, the circuit of the QuickQudits comparison")
     ap.add_argument("--p", type=float, default=0.001)
     ap.add_argument("--repeats", type=int, default=7)
     ap.add_argument("--target", type=float, default=0.5)
