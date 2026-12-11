@@ -82,3 +82,19 @@ the user has seen.
 ## 7.6 Rerun the comparison (medium), last
 Rerun benchmarks/compare in full with --quiet-machine and update COMPARISON.md, keeping its
 format and honesty rules, and switch its notation to q for the dimension and d for the distance.
+
+## 7.9 Rename the notation in the docs (high, review medium), after 7.6, before the PR
+User, 2026-12-11: existing docs switch to q for the qudit dimension and d for the code distance.
+Scope: README.md, CHANGELOG entries under Unreleased, sdim/tableau/MAGIC.md and every other .md
+in the repository, benchmarks and shepherd READMEs, docstrings and comments in sdim/ and shepherd/,
+and the markdown cells of the notebooks in examples/. Every former use of d as the dimension
+becomes q (F_d becomes F_q, "mod d" becomes "mod q", d^2 becomes q^2), and every use of L as the
+distance becomes d. Where a formula already uses q or d for something else, rename that symbol
+first and say so in one line at the top of the file.
+Out of scope: public API names, keyword arguments, JSON keys, file formats, results files and
+code identifiers. Those keep their names so nothing breaks. Where a doc quotes an API name that
+says dimension (for example a parameter named d), the doc keeps the name and says what it is.
+Proof of no behaviour change: the diff touches only .md files, docstrings, comments and notebook
+markdown cells (a script checks the Python AST of every changed .py file is unchanged apart from
+docstrings), both suites pass, and the fingerprint set of the 2026-12-11 review is identical.
+A fresh review reads MAGIC.md end to end and checks every renamed formula.
