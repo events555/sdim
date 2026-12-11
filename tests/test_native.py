@@ -1,0 +1,179 @@
+"""
+The optional C++ extension sdim._native against its numba twins in sdim._accel.
+
+The native kernel must give the same bytes as the numba twin, for every instruction set the CPU
+supports, at every tested dimension up to 2147483629. The twin is checked against exact Python
+integers. Without the extension the native tests skip, unless SDIM_REQUIRE_NATIVE=1 (set by the
+wheel builds in CI), where they fail instead.
+"""
+
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from sdim import _accel
+
+QS = (2, 3, 4, 5, 6, 7, 65537, 1000003, 2147483629, 2 ** 31 - 1, 2 ** 30)
+# Lengths around every vector width (2, 4 and 8 lanes) and one long array.
+LENGTHS = (0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 1000)
+
+
+def _require_native():
+    if _accel.native_available():
+        return
+    if os.environ.get("SDIM_REQUIRE_NATIVE") == "1":
+        pytest.fail("SDIM_REQUIRE_NATIVE=1, but the C++ extension sdim._native is not available")
+    pytest.skip("the C++ extension sdim._native is not built")
+
+
+def _inputs(q, n, seed):
+    """x, y and c with entries in [0, q), the extremes 0, 1 and q - 1 included."""
+    rng = np.random.default_rng([q, n, seed])
+    x = rng.integers(0, q, size=n, dtype=np.int64)
+    y = rng.integers(0, q, size=n, dtype=np.int64)
+    edges = np.array([0, 1, q - 1, q - 2 if q > 2 else 0], dtype=np.int64)
+    k = min(n, edges.size)
+    x[:k] = edges[:k]
+    y[:k] = edges[::-1][:k]
+    c = int(rng.integers(0, q))
+    return x, y, c
+
+
+def _oracle(y, x, c, q):
+    return np.array([(int(a) + c * int(b)) % q for a, b in zip(y, x)], dtype=np.int64)
+
+
+@pytest.mark.parametrize("q", QS)
+def test_numba_twin_against_python_integers(q):
+    for n in (0, 1, 7, 64, 257):
+        for seed in range(3):
+            x, y, c = _inputs(q, n, seed)
+            for cc in (c, 0, 1, q - 1):
+                expected = _oracle(y, x, cc, q)
+                out = y.copy()
+                _accel.axpy_mod(out, x, cc, q, backend="numba")
+                assert out.dtype == np.int64
+                np.testing.assert_array_equal(out, expected)
+
+
+@pytest.mark.parametrize("q", QS)
+def test_native_gives_the_bytes_of_numba_for_every_isa(q):
+    _require_native()
+    isas = _accel.native_supported_isas()
+    assert isas[0] == "scalar" and _accel.native_isa() == isas[-1]
+    for n in LENGTHS:
+        for seed in range(2):
+            x, y, c = _inputs(q, n, seed)
+            for cc in (c, 0, 1, q - 1):
+                expected = y.copy()
+                _accel.axpy_mod(expected, x, cc, q, backend="numba")
+                for isa in ("auto", *isas):
+                    out = y.copy()
+                    _accel.axpy_mod(out, x, cc, q, backend="native", isa=isa)
+                    assert out.tobytes() == expected.tobytes(), (q, n, cc, isa)
+
+
+def test_native_at_large_q_on_a_long_array_is_fast():
+    _require_native()
+    import time
+    q = 2147483629
+    x, y, c = _inputs(q, 1 << 20, 0)
+    expected = y.copy()
+    _accel.axpy_mod(expected, x, c, q, backend="numba")
+    start = time.perf_counter()
+    for isa in _accel.native_supported_isas():
+        out = y.copy()
+        _accel.axpy_mod(out, x, c, q, backend="native", isa=isa)
+        assert out.tobytes() == expected.tobytes(), isa
+    assert time.perf_counter() - start < 5
+
+
+def test_auto_backend_matches_the_twin():
+    x, y, c = _inputs(1000003, 100, 0)
+    a, b = y.copy(), y.copy()
+    _accel.axpy_mod(a, x, c, 1000003)
+    _accel.axpy_mod(b, x, c, 1000003, backend="numba")
+    assert a.tobytes() == b.tobytes()
+
+
+def test_c_is_reduced_mod_q():
+    x, y, _ = _inputs(7, 20, 0)
+    a, b = y.copy(), y.copy()
+    _accel.axpy_mod(a, x, -3, 7)
+    _accel.axpy_mod(b, x, 4, 7)
+    np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("backend", ("numba", "native"))
+def test_bad_arguments_raise_value_error(backend):
+    if backend == "native":
+        _require_native()
+    good = np.zeros(4, dtype=np.int64)
+    cases = [
+        dict(q=1), dict(q=2 ** 31), dict(y=np.zeros(4, dtype=np.int32)), dict(x=np.zeros(5, dtype=np.int64)),
+        dict(y=np.zeros((2, 2), dtype=np.int64)), dict(y=np.zeros(8, dtype=np.int64)[::2]),
+        dict(x=np.array([0, 0, 7, 0], dtype=np.int64)), dict(y=np.array([-1, 0, 0, 0], dtype=np.int64)),
+    ]
+    for case in cases:
+        args = dict(y=good.copy(), x=good.copy(), c=1, q=7)
+        args.update(case)
+        with pytest.raises(ValueError):
+            _accel.axpy_mod(args["y"], args["x"], args["c"], args["q"], backend=backend)
+    read_only = good.copy()
+    read_only.flags.writeable = False
+    with pytest.raises(ValueError):
+        _accel.axpy_mod(read_only, good, 1, 7, backend=backend)
+    with pytest.raises(ValueError):
+        _accel.axpy_mod(good.copy(), good, 1, 7, backend="fast")
+
+
+def test_native_refuses_an_unknown_or_unsupported_isa():
+    _require_native()
+    good = np.zeros(4, dtype=np.int64)
+    with pytest.raises(ValueError, match="unknown isa"):
+        _accel.axpy_mod(good.copy(), good, 1, 7, backend="native", isa="sse9")
+    missing = [i for i in ("sse2", "avx2", "avx512", "neon") if i not in _accel.native_supported_isas()]
+    for isa in missing:
+        with pytest.raises(ValueError, match="not supported"):
+            _accel.axpy_mod(good.copy(), good, 1, 7, backend="native", isa=isa)
+
+
+def test_the_extension_module_checks_its_own_arguments():
+    _require_native()
+    from sdim import _native
+    good = np.zeros(4, dtype=np.int64)
+    with pytest.raises(ValueError):
+        _native.axpy_mod(good.copy(), good, 7, 7)       # c not reduced
+    with pytest.raises(ValueError):
+        _native.axpy_mod(good.copy(), good, 1, 1)       # q too small
+    with pytest.raises(ValueError):
+        _native.axpy_mod(good.copy(), good[:3].copy(), 1, 7)
+    with pytest.raises(TypeError):                      # no silent conversion into a copy
+        _native.axpy_mod(good.astype(np.int32), good, 1, 7)
+
+
+def _run(code, **env):
+    full_env = {**os.environ, **env}
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=full_env, check=True).stdout
+
+
+def test_import_sdim_does_not_load_the_extension():
+    out = _run("import sys, sdim; print('sdim._native' in sys.modules, 'sdim._accel' in sys.modules)")
+    assert out.split() == ["False", "False"]
+
+
+def test_sdim_native_0_selects_the_numba_twin():
+    code = ("import numpy as np; from sdim import _accel; print(_accel.native_available(), _accel.native_isa()); "
+            "y = np.array([5, 6], dtype=np.int64); _accel.axpy_mod(y, np.array([1, 2], dtype=np.int64), 3, 7); "
+            "print(*y)")
+    assert _run(code, SDIM_NATIVE="0").split() == ["False", "None", "1", "5"]
+    code = ("import numpy as np; from sdim import _accel\n"
+            "z = np.zeros(1, dtype=np.int64)\n"
+            "try:\n"
+            "    _accel.axpy_mod(z, z.copy(), 1, 7, backend='native')\n"
+            "except ValueError:\n"
+            "    print('refused')")
+    assert _run(code, SDIM_NATIVE="0").strip() == "refused"

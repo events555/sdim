@@ -7,6 +7,7 @@ authors = [
     { name = "Adeeb Kabir", email = "ask171@rutgers.edu" },
 ]
 license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.11"
 keywords = ["quantum computing", "Clifford simulator", "qudits", "stabilizer", "quantum error correction", "detector error model"]
@@ -39,10 +40,46 @@ Documentation = "https://events555.github.io/sdim/sdim.html"
 pdoc = "*"
 
 [build-system]
-# poetry-core writes only the first author into the package metadata; flit_core writes them
-# all. 3.11 is the first flit_core that takes a license expression.
-requires = ["flit_core>=3.11,<5"]
-build-backend = "flit_core.buildapi"
+# scikit-build-core builds the optional C++ extension sdim._native with CMake (native/) and writes
+# every author and the license expression into the package metadata, as flit_core did before it.
+# 0.11 is the first scikit-build-core that takes a license expression. A machine without a C++
+# compiler still installs sdim: native/CMakeLists.txt then builds nothing and sdim runs its numba
+# kernels, with the same output.
+requires = ["scikit-build-core>=0.11", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.source-dir = "native"
+cmake.version = ">=3.18"
+wheel.packages = ["sdim"]
+# The sdist holds what flit_core's held (the package, README.md, LICENSE, pyproject.toml) plus
+# the C++ sources in native/.
+sdist.exclude = ["/.github", "/benchmarks", "/circuits", "/docs", "/examples", "/shepherd", "/tests",
+                 "/CHANGELOG.md", "/CITATION.cff", "/TODO.md", "/poetry.lock", "/.gitignore"]
+
+# SDIM_BUILD_NATIVE=OFF in the environment builds sdim without the extension on purpose.
+[tool.scikit-build.cmake.define]
+SDIM_NATIVE = {env = "SDIM_BUILD_NATIVE", default = "ON"}
+
+[tool.cibuildwheel]
+build = "cp311-* cp312-* cp313-* cp314-*"
+skip = "*-musllinux_* *-win32 *_i686"
+test-requires = ["pytest"]
+# The wheel must hold the extension: test_native.py fails instead of skipping without it.
+test-environment = { SDIM_REQUIRE_NATIVE = "1" }
+# -P keeps the working directory off sys.path and --import-mode=append puts the checkout after
+# site-packages, so the tests import the installed wheel rather than the sources.
+test-command = "python -P -m pytest -q -p no:cacheprovider --import-mode=append {project}/tests/test_native.py {project}/tests/test_frame_sampler.py"
+
+[[tool.cibuildwheel.overrides]]
+# The full test suite on one Python per platform (test_tomography.py takes about 15 minutes).
+select = "cp313-*"
+test-command = "python -P -m pytest -q -p no:cacheprovider --import-mode=append {project}/tests --ignore={project}/tests/test_tomography.py"
+
+[tool.cibuildwheel.macos]
+# nanobind's C++17 and C++20 library features need macOS 10.15.
+environment = { MACOSX_DEPLOYMENT_TARGET = "10.15" }
 
 [tool.pytest.ini_options]
 # Only sdim's tests. shepherd/ is a separate project with its own tests and pytest settings;

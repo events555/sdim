@@ -1,0 +1,74 @@
+name: wheels
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  # publish.yml builds the wheels it uploads with this workflow.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  # Wheels with the C++ extension sdim._native for Python 3.11 to 3.14 on Linux (x86_64,
+  # aarch64), macOS (x86_64, arm64) and Windows (x86_64), built and tested by cibuildwheel. The
+  # settings are under [tool.cibuildwheel] in pyproject.toml. Each wheel is tested from
+  # site-packages with SDIM_REQUIRE_NATIVE=1, so a wheel without the extension fails. The full
+  # test suite runs on the Python 3.13 wheel of each platform, test_native.py and
+  # test_frame_sampler.py on the others.
+  wheels:
+    name: wheels (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-15-intel, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install "cibuildwheel>=3.1,<4"
+      - run: python -m cibuildwheel --output-dir wheelhouse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}
+          path: wheelhouse/*.whl
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install build twine
+      - run: python -m build --sdist
+      - run: twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  # A machine without a C++ compiler: the slim Python image has none. `pip install .` and
+  # `pip install -e .` must still work, give sdim without the extension, and pass the tests on
+  # the numba kernels. The install steps print their time.
+  no-compiler:
+    runs-on: ubuntu-latest
+    container: python:3.13-slim
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for cc in cc c++ gcc g++ clang clang++; do
+            if command -v $cc; then echo "found a compiler: $cc"; exit 1; fi
+          done
+      - run: time pip install . pytest
+      - run: python -P -c "from sdim import _accel; assert not _accel.native_available(), 'built with a compiler?'"
+      - run: python -P -m pytest -q -p no:cacheprovider --import-mode=append --ignore=tests/test_tomography.py
+      - run: pip uninstall -y sdim && time pip install -e .
+      - run: >-
+          python -c "import os, sdim; from sdim import _accel;
+          assert sdim.__file__.startswith(os.getcwd()), sdim.__file__;
+          assert not _accel.native_available()"
+      - run: python -m pytest -q -p no:cacheprovider tests/test_native.py tests/test_frame_sampler.py
