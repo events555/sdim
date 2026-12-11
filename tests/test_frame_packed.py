@@ -8,7 +8,9 @@ the same seeds both must return the same values, dtypes and shapes, for every ga
 chunk size, dtype and number of shots, including shots that do not fill a word and circuits wide
 enough that a block holds 64 shots.  bit_packed=True must equal numpy.packbits of the unpacked
 values, on the packed kernels and on the fallbacks (non-linear detectors, the tableau path), and is
-refused at every other dimension.  The other dimensions keep the int64 kernel.
+refused at every other dimension.  The other dimensions keep the int64 kernel, and so do circuits
+whose noise is dense enough that packing does not pay.  The noise events of the packed kernel stay
+in buffers of a fixed size, whatever the noise.
 """
 
 import random
@@ -83,6 +85,8 @@ def _random_circuit(q, n, seed, length=80, width=None):
 
 def _sample(make_program, method, seed, packed, monkeypatch, **kwargs):
     monkeypatch.setattr(program_module, "_PACKED_FRAME", packed)
+    # Every circuit runs on the packed kernel, however dense its noise (see test_routing_by_noise_density).
+    monkeypatch.setattr(frame_packed, "_EVENTS_PER_OP", {2: float("inf"), 3: float("inf")})
     random.seed(seed)
     np.random.seed(seed)
     result = getattr(make_program(), method)(**kwargs)
@@ -246,3 +250,103 @@ def test_fill_planes_matches_fill_below(q):
             past = np.uint64(width & 63)
             if past:
                 assert lo[width >> 6] >> past == 0 and hi[width >> 6] >> past == 0
+
+
+def _dense_circuit(q, p, gates=300, cliffords=0):
+    """A noise gate of probability p after every few Cliffords on 4 qudits, then M and a detector."""
+    c = Circuit(4, q)
+    for i in range(gates):
+        c.add_gate("N1", i % 4, prob=p)
+        for _ in range(cliffords):
+            c.add_gate("CNOT", i % 4, (i + 1) % 4)
+    c.add_gate("M", [0, 1, 2, 3])
+    c.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    return c
+
+
+def _spy_packed(monkeypatch):
+    """The PackedFrameShots the samplers build, in a list."""
+    built = []
+    original = frame_packed.PackedFrameShots
+
+    def spy(*args):
+        built.append(original(*args))
+        return built[-1]
+
+    monkeypatch.setattr(frame_packed, "PackedFrameShots", spy)
+    return built
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("cap", [1, 40, 1000])
+@pytest.mark.parametrize("sizing", ["by events", "by bytes only"])
+def test_event_cap_keeps_values(q, cap, sizing, monkeypatch):
+    """
+    A tiny event cap: a block that reaches it runs in pieces of ops, and (with super-blocks sized
+    without the events) later blocks of a super-block are undone and drawn again.  The values stay
+    those of the int64 kernel.
+    """
+    monkeypatch.setattr(frame_packed, "_EVENT_CAP", cap)
+    if sizing == "by bytes only":
+        monkeypatch.setattr(frame_packed, "expected_events_per_shot", lambda stream: 0.0)
+    built = _spy_packed(monkeypatch)
+    wide = _random_circuit(q, 40, 5, length=400, width=9000)
+    _check(lambda: Program(wide), monkeypatch, 2, shots=1000, chunk_size=130, dtype="auto")
+    assert built[-1].super_block > built[-1].alignment or sizing == "by events"
+    for seed in range(3):
+        circuit = _random_circuit(q, 6, seed)
+        _check(lambda: Program(circuit), monkeypatch, seed, "sample_measurements", shots=3000)
+    dense = _dense_circuit(q, 0.5, cliffords=1)
+    _check(lambda: Program(dense), monkeypatch, 4, shots=5000)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_event_cap_rolls_back_later_blocks(q, monkeypatch):
+    """
+    Super-blocks of many blocks sized without the events, and a cap a first block stays under: a
+    later block that reaches the cap is undone (generator and geometric skips) and drawn again.
+    """
+    monkeypatch.setattr(frame_packed, "_EVENT_CAP", 3000)
+    monkeypatch.setattr(frame_packed, "expected_events_per_shot", lambda stream: 0.0)
+    built = _spy_packed(monkeypatch)
+    wide = _random_circuit(q, 40, 5, length=400, width=3000)
+    _check(lambda: Program(wide), monkeypatch, 2, shots=1000)
+    assert built[-1].super_block >= 4 * built[-1].alignment
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_event_buffers_do_not_depend_on_noise(q, monkeypatch):
+    """The event buffers hold _EVENT_CAP + one block entries and the frame a fixed budget, at any p."""
+    monkeypatch.setattr(frame_packed, "_EVENTS_PER_OP", {2: float("inf"), 3: float("inf")})
+    built = _spy_packed(monkeypatch)
+    sizes = []
+    for p in (0.001, 0.5, 1.0):
+        Program(_dense_circuit(q, p, gates=2000)).sample_detectors(20000)
+        source = built[-1]
+        block = source.alignment
+        assert source.events.shape == source.order.shape == (frame_packed._EVENT_CAP + block,)
+        frame = sum(a.nbytes for a in (source.xl, source.zl, source.xh, source.zh, source.fill_lo, source.fill_hi))
+        assert frame <= 2 * frame_packed._SUPER_BLOCK_BYTES
+        expected = frame_packed.expected_events_per_shot(source.stream)
+        assert source.super_block == block or source.super_block * expected <= frame_packed._EVENT_CAP / 2
+        assert source.events.nbytes + source.order.nbytes + frame <= 4 << 20
+        sizes.append(source.events.nbytes)
+    assert len(set(sizes)) == 1
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_routing_by_noise_density(q, monkeypatch):
+    """Dense noise on few Cliffords runs on the int64 kernel; sparse noise on the packed one."""
+    built = _spy_packed(monkeypatch)
+    Program(_dense_circuit(q, 0.5)).sample_detectors(100)
+    assert not built
+    sparse = _dense_circuit(q, 0.001, cliffords=4)
+    Program(sparse).sample_detectors(100)
+    assert len(built) == 1
+    random.seed(1)
+    np.random.seed(1)
+    dense = Program(_dense_circuit(q, 0.5)).sample_detectors(100)
+    monkeypatch.setattr(program_module, "_PACKED_FRAME", False)
+    random.seed(1)
+    np.random.seed(1)
+    np.testing.assert_array_equal(dense[0], Program(_dense_circuit(q, 0.5)).sample_detectors(100)[0])

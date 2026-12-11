@@ -2287,6 +2287,12 @@ _PACKED_FRAME = True
 _PACKED_DIMENSIONS = (2, 3)
 
 
+def _packing_pays(stream) -> bool:
+    """Whether the packed frame kernel is expected to be faster on stream (see sdim.frame_packed)."""
+    from . import frame_packed
+    return frame_packed.packing_pays(stream)
+
+
 def _bit_packed_compute(compute, widths):
     """
     A compute function of _ArraySampler that writes the rows of `compute` (0 or 1 per entry, as
@@ -3143,7 +3149,8 @@ class Program:
         else:
             widths = (source.num_records,)
         packed = (_PACKED_FRAME and type(source) is _FrameShots and source.dimension in _PACKED_DIMENSIONS
-                  and (program is None or not (program.other[False] or program.other[True])))
+                  and (program is None or not (program.other[False] or program.other[True]))
+                  and _packing_pays(source.stream))
         if packed:
             source, compute = self._packed_frame(source, program, widths, bit_packed)
         elif detectors:

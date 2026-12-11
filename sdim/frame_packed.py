@@ -2,8 +2,8 @@
 The frame sampler on shots packed into machine words, for small qudit dimensions q.
 
 `Program.sample_detectors`, `iter_detectors`, `sample_measurements` and `iter_measurements` run
-their frame shots here at q = 2 and q = 3, and on the int64 frame kernel of `sdim.program`
-(`_frame_ops`) at every other q.  Both give the same bytes for the same seeds: the packed kernels
+their frame shots here at q = 2 and q = 3 when `packing_pays` (see Routing below), and on the
+int64 frame kernel of `sdim.program` (`_frame_ops`) otherwise and at every other q.  Both give the same bytes for the same seeds: the packed kernels
 draw the same random numbers, in the same order, as `_frame_ops`, and only store the frame
 differently.  Here q is the qudit dimension.
 
@@ -30,6 +30,26 @@ and the outputs are byte for byte those of the int64 kernel, which the tests che
 Packing across more shots per word, or drawing 64 random bits per generator output, would change
 the stream and so is not done here: such a path would have to be opt-in with its own fingerprint.
 
+Noise events and memory.  Shots run in super-blocks of whole blocks, in two passes: the first
+draws every random number of the super-block in stream order (row fills into fill buffers, and
+each noise error as one int64 event: noise index, shot and Pauli exponents), and the second sorts
+the events by noise index and applies the ops to the words.  The event buffers hold `_EVENT_CAP`
+entries plus one block, whatever the noise: a super-block covers at most `_EVENT_CAP / 2`
+expected events (`expected_events_per_shot`), and if its draws still reach the cap, the draw
+stops.  If the cap is reached in a later block of the super-block, that block is undone (the
+generator state saved at its start is restored, and each geometric noise gate's next hit is set
+back to its first event in the block) and drawn again as the first block of the next super-block.
+If it is reached within a first block, the block runs in pieces: the ops up to the noise gate that
+reached the cap are applied, and the draw continues from the next stream entry in the same block.
+Within a block the draws follow the ops, so both keep the stream and the values.  Scratch memory is
+thus about 2 MB for the events plus `_SUPER_BLOCK_BYTES` for the frame and fills.
+
+Routing.  A noise event costs the packed kernels more than the int64 kernel (it is stored, sorted
+and applied to one lane of a word), while every other op costs them less.  `packing_pays` compares
+the expected events per shot with the number of ops that are not noise gates, and above
+`_EVENTS_PER_OP[q]` (0.2 at q = 2, 0.04 at q = 3, measured) the int64 kernel runs instead.  Both
+give the same values, so the choice changes only the speed.
+
 Outputs.  The detector words of each 64 shots are either spread to one value per byte (or per
 entry of any integer dtype), the format of the int64 path, or, at q = 2 with `bit_packed=True`,
 transposed to rows of ceil(n / 8) bytes per shot, bit k % 8 of byte k // 8 holding column k:
@@ -45,7 +65,7 @@ from __future__ import annotations
 import numpy as np
 
 from ._jit import _kernel
-from .program import (_NOISE_GEOMETRIC, _NOISE_N1_D, _NOISE_N1_F, _NOISE_N1_P,
+from .program import (_NOISE_ALWAYS, _NOISE_GEOMETRIC, _NOISE_N1_D, _NOISE_N1_F, _NOISE_N1_P,
                       _NOISE_NEVER, _NOISE_PAULI_CLASS, _NOISE_PAULI_TABLE, _NOISE_PER_SHOT, _Z_A, _Z_B,
                       _rng_below, _rng_double, _rng_next_hit)
 
@@ -56,6 +76,15 @@ _SUPER_BLOCK_BYTES = 1 << 20
 _SUPER_BLOCK_SHOTS = 1 << 14
 # The records of a piece, in bytes, as for the int64 kernel (sdim.program._PIECE_BYTES).
 _PIECE_BYTES = 1 << 21
+# The most expected noise events per shot, per op that is not a noise gate, at which the packed
+# kernel still pays at q = 2 and 3.  A noise event costs the packed kernel about 3 ns more at q = 2
+# and 10 ns more at q = 3 than the int64 kernel (it is stored, sorted and applied to one lane),
+# while every other op costs it less, so above these ratios, measured on surface code memories
+# and on circuits of few qudits with noise after every gate, the int64 kernel runs instead.
+_EVENTS_PER_OP = {2: 0.2, 3: 0.04}
+# The most noise events a super-block holds before it is applied (two int64 buffers of this many
+# entries plus one block, about 1 MB each), whatever the noise.
+_EVENT_CAP = 1 << 17
 
 _ONE = np.uint64(1)
 _TOP = np.uint64(63)
@@ -168,21 +197,13 @@ def _add3(a0, a1, b0, b1):
     return r0, r1
 
 
-@_kernel
-def _add_lane3(lo, hi, w, bit, v):
-    """Adds v in [0, 3) to lane `bit` of word w of a bit-sliced row."""
-    if v == 0:
-        return
-    m = _ONE << np.uint64(bit)
-    a0 = (lo[w] >> np.uint64(bit)) & _ONE
-    a1 = (hi[w] >> np.uint64(bit)) & _ONE
-    s = (np.int64(a0) + 2 * np.int64(a1) + v) % 3
-    lo[w] &= ~m
-    hi[w] &= ~m
-    if s == 1:
-        lo[w] |= m
-    elif s == 2:
-        hi[w] |= m
+@_kernel(inline="always")
+def _add_lane3(lo, hi, r, w, bit, v):
+    """Adds v in [0, 3) to lane `bit` of word w of the bit-sliced row r of (lo, hi)."""
+    # Branch-free masks: v & 1 is 1 only for v = 1, and v >> 1 only for v = 2.
+    b0 = np.uint64(v & 1) << np.uint64(bit)
+    b1 = np.uint64(v >> 1) << np.uint64(bit)
+    lo[r, w], hi[r, w] = _add3(lo[r, w], hi[r, w], b0, b1)
 
 
 # --------------------------------------------------------------------------
@@ -269,41 +290,51 @@ def _event(k, s, x1, z1, x2, z2):
     return (k << 24) | (s << 8) | x1 | (z1 << 2) | (x2 << 4) | (z2 << 6)
 
 
-@_kernel
-def _grow(events, n):
-    """A copy of events[:n] with room for at least twice as many."""
-    bigger = np.empty(2 * n + 64, dtype=np.int64)
-    bigger[:n] = events[:n]
-    return bigger
-
-
 # --------------------------------------------------------------------------
 # The frame kernel: a draw pass and an apply pass per super-block
 
 
 @_kernel
-def _packed_draw(draw_fill, draw_arg, q, block, col0, end, shots, kinds, modes, log_q, next_hit, cdf_offset,
-                 cdf_data, cdf_len, table_offset, table_size, table_cdf, table_exponents, rng, fill_lo, fill_hi,
-                 events):
+def _packed_draw(draw_fill, draw_arg, q, block, col0, end, e_start, cap, shots, kinds, modes, log_q, next_hit,
+                 cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf, table_exponents, rng, fill_lo,
+                 fill_hi, events):
     """
     Draws the random numbers of the shots col0 .. end - 1 in blocks of `block`, in the order of
-    `_frame_ops(..., lazy=True)`, and returns (events, number of events).
+    `_frame_ops(..., lazy=True)`, from draw entry e_start of the first block, and returns
+    (number of events, stop, e_next).
 
     For each block, the entries e of the draw list run in op order: a fill (draw_fill[e]) of
     slot draw_arg[e] writes the block's words of fill_lo[slot] (and fill_hi at q = 3), and a noise
     gate k = draw_arg[e] appends an event (see _event) on shot - col0 to events for each shot
     of the block where it fires.  The numbers drawn do not depend on the frame, only on the op order
     and the block size, so the apply pass can then run all the blocks together.
+
+    The events stay below cap plus one entry's events, at most `block`, so events needs cap + block
+    entries.  Once an entry leaves cap or more events:
+    - in a later block of the call, that block is undone: the generator goes back to its state at
+      the start of the block, each geometric gate's next hit goes back to its first event in the
+      block, and its events are dropped.  The call returns (n, start of that block, 0), and the
+      block is drawn again, from the same state, by the next call.
+    - in the first block, the call returns (n, col0, e + 1): the block is drawn up to entry e.
+      Within one block the draws run in op order, so the caller applies the ops up to the next
+      entry's op and calls again from e_start = e + 1.
+    A call from e_start > 0 draws the rest of its first block only.  A call that stops on neither
+    returns (n, last shot drawn + 1, 0).
     """
     n = np.int64(0)
     three = q == 3
     buf = np.empty(64, dtype=np.uint64)
+    saved = np.empty(4, dtype=np.uint64)
     b0 = np.int64(col0)
+    e0 = e_start
     while b0 < end:
         width = min(block, end - b0)
         bend = b0 + width
         woff = (b0 - col0) >> 6
-        for e in range(draw_fill.shape[0]):
+        n_block = n
+        for j in range(4):
+            saved[j] = rng[j]
+        for e in range(e0, draw_fill.shape[0]):
             k = draw_arg[e]
             if draw_fill[e]:
                 if three:
@@ -333,8 +364,6 @@ def _packed_draw(draw_fill, draw_arg, q, block, col0, end, shots, kinds, modes, 
                         else:
                             lo = mid + 1
                     x1, z1, x2, z2 = _digits(lo, q)
-                    if n == events.shape[0]:
-                        events = _grow(events, n)
                     events[n] = _event(k, b0 - col0 + s, x1, z1, x2, z2)
                     n += 1
             else:
@@ -346,8 +375,6 @@ def _packed_draw(draw_fill, draw_arg, q, block, col0, end, shots, kinds, modes, 
                 while h < bend:
                     x1, z1, x2, z2 = _draw_pauli(kinds[k], q, rng, table_start, table_len, table_cdf,
                                                  table_exponents)
-                    if n == events.shape[0]:
-                        events = _grow(events, n)
                     events[n] = _event(k, h - col0, x1, z1, x2, z2)
                     n += 1
                     if geometric:
@@ -356,24 +383,39 @@ def _packed_draw(draw_fill, draw_arg, q, block, col0, end, shots, kinds, modes, 
                         h += 1
                 if geometric:
                     next_hit[k] = h
+            if n >= cap:
+                if b0 > col0:
+                    for j in range(4):
+                        rng[j] = saved[j]
+                    # Backwards, so each geometric gate ends at its first event of the block.
+                    for i in range(n - 1, n_block - 1, -1):
+                        kk = events[i] >> 24
+                        if modes[kk] == _NOISE_GEOMETRIC:
+                            next_hit[kk] = col0 + ((events[i] >> 8) & 0xFFFF)
+                    return n_block, b0, 0
+                if e + 1 < draw_fill.shape[0]:
+                    return n, col0, e + 1
         b0 = bend
-    return events, n
+        if e_start > 0 or n >= cap:
+            break
+        e0 = 0
+    return n, b0, 0
 
 
-@_kernel
+@_kernel(inline="always")
 def _event_toggle(e, a, b, f, xl, zl):
     """Applies the event e (see _event) at q = 2, skipping Z parts that are not live."""
     s = (e >> 8) & 0xFFFF
     w = s >> 6
-    m = _ONE << np.uint64(s & 63)
-    if e & 3:
-        xl[a, w] ^= m
-    if (e & 12) and (f & _Z_A):
-        zl[a, w] ^= m
-    if e & 48:
-        xl[b, w] ^= m
-    if (e & 192) and (f & _Z_B):
-        zl[b, w] ^= m
+    sh = np.uint64(s & 63)
+    # Branch-free: at p near 1/2 the exponents are coin flips, which a branch would mispredict.
+    za = np.uint64(1) if f & _Z_A else np.uint64(0)
+    xl[a, w] ^= np.uint64(e & 1) << sh
+    zl[a, w] ^= (np.uint64((e >> 2) & 1) & za) << sh
+    if e & 0xF0:
+        zb = np.uint64(1) if f & _Z_B else np.uint64(0)
+        xl[b, w] ^= np.uint64((e >> 4) & 1) << sh
+        zl[b, w] ^= (np.uint64((e >> 6) & 1) & zb) << sh
 
 
 @_kernel
@@ -398,19 +440,22 @@ def _swap_rows(a, b, nw):
 
 @_kernel
 def _packed_apply2(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, xl, zl, fill_lo, events, n_events,
-                   rec_lo, r0):
+                   rec_lo, r0, i_lo, i_hi):
     """
-    The apply pass at q = 2: runs every op on nw words of shots (one bit per shot), with the fills
-    and noise events of the draw pass, and writes record r of word w to rec_lo[r, r0 + w].
+    The apply pass at q = 2: runs the ops i_lo .. i_hi - 1 on nw words of shots (one bit per shot),
+    with the fills and noise events of the draw pass, and writes record r of word w to
+    rec_lo[r, r0 + w].  From i_lo = 0 it starts the frame first; otherwise it carries on from where
+    the previous call left it.
     """
-    for qu in range(xl.shape[0]):
-        xr = xl[qu]
-        for w in range(nw):
-            xr[w] = 0
-    for j in range(live_qudits.shape[0]):
-        _copy_into(zl[live_qudits[j]], fill_lo[live_slots[j]], nw)
+    if i_lo == 0:
+        for qu in range(xl.shape[0]):
+            xr = xl[qu]
+            for w in range(nw):
+                xr[w] = 0
+        for j in range(live_qudits.shape[0]):
+            _copy_into(zl[live_qudits[j]], fill_lo[live_slots[j]], nw)
     cursor = 0
-    for i in range(op.shape[0]):
+    for i in range(i_lo, i_hi):
         g = op[i]
         a = qa[i]
         f = zf[i]
@@ -464,39 +509,42 @@ def _packed_apply2(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, x
         # MUL by 1, the only unit mod 2, changes nothing.
 
 
-@_kernel
+@_kernel(inline="always")
 def _event_add3(e, a, b, f, xl, xh, zl, zh):
     """Applies the event e (see _event) at q = 3, skipping Z parts that are not live."""
     s = (e >> 8) & 0xFFFF
     w = s >> 6
     bit = s & 63
-    _add_lane3(xl[a], xh[a], w, bit, e & 3)
+    _add_lane3(xl, xh, a, w, bit, e & 3)
     if f & _Z_A:
-        _add_lane3(zl[a], zh[a], w, bit, (e >> 2) & 3)
-    _add_lane3(xl[b], xh[b], w, bit, (e >> 4) & 3)
-    if f & _Z_B:
-        _add_lane3(zl[b], zh[b], w, bit, (e >> 6) & 3)
+        _add_lane3(zl, zh, a, w, bit, (e >> 2) & 3)
+    if e & 0xF0:
+        _add_lane3(xl, xh, b, w, bit, (e >> 4) & 3)
+        if f & _Z_B:
+            _add_lane3(zl, zh, b, w, bit, (e >> 6) & 3)
 
 
 @_kernel
 def _packed_apply3(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, xl, xh, zl, zh, fill_lo, fill_hi,
-                   events, n_events, rec_lo, rec_hi, r0):
+                   events, n_events, rec_lo, rec_hi, r0, i_lo, i_hi):
     """
-    The apply pass at q = 3: runs every op on nw bit-sliced words of shots, with the fills and
-    noise events of the draw pass.  Negation swaps the two planes; adds use _add3.
+    The apply pass at q = 3: runs the ops i_lo .. i_hi - 1 on nw bit-sliced words of shots, with
+    the fills and noise events of the draw pass, as _packed_apply2 does.  Negation swaps the two
+    planes; adds use _add3.
     """
-    for qu in range(xl.shape[0]):
-        for w in range(nw):
-            xl[qu, w] = 0
-            xh[qu, w] = 0
-    for j in range(live_qudits.shape[0]):
-        qu = live_qudits[j]
-        slot = live_slots[j]
-        for w in range(nw):
-            zl[qu, w] = fill_lo[slot, w]
-            zh[qu, w] = fill_hi[slot, w]
+    if i_lo == 0:
+        for qu in range(xl.shape[0]):
+            for w in range(nw):
+                xl[qu, w] = 0
+                xh[qu, w] = 0
+        for j in range(live_qudits.shape[0]):
+            qu = live_qudits[j]
+            slot = live_slots[j]
+            for w in range(nw):
+                zl[qu, w] = fill_lo[slot, w]
+                zh[qu, w] = fill_hi[slot, w]
     cursor = 0
-    for i in range(op.shape[0]):
+    for i in range(i_lo, i_hi):
         g = op[i]
         a = qa[i]
         f = zf[i]
@@ -626,22 +674,38 @@ def _packed_apply3(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, x
 
 
 @_kernel
-def _packed_run(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, draw_fill, draw_arg, q, block, super_block,
-                xl, xh, zl, zh, fill_lo, fill_hi, events, order, starts, rec_lo, rec_hi, first, last, shots, kinds,
-                modes, log_q, next_hit, cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf,
-                table_exponents, rng):
+def _packed_run(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, draw_fill, draw_arg, draw_op, q, block,
+                super_block, cap, xl, xh, zl, zh, fill_lo, fill_hi, events, order, starts, rec_lo, rec_hi, first,
+                last, shots, kinds, modes, log_q, next_hit, cdf_offset, cdf_data, cdf_len, table_offset, table_size,
+                table_cdf, table_exponents, rng):
     """
-    Runs the shots first .. last - 1 of the call's `shots` in super-blocks of `super_block` shots
-    (a multiple of `block`): the draw pass, then the apply pass, of each.  first must be a
-    multiple of block.  events and order (the events sorted) are buffers, returned as they may
-    have grown; starts has one entry per noise gate plus one.
+    Runs the shots first .. last - 1 of the call's `shots` in super-blocks of at most `super_block`
+    shots (a multiple of `block`): the draw pass, then the apply pass, of each.  first must be a
+    multiple of block.  events and order (the events sorted) are buffers of cap + block entries;
+    starts has one entry per noise gate plus one; draw_op[e] is the op of draw entry e (0 for the
+    fills of the live initial Z rows).
+
+    A super-block ends early at the block where its events reach cap (see _packed_draw), and a
+    block that reaches cap alone is run in pieces of ops: the draws up to an entry, then the ops
+    before that entry's op, and so on.  So the events never take more than cap + block entries,
+    whatever the noise, and the random numbers are drawn in the same order.
     """
+    n_ops = op.shape[0]
+    n_entries = draw_fill.shape[0]
     col0 = np.int64(first)
+    e0 = 0
+    i0 = 0
     while col0 < last:
         end = min(col0 + super_block, last)
-        events, n = _packed_draw(draw_fill, draw_arg, q, block, col0, end, shots, kinds, modes, log_q, next_hit,
-                                 cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf,
-                                 table_exponents, rng, fill_lo, fill_hi, events)
+        n, stop, e_next = _packed_draw(draw_fill, draw_arg, q, block, col0, end, e0, cap, shots, kinds, modes,
+                                       log_q, next_hit, cdf_offset, cdf_data, cdf_len, table_offset, table_size,
+                                       table_cdf, table_exponents, rng, fill_lo, fill_hi, events)
+        if e_next > 0:
+            # The block col0 .. col0 + block - 1 is drawn up to entry e_next: run the ops before its op.
+            stop = min(col0 + block, last)
+            i1 = draw_op[e_next] if e_next < n_entries else n_ops
+        else:
+            i1 = n_ops
         # The apply pass visits the noise gates in op order, so it takes the events sorted by gate,
         # and within a gate in shot order (the order they were drawn in): a counting sort.
         starts[:] = 0
@@ -649,22 +713,26 @@ def _packed_run(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, draw_fil
             starts[(events[e] >> 24) + 1] += 1
         for k in range(1, starts.shape[0]):
             starts[k] += starts[k - 1]
-        if order.shape[0] < n:
-            order = np.empty(2 * n, dtype=np.int64)
         for e in range(n):
             k = events[e] >> 24
             order[starts[k]] = events[e]
             starts[k] += 1
-        nw = (end - col0 + 63) >> 6
+        nw = (stop - col0 + 63) >> 6
         r0 = (col0 - first) >> 6
-        if q == 2:
-            _packed_apply2(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, xl, zl, fill_lo, order, n,
-                           rec_lo, r0)
+        if i1 > i0:
+            if q == 2:
+                _packed_apply2(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, xl, zl, fill_lo, order,
+                               n, rec_lo, r0, i0, i1)
+            else:
+                _packed_apply3(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, xl, xh, zl, zh, fill_lo,
+                               fill_hi, order, n, rec_lo, rec_hi, r0, i0, i1)
+        if e_next > 0:
+            e0 = e_next
+            i0 = i1
         else:
-            _packed_apply3(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, xl, xh, zl, zh, fill_lo,
-                           fill_hi, order, n, rec_lo, rec_hi, r0)
-        col0 = end
-    return events, order
+            col0 = stop
+            e0 = 0
+            i0 = 0
 
 
 # --------------------------------------------------------------------------
@@ -843,6 +911,36 @@ def _pack_rows(lo, flip, shots, out, tile):
 # Python side
 
 
+def expected_events_per_shot(stream) -> float:
+    """
+    The expected number of noise events per shot of a sampled-noise stream (`sdim.program`'s
+    stream of the frame kernel): the sum over its noise gates of the probability that the gate
+    fires on a shot.
+    """
+    modes = np.asarray(stream.modes)
+    if modes.shape[0] == 0:
+        return 0.0
+    log_q = np.asarray(stream.log_q, dtype=np.float64)
+    fire = np.where(modes == _NOISE_GEOMETRIC, -np.expm1(log_q), 0.0)
+    fire[modes == _NOISE_ALWAYS] = 1.0
+    per_shot = np.flatnonzero(modes == _NOISE_PER_SHOT)
+    if per_shot.shape[0]:
+        fire[per_shot] = 1.0 - np.asarray(stream.cdf_data)[np.asarray(stream.cdf_offset)[per_shot]]
+    return float(fire.sum())
+
+
+def packing_pays(stream) -> bool:
+    """
+    Whether the packed kernel is expected to be faster than the int64 kernel on a sampled-noise
+    stream at q = 2 or 3: whether its expected noise events per shot are at most _EVENTS_PER_OP[q]
+    times its ops that are not noise gates.  Both kernels give the same values, so this only
+    picks the faster one.
+    """
+    op = stream.plan.op
+    other = int(np.count_nonzero((op != 17) & (op != 18)))
+    return expected_events_per_shot(stream) <= _EVENTS_PER_OP[stream.plan.dimension] * other
+
+
 class PackedFrameShots:
     """
     The records of the frame shots after the reference shot, piece by piece, from the packed
@@ -881,12 +979,18 @@ class PackedFrameShots:
         self.draw_fill = np.concatenate([np.ones(live_qudits.shape[0], dtype=np.bool_), fills[drawing]])
         self.draw_arg = np.concatenate([self.live_slots,
                                         np.where(fills[drawing], self.fill_slot[drawing], plan.pa[drawing])])
+        self.draw_op = np.concatenate([np.zeros(live_qudits.shape[0], dtype=np.int64), drawing.astype(np.int64)])
         # A super-block runs many blocks together in the apply pass: as many as keep its frame
-        # and its fills near _SUPER_BLOCK_BYTES, at most _SUPER_BLOCK_SHOTS shots.
+        # and its fills near _SUPER_BLOCK_BYTES, at most _SUPER_BLOCK_SHOTS shots, and its
+        # expected events at most half of _EVENT_CAP, so that few super-blocks end early on the cap.
         bits = planes * (2 * plan.n_qudits + num_slots)
         shots_fit = max(_SUPER_BLOCK_BYTES * 8 // max(bits, 1), 1)
+        rate = expected_events_per_shot(stream)
+        if rate > 0:
+            shots_fit = min(shots_fit, int(_EVENT_CAP / (2 * rate)))
         block = stream.block
         self.super_block = max(block, min(shots_fit, _SUPER_BLOCK_SHOTS) // block * block)
+        self.cap = _EVENT_CAP
         # A piece holds one bit per record per shot at q = 2 and two at q = 3, in whole super-blocks.
         piece = _PIECE_BYTES * 8 // max(planes * self.num_records, 1)
         self.piece = max(self.super_block, piece // self.super_block * self.super_block)
@@ -900,8 +1004,8 @@ class PackedFrameShots:
             self.xh = np.zeros(three, dtype=np.uint64)
             self.zh = np.zeros(three, dtype=np.uint64)
             self.fill_hi = np.zeros((num_slots, words) if q == 3 else (1, 1), dtype=np.uint64)
-            self.events = np.zeros(64, dtype=np.int64)
-            self.order = np.zeros(64, dtype=np.int64)
+            self.events = np.zeros(_EVENT_CAP + block, dtype=np.int64)
+            self.order = np.zeros(_EVENT_CAP + block, dtype=np.int64)
             self.starts = np.zeros(plan.noise_ops.shape[0] + 1, dtype=np.int64)
 
     @property
@@ -929,9 +1033,10 @@ class PackedFrameShots:
             self._buffers = (lo, hi)
         rec_lo, rec_hi = self._buffers
         if count:
-            self.events, self.order = _packed_run(
+            _packed_run(
                 plan.op, plan.qa, plan.qb, plan.pa, plan.zf, self.fill_slot, self.live_qudits, self.live_slots,
-                self.draw_fill, self.draw_arg, plan.dimension, stream.block, self.super_block, self.xl, self.xh,
+                self.draw_fill, self.draw_arg, self.draw_op, plan.dimension, stream.block, self.super_block,
+                self.cap, self.xl, self.xh,
                 self.zl, self.zh, self.fill_lo, self.fill_hi, self.events, self.order, self.starts, rec_lo, rec_hi,
                 first, last, plan.shots,
                 stream.kinds, stream.modes, stream.log_q, stream.next_hit, stream.cdf_offset, stream.cdf_data,
