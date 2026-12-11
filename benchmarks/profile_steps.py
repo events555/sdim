@@ -216,7 +216,7 @@ def run_first(args):
                               "kernels": len(ev), "loaded": sum(1 for e in ev if e[2]),
                               "top_compile": sorted(([e[0], e[1], e[2]] for e in ev), key=lambda e: -e[1])[:5]}
     if prof:
-        out["profile"] = top_functions(prof, 25, key="cumulative")
+        out["profile"] = top_functions(prof, 25, key="cumtime")
     return out
 
 
