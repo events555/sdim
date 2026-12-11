@@ -13,6 +13,8 @@ The following are relevant details for the project:
 ## Project Installation
 You can install the `sdim` Python module directly from [PyPI](https://pypi.org/project/sdim/) using `pip install sdim`. It needs Python 3.11 or newer and installs numpy, sympy, numba and cirq-core. sdim only uses cirq-core; install `cirq` as well if you want Cirq's hardware vendor packages.
 
+Wheels for Linux (x86_64, aarch64), macOS (x86_64, arm64) and Windows (x86_64) include an optional C++ extension, which picks the fastest instruction set the CPU supports (AVX-512, AVX2, SSE2, NEON or portable code) when it loads. Building it from source, as `pip install .` in a checkout does, needs a C++20 compiler (GCC 10, Clang 13, MSVC 2019 16.11 or newer); CMake and nanobind are fetched by pip. Without a compiler, or with `SDIM_NO_NATIVE=1` set at build time, the install is pure Python and sdim runs its numba kernels, with the same results. `SDIM_NO_NATIVE=1` at run time switches an installed extension off, and `python -c "import sdim._backend as b; print(b.report())"` shows which one runs.
+
 The first run after installing compiles sdim's numba kernels, a few seconds for each part of sdim you use (up to about 20 seconds for all of them). Later runs load them from numba's cache.
 
 ## How to use sdim?
