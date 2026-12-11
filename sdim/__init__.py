@@ -70,12 +70,37 @@ Measured qudit (3) as (1) and was deterministic
 """
 
 from .circuit_io import read_circuit, write_circuit, circuit_to_cirq_circuit, cirq_statevector_from_circuit
-from .program import Program
 from .random_circuit import generate_random_clifford_circuit, generate_and_write_random_circuit
 from .circuit import Circuit
 from .tableau.tableau_composite import WeylTableau
 from .tableau.dataclasses import MeasurementResult, Tableau
-from .tableau.tableau_prime import ExtendedTableau
+
+# Program and ExtendedTableau run numba kernels, and numba takes about 0.2 s to import, which
+# building, reading and writing circuits never needs.  They load on first access through
+# __getattr__, and so do the submodules that `import sdim` used to bind, so `from sdim import
+# Program`, `sdim.program` and `from sdim import *` work as before.
+_LAZY_NAMES = {"Program": "program", "ExtendedTableau": "tableau.tableau_prime"}
+_LAZY_SUBMODULES = ("_jit", "program")
+
+
+def __getattr__(name):
+    import importlib
+    if name == "__all__":
+        # What `from sdim import *` gives: the public names here and the lazy ones.
+        return sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES)
+                      | {n for n in _LAZY_SUBMODULES if not n.startswith("_")})
+    if name in _LAZY_NAMES:
+        value = getattr(importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
+    elif name in _LAZY_SUBMODULES:
+        value = importlib.import_module(f"{__name__}.{name}")
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES))
 
 
 def _lazy_submodule(name):
