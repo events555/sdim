@@ -35,6 +35,9 @@ _MAX_REMEMBERED = 64
 _CHECKED = {}
 _MAX_CHECKED = 1024
 
+# Tells a name missing from a gate table from one stored with the value None.
+_MISSING = object()
+
 
 def _remember_check(key: tuple, entry: tuple, items: tuple) -> None:
     """
@@ -355,7 +358,9 @@ class Circuit:
             gate_map = gate_data.gateMap
             alias = gate_data.aliasMap.get(gate_name_upper)
             # The lookup of CircuitInstruction.__post_init__: a primary name first, then an alias.
-            gate = gate_map[gate_name_upper] if gate_name_upper in gate_map else gate_map.get(alias)
+            gate = gate_map.get(gate_name_upper, _MISSING)
+            if gate is _MISSING:
+                gate = gate_map.get(alias)
             defaults = checked.defaults
             try:
                 unchanged = (known_data is gate_data and known_gate is gate and alias == known_alias
