@@ -11,6 +11,7 @@ import itertools
 import math
 import random
 import struct
+import sys
 import time
 
 import numpy as np
@@ -453,14 +454,17 @@ def test_symbolic_forms_match_evaluation_on_random_expressions(d):
 def test_symbolic_forms_take_time_linear_in_the_expression():
     """Each operation used to build a dense tuple over all the records, so an observable reading every round
     of a long memory took time quadratic in the rounds just to read its coefficients."""
+    # CPU time: under load a call longer than a scheduler time slice also waits for a core.  On
+    # Windows process_time advances in steps of about 15.6 ms, longer than these calls.
+    clock = time.perf_counter if sys.platform == "win32" else time.process_time
+
     def best(n):
         fn = _compile_detector(" + ".join(f"{j % 5 + 1}*rec[{j}]" for j in range(n)) + " - rec[0]", 3)
         times = []
         for _ in range(3):
-            # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = time.process_time()
+            t = clock()
             form = dem_module._symbolic_coefficients(fn, n, 3, {})
-            times.append(time.process_time() - t)
+            times.append(clock() - t)
         assert form[:4] == (0, 0, 2, 0)
         return min(times)
 

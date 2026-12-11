@@ -596,7 +596,7 @@ def test_exact_flag_has_no_effect():
 
 
 def test_composite_notes_describe_the_current_measurement():
-    with open(os.path.join(REPO, "sdim", "tableau", "COMPOSITE.md")) as f:
+    with open(os.path.join(REPO, "sdim", "tableau", "COMPOSITE.md"), encoding="utf-8") as f:
         notes = f.read()
     assert "fails under certain edge cases" not in notes
     assert "no longer uses the Diophantine solver" in notes
@@ -610,7 +610,7 @@ def test_sources_compile_with_warnings_as_errors():
     paths += sorted(glob.glob(os.path.join(REPO, "tests", "*.py")))
     assert paths
     for path in paths:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             source = f.read()
         with warnings.catch_warnings():
             warnings.simplefilter("error")
