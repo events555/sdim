@@ -120,3 +120,16 @@ def axpy_mod(a, b, c, q, out=None):
     else:
         _axpy_mod_numba(out, a, b, np.int64(c), np.int64(q))
     return out
+
+
+def report():
+    """
+    One line on what sdim runs here, for logs and bug reports.
+
+    Returns:
+        For example "sdim backend: native, isa avx2 (available: avx2, sse2, scalar)", or
+        "sdim backend: numba (SDIM_NO_NATIVE is set)".
+    """
+    if NATIVE is None:
+        return f"sdim backend: numba ({NATIVE_ERROR})"
+    return f"sdim backend: native, isa {NATIVE.isa()} (available: {', '.join(NATIVE.available_isas())})"

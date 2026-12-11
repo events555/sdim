@@ -7,6 +7,7 @@ authors = [
     { name = "Adeeb Kabir", email = "ask171@rutgers.edu" },
 ]
 license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.11"
 keywords = ["quantum computing", "Clifford simulator", "qudits", "stabilizer", "quantum error correction", "detector error model"]
@@ -56,14 +57,36 @@ sdist.exclude = [
 
 # The extension is optional: sdim runs its numba kernels without it, with the same output.
 # SDIM_NO_NATIVE=1 skips it, and a build that fails (no C++20 compiler, for example) is
-# retried without it. Either way the result is a pure-Python wheel.
+# retried without it. Either way the result is a pure-Python wheel. SDIM_REQUIRE_NATIVE=1 turns
+# off the retry, so that a failed build fails (the wheel builds in CI set it).
 [[tool.scikit-build.overrides]]
 if.env.SDIM_NO_NATIVE = true
 wheel.cmake = false
 
 [[tool.scikit-build.overrides]]
 if.failed = true
+if.env.SDIM_REQUIRE_NATIVE = false
 wheel.cmake = false
+
+# Wheels for CPython 3.11 to 3.14 on Linux (x86_64, aarch64; glibc), macOS (x86_64, arm64) and
+# Windows (AMD64), built and tested by .github/workflows/wheels.yml. Other platforms install the
+# pure-Python wheel or build from the sdist. numba has no musllinux wheels, so neither has sdim.
+[tool.cibuildwheel]
+build = ["cp311-*", "cp312-*", "cp313-*", "cp314-*"]
+skip = ["*-musllinux_*", "*_i686", "*-win32"]
+build-verbosity = 1
+environment = { SDIM_REQUIRE_NATIVE = "1" }
+test-environment = { SDIM_REQUIRE_NATIVE = "1" }
+test-sources = ["tests", "pyproject.toml"]
+test-requires = ["pytest"]
+# --import-mode=append keeps the copied tests from shadowing the installed sdim.
+test-command = [
+    'python -c "import sdim._backend as b; print(b.report())"',
+    "python -m pytest -q --import-mode=append --durations=5 tests/test_native.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py",
+]
+
+[tool.cibuildwheel.macos]
+environment = { SDIM_REQUIRE_NATIVE = "1", MACOSX_DEPLOYMENT_TARGET = "10.15" }
 
 [tool.pytest.ini_options]
 # Only sdim's tests. shepherd/ is a separate project with its own tests and pytest settings;
