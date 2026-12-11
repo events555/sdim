@@ -163,6 +163,54 @@ def test_package_imports_and_runs_without_a_writable_cache_directory(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def _check_kernels_load_from_the_user_cache(root, cache):
+    """Runs in the second child process of the next test."""
+    assert os.path.abspath(sdim.__file__).startswith(root), sdim.__file__
+    c = _dem_circuit(7)
+    Program(c).sample_detectors(5, dtype="auto")
+    dem = DetectorErrorModel.from_circuit(c)
+    dem.compile_sampler(0, dtype="auto").sample(5)
+    used = [(name, kernel) for name, kernel in _package_kernels() if kernel.signatures]
+    assert used
+    for name, kernel in used:
+        assert kernel.stats.cache_path.startswith(cache), (name, kernel.stats.cache_path)
+    compiled = [name for name, kernel in used if kernel.stats.cache_misses]
+    assert not compiled, f"kernels compiled again after sdim.precompile: {compiled}"
+
+
+@pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
+@pytest.mark.skipif(sys.platform == "win32", reason="numba's user-wide cache directory on Windows does not follow HOME")
+def test_read_only_install_caches_precompiled_kernels_in_the_user_cache_directory(tmp_path):
+    """
+    A read-only install with a writable home directory: numba keeps the cache in the user-wide cache
+    directory, `python -m sdim.precompile` fills it, and a later process loads every kernel it
+    uses from it, at another dimension of the same tableau width, without compiling any.
+    """
+    root = tmp_path / "site"
+    shutil.copytree(_SDIM_DIR, root / "sdim", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    for directory, _, _ in os.walk(root / "sdim"):
+        open(os.path.join(directory, "__pycache__"), "w").close()
+    cache = tmp_path / "cache"
+    env = dict(os.environ)
+    for name in ("NUMBA_CACHE_DIR", "NUMBA_DISABLE_JIT"):
+        env.pop(name, None)
+    env.update({
+        "HOME": str(tmp_path / "home"),
+        "XDG_CACHE_HOME": str(cache),
+        "PYTHONUSERBASE": site.getuserbase(),
+        "MPLCONFIGDIR": str(tmp_path / "matplotlib"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": os.pathsep.join([str(root), _TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p]),
+    })
+    steps = [[sys.executable, "-m", "sdim.precompile", "--dimensions", "5", "--processes", "1"],
+             [sys.executable, "-c", "import test_jit_modes as t\n"
+                                    f"t._check_kernels_load_from_the_user_cache({str(root)!r}, {str(cache)!r})\n"]]
+    for command in steps:
+        result = subprocess.run(command, env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=600)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert any(cache.rglob("*.nbi"))
+
+
 # --------------------------------------------------------------------------
 # JIT switched off
 
