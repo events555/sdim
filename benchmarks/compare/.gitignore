@@ -1,0 +1,7 @@
+# Smoke runs, adapter logs and the raw data of runs are not kept; neither are the tables and CSV
+# files, which run.py --report-only remakes from the summaries (results/<suite>.json).
+results/quick/
+results/logs/
+results/raw/
+results/*.md
+results/*.csv
