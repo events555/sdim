@@ -167,9 +167,32 @@ def _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, inverse):
     """H (or H^-1) on qudit q.  The new X row is +-(old Z row), so xcount follows the Z row."""
     xr = x[q]
     zr = z[q]
+    if d == 2:
+        _hadamard_qubit_rows(xr, zr, ph, xcount)
+        _hadamard_qubit_rows(dx[q], dz[q], dph, xcount[:0])
+        return
     for i in range(xr.shape[0]):
         xcount[i] += (_canon(zr[i], d) != 0) - (_canon(xr[i], d) != 0)
     _hadamard_kernel(x, z, ph, dx, dz, dph, q, d, order, po, inverse)
+
+
+@_kernel
+def _hadamard_qubit_rows(xr, zr, ph, xcount):
+    """
+    H on rows of a reduced tableau at d = 2, where H and H^-1 agree: (x, z) -> (z, x), and the
+    phase (mod 4) gains 2 x z, a flip of its bit 1.  This is what `_hadamard_rows` computes from
+    reduced rows at d = 2 (d - v is v for v in {0, 1}), without its reduction passes, which change
+    nothing on a reduced tableau.  xcount (empty for the destabilizers) follows the new X row.
+    """
+    count = xcount.shape[0] != 0
+    for i in range(xr.shape[0]):
+        xv = xr[i]
+        zv = zr[i]
+        xr[i] = zv
+        zr[i] = xv
+        ph[i] = ph[i] ^ ((xv & zv) << 1)
+        if count:
+            xcount[i] += zv - xv
 
 
 @_kernel
@@ -211,6 +234,28 @@ def _cnot_counted(x, z, ph, dx, dz, dph, xcount, c, t, d, order, inverse):
     xt = x[t]
     zc = z[c]
     zt = z[t]
+    if d == 2:
+        # At d = 2 CNOT and its inverse agree, and each update is an XOR of reduced rows.
+        if _any_nonzero(xc):
+            for i in range(xt.shape[0]):
+                old = xt[i]
+                new = old ^ xc[i]
+                xt[i] = new
+                xcount[i] += new - old
+        if _any_nonzero(zt):
+            for i in range(zc.shape[0]):
+                zc[i] = zc[i] ^ zt[i]
+        dxc = dx[c]
+        dxt = dx[t]
+        if _any_nonzero(dxc):
+            for i in range(dxt.shape[0]):
+                dxt[i] = dxt[i] ^ dxc[i]
+        dzc = dz[c]
+        dzt = dz[t]
+        if _any_nonzero(dzt):
+            for i in range(dzc.shape[0]):
+                dzc[i] = dzc[i] ^ dzt[i]
+        return
     if _any_nonzero(xc):
         if inverse:
             for i in range(xt.shape[0]):
