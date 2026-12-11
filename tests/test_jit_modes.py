@@ -316,7 +316,86 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
     registries (no numba.np.linalg, hence no scipy.linalg) and samples exactly what the process that
     compiled them sampled, at q = 5, 65537, 1000003 and 2147483629. The loads leave the kernels'
     LLVM bitcode unparsed. A kernel compiled after the loads still works and calls a loaded one,
-    whose bitcode it then parses to link it.
+    whose bitcode it then parses to link it. With the lazy bitcode switched off (as for a numba
+    release it was not checked against), the kernels load numba's own way and sample the same.
+    """
+    env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"))
+    env.pop("NUMBA_DISABLE_JIT", None)
+    env["PYTHONPATH"] = os.pathsep.join([_TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p])
+    reports = []
+    stock_setup = "import sdim._jit\nsdim._jit._LAZY_LINK = False\n"
+    for run, setup in (("compile", ""), ("load", ""), ("stock", stock_setup)):
+        path = tmp_path / f"{run}.json"
+        script = f"{setup}import test_jit_modes as t\nt._sample_dem_and_report({str(path)!r})\n"
+        result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
+                                capture_output=True, text=True, timeout=600)
+        assert result.returncode == 0, result.stdout + result.stderr
+        with open(path) as f:
+            reports.append(json.load(f))
+    compiled, loaded, stock = reports
+    assert compiled["compiled"] and compiled["quick"]
+    for run in (loaded, stock):
+        assert run["quick"] and run["compiled"] == [] and run["loaded"] == compiled["compiled"]
+        assert not run["registries_loaded"]
+        assert run["registries_loaded_after_compile"]
+        assert run["new_kernel"] == compiled["new_kernel"] == 5
+        assert run["new_kernel_again"] == compiled["new_kernel_again"] == 11
+        assert list(run["samples"]) == ["5", "65537", "1000003", "2147483629"]
+        assert run["samples"] == compiled["samples"]
+    # The loads leave each kernel's LLVM bitcode unparsed, and linking a loaded kernel into a new
+    # one parses that kernel's bitcode only.  Without the lazy bitcode numba parses it on load.
+    assert compiled["unparsed"] == [] and stock["unparsed"] == []
+    assert compiled["linked"] == [False, [["JITCodeLibrary", True]]]
+    assert stock["linked"] == [True, [["JITCodeLibrary", True]]]
+    if sdim._jit._LAZY_LINK:
+        assert loaded["unparsed"] == loaded["loaded"]
+        assert loaded["unparsed_after_compile"] == loaded["unparsed"]
+        assert loaded["linked"] == [True, [["_LazyLinkLibrary", True]]]
+    else:
+        assert loaded["unparsed"] == [] and loaded["linked"] == stock["linked"]
+
+
+def _link_while_looking_up_and_report(path):
+    """
+    Runs in the child of the next test. For every kernel loaded from the cache, one thread looks up
+    the kernel's entry point over and over while this thread links the kernel (parses its bitcode),
+    and the report counts lookups that found nothing.
+    """
+    import threading
+    sys.setswitchinterval(1e-6)
+    for d in (5, 65537):
+        DetectorErrorModel.from_circuit(_dem_circuit(d)).compile_sampler(11, dtype="auto").sample(50)
+    libraries = [(cres.library, cres.fndesc.llvm_cpython_wrapper_name)
+                 for _, kernel in _package_kernels() for cres in kernel.overloads.values()
+                 if getattr(cres.library, "_linking_bitcode", None) is not None]
+    misses, lookups = 0, 0
+    for library, wrapper in libraries:
+        started, done = threading.Event(), threading.Event()
+        found = []
+
+        def look_up(library=library, wrapper=wrapper):
+            started.set()
+            while not done.is_set():
+                found.append(library.get_pointer_to_function(wrapper))
+
+        thread = threading.Thread(target=look_up)
+        thread.start()
+        started.wait()
+        library._get_module_for_linking()
+        done.set()
+        thread.join()
+        found.append(library.get_pointer_to_function(wrapper))
+        misses += sum(1 for address in found if not address)
+        lookups += len(found)
+    with open(path, "w") as f:
+        json.dump({"libraries": len(libraries), "lookups": lookups, "misses": misses}, f)
+
+
+@pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
+def test_loaded_kernel_entry_points_resolve_while_another_thread_links_them(tmp_path):
+    """
+    A loaded kernel's entry point resolves at every moment while another thread parses the
+    kernel's bitcode to link it.
     """
     env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"))
     env.pop("NUMBA_DISABLE_JIT", None)
@@ -324,27 +403,17 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
     reports = []
     for run in ("compile", "load"):
         path = tmp_path / f"{run}.json"
-        script = f"import test_jit_modes as t\nt._sample_dem_and_report({str(path)!r})\n"
+        script = f"import test_jit_modes as t\nt._link_while_looking_up_and_report({str(path)!r})\n"
         result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
                                 capture_output=True, text=True, timeout=600)
         assert result.returncode == 0, result.stdout + result.stderr
         with open(path) as f:
             reports.append(json.load(f))
     compiled, loaded = reports
-    assert compiled["compiled"] and compiled["quick"]
-    assert loaded["quick"] and loaded["compiled"] == [] and loaded["loaded"] == compiled["compiled"]
-    assert not loaded["registries_loaded"]
-    assert loaded["registries_loaded_after_compile"]
-    assert loaded["new_kernel"] == compiled["new_kernel"] == 5
-    assert loaded["new_kernel_again"] == compiled["new_kernel_again"] == 11
-    # The loads leave each kernel's LLVM bitcode unparsed, and linking a loaded kernel into a new
-    # one parses that kernel's bitcode only.
-    assert compiled["unparsed"] == [] and loaded["unparsed"] == loaded["loaded"]
-    assert loaded["unparsed_after_compile"] == loaded["unparsed"]
-    assert compiled["linked"] == [False, [["JITCodeLibrary", True]]]
-    assert loaded["linked"] == [True, [["_LazyLinkLibrary", True]]]
-    assert list(loaded["samples"]) == ["5", "65537", "1000003", "2147483629"]
-    assert loaded["samples"] == compiled["samples"]
+    assert compiled["libraries"] == 0
+    if sdim._jit._LAZY_LINK:
+        assert loaded["libraries"] > 0 and loaded["lookups"] > loaded["libraries"]
+    assert loaded["misses"] == 0
 
 
 # --------------------------------------------------------------------------

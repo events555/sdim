@@ -3,11 +3,19 @@ The decorator of sdim's numba kernels.
 
 Every cached kernel in the package is declared with `_kernel`, so all of them behave the same
 when numba has nowhere to write its cache and when its JIT is switched off.
+
+Kernels load from numba's cache through `_QuickLoadCache`, which skips numba's typing and lowering
+registries, and into `_LazyLinkLibrary`s, which parse a kernel's LLVM bitcode only when a kernel
+compiled later links it.  Both use numba internals.  `_LazyLinkLibrary` repeats part of numba's
+`JITCodeLibrary._unserialize`, so it is used only with the numba releases in `_LAZY_LINK_NUMBA`
+(0.57 to 0.68, each tested), whose code for it is the same; with any other numba, or one missing
+an internal either needs, kernels load numba's own way.  The machine code is the same either way.
 """
 
 import functools
 import threading
 
+import numba
 import numpy as np
 from numba import njit
 from numba.core.caching import FunctionCache
@@ -35,14 +43,30 @@ _QUICK_LOAD = (_rtsys is not None and hasattr(_rtsys, "initialize")
                and callable(getattr(FunctionCache, "_guard_against_spurious_io_errors", None)))
 
 
-# Whether this numba builds code libraries, unserializes cached ones and looks up their symbols as
-# `_LazyLinkLibrary` expects.  Without that every kernel's library loads the usual way.
+# The numba releases (major, minor) whose code libraries `_LazyLinkLibrary` was checked against:
+# it repeats the machine-code branch of their `JITCodeLibrary._unserialize` and looks up entry
+# points in their JIT engine directly.  Any other numba loads every kernel's library its own way.
+_LAZY_LINK_NUMBA = {(0, minor) for minor in range(57, 69)}
+
+
+def _numba_release():
+    try:
+        return tuple(int(part) for part in numba.__version__.split(".")[:2])
+    except ValueError:
+        return None
+
+
+# Whether this numba is one of those, and builds code libraries, unserializes cached ones and looks
+# up their symbols as `_LazyLinkLibrary` expects.
 _LAZY_LINK = (_JITCodeLibrary is not None
+              and _numba_release() in _LAZY_LINK_NUMBA
               and callable(getattr(getattr(_codegen, "ll", None), "parse_bitcode", None))
               and all(callable(getattr(_JITCodeLibrary, name, None)) for name in (
                   "_unserialize", "_get_module_for_linking", "get_pointer_to_function",
                   "enable_object_caching", "_set_compiled_object", "_finalize_final_module",
-                  "_ensure_finalized")))
+                  "_ensure_finalized"))
+              and all(callable(getattr(getattr(_codegen, "JitEngine", None), name, None))
+                      for name in ("_load_defined_symbols", "get_function_address")))
 
 
 if _LAZY_LINK:
@@ -76,11 +100,16 @@ if _LAZY_LINK:
             return self
 
         def _parse_linking_bitcode(self):
-            if self._linking_bitcode is not None:
-                # numba's own llvmlite.binding, as in JITCodeLibrary._unserialize.
-                self._shared_module = _codegen.ll.parse_bitcode(self._linking_bitcode)
-                self._linking_bitcode = None
-                self._codegen._engine._load_defined_symbols(self._shared_module)
+            if self._linking_bitcode is None:
+                return
+            # One thread parses.  `_linking_bitcode` clears only once the engine lists the symbols,
+            # since `get_pointer_to_function` asks the engine's list from then on.
+            with global_compiler_lock:
+                if self._linking_bitcode is not None:
+                    # numba's own llvmlite.binding, as in JITCodeLibrary._unserialize.
+                    self._shared_module = _codegen.ll.parse_bitcode(self._linking_bitcode)
+                    self._codegen._engine._load_defined_symbols(self._shared_module)
+                    self._linking_bitcode = None
 
         def _get_module_for_linking(self):
             self._parse_linking_bitcode()
