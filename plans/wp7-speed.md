@@ -115,3 +115,20 @@ Proof of no behaviour change: the diff touches only .md files, docstrings, comme
 markdown cells (a script checks the Python AST of every changed .py file is unchanged apart from
 docstrings), both suites pass, and the fingerprint set of the 2026-12-11 review is identical.
 A fresh review reads MAGIC.md end to end and checks every renamed formula.
+
+## Task 7.10 Fast decode option (high; user, 2026-12-11: "yeah do the fast decode")
+
+A decoder option, off by default, that gives PyMatching one fault id per edge as stim does, in place
+of the 65 ids that keep tie-breaking byte-identical. The default stays byte-identical. Fast-mode
+outputs are identical on every platform and get their own fingerprint keys. Show that only ties
+change: predictions equal the default where the minimum weight is unique, and logical error rates
+agree within statistical error (at least 10^6 shots, several circuits and noise models, d = 3, 5,
+11 and 21). Every q, no cost in q. The comparison (7.6) reports the default first and fast mode
+beside it.
+
+## Cross-platform rule (user, 2026-12-11: "everything should match")
+
+Every output is identical on Linux, Windows and macOS (arm64 and x86_64), native or numba-only, at
+every SIMD level. Rank-1 line probabilities return p exactly, and seeded draws use int64 at every q.
+CI checks the fingerprints against one baseline on every platform. A fix that changes Linux output
+goes on its own branch with the changed keys listed and a changelog entry.
