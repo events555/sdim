@@ -2436,6 +2436,13 @@ class _FrameCache:
 
     A later call uses the cache only when all of these are unchanged, and then builds nothing.
 
+    Memory: a tuple of fields and a params id per operation, the IR and frame plan (a few int64
+    per operation), the detectors, and a copy of the initial tableau (4 n**2 + 2 n int64 for n
+    qudits).  On the rotated surface code at q = 2, distance 21 (146,414 operations, 881 qudits),
+    that is about 62 MB, 24 MB of it the tableau.  A reused call frees the results and tableau of
+    the shot before it until they are read, so a program that holds the cache holds about 34 MB
+    more than one without it (86 against 52 MB), and about 5 MB more at distance 11.
+
     The reference shot draws `random.choice(range(d))` once per random measurement, and how many
     measurements are random does not depend on the outcomes.  The cache checks that model once,
     when it is made: the draws, replayed on a copy of the state the reference shot started from,
@@ -2863,7 +2870,8 @@ class Program:
         reference shot's draws from `random` and runs the shot itself only when
         `measurement_results` or `stabilizer_tableau` is read, from the state `random` had at the
         call, so the values, the states of both generators and those two attributes are what they
-        would be without the reuse.
+        would be without the reuse.  The kept build costs memory, about 34 MB more for a program
+        of 146,414 operations on 881 qudits (see _FrameCache).
 
         Args:
             shots (int): Number of noisy shots, a Python or NumPy integer.
@@ -3006,7 +3014,8 @@ class Program:
         reference shot's draws from `random` and runs the shot itself only when
         `measurement_results` or `stabilizer_tableau` is read, from the state `random` had at the
         call, so the values, the states of both generators and those two attributes are what they
-        would be without the reuse.
+        would be without the reuse.  The kept build costs memory, about 34 MB more for a program
+        of 146,414 operations on 881 qudits (see _FrameCache).
 
         Args:
             shots (int): Number of noisy shots, a Python or NumPy integer.
