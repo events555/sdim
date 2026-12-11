@@ -48,6 +48,11 @@ jobs:
           pip install --no-deps -e .
       # test_tomography.py takes about 15 minutes; it runs on manual dispatch only.
       - run: python -m pytest -q --ignore=tests/test_tomography.py
+      # Every seeded output, DEM text, decoder prediction and task id of benchmarks/fingerprints.json,
+      # with the extension at each instruction set of the runner and with numba alone. They must
+      # be the same on every Python and platform (wheels.yml checks Windows and macOS).
+      - if: matrix.deps == 'newest'
+        run: pip install -e "./shepherd[mwpm]" && python benchmarks/fingerprints.py --check --all-modes
       - if: github.event_name == 'workflow_dispatch'
         run: python -m pytest -q tests/test_tomography.py
 
