@@ -193,3 +193,15 @@ def test_bulk_ir_falls_back_for_other_index_types():
     assert _bulk_ir_fields(c.operations, 3) is None
     c.operations[0].qudit_index = -(2 ** 62) + 1
     assert _bulk_ir_fields(c.operations, 3)[1].tolist() == [-(2 ** 62) + 1]
+
+
+def test_detector_caches_stay_under_their_cap_within_a_build(monkeypatch):
+    """A build with more distinct expressions than the cap leaves at most the cap in each cache."""
+    monkeypatch.setattr(program, "_DETECTOR_CACHE_LIMIT", 8)
+    c = Circuit(2, 3)
+    for k in range(30):
+        c.add_gate("M", 0)
+        c.add_gate("DETECTOR", expr=f"rec[-1] + {k}")
+    Program._build_ir([c], 1, sample_noise=False, num_qudits=2)
+    templates, functions = program._detector_caches()
+    assert 0 < len(templates) <= 8 and 0 < len(functions) <= 8

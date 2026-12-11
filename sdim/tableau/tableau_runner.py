@@ -49,6 +49,7 @@ import numpy as np
 from sympy import isprime
 
 from .._jit import _kernel
+from ._draws import measurement_outcome
 from .dataclasses import MeasurementResult
 from .tableau_prime import ExtendedTableau
 from .tableau_optimized import (
@@ -637,7 +638,7 @@ class TableauRunner:
         if xpow != 1:
             _exponentiate_kernel(x, z, ph, first, pow(int(xpow), -1, d), d, order, po)
         _random_measure_kernel(x, z, ph, dx, dz, dph, q, first, d, order, po)
-        outcome = random.choice(range(d))
+        outcome = measurement_outcome(d)
         ph[first] = (-outcome * po) % order
         _recount_x_kernel(x, xcount, changed)
         if code == _RESET:

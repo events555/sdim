@@ -8,6 +8,7 @@ from .tableau.tableau_prime import ExtendedTableau
 from .tableau.tableau_gates import *
 from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
 from .pauli_channel import pauli_table_sampler
+from .tableau._draws import private_draws
 from ._jit import _kernel
 from itertools import product, repeat
 from sympy import isprime
@@ -1201,13 +1202,14 @@ _DETECTOR_CACHES = [None, {}, {}]
 def _detector_caches() -> tuple:
     """
     The caches of record templates and of compiled detector functions that _build_ir shares
-    between builds.  Both are emptied when one holds more than _DETECTOR_CACHE_LIMIT entries, so a
-    stream of distinct expressions cannot grow them without bound, and when _record_template or
-    _compile_detector is not the function that filled them (a test may replace one).
+    between builds.  Each holds at most _DETECTOR_CACHE_LIMIT entries (_build_ir empties one that is
+    full before it adds to it), so a stream of distinct expressions cannot grow them without
+    bound.  Both are emptied when _record_template or _compile_detector is not the function that
+    filled them (a test may replace one).
     """
     makers = (_record_template, _compile_detector)
     owner, templates, functions = _DETECTOR_CACHES
-    if owner != makers or len(templates) > _DETECTOR_CACHE_LIMIT or len(functions) > _DETECTOR_CACHE_LIMIT:
+    if owner != makers:
         templates, functions = {}, {}
         _DETECTOR_CACHES[:] = [makers, templates, functions]
     return templates, functions
@@ -2421,10 +2423,10 @@ class _FrameCache:
     the shot before it until they are read, so a program that holds the cache holds about 34 MB
     more than one without it (86 against 52 MB), and about 5 MB more at distance 11.
 
-    The reference shot draws `random.choice(range(d))` once per random measurement, and how many
-    measurements are random does not depend on the outcomes.  The cache checks that model once,
-    when it is made: the draws, replayed on a copy of the state the reference shot started from,
-    end in the state it left.  A later call then replays the same draws, so the `random` module ends
+    The reference shot draws `random.choice(range(q))` once per random measurement (q the
+    dimension), and how many measurements are random does not depend on the outcomes.  The cache
+    checks that model once, when it is made: the draws, replayed on a copy of the state the
+    reference shot started from, end in the state it left.  A later call then replays the same draws, so the `random` module ends
     in the state the reference shot would leave.  Detectors and observables are computed from the
     frame's shifts, which the reference outcomes do not enter, so their values are those of a call
     that ran the reference shot.  The reference outcomes themselves (`measurement_results`, the
@@ -2450,9 +2452,9 @@ class _FrameCache:
         self.detector_info = detector_info
         self.noise_model = noise_model
         self.plan = plan
-        self.draws = draws                # random.choice(range(d)) calls of the reference shot
+        self.draws = draws                # random.choice(range(q)) calls of the reference shot
         self.state_before = state_before  # random.getstate() before the reference shot it ran
-        self.reference = reference        # its outcome of each record mod d
+        self.reference = reference        # its outcome of each record mod q
         self.detector_program = None      # the _DetectorProgram of the cached detectors
 
     @staticmethod
@@ -2622,18 +2624,22 @@ class Program:
         self._measurement_results = value
 
     def __getstate__(self):
-        # A copy or a pickle holds the reference shot itself, and no cache (it holds compiled
-        # detector functions, which do not pickle).
+        # A copy or a pickle holds the reference shot itself, under the public names that a
+        # Program without these properties uses, and no cache (it holds compiled detector
+        # functions, which do not pickle).
         if self.__dict__.get("_pending_reference") is not None:
             self._settle_reference()
         state = self.__dict__.copy()
-        state["_frame_cache"] = None
-        state["_frame_signature"] = None
+        for name in ("stabilizer_tableau", "measurement_results"):
+            if "_" + name in state:
+                state[name] = state.pop("_" + name)
+        for name in ("_pending_reference", "_frame_cache", "_frame_signature"):
+            state.pop(name, None)
         return state
 
     def __setstate__(self, state):
         state = dict(state)
-        # A Program pickled before the tableau and the results became properties.
+        # The public names of __getstate__, as a Program pickled before these were properties has them too.
         for name in ("stabilizer_tableau", "measurement_results"):
             if name in state:
                 state["_" + name] = state.pop(name)
@@ -2654,9 +2660,10 @@ class Program:
         """
         Runs the reference shot that a cached frame sampler call left out (see _FrameCache), from
         the state of `random` before that call, and keeps its results and final tableau where they
-        are still the program's.  The state of `random` is left as it is.  The shot runs on the
-        circuits and initial tableau of the call: the program's circuits when they are unchanged,
-        else the cache's snapshot of them, and the cache's copy of the initial tableau.
+        are still the program's.  The shot draws from a private generator in that state
+        (sdim.tableau._draws.private_draws), so the module's generator is not touched.  The shot
+        runs on the circuits and initial tableau of the call: the program's circuits when they are
+        unchanged, else the cache's snapshot of them, and the cache's copy of the initial tableau.
         """
         pending = self._pending_reference
         self._pending_reference = None
@@ -2667,12 +2674,12 @@ class Program:
         helper.circuits = self.circuits if cache.same_circuits(self.circuits) else cache.frozen_circuits()
         helper.initial_tableau = cache.initial[0]
         helper._stabilizer_tableau = cache.initial[0]
-        saved = random.getstate()
-        random.setstate(pending.state)
-        try:
+        # The shot draws from a generator of its own in the saved state, so the module's generator
+        # is neither read nor set (another thread may be drawing from it).
+        rng = random.Random()
+        rng.setstate(pending.state)
+        with private_draws(rng):
             helper._simulate_tableau(SimulationOptions(shots=1))
-        finally:
-            random.setstate(saved)
         if pending.results:
             self._measurement_results = helper._measurement_results
         if pending.tableau:
@@ -3131,7 +3138,7 @@ class Program:
         A _FrameCache of what _frame_shots built, or None where its model of the reference shot's
         draws does not hold: a tableau other than the int64-free prime-dimension ExtendedTableau, a
         current tableau of another size than the initial one, or draws that are not
-        random.choice(range(d)) once per random measurement.
+        random.choice(range(q)) once per random measurement, q being the dimension.
         """
         initial = self.initial_tableau
         if type(initial) is not ExtendedTableau or (initial.num_qudits, initial.dimension) != size:
@@ -4134,6 +4141,8 @@ class Program:
                         template = _record_template(expression)
                         if template is not None:
                             template = (template[0], tuple(template[1]), template[2], template[3])
+                        if len(record_templates) >= _DETECTOR_CACHE_LIMIT:
+                            record_templates.clear()        # the cap holds inside a build too
                         record_templates[expression] = template
                     if template is not None and seen_measurements >= template[2]:
                         # The usual case: a repeated expression is parsed and compiled once.
@@ -4147,7 +4156,10 @@ class Program:
                         source, arguments = _resolve_record_references(expression, seen_measurements, name)
                     function = compiled_detectors.get((source, dimension))
                     if function is None:
-                        function = compiled_detectors[(source, dimension)] = _compile_detector(source, dimension)
+                        function = _compile_detector(source, dimension)
+                        if len(compiled_detectors) >= _DETECTOR_CACHE_LIMIT:
+                            compiled_detectors.clear()
+                        compiled_detectors[(source, dimension)] = function
                     # Store the compiled function, and the detector data that points to it
                     detector_data.append((len(detector_list), label, arguments, is_logical))
                     detector_list.append(function)
