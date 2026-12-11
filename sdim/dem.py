@@ -6693,14 +6693,17 @@ def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_pr
 
 
 @njit(inline="always")
-def _rotate(det, obs, shot, nd, d, thresh, inv2, lam, tlist, nt, tval, ch_end, run_of, run_start, run_end,
-            sign_prefix, net_runs, run_live, run_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, term_run,
-            term_w, term_a, uval, ustamp, s0, s1, s2, s3):
+def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, chain, term_run, term_w, term_a, uval, ustamp, s0,
+            s1, s2, s3):
     """
     Adds the rotation term of a magic model's shot (equation (15.3) of `sdim/tableau/MAGIC.md`) to row `shot`.
 
     tlist[:nt] are the chain positions that the fired faults touched and tval their summed chain
-    rows. `_chain_terms` turns them into terms (run, W, A). For each term, in that order, the
+    rows. chain is the tuple (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs,
+    run_live, run_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val) of
+    `sdim.magic._chain_arrays`, one argument because Python compiles a call with more than 30
+    arguments in a form that numba cannot inline. `_chain_terms` turns the totals into terms
+    (run, W, A). For each term, in that order, the
     function first draws the coin u_k of each gauge column k of the run's row kappa' (the gauge
     row in the coordinates of section 15.4) that the shot has not drawn yet (ustamp[k] != shot),
     uniform on Z_d from the random state (s0, s1, s2, s3) by the coefficient draw of the walk,
@@ -6710,6 +6713,8 @@ def _rotate(det, obs, shot, nd, d, thresh, inv2, lam, tlist, nt, tval, ch_end, r
     and the test hook `_forced_shot` both call it; the second stamps every column with the shot
     first, so it draws nothing and reads the coins it is given.
     """
+    (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr, img_tgt, img_val,
+     kap_ptr, kap_col, kap_val) = chain
     d_u = np.uint64(d)
     low32 = np.uint64(0xFFFFFFFF)
     n_terms = _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live,
@@ -6793,9 +6798,10 @@ def _forced_shot(det, obs, rows, coefs, row_ptr, row_tgt, row_val, n_real, d, in
     term_w = np.empty_like(term_run)
     term_a = np.empty_like(term_run)
     zero = np.uint64(0)
-    _rotate(det, obs, 0, nd, d, zero, inv2, lam, tlist, nt, tval, ch_end, run_of, run_start, run_end, sign_prefix,
-            net_runs, run_live, run_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, term_run, term_w,
-            term_a, uval, np.zeros(uval.shape[0], dtype=np.int64), zero, zero, zero, zero)
+    chain = (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr, img_tgt,
+             img_val, kap_ptr, kap_col, kap_val)
+    _rotate(det, obs, 0, nd, d, zero, inv2, tlist, nt, tval, chain, term_run, term_w, term_a, uval,
+            np.zeros(uval.shape[0], dtype=np.int64), zero, zero, zero, zero)
     n_terms = _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live,
                            term_run, term_w, term_a)
     return term_run[:n_terms].copy()
@@ -7085,6 +7091,8 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
             digit_count, passes, nz_counts, di, dv = _sparse_start(nd, n_rows, capacity, value_like, acc, marks, dirty)
             nz = 0
         if axes:
+            chain = (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr,
+                     img_tgt, img_val, kap_ptr, kap_col, kap_val)
             n_ax = ch_end.shape[0]
             term_run = np.empty(2 * n_ax + run_start.shape[0] + 1, dtype=np.int64)
             term_w = np.empty_like(term_run)
@@ -7303,9 +7311,7 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                     nz_counts[shot - row0] = nz - nz0
                 if axes:
                     if na != 0:
-                        s0, s1, s2, s3 = _rotate(det, obs, shot, nd, d, thresh, inv2, lam, tlist, na, tval, ch_end,
-                                                 run_of, run_start, run_end, sign_prefix, net_runs, run_live,
-                                                 run_phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val,
+                        s0, s1, s2, s3 = _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, na, tval, chain,
                                                  term_run, term_w, term_a, uval, ustamp, s0, s1, s2, s3)
         if sparse:
             dirty[0] = 0
