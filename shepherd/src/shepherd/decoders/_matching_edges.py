@@ -11,8 +11,9 @@ that walk and the line mechanisms it reads took about 1.4 s, nearly all of the c
 numba kernels: merging the lines of one key, splitting the hyperedges into edges (the search of
 `_decompose`, with a stack in place of recursion), and one edge per pair of detectors. The result is the decoder's edge arrays, equal to those of the Python walk
 bit for bit: the same edges in the same order, the same coefficients, and weights from the same
-floating-point operations in the same order (numba's log, log1p and expm1 are the C library's,
-as Python's are).
+floating-point operations in the same order (numba's log is the C library's, as Python's is).
+The merge of two lines of one key is exact in both: `sdim.dem._merge_certified` rounds
+a + b - a * b once with no libm, and where it cannot be certain it hands the merge to Python.
 
 It returns None wherever the Python walk must run instead, which then gives its usual result or
 error:
@@ -22,7 +23,8 @@ error:
 - a line that touches three detectors or more and has no split into edges, when `hyperedges` is
   "raise".
 - two lines of one key whose merge has a probability outside [0, 1], where the Python walk
-  raises its ValueError.
+  raises its ValueError, or whose rounding `_merge_certified` cannot certify (a few
+  in 10**11 of random ones), which the Python walk merges in exact integers.
 
 Cost: one pass over the lines' entries to find equal keys (a hash table), the search of each
 hyperedge over the keys of its detectors (as in Python), one sort of the keys by their detector
@@ -38,12 +40,13 @@ import numpy as np
 from numba import njit
 
 from sdim._jit import _kernel
-from sdim.dem import _mod_inverse
+from sdim.dem import _merge_certified, _mod_inverse
 
 _OK = 0
 _NOT_CANONICAL = 1
 _BAD_MERGE = 2
 _CANNOT_SPLIT = 3
+_EXACT_MERGE = 4
 
 
 @njit(inline="always")
@@ -86,7 +89,8 @@ def _merged_edge_keys(prob, lptr, ltgt, lval, d, nd, rep, merged, hyper, bad):
     Returns:
         tuple: (status, n_keys, n_hyper). status is _OK, _NOT_CANONICAL (the caller takes the
             Python walk), or _BAD_MERGE with bad[0] the line whose merge has a probability
-            outside [0, 1].
+            outside [0, 1], or _EXACT_MERGE with bad[0] the line whose merge
+            `_merge_certified` cannot round with certainty (the Python walk merges it exactly).
     """
     n_lines = lptr.shape[0] - 1
     size = 1
@@ -130,10 +134,11 @@ def _merged_edge_keys(prob, lptr, ltgt, lval, d, nd, rep, merged, hyper, bad):
                 if not (0.0 <= a <= 1.0) or not (0.0 <= p <= 1.0):
                     bad[0] = line
                     return _BAD_MERGE, n_keys, n_hyper
-                if a >= 1.0 or p >= 1.0:
-                    merged[g] = 1.0
-                else:
-                    merged[g] = 0.0 - math.expm1(math.log1p(-a) + math.log1p(-p))
+                certified = _merge_certified(a, p)
+                if certified != certified:
+                    bad[0] = line
+                    return _EXACT_MERGE, n_keys, n_hyper
+                merged[g] = certified
                 break
             slot = (slot + np.uint64(1)) & mask
     return _OK, n_keys, n_hyper
@@ -152,8 +157,9 @@ def _split_hyperedges(hyper, prob, lptr, ltgt, lval, d, nd, no, rep, merged, n_k
 
     Returns:
         tuple: (status, dropped). status is _OK, _BAD_MERGE (a merge with a probability outside
-            [0, 1]) or, when raise_mode is set and a hyperedge has no split, _CANNOT_SPLIT. The
-            caller then takes the Python walk, which raises its error.
+            [0, 1]), _EXACT_MERGE (a merge that `_merge_certified` cannot round with certainty)
+            or, when raise_mode is set and a hyperedge has no split, _CANNOT_SPLIT. The
+            caller then takes the Python walk, which raises its error or merges exactly.
     """
     # The keys of each detector, in key order (by_detector of the Python walk).
     count = np.zeros(nd + 1, dtype=np.int64)
@@ -278,10 +284,10 @@ def _split_hyperedges(hyper, prob, lptr, ltgt, lval, d, nd, no, rep, merged, n_k
             a = merged[g]
             if not (0.0 <= a <= 1.0) or not (0.0 <= p <= 1.0):
                 return _BAD_MERGE, dropped
-            if a >= 1.0 or p >= 1.0:
-                merged[g] = 1.0
-            else:
-                merged[g] = 0.0 - math.expm1(math.log1p(-a) + math.log1p(-p))
+            certified = _merge_certified(a, p)
+            if certified != certified:
+                return _EXACT_MERGE, dropped
+            merged[g] = certified
     return _OK, dropped
 
 
