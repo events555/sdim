@@ -20,7 +20,10 @@ how much. Compiling and decoding go like this:
    one remaining edge e, the power is a = r / e[leaf] mod d. That multiple of e is subtracted from
    the residuals of both of e's endpoints, the edge is removed, and the next leaf is peeled. The
    prediction is the sum of a * e[observables] over all matched edges. PyMatching is called once
-   per shot, and a numba kernel (`_lift_pass`) then peels the matchings of all shots at once.
+   per distinct syndrome of a call, and a numba kernel (`_lift_pass`) then peels the matchings of all shots at once.
+   At d = 2 the peeling gives every matched edge power 1, so where nothing rounds an edge weight
+   to zero `decode_shots` asks PyMatching's `decode_batch` for the whole block instead, with the
+   same predictions (see `CompiledMatchingDecoder._decode_batch`).
 5. Binarizing loses the syndrome values while matching. For d > 2 the detectors that fired need
    not pair up the way their values do (an edge moves +a to one end and -a to the other, so it
    cannot explain D3=2, D5=2), and peeling can then leave a non-zero residual. That residual is a
@@ -152,12 +155,34 @@ class CompiledMatchingDecoder(CompiledDecoder):
         unpickling, so a decoder pickled by an older version gets them too.
         """
         d = self.dimension
+        self._batch = _batch_applies(self)
         self._matching = pymatching.Matching()
-        for u, v, w in zip(self.edge_u.tolist(), self.edge_v.tolist(), self.edge_weight.tolist()):
-            if v < 0:
-                self._matching.add_boundary_edge(u, weight=w, merge_strategy="disallow")
-            else:
-                self._matching.add_edge(u, v, weight=w, merge_strategy="disallow")
+        if self._batch:
+            # Each edge carries its observables as fault ids, for decode_batch (see
+            # `_decode_batch`). Fault ids do not change the matching or the edges it returns.
+            # Most edges carry no observable and get None. The others get their set from one
+            # pass over the non-zero entries, not one numpy call per edge.
+            obs_ids = [None] * len(self.edge_u)
+            rows, cols = np.nonzero(
+                np.asarray(self.edge_obs, dtype=np.int64).reshape(len(self.edge_u), -1) % 2)
+            for k, o in zip(rows.tolist(), cols.tolist()):
+                if obs_ids[k] is None:
+                    obs_ids[k] = {o}
+                else:
+                    obs_ids[k].add(o)
+            for u, v, w, f in zip(self.edge_u.tolist(), self.edge_v.tolist(),
+                                  self.edge_weight.tolist(), obs_ids):
+                if v < 0:
+                    self._matching.add_boundary_edge(u, fault_ids=f, weight=w, merge_strategy="disallow")
+                else:
+                    self._matching.add_edge(u, v, fault_ids=f, weight=w, merge_strategy="disallow")
+            self._matching.ensure_num_fault_ids(max(self.num_observables, _BATCH_MIN_FAULT_IDS))
+        else:
+            for u, v, w in zip(self.edge_u.tolist(), self.edge_v.tolist(), self.edge_weight.tolist()):
+                if v < 0:
+                    self._matching.add_boundary_edge(u, weight=w, merge_strategy="disallow")
+                else:
+                    self._matching.add_edge(u, v, weight=w, merge_strategy="disallow")
         # PyMatching wants syndromes of exactly its own length, which ends at the last detector
         # that has an edge. Detectors without edges can never be matched, so they are left out.
         self._num_nodes = self._matching.num_detectors
@@ -260,9 +285,43 @@ class CompiledMatchingDecoder(CompiledDecoder):
         step = max(1, _BLOCK_ENTRIES // max(1, detections.shape[1]))
         for start in range(0, shots, step):
             block = detections[start:start + step]
+            if self._batch:
+                fired = _fired_mod2(block, self._matchable)
+                if fired is not None and self._decode_batch(fired, out[start:start + step]):
+                    continue
             residuals = _residuals(block, self.dimension)
             self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
         return out
+
+    def _decode_batch(self, fired: np.ndarray, out: np.ndarray) -> bool:
+        """
+        The predictions of `_match_and_lift` at d = 2 from one `decode_batch` call, when the
+        decoder qualifies (`_batch_applies`).
+
+        With more than 64 fault ids, PyMatching's decode_batch XORs the fault ids of the edges
+        on the same shortest paths, between the same matched detection events, that
+        `decode_to_edges_array` returns, on the same graph. With every edge weight positive
+        after PyMatching rounds it, those edges are a forest whose odd-degree detectors are the
+        fired ones. Peeling it at d = 2 then gives every edge power 1 and leaves no residual on
+        a matchable detector, so the lift's prediction is the XOR of the edges' observables,
+        which is what decode_batch returns, and the later passes have nothing to do.
+
+        Args:
+            fired: (shots, matching nodes) uint8 array from `_fired_mod2`, 1 where a matchable
+                detector has an odd value.
+            out: (shots, num_observables) int64 array of zeros, filled in place.
+
+        Returns:
+            bool: False, with `out` untouched, when PyMatching refused the block (a shot with odd
+                parity in a component without a boundary). The caller then decodes the block
+                shot by shot, which predicts no shift for such a shot.
+        """
+        try:
+            predictions = self._matching.decode_batch(fired)
+        except ValueError:
+            return False
+        out[:] = predictions[:, :self.num_observables]
+        return True
 
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
         """
@@ -330,10 +389,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
         Runs `passes` matching passes over all shots, one pass at a time.
 
         In each pass, PyMatching matches the fired detectors of every shot that is still active,
-        one shot per call, and one kernel call then peels all of the pass's matchings. A shot stops
-        when no matchable detector has a residual left, or when PyMatching raises ValueError for
-        it (odd parity in a component without a boundary, see the module docstring). Each shot
-        goes through the same steps, in the same order, as it would on its own.
+        one call per distinct set of events (see `_edges_call`), and one kernel call then peels all of the
+        pass's matchings. A shot stops when no matchable detector has a residual left, or when
+        PyMatching raises ValueError for it (odd parity in a component without a boundary, see
+        the module docstring). Each shot goes through the same steps, in the same order, as it
+        would on its own.
 
         Args:
             residuals: (shots, num_detectors) C-contiguous int64 array of values mod d. Updated
@@ -347,17 +407,24 @@ class CompiledMatchingDecoder(CompiledDecoder):
             KeyError: PyMatching matched a pair of nodes that no edge joins.
             ValueError: an edge coefficient has no inverse mod d (d is not prime).
         """
-        decode = self._matching.decode_to_edges_array
+        decode = _edges_call(self._matching)
         active = np.arange(residuals.shape[0], dtype=np.int64)
         for _ in range(passes):
-            active, fired = _fired_rows(residuals, active, self._matchable)
+            # PyMatching is deterministic, so each distinct set of events is decoded once and
+            # its edges are reused for every row that has it.
+            active, ptr, events, rep = _distinct_events(residuals, active, self._matchable)
             if len(active) == 0:
                 return
             found = []
             failed = []
-            for i, row in enumerate(fired):
+            for i, r in enumerate(rep.tolist()):
+                if r != i:
+                    found.append(found[r])
+                    if found[r] is _NO_PAIRS:
+                        failed.append(i)
+                    continue
                 try:
-                    found.append(decode(row))
+                    found.append(decode(events[ptr[i]:ptr[i + 1]]))
                 except ValueError:
                     found.append(_NO_PAIRS)
                     failed.append(i)
@@ -413,8 +480,63 @@ def _residuals(block, d: int) -> np.ndarray:
     return residuals
 
 
+def _fired_mod2(block, matchable: np.ndarray) -> np.ndarray | None:
+    """
+    The binarized syndromes of a block at d = 2, read from the caller's array without an int64
+    copy, or None when `block` is not an integer or boolean array (the caller then takes the
+    path through `_residuals`).
+
+    For an integer x of any width and sign, x mod 2 is x & 1 (two's complement), so the result
+    equals what `_fired_rows` gives on `_residuals(block, 2)`, with a row of zeros for each shot
+    that has no fired matchable detector.
+
+    Args:
+        block: (shots, num_detectors) array of detector values.
+        matchable: (matching nodes,) bool, True for the detectors that have an edge.
+
+    Returns:
+        (shots, matching nodes) uint8 array, or None.
+    """
+    if not (isinstance(block, np.ndarray) and block.dtype.kind in "biu"):
+        return None
+    head = block[:, :matchable.shape[0]]
+    if block.dtype.kind == "b":
+        fired = head.astype(np.uint8)
+    else:
+        fired = np.bitwise_and(head, 1).astype(np.uint8, copy=False)   # a new array
+    if not matchable.all():
+        fired[:, ~matchable] = 0
+    return fired
+
+
+def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
+    """
+    Whether `decode_shots` may decode with one `decode_batch` call (`_decode_batch`): d = 2,
+    observables to predict, every edge coefficient odd (invertible mod 2), and every edge weight
+    at least 1 after PyMatching scales the weights before rounding them to integers (by 1 when
+    they are all integers, else by (2**24 - 1) / the largest weight), so that no edge rounds to
+    weight 0.
+    """
+    if decoder.dimension != 2 or decoder.num_observables == 0 or len(decoder.edge_u) == 0:
+        return False
+    inner = np.asarray(decoder.edge_v) >= 0
+    if not (np.all(np.asarray(decoder.edge_cu) % 2 == 1)
+            and np.all(np.asarray(decoder.edge_cv)[inner] % 2 == 1)):
+        return False
+    w = np.asarray(decoder.edge_weight, dtype=np.float64)
+    if not np.all(np.isfinite(w)) or w.min() <= 0:
+        return False
+    scale = 1.0 if np.all(w == np.round(w)) else (2 ** 24 - 1) / w.max()
+    return bool(w.min() * scale >= 1)
+
+
+# With more than 64 fault ids, PyMatching's decode_batch reads observables off the shortest paths
+# that decode_to_edges_array returns (not off its 64-bit masks, which may take another path of
+# equal weight).
+_BATCH_MIN_FAULT_IDS = 65
+
 # Derived attributes: _build makes them, and pickles leave them out.
-_DERIVED = ("_matching", "_num_nodes", "_matchable", "_adj_start", "_adj_other", "_adj_edge",
+_DERIVED = ("_batch", "_matching", "_num_nodes", "_matchable", "_adj_start", "_adj_other", "_adj_edge",
             "_edge_u", "_edge_v", "_coef_u", "_coef_v", "_inv_u", "_inv_v", "_obs")
 
 # decode_shots works on blocks of about this many (shot, detector) entries.
@@ -474,6 +596,154 @@ def _fired_rows(residuals, active, matchable):
             kept[m] = s
             m += 1
     return kept[:m], fired[:m]
+
+
+def _edges_call(matching):
+    """
+    The function that decodes one shot, given as its sorted fired node indices, to matched edges.
+
+    `pymatching.Matching.decode_to_edges_array` takes a dense syndrome, turns it into these
+    indices with `np.nonzero` and hands them to its compiled graph. This returns the compiled
+    graph's method itself, which skips that conversion and returns the same edges, or a wrapper
+    around the public method when the installed PyMatching has no such graph attribute.
+    """
+    graph = getattr(matching, "_matching_graph", None)
+    if graph is not None and hasattr(graph, "decode_to_edges_array"):
+        return graph.decode_to_edges_array
+    n = matching.num_detectors
+    def decode(events):
+        syndrome = np.zeros(n, dtype=np.uint8)
+        syndrome[events] = 1
+        return matching.decode_to_edges_array(syndrome)
+    return decode
+
+
+@_kernel
+def _fired_events(residuals, active, matchable):
+    """
+    The shots of `active` that still have a residual on a matchable detector, with the indices
+    of those detectors.
+
+    Args:
+        residuals: (shots, num_detectors) int64 values mod d.
+        active: int64 row indices into `residuals`.
+        matchable: (matching nodes,) bool, True for the detectors that have an edge.
+
+    Returns:
+        tuple: (kept, ptr, events). kept lists the rows of `active` with a non-zero residual on
+            a matchable detector, in order. Row kept[i] has the detection events
+            events[ptr[i]:ptr[i + 1]]: its matchable detectors with a non-zero residual, in
+            increasing order, as int64. These are the indices `np.nonzero` gives on the row of
+            `_fired_rows`. Time is linear in len(active) times the number of matching nodes,
+            and memory is linear in the number of events.
+    """
+    n_nodes = matchable.shape[0]
+    kept = np.empty(active.shape[0], dtype=np.int64)
+    ptr = np.zeros(active.shape[0] + 1, dtype=np.int64)
+    total = 0
+    for i in range(active.shape[0]):
+        s = active[i]
+        for t in range(n_nodes):
+            if matchable[t] and residuals[s, t] != 0:
+                total += 1
+    events = np.empty(total, dtype=np.int64)
+    m = 0
+    e = 0
+    for i in range(active.shape[0]):
+        s = active[i]
+        start = e
+        for t in range(n_nodes):
+            if matchable[t] and residuals[s, t] != 0:
+                events[e] = t
+                e += 1
+        if e > start:
+            kept[m] = s
+            m += 1
+            ptr[m] = e
+    return kept[:m], ptr[:m + 1], events
+
+
+@_kernel
+def _distinct_events(residuals, active, matchable):
+    """
+    `_fired_events`, and for each kept row the first kept row with the same events.
+
+    One kernel for both steps, so that a process loads one cached kernel for them.
+
+    Returns:
+        tuple: (kept, ptr, events, rep). kept, ptr and events are those of `_fired_events`,
+            and rep is `_first_equal(ptr, events, _event_hashes(ptr, events))`.
+    """
+    kept, ptr, events = _fired_events(residuals, active, matchable)
+    return kept, ptr, events, _first_equal(ptr, events, _event_hashes(ptr, events))
+
+
+@_kernel
+def _event_hashes(ptr, events):
+    """
+    A 64-bit FNV-1a hash of each row's events: row i has events[ptr[i]:ptr[i + 1]].
+
+    Equal rows get equal hashes. Unequal rows may collide, and `_first_equal` compares the
+    events themselves, so a collision costs time and never changes a result.
+    """
+    n = ptr.shape[0] - 1
+    out = np.empty(n, dtype=np.uint64)
+    for i in range(n):
+        h = np.uint64(14695981039346656037)
+        for j in range(ptr[i], ptr[i + 1]):
+            h = (h ^ np.uint64(events[j])) * np.uint64(1099511628211)
+        h = (h ^ np.uint64(ptr[i + 1] - ptr[i])) * np.uint64(1099511628211)
+        out[i] = h
+    return out
+
+
+@_kernel
+def _first_equal(ptr, events, hashes):
+    """
+    For each row, the first row (lowest index) with exactly the same events.
+
+    An open-addressing table with linear probing holds the first row of each distinct set of
+    events, at a slot chosen by its hash. A row probes from its own slot, compares the events of
+    every first row with an equal hash it meets, and either finds its first row or takes the
+    empty slot it reaches.
+
+    Args:
+        ptr, events: Row i has the events events[ptr[i]:ptr[i + 1]].
+        hashes: uint64 hash of each row. Equal rows must have equal hashes; any such function
+            gives the same result.
+
+    Returns:
+        int64 array rep, rep[i] <= i, with rep[rep[i]] == rep[i]: row i and row rep[i] have
+            equal events, and rep[i] is the lowest such row. Expected time is linear in the
+            number of events when hashes rarely collide, and memory is linear in the rows.
+    """
+    n = ptr.shape[0] - 1
+    size = 2
+    while size < 2 * n:
+        size *= 2
+    mask = np.uint64(size - 1)
+    table = np.full(size, -1, dtype=np.int64)
+    rep = np.empty(n, dtype=np.int64)
+    for i in range(n):
+        slot = np.int64(hashes[i] & mask)
+        length = ptr[i + 1] - ptr[i]
+        while True:
+            r = table[slot]
+            if r < 0:
+                table[slot] = i
+                rep[i] = i
+                break
+            if hashes[r] == hashes[i] and ptr[r + 1] - ptr[r] == length:
+                same = True
+                for j in range(length):
+                    if events[ptr[i] + j] != events[ptr[r] + j]:
+                        same = False
+                        break
+                if same:
+                    rep[i] = r
+                    break
+            slot = (slot + 1) & (size - 1)
+    return rep
 
 
 @_kernel

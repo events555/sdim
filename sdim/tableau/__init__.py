@@ -42,5 +42,35 @@ This submodule is essential for working with quantum states in a structured and 
 
 from .tableau_composite import WeylTableau
 from .dataclasses import MeasurementResult, Tableau
-from .tableau_prime import ExtendedTableau
-from .tableau_optimized import hadamard_optimized, phase_optimized, phase_inv_optimized, hadamard_inv_optimized
+
+# ExtendedTableau and the gate functions below are built on numba kernels, and numba takes about
+# 0.2 s to import, which `import sdim` (through sdim.tableau.dataclasses) need not pay.  They load
+# on first access, through __getattr__, and so do the submodules that `import sdim` used to bind
+# here, so every name of this package resolves as before.
+_LAZY_NAMES = {
+    "ExtendedTableau": "tableau_prime",
+    "hadamard_optimized": "tableau_optimized",
+    "phase_optimized": "tableau_optimized",
+    "phase_inv_optimized": "tableau_optimized",
+    "hadamard_inv_optimized": "tableau_optimized",
+}
+_LAZY_SUBMODULES = ("tableau_gates", "tableau_optimized", "tableau_prime")
+
+
+def __getattr__(name):
+    import importlib
+    if name == "__all__":
+        # What `from sdim.tableau import *` gives: the public names here and the lazy ones.
+        return sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES))
+    if name in _LAZY_NAMES:
+        value = getattr(importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
+    elif name in _LAZY_SUBMODULES:
+        value = importlib.import_module(f"{__name__}.{name}")
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES))
