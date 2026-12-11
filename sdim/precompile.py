@@ -27,11 +27,11 @@ DIMENSIONS = (2, 3, 257, 65537, 4)
 _DECODERS = ("pymatching", "union_find")
 
 
-def _circuit(d: int):
+def _circuit(q: int):
     """Every Clifford gate and noise channel, deterministic detectors, and a random measurement."""
     from sdim import Circuit
 
-    c = Circuit(6, d)
+    c = Circuit(6, q)
     c.add_gate("RESET", [0, 1, 2, 3, 4, 5])
     c.add_gate("H", [4, 5])
     # Enough operations for the compiled gate loop (see TableauRunner.compile).
@@ -60,12 +60,12 @@ def _circuit(d: int):
     return c
 
 
-def _compile_dimension(d: int) -> None:
-    """Runs every compiled path of sdim (and shepherd's decoders) once on a small circuit of dimension `d`."""
+def _compile_dimension(q: int) -> None:
+    """Runs every compiled path of sdim (and shepherd's decoders) once on a small circuit of dimension `q`."""
     from sdim import Program
     from sdim._primes import isprime
 
-    c = _circuit(d)
+    c = _circuit(q)
     Program(c).simulate()
     Program(c).simulate(shots=8)
     program = Program(c)
@@ -73,7 +73,7 @@ def _compile_dimension(d: int) -> None:
     program.sample_measurements(4, dtype="auto")
     program.sample_detectors(4)
     program.sample_detectors(4, dtype="auto")
-    if not isprime(d):
+    if not isprime(q):
         return
 
     from sdim.dem import DetectorErrorModel
@@ -109,7 +109,7 @@ def _compile_in_subprocess(dimensions: list) -> None:
         [package_root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
     result = subprocess.run(command, capture_output=True, text=True, env=env, cwd=package_root)
     if result.returncode:
-        raise RuntimeError(f"compiling the kernels at d = {dimensions} failed:\n{result.stderr}")
+        raise RuntimeError(f"compiling the kernels at q = {dimensions} failed:\n{result.stderr}")
 
 
 def _check_cache() -> None:
@@ -135,7 +135,7 @@ def precompile(dimensions=DIMENSIONS, processes: int | None = None) -> None:
     """
     Compiles the kernels that circuits of the given dimensions use, into numba's on-disk cache.
 
-    Dimensions whose tableaus have the same width (about d < 128, d < 32768 and larger) share most
+    Dimensions whose tableaus have the same width (about q < 128, q < 32768 and larger) share most
     kernels and compile in the same process; the widths compile in separate processes, `processes`
     (default: the number of CPUs) at a time.
     The cache index of a kernel is rewritten by every process that adds to it, so a last pass in this
@@ -145,16 +145,16 @@ def precompile(dimensions=DIMENSIONS, processes: int | None = None) -> None:
         RuntimeError: If numba's JIT is switched off or numba has no writable cache directory.
     """
     _check_cache()
-    dimensions = list(dict.fromkeys(int(d) for d in dimensions))
+    dimensions = list(dict.fromkeys(int(q) for q in dimensions))
     processes = processes or os.cpu_count() or 1
     groups = {}
-    for d in dimensions:
-        groups.setdefault(0 if d < 128 else 1 if d < 32768 else 2, []).append(d)
+    for q in dimensions:
+        groups.setdefault(0 if q < 128 else 1 if q < 32768 else 2, []).append(q)
     if processes > 1 and len(groups) > 1:
         with concurrent.futures.ThreadPoolExecutor(min(processes, len(groups))) as pool:
             list(pool.map(_compile_in_subprocess, groups.values()))
-    for d in dimensions:
-        _compile_dimension(d)
+    for q in dimensions:
+        _compile_dimension(q)
 
 
 def main(argv=None) -> None:
