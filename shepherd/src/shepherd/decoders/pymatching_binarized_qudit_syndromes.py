@@ -81,6 +81,7 @@ from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.edges import check_edges, edge_model, has_tables, resolve_edges, resolved_settings
 from shepherd.decoders.edges import edge_sources
+from shepherd.decoders._matching_edges import matching_edge_arrays
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -695,12 +696,11 @@ class MatchingDecoder(Decoder, name="pymatching"):
         """
         return resolved_settings(self.params, self.edges, dem)
 
-    def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledMatchingDecoder:
-        d = dem.dimension
-        nd, no = dem.num_detectors, dem.num_observables
-        resolved = resolve_edges(self.edges, dem)
-        lines = edge_model(dem, resolved)
-
+    def _edges_from_lines(self, lines: DetectorErrorModel, d: int, nd: int, no: int) -> tuple:
+        """
+        The matching edges of the line mechanisms `lines`, built in Python: (edge_u, edge_cu,
+        edge_v, edge_cv, edge_obs, edge_weight, dropped), as `compile_decoder_for_dem` takes them.
+        """
         # 1. Edges (lines on 1 or 2 detectors), merged by line.
         edge_prob: dict[tuple, float] = {}
         hyper: list[tuple[tuple, float]] = []
@@ -762,6 +762,19 @@ class MatchingDecoder(Decoder, name="pymatching"):
             q = 1.0 - math.prod(1.0 - p * (d - 1) / d for _, p in members)
             q = min(max(q, _MIN_Q), 0.5)
             edge_weight[k] = math.log((1.0 - q) / q)
+
+        return edge_u, edge_cu, edge_v, edge_cv, edge_obs, edge_weight, dropped
+
+    def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledMatchingDecoder:
+        d = dem.dimension
+        nd, no = dem.num_detectors, dem.num_observables
+        resolved = resolve_edges(self.edges, dem)
+        # The same edges from arrays in numba where it can (see decoders/_matching_edges.py),
+        # else from the line mechanisms in Python.
+        edges = matching_edge_arrays(dem, resolved, self.hyperedges, _MIN_Q)
+        if edges is None:
+            edges = self._edges_from_lines(edge_model(dem, resolved), d, nd, no)
+        edge_u, edge_cu, edge_v, edge_cv, edge_obs, edge_weight, dropped = edges
 
         compiled = CompiledMatchingDecoder(
             dimension=d, num_detectors=nd, num_observables=no,
