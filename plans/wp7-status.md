@@ -11,7 +11,7 @@ push, never force push.
 | 7.0 native build | test-wp7-0-native-build | our session | suites pass, 1452 fingerprints equal; CI: only the to_lines last-bit case failed on Windows and macOS Intel (fixed by the rank-1 branch) | int64 draws at every q; fingerprint check in CI on every platform, native and numba, every SIMD level; green, merge after the rank-1 branch |
 | 7.1 profile | test-wp7-1-profile | done | merged into test (a708bb7), benchmarks/PROFILE.md | none |
 | 7.2 circuit build | test-wp7-2-circuit-build (9fad39d) | paused for us; open to Copilot | MUST-FIX before merge: the gc pause and restore in Circuit.add_gates and Circuit.building is not thread-safe (test_building_pauses_the_collector_and_restores_it fails depending on order; the Alarm in test_an_interrupted_read_keeps_the_gates_added escapes its try). Fix: a process-wide pause counter under a lock, so only the outermost pause restores the GC | fix, merge test, check the 1452-key fingerprints, review, merge (after 7.3) |
-| 7.3 compile and set-up | test-wp7-3-compile-setup | our session | re-review PASSED at 6d86375 | merging test b0dc16d, then merge into test |
+| 7.3 compile and set-up | test-wp7-3-compile-setup | done | merged into test (5c1d6d6) | none |
 | 7.4 batch decoding | test-wp7-4-batch-decode | done | merged into test (402529d); decode 1.26x to 1.57x behind stim, reason measured (65 fault ids) | small docstring polish left for the notation rename |
 | 7.5 packed sampling | test-wp7-5-packed-sampling (57f91d3) | Copilot | local check passed (4491, 991+2); recheck against the 1452-key fingerprints after merging test | merges after 7.3 and 7.0; our session joins when a slot frees |
 | 7.7 first call | test-wp7-7-first-call (in test up to 8fdfca7 via Copilot merge 93cde3a) | hard review running (test-wp7-review-first-call) | b782805, 85dabad, 62da489 (numba internals) not in test yet | review fixes, then merge the review branch |
@@ -21,7 +21,7 @@ push, never force push.
 
 | Item | Branch | State | Next step |
 |---|---|---|---|
-| rank-1 line probability returns p exactly | test-wp7-0-rank1-lines (f0432bb) | done: 16 tests, 1452 fingerprints unchanged (1 of 1454 rank-1 mechanisms moves 1 ulp, no output key changes) | review, merge before 7.0 |
+| rank-1 line probability returns p exactly | test-wp7-0-rank1-lines (48d98e9) | review running; the to_lines test is exact again | merge before 7.0 |
 | seeded draws int64 at every q | in 7.0 | in progress | Linux bytes identical; Windows small-q changes once |
 | fingerprint check in CI on every platform, native and numba, every SIMD level | in 7.0 | in progress | part of 7.0's green gate |
 | reading audit: libm calls reaching outputs, C long and default int dtypes, float sum order SIMD vs scalar, hash and set order, long double | not started | open | one session when a slot frees; Linux-changing fixes on their own small branches |
