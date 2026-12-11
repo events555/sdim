@@ -1602,7 +1602,7 @@ class DetectorErrorModel:
         return self._checked_flat(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, n_targets)
 
     def _checked_flat(self, mech_prob, n_gens, sizes, ent_tgt, ent_val, d: int, n_targets: int) -> tuple:
-        """The arrays of `_flatten`, once every target is checked and the coefficients are reduced mod d."""
+        """The arrays of `_flatten`, once every target is checked and the coefficients are reduced mod the dimension q (`d`)."""
         bad = np.flatnonzero((ent_tgt < 0) | (ent_tgt >= n_targets))
         if len(bad):
             raise ValueError(self._bad_target_message(int(ent_tgt[bad[0]])))
@@ -7851,7 +7851,7 @@ def _flat_generators(mechs: list) -> tuple | None:
 
 @njit(inline="always")
 def _sub_mul(x, c, y, d):
-    """(x - c * y) mod d for residues x, c, y in [0, d) with d < 2**31 (c * y stays below 2**62)."""
+    """(x - c * y) mod q for residues x, c, y in [0, q) with q (the argument d) below 2**31, so c * y stays below 2**62."""
     r = x - (c * y) % d
     if r < 0:
         r += d
@@ -7875,10 +7875,11 @@ def _target_column(cols, m, target):
 @_kernel
 def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech, lptr, ltgt, lval):
     """
-    The lines of `_generator_lines` for mechanisms without tables, for a prime d below 2**31.
+    The lines of `_generator_lines` for mechanisms without tables, for a prime dimension q (the
+    argument d) below 2**31.
 
     Mechanism i has generators gen_ptr[i]:gen_ptr[i + 1], and generator g has entries
-    ent_ptr[g]:ent_ptr[g + 1] of ent_tgt / ent_val, with coefficients in [0, d) and distinct
+    ent_ptr[g]:ent_ptr[g + 1] of ent_tgt / ent_val, with coefficients in [0, q) and distinct
     targets within a generator. The kernel follows `_generator_lines` and `_reduced_basis` step
     for step on a dense matrix per mechanism, whose columns are the mechanism's targets in
     increasing order:
@@ -8115,10 +8116,10 @@ def _generator_line_arrays(mechs: list, d: int, nd: int, n_targets: int):
     Returns (line_mech, lptr, ltgt, lval, approximate): line l came from mechs[line_mech[l]] and
     has entries lptr[l]:lptr[l + 1] of ltgt / lval, sorted by target and scaled so the first
     coefficient is 1. Returns None when the kernel does not apply and `_generator_lines` must
-    run instead: d above 2**31 - 1, a table mechanism, an entry that is not a Python int or does
-    not fit in int64, a target outside 0 .. n_targets - 1, or a mechanism above
-    `_DENSE_MECHANISM_LIMIT`. In those cases `_generator_lines` gives the result, or the error,
-    that it always gave. d must be prime.
+    run instead: a dimension q (the argument d) above 2**31 - 1, a table mechanism, an entry that
+    is not a Python int or does not fit in int64, a target outside 0 .. n_targets - 1, or a
+    mechanism above `_DENSE_MECHANISM_LIMIT`. In those cases `_generator_lines` gives the result,
+    or the error, that it always gave. q must be prime.
     """
     if d > _MAX_SAMPLE_DIMENSION or any(mech.table is not None for mech in mechs):
         return None

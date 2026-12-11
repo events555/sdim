@@ -258,3 +258,17 @@ def test_nonlinear_detectors(d):
     program = Program(c)
     for _ in range(4):
         _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
+
+
+def test_pickle_state_uses_the_public_names():
+    """A pickled Program holds stabilizer_tableau and measurement_results under their own names, and no cache."""
+    program = Program(_memory(3))
+    for _ in range(3):
+        program.sample_detectors(5)
+    state = program.__getstate__()
+    assert "stabilizer_tableau" in state and "measurement_results" in state
+    assert not any(name.startswith(("_stabilizer", "_measurement", "_frame", "_pending")) for name in state)
+    # What a Program without the properties would hold: plain attributes, read back as they are.
+    plain = object.__new__(Program)
+    plain.__setstate__(state)
+    assert _values(plain.measurement_results) == _values(program.measurement_results)
