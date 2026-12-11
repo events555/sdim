@@ -182,8 +182,9 @@ on a qudit of the gate.
   img and kappa, plus the entries of the rows kappa' of section 15.4 that it writes. A shot costs
   the walk of `sdim.dem` and the entries of its fired generators, a sort of the chain positions
   they touch, and for each term of section 15.3 the entries of its rows kappa' and img. The
-  restarts of the rows kappa' are chosen along each chain so that each row has at most one entry
-  more than the per-axis row kappa_g of its run.
+  restarts of the rows kappa' are chosen along each chain so that the row of each run that can
+  be a term (its row img is not empty) has at most one entry more than the per-axis row kappa_g
+  of the run. The other runs get an empty row.
 - Nothing depends on d. Every stored number is a residue below d < 2**31, a product of two
   residues is reduced at once, and inverses come from `pow(a, -1, d)` or one modular power.
   There is no table indexed by a residue and no array with two circuit-sized dimensions.
@@ -1049,7 +1050,8 @@ class _Chains(NamedTuple):
         run_phase (np.ndarray): b of each run, a residue.
         img_ptr, img_tgt, img_val (np.ndarray): img of each run, as CSR rows over the targets.
         kap_ptr, kap_col, kap_val (np.ndarray): kappa' of each run (equation (15.4)) over the gauge
-            columns in the coordinates of section 15.4.
+            columns in the coordinates of section 15.4. A run with an empty row img is never a term,
+            and its row is empty.
         live_prefix (np.ndarray): live_prefix[p] is the number of positions below p whose row img
             is not empty.
         useful_end (np.ndarray): Per position, the end of the stretch of its chain that reaches a
@@ -1146,7 +1148,7 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
 
     # kappa' of each run (15.4): a private column of a run's first axis can restart the row there.
     # Any subset of the restarts is a valid change of coordinates. `_restarts` picks one per chain
-    # so that no run gets a row more than one entry longer than its kappa_g.
+    # so that no run with a non-empty row img gets a row more than one entry longer than its kappa_g.
     holders = np.bincount(kap_col, minlength=max(n_cols, 1))
     private = np.full(n, -1, dtype=np.int64)
     first_private = np.flatnonzero(holders[kap_col] == 1)
@@ -1157,7 +1159,7 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
         private[owner[keep]] = kap_col[first_private[keep]]
     kp_l, kc_l, kv_l = kap_ptr.tolist(), kap_col.tolist(), kap_val.tolist()
     private_l, ch_end_l = private.tolist(), ch_end.tolist()
-    run_start_l = run_start.tolist()
+    run_start_l, run_live_l = run_start.tolist(), run_live.tolist()
 
     def add_chain_row(acc, g):
         for e in range(kp_l[g], kp_l[g + 1]):
@@ -1176,7 +1178,8 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
         while stop < len(run_start_l) and run_start_l[stop] < end:
             stop += 1
         firsts = [order_l[run_start_l[q]] for q in range(r, stop)]
-        restart = _restarts(firsts, private_l, add_chain_row)
+        live_runs = run_live_l[r:stop]
+        restart = _restarts(firsts, private_l, add_chain_row, live_runs)
         plain: dict = {}
         acc: dict = {}
         anchored = False
@@ -1186,10 +1189,12 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
                 acc, anchored = {private_l[g]: 1}, True
             elif anchored:
                 add_chain_row(acc, g)
-            row = acc if anchored else plain
-            for k in sorted(row):
-                out_col.append(k)
-                out_val.append(row[k])
+            # A run with an empty row img is never a term (section 15.3), so its row kappa' is left empty.
+            if live_runs[q]:
+                row = acc if anchored else plain
+                for k in sorted(row):
+                    out_col.append(k)
+                    out_val.append(row[k])
             out_ptr.append(len(out_col))
         r = stop
 
@@ -1212,21 +1217,22 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
                    np.array(out_val, dtype=np.int64), live_prefix, useful_end)
 
 
-def _restarts(firsts: list, private: list, add_chain_row) -> list:
+def _restarts(firsts: list, private: list, add_chain_row, live: list) -> list:
     """
     Which runs of one chain restart their gauge row at a private column (section 15.4 of `MAGIC.md`).
 
     `firsts` holds the first axis of each run of the chain in order, `private[g]` the private
-    column of axis g or -1, and `add_chain_row(acc, g)` adds the chain row kappa~_g to a dict.
-    Without a restart before it, the row of a run is kappa_g. After the last restart, at a run h,
-    it is e_k(h) + kappa_g - kappa_h. The chain is cut into segments that start at the runs with a
-    private column. At the start of each segment the rule keeps the current restart or makes a
-    new one, whichever gives every run of the segment a row at most one entry longer than its
-    kappa_g, and of those the one with fewer entries over the segment, the new one on a tie. When
-    neither does, every
+    column of axis g or -1, `add_chain_row(acc, g)` adds the chain row kappa~_g to a dict, and
+    `live[q]` is true when run q has a non-empty row img. Only those runs are terms of a law
+    (section 15.3), so only their rows count below. Without a restart before it, the row of a run
+    is kappa_g. After the last restart, at a run h, it is e_k(h) + kappa_g - kappa_h. The chain is
+    cut into segments that start at the runs with a private column. At the start of each segment
+    the rule keeps the current restart or makes a new one, whichever gives every live run of the
+    segment a row at most one entry longer than its kappa_g, and of those the one with fewer
+    entries over the live runs of the segment, the new one on a tie. When neither does, every
     restart made so far is undone, so the chain up to there keeps kappa_g, which always meets the
-    bound. Every row then has at most one entry more than the kappa_g of its run. The time is
-    linear in the runs and the entries of the chain rows: three rows are kept up to date along
+    bound. Every live run then has a row with at most one entry more than its kappa_g. The time
+    is linear in the runs and the entries of the chain rows: three rows are kept up to date along
     the chain, and only their sizes are read.
 
     Returns:
@@ -1250,6 +1256,9 @@ def _restarts(firsts: list, private: list, add_chain_row) -> list:
                 add_chain_row(new, g)
             if current is not None:
                 add_chain_row(current, g)
+            if not live[q]:
+                continue
+            if current is not None:
                 kept_ok = kept_ok and len(current) <= len(plain) + 1
                 kept_size += len(current)
             else:

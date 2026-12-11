@@ -641,3 +641,28 @@ def test_restarts_are_chosen_per_segment(d):
                       for m in rng.choice(model.num_mechanisms, size=3, replace=False)]
             assert model.law(faults) == plain.law(faults)
     assert sizes[64] <= 2 * sizes[32] + 8 and sizes[32] <= 2 * sizes[16] + 8, sizes
+
+
+def test_runs_with_an_empty_img_do_not_force_an_undo():
+    """
+    The choice of restarts of section 15.4 on one chain of three runs. Run 0 has the private
+    column 0 and three shared columns, run 1 the private column 1, and run 2 has no private
+    column and cancels the shared columns of run 0, so kappa_2 = {0, 1}. Both choices at run 1
+    give run 2 a row with 4 or 5 entries, beyond the bound 3. When run 2 is live this undoes the
+    restart at run 0. When its row img is empty it is never a term, so it takes no part in the
+    choice, and both restarts stay.
+    """
+    d = 5
+    rows = {0: {0: 1, 20: 1, 21: 1, 22: 1}, 1: {1: 1}, 2: {20: d - 1, 21: d - 1, 22: d - 1}}
+    private = [0, 1, -1]
+
+    def add_chain_row(acc, g):
+        for k, v in rows[g].items():
+            y = (acc.get(k, 0) + v) % d
+            if y:
+                acc[k] = y
+            else:
+                acc.pop(k, None)
+
+    assert magic._restarts([0, 1, 2], private, add_chain_row, [1, 1, 1]) == [False, False, False]
+    assert magic._restarts([0, 1, 2], private, add_chain_row, [1, 1, 0]) == [True, True, False]
