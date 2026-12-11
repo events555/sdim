@@ -160,8 +160,16 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if self._batch:
             # Each edge carries its observables as fault ids, for decode_batch (see
             # `_decode_batch`). Fault ids do not change the matching or the edges it returns.
-            obs_ids = [set(np.flatnonzero(row).tolist()) for row in
-                       np.asarray(self.edge_obs, dtype=np.int64).reshape(len(self.edge_u), -1) % 2]
+            # Most edges carry no observable and get None. The others get their set from one
+            # pass over the non-zero entries, not one numpy call per edge.
+            obs_ids = [None] * len(self.edge_u)
+            rows, cols = np.nonzero(
+                np.asarray(self.edge_obs, dtype=np.int64).reshape(len(self.edge_u), -1) % 2)
+            for k, o in zip(rows.tolist(), cols.tolist()):
+                if obs_ids[k] is None:
+                    obs_ids[k] = {o}
+                else:
+                    obs_ids[k].add(o)
             for u, v, w, f in zip(self.edge_u.tolist(), self.edge_v.tolist(),
                                   self.edge_weight.tolist(), obs_ids):
                 if v < 0:
