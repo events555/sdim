@@ -2353,8 +2353,9 @@ class SimulationOptions:
 
 
 # The fields of an instruction that a frame sampler call reads, directly or through the reference
-# shot on the tableau.
-_INSTRUCTION_FIELDS = operator.attrgetter("gate_name", "qudit_index", "target_index", "gate_id", "name", "params")
+# shot on the tableau, besides its params (see _FrameCache).
+_INSTRUCTION_FIELDS = operator.attrgetter("gate_name", "qudit_index", "target_index", "gate_id", "name")
+_INSTRUCTION_PARAMS = operator.attrgetter("params")
 _PLAIN_PARAM_TYPES = (int, float, str, bool, type(None))
 
 
@@ -2428,7 +2429,7 @@ class _FrameCache:
     def __init__(self, circuits, fields, params, param_copies, initial, size, ir_array, detector_info,
                  noise_model, plan, draws, state_before, reference):
         self.circuits = circuits          # [(circuit, num_qudits, dimension, gate_data)]
-        self.fields = fields              # per circuit, the list of _INSTRUCTION_FIELDS
+        self.fields = fields              # per circuit, _INSTRUCTION_FIELDS and params ids (see snapshot)
         self.params = params              # the distinct params objects, and their copies
         self.param_copies = param_copies
         # The params that are dicts of plain values (compared with ==), and the others.
@@ -2449,15 +2450,21 @@ class _FrameCache:
 
     @staticmethod
     def snapshot(circuits) -> tuple:
-        """(circuits, fields, distinct params, their copies) of a list of circuits."""
+        """
+        (circuits, fields, distinct params, their copies) of a list of circuits.  The fields of a
+        circuit are (the list of _INSTRUCTION_FIELDS, the list of the ids of the params objects):
+        tuples and lists of ints and strings, which the garbage collector does not walk once it
+        has seen them.  The cache keeps the params objects alive, so their ids name them.
+        """
         entries, fields = [], []
-        for circuit in circuits:
-            entries.append((circuit, circuit.num_qudits, circuit.dimension, circuit.gate_data))
-            fields.append(list(map(_INSTRUCTION_FIELDS, circuit.operations)))
         distinct = {}
-        for circuit_fields in fields:
-            distinct.update(zip(map(id, map(operator.itemgetter(5), circuit_fields)),
-                                map(operator.itemgetter(5), circuit_fields)))
+        for circuit in circuits:
+            operations = circuit.operations
+            entries.append((circuit, circuit.num_qudits, circuit.dimension, circuit.gate_data))
+            params = list(map(_INSTRUCTION_PARAMS, operations))
+            ids = list(map(id, params))
+            distinct.update(zip(ids, params))
+            fields.append((list(map(_INSTRUCTION_FIELDS, operations)), ids))
         params = list(distinct.values())
         copies = [p.copy() if type(p) is dict and all(type(v) in _PLAIN_PARAM_TYPES for v in p.values())
                   else copy.deepcopy(p) for p in params]
@@ -2472,17 +2479,21 @@ class _FrameCache:
         """Whether `circuits` are the snapshot's circuits, with the same instructions and params."""
         if type(circuits) is not list or len(circuits) != len(self.circuits):
             return False
-        for circuit, (cached, num_qudits, dimension, gate_data), fields in zip(circuits, self.circuits, self.fields):
+        for circuit, (cached, num_qudits, dimension, gate_data), (fields, _) in zip(circuits, self.circuits,
+                                                                                     self.fields):
             if (circuit is not cached or circuit.num_qudits != num_qudits or circuit.dimension != dimension
                     or circuit.gate_data is not gate_data or len(circuit.operations) != len(fields)):
                 return False
-        for circuit, fields in zip(circuits, self.fields):
+        for circuit, (fields, ids) in zip(circuits, self.fields):
+            operations = circuit.operations
+            # Field by field, in C, and the params objects by identity.
             try:
-                # Field by field, in C; params of one object compare by identity.
-                if any(map(operator.ne, map(_INSTRUCTION_FIELDS, circuit.operations), fields)):
+                if any(map(operator.ne, map(_INSTRUCTION_FIELDS, operations), fields)):
                     return False
             except Exception:
-                return False            # params that == cannot compare (arrays, say)
+                return False            # a field whose != raises
+            if list(map(id, map(_INSTRUCTION_PARAMS, operations))) != ids:
+                return False
         # Params dicts of plain values compare with == in C, the others value by value.
         plain, plain_copies, other, other_copies = self.params_by_kind
         return plain == plain_copies and all(map(_same_value, other, other_copies))
@@ -2491,13 +2502,13 @@ class _FrameCache:
         """The circuits as the snapshot holds them: new instructions with the snapshot's fields and params."""
         copies = {id(params): params_copy for params, params_copy in zip(self.params, self.param_copies)}
         circuits = []
-        for (circuit, num_qudits, dimension, gate_data), fields in zip(self.circuits, self.fields):
+        for (circuit, num_qudits, dimension, gate_data), (fields, ids) in zip(self.circuits, self.fields):
             operations = []
-            for gate_name, qudit_index, target_index, gate_id, name, params in fields:
+            for (gate_name, qudit_index, target_index, gate_id, name), params_id in zip(fields, ids):
                 instruction = object.__new__(CircuitInstruction)
                 instruction.__dict__.update(gate_data=gate_data, gate_name=gate_name, qudit_index=qudit_index,
                                             target_index=target_index, gate_id=gate_id, name=name,
-                                            params=copies[id(params)])
+                                            params=copies[params_id])
                 operations.append(instruction)
             frozen = copy.copy(circuit)
             frozen.num_qudits, frozen.dimension, frozen.gate_data = num_qudits, dimension, gate_data
@@ -3147,6 +3158,8 @@ class Program:
             for _ in range(cache.draws):
                 random.choice(range(d))
             self._pending_reference = _PendingReference(cache, state, True, True)
+            # The earlier shot's results and tableau are no longer the program's: free them.
+            self._measurement_results = self._stabilizer_tableau = None
             reference = cache.reference if same else None
         else:
             self._tableau_noise_enabled = False
