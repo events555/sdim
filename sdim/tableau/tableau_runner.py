@@ -82,6 +82,13 @@ _DONE = 0
 _RANDOM = 1        # a random measurement at the returned position, rotated into the Z basis
 _NOISE_GATE = 2    # a noise gate at the returned position, while noise is on
 
+# Whether shots at d = 2 without noise run on bit-packed rows (tableau_bits), which give the same
+# results as the int64 loop faster; False keeps the int64 loop.
+_BIT_ROWS = True
+# The codes in the order `tableau_bits._run_bits` reads them.
+_BIT_CODES = np.array([_SKIP, _PAULI, _H, _H_INV, _P, _P_INV, _CNOT, _CNOT_INV, _CZ, _CZ_INV, _SWAP, _MEASURE,
+                       _MEASURE_X, _RESET, _NOISE, _MULTIPLY, _DONE, _RANDOM], dtype=np.int64)
+
 _ONE_QUDIT = {0: _SKIP, 5: _H, 6: _H_INV, 7: _P, 8: _P_INV, 14: _MEASURE, 15: _MEASURE_X,
               16: _RESET, 17: _NOISE, 22: _MULTIPLY}
 _TWO_QUDIT = {9: _CNOT, 10: _CNOT_INV, 11: _CZ, 12: _CZ_INV, 13: _SWAP, 18: _NOISE}
@@ -597,6 +604,12 @@ class TableauRunner:
         arrays = (tableau.x_block, tableau.z_block, tableau.phase_vector,
                   tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector)
         noise_on = bool(noise_on) and self._has_noise
+        if self.dimension == 2 and not noise_on and _BIT_ROWS:
+            # At d = 2 without noise, the loop runs on bit-packed rows (see tableau_bits), which
+            # give the same results and tableau.  The arrays get the reduced values back at the end.
+            tableau.modulo()
+            yield from self._run_bits(arrays)
+            return
         if noise_on or self._codes.shape[0] < _NARROW_OPERATIONS_PER_QUDIT * self.num_qudits:
             # Program.apply_gate applies the noise to the tableau's own arrays, and a short shot
             # does not pay for the narrow copy.
@@ -652,6 +665,39 @@ class TableauRunner:
             else:
                 break
             position += 1
+
+    def _run_bits(self, arrays):
+        """
+        The loop of `run` at d = 2 without noise, on the bit-packed tableau of `tableau_bits`: the
+        same kernel stops, the same random measurement draws in the same order, and the six
+        arrays written back at the end, also when the caller stops early or something raises.
+        """
+        from .tableau_bits import BitTableau, _after_random, _run_bits
+        bits = BitTableau(arrays, self.num_qudits)
+        state = bits.state
+        out = np.empty((max(self._num_measurements, 1), 2), dtype=np.int64)
+        program = self._program
+        instructions = self._instructions
+        measured = self._measured
+        position = 0
+        total = self._codes.shape[0]
+        try:
+            while position < total:
+                position, reason, n_out = _run_bits(*state, program, position, out, _BIT_CODES)
+                if n_out:
+                    for op, value in out[:n_out].tolist():
+                        yield instructions[op], MeasurementResult(measured[op], True, value)
+                if reason != _RANDOM:
+                    break
+                q = int(self._qs[position])
+                first = bits.collapse(q)
+                outcome = measurement_outcome(2)
+                _after_random(*state, q, first, outcome, _RESET, _MEASURE_X, int(self._codes[position]))
+                yield instructions[position], MeasurementResult(measured[position], False, outcome)
+                position += 1
+        finally:
+            bits.store(arrays)
+            self._last_xcount = bits.xcount()
 
     def _noise_stretches(self):
         """
