@@ -15,7 +15,7 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism, SparseDetectors
 import sdim.dem as dem_module
 import sdim.fault_count as fc
 
-from .test_dem_fired import lists_of, model_of
+from .test_dem_fired import RECORDED, SPLITS as FINGERPRINT_SPLITS, digest, lists_of, model_of
 
 DIMENSIONS = [2, 3, 6, 65537, 1000003, 2147483629]
 SPLITS = (1, 7, 255, 256, 257, 513)
@@ -69,6 +69,21 @@ def test_sparse_rows_are_the_nonzeros_of_the_dense_rows(d, kind):
         got, got_obs = sparse.sample_sparse(1500)
         check_sparse(got, rows, d, dense.dtype)
         assert got_obs.dtype == dense.dtype and np.array_equal(got_obs, obs)
+
+
+def test_sparse_stream_across_accumulator_widths():
+    # Same output dtype, different scratch dtypes (uint8 and uint32). Both sparse kernels
+    # must select the right overload when switching between models in the same process.
+    # To reproduce the original collision reliably on glibc, start Python with
+    # GLIBC_TUNABLES=glibc.malloc.tcache_count=0 MALLOC_PERTURB_=42.
+    for d in (3, 65537, 3):
+        dem = model_of(d, "mixed")
+        sampler = dem.compile_sampler(seed=5, dtype=np.int64)
+        parts = []
+        for i, n in enumerate(FINGERPRINT_SPLITS):
+            sparse, obs, *_ = sampler.sample_sparse(n, return_fired=bool(i % 2))
+            parts.extend((sparse.to_dense(dem.num_detectors), obs))
+        assert digest(*parts) == RECORDED[f"{d}/mixed/5/int64"]
 
 
 def call(sampler, kind, n, mask):
