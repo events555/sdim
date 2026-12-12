@@ -2,12 +2,12 @@
 Reading `measurement_results` after a frame sampler call that reused its cache, while another
 thread draws from Python's `random` module.
 
-Before the cache, reading the attribute did not touch `random`. A read must still leave every
-draw of the other thread distinct: no state of `random` may be set back while it runs.
+Before the cache, reading the attribute did not touch `random`. A draw by another thread
+during a read must still see and advance the module's generator normally.
 """
 
 import random
-import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from sdim import Circuit, Program
 
@@ -30,25 +30,22 @@ def _memory(d, rounds=8, n=12):
     return c
 
 
-def test_reading_the_reference_shot_does_not_rewind_random_in_another_thread():
-    c = _memory(3)
-    programs = [Program(c) for _ in range(10)]
-    for program in programs:
-        for _ in range(3):
-            program.sample_detectors(10)
-    draws, stop = [], threading.Event()
+def test_reading_the_reference_shot_does_not_rewind_random_in_another_thread(monkeypatch):
+    program = Program(_memory(3))
+    for _ in range(3):
+        program.sample_detectors(10)
 
-    def draw():
-        while not stop.is_set():
-            draws.append(random.random())
+    expected = random.Random()
+    expected.setstate(random.getstate())
+    simulate = Program._simulate_tableau
+    draws = []
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        def draw_during_reference(self, *args, **kwargs):
+            draws.append(worker.submit(random.random).result())
+            return simulate(self, *args, **kwargs)
 
-    thread = threading.Thread(target=draw)
-    thread.start()
-    try:
-        for program in programs:
-            program.sample_detectors(10)
-            program.measurement_results
-    finally:
-        stop.set()
-        thread.join()
-    assert len(set(draws)) == len(draws)
+        monkeypatch.setattr(Program, "_simulate_tableau", draw_during_reference)
+        program.measurement_results
+
+    assert draws == [expected.random()]
+    assert random.getstate() == expected.getstate()
