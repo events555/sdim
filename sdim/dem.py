@@ -300,8 +300,8 @@ These mechanisms are exact and independent, so `sample`, `to_lines`,
 `to_generator_lines` and the decoders take them as they take any other
 subgroup mechanism. The
 solve costs at most 256 terms per distinct table (N2) whatever d is, with
-the transform summed exactly in fractions and the logarithms and
-exponentials correctly rounded, in decimal arithmetic, so that it keeps its
+the transform summed exactly over a common denominator and each binary64
+logarithm and exponential correctly rounded, so that it keeps its
 precision at d = 2147483629 and near full mixing, and so that every platform
 and Python gives the same bits. The C library's `log1p` and `expm1` do not:
 they differ between platforms and between processor features, and the sums
@@ -362,11 +362,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from fractions import Fraction
 from pathlib import Path
 import contextlib
 import copy
-import decimal
 import dis
 import functools
 import gc
@@ -4709,60 +4707,6 @@ _CODE_TABLE = np.array([False] * 4 + [True] * 2 + [False] * 18)
 CLASS_SPLIT_TOLERANCE = 2.0 ** -44
 
 
-# The values of `_class_split` that are logarithms and exponentials come from decimal arithmetic with
-# this many digits, past the leading zeros of the result (a float holds 16), and with 30 more digits
-# each time that does not decide their rounding (see `_nearest_float`). That is about one value in 10**11.
-_CLASS_SPLIT_DIGITS = 30
-
-
-def _nearest_float(digits: int, evaluate) -> float:
-    """
-    The float nearest to a real number that `evaluate` approximates in decimal arithmetic.
-
-    evaluate(context) gets a decimal context of the given precision, and returns a Decimal y that is
-    within 10**(3 - digits) of the number when |y| < 10, and within 10**(2 - digits) |y| otherwise.
-    That holds for a correctly rounded logarithm or exponential together with the rounding of its
-    argument and of the subtraction around it. A Decimal converts to the nearest float, and rounding
-    is monotonic, so if y - slack and y + slack round to the same float, so does the number. If not,
-    evaluate runs again with 30 more digits. That ends, since the number is never a float or the
-    midpoint of two: it is the logarithm of a rational other than 1, or 1 - exp(-r) for a rational
-    r other than 0, and those are transcendental. The result is the same on every platform and for
-    both decimal implementations, unlike the C library's log1p, log and expm1.
-    """
-    while True:
-        context = decimal.Context(prec=digits, rounding=decimal.ROUND_HALF_EVEN, Emin=decimal.MIN_EMIN,
-                                  Emax=decimal.MAX_EMAX, traps=[decimal.InvalidOperation])
-        y = evaluate(context)
-        slack = decimal.Decimal((0, (1,), 3 - digits + max(0, y.adjusted())))
-        low, high = float(context.subtract(y, slack)), float(context.add(y, slack))
-        if low == high:
-            return low
-        digits += 30
-
-
-def _log_one_plus(x: Fraction) -> float:
-    """The float nearest to log(1 + x) for a Fraction x > -1, from the exact fraction."""
-    if not x:
-        return 0.0
-    numerator, denominator = x.numerator, x.denominator
-    # log(1 + x) is about x, so it has about log10(1 / |x|) leading zeros, and the argument 1 + x as
-    # a decimal needs that many digits more than a value of size 1.
-    zeros = max(0, (denominator.bit_length() - numerator.bit_length() + 1) * 30103 // 100000 + 1)
-    return _nearest_float(_CLASS_SPLIT_DIGITS + zeros,
-                          lambda context: context.ln(context.divide(denominator + numerator, denominator)))
-
-
-def _one_minus_exp(rate: float) -> float:
-    """The float nearest to 1 - exp(-rate), that is -expm1(-rate), for a float rate >= 0, exactly."""
-    if not rate:
-        return 0.0
-    exponent = decimal.Decimal(-rate)
-    # 1 - exp(-rate) is about rate, so it has about log10(1 / rate) leading zeros.
-    zeros = max(0, -exponent.adjusted())
-    return _nearest_float(_CLASS_SPLIT_DIGITS + zeros,
-                          lambda context: context.subtract(1, context.exp(exponent)))
-
-
 def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
     """
     The exact split of a channel of class keys into independent subgroup mechanisms.
@@ -4790,28 +4734,25 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
     independent mechanisms of stim's DEM for PAULI_CHANNEL_1 and PAULI_CHANNEL_2.
 
     Rounding. x_U = F(U) - 1 = sum over S != {} of p_S ((-1/(d - 1))**|S and U| - 1) is computed
-    exactly, in fractions, from the float probabilities. Then log F(U) is the float nearest to the
-    exact log(1 + x_U), without rounding x_U first: near full mixing F(U) is close to 0, and a
-    rounded x_U would lose about 2**-53 / F(U). 1 / (d - 1) is tiny at large d, and the exact sum
-    keeps it at d = 2147483629. Each lambda_T is an exact sum (math.fsum) of its 2**|T| terms, so
-    every rate is within a few units in the last place of the largest |log F(U)|, call it L. A
-    rate far below L therefore keeps its absolute precision, about 2**-50 L, not its relative
+    exactly, from the float probabilities. Then log F(U) is log1p(float(x_U)) when x_U > -1/2
+    and log(float(1 + x_U)) otherwise, each call correctly rounded. Near full mixing F(U) is
+    close to 0, and a rounded x_U would lose about 2**-53 / F(U). 1 / (d - 1) is tiny at large d,
+    and the exact sum keeps it at d = 2147483629. Each lambda_T is an exact sum (math.fsum) of
+    its 2**|T| terms, so every rate is within a few units in the last place of the largest
+    |log F(U)|, call it L. A rate far below L keeps its absolute precision, about 2**-50 L, not its relative
     precision. A rate with |lambda_T| <= CLASS_SPLIT_TOLERANCE * L (2**-44 L) is rounding and
     becomes 0. Dropping such rates moves no log F(U) by more than 15 * 2**-44 L, below 1e-12 L.
     A rate below -CLASS_SPLIT_TOLERANCE * L is a negative rate, and the split is refused. Then
     pi_T is the float nearest to 1 - exp(-lambda_T).
 
-    The logarithms and exponentials come from decimal arithmetic, correctly rounded and the same
-    on every platform and Python (see `_nearest_float`), not from the C library's log1p, log and
-    expm1. Those differ between platforms, and between processor features on one machine, by a unit
-    in the last place of a logarithm, and the alternating sums turn that into tens to thousands of
-    units in a rate. A rate within rounding of the tolerance could then be kept on one platform and
+    The logarithms and exponentials use certified bounds (see `_class_math`), not the C library's
+    log1p, log and expm1. Those differ between platforms, and between processor features on one
+    machine, by a unit in the last place of a logarithm. The alternating sums turn that into tens
+    to thousands of units in a rate. A rate within rounding of the tolerance could then be kept on one platform and
     dropped on another, and change which mechanisms exist.
 
-    The cost is (2**k)**2 terms for k = 2 * num_qudits coordinates (256 for N2), in fractions
-    whose size does not grow with d beyond the 31 bits of d - 1, and 2**k - 1 logarithms and at
-    most as many exponentials in decimal arithmetic, so about a millisecond per distinct table
-    (N2) whatever d is.
+    The cost is (2**k)**2 terms for k = 2 * num_qudits coordinates (256 for N2), and
+    2**k - 1 logarithms and at most as many exponentials per distinct table.
 
     Args:
         entries (dict): The stored table of class keys (tuples of 0 and '*') to probabilities.
@@ -4830,26 +4771,34 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
             lambda_T, the message gives the weight of class T and the weight that the other
             rates, as independent mechanisms, already put on it (see `_negative_rate_message`).
     """
+    from . import _class_math
+
     width = 2 * num_qudits
     full = (1 << width) - 1
-    classes = [(sum(1 << j for j in range(width) if key[j] == STAR), Fraction(float(p))) for key, p in entries.items()]
+    classes = [(sum(1 << j for j in range(width) if key[j] == STAR), *float(p).as_integer_ratio())
+               for key, p in entries.items()]
     if not classes:
         return ()
-    c = Fraction(-1, d - 1)
-    shrink = [Fraction(0)] + [c ** m - 1 for m in range(1, width + 1)]
-    popcount = [bin(m).count("1") for m in range(full + 1)]
+    # All p denominators divide the largest (they are powers of two), and
+    # all denominators of the shrink factors c**m - 1 divide (d-1)**width.
+    scale = max(den for _, _, den in classes)
+    weights = [(mask, n * (scale // den)) for mask, n, den in classes]
+    d = int(d)
+    q_scale = (d - 1) ** width
+    shrink = [(-1) ** m * (d - 1) ** (width - m) - q_scale for m in range(width + 1)]
+    denominator = scale * q_scale
+    popcount = [m.bit_count() for m in range(full + 1)]
     log_f = [0.0] * (full + 1)
     for u in range(1, full + 1):
-        # The exact x_U, with the weights of the classes that meet U in m coordinates summed first.
-        weights = [Fraction(0)] * (width + 1)
-        for mask, p in classes:
-            weights[popcount[mask & u]] += p
-        x = sum(weights[m] * shrink[m] for m in range(1, width + 1))
-        if x <= -1:
+        x = sum(w * shrink[popcount[mask & u]] for mask, w in weights)
+        if x <= -denominator:
             raise ValueError(f"{name} pauli_probs: this channel of class keys is fully mixing on a subgroup, or "
                              "beyond, so it has no split into independent subgroup mechanisms. List its Paulis "
                              "in a pauli_probs table, which compiles to an exact table mechanism at small d.")
-        log_f[u] = _log_one_plus(x)
+        if 2 * x > -denominator:
+            log_f[u] = _class_math.log1p(x / denominator)
+        else:
+            log_f[u] = _class_math.log((denominator + x) / denominator)
     tolerance = CLASS_SPLIT_TOLERANCE * max(-value for value in log_f)
     rates = {}
     for t in range(1, full + 1):
@@ -4864,9 +4813,9 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
         rates[t] = math.fsum(terms)
     worst = min(rates, key=rates.get)
     if rates[worst] < -tolerance:
-        given = math.fsum(float(p) for mask, p in classes if mask == worst)
+        given = math.fsum(n / den for mask, n, den in classes if mask == worst)
         raise ValueError(_negative_rate_message(name, worst, given, rates, tolerance, d, width))
-    return tuple((t, _one_minus_exp(rate)) for t, rate in rates.items() if rate > tolerance)
+    return tuple((t, _class_math.one_minus_exp(rate)) for t, rate in rates.items() if rate > tolerance)
 
 
 def _class_name(mask: int, width: int) -> str:
@@ -4881,22 +4830,29 @@ def _implied_weight(t: int, rates: dict, tolerance: float, d: int, width: int) -
     That channel has F'(U) = exp(-sum over T' meeting U of lambda_T'). Its class weights follow
     from F' by the inverse of F(U) = sum_S p_S c**|S and U| (c = -1/(d - 1)), one coordinate at a
     time: (F0, F1) = (p0 + p1, p0 + c p1) gives p0 = (c F0 - F1) / (c - 1) and p1 = (F1 - F0) / (c - 1).
-    The transform is applied in fractions to G = F' - 1 = expm1(...), whose inverse is p' less the
+    The transform is applied exactly to G = F' - 1 = expm1(...), whose inverse is p' less the
     identity's weight, so a small weight keeps the absolute precision of G. The cost is 2**k x 2**k
     terms for k coordinates, with no dependence on d beyond the 31 bits of d - 1.
     """
+    from . import _class_math
+
     full = (1 << width) - 1
-    c = Fraction(-1, d - 1)
     others = [(mask, rate) for mask, rate in rates.items() if mask != t and rate > tolerance]
-    weights = [Fraction(0)] + [Fraction(-_one_minus_exp(math.fsum(rate for mask, rate in others if mask & u)))
-                               for u in range(1, full + 1)]
+    values = [0.0] + [-_class_math.one_minus_exp(math.fsum(rate for mask, rate in others if mask & u))
+                      for u in range(1, full + 1)]
+    ratios = [v.as_integer_ratio() for v in values]
+    denominator = max(den for _, den in ratios)
+    weights = [n * (denominator // den) for n, den in ratios]
+    d = int(d)
+    # Substituting c = -1/(d-1) leaves integer numerators and introduces
+    # just one common factor d in the denominator at each inverse step.
     for j in range(width):
         bit = 1 << j
         for s in range(full + 1):
             if not s & bit:
                 f0, f1 = weights[s], weights[s | bit]
-                weights[s], weights[s | bit] = (c * f0 - f1) / (c - 1), (f1 - f0) / (c - 1)
-    return float(weights[t])
+                weights[s], weights[s | bit] = f0 + (d - 1) * f1, (d - 1) * (f0 - f1)
+    return weights[t] / (denominator * d ** width)
 
 
 def _negative_rate_message(name: str, t: int, given: float, rates: dict, tolerance: float, d: int,
