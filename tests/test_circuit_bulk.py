@@ -553,14 +553,16 @@ def test_a_gate_table_subclass_that_raises_keeps_the_earlier_instructions():
     assert [op.qudit_index for op in c.operations] == [0, 1]
 
 
-def test_operations_is_a_plain_attribute():
-    assert Circuit.operations is None
+def test_operations_reads_as_a_plain_attribute():
+    # The operations are kept as arrays until they are read, and then as the list read.
+    assert isinstance(Circuit.operations, property)
     for method in ("add_gate", "add_gates"):
         c = Circuit(3, 3)
         getattr(c, method)("H", [0, 1])
         getattr(c, method)("DETECTOR", expr="rec[-1]")
         assert list(vars(c)) == ["num_qudits", "dimension", "operations", "gate_data"]
-        assert vars(c)["operations"] is c.operations and len(c.operations) == 3
+        operations = c.operations
+        assert vars(c)["operations"] is operations is c.operations and len(operations) == 3
         del c.operations
         assert c.operations is None
 
@@ -642,3 +644,85 @@ def test_interrupted_building_block_keeps_the_callers_gc_change():
         assert not gc.isenabled()
     finally:
         (gc.enable if original else gc.disable)()
+
+
+def _list_built(build):
+    """The circuit `build` makes, kept as a list of instructions from the start."""
+    real = circuit_module._make_instructions
+    circuit_module._make_instructions = lambda *args: real(*args)
+    try:
+        return build()
+    finally:
+        circuit_module._make_instructions = real
+
+
+def _mixed_circuit():
+    c = Circuit(4, 3)
+    c.add_gates("H", [0, 1, 2])
+    c.add_gate("CNOT", 0, 1)
+    c.add_gates("CZ", [1, 2], [2, 3])
+    c.add_gate("N1", [0, 3], prob=0.1)
+    c.add_gates("M", [0, 1, 2, 3])
+    c.add_gate("DETECTOR", expr="rec[-1] + 2*rec[-2]")
+    c.add_gate("TICK")
+    c.add_gates("R", [3])
+    c.add_gate("OBSERVABLE", expr="rec[-3]", index=0)
+    return c
+
+
+def test_reading_the_operations_gives_what_a_list_kept_circuit_holds():
+    stored, listed = _mixed_circuit(), _list_built(_mixed_circuit)
+    assert type(circuit_module.operations_of(stored)) is circuit_module._OperationStore
+    assert type(circuit_module.operations_of(listed)) is list
+    assert str(stored) == str(listed)
+    assert pickle.dumps(stored) == pickle.dumps(listed)
+    assert pickle.dumps(copy.deepcopy(_mixed_circuit())) == pickle.dumps(copy.deepcopy(listed))
+    assert repr(stored) == repr(listed) and stored == listed
+    assert _ops(stored) == _ops(listed)
+
+
+def test_the_store_reads_single_operations_without_making_the_list():
+    stored, listed = _mixed_circuit(), _list_built(_mixed_circuit)
+    store = circuit_module.operations_of(stored)
+    assert len(store) == len(listed.operations)
+    for index in range(-len(store), len(store)):
+        assert store[index] == listed.operations[index]
+    with pytest.raises(IndexError):
+        store[len(store)]
+    assert [op.gate_id for op in store] == [op.gate_id for op in listed.operations]
+    assert circuit_module.operations_of(stored) is store
+
+
+def test_appends_after_the_operations_are_read_go_to_the_list():
+    stored, listed = _mixed_circuit(), _list_built(_mixed_circuit)
+    operations = stored.operations
+    for c in (stored, listed):
+        c.add_gates("H", [1, 2])
+        c.add_gate("M", 1)
+    assert stored.operations is operations and _ops(stored) == _ops(listed)
+    assert pickle.dumps(stored) == pickle.dumps(listed)
+
+
+def test_compiled_outputs_do_not_read_the_operations():
+    from sdim import Program
+    from sdim._backend import _native
+    from sdim.dem import DetectorErrorModel
+
+    def build():
+        c = Circuit(3, 2)
+        c.add_gates("RESET", [0, 1, 2])
+        c.add_gates("CNOT", [0, 2], [1, 1])
+        c.add_gate("N1", [0, 1, 2], prob=0.05)
+        c.add_gates("M", [1])
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        return c
+
+    stored, listed = build(), _list_built(build)
+    assert type(circuit_module.operations_of(listed)) is list
+    outputs = []
+    for c in (stored, listed):
+        np.random.seed(1)
+        outputs.append((pickle.dumps(Program(c).sample_detectors(40)), str(DetectorErrorModel.from_circuit(c))))
+    assert outputs[0] == outputs[1]
+    if _native() is not None:
+        assert type(circuit_module.operations_of(stored)) is circuit_module._OperationStore

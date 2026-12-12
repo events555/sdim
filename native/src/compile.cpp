@@ -20,6 +20,8 @@ using Int64Vector = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::
 using ConstInt64Matrix = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using ConstBoolVector = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
+nb::object params_expressions(nb::list params, Int64Vector expression_of, bool labels);
+
 // (distinct expressions in order of first use, labels) with expression_of[k] the index of the k-th
 // detector's expression, or None.  See detector_expressions below.
 nb::object detector_expressions(nb::handle operations, ConstInt64Vector positions, Int64Vector expression_of,
@@ -36,6 +38,13 @@ nb::object detector_expressions(nb::handle operations, ConstInt64Vector position
         nb::object item = nb::borrow(PyList_GET_ITEM(ops, i));
         params.append(item.attr("params"));
     }
+    return params_expressions(params, expression_of, labels);
+}
+
+// detector_expressions on the params objects of the detectors, in order (a list).
+nb::object params_expressions(nb::list params, Int64Vector expression_of, bool labels) {
+    const std::size_t count = params.size();
+    if (expression_of.shape(0) != count) return nb::none();
     nb::str expr_key("expr"), label_key("label");
     nb::dict ids;
     nb::list uniques;
@@ -164,6 +173,8 @@ void bind_compile(nb::module_& m) {
           "whose 'expr' is exactly a str, (the distinct expressions in order of first use, the labels or "
           "None), with expression_of[k] the index of the k-th one's expression; a label is params['label'] "
           "if it is there, else ''. None otherwise. Raises what reading a params attribute raises.");
+    m.def("params_expressions", &params_expressions, "params"_a, "expression_of"_a.noconvert(), "labels"_a,
+          "detector_expressions on the list of the detectors' params objects, in order.");
     m.def("detector_entries", &detector_entries, "table"_a.noconvert(), "lengths"_a.none(), "labels"_a,
           "logical"_a.noconvert(), "base"_a,
           "The list of (base + k, labels[k], the first lengths[k] values of row k of table as a list of "

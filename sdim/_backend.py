@@ -23,6 +23,7 @@ import threading
 import numpy as np
 
 from ._jit import _kernel
+from .circuit import _OperationStore
 
 # The values of `backend` in the kernels.
 BACKENDS = ("auto", "native", "numba")
@@ -256,6 +257,23 @@ def shared_fields(operations):
     return instruction_fields(operations)
 
 
+def compile_operations(circuit):
+    """
+    The operations of a circuit for the compile passes: the circuit's _OperationStore while it
+    has one and sdim._native is in use (the passes then read its arrays, see
+    `instruction_fields`, and never make the instructions), else `circuit.operations`.
+    """
+    operations = getattr(circuit, "__dict__", {}).get("operations")
+    if type(operations) is _OperationStore and _native() is not None:
+        return operations
+    return circuit.operations
+
+
+def is_store(operations) -> bool:
+    """Whether `operations` is an _OperationStore (see compile_operations)."""
+    return type(operations) is _OperationStore
+
+
 def instruction_fields(operations):
     """
     (gate ids, qudit indices, target indices, qudit is None, target is None) of a list of
@@ -264,6 +282,8 @@ def instruction_fields(operations):
     None index is 0 in its array.  The arrays are the caller's to change.
     """
     if type(operations) is not list:
+        if type(operations) is _OperationStore and _native() is not None:
+            return operations.fields()
         return None
     native = _native()
     if native is None:
