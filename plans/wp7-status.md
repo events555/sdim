@@ -8,33 +8,44 @@ push, never force push.
 
 | Task | Branch | Active | State | Next step |
 |---|---|---|---|---|
-| 7.0 native build | test-wp7-0-native-build (84a324a) | our session | interim deselects dropped; fingerprints 1582 keys (130 new to_lines and to_generator_lines keys taken on df75f2d), all modes equal on Linux | green CI with Windows and macOS fingerprints, then merge |
+| 7.0 native build | test-wp7-0-native-build (d95e5bf); test-wp7-native-integration | integration candidate | Linux binary wheel built and imported outside the checkout; test-wp7-native-sparse-rows (654114c) adds C++ scatter for large sparse detector batches. Windows and macOS dumped fingerprints but do not yet match Linux | cross-platform gates below, then integrate into test |
 | 7.1 profile | test-wp7-1-profile | done | merged into test (a708bb7), benchmarks/PROFILE.md | none |
-| 7.2 circuit build | test-wp7-2-circuit-build (Copilot 5523ed1, 446744c) | Copilot; our session resumes when a slot frees | MUST-FIX before merge: (1) gc pause and restore in Circuit.add_gates and Circuit.building must be thread-safe (process-wide counter under a lock); (2) test_an_interrupted_read_keeps_the_gates_added is flaky: the Alarm escapes at line 654 while the loop at 665 waits, so make it deterministic. Local check at 5523ed1: 1 failure of 4645, shepherd 997+2, 1452 fingerprints equal | fix both, merge test, fingerprints, review, merge |
+| 7.2 circuit build | test-wp7-2-gc-neutral-builder (3eba530) | integration candidate | includes 446744c and deterministic interrupted-read test 33a6b43; bulk building no longer mutates the process-wide GC flag, even on interruption. Trade-off: 100k batch CPU median 28.1 to 32.5 ms on the shared runner | review safety/speed trade-off and integrate |
 | 7.3 compile and set-up | test-wp7-3-compile-setup | done | merged into test (5c1d6d6) | none |
 | 7.4 batch decoding | test-wp7-4-batch-decode | done | merged into test (402529d); decode 1.26x to 1.57x behind stim, reason measured (65 fault ids) | small docstring polish left for the notation rename |
-| 7.5 packed sampling | test-wp7-5-packed-sampling | Copilot (packed frame kernels, bit_packed, method="dem") and our session (started 23:03, xhigh), shared | in progress; scope: packed frame kernel, opt-in fault sampler via the DEM sampler, bit-packed q = 2 reference tableau, native ports after 7.0 | build, review, merge |
+| 7.5 packed sampling | test-wp7-5-packed-sampling (0573904), integrated via 1def85e | integration candidate | packed frame, opt-in DEM sampler and bit-packed reference tableau reviewed; Python 3.14 optional dependency guard included | verify combined fingerprints and integrate |
 | 7.7 first call | test-wp7-7-first-call, review fixes on test-wp7-review-first-call | done | merged into test (Copilot 93cde3a, review fixes bc3bd5d); import 62.7 ms, nothing compiles after precompile; cold cache still about 24 to 28 s | native kernels for the cold cache after 7.0 merges (7.8) |
-| 7.10 opt-in fast decode (1 fault id) | test-wp7-10-fast-decode | Copilot (08bceb8) and our session (started 22:25), shared | user approved; off by default, own fingerprint keys, tie-only differences proven, LER within statistical error | build, review, merge |
+| 7.10 opt-in fast decode (1 fault id) | test-wp7-10-fast-decode (27d7ab7), integrated via 312e815 | integration candidate | reviewed; q >= 3 has no speedup and the ineffective setting does not prevent resume. Stim comparison schedules default and fast separately; default determines the ratio | verify combined fingerprints and integrate |
 | 7.8, 7.6, 7.9 | not started | | | after the above |
 
 ## Cross-platform identity (user, 2026-12-11: "everything should match")
+
+**Linux wheel handoff:** `test-wp7-native-integration`, product commit `1d4d82c`. CPython
+3.12 x86-64 wheel SHA-256 `d38f4f65af2f8a67b0fba269c00768bfc36ea084b28fb87bb7380a71e748c8a4`.
+Installed outside the checkout: all 1,726 fingerprints equal in AVX-512 and numba across
+all seven dimensions (all 1,582 old keys unchanged, 144 added); all 506 q=2,3 keys also
+equal in scalar, SSE2 and AVX2. Includes class split `b7b214d`, bounded high-q line expansion
+and packed-to-sparse conversion. Versus the previous wheel: 1.79x to 3.62x on the three
+frame workloads, 1.27x and 1.41x for C++ scatter alone. See `benchmarks/README.md` on
+the integration branch for workloads, ranges and repeatable speed gates. The 1,019-passed,
+2-skipped full Shepherd result was on the preceding checkpoint, not a hosted matrix run.
+This branch has not been merged into `test` or `main`.
 
 | Item | Branch | State | Next step |
 |---|---|---|---|
 | rank-1 line probability returns p exactly | test-wp7-0-rank1-lines | merged into test (df75f2d); no decoder prediction moved | none |
 | seeded draws int64 at every q | in 7.0 | in progress | Linux bytes identical; Windows small-q changes once |
-| fingerprint check in CI on every platform, native and numba, every SIMD level | in 7.0 | Linux x86_64 and aarch64 all modes equal; Windows and macOS not reached yet (test-only failures, fixed) | add to_lines and to_generator_lines keys, drop interim deselects, green CI |
+| fingerprint check in CI on every platform, native and numba, every SIMD level | in 7.0 | includes line keys; Windows and macOS dumps available on run 48901025953. The nonblocking comparisons show real differences; a completed job alone is not proof of identity | fix differences, rerun and make equality blocking |
 | portability audit | Copilot: test-wp7-xplat-exact-merge (line merges), test-wp7-xplat-det-log (geometric skips), test-wp7-xplat-text-io (line endings, encodings, int widths), test-wp7-xplat-class-split (correctly rounded log1p, log, expm1 in decimal) | in progress (Copilot) | each: changed-key list and changelog entry where Linux output moves; fresh review; class-split speed and cost in q measured |
 
 ## Pre-existing failures seen in CI (they fail on test too; open to anyone)
 
 | Item | Where | Notes |
 |---|---|---|
-| numba 0.57: test_dem_sparse fails at random with "can't unbox array from PyObject" | sdim/dem.py _draw_blocks_sparse calling _sample_chunks_sparse and _sample_chunks_sparse_fired with det=None (4 compiled signatures) | floors job only; never with numba 0.68. Likely fix: a separate kernel or a typed empty array instead of None; check fingerprints |
-| shepherd test_fault_count_collect::test_fits_on_fault_count_rows_agree_with_direct_rows | statistical interval missed by 4e-5 | flaky |
-| shepherd test_fault_count_collect::test_max_errors_counts_effective_errors_of_the_stratified_estimate | "450.13 < 400" | flaky |
-| test_dem_backward::test_compile_time_is_linear_in_rounds | timing: ratio 25 to 30 against a limit of 20 on CI runners (no-compiler, 3.11 and 3.14 newest, canary); 12 to 14 locally | flaky timing |
+| numba 0.57 sparse kernel dispatch | test-ci-numba-sparse-floor (fecf8a5) | reproduced wrong accumulator dtype due to the long tuple signature; 71 sparse tests passed at both 0.57 and 0.68.1 |
+| shepherd fault-count rate and max-errors tests | test-ci-fault-count (d4a8a8d) | checked deterministic seed and bounded batch follow-ups |
+| compile-time scaling test | test-ci-linear-scaling (97a0c92) | adjusts the cutoff for observed runner variance; not a claim that compilation became faster |
+| Windows wheel test of another thread's random draws | test-ci-reference-random-sequence (d2ba5d7) | tests the exact stream advancement instead of assuming 38.6 million random floats must be unique; verified failure on the old global rewind |
 
 ## Release gate (planner, 2026-12-11)
 
