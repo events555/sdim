@@ -384,6 +384,7 @@ import numba
 import numpy as np
 from numba import njit
 
+from ._geometric import _skip_unit, log_keep as _log_keep
 from ._jit import _kernel
 from .circuit import Circuit
 from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
@@ -6990,7 +6991,7 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
               else np.zeros(0, dtype=np.int64))
     bin_ptr = np.append(starts, n_live).astype(np.int64)
     bin_pmax = np.maximum.reduceat(mech_prob[live], starts) if n_live else np.zeros(0, dtype=np.float64)
-    bin_log_keep = np.array([math.log1p(-p) for p in bin_pmax.tolist()], dtype=np.float64)
+    bin_log_keep = np.array([_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
     return (pack, info, always_off, bin_ptr, np.ascontiguousarray(bin_pmax, dtype=np.float64), bin_log_keep, cost,
             order)
 
@@ -7560,7 +7561,7 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
             for b in range(n_bins):
                 total = (bin_ptr[b + 1] - bin_ptr[b]) * n_shots
                 r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+                skip = _skip_unit(_open_unit(r), bin_log_keep[b], total)
                 # For tiny pi the skip can exceed int64; anything past the end just means "done".
                 nxt[b] = np.int64(skip) if skip < total else total
                 if nxt[b] < total:
@@ -7600,7 +7601,7 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                             if pending:
                                 pending = False
                                 r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                                skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+                                skip = _skip_unit(_open_unit(r), bin_log_keep[b], total - 1 - pos)
                                 if skip >= total - 1 - pos:
                                     pos = total
                                 else:

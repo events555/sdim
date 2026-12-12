@@ -9,6 +9,7 @@ from .tableau.tableau_gates import *
 from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
 from .pauli_channel import pauli_table_sampler
 from .tableau._draws import private_draws
+from ._geometric import _skip_unit, log_keep as _log_keep
 from ._jit import _kernel
 from ._random import randint as _randint
 from itertools import product, repeat
@@ -172,7 +173,8 @@ def _event_probability_mode(probability: float) -> tuple[int, float]:
         return _NOISE_ALWAYS, 0.0
     if p <= 0.0:
         return _NOISE_NEVER, 0.0
-    return _NOISE_GEOMETRIC, float(np.log1p(-p))
+    # Correctly rounded, so the same on every platform (see sdim._geometric).
+    return _NOISE_GEOMETRIC, _log_keep(p)
 
 
 def _prob_dist_cdf(distribution, dimension: int) -> np.ndarray:
@@ -322,7 +324,8 @@ def _rng_next_hit(state, log_q, s, limit):
     independent Bernoulli(p) trial on every shot.
     """
     u = 1.0 - _rng_double(state)  # (0, 1]
-    gap = np.log(u) / log_q
+    # floor(log(u) / log_q) with a correctly rounded log, the same on every platform (sdim._geometric).
+    gap = _skip_unit(u, log_q, limit - 1 - s)
     if gap >= limit - 1 - s:
         return limit
     return s + 1 + np.int64(gap)
