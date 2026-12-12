@@ -33,6 +33,11 @@ geometric gates that fire, found through a bucket per block instead of a scan of
 jumps of the runs (per block, not per shot), and filling the output rows with the constants.
 Nothing depends on the number of gates that do not fire, the fills or the qudits, and the output is
 written directly, unpacked or bit-packed.
+
+With the C++ extension, `_Layout.native` builds `EventRunner` (native/src/frame_events.cpp), which
+runs the loop of `_event_run` with the same draws in the same order (xoshiro256**, Lemire, the
+skips of `sdim._geometric` without libm, the same jumps), so the bytes are those of the numba
+kernel; the numba kernel remains the path without the extension and for float outputs.
 """
 
 from __future__ import annotations
@@ -1040,6 +1045,36 @@ class _Layout:
         }
         self.rows = {}
         self.pool = []
+        self._native = None
+        self._stream_arrays = (stream.cdf_offset, stream.cdf_data, stream.cdf_len, stream.table_offset,
+                               stream.table_size, stream.table_cdf, stream.table_exponents)
+        self._model = model
+
+    def native(self):
+        """The C++ runner of sdim._native for this layout (`EventRunner`), or None without the extension."""
+        if self._native is None:
+            from ._backend import _native, native_isa
+            module = _native()
+            if module is None or not hasattr(module, "EventRunner"):
+                self._native = False
+            else:
+                from . import _geometric as geo
+                from .dem_fast import _INV_C, _LN2, _LN_C
+                model = self._model
+                cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf, table_exponents = (
+                    self._stream_arrays)
+                self._native = module.EventRunner(
+                    self.gate, np.ascontiguousarray(model.comp_cols, dtype=np.int32), self.every,
+                    np.ascontiguousarray(cdf_offset, dtype=np.int64), np.ascontiguousarray(cdf_data, dtype=np.float64),
+                    int(cdf_len), np.ascontiguousarray(table_offset, dtype=np.int64),
+                    np.ascontiguousarray(table_size, dtype=np.int64),
+                    np.ascontiguousarray(table_cdf, dtype=np.float64),
+                    np.ascontiguousarray(np.asarray(table_exponents, dtype=np.int64).reshape(-1, 4)),
+                    model.polys(self.key[0]), model.consts, model.n_det, model.n_obs, self.key[0],
+                    np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
+                    np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
+                    float(geo._LN2_LO), native_isa())
+        return self._native or None
 
     def take_scratch(self) -> tuple:
         """(scratch, lo) of the kernel, from the pool or new; give them back with `give_scratch`."""
@@ -1138,9 +1173,15 @@ class EventFrameShots:
         block = stream.block
         width = (last - first) % block
         polys_last = model.polys(width) if width else self._full
+        g = self.num_gates
+        runner = self._layout.native()
+        if runner is not None and all(o.dtype.kind in "biu" for o in outs):
+            next_hit = stream.next_hit[:g]
+            runner.run(first, last, self.shots, stream.rng, next_hit, polys_last, outs[0], outs[1], bit_packed)
+            self.gate[:, _G_NEXT] = next_hit
+            return
         det_out, det64, det_mode = self._target(outs[0], bit_packed)
         obs_out, obs64, obs_mode = self._target(outs[1], bit_packed)
-        g = self.num_gates
         rows = self._direct(outs, bit_packed)
         direct = rows is not None
         if not direct:

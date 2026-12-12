@@ -80,7 +80,7 @@ if(NOT nanobind_FOUND)
   return()
 endif()
 
-set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp)
+set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/frame_events.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that
 # retry has no .pth file, so it falls back to scikit-build-core's own import hook, which imports
@@ -110,6 +110,12 @@ endif()
 # NOMINSIZE: optimize the kernels for speed, not for size (nanobind's default is -Os).
 nanobind_add_module(_native NB_STATIC NOMINSIZE ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
+# The frame sampler's geometric skips must round as sdim._geometric does: no fused multiply-adds.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(src/frame_events.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+elseif(MSVC)
+  set_source_files_properties(src/frame_events.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+endif()
 set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
 # No -march: the extension targets the baseline of its architecture, and the kernels choose
 # their instruction set at run time (see src/cpu.cpp).
