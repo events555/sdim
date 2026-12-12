@@ -21,6 +21,9 @@ What is hashed, for each q and circuit:
    the circuit is recorded as "skip: <exception type>: <first line of its message>".
 7. The `Task.strong_id` of every shepherd decoder name on the circuit.
 
+Opt-in outputs have separate keys: the fast DEM walk, the program's DEM method, packed qubit
+samples, and fast PyMatching predictions (including an even-distance memory with ties).
+
 shepherd's memory circuits (`Study` with the "ler" experiment) add their DEM text and task ids.
 Circuits with T gates, at every odd q of the list, add the text of their `sdim.magic` detector
 error model, the output of `sdim.magic.compile_sampler`, and their shepherd task ids (every
@@ -185,7 +188,7 @@ def _decoder_names() -> list[str]:
     return Decoder.available()
 
 
-def circuit_fingerprints(circuit, out: dict, prefix: str) -> None:
+def circuit_fingerprints(circuit, out: dict, prefix: str, *, decode_shots: int = DECODE_SHOTS) -> None:
     """Adds the fingerprints of one sdim circuit to `out`, under keys that start with `prefix`."""
     from sdim import Program
     from sdim.dem import DetectorErrorModel
@@ -201,12 +204,15 @@ def circuit_fingerprints(circuit, out: dict, prefix: str) -> None:
     put("circuit_text", lambda: str(circuit))
 
     # Frame sampler.
-    def frame(dtype):
+    def frame(dtype, **settings):
         _seed(1)
-        return Program(circuit).sample_detectors(FRAME_SHOTS, dtype=dtype)
+        return Program(circuit).sample_detectors(FRAME_SHOTS, dtype=dtype, **settings)
 
     put("frame/detectors_observables", lambda: frame(np.int64))
     put("frame/detectors_observables_auto", lambda: frame("auto"))
+    put("frame/method_dem", lambda: frame("auto", method="dem"))
+    if circuit.dimension == 2:
+        put("frame/bit_packed", lambda: frame("auto", bit_packed=True))
 
     def measurements():
         _seed(2)
@@ -240,12 +246,16 @@ def circuit_fingerprints(circuit, out: dict, prefix: str) -> None:
     put("dem/sample_fired", lambda: tuple(dem.compile_sampler(SEED + 1).sample(DEM_SHOTS, return_fired=True)))
     put("dem/sample_sparse", lambda: tuple(dem.compile_sampler(SEED + 2).sample_sparse(DEM_SHOTS)))
     put("dem/dem_sample", lambda: dem.sample(DEM_SHOTS, seed=SEED + 3))
+    put("dem/sample_fast", lambda: dem.sample(DEM_SHOTS, seed=SEED, fast=True, dtype="auto"))
+    if circuit.dimension == 2:
+        put("dem/sample_bit_packed", lambda: dem.sample(DEM_SHOTS, seed=SEED, bit_packed=True))
+        put("dem/sample_fast_bit_packed", lambda: dem.sample(DEM_SHOTS, seed=SEED, fast=True, bit_packed=True))
     put("dem/to_lines", lambda: line_model(dem.to_lines(approximate=True)))
     put("dem/to_generator_lines", lambda: line_model(dem.to_generator_lines(approximate=True)))
 
     # Decoders and task ids.
     sampler = dem.compile_sampler(SEED + 4)
-    dets, obs, fired = sampler.sample(DECODE_SHOTS, return_fired=True)
+    dets, obs, fired = sampler.sample(decode_shots, return_fired=True)
     for name in _decoder_names():
         def predictions(name=name):
             compiled = Decoder.create(name).compile_decoder_for_dem(dem)
@@ -254,6 +264,9 @@ def circuit_fingerprints(circuit, out: dict, prefix: str) -> None:
             return np.asarray(compiled.decode_shots(dets))
 
         put(f"decoder/{name}", predictions)
+        if name == "pymatching" and circuit.dimension == 2:
+            put("decoder/pymatching_fast",
+                lambda: Decoder.create("pymatching", fast=True).compile_decoder_for_dem(dem).decode_shots(dets))
         put(f"task_id/{name}",
             lambda name=name: Task(circuit, name, json_metadata={"q": circuit.dimension},
                                    detector_error_model=dem).strong_id())
@@ -398,6 +411,10 @@ def fingerprints(qs, log=None) -> dict:
             spec = Spec(d=q, **kw)
             circuit = to_sdim(build(spec))
             circuit_fingerprints(circuit, out, f"q={q}/{spec.key()}")
+        if q == 2:
+            # Even distance gives equally likely corrections with different logical outcomes.
+            spec = Spec("surface", 4, d=q, rounds=3, p=0.03)
+            circuit_fingerprints(to_sdim(build(spec)), out, f"q={q}/{spec.key()}", decode_shots=4096)
         shepherd_fingerprints(q, out)
         if q % 2 == 1:
             magic_fingerprints(q, out)
