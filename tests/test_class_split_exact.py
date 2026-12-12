@@ -2,7 +2,7 @@
 The split of a channel of class keys gives the same bits on every platform.
 
 `sdim.dem._class_split` takes the logarithms of the Fourier transform of a channel, and the final
-exponentials, from the decimal module, correctly rounded. The C library's log1p, log and expm1 are
+exponentials, correctly rounded, preserving the binary64 inputs. The C library's log1p, log and expm1 are
 not correctly rounded, and they differ between platforms and between processor features (glibc's FMA
 and non-FMA code, on one machine). The sums of the transform magnify a difference of one unit in the
 last place of one logarithm to tens or thousands of units in a rate, and a rate within rounding of the
@@ -20,6 +20,7 @@ from fractions import Fraction
 import pytest
 
 import sdim.dem as dem
+from sdim import _class_math
 from sdim.pauli_channel import STAR
 
 X, Z, XZ = (STAR, 0), (0, STAR), (STAR, STAR)
@@ -79,7 +80,9 @@ def _oracle(table, q, width, digits=150):
             x += Fraction(p) * (c ** overlap - 1)
         if x <= -1:
             return None
-        log_f[u] = float(context.ln(context.add(1, context.divide(x.numerator, x.denominator))))
+        arg = (context.add(1, decimal.Decimal.from_float(float(x))) if x > Fraction(-1, 2)
+               else decimal.Decimal.from_float(float(1 + x)))
+        log_f[u] = float(context.ln(arg))
     tolerance = dem.CLASS_SPLIT_TOLERANCE * max(-value for value in log_f.values())
     rates = {}
     for t in range(1, full + 1):
@@ -127,23 +130,22 @@ def _random_channel(lcg):
 
 
 # The split of the table of (X*, Z*, X*Z*) with these probabilities at dimension q, from mpmath at 1200 digits:
-# (q, p(X*), p(Z*), p(X*Z*), [(mask, pi_T)]). The C library's log1p gives other last digits here, and
-# glibc's FMA and non-FMA code give different ones from each other for the second to fifth.
+# (q, p(X*), p(Z*), p(X*Z*), [(mask, pi_T)]). Round the original arguments to binary64 first.
 N1_PINS = [
     (3, 0.05, 0.05, 0.05, [
-        (1, "0x1.6969696969699p-5"),
-        (2, "0x1.6969696969699p-5"),
-        (3, "0x1.c5b5f4f8e9281p-4"),
+        (1, "0x1.6969696969691p-5"),
+        (2, "0x1.6969696969691p-5"),
+        (3, "0x1.c5b5f4f8e9287p-4"),
     ]),
     (3, 0.05, 0.2, 0.03, [
-        (1, "0x1.484e2afe0bb9ep-4"),
+        (1, "0x1.484e2afe0bb9ap-4"),
         (2, "0x1.42e8ba2e8ba2fp-2"),
-        (3, "0x1.62df949612c74p-5"),
+        (3, "0x1.62df949612c7cp-5"),
     ]),
     (3, 0.2, 0.05, 0.03, [
         (1, "0x1.42e8ba2e8ba2fp-2"),
-        (2, "0x1.484e2afe0bb9ep-4"),
-        (3, "0x1.62df949612c74p-5"),
+        (2, "0x1.484e2afe0bb9ap-4"),
+        (3, "0x1.62df949612c7cp-5"),
     ]),
     (5, 0.03, 0.2, 0.05, [
         (1, "0x1.04a7904a7904ep-5"),
@@ -156,119 +158,122 @@ N1_PINS = [
         (3, "0x1.2073615a240e6p-4"),
     ]),
     (2, 0.005, 0.01, 0.001, [
-        (1, "0x1.0c0a7868b4170p-7"),
+        (1, "0x1.0c0a7868b4171p-7"),
         (2, "0x1.2a7e720212a7fp-6"),
-        (3, "0x1.f8d473954d22fp-9"),
+        (3, "0x1.f8d473954d227p-9"),
     ]),
     (2, 0.01, 0.005, 0.001, [
         (1, "0x1.2a7e720212a7fp-6"),
-        (2, "0x1.0c0a7868b4170p-7"),
-        (3, "0x1.f8d473954d22fp-9"),
+        (2, "0x1.0c0a7868b4171p-7"),
+        (3, "0x1.f8d473954d227p-9"),
     ]),
     (7, 0.001, 0.05, 0.005, [
-        (1, "0x1.b3bd50593d205p-13"),
-        (2, "0x1.d936f83cba313p-5"),
-        (3, "0x1.bd3a4729da2f2p-8"),
+        (1, "0x1.b3bd50593d605p-13"),
+        (2, "0x1.d936f83cba315p-5"),
+        (3, "0x1.bd3a4729da2d2p-8"),
     ]),
     (7, 0.001, 0.1, 0.001, [
-        (1, "0x1.20e7a3c858deep-10"),
+        (1, "0x1.20e7a3c858d6ep-10"),
         (2, "0x1.de2f9d0289981p-4"),
-        (3, "0x1.431edf6c4ba95p-10"),
+        (3, "0x1.431edf6c4bb15p-10"),
     ]),
     (65537, 0.001, 0.005, 0.03, [
-        (1, "0x1.0f882111abc82p-10"),
+        (1, "0x1.0f882111abc62p-10"),
         (2, "0x1.52232dec84c58p-8"),
-        (3, "0x1.eb733774aed4bp-6"),
+        (3, "0x1.eb733774aed4dp-6"),
     ]),
     (65537, 0.001, 0.005, 0.05, [
-        (1, "0x1.1531a3050e5ddp-10"),
+        (1, "0x1.1531a3050e5bdp-10"),
         (2, "0x1.593e1dd4ab8cdp-8"),
-        (3, "0x1.9991b3b9f55d2p-5"),
+        (3, "0x1.9991b3b9f55d3p-5"),
     ]),
     (2147483629, 0.001, 0.001, 0.1, [
-        (1, "0x1.239857f724c4ep-10"),
-        (2, "0x1.239857f724c4ep-10"),
-        (3, "0x1.99986eb2fa2f3p-4"),
+        (1, "0x1.239857f724c0ep-10"),
+        (2, "0x1.239857f724c0ep-10"),
+        (3, "0x1.99986eb2fa2f5p-4"),
     ]),
     (2147483629, 0.001, 0.001, 0.03, [
-        (1, "0x1.0e87caec40de6p-10"),
-        (2, "0x1.0e87caec40de6p-10"),
-        (3, "0x1.eb80c9833a4eep-6"),
+        (1, "0x1.0e87caec40dc6p-10"),
+        (2, "0x1.0e87caec40dc6p-10"),
+        (3, "0x1.eb80c9833a4f0p-6"),
     ]),
 ]
 
 # The same for the N2 channel of independent subgroup mechanisms with these rates, as the table
-# `_table` makes of it: (q, {mask: pi_T}, [(mask, kept pi_T)]). The third is the one where glibc's
-# FMA and non-FMA code differ most (by 128 units in the last place of a rate).
+# `_table` makes of it: (q, {mask: pi_T}, [(mask, kept pi_T)]).
 N2_PINS = [
     (2, {6: "0.05", 13: "0.005", 14: "0.02", 15: "0.001"}, [
         (6, "0x1.999999999999ap-5"),
-        (13, "0x1.47ae147ae147dp-8"),
+        (13, "0x1.47ae147ae146dp-8"),
         (14, "0x1.47ae147ae147bp-6"),
-        (15, "0x1.0624dd2f1a9f5p-10"),
+        (15, "0x1.0624dd2f1aa35p-10"),
     ]),
     (3, {1: "0.001", 3: "0.05", 12: "0.001", 15: "0.02"}, [
-        (1, "0x1.0624dd2f1aa0dp-10"),
-        (3, "0x1.999999999999ap-5"),
-        (12, "0x1.0624dd2f1aa0dp-10"),
+        (1, "0x1.0624dd2f1a9cdp-10"),
+        (3, "0x1.999999999999cp-5"),
+        (12, "0x1.0624dd2f1a9cdp-10"),
         (15, "0x1.47ae147ae147ap-6"),
     ]),
     (3, {3: "0.005", 5: "0.001", 6: "0.05", 7: "0.001", 8: "0.05", 11: "0.01", 13: "0.002"}, [
-        (3, "0x1.47ae147ae147dp-8"),
-        (5, "0x1.0624dd2f1a9cdp-10"),
-        (6, "0x1.9999999999998p-5"),
-        (7, "0x1.0624dd2f1aa0dp-10"),
+        (3, "0x1.47ae147ae148dp-8"),
+        (5, "0x1.0624dd2f1aa0dp-10"),
+        (6, "0x1.999999999999ap-5"),
+        (7, "0x1.0624dd2f1a98dp-10"),
         (8, "0x1.999999999999ap-5"),
-        (11, "0x1.47ae147ae147cp-7"),
-        (13, "0x1.0624dd2f1aa17p-9"),
+        (11, "0x1.47ae147ae1470p-7"),
+        (13, "0x1.0624dd2f1a9f7p-9"),
     ]),
     (5, {4: "0.001", 9: "0.001", 13: "0.02", 14: "0.05"}, [
-        (4, "0x1.0624dd2f1aa0dp-10"),
-        (9, "0x1.0624dd2f1aa0dp-10"),
-        (13, "0x1.47ae147ae147bp-6"),
-        (14, "0x1.999999999999ap-5"),
+        (4, "0x1.0624dd2f1aa4dp-10"),
+        (9, "0x1.0624dd2f1aa4dp-10"),
+        (13, "0x1.47ae147ae1473p-6"),
+        (14, "0x1.9999999999998p-5"),
     ]),
     (7, {3: "0.001", 7: "0.05", 10: "0.01", 13: "0.002"}, [
-        (3, "0x1.0624dd2f1aa0dp-10"),
+        (3, "0x1.0624dd2f1a9cdp-10"),
         (7, "0x1.999999999999ap-5"),
-        (10, "0x1.47ae147ae1480p-7"),
-        (13, "0x1.0624dd2f1aa07p-9"),
+        (10, "0x1.47ae147ae1474p-7"),
+        (13, "0x1.0624dd2f1a9e7p-9"),
     ]),
     (7, {3: "0.002", 6: "0.005", 9: "0.05", 10: "0.005"}, [
-        (3, "0x1.0624dd2f1a9e7p-9"),
+        (3, "0x1.0624dd2f1aa17p-9"),
         (6, "0x1.47ae147ae1485p-8"),
-        (9, "0x1.9999999999998p-5"),
+        (9, "0x1.999999999999ap-5"),
         (10, "0x1.47ae147ae1485p-8"),
     ]),
     (65537, {2: "0.05", 5: "0.001", 9: "0.05", 13: "0.005"}, [
         (2, "0x1.999999999999ap-5"),
-        (5, "0x1.0624dd2f1aa0dp-10"),
+        (5, "0x1.0624dd2f1a9cdp-10"),
         (9, "0x1.9999999999999p-5"),
-        (13, "0x1.47ae147ae1475p-8"),
+        (13, "0x1.47ae147ae1485p-8"),
     ]),
     (2147483629, {2: "0.05", 4: "0.005", 7: "0.02", 9: "0.001"}, [
-        (2, "0x1.999999999999ap-5"),
+        (2, "0x1.9999999999998p-5"),
         (4, "0x1.47ae147ae147dp-8"),
         (7, "0x1.47ae147ae147bp-6"),
-        (9, "0x1.0624dd2f1aa0dp-10"),
+        (9, "0x1.0624dd2f1a9cdp-10"),
     ]),
 ]
 
-# log(1 + x) of an exact fraction x and 1 - exp(-r) of a float r, the nearest floats, from mpmath at 1200 digits.
+# Individual binary64 calls including the smallest subnormal and near-midpoint cases.
+LOG1P_PINS = [
+    (-0.0, "-0x0.0p+0"),
+    (-0.5, "-0x1.62e42fefa39efp-1"),
+    (math.nextafter(-0.5, 0), "-0x1.62e42fefa39eep-1"),
+    (-1/3, "-0x1.9f323ecbf984bp-2"),
+    (-0.05, "-0x1.a431d5bcc1938p-5"),
+    (-1e-10, "-0x1.b7cdfd9dda4e3p-34"),
+    (-2.0**-52, "-0x1.0000000000001p-52"),
+    (-1e-300, "-0x1.56e1fc2f8f359p-997"),
+    (-5e-324, "-0x0.0000000000001p-1022"),
+]
 LOG_PINS = [
-    (Fraction(-1, 2), "-0x1.62e42fefa39efp-1"),
-    (Fraction(-1, 2) + Fraction(1, 2**54), "-0x1.62e42fefa39eep-1"),
-    (Fraction(-1, 2) - Fraction(1, 2**54), "-0x1.62e42fefa39f0p-1"),
-    (Fraction(-1, 3), "-0x1.9f323ecbf984cp-2"),
-    (Fraction(-123456789, 10**9), "-0x1.0ddd0ce44ea5ap-3"),
-    (-Fraction(0.05), "-0x1.a431d5bcc1938p-5"),
-    (-Fraction(1e-10), "-0x1.b7cdfd9dda4e3p-34"),
-    (-Fraction(1e-300), "-0x1.56e1fc2f8f359p-997"),
-    (-Fraction(5e-324), "-0x0.0000000000001p-1022"),
-    (Fraction(1 - 2**60, 2**60), "-0x1.4cb5ecf0a9650p+5"),
-    (Fraction(1 - 2**1198, 2**1198), "-0x1.9f31f614dbec7p+9"),
-    (Fraction(1, 3), "0x1.269621134db92p-2"),
-    (Fraction(0), "0x0.0p+0"),
+    (0.5, "-0x1.62e42fefa39efp-1"),
+    (math.nextafter(0.5, 0), "-0x1.62e42fefa39f0p-1"),
+    (0.3, "-0x1.34378fcbda721p+0"),
+    (2.0**-60, "-0x1.4cb5ecf0a9650p+5"),
+    (2.0**-1022, "-0x1.6232bdd7abcd2p+9"),
+    (5e-324, "-0x1.74385446d71c3p+9"),
 ]
 EXP_PINS = [
     (5e-324, "0x0.0000000000001p-1022"),
@@ -296,14 +301,44 @@ def test_pinned_n2_channels(q, rates, expected):
     assert _split(table, q, 4) == expected
 
 
-@pytest.mark.parametrize("x,expected", LOG_PINS, ids=[f"{float(x):.3g}" for x, _ in LOG_PINS])
-def test_log_of_one_plus_an_exact_fraction_is_the_nearest_float(x, expected):
-    assert dem._log_one_plus(x).hex() == expected
+@pytest.mark.parametrize("q,table,expected", [
+    (3, {X: 0.6661556, Z: 0.00022226666666666666, XZ: 0.0004444},
+     [(1, "0x1.fff2e48e8a71dp-1"), (2, "0x1.0624dd2f1ae8cp-10")]),
+    (3, {X: 2 / 3}, [(1, "0x1.0000000000000p+0")]),
+    (2147483629, {X: 5e-324, Z: 2.0**-1022}, [(2, "0x1.0000000200000p-1022")]),
+])
+def test_full_mixing_boundary_and_subnormal_tables(q, table, expected):
+    assert _split(table, q, 2) == expected
+
+
+@pytest.mark.parametrize("x,expected", LOG_PINS)
+def test_log_is_the_nearest_float(x, expected):
+    assert _class_math.log(x).hex() == expected
+
+
+@pytest.mark.parametrize("x,expected", LOG1P_PINS)
+def test_log1p_is_the_nearest_float(x, expected):
+    assert _class_math.log1p(x).hex() == expected
 
 
 @pytest.mark.parametrize("rate,expected", EXP_PINS, ids=[f"{rate:.3g}" for rate, _ in EXP_PINS])
 def test_one_minus_exp_is_the_nearest_float(rate, expected):
-    assert dem._one_minus_exp(rate).hex() == expected
+    assert _class_math.one_minus_exp(rate).hex() == expected
+
+
+def test_refusal_diagnostic_uses_individually_rounded_expm1():
+    # At q=3 the inverse gives 4/9 * (G11 - G10 - G01), G = expm1(-sum).
+    # A one-ulp error in one G changes more than a hundred ulps in this weight.
+    weight = dem._implied_weight(3, {1: 0.005, 2: 0.26}, 0.0, 3, 2)
+    assert weight.hex() == "0x1.0a14179ecb3abp-11"
+
+
+@pytest.mark.parametrize("t,q,expected", [(6, 2147483629, "0x1.c5075632d42fcp-65"),
+                                           (1, 2, "0x1.0d390f56f97fep-6")])
+def test_implied_weight_inverts_four_coordinates_exactly(t, q, expected):
+    # Direct tensor-product inverse of the rounded G(U), evaluated in fractions.
+    rates = {1: .005, 6: .26, 5: .015, 12: .001, 11: .0005, 15: .25}
+    assert dem._implied_weight(t, rates, 0.0, q, 4).hex() == expected
 
 
 def test_pseudo_random_channels_follow_the_decimal_oracle_bit_for_bit(monkeypatch):
@@ -357,12 +392,13 @@ def test_a_rate_at_the_tolerance_is_kept_or_dropped_as_the_oracle_says(q):
     assert not kept_at[0] and kept_at[-1], kept_at
 
 
-def test_no_c_library_logarithm_or_exponential_is_used(monkeypatch):
+def test_ordinary_channels_need_neither_libm_nor_decimal(monkeypatch):
     def refuse(*args):
-        raise AssertionError("the class split called the C library")
+        raise AssertionError("unexpected libm or decimal call")
 
     for name in ("log1p", "log", "expm1", "exp", "log2", "log10"):
         monkeypatch.setattr(math, name, refuse)
+    monkeypatch.setattr(_class_math, "_decimal_round", refuse)
     q, px, pz, pxz, expected = N1_PINS[0]
     assert _split({X: px, Z: pz, XZ: pxz}, q, 2) == expected
     # The refusal words the weight that the other parts imply, from the same exponential.
@@ -370,39 +406,27 @@ def test_no_c_library_logarithm_or_exponential_is_used(monkeypatch):
         _class_split({X: 0.001, Z: 0.001, XZ: 0.005}, 3, 2)
 
 
-def test_more_digits_are_taken_when_the_rounding_is_not_decided(monkeypatch):
-    """With 5 digits to start, every value needs a second try at least, and the pinned bits are still the result."""
-    q, rates, expected = N2_PINS[2]
-    table = _table({mask: Fraction(rate) for mask, rate in rates.items()}, q, 4)
-    tries = []
-    real = dem._nearest_float
+def test_near_midpoints_refine_with_decimal(monkeypatch):
+    real = _class_math._decimal_round
+    calls = []
 
-    def counting(digits, evaluate):
-        evaluations = []
+    def counting(op, x):
+        calls.append(op)
+        return real(op, x)
 
-        def counted(context):
-            evaluations.append(context.prec)
-            return evaluate(context)
-
-        value = real(digits, counted)
-        tries.append(len(evaluations))
-        return value
-
-    monkeypatch.setattr(dem, "_nearest_float", counting)
-    monkeypatch.setattr(dem, "_CLASS_SPLIT_DIGITS", 5)
-    assert _split(table, q, 4) == expected
-    assert len(tries) == 15 + len(expected) and min(tries) >= 2
+    monkeypatch.setattr(_class_math, "_decimal_round", counting)
+    with decimal.localcontext(prec=5, rounding=decimal.ROUND_DOWN):
+        assert _class_math.log1p(-2.0**-52).hex() == "-0x1.0000000000001p-52"
+        assert _class_math.one_minus_exp(2.0**-53).hex() == "0x1.0000000000000p-53"
+        assert calls == ["log1p", "one_minus_exp"]
 
 
-def test_the_pure_python_decimal_module_gives_the_same_bits(monkeypatch):
+def test_fallback_bits_also_with_the_pure_python_decimal(monkeypatch):
+    import sys
+
     pure = pytest.importorskip("_pydecimal")
-    monkeypatch.setattr(dem, "decimal", pure)
-    for q, px, pz, pxz, expected in N1_PINS[:4]:
-        assert _split({X: px, Z: pz, XZ: pxz}, q, 2) == expected
-    for q, rates, expected in (N2_PINS[0], N2_PINS[-1]):
-        table = _table({mask: Fraction(rate) for mask, rate in rates.items()}, q, 4)
-        assert _split(table, q, 4) == expected
-    for x, expected in LOG_PINS:
-        assert dem._log_one_plus(x).hex() == expected
-    for rate, expected in EXP_PINS:
-        assert dem._one_minus_exp(rate).hex() == expected
+    monkeypatch.setitem(sys.modules, "decimal", pure)
+    for op, pins in [("log", LOG_PINS), ("log1p", LOG1P_PINS), ("one_minus_exp", EXP_PINS)]:
+        for x, expected in pins:
+            if x != 0:
+                assert _class_math._decimal_round(op, x).hex() == expected
