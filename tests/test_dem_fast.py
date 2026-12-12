@@ -2,11 +2,11 @@
 Tests of the fast walk of the DEM sampler (`sdim.dem_fast`, `compile_sampler(..., fast=True)`).
 
 The walk has its own random stream, so these tests check its law, not its rows against the
-default walk's: against the exact law of small models (tests/_law.py) at q = 2, 3, 5 and 7, and
-against the default walk's law; its logarithm against `decimal`; that its rows do not depend on
-how the shots are split, on the dtype, on the output form or on the number of threads; that the
-compiled kernels and the kernels run without the JIT give the same rows; the same code at large q,
-with checks that enumerate nothing; and its refusals.
+default walk's.  They check the law against the exact law of small models (tests/_law.py) at
+q = 2, 3, 5 and 7 and against the default walk's law, and the logarithm against `decimal`.  They
+check that the rows do not depend on how the shots are split, on the dtype, on the output form or
+on the number of threads, and that the kernels give the same rows with and without the JIT.  They
+run the same code at large q with checks that enumerate nothing, and check the refusals.
 """
 
 import itertools

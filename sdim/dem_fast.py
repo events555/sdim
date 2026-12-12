@@ -47,7 +47,7 @@ a in [1, q) by Lemire's method on the top 32 bits of an output (q - 1 for the bo
 0.  A table mechanism draws its row as the default walk does.
 
 Cost.  A block costs one skip per bin, plus the work of its candidates: a skip and its entries,
-plus a draw for thinning or coefficients where needed; and the rows of the block once, to clear
+plus a draw for thinning or coefficients where needed, and the rows of the block once, to clear
 and copy them.  So a shot costs about its fired mechanisms' entries plus its output, at any q:
 nothing is indexed by a residue, and residue products use Montgomery multiplication below 2**64.
 Compiling costs a few vector passes over the model's entries plus one correctly rounded logarithm
@@ -144,7 +144,7 @@ _LN_C = np.array([float.fromhex(h) for h in (
 _INV_C = np.array([float(Fraction(1, (513 + 2 * i) << 54)) for i in range(256)])
 # ln 2, correctly rounded.
 _LN2 = float.fromhex("0x1.62e42fefa39efp-1")
-# Above this probability ln(1 - p) is computed directly; below it from its series (see _log_keep).
+# Below this probability ln(1 - p) comes from its series, above it directly (see _log_keep).
 _SERIES_BELOW = 1e-25
 
 # The kinds of a bin.
@@ -449,17 +449,17 @@ def _walk_bits(c_lo, c_hi, states, bin_ptr, bin_inv, bin_kind, bin_rank, thr, en
     of kind bin_kind[b] with bin_rank[b] generators, and 1 / ln(1 - pmax) of the bin is bin_inv[b].
     Mechanism j keeps a candidate when the top 63 bits of an output are below thr[j], or always
     when thr[j] is _KEEP_ALL.  Its entries are ent[ent_ptr[j]:ent_ptr[j + 1]], each the target
-    times 2**gshift plus the generator's index g in the mechanism; the target is a detector below
-    nd, an observable nd + k otherwise.  tab_of[j] is the table of a table mechanism.  Each bin
+    times 2**gshift plus the generator's index g in the mechanism.  The target is a detector below
+    nd, and an observable nd + k otherwise.  tab_of[j] is the table of a table mechanism.  Each bin
     runs in its own function (`_bin_lines`, `_bin_words`, `_bin_general`), which keeps the few
     values of its loop in registers.
 
     Each block's rows are bits in a flat buffer, row s at bit s * 8 * ceil(n / 8) for n detectors
     (observables apart): the layout of stim's bit_packed=True rows, one after the other.  With
     `packed`, the buffer's bytes are copied to the rows of out_det and out_obs (uint8, ceil(n / 8)
-    columns); otherwise each bit becomes one entry of out_det and out_obs (any integer dtype, n
+    columns).  Otherwise each bit becomes one entry of out_det and out_obs (any integer dtype, n
     columns).  `little` says that a uint64 word's byte k holds its bits 8 k .. 8 k + 7, so the
-    bytes are copied as they are; otherwise they are taken out of the words by shifts.  With
+    bytes are copied as they are.  Otherwise they are taken out of the words by shifts.  With
     `byte_rows` (little-endian, and out_det and out_obs C-contiguous uint8), one value per entry is
     written 8 entries at a time.
     """
@@ -511,7 +511,7 @@ def _walk_bits(c_lo, c_hi, states, bin_ptr, bin_inv, bin_kind, bin_rank, thr, en
 def _copy_rows(words, row_bytes, offset, out, row0, n_rows, width, little):
     """
     Copies bytes offset .. offset + width - 1 of rows 0 .. n_rows - 1 of the buffer `words` (rows
-    of row_bytes bytes; byte k of word w is bits 8 k .. 8 k + 7 of it) to rows row0 onwards of out,
+    of row_bytes bytes, byte k of word w being bits 8 k .. 8 k + 7 of it) to rows row0 onwards of out,
     a C-contiguous uint8 array of width columns.  `little` says that a word's bytes are stored in
     that order, so they are copied as they are, 8 at a time (a last group of 8 may overlap the one
     before it, and every write stays inside the row).
@@ -607,8 +607,8 @@ def _walk_residues(c_lo, c_hi, states, bin_ptr, bin_inv, bin_kind, bin_rank, thr
     The bins and thresholds are those of `_walk_bits`.  Mechanism j has the generators
     gen_ptr[j] .. gen_ptr[j + 1] - 1, and generator g the entries ent_ptr[g] .. ent_ptr[g + 1] - 1
     of ent_tgt (a column: detectors, then observables) and ent_val (the coefficient, times 2**32
-    mod q for odd q, for Montgomery products with nprime = -q**-1 mod 2**32; plain for even q,
-    nprime 0).  buf is a (256, columns) scratch array of a dtype that holds q - 1, where a block's
+    mod q for odd q, for Montgomery products with nprime = -q**-1 mod 2**32, and plain for even q
+    with nprime 0).  buf is a (256, columns) scratch array of a dtype that holds q - 1, where a block's
     residues add up before they are copied to the output rows, whose dtype holds q - 1 too.
     """
     low32 = np.uint64(0xFFFFFFFF)
@@ -752,9 +752,9 @@ class FastWalk:
     A model packed for the fast walk (see the module docstring).  `draw` fills rows from blocks of
     a `sdim.dem._BlockStream`.
 
-    Memory: per kept mechanism, an offset and a threshold (16 bytes); per entry 4 bytes at q = 2
-    (8 when a target is 2**26 or more, or a mechanism has more than 64 generators), 16 bytes at
-    q > 2 plus 8 per generator; and the tables of the model.
+    Memory: per kept mechanism, an offset and a threshold (16 bytes).  Per entry, 4 bytes at q = 2
+    (8 when a target is 2**26 or more, or a mechanism has more than 64 generators), and 16 bytes at
+    q > 2 plus 8 per generator.  And the tables of the model.
 
     Raises:
         ValueError: If a mechanism probability is NaN, the dimension is not between 1 and
@@ -804,13 +804,13 @@ class FastWalk:
             kinds = np.where(is_table[kept], _TABLE,
                              np.where(ranks == 1, _LINE, np.where(ranks <= 64, _SUB_WORD, _SUB_WORDS)))
             if int(ranks.max()) >= 1 << 16:
-                raise ValueError("the fast walk takes mechanisms of at most 65535 generators at q = 2; use the "
-                                 "default walk (fast=False)")
+                raise ValueError("the fast walk takes mechanisms of at most 65535 generators at q = 2. Use the "
+                                 "default walk (fast=False) for this model")
         else:
             kinds = np.where(is_table[kept], _TABLE, np.where(ranks == 1, _SUB_ONE, _SUB_MANY))
         mant, expo = np.frexp(prob[kept])
         pclass = expo.astype(np.int64) * 8 + np.floor((2.0 * mant - 1.0) * 8.0).astype(np.int64)
-        # Bins by class, then kind, then number of generators; mechanisms by index within a bin.
+        # Bins by class, then kind, then number of generators, and mechanisms by index within a bin.
         order = np.lexsort((kept, ranks, kinds, pclass))
         mechs = kept[order]
         key_class, key_kind, key_rank = pclass[order], kinds[order], ranks[order]

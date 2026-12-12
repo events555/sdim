@@ -3016,8 +3016,8 @@ class CompiledDemSampler:
     def _refuse_fast(self, what: str) -> None:
         """Raises ValueError if the sampler draws with the fast walk, which does not offer `what`."""
         if self._fast is not None:
-            raise ValueError(f"a sampler with fast=True draws dense or bit-packed rows only, not {what}; "
-                             f"compile a sampler with fast=False for that")
+            raise ValueError(f"a sampler with fast=True draws dense or bit-packed rows only, not {what}. "
+                             f"Compile a sampler with fast=False for that")
 
     def _draw(self, block: int, det, obs, packed) -> int:
         """Fills det and obs from blocks block, block + 1, ... of the stream (see `_draw_blocks`), with this sampler's walk."""
@@ -8024,7 +8024,7 @@ def _flat_generators(mechs: list) -> tuple | None:
     gens = list(itertools.chain.from_iterable(gen_lists))
     sizes = np.fromiter(map(len, gens), dtype=np.int64, count=len(gens))
     targets = list(itertools.chain.from_iterable(gens))
-    # dict.values is the quickest way to the values of plain dicts; any other mapping goes through its own method.
+    # dict.values is the quickest way to the values of plain dicts. Any other mapping goes through its own method.
     per_generator = map(dict.values, gens) if set(map(type, gens)) <= {dict} else map(
         operator.methodcaller("values"), gens)
     values = list(itertools.chain.from_iterable(per_generator))
