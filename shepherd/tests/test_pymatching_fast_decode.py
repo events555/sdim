@@ -19,8 +19,10 @@ from sdim.dem import DetectorErrorModel
 
 from shepherd.benchmarking.ler import LogicalErrorRate
 from shepherd.codes.css import surface_code
+from shepherd.collect import collect
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder
 from shepherd.noise_model import NoiseModel
+from shepherd.task import Task
 
 from test_collect import repetition_circuit
 from test_pymatching_lift import hand_built, hand_built_faults
@@ -94,9 +96,32 @@ def test_fast_changes_nothing_above_q_2(q):
 @pytest.mark.parametrize("q", [3, 5])
 def test_fast_changes_nothing_above_q_2_on_a_circuit(q):
     dem = DetectorErrorModel.from_circuit(repetition_circuit(d=q, p=0.03, rounds=5))
-    default, fast = both(dem)
+    default_decoder, fast_decoder = MatchingDecoder(), MatchingDecoder(fast=True)
+    default = default_decoder.compile_decoder_for_dem(dem)
+    fast = fast_decoder.compile_decoder_for_dem(dem)
     detections, _ = dem.sample(5_000, seed=q)
     np.testing.assert_array_equal(fast.decode_shots(detections), default.decode_shots(detections))
+    assert fast_decoder.resolved_params(dem) == default_decoder.resolved_params(dem)
+
+
+@pytest.mark.parametrize("num_observables", [0, 65])
+def test_fast_setting_is_omitted_when_observable_count_prevents_fast_path(num_observables):
+    dem = DetectorErrorModel(dimension=2, num_observables=num_observables)
+    default = MatchingDecoder()
+    fast = MatchingDecoder(fast=True)
+    assert fast.resolved_params(dem) == default.resolved_params(dem)
+
+
+def test_q3_fast_rows_do_not_conflict_with_default(tmp_path):
+    circuit = repetition_circuit(d=3, p=0.03, rounds=5)
+    path = tmp_path / "results.jsonl"
+    (stats,) = collect(tasks=[Task(circuit, "pymatching")], num_workers=0, max_shots=64,
+                       save_resume_filepath=path)
+    (combined,) = collect(
+        tasks=[Task(circuit, "pymatching")], num_workers=0, max_shots=128,
+        save_resume_filepath=path, custom_decoders={"pymatching": MatchingDecoder(fast=True)})
+    assert stats.shots == 64 and combined.shots == 128
+    assert combined.decoder_settings == stats.decoder_settings
 
 
 def test_a_fast_prediction_does_not_depend_on_the_other_shots_of_its_block():

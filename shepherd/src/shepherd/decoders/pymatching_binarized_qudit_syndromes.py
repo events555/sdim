@@ -1040,9 +1040,13 @@ class MatchingDecoder(Decoder, name="pymatching"):
     def resolved_params(self, dem: DetectorErrorModel) -> dict:
         """
         The settings with `edges` resolved for this model ("auto" becomes what it picks), and
-        `"approximate_tables": True` when the model has a table mechanism.
+        `"approximate_tables": True` when the model has a table mechanism. `fast` is omitted when
+        the model's dimension or observable count prevents the fast path.
         """
-        return resolved_settings(self.params, self.edges, dem)
+        settings = resolved_settings(self.params, self.edges, dem)
+        if self.fast and (dem.dimension != 2 or not 1 <= dem.num_observables <= 64):
+            settings.pop("fast")
+        return settings
 
     def _edges_from_lines(self, lines: DetectorErrorModel, d: int, nd: int, no: int) -> tuple:
         """
