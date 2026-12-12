@@ -87,7 +87,7 @@ def load(cache_dir: str | Path, decoder: Any, key: str) -> Any | None:
     if not meta_path.exists():
         return None
     try:
-        meta = json.loads(meta_path.read_text())
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
         if meta.get("key") != key:
             raise ValueError(f"meta.json is for key {meta.get('key')!r}")
         module, _, qualname = meta["compiled_class"].partition(":")
@@ -128,7 +128,8 @@ def store(cache_dir: str | Path, decoder: Any, key: str, compiled: Any) -> None:
             "shepherd": _package_version("shepherd"),
         }
         # meta.json last: an entry without it was never finished.
-        (tmp / "meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True, default=repr) + "\n")
+        (tmp / "meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True, default=repr) + "\n",
+                                       encoding="utf-8", newline="\n")
         try:
             tmp.rename(final)
         except OSError:

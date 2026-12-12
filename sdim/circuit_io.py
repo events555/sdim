@@ -340,7 +340,7 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     as the int 2), the way files of older versions are read; the simulators convert these
     parameters to numbers anyway.  A value of any other type is written as its str() and comes
     back as that text (under prob, a and scalar, as a number when the text reads as one).
-    The file is written as UTF-8.
+    The file is written as UTF-8 with LF line endings.
 
     Args:
         circuit (Circuit): The Circuit object to write.
@@ -387,7 +387,7 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     output_path = os.path.join(directory, output_file)
 
     # Write the content to the .chp file
-    with open(output_path, "w", encoding="utf-8") as file:
+    with open(output_path, "w", encoding="utf-8", newline="\n") as file:
         file.write(chp_content)
 
     return output_path

@@ -349,10 +349,11 @@ def crossings(rows: Iterable[dict], *, group_keys: Sequence[str] = GROUP_KEYS,
 # -- tables -------------------------------------------------------------------------------------------
 
 def write_csv(rows: Sequence[dict], path: str | Path) -> None:
+    """Write a UTF-8 CSV using the standard CSV dialect (CRLF record separators)."""
     keys: list[str] = []
     for r in rows:
         keys += [k for k in r if k not in keys]
-    with open(path, "w", newline="") as f:
+    with open(path, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=keys)
         w.writeheader()
         w.writerows(rows)

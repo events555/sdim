@@ -71,6 +71,10 @@ detectors, observables = sampler.sample(256)
 detectors, observables = dem.sample(100_000, seed=7, dtype='auto') # Same values as int64 in uint32, half the memory
 ```
 
+Circuit (`.chp`) and detector-model (`.qdem`, `.qxdem`, legacy `.sdem`) files are written in UTF-8
+with LF line separators on every platform. The readers also accept CRLF files. Numeric fields in
+`.qdem` and `.qxdem` use ASCII digits (`0`–`9`); labels and comments can contain Unicode.
+
 A compiled sampler can also return which mechanisms fired in each shot and what each drew, which a decoder test or a look at one failed shot needs.
 ```python
 detectors, observables, fired = sampler.sample(256, return_fired=True)

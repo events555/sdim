@@ -256,7 +256,19 @@ def test_text_form_by_hand():
     assert other == dem
 
 
+def test_file_keeps_unicode_sources_and_reads_crlf(tmp_path):
+    dem = MagicDetectorErrorModel.from_text(small_text().replace("# first", "# 步３"))
+    path = tmp_path / "m.qxdem"
+    dem.write_to_file(path, comment="段３")
+    data = path.read_bytes()
+    assert b"\r" not in data and data.endswith(("# 段３\n#\n" + str(dem)).encode("utf-8"))
+    path.write_bytes(data.replace(b"\n", b"\r\n"))
+    assert MagicDetectorErrorModel.read_from_file(path) == dem
+
+
 @pytest.mark.parametrize("change, message", [
+    (("ERROR(0.1)", "ERROR(0.١)"), "line 9: expected ERROR"),
+    (("0.02:2,3", "2e-２:2,3"), "line 8: bad table row"),
     (("DIMENSION 5", "DIMENSION 9"), "not prime"),
     (("DIMENSION 5", "DIMENSION 2"), "d = 2"),
     (("DETECTORS 2\n", ""), "DETECTORS must come before"),

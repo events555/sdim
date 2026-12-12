@@ -216,7 +216,8 @@ from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SA
                   _BlockStream, _canonical_line, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
                   _gc_paused, _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
                   _noise_probes, _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate,
-                  _postselect_indices, _postselected, _sample_dtype, _sample_plan, _scale_lines, _segments)
+                  _postselect_indices, _postselected, _read_probability, _sample_dtype, _sample_plan, _scale_lines,
+                  _segments)
 from .program import Program
 
 __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
@@ -3387,7 +3388,7 @@ class MagicDetectorErrorModel(_FaultTable):
 
     def write_to_file(self, path, comment: str = "") -> None:
         """
-        Writes the model to a UTF-8 text file: header comments, then `str(self)`.
+        Writes the model to a UTF-8 text file with LF line endings: header comments, then `str(self)`.
 
         Args:
             path (str or Path): Output path.
@@ -3414,7 +3415,7 @@ class MagicDetectorErrorModel(_FaultTable):
             ]
         if comment:
             header += ["# " + line for line in comment.splitlines()]
-        Path(path).write_text("\n".join(header) + "\n#\n" + str(self), encoding="utf-8")
+        Path(path).write_text("\n".join(header) + "\n#\n" + str(self), encoding="utf-8", newline="\n")
 
     @classmethod
     def read_from_file(cls, path) -> "MagicDetectorErrorModel":
@@ -3437,8 +3438,9 @@ class MagicDetectorErrorModel(_FaultTable):
         """
         Reads the text form of a model (see the class docstring), as `str` writes it.
 
-        Blank lines and lines that start with `#` are skipped. A label must be one JSON string
-        literal, and an empty row must be written `0`. Time and memory are linear in the length
+        Numeric fields use ASCII digits. Blank lines and lines that start with `#` are skipped.
+        A label must be one JSON string literal, and an empty row must be written `0`.
+        Time and memory are linear in the length
         of the text plus the declared numbers of detectors and observables (the model keeps one
         label for each), apart from sorting the entries of each row. The declared numbers of
         axes and gauge columns allocate nothing here: every axis has its own line.
@@ -3597,7 +3599,7 @@ class MagicDetectorErrorModel(_FaultTable):
                     prob_text, _, coeff_text = item.partition(":")
                     coeffs = coeff_text.split(",")
                     try:
-                        row_probs.append(float(prob_text))
+                        row_probs.append(_read_probability(prob_text))
                     except ValueError:
                         coeffs = ()
                     if len(coeffs) != width or not all(c.isascii() and c.isdigit() for c in coeffs):
@@ -3617,7 +3619,7 @@ class MagicDetectorErrorModel(_FaultTable):
                 if head[5] == "(":
                     prob_text, closed, rest = line[len("ERROR("):].partition(")")
                     try:
-                        p = float(prob_text) if closed else None
+                        p = _read_probability(prob_text) if closed else None
                     except ValueError:
                         p = None
                     if p is None or not 0.0 <= p <= 1.0:

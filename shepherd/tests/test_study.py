@@ -21,6 +21,23 @@ from shepherd.study import Study, plan, run_study  # noqa: E402
 from shepherd.task import Task  # noqa: E402
 
 
+# -- text files -----------------------------------------------------------------------------------
+
+def test_noise_file_reads_literal_utf8_and_writes_lf(tmp_path):
+    path = tmp_path / "noise.json"
+    path.write_bytes('{\r\n  "dimension": 3, "name": "測３"\r\n}\r\n'.encode("utf-8"))
+    model = NoiseModel.load(path)
+    assert model.name == "測３"
+    model.save(path)
+    assert path.read_bytes() == (model.dumps() + "\n").encode("utf-8")
+
+
+def test_csv_keeps_the_csv_dialect_and_encodes_utf8(tmp_path):
+    path = tmp_path / "table.csv"
+    analysis.write_csv([{"name": "測,３"}], path)
+    assert path.read_bytes() == 'name\r\n"測,３"\r\n'.encode("utf-8")
+
+
 # -- the ler experiment ----------------------------------------------------------------------------
 
 def test_ler_is_registered_and_builds_noiseless_circuits():
