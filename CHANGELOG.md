@@ -183,6 +183,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
+  `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
+  no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
+  logarithms correctly rounded (`sdim._geometric`): ln(1 - p) once per probability with integer
+  arithmetic (`sdim._class_math`), and ln(u) per draw with the table-and-polynomial logarithm of
+  `sdim.dem_fast`, falling back to a double-double logarithm only when the quotient is within a
+  rigorous error bound of an integer. glibc's default `log` is correctly rounded for almost every
+  input, so the seeded output on Linux is unchanged (all 1726 fingerprints of
+  `benchmarks/fingerprints.py` are equal), while glibc's non-FMA variant, other C libraries and
+  NumPy's SIMD logarithm (which the kernels used with `NUMBA_DISABLE_JIT=1`) could move a skip that
+  lies near an integer and desynchronize the stream: with p = 0.12948431274539846 and seed 19100
+  the first firing moved from row 2 to row 1. `tests/test_geometric_skip.py` checks golden skips,
+  near-boundary draws against `decimal`, and equal output without the JIT with NumPy's and
+  `math`'s `log` and `log1p` moved by one unit in the last place.
 - The C++ wheel converts large `SparseDetectors` batches to dense rows directly from their
   offsets, without allocating a row index per entry. The result is identical to the NumPy
   fallback. `benchmarks/bench_sparse_rows.py` compares the installed paths on seeded sampler output.

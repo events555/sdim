@@ -177,6 +177,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ._geometric import _skip_unit, log_keep as _log_keep, log_unit as _log_unit
 from ._jit import _kernel
 from .dem import (_BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
                   _fired_from_counts, _next_u64, _no_fired, _open_unit, _run_tasks, _thread_count)
@@ -833,7 +834,7 @@ def _select_by_poisson(c_lo, c_hi, shots, chunk, states, k, bin_ptr, bin_pmax, b
                     pos = -1
                     while True:
                         r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                        skip = np.floor(np.log(_open_unit(r)) / bin_log_keep[b])
+                        skip = _skip_unit(_open_unit(r), bin_log_keep[b], n_b - 1 - pos)
                         # Also ends the bin when the skip is too large for an int64.
                         if not skip < n_b - 1 - pos:
                             break
@@ -1282,10 +1283,11 @@ class _FaultCountDraws:
             bin_ptr = np.append(np.concatenate(([0], np.cumsum(sizes)))[starts], sizes.sum()).astype(np.int64)
             pmax = np.maximum.reduceat(tilted[by_key], starts)
             keep = np.minimum.reduceat(tilted_keep[by_key], starts)
-            with np.errstate(divide="ignore"):
-                # log(1 - pmax): log1p keeps it non-zero for a tiny pmax, and 1 - p computed apart
-                # keeps it accurate for pmax close to 1 (minus infinity when every candidate fires).
-                log_keep = np.where(pmax < 0.5, np.log1p(-pmax), np.log(keep))
+            # log(1 - pmax): log1p keeps it non-zero for a tiny pmax, and 1 - p computed apart
+            # keeps it accurate for pmax close to 1 (minus infinity when every candidate fires).
+            # Both correctly rounded, so the same on every platform (see sdim._geometric).
+            log_keep = np.array([_log_keep(pm) if pm < 0.5 else _log_unit(kp)
+                                 for pm, kp in zip(pmax.tolist(), keep.tolist())], dtype=np.float64)
             positions = np.concatenate([np.arange(groups.start[g], groups.start[g] + groups.n[g]) for g in by_key])
             return (bin_ptr, np.ascontiguousarray(pmax), np.ascontiguousarray(log_keep),
                     np.repeat(tilted[by_key], sizes), np.ascontiguousarray(members[positions]))
