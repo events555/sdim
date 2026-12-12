@@ -83,14 +83,16 @@ from .tableau.dataclasses import MeasurementResult, Tableau
 # leaves nothing behind, so the next access tries again.
 _LAZY_NAMES = {"Program": "program", "ExtendedTableau": "tableau.tableau_prime"}
 _LAZY_SUBMODULES = ("_jit", "program", "unitary")
+# What `from sdim import *` gives: the public names bound above and the lazy ones. Fixed here, since
+# the star import loads `program`, which binds further submodules (such as `dem_fast`) on the package.
+_STAR_NAMES = sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES)
+                     | {n for n in _LAZY_SUBMODULES if not n.startswith("_")})
 
 
 def __getattr__(name):
     import importlib
     if name == "__all__":
-        # What `from sdim import *` gives: the public names here and the lazy ones.
-        return sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES)
-                      | {n for n in _LAZY_SUBMODULES if not n.startswith("_")})
+        return list(_STAR_NAMES)
     if name in _LAZY_NAMES:
         value = getattr(importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
     elif name in _LAZY_SUBMODULES:
