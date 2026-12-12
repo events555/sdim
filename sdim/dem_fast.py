@@ -56,6 +56,7 @@ per bin.
 
 from __future__ import annotations
 
+import functools
 import sys
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -694,13 +695,41 @@ def _walk_residues(c_lo, c_hi, states, bin_ptr, bin_inv, bin_kind, bin_rank, thr
                         buf[s, t] = y - q if y >= q else y
         row0 = c * 256
         n_rows = min(256, rows - row0)
-        for s in range(n_rows):
-            out_det[row0 + s, :] = buf[s, :nd]
-            out_obs[row0 + s, :] = buf[s, nd:]
+        if n_rows > 0:
+            _copy_residues(buf, out_det, out_obs, row0, n_rows, nd)
 
 
+@_kernel(inline="always")
+def _copy_residues(buf, out_det, out_obs, row0, n_rows, nd):
+    """Copies rows 0 .. n_rows - 1 of buf (detectors, then observables) to rows row0 onwards of out_det and out_obs."""
+    one = np.uint64(1)
+    width = np.uint64(buf.shape[1])
+    ndu = np.uint64(nd)
+    no = width - ndu
+    src = buf.reshape(-1)
+    det = out_det.reshape(-1)
+    obs = out_obs.reshape(-1)
+    for s in range(n_rows):
+        i0 = np.uint64(s) * width
+        o0 = np.uint64(row0 + s) * ndu
+        t = np.uint64(0)
+        while t < ndu:
+            det[o0 + t] = src[i0 + t]
+            t += one
+        o1 = np.uint64(row0 + s) * no
+        i1 = i0 + ndu
+        t = np.uint64(0)
+        while t < no:
+            obs[o1 + t] = src[i1 + t]
+            t += one
+
+
+@functools.lru_cache(maxsize=4096)
 def _log_keep(p: float) -> float:
-    """ln(1 - p) for p in [0, 1), correctly rounded to a float (computed with `decimal`)."""
+    """
+    ln(1 - p) for p in [0, 1), correctly rounded to a float (computed with `decimal`).  A model has
+    few distinct bin probabilities, so the last 4096 are kept.
+    """
     with localcontext() as ctx:
         ctx.prec = 50
         x = Decimal(p)
@@ -710,6 +739,7 @@ def _log_keep(p: float) -> float:
         return float((1 - x).ln())
 
 
+@functools.lru_cache(maxsize=4096)
 def _keep_factor(q: int, r: int) -> float:
     """1 - q**-r, correctly rounded to a float."""
     if r * (q.bit_length() - 1) > 1100:
