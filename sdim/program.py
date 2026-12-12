@@ -2000,6 +2000,29 @@ def _scale_form(form, c, d):
     return [1, form[1] * c % d, {j: v * c % d for j, v in form[2].items()}]
 
 
+# The linear forms of detector sources already read, by (source, dimension), for the calls after the
+# one that read them (see _cached_linear_form).  The oldest half goes when it holds this many.
+_LINEAR_FORMS: dict = {}
+_LINEAR_FORMS_LIMIT = 1 << 14
+
+
+def _cached_linear_form(source: str, d: int):
+    """
+    `_linear_form(source, d)`, kept for later calls: it depends on its arguments alone, and its
+    results are only read.  A frame sampler call on a new program of the same circuits thus parses
+    no detector source again.
+    """
+    key = (source, d)
+    form = _LINEAR_FORMS.get(key, _LINEAR_FORMS)
+    if form is _LINEAR_FORMS:
+        form = _linear_form(source, d)
+        if len(_LINEAR_FORMS) >= _LINEAR_FORMS_LIMIT:
+            for old in list(_LINEAR_FORMS)[:_LINEAR_FORMS_LIMIT // 2]:
+                del _LINEAR_FORMS[old]
+        _LINEAR_FORMS[key] = form
+    return form
+
+
 def _linear_form(source: str, d: int):
     """
     The detector expression `source` as (constant, {j: coefficient}) mod d, when it is a ring
@@ -2173,7 +2196,7 @@ class _DetectorProgram:
             if compiled_from is not None and compiled_from[1] == dimension:
                 source = compiled_from[0]
                 if source not in forms:
-                    forms[source] = _linear_form(source, dimension)
+                    forms[source] = _cached_linear_form(source, dimension)
                 form = forms[source]
                 if form is not None and any(j >= len(arguments) for j in form[1]):
                     form = None  # the function itself raises the error for such a reference
