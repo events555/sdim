@@ -268,7 +268,9 @@ def _dense_circuit(q, p, gates=300, cliffords=0):
 
 
 def _spy_packed(monkeypatch):
-    """The PackedFrameShots the samplers build, in a list."""
+    """The PackedFrameShots the samplers build, in a list (with the q = 2 event sampler off, which
+    would take the linear circuits here; see tests/test_frame_events.py)."""
+    monkeypatch.setattr(program_module, "_EVENT_FRAME", False)
     built = []
     original = frame_packed.PackedFrameShots
 

@@ -2325,6 +2325,9 @@ class _TableauShots:
 # dimensions, where they give the same values as the int64 kernel faster; False turns them off.
 _PACKED_FRAME = True
 _PACKED_DIMENSIONS = (2, 3)
+# The detector samplers at q = 2 draw only the noise events when the frame's random fills reach no
+# detector or observable (see sdim.frame_events); False turns this off.
+_EVENT_FRAME = True
 
 
 def _packing_pays(stream) -> bool:
@@ -3392,10 +3395,18 @@ class Program:
             widths = (program.num_detectors, program.num_observables)
         else:
             widths = (source.num_records,)
-        packed = (_PACKED_FRAME and type(source) is _FrameShots and source.dimension in _PACKED_DIMENSIONS
+        events = None
+        if (_EVENT_FRAME and program is not None and type(source) is _FrameShots and source.dimension == 2
+                and not (program.other[False] or program.other[True])):
+            from . import frame_events
+            events = frame_events.event_frame(source.stream, program, widths, bit_packed)
+        packed = (events is None and _PACKED_FRAME and type(source) is _FrameShots
+                  and source.dimension in _PACKED_DIMENSIONS
                   and (program is None or not (program.other[False] or program.other[True]))
                   and _packing_pays(source.stream))
-        if packed:
+        if events is not None:
+            source, compute = events
+        elif packed:
             source, compute = self._packed_frame(source, program, widths, bit_packed)
         elif detectors:
             def compute(records, outs):
@@ -3406,13 +3417,16 @@ class Program:
             def compute(records, outs):
                 if outs[0].size:
                     _records_by_shot(records, reference, d, outs[0])
-        if bit_packed and not packed:
+        if bit_packed and not packed and events is None:
             compute = _bit_packed_compute(compute, widths)
         if bit_packed:
             widths = tuple((width + 7) // 8 for width in widths)
             dtype = np.dtype(np.uint8)
         alignment = source.alignment
-        piece = source.piece if packed else _piece_size(source.num_records, source.bytes_per_record, alignment)
+        if packed or events is not None:
+            piece = source.piece
+        else:
+            piece = _piece_size(source.num_records, source.bytes_per_record, alignment)
         if chunk_size is None:
             chunk_size = _default_chunk_size(sum(widths), dtype.itemsize, alignment)
         else:
