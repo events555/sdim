@@ -3323,7 +3323,7 @@ class CompiledDemSampler:
             sparse = _no_sparse(shots, self._dtype)
             return (sparse, obs, _no_fired(shots)) if return_fired else (sparse, obs)
         arrays, fired_arrays = self._arrays, self._fired_arrays
-        nd, dtype, scratch = self._num_detectors, self._dtype, self._scratch
+        dtype, scratch = self._dtype, self._scratch
         parts = []
         fired_parts = []
         with self._lock:
@@ -3334,7 +3334,7 @@ class CompiledDemSampler:
                 if return_fired and (rest_fired is None or rest_fired[0] != block - 1):
                     again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
                     rest_fired = (block - 1, _draw_blocks_sparse(arrays, fired_arrays, self._stream, block - 1,
-                                                                 again_obs, nd, dtype, scratch, True)[2])
+                                                                 again_obs, scratch, True)[2])
                 done = min(shots, _SAMPLE_CHUNK - used)
                 parts.append(rest.take_sparse(done, obs[:done]))
                 if return_fired:
@@ -3343,14 +3343,14 @@ class CompiledDemSampler:
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
             if whole:
                 block, rows, fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block,
-                                                         obs[done:done + whole], nd, dtype, scratch, return_fired)
+                                                         obs[done:done + whole], scratch, return_fired)
                 parts.extend(rows)
                 fired_parts.append(fired)
                 done += whole
             if done < shots:
                 rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
                 block, (sparse,), fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block, rest_obs,
-                                                              nd, dtype, scratch, return_fired)
+                                                              scratch, return_fired)
                 parts.append(_sparse_rows(sparse, 0, shots - done))
                 obs[done:] = rest_obs[:shots - done]
                 if return_fired:
@@ -4038,7 +4038,7 @@ def _draw_blocks_fired(arrays: tuple, fired_arrays: tuple, stream: _BlockStream,
 
 
 def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream, first: int, obs,
-                        num_detectors: int, dtype, scratch: _ScratchRows, record: bool) -> tuple:
+                        scratch: _ScratchRows, record: bool) -> tuple:
     """
     `_draw_blocks` with sparse detector rows, and the fired lists when `record` is True.
 
@@ -4068,7 +4068,6 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     parts = [None] * n_tasks
-    value_like = np.zeros(0, dtype=dtype)
 
     rate = scratch.nonzero_rate
 
@@ -4078,8 +4077,11 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
         row = scratch.take()
         rows = min(shots, bounds[i + 1] * _SAMPLE_CHUNK) - bounds[i] * _SAMPLE_CHUNK
         try:
-            out = kernel(bounds[i], bounds[i + 1], None, obs, _SAMPLE_CHUNK, states, *args, info_mech, always_mech,
-                         num_detectors, *row, value_like, int(1.1 * rate * rows))
+            # Numba 0.57 loses the prefix of a tuple's type fingerprint when it grows past
+            # 40 bytes. Keep the four detector buffers separate from the small *extra tuple
+            # so models with different accumulator dtypes always dispatch to the right code.
+            out = kernel(bounds[i], bounds[i + 1], row[:4], obs, _SAMPLE_CHUNK, states, *args, info_mech, always_mech,
+                         row[4], int(1.1 * rate * rows))
         finally:
             scratch.give(row)
         if record:
@@ -7331,9 +7333,9 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
           are full, so the memory follows what fired. Within a shot the
           mechanisms come in firing order (always-on first, then bin by bin),
           not in index order. `_fired_in_index_order` sorts them.
-        - `_sample_chunks_sparse` and `_sample_chunks_sparse_fired`: det is None
-          and extra is (info_mech, always_mech, nd, acc, marks, touched,
-          spare, dirty, value_like, capacity). The fired lists are recorded
+        - `_sample_chunks_sparse` and `_sample_chunks_sparse_fired`: det is
+          (acc, marks, touched, spare) and extra is (info_mech, always_mech,
+          dirty, capacity). The fired lists are recorded
           only by the second, and come back empty from the first. The
           detectors of a shot add up in acc, a scratch row of nd entries in
           the narrowest dtype that holds d - 1, which belongs to the calling
@@ -7356,7 +7358,7 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
           the dense rows of obs. The output buffers start with room for
           `capacity` non-zero detectors and double when they are full, so their
           memory follows the number of non-zero detectors. The values have the
-          dtype of `value_like`. The detector arrays come back as the used part
+          dtype of `obs`. The detector arrays come back as the used part
           of the buffers, without a copy.
         - `_sample_chunks_bits`: (nd,), the number of detectors. d is 2, and
           det and obs are uint8 rows in the format of stim's bit_packed=True:
@@ -7394,7 +7396,9 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
         """
         shots = obs.shape[0]
         if sparse:
-            info_mech, always_mech, nd, acc, marks, touched, spare, dirty, value_like, capacity = extra
+            acc, marks, touched, spare = det
+            nd = acc.shape[0]
+            info_mech, always_mech, dirty, capacity = extra
         elif bit_rows:
             nd = extra[0]
         else:
@@ -7422,7 +7426,7 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
             nc = 0
             mi = np.int64(0)
         if sparse:
-            digit_count, passes, nz_counts, di, dv = _sparse_start(nd, n_rows, capacity, value_like, acc, marks, dirty)
+            digit_count, passes, nz_counts, di, dv = _sparse_start(nd, n_rows, capacity, obs, acc, marks, dirty)
             nz = 0
         if axes:
             chain = (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr,
