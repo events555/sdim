@@ -2564,6 +2564,33 @@ def _sparsify(det) -> SparseDetectors:
     return _sparse_from_counts(counts, cols.astype(np.int64), det[rows, cols])
 
 
+_BYTE_POPCOUNT = np.array([i.bit_count() for i in range(256)], dtype=np.uint8)
+
+
+@_kernel
+def _packed_nonzeros(rows):
+    """CSR offsets and columns of little-endian packed rows (their padding bits are zero)."""
+    offsets = np.zeros(rows.shape[0] + 1, dtype=np.int64)
+    for r in range(rows.shape[0]):
+        count = 0
+        for b in rows[r]:
+            count += int(_BYTE_POPCOUNT[b])
+        offsets[r + 1] = offsets[r] + count
+    columns = np.empty(offsets[-1], dtype=np.int64)
+    for r in range(rows.shape[0]):
+        i = offsets[r]
+        for j in range(rows.shape[1]):
+            bits = int(rows[r, j])
+            col = 8 * j
+            while bits:
+                if bits & 1:
+                    columns[i] = col
+                    i += 1
+                bits >>= 1
+                col += 1
+    return offsets, columns
+
+
 def _check_bit_packed(dimension) -> None:
     """Refuses bit_packed=True at a dimension other than 2."""
     if dimension != 2:
@@ -2849,7 +2876,8 @@ class _Rest(NamedTuple):
         lo, hi = self.used, self.used + n
         if self.packed is not None:
             obs[:] = _unpacked_rows(self.obs[lo:hi], obs.shape[1])
-            return _sparsify(_unpacked_rows(self.det[lo:hi], self.packed).astype(obs.dtype))
+            offsets, cols = _packed_nonzeros(self.det[lo:hi])
+            return SparseDetectors(offsets, cols, np.ones(len(cols), dtype=obs.dtype))
         obs[:] = self.obs[lo:hi]
         if self.sparse is not None:
             return _sparse_rows(self.sparse, lo, hi)
