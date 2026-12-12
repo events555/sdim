@@ -150,6 +150,10 @@ stim is a qubit-only stabilizer simulator, so it is compared with sdim at d = 2 
 (`suite_stim.py`, adapter `adapters/stim_adapter.py`). The runner starts it with
 `COMPARE_PYTHON_STIM`, here `/root/venv-stim/bin/python`.
 
+The decoder timing tables show sdim's default first, then the opt-in `fast=True` decoder.
+The latter can choose a different correction on a minimum-weight tie. Both jobs use the same
+circuit, shots and timing settings; the `sdim / stim` ratio always uses the default.
+
 Pinned versions: stim 1.16.0, PyMatching 2.4.0, numpy 2.5.5, on Python 3.12.3. PyMatching has
 the same version as in sdim's environment, so both tools decode with the same matcher.
 

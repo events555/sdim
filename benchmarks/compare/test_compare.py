@@ -317,6 +317,22 @@ def test_summary_keeps_cells_and_drops_raw_data():
     assert expand(json.loads(text))["analysis"] == data["analysis"]
 
 
+def test_stim_speed_report_keeps_default_decoder_as_the_comparison():
+    import suite_stim
+
+    spec = Spec("surface", 3)
+    records = []
+    for tool, group, seconds in (("sdim", "speed", 3), ("stim", "speed", 2),
+                                 ("sdim", "speed_fast_decode", 1)):
+        records.append(dict(tool=tool, group=group, step="decode", key=spec.key(), spec=spec.to_dict(),
+                            status="ok", unit="s/shot", first=seconds, median=seconds, min=seconds, max=seconds))
+    table = suite_stim._step_section(records, "decode")
+    assert "| sdim | sdim fast | stim | sdim / stim |" in table
+    assert "| 3 s (3 s - 3 s) | 1 s (1 s - 1 s) | 2 s (2 s - 2 s) | 1.5 |" in table
+    assert "| sdim fast |" in suite_stim._first_section(records)
+    assert "stim faster in 1 of 1" in suite_stim._who_is_faster(records)
+
+
 def test_report_from_the_summaries(monkeypatch):
     """The suites' sections of benchmarks/COMPARISON.md are what the committed summaries give."""
     from pathlib import Path

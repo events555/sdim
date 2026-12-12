@@ -101,6 +101,9 @@ def jobs(quick: bool):
             for tool in TOOLS:
                 steps = SPEED_STEPS + (list(UNPACKED.values()) if tool == "stim" else [])
                 out.append(Job(tool, spec, steps, settings, group="speed"))
+            out.append(Job("sdim", spec, ["decoder_compile", "decode"],
+                           {**settings, "options": {"decoder_settings": {"fast": True}}},
+                           group="speed_fast_decode"))
     # stim at d > 2.
     for d in ((3,) if quick else QUDIT_D):
         out.append(Job("stim", _spec("rotated", 3, d=d, noise="dep", p=SPEED_P), ["build"], {}, group="qudit"))
@@ -365,7 +368,10 @@ def _step_section(records, step: str) -> str:
     keys = _speed_rows(records)
     extra_col = {"build": ("stim parse only", "parse"),
                  "dem": ("stim with decompose_errors=True", "decomposed")}.get(step)
-    head = ["circuit", "sdim", "stim", "sdim / stim"] + ([extra_col[0]] if extra_col else [])
+    fast = _by_key(records, "speed_fast_decode") if step in ("decoder_compile", "decode") else {}
+    head = ["circuit", "sdim"] + (["sdim fast"] if fast else []) + ["stim", "sdim / stim"]
+    if extra_col:
+        head.append(extra_col[0])
     if step in UNPACKED:
         head += ["stim unpacked", "sdim / stim (faster form)"]
     rows = []
@@ -373,7 +379,10 @@ def _step_section(records, step: str) -> str:
         a, b = idx.get(("sdim", key, step)), idx.get(("stim", key, step))
         if a is None and b is None:
             continue
-        row = [_label(spec), cell(a), cell(b), _ratio(a, b)]
+        row = [_label(spec), cell(a)]
+        if fast:
+            row.append(cell(fast.get(key, {}).get(("sdim", step))))
+        row += [cell(b), _ratio(a, b)]
         if extra_col:
             row.append(_extra_cell(b, extra_col[1]))
         if step in UNPACKED:
@@ -384,10 +393,14 @@ def _step_section(records, step: str) -> str:
 
 def _first_section(records) -> str:
     idx = {(r["tool"], r["key"], r["step"]): r for r in records if r.get("group") == "speed" and r.get("step")}
+    fast = _by_key(records, "speed_fast_decode")
     rows = []
     for key, spec in _speed_rows(records).items():
         for tool in TOOLS:
             rows.append([_label(spec), tool] + [cell(idx.get((tool, key, s)), first=True) for s in SPEED_STEPS])
+            if tool == "sdim" and key in fast:
+                rows.append([_label(spec), "sdim fast"] +
+                            [cell(fast[key].get((tool, s)), first=True) for s in SPEED_STEPS])
     return markdown_table(["circuit", "tool"] + SPEED_STEPS, rows)
 
 
@@ -454,8 +467,13 @@ def report(data, out_dir) -> str:
             "PyMatching needs is in its own column. sdim's `decoder_compile` builds shepherd's "
             "matching graph from the undecomposed model (it decomposes hyperedges itself); stim's is "
             "`pymatching.Matching.from_detector_error_model` on the decomposed model. `decode` "
-            "decodes detection events of the DEM sampler: shepherd's `decode_shots` (one PyMatching "
-            "call per shot, then lifting) against `decode_batch` on bit-packed shots.")
+            "decodes detection events of the DEM sampler: " +
+            ("shepherd's default `decode_shots` and its opt-in `fast=True` setting against stim's "
+             "`decode_batch` on bit-packed shots. The fast decoder may break minimum-weight ties "
+             "differently; ratios and the summary use the default, not the faster of the two."
+             if _by_key(records, "speed_fast_decode") else
+             "shepherd's `decode_shots` (one PyMatching call per shot, then lifting) against "
+             "`decode_batch` on bit-packed shots."))
         note = loaded(data)
         parts.append(f"{note}Who is faster, by step:\n\n" + _who_is_faster(records))
         for step in SPEED_STEPS:
