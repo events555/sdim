@@ -169,8 +169,8 @@ def _ctlz(typingctx, x):
     sig = types.uint64(types.uint64)
 
     def codegen(context, builder, signature, args):
-        from llvmlite import ir
-        return builder.ctlz(args[0], ir.Constant(ir.IntType(1), 0))
+        # False: a zero input is defined and gives 64, instead of poison.
+        return builder.ctlz(args[0], context.get_constant(types.boolean, False))
 
     return sig, codegen
 
@@ -197,10 +197,10 @@ def _load8_jit(typingctx, a, i):
     sig = types.uint64(a, i)
 
     def codegen(context, builder, signature, args):
-        from llvmlite import ir
         array = context.make_array(signature.args[0])(context, builder, args[0])
         address = builder.gep(array.data, [args[1]])
-        return builder.load(builder.bitcast(address, ir.IntType(64).as_pointer()), align=1)
+        word = context.get_value_type(types.uint64).as_pointer()
+        return builder.load(builder.bitcast(address, word), align=1)
 
     return sig, codegen
 
@@ -210,10 +210,10 @@ def _store8_jit(typingctx, a, i, v):
     sig = types.void(a, i, v)
 
     def codegen(context, builder, signature, args):
-        from llvmlite import ir
         array = context.make_array(signature.args[0])(context, builder, args[0])
         address = builder.gep(array.data, [args[1]])
-        builder.store(args[2], builder.bitcast(address, ir.IntType(64).as_pointer()), align=1)
+        word = context.get_value_type(types.uint64).as_pointer()
+        builder.store(args[2], builder.bitcast(address, word), align=1)
         return context.get_dummy_value()
 
     return sig, codegen
