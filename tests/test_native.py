@@ -288,3 +288,72 @@ def test_sdim_no_native_selects_the_numba_twin():
             "except ValueError:\n"
             "    print('refused')")
     assert _run(code, SDIM_NO_NATIVE="1").strip() == "refused"
+
+
+def _python_path(function, *args):
+    """function(*args) with the extension switched off, as SDIM_NO_NATIVE does."""
+    saved = _backend._native_module
+    _backend._native_module = False
+    try:
+        return function(*args)
+    finally:
+        _backend._native_module = saved
+
+
+def _same_arrays(a, b):
+    if a is None or b is None:
+        return a is b
+    return len(a) == len(b) and all(x.dtype == y.dtype and np.array_equal(x, y) for x, y in zip(a, b))
+
+
+def test_native_instruction_fields_match_the_python_paths():
+    _require_native()
+    import copy
+
+    from sdim import Circuit, Program
+    from sdim.program import _bulk_ir_fields
+    from sdim.tableau.tableau_runner import TableauRunner
+
+    c = Circuit(5, 3)
+    c.add_gates("H", [0, 1, 2])
+    c.add_gates("CNOT", [0, -1], [3, 2])
+    c.add_gate("N1", 1, prob=0.1)
+    c.add_gate("TICK")
+    c.add_gates("M", [0, 1, 2, -2])
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gates("X", list(range(5)) * 20)
+    c.add_gates("RESET", [4, 3])
+    program = Program(c)
+    fields = _backend.instruction_fields(c.operations)
+    assert fields is not None
+    np.testing.assert_array_equal(fields[3], [op.qudit_index is None for op in c.operations])
+    np.testing.assert_array_equal(fields[4], [op.target_index is None for op in c.operations])
+    assert _same_arrays(_bulk_ir_fields(c.operations, 5), _python_path(_bulk_ir_fields, c.operations, 5))
+    args = ([c], program.initial_tableau, program._qudit_positions, False, 1)
+    native, python = TableauRunner.compile(*args), _python_path(TableauRunner.compile, *args)
+    np.testing.assert_array_equal(native._program, python._program)
+    assert native._measured == python._measured
+
+    # Anything but Python ints and None in int64 leaves the arrays to the Python path.
+    for field, value in (("qudit_index", True), ("qudit_index", np.int64(1)), ("target_index", 2 ** 70),
+                         ("gate_id", 5.0)):
+        operations = copy.deepcopy(c.operations)
+        setattr(operations[0], field, value)
+        assert _backend.instruction_fields(operations) is None
+    assert _backend.instruction_fields(tuple(c.operations)) is None
+
+
+def test_native_flat_generators_match_the_python_path():
+    _require_native()
+    from sdim import dem
+
+    class Mechanism:
+        def __init__(self, generators):
+            self.generators = generators
+
+    for mechanisms, plain in (([Mechanism([{1: 2, 3: -4}, {}]), Mechanism([]), Mechanism([{0: 2 ** 62}])], True),
+                              ([], True), ([Mechanism([{1: True}])], False), ([Mechanism([{1: 2 ** 70}])], False),
+                              ([Mechanism([{np.int64(1): 2}])], False), ([Mechanism(({1: 2},))], True)):
+        native = dem._flat_generators(mechanisms)
+        assert _same_arrays(native, _python_path(dem._flat_generators, mechanisms))
+        assert (native is not None) == plain

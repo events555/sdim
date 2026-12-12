@@ -212,3 +212,23 @@ def axpy_mod(y: np.ndarray, x: np.ndarray, c: int, q: int, *, backend: str = "au
         raise ValueError("every entry of y must be in [0, q)")
     if bad & 2:
         raise ValueError("every entry of x must be in [0, q)")
+
+
+def instruction_fields(operations):
+    """
+    (gate ids, qudit indices, target indices, qudit is None, target is None) of a list of
+    operations as NumPy arrays, read by sdim._native in one pass, or None without the extension or
+    unless every gate id is a Python int and every index a Python int or None, all in int64.  A
+    None index is 0 in its array.
+    """
+    if type(operations) is not list:
+        return None
+    native = _native()
+    if native is None:
+        return None
+    count = len(operations)
+    gid, qudit, target = (np.empty(count, dtype=np.int64) for _ in range(3))
+    qudit_none, target_none = np.empty(count, dtype=np.bool_), np.empty(count, dtype=np.bool_)
+    if not native.instruction_fields(operations, gid, qudit, target, qudit_none, target_none):
+        return None
+    return gid, qudit, target, qudit_none, target_none
