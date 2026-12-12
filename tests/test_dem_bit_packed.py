@@ -7,7 +7,7 @@ flag, on the same stream, so calls with and without it continue one stream.
 import numpy as np
 import pytest
 
-from sdim.dem import DetectorErrorModel
+from sdim.dem import DetectorErrorModel, ErrorMechanism
 from tests.test_dem_sampler_compiled import _MIXED, _model
 
 
@@ -68,6 +68,34 @@ def test_compiled_bit_packed_with_postselect():
     packed = dem.sample(500, 4, postselect=mask, bit_packed=True)
     _assert_packed(rows[:2], packed[:2])
     assert rows[2] == packed[2]
+
+
+def test_packed_remainder_to_sparse_does_not_allocate_dense_detector_rows():
+    import tracemalloc
+
+    width = 16_387
+    dem = DetectorErrorModel(2, width, 1, [ErrorMechanism(0.5, [{0: 1, width - 1: 1, width: 1}])])
+    ref, sampler = (dem.compile_sampler(7) for _ in range(2))
+    for s in (ref, sampler):
+        s.sample(1, bit_packed=True)
+        s.sample_sparse(1)  # warm the conversion before measuring its allocations
+        s.sample(255, bit_packed=True)
+    # ref resumes the same stream but keeps its detector rows packed for the oracle.
+    det, obs = ref.sample(255, bit_packed=True)
+    tracemalloc.start()
+    try:
+        sparse, got_obs = sampler.sample_sparse(255)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    fired = det[:, 0] & 1
+    expected_offsets = np.cumsum(np.r_[0, 2 * fired])
+    np.testing.assert_array_equal(sparse.offsets, expected_offsets)
+    np.testing.assert_array_equal(sparse.detector_index, np.tile([0, width - 1], int(fired.sum())))
+    np.testing.assert_array_equal(sparse.value, np.ones(expected_offsets[-1], dtype=np.int64))
+    np.testing.assert_array_equal(_pack(got_obs), obs)
+    assert sparse.value.dtype == np.int64
+    assert peak < 4 << 20  # a dense int64 temporary would be over 31 MiB
 
 
 @pytest.mark.parametrize("d", [3, 5, 4])

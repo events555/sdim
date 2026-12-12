@@ -155,7 +155,9 @@ def _sampler_extra(ctx, step: str) -> dict:
         name = "compile_sampler(fast=True)" if settings.get("dem_fast") else "compile_sampler()"
     extra = {"sampler": name}
     if step.endswith("sample"):
-        extra["output"] = "bit-packed uint8" if settings.get("bit_packed") else "uint8 (dtype='auto')"
+        from sdim.dem import _sample_dtype
+        extra["output"] = ("bit-packed uint8" if settings.get("bit_packed")
+                           else f"{_sample_dtype('auto', ctx.ir.d)} (dtype='auto')")
     return extra
 
 

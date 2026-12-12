@@ -89,7 +89,9 @@ def _compile_dimension(q: int) -> None:
         sampler.sample(4)
         sampler.sample_sparse(4)
     if q == 2:
-        dem.compile_sampler(0).sample(4, bit_packed=True)
+        sampler = dem.compile_sampler(0)
+        sampler.sample(4, bit_packed=True)
+        sampler.sample_sparse(4)
     # The fast walk (sdim.dem_fast) and method="dem", which draws with it.
     for dtype in (None, "auto"):
         kwargs = {} if dtype is None else {"dtype": dtype}

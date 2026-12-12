@@ -191,6 +191,15 @@ def test_biased_rates():
     assert pz / (px + py) == pytest.approx(10)
 
 
+@pytest.mark.parametrize("q", [2, 257, 65537])
+def test_sampler_report_names_actual_output_dtype(q):
+    from adapters.sdim_adapter import _dem_sampler, _sampler_extra
+
+    ctx = harness.Context(Spec("repetition", 3, d=q), Settings(options={"sampler_settings": {"dem_fast": True}}))
+    det, _ = _dem_sampler(ctx).sample(2)
+    assert _sampler_extra(ctx, "dem_sample")["output"] == f"{det.dtype} (dtype='auto')"
+
+
 def test_compare_stats_agrees_and_differs():
     rng = np.random.default_rng(3)
     accs = []
