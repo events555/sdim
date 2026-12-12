@@ -21,6 +21,34 @@ they agree statistically and times each step under the same rules. The results a
 numba compile or cache load, and kernel time, and ranks candidate fixes by their measured payoff.
 `python benchmarks/profile_run.py` reruns it.
 
+## Comparing installed wheels
+
+`bench_wheel_frames.py` runs the default `Program.sample_detectors(..., dtype="auto")` on
+the same rotated surface memory in two isolated Python installations. It rejects editable
+checkouts, a candidate without the native extension, different Python/NumPy/numba versions,
+and any difference in output shapes, dtypes or seeded bytes across all timed batches.
+
+```
+python benchmarks/bench_wheel_frames.py /old/venv/bin/python /new/venv/bin/python --q 2 --distance 11
+```
+
+Provisional measurements on shared Linux x86-64, CPython 3.12.3, NumPy 2.5.5, numba 0.68.1:
+baseline product tree `bc3bd5d` versus the combined wheel built at `7381214`, one thread,
+three warm-ups and eleven batches of 8192 shots. Times are median [min, max], in us/shot.
+
+| q | distance | Previous wheel | Combined wheel | Speedup |
+|---|---:|---:|---:|---:|
+| 2 | 5 | 1.258 [1.209, 2.747] | 0.927 [0.467, 1.447] | 1.36x |
+| 2 | 11 | 35.495 [31.100, 51.722] | 10.089 [8.926, 13.111] | 3.52x |
+| 3 | 5 | 3.497 [2.220, 6.130] | 1.415 [1.149, 2.751] | 2.47x |
+
+These are whole-wheel comparisons, including the packed frame implementation, **not** gains
+attributable to C++ alone. To isolate the C++ sparse-to-dense operation on a single wheel,
+run `bench_sparse_rows.py` with and without `SDIM_NO_NATIVE=1`; the latter variable disables
+the extension and uses the pre-existing NumPy scatter. With 131072 shots and 21 repeats the
+median decreased from 1.549 to 1.103 ms (q=3, 32 detectors) and from 14.623 to 10.875 ms
+(q=65537, 96 detectors). Neither benchmark establishes a speedup for every circuit or CPU.
+
 ## Which decoder at large q
 
 The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how well a
