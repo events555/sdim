@@ -1,0 +1,79 @@
+"""Tests for `bit_packed=True` in `DetectorErrorModel.sample` and `CompiledDemSampler.sample`.
+
+The packed rows are `np.packbits(rows, axis=1, bitorder="little")` of the rows the call draws without the
+flag, on the same stream, so calls with and without it continue one stream.
+"""
+
+import numpy as np
+import pytest
+
+from sdim.dem import DetectorErrorModel
+from tests.test_dem_sampler_compiled import _MIXED, _model
+
+
+def _pack(a):
+    return np.packbits(a.astype(bool), axis=1, bitorder="little")
+
+
+def _assert_packed(dense, packed):
+    for u, v in zip(dense, packed):
+        assert v.dtype == np.uint8
+        assert v.shape == (u.shape[0], (u.shape[1] + 7) // 8)
+        assert np.array_equal(_pack(u), v)
+
+
+@pytest.mark.parametrize("n_det, n_obs", [(0, 0), (0, 3), (1, 1), (8, 0), (9, 2), (70, 17)])
+@pytest.mark.parametrize("shots", [0, 1, 63, 64, 65, 255, 257, 1000])
+def test_sample_bit_packed_is_packbits_of_the_rows(n_det, n_obs, shots):
+    n_mech = 30 if n_det + n_obs else 0
+    dem = _model(2, n_det, n_obs, n_mech, _MIXED)
+    _assert_packed(dem.sample(shots, 11), dem.sample(shots, 11, bit_packed=True))
+
+
+def test_sample_bit_packed_without_mechanisms():
+    dem = DetectorErrorModel(2, 13, 2, [])
+    det, obs = dem.sample(40, 3, bit_packed=True)
+    assert det.shape == (40, 2) and obs.shape == (40, 1)
+    assert not det.any() and not obs.any()
+
+
+@pytest.mark.parametrize("split", [[0, 1, 255, 256, 257, 100, 3000], [700, 13, 513, 64, 65]])
+def test_compiled_calls_of_every_kind_continue_one_stream(split):
+    dem = _model(2, 70, 5, 40, _MIXED)
+    ref = dem.compile_sampler(9)
+    got = dem.compile_sampler(9)
+    for i, n in enumerate(split):
+        rows = ref.sample(n)
+        kind = i % 4
+        if kind == 0:
+            _assert_packed(rows, got.sample(n, bit_packed=True))
+        elif kind == 1:
+            assert all(np.array_equal(u, v) for u, v in zip(rows, got.sample(n)))
+        elif kind == 2:
+            got.sample_sparse(n)
+        else:
+            det, obs, fired = got.sample(n, True, bit_packed=True)
+            _assert_packed(rows, (det, obs))
+            assert len(fired.offsets) == n + 1
+
+
+def test_compiled_bit_packed_with_postselect():
+    dem = _model(2, 20, 3, 25, _MIXED)
+    mask = [0, 5, 19]
+    rows = dem.compile_sampler(4).sample(500, postselect=mask)
+    packed = dem.compile_sampler(4).sample(500, postselect=mask, bit_packed=True)
+    _assert_packed(rows[:2], packed[:2])
+    assert rows[2] == packed[2]
+    rows = dem.sample(500, 4, postselect=mask)
+    packed = dem.sample(500, 4, postselect=mask, bit_packed=True)
+    _assert_packed(rows[:2], packed[:2])
+    assert rows[2] == packed[2]
+
+
+@pytest.mark.parametrize("d", [3, 5, 4])
+def test_bit_packed_needs_qubits(d):
+    dem = _model(d, 4, 1, 5, _MIXED)
+    with pytest.raises(ValueError, match="bit_packed=True needs qubits"):
+        dem.sample(10, 1, bit_packed=True)
+    with pytest.raises(ValueError, match="bit_packed=True needs qubits"):
+        dem.compile_sampler(1).sample(10, bit_packed=True)

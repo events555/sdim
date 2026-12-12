@@ -73,6 +73,9 @@ def _compile_dimension(q: int) -> None:
     program.sample_measurements(4, dtype="auto")
     program.sample_detectors(4)
     program.sample_detectors(4, dtype="auto")
+    if q == 2:
+        program.sample_measurements(4, bit_packed=True)
+        program.sample_detectors(4, bit_packed=True)
     if not isprime(q):
         return
 
@@ -85,6 +88,16 @@ def _compile_dimension(q: int) -> None:
         sampler = dem.compile_sampler(0, **kwargs)
         sampler.sample(4)
         sampler.sample_sparse(4)
+    if q == 2:
+        dem.compile_sampler(0).sample(4, bit_packed=True)
+    # The fast walk (sdim.dem_fast) and method="dem", which draws with it.
+    for dtype in (None, "auto"):
+        kwargs = {} if dtype is None else {"dtype": dtype}
+        dem.compile_sampler(0, fast=True, **kwargs).sample(4)
+        program.sample_detectors(4, method="dem", **kwargs)
+    if q == 2:
+        dem.compile_sampler(0, fast=True).sample(4, bit_packed=True)
+        program.sample_detectors(4, method="dem", bit_packed=True)
     try:
         # shepherd is optional and depends on sdim, so it is not imported by name.
         decoder_module = importlib.import_module("shepherd.decoder")

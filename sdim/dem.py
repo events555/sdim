@@ -360,6 +360,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
+import array
 import contextlib
 import copy
 import dis
@@ -1753,7 +1754,7 @@ class DetectorErrorModel:
                 f"{int(self.num_detectors) + int(self.num_observables) - 1})")
 
     def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
-               dtype=np.int64, *, postselect=None):
+               dtype=np.int64, *, postselect=None, bit_packed: bool = False, fast: bool = False):
         """
         Samples detector and observable values.
 
@@ -1804,6 +1805,15 @@ class DetectorErrorModel:
         the mask with the discarded ones left out, in order, and the
         number of discarded shots comes last in the result.
 
+        `bit_packed` returns the rows of a model at d = 2 bit-packed, as
+        stim's `bit_packed=True` does, with the values of the call without
+        it (see `CompiledDemSampler.sample`).
+
+        `fast` draws with the fast walk of `sdim.dem_fast` instead: the same
+        law from another random stream, so other rows than the default
+        under the same seed, several times faster on large models (see
+        `compile_sampler`).
+
         Args:
             shots (int): Number of samples. With `postselect`, the number
                 of attempted shots.
@@ -1817,13 +1827,24 @@ class DetectorErrorModel:
                 shot, as a bool array of length num_detectors or a
                 one-dimensional array (or sequence) of distinct detector
                 indices. Defaults to None, which keeps every shot.
+            bit_packed (bool, optional): Whether to return the rows
+                bit-packed: n columns become uint8 rows of ceil(n / 8)
+                bytes, with column c in bit c % 8 (least significant
+                first) of byte c // 8 and the bits past the last column 0.
+                For models at d = 2 only. dtype is still checked but not
+                used. Defaults to False.
+            fast (bool, optional): Whether to draw with the fast walk.
+                Defaults to False.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
                 (shots, num_observables), as residues mod d of the given
-                dtype. With `postselect`, the kept shots only, and a third
-                item: the number of discarded shots, an int.
+                dtype, or with `bit_packed` as uint8 arrays with shapes
+                (shots, ceil(num_detectors / 8)) and
+                (shots, ceil(num_observables / 8)). With `postselect`, the
+                kept shots only, and a third item: the number of discarded
+                shots, an int.
 
         Raises:
             ValueError: If the model is `approximate` (sample the model it
@@ -1832,11 +1853,26 @@ class DetectorErrorModel:
                 dimension is not between 1 and 2**31 - 1, a mechanism probability is
                 NaN, a target or coefficient is not an integer, or a
                 generator refers to a target outside
-                0 .. num_detectors + num_observables - 1, or `postselect`
-                is refused as in `CompiledDemSampler.sample`.
+                0 .. num_detectors + num_observables - 1, `bit_packed` is
+                true and the dimension is not 2, or `postselect` is refused
+                as in `CompiledDemSampler.sample`.
         """
         self._refuse_sampling("sample")
+        if fast:
+            sampler = CompiledDemSampler(self, seed, dtype, fast=True)
+            return sampler.sample(shots, postselect=postselect, bit_packed=bit_packed)
         dtype = _sample_dtype(dtype, self.dimension)
+        if bit_packed:
+            _check_bit_packed(self.dimension)
+            if postselect is not None:
+                det, obs, discarded = self.sample(shots, seed, dtype, postselect=postselect)
+                return _bit_packed_rows(det), _bit_packed_rows(obs), discarded
+            nd = self.num_detectors
+            det = np.zeros((shots, (nd + 7) // 8), dtype=np.uint8)
+            obs = np.zeros((shots, (self.num_observables + 7) // 8), dtype=np.uint8)
+            if self.mechanisms and shots:
+                _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs, bits=nd)
+            return det, obs
         if postselect is not None:
             mask = _postselect_indices(postselect, self.num_detectors)
             return _postselected(self.sample(shots, seed, dtype), mask)
@@ -1978,16 +2014,24 @@ class DetectorErrorModel:
         return _model_distribution(self, window, kmin, kmax)
 
     def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
-                        dtype=np.int64) -> "CompiledDemSampler":
+                        dtype=np.int64, *, fast: bool = False) -> "CompiledDemSampler":
         """
         Checks and packs the model once, for a sampler that draws many batches from it.
 
         The sampler's `sample(shots)` returns what `sample` does, without the
         per-call work on the model. Its calls continue one random stream:
         the rows of consecutive calls, put together, are the rows that
-        `sample(total, seed, dtype)` returns. The sampler keeps its own
-        packed copy of the model, so later changes to the model do not
-        reach it.
+        `sample(total, seed, dtype, fast=fast)` returns. The sampler keeps
+        its own packed copy of the model, so later changes to the model do
+        not reach it.
+
+        With `fast`, the sampler draws with the fast walk of
+        `sdim.dem_fast`: the same law, another random stream, so other rows
+        than the default under the same seed. It visits each block of 256
+        shots mechanism by mechanism, which keeps the rows of the block in
+        cache, and is several times faster on large models. Such a sampler
+        draws dense or bit-packed rows (`sample`, `iter_sample`, with or
+        without `postselect`) and nothing else.
 
         Args:
             seed (int, sequence of ints or np.random.SeedSequence, optional):
@@ -1995,6 +2039,8 @@ class DetectorErrorModel:
                 is used if None.
             dtype (optional): Integer dtype of the arrays the sampler
                 returns, or "auto", as for `sample`. Defaults to np.int64.
+            fast (bool, optional): Whether to draw with the fast walk.
+                Defaults to False.
 
         Returns:
             CompiledDemSampler: The sampler.
@@ -2006,7 +2052,7 @@ class DetectorErrorModel:
                 cannot be sampled.
         """
         self._refuse_sampling("compile_sampler")
-        return CompiledDemSampler(self, seed, dtype)
+        return CompiledDemSampler(self, seed, dtype, fast=fast)
 
     # -------------------------------------------------------------------- io
     def __str__(self) -> str:
@@ -2497,6 +2543,25 @@ def _sparsify(det) -> SparseDetectors:
     return _sparse_from_counts(counts, cols.astype(np.int64), det[rows, cols])
 
 
+def _check_bit_packed(dimension) -> None:
+    """Refuses bit_packed=True at a dimension other than 2."""
+    if dimension != 2:
+        raise ValueError(f"bit_packed=True needs qubits (dimension 2), not dimension {dimension}.")
+
+
+def _bit_packed_rows(values) -> np.ndarray:
+    """
+    Rows of 0/1 values in the format of stim's bit_packed=True: n columns become uint8 rows of
+    ceil(n / 8) bytes, with column c in bit c % 8 of byte c // 8 and the bits past the last column 0.
+    """
+    return np.packbits(values, axis=1, bitorder="little")
+
+
+def _unpacked_rows(rows, n: int) -> np.ndarray:
+    """The first n columns of bit-packed rows (see _bit_packed_rows), one uint8 per value."""
+    return np.unpackbits(rows, axis=1, count=n, bitorder="little")
+
+
 
 def _postselect_indices(postselect, num_detectors: int) -> np.ndarray:
     """
@@ -2711,15 +2776,18 @@ class _Rest(NamedTuple):
 
     The detector rows are kept in the form of the call that drew the
     block: dense rows (`det`) from `sample` and the fired calls, sparse
-    rows (`sparse`) from `sample_sparse`. A call of the other kind converts
-    the rows it takes: sparse to dense costs their non-zero entries, dense
-    to sparse reads their dense rows, at most one block per call.
+    rows (`sparse`) from `sample_sparse`, bit-packed rows of `det` and
+    `obs` from `sample(..., bit_packed=True)`, with `packed` the number of
+    detectors. A call of another kind converts the rows it takes: sparse to
+    dense costs their non-zero entries, and dense to sparse, packing and
+    unpacking read their dense rows, at most one block per call.
     """
 
     det: np.ndarray | None
     sparse: SparseDetectors | None
     obs: np.ndarray
     used: int
+    packed: int | None = None
 
     def advanced(self, n: int):
         """The rest after n more rows were returned, or None when the block is used up."""
@@ -2729,15 +2797,38 @@ class _Rest(NamedTuple):
     def take_dense(self, det, obs) -> None:
         """Writes the next len(det) rows into det and obs, zero arrays of that many rows."""
         lo, hi = self.used, self.used + det.shape[0]
+        if self.packed is not None:
+            obs[:] = _unpacked_rows(self.obs[lo:hi], obs.shape[1])
+            det[:] = _unpacked_rows(self.det[lo:hi], det.shape[1])
+            return
         obs[:] = self.obs[lo:hi]
         if self.det is not None:
             det[:] = self.det[lo:hi]
         else:
             _densify(_sparse_rows(self.sparse, lo, hi), det)
 
+    def take_bit_packed(self, det, obs) -> None:
+        """Writes the next len(det) rows into det and obs, bit-packed zero arrays of that many rows."""
+        lo, hi = self.used, self.used + det.shape[0]
+        if self.packed is not None:
+            obs[:] = self.obs[lo:hi]
+            det[:] = self.det[lo:hi]
+            return
+        obs[:] = _bit_packed_rows(self.obs[lo:hi])
+        if self.det is not None:
+            det[:] = _bit_packed_rows(self.det[lo:hi])
+        else:
+            # Eight columns per byte of det cover the detectors, and the extra columns stay 0.
+            dense = np.zeros((hi - lo, 8 * det.shape[1]), dtype=np.uint8)
+            _densify(_sparse_rows(self.sparse, lo, hi), dense)
+            det[:] = _bit_packed_rows(dense)
+
     def take_sparse(self, n: int, obs) -> SparseDetectors:
         """The next n rows as sparse rows, with their observables written into obs."""
         lo, hi = self.used, self.used + n
+        if self.packed is not None:
+            obs[:] = _unpacked_rows(self.obs[lo:hi], obs.shape[1])
+            return _sparsify(_unpacked_rows(self.det[lo:hi], self.packed).astype(obs.dtype))
         obs[:] = self.obs[lo:hi]
         if self.sparse is not None:
             return _sparse_rows(self.sparse, lo, hi)
@@ -2858,20 +2949,30 @@ class CompiledDemSampler:
     """
 
     def __init__(self, dem: DetectorErrorModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
-                 dtype=np.int64):
+                 dtype=np.int64, *, fast: bool = False):
         self._dtype = _sample_dtype(dtype, dem.dimension)
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
         self._num_detectors = dem.num_detectors
         self._num_observables = dem.num_observables
+        # The model packed for the fast walk (sdim.dem_fast), or None for the default walk.
+        self._fast = None
         flat = []
-        self._arrays = _sampler_arrays(dem, flat) if dem.mechanisms else None
+        if fast:
+            from .dem_fast import FastWalk
+            self._fast = FastWalk(dem)
+            self._arrays = None
+        else:
+            self._arrays = _sampler_arrays(dem, flat) if dem.mechanisms else None
         # One SeedSequence for both streams, so that with seed=None they come from the same fresh entropy.
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         self._stream = _BlockStream(seed, ahead=64)
-        from .fault_count import _FaultCountDraws
-        self._fault_count = _FaultCountDraws(dem.dimension, dem.num_detectors, dem.num_observables,
-                                             flat[0] if flat else None, seed, self._dtype,
-                                             flat[1][2] if flat else None)
+        if fast:
+            self._fault_count = None
+        else:
+            from .fault_count import _FaultCountDraws
+            self._fault_count = _FaultCountDraws(dem.dimension, dem.num_detectors, dem.num_observables,
+                                                 flat[0] if flat else None, seed, self._dtype,
+                                                 flat[1][2] if flat else None)
         # What the fired lists need: the mechanism of every packed block and how many numbers it draws.
         self._fired_arrays = flat[1] if flat else None
         # What `apply_fired` reads on its first call, which builds `_replay` from them and the packed model.
@@ -2907,7 +3008,24 @@ class CompiledDemSampler:
         """Dtype of the arrays `sample` returns."""
         return self._dtype
 
-    def sample(self, shots: int, return_fired: bool = False, *, postselect=None):
+    @property
+    def fast(self) -> bool:
+        """Whether the sampler draws with the fast walk (see `DetectorErrorModel.compile_sampler`)."""
+        return self._fast is not None
+
+    def _refuse_fast(self, what: str) -> None:
+        """Raises ValueError if the sampler draws with the fast walk, which does not offer `what`."""
+        if self._fast is not None:
+            raise ValueError(f"a sampler with fast=True draws dense or bit-packed rows only, not {what}. "
+                             f"Compile a sampler with fast=False for that")
+
+    def _draw(self, block: int, det, obs, packed) -> int:
+        """Fills det and obs from blocks block, block + 1, ... of the stream (see `_draw_blocks`), with this sampler's walk."""
+        if self._fast is not None:
+            return self._fast.draw(self._stream, block, det, obs, packed is not None)
+        return _draw_blocks(self._arrays, self._stream, block, det, obs, bits=packed)
+
+    def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
         """
         Draws the next `shots` samples of the stream.
 
@@ -2940,6 +3058,13 @@ class CompiledDemSampler:
         in place and the arrays then shrink to them, so the call needs no
         memory beyond the rows of `shots` shots.
 
+        With `bit_packed`, a model at d = 2 returns its rows bit-packed, as
+        stim's `bit_packed=True` does. The values, and the stream, are those
+        of the call without it, so calls with and without it continue one
+        stream. Without `return_fired` and `postselect` the walk writes the
+        packed rows itself, an eighth of the bytes of uint8 rows; with
+        either, the rows are drawn dense and packed afterwards.
+
         Args:
             shots (int): Number of samples, a Python or NumPy integer.
                 With `postselect`, the number of attempted shots.
@@ -2951,12 +3076,19 @@ class CompiledDemSampler:
                 indices. An integer array is always read as indices, so a
                 mask of 0s and 1s must be a bool array. Defaults to None,
                 which keeps every shot and returns no discard count.
+            bit_packed (bool): Whether to return the rows bit-packed: n
+                columns become uint8 rows of ceil(n / 8) bytes, with
+                column c in bit c % 8 (least significant first) of byte
+                c // 8 and the bits past the last column 0. For models at
+                d = 2 only. Defaults to False.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
                 (shots, num_observables), as residues mod d of the
-                sampler's dtype. With `return_fired`, a third item: the
+                sampler's dtype, or with `bit_packed` as uint8 arrays with
+                shapes (shots, ceil(num_detectors / 8)) and
+                (shots, ceil(num_observables / 8)). With `return_fired`, a third item: the
                 `FiredMechanisms` of the shots, with int64 arrays. With
                 `postselect`, the arrays and lists hold the kept shots
                 only, and a last item follows: the number of discarded
@@ -2964,7 +3096,8 @@ class CompiledDemSampler:
 
         Raises:
             TypeError: If shots is not an integer.
-            ValueError: If shots is negative, or `postselect` is not
+            ValueError: If shots is negative, `bit_packed` is true for a
+                model whose dimension is not 2, or `postselect` is not
                 one-dimensional, is neither bool nor integer, is a bool
                 mask whose length is not num_detectors, or holds an index
                 outside 0 .. num_detectors - 1 or an index twice.
@@ -2972,34 +3105,49 @@ class CompiledDemSampler:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
+        if bit_packed:
+            _check_bit_packed(self._dimension)
+            if postselect is not None or return_fired:
+                result = self.sample(shots, return_fired, postselect=postselect)
+                return (_bit_packed_rows(result[0]), _bit_packed_rows(result[1])) + tuple(result[2:])
+        if return_fired:
+            self._refuse_fast("fired lists (return_fired)")
         if postselect is not None:
             mask = _postselect_indices(postselect, self._num_detectors)
             return _postselected(self.sample(shots, return_fired), mask)
         if return_fired:
             return self._sample_fired(shots)
-        det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
-        obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
-        if self._arrays is None or shots == 0:
+        # With bit_packed, the rows are bit-packed and `packed` is the number of detectors.
+        packed = self._num_detectors if bit_packed else None
+        dtype = np.dtype(np.uint8) if bit_packed else self._dtype
+
+        def zeros(rows):
+            if bit_packed:
+                return (np.zeros((rows, (self._num_detectors + 7) // 8), dtype=dtype),
+                        np.zeros((rows, (self._num_observables + 7) // 8), dtype=dtype))
+            return (np.zeros((rows, self._num_detectors), dtype=dtype),
+                    np.zeros((rows, self._num_observables), dtype=dtype))
+
+        det, obs = zeros(shots)
+        if (self._arrays is None and self._fast is None) or shots == 0:
             return det, obs
         with self._lock:
             block, rest = self._next_block, self._rest
             done = 0
             if rest is not None:
                 done = min(shots, _SAMPLE_CHUNK - rest.used)
-                rest.take_dense(det[:done], obs[:done])
+                (rest.take_bit_packed if bit_packed else rest.take_dense)(det[:done], obs[:done])
                 rest = rest.advanced(done)
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
             if whole:
-                block = _draw_blocks(self._arrays, self._stream, block, det[done:done + whole],
-                                     obs[done:done + whole])
+                block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed)
                 done += whole
             if done < shots:
-                rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                block = _draw_blocks(self._arrays, self._stream, block, rest_det, rest_obs)
+                rest_det, rest_obs = zeros(_SAMPLE_CHUNK)
+                block = self._draw(block, rest_det, rest_obs, packed)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
-                rest = _Rest(rest_det, None, rest_obs, shots - done)
+                rest = _Rest(rest_det, None, rest_obs, shots - done, packed)
             # The stream moves on only here, so a call that raised above (an interrupt, say) left it as it was.
             self._next_block, self._rest = block, rest
         return det, obs
@@ -3122,6 +3270,7 @@ class CompiledDemSampler:
             ValueError: If shots is negative, or `postselect` is not a
                 valid mask, as for `sample`.
         """
+        self._refuse_fast("sparse rows (sample_sparse)")
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
@@ -3222,6 +3371,8 @@ class CompiledDemSampler:
             ValueError: If shots is negative, chunk_size is below 1, or
                 `postselect` is not a valid mask, as for `sample`.
         """
+        if return_fired:
+            self._refuse_fast("fired lists (return_fired)")
         shots, chunk_size = _chunk_arguments(shots, chunk_size)
         mask = None if postselect is None else _postselect_indices(postselect, self._num_detectors)
         return _chunks(lambda n: self.sample(n, return_fired, postselect=mask), shots, chunk_size)
@@ -3253,6 +3404,7 @@ class CompiledDemSampler:
             ValueError: If shots is negative, chunk_size is below 1, or
                 `postselect` is not a valid mask, as for `sample`.
         """
+        self._refuse_fast("sparse rows (iter_sample_sparse)")
         shots, chunk_size = _chunk_arguments(shots, chunk_size)
         if postselect is None:
             return _chunks(lambda n: self._sample_sparse(n, return_fired), shots, chunk_size)
@@ -3286,6 +3438,7 @@ class CompiledDemSampler:
             ValueError: If a bound is negative, kmin is above kmax, or kmin
                 is given by keyword without kmax.
         """
+        self._refuse_fast("the fault-count distribution")
         return self._fault_count.distribution(window, kmin, kmax)
 
     def sample_with_fault_count(self, k: int, shots: int, return_fired: bool = False, *, postselect=None):
@@ -3387,6 +3540,7 @@ class CompiledDemSampler:
                 number of counted mechanisms, or `postselect` is refused
                 as in `sample`.
         """
+        self._refuse_fast("shots with a given fault count")
         if postselect is not None:
             mask = _postselect_indices(postselect, self._num_detectors)
             return _postselected(self._fault_count.draw(self._arrays, k, shots, return_fired=bool(return_fired)),
@@ -3434,6 +3588,7 @@ class CompiledDemSampler:
                 listed mechanism has probability 0 or less and a
                 generator entry.
         """
+        self._refuse_fast("fired lists (apply_fired)")
         dtype = self._dtype if dtype is None else _sample_dtype(dtype, self._dimension)
         n_mech = 0 if self._arrays is None else len(self._fired_arrays[2])
 
@@ -3784,7 +3939,8 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     return cost, args + (_NO_TABLES if tables is None else tables[1:])
 
 
-def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes: tuple | None = None) -> int:
+def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes: tuple | None = None,
+                 bits: int | None = None) -> int:
     """
     Fills det and obs, zero arrays with one row per shot, from blocks first, first + 1, ... of a stream.
 
@@ -3793,7 +3949,11 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     rows of the whole block, since the kernel finishes each shot before the
     next and draws nothing for the shots past its end. With `axes`, the
     live axes of a magic model (`sdim.magic.MagicSampler`), the blocks are
-    drawn by `_sample_chunks_magic`, and otherwise by `_sample_chunks`.
+    drawn by `_sample_chunks_magic`. With `bits`, the number of detectors of
+    a model at d = 2, det and obs are bit-packed uint8 rows (see
+    `_bit_packed_rows`) and the blocks are drawn by `_sample_chunks_bits`,
+    which gives the rows of `_sample_chunks` packed. Otherwise the blocks are
+    drawn by `_sample_chunks`.
 
     Returns:
         int: The block after the last one used.
@@ -3806,7 +3966,10 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
-    kernel, extra = (_sample_chunks, ()) if axes is None else (_sample_chunks_magic, axes)
+    if bits is not None:
+        kernel, extra = _sample_chunks_bits, (np.int64(bits),)
+    else:
+        kernel, extra = (_sample_chunks, ()) if axes is None else (_sample_chunks_magic, axes)
 
     def task(i):
         kernel(bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep, info,
@@ -7046,7 +7209,7 @@ def _sparse_start(nd, n_rows, capacity, value_like, acc, marks, dirty):
     return digit_count, passes, nz_counts, di, dv
 
 
-def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bool = False):
+def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bool = False, bit_rows: bool = False):
     """
     Builds one variant of the sampling walk, the kernel behind every sampler of the package.
 
@@ -7054,7 +7217,8 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
     `_sample_chunks_fired` (`record`), which also lists the mechanisms that
     fire; `_sample_chunks_sparse` (`sparse`) and `_sample_chunks_sparse_fired`
     (both), which write sparse detector rows; and `_sample_chunks_magic`
-    (`axes`), the walk of `sdim.magic.MagicSampler`. All of them come from the
+    (`axes`), the walk of `sdim.magic.MagicSampler`; and `_sample_chunks_bits`
+    (`bit_rows`), which fills bit-packed rows at d = 2. All of them come from the
     one source below, so they read the same random numbers in the same order
     and give the same rows, and a change to the walk reaches all of them. The
     flags are constants of each variant, and numba removes the code of the
@@ -7072,10 +7236,12 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
     changes are what invalidates those files.
 
     The magic walk has neither fired lists nor sparse rows, so `axes` with
-    `record` or `sparse` raises ValueError.
+    `record` or `sparse` raises ValueError, and `bit_rows` goes with no other flag.
     """
     if axes and (record or sparse):
         raise ValueError(f"{name}: the walk with axes has no fired lists or sparse rows")
+    if bit_rows and (record or sparse or axes):
+        raise ValueError(f"{name}: the bit-packed walk has no other variant")
 
     def kernel(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off,
                pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, *extra):
@@ -7171,6 +7337,9 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
           memory follows the number of non-zero detectors. The values have the
           dtype of `value_like`. The detector arrays come back as the used part
           of the buffers, without a copy.
+        - `_sample_chunks_bits`: (nd,), the number of detectors. d is 2, and
+          det and obs are uint8 rows in the format of stim's bit_packed=True:
+          target t is bit t % 8 of byte t // 8, and adding 1 flips it.
         - `_sample_chunks_magic`: (n_real, inv2, lam, ch_end, run_of,
           run_start, run_end, sign_prefix, net_runs, run_live, run_phase,
           img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols), the
@@ -7205,6 +7374,8 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
         shots = obs.shape[0]
         if sparse:
             info_mech, always_mech, nd, acc, marks, touched, spare, dirty, value_like, capacity = extra
+        elif bit_rows:
+            nd = extra[0]
         else:
             nd = det.shape[1]
             if record:
@@ -7408,6 +7579,8 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                                     marks[w] = m | (one << np.uint64(t & 63))
                                     y = np.int64(acc[t]) + inc
                                     acc[t] = y - d if y >= d else y
+                                elif bit_rows:
+                                    det[shot, t >> 3] ^= np.uint8(inc << (t & 7))
                                 else:
                                     y = np.int64(det[shot, t]) + inc
                                     det[shot, t] = y - d if y >= d else y
@@ -7421,6 +7594,8 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                                 else:
                                     y = tval[g] + inc
                                     tval[g] = y - d if y >= d else y
+                            elif bit_rows:
+                                obs[shot, (t - nd) >> 3] ^= np.uint8(inc << ((t - nd) & 7))
                             else:
                                 y = np.int64(obs[shot, t - nd]) + inc
                                 obs[shot, t - nd] = y - d if y >= d else y
@@ -7470,6 +7645,7 @@ _sample_chunks_fired = _walk_kernel("_sample_chunks_fired", record=True)
 _sample_chunks_sparse = _walk_kernel("_sample_chunks_sparse", sparse=True)
 _sample_chunks_sparse_fired = _walk_kernel("_sample_chunks_sparse_fired", record=True, sparse=True)
 _sample_chunks_magic = _walk_kernel("_sample_chunks_magic", axes=True)
+_sample_chunks_bits = _walk_kernel("_sample_chunks_bits", bit_rows=True)
 
 
 @_kernel(nogil=True)
@@ -7848,12 +8024,16 @@ def _flat_generators(mechs: list) -> tuple | None:
     gens = list(itertools.chain.from_iterable(gen_lists))
     sizes = np.fromiter(map(len, gens), dtype=np.int64, count=len(gens))
     targets = list(itertools.chain.from_iterable(gens))
-    values = list(itertools.chain.from_iterable(map(operator.methodcaller("values"), gens)))
+    # dict.values is the quickest way to the values of plain dicts. Any other mapping goes through its own method.
+    per_generator = map(dict.values, gens) if set(map(type, gens)) <= {dict} else map(
+        operator.methodcaller("values"), gens)
+    values = list(itertools.chain.from_iterable(per_generator))
     if not (set(map(type, targets)) <= {int} and set(map(type, values)) <= {int}):
         return None
     try:
-        ent_tgt = np.array(targets, dtype=np.int64)
-        ent_val = np.array(values, dtype=np.int64)
+        # array.array converts a list of ints in C, faster than np.array, and raises OverflowError the same way.
+        ent_tgt = np.frombuffer(array.array("q", targets), dtype=np.int64)
+        ent_val = np.frombuffer(array.array("q", values), dtype=np.int64)
     except OverflowError:
         return None
     if ent_tgt.shape[0] != len(targets):

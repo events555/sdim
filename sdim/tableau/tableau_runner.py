@@ -82,6 +82,13 @@ _DONE = 0
 _RANDOM = 1        # a random measurement at the returned position, rotated into the Z basis
 _NOISE_GATE = 2    # a noise gate at the returned position, while noise is on
 
+# Whether shots at d = 2 without noise run on bit-packed rows (tableau_bits), which give the same
+# results as the int64 loop faster; False keeps the int64 loop.
+_BIT_ROWS = True
+# The codes in the order `tableau_bits._run_bits` reads them.
+_BIT_CODES = np.array([_SKIP, _PAULI, _H, _H_INV, _P, _P_INV, _CNOT, _CNOT_INV, _CZ, _CZ_INV, _SWAP, _MEASURE,
+                       _MEASURE_X, _RESET, _NOISE, _MULTIPLY, _DONE, _RANDOM], dtype=np.int64)
+
 _ONE_QUDIT = {0: _SKIP, 5: _H, 6: _H_INV, 7: _P, 8: _P_INV, 14: _MEASURE, 15: _MEASURE_X,
               16: _RESET, 17: _NOISE, 22: _MULTIPLY}
 _TWO_QUDIT = {9: _CNOT, 10: _CNOT_INV, 11: _CZ, 12: _CZ_INV, 13: _SWAP, 18: _NOISE}
@@ -167,9 +174,32 @@ def _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, inverse):
     """H (or H^-1) on qudit q.  The new X row is +-(old Z row), so xcount follows the Z row."""
     xr = x[q]
     zr = z[q]
+    if d == 2:
+        _hadamard_qubit_rows(xr, zr, ph, xcount)
+        _hadamard_qubit_rows(dx[q], dz[q], dph, xcount[:0])
+        return
     for i in range(xr.shape[0]):
         xcount[i] += (_canon(zr[i], d) != 0) - (_canon(xr[i], d) != 0)
     _hadamard_kernel(x, z, ph, dx, dz, dph, q, d, order, po, inverse)
+
+
+@_kernel
+def _hadamard_qubit_rows(xr, zr, ph, xcount):
+    """
+    H on rows of a reduced tableau at d = 2, where H and H^-1 agree: (x, z) -> (z, x), and the
+    phase (mod 4) gains 2 x z, a flip of its bit 1.  This is what `_hadamard_rows` computes from
+    reduced rows at d = 2 (d - v is v for v in {0, 1}), without its reduction passes, which change
+    nothing on a reduced tableau.  xcount (empty for the destabilizers) follows the new X row.
+    """
+    count = xcount.shape[0] != 0
+    for i in range(xr.shape[0]):
+        xv = xr[i]
+        zv = zr[i]
+        xr[i] = zv
+        zr[i] = xv
+        ph[i] = ph[i] ^ ((xv & zv) << 1)
+        if count:
+            xcount[i] += zv - xv
 
 
 @_kernel
@@ -211,6 +241,28 @@ def _cnot_counted(x, z, ph, dx, dz, dph, xcount, c, t, d, order, inverse):
     xt = x[t]
     zc = z[c]
     zt = z[t]
+    if d == 2:
+        # At d = 2 CNOT and its inverse agree, and each update is an XOR of reduced rows.
+        if _any_nonzero(xc):
+            for i in range(xt.shape[0]):
+                old = xt[i]
+                new = old ^ xc[i]
+                xt[i] = new
+                xcount[i] += new - old
+        if _any_nonzero(zt):
+            for i in range(zc.shape[0]):
+                zc[i] = zc[i] ^ zt[i]
+        dxc = dx[c]
+        dxt = dx[t]
+        if _any_nonzero(dxc):
+            for i in range(dxt.shape[0]):
+                dxt[i] = dxt[i] ^ dxc[i]
+        dzc = dz[c]
+        dzt = dz[t]
+        if _any_nonzero(dzt):
+            for i in range(dzc.shape[0]):
+                dzc[i] = dzc[i] ^ dzt[i]
+        return
     if _any_nonzero(xc):
         if inverse:
             for i in range(xt.shape[0]):
@@ -552,6 +604,12 @@ class TableauRunner:
         arrays = (tableau.x_block, tableau.z_block, tableau.phase_vector,
                   tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector)
         noise_on = bool(noise_on) and self._has_noise
+        if self.dimension == 2 and not noise_on and _BIT_ROWS:
+            # At d = 2 without noise, the loop runs on bit-packed rows (see tableau_bits), which
+            # give the same results and tableau.  The arrays get the reduced values back at the end.
+            tableau.modulo()
+            yield from self._run_bits(arrays)
+            return
         if noise_on or self._codes.shape[0] < _NARROW_OPERATIONS_PER_QUDIT * self.num_qudits:
             # Program.apply_gate applies the noise to the tableau's own arrays, and a short shot
             # does not pay for the narrow copy.
@@ -607,6 +665,39 @@ class TableauRunner:
             else:
                 break
             position += 1
+
+    def _run_bits(self, arrays):
+        """
+        The loop of `run` at d = 2 without noise, on the bit-packed tableau of `tableau_bits`: the
+        same kernel stops, the same random measurement draws in the same order, and the six
+        arrays written back at the end, also when the caller stops early or something raises.
+        """
+        from .tableau_bits import BitTableau, _after_random, _run_bits
+        bits = BitTableau(arrays, self.num_qudits)
+        state = bits.state
+        out = np.empty((max(self._num_measurements, 1), 2), dtype=np.int64)
+        program = self._program
+        instructions = self._instructions
+        measured = self._measured
+        position = 0
+        total = self._codes.shape[0]
+        try:
+            while position < total:
+                position, reason, n_out = _run_bits(*state, program, position, out, _BIT_CODES)
+                if n_out:
+                    for op, value in out[:n_out].tolist():
+                        yield instructions[op], MeasurementResult(measured[op], True, value)
+                if reason != _RANDOM:
+                    break
+                q = int(self._qs[position])
+                first = bits.collapse(q)
+                outcome = measurement_outcome(2)
+                _after_random(*state, q, first, outcome, _RESET, _MEASURE_X, int(self._codes[position]))
+                yield instructions[position], MeasurementResult(measured[position], False, outcome)
+                position += 1
+        finally:
+            bits.store(arrays)
+            self._last_xcount = bits.xcount()
 
     def _noise_stretches(self):
         """
