@@ -1,0 +1,272 @@
+"""
+The compile pipeline of the frame samplers in sdim._native against the Python and numba path it
+replaces (SDIM_NO_NATIVE=1 runs only the latter): the same arrays, the same reference shot, the
+same final tableau and the same draws from `random`, on random circuits at d = 2, 3, 5, 7, 65537
+and 2147483629 with every gate the parser takes, resets, measurements and noise.
+"""
+
+import copy
+import math
+import random
+
+import numpy as np
+import pytest
+
+from sdim import Circuit, Program
+from sdim._backend import _native
+from sdim.tableau import tableau_runner
+from sdim.tableau.tableau_optimized import JIT_ENABLED
+from sdim.tableau.tableau_runner import TableauRunner, _count_x_kernel
+
+from .test_tableau_runner import build_circuit, memory_circuit
+
+pytestmark = [pytest.mark.skipif(_native() is None, reason="needs sdim._native"),
+              pytest.mark.skipif(not JIT_ENABLED, reason="the oracle is the numba loop")]
+
+DIMENSIONS = [2, 3, 5, 7, 65537, 2147483629]
+ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
+
+
+def _shot(circuit, seed, native, monkeypatch, bits=True, start=None):
+    """run_records on a copy of the initial tableau (or `start`): (ops, values, det, tableau, xcount, state)."""
+    program = Program(circuit)
+    initial = program.initial_tableau if start is None else start
+    runner = TableauRunner.compile(program.circuits, initial, program._qudit_positions, False, 1)
+    assert runner is not None
+    tableau = copy.deepcopy(initial)
+    monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", native)
+    monkeypatch.setattr(tableau_runner, "_BIT_ROWS", bits)
+    random.seed(seed)
+    ops, values, det = runner.run_records(tableau, program.apply_gate, False)
+    return ops, values, det, tableau, runner._last_xcount.copy(), random.getstate()
+
+
+def _assert_same_shot(circuit, seed, monkeypatch, bits=True, start=None):
+    a = _shot(circuit, seed, False, monkeypatch, bits, start)
+    b = _shot(circuit, seed, True, monkeypatch, bits, start)
+    for x, y in zip(a[:3], b[:3]):
+        assert x.dtype == y.dtype
+        np.testing.assert_array_equal(x, y)
+    for name in ARRAYS:
+        np.testing.assert_array_equal(getattr(a[3], name), getattr(b[3], name), err_msg=name)
+    np.testing.assert_array_equal(a[4], b[4])
+    assert a[5] == b[5]
+    fresh = np.zeros(b[3].num_qudits, dtype=np.int64)
+    _count_x_kernel(b[3].x_block, fresh)
+    assert b[4].tolist() == fresh.tolist()
+
+
+def _measurement_heavy(d, n, depth, seed):
+    """Random and deterministic M, M_X and RESET between Cliffords, Paulis and MUL."""
+    rng = random.Random(seed)
+    c = Circuit(n, d)
+    for _ in range(depth):
+        r = rng.random()
+        a, b = rng.sample(range(n), 2)
+        if r < 0.25:
+            c.add_gate(rng.choice(["CNOT", "CZ", "SWAP", "CNOT_INV", "CZ_INV"]), a, b)
+        elif r < 0.5:
+            c.add_gate(rng.choice(["H", "H_INV", "P", "P_INV", "X", "Z", "X_INV", "Z_INV"]), a)
+        elif r < 0.55 and d > 2:
+            scalar = rng.randrange(1, d)
+            c.add_gate("MUL", a, a=scalar)
+        else:
+            c.add_gate(rng.choice(["M", "M_X", "RESET"]), a)
+    return c
+
+
+@pytest.mark.parametrize("d", DIMENSIONS)
+def test_reference_shot_on_random_circuits(d, monkeypatch):
+    for seed in range(8):
+        n = [2, 3, 7, 65, 130][seed % 5]
+        circuit = build_circuit(d, n, 150 + 40 * seed, 9100 + 13 * d % 1000 + seed)
+        _assert_same_shot(circuit, seed, monkeypatch)
+        if d == 2:
+            _assert_same_shot(circuit, seed, monkeypatch, bits=False)
+
+
+@pytest.mark.parametrize("d", DIMENSIONS)
+def test_reference_shot_on_measurement_heavy_circuits(d, monkeypatch):
+    for seed in range(10):
+        n = [4, 9, 70][seed % 3]
+        circuit = _measurement_heavy(d, n, 250, 100 * d % 977 + seed)
+        _assert_same_shot(circuit, seed, monkeypatch)
+        if d == 2:
+            _assert_same_shot(circuit, seed, monkeypatch, bits=False)
+
+
+@pytest.mark.parametrize("d", [2, 3, 65537])
+def test_reference_shot_from_an_entangled_tableau(d, monkeypatch):
+    """A start other than |0...0>: the tableau after a random Clifford circuit, with its phases."""
+    for seed in range(4):
+        prep = Program(build_circuit(d, 9, 80, 500 + seed, noise=False))
+        random.seed(seed)
+        prep.simulate()
+        start = prep.stabilizer_tableau
+        _assert_same_shot(_measurement_heavy(d, 9, 200, 700 + seed), seed, monkeypatch, start=start)
+
+
+@pytest.mark.parametrize("d", [2, 3, 5])
+def test_reference_shot_of_memory_circuits(d, monkeypatch):
+    _assert_same_shot(memory_circuit(d, 6, 5), 3, monkeypatch)
+
+
+def test_a_draw_that_raises_leaves_the_tableau_where_it_stopped(monkeypatch):
+    for d, bits in ((2, True), (2, False), (5, True)):
+        circuit = _measurement_heavy(d, 9, 200, 31)
+        results = []
+        for native in (False, True):
+            program = Program(circuit)
+            runner = TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions)
+            tableau = copy.deepcopy(program.initial_tableau)
+            monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", native)
+            monkeypatch.setattr(tableau_runner, "_BIT_ROWS", bits)
+            calls = []
+
+            def draw(dimension):
+                calls.append(dimension)
+                if len(calls) == 3:
+                    raise KeyboardInterrupt
+                return len(calls) % dimension
+
+            monkeypatch.setattr(tableau_runner, "measurement_outcome", draw)
+            with pytest.raises(KeyboardInterrupt):
+                runner.run_records(tableau, program.apply_gate, False)
+            results.append([getattr(tableau, name).copy() for name in ARRAYS])
+        for a, b in zip(*results):
+            np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("d", DIMENSIONS)
+def test_frame_sampler_outputs_match(d, monkeypatch):
+    """The whole sampler: detectors, observables and measurements, and the program's state after."""
+    for seed in range(3):
+        circuit = build_circuit(d, 8, 200, 4200 + seed)
+        outs = []
+        for native in (False, True):
+            monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", native)
+            random.seed(seed)
+            np.random.seed(seed)
+            program = Program(circuit)
+            det, obs = program.sample_detectors(40)
+            meas = Program(circuit).sample_measurements(40)
+            results = [[[(r.qudit_index, r.deterministic, r.measurement_value) for r in shots] for shots in rounds]
+                       for rounds in program.measurement_results]
+            outs.append((det, obs, meas, results, [getattr(program.stabilizer_tableau, a).copy() for a in ARRAYS],
+                         random.getstate(), np.random.get_state()[1].copy()))
+        a, b = outs
+        for x, y in zip(a[:3], b[:3]):
+            np.testing.assert_array_equal(x, y)
+        assert a[3] == b[3]
+        for x, y in zip(a[4], b[4]):
+            np.testing.assert_array_equal(x, y)
+        assert a[5] == b[5]
+        np.testing.assert_array_equal(a[6], b[6])
+
+
+def _python_only(monkeypatch):
+    """Every sdim._native kernel off, as with SDIM_NO_NATIVE=1."""
+    from sdim import _backend
+    monkeypatch.setattr(_backend, "_native_module", False)
+
+
+def _detector_circuit(d, n, rounds, seed, labels=True, logical=True):
+    """
+    Rounds of noise, Cliffords and measurements, each followed by detectors of several shapes
+    (rec[-k], differences, multiples, rec[k] from the start, labels), enough of them for
+    _detector_batch, and observables.
+    """
+    rng = random.Random(seed)
+    c = Circuit(n, d)
+    measured = 0
+    shapes = ["rec[-{a}]", "rec[-{a}] - rec[-{b}]", "2*rec[-{a}] + rec[-{b}]", "rec[{c}]", "rec[-{a}]+rec[-{b}]-rec[-{a}]"]
+    for _ in range(rounds):
+        for q in range(n):
+            if rng.random() < 0.5:
+                c.add_gate(rng.choice(["H", "P", "X", "Z"]), q)
+            c.add_gate("N1", q, prob=0.01, noise_channel=rng.choice("dfp"))
+        for _ in range(n // 2):
+            a, b = rng.sample(range(n), 2)
+            c.add_gate("CNOT", a, b)
+            c.add_gate("N2", a, b, prob=0.02)
+        if d > 2 and rng.random() < 0.3:
+            c.add_gate("MUL", rng.randrange(n), a=rng.randrange(1, d))
+        c.add_gate(rng.choice(["M", "M_X"]), list(range(n)))
+        measured += n
+        for _ in range(n):
+            shape = rng.choice(shapes)
+            expr = shape.format(a=rng.randint(1, n), b=rng.randint(1, min(measured, 2 * n)), c=rng.randrange(measured))
+            kwargs = {"label": rng.choice(["", "x", 5])} if labels and rng.random() < 0.3 else {}
+            c.add_gate("DETECTOR", expr=expr, **kwargs)
+        if logical and rng.random() < 0.3:
+            c.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[-{rng.randint(1, n)}]")
+        if rng.random() < 0.5:
+            c.add_gate("RESET", list(range(n)))
+    return c
+
+
+def _ir(circuit, shots=5):
+    program = Program(circuit)
+    ir_array, _, info, noise = Program._build_ir(program.circuits, shots, sample_noise=False,
+                                                 num_qudits=circuit.num_qudits)
+    from sdim.program import _prepare_frame
+    plan = _prepare_frame(ir_array, 10 ** 6, circuit.num_qudits, circuit.dimension, shots)
+    return ir_array, info, plan
+
+
+@pytest.mark.parametrize("d", DIMENSIONS)
+def test_ir_and_plan_match_the_python_path(d, monkeypatch):
+    import dataclasses
+    for seed in range(3):
+        circuit = _detector_circuit(d, 24, 14, 50 + seed)
+        native = _ir(circuit)
+        with monkeypatch.context() as m:
+            _python_only(m)
+            python = _ir(circuit)
+        assert native[0].dtype == python[0].dtype
+        assert native[0].tobytes() == python[0].tobytes()
+        assert native[1].detector_data == python[1].detector_data
+        assert [type(x) for e in native[1].detector_data for x in e] == [type(x) for e in python[1].detector_data for x in e]
+        assert native[1].detector_functions == python[1].detector_functions
+        for name in ("total_measurements", "num_detector_events", "num_logical_operators"):
+            assert getattr(native[1], name) == getattr(python[1], name)
+        for field in dataclasses.fields(native[2]):
+            a, b = getattr(native[2], field.name), getattr(python[2], field.name)
+            if isinstance(a, np.ndarray):
+                assert a.dtype == b.dtype and a.tobytes() == b.tobytes(), field.name
+            else:
+                assert a == b, field.name
+
+
+def test_detector_errors_match_the_python_path(monkeypatch):
+    """A reference out of range, and a params object that is not a plain dict, among many detectors."""
+    circuit = _detector_circuit(3, 24, 14, 7)
+    bad = copy.deepcopy(circuit)
+    positions = [i for i, op in enumerate(bad.operations) if op.gate_id == 19]
+    bad.operations[positions[300]].params = dict(bad.operations[positions[300]].params, expr="rec[-100000]")
+    messages = []
+    for python in (False, True):
+        with monkeypatch.context() as m:
+            if python:
+                _python_only(m)
+            with pytest.raises(ValueError) as error:
+                Program(bad).sample_detectors(2)
+            messages.append(str(error.value))
+    assert messages[0] == messages[1]
+
+    class Params(dict):
+        pass
+
+    odd = copy.deepcopy(circuit)
+    positions = [i for i, op in enumerate(odd.operations) if op.gate_id == 19]
+    odd.operations[positions[5]].params = Params(odd.operations[positions[5]].params)
+    outs = []
+    for python in (False, True):
+        with monkeypatch.context() as m:
+            if python:
+                _python_only(m)
+            np.random.seed(3)
+            random.seed(3)
+            outs.append(Program(odd).sample_detectors(30))
+    for a, b in zip(*outs):
+        np.testing.assert_array_equal(a, b)

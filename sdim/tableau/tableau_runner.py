@@ -41,6 +41,7 @@ d = 127, 2 below 32767, 4 above).  Memory is the tableau's 4 n**2 + 2 n entries,
 and O(G) for the compiled operations.
 """
 
+import itertools
 import math
 import operator
 import random
@@ -89,6 +90,9 @@ _BIT_ROWS = True
 # The codes in the order `tableau_bits._run_bits` reads them.
 _BIT_CODES = np.array([_SKIP, _PAULI, _H, _H_INV, _P, _P_INV, _CNOT, _CNOT_INV, _CZ, _CZ_INV, _SWAP, _MEASURE,
                        _MEASURE_X, _RESET, _NOISE, _MULTIPLY, _DONE, _RANDOM], dtype=np.int64)
+# Whether `run_records` runs its shot in sdim._native's `tableau_run` when the extension is there
+# (the same shot, see `_native_records`); False keeps the numba loops.
+_NATIVE_RUN = True
 
 _ONE_QUDIT = {0: _SKIP, 5: _H, 6: _H_INV, 7: _P, 8: _P_INV, 14: _MEASURE, 15: _MEASURE_X,
               16: _RESET, 17: _NOISE, 22: _MULTIPLY}
@@ -113,6 +117,7 @@ _ONE_QUDIT_TABLE = _code_table({**{g: c for g, c in _ONE_QUDIT.items() if c != _
 _TWO_QUDIT_TABLE = _code_table(_TWO_QUDIT)
 _ANNOTATION_TABLE = _code_table({g: _SKIP for g in _ANNOTATIONS}) >= 0
 _PLAIN = {int, type(None)}
+_QUDIT_INDEX = operator.attrgetter("qudit_index")
 # Below these numbers of operations times shots the gate-by-gate loop is as fast or faster, measured
 # on random circuits and surface code circuits of 2 to 30 qudits (see `TableauRunner.compile`).
 _MIN_WORK = 64
@@ -518,7 +523,7 @@ class TableauRunner:
         # Each shot counts the X powers of n**2 entries, which a few operations do not pay back.
         if per_shot * _QUDITS_SQUARED_PER_OPERATION < tableau.num_qudits ** 2:
             return None
-        operations = [instruction for circuit in circuits for instruction in circuit.operations]
+        operations = list(itertools.chain.from_iterable(circuit.operations for circuit in circuits))
         if work < _MIN_WORK_NOISY and noise_on and any(
                 instruction.gate_id in (17, 18) for instruction in operations):
             return None
@@ -582,10 +587,12 @@ class TableauRunner:
             codes[i], qs[i], ts[i], args_a[i], args_b[i], measured_index = compiled
             if measured_index is not None:
                 measured[i] = measured_index
-        for i in np.flatnonzero((codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)).tolist():
-            if i not in measured:
-                # The index MeasurementResult gets from Program.apply_gate: the instruction's own.
-                measured[i] = operations[i].qudit_index
+        # The index MeasurementResult gets from Program.apply_gate for the other measurements: the
+        # instruction's own.
+        rest = np.flatnonzero((codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)).tolist()
+        if measured:
+            rest = [i for i in rest if i not in measured]
+        measured.update(zip(rest, map(_QUDIT_INDEX, map(operations.__getitem__, rest))))
         return cls(operations, codes, qs, ts, args_a, args_b, measured, d, n)
 
     def run(self, tableau, apply_gate, noise_on):
@@ -637,6 +644,9 @@ class TableauRunner:
         Raises:
             ValueError: As `run`.
         """
+        native = self._native_records(tableau, noise_on)
+        if native is not None:
+            return native
         count = self._num_measurements
         ops = np.empty(count, dtype=np.int64)
         values = np.empty(count, dtype=np.int64)
@@ -658,6 +668,35 @@ class TableauRunner:
     def measured_index(self, op: int):
         """The qudit index that the result of the measurement at operation `op` holds (see `run`)."""
         return self._measured[op]
+
+    def _native_records(self, tableau, noise_on):
+        """
+        `run_records` in one call to sdim._native's `tableau_run`, which runs the loop of `_chunks`
+        with the noise off, kernel for kernel, and draws each random outcome with the same
+        `measurement_outcome(d)` call in the same order.  None (nothing run) without the extension,
+        with noise to apply, or for a tableau that `_chunks` refuses (it raises the error then).
+        """
+        if (bool(noise_on) and self._has_noise) or not _NATIVE_RUN:
+            return None
+        from .._backend import _native
+        native = _native()
+        if native is None or not self.accepts(tableau):
+            return None
+        tableau.modulo()
+        d, order, po = tableau._fast_params()
+        count = self._num_measurements
+        ops = np.empty(count, dtype=np.int64)
+        values = np.empty(count, dtype=np.int64)
+        deterministic = np.empty(count, dtype=np.bool_)
+        xcount = np.zeros(self.num_qudits, dtype=np.int64)
+        try:
+            k = native.tableau_run(self._program, _BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
+                                   tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector,
+                                   d, order, po, self.dimension == 2 and _BIT_ROWS, ops, values, deterministic,
+                                   xcount, measurement_outcome)
+        finally:
+            self._last_xcount = xcount
+        return ops[:k], values[:k], deterministic[:k]
 
     def _chunks(self, tableau, apply_gate, noise_on):
         """

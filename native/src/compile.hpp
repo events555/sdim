@@ -1,0 +1,12 @@
+// The compile-time kernels of sdim._native: the reference shot of the frame samplers on the
+// stabilizer tableau (tableau_run.cpp) and the circuit passes of the samplers' set-up (compile.cpp).
+#pragma once
+
+#include <nanobind/nanobind.h>
+
+namespace sdim_native {
+
+void bind_tableau_run(nanobind::module_& m);
+void bind_compile(nanobind::module_& m);
+
+}  // namespace sdim_native
