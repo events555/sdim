@@ -183,6 +183,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- The q = 2 event frame sampler (`sdim.frame_events`) runs in C++ when the extension is present
+  (`EventRunner`, native/src/frame_events.cpp): the same xoshiro256** draws in the same order,
+  Lemire's draws, the libm-free skips of `sdim._geometric` (compiled with `-ffp-contract=off`) and
+  the same jumps over the fill runs, so the bytes are those of the numba kernel, which remains the
+  path without the extension. The generator's outputs and the logarithms of the skips are made in
+  batches (AVX-512 when the extension's instruction set is avx512, the same correctly rounded
+  operations otherwise), the firing gates of a block come from per-block buckets (or a scan of
+  every gate where most of them fire), a gate's columns are toggled as up to eight inline entries,
+  and bit-packed rows are written in place. All 1726 fingerprints are equal in every mode, with
+  `XLIBM_MODE=2` too, and 756 randomized cases (q = 2, 3, 5, 65537; three codes; four noise models;
+  0 to 20000 shots; int64, auto and bit-packed; arrays and iterators) are byte-identical to the
+  previous build. One thread, median of 3 processes of `benchmarks/bench_frame_scale.py`, us per
+  shot before / after / xtim, unpacked then packed: rotated d = 25 13.9 / 7.92 / 10.1 and 10.2 /
+  5.17 / 6.95; unrotated d = 25 36.8 / 17.5 / 20.5 and 25.4 / 12.3 / 14.8; repetition d = 25
+  0.275 / 0.184 / 0.236 and 0.193 / 0.095 / 0.095 (a tie). q = 3 is unchanged (the event route
+  is q = 2 only).
+
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both

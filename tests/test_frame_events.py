@@ -170,3 +170,51 @@ def test_random_circuits_fall_back(seed, monkeypatch):
     circuit = _random_circuit(2, 6, seed)
     _check(circuit, monkeypatch, seed=seed, shots=1000)
     assert built == [None]
+
+
+def _native_runner():
+    from sdim._backend import _native
+    module = _native()
+    return module is not None and hasattr(module, "EventRunner")
+
+
+@pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
+@pytest.mark.parametrize("dense", [None, True, False])
+@pytest.mark.parametrize("p", [0.002, 0.3])
+def test_native_runner_equals_kernel(dense, p, monkeypatch):
+    """The C++ runner (`EventRunner`), with its gates scanned or scheduled, against the numba kernel."""
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 0)
+    monkeypatch.setattr(program_module, "_EVENT_FRAME", True)
+    original = frame_events._Layout.native
+    used = []
+
+    def native(self):
+        runner = original(self)
+        if runner is not None and dense is not None:
+            runner.dense = dense
+        used.append(runner is not None)
+        return runner
+
+    circuit = _memory(3, 9, p, seed=11)
+    cases = [dict(shots=n, dtype=dt) for n in (0, 1, 63, 64, 65, 2100) for dt in (np.int64, np.uint8, np.int32)]
+    cases += [dict(shots=n, bit_packed=True) for n in (1, 63, 64, 65, 4111)]
+    for kwargs in cases:
+        results = []
+        for runner in (lambda self: None, native):
+            monkeypatch.setattr(frame_events._Layout, "native", runner)
+            random.seed(8)
+            np.random.seed(8)
+            results.append(Program(circuit).sample_detectors(**kwargs))
+        for a, b in zip(*results):
+            assert a.dtype == b.dtype and a.shape == b.shape
+            np.testing.assert_array_equal(a, b)
+    chunks = []
+    for runner in (lambda self: None, native):
+        monkeypatch.setattr(frame_events._Layout, "native", runner)
+        random.seed(9)
+        np.random.seed(9)
+        chunks.append([np.concatenate(part) for part in
+                       zip(*Program(circuit).iter_detectors(3000, chunk_size=700, bit_packed=True))])
+    for a, b in zip(*chunks):
+        np.testing.assert_array_equal(a, b)
+    assert any(used)
