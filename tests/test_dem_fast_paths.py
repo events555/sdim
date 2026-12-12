@@ -195,6 +195,18 @@ def test_to_lines_user_models_match_reference():
         _assert_same_model(dem.to_lines(), _reference_to_lines(dem))
 
 
+def test_to_lines_batched_merge_matches_reference(monkeypatch):
+    # Intersecting and repeated planes: some directions merge only at their intersection,
+    # others across all three noise locations, including on opposite sides of a batch boundary.
+    monkeypatch.setattr(dem_module, "_LINE_BATCH", 7)
+    dem = DetectorErrorModel(31, 3, 0, [
+        ErrorMechanism(0.1, [{0: 1}, {1: 1}], "first"),
+        ErrorMechanism(0.3, [{1: 1}, {2: 1}], "second"),
+        ErrorMechanism(0.7, [{0: 1, 1: 2}, {1: -1}], "third"),
+    ])
+    _assert_same_model(dem.to_lines(), _reference_to_lines(dem))
+
+
 def test_to_lines_rejects_composite_dimensions():
     """The split into independent lines needs a field; it used to fail only on a non-unit coefficient."""
     for d, gen in [(4, {0: 2, 1: 1}), (4, {0: 1, 1: 2}), (9, {0: 1}), (15, {1: 7})]:
