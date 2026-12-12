@@ -46,6 +46,8 @@ def test_some_probability_does_not_survive_the_round_trip_here():
 
 @pytest.mark.parametrize("q", [2, 3, 65537])
 def test_higher_ranks_keep_the_formula(q):
+    """Ranks 2 and up round the formula once (see tests/test_exact_merge.py): within an ulp or two of libm's."""
     for p in (0.43276706790505337, 0.01, 0.3):
         for k in (2, 3):
-            assert line_probability(p, q, k) == -math.expm1(float(q) ** (1 - k) * math.log1p(-p))
+            formula = -math.expm1(float(q) ** (1 - k) * math.log1p(-p))
+            assert abs(line_probability(p, q, k) - formula) <= 2 * math.ulp(formula)

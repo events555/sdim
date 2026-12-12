@@ -712,8 +712,9 @@ def depolarizing_subgroup_probability(p: float, dimension: int, num_qudits: int)
     Pauli, identity included, with probability pi. One in d**(2n) of those
     draws is the identity, so pi = p / (1 - d**(-2n)).
 
-    d**(2n) is computed in integers and rounded once to a float, so pi is the
-    same on every platform.
+    d**(-2n) is the quotient of two Python ints, rounded once (to 0.0 when it
+    is below the smallest float), so pi is the same on every platform and no d
+    or n overflows.
 
     Args:
         p (float): Depolarizing probability.
@@ -722,12 +723,8 @@ def depolarizing_subgroup_probability(p: float, dimension: int, num_qudits: int)
 
     Returns:
         float: The subgroup mechanism probability pi.
-
-    Raises:
-        OverflowError: If d**(2n) is above the largest float.
     """
-    size = float(_plain_int(dimension) ** (2 * _plain_int(num_qudits)))
-    return p / (1.0 - 1.0 / size)
+    return p / (1.0 - 1 / _plain_int(dimension) ** (2 * _plain_int(num_qudits)))
 
 
 def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
@@ -742,13 +739,14 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
     floating point, can change the last bit, and differently on different
     platforms.
 
-    For rank 2 or more the formula is evaluated with the `decimal` module at
-    60 significant digits (more when pi or d ** (k - 1) is so small or large
-    that the result loses digits to cancellation) and rounded once to a float.
-    That is the double nearest to the real number unless the number lies
-    within about 1e-40 of the midpoint of two doubles, and either way it is
-    the same on every platform and every Python version, which a formula with
-    `pow`, `log1p` and `expm1` of the C library is not.
+    For rank 2 or more the formula is evaluated as -expm1(w * log1p(-pi)), as
+    with the C library, but with w = d ** (1 - k) the quotient of two integers
+    rounded once and log1p and expm1 correctly rounded (`sdim._class_math`,
+    integer arithmetic only). Each step is then the same on every platform and
+    every Python version, while the `pow`, `log1p` and `expm1` of a C library
+    are not correctly rounded and differ between libraries. Where glibc's
+    log1p and expm1 round correctly, which is almost everywhere, the result is
+    the one glibc gave.
 
     Args:
         pi (float): Probability of the rank-k mechanism.
@@ -778,25 +776,19 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
 @functools.lru_cache(maxsize=4096)
 def _line_probability(pi: float, d: int, k: int) -> float:
     """
-    `line_probability(pi, d, k)` for 0 < pi < 1 and a rank k other than 1: 1 - (1 - pi) ** w
-    with w = d ** (1 - k), from `decimal`'s correctly rounded ln and exp.
+    `line_probability(pi, d, k)` for 0 < pi < 1 and a rank k other than 1: -expm1(w * log1p(-pi)),
+    w = d ** (1 - k), with every step correctly rounded and no libm.
 
     The same arguments give the same result, so it is cached: a circuit has few distinct
-    probabilities, and a call costs tens of microseconds.
+    probabilities, and a call costs some microseconds (a few 160-bit integer products; the
+    `decimal` fallback of `_class_math` runs only within about 2**-100 ulp of a midpoint).
     """
-    import decimal      # about 6 ms to import, and most programs never get here
+    from . import _class_math
 
-    power = d ** (k - 1) if k >= 1 else d ** (1 - k)
-    # Leading zeros of pi and digits of d ** (k - 1) are digits that 1 - (1 - pi) ** w loses.
-    lost = (-math.frexp(pi)[1] + power.bit_length()) * 30103 // 100000 + 1
-    context = decimal.Context(prec=60 + lost, rounding=decimal.ROUND_HALF_EVEN, Emin=-999999, Emax=999999,
-                              capitals=1, clamp=0, flags=[],
-                              traps=[decimal.InvalidOperation, decimal.DivisionByZero, decimal.Overflow])
-    one = decimal.Decimal(1)
-    log_keep = context.ln(context.subtract(one, decimal.Decimal(pi)))
-    log_keep_line = context.divide(log_keep, decimal.Decimal(power)) if k >= 1 \
-        else context.multiply(log_keep, decimal.Decimal(power))
-    return float(context.subtract(one, context.exp(log_keep_line)))
+    # For pi > 1/2, 1 - pi is exact (Sterbenz), and log(1 - pi) is the real number log1p(-pi).
+    log_keep = _class_math.log1p(-pi) if pi <= 0.5 else _class_math.log(1.0 - pi)
+    w = 1 / d ** (k - 1) if k >= 1 else float(d ** (1 - k))
+    return _class_math.one_minus_exp(-(w * log_keep))
 
 
 def merge_subgroup_probabilities(*pis: float) -> float:
