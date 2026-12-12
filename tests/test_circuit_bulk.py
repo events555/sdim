@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 import sdim
+import sdim.circuit as circuit_module
 from sdim import Circuit
 from sdim.circuit import CircuitInstruction
 from sdim.gatedata import GateData
@@ -697,33 +698,38 @@ def test_a_child_forked_while_another_thread_pauses_the_collector_can_build():
     assert os.waitstatus_to_exitcode(status) == 0
 
 
-@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
-def test_an_interrupted_read_keeps_the_gates_added():
-    """An exception raised while the operations are read loses none of the gates added before."""
-    class Alarm(Exception):
+@pytest.mark.parametrize("initially_enabled", (True, False))
+def test_an_interrupted_read_keeps_the_gates_added(monkeypatch, initially_enabled):
+    """An exception while generated operations are read keeps those already appended."""
+    class InterruptedRead(Exception):
         pass
 
-    def ring(signum, frame):
-        raise Alarm
-
-    c = Circuit(1, 2)
-    for _ in range(8):
-        c.add_gates("H", np.zeros(25000, dtype=int))
-    previous = signal.signal(signal.SIGALRM, ring)
+    was_enabled = gc.isenabled()
+    (gc.enable if initially_enabled else gc.disable)()
     try:
-        try:
-            # Armed and disarmed inside this try, so that the alarm cannot ring outside it.
-            signal.setitimer(signal.ITIMER_REAL, 0.005)
-            deadline = time.perf_counter() + 5
-            while time.perf_counter() < deadline:
-                len(c.operations)
-            signal.setitimer(signal.ITIMER_REAL, 0)
-        except Alarm:
-            pass
+        circuit = Circuit(5, 2)
+        circuit.add_gates("X", [4])
+        make_instructions = circuit_module._make_instructions
+
+        def interrupted_read(*args):
+            instructions = make_instructions(*args)
+
+            def read():
+                yield from instructions[:2]
+                raise InterruptedRead
+
+            return read()
+
+        monkeypatch.setattr(circuit_module, "_make_instructions", interrupted_read)
+        with pytest.raises(InterruptedRead):
+            circuit.add_gates("H", [0, 1, 2, 3])
+
+        assert [(op.gate_name, op.qudit_index) for op in circuit.operations] == [
+            ("X", 4), ("H", 0), ("H", 1),
+        ]
+        assert gc.isenabled() is initially_enabled
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
-    assert len(c.operations) == 200000
+        (gc.enable if was_enabled else gc.disable)()
 
 
 def test_building_pauses_the_collector_and_restores_it():
