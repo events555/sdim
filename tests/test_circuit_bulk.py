@@ -5,7 +5,6 @@ import gc
 import json
 import os
 import pickle
-import signal
 import subprocess
 import sys
 import threading
@@ -178,20 +177,26 @@ def test_add_gates_refuses_what_add_gate_refuses(d, name, args, kwargs):
     assert len(bulk.operations) == 1          # nothing was appended
 
 
-def test_add_gates_leaves_the_collector_as_it_found_it():
+@pytest.mark.parametrize("initially_enabled", (True, False))
+def test_interrupted_bulk_allocation_leaves_gc_under_caller_control(monkeypatch, initially_enabled):
     c = Circuit(4, 3)
-    assert gc.isenabled()
-    c.add_gates("H", [0, 1, 2])
-    assert gc.isenabled()
-    with pytest.raises(ValueError):
-        c.add_gates("CNOT", [0, 1], [0, 2])
-    assert gc.isenabled()
-    gc.disable()
+    original = gc.isenabled()
+
+    def interrupt(*args):
+        assert gc.isenabled() is initially_enabled
+        # A caller (or another thread) may change its mind during the build.
+        (gc.disable if initially_enabled else gc.enable)()
+        raise KeyboardInterrupt
+
     try:
-        c.add_gates("H", [0, 1, 2])
-        assert not gc.isenabled()
+        (gc.enable if initially_enabled else gc.disable)()
+        monkeypatch.setattr(circuit_module, "_make_instructions", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            c.add_gates("H", [0, 1, 2])
+        assert gc.isenabled() is not initially_enabled
+        assert c.operations == []
     finally:
-        gc.enable()
+        (gc.enable if original else gc.disable)()
 
 
 @pytest.mark.parametrize("d", LARGE)
@@ -444,28 +449,20 @@ def test_a_gate_data_subclass_answers_for_its_gates():
     assert [op.name for op in c.operations] == ["custom_H"] * 25 + ["custom_I"]
 
 
-def test_only_add_gates_switches_the_collector(monkeypatch):
-    import sdim.circuit as circuit_module
-    calls = []
+def test_circuit_builders_do_not_switch_the_collector(monkeypatch):
+    def unexpected_switch():
+        pytest.fail("circuit construction changed the process-wide GC policy")
 
-    class Spy:
-        isenabled = staticmethod(gc.isenabled)
-
-        @staticmethod
-        def disable():
-            calls.append("disable")
-
-        @staticmethod
-        def enable():
-            calls.append("enable")
-
-    monkeypatch.setattr(circuit_module, "gc", Spy)
     c = Circuit(40, 3)
-    c.add_gate("H", list(range(40)))
-    c.add_gate("CNOT", 0, list(range(1, 40)))
-    assert calls == []
-    c.add_gates("CNOT", 0, list(range(1, 40)))
-    assert calls == (["disable", "enable"] if gc.isenabled() else ["disable"])
+    with monkeypatch.context() as m:
+        m.setattr(gc, "disable", unexpected_switch)
+        m.setattr(gc, "enable", unexpected_switch)
+        with c.building() as built:
+            assert built is c
+            with built.building():
+                built.add_gate("H", list(range(40)))
+                built.add_gates("CNOT", 0, list(range(1, 40)))
+    assert len(c.operations) == 79
 
 
 def test_the_name_is_the_first_gate_table_entry_with_the_id():
@@ -583,7 +580,6 @@ def test_threads_keep_every_call_whole():
             len(c.operations)
 
     interval = sys.getswitchinterval()
-    assert gc.isenabled()
     sys.setswitchinterval(1e-6)
     try:
         reader = threading.Thread(target=read)
@@ -595,107 +591,11 @@ def test_threads_keep_every_call_whole():
             thread.join()
         stop.set()
         reader.join()
-        # The calls overlap, and the last one to end switches the collector back on.
-        collecting = gc.isenabled()
     finally:
         sys.setswitchinterval(interval)
-        gc.enable()
-    assert collecting
     qudits = [op.qudit_index for op in c.operations]
     assert len(qudits) == 3 * calls * threads_count
     assert all(qudits[i] == qudits[i + 1] == qudits[i + 2] for i in range(0, len(qudits), 3))
-
-
-def test_a_pause_that_begins_inside_another_and_ends_after_it_switches_the_collector_back_on(monkeypatch):
-    """
-    One thread builds inside Circuit.building(), and another thread's add_gates call begins while
-    the block is open and ends after it.  The collector stays off until the call ends, and is then
-    switched back on.  Each reading the collector on its own, the call read it as off, switched
-    it off once more after the block had switched it on, and left it off.
-    """
-    import sdim.circuit as circuit_module
-    worker_paused, block_ended = threading.Event(), threading.Event()
-    make_instructions = circuit_module._make_instructions
-
-    def hold_the_worker():
-        if threading.current_thread() is worker:
-            worker_paused.set()
-            block_ended.wait(10)
-
-    class Collector:
-        isenabled = staticmethod(gc.isenabled)
-        enable = staticmethod(gc.enable)
-
-        @staticmethod
-        def disable():
-            hold_the_worker()
-            gc.disable()
-
-    def held_make_instructions(*args):
-        hold_the_worker()
-        return make_instructions(*args)
-
-    def add():
-        try:
-            c.add_gates("H", [0, 1, 2])
-        finally:
-            worker_paused.set()
-
-    monkeypatch.setattr(circuit_module, "gc", Collector)
-    monkeypatch.setattr(circuit_module, "_make_instructions", held_make_instructions)
-    c = Circuit(3, 3)
-    worker = threading.Thread(target=add)
-    assert gc.isenabled()
-    try:
-        with c.building():
-            worker.start()
-            assert worker_paused.wait(10)
-        collecting_after_the_block = gc.isenabled()
-        block_ended.set()
-        worker.join(10)
-        collecting = gc.isenabled()
-    finally:
-        block_ended.set()
-        gc.enable()
-    assert not collecting_after_the_block
-    assert collecting and len(c.operations) == 3
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks a process with threads")
-def test_a_child_forked_while_another_thread_pauses_the_collector_can_build():
-    import os
-    import warnings
-    import sdim.circuit as circuit_module
-    holding, release = threading.Event(), threading.Event()
-
-    def hold():
-        with circuit_module._pause_lock:
-            holding.set()
-            release.wait(10)
-
-    holder = threading.Thread(target=hold)
-    holder.start()
-    try:
-        assert holding.wait(10)
-        with warnings.catch_warnings():
-            # Python 3.12 warns that a child of a process with threads may deadlock.
-            warnings.simplefilter("ignore", DeprecationWarning)
-            pid = os.fork()
-        if pid == 0:
-            code = 1
-            try:
-                signal.alarm(10)       # the default action ends the child, should it wait forever
-                c = Circuit(3, 3)
-                with c.building():
-                    c.add_gates("H", [0, 1, 2])
-                code = 0 if len(c.operations) == 3 and gc.isenabled() else 3
-            finally:
-                os._exit(code)
-        _, status = os.waitpid(pid, 0)
-    finally:
-        release.set()
-        holder.join()
-    assert os.waitstatus_to_exitcode(status) == 0
 
 
 @pytest.mark.parametrize("initially_enabled", (True, False))
@@ -732,23 +632,13 @@ def test_an_interrupted_read_keeps_the_gates_added(monkeypatch, initially_enable
         (gc.enable if was_enabled else gc.disable)()
 
 
-def test_building_pauses_the_collector_and_restores_it():
-    c = Circuit(2, 3)
-    assert gc.isenabled()
-    with c.building() as built:
-        assert built is c and not gc.isenabled()
-        with c.building():
-            c.add_gate("CNOT", 0, [1, 1])
-        assert not gc.isenabled()
-    assert gc.isenabled() and len(c.operations) == 2
-    with pytest.raises(ValueError):
-        with c.building():
-            c.add_gate("CNOT", 0, 0)
-    assert gc.isenabled()
-    gc.disable()
+def test_interrupted_building_block_keeps_the_callers_gc_change():
+    original = gc.isenabled()
     try:
-        with c.building():
-            pass
+        gc.enable()
+        with pytest.raises(KeyboardInterrupt), Circuit(2, 3).building():
+            gc.disable()
+            raise KeyboardInterrupt
         assert not gc.isenabled()
     finally:
-        gc.enable()
+        (gc.enable if original else gc.disable)()
