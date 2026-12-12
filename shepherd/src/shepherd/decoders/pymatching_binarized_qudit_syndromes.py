@@ -23,7 +23,9 @@ how much. Compiling and decoding go like this:
    per distinct syndrome of a call, and a numba kernel (`_lift_pass`) then peels the matchings of all shots at once.
    At d = 2 the peeling gives every matched edge power 1, so where nothing rounds an edge weight
    to zero `decode_shots` asks PyMatching's `decode_batch` for the whole block instead, with the
-   same predictions (see `CompiledMatchingDecoder._decode_batch`).
+   same predictions (see `CompiledMatchingDecoder._decode_batch`). The `fast` setting, off by
+   default, makes that call cheaper, and can then change the prediction of a shot that has two
+   or more corrections of minimum weight (see `MatchingDecoder`).
 5. Binarizing loses the syndrome values while matching. For d > 2 the detectors that fired need
    not pair up the way their values do (an edge moves +a to one end and -a to the other, so it
    cannot explain D3=2, D5=2), and peeling can then leave a non-zero residual. That residual is a
@@ -129,10 +131,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     `approximate_tables` is True when the DEM had a table mechanism, which the graph holds as
     first-order lines (see decoders/edges.py).
+
+    `fast` is the setting of `MatchingDecoder`: True gives PyMatching only the edges' own
+    observables as fault ids (see `_decode_batch`).
     """
 
     # A decoder pickled before the attribute existed was built from a model without tables.
     approximate_tables = False
+    # A decoder pickled before the attribute existed decodes as the default.
+    fast = False
 
     # decode_shots converts every block to int64 before any arithmetic (`_residuals`), so the
     # worker passes the sampler's narrow arrays without an int64 copy of its own.
@@ -150,9 +157,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_u: np.ndarray, edge_cu: np.ndarray, edge_v: np.ndarray, edge_cv: np.ndarray,
                  edge_obs: np.ndarray, edge_weight: np.ndarray, num_dropped_hyperedges: int = 0,
-                 matching_passes: int = 4):
+                 matching_passes: int = 4, fast: bool = False):
         self.dimension = dimension
         self.matching_passes = matching_passes
+        self.fast = bool(fast)
         self.num_detectors = num_detectors
         self.num_observables = num_observables
         # Edge k joins detector edge_u[k] to detector edge_v[k] (-1 = the boundary). When its line
@@ -192,7 +200,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                     self._matching.add_boundary_edge(u, fault_ids=f, weight=w, merge_strategy="disallow")
                 else:
                     self._matching.add_edge(u, v, fault_ids=f, weight=w, merge_strategy="disallow")
-            self._matching.ensure_num_fault_ids(max(self.num_observables, _BATCH_MIN_FAULT_IDS))
+            self._matching.ensure_num_fault_ids(
+                self.num_observables if self.fast else max(self.num_observables, _BATCH_MIN_FAULT_IDS))
         else:
             for u, v, w in zip(self.edge_u.tolist(), self.edge_v.tolist(), self.edge_weight.tolist()):
                 if v < 0:
@@ -303,6 +312,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
             block = detections[start:start + step]
             if self._batch:
                 fired = _fired_mod2(block, self._matchable)
+                if fired is None and self.fast:
+                    # A float array: `fast` must not fall back to the lift (see
+                    # `_decode_batch`), so its values go through `_residuals` first.
+                    fired = _fired_mod2(_residuals(block, 2), self._matchable)
                 if fired is not None and self._decode_batch(fired, out[start:start + step]):
                     continue
             residuals = _residuals(block, self.dimension)
@@ -322,6 +335,21 @@ class CompiledMatchingDecoder(CompiledDecoder):
         a matchable detector, so the lift's prediction is the XOR of the edges' observables,
         which is what decode_batch returns, and the later passes have nothing to do.
 
+        With `fast`, the edges carry only the observables as fault ids, so there are at most 64
+        of them, and decode_batch reads the prediction off the 64-bit observable masks that it
+        carries along while matching. The matching and its weight are the same, but between two
+        matched detection events the masks may follow another path of the same weight than the
+        one `decode_to_edges_array` returns. A prediction can then differ from the lift's only
+        on a shot that has two or more corrections of minimum weight with different
+        observables. With more than 64 observables, PyMatching reads the shortest paths as
+        above, and `fast` changes nothing.
+
+        A block that PyMatching refuses goes to the lift without `fast`, which gives the same
+        predictions. With `fast` the lift could break a tie another way, and a shot's prediction
+        would then depend on the other shots of its block. So with `fast` each shot of a
+        refused block is decoded alone with `Matching.decode`, which reads the same 64-bit
+        masks as decode_batch, and a shot PyMatching refuses predicts no shift, as in the lift.
+
         Args:
             fired: (shots, matching nodes) uint8 array from `_fired_mod2`, 1 where a matchable
                 detector has an odd value.
@@ -329,14 +357,22 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
         Returns:
             bool: False, with `out` untouched, when PyMatching refused the block (a shot with odd
-                parity in a component without a boundary). The caller then decodes the block
-                shot by shot, which predicts no shift for such a shot.
+                parity in a component without a boundary) and `fast` is off. The caller then
+                decodes the block shot by shot, which predicts no shift for such a shot.
         """
+        no = self.num_observables
         try:
             predictions = self._matching.decode_batch(fired)
         except ValueError:
-            return False
-        out[:] = predictions[:, :self.num_observables]
+            if not self.fast:
+                return False
+            for s in np.flatnonzero(fired.any(axis=1)).tolist():
+                try:
+                    out[s] = self._matching.decode(fired[s])[:no]
+                except ValueError:
+                    pass
+            return True
+        out[:] = predictions[:, :no]
         return True
 
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
@@ -354,7 +390,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         its mechanisms), so that model must not change between compiling and that call.
 
         The passes are those of `decode_shots`, and the kernel writes each peeled edge out as
-        well, at O(1) per edge, so the predictions are equal.
+        well, at O(1) per edge, so the predictions are equal. This method matches shot by shot
+        even with `fast` set, so it then predicts what `decode_shots` predicts without `fast`,
+        which differs from the fast predictions only on shots with two or more corrections of
+        minimum weight (see `_decode_batch`).
 
         Args:
             detections: As for `decode_shots`.
@@ -548,7 +587,7 @@ def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
 
 # With more than 64 fault ids, PyMatching's decode_batch reads observables off the shortest paths
 # that decode_to_edges_array returns (not off its 64-bit masks, which may take another path of
-# equal weight).
+# equal weight). The `fast` setting gives it only the observables.
 _BATCH_MIN_FAULT_IDS = 65
 
 # Derived attributes: _build makes them, and pickles leave them out.
@@ -935,6 +974,37 @@ class MatchingDecoder(Decoder, name="pymatching"):
             choice, at most one per row of the table (see decoders/edges.py). The compiled
             decoder then has `approximate_tables = True`, and the results rows of the task have
             `"approximate_tables": true` in their settings.
+        fast: False (default) or True. True gives PyMatching only the observables of each edge
+            as its fault ids, as stim does, where the default adds fault ids up to 65 so that
+            the predictions are those of the lift (see `CompiledMatchingDecoder._decode_batch`).
+            PyMatching then reads the predictions off 64-bit masks, which is faster. The
+            correction it picks has the same total weight, but between two matched detection
+            events the masks may follow another path of the same weight, so a prediction can
+            change only on a shot that has two or more corrections of minimum weight with
+            different observables. Where the minimum-weight correction is unique, the
+            predictions are equal. Fast predictions are deterministic like the default's: the
+            same shots give the same predictions on every platform. With the default, the
+            predictions, the fingerprint and the results rows are those of the decoder before
+            this setting existed. True takes effect where `decode_shots` decodes a block with
+            one `decode_batch` call (q = 2, see `_batch_applies`) and the model has at most 64
+            observables. Elsewhere the decoder decodes as the default does, and the reasons are
+            as follows:
+            1. At q >= 3 every pass must lift each matched edge to a power in Z_q, and only
+               `decode_to_edges_array` returns the matched edges. decode_batch returns the
+               observables mod 2 only.
+            2. At q = 2, a graph with an edge weight that PyMatching rounds to 0 goes shot by
+               shot through the lift in both settings.
+            3. With more than 64 observables, PyMatching needs more than 64 fault ids and reads
+               the observables off the matched edges in both settings.
+            4. `decode_shots_with_lines` (correction="exact") names the lines behind each
+               matched edge, so it lifts shot by shot.
+            In a block that PyMatching refuses (a shot with odd parity in a component without
+            a boundary), True decodes each shot alone with the same masks, so that a shot's
+            prediction does not depend on the other shots of its block, and the shot that
+            PyMatching refuses predicts no shift, as with the default.
+            A task decoded with True records `"fast": true` in its settings, so its rows are
+            never summed with rows decoded with the default. To use it, pass an instance:
+            `custom_decoders={"pymatching_fast": MatchingDecoder(fast=True)}`.
     """
 
     # 2: predictions are those of version 1. The bump keeps results apart now that the task id
@@ -948,23 +1018,35 @@ class MatchingDecoder(Decoder, name="pymatching"):
     # Compiled decoders have decode_shots_with_lines, for correction="exact".
     names_lines = True
 
-    def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4, edges: str = "auto"):
+    def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4, edges: str = "auto",
+                 fast: bool = False):
         check_edges(edges)
         if hyperedges not in HYPEREDGE_MODES:
             raise ValueError(f"hyperedges must be one of {HYPEREDGE_MODES}, got {hyperedges!r}")
         if not isinstance(matching_passes, int) or isinstance(matching_passes, bool) or matching_passes < 1:
             raise ValueError(f"matching_passes must be an integer >= 1, got {matching_passes!r}")
-        super().__init__(hyperedges=hyperedges, matching_passes=matching_passes, edges=edges)
+        if not isinstance(fast, (bool, np.bool_)):
+            raise ValueError(f"fast must be True or False, got {fast!r}")
+        fast = bool(fast)
+        # `fast` enters the settings only when it is True, so that the default keeps the
+        # fingerprint and the results rows it had before the setting existed.
+        super().__init__(hyperedges=hyperedges, matching_passes=matching_passes, edges=edges,
+                         **({"fast": True} if fast else {}))
         self.hyperedges = hyperedges
         self.matching_passes = matching_passes
         self.edges = edges
+        self.fast = fast
 
     def resolved_params(self, dem: DetectorErrorModel) -> dict:
         """
         The settings with `edges` resolved for this model ("auto" becomes what it picks), and
-        `"approximate_tables": True` when the model has a table mechanism.
+        `"approximate_tables": True` when the model has a table mechanism. `fast` is omitted when
+        the model's dimension or observable count prevents the fast path.
         """
-        return resolved_settings(self.params, self.edges, dem)
+        settings = resolved_settings(self.params, self.edges, dem)
+        if self.fast and (dem.dimension != 2 or not 1 <= dem.num_observables <= 64):
+            settings.pop("fast")
+        return settings
 
     def _edges_from_lines(self, lines: DetectorErrorModel, d: int, nd: int, no: int) -> tuple:
         """
@@ -1050,7 +1132,7 @@ class MatchingDecoder(Decoder, name="pymatching"):
             dimension=d, num_detectors=nd, num_observables=no,
             edge_u=edge_u, edge_cu=edge_cu, edge_v=edge_v, edge_cv=edge_cv,
             edge_obs=edge_obs, edge_weight=edge_weight, num_dropped_hyperedges=dropped,
-            matching_passes=self.matching_passes)
+            matching_passes=self.matching_passes, fast=self.fast)
 
         compiled.edges = resolved              # "lines" or "generators": what the lines were built from
         compiled.approximate_tables = has_tables(dem)
