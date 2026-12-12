@@ -14,6 +14,8 @@ import types
 import numpy as np
 import pytest
 
+from ._timing import cpu_clock
+
 import sdim.dem as dem_module
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, ErrorMechanism
@@ -411,8 +413,8 @@ def test_bytecode_scan_is_a_small_part_of_the_symbolic_call():
         for f, times in ((lambda: dem_module._is_straight_line_arithmetic(fn), scan),
                          (lambda: dem_module._symbolic_coefficients(fn, n, 1000003, {}), total)):
             # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = time.process_time()
+            t = cpu_clock()
             f()
-            times.append(time.process_time() - t)
+            times.append(cpu_clock() - t)
     # About 0.25 now; it was about 0.9.
     assert min(scan) / min(total) < 0.4, (min(scan), min(total))

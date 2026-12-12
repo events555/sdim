@@ -10,6 +10,7 @@ from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
 from .pauli_channel import pauli_table_sampler
 from .tableau._draws import private_draws
 from ._jit import _kernel
+from ._random import randint as _randint
 from itertools import product, repeat
 from ._primes import isprime
 from numba import prange
@@ -1059,13 +1060,13 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
             noise = np.zeros((0, 0, 4), dtype=np.int64)
         rng = np.zeros(4, dtype=np.uint64)
         x = np.zeros((n_qudits, shots), dtype=np.int64)
-        z = np.ascontiguousarray(np.random.randint(0, d, size=(n_qudits, shots)), dtype=np.int64)
+        z = np.ascontiguousarray(_randint(0, d, size=(n_qudits, shots)), dtype=np.int64)
         start = 0
         for pos in record_ops.tolist():
             _frame_ops(op, qa, qb, pa, pb, zf, start, pos + 1, d, x, z, z_live0, shots, records, 0, shots, shots,
                        noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0,
                        empty_i, empty_i, empty_f, empty_table, rng, False)
-            row = np.random.randint(0, d, size=shots)
+            row = _randint(0, d, size=shots)
             if op[pos] == 15:   # M_X is H_INV, M, then H: the random Z row ends up as -row in X
                 x[qa[pos]] = (d - row) % d
             else:
@@ -4178,7 +4179,7 @@ class Program:
                     # 1 .. d - 1, column by column (NumPy's randint is exact).
                     for column in range(width):
                         starred = np.flatnonzero(rows[:, column])
-                        rows[starred, column] = np.random.randint(1, dimension, size=starred.shape[0])
+                        rows[starred, column] = _randint(1, dimension, size=starred.shape[0])
                 noise_array[noise_counter][fired, :width] = rows
             elif sampler.uniform:
                 # One shot for each Pauli of each class, in the table's order, and within a class
@@ -4351,15 +4352,15 @@ class Program:
                     elif not building_error_mechanism:
                         if channel == 'd':
                             # Sample integer r from 1 to dimension**2 - 1 for each extra shot.
-                            r = np.random.randint(1, dimension**2, size=extra_shots)
+                            r = _randint(1, dimension**2, size=extra_shots)
                             a = r % dimension
                             b = r // dimension
                         elif channel == 'f':
-                            a = np.random.randint(1, dimension, size=extra_shots)
+                            a = _randint(1, dimension, size=extra_shots)
                             b = np.zeros(extra_shots, dtype=np.int64)
                         elif channel == 'p':
                             a = np.zeros(extra_shots, dtype=np.int64)
-                            b = np.random.randint(1, dimension, size=extra_shots)
+                            b = _randint(1, dimension, size=extra_shots)
 
                         # Roll to see if the channel applies on this each shot
                         shot_dice_rolls = np.random.uniform(0.0, 1.0, size=extra_shots)
@@ -4438,10 +4439,10 @@ class Program:
                             # the shots where no error happens.
                             probability = float(instruction.params.get('prob', 0.0))
                             noise = noise_array[noise_counter]
-                            noise[:] = np.random.randint(0, dimension, size=(extra_shots, 4))
+                            noise[:] = _randint(0, dimension, size=(extra_shots, 4))
                             zero_rows = ~noise.any(axis=1)
                             while zero_rows.any():
-                                noise[zero_rows] = np.random.randint(0, dimension, size=(int(zero_rows.sum()), 4))
+                                noise[zero_rows] = _randint(0, dimension, size=(int(zero_rows.sum()), 4))
                                 zero_rows = ~noise.any(axis=1)
                             noise[np.random.uniform(0.0, 1.0, size=extra_shots) >= probability] = 0
                         elif len(distribution) == (dimension ** 4):
