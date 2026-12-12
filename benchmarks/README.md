@@ -30,26 +30,29 @@ and any difference in output shapes, dtypes or seeded bytes across all timed bat
 
 ```
 python benchmarks/bench_wheel_frames.py /old/venv/bin/python /new/venv/bin/python --q 2 --distance 11 --min-speedup 2
+python benchmarks/bench_wheel_frames.py /old/venv/bin/python /new/venv/bin/python --q 3 --sparse-width 32 --shots 131072 --repeats 21 --min-speedup 1.15
 ```
 
 Provisional measurements on shared Linux x86-64, CPython 3.12.3, NumPy 2.5.5, numba 0.68.1:
-baseline product tree `bc3bd5d` versus the combined wheel built at `7381214`, one thread,
+baseline product tree `bc3bd5d` versus the combined wheel built at `1d4d82c`, one thread,
 three warm-ups and eleven batches of 8192 shots. Times are median [min, max], in us/shot.
 
 | q | distance | Previous wheel | Combined wheel | Speedup |
 |---|---:|---:|---:|---:|
-| 2 | 5 | 1.258 [1.209, 2.747] | 0.927 [0.467, 1.447] | 1.36x |
-| 2 | 11 | 35.495 [31.100, 51.722] | 10.089 [8.926, 13.111] | 3.52x |
-| 3 | 5 | 3.497 [2.220, 6.130] | 1.415 [1.149, 2.751] | 2.47x |
+| 2 | 5 | 1.248 [1.226, 1.538] | 0.459 [0.449, 0.676] | 2.72x |
+| 2 | 11 | 15.537 [15.100, 17.632] | 4.297 [4.238, 4.972] | 3.62x |
+| 3 | 5 | 1.224 [1.215, 1.669] | 0.685 [0.662, 0.935] | 1.79x |
 
 These are whole-wheel comparisons, including the packed frame implementation, **not** gains
-attributable to C++ alone. To isolate the C++ sparse-to-dense operation on a single wheel,
-run `bench_sparse_rows.py` with and without `SDIM_NO_NATIVE=1`; the latter variable disables
-the extension and uses the pre-existing NumPy scatter. With 131072 shots and 21 repeats the
-median decreased from 1.549 to 1.103 ms (q=3, 32 detectors) and from 14.623 to 10.875 ms
-(q=65537, 96 detectors). Neither benchmark establishes a speedup for every circuit or CPU.
+attributable to C++ alone. `--sparse-width` instead measures `SparseDetectors.to_dense`,
+including output allocation and excluding sampling. At 131072 shots and 21 repeats the
+C++ scatter was **1.41x** faster than the previous wheel's NumPy implementation for q=3
+(32 detectors), and **1.27x** faster for q=65537 (96 detectors), with identical output.
+`bench_sparse_rows.py` can also time one installed wheel with and without `SDIM_NO_NATIVE=1`.
+Neither benchmark establishes a speedup for every circuit or CPU.
 
-Against Stim 1.16.0, each tool, distance and output format ran in a fresh process, so a
+In a separate comparison at the `580138e` checkpoint against Stim 1.16.0, each tool,
+distance and output format ran in a fresh process, so a
 previous format's allocations cannot affect the next. With one thread and `--target 0.1
 --repeats 7`, medians [min, max] in us/shot on the shared machine were as follows. Compare
 columns of the same output format; each tool chooses its own batch size.
