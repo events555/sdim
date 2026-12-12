@@ -5,10 +5,14 @@ The numba lift of the "pymatching" decoder against the Python lift it replaced.
 unchanged except that the edge lookup dict they read is built here. They decode one shot at a
 time and record the residuals and predictions after every pass, which the kernel must reproduce
 bit for bit.
+
+The last tests compare the decoder's `fast` setting with the default.
 """
 
 from __future__ import annotations
 
+import heapq
+import json
 import pickle
 import re
 from collections import defaultdict
@@ -22,9 +26,11 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism
 
 from shepherd.benchmarking.ler import LogicalErrorRate
 from shepherd.codes.css import surface_code
+from shepherd.collect import collect
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
     CompiledMatchingDecoder, MatchingDecoder)
 from shepherd.noise_model import NoiseModel
+from shepherd.task import Task
 
 from test_collect import repetition_circuit
 
@@ -241,7 +247,7 @@ def test_every_integer_dtype_decodes_as_its_residues(d):
     assert seen == [np.dtype(np.uint8)]
 
 
-def hand_built(code: str, d: int, seed: int) -> CompiledMatchingDecoder:
+def hand_built(code: str, d: int, seed: int, fast: bool = False) -> CompiledMatchingDecoder:
     """
     A decoder on the matching graph of a repetition code (a line of checks) or a surface code (a
     grid of checks), repeated over rounds, with random non-zero coefficients. It is built from
@@ -289,7 +295,7 @@ def hand_built(code: str, d: int, seed: int) -> CompiledMatchingDecoder:
     return CompiledMatchingDecoder(
         dimension=d, num_detectors=nd + 3, num_observables=2, edge_u=uv[:, 0], edge_cu=cu,
         edge_v=uv[:, 1], edge_cv=cv, edge_obs=obs,
-        edge_weight=rng.integers(1, 6, size=m).astype(np.float64), matching_passes=PASSES)
+        edge_weight=rng.integers(1, 6, size=m).astype(np.float64), matching_passes=PASSES, fast=fast)
 
 
 def hand_built_faults(compiled: CompiledMatchingDecoder, shots: int, seed: int) -> np.ndarray:
@@ -442,3 +448,226 @@ def test_decode_batch_needs_d2_and_positive_weights():
         detections = hand_built_faults(zero, 2000, seed=5)
         expected, _, _ = reference_decode(zero, detections, 4)
         np.testing.assert_array_equal(zero.decode_shots(detections), expected[3])
+
+
+# -- the fast setting ------------------------------------------------------------------------------
+
+def grid_decoders(rows: int, cols: int, seed: int, spread: bool) -> tuple:
+    """
+    The default and the fast decoder at d = 2 on a rows x cols grid of detectors, with boundary
+    edges on the first and last column. Observable 0 is on the left boundary edges, observable 1
+    on a random third of the edges. The weights are 1 or 2, so that corrections of equal weight
+    are common, or with `spread`, random integers from 1000 to 59999.
+    """
+    rng = np.random.default_rng(seed)
+    pairs, left = [], []
+    for i in range(rows):
+        for j in range(cols):
+            n = i * cols + j
+            if j + 1 < cols:
+                pairs.append((n, n + 1))
+            if i + 1 < rows:
+                pairs.append((n, n + cols))
+            if j in (0, cols - 1):
+                pairs.append((n, -1))
+                left.append(j == 0)
+    uv = np.array(pairs, dtype=np.int64)
+    m = len(uv)
+    obs = np.zeros((m, 2), dtype=np.int64)
+    obs[np.flatnonzero(uv[:, 1] < 0)[left], 0] = 1
+    obs[rng.random(m) < 0.3, 1] = 1
+    weights = rng.integers(1000, 60000, size=m) if spread else rng.integers(1, 3, size=m)
+    edges = dict(dimension=2, num_detectors=rows * cols, num_observables=2, edge_u=uv[:, 0],
+                 edge_cu=np.ones(m, dtype=np.int64), edge_v=uv[:, 1],
+                 edge_cv=(uv[:, 1] >= 0).astype(np.int64), edge_obs=obs,
+                 edge_weight=weights.astype(np.float64))
+    return CompiledMatchingDecoder(**edges), CompiledMatchingDecoder(**edges, fast=True)
+
+
+def minimum_weight_observables(compiled: CompiledMatchingDecoder) -> tuple[np.ndarray, list[set]]:
+    """
+    Every syndrome the decoder's edges make (bit n for detector n), with the observables (bit o
+    for observable o) of each of its corrections of minimum weight, from every set of edges.
+    """
+    m = len(compiled.edge_u)
+    subsets = np.arange(1 << m, dtype=np.int64)
+    syndrome, observables, weight = (np.zeros_like(subsets) for _ in range(3))
+    for k in range(m):
+        used = (subsets >> k) & 1
+        u, v = int(compiled.edge_u[k]), int(compiled.edge_v[k])
+        syndrome ^= used * ((1 << u) | (1 << v if v >= 0 else 0))
+        observables ^= used * int(compiled.edge_obs[k] @ [1, 2])
+        weight += used * int(compiled.edge_weight[k])
+    syndromes, which = np.unique(syndrome, return_inverse=True)
+    least = np.full(len(syndromes), weight.max())
+    np.minimum.at(least, which, weight)
+    best = weight == least[which]
+    classes = [set() for _ in syndromes]
+    for s, o in np.unique(np.stack([which[best], observables[best]]), axis=1).T.tolist():
+        classes[s].add(o)
+    return syndromes, classes
+
+
+def test_fast_changes_only_predictions_between_corrections_of_minimum_weight():
+    """
+    Every syndrome of small graphs, against all of its corrections. Both settings predict the
+    observables of a correction of minimum weight, and they agree wherever all such corrections
+    have the same observables. With weights 1 and 2, many syndromes have corrections of minimum
+    weight with different observables (on which the settings may disagree). With spread weights
+    none has, and the settings agree on every syndrome.
+    """
+    for spread in (False, True):
+        tied = 0
+        for seed in range(6):
+            rows, cols = (3, 3) if seed % 2 else (2, 4)
+            default, fast = grid_decoders(rows, cols, seed, spread)
+            assert default._batch and fast._batch
+            syndromes, classes = minimum_weight_observables(default)
+            detections = (syndromes[:, None] >> np.arange(rows * cols)) & 1
+            expected = default.decode_shots(detections) @ [1, 2]
+            got = fast.decode_shots(detections) @ [1, 2]
+            for s, best in enumerate(classes):
+                assert expected[s] in best and got[s] in best
+                if len(best) == 1:
+                    assert got[s] == expected[s]
+            tied += sum(len(best) > 1 for best in classes)
+        assert tied == 0 if spread else tied > 300
+
+
+def adjacency(compiled: CompiledMatchingDecoder) -> defaultdict:
+    """Each node's edges, as (other end, integer weight, observables with bit o for observable o)."""
+    adjacent = defaultdict(list)
+    masks = (np.asarray(compiled.edge_obs) % 2 @ [1, 2]).tolist()
+    for u, v, w, mask in zip(compiled.edge_u.tolist(), compiled.edge_v.tolist(),
+                             compiled.edge_weight.astype(np.int64).tolist(), masks):
+        adjacent[u].append((v, w, mask))
+        adjacent[v].append((u, w, mask))
+    return adjacent
+
+
+def shortest_path_observables(adjacent: defaultdict, x: int, y: int) -> tuple[int, set]:
+    """
+    The length of the shortest paths from detector x to y (-1: the boundary) on the edges of
+    `adjacency`, with the observables of each of them (bit o for observable o).
+    """
+    distance = {(x, 0): 0}
+    queue = [(0, x, 0)]
+    shortest, found = None, set()
+    while queue:
+        dist, n, mask = heapq.heappop(queue)
+        if distance[n, mask] < dist or (shortest is not None and dist > shortest):
+            continue
+        if n == y:
+            shortest = dist
+            found.add(mask)
+        elif n >= 0:                        # no path goes through the boundary
+            for other, w, m in adjacent[n]:
+                if dist + w < distance.get((other, mask ^ m), dist + w + 1):
+                    distance[other, mask ^ m] = dist + w
+                    heapq.heappush(queue, (dist + w, other, mask ^ m))
+    return shortest, found
+
+
+@pytest.mark.parametrize("code", ["repetition", "surface"])
+def test_fast_differs_only_between_paths_of_equal_weight(code):
+    """
+    On the hand-built graphs at d = 2, whose weights tie often: PyMatching reports the same
+    matching weight with both settings on every shot. Where the predictions differ, both settings
+    matched the same pairs of detection events, that weight is the sum of the pairs' shortest
+    distances, and each prediction is a sum over the pairs of the observables of a shortest path
+    between them. So both are predictions of corrections of minimum weight.
+    """
+    seed = 7 + (code == "surface")
+    default, fast = hand_built(code, 2, seed), hand_built(code, 2, seed, fast=True)
+    detections = hand_built_faults(default, 20_000, seed=11)
+    detections = detections[detections[:, -3:].sum(axis=1) % 2 == 0]   # all can be matched
+    expected = default.decode_shots(detections)
+    got = fast.decode_shots(detections)
+    fired = (detections[:, :default._num_nodes] * default._matchable).astype(np.uint8)
+    adjacent = adjacency(default)
+    _, weight = default._matching.decode_batch(fired, return_weights=True)
+    np.testing.assert_array_equal(fast._matching.decode_batch(fired, return_weights=True)[1], weight)
+    for s in np.flatnonzero(np.any(got != expected, axis=1)):
+        pairs = default._matching.decode_to_matched_dets_array(fired[s])
+        np.testing.assert_array_equal(fast._matching.decode_to_matched_dets_array(fired[s]), pairs)
+        total, reachable = 0, {0}
+        for x, y in pairs.tolist():
+            length, masks = shortest_path_observables(adjacent, *((y, x) if x < 0 else (x, y)))
+            total += length
+            reachable = {a ^ b for a in reachable for b in masks}
+        assert total == weight[s]
+        assert expected[s] @ [1, 2] in reachable and got[s] @ [1, 2] in reachable
+
+
+def test_fast_decodes_as_the_default_where_it_does_not_apply():
+    """
+    `fast` changes no prediction at d > 2, with more than 64 observables, or in
+    decode_shots_with_lines, and compile_decoder_for_dem passes it on.
+    """
+    for d in (3, 65537):
+        default, fast = hand_built("surface", d, seed=d % 1000), hand_built("surface", d, seed=d % 1000, fast=True)
+        detections = hand_built_faults(default, 2000, seed=d % 997)
+        np.testing.assert_array_equal(fast.decode_shots(detections), default.decode_shots(detections))
+
+    small = hand_built("surface", 2, seed=8)
+    obs = np.zeros((len(small.edge_u), 70), dtype=np.int64)
+    obs[:, [0, 69]] = small.edge_obs
+    edges = dict(dimension=2, num_detectors=small.num_detectors, num_observables=70,
+                 edge_u=small.edge_u, edge_cu=small.edge_cu, edge_v=small.edge_v,
+                 edge_cv=small.edge_cv, edge_obs=obs, edge_weight=small.edge_weight)
+    default, fast = CompiledMatchingDecoder(**edges), CompiledMatchingDecoder(**edges, fast=True)
+    assert default._batch and fast._batch
+    detections = hand_built_faults(small, 20_000, seed=11)
+    detections = detections[detections[:, -3:].sum(axis=1) % 2 == 0]
+    expected = default.decode_shots(detections)
+    np.testing.assert_array_equal(expected[:, [0, 69]], small.decode_shots(detections))
+    np.testing.assert_array_equal(fast.decode_shots(detections), expected)
+
+    default, dem = decoder_for("surface", 2)
+    fast = MatchingDecoder(matching_passes=PASSES, fast=True).compile_decoder_for_dem(dem)
+    assert fast.fast and not default.fast
+    detections, _ = dem.sample(5000, seed=2)
+    np.testing.assert_array_equal(fast.decode_shots_with_lines(detections)[0],
+                                  default.decode_shots(detections))
+
+
+def test_fast_enters_the_settings_only_when_set(tmp_path):
+    """
+    The default keeps the settings, and so the fingerprint and the results rows, it had before
+    `fast` existed. True is recorded in the rows, which are never summed with the default's. A
+    pickle keeps the setting, and one from before the setting existed decodes as the default.
+    """
+    assert MatchingDecoder().params == {"hyperedges": "decompose", "matching_passes": 4, "edges": "auto"}
+    assert MatchingDecoder(fast=False).fingerprint() == MatchingDecoder().fingerprint()
+    assert MatchingDecoder(fast=np.True_).params == {**MatchingDecoder().params, "fast": True}
+    assert MatchingDecoder(fast=True).fingerprint() != MatchingDecoder().fingerprint()
+    for bad in (1, "yes", None):
+        with pytest.raises(ValueError, match="fast must be True or False"):
+            MatchingDecoder(fast=bad)
+
+    circuit = repetition_circuit(d=2)
+    path = tmp_path / "results.jsonl"
+    (stats,) = collect(tasks=[Task(circuit, "pymatching")], num_workers=0, max_shots=64,
+                       save_resume_filepath=path)
+    assert "fast" not in stats.decoder_settings
+    fast = {"pymatching": MatchingDecoder(fast=True)}
+    with pytest.raises(ValueError, match="was decoded with settings"):
+        collect(tasks=[Task(circuit, "pymatching")], num_workers=0, max_shots=128,
+                save_resume_filepath=path, custom_decoders=fast)
+    (stats,) = collect(tasks=[Task(circuit, "pymatching")], num_workers=0, max_shots=64,
+                       save_resume_filepath=tmp_path / "fast.jsonl", custom_decoders=fast)
+    assert stats.decoder_settings["fast"] is True
+    assert all(json.loads(row)["decoder_settings"]["fast"] is True
+               for row in (tmp_path / "fast.jsonl").read_text().splitlines())
+
+    compiled = hand_built("surface", 2, seed=8, fast=True)
+    detections = hand_built_faults(compiled, 20_000, seed=11)
+    detections = detections[detections[:, -3:].sum(axis=1) % 2 == 0]
+    again = pickle.loads(pickle.dumps(compiled))
+    assert again.fast
+    np.testing.assert_array_equal(again.decode_shots(detections), compiled.decode_shots(detections))
+    del compiled.__dict__["fast"]
+    old = pickle.loads(pickle.dumps(compiled))
+    assert not old.fast
+    np.testing.assert_array_equal(old.decode_shots(detections),
+                                  hand_built("surface", 2, seed=8).decode_shots(detections))
