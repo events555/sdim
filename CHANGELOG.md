@@ -183,6 +183,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- The C++ wheel converts large `SparseDetectors` batches to dense rows directly from their
+  offsets, without allocating a row index per entry. The result is identical to the NumPy
+  fallback. `benchmarks/bench_sparse_rows.py` compares the installed paths on seeded sampler output.
+
 ### Added
 - Add an optional C++20 extension, `sdim._native`, built with nanobind and scikit-build-core, and `sdim._backend`, the one module that decides whether a kernel runs there or in numba. The wheels for Linux (x86_64, aarch64), macOS (x86_64, arm64) and Windows (x86_64) hold the extension, and its kernels choose AVX-512, AVX2 or SSE2 on x86-64, NEON on AArch64, or portable C++ when they run, so one wheel runs on every CPU of its platform. Each native kernel has a numba twin in `sdim._backend` that gives the same bytes. The twin runs when the extension is missing or `SDIM_NO_NATIVE=1` is set, `SDIM_NATIVE_ISA` picks another instruction set, and `sdim._backend.report()` says which one runs. The first kernel, `sdim._backend.axpy_mod` (y = y + c x mod q, Montgomery multiplication for odd q), sets up the build and its tests: nothing in sdim calls it yet, so no output changes, and `import sdim` loads neither module. `tests/test_native.py` checks that the native kernel gives the bytes of the twin for every instruction set the CPU has, at q = 2 to 7, 65537, 1000003, 2147483629, 2**31 - 1 and 2**30.
 - Add `benchmarks/fingerprints.py`, which prints SHA-256 hashes of seeded outputs (frame sampler, tableau runs, DEM text, DEM sampler, every shepherd decoder's predictions and shepherd task ids) at q = 2, 3, 5, 7, 65537, 1000003 and 2147483629 on small memory circuits, and with `--check` compares them against `benchmarks/fingerprints.json`, so that a change meant to keep every output can show that it does.
