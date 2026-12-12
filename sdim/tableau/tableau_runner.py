@@ -41,6 +41,7 @@ d = 127, 2 below 32767, 4 above).  Memory is the tableau's 4 n**2 + 2 n entries,
 and O(G) for the compiled operations.
 """
 
+import bisect
 import itertools
 import math
 import operator
@@ -53,7 +54,7 @@ from .._jit import _kernel
 from ._draws import measurement_outcome
 from .dataclasses import MeasurementResult
 from .tableau_prime import ExtendedTableau
-from .._backend import instruction_fields
+from .._backend import compile_operations, instruction_fields, is_store
 from .tableau_optimized import (
     JIT_ENABLED, _addmod, _canon, _det_measure_kernel, _exponentiate_kernel, _first_x_kernel,
     _hadamard_kernel, _mulmod, _multiply_kernel, _pauli_kernel, _phase_kernel,
@@ -516,16 +517,21 @@ class TableauRunner:
         Returns:
             TableauRunner | None: The compiled operations, or None if the gate-by-gate loop runs.
         """
-        per_shot = sum(len(circuit.operations) for circuit in circuits)
+        parts = [compile_operations(circuit) for circuit in circuits]
+        per_shot = sum(map(len, parts))
         work = per_shot * max(int(shots), 1)
         if work < _MIN_WORK or per_shot < _MIN_PER_SHOT or not cls.supports(tableau):
             return None
         # Each shot counts the X powers of n**2 entries, which a few operations do not pay back.
         if per_shot * _QUDITS_SQUARED_PER_OPERATION < tableau.num_qudits ** 2:
             return None
-        operations = list(itertools.chain.from_iterable(circuit.operations for circuit in circuits))
-        if work < _MIN_WORK_NOISY and noise_on and any(
-                instruction.gate_id in (17, 18) for instruction in operations):
+        if not any(map(is_store, parts)):
+            operations = list(itertools.chain.from_iterable(parts))
+        elif len(parts) == 1:
+            operations = parts[0]
+        else:
+            operations = _Chain(parts)
+        if work < _MIN_WORK_NOISY and noise_on and any(map(_has_noise_gate, parts)):
             return None
         d = tableau.dimension
         n = tableau.num_qudits
@@ -536,7 +542,7 @@ class TableauRunner:
         args_a = np.zeros(count, dtype=np.int64)
         args_b = np.zeros(count, dtype=np.int64)
         # The fields in one pass through sdim._native, as int64 with None masks; else as lists.
-        fields = _circuit_fields(circuits) if count else None
+        fields = _circuit_fields(parts) if count else None
         common = fields is not None
         if fields is None:
             gate_ids = [instruction.gate_id for instruction in operations]
@@ -592,7 +598,11 @@ class TableauRunner:
         rest = np.flatnonzero((codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)).tolist()
         if measured:
             rest = [i for i in rest if i not in measured]
-        measured.update(zip(rest, map(_QUDIT_INDEX, map(operations.__getitem__, rest))))
+        if type(operations) is list or fields is None:
+            measured.update(zip(rest, map(_QUDIT_INDEX, map(operations.__getitem__, rest))))
+        else:
+            # The common case gave these their qudit as it is in the operation, a plain int.
+            measured.update(zip(rest, q[rest].tolist()))
         return cls(operations, codes, qs, ts, args_a, args_b, measured, d, n)
 
     def run(self, tableau, apply_gate, noise_on):
@@ -842,17 +852,43 @@ class TableauRunner:
         return outcome
 
 
-def _circuit_fields(circuits):
+class _Chain:
+    """The operations of several circuits one after the other, read by index (see compile)."""
+
+    def __init__(self, parts):
+        self._parts = parts
+        self._starts = list(itertools.accumulate(map(len, parts), initial=0))
+
+    def __len__(self):
+        return self._starts[-1]
+
+    def __getitem__(self, index):
+        part = bisect.bisect_right(self._starts, index) - 1
+        return self._parts[part][index - self._starts[part]]
+
+    def __iter__(self):
+        return itertools.chain.from_iterable(self._parts)
+
+
+def _has_noise_gate(operations) -> bool:
+    """Whether the operations (a list or an _OperationStore) hold an N1 or N2 gate."""
+    if is_store(operations):
+        gate_ids = operations.block_arrays()[1]
+        return bool(((gate_ids == 17) | (gate_ids == 18)).any())
+    return any(instruction.gate_id in (17, 18) for instruction in operations)
+
+
+def _circuit_fields(parts):
     """`instruction_fields` of the circuits' operations one after the other, read circuit by circuit."""
-    parts = []
-    for circuit in circuits:
-        fields = instruction_fields(circuit.operations)
+    fields_list = []
+    for operations in parts:
+        fields = instruction_fields(operations)
         if fields is None:
             return None
-        parts.append(fields)
-    if len(parts) == 1:
-        return parts[0]
-    return tuple(np.concatenate(column) for column in zip(*parts))
+        fields_list.append(fields)
+    if len(fields_list) == 1:
+        return fields_list[0]
+    return tuple(np.concatenate(column) for column in zip(*fields_list))
 
 
 def _compile_operation(instruction, d: int, n: int, qudit_positions):

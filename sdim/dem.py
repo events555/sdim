@@ -387,7 +387,7 @@ from numba import njit
 
 from ._geometric import _skip_unit, log_keep as _log_keep
 from ._jit import _kernel
-from .circuit import Circuit
+from .circuit import Circuit, _OperationStore
 from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
 from .program import (Program, _ARRAY_MIN_OPERATIONS, _detector_mod, _gate_table, _member, _prob_dist_cdf,
                       _refuse_non_clifford_gates)
@@ -6066,6 +6066,14 @@ class _Compiled:
         return out
 
 
+_DEM_STORE_MIN_OPERATIONS = 8000
+
+
+def is_store(operations) -> bool:
+    """Whether `operations` is a circuit's _OperationStore (see sdim._backend.compile_operations)."""
+    return type(operations) is _OperationStore
+
+
 def _split_noise_loop(operations, n_qudits: int) -> tuple:
     """
     The pass of `_compile` over the circuit: (kept, noise, plain), the non-noise ops other than
@@ -6132,12 +6140,17 @@ def _split_noise(operations, n_qudits: int) -> tuple | None:
     present = gid != 0
     is_noise = (gid == _N1) | (gid == _N2)
     kept_mask = present & ~is_noise
-    get = operations.__getitem__
-    kept = list(map(get, np.flatnonzero(kept_mask).tolist()))
     noise_at = np.flatnonzero(is_noise)
     ir_index = (np.cumsum(present) - 1)[noise_at]
     kept_before = np.cumsum(kept_mask)[noise_at] - kept_mask[noise_at]
-    noise_ops = list(map(get, noise_at.tolist()))
+    if is_store(operations):
+        # The kept operations as a store of their own, and new instructions for the noise gates.
+        kept = operations.subset(kept_mask)
+        noise_ops = operations.instructions_at(noise_at.tolist())
+    else:
+        get = operations.__getitem__
+        kept = list(map(get, np.flatnonzero(kept_mask).tolist()))
+        noise_ops = list(map(get, noise_at.tolist()))
     noise = list(zip(noise_ops, ir_index.tolist(), kept_before.tolist()))
     plain = True
     checked = checked_gate = None
@@ -6177,14 +6190,26 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
 
     # One pass over the circuit: the non-noise ops, and each noise gate with its IR index
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
-    split = _split_noise(circuit.operations, n_qudits) if len(circuit.operations) >= _ARRAY_MIN_OPERATIONS else None
-    kept, noise, plain = split if split is not None else _split_noise_loop(circuit.operations, n_qudits)
+    from ._backend import compile_operations
+    operations = compile_operations(circuit)
+    if is_store(operations) and len(operations) < _DEM_STORE_MIN_OPERATIONS:
+        # The noise instructions are made on every call from a store; below this a list, made
+        # once, is faster.
+        operations = circuit.operations
+    split = (_split_noise(operations, n_qudits) if is_store(operations) or len(operations) >= _ARRAY_MIN_OPERATIONS
+             else None)
+    kept, noise, plain = split if split is not None else _split_noise_loop(operations, n_qudits)
 
     # _build_ir also samples one shot of noise; keep the caller's global RNG state untouched.
     rng_state = np.random.get_state()
     try:
         if plain:
-            stripped = copy.copy(circuit)
+            if is_store(kept):
+                # copy.copy would make the circuit's instructions (see Circuit.__getstate__).
+                stripped = object.__new__(type(circuit))
+                stripped.__dict__.update(circuit.__dict__)
+            else:
+                stripped = copy.copy(circuit)
             stripped.operations = kept
             ir_array, _, detector_info = Program._build_ir([stripped], 1)
         else:
