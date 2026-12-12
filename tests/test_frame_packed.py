@@ -28,6 +28,8 @@ from sdim.tableau.tableau_prime import ExtendedTableau
 
 ONE_QUDIT = ["X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "M", "M_X", "RESET"]
 TWO_QUDIT = ["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
+# Selects 64-shot blocks even when only X rows are live, without a multi-gigabyte tableau.
+WIDE_FRAME = 1025
 
 
 def _noise(c, q, n, rng):
@@ -145,9 +147,7 @@ def test_iterators(q, method, monkeypatch):
 @pytest.mark.parametrize("q", [2, 3])
 def test_wide_circuit(q, monkeypatch):
     """Enough qudits that a block of the frame simulator holds 64 shots and a piece several blocks."""
-    # 1025 is already wide enough for a 64-shot block even when only X rows are live.
-    # A wider circuit adds quadratic tableau memory without exercising another block size.
-    circuit = _random_circuit(q, 40, 5, length=400, width=1025)
+    circuit = _random_circuit(q, 40, 5, length=400, width=WIDE_FRAME)
     assert program_module._frame_block_size(circuit.num_qudits, False) == 64
     for shots, chunk_size in ((200, None), (1000, 130)):
         _check(lambda: Program(circuit), monkeypatch, 6, shots=shots, chunk_size=chunk_size, dtype="auto")
@@ -293,7 +293,7 @@ def test_event_cap_keeps_values(q, cap, sizing, monkeypatch):
     if sizing == "by bytes only":
         monkeypatch.setattr(frame_packed, "expected_events_per_shot", lambda stream: 0.0)
     built = _spy_packed(monkeypatch)
-    wide = _random_circuit(q, 40, 5, length=400, width=9000)
+    wide = _random_circuit(q, 40, 5, length=400, width=WIDE_FRAME)
     _check(lambda: Program(wide), monkeypatch, 2, shots=1000, chunk_size=130, dtype="auto")
     assert built[-1].super_block > built[-1].alignment or sizing == "by events"
     for seed in range(3):
@@ -312,7 +312,7 @@ def test_event_cap_rolls_back_later_blocks(q, monkeypatch):
     monkeypatch.setattr(frame_packed, "_EVENT_CAP", 3000)
     monkeypatch.setattr(frame_packed, "expected_events_per_shot", lambda stream: 0.0)
     built = _spy_packed(monkeypatch)
-    wide = _random_circuit(q, 40, 5, length=400, width=3000)
+    wide = _random_circuit(q, 40, 5, length=400, width=WIDE_FRAME)
     _check(lambda: Program(wide), monkeypatch, 2, shots=1000)
     assert built[-1].super_block >= 4 * built[-1].alignment
 
