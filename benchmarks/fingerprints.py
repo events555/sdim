@@ -22,7 +22,7 @@ What is hashed, for each q and circuit:
 7. The `Task.strong_id` of every shepherd decoder name on the circuit.
 
 Opt-in outputs have separate keys: the fast DEM walk, the program's DEM method, packed qubit
-samples, and fast PyMatching predictions (including an even-distance memory with ties).
+samples, and fast PyMatching predictions (including a shepherd even-distance memory with ties).
 
 shepherd's memory circuits (`Study` with the "ler" experiment) add their DEM text and task ids.
 Circuits with T gates, at every odd q of the list, add the text of their `sdim.magic` detector
@@ -43,6 +43,10 @@ Usage:
 `--check` exits with status 1 if any fingerprint differs from the file or is missing from it, and
 names each one. With `--q`, only the keys of those dimensions are compared.
 
+At q=65537 the exact `to_lines` output contains up to 5,308,494 merged mechanisms per circuit.
+It is the full public model, not the dimension-independent generator approximation. Allow several
+GiB and run the checks serially; the comparison circuits at this dimension run in fresh processes.
+
 `--all-modes` runs the check in one process per mode: with the C++ extension at its default
 instruction set (when it is built), with numba alone (SDIM_NO_NATIVE=1), and with every other
 instruction set the extension supports on this CPU (SDIM_NATIVE_ISA), the last ones at the
@@ -54,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import random
@@ -101,18 +106,29 @@ def record(out: dict, key: str, value) -> None:
     if DUMP_DIR is not None:
         path = os.path.join(DUMP_DIR, key.replace("/", "__") + ".txt")
         with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(_readable(value))
+            _write_readable(f, value)
 
 
-def _readable(value) -> str:
+def _write_readable(f, value) -> None:
     """A text form of a hashed value that shows every bit: floats as float.hex."""
-    if isinstance(value, np.ndarray):
+    if isinstance(value, _ListRepr):
+        f.writelines(value.chunks())
+    elif isinstance(value, np.ndarray):
+        f.write(f"{value.dtype} {value.shape}\n")
         if value.dtype.kind == "f":
-            return f"{value.dtype} {value.shape}\n" + "\n".join(float(x).hex() for x in value.ravel())
-        return f"{value.dtype} {value.shape}\n" + np.array2string(value, threshold=10 ** 9)
-    if isinstance(value, (tuple, list)):
-        return "\n--\n".join(_readable(v) for v in value)
-    return str(value)
+            for i, x in enumerate(value.ravel()):
+                if i:
+                    f.write("\n")
+                f.write(float(x).hex())
+        else:
+            f.write(np.array2string(value, threshold=10 ** 9))
+    elif isinstance(value, (tuple, list)):
+        for i, v in enumerate(value):
+            if i:
+                f.write("\n--\n")
+            _write_readable(f, v)
+    else:
+        f.write(str(value))
 
 
 def digest(value) -> str:
@@ -126,7 +142,11 @@ def _feed(h, value) -> None:
     if isinstance(value, np.ndarray):
         a = np.ascontiguousarray(value)
         h.update(f"array|{a.dtype.str}|{a.shape}|".encode())
-        h.update(a.tobytes())
+        h.update(a)
+    elif isinstance(value, _ListRepr):
+        h.update(b"str|")
+        for chunk in value.chunks():
+            h.update(chunk.encode())
     elif isinstance(value, str):
         h.update(b"str|")
         h.update(value.encode())
@@ -143,21 +163,40 @@ def _feed(h, value) -> None:
         raise TypeError(f"cannot fingerprint {type(value).__name__}")
 
 
+class _ListRepr:
+    """The usual repr of a list, without building a second copy of a multi-million-line DEM."""
+
+    def __init__(self, items):
+        self.items = items
+
+    def chunks(self):
+        items = map(repr, self.items())
+        separator = ""
+        yield "["
+        while chunk := list(itertools.islice(items, 4096)):
+            yield separator + ", ".join(chunk)
+            separator = ", "
+        yield "]"
+
+
 def line_model(model) -> tuple:
     """
     A line model (`to_lines` or `to_generator_lines` output) as hashable parts: the probabilities
     as exact float64 bytes, then the generators, sources, approximate flag and line_mechanism.
     """
     mechs = model.mechanisms
-    probabilities = np.array([m.probability for m in mechs], dtype=np.float64)
-    generators = repr([[sorted((int(t), int(v)) for t, v in g.items()) for g in m.generators] for m in mechs])
-    sources = repr([m.source for m in mechs])
+    probabilities = np.fromiter((m.probability for m in mechs), dtype=np.float64, count=len(mechs))
+    generators = _ListRepr(lambda: ([sorted((int(t), int(v)) for t, v in g.items()) for g in m.generators]
+                                    for m in mechs))
+    sources = _ListRepr(lambda: (m.source for m in mechs))
     line_mechanism = getattr(model, "line_mechanism", None)
     return (probabilities, generators, sources, repr(bool(model.approximate)),
             repr(None if line_mechanism is None else [int(i) for i in line_mechanism]))
 
 
 def _reason(error: BaseException) -> str:
+    if isinstance(error, MemoryError):
+        raise error  # resource exhaustion is not a fingerprint of a product refusal
     lines = str(error).strip().splitlines()
     return f"skip: {type(error).__name__}: {lines[0] if lines else ''}"
 
@@ -304,6 +343,25 @@ def shepherd_fingerprints(q: int, out: dict) -> None:
             except Exception as error:
                 out[f"{prefix}/task_id/{pt.task.decoder}"] = _reason(error)
 
+    if q == 2:
+        # Unlike the comparison harness's rotated memory, this model actually separates the
+        # tie-breaking settings on this seed (six of the 4096 shots with PyMatching 2.4).
+        from sdim.dem import DetectorErrorModel
+        from shepherd.benchmarking.ler import LogicalErrorRate
+        from shepherd.decoder import Decoder
+
+        circuit = NoiseModel.circuit_level(q, 0.03, two_qudit="N2").apply(
+            LogicalErrorRate(q, rounds=3).build(surface_code(4, q)))
+        dem = DetectorErrorModel.from_circuit(circuit)
+        detections, _ = dem.sample(4096, seed=SEED + 4)
+        for name, options in (("pymatching", {}), ("pymatching_fast", {"fast": True})):
+            key = f"q=2/shepherd/surface_L4_ties/decoder/{name}"
+            try:
+                decoder = Decoder.create("pymatching", **options).compile_decoder_for_dem(dem)
+                record(out, key, decoder.decode_shots(detections))
+            except Exception as error:
+                out[key] = _reason(error)
+
 
 def _magic_circuit(q: int, ops, num_qudits: int, detectors, observables=(), p: float = 0.02):
     """
@@ -402,6 +460,14 @@ def magic_fingerprints(q: int, out: dict) -> None:
                                              correction="exact").strong_id())
 
 
+def _comparison_case(spec, dump_dir) -> dict:
+    global DUMP_DIR
+    DUMP_DIR = dump_dir
+    out = {}
+    circuit_fingerprints(to_sdim(build(spec)), out, f"q={spec.d}/{spec.key()}")
+    return out
+
+
 def fingerprints(qs, log=None) -> dict:
     """Every fingerprint at the dimensions `qs`, as {key: hex digest or skip reason}."""
     out: dict[str, str] = {}
@@ -409,10 +475,16 @@ def fingerprints(qs, log=None) -> dict:
         start = time.perf_counter()
         for kw in SPECS:
             spec = Spec(d=q, **kw)
-            circuit = to_sdim(build(spec))
-            circuit_fingerprints(circuit, out, f"q={q}/{spec.key()}")
+            if 32_768 <= q < 10**6:
+                # Large rank-two splits still below to_lines' per-mechanism cap. Do not retain
+                # previous cases' JIT or allocator arenas; a worker crash must fail the check.
+                import multiprocessing
+                from concurrent.futures import ProcessPoolExecutor
+                with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool:
+                    out.update(pool.submit(_comparison_case, spec, DUMP_DIR).result())
+            else:
+                out.update(_comparison_case(spec, DUMP_DIR))
         if q == 2:
-            # Even distance gives equally likely corrections with different logical outcomes.
             spec = Spec("surface", 4, d=q, rounds=3, p=0.03)
             circuit_fingerprints(to_sdim(build(spec)), out, f"q={q}/{spec.key()}", decode_shots=4096)
         shepherd_fingerprints(q, out)
