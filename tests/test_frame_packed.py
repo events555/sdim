@@ -145,7 +145,10 @@ def test_iterators(q, method, monkeypatch):
 @pytest.mark.parametrize("q", [2, 3])
 def test_wide_circuit(q, monkeypatch):
     """Enough qudits that a block of the frame simulator holds 64 shots and a piece several blocks."""
-    circuit = _random_circuit(q, 40, 5, length=400, width=9000)
+    # 1025 is already wide enough for a 64-shot block even when only X rows are live.
+    # A wider circuit adds quadratic tableau memory without exercising another block size.
+    circuit = _random_circuit(q, 40, 5, length=400, width=1025)
+    assert program_module._frame_block_size(circuit.num_qudits, False) == 64
     for shots, chunk_size in ((200, None), (1000, 130)):
         _check(lambda: Program(circuit), monkeypatch, 6, shots=shots, chunk_size=chunk_size, dtype="auto")
 
