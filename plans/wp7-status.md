@@ -34,7 +34,7 @@ push, never force push.
 | numba 0.57: test_dem_sparse fails at random with "can't unbox array from PyObject" | sdim/dem.py _draw_blocks_sparse calling _sample_chunks_sparse and _sample_chunks_sparse_fired with det=None (4 compiled signatures) | floors job only; never with numba 0.68. Likely fix: a separate kernel or a typed empty array instead of None; check fingerprints |
 | shepherd test_fault_count_collect::test_fits_on_fault_count_rows_agree_with_direct_rows | statistical interval missed by 4e-5 | flaky |
 | shepherd test_fault_count_collect::test_max_errors_counts_effective_errors_of_the_stratified_estimate | "450.13 < 400" | flaky |
-| test_dem_backward::test_compile_time_is_linear_in_rounds | timing, canary 3.15 and 3.11 newest | flaky timing |
+| test_dem_backward::test_compile_time_is_linear_in_rounds | timing: ratio 25 to 30 against a limit of 20 on CI runners (no-compiler, 3.11 and 3.14 newest, canary); 12 to 14 locally | flaky timing |
 
 ## Release gate (planner, 2026-12-11)
 
@@ -43,3 +43,17 @@ The PR to main waits until the fingerprint step in CI is blocking and equal on e
 Libm sites (planner's suggestion): prefer correctly rounded log, log1p and expm1 (double-double with an exact fallback only for hard cases, CORE-MATH style), which match glibc almost everywhere and keep the one-time Linux change small; decimal only as the rare fallback. Measure the Linux changed-key count per option and choose the fewest changes with no measurable hot-path cost. The same for the geometric-skip log in the samplers.
 
 Note for test-wp7-xplat-det-log (from 7.5): the default sampler walk must keep Linux's skip lengths, so it needs a correctly rounded log; floor(L * inv) only changes when L * inv is within about 1e-12 of an integer. 7.5's sdim.dem_fast._log_unit (256-entry table plus degree-5 polynomial, error at most 2.8e-16 max(1, |ln u|), about 6 ns per skip) can serve as the fast first guess, with the correctly rounded log called only near an integer boundary (as xtim's fast_geom_skip does). If the final correctly rounded log is as fast, the fast walk moves onto it and one implementation remains.
+
+### Cross-platform class map (7.0, CI run 48900397269, head 5d22493)
+
+Differing values against Linux: macOS arm64 218, macOS x86_64 558, Windows 723 (of 1469 dumped). No frame, tableau or circuit-text key differs anywhere; native and numba agree on every platform.
+
+| Class | Platforms | Sites | Fixing branch | Linux keys a correctly rounded version would move |
+|---|---|---|---|---|
+| A. merged mechanisms | all three | dem.py merge_subgroup_probabilities, _merge_pair (775-788); numba _merge_line_groups (5078); shepherd _matching_edges _merged_edge_keys, _split_hyperedges | test-wp7-xplat-exact-merge | 173 (all from the Python merges; the numba merge kernels move 0) |
+| B. lines of rank 2 and more | macOS x86_64, Windows | line_probability, float(q) ** (1 - k) with expm1 and log1p | test-wp7-xplat-exact-merge (0efe7be) | 0 |
+| C. Pauli-table class split | macOS x86_64, Windows | _class_split, _implied_weight (4787-4826) | test-wp7-xplat-class-split | 0 |
+| D. DEM samples and decoder predictions | all three | follow from A to C (no sampler-only difference); sampler logs are latent sites (_sample_plan log1p, np.log in the sampler kernels) | test-wp7-xplat-det-log | 0 for _sample_plan; kernel log only within 1 ulp of an integer skip |
+| float ** int in depolarizing_subgroup_probability and _noise_rows | none seen | 712, 5276 | exact-merge (integer d ** k) | 0 |
+
+No uncovered class. text-io shows no differing key.
