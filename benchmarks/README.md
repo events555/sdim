@@ -49,6 +49,16 @@ the extension and uses the pre-existing NumPy scatter. With 131072 shots and 21 
 median decreased from 1.549 to 1.103 ms (q=3, 32 detectors) and from 14.623 to 10.875 ms
 (q=65537, 96 detectors). Neither benchmark establishes a speedup for every circuit or CPU.
 
+As a separate check, `bench_packed_sampling.py --q 2 --d 5,11 --steps frame,frame_packed
+--target 0.1 --repeats 7`, once with `--tool stim` and once with `--tool sdim`, measured the following median
+[min, max] us/shot on the shared machine, against Stim 1.16.0. Compare columns of the
+same output format; the benchmark chooses its batch size independently for each tool.
+
+| distance | sdim unpacked | Stim unpacked | sdim bit-packed | Stim bit-packed |
+|---:|---:|---:|---:|---:|
+| 5 | 0.84 [0.58, 1.18] | 2.13 [2.08, 2.22] | 0.70 [0.52, 0.83] | 0.92 [0.72, 0.95] |
+| 11 | 9.62 [5.82, 11.08] | 14.88 [13.81, 15.52] | 9.79 [8.80, 12.04] | 12.09 [10.08, 18.32] |
+
 ## Which decoder at large q
 
 The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how well a
