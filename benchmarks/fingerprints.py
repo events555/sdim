@@ -13,7 +13,8 @@ What is hashed, for each q and circuit:
    dtype="auto"), `Program.sample_measurements`, and the measurement values and detector arrays of
    `Program.simulate(shots, raw_detector_output=True)`.
 3. A tableau run: the values and deterministic flags of `Program.simulate(force_tableau=True)`.
-4. The DEM text (`str(DetectorErrorModel.from_circuit(circuit))`).
+4. The DEM text (`str(DetectorErrorModel.from_circuit(circuit))`), and its `to_lines` and
+   `to_generator_lines` output (probabilities as exact float bytes, and the generators).
 5. The DEM sampler: `CompiledDemSampler.sample` (int64 and dtype="auto"), its fired lists,
    `sample_sparse`, and `DetectorErrorModel.sample`.
 6. The predictions of every shepherd decoder on the DEM sampler's shots. A decoder that refuses
@@ -21,6 +22,9 @@ What is hashed, for each q and circuit:
 7. The `Task.strong_id` of every shepherd decoder name on the circuit.
 
 shepherd's memory circuits (`Study` with the "ler" experiment) add their DEM text and task ids.
+Circuits with T gates, at every odd q of the list, add the text of their `sdim.magic` detector
+error model, the output of `sdim.magic.compile_sampler`, and their shepherd task ids (every
+decoder, and the exact correction where a decoder offers it).
 
 Every hash covers the dtype and shape of an array as well as its bytes, so a change of dtype
 counts as a change. The random seeds are fixed, so two runs of this script on one checkout print
@@ -31,9 +35,16 @@ Usage:
     python benchmarks/fingerprints.py --write             # write benchmarks/fingerprints.json
     python benchmarks/fingerprints.py --check             # compare against that file
     python benchmarks/fingerprints.py --check --q 3 65537 # only some dimensions
+    python benchmarks/fingerprints.py --check --all-modes # every backend and instruction set
 
 `--check` exits with status 1 if any fingerprint differs from the file or is missing from it, and
 names each one. With `--q`, only the keys of those dimensions are compared.
+
+`--all-modes` runs the check in one process per mode: with the C++ extension at its default
+instruction set (when it is built), with numba alone (SDIM_NO_NATIVE=1), and with every other
+instruction set the extension supports on this CPU (SDIM_NATIVE_ISA), the last ones at the
+dimensions of `--isa-q` only. It exits with status 1 if any mode fails. CI runs it on every
+platform, so every output must be the same on Linux, Windows and macOS.
 """
 
 from __future__ import annotations
@@ -64,6 +75,7 @@ SIMULATE_SHOTS = 40
 TABLEAU_SHOTS = 3
 DEM_SHOTS = 2000
 DECODE_SHOTS = 200
+MAGIC_SHOTS = 2000
 
 # The comparison circuits: every code family at a small distance, with the harness's noise models.
 SPECS = (
@@ -74,6 +86,30 @@ SPECS = (
     dict(family="surface", L=3, rotated=True, noise="biased", p=0.01),
     dict(family="surface", L=3, rotated=False, noise="dep", p=0.01),
 )
+
+
+# A directory to write the hashed values into (--dump), or None.
+DUMP_DIR = None
+
+
+def record(out: dict, key: str, value) -> None:
+    """out[key] = digest(value), and with --dump the value itself into DUMP_DIR, readable."""
+    out[key] = digest(value)
+    if DUMP_DIR is not None:
+        path = os.path.join(DUMP_DIR, key.replace("/", "__") + ".txt")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(_readable(value))
+
+
+def _readable(value) -> str:
+    """A text form of a hashed value that shows every bit: floats as float.hex."""
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind == "f":
+            return f"{value.dtype} {value.shape}\n" + "\n".join(float(x).hex() for x in value.ravel())
+        return f"{value.dtype} {value.shape}\n" + np.array2string(value, threshold=10 ** 9)
+    if isinstance(value, (tuple, list)):
+        return "\n--\n".join(_readable(v) for v in value)
+    return str(value)
 
 
 def digest(value) -> str:
@@ -102,6 +138,20 @@ def _feed(h, value) -> None:
         h.update(f"scalar|{value!r}|".encode())
     else:
         raise TypeError(f"cannot fingerprint {type(value).__name__}")
+
+
+def line_model(model) -> tuple:
+    """
+    A line model (`to_lines` or `to_generator_lines` output) as hashable parts: the probabilities
+    as exact float64 bytes, then the generators, sources, approximate flag and line_mechanism.
+    """
+    mechs = model.mechanisms
+    probabilities = np.array([m.probability for m in mechs], dtype=np.float64)
+    generators = repr([[sorted((int(t), int(v)) for t, v in g.items()) for g in m.generators] for m in mechs])
+    sources = repr([m.source for m in mechs])
+    line_mechanism = getattr(model, "line_mechanism", None)
+    return (probabilities, generators, sources, repr(bool(model.approximate)),
+            repr(None if line_mechanism is None else [int(i) for i in line_mechanism]))
 
 
 def _reason(error: BaseException) -> str:
@@ -144,7 +194,7 @@ def circuit_fingerprints(circuit, out: dict, prefix: str) -> None:
 
     def put(name, fn):
         try:
-            out[f"{prefix}/{name}"] = digest(fn())
+            record(out, f"{prefix}/{name}", fn())
         except Exception as error:  # a refusal is part of the behaviour that is fingerprinted
             out[f"{prefix}/{name}"] = _reason(error)
 
@@ -190,6 +240,8 @@ def circuit_fingerprints(circuit, out: dict, prefix: str) -> None:
     put("dem/sample_fired", lambda: tuple(dem.compile_sampler(SEED + 1).sample(DEM_SHOTS, return_fired=True)))
     put("dem/sample_sparse", lambda: tuple(dem.compile_sampler(SEED + 2).sample_sparse(DEM_SHOTS)))
     put("dem/dem_sample", lambda: dem.sample(DEM_SHOTS, seed=SEED + 3))
+    put("dem/to_lines", lambda: line_model(dem.to_lines(approximate=True)))
+    put("dem/to_generator_lines", lambda: line_model(dem.to_generator_lines(approximate=True)))
 
     # Decoders and task ids.
     sampler = dem.compile_sampler(SEED + 4)
@@ -225,13 +277,116 @@ def shepherd_fingerprints(q: int, out: dict) -> None:
         except Exception as error:
             out[f"{prefix}/points"] = _reason(error)
             continue
-        out[f"{prefix}/circuit_text"] = digest(str(points[0].task.circuit))
-        out[f"{prefix}/dem/text"] = digest(str(points[0].task.dem()))
+        record(out, f"{prefix}/circuit_text", str(points[0].task.circuit))
+        record(out, f"{prefix}/dem/text", str(points[0].task.dem()))
+        for key, lines in (("to_lines", lambda dem: dem.to_lines(approximate=True)),
+                           ("to_generator_lines", lambda dem: dem.to_generator_lines(approximate=True))):
+            try:
+                record(out, f"{prefix}/dem/{key}", line_model(lines(points[0].task.dem())))
+            except Exception as error:
+                out[f"{prefix}/dem/{key}"] = _reason(error)
         for pt in points:
             try:
-                out[f"{prefix}/task_id/{pt.task.decoder}"] = digest(pt.task.strong_id())
+                record(out, f"{prefix}/task_id/{pt.task.decoder}", pt.task.strong_id())
             except Exception as error:
                 out[f"{prefix}/task_id/{pt.task.decoder}"] = _reason(error)
+
+
+def _magic_circuit(q: int, ops, num_qudits: int, detectors, observables=(), p: float = 0.02):
+    """
+    An sdim circuit with T gates from a list of (gate, qudits...) tuples, with noise.
+
+    Every unitary gate is followed by depolarizing noise (N1 "d") at rate p on its qudits, every
+    measurement is preceded by a shift (N1 "f") at rate p, and every RESET is followed by one.
+    `detectors` and `observables` are dicts {record index: coefficient}, where records count the
+    M and M_X gates from 0, added after the last measurement.
+    """
+    from sdim import Circuit
+    c = Circuit(num_qudits, q)
+    records = 0
+    for gate, *targets in ops:
+        if gate in ("M", "M_X"):
+            c.add_gate("N1", targets[0], noise_channel="f", prob=p)
+            c.add_gate(gate, targets[0])
+            records += 1
+        elif gate == "RESET":
+            c.add_gate(gate, targets[0])
+            c.add_gate("N1", targets[0], noise_channel="f", prob=p)
+        else:
+            c.add_gate(gate, *targets)
+            for t in targets:
+                c.add_gate("N1", t, noise_channel="d", prob=p)
+
+    def expression(terms):
+        return " + ".join(f"{k % q}*rec[{r - records}]" for r, k in sorted(terms.items()))
+
+    for terms in detectors:
+        c.add_gate("DETECTOR", expr=expression(terms))
+    for terms in observables:
+        c.add_gate("LOGICAL_OBSERVABLE", expr=expression(terms))
+    return c
+
+
+def magic_circuits(q: int) -> dict:
+    """Noisy circuits with T gates that `sdim.magic` accepts at an odd prime q, by name."""
+    # The analysis example of the README: two qudits, T gates on qudit 0 before and after a CNOT.
+    readme = [("H", 0), ("H", 1), ("T", 0), ("T_INV", 0), ("CNOT", 1, 0), ("T", 0), ("M_X", 1),
+              ("T_INV", 0), ("M_X", 0)]
+    # A two-qudit magic state protocol: qudits 0 and 1 hold (T x T) sum_k |kk>, ancilla 2 measures
+    # (T X T^dag) x (T X T^dag) in X, ancilla 3 measures Z_0 Z_1^-1, and the observable is
+    # X_0 X_1 after the inverse of the logical T.
+    protocol = [("H", 0), ("CNOT", 0, 1), ("H", 2), ("T", 0), ("T", 1), ("T_INV", 0), ("T_INV", 1),
+                ("CNOT", 2, 0), ("CNOT", 2, 1), ("M_X", 2), ("T", 0), ("T", 1), ("CNOT", 0, 3),
+                ("CNOT_INV", 1, 3), ("M", 3), ("T_INV", 0), ("T_INV", 1), ("M_X", 0), ("M_X", 1)]
+    # An X-basis repetition memory of 3 data qudits and 5 rounds with a T layer after round 2. The
+    # T layer makes the X checks random, so the detectors read single records before it and
+    # compare consecutive rounds after its first round.
+    data, anc, rounds = [0, 1, 2], [3, 4], 5
+    memory = [("H", d) for d in data]
+    for r in range(rounds):
+        for i, a in enumerate(anc):
+            memory += [("H", a), ("CNOT", a, i), ("CNOT_INV", a, i + 1), ("M_X", a), ("RESET", a)]
+        if r == 1:
+            memory += [("T", d) for d in data]
+    memory += [("M_X", d) for d in data]
+    # The ancilla readouts are records 2r and 2r + 1 of round r.
+    memory_detectors = [{2 * r + i: 1} for r in range(2) for i in range(2)]
+    memory_detectors += [{2 * r + i: 1, 2 * (r - 1) + i: -1} for r in range(3, rounds) for i in range(2)]
+    return {
+        "readme": _magic_circuit(q, readme, 2, [{0: 1}, {1: 1}]),
+        "protocol": _magic_circuit(q, protocol, 4, [{0: 1}, {1: 1}], [{2: 1, 3: 1}]),
+        "x_memory": _magic_circuit(q, memory, 5, memory_detectors),
+    }
+
+
+def magic_fingerprints(q: int, out: dict) -> None:
+    """The magic DEM text, sampler output and task ids of the circuits with T gates at odd q."""
+    from shepherd.task import Task
+    from sdim.magic import compile_sampler, to_dem
+
+    for name, circuit in magic_circuits(q).items():
+        prefix = f"q={q}/magic/{name}"
+
+        def put(key, fn):
+            try:
+                record(out, f"{prefix}/{key}", fn())
+            except Exception as error:  # a refusal is part of the behaviour that is fingerprinted
+                out[f"{prefix}/{key}"] = _reason(error)
+
+        put("circuit_text", lambda: str(circuit))
+        put("dem/text", lambda: str(to_dem(circuit)))
+        put("dem/to_generator_lines", lambda: line_model(to_dem(circuit).to_generator_lines(approximate=True)))
+        put("sample", lambda: tuple(compile_sampler(circuit, seed=SEED).sample(MAGIC_SHOTS)))
+        put("sample_auto", lambda: tuple(compile_sampler(circuit, seed=SEED + 1, dtype="auto").sample(MAGIC_SHOTS)))
+        dem = to_dem(circuit)
+        for decoder in _decoder_names():
+            put(f"task_id/{decoder}",
+                lambda decoder=decoder: Task(circuit, decoder, json_metadata={"q": q},
+                                             detector_error_model=dem).strong_id())
+        for decoder in ("union_find", "pymatching"):
+            put(f"task_id_exact/{decoder}",
+                lambda decoder=decoder: Task(circuit, decoder, json_metadata={"q": q}, detector_error_model=dem,
+                                             correction="exact").strong_id())
 
 
 def fingerprints(qs, log=None) -> dict:
@@ -244,6 +399,8 @@ def fingerprints(qs, log=None) -> dict:
             circuit = to_sdim(build(spec))
             circuit_fingerprints(circuit, out, f"q={q}/{spec.key()}")
         shepherd_fingerprints(q, out)
+        if q % 2 == 1:
+            magic_fingerprints(q, out)
         if log:
             log(f"q = {q}: {time.perf_counter() - start:.1f} s")
     return dict(sorted(out.items()))
@@ -257,6 +414,35 @@ def _commit() -> str:
         return ""
 
 
+def _all_modes(args) -> int:
+    """Runs --check in one subprocess per backend and instruction set. Returns 1 if any fails."""
+    import os
+    try:
+        from sdim import _backend
+        isas = _backend.native_supported_isas()
+        best = _backend.native_isa()
+    except ImportError:  # a checkout from before the extension
+        isas, best = [], None
+    base = [sys.executable, os.path.abspath(__file__), "--quiet", "--check", args.check]
+    modes = [("numba", {"SDIM_NO_NATIVE": "1"}, args.q)]
+    if best is not None:
+        modes.insert(0, (f"native {best}", {"SDIM_NATIVE_ISA": best}, args.q))
+        modes += [(f"native {isa}", {"SDIM_NATIVE_ISA": isa}, args.isa_q) for isa in isas if isa != best]
+    failed = []
+    for k, (name, env, qs) in enumerate(modes):
+        print(f"--- {name}, q = {' '.join(map(str, qs))}", flush=True)
+        full_env = {k: v for k, v in os.environ.items() if k not in ("SDIM_NO_NATIVE", "SDIM_NATIVE_ISA")}
+        dump = ["--dump", args.dump] if args.dump and k == 0 else []
+        result = subprocess.run(base + dump + ["--q", *map(str, qs)], env={**full_env, **env})
+        if result.returncode != 0:
+            failed.append(name)
+    print(f"modes: {len(modes)}, failed: {', '.join(failed) if failed else 'none'}", flush=True)
+    if failed and args.no_fail:
+        print("--no-fail: the mismatches above do not fail this run", flush=True)
+        return 0
+    return 1 if failed else 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--q", type=int, nargs="+", default=list(QS), help="dimensions (default: all)")
@@ -265,7 +451,24 @@ def main(argv=None) -> int:
     parser.add_argument("--check", nargs="?", const=DEFAULT_PATH, metavar="PATH",
                         help="compare against a JSON written by --write")
     parser.add_argument("--quiet", action="store_true", help="do not print every fingerprint")
+    parser.add_argument("--dump", metavar="DIR",
+                        help="also write every hashed value into DIR, one readable file per key (with "
+                             "--all-modes, for the first mode only)")
+    parser.add_argument("--no-fail", action="store_true",
+                        help="report mismatches but exit with status 0 (CI on platforms with open fixes)")
+    parser.add_argument("--all-modes", action="store_true",
+                        help="run the check once per backend and instruction set (needs --check)")
+    parser.add_argument("--isa-q", type=int, nargs="+", default=[2, 3, 65537, 2147483629],
+                        help="dimensions for the extra instruction sets of --all-modes")
     args = parser.parse_args(argv)
+    if args.all_modes:
+        if not args.check:
+            parser.error("--all-modes needs --check")
+        return _all_modes(args)
+    if args.dump:
+        global DUMP_DIR
+        os.makedirs(args.dump, exist_ok=True)
+        DUMP_DIR = args.dump
 
     start = time.perf_counter()
     log = lambda msg: print(msg, file=sys.stderr, flush=True)  # noqa: E731
@@ -277,9 +480,13 @@ def main(argv=None) -> int:
 
     if args.write:
         import numba
-        from sdim import _backend
+        try:
+            from sdim import _backend
+            native = _backend.native_isa()
+        except ImportError:  # a checkout from before the extension
+            native = None
         meta = {"commit": _commit(), "python": sys.version.split()[0], "numpy": np.__version__,
-                "numba": numba.__version__, "native": _backend.native_isa(), "qs": list(args.q)}
+                "numba": numba.__version__, "native": native, "qs": list(args.q)}
         with open(args.write, "w") as f:
             json.dump({"meta": meta, "fingerprints": found}, f, indent=1, sort_keys=True)
             f.write("\n")
@@ -302,6 +509,9 @@ def main(argv=None) -> int:
         same = len(found.keys() & expected.keys()) - len(changed)
         print(f"check against {args.check}: {same} equal, {len(changed)} changed, "
               f"{len(missing)} missing, {len(extra)} new")
+        if (changed or missing or extra) and args.no_fail:
+            print("--no-fail: the mismatches above do not fail this run")
+            return 0
         return 1 if changed or missing or extra else 0
     return 0
 

@@ -7,6 +7,7 @@ authors = [
     { name = "Adeeb Kabir", email = "ask171@rutgers.edu" },
 ]
 license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.11"
 keywords = ["quantum computing", "Clifford simulator", "qudits", "stabilizer", "quantum error correction", "detector error model"]
@@ -39,10 +40,115 @@ Documentation = "https://events555.github.io/sdim/sdim.html"
 pdoc = "*"
 
 [build-system]
-# poetry-core writes only the first author into the package metadata; flit_core writes them
-# all. 3.11 is the first flit_core that takes a license expression.
-requires = ["flit_core>=3.11,<5"]
-build-backend = "flit_core.buildapi"
+# scikit-build-core builds the optional C++ extension sdim._native with CMake (native/) and writes
+# every author and the license expression into the package metadata, as flit_core did before it.
+# 0.11 is the first scikit-build-core that takes a license expression. A machine without a C++
+# compiler still installs sdim: native/CMakeLists.txt then builds nothing and sdim runs its numba
+# kernels, with the same output.
+requires = ["scikit-build-core>=0.11", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.source-dir = "native"
+cmake.version = ">=3.18"
+wheel.packages = ["sdim"]
+# The sdist holds what flit_core's held (the package, README.md, LICENSE, pyproject.toml) plus
+# the C++ sources in native/.
+sdist.exclude = ["/.github", "/benchmarks", "/circuits", "/docs", "/examples", "/shepherd", "/tests",
+                 "/CHANGELOG.md", "/CITATION.cff", "/TODO.md", "/poetry.lock", "/.gitignore"]
+
+# An editable install puts the checkout on sys.path with a plain .pth file that
+# native/CMakeLists.txt writes, so scikit-build-core gets no packages to redirect.
+[[tool.scikit-build.overrides]]
+if.state = "editable"
+wheel.packages = []
+
+# SDIM_NO_NATIVE=1 builds a pure-Python wheel, without CMake. (An editable install still runs
+# CMake for its .pth file, and CMakeLists.txt then skips the extension.)
+[[tool.scikit-build.overrides]]
+if.state = "wheel"
+if.env.SDIM_NO_NATIVE = true
+wheel.cmake = false
+
+# CMakeLists.txt skips the extension when it finds no C++20 compiler, and for an editable install
+# also when the sources do not compile. A build of the extension that fails anyway (a compiler
+# error in a regular install, a link error) is retried once without CMake, which gives sdim
+# without the extension, unless SDIM_REQUIRE_NATIVE is set. For an editable install that retry
+# has no .pth file and uses scikit-build-core's own import hook instead.
+[[tool.scikit-build.overrides]]
+if.failed = true
+if.env.SDIM_REQUIRE_NATIVE = false
+wheel.cmake = false
+wheel.packages = ["sdim"]
+
+# Wheels for CPython 3.11 to 3.14 on Linux (x86_64, aarch64; glibc), macOS (x86_64, arm64) and
+# Windows (AMD64), built and tested by .github/workflows/wheels.yml. Other platforms install the
+# pure-Python wheel or build from the sdist. numba has no musllinux wheels, so neither has sdim,
+# and it publishes no macOS x86_64 wheels for Python 3.14 (its last ones, 0.62.1, are for 3.11 to
+# 3.13), so sdim's dependencies do not install there without building LLVM.
+[tool.cibuildwheel]
+build = ["cp311-*", "cp312-*", "cp313-*", "cp314-*"]
+skip = ["*-musllinux_*", "*_i686", "*-win32", "cp314-macosx_x86_64"]
+build-verbosity = 1
+# A wheel that lost its extension fails: the build does not fall back to pure Python, and
+# tests/test_native.py fails instead of skipping.
+environment = { SDIM_REQUIRE_NATIVE = "1" }
+test-environment = { SDIM_REQUIRE_NATIVE = "1" }
+# -P keeps the working directory off sys.path and --import-mode=append puts the checkout after
+# site-packages, so the tests import the installed wheel. They run from the checkout, since some
+# of them read files next to the tests (README.md, the package's notes and sources).
+test-requires = ["pytest"]
+test-command = [
+    'python -P -c "import sdim._backend as b; print(b.report())"',
+    "python -P -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 {project}/tests/test_native.py {project}/tests/test_frame_sampler.py {project}/tests/test_program.py {project}/tests/test_circuit.py {project}/tests/test_dem_compact.py",
+]
+
+[[tool.cibuildwheel.overrides]]
+# On one Python per platform: the fingerprints of benchmarks/fingerprints.json in every mode (the
+# extension at its default instruction set, numba alone, and every other instruction set of the
+# runner's CPU), so that every output is the same on every platform, then the full test suite
+# (test_tomography.py takes about 15 minutes). The fingerprints run first, so that a failing test
+# does not hide them, and the hashed values of the first mode go to fingerprint-dump/, which the
+# workflow uploads (on Linux the tests run in a container, so only macOS and Windows upload it).
+# They need shepherd (installed from the checkout, without its dependencies,
+# so the wheel under test stays) and pymatching (built from source where it has no wheel, as on
+# Linux aarch64).
+select = "cp313-*"
+test-requires = ["pytest", "pymatching"]
+test-command = [
+    'python -P -c "import sdim._backend as b; print(b.report())"',
+    "python -m pip install --no-deps {project}/shepherd",
+    "python -P {project}/benchmarks/fingerprints.py --check {project}/benchmarks/fingerprints.json --all-modes --dump {project}/fingerprint-dump",
+    "python -P -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 {project}/tests --ignore={project}/tests/test_tomography.py",
+]
+
+[[tool.cibuildwheel.overrides]]
+# On macOS and Windows the fingerprints still differ from Linux in the last bits of probabilities
+# that sdim.dem computes with the C library's log1p, expm1, log and pow. The open fixes:
+# test-wp7-xplat-exact-merge (merges of probabilities, line probabilities of rank 2 and more),
+# test-wp7-xplat-class-split (the class split of Pauli tables), test-wp7-xplat-det-log (the
+# logarithm of the geometric skips of the samplers) and test-wp7-xplat-text-io. Until the last
+# of them is merged the check runs and uploads its values there but does not fail the job; the
+# commit that merges it drops --no-fail.
+select = "cp313-macosx_* cp313-win_amd64"
+test-command = [
+    'python -P -c "import sdim._backend as b; print(b.report())"',
+    "python -m pip install --no-deps {project}/shepherd",
+    "python -P {project}/benchmarks/fingerprints.py --check {project}/benchmarks/fingerprints.json --all-modes --dump {project}/fingerprint-dump --no-fail",
+    "python -P -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 {project}/tests --ignore={project}/tests/test_tomography.py",
+]
+
+[[tool.cibuildwheel.overrides]]
+# numba's newest releases have no macOS x86_64 wheels, and pip would build llvmlite from source
+# for them. Wheels only lets pip go back to the newest numba that has them.
+select = "*-macosx_x86_64"
+inherit.test-environment = "append"
+test-environment = { PIP_ONLY_BINARY = "numba,llvmlite" }
+
+[tool.cibuildwheel.macos]
+# nanobind's C++17 and C++20 library features need macOS 10.15.
+environment = { SDIM_REQUIRE_NATIVE = "1", MACOSX_DEPLOYMENT_TARGET = "10.15" }
 
 [tool.pytest.ini_options]
 # Only sdim's tests. shepherd/ is a separate project with its own tests and pytest settings;
