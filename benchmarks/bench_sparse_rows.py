@@ -10,11 +10,20 @@ import time
 
 import numpy as np
 
-from sdim import _backend
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 
 
+def checked_sparse_rows(q, width, shots):
+    dem = DetectorErrorModel(q, width, 0, [ErrorMechanism(0.03, [{j: 1}]) for j in range(width)])
+    sparse, _ = dem.compile_sampler(2026, dtype="auto").sample_sparse(shots)
+    dense, _ = dem.compile_sampler(2026, dtype="auto").sample(shots)
+    np.testing.assert_array_equal(sparse.to_dense(width), dense)
+    return sparse
+
+
 def main():
+    from sdim import _backend
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shots", type=int, default=131072)
     parser.add_argument("--width", type=int, default=32)
@@ -23,11 +32,7 @@ def main():
     args = parser.parse_args()
     if min(args.shots, args.width, args.repeats) < 1:
         parser.error("shots, width and repeats must be positive")
-    dem = DetectorErrorModel(args.q, args.width, 0,
-                             [ErrorMechanism(0.03, [{j: 1}]) for j in range(args.width)])
-    sparse, _ = dem.compile_sampler(2026, dtype="auto").sample_sparse(args.shots)
-    dense, _ = dem.compile_sampler(2026, dtype="auto").sample(args.shots)
-    np.testing.assert_array_equal(sparse.to_dense(args.width), dense)
+    sparse = checked_sparse_rows(args.q, args.width, args.shots)
     times = []
     for _ in range(args.repeats):
         start = time.perf_counter_ns()
