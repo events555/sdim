@@ -169,7 +169,7 @@ def test_neyman_allocation_moves_shots_to_the_strata_that_matter():
 def test_max_errors_counts_effective_errors_of_the_stratified_estimate():
     t = Task(repetition_circuit(p=0.03), "union_find")
     s = collect(tasks=[t], num_workers=0, max_shots=10**7, max_errors=200, start_batch_shots=64,
-                sampling="fault_count")[0]
+                max_batch_shots=512, sampling="fault_count")[0]
     n, e = s.effective_counts()
     est = s.fault_count.estimate()
     assert 200 <= e < 400 and s.shots < 10**7
@@ -408,12 +408,18 @@ def test_fault_count_batch_decodes_sparse_rows_as_the_dense_path(post):
 
 # -- analysis -------------------------------------------------------------------------------------
 
-def test_fits_on_fault_count_rows_agree_with_direct_rows(tmp_path):
+def test_fits_on_fault_count_rows_agree_with_direct_rows(tmp_path, monkeypatch):
     """
     The crossings and the joint fit read the stratified rate of a fault-count row, with the counts
     of direct sampling of the same standard error, and land where those of direct rows do.
     """
     from shepherd.analysis import _arrays, crossings, load_results, thresholds
+
+    def seeded_sampler(dem, dtype=np.int64):
+        return dem.compile_sampler(seed=1234, dtype=dtype)
+
+    monkeypatch.setattr(worker, "compile_task_sampler", seeded_sampler)
+
     tasks = []
     for L in (3, 5):
         for p in (0.008, 0.0095, 0.011, 0.0125, 0.014):
