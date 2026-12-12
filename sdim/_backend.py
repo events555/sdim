@@ -257,14 +257,20 @@ def shared_fields(operations):
     return instruction_fields(operations)
 
 
+# Below this many operations the list path, instructions made once, compiles faster than the
+# store's arrays (fixed NumPy overhead per pass).
+_STORE_MIN_OPERATIONS = 1000
+
+
 def compile_operations(circuit):
     """
     The operations of a circuit for the compile passes: the circuit's _OperationStore while it
-    has one and sdim._native is in use (the passes then read its arrays, see
+    has one of at least _STORE_MIN_OPERATIONS operations, its indices fit in int64 and sdim._native is in use (the passes then read its arrays, see
     `instruction_fields`, and never make the instructions), else `circuit.operations`.
     """
     operations = getattr(circuit, "__dict__", {}).get("operations")
-    if type(operations) is _OperationStore and _native() is not None:
+    if (type(operations) is _OperationStore and len(operations) >= _STORE_MIN_OPERATIONS
+            and _native() is not None and operations.block_arrays() is not None):
         return operations
     return circuit.operations
 
@@ -282,7 +288,8 @@ def instruction_fields(operations):
     None index is 0 in its array.  The arrays are the caller's to change.
     """
     if type(operations) is not list:
-        if type(operations) is _OperationStore and _native() is not None:
+        if (type(operations) is _OperationStore and _native() is not None
+                and operations.block_arrays() is not None):
             return operations.fields()
         return None
     native = _native()

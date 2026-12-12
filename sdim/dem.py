@@ -6009,6 +6009,9 @@ class _Compiled:
         return out
 
 
+_DEM_STORE_MIN_OPERATIONS = 8000
+
+
 def is_store(operations) -> bool:
     """Whether `operations` is a circuit's _OperationStore (see sdim._backend.compile_operations)."""
     return type(operations) is _OperationStore
@@ -6132,6 +6135,10 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
     from ._backend import compile_operations
     operations = compile_operations(circuit)
+    if is_store(operations) and len(operations) < _DEM_STORE_MIN_OPERATIONS:
+        # The noise instructions are made on every call from a store; below this a list, made
+        # once, is faster.
+        operations = circuit.operations
     split = (_split_noise(operations, n_qudits) if is_store(operations) or len(operations) >= _ARRAY_MIN_OPERATIONS
              else None)
     kept, noise, plain = split if split is not None else _split_noise_loop(operations, n_qudits)

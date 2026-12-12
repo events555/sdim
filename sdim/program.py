@@ -1398,7 +1398,7 @@ def _noise_gate_count(circuit) -> int:
     from ._backend import compile_operations, is_store
     operations = compile_operations(circuit)
     if is_store(operations):
-        ends, gate_ids, _, _, _, _, _ = operations.block_arrays()
+        ends, gate_ids, _, _, _, _, _, _ = operations.block_arrays()
         counts = np.diff(ends, prepend=0)
         return int(counts[(gate_ids == 17) | (gate_ids == 18)].sum())
     return sum(1 for instruction in operations if instruction.gate_id in (17, 18))
@@ -1408,7 +1408,7 @@ def _params_ids(operations: list, positions: np.ndarray) -> np.ndarray:
     """id(operations[i].params) for each i of `positions`, as uint64 (in one pass with sdim._native)."""
     from ._backend import _native, is_store
     if is_store(operations):
-        ends, _, _, params, _, _, _ = operations.block_arrays()
+        ends, _, _, params, _, _, _, _ = operations.block_arrays()
         block_ids = np.fromiter(map(id, params), dtype=np.uint64, count=len(params))
         return block_ids[np.searchsorted(ends, positions, side="right")]
     native = _native()
@@ -4544,7 +4544,7 @@ class Program:
         """
         # Before any other work: the frame simulator cannot run T or T_INV (see sdim.magic).
         _refuse_non_clifford_gates(circuits, "The Pauli frame simulator")
-        from ._backend import compile_operations
+        from ._backend import compile_operations, is_store
         lazy_noise = not sample_noise and not building_error_mechanism
         ir_list  = []
         detector_list = []
@@ -4803,7 +4803,8 @@ class Program:
                 ir_parts.append((gid_array, qa_array, qb_array, scalar_array))
                 operations = circuit_operations
                 special = special.tolist()
-                instructions = [operations[i] for i in special]
+                instructions = (operations.instructions_at(special) if is_store(operations)
+                                else [operations[i] for i in special])
                 measurements_before_circuit = seen_measurements
 
             #TODO: Repeater blocks for detectors that link detectors to earlier detector expressions

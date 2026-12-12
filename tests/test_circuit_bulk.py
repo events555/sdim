@@ -703,10 +703,16 @@ def test_appends_after_the_operations_are_read_go_to_the_list():
     assert pickle.dumps(stored) == pickle.dumps(listed)
 
 
-def test_compiled_outputs_do_not_read_the_operations():
+def test_compiled_outputs_do_not_read_the_operations(monkeypatch):
+    import sdim._backend as backend
+    import sdim.dem as dem
     from sdim import Program
     from sdim._backend import _native
     from sdim.dem import DetectorErrorModel
+
+    # Small circuits compile from their instructions; make this one take the store's path.
+    monkeypatch.setattr(backend, "_STORE_MIN_OPERATIONS", 0)
+    monkeypatch.setattr(dem, "_DEM_STORE_MIN_OPERATIONS", 0)
 
     def build():
         c = Circuit(3, 2)

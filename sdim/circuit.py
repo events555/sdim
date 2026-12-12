@@ -3,7 +3,7 @@ from .pauli_channel import _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
 from contextlib import contextmanager
-from itertools import repeat
+from itertools import compress, repeat
 from array import array
 from bisect import bisect_right
 from _thread import allocate_lock
@@ -211,126 +211,121 @@ _make_instructions = _new_instructions
 
 class _OperationStore:
     """
-    The operations of a circuit that add_gate and add_gates have built, held as arrays until code
-    reads `Circuit.operations`, which then makes the CircuitInstructions, once (see materialize).
+    The operations of a circuit that add_gate and add_gates have built, held as one entry per
+    call until code reads `Circuit.operations`, which then makes the CircuitInstructions, once
+    (see materialize).
 
-    Each call adds one block of operations.  Per operation, `qudits` and `targets` hold its qudit
-    and target index (0 where it has none).  Per block, `ends` holds the end of the block (its
-    first operation being the end of the one before), `gate_ids` its gate id, `kinds` whether its
-    operations have a qudit (1) and a target (2), `params` the params object they share, and
-    `heads` the other objects they share: (gate_data, upper-case gate name, gate table's name).
+    `blocks` holds one tuple per call, (qudits, targets, gate id, kind, params, gate_data,
+    upper-case gate name, gate table's name): the call's lists of qudit and target indices (a new
+    list that nothing else holds; qudits is (None,) and targets None where the gate has none),
+    kind telling whether its operations have a qudit (1) and a target (2), and the objects they
+    all share.  An append is one list.append, whole even with other threads appending.
 
-    `ends` is appended last: it is the record, and entries of the other arrays past it, left by
-    an interrupted append, are dropped by the next one.  The compile passes read the arrays
-    directly (see fields), and read an instruction only where they need one (see __getitem__).
+    The compile passes read the blocks as arrays (see block_arrays, made when first asked and
+    kept until the next append), and read an instruction only where they need one (__getitem__).
     """
-    __slots__ = ("qudits", "targets", "ends", "gate_ids", "kinds", "params", "heads", "lock", "closed",
-                 "dirty", "_cache")
+    __slots__ = ("blocks", "lock", "closed", "made", "taken", "_cache")
 
-    def __init__(self):
-        self.qudits = array("q")
-        self.targets = array("q")
-        self.ends = array("q")
-        self.gate_ids = array("q")
-        self.kinds = array("b")
-        self.params = []
-        self.heads = []
-        # Serializes appends with each other and with materialize, after which the store takes
-        # no more (closed): the circuit holds the list from then on.
+    def __init__(self, blocks=None):
+        self.blocks = [] if blocks is None else blocks
+        # Held while the list is made (see materialize): an append that sees `closed` set waits
+        # for it, then adds itself to the list if the list was made without it (see late).
         self.lock = allocate_lock()
         self.closed = False
-        self.dirty = False
+        self.made = None
+        self.taken = 0
         self._cache = None
 
-    def __len__(self):
-        ends = self.ends
-        return ends[-1] if ends else 0
-
-    def _repair(self):
-        # Drops what an interrupted append left past the last whole block.
-        blocks = len(self.ends)
-        start = self.ends[-1] if blocks else 0
-        del self.qudits[start:], self.targets[start:]
-        del self.gate_ids[blocks:], self.kinds[blocks:], self.params[blocks:], self.heads[blocks:]
-        self.dirty = False
-
-    def append(self, gate_data, gate_name, gate_id, name, params, controls, targets) -> bool:
-        """
-        Appends one block, of the instructions _make_instructions would make.  False, with nothing
-        appended, if a qudit, target or gate id does not fit in int64 or the list has been made
-        (the caller then makes the instructions and appends them to the list).
-        """
+    def late(self) -> None:
+        # The list has been made, or is being made: the blocks it was made without go to it, in
+        # their order, by whichever of their appends gets here first.
         with self.lock:
-            if self.closed:
-                return False
-            if self.dirty:
-                self._repair()
-            self.dirty = True
-            ends = self.ends
-            start = ends[-1] if ends else 0
-            count = len(controls)
-            has_qudit = controls[0] is not None
-            try:
-                if has_qudit:
-                    self.qudits.extend(controls)
-                else:
-                    self.qudits.append(0)
-                if targets is None:
-                    self.targets.frombytes(bytes(8 * count))
-                else:
-                    self.targets.extend(targets)
-                self.gate_ids.append(gate_id)
-            except (OverflowError, TypeError):
-                self._repair()
-                return False
-            self.kinds.append(has_qudit | (targets is not None) << 1)
-            self.params.append(params)
-            self.heads.append((gate_data, gate_name, name))
-            ends.append(start + count)
-            self.dirty = False
-            return True
+            blocks = self.blocks
+            count = len(blocks)
+            if count > self.taken:
+                self.made.extend(_block_instructions(blocks[self.taken:count]))
+                self.taken = count
 
     def materialize(self, fields: dict) -> list:
         """
         Puts the list of instructions in fields["operations"] (a circuit's __dict__), in place of
-        this store, which takes no more appends afterwards, and returns it.  When another thread
+        this store, and returns it.  Appends from then on go to the list.  When another thread
         has done so already, returns what is there.
         """
         with self.lock:
             if not self.closed:
-                fields["operations"] = self.instructions()
                 self.closed = True
+                blocks = self.blocks
+                count = len(blocks)
+                made = _block_instructions(blocks[:count])
+                self.made, self.taken = made, count
+                fields["operations"] = made
             return fields.get("operations")
-
-    def _blocks(self):
-        # (start, end, gate id, kind, params, head) of each whole block.
-        ends = self.ends
-        return zip([0, *ends[:-1]], ends, self.gate_ids, self.kinds, self.params, self.heads)
 
     def instructions(self) -> list:
         """The CircuitInstructions, made as add_gate would have made them, sharing what it shares."""
-        made = []
-        qudits, targets = self.qudits, self.targets
-        for start, end, gate_id, kind, params, (gate_data, gate_name, name) in self._blocks():
-            controls = qudits[start:end].tolist() if kind & 1 else [None]
-            made.extend(_new_instructions((gate_data, gate_id, name), gate_name, controls,
-                                          targets[start:end].tolist() if kind & 2 else None, params))
-        return made
+        return _block_instructions(self.blocks[:])
 
-    def _block_of(self, index: int) -> int:
-        return bisect_right(self.ends, index)
+    def block_arrays(self):
+        """
+        (ends, gate ids, kinds) of the blocks as int64 arrays (each block's operations ending at
+        its end, from the end of the one before), the params of each block (a list), the number of
+        operations, and (qudits, targets) of the operations as int64 arrays (0 where there is
+        none).  None if an index does not fit in int64.  Kept until the next append.
+        """
+        count = len(self.blocks)
+        cache = self._cache
+        if cache is not None and cache[0] == count:
+            return cache[1]
+        blocks = self.blocks[:count]
+        qudits, targets, counts = array("q"), array("q"), array("q")
+        gate_ids, kinds, params = array("q"), array("q"), []
+        try:
+            for block in blocks:
+                controls, block_targets, gate_id, kind = block[:4]
+                n = len(controls)
+                counts.append(n)
+                gate_ids.append(gate_id)
+                kinds.append(kind)
+                params.append(block[4])
+                if kind & 1:
+                    qudits.extend(controls)
+                else:
+                    qudits.append(0)
+                if kind & 2:
+                    targets.extend(block_targets)
+                else:
+                    targets.frombytes(bytes(8 * n))
+        except (OverflowError, TypeError):
+            result = None
+        else:
+            ends = np.cumsum(np.frombuffer(counts, dtype=np.int64)) if count else np.zeros(0, dtype=np.int64)
+            result = (ends, np.array(gate_ids, dtype=np.int64), np.array(kinds, dtype=np.int64), params,
+                      int(ends[-1]) if count else 0, np.array(qudits, dtype=np.int64),
+                      np.array(targets, dtype=np.int64), ends.tolist())
+        self._cache = (count, result)
+        return result
 
-    def _instruction(self, index: int, block: int):
-        gate_data, gate_name, name = self.heads[block]
-        kind = self.kinds[block]
+    def _arrays(self):
+        result = self.block_arrays()
+        if result is None:
+            raise OverflowError("a qudit index of the circuit does not fit in int64")
+        return result
+
+    def __len__(self):
+        return self._arrays()[4]
+
+    def _instruction(self, index: int, block: int, ends):
+        controls, targets, gate_id, kind, params, gate_data, gate_name, name = self.blocks[block]
+        offset = index - (ends[block - 1] if block else 0)
         instruction = CircuitInstruction.__new__(CircuitInstruction)
         instruction.gate_data = gate_data
         instruction.gate_name = gate_name
-        instruction.qudit_index = self.qudits[index] if kind & 1 else None
-        instruction.target_index = self.targets[index] if kind & 2 else None
-        instruction.gate_id = self.gate_ids[block]
+        instruction.qudit_index = controls[offset] if kind & 1 else None
+        instruction.target_index = targets[offset] if kind & 2 else None
+        instruction.gate_id = gate_id
         instruction.name = name
-        instruction.params = self.params[block]
+        instruction.params = params
         return instruction
 
     def __getitem__(self, index):
@@ -338,63 +333,56 @@ class _OperationStore:
         A new CircuitInstruction equal to the one at index of the list the store would make,
         sharing its objects (params and the others).  For the compile passes that read a few.
         """
-        size = len(self)
+        arrays = self._arrays()
+        size, ends = arrays[4], arrays[7]
         index = operator.index(index)
         if index < 0:
             index += size
         if not 0 <= index < size:
             raise IndexError("operation index out of range")
-        return self._instruction(index, self._block_of(index))
+        return self._instruction(index, bisect_right(ends, index), ends)
 
     def __iter__(self):
-        size = len(self)
-        block = 0
-        ends = self.ends
-        for index in range(size):
-            while ends[block] <= index:
-                block += 1
-            yield self._instruction(index, block)
-
-    def block_arrays(self):
-        """
-        (ends, gate ids, kinds) of the whole blocks as int64 arrays, the params of each block (a
-        list) and the number of operations, read at once.  Cached until the next append.
-        """
-        with self.lock:
-            blocks = len(self.ends)
-            cache = self._cache
-            if cache is not None and cache[0] == blocks:
-                return cache[1]
-            ends = np.array(self.ends[:blocks], dtype=np.int64) if blocks else np.zeros(0, dtype=np.int64)
-            gate_ids = np.array(self.gate_ids[:blocks], dtype=np.int64)
-            kinds = np.array(self.kinds[:blocks], dtype=np.int64)
-            size = int(ends[-1]) if blocks else 0
-            qudits = np.array(self.qudits[:size], dtype=np.int64)
-            targets = np.array(self.targets[:size], dtype=np.int64)
-            result = (ends, gate_ids, kinds, self.params[:blocks], size, qudits, targets)
-            self._cache = (blocks, result)
-            return result
+        return iter(self.instructions())
 
     def fields(self):
         """
         (gate ids, qudit indices, target indices, qudit is None, target is None) of the
         operations as new NumPy arrays, as `sdim._backend.instruction_fields` reads a list.
         """
-        ends, gate_ids, kinds, _, size, qudits, targets = self.block_arrays()
-        counts = np.diff(ends, prepend=0)
-        return (np.repeat(gate_ids, counts), qudits.copy(), targets.copy(),
-                np.repeat((kinds & 1) == 0, counts), np.repeat((kinds & 2) == 0, counts))
+        arrays = self._arrays()
+        cache = self._cache
+        if cache[1] is not arrays or len(cache) == 2:
+            ends, gate_ids, kinds, _, size, qudits, targets, _ = arrays
+            counts = np.diff(ends, prepend=0)
+            columns = (np.repeat(gate_ids, counts), qudits, targets, np.repeat((kinds & 1) == 0, counts),
+                       np.repeat((kinds & 2) == 0, counts))
+            if cache[1] is arrays:
+                self._cache = (*cache, columns)
+        else:
+            columns = cache[2]
+        return tuple(column.copy() for column in columns)
 
     def instructions_at(self, positions) -> list:
-        """New CircuitInstructions equal to those at positions (a list of valid indices, in order)."""
-        ends = self.ends
+        """
+        New CircuitInstructions equal to those at positions (a list of valid indices, increasing),
+        made a whole block at a time where positions holds all of one.
+        """
+        ends = self._arrays()[7]
+        blocks = self.blocks
         made = []
-        block = 0
-        instruction = self._instruction
-        for index in positions:
-            if ends[block] <= index:
-                block = bisect_right(ends, index, block)
-            made.append(instruction(index, block))
+        at, count = 0, len(positions)
+        while at < count:
+            index = positions[at]
+            block = bisect_right(ends, index)
+            start = ends[block - 1] if block else 0
+            last = at + ends[block] - 1 - start
+            if index == start and last < count and positions[last] == ends[block] - 1:
+                made.extend(_block_instructions((blocks[block],)))
+                at = last + 1
+            else:
+                made.append(self._instruction(index, block, ends))
+                at += 1
         return made
 
     def subset(self, keep) -> "_OperationStore":
@@ -402,38 +390,53 @@ class _OperationStore:
         A new store of the operations where `keep` (a bool array over the operations) is true,
         in order, each sharing its block's objects as here.
         """
-        ends, gate_ids, kinds, params, size, qudits, targets = self.block_arrays()
-        heads = self.heads[:len(params)]
-        counts = (np.add.reduceat(keep.astype(np.int64), np.concatenate(([0], ends[:-1]))) if len(ends)
-                  else ends)
-        kept = np.flatnonzero(counts).tolist()
-        new = _OperationStore()
-        new.qudits = array("q", qudits[keep].tobytes())
-        new.targets = array("q", targets[keep].tobytes())
-        new.gate_ids = array("q", gate_ids[kept].tobytes())
-        new.kinds = array("b", kinds[kept].astype(np.int8).tobytes())
-        new.params = [params[block] for block in kept]
-        new.heads = [heads[block] for block in kept]
-        new.ends = array("q", np.cumsum(counts[kept]).astype(np.int64).tobytes())
-        return new
+        ends, gate_ids, kinds, params, _, qudits, targets, _ = self._arrays()
+        blocks = self.blocks
+        starts = np.concatenate(([0], ends[:-1])) if len(ends) else ends
+        counts = np.add.reduceat(keep.astype(np.int64), starts) if len(ends) else ends
+        kept = np.flatnonzero(counts)
+        new = []
+        for block, start, count, size in zip(kept.tolist(), starts[kept].tolist(), counts[kept].tolist(),
+                                             (ends - starts)[kept].tolist()):
+            if count == size:
+                new.append(blocks[block])
+            else:
+                controls, block_targets, *rest = blocks[block]
+                mask = keep[start:start + size].tolist()
+                new.append((list(compress(controls, mask)),
+                            None if block_targets is None else list(compress(block_targets, mask)), *rest))
+        store = _OperationStore(new)
+        # Its arrays, read off these ones.
+        new_ends = np.cumsum(counts[kept])
+        store._cache = (len(new), (new_ends, gate_ids[kept], kinds[kept], [params[block] for block in kept.tolist()],
+                                   int(new_ends[-1]) if len(new) else 0, qudits[keep], targets[keep],
+                                   new_ends.tolist()))
+        return store
 
     def params_at(self, positions) -> list:
         """The params object of the operations at positions (an int64 array of valid indices)."""
-        ends, _, _, params, _, _, _ = self.block_arrays()
+        ends, _, _, params, _, _, _, _ = self._arrays()
         blocks = np.searchsorted(ends, positions, side="right").tolist()
         return [params[block] for block in blocks]
 
     def __str__(self):
         lines = []
-        qudits, targets = self.qudits, self.targets
-        for start, end, gate_id, kind, _, _ in self._blocks():
+        for controls, targets, gate_id, kind, *_ in self.blocks[:]:
             if not kind & 1:
                 lines.append(f"{gate_id} None None")
             elif kind & 2:
-                lines.extend(f"{gate_id} {c} {t}" for c, t in zip(qudits[start:end], targets[start:end]))
+                lines.extend(f"{gate_id} {c} {t}" for c, t in zip(controls, targets))
             else:
-                lines.extend(f"{gate_id} {c} None" for c in qudits[start:end])
+                lines.extend(f"{gate_id} {c} None" for c in controls)
         return "\n".join(lines)
+
+
+def _block_instructions(blocks) -> list:
+    """The CircuitInstructions of blocks of an _OperationStore, in order."""
+    made = []
+    for controls, targets, gate_id, kind, params, gate_data, gate_name, name in blocks:
+        made.extend(_new_instructions((gate_data, gate_id, name), gate_name, controls, targets, params))
+    return made
 
 
 def operations_of(circuit):
@@ -604,8 +607,11 @@ class Circuit:
             raise ValueError(f"Gate {gate_name_upper} not found")
         head = (gate_data, gate_id, gate_data.get_gate_name(gate_id))
         operations = fields["operations"]
-        if (type(operations) is _OperationStore and _make_instructions is _new_instructions
-                and operations.append(gate_data, gate_name_upper, gate_id, head[2], kwargs, control, target)):
+        if type(operations) is _OperationStore and _make_instructions is _new_instructions:
+            operations.blocks.append((control, target, gate_id, (control[0] is not None) | (target is not None) << 1,
+                                      kwargs, gate_data, gate_name_upper, head[2]))
+            if operations.closed:
+                operations.late()
             return
         if len(control) == 1:
             # One instruction (DETECTOR, TICK, M on one qudit, ...): no list to make.
@@ -836,8 +842,11 @@ class Circuit:
                 raise ValueError(f"{head[2]} needs two different qudits.")
 
         operations = self.__dict__["operations"]
-        if (type(operations) is _OperationStore and _make_instructions is _new_instructions
-                and operations.append(head[0], gate_name_upper, head[1], head[2], params, controls, targets)):
+        if type(operations) is _OperationStore and _make_instructions is _new_instructions:
+            operations.blocks.append((controls, targets, head[1], (controls[0] is not None) | (targets is not None) << 1,
+                                      params, head[0], gate_name_upper, head[2]))
+            if operations.closed:
+                operations.late()
             return
         if controls[0] is not None and targets is None:
             targets = [None] * len(controls)
