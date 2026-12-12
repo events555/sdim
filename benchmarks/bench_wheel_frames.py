@@ -9,6 +9,7 @@ C++ extension. Timings cover the public sampler call, not imports or circuit con
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -61,10 +62,13 @@ def main():
     parser.add_argument("--distance", type=int, default=5)
     parser.add_argument("--shots", type=int, default=8192)
     parser.add_argument("--repeats", type=int, default=11)
+    parser.add_argument("--min-speedup", type=float, help="fail if the measured median ratio is below this value")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.shots < 1 or args.repeats < 5:
         parser.error("use positive shots and at least five repeats")
+    if args.min_speedup is not None and not (math.isfinite(args.min_speedup) and args.min_speedup > 0):
+        parser.error("--min-speedup must be finite and positive")
     if args.worker:
         print(json.dumps(measure(args.q, args.distance, args.shots, args.repeats)))
         return
@@ -88,6 +92,8 @@ def main():
     ratio = statistics.median(before["times"]) / statistics.median(after["times"])
     print(f"q={args.q} distance={args.distance} shots={args.shots} repeats={args.repeats} "
           f"speedup={ratio:.2f}x sha256={after['sha256']}")
+    if args.min_speedup is not None and ratio < args.min_speedup:
+        raise SystemExit(f"measured speedup {ratio:.2f}x is below the requested {args.min_speedup:g}x")
 
 
 if __name__ == "__main__":

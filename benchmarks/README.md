@@ -29,7 +29,7 @@ checkouts, a candidate without the native extension, different Python/NumPy/numb
 and any difference in output shapes, dtypes or seeded bytes across all timed batches.
 
 ```
-python benchmarks/bench_wheel_frames.py /old/venv/bin/python /new/venv/bin/python --q 2 --distance 11
+python benchmarks/bench_wheel_frames.py /old/venv/bin/python /new/venv/bin/python --q 2 --distance 11 --min-speedup 2
 ```
 
 Provisional measurements on shared Linux x86-64, CPython 3.12.3, NumPy 2.5.5, numba 0.68.1:
