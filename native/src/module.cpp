@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "axpy_mod.hpp"
+#include "compile.hpp"
 #include "cpu.hpp"
 
 namespace nb = nanobind;
@@ -343,6 +344,8 @@ nb::object flat_generators(nb::handle mechanisms) {
 
 NB_MODULE(_native, m) {
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
+    sdim_native::bind_tableau_run(m);
+    sdim_native::bind_compile(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);

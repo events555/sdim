@@ -951,11 +951,11 @@ def _prepare_frame(ir_array: np.ndarray, max_rounds: int, n_qudits: int, dimensi
     num_records = record_ops.shape[0]
     pa[record_ops] = np.arange(num_records, dtype=np.int64)
     record_qudit = qa[record_ops]
-    record_round = np.zeros(num_records, dtype=np.int64)
-    counts = np.zeros(n_qudits, dtype=np.int64)
-    for r, q in enumerate(record_qudit.tolist()):
-        record_round[r] = counts[q]
-        counts[q] += 1
+    # Each record's round: how many records of its qudit come before it.
+    counts = np.bincount(record_qudit, minlength=n_qudits).astype(np.int64, copy=False)
+    order = np.argsort(record_qudit, kind="stable")
+    record_round = np.empty(num_records, dtype=np.int64)
+    record_round[order] = np.arange(num_records, dtype=np.int64) - (np.cumsum(counts) - counts)[record_qudit[order]]
     if num_records and int(record_round.max()) >= max_rounds:
         r = int(np.argmax(record_round >= max_rounds))
         raise IndexError(f"Qudit {int(record_qudit[r])} is measured {int(counts[record_qudit[r]])} times, "
@@ -1393,8 +1393,39 @@ def _noise_columns(segments: list) -> list:
     return [np.concatenate(parts) for parts in zip(*columns)]
 
 
+def _params_ids(operations: list, positions: np.ndarray) -> np.ndarray:
+    """id(operations[i].params) for each i of `positions`, as uint64 (in one pass with sdim._native)."""
+    from ._backend import _native
+    native = _native()
+    ids = np.empty(positions.shape[0], dtype=np.uint64)
+    if native is not None and native.attribute_ids(operations, positions, "params", ids):
+        return ids
+    gates = operator.itemgetter(*positions.tolist())(operations)
+    if positions.shape[0] == 1:
+        gates = (gates,)
+    return np.fromiter(map(id, map(_PARAMS_FIELD, gates)), dtype=np.uint64, count=positions.shape[0])
+
+
+def _detector_expressions(operations: list, positions: np.ndarray, labels: bool):
+    """
+    sdim._native's `detector_expressions` of the detectors at `positions`: (expression index of
+    each as int64, distinct expressions in order of first use, labels or None), or None when the
+    extension is not there or the Python code must read them (see the function).
+    """
+    from ._backend import _native
+    native = _native()
+    if native is None or not positions.shape[0]:
+        return None
+    expression_of = np.empty(positions.shape[0], dtype=np.int64)
+    out = native.detector_expressions(operations, np.ascontiguousarray(positions, dtype=np.int64), expression_of,
+                                      labels)
+    if out is None:
+        return None
+    return expression_of, out[0], out[1]
+
+
 def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarray, seen: np.ndarray,
-                    record_templates: dict, compiled_detectors: dict, dimension: int):
+                    record_templates: dict, compiled_detectors: dict, dimension: int, base: int):
     """
     The detector_data entries of Program._build_ir for the DETECTOR and LOGICAL_OBSERVABLE
     instructions at `positions` of `operations`, `seen` being the number of records before each,
@@ -1404,22 +1435,27 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
     its errors in its order (this raises nothing).
 
     Returns:
-        tuple: The entries (label, arguments, is_logical) without their index, the function of
+        tuple: The entries (base + k, label, arguments, is_logical), the function of
             each, the groups (function, positions among these detectors, (detectors, arguments)
             int64 array) of the detectors of each function, and whether each is an observable.
     """
-    instructions = [operations[i] for i in positions.tolist()]
-    params = list(map(_PARAMS_FIELD, instructions))
-    if set(map(type, params)) != {dict}:
-        return None
-    try:
-        expressions = [str(p['expr']) for p in params]
-    except Exception:
-        return None
-    # Per distinct expression, in order of first use: its template's parts, and an index for the
-    # function (the rewritten source) it shares with other expressions.
-    expression_ids = {}
-    expression_of = [expression_ids.setdefault(expression, len(expression_ids)) for expression in expressions]
+    native = _detector_expressions(operations, positions, True)
+    if native is not None:
+        expression_of, expression_ids, labels = native
+        params = None
+    else:
+        instructions = [operations[i] for i in positions.tolist()]
+        params = list(map(_PARAMS_FIELD, instructions))
+        if set(map(type, params)) != {dict}:
+            return None
+        try:
+            expressions = [str(p['expr']) for p in params]
+        except Exception:
+            return None
+        # Per distinct expression, in order of first use: its template's parts, and an index for
+        # the function (the rewritten source) it shares with other expressions.
+        expression_ids = {}
+        expression_of = [expression_ids.setdefault(expression, len(expression_ids)) for expression in expressions]
     source_ids = {}
     source_of, needs, shifts, argument_lists, sources = [], [], [], [], []
     for expression in expression_ids:
@@ -1473,26 +1509,37 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
     source_of = np.array(source_of, dtype=np.int64)[expression_of]
     groups = []
     if len(sources) == 1:
-        table = padded[expression_of, :sources[0][1]] + offsets[:, None]
-        groups.append((source_functions[0], np.arange(len(expressions), dtype=np.int64), table))
-        arguments_of = table.tolist()
+        full = padded[expression_of, :sources[0][1]] + offsets[:, None]
+        groups.append((source_functions[0], np.arange(expression_of.shape[0], dtype=np.int64), full))
+        lengths = None
     else:
         full = padded[expression_of] + offsets[:, None]
         for source_id, (_, count) in enumerate(sources):
             indices = np.flatnonzero(source_of == source_id)
             groups.append((source_functions[source_id], indices, full[indices, :count]))
         lengths = np.array([count for _, count in sources], dtype=np.int64)[source_of]
-        arguments_of = [row[:count] for row, count in zip(full.tolist(), lengths.tolist())]
     functions = list(map(source_functions.__getitem__, source_of.tolist()))
     logical = gate_ids[positions] == 20
-    entries = [(p['label'] if 'label' in p else '', row, is_logical)
-               for p, row, is_logical in zip(params, arguments_of, logical.tolist())]
+    if params is None:
+        from ._backend import _native
+        entries = _native().detector_entries(np.ascontiguousarray(full), lengths, labels,
+                                             np.ascontiguousarray(logical), base)
+        return entries, functions, groups, logical
+    if lengths is None:
+        arguments_of = full.tolist()
+    else:
+        arguments_of = [row[:count] for row, count in zip(full.tolist(), lengths.tolist())]
+    entries = [(base + i, p['label'] if 'label' in p else '', row, is_logical)
+               for i, (p, row, is_logical) in enumerate(zip(params, arguments_of, logical.tolist()))]
     return entries, functions, groups, logical
 
 
 # Who refuses T and T_INV when a Program is built or run.
 _PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulator)"
 _NON_CLIFFORD_ID_SET = frozenset(NON_CLIFFORD_GATE_IDS)
+# The table of sdim._native's first_gate_in for that check, wide enough for every gate id.
+_NON_CLIFFORD_SCAN = np.zeros(256, dtype=np.bool_)
+_NON_CLIFFORD_SCAN[list(NON_CLIFFORD_GATE_IDS)] = True
 _GATE_ID = operator.attrgetter("gate_id")
 
 
@@ -1513,7 +1560,8 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         ValueError: On the first T or T_INV, naming the gate and its position over all the
             circuits' operations, and pointing to sdim.magic.
     """
-    from ._backend import shared_fields
+    from ._backend import _native, shared_fields
+    native = _native()
     offset = 0
     for circuit in circuits:
         operations = circuit.operations
@@ -1521,7 +1569,11 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         if fields is not None:
             found = bool(_member(fields[0], _NON_CLIFFORD_TABLE).any())
         else:
-            found = not _NON_CLIFFORD_ID_SET.isdisjoint(map(_GATE_ID, operations))
+            first = -2 if native is None else native.first_gate_in(operations, _NON_CLIFFORD_SCAN)
+            if first == -2:
+                found = not _NON_CLIFFORD_ID_SET.isdisjoint(map(_GATE_ID, operations))
+            else:
+                found = first >= 0
         if found:
             for index, instruction in enumerate(operations):
                 if instruction.gate_id in _NON_CLIFFORD_ID_SET:
@@ -1536,19 +1588,23 @@ def _references_in_range(operations: list, positions: np.ndarray, seen: np.ndarr
     params with an expression whose references are integer literals in range.  False when
     the check must look at them one by one (it may still pass).
     """
-    params = [operations[i].params for i in positions.tolist()]
-    if set(map(type, params)) != {dict}:
-        return False
-    try:
-        expressions = [str(p['expr']) for p in params]
-    except Exception:
-        return False
-    ids = {}
-    expression_of = [ids.setdefault(expression, len(ids)) for expression in expressions]
+    native = _detector_expressions(operations, positions, False)
+    if native is not None:
+        expression_of, ids, _ = native
+    else:
+        params = [operations[i].params for i in positions.tolist()]
+        if set(map(type, params)) != {dict}:
+            return False
+        try:
+            expressions = [str(p['expr']) for p in params]
+        except Exception:
+            return False
+        ids = {}
+        expression_of = [ids.setdefault(expression, len(ids)) for expression in expressions]
     needs = [_records_needed(expression) for expression in ids]
     if None in needs or max(needs) > _INT64_MAX:
         return False
-    needed = np.array(needs, dtype=np.int64)[np.array(expression_of, dtype=np.int64)]
+    needed = np.array(needs, dtype=np.int64)[np.asarray(expression_of, dtype=np.int64)]
     return not bool((needed > seen).any())
 
 
@@ -4670,11 +4726,7 @@ class Program:
                     noise_positions = np.flatnonzero((gid_array == 17) | (gid_array == 18))
                     if noise_positions.shape[0]:
                         operations = circuit.operations
-                        noise_gates = operator.itemgetter(*noise_positions.tolist())(operations)
-                        if noise_positions.shape[0] == 1:
-                            noise_gates = (noise_gates,)
-                        params_ids = np.fromiter(map(id, map(_PARAMS_FIELD, noise_gates)), dtype=np.uint64,
-                                                 count=noise_positions.shape[0])
+                        params_ids = _params_ids(operations, noise_positions)
                     if noise_positions.shape[0] and int(params_ids.max()) < 2 ** 63:
                         keys = params_ids * np.uint64(2) + (gid_array[noise_positions] == 18).astype(np.uint64)
                         unique_keys, first, noise_keys = np.unique(keys, return_index=True, return_inverse=True)
@@ -4688,7 +4740,7 @@ class Program:
                     # Records before a detector: the measurements before it (it is not one).
                     batch = _detector_batch(circuit.operations, detector_positions, gid_array,
                                             measured_through[detector_positions] + seen_measurements,
-                                            record_templates, compiled_detectors, dimension)
+                                            record_templates, compiled_detectors, dimension, len(detector_list))
                 if batch is None:
                     if detector_positions.shape[0]:
                         detector_groups = None
@@ -4696,7 +4748,7 @@ class Program:
                     # Their entries, in circuit order, as the loop below would add them.
                     entries, functions, groups, logical = batch
                     base = len(detector_list)
-                    detector_data.extend((base + i, *entry) for i, entry in enumerate(entries))
+                    detector_data.extend(entries)
                     detector_list.extend(functions)
                     if detector_groups is not None:
                         detector_groups.extend((function, rows + base, arguments) for function, rows, arguments in groups)

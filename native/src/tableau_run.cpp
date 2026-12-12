@@ -1,0 +1,807 @@
+// The reference shot of the frame samplers: `sdim.tableau.tableau_runner.TableauRunner.run_records`
+// with the noise off, in one call.
+//
+// The loop is that of `_run_kernel` (any prime d below 2**31, on the tableau's int64 arrays in
+// place) and of `tableau_bits._run_bits` (d = 2, on bit-packed rows), kernel for kernel, with every
+// random measurement completed here as `TableauRunner._random_outcome` and `_run_bits` complete it.
+// Its outcome is drawn by calling the Python function `draw(d)` (`measurement_outcome`), in the same
+// order as the Python loops, so Python's `random` module is read exactly as before. The tableau and
+// the outcomes are then exactly those of the numba loops (tests/test_native_compile.py).
+//
+// Every value is reduced (X and Z powers mod d, phases mod the phase order) and every product is of
+// two reduced values below 2**31, so it is below 2**62 and fits int64; sums of two reduced values
+// are below 2**32.
+#include "compile.hpp"
+
+#include <nanobind/ndarray.h>
+
+#include <bit>
+#include <cstdint>
+#include <vector>
+
+namespace nb = nanobind;
+using namespace nb::literals;
+
+namespace sdim_native {
+namespace {
+
+using I64 = int64_t;
+using U64 = uint64_t;
+
+// The operation codes, in the order of `tableau_runner._BIT_CODES`.
+struct Codes {
+    I64 skip, pauli, h, h_inv, p, p_inv, cnot, cnot_inv, cz, cz_inv, swap, measure, measure_x, reset, noise,
+        multiply;
+};
+
+// A popcount that compiles to the instruction where the baseline has it, and else to a few
+// arithmetic operations instead of a library call.
+inline int popcount64(U64 v) {
+#if defined(__POPCNT__) || defined(__ARM_NEON) || defined(__aarch64__)
+    return std::popcount(v);
+#else
+    v = v - ((v >> 1) & 0x5555555555555555ULL);
+    v = (v & 0x3333333333333333ULL) + ((v >> 2) & 0x3333333333333333ULL);
+    v = (v + (v >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
+    return static_cast<int>((v * 0x0101010101010101ULL) >> 56);
+#endif
+}
+
+inline I64 floor_mod(I64 v, I64 m) {
+    I64 r = v % m;
+    return r < 0 ? r + m : r;
+}
+inline I64 floor_div(I64 a, I64 b) {
+    I64 q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0))) --q;
+    return q;
+}
+inline I64 canon(I64 v, I64 m) { return (v >= 0 && v < m) ? v : floor_mod(v, m); }
+inline I64 mulmod(I64 a, I64 b, I64 m) { return (a * b) % m; }
+inline I64 addmod(I64 a, I64 b, I64 m) {
+    I64 s = a + b;
+    return s >= m ? s - m : s;
+}
+inline I64 submod(I64 a, I64 b, I64 m) {
+    I64 s = a - b;
+    return s < 0 ? s + m : s;
+}
+inline I64 triangular_mod(I64 n, I64 m) { return (n * (n - 1) / 2) % m; }
+inline I64 scaled_mod(I64 c, I64 po, I64 m) {
+    while (c >= m) c -= m;
+    c *= po;
+    if (c >= m) c -= m;
+    return c;
+}
+I64 inverse_mod(I64 a, I64 m) {
+    I64 t = 0, nt = 1, r = m, nr = floor_mod(a, m);
+    while (nr != 0) {
+        I64 q = r / nr, tmp = t - q * nt;
+        t = nt;
+        nt = tmp;
+        tmp = r - q * nr;
+        r = nr;
+        nr = tmp;
+    }
+    return floor_mod(t, m);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Any prime d: `_run_kernel` and `_random_outcome` of tableau_runner on the reduced int64 arrays.
+// x[r * n + i] is the X power of stabilizer i on qudit r.
+struct Dense {
+    I64 *x, *z, *ph, *dx, *dz, *dph;
+    I64 n, d, order, po;
+    std::vector<I64> xcount;
+
+    I64* row(I64* a, I64 r) const { return a + r * n; }
+
+    void hadamard_rows(I64* xr, I64* zr, I64* p, bool inverse) const {
+        for (I64 i = 0; i < n; ++i) {
+            I64 xv = xr[i], zv = zr[i], nx, nz;
+            if (inverse) {
+                nx = zv;
+                nz = xv != 0 ? d - xv : 0;
+            } else {
+                nx = zv != 0 ? d - zv : 0;
+                nz = xv;
+            }
+            I64 v = p[i] + po * mulmod(nx, nz, d);
+            if (v >= order) v -= order;
+            xr[i] = nx;
+            zr[i] = nz;
+            p[i] = v;
+        }
+    }
+    static void hadamard_qubit_rows(I64* xr, I64* zr, I64* p, I64* count, I64 n) {
+        for (I64 i = 0; i < n; ++i) {
+            I64 xv = xr[i], zv = zr[i];
+            xr[i] = zv;
+            zr[i] = xv;
+            p[i] = p[i] ^ ((xv & zv) << 1);
+            if (count) count[i] += zv - xv;
+        }
+    }
+    void hadamard(I64 q, bool inverse) {
+        I64 *xr = row(x, q), *zr = row(z, q);
+        if (d == 2) {
+            hadamard_qubit_rows(xr, zr, ph, xcount.data(), n);
+            hadamard_qubit_rows(row(dx, q), row(dz, q), dph, nullptr, n);
+            return;
+        }
+        for (I64 i = 0; i < n; ++i) xcount[i] += (canon(zr[i], d) != 0) - (canon(xr[i], d) != 0);
+        hadamard_rows(xr, zr, ph, inverse);
+        hadamard_rows(row(dx, q), row(dz, q), dph, inverse);
+    }
+    void phase_rows(I64* xr, I64* zr, I64* p, bool inverse) const {
+        for (I64 i = 0; i < n; ++i) {
+            I64 xv = xr[i];
+            I64 t = po == 2 ? mulmod(xv, xv, order) : triangular_mod(xv, order);
+            if (inverse) {
+                p[i] = submod(p[i], t, order);
+                zr[i] = submod(zr[i], xv, d);
+            } else {
+                p[i] = addmod(p[i], t, order);
+                zr[i] = addmod(zr[i], xv, d);
+            }
+        }
+    }
+    void phase(I64 q, bool inverse) {
+        phase_rows(row(x, q), row(z, q), ph, inverse);
+        phase_rows(row(dx, q), row(dz, q), dph, inverse);
+    }
+    static bool any_nonzero(const I64* r, I64 n) {
+        I64 acc = 0;
+        for (I64 i = 0; i < n; ++i) acc |= r[i];
+        return acc != 0;
+    }
+    void cnot(I64 c, I64 t, bool inverse) {
+        I64 *xc = row(x, c), *xt = row(x, t), *zc = row(z, c), *zt = row(z, t);
+        I64 *dxc = row(dx, c), *dxt = row(dx, t), *dzc = row(dz, c), *dzt = row(dz, t);
+        if (d == 2) {
+            if (any_nonzero(xc, n))
+                for (I64 i = 0; i < n; ++i) {
+                    I64 old = xt[i], nw = old ^ xc[i];
+                    xt[i] = nw;
+                    xcount[i] += nw - old;
+                }
+            if (any_nonzero(zt, n))
+                for (I64 i = 0; i < n; ++i) zc[i] ^= zt[i];
+            if (any_nonzero(dxc, n))
+                for (I64 i = 0; i < n; ++i) dxt[i] ^= dxc[i];
+            if (any_nonzero(dzt, n))
+                for (I64 i = 0; i < n; ++i) dzc[i] ^= dzt[i];
+            return;
+        }
+        if (any_nonzero(xc, n))
+            for (I64 i = 0; i < n; ++i) {
+                I64 old = xt[i], nw = inverse ? submod(old, xc[i], d) : addmod(old, xc[i], d);
+                xt[i] = nw;
+                xcount[i] += (nw != 0) - (old != 0);
+            }
+        if (any_nonzero(zt, n))
+            for (I64 i = 0; i < n; ++i) zc[i] = inverse ? addmod(zc[i], zt[i], d) : submod(zc[i], zt[i], d);
+        if (any_nonzero(dxc, n))
+            for (I64 i = 0; i < n; ++i) dxt[i] = inverse ? submod(dxt[i], dxc[i], d) : addmod(dxt[i], dxc[i], d);
+        if (any_nonzero(dzt, n))
+            for (I64 i = 0; i < n; ++i) dzc[i] = inverse ? addmod(dzc[i], dzt[i], d) : submod(dzc[i], dzt[i], d);
+    }
+    void pauli_rows(const I64* xr, const I64* zr, I64* p, I64 a, I64 b) const {
+        for (I64 i = 0; i < n; ++i) {
+            I64 s = submod(mulmod(b, xr[i], d), mulmod(a, zr[i], d), d);
+            I64 v = p[i] + po * s;
+            if (v >= order) v -= order;
+            p[i] = v;
+        }
+    }
+    void pauli(I64 q, I64 a, I64 b) {
+        pauli_rows(row(x, q), row(z, q), ph, a, b);
+        pauli_rows(row(dx, q), row(dz, q), dph, a, b);
+    }
+    void multiply(I64 q, I64 scalar, I64 inv) {
+        for (I64* pair : {row(x, q), row(dx, q)})
+            for (I64 i = 0; i < n; ++i) pair[i] = mulmod(pair[i], scalar, d);
+        for (I64* pair : {row(z, q), row(dz, q)})
+            for (I64 i = 0; i < n; ++i) pair[i] = mulmod(pair[i], inv, d);
+    }
+    I64 det_measure(I64 q) const {
+        const I64* dq = row(dx, q);
+        std::vector<I64> cols, facs;
+        for (I64 i = 0; i < n; ++i) {
+            I64 v = canon(dq[i], d);
+            if (v != 0) {
+                cols.push_back(i);
+                facs.push_back(v);
+            }
+        }
+        const std::size_t k = cols.size();
+        std::vector<I64> commute(k, 0), xz(k, 0);
+        for (I64 r = 0; r < n; ++r) {
+            const I64 *xr = row(x, r), *zr = row(z, r);
+            I64 prefix = 0;
+            for (std::size_t j = 0; j < k; ++j) {
+                I64 i = cols[j];
+                I64 xv = canon(xr[i], d), zv = canon(zr[i], d);
+                if (xv != 0) {
+                    if (prefix != 0) commute[j] = addmod(commute[j], mulmod(prefix, xv, order), order);
+                    if (zv != 0) xz[j] = addmod(xz[j], mulmod(xv, zv, order), order);
+                }
+                if (zv != 0) prefix = addmod(prefix, mulmod(zv, facs[j], order), order);
+            }
+        }
+        I64 phase = 0;
+        for (std::size_t j = 0; j < k; ++j) {
+            I64 fac = facs[j];
+            I64 c = mulmod(fac, commute[j], order) + mulmod(xz[j], triangular_mod(fac, order), order) * po;
+            phase += mulmod(fac, canon(ph[cols[j]], order), order);
+            phase += scaled_mod(c, po, order);
+            while (phase >= order) phase -= order;
+        }
+        return phase;
+    }
+    I64 det_phase(I64 q) const {
+        const I64* dq = row(dx, q);
+        I64 phase = 0;
+        for (I64 i = 0; i < n; ++i) {
+            I64 fac = dq[i];
+            if (fac != 0) {
+                if (xcount[i] != 0) return det_measure(q);
+                phase += mulmod(fac, ph[i], order);
+                if (phase >= order) phase -= order;
+            }
+        }
+        return phase;
+    }
+    void exponentiate(I64 col, I64 e) {
+        I64 xzs = 0;
+        for (I64 r = 0; r < n; ++r) {
+            I64 &xe = x[r * n + col], &ze = z[r * n + col];
+            I64 xv = canon(xe, d), zv = canon(ze, d);
+            if (xv != 0 && zv != 0) xzs = addmod(xzs, mulmod(xv, zv, order), order);
+            xe = mulmod(xv, e, d);
+            ze = mulmod(zv, e, d);
+        }
+        I64 power_phase = mulmod(xzs, triangular_mod(e, order), order) * po;
+        I64 p = mulmod(canon(ph[col], order), e, order) + power_phase;
+        while (p >= order) p -= order;
+        ph[col] = p;
+    }
+    I64 collapse_phase(I64 p, I64 phf, I64 fac, I64 dot, I64 xzs) const {
+        I64 commute = mulmod(fac, dot, order) + mulmod(xzs, triangular_mod(fac, order), order) * po;
+        p = canon(p, order) + mulmod(phf, fac, order);
+        p += scaled_mod(commute, po, order);
+        while (p >= order) p -= order;
+        return p;
+    }
+    void random_measure(I64 q, I64 f) {
+        std::vector<I64> xf(n), zf(n);
+        I64 xzs = 0;
+        for (I64 r = 0; r < n; ++r) {
+            I64 xv = canon(x[r * n + f], d), zv = canon(z[r * n + f], d);
+            xf[r] = xv;
+            zf[r] = zv;
+            if (xv != 0 && zv != 0) xzs = addmod(xzs, mulmod(xv, zv, order), order);
+        }
+        I64 phf = canon(ph[f], order);
+        std::vector<I64> dcols, dfac, scols, sfac;
+        const I64 *dq = row(dx, q), *xq = row(x, q);
+        for (I64 i = 0; i < n; ++i) {
+            if (i == f) continue;
+            I64 v = canon(dq[i], d);
+            if (v != 0) {
+                dcols.push_back(i);
+                dfac.push_back(d - v);
+            }
+            v = canon(xq[i], d);
+            if (v != 0) {
+                scols.push_back(i);
+                sfac.push_back(d - v);
+            }
+        }
+        const std::size_t nd = dcols.size(), ns = scols.size();
+        std::vector<I64> dsum(nd, 0), ssum(ns, 0);
+        for (I64 r = 0; r < n; ++r) {
+            I64 a = xf[r], b = zf[r];
+            if (a == 0 && b == 0) continue;
+            I64 *dxr = row(dx, r), *dzr = row(dz, r), *xr = row(x, r), *zr = row(z, r);
+            for (std::size_t k = 0; k < nd; ++k) {
+                I64 i = dcols[k];
+                I64 vz = canon(dzr[i], d);
+                if (a != 0) {
+                    dsum[k] = addmod(dsum[k], mulmod(vz, a, order), order);
+                    dxr[i] = addmod(canon(dxr[i], d), mulmod(a, dfac[k], d), d);
+                }
+                if (b != 0) vz = addmod(vz, mulmod(b, dfac[k], d), d);
+                dzr[i] = vz;
+            }
+            for (std::size_t k = 0; k < ns; ++k) {
+                I64 i = scols[k];
+                I64 vz = canon(zr[i], d);
+                if (a != 0) {
+                    ssum[k] = addmod(ssum[k], mulmod(vz, a, order), order);
+                    xr[i] = addmod(canon(xr[i], d), mulmod(a, sfac[k], d), d);
+                }
+                if (b != 0) vz = addmod(vz, mulmod(b, sfac[k], d), d);
+                zr[i] = vz;
+            }
+        }
+        for (std::size_t k = 0; k < nd; ++k) dph[dcols[k]] = collapse_phase(dph[dcols[k]], phf, dfac[k], dsum[k], xzs);
+        for (std::size_t k = 0; k < ns; ++k) ph[scols[k]] = collapse_phase(ph[scols[k]], phf, sfac[k], ssum[k], xzs);
+        for (I64 r = 0; r < n; ++r) {
+            dx[r * n + f] = xf[r];
+            dz[r * n + f] = zf[r];
+            x[r * n + f] = 0;
+            z[r * n + f] = 0;
+        }
+        z[q * n + f] = 1;
+        dph[f] = phf;
+    }
+    void recount(const std::vector<I64>& cols) {
+        for (I64 i : cols) {
+            I64 c = 0;
+            for (I64 r = 0; r < n; ++r) c += x[r * n + i] != 0;
+            xcount[i] = c;
+        }
+    }
+};
+
+// ------------------------------------------------------------------------------------------------
+// d = 2: `tableau_bits` on bit-packed rows (see that module's docstring for the encoding).
+struct Bits {
+    I64 n, nw, planes;
+    std::vector<U64> x, z, dx, dz, p0, p1, dp0, dp1, c;
+    std::vector<U64> smask, dmask, sdot, ddot, colx, colz;
+
+    U64& at(std::vector<U64>& a, I64 r, I64 w) { return a[r * nw + w]; }
+
+    Bits(const I64* ax, const I64* az, const I64* aph, const I64* adx, const I64* adz, const I64* adph, I64 n_)
+        : n(n_), nw(n_ > 0 ? (n_ + 63) / 64 : 1), planes(std::max<I64>(std::bit_width(static_cast<U64>(n_)), 1)) {
+        for (auto* v : {&x, &z, &dx, &dz}) v->assign(n * nw, 0);
+        for (auto* v : {&p0, &p1, &dp0, &dp1, &smask, &dmask, &sdot, &ddot}) v->assign(nw, 0);
+        colx.assign(n, 0);
+        colz.assign(n, 0);
+        c.assign(planes * nw, 0);
+        pack_rows(ax, x);
+        pack_rows(az, z);
+        pack_rows(adx, dx);
+        pack_rows(adz, dz);
+        pack_phases(aph, p0, p1);
+        pack_phases(adph, dp0, dp1);
+        for (I64 r = 0; r < n; ++r)
+            for (I64 w = 0; w < nw; ++w)
+                if (x[r * nw + w]) count_add(w, x[r * nw + w]);
+    }
+    void pack_rows(const I64* a, std::vector<U64>& bits) {
+        for (I64 r = 0; r < n; ++r)
+            for (I64 i = 0; i < n; ++i)
+                if (a[r * n + i] & 1) bits[r * nw + (i >> 6)] |= U64{1} << (i & 63);
+    }
+    void pack_phases(const I64* ph, std::vector<U64>& lo, std::vector<U64>& hi) {
+        for (I64 i = 0; i < n; ++i) {
+            if (ph[i] & 1) lo[i >> 6] |= U64{1} << (i & 63);
+            if (ph[i] & 2) hi[i >> 6] |= U64{1} << (i & 63);
+        }
+    }
+    void store(I64* ax, I64* az, I64* aph, I64* adx, I64* adz, I64* adph, I64* xcount) {
+        auto unpack = [&](std::vector<U64>& bits, I64* a) {
+            for (I64 r = 0; r < n; ++r)
+                for (I64 i = 0; i < n; ++i) a[r * n + i] = static_cast<I64>((bits[r * nw + (i >> 6)] >> (i & 63)) & 1);
+        };
+        unpack(x, ax);
+        unpack(z, az);
+        unpack(dx, adx);
+        unpack(dz, adz);
+        for (I64 i = 0; i < n; ++i) {
+            const I64 w = i >> 6, s = i & 63;
+            aph[i] = static_cast<I64>(((p0[w] >> s) & 1) | (((p1[w] >> s) & 1) << 1));
+            adph[i] = static_cast<I64>(((dp0[w] >> s) & 1) | (((dp1[w] >> s) & 1) << 1));
+            I64 v = 0;
+            for (I64 k = 0; k < planes; ++k) v |= static_cast<I64>((c[k * nw + w] >> s) & 1) << k;
+            xcount[i] = v;
+        }
+    }
+    void count_add(I64 w, U64 carry) {
+        for (I64 k = 0; carry && k < planes; ++k) {
+            U64& plane = c[k * nw + w];
+            U64 t = plane & carry;
+            plane ^= carry;
+            carry = t;
+        }
+    }
+    void count_sub(I64 w, U64 borrow) {
+        for (I64 k = 0; borrow && k < planes; ++k) {
+            U64& plane = c[k * nw + w];
+            U64 t = ~plane & borrow;
+            plane ^= borrow;
+            borrow = t;
+        }
+    }
+    void x_change(I64 w, U64 old, U64 nw_) {
+        U64 gained = nw_ & ~old, lost = old & ~nw_;
+        if (gained) count_add(w, gained);
+        if (lost) count_sub(w, lost);
+    }
+    U64 has_x(I64 w) const {
+        U64 acc = 0;
+        for (I64 k = 0; k < planes; ++k) acc |= c[k * nw + w];
+        return acc;
+    }
+    void h(I64 q) {
+        for (I64 w = 0; w < nw; ++w) {
+            U64 xv = x[q * nw + w], zv = z[q * nw + w];
+            p1[w] ^= xv & zv;
+            x[q * nw + w] = zv;
+            z[q * nw + w] = xv;
+            x_change(w, xv, zv);
+            U64 dxv = dx[q * nw + w], dzv = dz[q * nw + w];
+            dp1[w] ^= dxv & dzv;
+            dx[q * nw + w] = dzv;
+            dz[q * nw + w] = dxv;
+        }
+    }
+    void p(I64 q, bool inverse) {
+        for (I64 w = 0; w < nw; ++w) {
+            U64 xv = x[q * nw + w];
+            p1[w] ^= (inverse ? ~p0[w] : p0[w]) & xv;
+            p0[w] ^= xv;
+            z[q * nw + w] ^= xv;
+            U64 dxv = dx[q * nw + w];
+            dp1[w] ^= (inverse ? ~dp0[w] : dp0[w]) & dxv;
+            dp0[w] ^= dxv;
+            dz[q * nw + w] ^= dxv;
+        }
+    }
+    void cnot(I64 a, I64 b) {
+        for (I64 w = 0; w < nw; ++w) {
+            U64 old = x[b * nw + w], nv = old ^ x[a * nw + w];
+            if (nv != old) {
+                x[b * nw + w] = nv;
+                x_change(w, old, nv);
+            }
+            z[a * nw + w] ^= z[b * nw + w];
+            dx[b * nw + w] ^= dx[a * nw + w];
+            dz[a * nw + w] ^= dz[b * nw + w];
+        }
+    }
+    void pauli(I64 q, I64 a, I64 b) {
+        U64 ma = a ? ~U64{0} : 0, mb = b ? ~U64{0} : 0;
+        for (I64 w = 0; w < nw; ++w) {
+            p1[w] ^= (mb & x[q * nw + w]) ^ (ma & z[q * nw + w]);
+            dp1[w] ^= (mb & dx[q * nw + w]) ^ (ma & dz[q * nw + w]);
+        }
+    }
+    static U64 prefix_xor(U64 v) {
+        v ^= v << 1;
+        v ^= v << 2;
+        v ^= v << 4;
+        v ^= v << 8;
+        v ^= v << 16;
+        v ^= v << 32;
+        return v;
+    }
+    I64 det_phase(I64 q) const {
+        I64 phase = 0;
+        bool slow = false;
+        for (I64 w = 0; w < nw; ++w) {
+            U64 m = dx[q * nw + w];
+            phase += popcount64(p0[w] & m) + 2 * popcount64(p1[w] & m);
+            if (m & has_x(w)) slow = true;
+        }
+        if (slow) {
+            I64 parity = 0;
+            for (I64 r = 0; r < n; ++r) {
+                U64 hit = 0;
+                for (I64 w = 0; w < nw; ++w) hit |= x[r * nw + w] & dx[q * nw + w];
+                if (!hit) continue;
+                U64 carry = 0;
+                for (I64 w = 0; w < nw; ++w) {
+                    U64 m = dx[q * nw + w];
+                    U64 zr = z[r * nw + w] & m;
+                    U64 before = (prefix_xor(zr) << 1) ^ carry;
+                    parity += popcount64(before & x[r * nw + w] & m);
+                    if (popcount64(zr) & 1) carry = ~carry;
+                }
+            }
+            phase += 2 * (parity & 1);
+        }
+        return phase & 3;
+    }
+    bool row_nonzero(const std::vector<U64>& a, I64 q) const {
+        for (I64 w = 0; w < nw; ++w)
+            if (a[q * nw + w]) return true;
+        return false;
+    }
+    I64 collapse(I64 q) {
+        I64 f = -1;
+        for (I64 w = 0; w < nw; ++w) {
+            U64 v = x[q * nw + w];
+            if (v) {
+                f = 64 * w + std::countr_zero(v);
+                break;
+            }
+        }
+        const I64 wf = f >> 6;
+        const unsigned bf = static_cast<unsigned>(f & 63);
+        const U64 bit = U64{1} << bf;
+        const I64 phf = static_cast<I64>((p0[wf] >> bf) & 1) | (static_cast<I64>((p1[wf] >> bf) & 1) << 1);
+        for (I64 w = 0; w < nw; ++w) {
+            smask[w] = x[q * nw + w];
+            dmask[w] = dx[q * nw + w];
+            sdot[w] = 0;
+            ddot[w] = 0;
+        }
+        smask[wf] &= ~bit;
+        dmask[wf] &= ~bit;
+        for (I64 r = 0; r < n; ++r) {
+            colx[r] = (x[r * nw + wf] >> bf) & 1;
+            colz[r] = (z[r * nw + wf] >> bf) & 1;
+            if (colx[r])
+                for (I64 w = 0; w < nw; ++w) {
+                    sdot[w] ^= z[r * nw + w];
+                    ddot[w] ^= dz[r * nw + w];
+                }
+        }
+        for (I64 r = 0; r < n; ++r) {
+            if (colx[r])
+                for (I64 w = 0; w < nw; ++w) {
+                    U64 old = x[r * nw + w], nv = old ^ smask[w];
+                    if (nv != old) {
+                        x[r * nw + w] = nv;
+                        x_change(w, old, nv);
+                    }
+                    dx[r * nw + w] ^= dmask[w];
+                }
+            if (colz[r])
+                for (I64 w = 0; w < nw; ++w) {
+                    z[r * nw + w] ^= smask[w];
+                    dz[r * nw + w] ^= dmask[w];
+                }
+        }
+        const U64 lo = (phf & 1) ? ~U64{0} : 0, hi = (phf & 2) ? ~U64{0} : 0;
+        for (I64 w = 0; w < nw; ++w) {
+            U64 m = smask[w];
+            U64 carry = p0[w] & m & lo;
+            p0[w] ^= m & lo;
+            p1[w] ^= carry ^ (m & hi) ^ (sdot[w] & m);
+            m = dmask[w];
+            carry = dp0[w] & m & lo;
+            dp0[w] ^= m & lo;
+            dp1[w] ^= carry ^ (m & hi) ^ (ddot[w] & m);
+        }
+        for (I64 r = 0; r < n; ++r) {
+            if (colx[r]) {
+                dx[r * nw + wf] |= bit;
+                U64 old = x[r * nw + wf];
+                x[r * nw + wf] = old & ~bit;
+                x_change(wf, old, old & ~bit);
+            } else {
+                dx[r * nw + wf] &= ~bit;
+            }
+            if (colz[r])
+                dz[r * nw + wf] |= bit;
+            else
+                dz[r * nw + wf] &= ~bit;
+            z[r * nw + wf] &= ~bit;
+        }
+        z[q * nw + wf] |= bit;
+        if (phf & 1) dp0[wf] |= bit; else dp0[wf] &= ~bit;
+        if (phf & 2) dp1[wf] |= bit; else dp1[wf] &= ~bit;
+        p0[wf] &= ~bit;
+        p1[wf] &= ~bit;
+        return f;
+    }
+};
+
+using Matrix = nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using Vector = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Program = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using ConstVector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using BoolOut = nb::ndarray<bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+I64 draw_outcome(nb::handle draw, I64 d) { return nb::cast<I64>(draw(d)); }
+
+template <typename Record>
+I64 run_dense(Dense& t, const I64* prog, I64 g, const Codes& k, nb::handle draw, Record record) {
+    for (I64 i = 0; i < g; ++i) {
+        const I64* op = prog + 5 * i;
+        const I64 code = op[0], q = op[1];
+        if (code == k.skip || code == k.noise) continue;
+        if (code == k.cnot || code == k.cnot_inv) {
+            t.cnot(q, op[2], code == k.cnot_inv);
+        } else if (code == k.measure || code == k.reset || code == k.measure_x) {
+            if (code == k.measure_x) t.hadamard(q, true);
+            const I64* xq = t.row(t.x, q);
+            bool random = false;
+            for (I64 j = 0; j < t.n; ++j)
+                if (xq[j] != 0) {
+                    random = true;
+                    break;
+                }
+            if (!random) {
+                I64 phase = t.det_phase(q);
+                I64 value = floor_mod(floor_div(-phase, t.po), t.d);
+                record(i, value, true);
+                if (code == k.reset && value != 0) t.pauli(q, t.d - value, 0);
+                else if (code == k.measure_x) t.hadamard(q, false);
+                continue;
+            }
+            // TableauRunner._random_outcome.
+            std::vector<I64> changed;
+            for (I64 j = 0; j < t.n; ++j)
+                if (xq[j] != 0) changed.push_back(j);
+            const I64 first = changed[0];
+            const I64 xpow = canon(xq[first], t.d);
+            if (xpow != 1) t.exponentiate(first, inverse_mod(xpow, t.d));
+            t.random_measure(q, first);
+            const I64 outcome = draw_outcome(draw, t.d);
+            // (-outcome * po) % order, as Python computes it: order divides po * (outcome - x).
+            t.ph[first] = floor_mod(-(floor_mod(outcome, t.order) * t.po), t.order);
+            t.recount(changed);
+            record(i, outcome, false);
+            if (code == k.reset) {
+                I64 value = floor_mod(outcome, t.d);
+                if (value) t.pauli(q, t.d - value, 0);
+            } else if (code == k.measure_x) {
+                t.hadamard(q, false);
+            }
+        } else if (code == k.pauli) {
+            t.pauli(q, op[3], op[4]);
+        } else if (code == k.h || code == k.h_inv) {
+            t.hadamard(q, code == k.h_inv);
+        } else if (code == k.p || code == k.p_inv) {
+            t.phase(q, code == k.p_inv);
+        } else if (code == k.cz || code == k.cz_inv) {
+            const I64 tq = op[2];
+            t.hadamard(tq, true);
+            t.cnot(q, tq, code == k.cz_inv);
+            t.hadamard(tq, false);
+        } else if (code == k.swap) {
+            const I64 tq = op[2];
+            t.cnot(q, tq, false);
+            t.hadamard(q, false);
+            t.hadamard(tq, false);
+            t.cnot(q, tq, false);
+            t.hadamard(q, false);
+            t.hadamard(tq, false);
+            t.cnot(q, tq, false);
+            t.hadamard(tq, false);
+            t.hadamard(tq, false);
+        } else if (code == k.multiply) {
+            t.multiply(q, op[3], op[4]);
+        }
+    }
+    return g;
+}
+
+template <typename Record>
+void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, nb::handle draw, Record record) {
+    for (I64 i = 0; i < g; ++i) {
+        const I64* op = prog + 5 * i;
+        const I64 code = op[0], q = op[1];
+        if (code == k.skip || code == k.noise || code == k.multiply) continue;
+        if (code == k.cnot || code == k.cnot_inv) {
+            t.cnot(q, op[2]);
+        } else if (code == k.measure || code == k.reset || code == k.measure_x) {
+            if (code == k.measure_x) t.h(q);
+            if (!t.row_nonzero(t.x, q)) {
+                I64 phase = t.det_phase(q);
+                I64 value = floor_mod(floor_div(-phase, 2), 2);
+                record(i, value, true);
+                if (code == k.reset && value != 0) t.pauli(q, 1, 0);
+                else if (code == k.measure_x) t.h(q);
+                continue;
+            }
+            const I64 f = t.collapse(q);
+            const I64 outcome = draw_outcome(draw, 2);
+            record(i, outcome, false);
+            // tableau_bits._after_random
+            if (outcome & 1) t.p1[f >> 6] |= U64{1} << (f & 63);
+            if (code == k.reset) {
+                if (outcome & 1) t.pauli(q, 1, 0);
+            } else if (code == k.measure_x) {
+                t.h(q);
+            }
+        } else if (code == k.pauli) {
+            t.pauli(q, op[3], op[4]);
+        } else if (code == k.h || code == k.h_inv) {
+            t.h(q);
+        } else if (code == k.p) {
+            t.p(q, false);
+        } else if (code == k.p_inv) {
+            t.p(q, true);
+        } else if (code == k.cz || code == k.cz_inv) {
+            const I64 tq = op[2];
+            t.h(tq);
+            t.cnot(q, tq);
+            t.h(tq);
+        } else if (code == k.swap) {
+            const I64 tq = op[2];
+            t.cnot(q, tq);
+            t.h(q);
+            t.h(tq);
+            t.cnot(q, tq);
+            t.h(q);
+            t.h(tq);
+            t.cnot(q, tq);
+            t.h(tq);
+            t.h(tq);
+        }
+    }
+}
+
+I64 tableau_run(Program program, ConstVector codes, Matrix x, Matrix z, Vector ph, Matrix dx, Matrix dz, Vector dph,
+                I64 d, I64 order, I64 po, bool bits, Vector out_ops, Vector out_values, BoolOut out_det,
+                Vector xcount, nb::handle draw) {
+    const I64 n = static_cast<I64>(x.shape(0));
+    for (auto* a : {&x, &z, &dx, &dz})
+        if (static_cast<I64>(a->shape(0)) != n || static_cast<I64>(a->shape(1)) != n)
+            throw nb::value_error("the tableau blocks must be n x n");
+    if (static_cast<I64>(ph.shape(0)) != n || static_cast<I64>(dph.shape(0)) != n ||
+        static_cast<I64>(xcount.shape(0)) != n)
+        throw nb::value_error("the phase vectors and xcount must have n entries");
+    if (program.shape(1) != 5 || codes.shape(0) < 16) throw nb::value_error("bad program or codes");
+    if (d < 2 || d >= (I64{1} << 31) || order != po * d || (po != 1 && po != 2) || (bits && d != 2))
+        throw nb::value_error("bad dimension or phase order");
+    if (out_values.shape(0) != out_ops.shape(0) || out_det.shape(0) != out_ops.shape(0))
+        throw nb::value_error("the outputs must have the same length");
+    const I64* cd = codes.data();
+    const Codes k{cd[0], cd[1], cd[2], cd[3], cd[4], cd[5], cd[6], cd[7],
+                  cd[8], cd[9], cd[10], cd[11], cd[12], cd[13], cd[14], cd[15]};
+    const I64 g = static_cast<I64>(program.shape(0));
+    const I64* prog = program.data();
+    // Every qudit of the program must be in range: compile checked that, so this only guards memory.
+    for (I64 i = 0; i < g; ++i) {
+        const I64* op = prog + 5 * i;
+        if (op[1] < 0 || op[1] >= n || op[2] < 0 || op[2] >= n) throw nb::value_error("qudit out of range");
+    }
+    const I64 cap = static_cast<I64>(out_ops.shape(0));
+    I64 count = 0;
+    I64 *ops = out_ops.data(), *values = out_values.data();
+    bool* det = out_det.data();
+    auto record = [&](I64 i, I64 value, bool deterministic) {
+        if (count >= cap) throw nb::value_error("more measurements than outputs");
+        ops[count] = i;
+        values[count] = value;
+        det[count] = deterministic;
+        ++count;
+    };
+    if (bits) {
+        Bits t(x.data(), z.data(), ph.data(), dx.data(), dz.data(), dph.data(), n);
+        try {
+            run_bits(t, prog, g, k, draw, record);
+        } catch (...) {
+            // As the Python loop's `finally`: the arrays hold the tableau where the loop stopped.
+            t.store(x.data(), z.data(), ph.data(), dx.data(), dz.data(), dph.data(), xcount.data());
+            throw;
+        }
+        t.store(x.data(), z.data(), ph.data(), dx.data(), dz.data(), dph.data(), xcount.data());
+        return count;
+    }
+    Dense t{x.data(), z.data(), ph.data(), dx.data(), dz.data(), dph.data(), n, d, order, po, std::vector<I64>(n, 0)};
+    for (I64 r = 0; r < n; ++r)
+        for (I64 i = 0; i < n; ++i) t.xcount[i] += t.x[r * n + i] != 0;
+    try {
+        run_dense(t, prog, g, k, draw, record);
+    } catch (...) {
+        std::copy(t.xcount.begin(), t.xcount.end(), xcount.data());
+        throw;
+    }
+    std::copy(t.xcount.begin(), t.xcount.end(), xcount.data());
+    return count;
+}
+
+}  // namespace
+
+void bind_tableau_run(nb::module_& m) {
+    m.def("tableau_run", &tableau_run, "program"_a.noconvert(), "codes"_a.noconvert(), "x"_a.noconvert(),
+          "z"_a.noconvert(), "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert(),
+          "d"_a, "order"_a, "po"_a, "bits"_a, "ops"_a.noconvert(), "values"_a.noconvert(),
+          "deterministic"_a.noconvert(), "xcount"_a.noconvert(), "draw"_a,
+          "Runs the compiled operations of sdim.tableau.tableau_runner (rows code, qudit, target, a, b) "
+          "with the noise off on the reduced int64 tableau arrays, in place, as TableauRunner.run_records "
+          "does: on bit-packed rows when `bits` (d = 2), else on the arrays. Each measurement writes its "
+          "operation, outcome and whether it was deterministic; a random one draws its outcome with "
+          "draw(d). xcount gets the X counts of the stabilizers. Returns the number of measurements.");
+}
+
+}  // namespace sdim_native
