@@ -52,6 +52,7 @@ from .._jit import _kernel
 from ._draws import measurement_outcome
 from .dataclasses import MeasurementResult
 from .tableau_prime import ExtendedTableau
+from .._backend import instruction_fields
 from .tableau_optimized import (
     JIT_ENABLED, _addmod, _canon, _det_measure_kernel, _exponentiate_kernel, _first_x_kernel,
     _hadamard_kernel, _mulmod, _multiply_kernel, _pauli_kernel, _phase_kernel,
@@ -523,31 +524,42 @@ class TableauRunner:
             return None
         d = tableau.dimension
         n = tableau.num_qudits
-        gate_ids = [instruction.gate_id for instruction in operations]
-        qudits = [instruction.qudit_index for instruction in operations]
-        targets = [instruction.target_index for instruction in operations]
         count = len(operations)
         codes = np.full(count, -1, dtype=np.int64)
         qs = np.zeros(count, dtype=np.int64)
         ts = np.zeros(count, dtype=np.int64)
         args_a = np.zeros(count, dtype=np.int64)
         args_b = np.zeros(count, dtype=np.int64)
-        if count and set(map(type, qudits)) <= _PLAIN and set(map(type, targets)) <= _PLAIN \
-                and set(map(type, gate_ids)) <= {int}:
+        # The fields in one pass through sdim._native, as int64 with None masks; else as lists.
+        fields = instruction_fields(operations) if count else None
+        common = fields is not None
+        if fields is None:
+            gate_ids = [instruction.gate_id for instruction in operations]
+            qudits = [instruction.qudit_index for instruction in operations]
+            targets = [instruction.target_index for instruction in operations]
+            common = bool(count and set(map(type, qudits)) <= _PLAIN and set(map(type, targets)) <= _PLAIN
+                          and set(map(type, gate_ids)) <= {int})
+        if common:
             # The common case, at once: gates without parameters on plain int indices in range,
-            # which Program.apply_gate passes to the gate as they are.  None becomes NaN, and an
-            # int beyond 2**53 is out of range either way.
-            gid = np.array(gate_ids, dtype=np.int64)
-            q = np.array(qudits, dtype=np.float64)
-            t = np.array(targets, dtype=np.float64)
+            # which Program.apply_gate passes to the gate as they are.  Without the extension None
+            # becomes NaN, and an int beyond 2**53 is out of range either way.
+            if fields is not None:
+                gid, q, t, q_none, no_target = fields
+                q_in = ~q_none & (q >= 0) & (q < n)
+                t_in = ~no_target & (t >= 0) & (t < n)
+            else:
+                gid = np.array(gate_ids, dtype=np.int64)
+                q = np.array(qudits, dtype=np.float64)
+                t = np.array(targets, dtype=np.float64)
+                q_none = np.isnan(q)
+                no_target = np.isnan(t)
+                q_in = (q >= 0) & (q < n)
+                t_in = (t >= 0) & (t < n)
             known = (gid >= 0) & (gid < _ONE_QUDIT_TABLE.shape[0])
             gid_known = np.where(known, gid, 0)
-            no_target = np.isnan(t)
-            q_in = (q >= 0) & (q < n)
-            t_in = (t >= 0) & (t < n)
             one = known & (_ONE_QUDIT_TABLE[gid_known] >= 0) & q_in & no_target
             two = known & (_TWO_QUDIT_TABLE[gid_known] >= 0) & q_in & t_in & (q != t)
-            skip = known & _ANNOTATION_TABLE[gid_known] & np.isnan(q) & no_target
+            skip = known & _ANNOTATION_TABLE[gid_known] & q_none & no_target
             codes[one] = _ONE_QUDIT_TABLE[gid[one]]
             for gate_id, (a, b) in _PAULI_POWERS.items():
                 pauli = one & (gid == gate_id)
@@ -573,7 +585,7 @@ class TableauRunner:
         for i in np.flatnonzero((codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)).tolist():
             if i not in measured:
                 # The index MeasurementResult gets from Program.apply_gate: the instruction's own.
-                measured[i] = qudits[i]
+                measured[i] = operations[i].qudit_index
         return cls(operations, codes, qs, ts, args_a, args_b, measured, d, n)
 
     def run(self, tableau, apply_gate, noise_on):

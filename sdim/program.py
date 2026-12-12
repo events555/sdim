@@ -1235,8 +1235,19 @@ def _bulk_ir_fields(operations, num_qudits: int):
     -num_qudits on becomes the qudit it counts back to, and any other index stays as it is.
     Returns None unless every gate id is a Python int and every index a Python int or None, all
     of them in int64.  The caller then takes its loop, which keeps its own handling of anything
-    else.  Every pass runs in C.
+    else.  Every pass runs in C, and with sdim._native all three fields come in one pass.
     """
+    from ._backend import instruction_fields
+    native = instruction_fields(operations)
+    if native is not None:
+        gid, x_q, x_t, none_q, none_t = native
+        if (x_q == _NO_QUDIT).any() or (x_t == _NO_QUDIT).any():
+            return None                 # as below, where that value stands for None
+        for x, none in ((x_q, none_q), (x_t, none_t)):
+            back = (x < 0) & (x >= -num_qudits)
+            x[back] += num_qudits
+            x[none] = -1
+        return gid, x_q, x_t
     gate_ids = list(map(_GATE_ID_FIELD, operations))
     qudits = list(map(_QUDIT_FIELD, operations))
     targets = list(map(_TARGET_FIELD, operations))
@@ -3645,14 +3656,15 @@ class Program:
             tableau = self._stabilizer_tableau
             measurement_counts = [0] * num_qudits  
             if runner is not None and runner.accepts(tableau):
-                for gate, measurement_result in runner.run(tableau, self.apply_gate,
-                                                           self._tableau_noise_enabled):
+                for _, measurement_result in runner.run(tableau, self.apply_gate, self._tableau_noise_enabled):
                     qudit_index = measurement_result.qudit_index
+                    rounds = results[qudit_index]
                     measurement_number = measurement_counts[qudit_index]
-                    measurement_counts[qudit_index] += 1
-                    if len(results[qudit_index]) <= measurement_number:
-                        results[qudit_index].append([])
-                    results[qudit_index][measurement_number].append(measurement_result)
+                    measurement_counts[qudit_index] = measurement_number + 1
+                    if len(rounds) <= measurement_number:
+                        rounds.append([measurement_result])
+                    else:
+                        rounds[measurement_number].append(measurement_result)
                 tableau.modulo()
                 if options.show_measurement:
                     self._print_shot(shot)

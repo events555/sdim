@@ -8152,8 +8152,15 @@ def _flat_generators(mechs: list) -> tuple | None:
     entries, generator by generator, in dict order. Returns None when an entry is not a Python
     int (a NumPy integer, a bool, a float) or does not fit in int64. The caller then takes its
     entry-by-entry path, which keeps its own checks and messages. Every step runs in C over the
-    lists of the model, a few passes over its entries in all.
+    lists of the model, a few passes over its entries in all, or in one pass in sdim._native when
+    the generators are lists of plain dicts.
     """
+    if type(mechs) is list:
+        from ._backend import _native
+        native = _native()
+        flat = None if native is None else native.flat_generators(mechs)
+        if flat is not None:
+            return flat
     gen_lists = list(map(operator.attrgetter("generators"), mechs))
     n_gens = np.fromiter(map(len, gen_lists), dtype=np.int64, count=len(gen_lists))
     gens = list(itertools.chain.from_iterable(gen_lists))
