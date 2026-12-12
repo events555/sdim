@@ -18,8 +18,10 @@ numbers.
 Steps:
 - sdim: `frame` (`Program.sample_detectors(n, dtype="auto")`), `frame_int64` (the same on the
   int64 frame kernel, with the packed kernels turned off), `frame_packed`
-  (`sample_detectors(n, bit_packed=True)`), `dem` (`compile_sampler(dtype="auto").sample(n)`) and
-  `dem_packed` (`sample(n, bit_packed=True)`).
+  (`sample_detectors(n, bit_packed=True)`), `frame_dem` and `frame_dem_packed` (the same two with
+  `method="dem"`, the fast walk of the DEM sampler), `dem` (`compile_sampler(dtype="auto").sample(n)`),
+  `dem_packed` (`sample(n, bit_packed=True)`), and `dem_fast` and `dem_fast_packed` (the same two
+  from `compile_sampler(dtype="auto", fast=True)`).
 - stim: `frame` (`compile_detector_sampler().sample(n, separate_observables=True)`),
   `frame_packed` (the same with `bit_packed=True`), `dem` and `dem_packed`
   (`dem.compile_sampler().sample(n, bit_packed=...)`).
@@ -93,11 +95,17 @@ def sdim_steps(spec: Spec, steps: list[str]):
         "frame_int64": unpacked_kernel,
         "frame": lambda n: program.sample_detectors(n, dtype="auto"),
         "frame_packed": lambda n: program.sample_detectors(n, bit_packed=True),
+        "frame_dem": lambda n: program.sample_detectors(n, dtype="auto", method="dem"),
+        "frame_dem_packed": lambda n: program.sample_detectors(n, bit_packed=True, method="dem"),
     }
     if any(s.startswith("dem") for s in steps):
-        sampler = DetectorErrorModel.from_circuit(circuit).compile_sampler(1, dtype="auto")
+        dem = DetectorErrorModel.from_circuit(circuit)
+        sampler = dem.compile_sampler(1, dtype="auto")
+        fast = dem.compile_sampler(1, dtype="auto", fast=True)
         calls["dem"] = lambda n: sampler.sample(n)
         calls["dem_packed"] = lambda n: sampler.sample(n, bit_packed=True)
+        calls["dem_fast"] = lambda n: fast.sample(n)
+        calls["dem_fast_packed"] = lambda n: fast.sample(n, bit_packed=True)
     return calls
 
 
