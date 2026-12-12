@@ -705,6 +705,10 @@ HEADER = "DIMENSION 3\nDETECTORS 2\nOBSERVABLES 1\n"
 
 
 @pytest.mark.parametrize("body,message", [
+    ('DETECTOR D０ "label"', "line 4: expected DETECTOR"),
+    ("LOGICAL_OBSERVABLE L⁰ label", "line 4: expected LOGICAL_OBSERVABLE"),
+    ("ERROR(0.١) D0=1", "line 4: expected ERROR"),
+    ("TABLE T0 2 1e-２:1,0", "line 4: bad table row"),
     ("ERROR(0.1) D0=1\nTABLE T0 2 0.5:1,0\n", "line 5: TABLE lines must come before the first ERROR line"),
     ("TABLE T0 2 0.5:1,0\nTABLE T0 2 0.5:1,0\n", "line 5: table T0 is given twice"),
     ("TABLE X0 2 0.5:1,0\n", "line 4: expected TABLE T<index>"),
@@ -738,7 +742,7 @@ HEADER = "DIMENSION 3\nDETECTORS 2\nOBSERVABLES 1\n"
 ])
 def test_reader_refuses(body, message, tmp_path):
     path = tmp_path / "bad.dem"
-    path.write_text(HEADER + body)
+    path.write_text(HEADER + body, encoding="utf-8")
     with pytest.raises(ValueError, match=message):
         DetectorErrorModel.read_from_file(path)
 
