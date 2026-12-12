@@ -5143,6 +5143,54 @@ def _merge_groups(group, probs, sources, ct, cv, cp) -> list:
             for probability, j, parts in merged]
 
 
+_LINE_BATCH = 32_768
+
+
+def _pack_line_batches(group, line_mech, ptr, tgt, val):
+    """Keep the first canonical vector and the ordered input mechanisms of each merged line."""
+    order = np.argsort(group, kind="stable")
+    starts = np.empty(int(group.max()) + 2, dtype=np.int64)
+    starts[0] = 0
+    np.cumsum(np.bincount(group), out=starts[1:])
+    batches = []
+    for lo in range(0, len(starts) - 1, _LINE_BATCH):
+        offsets = starts[lo:lo + _LINE_BATCH + 1]
+        first = order[offsets[:-1]]
+        counts = ptr[first + 1] - ptr[first]
+        entries = _segments(ptr[first], counts)
+        batches.append((offsets - offsets[0], line_mech[order[offsets[0]:offsets[-1]]],
+                        counts, tgt[entries], val[entries]))
+    return batches
+
+
+def _unpack_line_batches(batches, mechs, pls):
+    """Build the public mutable objects a batch at a time, freeing the flat input as we go."""
+    lines = []
+    batches.reverse()
+    while batches:
+        offsets, ids, counts, targets, values = (a.tolist() for a in batches.pop())
+        merged = {}
+        start = 0
+        for i, count in enumerate(counts):
+            a, b = offsets[i], offsets[i + 1]
+            m = ids[a]
+            if b == a + 1:
+                p, source = pls[m], mechs[m].source
+            else:
+                # Many directions of the same plane share their ordered list of noise locations.
+                key = tuple(ids[a:b])
+                if key not in merged:
+                    p = pls[m]
+                    for j in key[1:]:
+                        p = _merge_pair(p, pls[j])
+                    merged[key] = p, "+".join(mechs[j].source for j in key)
+                p, source = merged[key]
+            end = start + count
+            lines.append(ErrorMechanism(p, [dict(zip(targets[start:end], values[start:end]))], source))
+            start = end
+    return lines
+
+
 def _lines_from_arrays(mechs: list, pls: list, d: int):
     """
     The mechanisms of `DetectorErrorModel.to_lines`, expanded and merged in numba.
@@ -5158,6 +5206,10 @@ def _lines_from_arrays(mechs: list, pls: list, d: int):
         return None
     line_mech, lptr, ltgt, lval = expanded
     group = _line_groups(lptr, ltgt, lval)
+    if len(group) > _LINE_BATCH:
+        batches = _pack_line_batches(group, line_mech, lptr, ltgt, lval)
+        del expanded, group, line_mech, lptr, ltgt, lval
+        return _unpack_line_batches(batches, mechs, pls)
     line_mech = line_mech.tolist()
     return _merge_groups(group.tolist(), [pls[i] for i in line_mech], [mechs[i].source for i in line_mech],
                          ltgt.tolist(), lval.tolist(), lptr.tolist())
@@ -5331,7 +5383,15 @@ def _line_groups(cptr, ctgt, cval, solo=None) -> np.ndarray:
     if n <= 64:
         return _exact_line_groups(cptr, ctgt, cval, solo)
     sizes = np.diff(cptr)
-    h = _line_hashes(cptr, ctgt, cval)
+    # Each hash needs scratch proportional to the entries, not just the line count.
+    if n <= _LINE_BATCH:
+        h = _line_hashes(cptr, ctgt, cval)
+    else:
+        h = np.empty(n, dtype=np.uint64)
+        for lo in range(0, n, _LINE_BATCH):
+            ptr = cptr[lo:lo + _LINE_BATCH + 1]
+            entries = slice(ptr[0], ptr[-1])
+            h[lo:lo + len(ptr) - 1] = _line_hashes(ptr - ptr[0], ctgt[entries], cval[entries])
     line = np.arange(n, dtype=np.int64)
     rep = line.copy()
     normal = line if solo is None else np.flatnonzero(~solo)
@@ -5339,11 +5399,12 @@ def _line_groups(cptr, ctgt, cval, solo=None) -> np.ndarray:
         _, first, where = np.unique(h[normal], return_index=True, return_inverse=True)
         rep[normal] = normal[first[where.reshape(-1)]]
     dup = np.flatnonzero(rep != line)
-    if len(dup):
-        same = sizes[dup] == sizes[rep[dup]]
+    for lo in range(0, len(dup), _LINE_BATCH):
+        block = dup[lo:lo + _LINE_BATCH]
+        same = sizes[block] == sizes[rep[block]]
         if same.all():
-            a = _segments(cptr[dup], sizes[dup])
-            b = _segments(cptr[rep[dup]], sizes[dup])
+            a = _segments(cptr[block], sizes[block])
+            b = _segments(cptr[rep[block]], sizes[block])
             same = (ctgt[a] == ctgt[b]) & (cval[a] == cval[b])
         if not same.all():
             # A hash collision: group exactly instead.
