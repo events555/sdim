@@ -57,3 +57,5 @@ Differing values against Linux: macOS arm64 218, macOS x86_64 558, Windows 723 (
 | float ** int in depolarizing_subgroup_probability and _noise_rows | none seen | 712, 5276 | exact-merge (integer d ** k) | 0 |
 
 No uncovered class. text-io shows no differing key.
+
+Rule for every xplat fix (lead, from 7.0's measurements): replace each libm call (log, log1p, expm1, exp, pow) by a correctly rounded equivalent and keep the float operations between calls exactly as they are. IEEE basic operations are identical on every platform, so this is portable. Per-call correctly rounded moves 0 Linux fingerprint keys at the class split, rank-2+ lines and _sample_plan, and 173 at the Python merges (where glibc's own log1p and expm1 are not correctly rounded). Evaluating a whole expression in decimal and rounding once (class-split 6fbaacb) moves 83 Linux keys for biased noise instead of 0, so prefer per-call. Use the decimal module only as the rare exact fallback inside a correctly rounded function, never on a hot path.
