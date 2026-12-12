@@ -14,13 +14,18 @@ cover both.
 
 from __future__ import annotations
 
+import os
+import pickle
+import sys
+
 import numpy as np
 import pytest
 
 pytest.importorskip("pymatching")
 
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
-    _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
+    _CHECK_MATRIX_MIN_EDGES, CompiledMatchingDecoder, MatchingDecoder, _graph_edge_by_edge,
+    _graph_from_check_matrix, _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
 
 from test_pymatching_lift import (PASSES, decoder_for, hand_built, hand_built_faults, injected_faults,
                                   reference_decode)
@@ -157,3 +162,178 @@ def test_repeated_shots_that_cannot_be_matched_all_predict_zero():
     odd = np.zeros((5, nd), dtype=np.int64)
     odd[:, nd - 1] = 1                    # a single value on the chain without a boundary
     np.testing.assert_array_equal(compiled.decode_shots(odd), 0)
+
+
+# -- the batch path against the per-shot path, on the comparison's circuits ------------------------
+
+_COMPARE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "benchmarks",
+                        "compare")
+_CIRCUIT_DECODERS: dict = {}
+
+
+def circuit_decoder(family: str, rotated: bool, L: int, q: int) -> CompiledMatchingDecoder:
+    """The default decoder of a memory circuit of benchmarks/compare (dep noise, L rounds)."""
+    key = family, rotated, L, q
+    if key not in _CIRCUIT_DECODERS:
+        if not os.path.isdir(_COMPARE):
+            pytest.skip("benchmarks/compare is not in this checkout")
+        sys.path[:0] = [os.path.join(_COMPARE, "adapters"), _COMPARE]
+        try:
+            from circuits import Spec, build
+            from sdim_adapter import to_sdim
+        finally:
+            del sys.path[:2]
+        from sdim.dem import DetectorErrorModel
+        spec = Spec(family=family, L=L, d=q, rotated=rotated, noise="dep", p=0.01)
+        dem = DetectorErrorModel.from_circuit(to_sdim(build(spec)))
+        _CIRCUIT_DECODERS[key] = MatchingDecoder(matching_passes=PASSES).compile_decoder_for_dem(dem), dem
+    return _CIRCUIT_DECODERS[key]
+
+
+def per_shot(compiled: CompiledMatchingDecoder) -> CompiledMatchingDecoder:
+    """A copy of `compiled` that never takes the decode_batch path, only `_match_and_lift`."""
+    copy = pickle.loads(pickle.dumps(compiled))
+    copy._batch = False
+    return copy
+
+
+def random_syndromes(compiled: CompiledMatchingDecoder, dem, shots: int, seed: int) -> np.ndarray:
+    """
+    Sampled shots, syndromes of injected faults, uniformly random syndromes at a few densities,
+    all-zero shots and repeats of all of these, shuffled.
+    """
+    rng = np.random.default_rng(seed)
+    q, nd = compiled.dimension, compiled.num_detectors
+    sampled, _ = dem.sample(shots, seed=seed)
+    parts = [np.asarray(sampled, dtype=np.int64), injected_faults(dem, shots, seed=seed + 1),
+             np.zeros((shots // 10, nd), dtype=np.int64)]
+    for density in (0.01, 0.05, 0.3):
+        dense = rng.integers(1, q, size=(shots // 3, nd)) * (rng.random((shots // 3, nd)) < density)
+        parts.append(dense.astype(np.int64))
+    return with_repeats(np.concatenate(parts), seed=seed)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+@pytest.mark.parametrize("family, rotated", [("repetition", True), ("surface", True), ("surface", False)])
+def test_batch_path_matches_the_per_shot_path_on_circuits(family, rotated, q):
+    """
+    `decode_shots` against the per-shot reference and against `_match_and_lift` alone, byte for
+    byte, on every shot. At q = 2 the batch path must be the one taken.
+    """
+    compiled, dem = circuit_decoder(family, rotated, 3, q)
+    assert compiled._batch == (q == 2)
+    detections = random_syndromes(compiled, dem, 600, seed=17 * q + rotated)
+    expected = reference_decode(compiled, detections, PASSES)[0][PASSES - 1].astype(np.int64)
+    got = compiled.decode_shots(detections)
+    assert got.dtype == np.int64 and got.shape == (len(detections), compiled.num_observables)
+    assert got.tobytes() == expected.tobytes()
+    assert per_shot(compiled).decode_shots(detections).tobytes() == got.tobytes()
+    assert np.count_nonzero(got) > 0
+    for n in (0, 1):
+        assert compiled.decode_shots(detections[:n]).tobytes() == expected[:n].tobytes()
+    zeros = np.zeros((5, compiled.num_detectors), dtype=np.uint8)
+    np.testing.assert_array_equal(compiled.decode_shots(zeros), np.zeros((5, compiled.num_observables)))
+
+
+@pytest.mark.parametrize("family, rotated", [("repetition", True), ("surface", True), ("surface", False)])
+def test_batch_path_matches_the_per_shot_path_on_larger_circuits_at_q2(family, rotated):
+    compiled, dem = circuit_decoder(family, rotated, 5, 2)
+    assert compiled._batch
+    sampled, _ = dem.sample(3000, seed=4)
+    detections = np.asarray(sampled)
+    expected = per_shot(compiled).decode_shots(detections)
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert np.count_nonzero(expected) > 0
+
+
+@pytest.mark.parametrize("num_observables", [0, 1, 3, 70])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_batch_path_matches_the_per_shot_path_for_any_number_of_observables(q, num_observables):
+    """
+    Hand-built graphs with integer weights, which tie often, and 0, 1, 3 or 70 observables (more
+    than 64 fault ids, so PyMatching reads the shortest paths whatever the decoder adds).
+    """
+    base = hand_built("surface", q, seed=num_observables + q)
+    rng = np.random.default_rng(num_observables)
+    m = len(base.edge_u)
+    obs = rng.integers(1, q, size=(m, num_observables)) * (rng.random((m, num_observables)) < 0.2)
+    compiled = CompiledMatchingDecoder(
+        dimension=q, num_detectors=base.num_detectors, num_observables=num_observables,
+        edge_u=base.edge_u, edge_cu=base.edge_cu, edge_v=base.edge_v, edge_cv=base.edge_cv,
+        edge_obs=obs.astype(np.int64), edge_weight=base.edge_weight, matching_passes=PASSES)
+    assert compiled._batch == (q == 2 and num_observables > 0)
+    detections = with_repeats(hand_built_faults(compiled, 1500, seed=q), seed=q)
+    detections[::7] = 0
+    expected = reference_decode(compiled, detections, PASSES)[0][PASSES - 1].astype(np.int64)
+    for n in (0, 1, len(detections)):
+        got = compiled.decode_shots(detections[:n])
+        assert got.shape == (n, num_observables) and got.dtype == np.int64
+        assert got.tobytes() == expected[:n].tobytes(), f"{n} shots"
+    assert per_shot(compiled).decode_shots(detections).tobytes() == expected.tobytes()
+
+
+# -- the graph from a check matrix -----------------------------------------------------------------
+
+def assert_same_graph(a, b) -> None:
+    assert a.edges() == b.edges()
+    assert (a.num_detectors, a.num_nodes, a.num_fault_ids) == (b.num_detectors, b.num_nodes, b.num_fault_ids)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("source", ["hand_built", "repetition", "rotated", "unrotated"])
+def test_check_matrix_graph_is_the_edge_by_edge_graph(source, q):
+    """
+    The same edges in the same order, with the same fault ids, on the same nodes, so the same
+    matchings: the hand-built graphs write half of their inner edges with the larger node first.
+    """
+    if source == "hand_built":
+        compiled = hand_built("surface", q, seed=5)
+        dem = None
+    else:
+        compiled, dem = circuit_decoder("repetition" if source == "repetition" else "surface",
+                                        source != "unrotated", 11 if source == "repetition" else 5, q)
+    assert len(compiled.edge_u) >= _CHECK_MATRIX_MIN_EDGES
+    m = len(compiled.edge_u)
+    with_ids = np.nonzero(np.asarray(compiled.edge_obs, dtype=np.int64).reshape(m, -1) % 2)
+    for fault_ids in (None, with_ids):
+        fast = _graph_from_check_matrix(compiled, fault_ids)
+        slow = _graph_edge_by_edge(compiled, fault_ids)
+        assert_same_graph(fast, slow)
+    # The decoder's own graph is built from the check matrix.
+    own = _graph_edge_by_edge(compiled, with_ids if compiled._batch else None)
+    if compiled._batch:
+        own.ensure_num_fault_ids(65)
+    assert_same_graph(compiled._matching, own)
+    detections = (hand_built_faults(compiled, 300, seed=1) if dem is None
+                  else np.asarray(dem.sample(300, seed=1)[0]))
+    fired = (detections[:, :compiled._num_nodes] % q != 0) & compiled._matchable
+    for row in fired.astype(np.uint8)[fired.any(axis=1)]:
+        try:
+            expected = slow.decode_to_edges_array(row)
+        except ValueError:
+            with pytest.raises(ValueError):
+                fast.decode_to_edges_array(row)
+            continue
+        np.testing.assert_array_equal(fast.decode_to_edges_array(row), expected)
+
+
+def test_check_matrix_graph_is_refused_where_it_would_differ():
+    compiled = hand_built("surface", 2, seed=5)
+    edges = dict(dimension=2, num_detectors=compiled.num_detectors, num_observables=2, edge_u=compiled.edge_u,
+                 edge_cu=compiled.edge_cu, edge_v=compiled.edge_v, edge_cv=compiled.edge_cv,
+                 edge_obs=compiled.edge_obs, edge_weight=compiled.edge_weight)
+    assert _graph_from_check_matrix(compiled, None) is not None
+    heavy = compiled.edge_weight.copy()
+    heavy[3] = 2.0 ** 25                      # add_edge warns and leaves this edge out
+    loop = compiled.edge_v.copy()
+    loop[0] = compiled.edge_u[0]
+    empty = np.zeros(0, dtype=np.int64)
+    for change in ({"edge_weight": heavy}, {"edge_v": loop}, {"edge_weight": heavy * np.nan},
+                   {"edge_u": empty, "edge_v": empty, "edge_cu": empty, "edge_cv": empty,
+                    "edge_obs": np.zeros((0, 2), dtype=np.int64), "edge_weight": empty.astype(float)}):
+        odd = CompiledMatchingDecoder.__new__(CompiledMatchingDecoder)
+        odd.__dict__.update({**edges, **change})
+        assert _graph_from_check_matrix(odd, None) is None
+    with pytest.warns(UserWarning):
+        heavy_decoder = CompiledMatchingDecoder(**{**edges, "edge_weight": heavy})
+    assert len(heavy_decoder._matching.edges()) == len(compiled.edge_u) - 1

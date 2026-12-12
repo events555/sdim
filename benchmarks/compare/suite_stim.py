@@ -472,7 +472,7 @@ def report(data, out_dir) -> str:
              "`decode_batch` on bit-packed shots. The fast decoder may break minimum-weight ties "
              "differently; ratios and the summary use the default, not the faster of the two."
              if _by_key(records, "speed_fast_decode") else
-             "shepherd's `decode_shots` (one PyMatching call per shot, then lifting) against "
+             "shepherd's `decode_shots` (one `decode_batch` call per block at q = 2) against "
              "`decode_batch` on bit-packed shots."))
         note = loaded(data)
         parts.append(f"{note}Who is faster, by step:\n\n" + _who_is_faster(records))

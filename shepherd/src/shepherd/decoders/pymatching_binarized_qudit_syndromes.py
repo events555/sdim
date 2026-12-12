@@ -180,34 +180,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """
         d = self.dimension
         self._batch = _batch_applies(self)
-        self._matching = pymatching.Matching()
-        if self._batch:
-            # Each edge carries its observables as fault ids, for decode_batch (see
-            # `_decode_batch`). Fault ids do not change the matching or the edges it returns.
-            # Most edges carry no observable and get None. The others get their set from one
-            # pass over the non-zero entries, not one numpy call per edge.
-            obs_ids = [None] * len(self.edge_u)
-            rows, cols = np.nonzero(
-                np.asarray(self.edge_obs, dtype=np.int64).reshape(len(self.edge_u), -1) % 2)
-            for k, o in zip(rows.tolist(), cols.tolist()):
-                if obs_ids[k] is None:
-                    obs_ids[k] = {o}
-                else:
-                    obs_ids[k].add(o)
-            for u, v, w, f in zip(self.edge_u.tolist(), self.edge_v.tolist(),
-                                  self.edge_weight.tolist(), obs_ids):
-                if v < 0:
-                    self._matching.add_boundary_edge(u, fault_ids=f, weight=w, merge_strategy="disallow")
-                else:
-                    self._matching.add_edge(u, v, fault_ids=f, weight=w, merge_strategy="disallow")
-            self._matching.ensure_num_fault_ids(
-                self.num_observables if self.fast else max(self.num_observables, _BATCH_MIN_FAULT_IDS))
-        else:
-            for u, v, w in zip(self.edge_u.tolist(), self.edge_v.tolist(), self.edge_weight.tolist()):
-                if v < 0:
-                    self._matching.add_boundary_edge(u, weight=w, merge_strategy="disallow")
-                else:
-                    self._matching.add_edge(u, v, weight=w, merge_strategy="disallow")
+        self._matching = _matching_graph(self)
         # PyMatching wants syndromes of exactly its own length, which ends at the last detector
         # that has an edge. Detectors without edges can never be matched, so they are left out.
         self._num_nodes = self._matching.num_detectors
@@ -584,6 +557,128 @@ def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
     scale = 1.0 if np.all(w == np.round(w)) else (2 ** 24 - 1) / w.max()
     return bool(w.min() * scale >= 1)
 
+
+def _matching_graph(decoder: CompiledMatchingDecoder) -> pymatching.Matching:
+    """
+    The PyMatching graph of the decoder's edges, in edge order, with "disallow" for a second
+    edge on the same pair. When the decoder qualifies for `_decode_batch`, each edge carries its
+    observables as fault ids (fault ids do not change the matching or the edges it returns) and
+    the graph has at least `_BATCH_MIN_FAULT_IDS` of them, or exactly `num_observables` with
+    `fast`.
+
+    The graph is built in one call from a check matrix (`_graph_from_check_matrix`) where that
+    gives the graph `_graph_edge_by_edge` builds and there are enough edges to pay for the
+    matrices (about 0.1 ms, the time of some 100 `add_edge` calls), and edge by edge otherwise.
+    """
+    fault_ids = None
+    if decoder._batch:
+        m = len(decoder.edge_u)
+        fault_ids = np.nonzero(np.asarray(decoder.edge_obs, dtype=np.int64).reshape(m, -1) % 2)
+    matching = None
+    if len(decoder.edge_u) >= _CHECK_MATRIX_MIN_EDGES:
+        matching = _graph_from_check_matrix(decoder, fault_ids)
+    if matching is None:
+        matching = _graph_edge_by_edge(decoder, fault_ids)
+    if decoder._batch:
+        no = decoder.num_observables
+        matching.ensure_num_fault_ids(no if decoder.fast else max(no, _BATCH_MIN_FAULT_IDS))
+    return matching
+
+
+def _graph_edge_by_edge(decoder: CompiledMatchingDecoder, fault_ids) -> pymatching.Matching:
+    """
+    The graph of `_matching_graph`, one `add_edge` or `add_boundary_edge` call per edge.
+
+    Args:
+        decoder: The decoder whose edges to add (edge_u, edge_v, edge_weight).
+        fault_ids: None, or (edges, ids) as `np.nonzero` gives them: edge edges[i] carries
+            fault id ids[i]. Most edges carry none and get None.
+    """
+    matching = pymatching.Matching()
+    obs_ids = [None] * len(decoder.edge_u)
+    if fault_ids is not None:
+        for k, o in zip(fault_ids[0].tolist(), fault_ids[1].tolist()):
+            if obs_ids[k] is None:
+                obs_ids[k] = {o}
+            else:
+                obs_ids[k].add(o)
+    for u, v, w, f in zip(decoder.edge_u.tolist(), decoder.edge_v.tolist(),
+                          decoder.edge_weight.tolist(), obs_ids):
+        if v < 0:
+            matching.add_boundary_edge(u, fault_ids=f, weight=w, merge_strategy="disallow")
+        else:
+            matching.add_edge(u, v, fault_ids=f, weight=w, merge_strategy="disallow")
+    return matching
+
+
+def _graph_from_check_matrix(decoder: CompiledMatchingDecoder, fault_ids) -> pymatching.Matching | None:
+    """
+    The graph of `_graph_edge_by_edge` from one `Matching.load_from_check_matrix` call, or None
+    where that call would not build the same graph.
+
+    PyMatching's loader adds column c of the check matrix with the same C++ call that
+    `add_edge` (two rows: node1, node2 in the column's stored order) or `add_boundary_edge`
+    (one row, with `use_virtual_boundary_node=True`) makes, with column c of the faults matrix
+    as fault ids, weight `weights[c]` and no error probability, column by column. It starts from
+    as many nodes and fault ids as the matrices have rows, which here are the largest node and
+    fault id plus one, the sizes that adding the edges one by one ends with. So the edges, their
+    order and each node's list of neighbours are those of `_graph_edge_by_edge`.
+
+    The loader differs from `add_edge` where it adds an edge whose weight is above PyMatching's
+    largest (2**24 - 1 in absolute value; `add_edge` warns and leaves it out) and on a negative
+    node, a self-loop or a node or weight that is not a plain integer or float, so such a decoder
+    (only a hand-built one) returns None. So does one without edges.
+
+    Args:
+        decoder: As for `_graph_edge_by_edge`.
+        fault_ids: As for `_graph_edge_by_edge`.
+    """
+    from scipy.sparse import csc_matrix
+
+    u = np.asarray(decoder.edge_u)
+    v = np.asarray(decoder.edge_v)
+    w = np.asarray(decoder.edge_weight)
+    m = u.shape[0] if u.ndim == 1 else 0
+    if m == 0 or v.shape != u.shape or w.shape != u.shape:
+        return None
+    if any(a.dtype.kind not in "iu" or (a.dtype.kind == "u" and a.dtype.itemsize >= 8) for a in (u, v)):
+        return None
+    if w.dtype.kind not in "iuf":
+        return None
+    u = u.astype(np.int64)
+    v = v.astype(np.int64)
+    w = w.astype(np.float64)
+    if int(u.min()) < 0 or bool(np.any(u == v)) or not bool(np.all(np.abs(w) <= _MAX_EDGE_WEIGHT)):
+        return None
+    inner = v >= 0
+    indptr = np.zeros(m + 1, dtype=np.int64)
+    np.cumsum(1 + inner, out=indptr[1:])
+    indices = np.empty(int(indptr[-1]), dtype=np.int64)
+    indices[indptr[:-1]] = u
+    indices[indptr[:-1][inner] + 1] = v[inner]
+    nodes = int(max(int(u.max()), int(v.max()))) + 1
+    check = csc_matrix((np.ones(indices.shape[0], dtype=np.uint8), indices, indptr), shape=(nodes, m))
+    if fault_ids is None or len(fault_ids[0]) == 0:
+        faults = csc_matrix((np.zeros(0, dtype=np.uint8), np.zeros(0, dtype=np.int64),
+                             np.zeros(m + 1, dtype=np.int64)), shape=(0, m))
+    else:
+        edges, ids = (np.asarray(a, dtype=np.int64) for a in fault_ids)
+        fptr = np.zeros(m + 1, dtype=np.int64)
+        np.cumsum(np.bincount(edges, minlength=m), out=fptr[1:])
+        # np.nonzero lists the ids edge by edge and in increasing order within an edge, the order
+        # in which `add_edge` stores a set of them.
+        faults = csc_matrix((np.ones(ids.shape[0], dtype=np.uint8), ids, fptr), shape=(int(ids.max()) + 1, m))
+    matching = pymatching.Matching()
+    matching.load_from_check_matrix(check, weights=w, faults_matrix=faults, merge_strategy="disallow",
+                                    use_virtual_boundary_node=True)
+    return matching
+
+
+# The fewest edges for which `_matching_graph` builds from a check matrix.
+_CHECK_MATRIX_MIN_EDGES = 128
+
+# PyMatching's largest edge weight in absolute value: `add_edge` leaves out an edge above it.
+_MAX_EDGE_WEIGHT = 2 ** 24 - 1
 
 # With more than 64 fault ids, PyMatching's decode_batch reads observables off the shortest paths
 # that decode_to_edges_array returns (not off its 64-bit masks, which may take another path of

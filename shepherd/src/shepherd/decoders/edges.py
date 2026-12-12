@@ -36,6 +36,8 @@ same edges as before, and its rows do not have the key, so they stay as they wer
 
 from __future__ import annotations
 
+import itertools
+import operator
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -72,8 +74,12 @@ def largest_mechanism_lines(dem: DetectorErrorModel) -> int:
     Exact, in Python ints, one pass over the mechanisms.
     """
     q = int(dem.dimension)
-    k = max((len(mech.generators) for mech in dem.mechanisms
-             if getattr(mech, "table", None) is None), default=0)
+    mechanisms = dem.mechanisms
+    if _has_tables(mechanisms):
+        k = max((len(mech.generators) for mech in mechanisms
+                 if getattr(mech, "table", None) is None), default=0)
+    else:
+        k = max(map(len, map(operator.attrgetter("generators"), mechanisms)), default=0)
     return (q ** k - 1) // (q - 1)
 
 
@@ -82,7 +88,19 @@ def has_tables(dem: DetectorErrorModel) -> bool:
     Whether `dem` has a table mechanism, which every edge form replaces by first-order lines (see
     the module docstring). One pass over the mechanisms.
     """
-    return any(getattr(mech, "table", None) is not None for mech in dem.mechanisms)
+    return _has_tables(dem.mechanisms)
+
+
+def _has_tables(mechanisms) -> bool:
+    """
+    `any(getattr(mech, "table", None) is not None for mech in mechanisms)`, in C where every
+    mechanism has the attribute (the generator above runs Python code per mechanism).
+    """
+    try:
+        tables = map(operator.attrgetter("table"), mechanisms)
+        return any(map(operator.is_not, tables, itertools.repeat(None)))
+    except AttributeError:
+        return any(getattr(mech, "table", None) is not None for mech in mechanisms)
 
 
 def resolved_settings(params: dict, edges: str, dem: DetectorErrorModel) -> dict:
