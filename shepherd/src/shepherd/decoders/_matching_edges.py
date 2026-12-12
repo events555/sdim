@@ -42,6 +42,8 @@ from numba import njit
 from sdim._jit import _kernel
 from sdim.dem import _merge_certified, _mod_inverse
 
+from shepherd.decoders.edges import _has_tables
+
 _OK = 0
 _NOT_CANONICAL = 1
 _BAD_MERGE = 2
@@ -353,7 +355,7 @@ def _lines(dem, resolved: str):
     from sdim.dem import _MAX_SAMPLE_DIMENSION, _generator_line_arrays, _is_prime
 
     mechanisms = dem.mechanisms
-    if any(getattr(mech, "table", None) is not None for mech in mechanisms):
+    if _has_tables(mechanisms):
         return None
     d = int(dem.dimension)
     if not _is_prime(d) or d > _MAX_SAMPLE_DIMENSION:

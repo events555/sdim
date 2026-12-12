@@ -1433,7 +1433,7 @@ class DetectorErrorModel:
         if not _is_prime(d):
             raise ValueError(f"to_lines needs a prime dimension, not {d}: the split into independent line "
                              "mechanisms only holds when Z_d is a field")
-        has_tables = any(mech.table is not None for mech in self.mechanisms)
+        has_tables = _any_table(self.mechanisms)
         if has_tables and not approximate:
             self._refuse_tables("to_lines", "A general Pauli channel has no exact split into independent line "
                                 "mechanisms. Pass approximate=True for first-order lines, at most one per row "
@@ -1588,7 +1588,7 @@ class DetectorErrorModel:
                 consistent with its table (see `ErrorMechanism`) or a table
                 fails `PauliTable.check`.
         """
-        has_tables = any(mech.table is not None for mech in self.mechanisms)
+        has_tables = _any_table(self.mechanisms)
         if has_tables and not approximate:
             self._refuse_tables("to_generator_lines", "A general Pauli channel is not a subgroup, so it has no "
                                 "basis of lines. Pass approximate=True for first-order lines, at most one per row "
@@ -8255,6 +8255,11 @@ def _generator_lines(mechs: list, d: int, nd: int):
 _DENSE_MECHANISM_LIMIT = 1 << 16
 
 
+def _any_table(mechs) -> bool:
+    """`any(mech.table is not None for mech in mechs)`, with the loop in C."""
+    return any(map(operator.is_not, map(operator.attrgetter("table"), mechs), itertools.repeat(None)))
+
+
 def _flat_generators(mechs: list) -> tuple | None:
     """
     The generators of `mechs` as flat int64 arrays, when every target and coefficient is a Python int.
@@ -8567,7 +8572,7 @@ def _generator_line_arrays(mechs: list, d: int, nd: int, n_targets: int):
     mechanism above `_DENSE_MECHANISM_LIMIT`. In those cases `_generator_lines` gives the result,
     or the error, that it always gave. q must be prime.
     """
-    if d > _MAX_SAMPLE_DIMENSION or any(mech.table is not None for mech in mechs):
+    if d > _MAX_SAMPLE_DIMENSION or _any_table(mechs):
         return None
     flat = _flat_generators(mechs)
     if flat is None:

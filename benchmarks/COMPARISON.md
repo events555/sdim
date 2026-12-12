@@ -59,8 +59,10 @@ Where each tool is ahead, at the sizes run here:
   - sampling the circuit: 1.4 to 9.9 times, against stim's faster output form
   - compiling the DEM sampler: 4.5 to 27 times
   - building the decoder: 8.3 to 24.5 times
-  - decoding: 2.9 to 12.6 times. This times shepherd's decoder (PyMatching called once per shot
-    through shepherd's wrapper) against stim's DEM decoded by PyMatching's `decode_batch`.
+  - decoding: 2.9 to 12.6 times. This times shepherd's decoder, wrapper included, against
+    stim's DEM decoded by PyMatching's `decode_batch`. These two ratios predate shepherd's
+    `decode_batch` path at q = 2 and its check-matrix graph build; see "Later decoder
+    measurements" below.
 
   sdim is ahead at one step. Sampling from the detector error model, sdim is 1.9 to 3.5 times
   faster in all 24 circuits, against stim's faster output form.
@@ -72,6 +74,19 @@ Where each tool is ahead, at the sizes run here:
   - sampling the circuit: 2.2 to 141 times
   - compiling the DEM sampler: 1.7 to 17.2 times
   - sampling the DEM: 2.3 to 16.2 times
+
+- **Later decoder measurements** (not a rerun of this suite). The `decoder_compile` and `decode` ratios above were measured when shepherd still called PyMatching once per shot and built its graph one `add_edge` call at a time. With `decode_batch` at q = 2 and the check-matrix build, the same adapters (`step_decoder_compile`, `step_decode` on 2**20 shots, 131,072 to 151,515 at rotated L = 11; median of 5, one fresh process per row, 1 thread, shared 2-core host) gave:
+
+  | circuit | sdim decoder_compile | stim decoder_compile | sdim decode | sdim decode, `fast=True` | stim decode |
+  |---|---|---|---|---|---|
+  | rotated L=3 | 0.494 ms | 0.288 ms | 79.9 ns | 59.7 ns | 67.4 ns |
+  | rotated L=5 | 1.84 ms | 1.96 ms | 642 ns | 464 ns | 450 ns |
+  | rotated L=11 | 16.7 ms | 27.0 ms | 8.82 us | 6.53 us | 6.14 us |
+  | repetition L=3 | 0.311 ms | 0.0276 ms | 34.3 ns | 22.7 ns | 25.5 ns |
+  | repetition L=5 | 0.526 ms | 0.0676 ms | 59.1 ns | 45.1 ns | 52.8 ns |
+  | repetition L=11 | 1.36 ms | 0.293 ms | 272 ns | 199 ns | 208 ns |
+
+  The default decoder gives its graph 65 fault ids so that PyMatching reads the observables off the same shortest paths as shepherd's per-shot lift, which keeps its predictions identical to that lift; PyMatching then traces paths instead of XORing 64-bit masks, which accounts for most of the remaining 1.1 to 1.4 times. `fast=True` gives it one fault id per observable, as stim does, and may break minimum-weight ties differently.
 
   The circuit sampler gap grows with L: on the surface codes sdim's sampling time grows as about
   L^3.46 to L^3.54 and xtim's as about L^2.63 to L^2.77, and on the repetition code as L^2.2
@@ -337,7 +352,7 @@ No cell had an error or a timeout.
 - **Two decoders in the stim logical error rate check.** sdim's shots are decoded twice, both
   times with PyMatching 2.4.0:
   - by shepherd's decoder, built from sdim's undecomposed DEM: shepherd decomposes the
-    hyperedges itself and calls PyMatching once per shot;
+    hyperedges itself and, at q = 2, calls PyMatching's `decode_batch` on the whole block;
   - by `pymatching.Matching.from_detector_error_model` on stim's decomposed DEM, with
     `decode_batch`. This is the decoder stim's shots get.
 
@@ -538,7 +553,7 @@ Both tools sample the circuit (frame sampler) and decode with PyMatching 2.4.0; 
 ### Speed
 
 
-Noise dep at p = 0.001, L rounds at distance L, 1 thread(s) per tool. Each cell is the median of the timed calls after a warm-up, with the minimum and maximum in parentheses; per-shot steps are in seconds per shot. `sdim / stim` above 1 means stim is faster by that factor. stim's samplers are timed with bit-packed output (`bit_packed=True`, 8 detectors per byte). The `stim unpacked` column times the same sampler with one bool per detector, the form sdim returns (sdim returns uint8 arrays, `dtype="auto"`); neither form is faster at every size, so `sdim / stim (faster form)` and the summary below compare sdim with the faster of the two. The unpacked cells are timed after every other step of the stim job, because freeing an unpacked batch of about 10**6 shots raises glibc's dynamic mmap threshold, after which bit-packed sampling in the same process ran 3 to 5 times slower. sdim's DEM step does not decompose errors, so stim's `dem` column is `detector_error_model()` without `decompose_errors`; the decomposed model that PyMatching needs is in its own column. sdim's `decoder_compile` builds shepherd's matching graph from the undecomposed model (it decomposes hyperedges itself); stim's is `pymatching.Matching.from_detector_error_model` on the decomposed model. `decode` decodes detection events of the DEM sampler: shepherd's `decode_shots` (one PyMatching call per shot, then lifting) against `decode_batch` on bit-packed shots.
+Noise dep at p = 0.001, L rounds at distance L, 1 thread(s) per tool. Each cell is the median of the timed calls after a warm-up, with the minimum and maximum in parentheses; per-shot steps are in seconds per shot. `sdim / stim` above 1 means stim is faster by that factor. stim's samplers are timed with bit-packed output (`bit_packed=True`, 8 detectors per byte). The `stim unpacked` column times the same sampler with one bool per detector, the form sdim returns (sdim returns uint8 arrays, `dtype="auto"`); neither form is faster at every size, so `sdim / stim (faster form)` and the summary below compare sdim with the faster of the two. The unpacked cells are timed after every other step of the stim job, because freeing an unpacked batch of about 10**6 shots raises glibc's dynamic mmap threshold, after which bit-packed sampling in the same process ran 3 to 5 times slower. sdim's DEM step does not decompose errors, so stim's `dem` column is `detector_error_model()` without `decompose_errors`; the decomposed model that PyMatching needs is in its own column. sdim's `decoder_compile` builds shepherd's matching graph from the undecomposed model (it decomposes hyperedges itself); stim's is `pymatching.Matching.from_detector_error_model` on the decomposed model. `decode` decodes detection events of the DEM sampler: shepherd's `decode_shots` (one `decode_batch` call per block at q = 2) against `decode_batch` on bit-packed shots.
 
 Who is faster, by step:
 
