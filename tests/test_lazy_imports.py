@@ -5,16 +5,15 @@ since other tests import everything.
 """
 
 import ast
-import importlib.metadata
 import os
 import subprocess
 import sys
 
-import pytest
-
 import sdim
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+# The checkout these tests are in. It is not _ROOT when sdim is installed, as in the wheel job.
+_CHECKOUT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # `from sdim import *` and `from sdim.tableau import *` right after `import sdim`, before these
 # packages loaded numba lazily.
@@ -33,7 +32,7 @@ _TABLEAU_STAR_NAMES = [
 
 def _run(code: str) -> list[str]:
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(
-        [_ROOT, os.path.join(_ROOT, "shepherd", "src")] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+        [_ROOT, os.path.join(_CHECKOUT, "shepherd", "src")] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
     out = subprocess.run([sys.executable, "-c", code, _ROOT], env=env, capture_output=True, text=True,
                          cwd=os.path.dirname(_ROOT), timeout=600)
     assert out.returncode == 0, out.stderr
@@ -94,25 +93,58 @@ def test_missing_names_raise_attribute_error_as_before():
                      "module 'sdim.tableau' has no attribute 'no_such_name'"]
 
 
-def _shepherd_is_installed() -> bool:
-    try:
-        importlib.metadata.version("shepherd")
-    except importlib.metadata.PackageNotFoundError:
-        return False
-    return True
-
-
-@pytest.mark.skipif(not _shepherd_is_installed(), reason="shepherd is not installed")
 def test_shepherd_reads_its_version_on_first_access():
     lines = _run("\n".join([
         "import sys",
         "before = 'importlib.metadata' in sys.modules",
         "import shepherd",
         "print(before or 'importlib.metadata' not in sys.modules)",
-        "from importlib.metadata import version",
-        "print(shepherd.__version__ == version('shepherd'), '__version__' in dir(shepherd))",
+        "from importlib.metadata import PackageNotFoundError, version",
+        # The root suite runs with shepherd importable but not installed, as in CI.
+        "try:",
+        "    expected = version('shepherd')",
+        "except PackageNotFoundError:",
+        "    expected = '0.0.0+unknown'",
+        "print(shepherd.__version__ == expected, '__version__' in dir(shepherd))",
         "names = {}",
         "exec('from shepherd import *', names)",
         "print(names['__version__'] == shepherd.__version__)",
     ]))
     assert lines == ["True", "True True", "True"]
+
+
+def test_common_paths_leave_the_optional_dependencies_unimported():
+    """
+    Sampling a circuit, building and sampling its DEM and decoding with union-find import neither
+    matplotlib nor PyMatching (nor Cirq and SymPy). The PyMatching decoder imports PyMatching when it
+    is created, and without it raises the same ImportError there as before.
+    """
+    lines = _run("\n".join([
+        "import sys",
+        "optional = ('matplotlib', 'pymatching', 'cirq', 'sympy', 'networkx')",
+        "import sdim, shepherd, shepherd.analysis, shepherd.decoders",
+        "from sdim import Circuit, Program",
+        "from sdim.dem import DetectorErrorModel",
+        "from shepherd.decoder import Decoder",
+        "c = Circuit(3, 3)",
+        "c.add_gate('N1', [0, 2], noise_channel='f', prob=0.1)",
+        "c.add_gate('CNOT', 0, 1)",
+        "c.add_gate('CNOT_INV', 2, 1)",
+        "c.add_gate('M', [0, 1, 2])",
+        "c.add_gate('DETECTOR', expr='rec[-2] - rec[-3] + rec[-1]')",
+        "c.add_gate('LOGICAL_OBSERVABLE', expr='rec[-3]')",
+        "Program(c).sample_detectors(4)",
+        "dem = DetectorErrorModel.from_circuit(c)",
+        "detectors, _ = dem.compile_sampler(1).sample(4)",
+        "Decoder.create('union_find').compile_decoder_for_dem(dem).decode_shots(detectors)",
+        "print([m for m in optional if m in sys.modules])",
+        "sys.modules['pymatching'] = None",
+        "try:",
+        "    Decoder.create('pymatching')",
+        "except ImportError as error:",
+        "    print(type(error).__name__, error)",
+    ]))
+    assert lines == [
+        "[]",
+        "ImportError The 'pymatching' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\"",
+    ]
