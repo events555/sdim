@@ -417,11 +417,20 @@ _VALIDATED_ENTRIES = 2 ** 16
 _VALIDATED: dict = {}
 
 
+# The sum of the listed tables' lengths, kept by _remember so that listing a table costs O(1).
+_validated_entries = 0
+
+
 def _remember(table: dict, d: int, num_qudits: int) -> None:
     """Lists a table that canonical_pauli_probs returns, dropping the oldest beyond the bounds."""
-    _VALIDATED.pop(id(table), None)
+    global _validated_entries
+    old = _VALIDATED.pop(id(table), None)
     _VALIDATED[id(table)] = (table, d, num_qudits, len(table))
-    entries = sum(entry[3] for entry in _VALIDATED.values())
+    entries = _validated_entries + len(table) - (0 if old is None else old[3])
+    if entries > _VALIDATED_ENTRIES:
+        # Counted again before tables are dropped for their size, in case another thread changed
+        # the registry meanwhile.
+        entries = sum(entry[3] for entry in list(_VALIDATED.values()))
     while len(_VALIDATED) > 1 and (len(_VALIDATED) > _VALIDATED_SIZE or entries > _VALIDATED_ENTRIES):
         try:
             oldest = next(iter(_VALIDATED))
@@ -429,6 +438,16 @@ def _remember(table: dict, d: int, num_qudits: int) -> None:
         except (KeyError, RuntimeError, StopIteration):
             # Another thread changed the registry at the same time.  The registry is a cache only.
             break
+    _validated_entries = entries
+
+
+# How canonical_pauli_probs maps a dict of string keys and float probabilities to its table, keyed
+# by (d, num_qudits, the dict's items): the exponents of each entry of the table, in its order, and
+# the position of the item that gives its probability.  _reuse_or_canonical reads it for a dict
+# equal to one it checked before.  At most _RECIPES_SIZE dicts are kept, each of a few entries.
+_RECIPES: dict = {}
+_RECIPES_SIZE = 256
+_RECIPE_ENTRIES = 64
 
 
 def _reuse_or_canonical(pauli_probs, d: int, num_qudits: int, name: str) -> dict:
@@ -439,17 +458,45 @@ def _reuse_or_canonical(pauli_probs, d: int, num_qudits: int, name: str) -> dict
     of entries.  A table changed in place after it was returned is still trusted, and returned
     unchecked, as long as its number of entries is unchanged.  It is checked again once its length
     differs or once newer tables have pushed it out.  A copy, or any dict that
-    canonical_pauli_probs did not return, is always checked.  canonical_pauli_probs itself, which
-    sdim.dem uses to check the tables of a circuit, always checks.  A table changed in place can
-    also hold its keys out of sorted order, and then params and the write_circuit text show them in
-    that order (sdim.dem and the simulators put them in order again).  The registry holds at most
-    64 tables and at most 2**16 entries in all, besides the newest table.
+    canonical_pauli_probs did not return, is checked, except as follows.  canonical_pauli_probs
+    itself, which sdim.dem uses to check the tables of a circuit, always checks.  A table changed in
+    place can also hold its keys out of sorted order, and then params and the write_circuit text
+    show them in that order (sdim.dem and the simulators put them in order again).  The registry
+    holds at most 64 tables and at most 2**16 entries in all, besides the newest table.
+
+    A non-empty dict whose keys are all str and whose probabilities are all float, of at most 64
+    entries, equal item for item (in order) to such a dict checked before at the same d and
+    num_qudits, passes the same checks.  Its table is then made from the earlier result: a new dict with new
+    exponent tuples, equal to what canonical_pauli_probs returns for it, and listed as returned.
+    So a channel written out again for every gate, such as {"X*": px, "X*Z*": py, "Z*": pz}, is
+    checked once.  The cost is linear in its number of entries and does not grow with d.
     """
     entry = _VALIDATED.get(id(pauli_probs))
     if (entry is not None and entry[0] is pauli_probs and entry[1] == d and entry[2] == num_qudits
             and entry[3] == len(pauli_probs)):
         return pauli_probs
-    return canonical_pauli_probs(pauli_probs, d, num_qudits, name)
+    # An empty dict is already in the stored form, which canonical_pauli_probs returns itself.
+    if type(pauli_probs) is not dict or not pauli_probs or len(pauli_probs) > _RECIPE_ENTRIES:
+        return canonical_pauli_probs(pauli_probs, d, num_qudits, name)
+    items = tuple(pauli_probs.items())
+    for key, value in items:
+        if type(key) is not str or type(value) is not float:
+            return canonical_pauli_probs(pauli_probs, d, num_qudits, name)
+    cache_key = (d, num_qudits, items)
+    recipe = _RECIPES.get(cache_key)
+    if recipe is not None:
+        # New tuples, as canonical_pauli_probs makes for every call: a pickle of two gates' tables
+        # shares no key between them.
+        table = {(*exponents,): items[position][1] for exponents, position in recipe}
+        _remember(table, d, num_qudits)
+        return table
+    table = canonical_pauli_probs(pauli_probs, d, num_qudits, name)
+    if len(_RECIPES) >= _RECIPES_SIZE:
+        _RECIPES.clear()
+    checked_d = _check_dimension_and_arity(d, num_qudits)
+    position = {_parse_key(key, checked_d, num_qudits): i for i, (key, _) in enumerate(items)}
+    _RECIPES[cache_key] = tuple((exponents, position[exponents]) for exponents in table)
+    return table
 
 
 def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs") -> dict:
