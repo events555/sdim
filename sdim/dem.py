@@ -378,6 +378,7 @@ import re
 import threading
 import types
 import warnings
+import weakref
 from typing import NamedTuple
 
 import numba
@@ -4056,6 +4057,51 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     return cost, args + (_NO_TABLES if tables is None else tables[1:])
 
 
+_native_walk_module = None
+# The DemWalkPlan of each sampler's `pack` array, by id, while the array lives.
+_native_walk_plans: dict = {}
+
+
+def _native_walk():
+    """
+    sdim._native with the tables of `sdim._geometric` handed over, for its `dem_walk`, or None.
+
+    `dem_walk` is `_sample_chunks` and `_sample_chunks_bits` in C++: the same random numbers in
+    the same order and the same binary64 operations, so the same rows byte for byte. It returns
+    False, having written nothing, for arrays it does not take, and the numba kernel runs then.
+    """
+    global _native_walk_module
+    if _native_walk_module is None:
+        from ._backend import _native
+        from . import _geometric
+        from .dem_fast import _INV_C, _LN2, _LN_C
+        native = _native()
+        if native is None or not hasattr(native, "dem_walk"):
+            _native_walk_module = False
+        else:
+            native.dem_walk_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
+                                   float(_LN2), float(_geometric._LN2_LO))
+            _native_walk_module = native
+    return _native_walk_module or None
+
+
+def _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d):
+    """
+    The `DemWalkPlan` of a sampler's arrays, or None when `dem_walk` does not take them.
+
+    A plan is made once per `pack` array (once per compiled sampler) and kept until the array is
+    freed: its per-mechanism records cost a pass over the mechanisms.
+    """
+    key = id(pack)
+    entry = _native_walk_plans.get(key)
+    if entry is not None and entry[0]() is pack:
+        return entry[1]
+    plan = native.dem_walk_plan(info, pack, tab_info, always_off, bin_ptr, int(d))
+    ref = weakref.ref(pack, lambda _, key=key: _native_walk_plans.pop(key, None))
+    _native_walk_plans[key] = (ref, plan)
+    return plan
+
+
 def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes: tuple | None = None,
                  bits: int | None = None) -> int:
     """
@@ -4087,8 +4133,19 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
         kernel, extra = _sample_chunks_bits, (np.int64(bits),)
     else:
         kernel, extra = (_sample_chunks, ()) if axes is None else (_sample_chunks_magic, axes)
+    native = _native_walk() if axes is None else None
+    plan = None
+    if native is not None:
+        from ._backend import native_isa
+        plan = _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d)
+        isa = native_isa()
 
     def task(i):
+        if plan is not None and native.dem_walk(
+                plan, bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep,
+                always_off, pack, d, int(thresh), int(nprime), tab_info, tab_keep, tab_alias, tab_coef,
+                -1 if bits is None else bits, isa):
+            return
         kernel(bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep, info,
                info_p, always_off, pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, *extra)
 

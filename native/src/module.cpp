@@ -15,6 +15,7 @@
 
 #include "axpy_mod.hpp"
 #include "cpu.hpp"
+#include "dem_walk.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -348,6 +349,7 @@ NB_MODULE(_native, m) {
     bind_dense_rows<uint16_t>(m);
     bind_dense_rows<uint32_t>(m);
     bind_dense_rows<int64_t>(m);
+    register_dem_walk(m);
 
     m.def("best_isa", [] { return std::string(sdim_native::isa_name(sdim_native::best_isa())); },
           "The instruction set the kernels use by default on this CPU.");
