@@ -1,7 +1,6 @@
 // The Python module sdim._native.
 //
-// sdim imports it lazily, through sdim._backend, and never at `import sdim`. Each kernel has a
-// numba twin in sdim._backend that gives the same bytes; the twin runs when this module is absent.
+// sdim imports it lazily, through sdim._backend, and never at `import sdim`.
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
@@ -23,6 +22,38 @@ namespace {
 using Int64Vector = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
+template <typename T>
+void bind_dense_rows(nb::module_& m) {
+    using Values = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+    using Rows = nb::ndarray<T, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+    m.def("scatter_rows", [](ConstInt64Vector offsets, ConstInt64Vector cols, Values values, Rows out) {
+        const auto n = out.shape(0), width = out.shape(1), entries = cols.shape(0);
+        if (offsets.shape(0) != n + 1 || entries != values.shape(0))
+            throw nb::value_error("inconsistent sparse row shapes");
+        if (reinterpret_cast<std::uintptr_t>(offsets.data()) % alignof(int64_t) ||
+            reinterpret_cast<std::uintptr_t>(cols.data()) % alignof(int64_t) ||
+            reinterpret_cast<std::uintptr_t>(values.data()) % alignof(T) ||
+            reinterpret_cast<std::uintptr_t>(out.data()) % alignof(T))
+            throw nb::value_error("scatter_rows needs aligned arrays");
+        if (offsets.data()[0] != 0 || static_cast<uint64_t>(offsets.data()[n]) != entries)
+            throw nb::value_error("sparse offsets must cover every entry");
+        nb::gil_scoped_release release;
+        std::size_t pos = 0;
+        for (std::size_t r = 0; r < n; ++r) {
+            const auto end = static_cast<uint64_t>(offsets.data()[r + 1]);
+            if (end < pos || end > entries)
+                throw nb::value_error("sparse offsets must be nondecreasing and within the entry array");
+            for (; pos < end; ++pos) {
+                auto c = cols.data()[pos];
+                if (c < 0) c += static_cast<int64_t>(width);
+                if (static_cast<uint64_t>(c) >= width)
+                    throw nb::index_error("detector index out of bounds");
+                out.data()[r * width + static_cast<std::size_t>(c)] = values.data()[pos];
+            }
+        }
+    }, "offsets"_a.noconvert(), "columns"_a.noconvert(), "values"_a.noconvert(), "out"_a.noconvert());
+}
+
 sdim_native::Isa resolve_isa(const std::string& name) {
     if (name == "auto") {
         return sdim_native::best_isa();
@@ -41,6 +72,11 @@ sdim_native::Isa resolve_isa(const std::string& name) {
 
 NB_MODULE(_native, m) {
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
+
+    bind_dense_rows<uint8_t>(m);
+    bind_dense_rows<uint16_t>(m);
+    bind_dense_rows<uint32_t>(m);
+    bind_dense_rows<int64_t>(m);
 
     m.def("best_isa", [] { return std::string(sdim_native::isa_name(sdim_native::best_isa())); },
           "The instruction set the kernels use by default on this CPU.");

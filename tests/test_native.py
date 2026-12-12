@@ -91,6 +91,34 @@ def test_native_at_large_q_on_a_long_array_is_fast():
     assert time.perf_counter() - start < 5
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.uint32, np.int64])
+def test_sparse_rows_scatter_without_a_row_index_array(dtype):
+    _require_native()
+    from sdim.dem import SparseDetectors
+
+    rng = np.random.default_rng(42)
+    rows = np.zeros((4096, 17), dtype=dtype)
+    rows[::3, 0] = 3
+    rows[::7, -1] = np.iinfo(dtype).max
+    rows[::11, 6] = rng.integers(1, 200, size=len(rows[::11]), dtype=dtype)
+    r, cols = np.nonzero(rows)
+    offsets = np.r_[np.int64(0), np.cumsum(np.bincount(r, minlength=len(rows)), dtype=np.int64)]
+    sparse = SparseDetectors(offsets, cols.astype(np.int64), rows[r, cols])
+    assert sparse.to_dense(17).tobytes() == rows.tobytes()
+
+
+def test_native_scatter_rejects_bad_offsets_and_columns():
+    _require_native()
+    from sdim import _native
+
+    out = np.zeros((2, 1), dtype=np.uint8)
+    values = np.ones(2, dtype=np.uint8)
+    with pytest.raises(ValueError):
+        _native.scatter_rows(np.array([0, 3, 2], dtype=np.int64), np.zeros(2, dtype=np.int64), values, out)
+    with pytest.raises(IndexError):
+        _native.scatter_rows(np.array([0, 1, 2], dtype=np.int64), np.array([0, -2], dtype=np.int64), values, out)
+
+
 def test_auto_backend_matches_the_twin():
     x, y, c = _inputs(1000003, 100, 0)
     a, b = y.copy(), y.copy()

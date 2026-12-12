@@ -3,8 +3,8 @@ The one place that decides whether a kernel runs in sdim's optional C++ extensio
 
 sdim can be built with a C++ extension, `sdim._native`, whose kernels choose the widest
 instruction set the CPU supports when they run (AVX-512, AVX2 or SSE2 on x86-64, NEON on
-AArch64, portable C++ elsewhere). Every native kernel has a numba twin in this module that gives
-the same bytes. The twin runs when the extension was not built (an install without a C++20
+AArch64, portable C++ elsewhere). The fallbacks give the same bytes: numba for modular
+arithmetic, NumPy for sparse detector row conversion. They run when the extension was not built (an install without a C++20
 compiler, or with SDIM_NO_NATIVE set at build time) or when the environment variable
 SDIM_NO_NATIVE is 1, true, yes or on when the extension is first asked for. SDIM_NATIVE_ISA names
 the instruction set the native kernels use instead of the widest one, from
