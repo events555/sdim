@@ -74,6 +74,19 @@ done
 | 5 | 0.329 [0.320, 0.579] | 0.891 [0.868, 0.910] | 0.305 [0.298, 0.318] | 0.414 [0.380, 0.660] |
 | 11 | 4.124 [3.801, 8.087] | 6.073 [5.820, 6.321] | 3.508 [3.435, 4.284] | 6.175 [5.898, 6.438] |
 
+## Set-up latency
+
+`bench_compile_latency.py` times the set-up steps of the comparison (circuit build, DEM build,
+frame-sampler compile, DEM-sampler compile, PyMatching decoder build) per call, on the repetition,
+rotated and unrotated memory circuits at q = 2 and d = 3, 5, 11 and at q = 3, d = 5. Each
+(tool, circuit) job runs in `--processes` fresh adapter processes; a cell is the median over the
+processes of each one's median, in milliseconds.
+
+```sh
+python benchmarks/bench_compile_latency.py --python sdim=.venv/bin/python \
+    --python stim=/path/to/stim/venv/bin/python --python xtim=/path/to/xtim/venv/bin/python --json latency.json
+```
+
 ## Which decoder at large q
 
 The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how well a

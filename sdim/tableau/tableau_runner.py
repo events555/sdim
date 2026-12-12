@@ -531,7 +531,7 @@ class TableauRunner:
         args_a = np.zeros(count, dtype=np.int64)
         args_b = np.zeros(count, dtype=np.int64)
         # The fields in one pass through sdim._native, as int64 with None masks; else as lists.
-        fields = instruction_fields(operations) if count else None
+        fields = _circuit_fields(circuits) if count else None
         common = fields is not None
         if fields is None:
             gate_ids = [instruction.gate_id for instruction in operations]
@@ -610,6 +610,61 @@ class TableauRunner:
             ValueError: If the tableau does not match the compiled dimension or size, or does not
                 allow the numba kernels.  Also anything a noise gate raises in `apply_gate`.
         """
+        instructions = self._instructions
+        measured = self._measured
+        chunks = self._chunks(tableau, apply_gate, noise_on)
+        try:
+            for first, second in chunks:
+                if second is None:
+                    for op, value in first.tolist():
+                        yield instructions[op], MeasurementResult(measured[op], True, value)
+                else:
+                    yield instructions[first], MeasurementResult(measured[first], False, second)
+        finally:
+            chunks.close()
+
+    def run_records(self, tableau, apply_gate, noise_on):
+        """
+        Runs one shot as `run` does, with the same draws and the same final tableau, and returns
+        its measurements as arrays instead of result objects.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray, np.ndarray]: The operation index (int64), the outcome
+                (int64) and whether it was deterministic (bool) of each measurement (M, M_X and
+                RESET), in the order of the operations.  `MeasurementResult(self.measured_index(op),
+                deterministic, outcome)` is the result `run` yields for it.
+
+        Raises:
+            ValueError: As `run`.
+        """
+        count = self._num_measurements
+        ops = np.empty(count, dtype=np.int64)
+        values = np.empty(count, dtype=np.int64)
+        deterministic = np.ones(count, dtype=np.bool_)
+        k = 0
+        for first, second in self._chunks(tableau, apply_gate, noise_on):
+            if second is None:
+                m = first.shape[0]
+                ops[k:k + m] = first[:, 0]
+                values[k:k + m] = first[:, 1]
+                k += m
+            else:
+                ops[k] = first
+                values[k] = second
+                deterministic[k] = False
+                k += 1
+        return ops[:k], values[:k], deterministic[:k]
+
+    def measured_index(self, op: int):
+        """The qudit index that the result of the measurement at operation `op` holds (see `run`)."""
+        return self._measured[op]
+
+    def _chunks(self, tableau, apply_gate, noise_on):
+        """
+        The loop of `run`, which yields its measurements in pieces: (rows, None) for a run of
+        deterministic ones, rows being an (n, 2) array of (operation, outcome) that is only valid
+        until the next piece is asked for, and (operation, outcome) for a random one.
+        """
         if not self.accepts(tableau):
             raise ValueError("The tableau does not match the compiled operations: it needs the "
                              f"int64 ExtendedTableau of {self.num_qudits} qudits of dimension {self.dimension}.")
@@ -642,7 +697,7 @@ class TableauRunner:
                 array[...] = narrow
 
     def _run(self, arrays, params, apply_gate, noise_on):
-        """The loop of `run` on six reduced arrays, int64 or narrower, with (d, order, po)."""
+        """The loop of `_chunks` on six reduced arrays, int64 or narrower, with (d, order, po)."""
         d, order, po = params
         x, z, ph, dx, dz, dph = arrays
         xcount = np.zeros(self.num_qudits, dtype=np.int64)
@@ -651,7 +706,6 @@ class TableauRunner:
         out = np.empty((max(self._num_measurements, 1), 2), dtype=np.int64)
         program = self._program
         instructions = self._instructions
-        measured = self._measured
         is_noise = python_until = None
         position = 0
         total = self._codes.shape[0]
@@ -659,10 +713,9 @@ class TableauRunner:
             position, reason, n_out = _run_kernel(x, z, ph, dx, dz, dph, xcount, program, position,
                                                   d, order, po, noise_on, out)
             if n_out:
-                for op, value in out[:n_out].tolist():
-                    yield instructions[op], MeasurementResult(measured[op], True, value)
+                yield out[:n_out], None
             if reason == _RANDOM:
-                yield instructions[position], self._random_measurement(arrays, params, position, xcount)
+                yield position, self._random_outcome(arrays, params, position, xcount)
             elif reason == _NOISE_GATE:
                 # Noise gates often alternate with gates that do nothing (I, TICK, DETECTOR).  Python
                 # takes the whole stretch, which saves a kernel call per noise gate.
@@ -680,7 +733,7 @@ class TableauRunner:
 
     def _run_bits(self, arrays):
         """
-        The loop of `run` at d = 2 without noise, on the bit-packed tableau of `tableau_bits`: the
+        The loop of `_chunks` at d = 2 without noise, on the bit-packed tableau of `tableau_bits`: the
         same kernel stops, the same random measurement draws in the same order, and the six
         arrays written back at the end, also when the caller stops early or something raises.
         """
@@ -689,23 +742,20 @@ class TableauRunner:
         state = bits.state
         out = np.empty((max(self._num_measurements, 1), 2), dtype=np.int64)
         program = self._program
-        instructions = self._instructions
-        measured = self._measured
         position = 0
         total = self._codes.shape[0]
         try:
             while position < total:
                 position, reason, n_out = _run_bits(*state, program, position, out, _BIT_CODES)
                 if n_out:
-                    for op, value in out[:n_out].tolist():
-                        yield instructions[op], MeasurementResult(measured[op], True, value)
+                    yield out[:n_out], None
                 if reason != _RANDOM:
                     break
                 q = int(self._qs[position])
                 first = bits.collapse(q)
                 outcome = measurement_outcome(2)
                 _after_random(*state, q, first, outcome, _RESET, _MEASURE_X, int(self._codes[position]))
-                yield instructions[position], MeasurementResult(measured[position], False, outcome)
+                yield position, outcome
                 position += 1
         finally:
             bits.store(arrays)
@@ -725,12 +775,12 @@ class TableauRunner:
             self._stretches = ((codes == _NOISE).tolist(), python_until.tolist())
         return self._stretches
 
-    def _random_measurement(self, arrays, params, position, xcount):
+    def _random_outcome(self, arrays, params, position, xcount):
         """
         A random measurement at `position`: the fast branch of `ExtendedTableau.measure`, kernel for
         kernel, with the outcome drawn by `random.choice(range(d))` as there.  Then the RESET
         correction or the H of an M_X, and xcount again for the stabilizers that the collapse
-        changed (those with an X power on the qudit).
+        changed (those with an X power on the qudit).  Returns the outcome.
         """
         d, order, po = params
         x, z, ph, dx, dz, dph = arrays
@@ -750,7 +800,20 @@ class TableauRunner:
                 _pauli_kernel(x, z, ph, dx, dz, dph, q, d - value, 0, d, order, po)
         elif code == _MEASURE_X:
             _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, False)
-        return MeasurementResult(self._measured[position], False, outcome)
+        return outcome
+
+
+def _circuit_fields(circuits):
+    """`instruction_fields` of the circuits' operations one after the other, read circuit by circuit."""
+    parts = []
+    for circuit in circuits:
+        fields = instruction_fields(circuit.operations)
+        if fields is None:
+            return None
+        parts.append(fields)
+    if len(parts) == 1:
+        return parts[0]
+    return tuple(np.concatenate(column) for column in zip(*parts))
 
 
 def _compile_operation(instruction, d: int, n: int, qudit_positions):

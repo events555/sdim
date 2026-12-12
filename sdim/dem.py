@@ -388,7 +388,8 @@ from ._geometric import _skip_unit, log_keep as _log_keep
 from ._jit import _kernel
 from .circuit import Circuit
 from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
-from .program import Program, _detector_mod, _prob_dist_cdf, _refuse_non_clifford_gates
+from .program import (Program, _ARRAY_MIN_OPERATIONS, _detector_mod, _gate_table, _member, _prob_dist_cdf,
+                      _refuse_non_clifford_gates)
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
 _VISIBLE_DEPRECATION_WARNING = getattr(np, "exceptions", np).VisibleDeprecationWarning
@@ -402,6 +403,8 @@ _N1, _N2, _DETECTOR, _OBSERVABLE = 17, 18, 19, 20
 _MUL = 22
 _FRAME_GATES = {_H, _H_INV, _P, _P_INV, _CNOT, _CNOT_INV, _CZ, _CZ_INV, _SWAP, _M, _M_X, _RESET, _MUL}
 _TWO_QUDIT_FRAME_GATES = (_CNOT, _CNOT_INV, _CZ, _CZ_INV, _SWAP)
+_FRAME_GATE_TABLE = _gate_table(_FRAME_GATES)
+_TWO_QUDIT_GATE_TABLE = _gate_table(_TWO_QUDIT_FRAME_GATES)
 
 # Shots per independently seeded sampler block.
 _SAMPLE_CHUNK = 256
@@ -1441,6 +1444,10 @@ class DetectorErrorModel:
         if has_tables:
             # Checks every table, and that each table mechanism has its table's total and coordinates.
             self._tables()
+        if not has_tables:
+            pls = _subgroup_line_probabilities(self.mechanisms, d, max_lines_per_mechanism)
+            if pls is not None:
+                return d, has_tables, list(self.mechanisms), pls
         with _gc_paused():
             # The checks and line probabilities, mechanism by mechanism. A table mechanism is
             # replaced by its first-order lines, whose probabilities are used as they are.
@@ -1646,7 +1653,7 @@ class DetectorErrorModel:
         mechs = self.mechanisms
         d = int(self.dimension)
         n_targets = int(self.num_detectors) + int(self.num_observables)
-        mech_prob = np.array(list(map(operator.attrgetter("probability"), mechs)), dtype=np.float64)
+        mech_prob = np.array([m.probability for m in mechs], dtype=np.float64)
         flat = _flat_generators(mechs)
         if flat is not None:
             # Plain ints that fit in int64, converted in C (see _flat_generators).
@@ -1715,9 +1722,9 @@ class DetectorErrorModel:
             ValueError: As `_tables`, or if a table has 2**32 rows or more.
         """
         mechs = self.mechanisms
-        tabled = [i for i, m in enumerate(mechs) if m.table is not None]
-        if not tabled:
+        if not _any_table(mechs):
             return None
+        tabled = [i for i, m in enumerate(mechs) if m.table is not None]
         self._tables()
         packed: dict = {}
         mech_table = np.full(len(mechs), -1, dtype=np.int64)
@@ -4890,9 +4897,9 @@ def _frame_qudits(gid, qa, qb, n_qudits: int):
         IndexError: If a frame op or a Pauli acts on a qudit outside the circuit.
         ValueError: If a two-qudit frame op acts on one qudit twice (it has no frame rule).
     """
-    frame_mask = np.isin(gid, np.array(sorted(_FRAME_GATES), dtype=np.int64))
+    frame_mask = _member(gid, _FRAME_GATE_TABLE)
     # Any other negative target is outside the circuit, and the range check below reports it.
-    two_mask = frame_mask & np.isin(gid, np.array(_TWO_QUDIT_FRAME_GATES, dtype=np.int64)) & (qb != -1)
+    two_mask = frame_mask & _member(gid, _TWO_QUDIT_GATE_TABLE) & (qb != -1)
     qb = np.where(frame_mask & ~two_mask, -1, qb)
     frame_ops = np.flatnonzero(frame_mask)
     two_ops = np.flatnonzero(two_mask)
@@ -5478,6 +5485,32 @@ def _merge_line_groups(group, probs, merged, first):
     return -1
 
 
+def _subgroup_line_probabilities(mechanisms, d: int, max_lines_per_mechanism: int) -> list | None:
+    """
+    The line probability of each mechanism of a model without table mechanisms, as the loop of
+    `DetectorErrorModel._line_inputs` computes it, bit for bit, when no mechanism makes that loop
+    raise: every probability a float in [0, 1] and every rank within max_lines_per_mechanism.
+    None otherwise, for the loop to raise its error.
+    """
+    probs = [m.probability for m in mechanisms]
+    ranks = [len(m.generators) for m in mechanisms]
+    if not probs:
+        return []
+    if not set(map(type, probs)) <= {float}:
+        return None
+    # A NaN makes the sum NaN, and the sum of floats in [0, 1] is finite.
+    total = sum(probs)
+    if not (total == total and min(probs) >= 0.0 and max(probs) <= 1.0):
+        return None
+    top = max(ranks)
+    if (d ** top - 1) // (d - 1) > max_lines_per_mechanism:
+        return None
+    if top == 1 and min(ranks) == 1:
+        return probs            # line_probability(pi, d, 1) is pi
+    return [p if k == 1 else (1.0 if p == 1.0 else 0.0 if p == 0.0 else _line_probability(p, d, k))
+            for p, k in zip(probs, ranks)]
+
+
 def _line_capacity(gen_ptr, ent_ptr, d: int) -> tuple:
     """
     Output sizes that always suffice for `_expand_lines`: (lines, entries).
@@ -5492,7 +5525,7 @@ def _line_capacity(gen_ptr, ent_ptr, d: int) -> tuple:
     n_ent = np.diff(ent_ptr[gen_ptr])
     n_lines = 0
     n_entries = 0
-    for kk in np.unique(k).tolist():
+    for kk in sorted(set(k.tolist())):
         if kk:
             per_mech = (d ** kk - 1) // (d - 1)
             same = k == kk
@@ -5564,6 +5597,15 @@ def _line_groups(cptr, ctgt, cval, solo=None) -> np.ndarray:
     n = len(cptr) - 1
     if n == 0:
         return np.zeros(0, dtype=np.int64)
+    if solo is None:
+        from ._backend import _native
+        native = _native()
+        if native is not None:
+            # Exact grouping in one pass, with a hash table that compares the entries themselves.
+            group = np.empty(n, dtype=np.int64)
+            arrays = [np.ascontiguousarray(a, dtype=np.int64) for a in (cptr, ctgt, cval)]
+            if native.line_groups(*arrays, group) >= 0:
+                return group
     if n <= 64:
         return _exact_line_groups(cptr, ctgt, cval, solo)
     sizes = np.diff(cptr)
@@ -5967,6 +6009,92 @@ class _Compiled:
         return out
 
 
+def _split_noise_loop(operations, n_qudits: int) -> tuple:
+    """
+    The pass of `_compile` over the circuit: (kept, noise, plain), the non-noise ops other than
+    the identity, each noise gate as (instruction, IR index, number of kept ops before it), and
+    whether every noise gate can be left out of the circuit handed to `Program._build_ir`.
+
+    Raises:
+        IndexError: For the first gate on a qudit outside the circuit.
+    """
+    kept = []
+    keep = kept.append
+    noise = []
+    add_noise = noise.append
+    plain = True
+    checked = checked_gate = None
+    ir_index = -1
+    lo = -n_qudits
+    for instr in operations:
+        g = instr.gate_id
+        # The simulators reject a gate on a qudit outside the circuit, the identity included. Checking
+        # here also keeps an index beyond int64 out of the IR arrays. DETECTOR, LOGICAL_OBSERVABLE and
+        # TICK (ids 19 to 21) act on no qudit, and only two-qudit gates have a target.
+        q = instr.qudit_index
+        if q is not None and not lo <= q < n_qudits and g not in (19, 20, 21):
+            raise IndexError(f"a gate acts on qudit {q}, but the circuit has {n_qudits} qudits")
+        q = instr.target_index
+        if q is not None and not lo <= q < n_qudits and (g in _TWO_QUDIT_FRAME_GATES or g == _N2):
+            raise IndexError(f"a gate acts on qudit {q}, but the circuit has {n_qudits} qudits")
+        if g == 0:
+            continue
+        ir_index += 1
+        if g == _N1 or g == _N2:
+            add_noise((instr, ir_index, len(kept)))
+            # add_gate gives all the gates of one call the same params dict; check it once.
+            if plain and (instr.params is not checked or g != checked_gate):
+                plain = _plain_noise_gate(instr)
+                checked, checked_gate = instr.params, g
+        else:
+            keep(instr)
+    return kept, noise, plain
+
+
+def _split_noise(operations, n_qudits: int) -> tuple | None:
+    """
+    `_split_noise_loop`, with the gate ids and qudits read in one pass by sdim._native and the
+    checks and the split done on arrays: the same result and errors.  None when the fields
+    cannot be read that way.
+    """
+    from ._backend import instruction_fields
+    fields = instruction_fields(operations)
+    if fields is None:
+        return None
+    gid, qudit, target, qudit_none, target_none = fields
+    lo = -n_qudits
+    # DETECTOR, LOGICAL_OBSERVABLE and TICK (ids 19 to 21) act on no qudit.
+    bad_qudit = ~qudit_none & ((qudit < lo) | (qudit >= n_qudits)) & ((gid < 19) | (gid > 21))
+    two_qudit = _member(gid, _TWO_QUDIT_GATE_TABLE) | (gid == _N2)
+    bad_target = ~target_none & ((target < lo) | (target >= n_qudits)) & two_qudit
+    bad = np.flatnonzero(bad_qudit | bad_target)
+    if len(bad):
+        i = int(bad[0])
+        q = operations[i].qudit_index if bad_qudit[i] else operations[i].target_index
+        raise IndexError(f"a gate acts on qudit {q}, but the circuit has {n_qudits} qudits")
+    present = gid != 0
+    is_noise = (gid == _N1) | (gid == _N2)
+    kept_mask = present & ~is_noise
+    get = operations.__getitem__
+    kept = list(map(get, np.flatnonzero(kept_mask).tolist()))
+    noise_at = np.flatnonzero(is_noise)
+    ir_index = (np.cumsum(present) - 1)[noise_at]
+    kept_before = np.cumsum(kept_mask)[noise_at] - kept_mask[noise_at]
+    noise_ops = list(map(get, noise_at.tolist()))
+    noise = list(zip(noise_ops, ir_index.tolist(), kept_before.tolist()))
+    plain = True
+    checked = checked_gate = None
+    for instr in noise_ops:
+        g = instr.gate_id
+        # add_gate gives all the gates of one call the same params dict; check it once.
+        if instr.params is not checked or g != checked_gate:
+            if not _plain_noise_gate(instr):
+                plain = False
+                break
+            checked, checked_gate = instr.params, g
+    return kept, noise, plain
+
+
 def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     """
     Computes the unit-fault responses of every noise gate. See `compile_unit_responses`.
@@ -5992,36 +6120,8 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
 
     # One pass over the circuit: the non-noise ops, and each noise gate with its IR index
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
-    kept = []
-    keep = kept.append
-    noise = []
-    add_noise = noise.append
-    plain = True
-    checked = checked_gate = None
-    ir_index = -1
-    lo = -n_qudits
-    for instr in circuit.operations:
-        g = instr.gate_id
-        # The simulators reject a gate on a qudit outside the circuit, the identity included. Checking
-        # here also keeps an index beyond int64 out of the IR arrays. DETECTOR, LOGICAL_OBSERVABLE and
-        # TICK (ids 19 to 21) act on no qudit, and only two-qudit gates have a target.
-        q = instr.qudit_index
-        if q is not None and not lo <= q < n_qudits and g not in (19, 20, 21):
-            raise IndexError(f"a gate acts on qudit {q}, but the circuit has {n_qudits} qudits")
-        q = instr.target_index
-        if q is not None and not lo <= q < n_qudits and (g in _TWO_QUDIT_FRAME_GATES or g == _N2):
-            raise IndexError(f"a gate acts on qudit {q}, but the circuit has {n_qudits} qudits")
-        if g == 0:
-            continue
-        ir_index += 1
-        if g == _N1 or g == _N2:
-            add_noise((instr, ir_index, len(kept)))
-            # add_gate gives all the gates of one call the same params dict; check it once.
-            if plain and (instr.params is not checked or g != checked_gate):
-                plain = _plain_noise_gate(instr)
-                checked, checked_gate = instr.params, g
-        else:
-            keep(instr)
+    split = _split_noise(circuit.operations, n_qudits) if len(circuit.operations) >= _ARRAY_MIN_OPERATIONS else None
+    kept, noise, plain = split if split is not None else _split_noise_loop(circuit.operations, n_qudits)
 
     # _build_ir also samples one shot of noise; keep the caller's global RNG state untouched.
     rng_state = np.random.get_state()
@@ -6774,6 +6874,21 @@ def _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt, 
             coefficient is not invertible mod d; that line is the last one, left unscaled.
     """
     n_mech = gen_ptr.shape[0] - 1
+    # Scratch for the largest mechanism, allocated once: k * entries at most for its matrix.
+    max_k = 0
+    max_e = 0
+    max_ke = 0
+    for i in range(n_mech):
+        k = gen_ptr[i + 1] - gen_ptr[i]
+        n_e = ent_ptr[gen_ptr[i + 1]] - ent_ptr[gen_ptr[i]]
+        max_k = max(max_k, k)
+        max_e = max(max_e, n_e)
+        max_ke = max(max_ke, k * n_e)
+    cols = np.empty(max_e, dtype=np.int64)
+    spare = np.zeros(max_e, dtype=np.int64)
+    flat = np.empty(max_ke, dtype=np.int64)
+    coeff = np.zeros(max_k, dtype=np.int64)
+    vals = np.empty(max_e, dtype=np.int64)
     n_lines = 0
     w = 0
     for i in range(n_mech):
@@ -6784,17 +6899,16 @@ def _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt, 
         # The distinct targets of the mechanism, sorted.
         e0 = ent_ptr[g0]
         e1 = ent_ptr[g0 + k]
-        cols = np.empty(e1 - e0, dtype=np.int64)
         for e in range(e1 - e0):
             cols[e] = ent_tgt[e0 + e]
-        spare = np.zeros(e1 - e0, dtype=np.int64)
         _sort_pairs(cols, spare, 0, e1 - e0)
         m = 0
         for e in range(e1 - e0):
             if m == 0 or cols[e] != cols[m - 1]:
                 cols[m] = cols[e]
                 m += 1
-        mat = np.zeros((k, m), dtype=np.int64)
+        mat = flat[:k * m].reshape((k, m))
+        mat[:, :] = 0
         for j in range(k):
             for e in range(ent_ptr[g0 + j], ent_ptr[g0 + j + 1]):
                 lo_u = 0
@@ -6806,8 +6920,6 @@ def _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt, 
                     else:
                         hi_u = mid
                 mat[j, lo_u] = (mat[j, lo_u] + ent_val[e]) % d
-        coeff = np.zeros(k, dtype=np.int64)
-        vals = np.empty(m, dtype=np.int64)
         for lead in range(k):
             n_tail = 1
             for _ in range(k - lead - 1):
@@ -7080,6 +7192,36 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     block_off = np.zeros(len(order) + 1, dtype=np.int64)
     np.cumsum(block, out=block_off[1:])
     pack = np.empty(int(block_off[-1]), dtype=pack_dtype)
+    if not _fill_sample_pack(order, n_gens, sizes, ent_tgt, ent_val, gen_ptr, ent_ptr, block_off, mech_table, pack):
+        _layout_sample_pack(order, n_gens, sizes, ent_tgt, ent_val, gen_ptr, ent_ptr, block_off, mech_table, pack)
+    n_live = len(live)
+    info = np.empty((n_live, 2), dtype=np.int64)
+    info[:, 0] = block_off[:n_live]
+    info[:, 1] = mech_prob[live].view(np.int64)
+    always_off = np.ascontiguousarray(block_off[n_live:-1])
+    starts = (np.flatnonzero(np.concatenate(([True], keys[1:] != keys[:-1]))) if n_live
+              else np.zeros(0, dtype=np.int64))
+    bin_ptr = np.append(starts, n_live).astype(np.int64)
+    bin_pmax = np.maximum.reduceat(mech_prob[live], starts) if n_live else np.zeros(0, dtype=np.float64)
+    bin_log_keep = np.array([_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
+    return (pack, info, always_off, bin_ptr, np.ascontiguousarray(bin_pmax, dtype=np.float64), bin_log_keep, cost,
+            order)
+
+
+def _fill_sample_pack(order, n_gens, sizes, ent_tgt, ent_val, gen_ptr, ent_ptr, block_off, mech_table, pack) -> bool:
+    """`_layout_sample_pack` in one pass in sdim._native, or False (pack is then to be written again)."""
+    from ._backend import _native
+    native = _native()
+    if native is None or pack.dtype not in (np.int64, np.int32):
+        return False
+    arrays = [np.ascontiguousarray(a, dtype=np.int64) for a in (order, n_gens, sizes, ent_tgt, ent_val, gen_ptr,
+                                                                ent_ptr, block_off)]
+    table = None if mech_table is None else np.ascontiguousarray(mech_table, dtype=np.int64)
+    return bool(native.fill_sample_pack(*arrays, table, pack))
+
+
+def _layout_sample_pack(order, n_gens, sizes, ent_tgt, ent_val, gen_ptr, ent_ptr, block_off, mech_table, pack):
+    """Writes the blocks of `_sample_plan` into pack, one per mechanism of order, from block_off."""
     pack[block_off[:-1]] = n_gens[order]
     if mech_table is not None:
         tabled = np.flatnonzero(mech_table[order] >= 0)
@@ -7093,18 +7235,6 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     ent_pos = np.repeat(gen_pos + 1 - 2 * ent_ptr[gens], sizes[gens]) + 2 * ents
     pack[ent_pos] = ent_tgt[ents]
     pack[ent_pos + 1] = ent_val[ents]
-    n_live = len(live)
-    info = np.empty((n_live, 2), dtype=np.int64)
-    info[:, 0] = block_off[:n_live]
-    info[:, 1] = mech_prob[live].view(np.int64)
-    always_off = np.ascontiguousarray(block_off[n_live:-1])
-    starts = (np.flatnonzero(np.concatenate(([True], keys[1:] != keys[:-1]))) if n_live
-              else np.zeros(0, dtype=np.int64))
-    bin_ptr = np.append(starts, n_live).astype(np.int64)
-    bin_pmax = np.maximum.reduceat(mech_prob[live], starts) if n_live else np.zeros(0, dtype=np.float64)
-    bin_log_keep = np.array([_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
-    return (pack, info, always_off, bin_ptr, np.ascontiguousarray(bin_pmax, dtype=np.float64), bin_log_keep, cost,
-            order)
 
 
 @_kernel(nogil=True)

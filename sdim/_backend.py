@@ -16,7 +16,9 @@ only on the first call that needs it, so the extension never slows `import sdim`
 
 from __future__ import annotations
 
+import contextlib
 import os
+import threading
 
 import numpy as np
 
@@ -214,21 +216,69 @@ def axpy_mod(y: np.ndarray, x: np.ndarray, c: int, q: int, *, backend: str = "au
         raise ValueError("every entry of x must be in [0, q)")
 
 
+def make_instructions(cls, gate_data, gate_name, controls, targets, gate_id, name, params):
+    """
+    sdim._native's make_instructions (see sdim.circuit._make_instructions): the list of new
+    instances, or None without the extension or for arguments it does not take.
+    """
+    native = _native()
+    make = None if native is None else getattr(native, "make_instructions", None)
+    if make is None:
+        return None
+    return make(cls, gate_data, gate_name, controls, targets, gate_id, name, params)
+
+
+_FIELDS = threading.local()
+
+
+@contextlib.contextmanager
+def shared_instruction_fields():
+    """
+    While this context is open (in this thread), `instruction_fields` reads each list of
+    operations once and gives later calls on the same, unchanged list copies of what it read.  For
+    one compile that reads its circuits in several places: nothing changes the circuits inside it.
+    A list of another length, or another list at the same address, is read again.
+    """
+    outer = getattr(_FIELDS, "memo", None)
+    if outer is None:
+        _FIELDS.memo = {}
+    try:
+        yield
+    finally:
+        if outer is None:
+            _FIELDS.memo = None
+
+
+def shared_fields(operations):
+    """`instruction_fields(operations)` inside `shared_instruction_fields`, else None (not read)."""
+    if getattr(_FIELDS, "memo", None) is None:
+        return None
+    return instruction_fields(operations)
+
+
 def instruction_fields(operations):
     """
     (gate ids, qudit indices, target indices, qudit is None, target is None) of a list of
     operations as NumPy arrays, read by sdim._native in one pass, or None without the extension or
     unless every gate id is a Python int and every index a Python int or None, all in int64.  A
-    None index is 0 in its array.
+    None index is 0 in its array.  The arrays are the caller's to change.
     """
     if type(operations) is not list:
         return None
     native = _native()
     if native is None:
         return None
+    memo = getattr(_FIELDS, "memo", None)
+    if memo is not None:
+        entry = memo.get(id(operations))
+        if entry is not None and entry[0] is operations and entry[1] == len(operations):
+            return None if entry[2] is None else tuple(array.copy() for array in entry[2])
     count = len(operations)
     gid, qudit, target = (np.empty(count, dtype=np.int64) for _ in range(3))
     qudit_none, target_none = np.empty(count, dtype=np.bool_), np.empty(count, dtype=np.bool_)
-    if not native.instruction_fields(operations, gid, qudit, target, qudit_none, target_none):
-        return None
-    return gid, qudit, target, qudit_none, target_none
+    fields = (gid, qudit, target, qudit_none, target_none)
+    if not native.instruction_fields(operations, *fields):
+        fields = None
+    if memo is not None:
+        memo[id(operations)] = (operations, count, None if fields is None else tuple(a.copy() for a in fields))
+    return fields

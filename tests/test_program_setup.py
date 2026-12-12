@@ -205,3 +205,54 @@ def test_detector_caches_stay_under_their_cap_within_a_build(monkeypatch):
     Program._build_ir([c], 1, sample_noise=False, num_qudits=2)
     templates, functions = program._detector_caches()
     assert 0 < len(templates) <= 8 and 0 < len(functions) <= 8
+
+
+def _setup_outcomes(circuits):
+    """What sample_detectors, _build_ir and DetectorErrorModel.from_circuit give (or raise) on each circuit."""
+    import pickle
+    from sdim.dem import DetectorErrorModel
+
+    def attempt(f):
+        np.random.seed(11)
+        try:
+            return f()
+        except Exception as e:
+            return type(e).__name__, str(e)
+
+    out = []
+    for c in circuits:
+        built = attempt(lambda: Program._build_ir([c], 2, sample_noise=False, num_qudits=c.num_qudits))
+        if isinstance(built[0], np.ndarray):
+            built = (built[0].tobytes(), [x[1:] for x in built[2].detector_data],
+                     [getattr(built[3], f).tobytes() for f in ("kind", "mode", "log_q", "cdf_offset")])
+        out.append(built)
+        out.append(attempt(lambda: [a.tobytes() for a in Program(c).sample_detectors(9, dtype="auto")]))
+        out.append(attempt(lambda: pickle.dumps(DetectorErrorModel.from_circuit(c))))
+    return out
+
+
+@pytest.mark.parametrize("d", [2, 3, 2147483629])
+def test_array_setup_matches_the_loops(monkeypatch, d):
+    """The array paths that large circuits take (_ARRAY_MIN_OPERATIONS, _BATCH_MIN_DETECTORS) give the loops' results and errors."""
+    import sdim.dem as dem
+    rng = random.Random(d)
+    circuits = [_circuit(d, d)] + [_mixed_circuit(rng, d) for _ in range(4)]
+    bad_qudit = _mixed_circuit(rng, d)
+    bad_qudit.operations[3].qudit_index = 9
+    bad_reference = _circuit(d, 1)
+    bad_reference.add_gate("DETECTOR", expr="rec[-99]")
+    circuits += [bad_qudit, bad_reference]
+    if d > 2:
+        magic = _circuit(d, 2)
+        magic.add_gate("T", 1)
+        circuits.append(magic)
+
+    def outcomes(operations, detectors):
+        monkeypatch.setattr(program, "_ARRAY_MIN_OPERATIONS", operations)
+        monkeypatch.setattr(dem, "_ARRAY_MIN_OPERATIONS", operations)
+        monkeypatch.setattr(program, "_BATCH_MIN_DETECTORS", detectors)
+        return _setup_outcomes(circuits)
+
+    loops = outcomes(10 ** 9, 10 ** 9)
+    assert loops == outcomes(0, 0)
+    assert [type(x) for x in loops[15:]].count(tuple) >= 4    # the bad circuits raise

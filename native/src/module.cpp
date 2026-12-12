@@ -3,10 +3,12 @@
 // sdim imports it lazily, through sdim._backend, and never at `import sdim`.
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -123,6 +125,138 @@ bool read_instruction_fields(nb::handle operations, int64_t* gid, int64_t* qudit
     for (PyObject* name : names) Py_XDECREF(name);
     if (PyErr_Occurred()) PyErr_Clear();
     return ok;
+}
+
+// See fill_sample_pack below. False, with pack partly written, when an index is out of range.
+template <typename T>
+bool fill_sample_pack(ConstInt64Vector order, ConstInt64Vector n_gens, ConstInt64Vector sizes, ConstInt64Vector ent_tgt,
+                      ConstInt64Vector ent_val, ConstInt64Vector gen_ptr, ConstInt64Vector ent_ptr,
+                      ConstInt64Vector block_off, std::optional<ConstInt64Vector> mech_table,
+                      nb::ndarray<T, nb::ndim<1>, nb::c_contig, nb::device::cpu> pack) {
+    const std::size_t n_order = order.shape(0), n_mech = n_gens.shape(0), n_gen = sizes.shape(0),
+                      n_ent = ent_tgt.shape(0), n_pack = pack.shape(0);
+    if (block_off.shape(0) != n_order + 1 || gen_ptr.shape(0) != n_mech + 1 || ent_ptr.shape(0) != n_gen + 1 ||
+        ent_val.shape(0) != n_ent || (mech_table && mech_table->shape(0) != n_mech))
+        return false;
+    const int64_t* table = mech_table ? mech_table->data() : nullptr;
+    T* out = pack.data();
+    nb::gil_scoped_release release;
+    for (std::size_t k = 0; k < n_order; ++k) {
+        const int64_t m = order.data()[k];
+        const int64_t off = block_off.data()[k];
+        if (m < 0 || static_cast<uint64_t>(m) >= n_mech || off < 0) return false;
+        const int64_t g0 = gen_ptr.data()[m], g1 = gen_ptr.data()[m + 1];
+        if (g0 < 0 || g1 < g0 || static_cast<uint64_t>(g1) > n_gen || g1 - g0 != n_gens.data()[m]) return false;
+        uint64_t pos = static_cast<uint64_t>(off);
+        if (pos >= n_pack) return false;
+        const int64_t t = table ? table[m] : -1;
+        out[pos++] = static_cast<T>(t >= 0 ? -(t + 1) : n_gens.data()[m]);
+        for (int64_t g = g0; g < g1; ++g) {
+            const int64_t e0 = ent_ptr.data()[g], e1 = ent_ptr.data()[g + 1];
+            if (e0 < 0 || e1 < e0 || static_cast<uint64_t>(e1) > n_ent || e1 - e0 != sizes.data()[g]) return false;
+            if (pos + 1 + 2 * static_cast<uint64_t>(e1 - e0) > n_pack) return false;
+            out[pos++] = static_cast<T>(e1 - e0);
+            for (int64_t e = e0; e < e1; ++e) {
+                out[pos++] = static_cast<T>(ent_tgt.data()[e]);
+                out[pos++] = static_cast<T>(ent_val.data()[e]);
+            }
+        }
+        if (pos != static_cast<uint64_t>(block_off.data()[k + 1])) return false;
+    }
+    return true;
+}
+
+// See line_groups below. -1 when cptr does not describe lines within the entries.
+int64_t line_groups(ConstInt64Vector cptr, ConstInt64Vector ctgt, ConstInt64Vector cval, Int64Vector out) {
+    const std::size_t n_ptr = cptr.shape(0);
+    if (n_ptr == 0 || out.shape(0) + 1 != n_ptr || ctgt.shape(0) != cval.shape(0)) return -1;
+    const std::size_t n = n_ptr - 1;
+    const int64_t* ptr = cptr.data();
+    const int64_t* tgt = ctgt.data();
+    const int64_t* val = cval.data();
+    int64_t* group = out.data();
+    const auto entries = static_cast<int64_t>(ctgt.shape(0));
+    for (std::size_t i = 0; i < n; ++i)
+        if (ptr[i] < 0 || ptr[i] > ptr[i + 1] || ptr[i + 1] > entries) return -1;
+    nb::gil_scoped_release release;
+    std::size_t size = 16;
+    while (size < 2 * n) size <<= 1;
+    // Each slot holds -1 or the first line of a group; its group is group[that line].
+    std::vector<int64_t> slot(size, -1);
+    int64_t n_groups = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const int64_t a = ptr[i], b = ptr[i + 1];
+        uint64_t h = static_cast<uint64_t>(b - a) * 0xD6E8FEB86659FD93ULL;
+        for (int64_t e = a; e < b; ++e) {
+            uint64_t x = static_cast<uint64_t>(tgt[e]) * 0x9E3779B97F4A7C15ULL;
+            x ^= static_cast<uint64_t>(val[e]) * 0xBF58476D1CE4E5B9ULL;
+            x ^= x >> 31;
+            x *= 0x94D049BB133111EBULL;
+            x ^= x >> 29;
+            h = (h ^ x) * 0x100000001B3ULL + static_cast<uint64_t>(e - a);
+        }
+        std::size_t s = static_cast<std::size_t>(h ^ (h >> 32)) & (size - 1);
+        for (;;) {
+            const int64_t j = slot[s];
+            if (j < 0) {
+                slot[s] = static_cast<int64_t>(i);
+                group[i] = n_groups++;
+                break;
+            }
+            const int64_t c = ptr[j], len = ptr[j + 1] - c;
+            bool same = len == b - a;
+            for (int64_t e = 0; same && e < len; ++e)
+                same = tgt[c + e] == tgt[a + e] && val[c + e] == val[a + e];
+            if (same) {
+                group[i] = group[j];
+                break;
+            }
+            s = (s + 1) & (size - 1);
+        }
+    }
+    return n_groups;
+}
+
+// See make_instructions below. Returns None (with no error set) when the arguments are not of the
+// expected kinds; raises (a Python error) only when allocating an instance fails.
+nb::object make_instructions(nb::handle cls, nb::handle gate_data, nb::handle gate_name, nb::handle controls,
+                             nb::handle targets, nb::handle gate_id, nb::handle name, nb::handle params) {
+    if (!PyType_Check(cls.ptr())) return nb::none();
+    auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
+    PyObject* c = controls.ptr();
+    PyObject* t = targets.ptr();
+    if (!PyList_CheckExact(c) && !PyTuple_CheckExact(c)) return nb::none();
+    const Py_ssize_t count = PySequence_Fast_GET_SIZE(c);
+    const bool has_targets = t != Py_None;
+    if (has_targets && ((!PyList_CheckExact(t) && !PyTuple_CheckExact(t)) || PySequence_Fast_GET_SIZE(t) != count))
+        return nb::none();
+    if (type->tp_new == nullptr) return nb::none();
+    static PyObject* names[7] = {nullptr};
+    if (names[0] == nullptr) {
+        const char* raw[7] = {"gate_data", "gate_name", "qudit_index", "target_index", "gate_id", "name", "params"};
+        for (int f = 0; f < 7; ++f) {
+            names[f] = PyUnicode_InternFromString(raw[f]);
+            if (names[f] == nullptr) throw nb::python_error();
+        }
+    }
+    nb::object empty = nb::steal(PyTuple_New(0));
+    if (!empty.is_valid()) throw nb::python_error();
+    nb::object out = nb::steal(PyList_New(count));
+    if (!out.is_valid()) throw nb::python_error();
+    // Each instance is filled as soon as it is made, field by field in __init__'s order, so every
+    // one of them keeps the class's shared keys (see sdim.circuit._make_instructions).
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        PyObject* obj = type->tp_new(type, empty.ptr(), nullptr);
+        if (obj == nullptr) throw nb::python_error();
+        PyList_SET_ITEM(out.ptr(), i, obj);
+        PyObject* values[7] = {gate_data.ptr(), gate_name.ptr(), PySequence_Fast_GET_ITEM(c, i),
+                               has_targets ? PySequence_Fast_GET_ITEM(t, i) : Py_None, gate_id.ptr(), name.ptr(),
+                               params.ptr()};
+        for (int f = 0; f < 7; ++f) {
+            if (PyObject_SetAttr(obj, names[f], values[f]) < 0) throw nb::python_error();
+        }
+    }
+    return out;
 }
 
 // See flat_generators below. Returns None for anything but lists of plain dicts of Python ints in int64.
@@ -278,6 +412,33 @@ NB_MODULE(_native, m) {
        "arrays unspecified, unless `operations` is a list as long as the arrays, every gate_id is a "
        "Python int and every index a Python int or None, all within int64; bools, int subclasses "
        "and attributes that raise give False too.");
+
+    m.def("fill_sample_pack", &fill_sample_pack<int64_t>, "order"_a.noconvert(), "n_gens"_a.noconvert(),
+          "sizes"_a.noconvert(), "ent_tgt"_a.noconvert(), "ent_val"_a.noconvert(), "gen_ptr"_a.noconvert(),
+          "ent_ptr"_a.noconvert(), "block_off"_a.noconvert(), "mech_table"_a.noconvert().none(),
+          "pack"_a.noconvert(),
+          "Writes the blocks of sdim.dem._sample_plan into pack (int64 or int32): for the k-th mechanism m "
+          "of order, from block_off[k], -(mech_table[m] + 1) for a table mechanism and n_gens[m] otherwise, "
+          "then for each generator g its size followed by its (target, value) pairs. Returns False, with "
+          "pack partly written, when an index or a block size is inconsistent.");
+    m.def("fill_sample_pack", &fill_sample_pack<int32_t>, "order"_a.noconvert(), "n_gens"_a.noconvert(),
+          "sizes"_a.noconvert(), "ent_tgt"_a.noconvert(), "ent_val"_a.noconvert(), "gen_ptr"_a.noconvert(),
+          "ent_ptr"_a.noconvert(), "block_off"_a.noconvert(), "mech_table"_a.noconvert().none(),
+          "pack"_a.noconvert());
+
+    m.def("line_groups", &line_groups, "cptr"_a.noconvert(), "ctgt"_a.noconvert(), "cval"_a.noconvert(),
+          "out"_a.noconvert(),
+          "Numbers the lines (entries cptr[i]:cptr[i + 1] of ctgt / cval) in out: two lines get the same "
+          "number when their entries are equal, and the numbers are 0, 1, ... in order of first "
+          "appearance. Returns the number of groups, or -1 (out unspecified) when cptr is not a "
+          "non-decreasing list of offsets within the entries or the lengths do not match.");
+
+    m.def("make_instructions", &make_instructions, "cls"_a, "gate_data"_a, "gate_name"_a, "controls"_a,
+          "targets"_a.none(), "gate_id"_a, "name"_a, "params"_a,
+          "A list of len(controls) new instances of `cls`, each made by cls.__new__(cls) and given the "
+          "attributes gate_data, gate_name, qudit_index (controls[i]), target_index (targets[i], or None "
+          "when targets is None), gate_id, name and params in that order. None, with nothing made, "
+          "unless cls is a type and controls (and targets) are lists or tuples of the same length.");
 
     m.def("flat_generators", &flat_generators, "mechanisms"_a,
           "(n_gens, sizes, targets, values) as int64 arrays for a list of mechanisms whose `generators` "

@@ -127,6 +127,10 @@ class CircuitInstruction:
 
 
 
+# sdim._backend.make_instructions, once _make_instructions has imported it.
+_NATIVE_INSTRUCTIONS = [None]
+
+
 def _make_instructions(head: tuple, gate_name_upper: str, controls, targets, params) -> list:
     """
     The instructions of one add_gate call, one per qudit or pair of qudits.
@@ -151,6 +155,15 @@ def _make_instructions(head: tuple, gate_name_upper: str, controls, targets, par
         return []
     gate_data, gate_id, name = head
     cls = CircuitInstruction
+    # sdim._native makes the same instances, in the same way, without the interpreter loop.  sdim._backend
+    # is imported on first use: `import sdim` loads neither it nor the extension.
+    native = _NATIVE_INSTRUCTIONS[0]
+    if native is None:
+        from ._backend import make_instructions as native
+        _NATIVE_INSTRUCTIONS[0] = native
+    made = native(cls, gate_data, gate_name_upper, controls, targets, gate_id, name, params)
+    if made is not None:
+        return made
     # The first instance is filled before the others are allocated.  Each instance that is allocated
     # shrinks the room that the class's shared attribute keys have for new names, and when about 24
     # empty instances exist before any attribute is set, the names do not fit: every instance then
@@ -395,8 +408,12 @@ class Circuit:
         if primary_name in NON_CLIFFORD_GATES:
             _check_t_dimension(self.dimension, primary_name)
 
-        # Gates without parameters (H, CNOT, M, TICK, ...) given none: nothing below applies.
-        if not kwargs and primary_name not in _GATE_PARAMS and not (gate and gate.defaults):
+        # Gates other than N1, N2 and MUL (H, CNOT, M, TICK, DETECTOR, ...): of the code below, only
+        # the defaults apply to them.
+        if primary_name not in _GATE_PARAMS:
+            if gate and gate.defaults:
+                for key, value in gate.defaults.items():
+                    kwargs.setdefault(key, value)
             return gate_name_upper, primary_name
 
         # Accept the older N1 parameter name.  This has to happen before the defaults are filled in,
@@ -527,17 +544,33 @@ class Circuit:
             self.add_gate(gate_name, controls, targets, **kwargs)
             return
 
-        # The existing checks, run once.  Qudits 0 and 1 stand in for the real ones: add_gate
-        # looks at a qudit only to tell whether it is given and whether a pair repeats one.
-        probe = Circuit(2, self.dimension, None, self.gate_data)
-        probe.add_gate(gate_name, None if controls is None else 0,
-                       None if targets is None else 1, **kwargs)
-        template = probe.operations[0]
+        gate_data = self.gate_data
+        if type(gate_data) is GateData:
+            # The checks of add_gate, run once, with its errors: of the qudits it only looks at
+            # whether they are given (a pair of distinct ones is checked below).
+            has_control, has_target = controls is not None, targets is not None
+            gate_name_upper, _ = self._check_gate(gate_name, has_control, has_target, kwargs)
+            if has_target and not has_control:
+                len(None)       # add_gate's TypeError for a target without a control
+            gate_id = gate_data.get_gate_id(gate_name_upper)
+            if gate_id is None:
+                raise ValueError(f"Gate {gate_name_upper} not found")
+            head = (gate_data, gate_id, gate_data.get_gate_name(gate_id))
+            params = kwargs
+        else:
+            # The existing checks, run once.  Qudits 0 and 1 stand in for the real ones: add_gate
+            # looks at a qudit only to tell whether it is given and whether a pair repeats one.
+            probe = Circuit(2, self.dimension, None, gate_data)
+            probe.add_gate(gate_name, None if controls is None else 0,
+                           None if targets is None else 1, **kwargs)
+            template = probe.operations[0]
+            head = (template.gate_data, template.gate_id, template.name)
+            gate_name_upper, params = template.gate_name, template.params
 
         if controls is None:
             # A gate without qudits (DETECTOR, LOGICAL_OBSERVABLE, TICK).  add_gate refuses a
-            # target without a control, so the probe has already raised in that case.
-            self.operations.append(template)
+            # target without a control, so the checks above have already raised in that case.
+            self.operations.extend(_make_instructions(head, gate_name_upper, (None,), None, params))
             return
         if targets is None:
             targets = [None] * len(controls)
@@ -549,12 +582,10 @@ class Circuit:
             elif len(controls) != len(targets):
                 raise ValueError("Invalid combination of control and target qubits")
             if any(map(operator.eq, controls, targets)):
-                raise ValueError(f"{template.name} needs two different qudits.")
+                raise ValueError(f"{head[2]} needs two different qudits.")
 
-        # The fields of the template, in the same order, so the pickles are those of copies.
-        operations = _make_instructions((template.gate_data, template.gate_id, template.name),
-                                        template.gate_name, controls, targets, template.params)
-        self.operations.extend(operations)
+        # The fields in add_gate's order, so the pickles are those of the instructions it makes.
+        self.operations.extend(_make_instructions(head, gate_name_upper, controls, targets, params))
 
     def __mul__(self, repetitions:int):
         """

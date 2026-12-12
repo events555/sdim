@@ -22,6 +22,7 @@ import ast
 import contextlib
 import copy
 import dataclasses
+import functools
 import gc
 import math
 import operator
@@ -155,6 +156,32 @@ _NOISE_PER_SHOT = 3
 
 # Gate ids that change the Pauli frame (everything else is a no-op for the frame)
 _FRAME_GATES = np.array([5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 22], dtype=np.int64)
+
+
+def _gate_table(ids) -> np.ndarray:
+    """A bool table indexed by gate id: True at `ids` (see _member)."""
+    table = np.zeros(max(ids) + 1, dtype=np.bool_)
+    table[list(ids)] = True
+    return table
+
+
+def _member(gate_ids: np.ndarray, table: np.ndarray) -> np.ndarray:
+    """np.isin(gate_ids, the ids of `table`) for an int64 array: a lookup when all are in range."""
+    if gate_ids.shape[0] and (int(gate_ids.min()) < 0 or int(gate_ids.max()) >= table.shape[0]):
+        return np.isin(gate_ids, np.flatnonzero(table))
+    return table[gate_ids]
+
+
+# Lookup tables of _member.
+_FRAME_GATE_TABLE = _gate_table(_FRAME_GATES.tolist())
+_NON_CLIFFORD_TABLE = _gate_table(NON_CLIFFORD_GATE_IDS)
+_TWO_QUDIT_FRAME_TABLE = _gate_table((9, 10, 11, 12, 13, 18))
+
+# Below these sizes the setup takes its per-instruction loops, whose fixed cost is lower than that
+# of the array versions (they give the same results and errors): circuits of fewer operations, and
+# circuits with fewer detectors and observables for _detector_batch.
+_ARRAY_MIN_OPERATIONS = 4096
+_BATCH_MIN_DETECTORS = 256
 
 # Throwaway generator used only to run numpy's own validation of prob_dist (size=0 draws nothing)
 _PROB_DIST_VALIDATOR = np.random.RandomState(0)
@@ -877,9 +904,12 @@ class _FramePlan:
         return int(self.record_ops.shape[0])
 
 
-def _prepare_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: int, dimension: int,
+def _prepare_frame(ir_array: np.ndarray, max_rounds: int, n_qudits: int, dimension: int,
                    extra_shots: int) -> _FramePlan:
-    """Checks the IR and prepares the arrays of the frame kernel (see simulate_frame)."""
+    """
+    Checks the IR and prepares the arrays of the frame kernel (see simulate_frame).  max_rounds
+    is the number of rounds the reference results hold (their most measurements of one qudit).
+    """
     d = int(dimension)
     n_qudits = int(n_qudits)
     shots = int(extra_shots)
@@ -890,11 +920,11 @@ def _prepare_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits
 
     gate_ids = np.asarray(ir_array['gate_id'], dtype=np.int64)
     # T and T_INV are not frame gates, so without this check they would be skipped silently.
-    magic = np.flatnonzero(np.isin(gate_ids, NON_CLIFFORD_GATE_IDS))
+    magic = np.flatnonzero(_member(gate_ids, _NON_CLIFFORD_TABLE))
     if magic.shape[0]:
         name = "T" if gate_ids[magic[0]] == NON_CLIFFORD_GATE_IDS[0] else "T_INV"
         raise _non_clifford_gate_error(name, "The Pauli frame simulator (simulate_frame)", int(magic[0]))
-    keep = np.isin(gate_ids, _FRAME_GATES)
+    keep = _member(gate_ids, _FRAME_GATE_TABLE)
     op = np.ascontiguousarray(gate_ids[keep])
     qa = np.ascontiguousarray(np.asarray(ir_array['qudit_index'], dtype=np.int64)[keep])
     qb = np.ascontiguousarray(np.asarray(ir_array['target_index'], dtype=np.int64)[keep])
@@ -903,7 +933,7 @@ def _prepare_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits
 
     # Qudit indices follow NumPy's indexing rules (negative ones count from the end), and must be
     # checked here because the kernel does not bounds-check.
-    two_qudit = np.isin(op, (9, 10, 11, 12, 13, 18))
+    two_qudit = _member(op, _TWO_QUDIT_FRAME_TABLE)
     for name, idx, used in (("qudit", qa, np.ones(num_ops, dtype=bool)), ("target", qb, two_qudit)):
         bad = used & ((idx < -n_qudits) | (idx >= n_qudits))
         if bad.any():
@@ -926,7 +956,6 @@ def _prepare_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits
     for r, q in enumerate(record_qudit.tolist()):
         record_round[r] = counts[q]
         counts[q] += 1
-    max_rounds = reference_results.shape[1] if reference_results.ndim > 1 else 0
     if num_records and int(record_round.max()) >= max_rounds:
         r = int(np.argmax(record_round >= max_rounds))
         raise IndexError(f"Qudit {int(record_qudit[r])} is measured {int(counts[record_qudit[r]])} times, "
@@ -1030,7 +1059,8 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
                extra_shots: int, noise_array: np.ndarray | None, detector_info: DetectorData | None,
                noise_model: NoiseModel | None) -> _FrameRun:
     """Runs the Pauli frame simulation and evaluates the detectors (see simulate_frame)."""
-    plan = _prepare_frame(ir_array, reference_results, n_qudits, dimension, extra_shots)
+    max_rounds = reference_results.shape[1] if reference_results.ndim > 1 else 0
+    plan = _prepare_frame(ir_array, max_rounds, n_qudits, dimension, extra_shots)
     d, n_qudits, shots = plan.dimension, plan.n_qudits, plan.shots
     op, qa, qb, pa, pb, zf, z_live0 = plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, plan.z_live0
     num_ops = op.shape[0]
@@ -1220,6 +1250,7 @@ def _detector_caches() -> tuple:
 
 # The gates that _build_ir must look at one by one: noise, detectors and observables, and MUL.
 _IR_SPECIAL_GATES = np.array([17, 18, 19, 20, 22], dtype=np.int64)
+_IR_SPECIAL_TABLE = _gate_table(_IR_SPECIAL_GATES.tolist())
 _GATE_ID_FIELD = operator.attrgetter("gate_id")
 _QUDIT_FIELD = operator.attrgetter("qudit_index")
 _TARGET_FIELD = operator.attrgetter("target_index")
@@ -1311,6 +1342,7 @@ def _record_template(source: str):
     return rewritten, arguments, needed, int(negative)
 
 
+@functools.lru_cache(maxsize=4096)
 def _records_needed(source: str) -> int | None:
     """
     The fewest measurement records before a detector with this expression for all of its record
@@ -1339,6 +1371,125 @@ def _detector_name(instruction: CircuitInstruction, index: int) -> str:
     return f"{instruction.name} {index} (label {label!r})"
 
 
+_NOISE_COLUMN_TYPES = (np.int64, np.int64, np.float64, np.int64, np.int64, np.int64)
+
+
+def _noise_columns(segments: list) -> list:
+    """
+    The six columns (kind, mode, log_q, cdf offset, table offset, table size) of the noise rows of
+    Program._build_ir, from its segments: lists of rows, and (rows, keys) for rows[key] per key.
+    """
+    columns = []
+    for segment in segments:
+        if type(segment) is list:
+            columns.append([np.array(column, dtype=kind) for column, kind in zip(zip(*segment), _NOISE_COLUMN_TYPES)])
+        else:
+            rows, keys = segment
+            columns.append([np.array(column, dtype=kind)[keys] for column, kind in zip(zip(*rows), _NOISE_COLUMN_TYPES)])
+    if not columns:
+        return [np.array((), dtype=kind) for kind in _NOISE_COLUMN_TYPES]
+    if len(columns) == 1:
+        return columns[0]
+    return [np.concatenate(parts) for parts in zip(*columns)]
+
+
+def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarray, seen: np.ndarray,
+                    record_templates: dict, compiled_detectors: dict, dimension: int):
+    """
+    The detector_data entries of Program._build_ir for the DETECTOR and LOGICAL_OBSERVABLE
+    instructions at `positions` of `operations`, `seen` being the number of records before each,
+    when each has a dict of params with an expression of a record template (see _record_template)
+    whose references are all in range: then the entries are those of _build_ir's loop, with the
+    same functions and the same caches.  Else None, and the loop takes them one by one, raising
+    its errors in its order (this raises nothing).
+
+    Returns:
+        tuple: The entries (label, arguments, is_logical) without their index, the function of
+            each, the groups (function, positions among these detectors, (detectors, arguments)
+            int64 array) of the detectors of each function, and whether each is an observable.
+    """
+    instructions = [operations[i] for i in positions.tolist()]
+    params = list(map(_PARAMS_FIELD, instructions))
+    if set(map(type, params)) != {dict}:
+        return None
+    try:
+        expressions = [str(p['expr']) for p in params]
+    except Exception:
+        return None
+    # Per distinct expression, in order of first use: its template's parts, and an index for the
+    # function (the rewritten source) it shares with other expressions.
+    expression_ids = {}
+    expression_of = [expression_ids.setdefault(expression, len(expression_ids)) for expression in expressions]
+    source_ids = {}
+    source_of, needs, shifts, argument_lists, sources = [], [], [], [], []
+    for expression in expression_ids:
+        template = record_templates.get(expression, False)
+        if template is False:
+            try:
+                template = _record_template(expression)
+            except Exception:
+                return None
+            if template is not None:
+                template = (template[0], tuple(template[1]), template[2], template[3])
+            if len(record_templates) >= _DETECTOR_CACHE_LIMIT:
+                record_templates.clear()
+            record_templates[expression] = template
+        if template is None:
+            return None
+        source, arguments, needed, shift = template
+        source_id = source_ids.get(source)
+        if source_id is None:
+            source_id = source_ids[source] = len(sources)
+            sources.append((source, len(arguments)))
+        source_of.append(source_id)
+        needs.append(needed)
+        shifts.append(shift)
+        argument_lists.append(arguments)
+    if max(needs) > _INT64_MAX:
+        return None
+    expression_of = np.array(expression_of, dtype=np.int64)
+    needed = np.array(needs, dtype=np.int64)[expression_of]
+    if bool((seen < needed).any()):
+        return None
+    source_functions = []
+    for source, _ in sources:
+        function = compiled_detectors.get((source, dimension))
+        if function is None:
+            try:
+                function = _compile_detector(source, dimension)
+            except Exception:
+                return None
+            if len(compiled_detectors) >= _DETECTOR_CACHE_LIMIT:
+                compiled_detectors.clear()
+            compiled_detectors[(source, dimension)] = function
+        source_functions.append(function)
+    # Each expression's arguments at `needed` records, padded to one width, and each detector's
+    # shift from there: rec[-k] moves with the records before the detector, rec[k] does not.
+    width = max(map(len, argument_lists))
+    padded = np.zeros((len(argument_lists), width), dtype=np.int64)
+    for row, arguments in zip(padded, argument_lists):
+        row[:len(arguments)] = arguments
+    offsets = np.array(shifts, dtype=np.int64)[expression_of] * (seen - needed)
+    source_of = np.array(source_of, dtype=np.int64)[expression_of]
+    groups = []
+    if len(sources) == 1:
+        table = padded[expression_of, :sources[0][1]] + offsets[:, None]
+        groups.append((source_functions[0], np.arange(len(expressions), dtype=np.int64), table))
+        arguments_of = table.tolist()
+    else:
+        full = padded[expression_of] + offsets[:, None]
+        for source_id, (_, count) in enumerate(sources):
+            indices = np.flatnonzero(source_of == source_id)
+            groups.append((source_functions[source_id], indices, full[indices, :count]))
+        lengths = np.array([count for _, count in sources], dtype=np.int64)[source_of]
+        arguments_of = [row[:count] for row, count in zip(full.tolist(), lengths.tolist())]
+    functions = list(map(source_functions.__getitem__, source_of.tolist()))
+    logical = gate_ids[positions] == 20
+    entries = [(p['label'] if 'label' in p else '', row, is_logical)
+               for p, row, is_logical in zip(params, arguments_of, logical.tolist())]
+    return entries, functions, groups, logical
+
+
 # Who refuses T and T_INV when a Program is built or run.
 _PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulator)"
 _NON_CLIFFORD_ID_SET = frozenset(NON_CLIFFORD_GATE_IDS)
@@ -1362,14 +1513,43 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         ValueError: On the first T or T_INV, naming the gate and its position over all the
             circuits' operations, and pointing to sdim.magic.
     """
+    from ._backend import shared_fields
     offset = 0
     for circuit in circuits:
         operations = circuit.operations
-        if not _NON_CLIFFORD_ID_SET.isdisjoint(map(_GATE_ID, operations)):
+        fields = shared_fields(operations) if len(operations) >= _ARRAY_MIN_OPERATIONS else None
+        if fields is not None:
+            found = bool(_member(fields[0], _NON_CLIFFORD_TABLE).any())
+        else:
+            found = not _NON_CLIFFORD_ID_SET.isdisjoint(map(_GATE_ID, operations))
+        if found:
             for index, instruction in enumerate(operations):
                 if instruction.gate_id in _NON_CLIFFORD_ID_SET:
                     raise _non_clifford_gate_error(instruction.name, where, offset + index)
         offset += len(operations)
+
+
+def _references_in_range(operations: list, positions: np.ndarray, seen: np.ndarray) -> bool:
+    """
+    Whether the detectors at `positions` of `operations` all pass the check of
+    _check_record_references, `seen` being the records before each: True when each has a dict of
+    params with an expression whose references are integer literals in range.  False when
+    the check must look at them one by one (it may still pass).
+    """
+    params = [operations[i].params for i in positions.tolist()]
+    if set(map(type, params)) != {dict}:
+        return False
+    try:
+        expressions = [str(p['expr']) for p in params]
+    except Exception:
+        return False
+    ids = {}
+    expression_of = [ids.setdefault(expression, len(ids)) for expression in expressions]
+    needs = [_records_needed(expression) for expression in ids]
+    if None in needs or max(needs) > _INT64_MAX:
+        return False
+    needed = np.array(needs, dtype=np.int64)[np.array(expression_of, dtype=np.int64)]
+    return not bool((needed > seen).any())
 
 
 def _check_record_references(circuits: list) -> None:
@@ -1380,11 +1560,39 @@ def _check_record_references(circuits: list) -> None:
     The tableau simulation does not evaluate detectors, so it runs this check instead.
     Each distinct expression is parsed once, so repeated detectors cost a dictionary lookup.
     """
+    from ._backend import shared_fields
     seen_measurements = 0
     counts = {19: 0, 20: 0}
     needed_by_source = {}
     for circuit in circuits:
-        for instruction in circuit.operations:
+        operations = circuit.operations
+        fields = shared_fields(operations) if len(operations) >= _ARRAY_MIN_OPERATIONS else None
+        if fields is not None:
+            # The same checks on the detectors alone, with the measurements before each counted
+            # from the gate ids.
+            gid = fields[0]
+            measured = (gid == 14) | (gid == 15)
+            positions = np.flatnonzero((gid == 19) | (gid == 20))
+            before = np.cumsum(measured)[positions] + seen_measurements
+            if _references_in_range(operations, positions, before):
+                counts[19] += int(np.count_nonzero(gid[positions] == 19))
+                counts[20] += int(np.count_nonzero(gid[positions] == 20))
+                seen_measurements += int(np.count_nonzero(measured))
+                continue
+            for position, seen in zip(positions.tolist(), before.tolist()):
+                instruction = operations[position]
+                params = instruction.params
+                if params and 'expr' in params:
+                    source = str(params['expr'])
+                    needed = needed_by_source.get(source, -1)
+                    if needed == -1:
+                        needed = needed_by_source[source] = _records_needed(source)
+                    if needed is None or needed > seen:
+                        _resolve_record_references(source, seen, _detector_name(instruction, counts[instruction.gate_id]))
+                counts[instruction.gate_id] += 1
+            seen_measurements += int(np.count_nonzero(measured))
+            continue
+        for instruction in operations:
             gate_id = instruction.gate_id
             if gate_id == 14 or gate_id == 15:
                 seen_measurements += 1
@@ -2183,6 +2391,9 @@ def _records_by_shot(shifts, reference, d, out):
                 out[s, r] = value
 
 
+_FIRST = operator.itemgetter(0)
+
+
 class _DetectorProgram:
     """
     The detectors and observables of a program, ready to be evaluated on pieces of shot records.
@@ -2197,6 +2408,11 @@ class _DetectorProgram:
         self.dimension = dimension
         self.num_detectors = int(detector_info.num_detector_events)
         self.num_observables = int(detector_info.num_logical_operators)
+        self.acc = np.empty(_DETECTOR_TILE, dtype=np.int64)
+        groups = getattr(detector_info, "_groups", None)
+        if groups is not None:
+            self._from_groups(*groups, measurement_rows, dimension)
+            return
         packed = {False: ([0], [], [], [], []), True: ([0], [], [], [], [])}
         self.other = {False: [], True: []}
         forms = {}
@@ -2230,7 +2446,62 @@ class _DetectorProgram:
             self.linear[is_logical] = (np.array(offsets, dtype=np.int64), np.array(rows, dtype=np.int64),
                                        np.array(coefs, dtype=np.int64), np.array(consts, dtype=np.int64),
                                        np.array(cols, dtype=np.int64)) if cols else None
-        self.acc = np.empty(_DETECTOR_TILE, dtype=np.int64)
+
+    def _from_groups(self, groups: list, logical: np.ndarray, measurement_rows: np.ndarray, dimension: int):
+        """
+        What the loop of __init__ makes, from the groups of Program._build_ir's _detector_batch:
+        the detectors of one expression share its function and linear form, and their arguments
+        are the rows of an array, so the rows and coefficients of a group come in one gather.
+        """
+        # Each detector's column among the detectors or among the observables.
+        columns = np.where(logical, np.cumsum(logical) - 1, np.cumsum(~logical) - 1)
+        self.other = {False: [], True: []}
+        parts = {False: [], True: []}
+        forms = {}
+        for function, indices, table in groups:
+            compiled_from = getattr(function, 'compiled_from', None)
+            form = None
+            if compiled_from is not None and compiled_from[1] == dimension:
+                source = compiled_from[0]
+                if source not in forms:
+                    forms[source] = _cached_linear_form(source, dimension)
+                form = forms[source]
+                if form is not None and any(j >= table.shape[1] for j in form[1]):
+                    form = None  # the function itself raises the error for such a reference
+            group_logical = logical[indices]
+            group_columns = columns[indices]
+            if form is None:
+                for col, is_logical, arguments in zip(group_columns.tolist(), group_logical.tolist(),
+                                                      measurement_rows[table].tolist()):
+                    self.other[is_logical].append((col, function, arguments))
+                continue
+            terms = list(form[1].items())
+            rows = measurement_rows[table[:, [j for j, _ in terms]]].astype(np.int64, copy=False)
+            coefs = np.array([c for _, c in terms], dtype=np.int64)
+            const = np.array(form[0], dtype=np.int64)
+            for is_logical in (False, True):
+                mask = group_logical == is_logical
+                if mask.any():
+                    parts[is_logical].append((group_columns[mask], rows[mask], coefs, const))
+        self.linear = {}
+        for is_logical, pieces in parts.items():
+            self.other[is_logical].sort(key=_FIRST)
+            if not pieces:
+                self.linear[is_logical] = None
+                continue
+            cols = np.concatenate([piece[0] for piece in pieces])
+            lengths = np.concatenate([np.full(piece[0].shape[0], piece[2].shape[0], dtype=np.int64)
+                                      for piece in pieces])
+            flat_rows = np.concatenate([piece[1].reshape(-1) for piece in pieces])
+            flat_coefs = np.concatenate([np.tile(piece[2], piece[0].shape[0]) for piece in pieces])
+            consts = np.concatenate([np.full(piece[0].shape[0], piece[3], dtype=np.int64) for piece in pieces])
+            starts = np.cumsum(lengths) - lengths
+            order = np.argsort(cols, kind="stable")
+            lengths = lengths[order]
+            offsets = np.zeros(order.shape[0] + 1, dtype=np.int64)
+            np.cumsum(lengths, out=offsets[1:])
+            gather = np.repeat(starts[order] - offsets[:-1], lengths) + np.arange(offsets[-1], dtype=np.int64)
+            self.linear[is_logical] = (offsets, flat_rows[gather], flat_coefs[gather], consts[order], cols[order])
 
     def fill(self, records: np.ndarray, detectors: np.ndarray, observables: np.ndarray):
         """Writes the values of the shots of `records` (one column per shot) into the rows of the outputs."""
@@ -2250,6 +2521,52 @@ class _DetectorProgram:
                         kind = "LOGICAL_OBSERVABLE" if is_logical else "DETECTOR"
                         raise ValueError(f"{kind} {col} has a value outside the range of dtype {out.dtype}.")
                 out[:, col] = column
+
+
+class _ReferenceRecords:
+    """
+    The measurements of a reference shot that `TableauRunner.run_records` ran, as arrays: each
+    measurement's slot in the program's results (its qudit position), the qudit index its result
+    holds, its outcome and whether it was deterministic, in circuit order.  `results` makes the
+    nested lists of MeasurementResult that the gate-by-gate loop of Program._run_tableau makes.
+    """
+
+    def __init__(self, num_qudits: int, measured: dict, slots: np.ndarray, ops: np.ndarray, values: np.ndarray,
+                 deterministic: np.ndarray):
+        self.num_qudits = num_qudits
+        self.measured = measured
+        self.slots = slots
+        self.ops = ops
+        self.values = values
+        self.deterministic = deterministic
+
+    def results(self) -> list:
+        """The program's measurement_results: per qudit, per round, the one shot's MeasurementResult."""
+        results = [[] for _ in range(self.num_qudits)]
+        measured = self.measured
+        for op, deterministic, value in zip(self.ops.tolist(), self.deterministic.tolist(), self.values.tolist()):
+            qudit_index = measured[op]
+            results[qudit_index].append([MeasurementResult(qudit_index, deterministic, value)])
+        return results
+
+    def max_rounds(self) -> int:
+        """The most measurements of one qudit: the second size of Program._results_to_array's array."""
+        if not self.slots.shape[0]:
+            return 0
+        return int(np.bincount(self.slots, minlength=self.num_qudits).max())
+
+    def draws(self) -> int:
+        """The number of random measurements, each of which drew its outcome."""
+        return int(self.deterministic.shape[0] - np.count_nonzero(self.deterministic))
+
+    def reference(self, record_qudit: np.ndarray, dimension: int) -> np.ndarray | None:
+        """
+        The outcomes mod d in the order of records on the qudits `record_qudit`, when that is the
+        order of the measurements here (it is for records of the same circuits), else None.
+        """
+        if not np.array_equal(self.slots, record_qudit):
+            return None
+        return self.values % dimension
 
 
 class _FrameShots:
@@ -2757,13 +3074,36 @@ class Program:
                 self._pending_reference = None
         self._measurement_results = value
 
+    # The results of the last tableau shot.  The frame samplers' reference shot keeps them as arrays
+    # (a _ReferenceRecords, see _run_tableau), made into the nested lists of MeasurementResult the
+    # first time they are read.
+    @property
+    def _measurement_results(self):
+        state = self.__dict__
+        records = state.get("_reference_records")
+        if records is not None:
+            state["_measurement_results"] = records.results()
+            state["_reference_records"] = None
+        try:
+            return state["_measurement_results"]
+        except KeyError:
+            raise AttributeError("'Program' object has no attribute '_measurement_results'") from None
+
+    @_measurement_results.setter
+    def _measurement_results(self, value):
+        self.__dict__["_reference_records"] = None
+        self.__dict__["_measurement_results"] = value
+
     def __getstate__(self):
         # A copy or a pickle holds the reference shot itself, under the public names that a
         # Program without these properties uses, and no cache (it holds compiled detector
         # functions, which do not pickle).
         if self.__dict__.get("_pending_reference") is not None:
             self._settle_reference()
+        if self.__dict__.get("_reference_records") is not None:
+            self._measurement_results       # the result objects, from the arrays
         state = self.__dict__.copy()
+        state.pop("_reference_records", None)
         for name in ("stabilizer_tableau", "measurement_results"):
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
@@ -3350,6 +3690,12 @@ class Program:
         return cache
 
     def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False) -> _ArraySampler:
+        # The checks, the reference shot and the IR all read the circuits' fields: once is enough.
+        from ._backend import shared_instruction_fields
+        with shared_instruction_fields():
+            return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed)
+
+    def _frame_array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool) -> _ArraySampler:
         """
         Checks the arguments of the array samplers, runs the reference shot and prepares the
         noisy shots, with the random draws of `simulate(shots=shots + 1)` up to its frame run.
@@ -3454,23 +3800,29 @@ class Program:
         state_before = random.getstate()
         self._tableau_noise_enabled = False
         try:
-            self._simulate_tableau(SimulationOptions(shots=1))
+            records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
         finally:
             self._tableau_noise_enabled = True
         state_after = random.getstate()
-        reference_array = self._results_to_array(self.measurement_results)
+        if records is None:
+            reference_array = self._results_to_array(self.measurement_results)
+            max_rounds = reference_array.shape[1] if reference_array.ndim > 1 else 0
+        else:
+            max_rounds = records.max_rounds()
         num_qudits = self.stabilizer_tableau.num_qudits
         dimension = self.stabilizer_tableau.dimension
         ir_array, _, detector_info, noise_model = self._build_ir(
             self.circuits, shots, sample_noise=False, num_qudits=num_qudits)
-        plan = _prepare_frame(ir_array, reference_array, num_qudits, dimension, shots)
+        plan = _prepare_frame(ir_array, max_rounds, num_qudits, dimension, shots)
         stream = _FrameStream(plan, noise_model)
-        # Read from the reference shot's result objects, so every record must have one.
-        results = self._measurement_results
-        reference = np.array(
-            [results[q][m][0].measurement_value % dimension
-             for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
-            dtype=np.int64)
+        reference = None if records is None else records.reference(plan.record_qudit, dimension)
+        if reference is None:
+            # Read from the reference shot's result objects, so every record must have one.
+            results = self._measurement_results
+            reference = np.array(
+                [results[q][m][0].measurement_value % dimension
+                 for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
+                dtype=np.int64)
         # A call on the circuits of the call before it, by identity and number of instructions, keeps
         # what it built for the calls after it (see _FrameCache).  A first call, or one after the
         # circuits grew, does not, so it costs what it always did.
@@ -3493,8 +3845,12 @@ class Program:
         if type(initial) is not ExtendedTableau or (initial.num_qudits, initial.dimension) != size:
             return None
         d = int(size[1])
-        draws = sum(1 for rounds in self._measurement_results for shots in rounds for result in shots
-                    if not result.deterministic)
+        records = self.__dict__.get("_reference_records")
+        if records is not None:
+            draws = records.draws()
+        else:
+            draws = sum(1 for rounds in self._measurement_results for shots in rounds for result in shots
+                        if not result.deterministic)
         replay = random.Random()
         replay.setstate(state_before)
         for _ in range(draws):
@@ -3574,7 +3930,7 @@ class Program:
                                np.array(measurement_rows, dtype=np.int64), reference)
         return source, detector_info
 
-    def _simulate_tableau(self, options: SimulationOptions) -> list:
+    def _simulate_tableau(self, options: SimulationOptions, records: bool = False) -> list:
         """
         Runs _run_tableau(options) with a cache of the sampling forms of the pauli_probs tables.
 
@@ -3585,21 +3941,23 @@ class Program:
 
         Args:
             options (SimulationOptions): The simulation parameters, as for _run_tableau.
+            records (bool): As for _run_tableau.
 
         Returns:
             list: What _run_tableau returns: a flat list of MeasurementResult objects for one
-                shot, or the 3D list indexed by qudit, measurement round and shot.
+                shot, or the 3D list indexed by qudit, measurement round and shot.  With records,
+                a _ReferenceRecords or None.
 
         Raises:
             ValueError: As _run_tableau, including for a pauli_probs table that is not valid.
         """
         self._pauli_samplers = {}
         try:
-            return self._run_tableau(options)
+            return self._run_tableau(options, records)
         finally:
             self._pauli_samplers = None
 
-    def _run_tableau(self, options: SimulationOptions) -> list:
+    def _run_tableau(self, options: SimulationOptions, records: bool = False) -> list:
         """
         Simulates the circuit using the stabilizer tableau method.
         
@@ -3622,6 +3980,10 @@ class Program:
         
         Args:
             options: A SimulationOptions object containing simulation parameters (e.g., shots, verbose, etc.)
+            records: For the frame samplers' reference shot (one shot, no printing).  When the
+                compiled gate loop runs it, the results are kept as arrays (a _ReferenceRecords),
+                which `measurement_results` turns into the result objects when it is first read,
+                and this returns them; else it returns None after the same simulation.
         
         Returns:
             If options.shots == 1, a flat list of MeasurementResult objects (one per measurement round) is returned.
@@ -3658,6 +4020,15 @@ class Program:
             self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
             tableau = self._stabilizer_tableau
             measurement_counts = [0] * num_qudits  
+            if records and runner is not None and options.shots == 1 and not options.show_measurement \
+                    and runner.accepts(tableau):
+                ops, values, deterministic = runner.run_records(tableau, self.apply_gate,
+                                                                self._tableau_noise_enabled)
+                tableau.modulo()
+                reference_records = _ReferenceRecords(num_qudits, runner._measured, runner._qs[ops], ops, values,
+                                                      deterministic)
+                self.__dict__["_reference_records"] = reference_records
+                return reference_records
             if runner is not None and runner.accepts(tableau):
                 for _, measurement_result in runner.run(tableau, self.apply_gate, self._tableau_noise_enabled):
                     qudit_index = measurement_result.qudit_index
@@ -3716,6 +4087,8 @@ class Program:
                 self._print_shot(shot)
 
         # Return results in the desired format.
+        if records:
+            return None
         if options.shots == 1:
             flattened_results = []
             for measurements_per_qudit in self.measurement_results:
@@ -4083,6 +4456,11 @@ class Program:
         # Both depend on the expression alone (and the function on d), so they are kept between
         # builds (see _detector_caches).
         record_templates, compiled_detectors = _detector_caches()
+        # While every detector goes in by _detector_batch: per group of detectors with the same
+        # expression, (function, indices in detector_data, (detectors, arguments) array), and per
+        # batch whether its detectors are observables.  For _DetectorProgram.
+        detector_groups = []
+        detector_logical = []
         # (mode, log(1 - p)) per noise probability: most gates share a few probabilities.
         probability_modes = {}
 
@@ -4116,6 +4494,9 @@ class Program:
         # table_size).  A row depends only on the gate and its params, which circuits often share
         # between gates, so it is computed once per (gate, params) object.
         noise_rows = []
+        # The rows before, in order: lists of rows, and (rows, keys) for the gates of a bulk circuit,
+        # each of which has the row rows[key].
+        noise_segments = []
         noise_rows_by_params = {}
         cdf_parts = []
         cdf_offsets_by_distribution = {}
@@ -4275,12 +4656,13 @@ class Program:
             bulk = _bulk_ir_fields(circuit.operations, num_qudits)
             noise_keys = None       # in bulk with lazy noise: the noise rows wait for the end of the circuit
             if bulk is None:
+                detector_groups = None
                 instructions = circuit.operations
                 ir_list = []
                 ir_parts.append(ir_list)
             else:
                 gid_array, qa_array, qb_array = bulk
-                is_special = np.isin(gid_array, _IR_SPECIAL_GATES)
+                is_special = _member(gid_array, _IR_SPECIAL_TABLE)
                 if lazy_noise:
                     # A noise gate's row depends on its gate and params object only (see
                     # noise_rows_by_params), so only the first gate of each pair runs through the
@@ -4288,16 +4670,43 @@ class Program:
                     noise_positions = np.flatnonzero((gid_array == 17) | (gid_array == 18))
                     if noise_positions.shape[0]:
                         operations = circuit.operations
-                        params_ids = np.fromiter(map(id, map(_PARAMS_FIELD, operations)), dtype=np.uint64,
-                                                 count=len(operations))[noise_positions]
+                        noise_gates = operator.itemgetter(*noise_positions.tolist())(operations)
+                        if noise_positions.shape[0] == 1:
+                            noise_gates = (noise_gates,)
+                        params_ids = np.fromiter(map(id, map(_PARAMS_FIELD, noise_gates)), dtype=np.uint64,
+                                                 count=noise_positions.shape[0])
                     if noise_positions.shape[0] and int(params_ids.max()) < 2 ** 63:
                         keys = params_ids * np.uint64(2) + (gid_array[noise_positions] == 18).astype(np.uint64)
                         unique_keys, first, noise_keys = np.unique(keys, return_index=True, return_inverse=True)
                         is_special[noise_positions] = False
                         is_special[noise_positions[first]] = True
-                special = np.flatnonzero(is_special)
                 measured = (gid_array == 14) | (gid_array == 15)
-                measured_before = (np.cumsum(measured) - measured)[special].tolist()
+                measured_through = np.cumsum(measured)
+                detector_positions = np.flatnonzero((gid_array == 19) | (gid_array == 20))
+                batch = None
+                if detector_positions.shape[0] >= _BATCH_MIN_DETECTORS:
+                    # Records before a detector: the measurements before it (it is not one).
+                    batch = _detector_batch(circuit.operations, detector_positions, gid_array,
+                                            measured_through[detector_positions] + seen_measurements,
+                                            record_templates, compiled_detectors, dimension)
+                if batch is None:
+                    if detector_positions.shape[0]:
+                        detector_groups = None
+                else:
+                    # Their entries, in circuit order, as the loop below would add them.
+                    entries, functions, groups, logical = batch
+                    base = len(detector_list)
+                    detector_data.extend((base + i, *entry) for i, entry in enumerate(entries))
+                    detector_list.extend(functions)
+                    if detector_groups is not None:
+                        detector_groups.extend((function, rows + base, arguments) for function, rows, arguments in groups)
+                        detector_logical.append(logical)
+                    count_logical = int(np.count_nonzero(logical))
+                    num_logical_operators += count_logical
+                    num_detector_events += logical.shape[0] - count_logical
+                    is_special[detector_positions] = False
+                special = np.flatnonzero(is_special)
+                measured_before = (measured_through - measured)[special].tolist()
                 scalar_array = np.full(gid_array.shape[0], -1, dtype=np.int64)
                 ir_parts.append((gid_array, qa_array, qb_array, scalar_array))
                 operations = circuit.operations
@@ -4533,7 +4942,10 @@ class Program:
                 seen_measurements = measurements_before_circuit + int(measured.sum())
                 if noise_keys is not None:
                     rows = [noise_rows_by_params[(18 if key & 1 else 17, key >> 1)] for key in unique_keys.tolist()]
-                    noise_rows.extend(map(rows.__getitem__, noise_keys.reshape(-1).tolist()))
+                    if noise_rows:
+                        noise_segments.append(noise_rows)
+                        noise_rows = []
+                    noise_segments.append((rows, noise_keys.reshape(-1)))
                     noise_counter += noise_keys.shape[0]
 
         ir_dtype = np.dtype([
@@ -4568,18 +4980,23 @@ class Program:
             num_detector_events=num_detector_events,
             num_logical_operators=num_logical_operators
         )
+        if detector_groups is not None:
+            detection_info._groups = (detector_groups, np.concatenate(detector_logical) if detector_logical
+                                      else np.zeros(0, dtype=np.bool_))
 
         if lazy_noise:
+            if noise_rows:
+                noise_segments.append(noise_rows)
             noise_kind, noise_mode, noise_log_q, noise_cdf_offset, noise_table_offset, noise_table_size = (
-                zip(*noise_rows) if noise_rows else ((),) * 6)
+                _noise_columns(noise_segments))
             noise_model = NoiseModel(
-                kind=np.array(noise_kind, dtype=np.int64),
-                mode=np.array(noise_mode, dtype=np.int64),
-                log_q=np.array(noise_log_q, dtype=np.float64),
-                cdf_offset=np.array(noise_cdf_offset, dtype=np.int64),
+                kind=noise_kind,
+                mode=noise_mode,
+                log_q=noise_log_q,
+                cdf_offset=noise_cdf_offset,
                 cdf_data=np.concatenate(cdf_parts) if cdf_parts else np.zeros(0, dtype=np.float64),
-                table_offset=np.array(noise_table_offset, dtype=np.int64),
-                table_size=np.array(noise_table_size, dtype=np.int64),
+                table_offset=noise_table_offset,
+                table_size=noise_table_size,
                 table_cdf=(np.concatenate(table_cdf_parts) if table_cdf_parts
                            else np.zeros(0, dtype=np.float64)),
                 table_exponents=(np.concatenate(table_exponent_parts) if table_exponent_parts
