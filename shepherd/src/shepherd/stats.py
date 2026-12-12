@@ -439,7 +439,7 @@ def read_stats_file(path: str | Path) -> dict[str, TaskStats]:
     path = Path(path)
     if not path.exists():
         return {}
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     rows = []
     for i, line in enumerate(lines):
         if not line.strip():
@@ -470,7 +470,7 @@ class StatsWriter:
                 data = f.read()
                 if not data.endswith(b"\n"):
                     f.truncate(data.rfind(b"\n") + 1)
-        self._file = open(self.path, "a")
+        self._file = open(self.path, "a", encoding="utf-8", newline="\n")
         return self
 
     def write(self, stats: TaskStats) -> None:

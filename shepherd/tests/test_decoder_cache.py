@@ -104,7 +104,9 @@ def test_compiles_once_then_loads(tmp_path):
     assert compiles(log) == 1
     assert isinstance(second, CompiledZeroDecoder) and second.num_observables == first.num_observables
     key = decoder_cache.cache_key(d, m)
-    meta = json.loads((decoder_cache.entry_path(cache, d, key) / "meta.json").read_text())
+    data = (decoder_cache.entry_path(cache, d, key) / "meta.json").read_bytes()
+    assert b"\r" not in data and data.endswith(b"\n")
+    meta = json.loads(data.decode("utf-8"))
     assert meta["key"] == key and meta["decoder_params"] == {"log": str(log), "tag": 0}
 
 

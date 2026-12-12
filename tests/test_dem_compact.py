@@ -485,7 +485,10 @@ def test_labels_with_line_breaks_and_spaces_round_trip(tmp_path):
     dem = DetectorErrorModel(5, n, 2, [ErrorMechanism(0.1, [{0: 2, n: 4}], "src")],
                              list(_AWKWARD_LABELS), ["  L0 ", "x\ny"])
     path = tmp_path / "m.qdem"
-    dem.write_to_file(path, comment="first line\nsecond line third")
+    dem.write_to_file(path, comment="first line\nsecond line third ٣")
+    data = path.read_bytes()
+    assert b"\r" not in data and data.endswith(("# third ٣\n#\n" + str(dem)).encode("utf-8"))
+    path.write_bytes(data.replace(b"\n", b"\r\n"))
     again = DetectorErrorModel.read_from_file(path)
     assert again.detector_labels == _AWKWARD_LABELS
     assert again.observable_labels == ["  L0 ", "x\ny"]

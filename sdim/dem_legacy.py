@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Optional, Tuple, Union
 from pathlib import Path
 import os
+import operator
 import re
 import shlex
 import numpy as np
@@ -69,8 +70,8 @@ class DEMInstruction:
             target_set = self.detector_packed_target_flip_pairs if target_type == DEMTargetType.DETECTOR else self.logical_observable_packed_target_flip_pairs
             
             # Mask the inputs and pack them into a single 64-bit integer
-            target = target & 0xFFFFFFFF
-            flip = flip & 0xFFFFFFFF     
+            target = operator.index(target) & 0xFFFFFFFF
+            flip = operator.index(flip) & 0xFFFFFFFF
             pair = (flip << 32) | target
 
             target_set.add(pair)
@@ -183,13 +184,13 @@ class DetectorErrorModel:
             error.add_packed_pair(DEMTargetType.DETECTOR, target, flip)
             #TODO: Make the following variables resistant to breaking under relative numbering (i.e. REPEAT blocks)
             if target >= self.num_detectors:
-                self.num_detectors = target + 1
+                self.num_detectors = operator.index(target) + 1
 
         for target, flip in logical_observable_event_pairs:
             error.add_packed_pair(DEMTargetType.LOGICAL_OBSERVABLE, target, flip)
             #TODO: Make the following variables resistant to breaking under relative numbering (i.e. REPEAT blocks)
             if target >= self.num_logicals:
-                self.num_logicals = target + 1
+                self.num_logicals = operator.index(target) + 1
 
         self.instructions.append(error)
 
@@ -479,11 +480,12 @@ class DetectorErrorModel:
    
    
     def write_to_file(self, path : str = "./", filename : str = "default.sdem", comment : str = ""):
+        """Write the legacy model as UTF-8 with LF line endings."""
 
         full_path = Path(path) / filename
         absolute_path = full_path.resolve()
 
-        with open(absolute_path, 'w', encoding='utf-8') as file:
+        with open(absolute_path, 'w', encoding='utf-8', newline='\n') as file:
             file.write(comment + "\n#\n" + str(self))
 
         return
