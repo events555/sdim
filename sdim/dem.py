@@ -2532,6 +2532,19 @@ def _kept_sparse(sparse: SparseDetectors, keep) -> SparseDetectors:
 
 def _densify(sparse: SparseDetectors, det) -> None:
     """Writes the listed values of `sparse` into det, a zero array with one row per shot."""
+    # Small leftover sampler blocks are cheaper to scatter with NumPy. Large batches avoid
+    # allocating an int64 row number per entry, as well as arange and diff per shot.
+    if sparse.num_shots >= 1024:
+        from ._backend import _native
+        native = _native()
+        offsets, cols, values = sparse
+        if (native is not None and type(det) is np.ndarray and det.dtype in (np.uint8, np.uint16, np.uint32, np.int64)
+                and all(type(a) is np.ndarray and a.ndim == 1 for a in (offsets, cols, values))
+                and offsets.dtype == cols.dtype == np.int64 and values.dtype == det.dtype
+                and all(a.flags.c_contiguous and a.flags.aligned for a in (det, offsets, cols, values))
+                and len(cols) == len(values) and offsets[0] == 0 and offsets[-1] == len(cols)):
+            native.scatter_rows(offsets, cols, values, det)
+            return
     rows = np.repeat(np.arange(sparse.num_shots, dtype=np.int64), np.diff(sparse.offsets))
     det[rows, sparse.detector_index] = sparse.value
 
