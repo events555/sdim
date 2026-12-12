@@ -2,7 +2,8 @@ from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension
 from .pauli_channel import _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
-import gc
+from contextlib import contextmanager
+from itertools import repeat
 import math
 import numpy as np
 import operator
@@ -17,6 +18,8 @@ _GATE_PARAMS = {
 
 # A single qudit index.  NumPy integers come from indexing arrays and from random generators.
 _INTEGER_TYPES = (int, np.integer)
+
+_index = operator.index
 
 
 def _qudit_list(qudits, name: str, _index=operator.index):
@@ -67,6 +70,24 @@ def _bulk_qudit_list(qudits, name: str):
     return _qudit_list(qudits, name)
 
 
+def _exact_array_qudit_list(qudits, name: str):
+    """
+    The control or target argument of add_gate (not an int, a list or None) as a list of Python
+    ints.
+
+    A one-dimensional integer array of type numpy.ndarray itself is converted in one step.  Its
+    subclasses (masked arrays, ...) and everything else go through _qudit_list, entry by entry, so
+    the result and the errors are those of _qudit_list.
+
+    Raises:
+        ValueError: If a list holds None.
+        TypeError: If an index is not an integer.
+    """
+    if type(qudits) is np.ndarray and qudits.ndim == 1 and qudits.dtype.kind in "iu":
+        return qudits.tolist()
+    return _qudit_list(qudits, name)
+
+
 @dataclass
 class CircuitInstruction:
     """
@@ -103,6 +124,68 @@ class CircuitInstruction:
 
     def __str__(self):
         return f"{self.gate_id} {self.qudit_index} {self.target_index}"
+
+
+
+def _make_instructions(head: tuple, gate_name_upper: str, controls, targets, params) -> list:
+    """
+    The instructions of one add_gate call, one per qudit or pair of qudits.
+
+    Each instance is made without __init__, and its fields are set in the order of
+    CircuitInstruction's __init__, so it equals, pickle for pickle, the one
+    CircuitInstruction(gate_data, gate_name_upper, c, t, params=params) makes.  All of them share
+    gate_name_upper and params.
+
+    Args:
+        head (tuple): (gate_data, gate_id, name) of the gate, name being the gate table's object.
+        gate_name_upper (str): The gate name in upper case.
+        controls (sequence): The qudit of each instruction (None for a gate without qudits).
+        targets (sequence or None): The target of each instruction, as long as controls, or None
+            for none.
+        params (dict): The parameters.
+
+    Returns:
+        list: The new CircuitInstructions.
+    """
+    if not controls:
+        return []
+    gate_data, gate_id, name = head
+    cls = CircuitInstruction
+    # The first instance is filled before the others are allocated.  Each instance that is allocated
+    # shrinks the room that the class's shared attribute keys have for new names, and when about 24
+    # empty instances exist before any attribute is set, the names do not fit: every instance then
+    # holds its own dict, two to three times as large, and the class keeps doing so.
+    first = cls.__new__(cls)
+    first.gate_data = gate_data
+    first.gate_name = gate_name_upper
+    first.qudit_index = controls[0]
+    first.target_index = None if targets is None else targets[0]
+    first.gate_id = gate_id
+    first.name = name
+    first.params = params
+    # The others are allocated in C, with no Python call per instance; the loop fills them in (and
+    # sets the first one again, to the same values).
+    instructions = [first]
+    instructions.extend(map(cls.__new__, repeat(cls, len(controls) - 1)))
+    if targets is None:
+        for instruction, c in zip(instructions, controls):
+            instruction.gate_data = gate_data
+            instruction.gate_name = gate_name_upper
+            instruction.qudit_index = c
+            instruction.target_index = None
+            instruction.gate_id = gate_id
+            instruction.name = name
+            instruction.params = params
+    else:
+        for instruction, c, t in zip(instructions, controls, targets):
+            instruction.gate_data = gate_data
+            instruction.gate_name = gate_name_upper
+            instruction.qudit_index = c
+            instruction.target_index = t
+            instruction.gate_id = gate_id
+            instruction.name = name
+            instruction.params = params
+    return instructions
 
 
 @dataclass
@@ -186,16 +269,112 @@ class Circuit:
                 (alias T_DAG) unless d is an odd prime.
             TypeError: If a qudit index is not an integer.
         """
-        # Lists of Python ints for uniform processing (see _qudit_list)
-        if type(control) is int:
-            control = [control]
-        elif control is not None:
-            control = _qudit_list(control, "control")
-        if type(target) is int:
-            target = [target]
-        elif target is not None:
-            target = _qudit_list(target, "target")
+        fields = self.__dict__
+        # Lists of Python ints for uniform processing (see _qudit_list).  A list is converted here,
+        # and handed to _qudit_list only when that fails, for its error.  A one-dimensional NumPy
+        # integer array is converted in one step (see _exact_array_qudit_list), to the same ints.
+        if control is None:
+            has_control = False
+        else:
+            has_control = True
+            if type(control) is int:
+                control = [control]
+            elif type(control) is list:
+                try:
+                    converted = [*map(_index, control)]
+                except TypeError:
+                    # _qudit_list raises the error, outside this block: inside it, the error would
+                    # carry this one as its __context__ and print the traceback twice.
+                    converted = None
+                control = _qudit_list(control, "control") if converted is None else converted
+            else:
+                control = _exact_array_qudit_list(control, "control")
+        if target is None:
+            has_target = False
+        else:
+            has_target = True
+            if type(target) is int:
+                target = [target]
+            elif type(target) is list:
+                try:
+                    converted = [*map(_index, target)]
+                except TypeError:
+                    converted = None
+                target = _qudit_list(target, "target") if converted is None else converted
+            else:
+                target = _exact_array_qudit_list(target, "target")
 
+        gate_data = fields["gate_data"]
+        gate_name_upper, primary_name = self._check_gate(gate_name, has_control, has_target, kwargs)
+
+        if not has_control:
+            if not has_target:
+                # DETECTOR, LOGICAL_OBSERVABLE and TICK: one instruction without qudits.
+                control = (None,)
+            else:
+                # A target without a control.  The arity check has refused every known gate of
+                # one or two qudits, so this fails as it always has, on len(None).
+                len(control)
+        elif has_target:
+            # Generate all combinations of control and target qubits
+            if len(control) == 1:
+                control = control * len(target)
+            elif len(target) == 1:
+                target = target * len(control)
+            elif len(control) != len(target):
+                raise ValueError("Invalid combination of control and target qubits")
+
+            if any(map(operator.eq, control, target)):
+                raise ValueError(f"{primary_name} needs two different qudits.")
+
+        if type(gate_data) is not GateData:
+            # A subclass may answer get_gate_id and get_gate_name in its own way, every time, and
+            # the instructions made before one of them raises stay in the circuit.
+            for c, t in zip(control, repeat(None) if target is None else target):
+                self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
+            return
+        if not control:
+            return
+        # What CircuitInstruction.__post_init__ looks up, the same for every instruction of the call.
+        gate_id = gate_data.get_gate_id(gate_name_upper)
+        if gate_id is None:
+            raise ValueError(f"Gate {gate_name_upper} not found")
+        head = (gate_data, gate_id, gate_data.get_gate_name(gate_id))
+        if len(control) == 1:
+            # One instruction (DETECTOR, TICK, M on one qudit, ...): no list to make.
+            gate_data, gate_id, name = head
+            instruction = CircuitInstruction.__new__(CircuitInstruction)
+            instruction.gate_data = gate_data
+            instruction.gate_name = gate_name_upper
+            instruction.qudit_index = control[0]
+            instruction.target_index = None if target is None else target[0]
+            instruction.gate_id = gate_id
+            instruction.name = name
+            instruction.params = kwargs
+            self.operations.append(instruction)
+        else:
+            self.operations.extend(_make_instructions(head, gate_name_upper, control, target, kwargs))
+
+    def _check_gate(self, gate_name, has_control: bool, has_target: bool, kwargs: dict):
+        """
+        The checks of add_gate that do not look at the qudit indices, run once per call.
+
+        Fills in the parameter defaults and stores the canonical form of a pauli_probs table in
+        kwargs, in place.
+
+        Args:
+            gate_name (str): The gate name as given.
+            has_control (bool): Whether a control qudit (or list of them) is given.
+            has_target (bool): Whether a target qudit (or list of them) is given.
+            kwargs (dict): The gate parameters, changed in place.
+
+        Returns:
+            tuple: The gate name in upper case and the primary name it resolves to.
+
+        Raises:
+            ValueError: As add_gate, for the arity of the gate, T or T_INV at a dimension that is
+                not an odd prime, and unknown or invalid parameters.
+        """
         gate_name_upper = gate_name.upper()
         primary_name = self.gate_data.aliasMap.get(gate_name_upper, gate_name_upper)
         gate = self.gate_data.gateMap.get(primary_name)
@@ -204,17 +383,21 @@ class Circuit:
         # qudit and the tableau could not apply.  A target given to a one-qudit gate was silently
         # ignored.
         if gate and gate.arg_count == 1:
-            if target is not None:
+            if has_target:
                 raise ValueError(f"{primary_name} acts on one qudit and takes no target; "
                                  "to apply it to several qudits, give them as a list.")
-            if control is None:
+            if not has_control:
                 raise ValueError(f"{primary_name} acts on one qudit: give its qudit, or a list of qudits.")
-        elif gate and gate.arg_count == 2 and (control is None or target is None):
+        elif gate and gate.arg_count == 2 and not (has_control and has_target):
             raise ValueError(f"{primary_name} acts on two qudits: give both a control and a target qudit.")
 
         # T and T_INV exist only for odd prime d (see sdim.gatedata.t_phase_exponent).
         if primary_name in NON_CLIFFORD_GATES:
             _check_t_dimension(self.dimension, primary_name)
+
+        # Gates without parameters (H, CNOT, M, TICK, ...) given none: nothing below applies.
+        if not kwargs and primary_name not in _GATE_PARAMS and not (gate and gate.defaults):
+            return gate_name_upper, primary_name
 
         # Accept the older N1 parameter name.  This has to happen before the defaults are filled in,
         # otherwise the default noise_channel would shadow it.
@@ -280,32 +463,25 @@ class Circuit:
             if math.gcd(value % self.dimension, self.dimension) != 1:
                 raise ValueError(f"MUL scalar {scalar} is not coprime with the dimension {self.dimension}.")
 
-        if control is None and target is None: # Detectors only
-            self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, None, None, params=kwargs))
-            return
-        elif target is None:
-            for c in control:
-                self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, None, params=kwargs))
-            return
+        return gate_name_upper, primary_name
 
-        # Generate all combinations of control and target qubits
-        qubit_pairs = []
-        if len(control) == 1:
-            qubit_pairs = [(control[0], t) for t in target]
-        elif len(target) == 1:
-            qubit_pairs = [(c, target[0]) for c in control]
-        elif len(control) == len(target):
-            qubit_pairs = list(zip(control, target))
-        else:
-            raise ValueError("Invalid combination of control and target qubits")
+    @contextmanager
+    def building(self):
+        """
+        Yields this circuit without changing the process-wide garbage collector.
 
-        if any(c == t for c, t in qubit_pairs):
-            raise ValueError(f"{primary_name} needs two different qudits.")
+        The block is optional: gates are appended immediately, just as outside it.
 
-        # Add instructions for all qubit pairs
-        for c, t in qubit_pairs:
-            self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
-        return
+        Example:
+            circuit = Circuit(3, 3)
+            with circuit.building():
+                for _ in range(1000):
+                    circuit.add_gate("CNOT", 0, [1, 2])
+
+        Returns:
+            contextlib.AbstractContextManager: A context manager whose value is this circuit.
+        """
+        yield self
 
     def add_gates(self, gate_name: str, control=None, target=None, **kwargs):
         """
@@ -314,15 +490,10 @@ class Circuit:
         The arguments mean what they mean for add_gate, and the operations appended are equal,
         one for one, to those add_gate(gate_name, control, target, **kwargs) appends.  The
         difference is the cost per gate.  The gate name and the parameters are checked once, by
-        add_gate itself on a scratch circuit, and the instructions are then copied from that one
+        Circuit.add_gate on a scratch circuit, and the instructions are then copied from that one
         checked instruction.  The qudit indices are checked for every gate.
 
         All instructions of one call share one params dict, as they do for add_gate with a list.
-
-        The cyclic garbage collector is switched off while the instructions are created, because
-        the loop allocates one object per gate and no reference cycle.  The switch is
-        process-wide.  On return the collector is enabled again if it was enabled at the call, so
-        a gc.disable() issued by another thread during the call is undone.
 
         Args:
             gate_name (str): The name of the gate to add.
@@ -380,25 +551,9 @@ class Circuit:
             if any(map(operator.eq, controls, targets)):
                 raise ValueError(f"{template.name} needs two different qudits.")
 
-        base = template.__dict__
-        new = CircuitInstruction.__new__
-        operations = []
-        append = operations.append
-        # The cyclic garbage collector runs every few thousand allocations and finds nothing to
-        # free here.  With it on, this loop takes about seven times as long.
-        collecting = gc.isenabled()
-        gc.disable()
-        try:
-            for c, t in zip(controls, targets):
-                instruction = new(CircuitInstruction)
-                fields = base.copy()
-                fields["qudit_index"] = c
-                fields["target_index"] = t
-                instruction.__dict__ = fields
-                append(instruction)
-        finally:
-            if collecting:
-                gc.enable()
+        # The fields of the template, in the same order, so the pickles are those of copies.
+        operations = _make_instructions((template.gate_data, template.gate_id, template.name),
+                                        template.gate_name, controls, targets, template.params)
         self.operations.extend(operations)
 
     def __mul__(self, repetitions:int):
