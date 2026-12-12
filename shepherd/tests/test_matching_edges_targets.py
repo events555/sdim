@@ -8,8 +8,9 @@ error, whatever the `edges` and `hyperedges` settings are.
 
 import pytest
 
-from sdim.dem import DetectorErrorModel, ErrorMechanism
-from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder
+pytest.importorskip("pymatching")
+from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
+from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder  # noqa: E402
 
 
 def _model():

@@ -132,6 +132,33 @@ def _dem_sampler(ctx):
     return ctx.get("dem_sampler", lambda: _dem(ctx).compile_sampler(ctx.settings.seed, dtype="auto"))
 
 
+def _sampler_settings(ctx) -> dict:
+    """
+    The opt-in samplers of the option `sampler_settings` (none by default): {"frame_method": "dem"}
+    times `sample_detectors(method="dem")` in frame_compile and frame_sample, {"dem_fast": True}
+    times `compile_sampler(fast=True)` in dem_compile and dem_sample, and {"bit_packed": True} times
+    bit-packed rows in frame_sample and dem_sample.  The other steps keep the default samplers.
+    """
+    settings = dict(ctx.settings.options.get("sampler_settings") or {})
+    unknown = set(settings) - {"frame_method", "dem_fast", "bit_packed"}
+    if unknown:
+        raise ValueError(f"unknown sampler settings {sorted(unknown)}")
+    return settings
+
+
+def _sampler_extra(ctx, step: str) -> dict:
+    """What a frame or DEM step drew with: the sampler's name and its output form."""
+    settings = _sampler_settings(ctx)
+    if step.startswith("frame"):
+        name = "sample_detectors(method=\"dem\")" if settings.get("frame_method") == "dem" else "frame simulator"
+    else:
+        name = "compile_sampler(fast=True)" if settings.get("dem_fast") else "compile_sampler()"
+    extra = {"sampler": name}
+    if step.endswith("sample"):
+        extra["output"] = "bit-packed uint8" if settings.get("bit_packed") else "uint8 (dtype='auto')"
+    return extra
+
+
 def _decoder(ctx):
     from shepherd.decoder import Decoder
     name = ctx.settings.options.get("decoder", "pymatching")
@@ -154,14 +181,23 @@ def step_dem(ctx):
 def step_frame_compile(ctx):
     from sdim import Program
     c = _circuit(ctx)
+    method = _sampler_settings(ctx).get("frame_method", "frame")
     _seed(ctx.settings)
-    return time_call(lambda: Program(c).sample_detectors(1, dtype="auto"), ctx.settings)
+    out = time_call(lambda: Program(c).sample_detectors(1, dtype="auto", method=method), ctx.settings)
+    if _sampler_settings(ctx):
+        out["extra"] = _sampler_extra(ctx, "frame_compile")
+    return out
 
 
 def step_frame_sample(ctx):
     program = _program(ctx)
+    settings = _sampler_settings(ctx)
+    kwargs = {"method": settings.get("frame_method", "frame"), "bit_packed": bool(settings.get("bit_packed"))}
     _seed(ctx.settings)
-    return time_per_shot(lambda n: program.sample_detectors(n, dtype="auto"), ctx.settings)
+    out = time_per_shot(lambda n: program.sample_detectors(n, dtype="auto", **kwargs), ctx.settings)
+    if settings:
+        out["extra"] = _sampler_extra(ctx, "frame_sample")
+    return out
 
 
 def step_measure_sample(ctx):
@@ -172,12 +208,24 @@ def step_measure_sample(ctx):
 
 def step_dem_compile(ctx):
     dem = _dem(ctx)
-    return time_call(lambda: dem.compile_sampler(ctx.settings.seed, dtype="auto").sample(1), ctx.settings)
+    fast = bool(_sampler_settings(ctx).get("dem_fast"))
+    out = time_call(lambda: dem.compile_sampler(ctx.settings.seed, dtype="auto", fast=fast).sample(1), ctx.settings)
+    if _sampler_settings(ctx):
+        out["extra"] = _sampler_extra(ctx, "dem_compile")
+    return out
 
 
 def step_dem_sample(ctx):
-    sampler = _dem_sampler(ctx)
-    return time_per_shot(lambda n: sampler.sample(n), ctx.settings)
+    settings = _sampler_settings(ctx)
+    if settings.get("dem_fast"):
+        sampler = _dem(ctx).compile_sampler(ctx.settings.seed, dtype="auto", fast=True)
+    else:
+        sampler = _dem_sampler(ctx)
+    bit_packed = bool(settings.get("bit_packed"))
+    out = time_per_shot(lambda n: sampler.sample(n, bit_packed=bit_packed), ctx.settings)
+    if settings:
+        out["extra"] = _sampler_extra(ctx, "dem_sample")
+    return out
 
 
 def step_decoder_compile(ctx):
