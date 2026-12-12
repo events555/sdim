@@ -11,7 +11,7 @@ import pytest
 from sdim import Circuit
 
 from shepherd.collect import collect
-from shepherd.stats import TaskStats, read_stats_file, wilson_interval
+from shepherd.stats import StatsWriter, TaskStats, read_stats_file, wilson_interval
 from shepherd.task import Task
 
 
@@ -112,6 +112,18 @@ def test_inline_collect_stops_exactly_at_max_shots():
 def test_duplicate_tasks_run_once():
     stats = collect(tasks=[task(), task()], num_workers=0, max_shots=1000, custom_decoders=DECODERS)
     assert len(stats) == 1 and stats[0].shots == 1000
+
+
+def test_stats_appends_lf_to_a_utf8_crlf_file(tmp_path):
+    row = TaskStats("id", "none", json_metadata="測３", shots=3)
+    path = tmp_path / "results.jsonl"
+    old = (json.dumps(row.to_row(), ensure_ascii=False) + "\r\n").encode("utf-8")
+    path.write_bytes(old)
+    with StatsWriter(path) as writer:
+        writer.write(row)
+    assert path.read_bytes() == old + (json.dumps(row.to_row(), sort_keys=True) + "\n").encode("utf-8")
+    total = read_stats_file(path)["id"]
+    assert (total.json_metadata, total.shots) == ("測３", 6)
 
 
 def test_resume_only_samples_what_is_missing(tmp_path):

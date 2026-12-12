@@ -640,6 +640,13 @@ _SURROGATE_PAIR = re.compile("[\ud800-\udbff][\udc00-\udfff]")
 _V1_HEADER_TAG = "(format: qdem v1)"
 
 
+def _read_probability(text: str) -> float:
+    """Read an ASCII probability in qdem or qxdem; float alone also accepts Unicode digits."""
+    if not text.strip().isascii():
+        raise ValueError("a probability must be written with ASCII digits")
+    return float(text)
+
+
 def _read_label(text: str) -> str:
     """A label in a format v2 file: a JSON string literal, or else the text itself (as format v1 wrote it)."""
     if text.startswith('"'):
@@ -2068,7 +2075,7 @@ class DetectorErrorModel:
 
     def write_to_file(self, path: str | Path, comment: str = "") -> None:
         """
-        Writes the model to a UTF-8 text file, in the format of `str(self)` after a header.
+        Writes the model to a UTF-8 text file with LF line endings, in the format of `str(self)` after a header.
 
         Args:
             path (str or Path): Output path.
@@ -2105,12 +2112,12 @@ class DetectorErrorModel:
             ]
         if comment:
             header += ["# " + line for line in comment.splitlines()]
-        Path(path).write_text("\n".join(header) + "\n#\n" + str(self), encoding="utf-8")
+        Path(path).write_text("\n".join(header) + "\n#\n" + str(self), encoding="utf-8", newline="\n")
 
     @classmethod
     def read_from_file(cls, path: str | Path, check_dimension_prime: bool = True) -> "DetectorErrorModel":
         """
-        Reads a model written by `write_to_file`.
+        Reads a model written by `write_to_file`. Numeric fields use ASCII digits.
 
         Labels are JSON string literals (format v2). A file whose first line
         is the header that format v1 wrote ("... (format: qdem v1)") has its
@@ -2163,7 +2170,8 @@ class DetectorErrorModel:
                 # The label is the rest of the line, so it may contain '#'.
                 parts = stripped.split(maxsplit=2)
                 prefix, labels = ("D", det_labels) if head == "DETECTOR" else ("L", obs_labels)
-                if len(parts) < 2 or not parts[1].startswith(prefix) or not parts[1][1:].isdigit():
+                if (len(parts) < 2 or not parts[1].startswith(prefix) or not parts[1].isascii()
+                        or not parts[1][1:].isdigit()):
                     raise ValueError(f"line {number}: expected {head} {prefix}<index> <label>")
                 if len(parts) < 3:
                     label = ""
@@ -2220,7 +2228,7 @@ class DetectorErrorModel:
                     prob_text, _, coeff_text = item.partition(":")
                     coeffs = coeff_text.split(",")
                     try:
-                        row_probs.append(float(prob_text))
+                        row_probs.append(_read_probability(prob_text))
                     except ValueError:
                         coeffs = ()
                     if len(coeffs) != width or not all(c.isascii() and c.isdigit() for c in coeffs):
@@ -2241,7 +2249,7 @@ class DetectorErrorModel:
                     table = None
                     prob_text, closed, rest = line[len("ERROR("):].partition(")")
                     try:
-                        probability = float(prob_text) if closed else None
+                        probability = _read_probability(prob_text) if closed else None
                     except ValueError:
                         probability = None
                     if probability is None:

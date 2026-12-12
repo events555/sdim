@@ -4,12 +4,14 @@ MUL scalar it is given, where read_circuit and write_circuit look for and put fi
 encodings, the legacy DEM's output, and docstrings that name things that do not exist.
 """
 
+import ast
 import inspect
 import json
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -287,6 +289,37 @@ def test_files_are_utf8_whatever_the_locale():
     assert out.stdout.splitlines()[-1] == "[]"
 
 
+def test_circuit_newlines_and_utf8_labels(tmp_path):
+    path = tmp_path / "c.chp"
+    text = 'ψ\n#\nd 3 qudits=1\nM 0\nDETECTOR expr="rec[-1]" label="計３"\n'
+    path.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    write_circuit(read_circuit(path), path.name, directory=tmp_path, comment="ψ")
+    assert path.read_bytes() == text.encode("utf-8")
+
+
+def test_text_file_writers_do_not_use_the_host_defaults():
+    """On a UTF-8 / LF host an implicit encoding or newline passes even a byte-level output test."""
+    root = Path(__file__).resolve().parents[1]
+    for package in (root / "sdim", root / "shepherd/src/shepherd"):
+        for path in package.rglob("*.py"):
+            for call in ast.walk(ast.parse(path.read_bytes())):
+                if not isinstance(call, ast.Call):
+                    continue
+                keywords = {kw.arg: kw.value for kw in call.keywords}
+                name = getattr(call.func, "id", None) or getattr(call.func, "attr", None)
+                if name == "open":
+                    # open(path, mode) or path.open(mode).
+                    i = 1 if isinstance(call.func, ast.Name) else 0
+                    mode = keywords.get("mode", call.args[i] if len(call.args) > i else None)
+                    if not isinstance(mode, ast.Constant) or not isinstance(mode.value, str):
+                        continue
+                    if "b" in mode.value or not any(c in mode.value for c in "wax+"):
+                        continue
+                elif name != "write_text":
+                    continue
+                assert {"encoding", "newline"} <= keywords.keys(), f"{path}:{call.lineno}"
+
+
 # --------------------------------------------------------------------------
 # Legacy DEM
 
@@ -324,6 +357,20 @@ def test_legacy_dem_reads_noise_gate_aliases():
     """NOISE1 and NOISE2 were not counted as noise and from_circuit raised ValueError."""
     expected = str(LegacyDetectorErrorModel.from_circuit(_legacy_circuit()))
     assert str(LegacyDetectorErrorModel.from_circuit(_legacy_circuit("NOISE1", "NOISE2"))) == expected
+
+
+def test_legacy_dem_text_does_not_depend_on_integer_width(tmp_path):
+    dem = LegacyDetectorErrorModel(dimension=4294967291)
+    dem.add_error_mechanism(0.5, [(np.int32(2147483647), np.uint32(4000000000))], [])
+    assert dem.num_detectors == 2147483648
+    dem.write_to_file(tmp_path, "legacy.sdem", comment="計３")
+    path = tmp_path / "legacy.sdem"
+    text = "計３\n#\nDIMENSION 4294967291\nERROR prob=0.5 D2147483647=4000000000 \n"
+    assert path.read_bytes() == text.encode("utf-8")
+    path.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    restored = LegacyDetectorErrorModel()
+    restored.read_from_file(path)
+    assert str(restored) == str(dem)
 
 
 # --------------------------------------------------------------------------

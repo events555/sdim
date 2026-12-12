@@ -795,12 +795,12 @@ class NoiseModel:
     def load(cls, path: str | Path) -> NoiseModel:
         path = Path(path)
         try:
-            return cls.loads(path.read_text())
+            return cls.loads(path.read_text(encoding="utf-8"))
         except NoiseModelError as e:
             raise NoiseModelError(f"{path}: {e}") from None
 
     def save(self, path: str | Path) -> None:
-        Path(path).write_text(self.dumps() + "\n")
+        Path(path).write_text(self.dumps() + "\n", encoding="utf-8", newline="\n")
 
     # -- identity and metadata -----------------------------------------------
 
