@@ -5034,6 +5034,8 @@ def _probe_tables() -> tuple:
 
 
 _PROBE_COUNT, _PROBE_QUDIT, _PROBE_KIND, _CLASS_CODE_NAMES = _probe_tables()
+# The class key of each code, None for the codes that are not class codes (sdim._native reads this).
+_CLASS_NAME_LIST = [_CLASS_CODE_NAMES.get(code) for code in range(len(_PROBE_COUNT))]
 # Whether a code is a two-qudit gate (N2), and whether it is a table gate.
 _CODE_TWO_QUDIT = np.array([False, False, False, True, False, True] + [False] * 3 + [True] * 15)
 _CODE_TABLE = np.array([False] * 4 + [True] * 2 + [False] * 18)
@@ -5781,6 +5783,13 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
     # Noise gates in IR order. Raise on the first bad one, as compile_unit_responses always has.
     # Consecutive gates that share a params dict (one add_gate call) share its parsed values.
     den = {k: 1.0 - 1 / d ** k for k in (1, 2, 4)}
+    from ._backend import _native
+    native = _native()
+    if native is not None and type(noise) is list:
+        # Plain gates only (prob and a channel d, f or p); None for anything else, errors included.
+        rows = native.noise_rows(noise, _N1, n_qudits, den[1], den[2], den[4])
+        if rows is not None:
+            return rows
     rows = []
     add_row = rows.append
     parsed_params = parsed_gate = parsed = None
@@ -6034,6 +6043,16 @@ class _Compiled:
                                           for k in range(start_list[i], start_list[i + 1])], self.source(i), table)
 
         if not any_table:
+            from ._backend import _native
+            native = _native()
+            if native is not None:
+                # The same mechanisms, made in one pass over the arrays.
+                out = native.dem_mechanisms(ErrorMechanism, _merge_pair, _CLASS_NAME_LIST, d, merge,
+                                            self.codes, self.channels, self.ir_index, self.q0, self.q1,
+                                            self.prob, pi, start, self.ptr, self.tgt, self.val)
+                if out is not None:
+                    return out
+
             # No table gate: every gate takes the subgroup form directly.
             def mechanism(i):
                 return ErrorMechanism(pi[i], generators(i), self.source(i))
@@ -6065,8 +6084,6 @@ class _Compiled:
         out += [mechanism(i) for i in higher]
         return out
 
-
-_DEM_STORE_MIN_OPERATIONS = 8000
 
 
 def is_store(operations) -> bool:
@@ -6116,11 +6133,16 @@ def _split_noise_loop(operations, n_qudits: int) -> tuple:
     return kept, noise, plain
 
 
-def _split_noise(operations, n_qudits: int) -> tuple | None:
+def _split_noise(operations, n_qudits: int, d: int = 0) -> tuple | None:
     """
     `_split_noise_loop`, with the gate ids and qudits read in one pass by sdim._native and the
     checks and the split done on arrays: the same result and errors.  None when the fields
     cannot be read that way.
+
+    From a store, with d given, noise may instead be (rows, kept before): `_noise_rows` of the
+    noise gates, read by sdim._native from the store's arrays without making their instructions,
+    and the number of kept ops before each one. That is only done when every noise gate is plain
+    (see `_plain_noise_gate`), so plain is then True.
     """
     from ._backend import instruction_fields
     fields = instruction_fields(operations)
@@ -6146,6 +6168,9 @@ def _split_noise(operations, n_qudits: int) -> tuple | None:
     if is_store(operations):
         # The kept operations as a store of their own, and new instructions for the noise gates.
         kept = operations.subset(kept_mask)
+        rows = _store_noise_rows(operations, noise_at, ir_index, gid, qudit, target, d, n_qudits) if d else None
+        if rows is not None:
+            return kept, (rows, kept_before.tolist()), True
         noise_ops = operations.instructions_at(noise_at.tolist())
     else:
         get = operations.__getitem__
@@ -6163,6 +6188,22 @@ def _split_noise(operations, n_qudits: int) -> tuple | None:
                 break
             checked, checked_gate = instr.params, g
     return kept, noise, plain
+
+
+def _store_noise_rows(store, noise_at, ir_index, gid, qudit, target, d: int, n_qudits: int):
+    """`_noise_rows` of the noise gates at noise_at of a store, read by sdim._native, or None."""
+    from ._backend import _native
+    native = _native()
+    if native is None:
+        return None
+    arrays = store.block_arrays()
+    if arrays is None:
+        return None
+    ends, params = arrays[0], arrays[3]
+    den = [1.0 - 1 / d ** k for k in (1, 2, 4)]
+    return native.noise_rows_arrays(gid[noise_at], qudit[noise_at], target[noise_at],
+                                    np.searchsorted(ends, noise_at, side="right").astype(np.int64), params,
+                                    ir_index.astype(np.int64), _N1, n_qudits, *den)
 
 
 def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
@@ -6192,12 +6233,8 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
     from ._backend import compile_operations
     operations = compile_operations(circuit)
-    if is_store(operations) and len(operations) < _DEM_STORE_MIN_OPERATIONS:
-        # The noise instructions are made on every call from a store; below this a list, made
-        # once, is faster.
-        operations = circuit.operations
-    split = (_split_noise(operations, n_qudits) if is_store(operations) or len(operations) >= _ARRAY_MIN_OPERATIONS
-             else None)
+    split = (_split_noise(operations, n_qudits, d) if is_store(operations)
+             or len(operations) >= _ARRAY_MIN_OPERATIONS else None)
     kept, noise, plain = split if split is not None else _split_noise_loop(operations, n_qudits)
 
     # _build_ir also samples one shot of noise; keep the caller's global RNG state untouched.
@@ -6254,10 +6291,15 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     rcoef = np.ascontiguousarray(np.array(inc_coef, dtype=np.int64)[by_rec])
 
     # Noise gates in IR order. Raise on the first bad one, as compile_unit_responses always has.
-    ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables, gate_rows = _noise_rows(
-        [(instr, ir_index) for instr, ir_index, _ in noise], d, n_qudits)
-    # The fault sits right after the gate: the kernel starts at the first op after probe_op.
-    probe_ops = [noise[row][2] - 1 for row in gate_rows] if plain else ir_indices
+    if type(noise) is tuple:
+        # Read from the store already (see _split_noise): one row per gate, every gate plain.
+        (ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables, gate_rows), kept_before = noise
+        probe_ops = [k - 1 for k in kept_before]
+    else:
+        ir_indices, gate_ids, q0s, q1s, channels, codes, probs, pis, tables, gate_rows = _noise_rows(
+            [(instr, ir_index) for instr, ir_index, _ in noise], d, n_qudits)
+        # The fault sits right after the gate: the kernel starts at the first op after probe_op.
+        probe_ops = [noise[row][2] - 1 for row in gate_rows] if plain else ir_indices
 
     # Unit-fault probes of the noise gates. A probe (qudit, 0) is an X fault and (qudit, 1) a Z fault.
     code_arr, q0_arr, q1_arr, probe_start, probe_loc, noise_qudit, noise_kind = _noise_probes(codes, q0s, q1s)

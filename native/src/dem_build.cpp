@@ -1,0 +1,525 @@
+// The per-gate passes of sdim.dem.DetectorErrorModel.from_circuit: reading the plain noise gates
+// (_noise_rows) and making the error mechanisms from the unit-fault responses (_Compiled.mechanisms).
+// Each returns None for anything other than the plain case, and the Python code then does the work
+// itself, so every error is raised by Python. Probabilities are only compared and divided (one IEEE
+// division, as Python's float division) here; merges call back into sdim.dem._merge_pair.
+#include "compile.hpp"
+
+#include <nanobind/ndarray.h>
+
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
+namespace nb = nanobind;
+using namespace nb::literals;
+
+namespace sdim_native {
+namespace {
+
+using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+bool exact_int(PyObject* value, int64_t& out) {
+    if (!PyLong_CheckExact(value)) return false;
+    int overflow = 0;
+    const long long v = PyLong_AsLongLongAndOverflow(value, &overflow);
+    if (overflow || (v == -1 && PyErr_Occurred())) {
+        PyErr_Clear();
+        return false;
+    }
+    out = static_cast<int64_t>(v);
+    return true;
+}
+
+PyObject* interned(const char* text) {
+    PyObject* s = PyUnicode_InternFromString(text);
+    if (s == nullptr) throw nb::python_error();
+    return s;
+}
+
+// The fields of an ErrorMechanism, in the order its __init__ sets them.
+PyObject** mechanism_fields() {
+    static PyObject* names[4] = {nullptr};
+    if (names[0] == nullptr) {
+        const char* raw[4] = {"probability", "generators", "source", "table"};
+        for (int f = 0; f < 4; ++f) names[f] = interned(raw[f]);
+    }
+    return names;
+}
+
+// int64 modular inverse of a mod d (0 < a < d), or 0 when gcd(a, d) != 1.
+int64_t inverse_mod(int64_t a, int64_t d) {
+    int64_t r0 = d, r1 = a, s0 = 0, s1 = 1;
+    while (r1 != 0) {
+        const int64_t q = r0 / r1;
+        int64_t t = r0 - q * r1;
+        r0 = r1;
+        r1 = t;
+        t = s0 - q * s1;
+        s0 = s1;
+        s1 = t;
+    }
+    if (r0 != 1) return 0;
+    return s0 < 0 ? s0 + d : s0;
+}
+
+// See dem_mechanisms below.
+nb::object dem_mechanisms(nb::handle cls, nb::handle merge_pair, nb::handle class_names, int64_t d, bool merge,
+                          nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
+                          nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, ConstInt64Vector probe_start,
+                          ConstInt64Vector ptr_arr, ConstInt64Vector tgt_arr, ConstInt64Vector val_arr) {
+    if (!PyType_Check(cls.ptr()) || d < 2 || d >= (int64_t{1} << 31)) return nb::none();
+    auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
+    if (type->tp_new == nullptr) return nb::none();
+    PyObject* lists[7] = {codes_obj.ptr(), channels_obj.ptr(), ir_obj.ptr(), q0_obj.ptr(),
+                          q1_obj.ptr(), prob_obj.ptr(), pi_obj.ptr()};
+    for (PyObject* l : lists)
+        if (!PyList_CheckExact(l)) return nb::none();
+    const Py_ssize_t n = PyList_GET_SIZE(lists[0]);
+    for (PyObject* l : lists)
+        if (PyList_GET_SIZE(l) != n) return nb::none();
+    PyObject* names = class_names.ptr();
+    if (!PyList_CheckExact(names)) return nb::none();
+    const Py_ssize_t n_codes = PyList_GET_SIZE(names);
+    if (probe_start.shape(0) != static_cast<std::size_t>(n) + 1) return nb::none();
+    const int64_t* start = probe_start.data();
+    const int64_t* ptr = ptr_arr.data();
+    const int64_t* tgt = tgt_arr.data();
+    const int64_t* val = val_arr.data();
+    const auto n_probes = static_cast<int64_t>(ptr_arr.shape(0)) - 1;
+    const auto n_entries = static_cast<int64_t>(tgt_arr.shape(0));
+    if (n_probes < 0 || static_cast<int64_t>(val_arr.shape(0)) != n_entries) return nb::none();
+    if (n == 0) return nb::steal(PyList_New(0));
+    if (start[0] != 0 || start[n] != n_probes || ptr[0] != 0 || ptr[n_probes] > n_entries) return nb::none();
+    for (Py_ssize_t i = 0; i < n; ++i)
+        if (start[i + 1] <= start[i]) return nb::none();
+    for (int64_t k = 0; k < n_probes; ++k)
+        if (ptr[k + 1] < ptr[k]) return nb::none();
+    for (int64_t e = 0; e < ptr[n_probes]; ++e)
+        if (val[e] <= 0 || val[e] >= d) return nb::none();
+
+    // Per gate: code, IR index, qudits, rank, and whether it gives a mechanism.
+    std::vector<int64_t> code(n), ir(n), q0(n), q1(n), rank(n);
+    std::vector<char> keep(n);
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        if (!exact_int(PyList_GET_ITEM(lists[0], i), code[i]) || !exact_int(PyList_GET_ITEM(lists[2], i), ir[i]) ||
+            !exact_int(PyList_GET_ITEM(lists[3], i), q0[i]) || !exact_int(PyList_GET_ITEM(lists[4], i), q1[i]))
+            return nb::none();
+        if (code[i] < 0 || code[i] >= n_codes) return nb::none();
+        PyObject* name = PyList_GET_ITEM(names, code[i]);
+        // Table gates (codes 4 and 5) are left to Python, and so are codes without a known name.
+        if (name == Py_None ? code[i] > 3 : !PyUnicode_CheckExact(name)) return nb::none();
+        if (name == Py_None && code[i] != 3 && !PyUnicode_CheckExact(PyList_GET_ITEM(lists[1], i)))
+            return nb::none();
+        PyObject* p = PyList_GET_ITEM(lists[5], i);
+        if (!PyFloat_CheckExact(p) || !PyFloat_CheckExact(PyList_GET_ITEM(lists[6], i))) return nb::none();
+        int64_t r = 0;
+        for (int64_t k = start[i]; k < start[i + 1]; ++k) r += ptr[k + 1] > ptr[k];
+        rank[i] = r;
+        keep[i] = r > 0 && !(PyFloat_AS_DOUBLE(p) <= 0.0);
+    }
+
+    // The source names, written out by hand: PyUnicode_FromFormat costs more than the rest of a
+    // mechanism.
+    auto put_int = [](char*& at, int64_t v) {
+        char digits[24];
+        int k = 0;
+        const bool negative = v < 0;
+        uint64_t u = negative ? 0 - static_cast<uint64_t>(v) : static_cast<uint64_t>(v);
+        do {
+            digits[k++] = static_cast<char>('0' + u % 10);
+            u /= 10;
+        } while (u != 0);
+        if (negative) *at++ = '-';
+        while (k > 0) *at++ = digits[--k];
+    };
+    auto put_text = [](char*& at, const char* text, Py_ssize_t size) {
+        for (Py_ssize_t k = 0; k < size; ++k) *at++ = text[k];
+    };
+    // The ASCII text of each class name and channel, read once (None for anything else).
+    auto ascii = [](PyObject* text, Py_ssize_t& size) -> const char* {
+        if (!PyUnicode_IS_ASCII(text)) return nullptr;
+        size = PyUnicode_GET_LENGTH(text);
+        return reinterpret_cast<const char*>(PyUnicode_DATA(text));
+    };
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject* name = PyList_GET_ITEM(names, code[i]);
+        PyObject* text = name != Py_None ? name : code[i] == 3 ? nullptr : PyList_GET_ITEM(lists[1], i);
+        Py_ssize_t size = 0;
+        if (text != nullptr && (ascii(text, size) == nullptr || size > 64)) return nb::none();
+    }
+    auto source = [&](Py_ssize_t i) -> nb::object {
+        PyObject* name = PyList_GET_ITEM(names, code[i]);
+        const bool two = name != Py_None ? code[i] > 8 : code[i] == 3;
+        PyObject* text = name != Py_None ? name : code[i] == 3 ? nullptr : PyList_GET_ITEM(lists[1], i);
+        char buffer[160];
+        char* at = buffer;
+        put_text(at, two ? "N2" : "N1", 2);
+        if (text != nullptr) {
+            Py_ssize_t size = 0;
+            const char* chars = ascii(text, size);
+            *at++ = '[';
+            put_text(at, chars, size);
+            *at++ = ']';
+        }
+        *at++ = '@';
+        put_int(at, ir[i]);
+        put_text(at, ":q", 2);
+        put_int(at, q0[i]);
+        if (two) {
+            put_text(at, ",q", 2);
+            put_int(at, q1[i]);
+        }
+        PyObject* s = PyUnicode_FromKindAndData(PyUnicode_1BYTE_KIND, buffer, at - buffer);
+        if (s == nullptr) throw nb::python_error();
+        return nb::steal(s);
+    };
+    // One int object per target, shared by every generator.
+    int64_t max_target = -1;
+    for (int64_t e = 0; e < ptr[n_probes]; ++e) {
+        if (tgt[e] < 0) return nb::none();
+        if (tgt[e] > max_target) max_target = tgt[e];
+    }
+    if (max_target >= (int64_t{1} << 26)) return nb::none();
+    std::vector<nb::object> target_ints(static_cast<std::size_t>(max_target + 1));
+    auto target_int = [&](int64_t t) -> PyObject* {
+        nb::object& v = target_ints[static_cast<std::size_t>(t)];
+        if (!v.is_valid()) {
+            v = nb::steal(PyLong_FromLongLong(t));
+            if (!v.is_valid()) throw nb::python_error();
+        }
+        return v.ptr();
+    };
+    auto line = [&](int64_t lo, int64_t hi, const int64_t* values) -> PyObject* {
+        PyObject* g = PyDict_New();
+        if (g == nullptr) throw nb::python_error();
+        for (int64_t e = lo; e < hi; ++e) {
+            PyObject* key = target_int(tgt[e]);
+            PyObject* value = PyLong_FromLongLong(values[e]);
+            const int rc = value == nullptr ? -1 : PyDict_SetItem(g, key, value);
+            Py_XDECREF(value);
+            if (rc < 0) {
+                Py_DECREF(g);
+                throw nb::python_error();
+            }
+        }
+        return g;
+    };
+    nb::object empty = nb::steal(PyTuple_New(0));
+    if (!empty.is_valid()) throw nb::python_error();
+    PyObject** fields = mechanism_fields();
+    nb::list out;
+    auto add = [&](PyObject* probability, nb::object generators, nb::object src) {
+        nb::object obj = nb::steal(type->tp_new(type, empty.ptr(), nullptr));
+        if (!obj.is_valid()) throw nb::python_error();
+        PyObject* values[4] = {probability, generators.ptr(), src.ptr(), Py_None};
+        for (int f = 0; f < 4; ++f)
+            if (PyObject_SetAttr(obj.ptr(), fields[f], values[f]) < 0) throw nb::python_error();
+        out.append(obj);
+    };
+    // The non-empty responses of gate i, unscaled.
+    auto generators = [&](Py_ssize_t i) -> nb::object {
+        nb::object gens = nb::steal(PyList_New(0));
+        if (!gens.is_valid()) throw nb::python_error();
+        for (int64_t k = start[i]; k < start[i + 1]; ++k) {
+            if (ptr[k + 1] == ptr[k]) continue;
+            nb::object g = nb::steal(line(ptr[k], ptr[k + 1], val));
+            if (PyList_Append(gens.ptr(), g.ptr()) < 0) throw nb::python_error();
+        }
+        return gens;
+    };
+
+    if (merge) {
+        // The rank-1 gates: their one non-empty response, scaled so its first value is 1 (left as it
+        // is, and in a line of its own, when that value is not invertible mod d).
+        std::vector<Py_ssize_t> ones;
+        std::vector<int64_t> lo, hi;
+        std::vector<char> solo;
+        std::vector<int64_t> scaled(static_cast<std::size_t>(ptr[n_probes]));
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            if (!keep[i] || rank[i] != 1) continue;
+            int64_t k = start[i];
+            while (ptr[k + 1] == ptr[k]) ++k;
+            const int64_t inv = inverse_mod(val[ptr[k]], d);
+            for (int64_t e = ptr[k]; e < ptr[k + 1]; ++e) scaled[e] = inv == 0 ? val[e] : val[e] * inv % d;
+            ones.push_back(i);
+            lo.push_back(ptr[k]);
+            hi.push_back(ptr[k + 1]);
+            solo.push_back(inv == 0);
+        }
+        const int64_t* sv = scaled.data();
+        auto hash = [&](std::size_t j) {
+            uint64_t h = static_cast<uint64_t>(hi[j] - lo[j]) * 0xD6E8FEB86659FD93ULL;
+            for (int64_t e = lo[j]; e < hi[j]; ++e) {
+                uint64_t x = static_cast<uint64_t>(tgt[e]) * 0x9E3779B97F4A7C15ULL;
+                x ^= static_cast<uint64_t>(sv[e]) * 0xBF58476D1CE4E5B9ULL;
+                x ^= x >> 31;
+                x *= 0x94D049BB133111EBULL;
+                x ^= x >> 29;
+                h = (h ^ x) * 0x100000001B3ULL;
+            }
+            return static_cast<std::size_t>(h);
+        };
+        auto equal = [&](std::size_t a, std::size_t b) {
+            if (hi[a] - lo[a] != hi[b] - lo[b]) return false;
+            for (int64_t e = 0; e < hi[a] - lo[a]; ++e)
+                if (tgt[lo[a] + e] != tgt[lo[b] + e] || sv[lo[a] + e] != sv[lo[b] + e]) return false;
+            return true;
+        };
+        std::unordered_map<std::size_t, std::size_t, decltype(hash), decltype(equal)> first_of(
+            ones.size() * 2 + 1, hash, equal);
+        // Each group: its probability, its first line, and its other lines.
+        std::vector<nb::object> prob;
+        std::vector<std::size_t> first;
+        std::vector<std::vector<std::size_t>> members;
+        for (std::size_t j = 0; j < ones.size(); ++j) {
+            std::size_t g;
+            if (solo[j]) {
+                g = prob.size();
+            } else {
+                auto [it, fresh] = first_of.try_emplace(j, prob.size());
+                g = it->second;
+            }
+            PyObject* pj = PyList_GET_ITEM(lists[6], ones[j]);
+            if (g == prob.size()) {
+                prob.push_back(nb::borrow(pj));
+                first.push_back(j);
+                members.emplace_back();
+            } else {
+                PyObject* merged = PyObject_CallFunctionObjArgs(merge_pair.ptr(), prob[g].ptr(), pj, nullptr);
+                if (merged == nullptr) throw nb::python_error();
+                prob[g] = nb::steal(merged);
+                members[g].push_back(j);
+            }
+        }
+        nb::object plus = nb::steal(PyUnicode_FromString("+"));
+        if (!plus.is_valid()) throw nb::python_error();
+        for (std::size_t g = 0; g < prob.size(); ++g) {
+            const std::size_t j = first[g];
+            nb::object gens = nb::steal(PyList_New(1));
+            if (!gens.is_valid()) throw nb::python_error();
+            PyList_SET_ITEM(gens.ptr(), 0, line(lo[j], hi[j], sv));
+            nb::object src;
+            if (members[g].empty()) {
+                src = source(ones[j]);
+            } else {
+                nb::object parts = nb::steal(PyList_New(0));
+                if (!parts.is_valid()) throw nb::python_error();
+                if (PyList_Append(parts.ptr(), source(ones[j]).ptr()) < 0) throw nb::python_error();
+                for (std::size_t m : members[g])
+                    if (PyList_Append(parts.ptr(), source(ones[m]).ptr()) < 0) throw nb::python_error();
+                src = nb::steal(PyUnicode_Join(plus.ptr(), parts.ptr()));
+                if (!src.is_valid()) throw nb::python_error();
+            }
+            add(prob[g].ptr(), gens, src);
+        }
+        for (Py_ssize_t i = 0; i < n; ++i)
+            if (keep[i] && rank[i] > 1) add(PyList_GET_ITEM(lists[6], i), generators(i), source(i));
+        return out;
+    }
+    for (Py_ssize_t i = 0; i < n; ++i)
+        if (keep[i]) add(PyList_GET_ITEM(lists[6], i), generators(i), source(i));
+    return out;
+}
+
+// The keys noise_rows reads.
+enum Key { PARAMS, GATE_ID, QUDIT, TARGET, PAULI_PROBS, NOISE_CHANNEL, CHANNEL, PROB, PROB_DIST, N_KEYS };
+
+PyObject* key(int k) {
+    static PyObject* keys[N_KEYS] = {nullptr};
+    if (keys[0] == nullptr) {
+        const char* raw[N_KEYS] = {"params", "gate_id", "qudit_index", "target_index", "pauli_probs",
+                                   "noise_channel", "channel", "prob", "prob_dist"};
+        for (int f = 0; f < N_KEYS; ++f) keys[f] = interned(raw[f]);
+    }
+    return keys[k];
+}
+
+// The columns of sdim.dem._noise_rows for n gates, gate i given by gate(i, params, g, q0, q1, ir_index)
+// (borrowed params and ir_index; false for a gate of another kind). None unless every gate is a
+// plain one that _noise_rows reads without raising and _plain_noise_gate accepts: params an exact
+// dict of str keys without pauli_probs or prob_dist, an N1 channel d, f or p, prob an exact float or
+// int (present for N1), and a probability at most the fully mixing value.
+template <class Gate>
+nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4) {
+    static PyObject* channel_names[4] = {nullptr};
+    if (channel_names[0] == nullptr) {
+        const char* raw[4] = {"d", "f", "p", "d2"};
+        for (int f = 0; f < 4; ++f) channel_names[f] = interned(raw[f]);
+    }
+    nb::object cols[10];
+    for (auto& c : cols) {
+        c = nb::steal(PyList_New(n));
+        if (!c.is_valid()) throw nb::python_error();
+    }
+    const double limit = 1.0 + 1e-12;
+    PyObject* parsed_params = nullptr;
+    int64_t parsed_gate = 0;
+    nb::object parsed_channel, parsed_prob, parsed_pi, parsed_code, parsed_gate_obj;
+    nb::object params_ref;  // keeps parsed_params alive
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *params = nullptr, *ir_index = nullptr;
+        int64_t g = 0, q0 = 0, q1 = -1;
+        nb::object hold;  // keeps params alive
+        if (!gate(i, params, g, q0, q1, ir_index, hold)) return nb::none();
+        nb::object ir_obj = nb::steal(ir_index);  // gate gives a new reference
+        const bool n1 = g == n1_id;
+        if (n1) q1 = -1;
+        if (params != parsed_params || g != parsed_gate) {
+            if (!PyDict_CheckExact(params)) return nb::none();
+            // Only str keys, so the lookups below run no Python code.
+            Py_ssize_t pos = 0;
+            PyObject *k, *value;
+            while (PyDict_Next(params, &pos, &k, &value))
+                if (!PyUnicode_CheckExact(k)) return nb::none();
+            PyObject* table = PyDict_GetItemWithError(params, key(PAULI_PROBS));
+            if (table != nullptr && table != Py_None) return nb::none();
+            int code;
+            double den;
+            if (n1) {
+                PyObject* channel = PyDict_GetItemWithError(params, key(NOISE_CHANNEL));
+                if (channel == nullptr) channel = PyDict_GetItemWithError(params, key(CHANNEL));
+                if (channel == nullptr) channel = channel_names[0];
+                if (!PyUnicode_CheckExact(channel)) return nb::none();
+                code = -1;
+                for (int c = 0; c < 3; ++c)
+                    if (PyUnicode_Compare(channel, channel_names[c]) == 0) code = c;
+                if (code < 0) return nb::none();
+                den = code == 0 ? den2 : den1;
+                parsed_channel = nb::borrow(channel);
+            } else {
+                PyObject* dist = PyDict_GetItemWithError(params, key(PROB_DIST));
+                if (dist != nullptr && dist != Py_None) return nb::none();
+                code = 3;
+                den = den4;
+                parsed_channel = nb::borrow(channel_names[3]);
+            }
+            PyObject* prob = PyErr_Occurred() ? nullptr : PyDict_GetItemWithError(params, key(PROB));
+            if (PyErr_Occurred()) {
+                PyErr_Clear();
+                return nb::none();
+            }
+            double p;
+            if (prob == nullptr) {
+                if (n1) return nb::none();
+                p = 0.0;
+                parsed_prob = nb::steal(PyFloat_FromDouble(p));
+            } else if (PyFloat_CheckExact(prob)) {
+                p = PyFloat_AS_DOUBLE(prob);
+                parsed_prob = nb::borrow(prob);
+            } else if (PyLong_CheckExact(prob)) {
+                // float(int): correctly rounded, OverflowError (left to Python) beyond the doubles.
+                p = PyLong_AsDouble(prob);
+                if (p == -1.0 && PyErr_Occurred()) {
+                    PyErr_Clear();
+                    return nb::none();
+                }
+                parsed_prob = nb::steal(PyFloat_FromDouble(p));
+            } else {
+                return nb::none();
+            }
+            const double pi = p / den;
+            if (pi > limit) return nb::none();
+            parsed_pi = nb::steal(PyFloat_FromDouble(1.0 < pi ? 1.0 : pi));
+            parsed_code = nb::steal(PyLong_FromLong(code));
+            parsed_gate_obj = nb::steal(PyLong_FromLongLong(g));
+            if (!parsed_prob.is_valid() || !parsed_pi.is_valid() || !parsed_code.is_valid() ||
+                !parsed_gate_obj.is_valid())
+                throw nb::python_error();
+            params_ref = nb::borrow(params);
+            parsed_params = params;
+            parsed_gate = g;
+        }
+        if (!n1 && q1 < 0 && q1 >= -n_qudits) q1 += n_qudits;
+        if (q0 < 0 && q0 >= -n_qudits) q0 += n_qudits;
+        PyObject* made[3] = {PyLong_FromLongLong(q0), PyLong_FromLongLong(q1), PyLong_FromSsize_t(i)};
+        if (made[0] == nullptr || made[1] == nullptr || made[2] == nullptr) {
+            for (int m = 0; m < 3; ++m) Py_XDECREF(made[m]);
+            throw nb::python_error();
+        }
+        PyObject* values[10] = {ir_obj.release().ptr(), parsed_gate_obj.ptr(), made[0], made[1], parsed_channel.ptr(),
+                                parsed_code.ptr(), parsed_prob.ptr(), parsed_pi.ptr(), Py_None, made[2]};
+        for (int c = 0; c < 10; ++c) {
+            if (c != 0 && c != 2 && c != 3 && c != 9) Py_INCREF(values[c]);
+            PyList_SET_ITEM(cols[c].ptr(), i, values[c]);
+        }
+    }
+    return nb::make_tuple(cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], cols[6], cols[7], cols[8],
+                          cols[9]);
+}
+
+// See noise_rows below.
+nb::object noise_rows(nb::handle noise_obj, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4) {
+    PyObject* noise = noise_obj.ptr();
+    if (!PyList_CheckExact(noise)) return nb::none();
+    const Py_ssize_t n = PyList_GET_SIZE(noise);
+    auto gate = [&](Py_ssize_t i, PyObject*& params, int64_t& g, int64_t& q0, int64_t& q1, PyObject*& ir_index,
+                    nb::object& hold) {
+        if (PyList_GET_SIZE(noise) != n) return false;
+        PyObject* item = PyList_GET_ITEM(noise, i);
+        if (!PyTuple_CheckExact(item) || PyTuple_GET_SIZE(item) < 2) return false;
+        PyObject* instr = PyTuple_GET_ITEM(item, 0);
+        ir_index = PyTuple_GET_ITEM(item, 1);
+        if (!PyLong_CheckExact(ir_index)) return false;
+        nb::object attrs[4];
+        for (int f = 0; f < 4; ++f) {
+            attrs[f] = nb::steal(PyObject_GetAttr(instr, key(f)));
+            if (!attrs[f].is_valid()) {
+                PyErr_Clear();
+                return false;
+            }
+        }
+        if (!exact_int(attrs[1].ptr(), g) || !exact_int(attrs[2].ptr(), q0)) return false;
+        if (g != n1_id && !exact_int(attrs[3].ptr(), q1)) return false;
+        params = attrs[0].ptr();
+        hold = attrs[0];
+        Py_INCREF(ir_index);
+        return true;
+    };
+    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4);
+}
+
+// See noise_rows_arrays below.
+nb::object noise_rows_arrays(ConstInt64Vector gid, ConstInt64Vector q0s, ConstInt64Vector q1s,
+                             ConstInt64Vector block_of, nb::handle block_params, ConstInt64Vector ir_indices,
+                             int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4) {
+    PyObject* params_list = block_params.ptr();
+    const auto n = static_cast<Py_ssize_t>(gid.shape(0));
+    if (!PyList_CheckExact(params_list) || q0s.shape(0) != gid.shape(0) || q1s.shape(0) != gid.shape(0) ||
+        block_of.shape(0) != gid.shape(0) || ir_indices.shape(0) != gid.shape(0))
+        return nb::none();
+    auto gate = [&](Py_ssize_t i, PyObject*& params, int64_t& g, int64_t& q0, int64_t& q1, PyObject*& ir_index,
+                    nb::object& hold) {
+        const int64_t b = block_of.data()[i];
+        if (b < 0 || b >= PyList_GET_SIZE(params_list)) return false;
+        params = PyList_GET_ITEM(params_list, b);
+        hold = nb::borrow(params);
+        g = gid.data()[i];
+        q0 = q0s.data()[i];
+        q1 = q1s.data()[i];
+        ir_index = PyLong_FromLongLong(ir_indices.data()[i]);
+        if (ir_index == nullptr) throw nb::python_error();
+        return true;
+    };
+    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4);
+}
+
+}  // namespace
+
+void bind_dem_build(nb::module_& m) {
+    m.def("dem_mechanisms", &dem_mechanisms, "cls"_a, "merge_pair"_a, "class_names"_a, "d"_a, "merge"_a,
+          "codes"_a, "channels"_a, "ir_index"_a, "q0"_a, "q1"_a, "prob"_a, "pi"_a, "probe_start"_a, "ptr"_a,
+          "tgt"_a, "val"_a,
+          "The mechanisms of sdim.dem._Compiled.mechanisms for gates without a table, made as instances of "
+          "`cls` (cls.__new__ and the attributes probability, generators, source and table), merging with "
+          "`merge_pair`. None, with nothing made, for anything else.");
+    m.def("noise_rows", &noise_rows, "noise"_a, "n1_id"_a, "n_qudits"_a, "den1"_a, "den2"_a, "den4"_a,
+          "The columns of sdim.dem._noise_rows for plain N1 / N2 gates (a dict of str keys with prob and the "
+          "channel d, f or p), or None for anything else, a gate that would raise included.");
+    m.def("noise_rows_arrays", &noise_rows_arrays, "gate_ids"_a, "q0"_a, "q1"_a, "block_of"_a, "block_params"_a,
+          "ir_index"_a, "n1_id"_a, "n_qudits"_a, "den1"_a, "den2"_a, "den4"_a,
+          "noise_rows for gates given as arrays: gate i has gate id gate_ids[i], qudits q0[i] and q1[i] (read "
+          "for N2 only), params block_params[block_of[i]] and IR index ir_index[i].");
+}
+
+}  // namespace sdim_native
