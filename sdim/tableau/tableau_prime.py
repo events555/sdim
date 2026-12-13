@@ -1,3 +1,5 @@
+import copy
+import copyreg
 import math
 import operator
 import numpy as np
@@ -15,6 +17,15 @@ from sdim.tableau.tableau_optimized import (
 from numba.core.errors import TypingError
 
 _INT64 = np.dtype(np.int64)
+
+
+def _reduced_copy(tableau, memo):
+    """copy.copy (memo None) or copy.deepcopy of `tableau` as they make it without __copy__ / __deepcopy__."""
+    reductor = copyreg.dispatch_table.get(type(tableau))
+    reduced = reductor(tableau) if reductor is not None else tableau.__reduce_ex__(4)
+    if isinstance(reduced, str):
+        return tableau
+    return copy._reconstruct(tableau, memo, *reduced)
 
 @dataclass
 class ExtendedTableau(Tableau):
@@ -46,6 +57,25 @@ class ExtendedTableau(Tableau):
         state = self.__dict__.copy()
         state.pop("_fast_key", None)
         return state
+
+    def __copy__(self):
+        if type(self) is not ExtendedTableau or copyreg.dispatch_table.get(ExtendedTableau) is not None:
+            return _reduced_copy(self, None)
+        # What copy.copy makes through __reduce_ex__ and __getstate__, without them.
+        new = object.__new__(ExtendedTableau)
+        new.__dict__.update(self.__getstate__())
+        return new
+
+    def __deepcopy__(self, memo):
+        if type(self) is not ExtendedTableau or copyreg.dispatch_table.get(ExtendedTableau) is not None:
+            return _reduced_copy(self, memo)
+        # What copy.deepcopy makes through __reduce_ex__ and __getstate__, without them: the same
+        # memo entries for the tableau and for each value, and the values copied in order.
+        new = object.__new__(ExtendedTableau)
+        memo[id(self)] = new
+        deepcopy = copy.deepcopy
+        new.__dict__.update({key: deepcopy(value, memo) for key, value in self.__getstate__().items()})
+        return new
 
     def _arrays(self):
         return (self.x_block, self.z_block, self.phase_vector,
@@ -112,10 +142,13 @@ class ExtendedTableau(Tableau):
             flags = array.flags
             if not (flags.c_contiguous and flags.writeable and flags.aligned):
                 return None
-        for i in range(len(arrays)):
-            for j in range(i + 1, len(arrays)):
-                if np.may_share_memory(arrays[i], arrays[j]):
-                    return None
+        # Distinct arrays that each own their memory cannot overlap (the usual case, which skips
+        # the fifteen pairwise checks).
+        if not (all(array.base is None for array in arrays) and len(set(map(id, arrays))) == len(arrays)):
+            for i in range(len(arrays)):
+                for j in range(i + 1, len(arrays)):
+                    if np.may_share_memory(arrays[i], arrays[j]):
+                        return None
         if d % 2:
             return d, d, 1
         return d, 2 * d, 2

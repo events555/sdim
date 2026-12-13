@@ -441,12 +441,16 @@ class TableauRunner:
         num_qudits (int): The number of qudits n.
     """
 
-    def __init__(self, instructions, codes, qs, ts, args_a, args_b, measured, dimension, num_qudits):
+    def __init__(self, instructions, codes, qs, ts, args_a, args_b, measured, dimension, num_qudits,
+                 program=None):
         self._instructions = instructions
         self._codes = codes
         self._qs = qs
-        # One row (code, qudit, target, a, b) per operation, for _run_kernel.
-        self._program = np.ascontiguousarray(np.stack((codes, qs, ts, args_a, args_b), axis=1))
+        # One row (code, qudit, target, a, b) per operation, for _run_kernel, unless the columns
+        # are views of such rows already.
+        if program is None:
+            program = np.ascontiguousarray(np.stack((codes, qs, ts, args_a, args_b), axis=1))
+        self._program = program
         self._measured = measured
         self._num_measurements = int(np.count_nonzero(
             (codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)))
@@ -548,17 +552,35 @@ class TableauRunner:
         ts = np.zeros(count, dtype=np.int64)
         args_a = np.zeros(count, dtype=np.int64)
         args_b = np.zeros(count, dtype=np.int64)
-        # The fields in one pass through sdim._native, as int64 with None masks; else as lists.
-        fields = _circuit_fields(parts) if count else None
-        common = fields is not None
-        if fields is None:
+        program = None
+        if count and len(parts) == 1 and is_store(parts[0]):
+            # A store's blocks straight to the rows of the common case below, in one native pass.
+            from .._backend import _native
+            native = _native()
+            arrays = operations.block_arrays()
+            if native is not None and arrays is not None:
+                program = native.store_runner_program(
+                    arrays[0], arrays[1], arrays[2], arrays[5], arrays[6], n, d, _ONE_QUDIT_TABLE,
+                    _TWO_QUDIT_TABLE, _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE, _SKIP)
+        if program is not None:
+            # Views of the rows, so what the loop below sets is in the program too.
+            codes, qs, ts, args_a, args_b = program.T
+            fields = (None, arrays[5])
+            common = True
+        else:
+            # The fields in one pass through sdim._native, as int64 with None masks; else as lists.
+            fields = _circuit_fields(parts) if count else None
+            common = fields is not None
+        if program is not None:
+            pass
+        elif fields is None:
             gate_ids = [instruction.gate_id for instruction in operations]
             qudits = [instruction.qudit_index for instruction in operations]
             targets = [instruction.target_index for instruction in operations]
             common = bool(count and set(map(type, qudits)) <= _PLAIN and set(map(type, targets)) <= _PLAIN
                           and set(map(type, gate_ids)) <= {int})
         coded = None
-        if common and fields is not None:
+        if common and fields is not None and program is None:
             from .._backend import _native
             native = _native()
             if native is not None:
@@ -571,7 +593,7 @@ class TableauRunner:
                     _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE, _SKIP)
         if coded is not None:
             codes, qs, ts, args_a, args_b = coded
-        elif common:
+        elif common and program is None:
             # The common case, at once: gates without parameters on plain int indices in range,
             # which Program.apply_gate passes to the gate as they are.  Without the extension None
             # becomes NaN, and an int beyond 2**53 is out of range either way.
@@ -623,8 +645,8 @@ class TableauRunner:
             measured.update(zip(rest, map(_QUDIT_INDEX, map(operations.__getitem__, rest))))
         else:
             # The common case gave these their qudit as it is in the operation, a plain int.
-            measured.update(zip(rest, q[rest].tolist()))
-        return cls(operations, codes, qs, ts, args_a, args_b, measured, d, n)
+            measured.update(zip(rest, fields[1][rest].tolist()))
+        return cls(operations, codes, qs, ts, args_a, args_b, measured, d, n, program)
 
     def run(self, tableau, apply_gate, noise_on):
         """
