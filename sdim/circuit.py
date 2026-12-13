@@ -313,7 +313,11 @@ class _OperationStore:
         return result
 
     def __len__(self):
-        return self._arrays()[4]
+        arrays = self.block_arrays()
+        if arrays is not None:
+            return arrays[4]
+        # An index outside int64: count without the arrays, so callers can fall back to the list.
+        return sum(len(block[0]) for block in self.blocks[:])
 
     def _instruction(self, index: int, block: int, ends):
         controls, targets, gate_id, kind, params, gate_data, gate_name, name = self.blocks[block]
