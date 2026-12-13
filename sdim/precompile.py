@@ -105,6 +105,7 @@ def _compile_dimension(q: int) -> None:
         decoder_module = importlib.import_module("shepherd.decoder")
     except ImportError:
         return
+    import numpy as np
     from sdim.dem import ErrorMechanism
 
     # The circuit's model has no line on more than two detectors.  This one has a line on four
@@ -116,6 +117,12 @@ def _compile_dimension(q: int) -> None:
     for name in _DECODERS:
         for model, edge_settings in models:
             detectors, _ = model.compile_sampler(0, dtype="auto").sample(4)
+            if model is hyperedge:
+                # The syndrome of its first mechanism, so that the kernels that run only on shots
+                # with a detection are compiled whatever the sampled shots are.
+                fired = np.zeros((1, detectors.shape[1]), dtype=detectors.dtype)
+                fired[0, :2] = 1
+                detectors = np.concatenate([detectors, fired])
             for edges in edge_settings:
                 try:
                     decoder = decoder_module.Decoder.create(name, edges=edges)

@@ -491,8 +491,9 @@ def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
         env["SDIM_NO_NATIVE"] = "1"
     proc = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=600)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    expected = "_backward_kernel,_sample_chunks" if no_native else ""
-    assert f"compiled: {expected}\n" in proc.stdout, proc.stdout
+    native = not no_native and _native() is not None
+    expected = "compiled:" if native else "compiled: _backward_kernel,_sample_chunks"
+    assert proc.stdout.strip() == expected, proc.stdout
 
 
 def test_probe_kernel_reference_is_unchanged_by_block_size(monkeypatch):
