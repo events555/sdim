@@ -66,8 +66,15 @@ def _bulk_qudit_list(qudits, name: str):
     """
     if qudits is None:
         return None
-    if type(qudits) is int:
+    kind = type(qudits)
+    if kind is int:
         return [qudits]
+    if kind is list:
+        try:
+            return [*map(_index, qudits)]
+        except TypeError:
+            pass                # _qudit_list raises the error, outside this block
+        return _qudit_list(qudits, name)
     if isinstance(qudits, np.ndarray) and qudits.ndim == 1 and qudits.dtype.kind in "iu":
         return qudits.tolist()
     return _qudit_list(qudits, name)
@@ -209,6 +216,17 @@ def _new_instructions(head: tuple, gate_name_upper: str, controls, targets, para
 _make_instructions = _new_instructions
 
 
+_BACKEND = []
+
+
+def _backend_module():
+    """sdim._backend, imported on first use (it imports this module)."""
+    if not _BACKEND:
+        from . import _backend
+        _BACKEND.append(_backend)
+    return _BACKEND[0]
+
+
 class _OperationStore:
     """
     The operations of a circuit that add_gate and add_gates have built, held as one entry per
@@ -279,6 +297,13 @@ class _OperationStore:
         cache = self._cache
         if cache is not None and cache[0] == count:
             return cache[1]
+        native = _backend_module()._native()
+        if native is not None:
+            # The loop below in one pass.
+            result = native.store_block_arrays(self.blocks, count)
+            self._cache = (count, result)
+            self._derived = {}
+            return result
         blocks = self.blocks[:count]
         qudits, targets, counts = array("q"), array("q"), array("q")
         gate_ids, kinds, params = array("q"), array("q"), []
@@ -369,6 +394,24 @@ class _OperationStore:
         else:
             columns = cache[2]
         return tuple(column.copy() for column in columns)
+
+    def heads_at(self, positions) -> list:
+        """
+        For each of `positions` (valid indices, increasing), the first CircuitInstruction of its
+        block, made once per block while the arrays are kept.  Every operation of a block has the
+        gate id, name, params and gate data of its first, so a pass that reads only those reads it
+        in place of the operation's own.
+        """
+        arrays = self._arrays()
+        ends = arrays[7]
+        heads = self._derived.setdefault("heads", {})
+        made = []
+        for block in np.searchsorted(arrays[0], positions, side="right").tolist():
+            head = heads.get(block)
+            if head is None:
+                head = heads[block] = self._instruction(ends[block - 1] if block else 0, block, ends)
+            made.append(head)
+        return made
 
     def instructions_at(self, positions) -> list:
         """
@@ -819,14 +862,14 @@ class Circuit:
             self.add_gate(gate_name, controls, targets, **kwargs)
             return
 
+        gate_data = self.gate_data
         name_upper = gate_name.upper()
-        if self.gate_data.aliasMap.get(name_upper, name_upper) not in self.gate_data.gateMap:
+        if gate_data.aliasMap.get(name_upper, name_upper) not in gate_data.gateMap:
             # An unknown gate.  add_gate reports a pairing or repeated-qudit error before it
             # reports the name, and adds nothing when there are no qudits, so it decides.
             self.add_gate(gate_name, controls, targets, **kwargs)
             return
 
-        gate_data = self.gate_data
         if type(gate_data) is GateData:
             # The checks of add_gate, run once, with its errors: of the qudits it only looks at
             # whether they are given (a pair of distinct ones is checked below).

@@ -8,6 +8,7 @@ global generator in the same states, and leave the same `measurement_results` an
 changes to the circuits, their instructions and params, and the initial tableau between calls.
 """
 
+import contextlib
 import copy
 import pickle
 import random
@@ -16,6 +17,8 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program
+from sdim import program as sdim_program
+from sdim._backend import _native
 
 DIMENSIONS = (2, 3, 5, 65537, 1000003, 2147483629)
 
@@ -74,6 +77,16 @@ def _same_arrays(a, b):
                                     for x, y in zip(a, b))
 
 
+@contextlib.contextmanager
+def _unshared():
+    """Programs that keep to their own caches, as a fresh program did before caches were shared."""
+    sdim_program._SHARE_FRAME_CACHES = False
+    try:
+        yield
+    finally:
+        sdim_program._SHARE_FRAME_CACHES = True
+
+
 def _check_against_fresh(program, method, shots, make_fresh):
     """One call on `program`, and one on a fresh program from the same states: equal in every way."""
     start = _state()
@@ -81,7 +94,8 @@ def _check_against_fresh(program, method, shots, make_fresh):
     after = _state()
     fresh = make_fresh()
     _set(start)
-    want = _call(fresh, method, shots)
+    with _unshared():
+        want = _call(fresh, method, shots)
     assert _same_arrays(got, want)
     assert random.getstate() == after[0]
     assert np.array_equal(np.random.get_state()[1], after[1][1]) and np.random.get_state()[2] == after[1][2]
@@ -272,3 +286,97 @@ def test_pickle_state_uses_the_public_names():
     plain = object.__new__(Program)
     plain.__setstate__(state)
     assert _values(plain.measurement_results) == _values(program.measurement_results)
+
+
+# Without sdim._native a Program makes the instructions of its circuits, so it never shares a cache.
+needs_stores = pytest.mark.skipif(_native() is None, reason="Programs keep circuits as stores with sdim._native")
+
+
+def _store_memory(d):
+    """_memory(d), held as a store (its instructions not made), with a prob_dist list at small d."""
+    c = _memory(d)
+    dist = None
+    if d <= 5:
+        dist = [0.0] * d ** 4
+        dist[0], dist[1] = 0.9, 0.1
+        c.add_gate("N2", 1, 2, prob_dist=dist)
+        c.add_gate("M", 1)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+    return c, dist
+
+
+@needs_stores
+@pytest.mark.parametrize("d", DIMENSIONS)
+def test_programs_of_one_circuit_share_a_cache(d):
+    """A new Program per call on a circuit held as a store gives what an unshared fresh Program gives."""
+    from sdim.circuit import _OperationStore
+    c, dist = _store_memory(d)
+    assert type(c.__dict__["operations"]) is _OperationStore
+    random.seed(d)
+    np.random.seed(d % 2 ** 32)
+    methods = ["sample_detectors", "sample_detectors", "sample_measurements", "iter_detectors",
+               "sample_detectors", "iter_measurements", "sample_measurements", "sample_detectors"]
+    shared = 0
+    for k, method in enumerate(methods):
+        program = Program(c)
+        shared += sdim_program._shared_frame_cache(program.circuits) is not None
+        fresh = _check_against_fresh(program, method, 40 + 7 * k, lambda: Program(c))
+        if k % 2:
+            assert _values(program.measurement_results) == _values(fresh.measurement_results)
+            assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
+        if k == 2:
+            random.seed(1000 + d)       # a state other than the cached shot's
+        if k == 4:
+            c.add_gate("N1", 0, prob=0.25)
+            c.add_gate("M", 0)
+            c.add_gate("DETECTOR", expr="rec[-1]")
+        if k == 5 and dist is not None:
+            dist[1], dist[2] = 0.0, 0.1     # the list add_gate kept, changed in place
+    assert type(c.__dict__["operations"]) is _OperationStore
+    assert shared >= 4
+
+
+@needs_stores
+def test_shared_cache_and_another_initial_tableau():
+    c, _ = _store_memory(3)
+    random.seed(5)
+    np.random.seed(5)
+    for _ in range(2):
+        _check_against_fresh(Program(c), "sample_detectors", 30, lambda: Program(c))
+    program = Program(c)
+    program.initial_tableau = copy.deepcopy(program.initial_tableau)
+    program.initial_tableau.phase_vector[0] = 1
+    snapshot = copy.deepcopy(program.initial_tableau)
+
+    def fresh():
+        f = Program(c, tableau=copy.deepcopy(snapshot))
+        f.initial_tableau = copy.deepcopy(snapshot)
+        return f
+
+    f = _check_against_fresh(program, "sample_detectors", 30, fresh)
+    assert _values(program.measurement_results) == _values(f.measurement_results)
+
+
+@needs_stores
+def test_shared_cache_after_the_instructions_are_made():
+    """Reading c.operations ends the store form: later Programs are checked against the instructions."""
+    c, _ = _store_memory(5)
+    random.seed(9)
+    np.random.seed(9)
+    for _ in range(2):
+        _check_against_fresh(Program(c), "sample_detectors", 30, lambda: Program(c))
+    start = _state()
+    program = Program(c)
+    program.sample_detectors(30)
+    assert program._pending_reference is not None
+    want_circuit = copy.deepcopy(c)
+    next(op for op in c.operations if op.name == "H").qudit_index = 3
+    # The pending reference shot is the one of the circuit as it was.
+    results = _values(program.measurement_results)
+    _set(start)
+    with _unshared():
+        fresh = Program(want_circuit)
+        fresh.sample_detectors(30)
+    assert results == _values(fresh.measurement_results)
+    for _ in range(2):
+        _check_against_fresh(Program(c), "sample_detectors", 30, lambda: Program(c))
