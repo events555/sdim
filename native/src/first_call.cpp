@@ -3,6 +3,7 @@
 // Python loop per block.  Each gives exactly what the Python code it replaces gives, and returns
 // None where that code would take another path.
 #include "compile.hpp"
+#include "dem_parts.hpp"
 
 #include <nanobind/ndarray.h>
 
@@ -237,6 +238,8 @@ struct IrKeys {
 // noise gate, params other than an exact dict, a probability other than an exact float or int, an
 // invalid noise channel or MUL scalar, or a dimension outside int64.  It raises nothing of its own,
 // so the Python build then raises its errors in its order.
+}  // namespace
+
 nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds, nb::list params,
                     ConstInt64Vector qudits, ConstInt64Vector targets, int64_t num_qudits, nb::handle dimension,
                     nb::handle probability_mode) {
@@ -363,6 +366,8 @@ nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64
                           doubles(std::move(noise_log_q)), ints(std::move(detector_at)),
                           ints(std::move(detector_seen)), nb::int_(measured));
 }
+
+namespace {
 
 using OutBool = nb::ndarray<nb::numpy, bool, nb::ndim<1>>;
 

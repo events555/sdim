@@ -5,6 +5,7 @@
 // An error is returned as a tuple that sdim.dem turns into the message it always raised, and
 // anything these passes do not cover returns None, so the Python code does the work (and raises).
 #include "compile.hpp"
+#include "dem_parts.hpp"
 
 #include <nanobind/ndarray.h>
 
@@ -51,6 +52,8 @@ int64_t inverse_mod(int64_t a, int64_t d) {
 // What _compile computes from the IR before _detector_coefficients: (qb, mul_a, mul_inv, rec_of_op,
 // n_recs, error), error being None, ("index", qudit) or ("twice", op, gate id, qudit) as
 // _frame_qudits raises them.  None when a MUL factor has no inverse (Python's pow raises).
+}  // namespace
+
 nb::object dem_prep(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Vector qb, ConstInt64Vector scalar,
                     int64_t n_qudits, int64_t d) {
     const size_t n = gid.shape(0);
@@ -109,6 +112,8 @@ nb::object dem_prep(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Vector 
     return nb::make_tuple(to_numpy(std::move(qb2)), to_numpy(std::move(mul_a)), to_numpy(std::move(mul_inv)),
                           to_numpy(std::move(rec_of_op)), n_recs, error);
 }
+
+namespace {
 
 // The record rows (rptr, rtgt, rcoef) of _compile from the coefficient dicts of the detectors and
 // then the observables, or None for anything but int records in [0, n_recs) and values in [0, d).
@@ -322,6 +327,8 @@ void backward_sweep(const int64_t* gid, const int64_t* qa, const int64_t* qb, co
 // The rest of _compile on the backward path: the noise and determinism probes, their checks and
 // responses.  Returns (probe_start, ptr, tgt, val) of the noise probes, or ("index", qudit),
 // ("twice", gate) or ("random", targets) for the errors _compile raises, or None.
+}  // namespace
+
 nb::object dem_responses(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Vector qb, ConstInt64Vector mul_a,
                          ConstInt64Vector mul_inv, ConstInt64Vector rec_of_op, ConstInt64Vector rptr,
                          ConstInt64Vector rtgt, ConstInt64Vector rcoef, ConstInt64Vector codes, ConstInt64Vector q0,
@@ -401,9 +408,13 @@ nb::object dem_responses(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Ve
                           to_numpy(std::move(val)));
 }
 
+namespace {
+
 // The array part of sdim.dem._split_noise: the first operation with a qudit outside the circuit,
 // ("bad", index, whether it is the qudit and not the target), or (kept mask, noise positions, IR
 // index of each noise gate, kept operations before each as a list).
+}  // namespace
+
 nb::object split_noise_fields(ConstInt64Vector gid, ConstInt64Vector qudit, ConstInt64Vector target,
                               nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu> qudit_none,
                               nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu> target_none,
@@ -443,6 +454,8 @@ nb::object split_noise_fields(ConstInt64Vector gid, ConstInt64Vector qudit, Cons
     return nb::make_tuple(nb::ndarray<nb::numpy, bool, nb::ndim<1>>(keep, {n}, own_keep).cast(),
                           to_numpy(std::move(noise_at)), to_numpy(std::move(ir_index)), kept_before);
 }
+
+namespace {
 
 // The DETECTOR and LOGICAL_OBSERVABLE operations of an _OperationStore from its block arrays (ends,
 // gate id of each block, params of each block): (distinct expressions in order of first use, the

@@ -441,16 +441,27 @@ def _bad_detector(circuit, rng):
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_store_dem_compile_matches_the_generic_build(q, monkeypatch):
+    """
+    The fused native compile (_store_compiled), the store split (_store_split) and the generic
+    build give the same model or error, with the verdicts on the detectors unknown, read without
+    compiling them (_linear_terms) or known.
+    """
     import sdim.dem as dem_module
+    import sdim.program as program_module
     hits = []
-    split = dem_module._store_split
+    fused = dem_module._store_compiled
 
     def spy(*args):
-        result = split(*args)
-        hits.append(result is not None and result[3] is not None)
+        result = fused(*args)
+        hits.append(result is not None)
         return result
 
-    monkeypatch.setattr(dem_module, "_store_split", spy)
+    def cold():
+        dem_module._KNOWN_FORMS.clear()
+        dem_module._STORE_TERMS.clear()
+        program_module._DETECTOR_CACHES[:] = [None, {}, {}]
+
+    monkeypatch.setattr(dem_module, "_store_compiled", spy)
     monkeypatch.setattr(dem_module, "_SHARE_COMPILES", False)
     rng = random.Random(11 * q)
     for seed in range(24):
@@ -460,10 +471,101 @@ def test_store_dem_compile_matches_the_generic_build(q, monkeypatch):
         if seed % 5 == 1:
             _bad_detector(circuit, rng)
             circuit.add_gate("DETECTOR", expr="rec[-1]")
+        cold()
         first, again = _dem(circuit), _dem(circuit)     # the second with the verdicts known
         with monkeypatch.context() as m:
+            m.setattr(dem_module, "_LINEAR_DECIDERS", None)
+            cold()
+            compiled = _dem(circuit), _dem(circuit)
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_store_compiled", lambda *args: None)
+            split = _dem(circuit)
             m.setattr(dem_module, "_store_split", lambda *args: None)
             generic = _dem(circuit)
         assert first == generic
         assert again == generic
+        assert compiled == (generic, generic)
+        assert split == generic
     assert any(hits)
+    assert not all(hits)
+
+
+def _linear_source(rng, negative):
+    """A detector expression that _LINEAR_SOURCE matches, mostly with references of one sign."""
+    def space():
+        return rng.choice(["", "", " ", "  "])
+
+    def literal():
+        return str(rng.choice([0, 1, 2, 3, 7, 10, 2 ** 64 + 1, rng.randint(0, 99)]))
+
+    def term():
+        sign = negative if rng.random() < 0.95 else not negative
+        k = rng.randint(1, 6)
+        ref = (f"rec{space()}[{space()}{'-' if sign else rng.choice(['', '+'])}{space()}"
+               f"{k if sign else k - 1}{space()}]")
+        r = rng.random()
+        if r < 0.2:
+            return f"{literal()}{space()}*{space()}{ref}"
+        if r < 0.4:
+            return f"{ref}{space()}*{space()}{literal()}"
+        return ref
+
+    parts = [space() + rng.choice(["", "", "-"]) + space() + term()]
+    for _ in range(rng.randint(0, 4)):
+        parts.append(f"{space()}{rng.choice('+-')}{space()}{term()}")
+    return "".join(parts) + space()
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_linear_detectors_read_without_compiling_match_their_verdicts(q, monkeypatch):
+    """
+    _linear_terms gives what the store resolver makes of a plain linear detector from its compiled
+    function's verdict, and a model built cold (nothing compiled) is the one built from the verdicts,
+    errors (references out of range) included.
+    """
+    import sdim.dem as dem_module
+    import sdim.program as program_module
+    from sdim.dem import DetectorErrorModel
+    monkeypatch.setattr(dem_module, "_SHARE_COMPILES", False)
+    rng = random.Random(q)
+
+    def cold():
+        dem_module._KNOWN_FORMS.clear()
+        dem_module._STORE_TERMS.clear()
+        program_module._DETECTOR_CACHES[:] = [None, {}, {}]
+
+    def build(circuit):
+        try:
+            return str(DetectorErrorModel.from_circuit(circuit, check_dimension_prime=False))
+        except Exception as error:
+            return (type(error), str(error))
+
+    linear = 0
+    for _ in range(150):
+        negative = rng.random() < 0.7
+        sources = [_linear_source(rng, negative) for _ in range(rng.randint(1, 4))]
+        assert all(dem_module._LINEAR_SOURCE.fullmatch(s) for s in sources)
+        c = Circuit(2, q)
+        for _ in range(rng.choice([6, 7, 8, 8, 3])):
+            c.add_gate("N1", 0, noise_channel=rng.choice("dfp"), prob=0.01)
+            c.add_gate("M", 0)
+        for s in sources:
+            c.add_gate(rng.choice(["DETECTOR", "DETECTOR", "LOGICAL_OBSERVABLE"]), expr=s)
+        cold()
+        fast = build(c)
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_LINEAR_DECIDERS", None)
+            cold()
+            assert build(c) == fast
+            # With the verdicts known, the resolver reads each expression from them.
+            resolve = dem_module._store_resolver(q)
+            for s in sources:
+                expected = resolve(s)
+                if expected is not None:
+                    linear += 1
+                    assert dem_module._linear_terms(s, q) == expected, s
+    assert linear > 100
+    for s in ["rec[-1] + 1", "rec[-1]*rec[-2]", "01*rec[-1]", "rec[-1]\t+ rec[-2]", "+rec[-1]", "rec[-1] - -rec[-2]",
+              "rec[\u0661]", "2**rec[-1]", "rec[i]", "rec[-1] -", "(rec[-1])"]:
+        assert not dem_module._LINEAR_SOURCE.fullmatch(s), s

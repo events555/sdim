@@ -391,7 +391,9 @@ from ._jit import _kernel
 from .circuit import Circuit, _OperationStore
 from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
 from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_table, _member, _prob_dist_cdf,
-                      _detector_caches, _refuse_non_clifford_gates, _store_detectors, _store_ir)
+                      _detector_caches, _event_probability_mode, _refuse_non_clifford_gates, _store_detectors,
+                      _store_ir)
+from . import program as _program_module
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
 _VISIBLE_DEPRECATION_WARNING = getattr(np, "exceptions", np).VisibleDeprecationWarning
@@ -6015,6 +6017,8 @@ class _Compiled:
     and generator built from them.
     """
 
+    no_tables = False   # True when no noise gate has a table (tables is all None)
+
     def __init__(self, dimension, num_detectors, num_observables, detector_labels, observable_labels,
                  ir_index, gate_id, codes, channels, q0, q1, prob, pi, tables, probe_start, ptr, tgt, val):
         self.dimension = dimension
@@ -6076,17 +6080,19 @@ class _Compiled:
         d = self.dimension
         start = self.probe_start
         pi = self.pi
-        has_table = _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
-        any_table = bool(has_table.any())
+        has_table = None if self.no_tables else _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
+        any_table = has_table is not None and bool(has_table.any())
         if not any_table:
             native = _backend._native()
             if native is not None:
                 # The mechanisms below, made in one pass over the arrays.
-                out = native.dem_mechanisms(ErrorMechanism, _merge_pair, _CLASS_NAME_LIST, d, merge,
+                out = native.dem_mechanisms(ErrorMechanism, _CLASS_NAME_LIST, d, merge,
                                             self.codes, self.channels, self.ir_index, self.q0, self.q1,
                                             self.prob, pi, start, self.ptr, self.tgt, self.val)
                 if out is not None:
                     return out
+        if has_table is None:
+            has_table = _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
         nonempty = np.diff(self.ptr) > 0
         # Every noise gate has at least one probe, so reduceat sees no empty segment.
         rank = np.add.reduceat(nonempty.astype(np.int64), start[:-1])
@@ -6265,31 +6271,73 @@ def _store_noise_rows(store, noise_at, ir_index, gid, qudit, target, d: int, n_q
                                     ir_index.astype(np.int64), _N1, n_qudits, *den)
 
 
-def _store_coefficients(operations, detector_at: np.ndarray, detector_seen: np.ndarray, d: int):
+# A detector expression that is a sum of record references, each scaled by an optional integer
+# literal on either side, with an optional minus sign before the first: rec[-1] + rec[-2],
+# 2 * rec[-1] - rec[-3], -rec[0], ...  Only ASCII digits and spaces; integer literals as Python
+# writes them (no leading zeros).
+_LINEAR_INT = r"(?:0|[1-9][0-9]*)"
+_LINEAR_TERM = (rf"(?:({_LINEAR_INT}) *\* *)?rec *\[ *([+-]?) *([0-9]+) *\](?: *\* *({_LINEAR_INT}))?")
+_LINEAR_SOURCE = re.compile(rf" *-? *{_LINEAR_TERM}(?: *[+-] *{_LINEAR_TERM})* *")
+_LINEAR_PART = re.compile(rf"([+-]?) *{_LINEAR_TERM}")
+
+
+def _linear_terms(expr: str, d: int):
     """
-    What `_detector_coefficients` gives for the detectors of a store at detector_at, as flat
-    (record, target, coefficient) lists, where every detector takes the usual case of
-    `sdim.program._store_detectors` (a params dict whose str expression has a cached template
-    and function, with its references in range) and the verdict on its function is already in
-    `_KNOWN_FORMS`: (num detectors, num observables, detector labels, observable labels, records,
-    targets, coefficients, error).  Targets count the detectors and then the observables; error
-    is the message of the first detector or observable that is not affine, raised by the caller
-    where `_detector_coefficients` would raise it.  None otherwise, with nothing done.
+    What `_store_resolver`'s resolve makes of a detector expression that _LINEAR_SOURCE matches,
+    without compiling it: its function is `_detector_mod` of a linear form with integer coefficients,
+    which `_symbolic_result` reads exactly and finds affine with no constant term at every d.  The
+    record indices and coefficients are those of `_record_template` and of the verdict, in the
+    order resolve adds them up: (records needed, shifted, records, coefficients), or None when
+    `_record_template` gives None (references of mixed signs).
     """
-    native = _backend._native()
-    arrays = operations.block_arrays()
-    if native is None or arrays is None:
-        return None
+    position, records, coefficients = {}, [], []
+    negative = None
+    needed = 0
+    for sign, left, ref_sign, ref, right in _LINEAR_PART.findall(expr):
+        k = int(ref_sign + ref)
+        if negative is None:
+            negative = k < 0
+        elif (k < 0) != negative:
+            return None
+        needed = max(needed, -k if k < 0 else k + 1)
+        c = int(left or 1) * int(right or 1)
+        j = position.get(k)
+        if j is None:
+            j = position[k] = len(records)
+            records.append(k)
+            coefficients.append(0)
+        coefficients[j] += -c if sign == "-" else c
+    # rec[k] is record needed + k for k < 0 at `needed` records; distinct k are distinct records.
+    terms = [(needed + k if k < 0 else k, c % d) for k, c in zip(records, coefficients)]
+    terms = [(a, c) for a, c in terms if c]
+    return needed, bool(negative), tuple(a for a, _ in terms), tuple(c for _, c in terms)
+
+
+def _store_resolver(d: int):
+    """
+    The `resolve(expr)` of sdim._native's store_terms for `_store_coefficients` at dimension d:
+    None (no fast path), (records needed, the reason the detector's function is not affine), or
+    (records needed, shifted, records, coefficients), cached in _STORE_TERMS.  Expressions that
+    _LINEAR_SOURCE matches are read without compiling them (`_linear_terms`), unless a test has
+    replaced a function that decides them.
+    """
     record_templates, compiled_detectors = _detector_caches()
     known = _KNOWN_FORMS
     terms_of = _STORE_TERMS
     if len(terms_of) > _MAX_KNOWN_FORMS:
         terms_of.clear()
+    linear = _LINEAR_DECIDERS == (_program_module._record_template, _program_module._compile_detector,
+                                  _decide_form, _symbolic_result)
 
     def resolve(expr):
         cached = terms_of.get((expr, d))
-        if cached is not None and cached[0] in known:
+        if cached is not None and (cached[0] is None or cached[0] in known):
             return cached[1]
+        if linear and type(expr) is str and _LINEAR_SOURCE.fullmatch(expr):
+            result = _linear_terms(expr, d)
+            if result is not None:
+                terms_of[expr, d] = (None, result)
+            return result
         template = record_templates.get(expr)
         if template is None:
             return None
@@ -6312,7 +6360,25 @@ def _store_coefficients(operations, detector_at: np.ndarray, detector_seen: np.n
             result = (template[2], bool(template[3]), tuple(a for a, _ in terms), tuple(c for _, c in terms))
         terms_of[expr, d] = ((function.__code__, len(arguments), d), result)
         return result
+    return resolve
 
+
+def _store_coefficients(operations, detector_at: np.ndarray, detector_seen: np.ndarray, d: int):
+    """
+    What `_detector_coefficients` gives for the detectors of a store at detector_at, as flat
+    (record, target, coefficient) lists, where every detector takes the usual case of
+    `sdim.program._store_detectors` (a params dict whose str expression has a cached template
+    and function, with its references in range) and the verdict on its function is already in
+    `_KNOWN_FORMS`: (num detectors, num observables, detector labels, observable labels, records,
+    targets, coefficients, error).  Targets count the detectors and then the observables; error
+    is the message of the first detector or observable that is not affine, raised by the caller
+    where `_detector_coefficients` would raise it.  None otherwise, with nothing done.
+    """
+    native = _backend._native()
+    arrays = operations.block_arrays()
+    if native is None or arrays is None:
+        return None
+    resolve = _store_resolver(d)
     out = native.store_terms(arrays[0], arrays[1], arrays[3], detector_at, detector_seen, resolve)
     if out is None:
         return None
@@ -6372,6 +6438,42 @@ def _store_split(operations, circuit: Circuit, n_qudits: int, d: int):
             (rows, kept_before), coefficients)
 
 
+# The functions whose verdicts _linear_terms gives without calling them.
+_LINEAR_DECIDERS = (_program_module._record_template, _program_module._compile_detector, _decide_form,
+                    _symbolic_result)
+
+# (1 - 1/d, 1 - 1/d**2, 1 - 1/d**4) of _store_noise_rows, by d.
+_NOISE_DENOMINATORS: dict = {}
+
+
+def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int):
+    """
+    The _Compiled of `_compile` for a circuit held as a store, from sdim._native's dem_compile_store
+    (the steps of `_store_split` and of `_compile` after it, in one call), or None, with nothing
+    done that `_compile` leaves undone, where those take another path or raise.
+    """
+    native = _backend._native()
+    if native is None or not is_store(operations):
+        return None
+    arrays = operations.block_arrays()
+    if (arrays is None or type(circuit.dimension) is not int or type(n_qudits) is not int
+            or not 2 <= d < 2 ** 31 or not 0 <= n_qudits < 2 ** 62):
+        return None
+    den = _NOISE_DENOMINATORS.get(d)
+    if den is None:
+        if len(_NOISE_DENOMINATORS) > 64:
+            _NOISE_DENOMINATORS.clear()
+        den = _NOISE_DENOMINATORS[d] = [1.0 - 1 / d ** k for k in (1, 2, 4)]
+    out = native.dem_compile_store(arrays[0], arrays[1], arrays[2], arrays[3], arrays[5], arrays[6], n_qudits,
+                                   circuit.dimension, d, _event_probability_mode, _store_resolver(d), _N1, *den,
+                                   _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT)
+    if out is None:
+        return None
+    compiled = _Compiled(d, *out)
+    compiled.no_tables = True
+    return compiled
+
+
 def _split_build(circuit: Circuit, operations, n_qudits: int, d: int) -> tuple:
     """(IR, detector data, noise, plain) of `_compile` from `_split_noise` and `Program._build_ir`."""
     split = _split_noise(operations, n_qudits, d)
@@ -6422,6 +6524,10 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     # One pass over the circuit: the non-noise ops, and each noise gate with its IR index
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
     operations = _backend.compile_operations(circuit)
+    if backward:
+        compiled = _store_compiled(operations, circuit, n_qudits, d)
+        if compiled is not None:
+            return compiled
     fused = _store_split(operations, circuit, n_qudits, d) if backward else None
     coefficients = None
     if fused is not None:

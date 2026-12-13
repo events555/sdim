@@ -1755,22 +1755,30 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
         groups.append((source_functions[0], np.arange(expression_of.shape[0], dtype=np.int64), full))
         lengths = None
     else:
-        full = padded[expression_of] + offsets[:, None]
+        # Each group at its own width: padding every detector to the widest (a long observable)
+        # would take time and memory quadratic in the rounds of a memory circuit.
+        full = None
         for source_id, (_, count) in enumerate(sources):
             indices = np.flatnonzero(source_of == source_id)
-            groups.append((source_functions[source_id], indices, full[indices, :count]))
+            groups.append((source_functions[source_id], indices,
+                           padded[expression_of[indices], :count] + offsets[indices, None]))
         lengths = np.array([count for _, count in sources], dtype=np.int64)[source_of]
     functions = list(map(source_functions.__getitem__, source_of.tolist()))
     logical = gate_ids[positions] == 20
     if params is None:
         from ._backend import _native
+        if full is None:
+            full = padded[expression_of] + offsets[:, None]
         entries = _native().detector_entries(np.ascontiguousarray(full), lengths, labels,
                                              np.ascontiguousarray(logical), base)
         return entries, functions, groups, logical
     if lengths is None:
         arguments_of = full.tolist()
     else:
-        arguments_of = [row[:count] for row, count in zip(full.tolist(), lengths.tolist())]
+        arguments_of = [None] * len(source_of)
+        for _, indices, rows in groups:
+            for i, row in zip(indices.tolist(), rows.tolist()):
+                arguments_of[i] = row
     entries = [(base + i, p['label'] if 'label' in p else '', row, is_logical)
                for i, (p, row, is_logical) in enumerate(zip(params, arguments_of, logical.tolist()))]
     return entries, functions, groups, logical
