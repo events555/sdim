@@ -261,6 +261,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Rotated d = 11 packed is still about 4% slower than xtim (0.227 / 0.218). Every other q = 2 cell
   is faster than xtim, and every cell is faster than stim. q = 3 and q = 5 (unpacked) are 1.0–1.1×
   faster, for example q = 3 rotated d = 11 goes from 0.858 to 0.788.
+- The DEM sampler's bit-packed rows at q = 2 are written faster again on medium and large codes;
+  seeded outputs are unchanged. Byte records pack the byte, the generator bits and the shift into
+  one word, so a fired mechanism flips each byte with a shift, an AND and an XOR. The apply loop is
+  out of line, which frees registers in the walk. Mechanisms of up to 3 windows (rotated d = 11)
+  take the 64-bit word records. Evidence: all 1726 fingerprints are equal in 5 modes (q = 2 and 3)
+  and with `XLIBM_MODE=1` and `2`. Randomized identity cases and large packed hashes are
+  byte-identical under every instruction set and with `SDIM_NO_NATIVE=1`. One thread, fresh
+  processes, packed, us per shot before / after / xtim (medians of 4 runs):
+  - rotated d = 11: 0.224 / 0.212 / 0.218
+  - rotated d = 17: 0.911 / 0.871 / 0.913
+  - unrotated d = 11: 0.426 / 0.402 / 0.434
+  - unrotated d = 17: 1.90 / 1.77 / 1.98
+  - unrotated d = 25: 7.74 / 7.57 / 8.21
+
+  Every q = 2 cell of `benchmarks/bench_dem_sampling.py` is now faster than xtim and stim.
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
