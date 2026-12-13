@@ -24,8 +24,8 @@ import pytest
 pytest.importorskip("pymatching")
 
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
-    _CHECK_MATRIX_MIN_EDGES, CompiledMatchingDecoder, MatchingDecoder, _graph_edge_by_edge,
-    _graph_from_check_matrix, _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
+    _CHECK_MATRIX_MIN_EDGES, CompiledMatchingDecoder, MatchingDecoder, _batch_applies, _graph_edge_by_edge,
+    _graph_from_check_matrix, _graph_from_columns, _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
 
 from test_pymatching_lift import (PASSES, decoder_for, hand_built, hand_built_faults, injected_faults,
                                   reference_decode)
@@ -416,6 +416,79 @@ def test_check_matrix_graph_is_the_edge_by_edge_graph(source, q):
                 fast.decode_to_edges_array(row)
             continue
         np.testing.assert_array_equal(fast.decode_to_edges_array(row), expected)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("source", ["hand_built", "repetition", "rotated"])
+def test_numba_columns_give_the_check_matrix_graph(source, q):
+    """`_graph_from_columns` makes the matrices of `_graph_from_check_matrix`: the same graph."""
+    import numba
+    if numba.config.DISABLE_JIT:
+        pytest.skip("numba JIT is disabled")
+    if source == "hand_built":
+        compiled = hand_built("surface", q, seed=5)
+    else:
+        compiled, _ = circuit_decoder("repetition" if source == "repetition" else "surface", True,
+                                      3 if source == "repetition" else 5, q)
+    m = len(compiled.edge_u)
+    with_ids = np.nonzero(np.asarray(compiled.edge_obs, dtype=np.int64).reshape(m, -1) % 2)
+    for faulted, fault_ids in ((False, None), (True, with_ids)):
+        fast = _graph_from_columns(compiled, faulted)
+        if fast is None:
+            # Only a hand-built decoder may hold other dtypes; the compiled ones never do.
+            assert source == "hand_built"
+            continue
+        assert_same_graph(fast, _graph_edge_by_edge(compiled, fault_ids))
+        assert_same_graph(fast, _graph_from_check_matrix(compiled, fault_ids))
+
+
+def test_numba_columns_refuse_what_the_check_matrix_refuses():
+    compiled = hand_built("surface", 2, seed=5)
+    edges = dict(dimension=2, num_detectors=compiled.num_detectors, num_observables=compiled.num_observables,
+                 edge_u=np.asarray(compiled.edge_u, dtype=np.int64), edge_cu=compiled.edge_cu,
+                 edge_v=np.asarray(compiled.edge_v, dtype=np.int64), edge_cv=compiled.edge_cv,
+                 edge_obs=np.asarray(compiled.edge_obs, dtype=np.int64),
+                 edge_weight=np.asarray(compiled.edge_weight, dtype=np.float64))
+    heavy = edges["edge_weight"].copy()
+    heavy[3] = 2.0 ** 25
+    loop = edges["edge_v"].copy()
+    loop[0] = edges["edge_u"][0]
+    negative = edges["edge_u"].copy()
+    negative[1] = -1
+    for change in ({"edge_weight": heavy}, {"edge_v": loop}, {"edge_weight": heavy * np.nan},
+                   {"edge_u": negative}, {"edge_u": edges["edge_u"].astype(np.int32)}):
+        odd = CompiledMatchingDecoder.__new__(CompiledMatchingDecoder)
+        odd.__dict__.update({**edges, **change})
+        assert _graph_from_columns(odd, True) is None
+        assert _graph_from_columns(odd, False) is None
+
+
+def test_batch_edges_kernel_agrees_with_numpy():
+    """The numba test of `_batch_applies` against its numpy one, on edge cases of the weights."""
+    rng = np.random.default_rng(3)
+    for weights in ([1.0, 2.0, 3.0], [0.5, 2.0], [1e-9, 2.0], [1.0, 0.0], [-1.0, 2.0], [1.0, np.inf],
+                    [1.0, np.nan], [2.0 ** 24, 1.0], [7.0, 7.0], [1.5, 2.0 ** 24 - 1], [3.0, 2.0 ** -30]):
+        w = np.asarray(weights, dtype=np.float64)
+        m = w.shape[0]
+        for cu, cv, v in (([1] * m, [1] * m, [1] * m), ([1] * m, [2] * m, [1] * m),
+                          ([1] * m, [2] * m, [-1] * m), ([3] * m, [5] * m, [1] * m), ([2] * m, [1] * m, [-1] * m)):
+            arrays = dict(dimension=2, num_observables=1, edge_u=np.zeros(m, dtype=np.int64),
+                          edge_cu=np.asarray(cu, dtype=np.int64), edge_v=np.asarray(v, dtype=np.int64),
+                          edge_cv=np.asarray(cv, dtype=np.int64), edge_weight=w)
+            fast = CompiledMatchingDecoder.__new__(CompiledMatchingDecoder)
+            fast.__dict__.update(arrays)
+            slow = CompiledMatchingDecoder.__new__(CompiledMatchingDecoder)
+            slow.__dict__.update({**arrays, "edge_weight": list(weights)})     # not an ndarray: numpy
+            assert _batch_applies(fast) == _batch_applies(slow), (weights, cu, cv, v)
+    w = rng.random(50) * 10
+    arrays = dict(dimension=2, num_observables=1, edge_u=np.zeros(50, dtype=np.int64),
+                  edge_cu=np.ones(50, dtype=np.int64), edge_v=np.ones(50, dtype=np.int64),
+                  edge_cv=np.ones(50, dtype=np.int64), edge_weight=w)
+    fast = CompiledMatchingDecoder.__new__(CompiledMatchingDecoder)
+    fast.__dict__.update(arrays)
+    slow = CompiledMatchingDecoder.__new__(CompiledMatchingDecoder)
+    slow.__dict__.update({**arrays, "edge_weight": w.tolist()})
+    assert _batch_applies(fast) == _batch_applies(slow)
 
 
 def test_check_matrix_graph_is_refused_where_it_would_differ():

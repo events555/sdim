@@ -91,10 +91,11 @@ from sdim._jit import _kernel
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
-from shepherd.decoders.edges import check_edges, edge_model, has_tables, resolve_edges, resolved_settings
+from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
+from shepherd.decoders.edges import resolve_edges, resolved_settings
 from shepherd.decoders.edges import edge_sources
 from shepherd.decoders._certify import _BUCKET, _MAX_PRESOLVED, certify, presolve, tables
-from shepherd.decoders._matching_edges import matching_edge_arrays
+from shepherd.decoders._matching_edges import matching_edge_arrays, native_matching_edges
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -687,6 +688,11 @@ def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
     """
     if decoder.dimension != 2 or decoder.num_observables == 0 or len(decoder.edge_u) == 0:
         return False
+    arrays = (decoder.edge_cu, decoder.edge_v, decoder.edge_cv, decoder.edge_weight)
+    if (not numba.config.DISABLE_JIT and all(type(a) is np.ndarray and a.ndim == 1 for a in arrays)
+            and arrays[0].dtype == arrays[1].dtype == arrays[2].dtype == np.int64
+            and arrays[3].dtype == np.float64 and len({a.shape[0] for a in arrays}) == 1):
+        return bool(_batch_edges(*arrays))     # the same test in one pass
     inner = np.asarray(decoder.edge_v) >= 0
     if not (np.all(np.asarray(decoder.edge_cu) % 2 == 1)
             and np.all(np.asarray(decoder.edge_cv)[inner] % 2 == 1)):
@@ -696,6 +702,29 @@ def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
         return False
     scale = 1.0 if np.all(w == np.round(w)) else (2 ** 24 - 1) / w.max()
     return bool(w.min() * scale >= 1)
+
+
+@_kernel
+def _batch_edges(cu, v, cv, w):
+    """The edge test of `_batch_applies` on int64 coefficients and float64 weights of one length."""
+    for k in range(cu.shape[0]):
+        if cu[k] % 2 != 1 or (v[k] >= 0 and cv[k] % 2 != 1):
+            return False
+    lo = np.inf
+    hi = -np.inf
+    integral = True
+    for k in range(w.shape[0]):
+        x = w[k]
+        if not np.isfinite(x):
+            return False
+        lo = min(lo, x)
+        hi = max(hi, x)
+        if integral and math.floor(x) != x:
+            integral = False
+    if lo <= 0:
+        return False
+    scale = 1.0 if integral else (2 ** 24 - 1) / hi
+    return lo * scale >= 1
 
 
 def _masks_and_tables(decoder: CompiledMatchingDecoder):
@@ -735,17 +764,21 @@ def _matching_graph(decoder: CompiledMatchingDecoder, masks: bool = False) -> py
     the graph has at least `_BATCH_MIN_FAULT_IDS` of them, or exactly `num_observables` with
     `fast` or `masks` (the graph `_decode_certified` reads the masks of).
 
-    The graph is built in one call from a check matrix (`_graph_from_check_matrix`) where that
-    gives the graph `_graph_edge_by_edge` builds and there are enough edges to pay for the
-    matrices (about 0.1 ms, the time of some 100 `add_edge` calls), and edge by edge otherwise.
+    The graph is built in one call from a check matrix where that gives the graph
+    `_graph_edge_by_edge` builds and there are enough edges to pay for the matrices: made in
+    numba by `_graph_from_columns` (some 17 us, the time of some 36 `add_edge` calls), else with
+    numpy by `_graph_from_check_matrix` (about 20 us), and edge by edge otherwise.
     """
-    fault_ids = None
-    if decoder._batch:
-        m = len(decoder.edge_u)
-        fault_ids = np.nonzero(np.asarray(decoder.edge_obs, dtype=np.int64).reshape(m, -1) % 2)
     matching = None
-    if len(decoder.edge_u) >= _CHECK_MATRIX_MIN_EDGES:
-        matching = _graph_from_check_matrix(decoder, fault_ids)
+    if len(decoder.edge_u) >= _COLUMNS_MIN_EDGES:
+        matching = _graph_from_columns(decoder, decoder._batch)
+    if matching is None:
+        fault_ids = None
+        if decoder._batch:
+            m = len(decoder.edge_u)
+            fault_ids = np.nonzero(np.asarray(decoder.edge_obs, dtype=np.int64).reshape(m, -1) % 2)
+        if len(decoder.edge_u) >= _CHECK_MATRIX_MIN_EDGES:
+            matching = _graph_from_check_matrix(decoder, fault_ids)
     if matching is None:
         matching = _graph_edge_by_edge(decoder, fault_ids)
     if decoder._batch:
@@ -771,12 +804,18 @@ def _graph_edge_by_edge(decoder: CompiledMatchingDecoder, fault_ids) -> pymatchi
                 obs_ids[k] = {o}
             else:
                 obs_ids[k].add(o)
+    # Matching.add_edge and add_boundary_edge only turn fault_ids=None into an empty set and
+    # error_probability=None into -1 before they call the graph's own method, which is called
+    # here directly. Each call copies its set of fault ids, so the edges without any share one.
+    graph = matching._matching_graph
+    add_edge, add_boundary_edge = graph.add_edge, graph.add_boundary_edge
+    none = set()
     for u, v, w, f in zip(decoder.edge_u.tolist(), decoder.edge_v.tolist(),
                           decoder.edge_weight.tolist(), obs_ids):
         if v < 0:
-            matching.add_boundary_edge(u, fault_ids=f, weight=w, merge_strategy="disallow")
+            add_boundary_edge(u, none if f is None else f, w, -1.0, "disallow")
         else:
-            matching.add_edge(u, v, fault_ids=f, weight=w, merge_strategy="disallow")
+            add_edge(u, v, none if f is None else f, w, -1.0, "disallow")
     return matching
 
 
@@ -802,8 +841,6 @@ def _graph_from_check_matrix(decoder: CompiledMatchingDecoder, fault_ids) -> pym
         decoder: As for `_graph_edge_by_edge`.
         fault_ids: As for `_graph_edge_by_edge`.
     """
-    from scipy.sparse import csc_matrix
-
     u = np.asarray(decoder.edge_u)
     v = np.asarray(decoder.edge_v)
     w = np.asarray(decoder.edge_weight)
@@ -826,25 +863,142 @@ def _graph_from_check_matrix(decoder: CompiledMatchingDecoder, fault_ids) -> pym
     indices[indptr[:-1]] = u
     indices[indptr[:-1][inner] + 1] = v[inner]
     nodes = int(max(int(u.max()), int(v.max()))) + 1
-    check = csc_matrix((np.ones(indices.shape[0], dtype=np.uint8), indices, indptr), shape=(nodes, m))
+    check = _csc(np.ones(indices.shape[0], dtype=np.uint8), indices, indptr, (nodes, m))
     if fault_ids is None or len(fault_ids[0]) == 0:
-        faults = csc_matrix((np.zeros(0, dtype=np.uint8), np.zeros(0, dtype=np.int64),
-                             np.zeros(m + 1, dtype=np.int64)), shape=(0, m))
+        faults = _csc(np.zeros(0, dtype=np.uint8), np.zeros(0, dtype=np.int64), np.zeros(m + 1, dtype=np.int64),
+                      (0, m))
     else:
         edges, ids = (np.asarray(a, dtype=np.int64) for a in fault_ids)
         fptr = np.zeros(m + 1, dtype=np.int64)
         np.cumsum(np.bincount(edges, minlength=m), out=fptr[1:])
         # np.nonzero lists the ids edge by edge and in increasing order within an edge, the order
         # in which `add_edge` stores a set of them.
-        faults = csc_matrix((np.ones(ids.shape[0], dtype=np.uint8), ids, fptr), shape=(int(ids.max()) + 1, m))
+        faults = _csc(np.ones(ids.shape[0], dtype=np.uint8), ids, fptr, (int(ids.max()) + 1, m))
+    return _load_columns(check, faults, w)
+
+
+def _graph_from_columns(decoder: CompiledMatchingDecoder, faulted: bool) -> pymatching.Matching | None:
+    """
+    The graph of `_graph_from_check_matrix`, with the fault ids `_matching_graph` gives it when
+    `faulted`, its matrices made in one numba pass (`_check_columns`); or None where the edges
+    are not 1-D int64 nodes, float64 weights and (for `faulted`) int64 observables of one length,
+    or numba's JIT is off: `_graph_from_check_matrix` then decides.
+    """
+    if numba.config.DISABLE_JIT:
+        return None
+    u, v, w = decoder.edge_u, decoder.edge_v, decoder.edge_weight
+    obs = decoder.edge_obs if faulted else _NO_OBS
+    if not (type(u) is type(v) is type(w) is type(obs) is np.ndarray and u.ndim == v.ndim == w.ndim == 1
+            and u.dtype == v.dtype == obs.dtype == np.int64 and w.dtype == np.float64):
+        return None
+    m = u.shape[0]
+    if m == 0 or v.shape[0] != m or w.shape[0] != m:
+        return None
+    if faulted:
+        no = decoder.num_observables
+        if type(no) is not int or no < 1 or obs.size != m * no or obs.shape[0] != m:
+            return None
+        obs = obs.reshape(m, no)
+    ok, indices, indptr, nodes, ids, fptr, rows = _check_columns(u, v, w, obs, _MAX_EDGE_WEIGHT)
+    if not ok:
+        return None
+    check = _csc(np.ones(indices.shape[0], dtype=np.uint8), indices, indptr, (nodes, m))
+    faults = _csc(np.ones(ids.shape[0], dtype=np.uint8), ids, fptr, (rows, m))
+    return _load_columns(check, faults, w)
+
+
+_NO_OBS = np.zeros((0, 0), dtype=np.int64)
+
+
+@_kernel
+def _check_columns(u, v, w, obs, max_weight):
+    """
+    The arrays `_graph_from_check_matrix` makes: the check matrix's indices, indptr and number
+    of rows, and those of the faults matrix (the odd observables of each edge, by row of `obs`;
+    none for a 0 x 0 `obs`), with ok False where it would return None.
+    """
+    m = u.shape[0]
+    indptr = np.empty(m + 1, dtype=np.int64)
+    fptr = np.zeros(m + 1, dtype=np.int64)
+    indptr[0] = 0
+    nodes = 0
+    rows = 0
+    faulted = obs.shape[0] == m
+    for k in range(m):
+        a = u[k]
+        b = v[k]
+        if a < 0 or a == b or not abs(w[k]) <= max_weight:
+            return False, indptr[:0], indptr, 0, fptr[:0], fptr, 0
+        indptr[k + 1] = indptr[k] + (2 if b >= 0 else 1)
+        nodes = max(nodes, a + 1, b + 1)
+        fptr[k + 1] = fptr[k]
+        if faulted:
+            for o in range(obs.shape[1]):
+                if obs[k, o] % 2 != 0:
+                    fptr[k + 1] += 1
+                    rows = max(rows, o + 1)
+    indices = np.empty(indptr[m], dtype=np.int64)
+    ids = np.empty(fptr[m], dtype=np.int64)
+    for k in range(m):
+        indices[indptr[k]] = u[k]
+        if v[k] >= 0:
+            indices[indptr[k] + 1] = v[k]
+        j = fptr[k]
+        if faulted:
+            for o in range(obs.shape[1]):
+                if obs[k, o] % 2 != 0:
+                    ids[j] = o
+                    j += 1
+    return True, indices, indptr, nodes, ids, fptr, rows
+
+
+def _load_columns(check, faults, w) -> pymatching.Matching:
+    """The graph of PyMatching's check-matrix loader on these matrices and weights."""
+    m = w.shape[0]
     matching = pymatching.Matching()
-    matching.load_from_check_matrix(check, weights=w, faults_matrix=faults, merge_strategy="disallow",
-                                    use_virtual_boundary_node=True)
+    loader = getattr(_cpp_pymatching(), "sparse_column_check_matrix_to_matching_graph", None)
+    if loader is None:
+        matching.load_from_check_matrix(check, weights=w, faults_matrix=faults, merge_strategy="disallow",
+                                        use_virtual_boundary_node=True)
+    else:
+        # What load_from_check_matrix does for these arguments: its other steps (converting the
+        # matrices to csc_matrix, dropping stored zeros, error probabilities of -1, no
+        # repetitions) change nothing here.
+        matching._matching_graph = loader(check, w, np.full(m, -1.0), "disallow", True, 1, None, None, faults)
     return matching
 
 
-# The fewest edges for which `_matching_graph` builds from a check matrix.
-_CHECK_MATRIX_MIN_EDGES = 128
+def _cpp_pymatching():
+    """PyMatching's C++ module, or None."""
+    try:
+        from pymatching import _cpp_pymatching
+    except ImportError:
+        return None
+    return _cpp_pymatching
+
+
+def _csc(data, indices, indptr, shape):
+    """
+    The scipy.sparse.csc_matrix with these arrays (data all ones), made without scipy's checks
+    and copies where scipy allows it: PyMatching's loader reads only its data, indices, indptr
+    and shape. The arrays are made by `_graph_from_check_matrix`, and valid.
+    """
+    from scipy.sparse import csc_matrix
+
+    matrix = csc_matrix.__new__(csc_matrix)
+    try:
+        matrix.data, matrix.indices, matrix.indptr, matrix._shape = data, indices, indptr, shape
+        if matrix.shape == shape and matrix.data is data and matrix.indices is indices and matrix.indptr is indptr:
+            return matrix
+    except Exception:
+        pass
+    return csc_matrix((data, indices, indptr), shape=shape)
+
+
+# The fewest edges for which `_matching_graph` builds from a check matrix, made in numba
+# (`_graph_from_columns`) or with numpy (`_graph_from_check_matrix`).
+_COLUMNS_MIN_EDGES = 36
+_CHECK_MATRIX_MIN_EDGES = 40
 
 # PyMatching's largest edge weight in absolute value: `add_edge` leaves out an edge above it.
 _MAX_EDGE_WEIGHT = 2 ** 24 - 1
@@ -1392,12 +1546,19 @@ class MatchingDecoder(Decoder, name="pymatching"):
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledMatchingDecoder:
         d = dem.dimension
         nd, no = dem.num_detectors, dem.num_observables
-        resolved = resolve_edges(self.edges, dem)
-        # The same edges from arrays in numba where it can (see decoders/_matching_edges.py),
-        # else from the line mechanisms in Python.
-        edges = matching_edge_arrays(dem, resolved, self.hyperedges, _MIN_Q)
-        if edges is None:
-            edges = self._edges_from_lines(edge_model(dem, resolved), d, nd, no)
+        # The edges in one native call for a model on "lines" without table mechanisms, else from
+        # arrays in numba where it can (see decoders/_matching_edges.py), else from the line
+        # mechanisms in Python. All three give the same edges bit for bit.
+        check_edges(self.edges)
+        edges = native_matching_edges(dem, self.edges, self.hyperedges, _MIN_Q, AUTO_MAX_LINES_PER_MECHANISM)
+        if edges is not None:
+            resolved, tables = "lines", False
+        else:
+            resolved = resolve_edges(self.edges, dem)
+            edges = matching_edge_arrays(dem, resolved, self.hyperedges, _MIN_Q)
+            if edges is None:
+                edges = self._edges_from_lines(edge_model(dem, resolved), d, nd, no)
+            tables = has_tables(dem)
         edge_u, edge_cu, edge_v, edge_cv, edge_obs, edge_weight, dropped = edges
 
         compiled = CompiledMatchingDecoder(
@@ -1407,7 +1568,7 @@ class MatchingDecoder(Decoder, name="pymatching"):
             matching_passes=self.matching_passes, fast=self.fast)
 
         compiled.edges = resolved              # "lines" or "generators": what the lines were built from
-        compiled.approximate_tables = has_tables(dem)
+        compiled.approximate_tables = tables
         compiled._lines_model = dem            # read on the first decode_shots_with_lines call
         return compiled
 

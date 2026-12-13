@@ -8748,6 +8748,30 @@ def _target_column(cols, m, target):
     return lo
 
 
+@njit(inline="always")
+def _sub_mul2(x, c, y, d):
+    """`_sub_mul`, as x ^ (c & y) at q = 2, where every residue is 0 or 1."""
+    if d == 2:
+        return x ^ (c & y)
+    return _sub_mul(x, c, y, d)
+
+
+@njit(inline="always")
+def _mul2(x, y, d):
+    """(x * y) mod q for residues x, y in [0, q) with q below 2**31, as x & y at q = 2."""
+    if d == 2:
+        return x & y
+    return (x * y) % d
+
+
+@njit(inline="always")
+def _inverse2(a, d):
+    """`_mod_inverse` of a residue a, which at q = 2 is 1 for a = 1."""
+    if d == 2 and a == 1:
+        return 1
+    return _mod_inverse(a, d)
+
+
 @_kernel
 def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech, lptr, ltgt, lval):
     """
@@ -8783,6 +8807,20 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
     n_lines = 0
     w = 0
     approximate = 0
+    # Scratch for the largest mechanism, allocated once: each mechanism takes its leading part
+    # and clears what it reads before writing.
+    max_m = 1
+    max_k = 1
+    for i in range(n_mech):
+        max_k = max(max_k, gen_ptr[i + 1] - gen_ptr[i])
+        max_m = max(max_m, ent_ptr[gen_ptr[i + 1]] - ent_ptr[gen_ptr[i]])
+    cols_buf = np.empty(max_m, dtype=np.int64)
+    spare_buf = np.empty(max_m, dtype=np.int64)
+    cand_buf = np.empty((3 * max_k, max_m), dtype=np.int64)
+    rref_buf = np.empty((max_k, max_m), dtype=np.int64)
+    chosen_buf = np.empty((max_k, max_m), dtype=np.int64)
+    small = np.empty((7, 3 * max_k), dtype=np.int64)
+    v_buf = np.empty(max_m, dtype=np.int64)
     for i in range(n_mech):
         g0 = gen_ptr[i]
         k = gen_ptr[i + 1] - g0
@@ -8790,7 +8828,7 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
             continue
         e0 = ent_ptr[g0]
         e1 = ent_ptr[g0 + k]
-        cols = np.empty(e1 - e0, dtype=np.int64)
+        cols = cols_buf
         m = 0
         for e in range(e0, e1):
             if ent_val[e] != 0:
@@ -8798,7 +8836,9 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
                 m += 1
         if m == 0:
             continue
-        spare = np.zeros(m, dtype=np.int64)
+        spare = spare_buf
+        for e in range(m):
+            spare[e] = 0
         _sort_pairs(cols, spare, 0, m)
         distinct = 0
         for e in range(m):
@@ -8808,7 +8848,10 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
         m = distinct
         # 1. The generators with a non-zero entry.
         n_cand_max = 3 * k
-        cand = np.zeros((n_cand_max, m), dtype=np.int64)
+        cand = cand_buf[:n_cand_max, :m]
+        for x in range(n_cand_max):
+            for u in range(m):
+                cand[x, u] = 0
         kk = 0
         for j in range(k):
             nonzero = False
@@ -8823,22 +8866,22 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
             first = 0
             while cand[0, first] == 0:
                 first += 1
-            inv = _mod_inverse(cand[0, first], d)
+            inv = _inverse2(cand[0, first], d)
             for u in range(first, m):
                 if cand[0, u] != 0:
                     ltgt[w] = cols[u]
-                    lval[w] = (cand[0, u] * inv) % d
+                    lval[w] = _mul2(cand[0, u], inv, d)
                     w += 1
             line_mech[n_lines] = i
             n_lines += 1
             lptr[n_lines] = w
             continue
         # 2. The reduced row echelon form of the span, rows in order of their pivots.
-        rref = np.empty((kk, m), dtype=np.int64)
+        rref = rref_buf[:kk, :m]
         for a in range(kk):
             for u in range(m):
                 rref[a, u] = cand[a, u]
-        pivot = np.empty(kk, dtype=np.int64)
+        pivot = small[0, :kk]
         rank = 0
         for c in range(m):
             if rank == kk:
@@ -8855,16 +8898,16 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
                     t = rref[p, u]
                     rref[p, u] = rref[rank, u]
                     rref[rank, u] = t
-            inv = _mod_inverse(rref[rank, c], d)
+            inv = _inverse2(rref[rank, c], d)
             if inv != 1:
                 for u in range(m):
-                    rref[rank, u] = (rref[rank, u] * inv) % d
+                    rref[rank, u] = _mul2(rref[rank, u], inv, d)
             for a in range(kk):
                 if a != rank:
                     f = rref[a, c]
                     if f != 0:
                         for u in range(m):
-                            rref[a, u] = _sub_mul(rref[a, u], f, rref[rank, u], d)
+                            rref[a, u] = _sub_mul2(rref[a, u], f, rref[rank, u], d)
             pivot[rank] = c
             rank += 1
         # 3. The candidates: generators, rows, and differences within each parallel class.
@@ -8873,8 +8916,11 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
             for u in range(m):
                 cand[n_cand, u] = rref[a, u]
             n_cand += 1
-        cls = np.full(rank, -1, dtype=np.int64)
-        lead_inv = np.zeros(rank, dtype=np.int64)
+        cls = small[1, :rank]
+        lead_inv = small[2, :rank]
+        for a in range(rank):
+            cls[a] = -1
+            lead_inv[a] = 0
         n_cls = 0
         for a in range(rank):
             pa = pivot[a]
@@ -8889,7 +8935,7 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
                         first = u
             if count < 2:
                 continue
-            lead_inv[a] = _mod_inverse(rref[a, first], d)
+            lead_inv[a] = _inverse2(rref[a, first], d)
             for b in range(a):
                 if cls[b] < 0:
                     continue
@@ -8898,7 +8944,7 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
                 for u in range(m):
                     if u == pa or u == pb or cols[u] >= nd:
                         continue
-                    if (rref[a, u] * lead_inv[a]) % d != (rref[b, u] * lead_inv[b]) % d:
+                    if _mul2(rref[a, u], lead_inv[a], d) != _mul2(rref[b, u], lead_inv[b], d):
                         same = False
                         break
                 if same:
@@ -8916,16 +8962,20 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
                     c1 = lead_inv[prev]
                     c2 = lead_inv[a]
                     for u in range(m):
-                        cand[n_cand, u] = _sub_mul((rref[prev, u] * c1) % d, c2, rref[a, u], d)
+                        cand[n_cand, u] = _sub_mul2(_mul2(rref[prev, u], c1, d), c2, rref[a, u], d)
                     n_cand += 1
                 prev = a
         # 4. Greedy by weight, stable: the generators first among equal weights, then the rows.
-        weight = np.zeros(n_cand, dtype=np.int64)
+        weight = small[3, :n_cand]
+        for x in range(n_cand):
+            weight[x] = 0
         for x in range(n_cand):
             for u in range(m):
                 if cand[x, u] != 0 and cols[u] < nd:
                     weight[x] += 1
-        order = np.arange(n_cand)
+        order = small[4, :n_cand]
+        for x in range(n_cand):
+            order[x] = x
         for x in range(1, n_cand):
             t = order[x]
             y = x
@@ -8933,10 +8983,13 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
                 order[y] = order[y - 1]
                 y -= 1
             order[y] = t
-        chosen = np.zeros((rank, m), dtype=np.int64)
-        chosen_pivot = np.empty(rank, dtype=np.int64)
+        chosen = chosen_buf[:rank, :m]
+        for b in range(rank):
+            for u in range(m):
+                chosen[b, u] = 0
+        chosen_pivot = small[5, :rank]
         n_chosen = 0
-        v = np.empty(m, dtype=np.int64)
+        v = v_buf[:m]
         for o in range(n_cand):
             x = order[o]
             for u in range(m):
@@ -8945,7 +8998,7 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
                 f = v[chosen_pivot[b]]
                 if f != 0:
                     for u in range(m):
-                        v[u] = _sub_mul(v[u], f, chosen[b, u], d)
+                        v[u] = _sub_mul2(v[u], f, chosen[b, u], d)
             p = -1
             for u in range(m):
                 if v[u] != 0:
@@ -8953,14 +9006,14 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
                     break
             if p < 0:
                 continue
-            inv = _mod_inverse(v[p], d)
+            inv = _inverse2(v[p], d)
             for u in range(m):
-                v[u] = (v[u] * inv) % d
+                v[u] = _mul2(v[u], inv, d)
             for b in range(n_chosen):
                 f = chosen[b, p]
                 if f != 0:
                     for u in range(m):
-                        chosen[b, u] = _sub_mul(chosen[b, u], f, v[u], d)
+                        chosen[b, u] = _sub_mul2(chosen[b, u], f, v[u], d)
             for u in range(m):
                 chosen[n_chosen, u] = v[u]
             chosen_pivot[n_chosen] = p
@@ -8969,11 +9022,11 @@ def _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd, line_mech,
             first = 0
             while cand[x, first] == 0:
                 first += 1
-            inv = _mod_inverse(cand[x, first], d)
+            inv = _inverse2(cand[x, first], d)
             for u in range(first, m):
                 if cand[x, u] != 0:
                     ltgt[w] = cols[u]
-                    lval[w] = (cand[x, u] * inv) % d
+                    lval[w] = _mul2(cand[x, u], inv, d)
                     w += 1
             line_mech[n_lines] = i
             n_lines += 1
