@@ -915,8 +915,18 @@ def expected_events_per_shot(stream) -> float:
     """
     The expected number of noise events per shot of a sampled-noise stream (`sdim.program`'s
     stream of the frame kernel): the sum over its noise gates of the probability that the gate
-    fires on a shot.
+    fires on a shot.  Kept on the stream, whose noise does not change, for the second caller.
     """
+    memo = getattr(stream, "__dict__", None)
+    if memo is None:
+        return _expected_events_per_shot(stream)
+    rate = memo.get("_expected_events")
+    if rate is None:
+        rate = memo["_expected_events"] = _expected_events_per_shot(stream)
+    return rate
+
+
+def _expected_events_per_shot(stream) -> float:
     modes = np.asarray(stream.modes)
     if modes.shape[0] == 0:
         return 0.0
@@ -1004,8 +1014,10 @@ class PackedFrameShots:
             self.xh = np.zeros(three, dtype=np.uint64)
             self.zh = np.zeros(three, dtype=np.uint64)
             self.fill_hi = np.zeros((num_slots, words) if q == 3 else (1, 1), dtype=np.uint64)
-            self.events = np.zeros(_EVENT_CAP + block, dtype=np.int64)
-            self.order = np.zeros(_EVENT_CAP + block, dtype=np.int64)
+            # Scratch that the kernels write before they read (entries below the event count), so
+            # it is not zeroed: at 2 MiB, that was most of the set-up of a small circuit.
+            self.events = np.empty(_EVENT_CAP + block, dtype=np.int64)
+            self.order = np.empty(_EVENT_CAP + block, dtype=np.int64)
             self.starts = np.zeros(plan.noise_ops.shape[0] + 1, dtype=np.int64)
 
     @property
