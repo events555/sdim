@@ -6,6 +6,7 @@
 
 #include <nanobind/ndarray.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -413,6 +414,175 @@ nb::object packed_layout(ConstInt64Vector op, ConstInt64Vector zf, ConstBoolVect
 
 }  // namespace
 
+// sdim.circuit._OperationStore.fields from the block arrays in one pass: (gate ids, qudit indices,
+// target indices, qudit is None, target is None) per operation, new arrays.  None unless the ends
+// increase to the length of qudits and targets.
+nb::object store_fields(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds,
+                        ConstInt64Vector qudits, ConstInt64Vector targets) {
+    const size_t blocks = ends.shape(0);
+    const size_t count = qudits.shape(0);
+    if (gate_ids.shape(0) != blocks || kinds.shape(0) != blocks || targets.shape(0) != count) return nb::none();
+    int64_t last = 0;
+    for (size_t b = 0; b < blocks; ++b) {
+        if (ends.data()[b] < last) return nb::none();
+        last = ends.data()[b];
+    }
+    if (static_cast<size_t>(last) != count) return nb::none();
+    std::vector<int64_t> gid(count), qudit(qudits.data(), qudits.data() + count),
+        target(targets.data(), targets.data() + count);
+    auto* none = new bool[2 * count + 1];
+    nb::capsule owner(none, [](void* p) noexcept { delete[] static_cast<bool*>(p); });
+    size_t start = 0;
+    for (size_t b = 0; b < blocks; ++b) {
+        const size_t end = static_cast<size_t>(ends.data()[b]);
+        const int64_t g = gate_ids.data()[b];
+        const int64_t k = kinds.data()[b];
+        for (size_t i = start; i < end; ++i) {
+            gid[i] = g;
+            none[i] = (k & 1) == 0;
+            none[count + i] = (k & 2) == 0;
+        }
+        start = end;
+    }
+    nb::object qudit_none = OutBool(none, {count}, owner).cast();
+    nb::object target_none = OutBool(none + count, {count}, owner).cast();
+    return nb::make_tuple(ints(std::move(gid)), ints(std::move(qudit)), ints(std::move(target)), qudit_none,
+                          target_none);
+}
+
+// The loop of sdim.dem._store_coefficients over the detectors and observables at detector_at
+// (sorted operation positions) of a store: `resolve(expr)` gives, once per expression,
+// None (no fast path), (records needed, the reason its function is not affine), or (records
+// needed, shifted, records, coefficients) with its merged non-zero terms.  Returns (num detectors, num
+// observables, detector labels, observable labels, records, targets, coefficients, first error)
+// with targets counting the detectors and then the observables and first error None or
+// (is observable, index, label, reason); None, with nothing else done, where the Python loop
+// returns None or a label is not a str.
+nb::object store_terms(ConstInt64Vector ends, ConstInt64Vector gate_ids, nb::list params,
+                       ConstInt64Vector detector_at, ConstInt64Vector detector_seen, nb::handle resolve) {
+    const size_t blocks = ends.shape(0);
+    const size_t n = detector_at.shape(0);
+    if (gate_ids.shape(0) != blocks || static_cast<size_t>(PyList_GET_SIZE(params.ptr())) != blocks ||
+        detector_seen.shape(0) != n)
+        return nb::none();
+    struct Entry {
+        bool ok = false;
+        int64_t needed = 0;
+        bool shifted = false;
+        nb::object reason;
+        std::vector<int64_t> recs, coefs;
+    };
+    // Per expression (by value, as a dict key): its index in entries.
+    std::vector<Entry> entries;
+    nb::dict entry_of;
+    static PyObject* expr_key = PyUnicode_InternFromString("expr");
+    static PyObject* label_key = PyUnicode_InternFromString("label");
+    if (expr_key == nullptr || label_key == nullptr) throw nb::python_error();
+    nb::list det_labels, obs_labels;
+    nb::object empty = nb::str("");
+    std::vector<int64_t> recs, tgts, coefs;
+    std::vector<char> logical;
+    nb::object error = nb::none();
+    const int64_t* end = ends.data();
+    for (size_t i = 0; i < n; ++i) {
+        const int64_t at = detector_at.data()[i];
+        const size_t block = static_cast<size_t>(std::upper_bound(end, end + blocks, at) - end);
+        if (block >= blocks) return nb::none();
+        PyObject* block_params = PyList_GET_ITEM(params.ptr(), block);
+        if (!PyDict_CheckExact(block_params)) return nb::none();
+        PyObject* expr = PyDict_GetItemWithError(block_params, expr_key);
+        if (expr == nullptr) {
+            if (PyErr_Occurred()) throw nb::python_error();
+            return nb::none();
+        }
+        if (!PyUnicode_CheckExact(expr)) return nb::none();
+        PyObject* index = PyDict_GetItemWithError(entry_of.ptr(), expr);
+        if (index == nullptr && PyErr_Occurred()) throw nb::python_error();
+        size_t e;
+        if (index != nullptr) {
+            e = PyLong_AsSize_t(index);
+        } else {
+            Entry entry;
+            nb::object got = resolve(nb::handle(expr));
+            if (PyTuple_CheckExact(got.ptr()) && PyTuple_GET_SIZE(got.ptr()) == 2) {
+                PyObject* needed = PyTuple_GET_ITEM(got.ptr(), 0);
+                PyObject* reason = PyTuple_GET_ITEM(got.ptr(), 1);
+                int overflow = 0;
+                if (!PyLong_CheckExact(needed) || !PyUnicode_CheckExact(reason)) return nb::none();
+                entry.needed = PyLong_AsLongLongAndOverflow(needed, &overflow);
+                if (overflow || PyErr_Occurred()) {
+                    PyErr_Clear();
+                    return nb::none();
+                }
+                entry.reason = nb::borrow(reason);
+            } else if (PyTuple_CheckExact(got.ptr()) && PyTuple_GET_SIZE(got.ptr()) == 4) {
+                PyObject* items[4];
+                for (int k = 0; k < 4; ++k) items[k] = PyTuple_GET_ITEM(got.ptr(), k);
+                int overflow = 0;
+                if (!PyLong_CheckExact(items[0]) || !PyBool_Check(items[1]) || !PyTuple_CheckExact(items[2]) ||
+                    !PyTuple_CheckExact(items[3]) || PyTuple_GET_SIZE(items[2]) != PyTuple_GET_SIZE(items[3]))
+                    return nb::none();
+                entry.needed = PyLong_AsLongLongAndOverflow(items[0], &overflow);
+                if (overflow || PyErr_Occurred()) {
+                    PyErr_Clear();
+                    return nb::none();
+                }
+                entry.shifted = items[1] == Py_True;
+                for (int k = 2; k < 4; ++k) {
+                    auto& out = k == 2 ? entry.recs : entry.coefs;
+                    for (Py_ssize_t j = 0; j < PyTuple_GET_SIZE(items[k]); ++j) {
+                        PyObject* v = PyTuple_GET_ITEM(items[k], j);
+                        if (!PyLong_CheckExact(v)) return nb::none();
+                        const long long x = PyLong_AsLongLongAndOverflow(v, &overflow);
+                        if (overflow || PyErr_Occurred()) {
+                            PyErr_Clear();
+                            return nb::none();
+                        }
+                        out.push_back(static_cast<int64_t>(x));
+                    }
+                }
+                entry.ok = true;
+            } else {
+                return nb::none();
+            }
+            e = entries.size();
+            entries.push_back(std::move(entry));
+            nb::object key = nb::int_(e);
+            if (PyDict_SetItem(entry_of.ptr(), expr, key.ptr()) != 0) throw nb::python_error();
+        }
+        const Entry& entry = entries[e];
+        const int64_t seen = detector_seen.data()[i];
+        if (seen < entry.needed) return nb::none();
+        PyObject* label = PyDict_GetItemWithError(block_params, label_key);
+        if (label == nullptr && PyErr_Occurred()) throw nb::python_error();
+        if (label != nullptr && !PyUnicode_CheckExact(label)) return nb::none();
+        const bool is_logical = gate_ids.data()[block] == 20;
+        nb::list& labels = is_logical ? obs_labels : det_labels;
+        nb::handle shown = label != nullptr && PyUnicode_GET_LENGTH(label) ? nb::handle(label) : nb::handle(empty);
+        const int64_t target = static_cast<int64_t>(labels.size());
+        if (!entry.ok) {
+            if (error.is_none())
+                error = nb::make_tuple(nb::bool_(is_logical), target, shown, entry.reason);
+            labels.append(shown);
+            continue;
+        }
+        const int64_t shift = entry.shifted ? seen - entry.needed : 0;
+        for (size_t k = 0; k < entry.recs.size(); ++k) {
+            recs.push_back(entry.recs[k] + shift);
+            coefs.push_back(entry.coefs[k]);
+            tgts.push_back(target);
+            logical.push_back(is_logical);
+        }
+        labels.append(shown);
+    }
+    const int64_t n_det = static_cast<int64_t>(det_labels.size());
+    for (size_t k = 0; k < tgts.size(); ++k)
+        if (logical[k]) tgts[k] += n_det;
+    const int64_t n_obs = static_cast<int64_t>(obs_labels.size());
+    return nb::make_tuple(n_det, n_obs, det_labels, obs_labels, ints(std::move(recs)), ints(std::move(tgts)),
+                          ints(std::move(coefs)), error);
+}
+
 void bind_first_call(nb::module_& m) {
     m.def("store_block_arrays", &store_block_arrays, "blocks"_a, "count"_a);
     m.def("store_runner_program", &store_runner_program, "ends"_a.noconvert(), "gate_ids"_a.noconvert(),
@@ -422,6 +592,10 @@ void bind_first_call(nb::module_& m) {
     m.def("store_ir", &store_ir, "ends"_a.noconvert(), "gate_ids"_a.noconvert(), "kinds"_a.noconvert(), "params"_a,
           "qudits"_a.noconvert(), "targets"_a.noconvert(), "num_qudits"_a, "dimension"_a, "probability_mode"_a);
     m.def("packed_layout", &packed_layout, "op"_a, "zf"_a, "z_live0"_a, "pa"_a, "z_a"_a);
+    m.def("store_fields", &store_fields, "ends"_a.noconvert(), "gate_ids"_a.noconvert(), "kinds"_a.noconvert(),
+          "qudits"_a.noconvert(), "targets"_a.noconvert());
+    m.def("store_terms", &store_terms, "ends"_a.noconvert(), "gate_ids"_a.noconvert(), "params"_a,
+          "detector_at"_a.noconvert(), "detector_seen"_a.noconvert(), "resolve"_a);
 }
 
 }  // namespace sdim_native

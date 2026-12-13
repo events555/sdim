@@ -378,3 +378,92 @@ def test_packed_layout_matches_the_python_draw_list(q, monkeypatch):
     for seed in range(12):
         _frame_run(_ir_circuit(q, 5000 + seed), seed, 300)
     assert checked
+
+
+def _dem(circuit):
+    from sdim.dem import DetectorErrorModel
+    try:
+        dem = DetectorErrorModel.from_circuit(circuit, check_dimension_prime=False)
+    except Exception as error:
+        return (type(error), str(error))
+    return (dem.dimension, dem.num_detectors, dem.num_observables, dem.detector_labels, dem.observable_labels,
+            [(m.probability, m.generators, m.source, repr(m.table) if m.table is not None else None)
+             for m in dem.mechanisms])
+
+
+def _dem_circuit(q, seed):
+    """
+    A circuit with a DEM: Z-basis states only (no H), so every Z measurement is deterministic and
+    every detector of records is too; noise of every kind with small probabilities.
+    """
+    rng = random.Random(seed)
+    n = rng.randint(2, 6)
+    c = Circuit(n, q)
+    measured = 0
+    plain = rng.random() < 0.7
+    for _ in range(rng.choice([1, 3, 12, 40])):
+        for k in range(n):
+            r = rng.random()
+            if r < 0.4:
+                c.add_gate("N1", k, prob=rng.choice([0.0, 0.001, 0.01, 0.3]), noise_channel=rng.choice("dfp"))
+            elif r < 0.5 and q <= 5 and not plain:
+                c.add_gate("N1", k, pauli_probs={"X": 0.01, "Z": 0.02})
+            elif r < 0.7:
+                c.add_gate(rng.choice(["I", "X", "X_INV", "Z", "Z_INV"]), rng.randrange(0 if plain else -n, n))
+        a, b = rng.sample(range(n), 2)
+        if rng.random() < 0.7:
+            c.add_gate("N2", a, b, prob=rng.choice([0.0, 0.002, 0.05]))
+        elif rng.random() < 0.3 and q <= 3 and not plain:
+            c.add_gate("N2", a, b, prob_dist=[1.0 / q ** 4] * q ** 4)
+        c.add_gate(rng.choice(["CNOT", "CNOT_INV", "CZ", "SWAP"]), a, b)
+        if q > 2 and rng.random() < 0.3 and not plain:
+            c.add_gate("MUL", a, a=rng.choice([1, q - 1]))
+        c.add_gate("M", list(range(n)))
+        measured += n
+        for k in range(n):
+            kind = rng.choice(["DETECTOR"] * 5 + ["LOGICAL_OBSERVABLE"])
+            label = {"label": rng.choice(["", "x", 5])} if rng.random() < 0.2 else {}
+            expr = rng.choice([f"rec[-{k + 1}]", f"rec[-{k + 1}] - rec[-{min(measured, k + 1 + n)}]", f"rec[{k}]",
+                               f"2 * rec[-{k + 1}] + rec[-1] - rec[-1]", f"rec[-{k + 1}] + rec[-{k + 1}]"])
+            c.add_gate(kind, expr=expr, **label)
+        if rng.random() < 0.3:
+            c.add_gate("RESET", list(range(n)))
+    return c
+
+
+def _bad_detector(circuit, rng):
+    """Adds a detector that is not affine, or that has a constant term, labelled or not."""
+    label = {"label": rng.choice(["bad", 3])} if rng.random() < 0.5 else {}
+    circuit.add_gate(rng.choice(["DETECTOR", "LOGICAL_OBSERVABLE"]),
+                     expr=rng.choice(["rec[-1] * rec[-2]", "rec[-1] + 1"]), **label)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_store_dem_compile_matches_the_generic_build(q, monkeypatch):
+    import sdim.dem as dem_module
+    hits = []
+    split = dem_module._store_split
+
+    def spy(*args):
+        result = split(*args)
+        hits.append(result is not None and result[3] is not None)
+        return result
+
+    monkeypatch.setattr(dem_module, "_store_split", spy)
+    monkeypatch.setattr(dem_module, "_SHARE_COMPILES", False)
+    rng = random.Random(11 * q)
+    for seed in range(24):
+        circuit = _dem_circuit(q, 7000 * q + seed)
+        if seed % 7 == 6:
+            _break(circuit, rng)
+        if seed % 5 == 1:
+            _bad_detector(circuit, rng)
+            circuit.add_gate("DETECTOR", expr="rec[-1]")
+        first, again = _dem(circuit), _dem(circuit)     # the second with the verdicts known
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_store_split", lambda *args: None)
+            generic = _dem(circuit)
+        assert first == generic
+        assert again == generic
+    assert any(hits)

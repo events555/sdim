@@ -413,7 +413,8 @@ def test_symbolic_coefficients_match_probing(d, exprs, monkeypatch):
     """One symbolic call gives the same coefficients and errors as the numeric path (every input, or probes)."""
     _, _, info = Program._build_ir([_expression_circuit(d, exprs)], 1)
     fast = _outcome(lambda: _detector_coefficients(info, d))
-    monkeypatch.setattr(dem_module, "_symbolic_coefficients", lambda *args: None)
+    monkeypatch.setattr(dem_module, "_KNOWN_FORMS", {})
+    monkeypatch.setattr(dem_module, "_symbolic_result", lambda *args: None)
     probed = _outcome(lambda: _detector_coefficients(info, d))
     assert fast == probed
 

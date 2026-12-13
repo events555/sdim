@@ -386,11 +386,12 @@ import numpy as np
 from numba import njit
 
 from ._geometric import _skip_unit, log_keep as _log_keep
+from . import _backend
 from ._jit import _kernel
 from .circuit import Circuit, _OperationStore
 from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
-from .program import (Program, _detector_mod, _gate_table, _member, _prob_dist_cdf,
-                      _refuse_non_clifford_gates)
+from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_table, _member, _prob_dist_cdf,
+                      _detector_caches, _refuse_non_clifford_gates, _store_detectors, _store_ir)
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
 _VISIBLE_DEPRECATION_WARNING = getattr(np, "exceptions", np).VisibleDeprecationWarning
@@ -4651,6 +4652,16 @@ def _symbolic_coefficients(fn, n: int, dimension: int, cache: dict, name: str | 
     everywhere: random probes would rarely see a product of many records. The result depends
     only on the code object and n, so it is cached on them.
     """
+    result = _symbolic_result(fn, n, dimension, cache)
+    if type(result) is str:
+        if name is None:
+            return None
+        raise ValueError(f"{name} {result}")
+    return result
+
+
+def _symbolic_result(fn, n: int, dimension: int, cache: dict):
+    """What `_symbolic_coefficients` decides: the coefficients, None, or the reason it is not affine."""
     key = (fn.__code__, n) if type(fn) is types.FunctionType else None
     if key is not None and key in cache:
         result = cache[key]
@@ -4674,10 +4685,6 @@ def _symbolic_coefficients(fn, n: int, dimension: int, cache: dict, name: str | 
                 result = (value % dimension,) + (0,) * n
         if key is not None:
             cache[key] = result
-    if type(result) is str:
-        if name is None:
-            return None
-        raise ValueError(f"{name} {result}")
     return result
 
 
@@ -4831,6 +4838,37 @@ def _numeric_coefficients(fn, n: int, dimension: int, cache: dict):
     return result
 
 
+# Per (code, number of records, d) of a detector function sdim compiled: its coefficients, or why
+# it is not affine (see _decide_form).  Cleared when it grows past _MAX_KNOWN_FORMS.
+_KNOWN_FORMS: dict = {}
+_MAX_KNOWN_FORMS = 1 << 14
+# Per (expression, d): the key of its verdict in _KNOWN_FORMS and what _store_coefficients makes of
+# it, used while that verdict is known.  The template and function of an expression never change.
+_STORE_TERMS: dict = {}
+
+
+def _compiled_by_sdim(fn) -> bool:
+    """Whether fn is a plain function with sdim's detector globals: its code then decides what it computes."""
+    return (type(fn) is types.FunctionType and not (fn.__defaults__ or fn.__kwdefaults__ or fn.__closure__)
+            and fn.__globals__ is _detector_mod.__globals__)
+
+
+def _decide_form(fn, n: int, dimension: int, cache: dict, numeric_cache: dict):
+    """
+    The coefficients (0, c_1, ..., c_n) of a detector function for `_detector_coefficients`, or the
+    reason it gives in its error, as the symbolic and then the numeric path decide it.
+    """
+    form = _symbolic_result(fn, n, dimension, cache)
+    if type(form) is str:
+        return form
+    if form is None:
+        return _numeric_coefficients(fn, n, dimension, numeric_cache)
+    if form[0] != 0:
+        # The same checks, in the same order, as the numeric path; every probe would agree.
+        return "has a non-zero constant term"
+    return form
+
+
 def _detector_coefficients(detector_info, dimension: int):
     """
     Reads the linear coefficients of each detector and logical observable.
@@ -4884,23 +4922,33 @@ def _detector_coefficients(detector_info, dimension: int):
     dets, obs, det_labels, obs_labels = [], [], [], []
     cache: dict = {}
     numeric_cache: dict = {}
+    functions = detector_info.detector_functions
+    known = _KNOWN_FORMS
+    if len(known) > _MAX_KNOWN_FORMS:
+        known.clear()
+    forms = {}
     for unique_index, label, arguments, is_logical in detector_info.detector_data:
-        fn = detector_info.detector_functions[unique_index]
         n = len(arguments)
-        if is_logical:
-            name = f"logical observable L{len(obs)}"
-        else:
-            name = f"detector D{len(dets)}"
-        if label:
-            name += f" ({label!r})"
-        form = _symbolic_coefficients(fn, n, dimension, cache, name)
+        form = forms.get((unique_index, n))
         if form is None:
-            form = _numeric_coefficients(fn, n, dimension, numeric_cache)
-            if type(form) is str:
-                raise ValueError(f"{name} {form}")
-        elif form[0] != 0:
-            # The same checks, in the same order, as the numeric path; every probe would agree.
-            raise ValueError(f"{name} has a non-zero constant term")
+            fn = functions[unique_index]
+            # The verdict of a function sdim compiled depends only on its code, n and d.
+            key = (fn.__code__, n, dimension) if _compiled_by_sdim(fn) else None
+            form = None if key is None else known.get(key)
+            if form is None:
+                form = _decide_form(fn, n, dimension, cache, numeric_cache)
+                if key is not None:
+                    known[key] = form
+            if key is not None:
+                forms[unique_index, n] = form
+        if type(form) is str:
+            if is_logical:
+                name = f"logical observable L{len(obs)}"
+            else:
+                name = f"detector D{len(dets)}"
+            if label:
+                name += f" ({label!r})"
+            raise ValueError(f"{name} {form}")
         position_coeffs = form[1:]
 
         coeffs = {}
@@ -6009,8 +6057,20 @@ class _Compiled:
         if n_loc == 0:
             return []
         d = self.dimension
-        nonempty = np.diff(self.ptr) > 0
         start = self.probe_start
+        pi = self.pi
+        has_table = _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
+        any_table = bool(has_table.any())
+        if not any_table:
+            native = _backend._native()
+            if native is not None:
+                # The mechanisms below, made in one pass over the arrays.
+                out = native.dem_mechanisms(ErrorMechanism, _merge_pair, _CLASS_NAME_LIST, d, merge,
+                                            self.codes, self.channels, self.ir_index, self.q0, self.q1,
+                                            self.prob, pi, start, self.ptr, self.tgt, self.val)
+                if out is not None:
+                    return out
+        nonempty = np.diff(self.ptr) > 0
         # Every noise gate has at least one probe, so reduceat sees no empty segment.
         rank = np.add.reduceat(nonempty.astype(np.int64), start[:-1])
         prob = np.array(self.prob, dtype=np.float64)
@@ -6018,10 +6078,7 @@ class _Compiled:
         tgt, val, ptr = self.tgt.tolist(), self.val.tolist(), self.ptr.tolist()
         nonempty_list = nonempty.tolist()
         start_list = start.tolist()
-        pi = self.pi
         tables = self.tables
-        has_table = _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
-        any_table = bool(has_table.any())
         # A table gate with an empty response is seen only if a row of its table has a non-zero
         # coefficient on a response that is not empty. This is looked up once per table and
         # pattern of empty responses (at most 2**num_coords patterns), not once per gate.
@@ -6047,16 +6104,6 @@ class _Compiled:
                                           for k in range(start_list[i], start_list[i + 1])], self.source(i), table)
 
         if not any_table:
-            from ._backend import _native
-            native = _native()
-            if native is not None:
-                # The same mechanisms, made in one pass over the arrays.
-                out = native.dem_mechanisms(ErrorMechanism, _merge_pair, _CLASS_NAME_LIST, d, merge,
-                                            self.codes, self.channels, self.ir_index, self.q0, self.q1,
-                                            self.prob, pi, start, self.ptr, self.tgt, self.val)
-                if out is not None:
-                    return out
-
             # No table gate: every gate takes the subgroup form directly.
             def mechanism(i):
                 return ErrorMechanism(pi[i], generators(i), self.source(i))
@@ -6188,8 +6235,7 @@ def _split_noise(operations, n_qudits: int, d: int = 0) -> tuple | None:
 
 def _store_noise_rows(store, noise_at, ir_index, gid, qudit, target, d: int, n_qudits: int):
     """`_noise_rows` of the noise gates at noise_at of a store, read by sdim._native, or None."""
-    from ._backend import _native
-    native = _native()
+    native = _backend._native()
     if native is None:
         return None
     arrays = store.block_arrays()
@@ -6200,6 +6246,137 @@ def _store_noise_rows(store, noise_at, ir_index, gid, qudit, target, d: int, n_q
     return native.noise_rows_arrays(gid[noise_at], qudit[noise_at], target[noise_at],
                                     np.searchsorted(ends, noise_at, side="right").astype(np.int64), params,
                                     ir_index.astype(np.int64), _N1, n_qudits, *den)
+
+
+def _store_coefficients(operations, detector_at: np.ndarray, detector_seen: np.ndarray, d: int):
+    """
+    What `_detector_coefficients` gives for the detectors of a store at detector_at, as flat
+    (record, target, coefficient) lists, where every detector takes the usual case of
+    `sdim.program._store_detectors` (a params dict whose str expression has a cached template
+    and function, with its references in range) and the verdict on its function is already in
+    `_KNOWN_FORMS`: (num detectors, num observables, detector labels, observable labels, records,
+    targets, coefficients, error).  Targets count the detectors and then the observables; error
+    is the message of the first detector or observable that is not affine, raised by the caller
+    where `_detector_coefficients` would raise it.  None otherwise, with nothing done.
+    """
+    native = _backend._native()
+    arrays = operations.block_arrays()
+    if native is None or arrays is None:
+        return None
+    record_templates, compiled_detectors = _detector_caches()
+    known = _KNOWN_FORMS
+    terms_of = _STORE_TERMS
+    if len(terms_of) > _MAX_KNOWN_FORMS:
+        terms_of.clear()
+
+    def resolve(expr):
+        cached = terms_of.get((expr, d))
+        if cached is not None and cached[0] in known:
+            return cached[1]
+        template = record_templates.get(expr)
+        if template is None:
+            return None
+        function = compiled_detectors.get((template[0], d))
+        if function is None or not _compiled_by_sdim(function):
+            return None
+        arguments = template[1]
+        form = known.get((function.__code__, len(arguments), d))
+        if form is None:
+            return None
+        if type(form) is str:
+            result = (template[2], form)
+        else:
+            # The coefficient of each record of the template, as _detector_coefficients adds them up.
+            merged = {}
+            for a, c in zip(arguments, form[1:]):
+                if c:
+                    merged[a] = (merged.get(a, 0) + c) % d
+            terms = [(a, c) for a, c in merged.items() if c]
+            result = (template[2], bool(template[3]), tuple(a for a, _ in terms), tuple(c for _, c in terms))
+        terms_of[expr, d] = ((function.__code__, len(arguments), d), result)
+        return result
+
+    out = native.store_terms(arrays[0], arrays[1], arrays[3], detector_at, detector_seen, resolve)
+    if out is None:
+        return None
+    n_det, n_obs, det_labels, obs_labels, recs, tgt, coefs, error = out
+    if error is not None:
+        is_logical, index, label, reason = error
+        error = f"logical observable L{index}" if is_logical else f"detector D{index}"
+        if label:
+            error += f" ({label!r})"
+        error += f" {reason}"
+    return n_det, n_obs, det_labels, obs_labels, recs, tgt, coefs, error
+
+
+def _store_split(operations, circuit: Circuit, n_qudits: int, d: int):
+    """
+    For a circuit held as a store whose noise gates `_split_noise` reads from its arrays (every
+    one of them plain): (IR, detector data, noise) as `_compile` makes them from `_split_noise`
+    and `Program._build_ir` of the circuit without its noise gates, or None, with nothing done
+    that those leave undone, for `_compile` to take that path.  sdim._native's store_ir builds the
+    IR of the whole circuit, from which the rows of the noise gates are dropped, so the store of
+    the other gates is never made; the build draws nothing, so the random state needs no saving.
+    """
+    native = _backend._native()
+    if native is None or not is_store(operations) or operations.block_arrays() is None:
+        return None
+    gid, qudit, target, qudit_none, target_none = operations.fields()
+    split = native.split_noise_fields(gid, qudit, target, qudit_none, target_none, n_qudits)
+    if type(split[0]) is str:
+        return None         # _split_noise raises
+    _, noise_at, ir_index, kept_before = split
+    rows = _store_noise_rows(operations, noise_at, ir_index, gid, qudit, target, d, n_qudits)
+    if rows is None:
+        return None
+    fast = _store_ir(circuit, circuit.num_qudits, circuit.dimension)
+    if fast is None:
+        return None
+    ir_rows, _, _, _, detector_at, detector_seen, seen_measurements, _ = fast
+    coefficients = None
+    if type(circuit.dimension) is int:
+        coefficients = _store_coefficients(operations, detector_at, detector_seen, d)
+
+    def detector_info():
+        (detector_data, detector_list, _, _, num_detector_events,
+         num_logical_operators) = _store_detectors(operations, detector_at, detector_seen, circuit.dimension)
+        return DetectorData(
+            detector_data=detector_data,
+            detector_functions=detector_list,
+            total_measurements=seen_measurements,
+            num_detector_events=num_detector_events,
+            num_logical_operators=num_logical_operators
+        )
+    if ir_index.shape[0]:
+        keep = np.ones(ir_rows.shape[0], dtype=np.bool_)
+        keep[ir_index] = False
+        ir_rows = ir_rows[keep]
+    return (ir_rows.view(_IR_DTYPE).reshape(-1), detector_info() if coefficients is None else detector_info,
+            (rows, kept_before), coefficients)
+
+
+def _split_build(circuit: Circuit, operations, n_qudits: int, d: int) -> tuple:
+    """(IR, detector data, noise, plain) of `_compile` from `_split_noise` and `Program._build_ir`."""
+    split = _split_noise(operations, n_qudits, d)
+    kept, noise, plain = split if split is not None else _split_noise_loop(operations, n_qudits)
+
+    # _build_ir also samples one shot of noise; keep the caller's global RNG state untouched.
+    rng_state = np.random.get_state()
+    try:
+        if plain:
+            if is_store(kept):
+                # copy.copy would make the circuit's instructions (see Circuit.__getstate__).
+                stripped = object.__new__(type(circuit))
+                stripped.__dict__.update(circuit.__dict__)
+            else:
+                stripped = copy.copy(circuit)
+            stripped.operations = kept
+            ir_array, _, detector_info = Program._build_ir([stripped], 1)
+        else:
+            ir_array, _, detector_info = Program._build_ir([circuit], 1)
+    finally:
+        np.random.set_state(rng_state)
+    return ir_array, detector_info, noise, plain
 
 
 def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
@@ -6227,27 +6404,14 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
 
     # One pass over the circuit: the non-noise ops, and each noise gate with its IR index
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
-    from ._backend import compile_operations
-    operations = compile_operations(circuit)
-    split = _split_noise(operations, n_qudits, d)
-    kept, noise, plain = split if split is not None else _split_noise_loop(operations, n_qudits)
-
-    # _build_ir also samples one shot of noise; keep the caller's global RNG state untouched.
-    rng_state = np.random.get_state()
-    try:
-        if plain:
-            if is_store(kept):
-                # copy.copy would make the circuit's instructions (see Circuit.__getstate__).
-                stripped = object.__new__(type(circuit))
-                stripped.__dict__.update(circuit.__dict__)
-            else:
-                stripped = copy.copy(circuit)
-            stripped.operations = kept
-            ir_array, _, detector_info = Program._build_ir([stripped], 1)
-        else:
-            ir_array, _, detector_info = Program._build_ir([circuit], 1)
-    finally:
-        np.random.set_state(rng_state)
+    operations = _backend.compile_operations(circuit)
+    fused = _store_split(operations, circuit, n_qudits, d) if backward else None
+    coefficients = None
+    if fused is not None:
+        ir_array, detector_info, noise, coefficients = fused
+        plain = True
+    else:
+        ir_array, detector_info, noise, plain = _split_build(circuit, operations, n_qudits, d)
     gid = np.ascontiguousarray(ir_array["gate_id"], dtype=np.int64)
     qa = np.ascontiguousarray(ir_array["qudit_index"], dtype=np.int64)
     qb = np.ascontiguousarray(ir_array["target_index"], dtype=np.int64)
@@ -6255,8 +6419,7 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
 
     scalar = np.ascontiguousarray(ir_array["scalar"], dtype=np.int64)
     # The passes below in sdim._native (dem_core.cpp) when it covers the circuit: the same arrays and errors.
-    from ._backend import _native
-    native = _native()
+    native = _backend._native()
     prep = native.dem_prep(gid, qa, qb, scalar, n_qudits, d) if native is not None and backward else None
     if prep is not None:
         qb, mul_a, mul_inv, rec_of_op, n_recs, error = prep
@@ -6283,9 +6446,23 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
 
     # For each measurement record, the detectors / observables that use it and their coefficients,
     # detectors first and then observables, each in order. Within a record, targets are increasing.
-    dets, obs, det_labels, obs_labels = _detector_coefficients(detector_info, d)
-    n_det = len(dets)
-    incidence = native.dem_incidence(dets + obs, n_recs, d) if prep is not None else None
+    if coefficients is not None:
+        # Read by _store_coefficients: (records, targets, coefficients) in place of the dicts.
+        n_det, n_obs, det_labels, obs_labels, inc_rec, inc_tgt, inc_coef, error = coefficients
+        if error is not None:
+            raise ValueError(error)
+        if prep is None or (inc_rec.shape[0] and (inc_rec.min() < 0 or inc_rec.max() >= n_recs)):
+            coefficients, detector_info = None, detector_info()
+    if coefficients is None:
+        dets, obs, det_labels, obs_labels = _detector_coefficients(detector_info, d)
+        n_det, n_obs = len(dets), len(obs)
+        incidence = native.dem_incidence(dets + obs, n_recs, d) if prep is not None else None
+    else:
+        # dem_incidence's stable sort by record: within a record, by target.
+        by_rec = np.lexsort((inc_tgt, inc_rec))
+        rptr = np.zeros(n_recs + 1, dtype=np.int64)
+        np.cumsum(np.bincount(inc_rec, minlength=n_recs), out=rptr[1:])
+        incidence = rptr, inc_tgt[by_rec], inc_coef[by_rec]
     if incidence is not None:
         rptr, rtgt, rcoef = incidence
     else:
@@ -6330,7 +6507,7 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
             if kind == "random":
                 _raise_random_targets(out[1], n_det)
             probe_start, ptr, tgt, val = out
-            return _Compiled(d, n_det, len(obs), det_labels, obs_labels, ir_indices, gate_ids, codes, channels,
+            return _Compiled(d, n_det, n_obs, det_labels, obs_labels, ir_indices, gate_ids, codes, channels,
                              q0s, q1s, probs, pis, tables, probe_start, ptr, tgt, val)
 
     # Unit-fault probes of the noise gates. A probe (qudit, 0) is an X fault and (qudit, 1) a Z fault.
@@ -6357,7 +6534,7 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
         raise ValueError(f"N2@{ir_indices[i]} acts on qudit {q0s[i]} twice; "
                          "a two-qudit gate needs two different qudits")
 
-    n_targets = n_det + len(obs)
+    n_targets = n_det + n_obs
     if backward:
         visit = np.argsort(-probe_op, kind="stable")
         ptr, tgt, val = _split_responses(_backward_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef,
@@ -6372,7 +6549,7 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
         _raise_random_targets(random_targets, n_det)
     end = int(ptr[n_noise_probes])
     ptr = ptr[:n_noise_probes + 1]
-    return _Compiled(d, n_det, len(obs), det_labels, obs_labels, ir_indices, gate_ids, codes, channels,
+    return _Compiled(d, n_det, n_obs, det_labels, obs_labels, ir_indices, gate_ids, codes, channels,
                      q0s, q1s, probs, pis, tables, probe_start, ptr, tgt[:end], val[:end])
 
 
