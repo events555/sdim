@@ -6381,6 +6381,10 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
 # slot, so it holds at most one circuit's build.  False makes every call compile (the tests' oracle).
 _SHARED_COMPILE = [None]
 _SHARE_COMPILES = True
+# (weak reference to the circuit, number of instructions) of the last call on a circuit held as a
+# store (see sdim.program._seen_again): a first call
+# keeps nothing, so it costs what it always did.
+_LAST_COMPILE = [None]
 
 
 def _random_states() -> tuple:
@@ -6393,16 +6397,20 @@ def _shared_compile(circuit: Circuit) -> _Compiled:
     """
     _compile(circuit), the one of the call before when that was on the same circuit held as a store,
     with the same blocks and params (compared with copies of them, as for the frame samplers' cache).
+    The second call on a circuit of the same size keeps its build; a first call keeps nothing.
     A _Compiled is only read by its callers.  One that holds a PauliTable, which a mechanism of the
     model shares, is not kept; nor is one whose build drew from `random` or NumPy's global generator.
     """
-    from .program import _DemCache, _FrameCache, _open_store
+    from .program import _DemCache, _FrameCache, _open_store, _seen_again
     backward = _BACKWARD
-    if not _SHARE_COMPILES or _open_store(circuit) is None:
+    store = _open_store(circuit) if _SHARE_COMPILES else None
+    if store is None:
         return _compile(circuit, backward)
     entry = _SHARED_COMPILE[0]
     if entry is not None and entry[1] == backward and entry[0].same_circuits([circuit]):
         return entry[2]
+    if not _seen_again(_LAST_COMPILE, circuit, len(store)):
+        return _compile(circuit, backward)
     before = _random_states()
     compiled = _compile(circuit, backward)
     if all(table is None for table in compiled.tables) and _random_states() == before:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Tuple, Optional, Callable
+import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
@@ -2959,6 +2960,20 @@ def _open_store(circuit):
 _SHARED_FRAME_CACHE = [None]
 # False keeps every program to its own cache (the tests' oracle of a fresh program).
 _SHARE_FRAME_CACHES = True
+# (weak reference to the circuit, number of instructions) of the last _frame_shots on a single
+# circuit held as a store.
+_LAST_FRAME_STORE = [None]
+
+
+def _seen_again(slot, circuit, size) -> bool:
+    """Whether `slot` holds (circuit, size), the circuit by weak reference; then puts them in it."""
+    last = slot[0]
+    try:
+        slot[0] = (weakref.ref(circuit), size)
+    except TypeError:               # a Circuit subclass without weak references
+        slot[0] = None
+        return False
+    return last is not None and last[0]() is circuit and last[1] == size
 
 
 def _shared_frame_cache(circuits):
@@ -4060,19 +4075,21 @@ class Program:
                 dtype=np.int64)
         # A call on the circuits of the call before it, by identity and number of instructions, keeps
         # what it built for the calls after it (see _FrameCache).  A first call, or one after the
-        # circuits grew, does not, so it costs what it always did; except on circuits held as
-        # stores, whose snapshot costs little, where the first call keeps it, for every program of
-        # a single circuit (see _shared_frame_cache).
+        # circuits grew, does not, so it costs what it always did.  So does a call of any program
+        # on a single circuit held as a store, unchanged in size since the last such call, and that
+        # one keeps it for every program of the circuit (see _shared_frame_cache).
         from ._backend import compile_operations
         signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
-        stores = all(_open_store(circuit) is not None for circuit in self.circuits)
-        if signature == self._frame_signature or stores:
+        share = False
+        if len(self.circuits) == 1 and _SHARE_FRAME_CACHES and _open_store(self.circuits[0]) is not None:
+            share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
+        if signature == self._frame_signature or share:
             self._frame_cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
                                                       noise_model, plan, reference)
             if self._frame_cache is not None:
                 self._frame_cache.stream_noise = stream.noise
-            if stores and len(self.circuits) == 1 and self._frame_cache is not None and _SHARE_FRAME_CACHES:
-                _SHARED_FRAME_CACHE[0] = self._frame_cache
+                if share:
+                    _SHARED_FRAME_CACHE[0] = self._frame_cache
         self._frame_signature = signature
         return _FrameShots(stream, reference), detector_info
 
