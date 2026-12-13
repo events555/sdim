@@ -23,7 +23,11 @@ how much. Compiling and decoding go like this:
    per distinct syndrome of a call, and a numba kernel (`_lift_pass`) then peels the matchings of all shots at once.
    At d = 2 the peeling gives every matched edge power 1, so where nothing rounds an edge weight
    to zero `decode_shots` asks PyMatching's `decode_batch` for the whole block instead, with the
-   same predictions (see `CompiledMatchingDecoder._decode_batch`). The `fast` setting, off by
+   same predictions (see `CompiledMatchingDecoder._decode_batch`). When the edges' observables
+   are a coboundary, shots of at most two events are predicted without PyMatching, the others are
+   matched on a cheaper graph, and a certificate (`_certify.py`) proves per shot that the
+   prediction is the one `_decode_batch` gives; the shots it cannot prove are decoded again by
+   `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The `fast` setting, off by
    default, makes that call cheaper, and can then change the prediction of a shot that has two
    or more corrections of minimum weight (see `MatchingDecoder`).
 5. Binarizing loses the syndrome values while matching. For d > 2 the detectors that fired need
@@ -68,6 +72,7 @@ Limitations:
 from __future__ import annotations
 
 import math
+import time
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
@@ -80,12 +85,15 @@ except ImportError as e:
         "The 'pymatching' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\""
     ) from e
 
+import numba
+
 from sdim._jit import _kernel
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.edges import check_edges, edge_model, has_tables, resolve_edges, resolved_settings
 from shepherd.decoders.edges import edge_sources
+from shepherd.decoders._certify import certify, presolve, tables
 from shepherd.decoders._matching_edges import matching_edge_arrays
 
 if TYPE_CHECKING:
@@ -175,12 +183,19 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     def _build(self) -> None:
         """
-        Derived state: the PyMatching graph and the arrays the lifting kernel reads. Rebuilt after
-        unpickling, so a decoder pickled by an older version gets them too.
+        Derived state: the PyMatching graph, and the arrays the lifting kernel reads, which
+        `_build_lift` makes on first use. Rebuilt after unpickling, so a decoder pickled by an
+        older version gets them too.
         """
-        d = self.dimension
         self._batch = _batch_applies(self)
         self._matching = _matching_graph(self)
+        # The graph with the observables as its only fault ids and `certify`'s tables, made on
+        # the first block that `_decode_certified` may decode: None until then, False when it may not.
+        self._certified = None
+        # Seconds per shot of the last blocks decoded by `_decode_certified` and by
+        # `_decode_batch` alone, which `_certifies` weighs (None until measured), the blocks
+        # seen, and whether a block was decoded each way.
+        self._costs = [None, None, 0, False, False]
         # PyMatching wants syndromes of exactly its own length, which ends at the last detector
         # that has an edge. Detectors without edges can never be matched, so they are left out.
         self._num_nodes = self._matching.num_detectors
@@ -189,6 +204,20 @@ class CompiledMatchingDecoder(CompiledDecoder):
         has_edge[self.edge_v[self.edge_v >= 0]] = True
         self._matchable = has_edge[:self._num_nodes]
 
+    def __getattr__(self, name: str):
+        # Only called for a missing attribute: the lift's arrays before their first use.
+        if name in _LIFT:
+            self._build_lift()
+            return self.__dict__[name]
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def _build_lift(self) -> None:
+        """
+        The arrays the lifting kernel and `_certify.tables` read (`_LIFT`). At d = 2 most decoders
+        decode every block with `decode_batch`, so they are made on first use, not by `_build`.
+        Two threads may both make them; both write the same arrays.
+        """
+        d = self.dimension
         # The kernel finds the edge of a matched pair (u, v) in u's adjacency list: entries
         # _adj_start[u] .. _adj_start[u + 1] - 1 of _adj_other (the other end, -1 for the
         # boundary) and _adj_edge (the edge index). Every edge is listed at both of its ends.
@@ -284,13 +313,21 @@ class CompiledMatchingDecoder(CompiledDecoder):
         for start in range(0, shots, step):
             block = detections[start:start + step]
             if self._batch:
-                fired = _fired_mod2(block, self._matchable)
+                certified = self._certifies()
+                fired = _fired_mod2(block, self._matchable, certified)
                 if fired is None and self.fast:
                     # A float array: `fast` must not fall back to the lift (see
                     # `_decode_batch`), so its values go through `_residuals` first.
                     fired = _fired_mod2(_residuals(block, 2), self._matchable)
-                if fired is not None and self._decode_batch(fired, out[start:start + step]):
-                    continue
+                if fired is not None:
+                    began = time.perf_counter()
+                    if certified:
+                        done = self._decode_certified(fired, out[start:start + step])
+                    else:
+                        done = self._decode_batch(fired, out[start:start + step])
+                    if done:
+                        self._timed(certified, began, block.shape[0])
+                        continue
             residuals = _residuals(block, self.dimension)
             self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
         return out
@@ -346,6 +383,83 @@ class CompiledMatchingDecoder(CompiledDecoder):
                     pass
             return True
         out[:] = predictions[:, :no]
+        return True
+
+    def _certifies(self) -> bool:
+        """
+        Whether `decode_shots` decodes its next block with `_decode_certified` rather than
+        `_decode_batch`. Both give the same predictions, so this only weighs their speed: the
+        certified decoding, unless the last blocks decoded each way found it slower. It is tried
+        again every `_RETRY_BLOCKS` blocks, and `_decode_batch` is first timed after a block
+        where `_decode_certified` decoded more than `_RETRY_FRACTION` of the shots again.
+        """
+        if self.fast or not self._batch:
+            return False
+        if self._certified is None:
+            self._certified = _masks_and_tables(self)
+        if self._certified is False:
+            return False
+        certified, exact, blocks = self._costs[:3]
+        if certified is None or blocks % _RETRY_BLOCKS == 0:
+            return True
+        if exact is None:
+            return self._certified[2] <= _RETRY_FRACTION
+        return certified <= exact
+
+    def _timed(self, certified: bool, began: float, shots: int) -> None:
+        """Records the seconds per shot of a block that `_certifies` chose to decode as it did."""
+        if not self._batch or self.fast or not self._certified or shots == 0:
+            return
+        costs = self._costs
+        costs[2] += 1
+        # The first block of each kind also prepares PyMatching's graph, so it is not timed.
+        if costs[3 + (not certified)]:
+            costs[0 if certified else 1] = (time.perf_counter() - began) / shots
+        costs[3 + (not certified)] = True
+
+    def _decode_certified(self, fired: np.ndarray, out: np.ndarray) -> bool:
+        """
+        The predictions of `_decode_batch`, without PyMatching for the shots of at most two
+        detection events that `_certify.presolve` predicts, and read off PyMatching's 64-bit
+        observable masks for the shots that `_certify.certify` proves they equal on. The other
+        shots are decoded again by `_decode_batch`'s graph.
+
+        The graph with only the observables as fault ids finds the same matchings, and refuses
+        the same shots, as `_decode_batch`'s graph (the fault ids do not change the matching),
+        and `presolve` leaves every shot that could be refused to it: a block with such a shot
+        returns False, as there.
+
+        Args:
+            fired: (shots, matching nodes) uint8 view of a C-contiguous array whose rows are
+                padded with zeros to a multiple of 8 bytes (`_fired_mod2` with `padded`). Its
+                rows are overwritten.
+            out: As for `_decode_batch`.
+        """
+        masks, found, _ = self._certified
+        n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, p, to_boundary = found
+        no = self.num_observables
+        padded = fired.base
+        shots = fired.shape[0]
+        predicted = np.zeros((shots, no), dtype=np.int64)
+        rest = np.empty(shots, dtype=np.int64)
+        left = presolve(padded.view(np.uint64), head, ball_ptr, ball_node, ball_dist, radius, p,
+                        to_boundary, predicted, rest)
+        again = 0
+        if left:
+            matched = fired[:left]
+            try:
+                predictions, weights = masks.decode_batch(matched, return_weights=True)
+            except ValueError:
+                return False
+            ok = certify(padded[:left].view(np.uint64), n, weights, scale, head, wide, shift,
+                         ball_ptr, ball_node, ball_dist, radius)
+            redo = np.flatnonzero(~ok)
+            again = redo.size
+            if again:
+                predictions[redo] = self._matching.decode_batch(matched[redo])[:, :no]
+            predicted[rest[:left]] = predictions[:, :no]
+        self._certified[2] = again / max(1, shots)
+        out[:] = predicted
         return True
 
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
@@ -508,7 +622,7 @@ def _residuals(block, d: int) -> np.ndarray:
     return residuals
 
 
-def _fired_mod2(block, matchable: np.ndarray) -> np.ndarray | None:
+def _fired_mod2(block, matchable: np.ndarray, padded: bool = False) -> np.ndarray | None:
     """
     The binarized syndromes of a block at d = 2, read from the caller's array without an int64
     copy, or None when `block` is not an integer or boolean array (the caller then takes the
@@ -521,14 +635,23 @@ def _fired_mod2(block, matchable: np.ndarray) -> np.ndarray | None:
     Args:
         block: (shots, num_detectors) array of detector values.
         matchable: (matching nodes,) bool, True for the detectors that have an edge.
+        padded: Whether to write the result into the first columns of a C-contiguous array of
+            zeros with a multiple of 8 columns (its `base`), as `_decode_certified` reads it.
 
     Returns:
         (shots, matching nodes) uint8 array, or None.
     """
     if not (isinstance(block, np.ndarray) and block.dtype.kind in "biu"):
         return None
-    head = block[:, :matchable.shape[0]]
-    if block.dtype.kind == "b":
+    nodes = matchable.shape[0]
+    head = block[:, :nodes]
+    if padded:
+        fired = np.zeros((block.shape[0], -(-nodes // 8) * 8), dtype=np.uint8)[:, :nodes]
+        if block.dtype.kind == "b":
+            fired[...] = head
+        else:
+            np.bitwise_and(head, 1, out=fired, casting="unsafe")
+    elif block.dtype.kind == "b":
         fired = head.astype(np.uint8)
     else:
         fired = np.bitwise_and(head, 1).astype(np.uint8, copy=False)   # a new array
@@ -558,13 +681,34 @@ def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
     return bool(w.min() * scale >= 1)
 
 
-def _matching_graph(decoder: CompiledMatchingDecoder) -> pymatching.Matching:
+def _masks_and_tables(decoder: CompiledMatchingDecoder):
+    """
+    What `_decode_certified` needs: [the graph of `_matching_graph` with the observables as its
+    only fault ids, `certify`'s tables, the fraction of shots the last block decoded again], or
+    False when it cannot certify anything (more than 64 observables, observables that are not
+    a coboundary, or numba's JIT switched off, which would make `certify` slower than decoding).
+    """
+    if numba.config.DISABLE_JIT or decoder.num_observables > 64:
+        return False
+    found = tables(decoder._num_nodes, decoder._edge_u, decoder._edge_v, decoder.edge_weight,
+                   decoder.edge_obs, decoder.num_observables, decoder._adj_start, decoder._adj_other,
+                   decoder._adj_edge)
+    if found is None:
+        return False
+    # Loads the kernel now, so that the first block's time is the decoding's alone.
+    certify(np.zeros((0, 1), dtype=np.uint64), found[0], np.zeros(0), *found[1:9])
+    presolve(np.zeros((0, 1), dtype=np.uint64), found[2], *found[5:],
+             np.zeros((0, decoder.num_observables), dtype=np.int64), np.zeros(0, dtype=np.int64))
+    return [_matching_graph(decoder, masks=True), found, 0.0]
+
+
+def _matching_graph(decoder: CompiledMatchingDecoder, masks: bool = False) -> pymatching.Matching:
     """
     The PyMatching graph of the decoder's edges, in edge order, with "disallow" for a second
     edge on the same pair. When the decoder qualifies for `_decode_batch`, each edge carries its
     observables as fault ids (fault ids do not change the matching or the edges it returns) and
     the graph has at least `_BATCH_MIN_FAULT_IDS` of them, or exactly `num_observables` with
-    `fast`.
+    `fast` or `masks` (the graph `_decode_certified` reads the masks of).
 
     The graph is built in one call from a check matrix (`_graph_from_check_matrix`) where that
     gives the graph `_graph_edge_by_edge` builds and there are enough edges to pay for the
@@ -581,7 +725,7 @@ def _matching_graph(decoder: CompiledMatchingDecoder) -> pymatching.Matching:
         matching = _graph_edge_by_edge(decoder, fault_ids)
     if decoder._batch:
         no = decoder.num_observables
-        matching.ensure_num_fault_ids(no if decoder.fast else max(no, _BATCH_MIN_FAULT_IDS))
+        matching.ensure_num_fault_ids(no if decoder.fast or masks else max(no, _BATCH_MIN_FAULT_IDS))
     return matching
 
 
@@ -685,9 +829,17 @@ _MAX_EDGE_WEIGHT = 2 ** 24 - 1
 # equal weight). The `fast` setting gives it only the observables.
 _BATCH_MIN_FAULT_IDS = 65
 
-# Derived attributes: _build makes them, and pickles leave them out.
-_DERIVED = ("_batch", "_matching", "_num_nodes", "_matchable", "_adj_start", "_adj_other", "_adj_edge",
-            "_edge_u", "_edge_v", "_coef_u", "_coef_v", "_inv_u", "_inv_v", "_obs")
+# The lift's arrays, which `_build_lift` makes on first use.
+_LIFT = ("_adj_start", "_adj_other", "_adj_edge", "_edge_u", "_edge_v", "_coef_u", "_coef_v", "_inv_u",
+         "_inv_v", "_obs")
+
+# Derived attributes: _build makes them (the lift's on first use), and pickles leave them out.
+_DERIVED = ("_batch", "_matching", "_certified", "_costs", "_num_nodes", "_matchable") + _LIFT
+
+# `_certifies` tries `_decode_certified` again every this many blocks, and `_decode_batch` after a
+# block where `_decode_certified` decoded more than this fraction of the shots again.
+_RETRY_BLOCKS = 32
+_RETRY_FRACTION = 0.02
 
 # decode_shots works on blocks of about this many (shot, detector) entries.
 _BLOCK_ENTRIES = 1 << 20
