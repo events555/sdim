@@ -383,7 +383,7 @@ struct Plan {
     std::vector<uint32_t> fix;
     // Plan::fix for bit-packed rows of `words_nd` detectors (made by word_lists on the first such
     // walk), when no mechanism has an odd coefficient past its first G = words_g <= 4 generators
-    // and its detector targets fit W = words_w <= 4 8-byte windows of the row: mechanism k's
+    // and its detector targets fit W = words_w <= 3 8-byte windows of the row: mechanism k's
     // record at words[(H + W G) k ..], H = 1 + W / 2, is the byte offset of its first window with
     // the observable byte that generator g flips at bit 32 + 8 g, the offsets of its other windows
     // two to a word (unused ones repeat the first, with no bits), then the bits that each
@@ -1966,7 +1966,7 @@ void byte_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
 
 // Plan::words for rows of nd detectors and obs_bytes bytes of observables, made once; false when
 // the plan has none for them: no Plan::fix, rows of fewer than 8 bytes, or a mechanism whose
-// detectors do not fit 4 windows, that flips an observable past the first 8 or has an odd
+// detectors do not fit 3 windows, that flips an observable past the first 8 or has an odd
 // coefficient past its first 4 generators. A mechanism's windows are taken greedily from its
 // lowest target byte, each starting at its first byte not yet covered (or 8 bytes before the end
 // of the row), so they hold each target once.
@@ -2002,9 +2002,9 @@ bool word_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
                 if (win[k].empty()) win[k].push_back(0);
                 n_win = std::max(n_win, win[k].size());
             }
-            ok = ok && n_gen <= 4 && n_win <= 2;
+            ok = ok && n_gen <= 4 && n_win <= 3;
             const int g_n = n_gen <= 2 ? 2 : 4;
-            const int w_n = n_win == 1 ? 1 : n_win == 2 ? 2 : 4;
+            const int w_n = static_cast<int>(n_win);
             const size_t head = 1 + w_n / 2;
             const size_t stride = head + static_cast<size_t>(w_n * g_n);
             std::vector<uint64_t> words(ok ? n * stride : 0, 0);
@@ -2157,14 +2157,14 @@ bool run(const Plan& plan, AnyPack pack_any, int64_t c_lo, int64_t c_hi, AnyRows
                     pick.template operator()<2, 1>();
                 } else if (gw == 22) {
                     pick.template operator()<2, 2>();
-                } else if (gw == 24) {
-                    pick.template operator()<2, 4>();
+                } else if (gw == 23) {
+                    pick.template operator()<2, 3>();
                 } else if (gw == 41) {
                     pick.template operator()<4, 1>();
                 } else if (gw == 42) {
                     pick.template operator()<4, 2>();
                 } else {
-                    pick.template operator()<4, 4>();
+                    pick.template operator()<4, 3>();
                 }
                 return true;
             }
