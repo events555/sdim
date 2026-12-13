@@ -731,6 +731,14 @@ def test_compiled_outputs_do_not_read_the_operations():
 # The known-call path: a call like one that _check_gate has passed skips it (see
 # sdim.circuit._known_call), in C++ when the extension is loaded (sdim._native.append_known).
 
+_PAULI_TABLES = {
+    "N1": [{"X": 0.1}, {"X": 0.1, "Z": 0.05}, {"Y": 0.2}, {"X*": 0.1, "Z*": 0.2}, {(1, 0): 0.25},
+           {"X": 1.5}, {"Q": 0.1}, {"X": "0.1"}, {}, [("X", 0.1)], {"X,X": 0.1}],
+    "N2": [{"X,X": 0.01}, {"Z,I": 0.2, "X,Z": 0.1}, {"Z*,Z*": 0.1}, {(1, 0, 0, 1): 0.3}, {"X": 0.1},
+           {"X,X": 0.7, "Z,Z": 0.7}, {}],
+}
+
+
 def _random_call(rng, n):
     """A random add_gate or add_gates call on n qudits, often one that raises."""
     q = lambda: int(rng.integers(n))
@@ -754,7 +762,14 @@ def _random_call(rng, n):
     if rng.random() < 0.05:
         control, target = target, control
     kwargs = {}
-    if upper == "N1":
+    if upper in ("N1", "N2") and rng.random() < 0.4:
+        # pauli_probs, mostly valid, as a new dict, a shared one or not a dict.
+        tables = _PAULI_TABLES[upper]
+        table = tables[rng.integers(len(tables))]
+        kwargs["pauli_probs"] = table if rng.random() < 0.5 or not isinstance(table, dict) else dict(table)
+        if rng.random() < 0.05:
+            kwargs["prob"] = 0.1
+    elif upper == "N1":
         for key, values in (("noise_channel", ["d", "f", "p", "x"]), ("prob", [0.001, 0.25, 1, True, 2.0, "0.5"])):
             if rng.random() < 0.6:
                 kwargs[key] = values[rng.integers(len(values))]
@@ -782,7 +797,7 @@ def _run_calls(calls, d, n):
     return outcomes, pickle.dumps(circuit), _ops(circuit)
 
 
-@pytest.mark.parametrize("d", [3, 5, 7, 65537, 2147483629])
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
 def test_known_calls_give_what_the_full_checks_give(d, monkeypatch):
     """Native, Python and uncached paths append the same blocks and raise the same errors."""
     rng = np.random.default_rng(d)
@@ -826,3 +841,102 @@ def test_a_changed_gate_table_is_checked_again():
             assert [(op.name, op.params) for op in c.operations] == [
                 ("H", {}), ("H", {}), ("N1", {"prob": 0.5, "noise_channel": "d"}), ("X", {}), ("X", {}),
                 ("N1", {"prob": 0.5, "noise_channel": "f"})]
+
+
+def _on_both_paths(scenario):
+    """What scenario gives with the C++ known path and gate table copy, and with the Python ones."""
+    import sdim.gatedata as gatedata
+    native = scenario()
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(circuit_module, "_append_known", circuit_module._no_append_known)
+        m.setattr(gatedata, "_copy_table", gatedata._no_copy_table)
+        python = scenario()
+    assert native == python
+    return native
+
+
+def _built(*circuits):
+    return [(pickle.dumps(c), _ops(c)) for c in circuits]
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+def test_known_calls_on_many_gate_tables_give_what_the_python_path_gives(d):
+    """Calls on fresh circuits (copies of the default gate table), more than the C++ path keeps."""
+    def scenario():
+        rng = np.random.default_rng(d)
+        calls = [_random_call(rng, 5) for _ in range(300)]
+        circuits = [Circuit(5, d) for _ in range(12)]
+        outcomes = []
+        for i, (method, gate, control, target, kwargs) in enumerate(calls):
+            if i % 50 == 25:
+                circuits.append(Circuit(5, d))
+                del circuits[int(rng.integers(len(circuits) - 1))]
+            try:
+                getattr(circuits[int(rng.integers(len(circuits)))], method)(gate, control, target, **kwargs)
+                outcomes.append(None)
+            except Exception as error:      # noqa: BLE001 - the error is what is compared
+                outcomes.append((type(error), str(error)))
+        return outcomes, _built(*circuits)
+    outcomes, built = _on_both_paths(scenario)
+    assert sum(outcome is None for outcome in outcomes) > 100
+
+
+@pytest.mark.parametrize("d", [2, 3, 7, 2147483629])
+def test_a_change_to_one_gate_table_leaves_the_others_as_they_are(d):
+    def scenario():
+        out = []
+        for change in range(7):
+            a, b = Circuit(3, d), Circuit(3, d)
+            for c in (a, b):
+                c.add_gates("R", [0, 1])
+                c.add_gate("N1", 0, prob=0.5)
+                c.add_gates("N1", [0, 1], pauli_probs={"X": 0.1})
+                c.add_gate("M", 1)
+            table = a.gate_data
+            if change == 0:
+                table.aliasMap["R"] = "X"
+            elif change == 1:
+                table.gateMap["H"].gate_id = 7
+            elif change == 2:
+                table.gateMap["N1"].defaults["noise_channel"] = "f"
+            elif change == 3:
+                table.gateMap["N1"].arg_count = 2
+            elif change == 4:
+                table.gateMap = dict(table.gateMap, R=table.gateMap["X"])
+            elif change == 5:
+                table.gateMap["I"] = table.gateMap.pop("I")
+                table.gateMap["M"].gate_id = 0
+            else:
+                circuit_module._KNOWN_CALLS.clear()
+            for c in (b, a):
+                for method, args, kwargs in (("add_gates", ("R", [0, 1]), {}), ("add_gate", ("N1", 0), {"prob": 0.5}),
+                                             ("add_gates", ("N1", [0, 1]), {"pauli_probs": {"X": 0.1}}),
+                                             ("add_gate", ("M", 1), {}), ("add_gate", ("H", 2), {})):
+                    try:
+                        getattr(c, method)(*args, **kwargs)
+                        out.append(None)
+                    except ValueError as error:
+                        out.append(str(error))
+            out.append(_built(a, b))
+        return out
+    out = _on_both_paths(scenario)
+    assert out[5:10] == [None] * 5 and out[10][1][1] != out[10][0][1]
+
+
+def test_a_change_to_the_default_table_is_seen_by_new_gate_tables_only(monkeypatch):
+    import sdim.gatedata as gatedata
+    def scenario():
+        old = Circuit(2, 3)
+        old.add_gates("N1", [0, 1])
+        old.add_gates("N1", [0, 1])
+        defaults = gatedata._DEFAULT_TEMPLATES[old.gate_data.gateMap["N1"].gate_id][3]
+        with pytest.MonkeyPatch.context() as m:
+            m.setitem(defaults, "prob", 0.25)
+            new = Circuit(2, 3)
+            for _ in range(2):
+                new.add_gates("N1", [0, 1])
+                old.add_gates("N1", [0, 1])
+        return _built(old, new)
+    (old, new) = _on_both_paths(scenario)
+    assert [op[-1] for op in old[1]] == [[("noise_channel", str, "d"), ("prob", float, 0.01)]] * 8
+    assert [op[-1][1][2] for op in new[1]] == [0.25] * 4

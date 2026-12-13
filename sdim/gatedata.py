@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import functools
 import operator
+import os
 import numpy as np
 from .tableau.dataclasses import Tableau
 from typing import Optional
@@ -342,24 +343,60 @@ def _copy_default_table(gate_data: GateData) -> None:
     """
     Fills a new GateData with the default table, equal field for field and in the same order to
     the one its add_gate_* methods build (so the pickles are equal), with its own Gate objects
-    and defaults dicts.  It costs about half as much.
+    and defaults dicts.  It costs about half as much, and the C++ version
+    (sdim._native.gate_table_copy, see _first_copy_table) a fifth.
     """
-    gate_map = gate_data.gateMap
-    new = Gate.__new__
-    for gate_id, (name, arg_count, defaults) in enumerate(_DEFAULT_GATES):
-        gate = new(Gate)
-        gate.name = name
-        gate.arg_count = arg_count
-        gate.gate_id = gate_id
-        gate.defaults = None if defaults is None else dict(defaults)
-        gate_map[name] = gate
-    gate_data.aliasMap.update(_DEFAULT_ALIASES)
-    gate_data.num_gates = len(_DEFAULT_GATES)
+    if _copy_table(gate_data, Gate, _DEFAULT_TEMPLATES, _DEFAULT_ALIASES, len(_DEFAULT_GATES)) is False:
+        gate_map = gate_data.gateMap
+        new = Gate.__new__
+        for name, arg_count, gate_id, defaults in _DEFAULT_TEMPLATES:
+            gate = new(Gate)
+            gate.name = name
+            gate.arg_count = arg_count
+            gate.gate_id = gate_id
+            gate.defaults = None if defaults is None else dict(defaults)
+            gate_map[name] = gate
+        gate_data.aliasMap.update(_DEFAULT_ALIASES)
+        gate_data.num_gates = len(_DEFAULT_GATES)
+
+
+def _first_copy_table(*args):
+    """
+    The first call of _copy_table: looks up sdim._native.gate_table_copy, which does what the
+    Python code above does (the four fields of each gate in the same order), puts it or
+    _no_copy_table in _copy_table, and runs it.  From Python 3.12 the C++ version also watches
+    the dicts of the table it fills, so that sdim.Circuit.add_gate reuses the lookups of a call
+    across such tables while none has changed (see native/src/circuit_append.cpp).  As in sdim.circuit._first_append_known, the
+    extension is not loaded when SDIM_NO_NATIVE is set.
+    """
+    global _copy_table
+    found = _no_copy_table
+    if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() not in ("1", "true", "yes", "on"):
+        try:
+            from . import _native
+            found = _native.gate_table_copy
+        except (ImportError, AttributeError):
+            pass
+    _copy_table = found
+    return found(*args)
+
+
+def _no_copy_table(*args) -> bool:
+    return False
+
+
+_copy_table = _first_copy_table
+# _DEFAULT_GATES as (name, arg_count, gate_id, defaults), the fields of each Gate in their order: a
+# tuple, set once (the C++ version keeps its lookups for one).
+_DEFAULT_TEMPLATES: tuple = ()
 
 
 def _record_default_table() -> None:
+    global _DEFAULT_TEMPLATES
     reference = GateData()
     _DEFAULT_GATES[:] = [(gate.name, gate.arg_count, gate.defaults) for gate in reference.gateMap.values()]
+    _DEFAULT_TEMPLATES = tuple((name, arg_count, gate_id, defaults)
+                               for gate_id, (name, arg_count, defaults) in enumerate(_DEFAULT_GATES))
     _DEFAULT_ALIASES.update(reference.aliasMap)
 
 

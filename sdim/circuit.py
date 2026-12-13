@@ -109,6 +109,9 @@ _KNOWN_LIMIT = 4096
 # The types of the N1 and N2 parameter values remembered: _check_gate reads them with == and
 # float(), which these types answer the same way for equal values, whatever their types.
 _KNOWN_VALUE_TYPES = frozenset((str, int, float, bool))
+# In place of the values of an entry for N1 or N2 given pauli_probs alone (see _known_call): a
+# string, told from a set and None by its type, here and in native/src/circuit_append.cpp.
+_PAULI_PROBS = "pauli_probs"
 
 
 
@@ -124,7 +127,7 @@ def _first_append_known(*args):
     if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() not in ("1", "true", "yes", "on"):
         try:
             from . import _native
-            _native.circuit_append_configure(_KNOWN_CALLS, GateData)
+            _native.circuit_append_configure(_KNOWN_CALLS, GateData, Circuit, _OperationStore, globals())
             found = _native.append_known
         except (ImportError, AttributeError):
             pass
@@ -132,17 +135,18 @@ def _first_append_known(*args):
     return found(*args)
 
 
-def _no_append_known(blocks, gate_data, gate_name, control, target, kwargs) -> bool:
+def _no_append_known(circuit, gate_name, control, target, kwargs) -> bool:
     return False
 
 
-# append_known(blocks, gate_data, gate_name, control, target, kwargs): appends the block of a
-# call that _known_call accepts, with qudits given as ints or non-empty lists of ints, exactly as
-# the Python path does, and returns True; returns False, having changed nothing, for any other
-# call.  The C++ version when the extension is loaded, _no_append_known otherwise.
+# append_known(circuit, gate_name, control, target, kwargs): appends to circuit (a Circuit whose
+# operations are an open _OperationStore, with _make_instructions unchanged) the block of a call
+# that _known_call accepts, with qudits given as ints or non-empty lists of ints, exactly as the
+# Python path does, and returns True; returns False, having changed nothing, for any other call.
+# The C++ version when the extension is loaded, _no_append_known otherwise.
 _append_known = _first_append_known
 
-def _known_call(gate_data, key, kwargs):
+def _known_call(gate_data, key, kwargs, dimension):
     """
     What _check_gate and the lookups after it give for a call with this key (whose first item is
     the gate name) and kwargs on this gate table, if _KNOWN_CALLS holds the call: the parameters
@@ -154,6 +158,9 @@ def _known_call(gate_data, key, kwargs):
     count and name), and, for N1 and N2, whose checks read the parameter values, when a call with
     equal values (of the types in _KNOWN_VALUE_TYPES) has passed.  _check_gate looks at nothing
     else: the other gates' checks read only the names of the parameters, and the key holds those.
+    An N1 or N2 call with pauli_probs alone (_PAULI_PROBS in place of the values) stores what
+    _reuse_or_canonical makes of a dict given there at the circuit's dimension, as _check_gate
+    does, which raises its errors.
     The objects returned are those the full path gives, so that pickles are equal: a new
     upper-case string, the gate's own id, and the name from get_gate_name (the key of the first
     gate of the table with the id).
@@ -167,6 +174,12 @@ def _known_call(gate_data, key, kwargs):
     if (gate is None or gate.gate_id != gate_id or gate.arg_count != arg_count
             or gate_data.aliasMap.get(upper, upper) != primary or (upper != primary and upper in gate_map)):
         return None
+    if type(values) is str:
+        pauli_probs = kwargs.get("pauli_probs")
+        if len(kwargs) != 1 or type(pauli_probs) is not dict:
+            return None
+        kwargs["pauli_probs"] = _reuse_or_canonical(pauli_probs, dimension, arg_count, f"{primary} pauli_probs")
+        return kwargs, key[0].upper(), gate.gate_id, gate_data.get_gate_name(gate.gate_id)
     defaults = gate.defaults
     if values is not None:
         params = kwargs
@@ -198,32 +211,39 @@ def _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name
     parameters as given and kwargs as _check_gate left them.  Only for a call where _check_gate
     added the gate's defaults and changed nothing else, on a GateData, and not for T, T_INV and
     MUL, whose checks read the dimension; for N1 and N2 only with parameter values of the types
-    in _KNOWN_VALUE_TYPES (not a pauli_probs table or a prob_dist, whose checks read the dimension).
+    in _KNOWN_VALUE_TYPES (not a prob_dist, whose checks read the dimension), or with a dict given
+    as pauli_probs alone (see _known_call).
     """
     if type(gate_data) is not GateData or primary_name in NON_CLIFFORD_GATES or primary_name == "MUL":
         return
     gate = gate_data.gateMap.get(primary_name)
     if gate is None or gate.gate_id != gate_id:
         return
-    expected = dict(before)
-    if gate.defaults:
-        for item, value in gate.defaults.items():
-            expected.setdefault(item, value)
-    items = tuple(kwargs.items())
-    if (len(items) != len(expected)
-            or any(a[0] != b[0] or a[1] is not b[1] for a, b in zip(expected.items(), items))):
-        return
     head = (gate_name_upper, primary_name, gate_id, name, gate.arg_count)
-    if primary_name in _GATE_PARAMS:
-        values = (*kwargs.values(),)
-        if not all(type(value) in _KNOWN_VALUE_TYPES for value in values):
+    if primary_name in ("N1", "N2") and len(before) == 1 and before[0][0] == "pauli_probs":
+        if type(before[0][1]) is dict and len(kwargs) == 1 and "pauli_probs" in kwargs:
+            entry = (*head, _PAULI_PROBS)
+        else:
             return
-        entry = _KNOWN_CALLS.get(key)
-        if entry is None or entry[:5] != head or entry[5] is None or len(entry[5]) >= _KNOWN_LIMIT:
-            entry = (*head, set())
-        entry[5].add(values)
     else:
-        entry = (*head, None)
+        expected = dict(before)
+        if gate.defaults:
+            for item, value in gate.defaults.items():
+                expected.setdefault(item, value)
+        items = tuple(kwargs.items())
+        if (len(items) != len(expected)
+                or any(a[0] != b[0] or a[1] is not b[1] for a, b in zip(expected.items(), items))):
+            return
+        if primary_name in _GATE_PARAMS:
+            values = (*kwargs.values(),)
+            if not all(type(value) in _KNOWN_VALUE_TYPES for value in values):
+                return
+            entry = _KNOWN_CALLS.get(key)
+            if entry is None or entry[:5] != head or type(entry[5]) is not set or len(entry[5]) >= _KNOWN_LIMIT:
+                entry = (*head, set())
+            entry[5].add(values)
+        else:
+            entry = (*head, None)
     if len(_KNOWN_CALLS) >= _KNOWN_LIMIT and key not in _KNOWN_CALLS:
         _KNOWN_CALLS.clear()
     _KNOWN_CALLS[key] = entry
@@ -730,13 +750,10 @@ class Circuit:
                 (alias T_DAG) unless d is an odd prime.
             TypeError: If a qudit index is not an integer.
         """
+        if _append_known(self, gate_name, control, target, kwargs):
+            return
         fields = self.__dict__
         operations = fields.get("operations")
-        if (type(operations) is _OperationStore and type(self) is Circuit and _make_instructions is _new_instructions
-                and _append_known(operations.blocks, fields["gate_data"], gate_name, control, target, kwargs)):
-            if operations.closed:
-                operations.late()
-            return
         # Lists of Python ints for uniform processing (see _qudit_list).  A list is converted here,
         # and handed to _qudit_list only when that fails, for its error.  A one-dimensional NumPy
         # integer array is converted in one step (see _exact_array_qudit_list), to the same ints.
@@ -775,7 +792,7 @@ class Circuit:
         if type(operations) is _OperationStore and type(gate_name) is str and type(self) is Circuit:
             # A call like one checked before (see _known_call) skips _check_gate.
             key = (gate_name, control is None, target is None, *kwargs)
-            known = _known_call(gate_data, key, kwargs) if _make_instructions is _new_instructions else None
+            known = _known_call(gate_data, key, kwargs, self.dimension) if _make_instructions is _new_instructions else None
             if known is not None:
                 kwargs, gate_name_upper, gate_id, name = known
                 if not has_control:
@@ -1018,13 +1035,10 @@ class Circuit:
                 that cannot be paired, the same qudit twice in a pair, or None in a list of qudits.
             TypeError: If a qudit index is not an integer.
         """
+        if _append_known(self, gate_name, control, target, kwargs):
+            return
         fields = self.__dict__
         operations = fields.get("operations")
-        if (type(operations) is _OperationStore and type(self) is Circuit and _make_instructions is _new_instructions
-                and _append_known(operations.blocks, fields["gate_data"], gate_name, control, target, kwargs)):
-            if operations.closed:
-                operations.late()
-            return
         controls = _bulk_qudit_list(control, "control")
         targets = _bulk_qudit_list(target, "target")
         if (controls is not None and not controls) or (targets is not None and not targets):
@@ -1037,7 +1051,7 @@ class Circuit:
         if type(operations) is _OperationStore and type(gate_name) is str and type(self) is Circuit:
             # A call like one checked before (see _known_call) skips _check_gate.
             key = (gate_name, controls is None, targets is None, *kwargs)
-            known = _known_call(gate_data, key, kwargs) if _make_instructions is _new_instructions else None
+            known = _known_call(gate_data, key, kwargs, self.dimension) if _make_instructions is _new_instructions else None
             if known is not None:
                 kwargs, gate_name_upper, gate_id, name = known
                 if controls is None:
