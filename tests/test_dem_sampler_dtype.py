@@ -355,3 +355,24 @@ def test_narrow_dtypes_without_the_jit(tmp_path):
             det, obs = dem.sample(312, seed=5)
             assert uncompiled[key].dtype == np.dtype(dtype), key
             np.testing.assert_array_equal(uncompiled[key], det if part == "det" else obs, err_msg=key)
+
+
+def test_remembered_dtypes_match_the_check(monkeypatch):
+    """_sample_dtype keeps the dtype of a dtype class or str and an int d; errors are raised every time."""
+    monkeypatch.setattr(dem_module, "_SAMPLE_DTYPES", {})
+    dtypes = ["auto", "int32", "uint8", "float64", "int", np.int64, np.uint8, np.uint16, np.int8, int, bool,
+              np.float32, np.dtype(np.uint8), None, "x"]
+    for _ in range(2):
+        for dtype in dtypes:
+            for d in (0, 1, 2, 3, 5, 7, 255, 256, 257, 65537, 2147483629, 2 ** 32 + 1, np.int64(3), 3.0):
+                try:
+                    expected = ("ok", dem_module._check_sample_dtype(dtype, d))
+                except ValueError as error:
+                    expected = ("error", str(error))
+                try:
+                    got = ("ok", dem_module._sample_dtype(dtype, d))
+                except ValueError as error:
+                    got = ("error", str(error))
+                assert got == expected, (dtype, d)
+    assert dem_module._SAMPLE_DTYPES
+    assert all(type(k[1]) is int for k in dem_module._SAMPLE_DTYPES)

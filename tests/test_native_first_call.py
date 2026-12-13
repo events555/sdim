@@ -9,6 +9,7 @@ and 2147483629.
 import copy
 import copyreg
 import random
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -200,3 +201,269 @@ def test_overlapping_arrays_still_refuse_the_fast_path():
     assert tableau._check_fast_params(tableau._arrays()) is None
     tableau.z_block = tableau.x_block
     assert tableau._check_fast_params(tableau._arrays()) is None
+
+
+def _ir_circuit(q, seed, noise=True, plain=False):
+    """
+    Noise of every kind, MUL, detectors and observables (enough for a batch on some seeds); with
+    plain, no noise tables and no MUL.
+    """
+    rng = random.Random(seed)
+    n = rng.randint(2, 6)
+    c = _Noiseless(n, q) if not noise else Circuit(n, q)
+    measured = 0
+    rounds = rng.choice([2, 6, 60])
+    for _ in range(rounds):
+        for k in range(n):
+            r = rng.random()
+            if r < 0.4:
+                c.add_gate("N1", k, prob=rng.choice([0.0, 0.001, 0.25, 1.0, 1, 0]), noise_channel=rng.choice("dfp"))
+            elif r < 0.5:
+                c.add_gate("N1", k, prob=0.01, channel=rng.choice("dfp"))
+            elif r < 0.55 and q <= 5 and not plain:
+                c.add_gate("N1", k, pauli_probs={"X": 0.01, "Z": 0.02})
+            elif r < 0.6:
+                c.add_gate(rng.choice(ONE[:9]), rng.randrange(0 if plain else -n, n))
+        a, b = rng.sample(range(n), 2)
+        if rng.random() < 0.7:
+            c.add_gate("N2", a, b, prob=rng.choice([0.0, 0.02, 0.5]))
+        elif rng.random() < 0.3 and q <= 3 and not plain:
+            c.add_gate("N2", a, b, prob_dist=[1.0 / q ** 4] * q ** 4)
+        else:
+            c.add_gate("N2", a, b)
+        c.add_gate("CNOT", a, b)
+        if q > 2 and rng.random() < 0.3 and not plain:
+            c.add_gate("MUL", rng.randrange(-n, n), a=rng.choice([1, q - 1, q + 1, 2 ** 70 + 1 if q == 2 else q * 2 ** 70 + 1]))
+        c.add_gate(rng.choice(["M", "M_X"]), list(range(n)))
+        measured += n
+        for k in range(n):
+            label = {"label": rng.choice(["", "x", 5])} if rng.random() < 0.2 else {}
+            kind = rng.choice(["DETECTOR"] * 5 + ["LOGICAL_OBSERVABLE"])
+            expr = rng.choice([f"rec[-{k + 1}]", f"rec[-{k + 1}] - rec[-{min(measured, k + 1 + n)}]", f"rec[{k}]"])
+            c.add_gate(kind, expr=expr, **label)
+        if rng.random() < 0.3:
+            c.add_gate("RESET", list(range(n)))
+    return c
+
+
+class _Noiseless(Circuit):
+    def add_gate(self, name, *args, **kwargs):
+        if name not in ("N1", "N2"):
+            return super().add_gate(name, *args, **kwargs)
+
+
+def _break(circuit, rng):
+    """Changes one params dict of the circuit into something the build refuses or reads differently."""
+    store = _open_store(circuit)
+    blocks = [b for b in store.blocks if b[2] in (17, 18, 19, 20, 22)]
+    block = rng.choice(blocks)
+    params = block[4]
+    gid = block[2]
+    if gid == 17:
+        change = rng.choice([("noise_channel", "q"), ("noise_channel", None), ("prob", "0.5"), ("prob", np.float64(0.1)),
+                             ("prob", True), ("prob", 10 ** 400), ("pauli_probs", None)])
+    elif gid == 18:
+        change = rng.choice([("prob", "x"), ("prob", 2 ** 80), ("prob_dist", None), ("prob_dist", [1.0])])
+    elif gid == 22:
+        change = rng.choice([("a", circuit.dimension), ("a", None), ("a", 2.0), ("a", True)])
+    else:
+        change = rng.choice([("expr", "rec[-1000]"), ("expr", "rec[0] + rec[-1]"), ("label", 7)])
+        if rng.random() < 0.2:
+            params.pop("expr", None)
+            return
+    params[change[0]] = change[1]
+
+
+def _build(circuit, sample_noise=False):
+    program = Program(circuit)
+    try:
+        if sample_noise:
+            ir, noise, info = Program._build_ir([circuit], 3)
+            noise = SimpleNamespace(shape=noise.shape, dtype=noise.dtype)
+        else:
+            ir, _, info, noise = Program._build_ir(program.circuits, 3, sample_noise=False,
+                                                   num_qudits=circuit.num_qudits)
+    except Exception as error:
+        return (type(error), str(error))
+    groups = getattr(info, "_groups", None)
+    return (ir.dtype, ir.tobytes(), info.detector_data, [type(x) for e in info.detector_data for x in e],
+            info.detector_functions, info.total_measurements, info.num_detector_events, info.num_logical_operators,
+            None if groups is None else [(f, r.tobytes(), a.tobytes()) for f, r, a in groups[0]] + [groups[1].tobytes()],
+            [(v.dtype, v.shape, v.tobytes()) if isinstance(v, np.ndarray) else v for v in vars(noise).values()])
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_ir_matches_the_python_build(q, monkeypatch):
+    import sdim.program as program_module
+    rng = random.Random(q)
+    for seed in range(18):
+        circuit = _ir_circuit(q, 1000 * q + seed)
+        for _ in range((seed % 3 == 2) + (seed % 6 == 5)):
+            _break(circuit, rng)     # twice: the first of two errors in circuit order
+        noiseless = _ir_circuit(q, 1000 * q + seed, noise=False)
+        native = _build(circuit), _build(noiseless, True), _build(circuit, True)
+        with monkeypatch.context() as m:
+            m.setattr(program_module, "_store_ir", lambda *args: None)
+            python = _build(circuit), _build(noiseless, True), _build(circuit, True)
+        assert native[0] == python[0]
+        assert native[1] == python[1]
+        assert native[2][:2] == python[2][:2]
+
+
+def _frame_run(circuit, seed, shots):
+    random.seed(seed)
+    np.random.seed(seed)
+    program = Program(circuit)
+    try:
+        result = [np.asarray(a) for a in program.sample_detectors(shots=shots, dtype="auto")]
+    except Exception as error:
+        result = (type(error), str(error))
+    else:
+        result = [(a.dtype, a.shape, a.tobytes()) for a in result]
+    records = [[[(m.qudit_index, m.deterministic, m.measurement_value) for m in r] for r in rounds]
+               for rounds in (program.measurement_results or [])]
+    tableau = program.stabilizer_tableau
+    arrays = None if tableau is None else [a.tobytes() for a in tableau._arrays()]
+    return result, random.getstate(), np.random.get_state()[1].tobytes(), records, arrays
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
+    import sdim.program as program_module
+    hits = []
+    fused = program_module.Program._fused_reference
+
+    def spy(self, shots):
+        result = fused(self, shots)
+        hits.append(result is not None)
+        return result
+
+    monkeypatch.setattr(program_module.Program, "_fused_reference", spy)
+    rng = random.Random(7 * q)
+    for seed in range(14):
+        circuit = _ir_circuit(q, 3000 * q + seed, plain=seed % 3 != 2)
+        if seed % 4 == 3:
+            _break(circuit, rng)
+        shots = rng.choice([1, 9, 300])
+        native = _frame_run(circuit, seed, shots)
+        with monkeypatch.context() as m:
+            m.setattr(program_module, "_FUSED_FRAME", False)
+            m.setattr(program_module.Program, "_fused_reference", lambda self, shots: None)
+            generic = _frame_run(circuit, seed, shots)
+        assert native == generic
+    assert any(hits)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3])
+def test_packed_layout_matches_the_python_draw_list(q, monkeypatch):
+    from sdim import frame_packed
+    checked = []
+    make = frame_packed.PackedFrameShots._make_layout
+
+    def spy(self, stream):
+        make(self, stream)
+        python = SimpleNamespace()
+        num_slots = frame_packed.PackedFrameShots._draw_arrays(python, stream.plan)
+        assert num_slots == self.num_slots
+        for name in ("live_qudits", "live_slots", "fill_slot", "draw_fill", "draw_arg", "draw_op"):
+            a, b = getattr(self, name), getattr(python, name)
+            assert a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes(), name
+        checked.append(1)
+
+    monkeypatch.setattr(frame_packed.PackedFrameShots, "_make_layout", spy)
+    monkeypatch.setattr(frame_packed, "packing_pays", lambda stream: True)    # either kernel gives the same values
+    for seed in range(12):
+        _frame_run(_ir_circuit(q, 5000 + seed), seed, 300)
+    assert checked
+
+
+def _dem(circuit):
+    from sdim.dem import DetectorErrorModel
+    try:
+        dem = DetectorErrorModel.from_circuit(circuit, check_dimension_prime=False)
+    except Exception as error:
+        return (type(error), str(error))
+    return (dem.dimension, dem.num_detectors, dem.num_observables, dem.detector_labels, dem.observable_labels,
+            [(m.probability, m.generators, m.source, repr(m.table) if m.table is not None else None)
+             for m in dem.mechanisms])
+
+
+def _dem_circuit(q, seed):
+    """
+    A circuit with a DEM: Z-basis states only (no H), so every Z measurement is deterministic and
+    every detector of records is too; noise of every kind with small probabilities.
+    """
+    rng = random.Random(seed)
+    n = rng.randint(2, 6)
+    c = Circuit(n, q)
+    measured = 0
+    plain = rng.random() < 0.7
+    for _ in range(rng.choice([1, 3, 12, 40])):
+        for k in range(n):
+            r = rng.random()
+            if r < 0.4:
+                c.add_gate("N1", k, prob=rng.choice([0.0, 0.001, 0.01, 0.3]), noise_channel=rng.choice("dfp"))
+            elif r < 0.5 and q <= 5 and not plain:
+                c.add_gate("N1", k, pauli_probs={"X": 0.01, "Z": 0.02})
+            elif r < 0.7:
+                c.add_gate(rng.choice(["I", "X", "X_INV", "Z", "Z_INV"]), rng.randrange(0 if plain else -n, n))
+        a, b = rng.sample(range(n), 2)
+        if rng.random() < 0.7:
+            c.add_gate("N2", a, b, prob=rng.choice([0.0, 0.002, 0.05]))
+        elif rng.random() < 0.3 and q <= 3 and not plain:
+            c.add_gate("N2", a, b, prob_dist=[1.0 / q ** 4] * q ** 4)
+        c.add_gate(rng.choice(["CNOT", "CNOT_INV", "CZ", "SWAP"]), a, b)
+        if q > 2 and rng.random() < 0.3 and not plain:
+            c.add_gate("MUL", a, a=rng.choice([1, q - 1]))
+        c.add_gate("M", list(range(n)))
+        measured += n
+        for k in range(n):
+            kind = rng.choice(["DETECTOR"] * 5 + ["LOGICAL_OBSERVABLE"])
+            label = {"label": rng.choice(["", "x", 5])} if rng.random() < 0.2 else {}
+            expr = rng.choice([f"rec[-{k + 1}]", f"rec[-{k + 1}] - rec[-{min(measured, k + 1 + n)}]", f"rec[{k}]",
+                               f"2 * rec[-{k + 1}] + rec[-1] - rec[-1]", f"rec[-{k + 1}] + rec[-{k + 1}]"])
+            c.add_gate(kind, expr=expr, **label)
+        if rng.random() < 0.3:
+            c.add_gate("RESET", list(range(n)))
+    return c
+
+
+def _bad_detector(circuit, rng):
+    """Adds a detector that is not affine, or that has a constant term, labelled or not."""
+    label = {"label": rng.choice(["bad", 3])} if rng.random() < 0.5 else {}
+    circuit.add_gate(rng.choice(["DETECTOR", "LOGICAL_OBSERVABLE"]),
+                     expr=rng.choice(["rec[-1] * rec[-2]", "rec[-1] + 1"]), **label)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_store_dem_compile_matches_the_generic_build(q, monkeypatch):
+    import sdim.dem as dem_module
+    hits = []
+    split = dem_module._store_split
+
+    def spy(*args):
+        result = split(*args)
+        hits.append(result is not None and result[3] is not None)
+        return result
+
+    monkeypatch.setattr(dem_module, "_store_split", spy)
+    monkeypatch.setattr(dem_module, "_SHARE_COMPILES", False)
+    rng = random.Random(11 * q)
+    for seed in range(24):
+        circuit = _dem_circuit(q, 7000 * q + seed)
+        if seed % 7 == 6:
+            _break(circuit, rng)
+        if seed % 5 == 1:
+            _bad_detector(circuit, rng)
+            circuit.add_gate("DETECTOR", expr="rec[-1]")
+        first, again = _dem(circuit), _dem(circuit)     # the second with the verdicts known
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_store_split", lambda *args: None)
+            generic = _dem(circuit)
+        assert first == generic
+        assert again == generic
+    assert any(hits)
