@@ -33,6 +33,22 @@ geometric gates that fire, found through a bucket per block instead of a scan of
 jumps of the runs (per block, not per shot), and filling the output rows with the constants.
 Nothing depends on the number of gates that do not fire, the fills or the qudits, and the output is
 written directly, unpacked or bit-packed.
+
+With the C++ extension, `_Layout.native` builds `EventRunner` (native/src/frame_events.cpp), which
+runs the loop of `_event_run` with the same draws in the same order (xoshiro256**, Lemire, the
+skips of `sdim._geometric` without libm, the same jumps), so the bytes are those of the numba
+kernel; the numba kernel remains the path without the extension and for float outputs.
+
+At q > 2 (any q below 2**31), with the C++ extension only.  The frame kernels are linear over Z_q,
+so the same argument holds with coefficients: `frame_events_analyze_q` runs the transpose of
+`_frame_ops` backwards mod q, and `EventModelQ` keeps each noise component's (column, coefficient)
+list; an event of exponent e adds e * coefficient mod q to each of its columns.  A fill now draws
+Lemire's bounded integer on q, which can reject and draw again, so it cannot be jumped over:
+`EventRunnerQ` (native/src/frame_events_q.cpp) steps the generator through every fill draw,
+rejections included, in the frame kernels' order, and only discards the values.  The noise draws,
+the geometric skips and their order are those of the frame kernels, so the bytes are theirs under
+the same seeds (the tests check this at q = 3, 5, 7, 65537 and 2147483629).  Without the extension,
+or for bit-packed outputs, the frame kernels run as before.
 """
 
 from __future__ import annotations
@@ -1040,6 +1056,36 @@ class _Layout:
         }
         self.rows = {}
         self.pool = []
+        self._native = None
+        self._stream_arrays = (stream.cdf_offset, stream.cdf_data, stream.cdf_len, stream.table_offset,
+                               stream.table_size, stream.table_cdf, stream.table_exponents)
+        self._model = model
+
+    def native(self):
+        """The C++ runner of sdim._native for this layout (`EventRunner`), or None without the extension."""
+        if self._native is None:
+            from ._backend import _native, native_isa
+            module = _native()
+            if module is None or not hasattr(module, "EventRunner"):
+                self._native = False
+            else:
+                from . import _geometric as geo
+                from .dem_fast import _INV_C, _LN2, _LN_C
+                model = self._model
+                cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf, table_exponents = (
+                    self._stream_arrays)
+                self._native = module.EventRunner(
+                    self.gate, np.ascontiguousarray(model.comp_cols, dtype=np.int32), self.every,
+                    np.ascontiguousarray(cdf_offset, dtype=np.int64), np.ascontiguousarray(cdf_data, dtype=np.float64),
+                    int(cdf_len), np.ascontiguousarray(table_offset, dtype=np.int64),
+                    np.ascontiguousarray(table_size, dtype=np.int64),
+                    np.ascontiguousarray(table_cdf, dtype=np.float64),
+                    np.ascontiguousarray(np.asarray(table_exponents, dtype=np.int64).reshape(-1, 4)),
+                    model.polys(self.key[0]), model.consts, model.n_det, model.n_obs, self.key[0],
+                    np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
+                    np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
+                    float(geo._LN2_LO), native_isa())
+        return self._native or None
 
     def take_scratch(self) -> tuple:
         """(scratch, lo) of the kernel, from the pool or new; give them back with `give_scratch`."""
@@ -1138,9 +1184,15 @@ class EventFrameShots:
         block = stream.block
         width = (last - first) % block
         polys_last = model.polys(width) if width else self._full
+        g = self.num_gates
+        runner = self._layout.native()
+        if runner is not None and all(o.dtype.kind in "biu" for o in outs):
+            next_hit = stream.next_hit[:g]
+            runner.run(first, last, self.shots, stream.rng, next_hit, polys_last, outs[0], outs[1], bit_packed)
+            self.gate[:, _G_NEXT] = next_hit
+            return
         det_out, det64, det_mode = self._target(outs[0], bit_packed)
         obs_out, obs64, obs_mode = self._target(outs[1], bit_packed)
-        g = self.num_gates
         rows = self._direct(outs, bit_packed)
         direct = rows is not None
         if not direct:
@@ -1170,6 +1222,189 @@ _MAX_SCRATCH = 1 << 26
 _DIRECT_TOGGLES = 4
 
 
+# --------------------------------------------------------------------------
+# q > 2: the same sampler with mod-q column lists, in C++ only (EventRunnerQ)
+
+# The lane jumps of EventRunnerQ's fill windows: x**(i * 256 * 2**s) mod P for s in 0 .. 3 and
+# i in 1 .. 15, in that order (see QWindow in native/src/frame_events_q.cpp).
+_LANE_POLYS = None
+
+
+def _lane_polys() -> np.ndarray:
+    global _LANE_POLYS
+    if _LANE_POLYS is None:
+        _LANE_POLYS = jump_polys(np.array([i * (256 << s) for s in range(4) for i in range(1, 16)], dtype=np.int64))
+    return _LANE_POLYS
+
+
+class EventModelQ:
+    """
+    What the event sampler needs of a plan and its detectors at q > 2: each noise gate's four
+    components as lists of (column, coefficient mod q), the fill rows of a block before each noise
+    gate and in all, and the constants of the columns.  `build` returns None where the sampler does
+    not apply.
+    """
+
+    def __init__(self, comp_off, comp_cols, comp_coefs, fills_before, total_fills, consts, n_det, n_obs, q):
+        self.comp_off = comp_off
+        self.comp_cols = comp_cols
+        self.comp_coefs = comp_coefs
+        self.fills_before = fills_before
+        self.total_fills = total_fills
+        self.consts = consts
+        self.n_det = n_det
+        self.n_obs = n_obs
+        self.dimension = q
+        self._runner = None
+
+    @staticmethod
+    def build(plan, linear: dict, widths: tuple, module):
+        """The model of a plan at q > 2 and its linear columns (as EventModel.build), or None if a fill
+        reaches a column; module is sdim._native, which runs the analysis."""
+        q = int(plan.dimension)
+        if not 3 <= q < 1 << 31:
+            return None
+        op, zf = plan.op, plan.zf
+        n_det, n_obs = int(widths[0]), int(widths[1])
+        ncols = n_det + n_obs
+        num_records = plan.num_records
+        consts = np.zeros(ncols, dtype=np.int64)
+        term_rows, term_cols, term_coefs = [], [], []
+        for is_logical, base, width in ((False, 0, n_det), (True, n_det, n_obs)):
+            form = linear[is_logical]
+            if form is None:
+                if width:
+                    return None
+                continue
+            offsets, rows, coefs, cs, cols = form
+            if not np.array_equal(cols, np.arange(width)):
+                return None
+            # _linear_targets keeps values in [0, q) only from constants and coefficients there.
+            if np.any((cs < 0) | (cs >= q)) or np.any((coefs < 0) | (coefs >= q)):
+                return None
+            if np.any((rows < 0) | (rows >= num_records)):
+                return None
+            consts[base:base + width] = cs
+            term_rows.append(rows)
+            term_cols.append(base + np.repeat(np.arange(width, dtype=np.int64), np.diff(offsets)))
+            term_coefs.append(coefs)
+        rows = np.concatenate(term_rows) if term_rows else np.zeros(0, dtype=np.int64)
+        cols = np.concatenate(term_cols) if term_cols else np.zeros(0, dtype=np.int64)
+        coefs = np.concatenate(term_coefs) if term_coefs else np.zeros(0, dtype=np.int64)
+        # A record read twice by a column adds its coefficients (mod q).
+        key = rows * max(ncols, 1) + cols
+        order = np.argsort(key, kind="stable")
+        key, coefs = key[order], coefs[order]
+        start = np.flatnonzero(np.concatenate([[True], key[1:] != key[:-1]])) if key.shape[0] else key
+        merged = np.add.reduceat(coefs % q, start) % q if key.shape[0] else coefs
+        key = key[start]
+        keep = merged != 0
+        key, merged = key[keep], merged[keep]
+        rec_rows = key // max(ncols, 1)
+        rec_cols = key - rec_rows * max(ncols, 1)
+        rec_off = np.zeros(num_records + 1, dtype=np.int64)
+        np.cumsum(np.bincount(rec_rows, minlength=num_records), out=rec_off[1:])
+        noise_ops = plan.noise_ops
+        num_gates = int(noise_ops.shape[0])
+        if num_gates and not np.array_equal(plan.pa[noise_ops], np.arange(num_gates)):
+            return None
+        i64 = lambda a: np.ascontiguousarray(a, dtype=np.int64)  # noqa: E731
+        # The analysis gives up past about this many list entries touched.
+        budget = 64 * (int(op.shape[0]) + ncols) + (1 << 24)
+        result = module.frame_events_analyze_q(i64(op), i64(plan.qa), i64(plan.qb), i64(plan.pa), i64(plan.pb),
+                                               i64(zf), int(plan.n_qudits), rec_off, i64(rec_cols), i64(merged),
+                                               ncols, num_gates, q, budget)
+        if result is None:
+            return None
+        comp_off, comp_cols, comp_coefs = result
+        # The fills of a block: the live initial Z rows, then those of the ops before each noise gate.
+        fills = (op == _M_X) | (((op == _M) | (op == _RESET)) & ((zf & _Z_A) != 0))
+        n_live0 = int(plan.z_live0.sum())
+        before = np.cumsum(fills) - fills
+        fills_before = (n_live0 + before[noise_ops]).astype(np.int64)
+        total_fills = n_live0 + int(fills.sum())
+        return EventModelQ(comp_off, comp_cols, comp_coefs, fills_before, total_fills, consts, n_det, n_obs, q)
+
+    def runner(self, stream, g: int, module):
+        """The EventRunnerQ of the model for a stream, kept for later streams with the same block and
+        noise, or None where it rejects the noise (a distribution it cannot read)."""
+        key = (stream.block, int(stream.cdf_len)) + tuple(
+            np.asarray(a).copy() for a in (stream.modes[:g], stream.kinds[:g], stream.log_q[:g], stream.cdf_offset,
+                                           stream.cdf_data, stream.table_offset, stream.table_size, stream.table_cdf,
+                                           stream.table_exponents))
+        last = self._runner
+        if last is not None and last[0][:2] == key[:2] and all(
+                a.shape == b.shape and a.dtype == b.dtype and np.array_equal(a, b)
+                for a, b in zip(last[0][2:], key[2:])):
+            return last[1]
+        from . import _geometric as geo
+        from ._backend import native_isa
+        from .dem_fast import _INV_C, _LN2, _LN_C
+        modes = np.ascontiguousarray(stream.modes[:g], dtype=np.int64)
+        every = np.flatnonzero((modes == _NOISE_ALWAYS) | (modes == _NOISE_PER_SHOT)).astype(np.int64)
+        # Above 2**62 the distribution cannot exist, and EventRunnerQ rejects a gate that reads one.
+        cdf_len = min(int(stream.cdf_len), 1 << 62)
+        try:
+            runner = module.EventRunnerQ(
+                np.ascontiguousarray(stream.log_q[:g], dtype=np.float64),
+                np.ascontiguousarray(stream.kinds[:g], dtype=np.int64), modes, self.fills_before,
+                int(self.total_fills), np.ascontiguousarray(self.comp_off, dtype=np.int64),
+                np.ascontiguousarray(self.comp_cols, dtype=np.int32),
+                np.ascontiguousarray(self.comp_coefs, dtype=np.int64), every,
+                np.ascontiguousarray(stream.cdf_offset, dtype=np.int64),
+                np.ascontiguousarray(stream.cdf_data, dtype=np.float64), cdf_len,
+                np.ascontiguousarray(stream.table_offset, dtype=np.int64),
+                np.ascontiguousarray(stream.table_size, dtype=np.int64),
+                np.ascontiguousarray(stream.table_cdf, dtype=np.float64),
+                np.ascontiguousarray(np.asarray(stream.table_exponents, dtype=np.int64).reshape(-1, 4)),
+                _lane_polys(), self.consts, self.n_det, self.n_obs, int(stream.block), self.dimension,
+                np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
+                np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
+                float(geo._LN2_LO), native_isa())
+        except ValueError:
+            runner = None
+        self._runner = (key, runner)
+        return runner
+
+
+class EventFrameShotsQ:
+    """
+    The detector and observable rows of the frame shots after the reference shot at q > 2, from
+    EventRunnerQ: a shot source of `_ArraySampler` like EventFrameShots.  It takes over the stream's
+    generator and next hits.
+    """
+
+    def __init__(self, stream, model: EventModelQ, runner):
+        self.stream = stream
+        self.model = model
+        self.runner = runner
+        self.dimension = model.dimension
+        self.shots = stream.plan.shots
+        self.alignment = stream.block
+        self.piece = stream.block * _PIECE_BLOCKS
+        self.num_gates = int(stream.plan.noise_ops.shape[0])
+
+    @property
+    def position(self) -> int:
+        return self.stream.position
+
+    next = EventFrameShots.next
+
+    def compute(self, span: tuple, outs: tuple):
+        """Writes the rows of the shots of span into outs (detectors, observables)."""
+        first, last = span
+        if last == first:
+            return
+        stream = self.stream
+        next_hit = stream.next_hit[:self.num_gates]
+        self.runner.run(first, last, self.shots, stream.rng, next_hit, outs[0], outs[1])
+
+
+# Below this many shots per 64 columns a first call at q > 2 keeps the frame kernels (the analysis
+# costs about a pass over the ops per column list it carries).
+_MIN_SHOTS_PER_WORD_Q = 1
+
+
 def event_frame(stream, program, widths, bit_packed: bool):
     """
     The event source of a q = 2 frame stream and the compute function of `_ArraySampler` on it, for
@@ -1177,6 +1412,8 @@ def event_frame(stream, program, widths, bit_packed: bool):
     sampler does not apply.  The model is kept on program for later calls on the same ops.
     """
     plan = stream.plan
+    if plan.dimension > 2:
+        return _event_frame_q(stream, program, widths, bit_packed)
     if plan.dimension != 2 or not plan.shots:
         return None
     # The block's scratch holds a word per 64 shots per column.
@@ -1199,3 +1436,30 @@ def event_frame(stream, program, widths, bit_packed: bool):
         source.compute(span, outs, bit_packed)
 
     return source, compute
+
+
+def _event_frame_q(stream, program, widths, bit_packed: bool):
+    """event_frame at q > 2, with the C++ extension only."""
+    plan = stream.plan
+    if bit_packed or not plan.shots:
+        return None
+    from ._backend import _native
+    module = _native()
+    if module is None or not hasattr(module, "EventRunnerQ"):
+        return None
+    cached = getattr(program, "_event_model", None)
+    if cached is not None and cached[0] is plan.op:
+        model = cached[1]
+    else:
+        if plan.shots < _MIN_SHOTS_PER_WORD_Q * ((sum(widths) + 63) // 64):
+            return None
+        model = EventModelQ.build(plan, program.linear, widths, module)
+        program._event_model = (plan.op, model)
+    if not isinstance(model, EventModelQ):
+        return None
+    g = int(plan.noise_ops.shape[0])
+    runner = model.runner(stream, g, module)
+    if runner is None:
+        return None
+    source = EventFrameShotsQ(stream, model, runner)
+    return source, source.compute

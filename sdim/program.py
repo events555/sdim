@@ -1393,9 +1393,24 @@ def _noise_columns(segments: list) -> list:
     return [np.concatenate(parts) for parts in zip(*columns)]
 
 
+def _noise_gate_count(circuit) -> int:
+    """The number of N1 and N2 gates of a circuit."""
+    from ._backend import compile_operations, is_store
+    operations = compile_operations(circuit)
+    if is_store(operations):
+        ends, gate_ids, _, _, _, _, _, _ = operations.block_arrays()
+        counts = np.diff(ends, prepend=0)
+        return int(counts[(gate_ids == 17) | (gate_ids == 18)].sum())
+    return sum(1 for instruction in operations if instruction.gate_id in (17, 18))
+
+
 def _params_ids(operations: list, positions: np.ndarray) -> np.ndarray:
     """id(operations[i].params) for each i of `positions`, as uint64 (in one pass with sdim._native)."""
-    from ._backend import _native
+    from ._backend import _native, is_store
+    if is_store(operations):
+        ends, _, _, params, _, _, _, _ = operations.block_arrays()
+        block_ids = np.fromiter(map(id, params), dtype=np.uint64, count=len(params))
+        return block_ids[np.searchsorted(ends, positions, side="right")]
     native = _native()
     ids = np.empty(positions.shape[0], dtype=np.uint64)
     if native is not None and native.attribute_ids(operations, positions, "params", ids):
@@ -1412,13 +1427,16 @@ def _detector_expressions(operations: list, positions: np.ndarray, labels: bool)
     each as int64, distinct expressions in order of first use, labels or None), or None when the
     extension is not there or the Python code must read them (see the function).
     """
-    from ._backend import _native
+    from ._backend import _native, is_store
     native = _native()
     if native is None or not positions.shape[0]:
         return None
     expression_of = np.empty(positions.shape[0], dtype=np.int64)
-    out = native.detector_expressions(operations, np.ascontiguousarray(positions, dtype=np.int64), expression_of,
-                                      labels)
+    if is_store(operations):
+        out = native.params_expressions(operations.params_at(positions), expression_of, labels)
+    else:
+        out = native.detector_expressions(operations, np.ascontiguousarray(positions, dtype=np.int64),
+                                          expression_of, labels)
     if out is None:
         return None
     return expression_of, out[0], out[1]
@@ -1560,13 +1578,17 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         ValueError: On the first T or T_INV, naming the gate and its position over all the
             circuits' operations, and pointing to sdim.magic.
     """
-    from ._backend import _native, shared_fields
+    from ._backend import _native, compile_operations, is_store, shared_fields
     native = _native()
     offset = 0
     for circuit in circuits:
-        operations = circuit.operations
-        fields = shared_fields(operations) if len(operations) >= _ARRAY_MIN_OPERATIONS else None
-        if fields is not None:
+        operations = compile_operations(circuit)
+        fields = (None if is_store(operations) or len(operations) < _ARRAY_MIN_OPERATIONS
+                  else shared_fields(operations))
+        if is_store(operations):
+            # One gate id per block of the store.
+            found = bool(_member(operations.block_arrays()[1], _NON_CLIFFORD_TABLE).any())
+        elif fields is not None:
             found = bool(_member(fields[0], _NON_CLIFFORD_TABLE).any())
         else:
             first = -2 if native is None else native.first_gate_in(operations, _NON_CLIFFORD_SCAN)
@@ -1616,13 +1638,14 @@ def _check_record_references(circuits: list) -> None:
     The tableau simulation does not evaluate detectors, so it runs this check instead.
     Each distinct expression is parsed once, so repeated detectors cost a dictionary lookup.
     """
-    from ._backend import shared_fields
+    from ._backend import compile_operations, is_store, shared_fields
     seen_measurements = 0
     counts = {19: 0, 20: 0}
     needed_by_source = {}
     for circuit in circuits:
-        operations = circuit.operations
-        fields = shared_fields(operations) if len(operations) >= _ARRAY_MIN_OPERATIONS else None
+        operations = compile_operations(circuit)
+        fields = (shared_fields(operations) if is_store(operations) or len(operations) >= _ARRAY_MIN_OPERATIONS
+                  else None)
         if fields is not None:
             # The same checks on the detectors alone, with the measurements before each counted
             # from the gate ids.
@@ -2698,8 +2721,8 @@ class _TableauShots:
 # dimensions, where they give the same values as the int64 kernel faster; False turns them off.
 _PACKED_FRAME = True
 _PACKED_DIMENSIONS = (2, 3)
-# The detector samplers at q = 2 draw only the noise events when the frame's random fills reach no
-# detector or observable (see sdim.frame_events); False turns this off.
+# The detector samplers draw only the noise events when the frame's random fills reach no detector
+# or observable (see sdim.frame_events; at q > 2 with the C++ extension only); False turns this off.
 _EVENT_FRAME = True
 
 
@@ -3798,7 +3821,7 @@ class Program:
         else:
             widths = (source.num_records,)
         events = None
-        if (_EVENT_FRAME and program is not None and type(source) is _FrameShots and source.dimension == 2
+        if (_EVENT_FRAME and program is not None and type(source) is _FrameShots and source.dimension >= 2
                 and not (program.other[False] or program.other[True])):
             from . import frame_events
             events = frame_events.event_frame(source.stream, program, widths, bit_packed)
@@ -3896,7 +3919,8 @@ class Program:
         # A call on the circuits of the call before it, by identity and number of instructions, keeps
         # what it built for the calls after it (see _FrameCache).  A first call, or one after the
         # circuits grew, does not, so it costs what it always did.
-        signature = (tuple(map(id, self.circuits)), tuple(len(circuit.operations) for circuit in self.circuits))
+        from ._backend import compile_operations
+        signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
         if signature == self._frame_signature:
             self._frame_cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
                                                       noise_model, plan, reference)
@@ -4065,7 +4089,8 @@ class Program:
         num_qudits = self._tableau_size()[0]
         # Prepare the measurement results container.
         self.measurement_results = [[] for _ in range(num_qudits)]
-        length = sum(len(circuit.operations) for circuit in self.circuits)
+        from ._backend import compile_operations
+        length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
 
         # Set exact mode if necessary.  A pending reference shot's tableau is an ExtendedTableau.
         pending = self._pending_reference
@@ -4114,7 +4139,9 @@ class Program:
                     self._print_shot(shot)
                 continue
             for circuit in self.circuits:
-                for time, gate in enumerate(circuit.operations):
+                # One shot reads the operations once, so new instructions cost no more than the list.
+                for time, gate in enumerate(compile_operations(circuit) if options.shots == 1
+                                            else circuit.operations):
                     if time == 0 and options.verbose:
                         print("Initial state")
                         tableau.print_tableau()
@@ -4517,6 +4544,7 @@ class Program:
         """
         # Before any other work: the frame simulator cannot run T or T_INV (see sdim.magic).
         _refuse_non_clifford_gates(circuits, "The Pauli frame simulator")
+        from ._backend import compile_operations, is_store
         lazy_noise = not sample_noise and not building_error_mechanism
         ir_list  = []
         detector_list = []
@@ -4555,9 +4583,7 @@ class Program:
         # gate by gate; with lazy noise, only each gate's parameters are kept.
         noise_array = None
         noise_counter = 0
-        num_noise_gates = 0 if lazy_noise else sum(
-            1 for circuit in circuits for instruction in circuit.operations if instruction.gate_id in (17, 18)
-        )
+        num_noise_gates = 0 if lazy_noise else sum(map(_noise_gate_count, circuits))
         if not lazy_noise and num_noise_gates:
             noise_array = np.zeros((num_noise_gates, extra_shots, 4), dtype=np.int64)
         # With lazy noise, one row per noise gate: (kind, mode, log_q, cdf_offset, table_offset,
@@ -4723,11 +4749,12 @@ class Program:
         # with the number of measurements before each one taken from the arrays.
         ir_parts = []
         for circuit in circuits:
-            bulk = _bulk_ir_fields(circuit.operations, num_qudits)
+            circuit_operations = compile_operations(circuit)
+            bulk = _bulk_ir_fields(circuit_operations, num_qudits)
             noise_keys = None       # in bulk with lazy noise: the noise rows wait for the end of the circuit
             if bulk is None:
                 detector_groups = None
-                instructions = circuit.operations
+                instructions = circuit_operations
                 ir_list = []
                 ir_parts.append(ir_list)
             else:
@@ -4739,8 +4766,7 @@ class Program:
                     # loop, and the rows of all of them are added after it, in circuit order.
                     noise_positions = np.flatnonzero((gid_array == 17) | (gid_array == 18))
                     if noise_positions.shape[0]:
-                        operations = circuit.operations
-                        params_ids = _params_ids(operations, noise_positions)
+                        params_ids = _params_ids(circuit_operations, noise_positions)
                     if noise_positions.shape[0] and int(params_ids.max()) < 2 ** 63:
                         keys = params_ids * np.uint64(2) + (gid_array[noise_positions] == 18).astype(np.uint64)
                         unique_keys, first, noise_keys = np.unique(keys, return_index=True, return_inverse=True)
@@ -4752,7 +4778,7 @@ class Program:
                 batch = None
                 if detector_positions.shape[0] >= _BATCH_MIN_DETECTORS:
                     # Records before a detector: the measurements before it (it is not one).
-                    batch = _detector_batch(circuit.operations, detector_positions, gid_array,
+                    batch = _detector_batch(circuit_operations, detector_positions, gid_array,
                                             measured_through[detector_positions] + seen_measurements,
                                             record_templates, compiled_detectors, dimension, len(detector_list))
                 if batch is None:
@@ -4775,9 +4801,10 @@ class Program:
                 measured_before = (measured_through - measured)[special].tolist()
                 scalar_array = np.full(gid_array.shape[0], -1, dtype=np.int64)
                 ir_parts.append((gid_array, qa_array, qb_array, scalar_array))
-                operations = circuit.operations
+                operations = circuit_operations
                 special = special.tolist()
-                instructions = [operations[i] for i in special]
+                instructions = (operations.instructions_at(special) if is_store(operations)
+                                else [operations[i] for i in special])
                 measurements_before_circuit = seen_measurements
 
             #TODO: Repeater blocks for detectors that link detectors to earlier detector expressions

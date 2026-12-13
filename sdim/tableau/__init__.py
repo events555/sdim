@@ -55,13 +55,15 @@ _LAZY_NAMES = {
     "hadamard_inv_optimized": "tableau_optimized",
 }
 _LAZY_SUBMODULES = ("tableau_gates", "tableau_optimized", "tableau_prime")
+# What `from sdim.tableau import *` gives: the public names bound above and the lazy ones. Fixed
+# here, so that submodules a lazy import binds on the package later do not join it.
+_STAR_NAMES = sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES))
 
 
 def __getattr__(name):
     import importlib
     if name == "__all__":
-        # What `from sdim.tableau import *` gives: the public names here and the lazy ones.
-        return sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES))
+        return list(_STAR_NAMES)
     if name in _LAZY_NAMES:
         value = getattr(importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
     elif name in _LAZY_SUBMODULES:

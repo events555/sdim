@@ -1,5 +1,6 @@
 """
-Tests for sdim.frame_events, the q = 2 event sampler of the frame's detectors and observables.
+Tests for sdim.frame_events, the event sampler of the frame's detectors and observables (q = 2, and
+q > 2 with the C++ extension).
 
 The oracle is the frame kernels themselves, which the module flag sdim.program._EVENT_FRAME turns
 back on: under the same seeds both routes must return the same bytes (values, dtypes, shapes), for
@@ -169,4 +170,167 @@ def test_random_circuits_fall_back(seed, monkeypatch):
     built = _spy(monkeypatch)
     circuit = _random_circuit(2, 6, seed)
     _check(circuit, monkeypatch, seed=seed, shots=1000)
+    assert built == [None]
+
+
+def _native_runner():
+    from sdim._backend import _native
+    module = _native()
+    return module is not None and hasattr(module, "EventRunner")
+
+
+@pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
+@pytest.mark.parametrize("dense", [None, True, False])
+@pytest.mark.parametrize("p", [0.002, 0.3])
+def test_native_runner_equals_kernel(dense, p, monkeypatch):
+    """The C++ runner (`EventRunner`), with its gates scanned or scheduled, against the numba kernel."""
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 0)
+    monkeypatch.setattr(program_module, "_EVENT_FRAME", True)
+    original = frame_events._Layout.native
+    used = []
+
+    def native(self):
+        runner = original(self)
+        if runner is not None and dense is not None:
+            runner.dense = dense
+        used.append(runner is not None)
+        return runner
+
+    circuit = _memory(3, 9, p, seed=11)
+    cases = [dict(shots=n, dtype=dt) for n in (0, 1, 63, 64, 65, 2100) for dt in (np.int64, np.uint8, np.int32)]
+    cases += [dict(shots=n, bit_packed=True) for n in (1, 63, 64, 65, 4111)]
+    for kwargs in cases:
+        results = []
+        for runner in (lambda self: None, native):
+            monkeypatch.setattr(frame_events._Layout, "native", runner)
+            random.seed(8)
+            np.random.seed(8)
+            results.append(Program(circuit).sample_detectors(**kwargs))
+        for a, b in zip(*results):
+            assert a.dtype == b.dtype and a.shape == b.shape
+            np.testing.assert_array_equal(a, b)
+    chunks = []
+    for runner in (lambda self: None, native):
+        monkeypatch.setattr(frame_events._Layout, "native", runner)
+        random.seed(9)
+        np.random.seed(9)
+        chunks.append([np.concatenate(part) for part in
+                       zip(*Program(circuit).iter_detectors(3000, chunk_size=700, bit_packed=True))])
+    for a, b in zip(*chunks):
+        np.testing.assert_array_equal(a, b)
+    assert any(used)
+
+
+# --------------------------------------------------------------------------
+# q > 2 (EventRunnerQ)
+
+def _native_runner_q():
+    from sdim._backend import _native
+    module = _native()
+    return module is not None and hasattr(module, "EventRunnerQ")
+
+
+def _memory_q(q, rounds, n, seed):
+    """
+    A repetition-code memory at q > 2 with noise of random forms (prob_dist up to q = 7), Clifford
+    and MUL pairs that cancel with noise between their halves, and an M_X then RESET on an extra
+    qudit, whose fills reach no detector.
+    """
+    w = 2 * n
+    c = Circuit(w, q)
+    data = list(range(n))
+    rng = random.Random(seed)
+    for r in range(rounds):
+        for a in range(n - 1):
+            x, y = rng.sample(range(w - 1), 2)
+            first, second, targets = rng.choice([("H", "H_INV", (x,)), ("P", "P_INV", (x,)),
+                                                 ("CZ", "CZ_INV", (x, y)), ("SWAP", "SWAP", (x, y)),
+                                                 ("CNOT", "CNOT_INV", (x, y)), ("X", "Z", (x,))])
+            c.add_gate(first, *targets)
+            if q <= 7:
+                _noise(c, q, w - 1, rng)
+            else:
+                rng.choice([lambda: c.add_gate("N1", x, noise_channel="d", prob=0.2),
+                            lambda: c.add_gate("N2", x, y, pauli_probs={"X*,Z*": 0.05, "I,X*Z*": 0.1}),
+                            lambda: c.add_gate("N1", x, pauli_probs={"X*": 0.05, "Z*": 0.1, "X*Z*": 0.02}),
+                            lambda: c.add_gate("N1", y, pauli_probs={"Z*": 1.0})])()
+            c.add_gate(second, *targets)
+            c.add_gate("MUL", x, a=2)
+            c.add_gate("N2", x, y, prob=0.05)
+            c.add_gate("MUL", x, a=pow(2, -1, q))
+            c.add_gate("N1", data, noise_channel="dfp"[r % 3], prob=0.02)
+            c.add_gate("CNOT", a, n + a)
+            c.add_gate("CNOT_INV", a + 1, n + a)
+            c.add_gate("N2", a, n + a, prob=0.02)
+        c.add_gate("M_X", w - 1)
+        c.add_gate("N2", w - 1, 0, prob=0.3)
+        c.add_gate("RESET", w - 1)
+        c.add_gate("M", list(range(n, 2 * n - 1)))
+        c.add_gate("RESET", list(range(n, 2 * n - 1)))
+        for a in range(n - 1):
+            if r:
+                c.add_gate("DETECTOR", expr=f"rec[-{n - 1 - a}] - rec[-{2 * n - 1 - a}]")
+            else:
+                c.add_gate("DETECTOR", expr=f"2*rec[-{n - 1 - a}] + 1")
+    c.add_gate("M", data)
+    c.add_gate("DETECTOR", expr="rec[-1] - 3*rec[-2] + rec[-2] + 2")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1] + rec[-1]")
+    return c
+
+
+def _same(expected, got):
+    assert len(expected) == len(got)
+    for a, b in zip(expected, got):
+        assert a.dtype == b.dtype and a.shape == b.shape
+        np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("q", [3, 5, 7, 65537, 2147483629])
+def test_qudit_values_equal_frame_kernels(q, monkeypatch):
+    """At q > 2 the C++ runner gives the frame kernels' bytes (and without it they run)."""
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD_Q", 0)
+    built = _spy(monkeypatch)
+    circuit = _memory_q(q, 3, 4, seed=q % 11)
+    for kwargs in [dict(shots=n, dtype=dt) for n in (0, 1, 63, 64, 65, 2100) for dt in (np.int64, "auto")]:
+        _check(circuit, monkeypatch, seed=5, **kwargs)
+    _check(circuit, monkeypatch, seed=6, method="iter_detectors", shots=3000, chunk_size=700, dtype="auto")
+    routed = [b is not None for b in built]
+    # The two shots=0 calls never reach the runner (nothing to sample).
+    assert routed[:2] == [False] * 2 and routed[2:] and all(r == _native_runner_q() for r in routed[2:])
+
+
+@pytest.mark.skipif(not _native_runner_q(), reason="needs the C++ extension")
+@pytest.mark.parametrize("dense", [True, False])
+def test_qudit_runner_isas_and_schedules(dense, monkeypatch):
+    """The fill windows of every instruction set, with the gates scanned or scheduled, and cached calls."""
+    from sdim import _backend
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD_Q", 0)
+    original = frame_events.EventModelQ.runner
+
+    def runner(self, *args):
+        r = original(self, *args)
+        r.dense = dense
+        return r
+
+    monkeypatch.setattr(frame_events.EventModelQ, "runner", runner)
+    circuit = _memory_q(3, 4, 5, seed=1)
+    for isa in _backend.native_supported_isas():
+        monkeypatch.setattr(_backend, "_default_isa", isa)
+        results = []
+        for events in (False, True):
+            monkeypatch.setattr(program_module, "_EVENT_FRAME", events)
+            random.seed(2)
+            np.random.seed(2)
+            program = Program(circuit)
+            results.append([program.sample_detectors(n, dtype="auto") for n in (900, 4100, 1)])
+        for a, b in zip(*results):
+            _same(a, b)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_qudit_random_circuits_fall_back(seed, monkeypatch):
+    """Random circuits at q = 3, whose fills reach their detectors: the frame kernels, the same values."""
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD_Q", 0)
+    built = _spy(monkeypatch)
+    _check(_random_circuit(3, 6, seed), monkeypatch, seed=seed, shots=1000)
     assert built == [None]
