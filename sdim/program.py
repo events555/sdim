@@ -1314,6 +1314,32 @@ _NO_QUDIT = -(2 ** 62)
 _NONE_AS_NO_QUDIT = {None: _NO_QUDIT}.get
 
 
+_IR_DTYPE = np.dtype([('gate_id', np.int64), ('qudit_index', np.int64), ('target_index', np.int64),
+                      ('scalar', np.int64)])
+
+
+def _store_ir(circuit, num_qudits: int, dimension):
+    """
+    sdim._native's store_ir of a circuit held as a store, with the store last, or None where the
+    Python build of Program._build_ir takes it (no extension, no store or no arrays, or anything
+    store_ir leaves to it).
+    """
+    from ._backend import _native, compile_operations, is_store
+    native = _native()
+    if native is None:
+        return None
+    operations = compile_operations(circuit)
+    if not is_store(operations):
+        return None
+    arrays = operations.block_arrays()
+    if arrays is None or type(dimension) is not int or type(num_qudits) is not int:
+        return None
+    ends, gate_ids, kinds, params, _, qudits, targets, _ = arrays
+    result = native.store_ir(ends, gate_ids, kinds, params, qudits, targets, num_qudits, dimension,
+                             _event_probability_mode)
+    return None if result is None else (*result, operations)
+
+
 def _bulk_ir_fields(operations, num_qudits: int):
     """
     The gate ids and the IR qudit and target indices of `operations` as int64 arrays, or None.
@@ -4934,6 +4960,102 @@ class Program:
                 raise ValueError(f"Scalar {scalar} is not coprime with the dimension {dimension}.")
             return scalar
 
+        def _add_detector(instruction, seen_measurements):
+            # One DETECTOR or LOGICAL_OBSERVABLE, after `seen_measurements` measurements.
+            nonlocal num_detector_events, num_logical_operators
+            if 'expr' not in instruction.params:
+                raise ValueError("No detector provided.")
+            is_logical = instruction.gate_id == 20
+            label = instruction.params['label'] if 'label' in instruction.params else ''
+            # TODO: Sanitize input; the expression is evaluated as Python code.
+            expression = str(instruction.params['expr'])
+            template = record_templates.get(expression, False)
+            if template is False:
+                template = _record_template(expression)
+                if template is not None:
+                    template = (template[0], tuple(template[1]), template[2], template[3])
+                if len(record_templates) >= _DETECTOR_CACHE_LIMIT:
+                    record_templates.clear()        # the cap holds inside a build too
+                record_templates[expression] = template
+            if template is not None and seen_measurements >= template[2]:
+                # The usual case: a repeated expression is parsed and compiled once.
+                source, arguments, needed, shift = template
+                if shift:
+                    arguments = [a + seen_measurements - needed for a in arguments]
+                else:
+                    arguments = list(arguments)
+            else:
+                name = _detector_name(instruction, num_logical_operators if is_logical else num_detector_events)
+                source, arguments = _resolve_record_references(expression, seen_measurements, name)
+            function = compiled_detectors.get((source, dimension))
+            if function is None:
+                function = _compile_detector(source, dimension)
+                if len(compiled_detectors) >= _DETECTOR_CACHE_LIMIT:
+                    compiled_detectors.clear()
+                compiled_detectors[(source, dimension)] = function
+            # Store the compiled function, and the detector data that points to it
+            detector_data.append((len(detector_list), label, arguments, is_logical))
+            detector_list.append(function)
+
+            if instruction.gate_id == 19:
+                num_detector_events += 1
+            else:
+                num_logical_operators +=1
+
+        # One circuit held as a store, with lazy noise or without noise gates: sdim._native builds
+        # the IR and the noise rows from the store's arrays, and only the detectors go through
+        # _add_detector (or in a batch).
+        fast = (_store_ir(circuits[0], num_qudits, dimension)
+                if len(circuits) == 1 and not building_error_mechanism else None)
+        if fast is not None and not lazy_noise and fast[1].shape[0]:
+            fast = None         # noise to sample here, as below
+        if fast is not None:
+            ir_rows, noise_kind, noise_mode, noise_log_q, detector_at, detector_seen, seen_measurements, operations = fast
+            batch = None
+            if detector_at.shape[0] >= _BATCH_MIN_DETECTORS:
+                ends, gate_ids = operations.block_arrays()[:2]
+                batch = _detector_batch(operations, detector_at, np.repeat(gate_ids, np.diff(ends, prepend=0)),
+                                        detector_seen, record_templates, compiled_detectors, dimension, 0)
+            if batch is None:
+                if detector_at.shape[0]:
+                    detector_groups = None
+                for instruction, seen in zip(operations.heads_at(detector_at.tolist()), detector_seen.tolist()):
+                    _add_detector(instruction, seen)
+            else:
+                entries, functions, groups, logical = batch
+                detector_data.extend(entries)
+                detector_list.extend(functions)
+                detector_groups.extend(groups)
+                detector_logical.append(logical)
+                num_logical_operators = int(np.count_nonzero(logical))
+                num_detector_events = logical.shape[0] - num_logical_operators
+            detection_info = DetectorData(
+                detector_data=detector_data,
+                detector_functions=detector_list,
+                total_measurements=seen_measurements,
+                num_detector_events=num_detector_events,
+                num_logical_operators=num_logical_operators
+            )
+            if detector_groups is not None:
+                detection_info._groups = (detector_groups, np.concatenate(detector_logical) if detector_logical
+                                          else np.zeros(0, dtype=np.bool_))
+            ir_array = ir_rows.view(_IR_DTYPE).reshape(-1)
+            if not lazy_noise:
+                return ir_array, np.empty((1, extra_shots, 2), dtype=np.int64), detection_info
+            count = noise_kind.shape[0]
+            noise_model = NoiseModel(
+                kind=noise_kind,
+                mode=noise_mode,
+                log_q=noise_log_q,
+                cdf_offset=np.full(count, -1, dtype=np.int64),
+                cdf_data=np.zeros(0, dtype=np.float64),
+                table_offset=np.full(count, -1, dtype=np.int64),
+                table_size=np.zeros(count, dtype=np.int64),
+                table_cdf=np.zeros(0, dtype=np.float64),
+                table_exponents=np.zeros((0, 4), dtype=np.int64),
+            )
+            return ir_array, None, detection_info, noise_model
+
         # The IR of each circuit: a list of rows, or the arrays of _bulk_ir_fields.  A circuit of
         # plain int gate ids and indices goes in bulk, and then only the instructions that need
         # more than their row (noise, detectors, MUL) run through the loop, in circuit order,
@@ -5185,44 +5307,7 @@ class Program:
                     continue
 
                 if instruction.gate_id in (19, 20):
-                    if 'expr' not in instruction.params:
-                        raise ValueError("No detector provided.")
-                    is_logical = instruction.gate_id == 20
-                    label = instruction.params['label'] if 'label' in instruction.params else ''
-                    # TODO: Sanitize input; the expression is evaluated as Python code.
-                    expression = str(instruction.params['expr'])
-                    template = record_templates.get(expression, False)
-                    if template is False:
-                        template = _record_template(expression)
-                        if template is not None:
-                            template = (template[0], tuple(template[1]), template[2], template[3])
-                        if len(record_templates) >= _DETECTOR_CACHE_LIMIT:
-                            record_templates.clear()        # the cap holds inside a build too
-                        record_templates[expression] = template
-                    if template is not None and seen_measurements >= template[2]:
-                        # The usual case: a repeated expression is parsed and compiled once.
-                        source, arguments, needed, shift = template
-                        if shift:
-                            arguments = [a + seen_measurements - needed for a in arguments]
-                        else:
-                            arguments = list(arguments)
-                    else:
-                        name = _detector_name(instruction, num_logical_operators if is_logical else num_detector_events)
-                        source, arguments = _resolve_record_references(expression, seen_measurements, name)
-                    function = compiled_detectors.get((source, dimension))
-                    if function is None:
-                        function = _compile_detector(source, dimension)
-                        if len(compiled_detectors) >= _DETECTOR_CACHE_LIMIT:
-                            compiled_detectors.clear()
-                        compiled_detectors[(source, dimension)] = function
-                    # Store the compiled function, and the detector data that points to it
-                    detector_data.append((len(detector_list), label, arguments, is_logical))
-                    detector_list.append(function)
-
-                    if instruction.gate_id == 19:
-                        num_detector_events += 1
-                    else:
-                        num_logical_operators +=1
+                    _add_detector(instruction, seen_measurements)
 
             if bulk is not None:
                 seen_measurements = measurements_before_circuit + int(measured.sum())
