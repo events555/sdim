@@ -24,8 +24,8 @@ how much. Compiling and decoding go like this:
    At d = 2 the peeling gives every matched edge power 1, so where nothing rounds an edge weight
    to zero `decode_shots` asks PyMatching's `decode_batch` for the whole block instead, with the
    same predictions (see `CompiledMatchingDecoder._decode_batch`). When the edges' observables
-   are a coboundary, shots of at most two events are predicted without PyMatching, the others are
-   matched on a cheaper graph, and a certificate (`_certify.py`) proves per shot that the
+   are a coboundary, shots whose matching is provably unique are predicted without PyMatching,
+   the others are matched on a cheaper graph, and a certificate (`_certify.py`) proves per shot that the
    prediction is the one `_decode_batch` gives; the shots it cannot prove are decoded again by
    `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The `fast` setting, off by
    default, makes that call cheaper, and can then change the prediction of a shot that has two
@@ -93,7 +93,7 @@ from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.edges import check_edges, edge_model, has_tables, resolve_edges, resolved_settings
 from shepherd.decoders.edges import edge_sources
-from shepherd.decoders._certify import certify, presolve, tables
+from shepherd.decoders._certify import _BUCKET, _MAX_PRESOLVED, certify, presolve, tables
 from shepherd.decoders._matching_edges import matching_edge_arrays
 
 if TYPE_CHECKING:
@@ -310,24 +310,27 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # Blocks of shots, so that the int64 residuals and the fired masks take about
         # _BLOCK_ENTRIES entries whatever the batch size.
         step = max(1, _BLOCK_ENTRIES // max(1, detections.shape[1]))
+        buffer = None
         for start in range(0, shots, step):
             block = detections[start:start + step]
             if self._batch:
                 certified = self._certifies()
-                fired = _fired_mod2(block, self._matchable, certified)
-                if fired is None and self.fast:
-                    # A float array: `fast` must not fall back to the lift (see
-                    # `_decode_batch`), so its values go through `_residuals` first.
-                    fired = _fired_mod2(_residuals(block, 2), self._matchable)
-                if fired is not None:
-                    began = time.perf_counter()
-                    if certified:
-                        done = self._decode_certified(fired, out[start:start + step])
-                    else:
-                        done = self._decode_batch(fired, out[start:start + step])
-                    if done:
-                        self._timed(certified, began, block.shape[0])
-                        continue
+                began = time.perf_counter()
+                if certified:
+                    if buffer is None:
+                        width = -(-self._num_nodes // 8)
+                        buffer = np.empty((min(step, shots), width), dtype=np.uint64)
+                    done = self._decode_certified(block, buffer, out[start:start + step])
+                else:
+                    fired = _fired_mod2(block, self._matchable)
+                    if fired is None and self.fast:
+                        # A float array: `fast` must not fall back to the lift (see
+                        # `_decode_batch`), so its values go through `_residuals` first.
+                        fired = _fired_mod2(_residuals(block, 2), self._matchable)
+                    done = fired is not None and self._decode_batch(fired, out[start:start + step])
+                if done:
+                    self._timed(certified, began, block.shape[0])
+                    continue
             residuals = _residuals(block, self.dimension)
             self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
         return out
@@ -417,12 +420,12 @@ class CompiledMatchingDecoder(CompiledDecoder):
             costs[0 if certified else 1] = (time.perf_counter() - began) / shots
         costs[3 + (not certified)] = True
 
-    def _decode_certified(self, fired: np.ndarray, out: np.ndarray) -> bool:
+    def _decode_certified(self, block: np.ndarray, buffer: np.ndarray, out: np.ndarray):
         """
-        The predictions of `_decode_batch`, without PyMatching for the shots of at most two
-        detection events that `_certify.presolve` predicts, and read off PyMatching's 64-bit
-        observable masks for the shots that `_certify.certify` proves they equal on. The other
-        shots are decoded again by `_decode_batch`'s graph.
+        The predictions of `_decode_batch`, without PyMatching for the shots whose matching
+        `_certify.presolve` proves to be the only one of least weight, and read off PyMatching's
+        64-bit observable masks for the shots that `_certify.certify` proves they equal on. The
+        other shots are decoded again by `_decode_batch`'s graph.
 
         The graph with only the observables as fault ids finds the same matchings, and refuses
         the same shots, as `_decode_batch`'s graph (the fault ids do not change the matching),
@@ -430,28 +433,42 @@ class CompiledMatchingDecoder(CompiledDecoder):
         returns False, as there.
 
         Args:
-            fired: (shots, matching nodes) uint8 view of a C-contiguous array whose rows are
-                padded with zeros to a multiple of 8 bytes (`_fired_mod2` with `padded`). Its
-                rows are overwritten.
+            block: (shots, num_detectors) array of detector values. A C-contiguous array of
+                1-byte integers or booleans with a multiple of 8 detectors is read in place,
+                as 64-bit words; any other integer or boolean array goes through `_fired_mod2`.
+            buffer: (>= shots, ceil(matching nodes / 8)) uint64 scratch array.
             out: As for `_decode_batch`.
+
+        Returns:
+            True when `out` is set, False when PyMatching refused the block (`out` is then
+            untouched), and None when `block` is neither an integer nor a boolean array.
         """
-        masks, found, _ = self._certified
+        masks, found, _, stats, keep = self._certified
         n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, p, to_boundary = found
         no = self.num_observables
-        padded = fired.base
-        shots = fired.shape[0]
+        shots = block.shape[0]
+        width = keep.shape[0]
+        if (block.dtype.itemsize == 1 and block.dtype.kind in "biu" and block.flags.c_contiguous
+                and block.shape[1] % 8 == 0 and block.shape[1] >= 8 * width):
+            src = block.view(np.uint64)
+            words = buffer[:shots]
+        else:
+            fired = _fired_mod2(block, self._matchable, padded=True)
+            if fired is None:
+                return None
+            src = words = fired.base.view(np.uint64)
         predicted = np.zeros((shots, no), dtype=np.int64)
         rest = np.empty(shots, dtype=np.int64)
-        left = presolve(padded.view(np.uint64), head, ball_ptr, ball_node, ball_dist, radius, p,
-                        to_boundary, predicted, rest)
+        left = presolve(src, keep, words, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, p,
+                        to_boundary, predicted, rest, stats)
         again = 0
         if left:
-            matched = fired[:left]
+            matched = words[:left].view(np.uint8)[:, :n]
             try:
                 predictions, weights = masks.decode_batch(matched, return_weights=True)
             except ValueError:
                 return False
-            ok = certify(padded[:left].view(np.uint64), n, weights, scale, head, wide, shift,
+            ok = certify(words[:left], n, weights, scale, head, wide, shift,
                          ball_ptr, ball_node, ball_dist, radius)
             redo = np.flatnonzero(~ok)
             again = redo.size
@@ -684,7 +701,8 @@ def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
 def _masks_and_tables(decoder: CompiledMatchingDecoder):
     """
     What `_decode_certified` needs: [the graph of `_matching_graph` with the observables as its
-    only fault ids, `certify`'s tables, the fraction of shots the last block decoded again], or
+    only fault ids, `certify`'s tables, the fraction of shots the last block decoded again,
+    `presolve`'s counts, the uint64 words of bytes that are 1 at the matchable nodes], or
     False when it cannot certify anything (more than 64 observables, observables that are not
     a coboundary, or numba's JIT switched off, which would make `certify` slower than decoding).
     """
@@ -697,9 +715,16 @@ def _masks_and_tables(decoder: CompiledMatchingDecoder):
         return False
     # Loads the kernel now, so that the first block's time is the decoding's alone.
     certify(np.zeros((0, 1), dtype=np.uint64), found[0], np.zeros(0), *found[1:9])
-    presolve(np.zeros((0, 1), dtype=np.uint64), found[2], *found[5:],
-             np.zeros((0, decoder.num_observables), dtype=np.int64), np.zeros(0, dtype=np.int64))
-    return [_matching_graph(decoder, masks=True), found, 0.0]
+    width = -(-decoder._num_nodes // 8)
+    keep = np.zeros(8 * width, dtype=np.uint8)
+    keep[:decoder._num_nodes] = decoder._matchable
+    keep = keep.view(np.uint64)
+    empty = np.zeros((0, width), dtype=np.uint64)
+    presolve(empty, keep, empty, *found[2:],
+             np.zeros((0, decoder.num_observables), dtype=np.int64), np.zeros(0, dtype=np.int64),
+             np.zeros((1, 3), dtype=np.int64))
+    stats = np.zeros((_MAX_PRESOLVED // _BUCKET + 1, 3), dtype=np.int64)
+    return [_matching_graph(decoder, masks=True), found, 0.0, stats, keep]
 
 
 def _matching_graph(decoder: CompiledMatchingDecoder, masks: bool = False) -> pymatching.Matching:

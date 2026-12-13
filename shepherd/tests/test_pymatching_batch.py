@@ -297,8 +297,8 @@ def test_decode_shots_matches_the_per_shot_path_under_several_noise_models(q, fa
     """
     `decode_shots` against `_match_and_lift` alone, byte for byte, on sampled shots of three noise
     models and on random syndromes dense enough that some shots are not certified. At q = 2 with
-    dep noise the shots go through `_decode_certified`: `presolve` predicts the shots of up to two
-    events, `certify` proves most others, and `_decode_batch`'s graph decodes the rest again. The
+    dep noise the shots go through `_decode_certified`: `presolve` predicts the shots whose matching
+    it proves the only one of least weight, `certify` proves most others, and `_decode_batch`'s graph decodes the rest again. The
     surface codes' graphs under dep1 and biased noise have edges between detectors that carry
     observables, which are not a coboundary there, so `_decode_batch` decodes those alone.
     """
@@ -316,6 +316,30 @@ def test_decode_shots_matches_the_per_shot_path_under_several_noise_models(q, fa
             assert got.tobytes() == expected.tobytes(), (noise, p)
         if q == 2:
             assert bool(compiled._certified) == (noise == "dep" or family == "repetition"), noise
+
+
+def test_presolve_reads_byte_arrays_in_place_and_its_gating_changes_no_prediction():
+    """
+    The rotated d = 5 code has 120 detectors, so C-contiguous byte arrays are read as 64-bit
+    words in place; strided and wider arrays go through `_fired_mod2`. At p = 0.006 many shots
+    have more than eight events, and `presolve` must predict some of them. Its gating, which
+    skips shot sizes that rarely succeed, must change no prediction either.
+    """
+    compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.006)
+    assert compiled.num_detectors % 8 == 0
+    sampled, _ = dem.sample(3000, seed=5)
+    detections = with_repeats(np.asarray(sampled, dtype=np.uint8), seed=5)
+    expected = per_shot(compiled).decode_shots(detections)
+    wide = np.zeros((len(detections), compiled.num_detectors + 8), dtype=np.uint8)
+    wide[:, :compiled.num_detectors] = detections
+    for array in (detections, detections.astype(np.bool_), wide[:, :compiled.num_detectors],
+                  detections.astype(np.int32)):
+        assert compiled.decode_shots(array).tobytes() == expected.tobytes(), array.dtype
+    stats = compiled._certified[3]
+    assert stats[1:, 1].sum() > 0, "no shot of eight or more events was presolved"
+    stats[:, :2] = [1 << 20, 0]                   # every size measured as never succeeding
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert stats[:, 2].sum() > 0, "the gating skipped no shot"
 
 
 @pytest.mark.parametrize("code, seed", [("repetition", 1), ("surface", 3)])

@@ -58,6 +58,17 @@ _MAX_EVENTS = 1024
 _HEAD = 8
 _WIDE = 16
 
+# The most detection events a shot that `presolve` predicts has.
+_MAX_PRESOLVED = 256
+
+# `presolve` counts its tries by number of events in buckets of this many, tries a bucket while
+# at least one try in `_WORTH` succeeds (or it has had fewer than `_PROBE` tries), else one shot
+# in `_PROBE`, and halves a bucket's counts at `_FORGET` tries.
+_BUCKET = 8
+_WORTH = 5
+_PROBE = 32
+_FORGET = 4096
+
 # Coordinate ascent passes over the shares.
 _PASSES = 3
 
@@ -434,81 +445,200 @@ def certify(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ba
 
 
 @_kernel
-def presolve(words, head, ball_ptr, ball_node, ball_dist, radius, p, to_boundary, out, rest):
+def presolve(src, keep, words, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, p, to_boundary,
+             out, rest, stats):
     """
-    Predicts the shots with at most two detection events whose default prediction does not
-    depend on how PyMatching breaks ties, and moves the others to the first rows of `words`.
+    Predicts the shots whose matching of least weight is unique and easy to prove so, and writes
+    the syndromes of the others to the first rows of `words`.
 
     PyMatching's matching has the least weight in its integers, and the default decoder XORs
     the observables of shortest paths between the matched events (see the module docstring).
-    A shot without events predicts 0. One event x, in a component with a boundary, is matched
-    to the boundary, and with m1(x) < m2(x) every shortest path there has the observables
-    to_boundary[x]. Two events x and y, both with a boundary, are matched to each other when
-    dist(x, y) < m1(x) + m1(y), which predicts p(x) ^ p(y) whatever the path, and each to the
-    boundary when dist(x, y) > m1(x) + m1(y), which predicts to_boundary[x] ^ to_boundary[y]
-    when m1 < m2 at both. dist(x, y) is read off x's ball, or bounded below by its radius.
+    For a shot of at most `_MAX_PRESOLVED` events this proposes a matching M: two events that
+    are each other's nearest event, at a distance below m1(x) + m1(y), are a pair, and every
+    other event goes to the boundary. It then sets a share y(x) for each event, in halves of
+    PyMatching's integers: 2 m1(x) for an event matched to the boundary, and for a pair two
+    shares below 2 m1 that add up to twice its distance. M has the weight sum(y) / 2, and every
+    matching weighs at least that whenever y(x) + y(z) <= 2 dist(x, z) and y(x) <= 2 m1(x)
+    (it is a dual solution). When moreover every pair of events that M does not match together
+    has y(x) + y(z) < 2 dist(x, z) (read off x's rows of `head` and `wide`, then its ball, which list nodes
+    by distance, up to the distance where no share is large enough, or bounded below by their
+    radii), M is the only
+    matching of least weight: any other one would have to use only the pairs and boundary edges
+    where these bounds are equalities, which are those of M. Its
+    prediction is then p(x) ^ p(y) for every pair, whatever the path, and to_boundary[x] for
+    every event matched to the boundary when m1(x) < m2(x), and so the default prediction.
     Any other shot is left to PyMatching: one it refuses (an event without a boundary in its
     component) is among those.
 
+    Trying costs time, and fewer shots succeed the more events they have, so `stats` counts the
+    tries and successes by number of events (in buckets of `_BUCKET`), and a shot of more than
+    two events is left to PyMatching untried while its bucket succeeds less than once in
+    `_WORTH` tries (after `_PROBE` tries), except every `_PROBE`th such shot. Which shots are
+    tried changes only the time: every shot predicted here has the default prediction.
+
     Args:
-        words: (shots, w) uint64 view of the padded uint8 syndromes, as for `certify`. The rows
-            of the shots left to PyMatching are moved up, in order, over the others.
-        head, ball_ptr, ball_node, ball_dist, radius, p, to_boundary: From `tables`.
+        src: (shots, >= w) uint64 view of a C-contiguous array of 1-byte values, one per
+            detector: bit 0 of each byte is read, so x & 1 = x mod 2 at d = 2.
+        keep: (w,) uint64, the byte 1 at the matchable nodes and 0 elsewhere.
+        words: (shots, w) uint64 array, 8 * w >= n, which may be `src` itself. Its first rows are
+            set to the uint8 syndromes (src & keep) of the shots left to PyMatching, in order,
+            as `certify` reads them.
+        head, wide, shift, ball_ptr, ball_node, ball_dist, radius, p, to_boundary: From `tables`.
         out: (shots, num_observables) int64 array of zeros; the rows of predicted shots are set.
         rest: (shots,) int64 array; its first entries are set to the shots left to PyMatching.
+        stats: (_MAX_PRESOLVED // _BUCKET + 1, 3) int64 array, zeros at first and kept from
+            call to call: the tries, successes and untried shots of each bucket.
 
     Returns:
         int: The number of shots left to PyMatching.
     """
-    shots = words.shape[0]
+    shots = src.shape[0]
     no = out.shape[1]
+    n = wide.shape[0]
+    width = wide.shape[1]
+    low_bits = (np.int64(1) << shift) - 1
+    cap = _MAX_PRESOLVED
+    slot = np.full(n, -1, dtype=np.int64)
+    ev = np.empty(cap, dtype=np.int64)
+    near = np.empty(cap, dtype=np.int64)
+    gap = np.empty(cap, dtype=np.int64)
+    share = np.empty(cap, dtype=np.int64)
     left = 0
     for s in range(shots):
+        row = words[left].view(np.uint8)
         k = 0
-        x = -1
-        y = -1
         for wi in range(words.shape[1]):
-            word = words[s, wi]
-            while word != 0 and k <= 2:
+            word = src[s, wi] & keep[wi]
+            words[left, wi] = word
+            while word != 0 and k <= cap:
                 low = word & (~word + np.uint64(1))
                 word ^= low
-                e = 8 * wi + (_DEBRUIJN[(low * _DEBRUIJN_MUL) >> np.uint64(58)] >> 3)
-                if k == 0:
-                    x = e
-                else:
-                    y = e
+                if k < cap:
+                    ev[k] = 8 * wi + (_DEBRUIJN[(low * _DEBRUIJN_MUL) >> np.uint64(58)] >> 3)
                 k += 1
-            if k > 2:
-                break
-        solved = False
+        solved = k <= cap
+        bucket = k // _BUCKET
+        if solved and k > 2:
+            tries = stats[bucket, 0]
+            if tries >= _PROBE and stats[bucket, 1] * _WORTH < tries:
+                stats[bucket, 2] += 1
+                if stats[bucket, 2] % _PROBE != 0:
+                    solved = False
+            if solved:
+                if tries >= _FORGET:
+                    stats[bucket, 0] >>= 1
+                    stats[bucket, 1] >>= 1
+                stats[bucket, 0] += 1
         mask = np.uint64(0)
-        if k == 0:
-            solved = True
-        elif k == 1:
-            if head[x, 0] < head[x, 1]:
-                solved = True
-                mask = to_boundary[x]
-        elif k == 2 and head[x, 0] < _INF and head[y, 0] < _INF:
-            both = head[x, 0] + head[y, 0]
-            dist = -1
-            for e in range(ball_ptr[x], ball_ptr[x + 1]):
-                if ball_node[e] == y:
-                    dist = ball_dist[e]
+        if solved and k > 0:
+            for i in range(k):
+                slot[ev[i]] = i
+            # Each event's nearest event, from its row of `wide`, then from the rest of its ball
+            # (both list nodes by distance).
+            for i in range(k):
+                near[i] = -1
+                x = ev[i]
+                for q in range(3, width):
+                    v = head[x, q] if q < _HEAD else wide[x, q]
+                    if v < 0:
+                        break
+                    if row[v & low_bits] != 0:
+                        near[i] = slot[v & low_bits]
+                        gap[i] = v >> shift
+                        break
+                if near[i] < 0:
+                    for e in range(ball_ptr[x] + width - 2, ball_ptr[x + 1]):
+                        if row[ball_node[e]] != 0:
+                            near[i] = slot[ball_node[e]]
+                            gap[i] = ball_dist[e]
+                            break
+            for i in range(k):
+                x = ev[i]
+                j = near[i]
+                if j >= 0 and near[j] == i and gap[i] < head[x, 0] + head[ev[j], 0]:
+                    if j < i:
+                        # Two shares below 2 m1 that add up to 2 dist (dist < m1(x) + m1(y)).
+                        w = gap[i]
+                        y = ev[j]
+                        a = min(w, 2 * head[x, 0] - 1)
+                        b = 2 * w - a
+                        if b > 2 * head[y, 0] - 1:
+                            b = 2 * head[y, 0] - 1
+                            a = 2 * w - b
+                        share[i] = a
+                        share[j] = b
+                        mask ^= p[x] ^ p[y]
+                else:
+                    near[i] = -1
+                    if head[x, 0] < head[x, 1]:
+                        share[i] = 2 * head[x, 0]
+                        mask ^= to_boundary[x]
+                    else:
+                        solved = False
+                        break
+            # Every two events not paired: share(x) + share(z) < 2 dist(x, z). x's nodes are read
+            # up to the distance (share(x) + min(share(x), top)) / 2, top the largest share of
+            # the other events (or to a radius), past which every z with share(z) <= share(x)
+            # satisfies it; z's own nodes cover the others.
+            top1 = np.int64(-_INF)
+            top2 = np.int64(-_INF)
+            for i in range(k if solved else 0):
+                if share[i] > top1:
+                    top2 = top1
+                    top1 = share[i]
+                elif share[i] > top2:
+                    top2 = share[i]
+            # First the events whose whole ball is within reach and whose radius bound fails.
+            for i in range(k if solved else 0):
+                x = ev[i]
+                top = top2 if share[i] == top1 else top1
+                reach = share[i] + min(share[i], top)
+                if 2 * radius[x] <= reach and 2 * ball_dist[ball_ptr[x + 1] - 1] <= reach:
+                    solved = False
                     break
-            if dist >= 0 and dist < both:
-                solved = True
-                mask = p[x] ^ p[y]
-            elif (dist > both or (dist < 0 and radius[x] > both)) and head[x, 0] < head[x, 1] \
-                    and head[y, 0] < head[y, 1]:
-                solved = True
-                mask = to_boundary[x] ^ to_boundary[y]
+            i = 0
+            while solved and i < k:
+                x = ev[i]
+                top = top2 if share[i] == top1 else top1
+                reach = share[i] + min(share[i], top)
+                checked = False
+                for q in range(3, width):
+                    v = head[x, q] if q < _HEAD else wide[x, q]
+                    if v < 0:
+                        break
+                    d = v >> shift
+                    if 2 * d > reach:
+                        checked = True
+                        break
+                    if row[v & low_bits] != 0:
+                        j = slot[v & low_bits]
+                        if j != near[i] and share[i] + share[j] >= 2 * d:
+                            solved = False
+                            break
+                if solved and not checked and 2 * wide[x, 2] > reach:
+                    checked = True
+                if solved and not checked:
+                    for e in range(ball_ptr[x] + width - 2, ball_ptr[x + 1]):
+                        d = ball_dist[e]
+                        if 2 * d > reach:
+                            checked = True
+                            break
+                        if row[ball_node[e]] != 0:
+                            j = slot[ball_node[e]]
+                            if j != near[i] and share[i] + share[j] >= 2 * d:
+                                solved = False
+                                break
+                    if solved and not checked and 2 * radius[x] <= reach:
+                        solved = False
+                i += 1
+            for i in range(k):
+                slot[ev[i]] = -1
+            if solved and k > 2:
+                stats[bucket, 1] += 1
         if solved:
             for o in range(no):
                 out[s, o] = np.int64((mask >> np.uint64(o)) & np.uint64(1))
         else:
-            if left != s:
-                for wi in range(words.shape[1]):
-                    words[left, wi] = words[s, wi]
             rest[left] = s
             left += 1
     return left
