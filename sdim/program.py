@@ -2721,8 +2721,8 @@ class _TableauShots:
 # dimensions, where they give the same values as the int64 kernel faster; False turns them off.
 _PACKED_FRAME = True
 _PACKED_DIMENSIONS = (2, 3)
-# The detector samplers at q = 2 draw only the noise events when the frame's random fills reach no
-# detector or observable (see sdim.frame_events); False turns this off.
+# The detector samplers draw only the noise events when the frame's random fills reach no detector
+# or observable (see sdim.frame_events; at q > 2 with the C++ extension only); False turns this off.
 _EVENT_FRAME = True
 
 
@@ -3821,7 +3821,7 @@ class Program:
         else:
             widths = (source.num_records,)
         events = None
-        if (_EVENT_FRAME and program is not None and type(source) is _FrameShots and source.dimension == 2
+        if (_EVENT_FRAME and program is not None and type(source) is _FrameShots and source.dimension >= 2
                 and not (program.other[False] or program.other[True])):
             from . import frame_events
             events = frame_events.event_frame(source.stream, program, widths, bit_packed)
