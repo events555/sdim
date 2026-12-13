@@ -66,8 +66,15 @@ def _bulk_qudit_list(qudits, name: str):
     """
     if qudits is None:
         return None
-    if type(qudits) is int:
+    kind = type(qudits)
+    if kind is int:
         return [qudits]
+    if kind is list:
+        try:
+            return [*map(_index, qudits)]
+        except TypeError:
+            pass                # _qudit_list raises the error, outside this block
+        return _qudit_list(qudits, name)
     if isinstance(qudits, np.ndarray) and qudits.ndim == 1 and qudits.dtype.kind in "iu":
         return qudits.tolist()
     return _qudit_list(qudits, name)
@@ -819,14 +826,14 @@ class Circuit:
             self.add_gate(gate_name, controls, targets, **kwargs)
             return
 
+        gate_data = self.gate_data
         name_upper = gate_name.upper()
-        if self.gate_data.aliasMap.get(name_upper, name_upper) not in self.gate_data.gateMap:
+        if gate_data.aliasMap.get(name_upper, name_upper) not in gate_data.gateMap:
             # An unknown gate.  add_gate reports a pairing or repeated-qudit error before it
             # reports the name, and adds nothing when there are no qudits, so it decides.
             self.add_gate(gate_name, controls, targets, **kwargs)
             return
 
-        gate_data = self.gate_data
         if type(gate_data) is GateData:
             # The checks of add_gate, run once, with its errors: of the qudits it only looks at
             # whether they are given (a pair of distinct ones is checked below).
