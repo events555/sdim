@@ -240,6 +240,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   than before. It is faster than stim in every cell of `benchmarks/bench_dem_sampling.py`, and
   faster than xtim in every unpacked cell. Some packed cells are still slower than xtim
   (repetition d ≥ 11, rotated d = 5–17, unrotated d = 5). q > 2 runs at the previous speed.
+- The DEM sampler's bit-packed rows at q = 2 are written faster, and q > 2 is faster too; seeded
+  outputs are unchanged. A fired mechanism now flips its detectors with one 64-bit XOR per
+  generator and 8-byte window (at most 4 generators and 2 windows a mechanism), or with
+  pre-decoded byte and bit records when it needs more. The four lanes' draws are transposed
+  through a ring buffer, and the padding of the fixed-length flip lists cycles over the mechanism's
+  own targets. At q > 2 the walk writes coefficients to a buffer without a size check per
+  generator. XOR accumulation does not depend on order, and each window lies inside its own row,
+  so the bytes are those of the previous build. Evidence: all 1726 fingerprints are equal in 5 modes
+  (q = 2 and 3) and with `XLIBM_MODE=1` and `2`. Randomized identity cases are byte-identical under
+  every instruction set and with `SDIM_NO_NATIVE=1`. One thread, fresh processes,
+  `benchmarks/bench_dem_sampling.py`, packed, us per shot before / after / xtim:
+  - repetition d = 11: 0.0155 / 0.0114 / 0.0135
+  - repetition d = 17: 0.0333 / 0.0254 / 0.0296
+  - repetition d = 25: 0.0731 / 0.0540 / 0.0619
+  - rotated d = 5: 0.0251 / 0.0172 / 0.0225
+  - rotated d = 17: 0.945 / 0.90 / 0.92 (a tie within noise)
+  - unrotated d = 5: 0.0374 / 0.0300 / 0.0347
+
+  Rotated d = 11 packed is still about 4% slower than xtim (0.227 / 0.218). Every other q = 2 cell
+  is faster than xtim, and every cell is faster than stim. q = 3 and q = 5 (unpacked) are 1.0–1.1×
+  faster, for example q = 3 rotated d = 11 goes from 0.858 to 0.788.
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
