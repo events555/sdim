@@ -203,8 +203,11 @@ def test_overlapping_arrays_still_refuse_the_fast_path():
     assert tableau._check_fast_params(tableau._arrays()) is None
 
 
-def _ir_circuit(q, seed, noise=True):
-    """Noise of every kind, MUL, detectors and observables (enough for a batch on some seeds)."""
+def _ir_circuit(q, seed, noise=True, plain=False):
+    """
+    Noise of every kind, MUL, detectors and observables (enough for a batch on some seeds); with
+    plain, no noise tables and no MUL.
+    """
     rng = random.Random(seed)
     n = rng.randint(2, 6)
     c = _Noiseless(n, q) if not noise else Circuit(n, q)
@@ -217,19 +220,19 @@ def _ir_circuit(q, seed, noise=True):
                 c.add_gate("N1", k, prob=rng.choice([0.0, 0.001, 0.25, 1.0, 1, 0]), noise_channel=rng.choice("dfp"))
             elif r < 0.5:
                 c.add_gate("N1", k, prob=0.01, channel=rng.choice("dfp"))
-            elif r < 0.55 and q <= 5:
+            elif r < 0.55 and q <= 5 and not plain:
                 c.add_gate("N1", k, pauli_probs={"X": 0.01, "Z": 0.02})
             elif r < 0.6:
-                c.add_gate(rng.choice(ONE[:9]), rng.randrange(-n, n))
+                c.add_gate(rng.choice(ONE[:9]), rng.randrange(0 if plain else -n, n))
         a, b = rng.sample(range(n), 2)
         if rng.random() < 0.7:
             c.add_gate("N2", a, b, prob=rng.choice([0.0, 0.02, 0.5]))
-        elif rng.random() < 0.3 and q <= 3:
+        elif rng.random() < 0.3 and q <= 3 and not plain:
             c.add_gate("N2", a, b, prob_dist=[1.0 / q ** 4] * q ** 4)
         else:
             c.add_gate("N2", a, b)
         c.add_gate("CNOT", a, b)
-        if q > 2 and rng.random() < 0.3:
+        if q > 2 and rng.random() < 0.3 and not plain:
             c.add_gate("MUL", rng.randrange(-n, n), a=rng.choice([1, q - 1, q + 1, 2 ** 70 + 1 if q == 2 else q * 2 ** 70 + 1]))
         c.add_gate(rng.choice(["M", "M_X"]), list(range(n)))
         measured += n
@@ -306,3 +309,72 @@ def test_native_ir_matches_the_python_build(q, monkeypatch):
         assert native[0] == python[0]
         assert native[1] == python[1]
         assert native[2][:2] == python[2][:2]
+
+
+def _frame_run(circuit, seed, shots):
+    random.seed(seed)
+    np.random.seed(seed)
+    program = Program(circuit)
+    try:
+        result = [np.asarray(a) for a in program.sample_detectors(shots=shots, dtype="auto")]
+    except Exception as error:
+        result = (type(error), str(error))
+    else:
+        result = [(a.dtype, a.shape, a.tobytes()) for a in result]
+    records = [[[(m.qudit_index, m.deterministic, m.measurement_value) for m in r] for r in rounds]
+               for rounds in (program.measurement_results or [])]
+    tableau = program.stabilizer_tableau
+    arrays = None if tableau is None else [a.tobytes() for a in tableau._arrays()]
+    return result, random.getstate(), np.random.get_state()[1].tobytes(), records, arrays
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
+    import sdim.program as program_module
+    hits = []
+    fused = program_module.Program._fused_reference
+
+    def spy(self, shots):
+        result = fused(self, shots)
+        hits.append(result is not None)
+        return result
+
+    monkeypatch.setattr(program_module.Program, "_fused_reference", spy)
+    rng = random.Random(7 * q)
+    for seed in range(14):
+        circuit = _ir_circuit(q, 3000 * q + seed, plain=seed % 3 != 2)
+        if seed % 4 == 3:
+            _break(circuit, rng)
+        shots = rng.choice([1, 9, 300])
+        native = _frame_run(circuit, seed, shots)
+        with monkeypatch.context() as m:
+            m.setattr(program_module, "_FUSED_FRAME", False)
+            m.setattr(program_module.Program, "_fused_reference", lambda self, shots: None)
+            generic = _frame_run(circuit, seed, shots)
+        assert native == generic
+    assert any(hits)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3])
+def test_packed_layout_matches_the_python_draw_list(q, monkeypatch):
+    from sdim import frame_packed
+    checked = []
+    make = frame_packed.PackedFrameShots._make_layout
+
+    def spy(self, stream):
+        make(self, stream)
+        python = SimpleNamespace()
+        num_slots = frame_packed.PackedFrameShots._draw_arrays(python, stream.plan)
+        assert num_slots == self.num_slots
+        for name in ("live_qudits", "live_slots", "fill_slot", "draw_fill", "draw_arg", "draw_op"):
+            a, b = getattr(self, name), getattr(python, name)
+            assert a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes(), name
+        checked.append(1)
+
+    monkeypatch.setattr(frame_packed.PackedFrameShots, "_make_layout", spy)
+    monkeypatch.setattr(frame_packed, "packing_pays", lambda stream: True)    # either kernel gives the same values
+    for seed in range(12):
+        _frame_run(_ir_circuit(q, 5000 + seed), seed, 300)
+    assert checked

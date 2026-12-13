@@ -1014,20 +1014,15 @@ class PackedFrameShots:
         # The draw list: the fills of the live initial Z rows, then the fills and noise gates of
         # the ops, in the order _frame_ops draws them.
         op, zf = plan.op, plan.zf
-        live_qudits = np.flatnonzero(plan.z_live0).astype(np.int64)
-        fills = (op == 15) | (((op == 14) | (op == 16)) & ((zf & _Z_A) != 0))
-        noise = (op == 17) | (op == 18)
-        fill_ops = np.flatnonzero(fills)
-        num_slots = live_qudits.shape[0] + fill_ops.shape[0]
-        self.live_qudits = live_qudits
-        self.live_slots = np.arange(live_qudits.shape[0], dtype=np.int64)
-        self.fill_slot = np.full(op.shape[0], -1, dtype=np.int64)
-        self.fill_slot[fill_ops] = np.arange(live_qudits.shape[0], num_slots, dtype=np.int64)
-        drawing = np.flatnonzero(fills | noise)
-        self.draw_fill = np.concatenate([np.ones(live_qudits.shape[0], dtype=np.bool_), fills[drawing]])
-        self.draw_arg = np.concatenate([self.live_slots,
-                                        np.where(fills[drawing], self.fill_slot[drawing], plan.pa[drawing])])
-        self.draw_op = np.concatenate([np.zeros(live_qudits.shape[0], dtype=np.int64), drawing.astype(np.int64)])
+        from ._backend import _native
+        native = _native()
+        arrays = None if native is None else native.packed_layout(op, zf, plan.z_live0, plan.pa, _Z_A)
+        if arrays is not None:
+            # The arrays below in one pass.
+            (self.live_qudits, self.live_slots, self.fill_slot, self.draw_fill, self.draw_arg, self.draw_op,
+             num_slots) = arrays
+        else:
+            num_slots = self._draw_arrays(plan)
         # A super-block runs many blocks together in the apply pass: as many as keep its frame
         # and its fills near _SUPER_BLOCK_BYTES, at most _SUPER_BLOCK_SHOTS shots, and its
         # expected events at most half of _EVENT_CAP, so that few super-blocks end early on the cap.
@@ -1043,6 +1038,25 @@ class PackedFrameShots:
         piece = _PIECE_BYTES * 8 // max(planes * self.num_records, 1)
         self.piece = max(self.super_block, piece // self.super_block * self.super_block)
         self.num_slots = num_slots
+
+    def _draw_arrays(self, plan) -> int:
+        """The draw list of _make_layout without sdim._native: sets its arrays, returns num_slots."""
+        op, zf = plan.op, plan.zf
+        live_qudits = np.flatnonzero(plan.z_live0).astype(np.int64)
+        fills = (op == 15) | (((op == 14) | (op == 16)) & ((zf & _Z_A) != 0))
+        noise = (op == 17) | (op == 18)
+        fill_ops = np.flatnonzero(fills)
+        num_slots = live_qudits.shape[0] + fill_ops.shape[0]
+        self.live_qudits = live_qudits
+        self.live_slots = np.arange(live_qudits.shape[0], dtype=np.int64)
+        self.fill_slot = np.full(op.shape[0], -1, dtype=np.int64)
+        self.fill_slot[fill_ops] = np.arange(live_qudits.shape[0], num_slots, dtype=np.int64)
+        drawing = np.flatnonzero(fills | noise)
+        self.draw_fill = np.concatenate([np.ones(live_qudits.shape[0], dtype=np.bool_), fills[drawing]])
+        self.draw_arg = np.concatenate([self.live_slots,
+                                        np.where(fills[drawing], self.fill_slot[drawing], plan.pa[drawing])])
+        self.draw_op = np.concatenate([np.zeros(live_qudits.shape[0], dtype=np.int64), drawing.astype(np.int64)])
+        return num_slots
 
     @property
     def position(self) -> int:

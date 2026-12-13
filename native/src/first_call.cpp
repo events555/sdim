@@ -363,6 +363,54 @@ nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64
                           ints(std::move(detector_seen)), nb::int_(measured));
 }
 
+using OutBool = nb::ndarray<nb::numpy, bool, nb::ndim<1>>;
+
+// The arrays of sdim.frame_packed.PackedFrameShots._make_layout up to its sizes, from the plan's
+// op, zf, z_live0 and pa: (live_qudits, live_slots, fill_slot, draw_fill, draw_arg, draw_op,
+// num_slots).  None when the lengths do not match.
+nb::object packed_layout(ConstInt64Vector op, ConstInt64Vector zf, ConstBoolVector z_live0, ConstInt64Vector pa,
+                         int64_t z_a) {
+    const size_t count = op.shape(0);
+    if (zf.shape(0) != count || pa.shape(0) != count) return nb::none();
+    std::vector<int64_t> live, live_slots, fill_slot(count, -1), draw_arg, draw_op;
+    for (size_t i = 0; i < z_live0.shape(0); ++i)
+        if (z_live0.data()[i]) live.push_back(static_cast<int64_t>(i));
+    const int64_t num_live = static_cast<int64_t>(live.size());
+    int64_t slot = num_live;
+    size_t drawn = live.size();
+    for (size_t i = 0; i < count; ++i) {
+        const int64_t o = op.data()[i];
+        if (o == 15 || ((o == 14 || o == 16) && (zf.data()[i] & z_a) != 0)) {
+            fill_slot[i] = slot++;
+            ++drawn;
+        } else if (o == 17 || o == 18) {
+            ++drawn;
+        }
+    }
+    auto* fill = new bool[drawn];
+    nb::capsule fill_owner(fill, [](void* p) noexcept { delete[] static_cast<bool*>(p); });
+    draw_arg.reserve(drawn);
+    draw_op.reserve(drawn);
+    for (int64_t j = 0; j < num_live; ++j) {
+        live_slots.push_back(j);
+        fill[j] = true;
+        draw_arg.push_back(j);
+        draw_op.push_back(0);
+    }
+    size_t k = live.size();
+    for (size_t i = 0; i < count; ++i) {
+        const int64_t o = op.data()[i];
+        const bool is_fill = fill_slot[i] >= 0;
+        if (!is_fill && o != 17 && o != 18) continue;
+        fill[k++] = is_fill;
+        draw_arg.push_back(is_fill ? fill_slot[i] : pa.data()[i]);
+        draw_op.push_back(static_cast<int64_t>(i));
+    }
+    nb::object draw_fill = OutBool(fill, {drawn}, fill_owner).cast();
+    return nb::make_tuple(ints(std::move(live)), ints(std::move(live_slots)), ints(std::move(fill_slot)), draw_fill,
+                          ints(std::move(draw_arg)), ints(std::move(draw_op)), nb::int_(slot));
+}
+
 }  // namespace
 
 void bind_first_call(nb::module_& m) {
@@ -373,6 +421,7 @@ void bind_first_call(nb::module_& m) {
           "pauli_table"_a.noconvert(), "pauli_a"_a.noconvert(), "pauli_b"_a.noconvert(), "skip_code"_a);
     m.def("store_ir", &store_ir, "ends"_a.noconvert(), "gate_ids"_a.noconvert(), "kinds"_a.noconvert(), "params"_a,
           "qudits"_a.noconvert(), "targets"_a.noconvert(), "num_qudits"_a, "dimension"_a, "probability_mode"_a);
+    m.def("packed_layout", &packed_layout, "op"_a, "zf"_a, "z_live0"_a, "pa"_a, "z_a"_a);
 }
 
 }  // namespace sdim_native

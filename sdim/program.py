@@ -1340,6 +1340,152 @@ def _store_ir(circuit, num_qudits: int, dimension):
     return None if result is None else (*result, operations)
 
 
+def _add_detector_entry(instruction, seen_measurements: int, num_detectors: int, num_observables: int,
+                        record_templates: dict, compiled_detectors: dict, dimension: int, detector_data: list,
+                        detector_list: list) -> None:
+    """
+    Program._build_ir's entry of one DETECTOR or LOGICAL_OBSERVABLE after `seen_measurements`
+    measurements and num_detectors detectors and num_observables observables: appended to
+    detector_data and its compiled function to detector_list, with the caches of the build.
+    """
+    if 'expr' not in instruction.params:
+        raise ValueError("No detector provided.")
+    is_logical = instruction.gate_id == 20
+    label = instruction.params['label'] if 'label' in instruction.params else ''
+    # TODO: Sanitize input; the expression is evaluated as Python code.
+    expression = str(instruction.params['expr'])
+    template = record_templates.get(expression, False)
+    if template is False:
+        template = _record_template(expression)
+        if template is not None:
+            template = (template[0], tuple(template[1]), template[2], template[3])
+        if len(record_templates) >= _DETECTOR_CACHE_LIMIT:
+            record_templates.clear()        # the cap holds inside a build too
+        record_templates[expression] = template
+    if template is not None and seen_measurements >= template[2]:
+        # The usual case: a repeated expression is parsed and compiled once.
+        source, arguments, needed, shift = template
+        if shift:
+            arguments = [a + seen_measurements - needed for a in arguments]
+        else:
+            arguments = list(arguments)
+    else:
+        name = _detector_name(instruction, num_observables if is_logical else num_detectors)
+        source, arguments = _resolve_record_references(expression, seen_measurements, name)
+    function = compiled_detectors.get((source, dimension))
+    if function is None:
+        function = _compile_detector(source, dimension)
+        if len(compiled_detectors) >= _DETECTOR_CACHE_LIMIT:
+            compiled_detectors.clear()
+        compiled_detectors[(source, dimension)] = function
+    # Store the compiled function, and the detector data that points to it
+    detector_data.append((len(detector_list), label, arguments, is_logical))
+    detector_list.append(function)
+
+
+def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndarray, dimension: int):
+    """
+    The DetectorData of Program._build_ir for the detectors and observables at detector_at of a
+    store (store_ir's positions, with the measurements before each), in a batch or one by one.
+    """
+    record_templates, compiled_detectors = _detector_caches()
+    detector_data = []
+    detector_list = []
+    detector_groups = []
+    detector_logical = []
+    num_detector_events = num_logical_operators = 0
+    batch = None
+    if detector_at.shape[0] >= _BATCH_MIN_DETECTORS:
+        ends, gate_ids = operations.block_arrays()[:2]
+        batch = _detector_batch(operations, detector_at, np.repeat(gate_ids, np.diff(ends, prepend=0)),
+                                detector_seen, record_templates, compiled_detectors, dimension, 0)
+    if batch is None:
+        if detector_at.shape[0]:
+            detector_groups = None
+        arrays = operations.block_arrays()
+        gate_ids, params = arrays[1].tolist(), arrays[3]
+        for block, position, seen in zip(np.searchsorted(arrays[0], detector_at, side="right").tolist(),
+                                         detector_at.tolist(), detector_seen.tolist()):
+            # The usual case in place: a dict of params with a str expression whose template and
+            # function are cached and whose references are in range.  Else _add_detector_entry
+            # on the instruction, which reads the same dict (and the same objects) in its order.
+            gate_id, block_params = gate_ids[block], params[block]
+            template = function = None
+            if type(block_params) is dict and type(block_params.get('expr')) is str:
+                template = record_templates.get(block_params['expr'])
+                if template is not None and seen >= template[2]:
+                    function = compiled_detectors.get((template[0], dimension))
+            if function is None:
+                _add_detector_entry(operations.heads_at((position,))[0], seen, num_detector_events,
+                                    num_logical_operators, record_templates, compiled_detectors, dimension,
+                                    detector_data, detector_list)
+            else:
+                _, arguments, needed, shift = template
+                if shift:
+                    arguments = [a + seen - needed for a in arguments]
+                else:
+                    arguments = list(arguments)
+                detector_data.append((len(detector_list), block_params.get('label', ''), arguments, gate_id == 20))
+                detector_list.append(function)
+            if gate_id == 19:
+                num_detector_events += 1
+            else:
+                num_logical_operators += 1
+    else:
+        entries, functions, groups, logical = batch
+        detector_data.extend(entries)
+        detector_list.extend(functions)
+        detector_groups.extend(groups)
+        detector_logical.append(logical)
+        num_logical_operators = int(np.count_nonzero(logical))
+        num_detector_events = logical.shape[0] - num_logical_operators
+    return detector_data, detector_list, detector_groups, detector_logical, num_detector_events, num_logical_operators
+
+
+def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra_shots: int, fast=None):
+    """
+    Program._build_ir of one circuit held as a store, with lazy noise or without noise gates (the
+    DEM's circuit without its noise gates): sdim._native builds the IR and the noise rows from the
+    store's arrays (`fast`, from _store_ir, is made here when not given), and only the detectors go
+    through Python.  None where the Python build takes the circuit.
+    """
+    if fast is None:
+        fast = _store_ir(circuit, num_qudits, dimension)
+        if fast is None:
+            return None
+    if not lazy_noise and fast[1].shape[0]:
+        return None         # noise to sample here
+    ir_rows, noise_kind, noise_mode, noise_log_q, detector_at, detector_seen, seen_measurements, operations = fast
+    (detector_data, detector_list, detector_groups, detector_logical, num_detector_events,
+     num_logical_operators) = _store_detectors(operations, detector_at, detector_seen, dimension)
+    detection_info = DetectorData(
+        detector_data=detector_data,
+        detector_functions=detector_list,
+        total_measurements=seen_measurements,
+        num_detector_events=num_detector_events,
+        num_logical_operators=num_logical_operators
+    )
+    if detector_groups is not None:
+        detection_info._groups = (detector_groups, np.concatenate(detector_logical) if detector_logical
+                                  else np.zeros(0, dtype=np.bool_))
+    ir_array = ir_rows.view(_IR_DTYPE).reshape(-1)
+    if not lazy_noise:
+        return ir_array, np.empty((1, extra_shots, 2), dtype=np.int64), detection_info
+    count = noise_kind.shape[0]
+    noise_model = NoiseModel(
+        kind=noise_kind,
+        mode=noise_mode,
+        log_q=noise_log_q,
+        cdf_offset=np.full(count, -1, dtype=np.int64),
+        cdf_data=np.zeros(0, dtype=np.float64),
+        table_offset=np.full(count, -1, dtype=np.int64),
+        table_size=np.zeros(count, dtype=np.int64),
+        table_cdf=np.zeros(0, dtype=np.float64),
+        table_exponents=np.zeros((0, 4), dtype=np.int64),
+    )
+    return ir_array, None, detection_info, noise_model
+
+
 def _bulk_ir_fields(operations, num_qudits: int):
     """
     The gate ids and the IR qudit and target indices of `operations` as int64 arrays, or None.
@@ -2997,6 +3143,8 @@ def _open_store(circuit):
 _SHARED_FRAME_CACHE = [None]
 # False keeps every program to its own cache (the tests' oracle of a fresh program).
 _SHARE_FRAME_CACHES = True
+# Whether _frame_shots may run its first-call setup in one pass (see Program._fused_reference).
+_FUSED_FRAME = True
 # (weak reference to the circuit, number of instructions) of the last _frame_shots on a single
 # circuit held as a store.
 _LAST_FRAME_STORE = [None]
@@ -4098,23 +4246,29 @@ class Program:
         keeps = signature == self._frame_signature or (
             store_circuit and _seen_before(_LAST_FRAME_STORE, self.circuits[0], signature[1][0]))
         state_before = random.getstate() if keeps else None
-        self._tableau_noise_enabled = False
-        try:
-            records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
-        finally:
-            self._tableau_noise_enabled = True
-        state_after = random.getstate() if keeps else None
-        if records is None:
-            reference_array = self._results_to_array(self.measurement_results)
-            max_rounds = reference_array.shape[1] if reference_array.ndim > 1 else 0
+        fused = None if keeps else self._fused_reference(shots)
+        if fused is not None:
+            records, ir_array, detector_info, noise_model, plan, noise = fused
+            dimension = plan.dimension
         else:
-            max_rounds = records.max_rounds()
-        num_qudits = self.stabilizer_tableau.num_qudits
-        dimension = self.stabilizer_tableau.dimension
-        ir_array, _, detector_info, noise_model = self._build_ir(
-            self.circuits, shots, sample_noise=False, num_qudits=num_qudits)
-        plan = _prepare_frame(ir_array, max_rounds, num_qudits, dimension, shots)
-        stream = _FrameStream(plan, noise_model)
+            noise = None
+            self._tableau_noise_enabled = False
+            try:
+                records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
+            finally:
+                self._tableau_noise_enabled = True
+            state_after = random.getstate() if keeps else None
+            if records is None:
+                reference_array = self._results_to_array(self.measurement_results)
+                max_rounds = reference_array.shape[1] if reference_array.ndim > 1 else 0
+            else:
+                max_rounds = records.max_rounds()
+            num_qudits = self.stabilizer_tableau.num_qudits
+            dimension = self.stabilizer_tableau.dimension
+            ir_array, _, detector_info, noise_model = self._build_ir(
+                self.circuits, shots, sample_noise=False, num_qudits=num_qudits)
+            plan = _prepare_frame(ir_array, max_rounds, num_qudits, dimension, shots)
+        stream = _FrameStream(plan, noise_model, noise)
         reference = None if records is None else records.reference(plan.record_qudit, dimension)
         if reference is None:
             # Read from the reference shot's result objects, so every record must have one.
@@ -4141,6 +4295,92 @@ class Program:
                     _SHARED_FRAME_CACHE[0] = self._frame_cache
         self._frame_signature = signature
         return _FrameShots(stream, reference), detector_info
+
+    def _fused_reference(self, shots: int):
+        """
+        What _frame_shots computes up to its frame plan, (reference records, IR, detector data,
+        noise model, plan), for a program of one circuit held as a store whose initial tableau
+        the compiled gate loop runs natively in one pass (see TableauRunner.compile and
+        _native_records): sdim._native's runner program, IR and frame plan are all made before the
+        reference shot runs, with the same draws and the same state of the program after it, and
+        only the detectors are compiled after it, as _build_ir does.  None, with nothing changed,
+        wherever _frame_shots takes another path or may raise before its detectors.
+        """
+        if not _FUSED_FRAME or len(self.circuits) != 1:
+            return None
+        from ._backend import _native, compile_operations, is_store
+        from .tableau import tableau_runner as runner
+        native = _native()
+        initial = self.initial_tableau
+        if native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial):
+            return None
+        circuit = self.circuits[0]
+        operations = compile_operations(circuit)
+        if not is_store(operations):
+            return None
+        arrays = operations.block_arrays()
+        n, d = initial.num_qudits, initial.dimension
+        count = len(operations)
+        if (arrays is None or count < runner._MIN_WORK or count < runner._MIN_PER_SHOT
+                or count * runner._QUDITS_SQUARED_PER_OPERATION < n ** 2
+                or _member(arrays[1], _NON_CLIFFORD_TABLE).any()):
+            return None
+        program = native.store_runner_program(
+            arrays[0], arrays[1], arrays[2], arrays[5], arrays[6], n, d, runner._ONE_QUDIT_TABLE,
+            runner._TWO_QUDIT_TABLE, runner._ANNOTATION_TABLE, runner._PAULI_TABLE, runner._PAULI_A_TABLE,
+            runner._PAULI_B_TABLE, runner._SKIP)
+        if program is None:
+            return None
+        codes = program[:, 0]
+        if (codes < 0).any():
+            return None
+        fast = _store_ir(circuit, n, circuit.dimension)
+        if fast is None:
+            return None
+        rows = fast[0]
+        measuring = np.flatnonzero((codes == runner._MEASURE) | (codes == runner._MEASURE_X)
+                                   | (codes == runner._RESET))
+        slots = program[measuring, 1]
+        max_rounds = int(np.bincount(slots).max()) if slots.shape[0] else 0
+        gate_ids = np.ascontiguousarray(rows[:, 0])
+        out = native.prepare_frame(gate_ids, np.ascontiguousarray(rows[:, 1]), np.ascontiguousarray(rows[:, 2]),
+                                   np.ascontiguousarray(rows[:, 3]), _FRAME_GATE_TABLE, _NON_CLIFFORD_TABLE,
+                                   _TWO_QUDIT_FRAME_TABLE, max_rounds, n, d)
+        if out is None or type(out[0]) is str:
+            return None
+        tableau = copy.deepcopy(initial)
+        if not (type(tableau.dimension) is int and tableau._fast_params() is not None and tableau._writeable()):
+            return None
+        # The reference shot, as _run_tableau runs it with records (see _simulate_tableau).
+        num_qudits = self._tableau_size()[0]
+        self.measurement_results = [[] for _ in range(num_qudits)]
+        self.stabilizer_tableau = tableau
+        tableau.modulo()
+        fast_d, order, phase_order = tableau._fast_params()
+        k = measuring.shape[0]
+        ops = np.empty(k, dtype=np.int64)
+        values = np.empty(k, dtype=np.int64)
+        deterministic = np.empty(k, dtype=np.bool_)
+        k = native.tableau_run(program, runner._BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
+                               tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector,
+                               fast_d, order, phase_order, d == 2 and runner._BIT_ROWS, ops, values, deterministic,
+                               np.zeros(n, dtype=np.int64), runner.measurement_outcome)
+        tableau.modulo()
+        ops, values, deterministic = ops[:k], values[:k], deterministic[:k]
+        rest = measuring.tolist()
+        measured = dict(zip(rest, arrays[5][rest].tolist()))
+        records = _ReferenceRecords(num_qudits, measured, program[:, 1][ops], ops, values, deterministic)
+        self.__dict__["_reference_records"] = records
+        self._pauli_samplers = None
+        self._tableau_noise_enabled = True
+        ir_array, _, detector_info, noise_model = _store_build_ir(circuit, n, circuit.dimension, True, shots, fast)
+        plan = _FramePlan(int(d), int(n), int(shots), gate_ids, *out)
+        # _FrameStream's noise arrays, which _make_noise makes the same: store_ir's noise rows are
+        # one per noise gate of the plan, of kinds 0 to 3 and without tables, so its checks pass.
+        noise = (noise_model.kind, noise_model.mode, noise_model.log_q, noise_model.cdf_offset,
+                 noise_model.cdf_data, 0, noise_model.table_offset, noise_model.table_size,
+                 noise_model.table_cdf, noise_model.table_exponents, {})
+        return records, ir_array, detector_info, noise_model, plan, noise
 
     def _new_frame_cache(self, size, state_before, state_after, ir_array, detector_info, noise_model, plan,
                          reference):
@@ -4787,6 +5027,11 @@ class Program:
         dimension = circuits[0].dimension
         if num_qudits is None:
             num_qudits = max(circuit.num_qudits for circuit in circuits)
+        # One circuit held as a store, with lazy noise or without noise gates: see _store_build_ir.
+        if len(circuits) == 1 and not building_error_mechanism:
+            built = _store_build_ir(circuits[0], num_qudits, dimension, lazy_noise, extra_shots)
+            if built is not None:
+                return built
 
         # Detector related counters
         seen_measurements = 0
@@ -4963,98 +5208,12 @@ class Program:
         def _add_detector(instruction, seen_measurements):
             # One DETECTOR or LOGICAL_OBSERVABLE, after `seen_measurements` measurements.
             nonlocal num_detector_events, num_logical_operators
-            if 'expr' not in instruction.params:
-                raise ValueError("No detector provided.")
-            is_logical = instruction.gate_id == 20
-            label = instruction.params['label'] if 'label' in instruction.params else ''
-            # TODO: Sanitize input; the expression is evaluated as Python code.
-            expression = str(instruction.params['expr'])
-            template = record_templates.get(expression, False)
-            if template is False:
-                template = _record_template(expression)
-                if template is not None:
-                    template = (template[0], tuple(template[1]), template[2], template[3])
-                if len(record_templates) >= _DETECTOR_CACHE_LIMIT:
-                    record_templates.clear()        # the cap holds inside a build too
-                record_templates[expression] = template
-            if template is not None and seen_measurements >= template[2]:
-                # The usual case: a repeated expression is parsed and compiled once.
-                source, arguments, needed, shift = template
-                if shift:
-                    arguments = [a + seen_measurements - needed for a in arguments]
-                else:
-                    arguments = list(arguments)
-            else:
-                name = _detector_name(instruction, num_logical_operators if is_logical else num_detector_events)
-                source, arguments = _resolve_record_references(expression, seen_measurements, name)
-            function = compiled_detectors.get((source, dimension))
-            if function is None:
-                function = _compile_detector(source, dimension)
-                if len(compiled_detectors) >= _DETECTOR_CACHE_LIMIT:
-                    compiled_detectors.clear()
-                compiled_detectors[(source, dimension)] = function
-            # Store the compiled function, and the detector data that points to it
-            detector_data.append((len(detector_list), label, arguments, is_logical))
-            detector_list.append(function)
-
+            _add_detector_entry(instruction, seen_measurements, num_detector_events, num_logical_operators,
+                                record_templates, compiled_detectors, dimension, detector_data, detector_list)
             if instruction.gate_id == 19:
                 num_detector_events += 1
             else:
                 num_logical_operators +=1
-
-        # One circuit held as a store, with lazy noise or without noise gates: sdim._native builds
-        # the IR and the noise rows from the store's arrays, and only the detectors go through
-        # _add_detector (or in a batch).
-        fast = (_store_ir(circuits[0], num_qudits, dimension)
-                if len(circuits) == 1 and not building_error_mechanism else None)
-        if fast is not None and not lazy_noise and fast[1].shape[0]:
-            fast = None         # noise to sample here, as below
-        if fast is not None:
-            ir_rows, noise_kind, noise_mode, noise_log_q, detector_at, detector_seen, seen_measurements, operations = fast
-            batch = None
-            if detector_at.shape[0] >= _BATCH_MIN_DETECTORS:
-                ends, gate_ids = operations.block_arrays()[:2]
-                batch = _detector_batch(operations, detector_at, np.repeat(gate_ids, np.diff(ends, prepend=0)),
-                                        detector_seen, record_templates, compiled_detectors, dimension, 0)
-            if batch is None:
-                if detector_at.shape[0]:
-                    detector_groups = None
-                for instruction, seen in zip(operations.heads_at(detector_at.tolist()), detector_seen.tolist()):
-                    _add_detector(instruction, seen)
-            else:
-                entries, functions, groups, logical = batch
-                detector_data.extend(entries)
-                detector_list.extend(functions)
-                detector_groups.extend(groups)
-                detector_logical.append(logical)
-                num_logical_operators = int(np.count_nonzero(logical))
-                num_detector_events = logical.shape[0] - num_logical_operators
-            detection_info = DetectorData(
-                detector_data=detector_data,
-                detector_functions=detector_list,
-                total_measurements=seen_measurements,
-                num_detector_events=num_detector_events,
-                num_logical_operators=num_logical_operators
-            )
-            if detector_groups is not None:
-                detection_info._groups = (detector_groups, np.concatenate(detector_logical) if detector_logical
-                                          else np.zeros(0, dtype=np.bool_))
-            ir_array = ir_rows.view(_IR_DTYPE).reshape(-1)
-            if not lazy_noise:
-                return ir_array, np.empty((1, extra_shots, 2), dtype=np.int64), detection_info
-            count = noise_kind.shape[0]
-            noise_model = NoiseModel(
-                kind=noise_kind,
-                mode=noise_mode,
-                log_q=noise_log_q,
-                cdf_offset=np.full(count, -1, dtype=np.int64),
-                cdf_data=np.zeros(0, dtype=np.float64),
-                table_offset=np.full(count, -1, dtype=np.int64),
-                table_size=np.zeros(count, dtype=np.int64),
-                table_cdf=np.zeros(0, dtype=np.float64),
-                table_exponents=np.zeros((0, 4), dtype=np.int64),
-            )
-            return ir_array, None, detection_info, noise_model
 
         # The IR of each circuit: a list of rows, or the arrays of _bulk_ir_fields.  A circuit of
         # plain int gate ids and indices goes in bulk, and then only the instructions that need
