@@ -195,12 +195,23 @@ def _event_probability_mode(probability: float) -> tuple[int, float]:
     p = NaN and never for p <= 0, and so does the sampled-noise kernel.
     """
     p = float(probability)
+    mode = _PROBABILITY_MODES.get(p)
+    if mode is not None:
+        return mode
     if np.isnan(p) or p >= 1.0:
         return _NOISE_ALWAYS, 0.0
     if p <= 0.0:
         return _NOISE_NEVER, 0.0
     # Correctly rounded, so the same on every platform (see sdim._geometric).
-    return _NOISE_GEOMETRIC, _log_keep(p)
+    mode = _NOISE_GEOMETRIC, _log_keep(p)
+    if len(_PROBABILITY_MODES) >= 4096:
+        _PROBABILITY_MODES.clear()
+    _PROBABILITY_MODES[p] = mode
+    return mode
+
+
+# _event_probability_mode of the probabilities in (0, 1) met so far, by value: it depends on p alone.
+_PROBABILITY_MODES = {}
 
 
 def _prob_dist_cdf(distribution, dimension: int) -> np.ndarray:
@@ -2976,6 +2987,12 @@ def _seen_again(slot, circuit, size) -> bool:
     return last is not None and last[0]() is circuit and last[1] == size
 
 
+def _seen_before(slot, circuit, size) -> bool:
+    """What _seen_again(slot, circuit, size) returns, without changing the slot."""
+    last = slot[0]
+    return last is not None and last[0]() is circuit and last[1] == size
+
+
 def _shared_frame_cache(circuits):
     """The shared _FrameCache of `circuits` (a program's list), or None.  The caller checks that it matches."""
     cache = _SHARED_FRAME_CACHE[0]
@@ -4047,13 +4064,20 @@ class Program:
     def _frame_shots(self, shots: int) -> tuple:
         """Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler)."""
         size = self._tableau_size()
-        state_before = random.getstate()
+        # Whether this call keeps a cache (see below), which alone needs the states of `random`.
+        from ._backend import compile_operations
+        signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
+        store_circuit = (len(self.circuits) == 1 and _SHARE_FRAME_CACHES
+                         and _open_store(self.circuits[0]) is not None)
+        keeps = signature == self._frame_signature or (
+            store_circuit and _seen_before(_LAST_FRAME_STORE, self.circuits[0], signature[1][0]))
+        state_before = random.getstate() if keeps else None
         self._tableau_noise_enabled = False
         try:
             records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
         finally:
             self._tableau_noise_enabled = True
-        state_after = random.getstate()
+        state_after = random.getstate() if keeps else None
         if records is None:
             reference_array = self._results_to_array(self.measurement_results)
             max_rounds = reference_array.shape[1] if reference_array.ndim > 1 else 0
@@ -4078,12 +4102,11 @@ class Program:
         # circuits grew, does not, so it costs what it always did.  So does a call of any program
         # on a single circuit held as a store, unchanged in size since the last such call, and that
         # one keeps it for every program of the circuit (see _shared_frame_cache).
-        from ._backend import compile_operations
-        signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
         share = False
-        if len(self.circuits) == 1 and _SHARE_FRAME_CACHES and _open_store(self.circuits[0]) is not None:
+        if store_circuit:
             share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
-        if signature == self._frame_signature or share:
+        # `keeps` was false (no states of `random` taken) only if another thread used the slot meanwhile.
+        if (signature == self._frame_signature or share) and keeps:
             self._frame_cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
                                                       noise_model, plan, reference)
             if self._frame_cache is not None:
@@ -4971,7 +4994,9 @@ class Program:
                 ir_parts.append((gid_array, qa_array, qb_array, scalar_array))
                 operations = circuit_operations
                 special = special.tolist()
-                instructions = (operations.instructions_at(special) if is_store(operations)
+                # The loop reads only the gate id, name and params of these, which a store's
+                # operations share with the first of their block.
+                instructions = (operations.heads_at(special) if is_store(operations)
                                 else [operations[i] for i in special])
                 measurements_before_circuit = seen_measurements
 
