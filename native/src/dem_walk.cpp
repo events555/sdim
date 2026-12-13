@@ -383,7 +383,7 @@ struct Plan {
     std::vector<uint32_t> fix;
     // Plan::fix for bit-packed rows of `words_nd` detectors (made by word_lists on the first such
     // walk), when no mechanism has an odd coefficient past its first G = words_g <= 4 generators
-    // and its detector targets fit W = words_w <= 4 8-byte windows of the row: mechanism k's
+    // and its detector targets fit W = words_w <= 3 8-byte windows of the row: mechanism k's
     // record at words[(H + W G) k ..], H = 1 + W / 2, is the byte offset of its first window with
     // the observable byte that generator g flips at bit 32 + 8 g, the offsets of its other windows
     // two to a word (unused ones repeat the first, with no bits), then the bits that each
@@ -1108,18 +1108,24 @@ struct LaneByteSink : LaneBitsSink {
         __builtin_prefetch(r);
         __builtin_prefetch(r + kStride - 1);
     }
+    // Byte gi of the result is 0xff when bit gi of the mask is set (gi < 8).
+    [[gnu::always_inline]] static inline uint64_t spread(uint32_t mask) {
+        const auto four = [](uint64_t x) { return ((x * 0x00204081u) & 0x01010101u) * 0xffu; };
+        return four(mask & 15) | four((mask >> 4) & 15) << 32;
+    }
     [[gnu::always_inline]] inline void fire(uint32_t k, uint32_t mask, int64_t row) const {
         const uint32_t* r = bytes + kStride * k;
         uint8_t* base = det + row * ds;
+        const uint64_t on = spread(mask);
 #pragma GCC unroll 8
         for (int64_t j = 0; j < kFixMax; ++j) {
             const uint32_t e = r[1 + j];
-            base[e >> 8] ^= static_cast<uint8_t>(((mask >> (e & 31)) & 1) << ((e >> 5) & 7));
+            base[e >> 16] ^= static_cast<uint8_t>((on >> (e & 63)) & (e >> 8));
         }
         if constexpr (Obs) {
-            uint32_t vo = 0;
-#pragma GCC unroll 4
-            for (int gi = 0; gi < 4; ++gi) vo ^= (r[0] >> (8 * gi)) & (0u - ((mask >> gi) & 1));
+            uint32_t vo = r[0] & static_cast<uint32_t>(on);
+            vo ^= vo >> 16;
+            vo ^= vo >> 8;
             obs[row * os] ^= static_cast<uint8_t>(vo);
         }
     }
@@ -1436,8 +1442,9 @@ SDIM_VL_TARGET [[gnu::always_inline]] inline __m512d vl_ln(const GeoTables& g, _
     return _mm512_add_pd(_mm512_mul_pd(k, _mm512_set1_pd(g.ln2)), _mm512_add_pd(ln_c, p));
 }
 
+// Out of line: vl_service holds the lanes' state, and inlined here the loop would lack registers.
 template <typename Sink>
-void vl_apply(const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, const uint64_t* ev, int64_t ne,
+[[gnu::noinline]] void vl_apply(const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, const uint64_t* ev, int64_t ne,
               int64_t lo, const Sink& sink) {
     if (fx != nullptr) {
         for (int64_t e = 0; e < ne; ++e) {
@@ -1926,11 +1933,13 @@ nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI6
 }
 
 // Plan::bytes for rows of nd detectors and obs_bytes bytes of observables, or none when the plan
-// has no Plan::fix, a target is past 2**24 bytes, or a mechanism flips an observable past the
-// first 8 or with a generator past the first 4.
+// has no Plan::fix, a row is 2**16 bytes or more, a detector's generator is past the first 8, or a
+// mechanism flips an observable past the first 8 or with a generator past the first 4. A record is
+// the observable header (byte g: the observables of generator g) and kFixMax entries
+// byte << 16 | bit mask << 8 | 8 * generator; a pad repeats an entry's byte with no bit.
 void byte_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
     const size_t n = plan.foff.size();
-    if (plan.fix.empty() || nd < 1 || (nd + 7) / 8 >= (int64_t{1} << 24)) return;
+    if (plan.fix.empty() || nd < 1 || (nd + 7) / 8 >= (int64_t{1} << 16)) return;
     bool any_obs = false;
     std::vector<uint32_t> out(n * (1 + kFixMax), 0);
     for (size_t k = 0; k < n; ++k) {
@@ -1941,14 +1950,15 @@ void byte_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
             const int64_t t = fl[j] >> 5;
             const uint32_t gen = fl[j] & 31;
             if (t < nd) {
-                r[1 + n_det++] = static_cast<uint32_t>((t >> 3) << 8 | (t & 7) << 5) | gen;
+                if (gen >= 8) return;
+                r[1 + n_det++] = static_cast<uint32_t>((t >> 3) << 16 | (uint32_t{1} << (t & 7)) << 8 | 8 * gen);
             } else {
                 if (t - nd >= 8 || obs_bytes < 1 || gen >= 4) return;
                 r[0] ^= 1u << (8 * gen + (t - nd));
                 any_obs = true;
             }
         }
-        for (int64_t j = n_det; j < kFixMax; ++j) r[1 + j] = (n_det ? r[1 + j % n_det] & ~31u : 0u) | 31u;
+        for (int64_t j = n_det; j < kFixMax; ++j) r[1 + j] = n_det ? r[1 + j % n_det] & ~0xffffu : 0u;
     }
     plan.bytes = std::move(out);
     plan.words_obs = any_obs;
@@ -1956,7 +1966,7 @@ void byte_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
 
 // Plan::words for rows of nd detectors and obs_bytes bytes of observables, made once; false when
 // the plan has none for them: no Plan::fix, rows of fewer than 8 bytes, or a mechanism whose
-// detectors do not fit 4 windows, that flips an observable past the first 8 or has an odd
+// detectors do not fit 3 windows, that flips an observable past the first 8 or has an odd
 // coefficient past its first 4 generators. A mechanism's windows are taken greedily from its
 // lowest target byte, each starting at its first byte not yet covered (or 8 bytes before the end
 // of the row), so they hold each target once.
@@ -1992,9 +2002,9 @@ bool word_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
                 if (win[k].empty()) win[k].push_back(0);
                 n_win = std::max(n_win, win[k].size());
             }
-            ok = ok && n_gen <= 4 && n_win <= 2;
+            ok = ok && n_gen <= 4 && n_win <= 3;
             const int g_n = n_gen <= 2 ? 2 : 4;
-            const int w_n = n_win == 1 ? 1 : n_win == 2 ? 2 : 4;
+            const int w_n = static_cast<int>(n_win);
             const size_t head = 1 + w_n / 2;
             const size_t stride = head + static_cast<size_t>(w_n * g_n);
             std::vector<uint64_t> words(ok ? n * stride : 0, 0);
@@ -2147,14 +2157,14 @@ bool run(const Plan& plan, AnyPack pack_any, int64_t c_lo, int64_t c_hi, AnyRows
                     pick.template operator()<2, 1>();
                 } else if (gw == 22) {
                     pick.template operator()<2, 2>();
-                } else if (gw == 24) {
-                    pick.template operator()<2, 4>();
+                } else if (gw == 23) {
+                    pick.template operator()<2, 3>();
                 } else if (gw == 41) {
                     pick.template operator()<4, 1>();
                 } else if (gw == 42) {
                     pick.template operator()<4, 2>();
                 } else {
-                    pick.template operator()<4, 4>();
+                    pick.template operator()<4, 3>();
                 }
                 return true;
             }
