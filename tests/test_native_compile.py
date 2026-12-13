@@ -270,3 +270,111 @@ def test_detector_errors_match_the_python_path(monkeypatch):
             outs.append(Program(odd).sample_detectors(30))
     for a, b in zip(*outs):
         np.testing.assert_array_equal(a, b)
+
+
+def _plan_or_error(ir_array, max_rounds, n, d, shots=3):
+    import dataclasses
+    from sdim.program import _prepare_frame
+    try:
+        plan = _prepare_frame(ir_array, max_rounds, n, d, shots)
+    except Exception as e:
+        return type(e), str(e)
+    return [(a.dtype, a.shape, a.tobytes()) if isinstance(a, np.ndarray) else a
+            for a in (getattr(plan, f.name) for f in dataclasses.fields(plan))]
+
+
+@pytest.mark.parametrize("d", DIMENSIONS)
+def test_prepare_frame_matches_the_python_path_on_random_ir(d, monkeypatch):
+    """Random IR rows, valid or not (T, unknown ids, indices out of range, MUL without an inverse, too few rounds)."""
+    ir_dtype = np.dtype([('gate_id', np.int64), ('qudit_index', np.int64), ('target_index', np.int64),
+                         ('scalar', np.int64)])
+    rng = random.Random(d)
+    gates = list(range(-1, 26)) + [99] + [5, 9, 11, 13, 14, 15, 16, 17, 18, 22] * 3
+    errors = 0
+    for trial in range(300):
+        n = rng.randint(0, 6)
+        count = rng.randint(0, 40)
+        spread = 1 if trial % 3 else n + 2      # mostly in range, so the later checks are reached
+        rows = np.zeros(count, dtype=ir_dtype)
+        for i in range(count):
+            g = rng.choice(gates)
+            if trial % 5 and g in (23, 24):
+                g = 5
+            rows[i] = (g, rng.randint(-n - spread + 1, n + spread - 2) if n else rng.randint(-2, 1),
+                       rng.randint(-n - 2, n + 1) if trial % 7 == 1 else
+                       rng.randint(-n - spread + 1, n + spread - 2) if n else -1,
+                       rng.choice([-1, 0, 1, 2, d, d + 1, 2 * d, -d - 1, 2 ** 62]))
+        max_rounds = rng.randint(0, 6)
+        native = _plan_or_error(rows, max_rounds, n, d)
+        with monkeypatch.context() as m:
+            _python_only(m)
+            python = _plan_or_error(rows, max_rounds, n, d)
+        assert native == python
+        errors += type(native) is tuple
+    assert 30 < errors < 270
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 65537])
+def test_tableau_runner_compiles_like_the_python_path(d, monkeypatch):
+    """runner_codes gives the codes, rows and measured indices of the mask path, unusual operations included."""
+    from sdim.tableau.tableau_prime import ExtendedTableau
+    rng = random.Random(d + 1)
+    one = ["I", "X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "M", "M_X", "RESET"]
+    two = ["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
+    for trial in range(40):
+        n = rng.randint(2, 7)
+        c = Circuit(n, d)
+        for _ in range(rng.randint(20, 120)):
+            r = rng.random()
+            if r < 0.5:
+                c.add_gate(rng.choice(one), rng.randrange(-n, n))
+            elif r < 0.85:
+                a, b = rng.sample(range(-n, n), 2)
+                c.add_gate(rng.choice(two), a, b)
+            elif r < 0.9:
+                c.add_gate("N1", rng.randrange(n), prob=0.1)
+            elif r < 0.95 and d > 2:
+                c.add_gate("MUL", rng.randrange(n), a=rng.randrange(1, d))
+            else:
+                c.add_gate("TICK")
+        if trial % 4 == 0:
+            c.add_gate("M", n - 1)
+            c.add_gate("DETECTOR", expr="rec[-1]")
+        tableau = ExtendedTableau(n, d)
+        program = Program(c)
+        compiled = TableauRunner.compile([c], tableau, program._qudit_positions, False, 4)
+        with monkeypatch.context() as m:
+            _python_only(m)
+            expected = TableauRunner.compile([c], tableau, program._qudit_positions, False, 4)
+        assert (compiled is None) == (expected is None)
+        if compiled is not None:
+            assert compiled._program.tobytes() == expected._program.tobytes()
+            assert compiled._measured == expected._measured
+            assert [type(v) for v in compiled._measured.values()] == [type(v) for v in expected._measured.values()]
+            assert (compiled._num_measurements, compiled._has_noise) == (expected._num_measurements, expected._has_noise)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_sample_plan_layout_matches_the_python_path(seed, monkeypatch):
+    """sample_layout lays out _sample_plan as NumPy does: bins, order, blocks, cost, for any probabilities."""
+    from sdim.dem import _sample_plan
+    rng = np.random.default_rng(seed)
+    special = np.array([0.0, -0.25, 1.0, 1.5, np.inf, 0.5, 2.0 ** -1074, 1e-300, 0.999999, 0.125, 0.1406])
+    for _ in range(60):
+        n_mech = int(rng.integers(0, 40))
+        prob = np.where(rng.random(n_mech) < 0.3, rng.choice(special, n_mech), rng.random(n_mech) ** 3)
+        n_gens = rng.integers(0, 4, n_mech).astype(np.int64)
+        sizes = rng.integers(0, 4, int(n_gens.sum())).astype(np.int64)
+        n_ent = int(sizes.sum())
+        tgt = rng.integers(0, 50, n_ent).astype(np.int64)
+        val = rng.integers(0, 7, n_ent).astype(np.int64)
+        for d, montgomery, dtype in ((7, True, np.int32), (8, False, np.int64)):
+            native = _sample_plan(prob, n_gens, sizes, tgt, val, d, montgomery, dtype)
+            with monkeypatch.context() as m:
+                _python_only(m)
+                python = _sample_plan(prob, n_gens, sizes, tgt, val, d, montgomery, dtype)
+            for a, b in zip(native, python):
+                if isinstance(a, np.ndarray):
+                    assert (a.dtype, a.shape, a.tobytes()) == (b.dtype, b.shape, b.tobytes())
+                else:
+                    assert type(a) is type(b) and a == b

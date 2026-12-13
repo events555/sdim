@@ -224,7 +224,7 @@ class _OperationStore:
     The compile passes read the blocks as arrays (see block_arrays, made when first asked and
     kept until the next append), and read an instruction only where they need one (__getitem__).
     """
-    __slots__ = ("blocks", "lock", "closed", "made", "taken", "_cache")
+    __slots__ = ("blocks", "lock", "closed", "made", "taken", "_cache", "_derived")
 
     def __init__(self, blocks=None):
         self.blocks = [] if blocks is None else blocks
@@ -235,6 +235,8 @@ class _OperationStore:
         self.made = None
         self.taken = 0
         self._cache = None
+        # What instructions_at and subset made from the arrays in _cache, kept as long as they are.
+        self._derived = {}
 
     def late(self) -> None:
         # The list has been made, or is being made: the blocks it was made without go to it, in
@@ -304,6 +306,7 @@ class _OperationStore:
                       int(ends[-1]) if count else 0, np.array(qudits, dtype=np.int64),
                       np.array(targets, dtype=np.int64), ends.tolist())
         self._cache = (count, result)
+        self._derived = {}
         return result
 
     def _arrays(self):
@@ -369,10 +372,16 @@ class _OperationStore:
 
     def instructions_at(self, positions) -> list:
         """
-        New CircuitInstructions equal to those at positions (a list of valid indices, increasing),
-        made a whole block at a time where positions holds all of one.
+        CircuitInstructions equal to those at positions (a list of valid indices, increasing),
+        made a whole block at a time where positions holds all of one.  Each is made once while the
+        arrays are kept (until the next append), and given again to later calls: the compile
+        passes only read them, as they read the instructions of a circuit's list.
         """
         ends = self._arrays()[7]
+        known = self._derived.setdefault("instructions", {})
+        made = list(map(known.get, positions))
+        if None not in made:
+            return made
         blocks = self.blocks
         made = []
         at, count = 0, len(positions)
@@ -387,14 +396,21 @@ class _OperationStore:
             else:
                 made.append(self._instruction(index, block, ends))
                 at += 1
+        known.update(zip(positions, made))
         return made
 
     def subset(self, keep) -> "_OperationStore":
         """
-        A new store of the operations where `keep` (a bool array over the operations) is true,
-        in order, each sharing its block's objects as here.
+        A store of the operations where `keep` (a bool array over the operations) is true, in
+        order, each sharing its block's objects as here.  The store for a mask is kept with the
+        arrays (until the next append) and given again while nothing has made its list.
         """
         ends, gate_ids, kinds, params, _, qudits, targets, _ = self._arrays()
+        subsets = self._derived.setdefault("subsets", {})
+        key = keep.tobytes()
+        store = subsets.get(key)
+        if store is not None and not store.closed:
+            return store
         blocks = self.blocks
         starts = np.concatenate(([0], ends[:-1])) if len(ends) else ends
         counts = np.add.reduceat(keep.astype(np.int64), starts) if len(ends) else ends
@@ -415,6 +431,8 @@ class _OperationStore:
         store._cache = (len(new), (new_ends, gate_ids[kept], kinds[kept], [params[block] for block in kept.tolist()],
                                    int(new_ends[-1]) if len(new) else 0, qudits[keep], targets[keep],
                                    new_ends.tolist()))
+        if len(subsets) < 4 or key in subsets:
+            subsets[key] = store
         return store
 
     def params_at(self, positions) -> list:

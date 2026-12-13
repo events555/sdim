@@ -9,5 +9,7 @@ namespace sdim_native {
 void bind_tableau_run(nanobind::module_& m);
 void bind_compile(nanobind::module_& m);
 void bind_dem_build(nanobind::module_& m);  // dem_build.cpp
+void bind_dem_core(nanobind::module_& m);  // dem_core.cpp
+void bind_frame_prep(nanobind::module_& m);  // frame_prep.cpp
 
 }  // namespace sdim_native

@@ -233,8 +233,8 @@ def _setup_outcomes(circuits):
 
 @pytest.mark.parametrize("d", [2, 3, 2147483629])
 def test_array_setup_matches_the_loops(monkeypatch, d):
-    """The array paths that large circuits take (_ARRAY_MIN_OPERATIONS, _BATCH_MIN_DETECTORS) give the loops' results and errors."""
-    import sdim.dem as dem
+    """The array paths (sdim._native's, and _detector_batch for many detectors) give the loops' results and errors."""
+    import sdim._backend as backend
     rng = random.Random(d)
     circuits = [_circuit(d, d)] + [_mixed_circuit(rng, d) for _ in range(4)]
     bad_qudit = _mixed_circuit(rng, d)
@@ -247,12 +247,16 @@ def test_array_setup_matches_the_loops(monkeypatch, d):
         magic.add_gate("T", 1)
         circuits.append(magic)
 
-    def outcomes(operations, detectors):
-        monkeypatch.setattr(program, "_ARRAY_MIN_OPERATIONS", operations)
-        monkeypatch.setattr(dem, "_ARRAY_MIN_OPERATIONS", operations)
-        monkeypatch.setattr(program, "_BATCH_MIN_DETECTORS", detectors)
-        return _setup_outcomes(circuits)
+    def outcomes(native, detectors):
+        with monkeypatch.context() as m:
+            if not native:
+                m.setattr(backend, "_native", lambda: None)
+            m.setattr(program, "_BATCH_MIN_DETECTORS", detectors)
+            return _setup_outcomes(circuits)
 
-    loops = outcomes(10 ** 9, 10 ** 9)
-    assert loops == outcomes(0, 0)
+    loops = outcomes(False, 10 ** 9)
+    assert loops == outcomes(True, 0)
+    for c in circuits:
+        c.operations    # the instructions' arrays, where the ones above read the stores'
+    assert loops == outcomes(True, 0)
     assert [type(x) for x in loops[15:]].count(tuple) >= 4    # the bad circuits raise

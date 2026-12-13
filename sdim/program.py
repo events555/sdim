@@ -177,10 +177,8 @@ _FRAME_GATE_TABLE = _gate_table(_FRAME_GATES.tolist())
 _NON_CLIFFORD_TABLE = _gate_table(NON_CLIFFORD_GATE_IDS)
 _TWO_QUDIT_FRAME_TABLE = _gate_table((9, 10, 11, 12, 13, 18))
 
-# Below these sizes the setup takes its per-instruction loops, whose fixed cost is lower than that
-# of the array versions (they give the same results and errors): circuits of fewer operations, and
-# circuits with fewer detectors and observables for _detector_batch.
-_ARRAY_MIN_OPERATIONS = 4096
+# Below this many detectors and observables the setup takes its per-instruction loop, whose fixed
+# cost is lower than that of _detector_batch (they give the same results and errors).
 _BATCH_MIN_DETECTORS = 256
 
 # Throwaway generator used only to run numpy's own validation of prob_dist (size=0 draws nothing)
@@ -919,6 +917,29 @@ def _prepare_frame(ir_array: np.ndarray, max_rounds: int, n_qudits: int, dimensi
         raise ValueError(f"Dimension must be below 2**31, not {d}.")
 
     gate_ids = np.asarray(ir_array['gate_id'], dtype=np.int64)
+    from ._backend import _native
+    native = _native()
+    if native is not None:
+        try:
+            columns = tuple(np.ascontiguousarray(ir_array[name], dtype=np.int64)
+                            for name in ('qudit_index', 'target_index', 'scalar'))
+        except Exception:
+            columns = None          # the loop below raises its error in its order
+    if native is not None and columns is not None:
+        # The same arrays and errors in one pass (None: a MUL factor without an inverse, raised below).
+        out = native.prepare_frame(np.ascontiguousarray(gate_ids), *columns, _FRAME_GATE_TABLE, _NON_CLIFFORD_TABLE,
+                                   _TWO_QUDIT_FRAME_TABLE, int(max_rounds), n_qudits, d)
+        if out is not None:
+            if type(out[0]) is str:
+                kind, first, second = out
+                if kind == "magic":
+                    name = "T" if second == NON_CLIFFORD_GATE_IDS[0] else "T_INV"
+                    raise _non_clifford_gate_error(name, "The Pauli frame simulator (simulate_frame)", first)
+                if kind == "rounds":
+                    raise IndexError(f"Qudit {first} is measured {second} times, "
+                                     f"but the reference results hold only {max_rounds} rounds.")
+                raise IndexError(f"Gate {first} has {kind} index {second} outside a frame of {n_qudits} qudits.")
+            return _FramePlan(d, n_qudits, shots, gate_ids, *out)
     # T and T_INV are not frame gates, so without this check they would be skipped silently.
     magic = np.flatnonzero(_member(gate_ids, _NON_CLIFFORD_TABLE))
     if magic.shape[0]:
@@ -1583,8 +1604,7 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     offset = 0
     for circuit in circuits:
         operations = compile_operations(circuit)
-        fields = (None if is_store(operations) or len(operations) < _ARRAY_MIN_OPERATIONS
-                  else shared_fields(operations))
+        fields = None if is_store(operations) else shared_fields(operations)
         if is_store(operations):
             # One gate id per block of the store.
             found = bool(_member(operations.block_arrays()[1], _NON_CLIFFORD_TABLE).any())
@@ -1638,14 +1658,29 @@ def _check_record_references(circuits: list) -> None:
     The tableau simulation does not evaluate detectors, so it runs this check instead.
     Each distinct expression is parsed once, so repeated detectors cost a dictionary lookup.
     """
-    from ._backend import compile_operations, is_store, shared_fields
+    from ._backend import _native, compile_operations, is_store, shared_fields
     seen_measurements = 0
     counts = {19: 0, 20: 0}
     needed_by_source = {}
     for circuit in circuits:
         operations = compile_operations(circuit)
-        fields = (shared_fields(operations) if is_store(operations) or len(operations) >= _ARRAY_MIN_OPERATIONS
-                  else None)
+        if is_store(operations):
+            # The store's blocks in one native pass: an expression in range at its first detector
+            # is in range at all of them (the records before a detector only grow).
+            arrays = operations.block_arrays()
+            scan = _native().store_detector_records(arrays[0], arrays[1], arrays[3])
+            if scan is not None:
+                expressions, first_seen, num_detectors, num_observables, num_measured = scan
+                needs = list(map(_records_needed, expressions))
+                if None not in needs and all(map(int.__le__, needs, [seen + seen_measurements
+                                                                     for seen in first_seen])):
+                    counts[19] += num_detectors
+                    counts[20] += num_observables
+                    seen_measurements += num_measured
+                    continue
+            fields = operations.fields()
+        else:
+            fields = shared_fields(operations)
         if fields is not None:
             # The same checks on the detectors alone, with the measurements before each counted
             # from the gate ids.

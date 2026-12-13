@@ -1,0 +1,287 @@
+// Set-up passes of the samplers: sdim.program._prepare_frame (with its _z_liveness kernel), the
+// all-at-once part of sdim.tableau.tableau_runner.TableauRunner.compile, and the layout of
+// sdim.dem._sample_plan.  Integer work and comparisons of doubles only (no arithmetic on them).  An error comes back as a tuple from which Python raises the message it always raised,
+// and a case these passes leave to Python (a MUL factor without an inverse) returns None.
+#include "compile.hpp"
+
+#include <nanobind/ndarray.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace nb = nanobind;
+using namespace nb::literals;
+
+namespace sdim_native {
+namespace {
+
+using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using ConstBoolVector = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using OutInt64 = nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>;
+using OutBool = nb::ndarray<nb::numpy, bool, nb::ndim<1>>;
+
+template <typename T, typename Out>
+nb::object to_numpy(std::vector<T>&& values) {
+    auto* data = new std::vector<T>(std::move(values));
+    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
+    return Out(data->data(), {data->size()}, owner).cast();
+}
+
+nb::object ints(std::vector<int64_t>&& v) { return to_numpy<int64_t, OutInt64>(std::move(v)); }
+
+// std::vector<bool> is packed, so the bool output is built from a vector of uint8_t of 0 / 1.
+nb::object bools(std::vector<uint8_t>&& values) {
+    auto* data = new std::vector<uint8_t>(std::move(values));
+    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<uint8_t>*>(p); });
+    return OutBool(reinterpret_cast<bool*>(data->data()), {data->size()}, owner).cast();
+}
+
+bool in_table(const bool* table, size_t size, int64_t g) {
+    return g >= 0 && static_cast<uint64_t>(g) < size && table[g];
+}
+
+// a^-1 mod d for 0 <= a < d, or -1 when gcd(a, d) != 1.
+int64_t inverse_mod(int64_t a, int64_t d) {
+    int64_t r0 = d, r1 = a, s0 = 0, s1 = 1;
+    while (r1 != 0) {
+        const int64_t q = r0 / r1;
+        int64_t t = r0 - q * r1;
+        r0 = r1;
+        r1 = t;
+        t = s0 - q * s1;
+        s0 = s1;
+        s1 = t;
+    }
+    if (r0 != 1) return -1;
+    return ((s0 % d) + d) % d;
+}
+
+constexpr int64_t kZA = 1, kZB = 2;  // sdim.program._Z_A, _Z_B
+
+// sdim.program._z_liveness.
+void z_liveness(const std::vector<int64_t>& op, const std::vector<int64_t>& qa, const std::vector<int64_t>& qb,
+                std::vector<int64_t>& flags, std::vector<uint8_t>& live) {
+    for (size_t k = op.size(); k-- > 0;) {
+        const int64_t g = op[k], a = qa[k], b = qb[k];
+        if (g == 9 || g == 10) {
+            if (live[a]) {
+                flags[k] = kZA;
+                live[b] = 1;
+            }
+        } else if (g == 11 || g == 12 || g == 18) {
+            int64_t f = 0;
+            if (live[a]) f |= kZA;
+            if (live[b]) f |= kZB;
+            flags[k] = f;
+        } else if (g == 7 || g == 8 || g == 17 || g == 22) {
+            if (live[a]) flags[k] = kZA;
+        } else if (g == 5 || g == 6) {
+            if (live[a]) flags[k] = kZA;
+            live[a] = 1;
+        } else if (g == 13) {
+            const uint8_t t = live[a];
+            live[a] = live[b];
+            live[b] = t;
+            flags[k] = kZA | kZB;
+        } else if (g == 14 || g == 16) {
+            if (live[a]) flags[k] = kZA;
+            live[a] = 0;
+        } else if (g == 15) {
+            live[a] = 1;
+        }
+    }
+}
+
+// The arrays of _prepare_frame after its dimension checks, from the IR columns:
+// (op, qa, qb, pa, pb, zf, z_live0, record_ops, record_qudit, record_round, measurement_rows,
+// noise_ops), or the first error in _prepare_frame's order: ("magic", position, gate id),
+// ("qudit" | "target", gate id, index) or ("rounds", qudit, its records).  None when a MUL factor
+// has no inverse mod d, or d < 2.
+nb::object prepare_frame(ConstInt64Vector gate_ids, ConstInt64Vector qudit, ConstInt64Vector target,
+                         ConstInt64Vector scalar, ConstBoolVector frame_table, ConstBoolVector magic_table,
+                         ConstBoolVector two_qudit_table, int64_t max_rounds, int64_t n, int64_t d) {
+    const size_t count = gate_ids.shape(0);
+    if (d < 2 || d >= (int64_t(1) << 31) || n < 0 || qudit.shape(0) != count || target.shape(0) != count ||
+        scalar.shape(0) != count)
+        return nb::none();
+    const int64_t* g = gate_ids.data();
+    for (size_t i = 0; i < count; ++i)
+        if (in_table(magic_table.data(), magic_table.shape(0), g[i]))
+            return nb::make_tuple("magic", static_cast<int64_t>(i), g[i]);
+    std::vector<int64_t> op, qa, qb, scalars;
+    for (size_t i = 0; i < count; ++i) {
+        if (!in_table(frame_table.data(), frame_table.shape(0), g[i])) continue;
+        op.push_back(g[i]);
+        qa.push_back(qudit.data()[i]);
+        qb.push_back(target.data()[i]);
+        scalars.push_back(scalar.data()[i]);
+    }
+    const size_t m = op.size();
+    std::vector<uint8_t> two(m);
+    for (size_t k = 0; k < m; ++k) two[k] = in_table(two_qudit_table.data(), two_qudit_table.shape(0), op[k]);
+    for (size_t k = 0; k < m; ++k)
+        if (qa[k] < -n || qa[k] >= n) return nb::make_tuple("qudit", op[k], qa[k]);
+    for (size_t k = 0; k < m; ++k)
+        if (qa[k] < 0) qa[k] += n;
+    for (size_t k = 0; k < m; ++k)
+        if (two[k] && (qb[k] < -n || qb[k] >= n)) return nb::make_tuple("target", op[k], qb[k]);
+    for (size_t k = 0; k < m; ++k) {
+        if (two[k]) {
+            if (qb[k] < 0) qb[k] += n;
+        } else {
+            qb[k] = qa[k];
+        }
+    }
+    std::vector<int64_t> pa(m, 0), pb(m, 0);
+    std::vector<int64_t> record_ops, record_qudit, record_round, measurement_rows, noise_ops;
+    std::vector<int64_t> rounds(static_cast<size_t>(n), 0);
+    for (size_t k = 0; k < m; ++k) {
+        const int64_t o = op[k];
+        if (o == 14 || o == 15 || o == 16) {
+            const int64_t row = static_cast<int64_t>(record_ops.size());
+            pa[k] = row;
+            record_ops.push_back(static_cast<int64_t>(k));
+            record_qudit.push_back(qa[k]);
+            record_round.push_back(rounds[qa[k]]++);
+            if (o != 16) measurement_rows.push_back(row);
+        }
+    }
+    for (size_t r = 0; r < record_round.size(); ++r)
+        if (record_round[r] >= max_rounds) return nb::make_tuple("rounds", record_qudit[r], rounds[record_qudit[r]]);
+    for (size_t k = 0; k < m; ++k) {
+        if (op[k] == 22) {
+            const int64_t f = ((scalars[k] % d) + d) % d;
+            const int64_t inv = inverse_mod(f, d);
+            if (inv < 0) return nb::none();
+            pa[k] = f;
+            pb[k] = inv;
+        }
+    }
+    for (size_t k = 0; k < m; ++k) {
+        if (op[k] == 17 || op[k] == 18) {
+            pa[k] = static_cast<int64_t>(noise_ops.size());
+            noise_ops.push_back(static_cast<int64_t>(k));
+        }
+    }
+    std::vector<int64_t> zf(m, 0);
+    std::vector<uint8_t> live(static_cast<size_t>(n), 0);
+    z_liveness(op, qa, qb, zf, live);
+    return nb::make_tuple(ints(std::move(op)), ints(std::move(qa)), ints(std::move(qb)), ints(std::move(pa)),
+                          ints(std::move(pb)), ints(std::move(zf)), bools(std::move(live)),
+                          ints(std::move(record_ops)), ints(std::move(record_qudit)), ints(std::move(record_round)),
+                          ints(std::move(measurement_rows)), ints(std::move(noise_ops)));
+}
+
+// The all-at-once part of TableauRunner.compile on instruction fields: (codes, qs, ts, args_a,
+// args_b), with code -1 where the operation goes one at a time.  pauli_a / pauli_b hold each
+// Pauli's powers by gate id (zero elsewhere), reduced here mod d as Python's % does.
+nb::object runner_codes(ConstInt64Vector gid, ConstInt64Vector q, ConstInt64Vector t, ConstBoolVector q_none,
+                        ConstBoolVector no_target, int64_t n, int64_t d, ConstInt64Vector one_table,
+                        ConstInt64Vector two_table, ConstBoolVector annotation_table, ConstBoolVector pauli_table,
+                        ConstInt64Vector pauli_a, ConstInt64Vector pauli_b, int64_t skip_code) {
+    const size_t count = gid.shape(0);
+    const size_t size = one_table.shape(0);
+    if (d < 1 || q.shape(0) != count || t.shape(0) != count || q_none.shape(0) != count ||
+        no_target.shape(0) != count || two_table.shape(0) != size || annotation_table.shape(0) != size ||
+        pauli_table.shape(0) != size || pauli_a.shape(0) != size || pauli_b.shape(0) != size)
+        return nb::none();
+    std::vector<int64_t> codes(count, -1), qs(count, 0), ts(count, 0), args_a(count, 0), args_b(count, 0);
+    for (size_t i = 0; i < count; ++i) {
+        const int64_t g = gid.data()[i];
+        if (g < 0 || static_cast<uint64_t>(g) >= size) continue;
+        const int64_t qi = q.data()[i], ti = t.data()[i];
+        const bool qn = q_none.data()[i], tn = no_target.data()[i];
+        const bool q_in = !qn && qi >= 0 && qi < n;
+        const bool t_in = !tn && ti >= 0 && ti < n;
+        if (one_table.data()[g] >= 0 && q_in && tn) {
+            codes[i] = one_table.data()[g];
+            qs[i] = qi;
+            if (pauli_table.data()[g]) {
+                args_a[i] = ((pauli_a.data()[g] % d) + d) % d;
+                args_b[i] = ((pauli_b.data()[g] % d) + d) % d;
+            }
+        } else if (two_table.data()[g] >= 0 && q_in && t_in && qi != ti) {
+            codes[i] = two_table.data()[g];
+            qs[i] = qi;
+            ts[i] = ti;
+        } else if (annotation_table.data()[g] && qn && tn) {
+            codes[i] = skip_code;
+        }
+    }
+    return nb::make_tuple(ints(std::move(codes)), ints(std::move(qs)), ints(std::move(ts)), ints(std::move(args_a)),
+                          ints(std::move(args_b)));
+}
+
+// The arrays of _sample_plan before the pack is filled, for mechanism probabilities (no NaN), their
+// numbers of generators and the generators' numbers of entries: (gen_ptr, ent_ptr, work, live,
+// always, order, block_off, info (flat, two per binned mechanism), always_off, bin_ptr, bin_pmax),
+// live in index order as the cost sums it.  None when the generators do not match the entries.
+nb::object sample_layout(nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> mech_prob,
+                         ConstInt64Vector n_gens, ConstInt64Vector sizes) {
+    const size_t n_mech = mech_prob.shape(0), n_gen = sizes.shape(0);
+    if (n_gens.shape(0) != n_mech) return nb::none();
+    const double* p = mech_prob.data();
+    std::vector<int64_t> gen_ptr(n_mech + 1, 0), ent_ptr(n_gen + 1, 0);
+    for (size_t i = 0; i < n_mech; ++i) {
+        if (n_gens.data()[i] < 0) return nb::none();
+        gen_ptr[i + 1] = gen_ptr[i] + n_gens.data()[i];
+    }
+    if (static_cast<uint64_t>(gen_ptr[n_mech]) > n_gen) return nb::none();
+    for (size_t g = 0; g < n_gen; ++g) ent_ptr[g + 1] = ent_ptr[g] + sizes.data()[g];
+    std::vector<int64_t> work(n_mech), mech_ent(n_mech), live, always, keys;
+    for (size_t i = 0; i < n_mech; ++i) {
+        mech_ent[i] = ent_ptr[gen_ptr[i + 1]] - ent_ptr[gen_ptr[i]];
+        work[i] = n_gens.data()[i] + mech_ent[i];
+        if (mech_ent[i] > 0 && p[i] > 0.0 && p[i] < 1.0) live.push_back(static_cast<int64_t>(i));
+        if (mech_ent[i] > 0 && p[i] >= 1.0) always.push_back(static_cast<int64_t>(i));
+    }
+    auto bits = [&](int64_t i) {
+        int64_t b;
+        std::memcpy(&b, &p[i], sizeof b);
+        return b;
+    };
+    std::vector<int64_t> sorted(live);
+    std::stable_sort(sorted.begin(), sorted.end(), [&](int64_t a, int64_t b) { return (bits(a) >> 49) < (bits(b) >> 49); });
+    const size_t n_live = sorted.size();
+    std::vector<int64_t> order(sorted);
+    order.insert(order.end(), always.begin(), always.end());
+    std::vector<int64_t> block_off(order.size() + 1, 0);
+    for (size_t k = 0; k < order.size(); ++k)
+        block_off[k + 1] = block_off[k] + 1 + n_gens.data()[order[k]] + 2 * mech_ent[order[k]];
+    std::vector<int64_t> info(2 * n_live), bin_ptr;
+    std::vector<double> bin_pmax;
+    for (size_t k = 0; k < n_live; ++k) {
+        info[2 * k] = block_off[k];
+        info[2 * k + 1] = bits(sorted[k]);
+        const double pk = p[sorted[k]];
+        if (k == 0 || (bits(sorted[k]) >> 49) != (bits(sorted[k - 1]) >> 49)) {
+            bin_ptr.push_back(static_cast<int64_t>(k));
+            bin_pmax.push_back(pk);
+        } else if (pk > bin_pmax.back()) {
+            bin_pmax.back() = pk;
+        }
+    }
+    bin_ptr.push_back(static_cast<int64_t>(n_live));
+    std::vector<int64_t> always_off(block_off.begin() + static_cast<std::ptrdiff_t>(n_live), block_off.end() - 1);
+    nb::object pmax = to_numpy<double, nb::ndarray<nb::numpy, double, nb::ndim<1>>>(std::move(bin_pmax));
+    return nb::make_tuple(ints(std::move(gen_ptr)), ints(std::move(ent_ptr)), ints(std::move(work)), ints(std::move(live)),
+                          ints(std::move(always)), ints(std::move(order)), ints(std::move(block_off)),
+                          ints(std::move(info)), ints(std::move(always_off)), ints(std::move(bin_ptr)), pmax);
+}
+
+}  // namespace
+
+void bind_frame_prep(nb::module_& m) {
+    m.def("prepare_frame", &prepare_frame, "gate_ids"_a.noconvert(), "qudit"_a.noconvert(), "target"_a.noconvert(),
+          "scalar"_a.noconvert(), "frame_table"_a.noconvert(), "magic_table"_a.noconvert(),
+          "two_qudit_table"_a.noconvert(), "max_rounds"_a, "n"_a, "d"_a);
+    m.def("runner_codes", &runner_codes, "gid"_a.noconvert(), "q"_a.noconvert(), "t"_a.noconvert(),
+          "q_none"_a.noconvert(), "no_target"_a.noconvert(), "n"_a, "d"_a, "one_table"_a.noconvert(),
+          "two_table"_a.noconvert(), "annotation_table"_a.noconvert(), "pauli_table"_a.noconvert(),
+          "pauli_a"_a.noconvert(), "pauli_b"_a.noconvert(), "skip_code"_a);
+    m.def("sample_layout", &sample_layout, "mech_prob"_a.noconvert(), "n_gens"_a.noconvert(), "sizes"_a.noconvert());
+}
+
+}  // namespace sdim_native

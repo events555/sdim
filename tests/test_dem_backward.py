@@ -477,7 +477,7 @@ print("compiled:", ",".join(used))
 def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
     """Cold start: building and sampling a model needs only the backward sweep and the sampler compiled
     (each numba function costs seconds to compile on first use with an empty cache).  With sdim._native
-    the model is sampled natively, so only the backward sweep is compiled."""
+    the backward sweep is dem_core.cpp and the sampler its DEM walk (dem_walk.cpp), so no kernel is."""
     from sdim._backend import _native
     if not no_native and _native() is None:
         pytest.skip("sdim._native is not available")
@@ -491,8 +491,9 @@ def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
         env["SDIM_NO_NATIVE"] = "1"
     proc = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=600)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    expected = "_backward_kernel,_sample_chunks" if no_native else "_backward_kernel"
-    assert f"compiled: {expected}\n" in proc.stdout, proc.stdout
+    native = not no_native and _native() is not None
+    expected = "compiled:" if native else "compiled: _backward_kernel,_sample_chunks"
+    assert proc.stdout.strip() == expected, proc.stdout
 
 
 def test_probe_kernel_reference_is_unchanged_by_block_size(monkeypatch):
