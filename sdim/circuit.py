@@ -386,9 +386,15 @@ class _OperationStore:
         cache = self._cache
         if cache[1] is not arrays or len(cache) == 2:
             ends, gate_ids, kinds, _, size, qudits, targets, _ = arrays
-            counts = np.diff(ends, prepend=0)
-            columns = (np.repeat(gate_ids, counts), qudits, targets, np.repeat((kinds & 1) == 0, counts),
-                       np.repeat((kinds & 2) == 0, counts))
+            from ._backend import _native
+            native = _native()
+            columns = None if native is None else native.store_fields(ends, gate_ids, kinds, qudits, targets)
+            if columns is None:
+                counts = np.diff(ends, prepend=0)
+                columns = (np.repeat(gate_ids, counts), qudits, targets, np.repeat((kinds & 1) == 0, counts),
+                           np.repeat((kinds & 2) == 0, counts))
+            elif cache[1] is not arrays:
+                return columns      # new arrays already
             if cache[1] is arrays:
                 self._cache = (*cache, columns)
         else:
