@@ -46,6 +46,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -377,9 +378,29 @@ struct Plan {
     std::vector<uint32_t> foff;
     // The same lists for the lanes when none is longer than kFixMax: mechanism k's at
     // fix[kFixMax k ..], padded with entries of generator 31, which no mask has (masks are below
-    // 2**kSkipFree), on the first entry's target. The lanes apply them in a loop of fixed length,
+    // 2**kSkipFree), on the targets of its entries in turn. The lanes apply them in a loop of fixed length,
     // which does not mispredict where the lists' lengths vary. Empty when a list is longer.
     std::vector<uint32_t> fix;
+    // Plan::fix for bit-packed rows of `words_nd` detectors (made by word_lists on the first such
+    // walk), when no mechanism has an odd coefficient past its first G = words_g <= 4 generators
+    // and its detector targets fit W = words_w <= 4 8-byte windows of the row: mechanism k's
+    // record at words[(H + W G) k ..], H = 1 + W / 2, is the byte offset of its first window with
+    // the observable byte that generator g flips at bit 32 + 8 g, the offsets of its other windows
+    // two to a word (unused ones repeat the first, with no bits), then the bits that each
+    // generator flips in each window. A fired mechanism costs one read-modify-write a window and
+    // one of the observable byte.
+    mutable std::mutex words_mu;
+    mutable std::atomic<bool> words_done{false};
+    mutable int64_t words_nd = -1;
+    mutable int words_g = 0;
+    mutable int words_w = 0;
+    mutable bool words_obs = false;
+    mutable std::vector<uint64_t> words;
+    // Or, when the windows do not fit, Plan::fix decoded for the same rows: mechanism k's record at
+    // bytes[9 k ..] is the observable byte that generator g flips at bit 8 g, then its kFixMax
+    // detector entries, byte << 8 | bit << 5 | generator, padded with generator 31 on the bytes of
+    // its entries in turn.
+    mutable std::vector<uint32_t> bytes;
     std::vector<uint32_t> off;
     std::vector<double> pmv;
     // d = 2 and no mechanism has more than 32 generators: a fired mechanism's coefficients fit in a
@@ -606,6 +627,7 @@ struct Walker {
     std::vector<Event> ev;
     std::vector<uint32_t> coefs;
     int64_t ne = 0;
+    size_t n_coef = 0;
 
     // A mechanism at `off` fires: its draws, in the kernel's order, and its event. rs is the skip
     // draw that followed it when has_rs (a binned mechanism).
@@ -658,20 +680,20 @@ struct Walker {
             ev[ne] = {k, mask};
             ne += mask != 0;
         } else {
-            const size_t at = coefs.size();
-            coefs.push_back(static_cast<uint32_t>(n_gen));
+            // coefs is a buffer of n_coef used entries: no per-generator size check.
+            const size_t at = n_coef;
+            if (coefs.size() < at + 1 + static_cast<size_t>(n_gen)) coefs.resize(2 * coefs.size() + 1 + n_gen + 64);
+            uint32_t* cf = coefs.data() + at;
+            cf[0] = static_cast<uint32_t>(n_gen);
             uint64_t any = 0;
             for (int64_t gi = 0; gi < n_gen; ++gi) {
                 const uint64_t a = next_coef(gi);
                 any |= a;
-                coefs.push_back(static_cast<uint32_t>(a));
+                cf[1 + gi] = static_cast<uint32_t>(a);
             }
-            if (any) {
-                ev[ne] = {k, static_cast<uint32_t>(at)};
-                ++ne;
-            } else {
-                coefs.resize(at);
-            }
+            ev[ne] = {k, static_cast<uint32_t>(at)};
+            ne += any != 0;
+            n_coef = any != 0 ? at + 1 + static_cast<size_t>(n_gen) : at;
         }
     }
 
@@ -680,7 +702,7 @@ struct Walker {
         const int64_t n_bins = m.n_bins;
         const int64_t n_words = (n_bins + 63) / 64;
         ne = 0;
-        coefs.clear();
+        n_coef = 0;
         for (int64_t b = 0; b < n_bins; ++b) {
             const int64_t n_b = m.bin_ptr[b + 1] - m.bin_ptr[b];
             const int64_t total = n_b * n_shots;
@@ -1028,6 +1050,84 @@ struct LaneBitsSink {
     inline Row at(int64_t row) const { return {det + row * ds, obs + row * os, nd}; }
 };
 
+// LaneBitsSink with Plan::words: G generators and W windows a record, and Obs when a mechanism
+// flips an observable.
+template <int G, int W, bool Obs>
+struct LaneWordSink : LaneBitsSink {
+    static constexpr int64_t kHead = 1 + W / 2;
+    static constexpr int64_t kStride = kHead + W * G;
+    const uint64_t* words;
+    [[gnu::always_inline]] inline void prefetch(uint32_t k) const {
+        const uint64_t* r = words + kStride * k;
+        __builtin_prefetch(r);
+        if constexpr (kStride > 8) __builtin_prefetch(r + kStride - 1);
+    }
+    [[gnu::always_inline]] static inline void xor_window(uint8_t* p, uint64_t v) {
+        // One read-modify-write instruction: a load before the store would map the zero page on
+        // the first touch of the fresh output and its store then fault again, onto small pages.
+#if SDIM_WALK_X86
+        asm("xorq %1, %0" : "+m"(*reinterpret_cast<uint64_t*>(p)) : "r"(v));
+#else
+        uint64_t x;
+        std::memcpy(&x, p, 8);
+        x ^= v;
+        std::memcpy(p, &x, 8);
+#endif
+    }
+    [[gnu::always_inline]] inline void fire(uint32_t k, uint32_t mask, int64_t row) const {
+        const uint64_t* r = words + kStride * k;
+        uint64_t on[G];
+#pragma GCC unroll 4
+        for (int gi = 0; gi < G; ++gi) on[gi] = uint64_t{0} - ((mask >> gi) & 1);
+        uint8_t* base = det + row * ds;
+#pragma GCC unroll 4
+        for (int w = 0; w < W; ++w) {
+            uint64_t v = 0;
+#pragma GCC unroll 4
+            for (int gi = 0; gi < G; ++gi) v ^= r[kHead + w * G + gi] & on[gi];
+            const uint32_t o = w == 0 ? static_cast<uint32_t>(r[0])
+                                      : static_cast<uint32_t>(r[1 + (w - 1) / 2] >> (32 * ((w - 1) & 1)));
+            xor_window(base + o, v);
+        }
+        if constexpr (Obs) {
+            uint64_t vo = 0;
+#pragma GCC unroll 4
+            for (int gi = 0; gi < G; ++gi) vo ^= (r[0] >> (32 + 8 * gi)) & on[gi];
+            obs[row * os] ^= static_cast<uint8_t>(vo);
+        }
+    }
+};
+
+// LaneBitsSink with Plan::bytes, and Obs when a mechanism flips an observable.
+template <bool Obs>
+struct LaneByteSink : LaneBitsSink {
+    static constexpr int64_t kStride = 1 + kFixMax;
+    const uint32_t* bytes;
+    [[gnu::always_inline]] inline void prefetch(uint32_t k) const {
+        const uint32_t* r = bytes + kStride * k;
+        __builtin_prefetch(r);
+        __builtin_prefetch(r + kStride - 1);
+    }
+    [[gnu::always_inline]] inline void fire(uint32_t k, uint32_t mask, int64_t row) const {
+        const uint32_t* r = bytes + kStride * k;
+        uint8_t* base = det + row * ds;
+#pragma GCC unroll 8
+        for (int64_t j = 0; j < kFixMax; ++j) {
+            const uint32_t e = r[1 + j];
+            base[e >> 8] ^= static_cast<uint8_t>(((mask >> (e & 31)) & 1) << ((e >> 5) & 7));
+        }
+        if constexpr (Obs) {
+            uint32_t vo = 0;
+#pragma GCC unroll 4
+            for (int gi = 0; gi < 4; ++gi) vo ^= (r[0] >> (8 * gi)) & (0u - ((mask >> gi) & 1));
+            obs[row * os] ^= static_cast<uint8_t>(vo);
+        }
+    }
+};
+
+template <typename Sink>
+concept FiresWords = requires(const Sink& s, uint32_t k, uint32_t mask, int64_t row) { s.fire(k, mask, row); };
+
 template <typename T>
 struct LaneDenseSink {
     T* det;
@@ -1057,6 +1157,10 @@ struct LaneDenseSink {
 template <typename Sink>
 [[gnu::always_inline]] inline void apply_fixed(const uint32_t* fx, const Sink& sink, uint32_t k, uint32_t mask,
                                                int64_t row) {
+    if constexpr (FiresWords<Sink>) {
+        sink.fire(k, mask, row);
+        return;
+    }
     const auto r = sink.at(row);
     const uint32_t* fl = fx + kFixMax * k;
 #pragma GCC unroll 8
@@ -1064,11 +1168,20 @@ template <typename Sink>
 }
 
 template <typename Sink>
+[[gnu::always_inline]] inline void prefetch_fixed(const uint32_t* fx, const Sink& sink, uint32_t k) {
+    if constexpr (FiresWords<Sink>) {
+        sink.prefetch(k);
+    } else {
+        __builtin_prefetch(fx + kFixMax * k);
+    }
+}
+
+template <typename Sink>
 void lane_apply(const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, const LaneEvent* ev, int64_t ne,
                 int64_t lo, const Sink& sink) {
     if (fx != nullptr) {
         for (int64_t e = 0; e < ne; ++e) {
-            if (e + kPrefetch < ne) __builtin_prefetch(fx + kFixMax * ev[e + kPrefetch].k);
+            if (e + kPrefetch < ne) prefetch_fixed(fx, sink, ev[e + kPrefetch].k);
             apply_fixed(fx, sink, ev[e].k, ev[e].mask, lo + ev[e].shot);
         }
         return;
@@ -1247,7 +1360,9 @@ void walk_lanes_avx512(const GeoTables& g, const LaneBin* bins, int64_t n_bins, 
 // walk_lanes_body with eight blocks stepped together, a block in each 64-bit lane: the keys of bin
 // b are a register K[b], a step reads its numbers with gathers, takes the logarithm of the skip's
 // number in the step (and of no other number), and draws the next numbers of the blocks eight at a
-// time. Each block keeps kRing numbers of its stream, read at ring[l * kRing + (i mod kRing)]. An
+// time. Each block keeps kRing numbers of its stream, read at ring[(i mod kRing) * kVL + l]: a lane
+// draws kGen numbers at a time from h, a multiple of kGen, so a draw fills one half of the ring
+// with plain masked stores. An
 // event is one word: the mechanism, then its shot (< 256) from bit 32 and its mask (< 2**24) from
 // bit 40.
 constexpr int64_t kRing = 128;
@@ -1272,9 +1387,10 @@ SDIM_VL_TARGET
 void vl_draw(VLanes& V, __mmask8 want) {
     __m512i s0 = _mm512_load_si512(V.s[0]), s1 = _mm512_load_si512(V.s[1]);
     __m512i s2 = _mm512_load_si512(V.s[2]), s3 = _mm512_load_si512(V.s[3]);
+    static_assert(kRing == 2 * kGen);
     const __m512i h = _mm512_load_si512(V.h);
-    const __m512i base = _mm512_mullo_epi64(_mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7), _mm512_set1_epi64(kRing));
-    const __m512i rm = _mm512_set1_epi64(kRing - 1);
+    const __mmask8 hi = _mm512_mask_test_epi64_mask(want, h, _mm512_set1_epi64(kGen));
+    const __mmask8 lo = static_cast<__mmask8>(want & ~hi);
     for (int64_t j = 0; j < kGen; ++j) {
         // Rng::next: s1 * 5 and r * 9 as shifts and adds, mod 2**64 all the same.
         const __m512i a = _mm512_rol_epi64(_mm512_add_epi64(_mm512_slli_epi64(s1, 2), s1), 7);
@@ -1288,8 +1404,8 @@ void vl_draw(VLanes& V, __mmask8 want) {
         s1 = _mm512_mask_mov_epi64(s1, want, n1);
         s2 = _mm512_mask_mov_epi64(s2, want, _mm512_xor_si512(n2, t));
         s3 = _mm512_mask_mov_epi64(s3, want, _mm512_rol_epi64(n3, 45));
-        const __m512i at = _mm512_add_epi64(base, _mm512_and_si512(_mm512_add_epi64(h, _mm512_set1_epi64(j)), rm));
-        _mm512_mask_i64scatter_epi64(V.ring, want, at, res, 8);
+        _mm512_mask_store_epi64(V.ring + j * kVL, lo, res);
+        _mm512_mask_store_epi64(V.ring + (kGen + j) * kVL, hi, res);
     }
     _mm512_store_si512(V.s[0], s0);
     _mm512_store_si512(V.s[1], s1);
@@ -1325,7 +1441,7 @@ void vl_apply(const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, co
               int64_t lo, const Sink& sink) {
     if (fx != nullptr) {
         for (int64_t e = 0; e < ne; ++e) {
-            if (e + kPrefetch < ne) __builtin_prefetch(fx + kFixMax * static_cast<uint32_t>(ev[e + kPrefetch]));
+            if (e + kPrefetch < ne) prefetch_fixed(fx, sink, static_cast<uint32_t>(ev[e + kPrefetch]));
             const uint64_t w = ev[e];
             apply_fixed(fx, sink, static_cast<uint32_t>(w), static_cast<uint32_t>(w >> 40),
                         lo + static_cast<int64_t>((w >> 32) & 255));
@@ -1402,7 +1518,7 @@ SDIM_VL_TARGET [[gnu::noinline]] void vl_service(VGroup& G, __mmask8 act, const 
         for (int64_t b = 0; b < n_bins; ++b) {
             const LaneBin& B = bins[b];
             const int64_t total = B.n_b * V.nsh[l];
-            const uint64_t r = V.ring[l * kRing + (V.i[l]++ & (kRing - 1))];
+            const uint64_t r = V.ring[(V.i[l]++ & (kRing - 1)) * kVL + l];
             const double skip = skip_from_ln(g, ln_fast(g, unit_n(r)), r, B.lk, B.inv, total);
             const int64_t pos = skip < static_cast<double>(total) ? static_cast<int64_t>(skip) : total;
             V.K[b][l] = static_cast<uint64_t>(pos / B.n_b) << 40 | static_cast<uint64_t>(b) << 32 |
@@ -1438,7 +1554,7 @@ SDIM_VL_TARGET [[gnu::always_inline]] inline bool vl_step(VGroup& G, const VCons
                                                          __mmask8& act_out) {
     const __m512i one = _mm512_set1_epi64(1);
     const __m512i rm = _mm512_set1_epi64(kRing - 1);
-    const __m512i base = _mm512_mullo_epi64(_mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7), _mm512_set1_epi64(kRing));
+    const __m512i base = _mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7);
     const __m512i b255 = _mm512_set1_epi64(255);
     const __m512i key = _mm512_min_epu64(
         _mm512_min_epu64(_mm512_min_epu64(G.K[0], G.K[1]), _mm512_min_epu64(G.K[2], G.K[3])),
@@ -1458,9 +1574,9 @@ SDIM_VL_TARGET [[gnu::always_inline]] inline bool vl_step(VGroup& G, const VCons
     // The coin's number and the next, read before the coin is known: the skip's number is the
     // second when there is a coin, else the first.
     const __m512i g0 = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), act,
-                                                   _mm512_add_epi64(base, _mm512_and_si512(G.vi, rm)), G.V->ring, 8);
+                                                   _mm512_add_epi64(base, _mm512_slli_epi64(_mm512_and_si512(G.vi, rm), 3)), G.V->ring, 8);
     const __m512i g1 = _mm512_mask_i64gather_epi64(
-        _mm512_setzero_si512(), act, _mm512_add_epi64(base, _mm512_and_si512(_mm512_add_epi64(G.vi, one), rm)),
+        _mm512_setzero_si512(), act, _mm512_add_epi64(base, _mm512_slli_epi64(_mm512_and_si512(_mm512_add_epi64(G.vi, one), rm), 3)),
         G.V->ring, 8);
     const __m512i meta = _mm512_and_si512(_mm512_cvtepu32_epi64(m32), b255);
     const __m512i ngen = _mm512_and_si512(meta, _mm512_set1_epi64(63));
@@ -1766,8 +1882,11 @@ nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI6
             for (size_t k = 0; k < n; ++k) {
                 const uint32_t* fl = plan->flip.data() + plan->foff[k];
                 uint32_t* pw = plan->fix.data() + k * kFixMax;
-                const uint32_t pad = (fl[0] ? fl[1] & ~31u : 0u) | 31u;
-                for (int64_t j = 0; j < kFixMax; ++j) pw[j] = j < static_cast<int64_t>(fl[0]) ? fl[j + 1] : pad;
+                // A pad takes the target of the entry kFixMax - n before it rather than of the first, so that
+                // the chains of read-modify-writes of one byte stay short.
+                const int64_t n_fl = fl[0];
+                for (int64_t j = 0; j < kFixMax; ++j)
+                    pw[j] = j < n_fl ? fl[j + 1] : n_fl ? (fl[1 + j % n_fl] & ~31u) | 31u : 31u;
             }
         }
     }
@@ -1804,6 +1923,118 @@ nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI6
         plan->bin_small[b] = small;
     }
     return nb::cast(plan.release(), nb::rv_policy::take_ownership);
+}
+
+// Plan::bytes for rows of nd detectors and obs_bytes bytes of observables, or none when the plan
+// has no Plan::fix, a target is past 2**24 bytes, or a mechanism flips an observable past the
+// first 8 or with a generator past the first 4.
+void byte_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
+    const size_t n = plan.foff.size();
+    if (plan.fix.empty() || nd < 1 || (nd + 7) / 8 >= (int64_t{1} << 24)) return;
+    bool any_obs = false;
+    std::vector<uint32_t> out(n * (1 + kFixMax), 0);
+    for (size_t k = 0; k < n; ++k) {
+        const uint32_t* fl = plan.flip.data() + plan.foff[k];
+        uint32_t* r = out.data() + k * (1 + kFixMax);
+        int64_t n_det = 0;
+        for (uint32_t j = 1; j <= fl[0]; ++j) {
+            const int64_t t = fl[j] >> 5;
+            const uint32_t gen = fl[j] & 31;
+            if (t < nd) {
+                r[1 + n_det++] = static_cast<uint32_t>((t >> 3) << 8 | (t & 7) << 5) | gen;
+            } else {
+                if (t - nd >= 8 || obs_bytes < 1 || gen >= 4) return;
+                r[0] ^= 1u << (8 * gen + (t - nd));
+                any_obs = true;
+            }
+        }
+        for (int64_t j = n_det; j < kFixMax; ++j) r[1 + j] = (n_det ? r[1 + j % n_det] & ~31u : 0u) | 31u;
+    }
+    plan.bytes = std::move(out);
+    plan.words_obs = any_obs;
+}
+
+// Plan::words for rows of nd detectors and obs_bytes bytes of observables, made once; false when
+// the plan has none for them: no Plan::fix, rows of fewer than 8 bytes, or a mechanism whose
+// detectors do not fit 4 windows, that flips an observable past the first 8 or has an odd
+// coefficient past its first 4 generators. A mechanism's windows are taken greedily from its
+// lowest target byte, each starting at its first byte not yet covered (or 8 bytes before the end
+// of the row), so they hold each target once.
+bool word_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
+    if (!plan.words_done.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(plan.words_mu);
+        if (!plan.words_done.load(std::memory_order_relaxed)) {
+            const int64_t width = (nd + 7) / 8;
+            const size_t n = plan.foff.size();
+            bool ok = !plan.fix.empty() && width >= 8 && width < (int64_t{1} << 32);
+            plan.bytes.clear();
+            std::vector<std::vector<int64_t>> win(n);
+            uint32_t n_gen = 1;
+            size_t n_win = 1;
+            bool any_obs = false;
+            for (size_t k = 0; k < n && ok; ++k) {
+                const uint32_t* fl = plan.flip.data() + plan.foff[k];
+                std::vector<int64_t> bytes;
+                for (uint32_t j = 1; j <= fl[0]; ++j) {
+                    const int64_t t = fl[j] >> 5;
+                    n_gen = std::max(n_gen, (fl[j] & 31) + 1);
+                    if (t < nd) {
+                        bytes.push_back(t >> 3);
+                    } else if (t - nd >= 8 || obs_bytes < 1) {
+                        ok = false;
+                    } else {
+                        any_obs = true;
+                    }
+                }
+                std::sort(bytes.begin(), bytes.end());
+                for (const int64_t b : bytes)
+                    if (win[k].empty() || b >= win[k].back() + 8) win[k].push_back(std::min(b, width - 8));
+                if (win[k].empty()) win[k].push_back(0);
+                n_win = std::max(n_win, win[k].size());
+            }
+            ok = ok && n_gen <= 4 && n_win <= 2;
+            const int g_n = n_gen <= 2 ? 2 : 4;
+            const int w_n = n_win == 1 ? 1 : n_win == 2 ? 2 : 4;
+            const size_t head = 1 + w_n / 2;
+            const size_t stride = head + static_cast<size_t>(w_n * g_n);
+            std::vector<uint64_t> words(ok ? n * stride : 0, 0);
+            for (size_t k = 0; k < n && ok; ++k) {
+                const uint32_t* fl = plan.flip.data() + plan.foff[k];
+                uint64_t* r = words.data() + k * stride;
+                const std::vector<int64_t>& wk = win[k];
+                for (int w = 0; w < w_n; ++w) {
+                    const uint64_t o = static_cast<uint64_t>(w < static_cast<int>(wk.size()) ? wk[w] : wk[0]);
+                    if (w == 0) {
+                        r[0] = o;
+                    } else {
+                        r[1 + (w - 1) / 2] |= o << (32 * ((w - 1) & 1));
+                    }
+                }
+                for (uint32_t j = 1; j <= fl[0]; ++j) {
+                    const int64_t t = fl[j] >> 5;
+                    const uint32_t gen = fl[j] & 31;
+                    if (t < nd) {
+                        // The window that holds t: the last that starts at or before its byte.
+                        size_t w = 0;
+                        while (w + 1 < wk.size() && wk[w + 1] <= (t >> 3)) ++w;
+                        r[head + w * g_n + gen] ^= uint64_t{1} << (t - 8 * wk[w]);
+                    } else {
+                        r[0] ^= uint64_t{1} << (32 + 8 * gen + (t - nd));
+                    }
+                }
+            }
+            plan.words_nd = nd;
+            if (!ok) byte_lists(plan, nd, obs_bytes);
+            if (ok) {
+                plan.words = std::move(words);
+                plan.words_g = g_n;
+                plan.words_w = w_n;
+                plan.words_obs = any_obs;
+            }
+            plan.words_done.store(true, std::memory_order_release);
+        }
+    }
+    return plan.words_nd == nd && (!plan.words.empty() || !plan.bytes.empty());
 }
 
 template <typename T>
@@ -1890,8 +2121,44 @@ bool run(const Plan& plan, AnyPack pack_any, int64_t c_lo, int64_t c_hi, AnyRows
         if (lb != nullptr) {
             const LaneBitsSink sink{static_cast<uint8_t*>(det.data()), static_cast<uint8_t*>(obs.data()),
                                     static_cast<int64_t>(det.stride(0)), static_cast<int64_t>(obs.stride(0)), bits_nd};
-            walk_lanes(g_tables, lb, n_bins, plan.meta8.data(), plan.flip.data(), plan.foff.data(),
-                       fixed_lists(plan), sink, shots, chunk, st, c_lo, c_hi, simd);
+            const auto lanes = [&](const auto& s) {
+                walk_lanes(g_tables, lb, n_bins, plan.meta8.data(), plan.flip.data(), plan.foff.data(),
+                           fixed_lists(plan), s, shots, chunk, st, c_lo, c_hi, simd);
+            };
+            if (word_lists(plan, bits_nd, static_cast<int64_t>(obs.shape(1)))) {
+                if (plan.words.empty()) {
+                    if (plan.words_obs) {
+                        lanes(LaneByteSink<true>{sink, plan.bytes.data()});
+                    } else {
+                        lanes(LaneByteSink<false>{sink, plan.bytes.data()});
+                    }
+                    return true;
+                }
+                const uint64_t* w = plan.words.data();
+                const auto pick = [&]<int G, int W>() {
+                    if (plan.words_obs) {
+                        lanes(LaneWordSink<G, W, true>{sink, w});
+                    } else {
+                        lanes(LaneWordSink<G, W, false>{sink, w});
+                    }
+                };
+                const int gw = plan.words_g * 10 + plan.words_w;
+                if (gw == 21) {
+                    pick.template operator()<2, 1>();
+                } else if (gw == 22) {
+                    pick.template operator()<2, 2>();
+                } else if (gw == 24) {
+                    pick.template operator()<2, 4>();
+                } else if (gw == 41) {
+                    pick.template operator()<4, 1>();
+                } else if (gw == 42) {
+                    pick.template operator()<4, 2>();
+                } else {
+                    pick.template operator()<4, 4>();
+                }
+                return true;
+            }
+            lanes(sink);
             return true;
         }
         BitsOut out{static_cast<uint8_t*>(det.data()), static_cast<uint8_t*>(obs.data()),
