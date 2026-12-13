@@ -7050,6 +7050,10 @@ def _open_unit(r):
     return (np.float64(r >> np.uint64(11)) + 0.5) * (1.0 / 9007199254740992.0)
 
 
+# The low bits of a draw that `_open_unit` drops: after a skip they are free random bits (see `_walk_kernel`).
+_SKIP_FREE_BITS = 11
+
+
 # The multipliers and shifts of splitmix64's output function (Stafford's Mix13), a bijection of 64-bit words in
 # which flipping any input bit flips each output bit with probability close to 1/2.
 _MIX_MULT_1 = np.uint64(0xBF58476D1CE4E5B9)
@@ -7703,17 +7707,33 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
 
         Within a shot the always-on mechanisms come first, then the bins visited
         in increasing order. Each candidate draws its thinning coin (when
-        pi < pmax), then its coefficients if it fires, then the skip to the next
-        candidate. Bins with no candidate in a shot draw nothing in it, so the
-        random stream is the same as visiting every bin in every shot.
+        pi < pmax), then the skip to the next candidate, then the rest of its
+        draws if it fires. Bins with no candidate in a shot draw nothing in it,
+        so the random stream is the same as visiting every bin in every shot.
 
         A firing mechanism adds sum_j a_j * generator_j, with each a_j uniform on
-        Z_d by Lemire's method on the top 32 bits of a draw: (x * d) >> 32 is
-        uniform once draws whose low half falls below thresh = 2**32 mod d are
-        rejected. For odd d, nprime is -d^-1 mod 2**32 and a * v mod d is a
+        Z_d. The skip reads only the top 53 bits of its draw r (`_open_unit`), so
+        the low _SKIP_FREE_BITS = 11 bits of r are uniform and independent of the
+        skip, of the coin and of every other draw: at d = 2 they are the first 11
+        coefficients of a binned mechanism, a_j = bit j of r, with no further
+        draw. Every other coefficient comes from Lemire's method on 32-bit
+        halves of draws, the top half of a draw then its low half (independent
+        uniform 32-bit numbers), each mechanism starting with a new draw:
+        (x * d) >> 32 is uniform once halves x whose product's low half falls
+        below thresh = 2**32 mod d are rejected. For odd d, nprime is -d^-1 mod 2**32 and a * v mod d is a
         Montgomery product with R = 2**32 (the packed value is v * R mod d); for
         even d, nprime is 0 and the product uses %. With d < 2**31 every
         intermediate value stays below 2**64.
+
+        Earlier versions drew a firing candidate's coefficients before its skip,
+        each by Lemire's method on the top half of a new draw. In both streams
+        the coin, the skip and the coefficients of a candidate are functions of
+        disjoint sets of independent uniform bits, each coefficient is uniform
+        on Z_d (Lemire's rejection is exact on any uniform 32-bit numbers), and
+        where the next candidate falls depends only on the skip, so both streams
+        sample the same law of rows; only the seeded rows differ.
+        Shots still come in blocks of 256 with their own SplitMix64 states, so
+        rows do not depend on how shots are split across calls or threads.
 
         A firing table mechanism (a block that starts with -(t + 1)) adds
         sum_j c_j * generator_j, with (c_j) one row of table t. A table of one
@@ -7879,7 +7899,8 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                 end = 0
                 pmax = 0.0
                 pos = 0
-                pending = False   # a candidate was handled and the skip past it is not drawn yet
+                rs = np.uint64(0)  # the skip draw that followed the firing candidate (see the docstring)
+                has_rs = False
                 if record:
                     nf0 = nf
                 if sparse:
@@ -7889,6 +7910,7 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                 while True:
                     # The block of the next mechanism that fires, or -1 when the shot is done.
                     off = -1
+                    has_rs = False
                     if ia < n_always:
                         off = always_off[ia]
                         if record:
@@ -7896,22 +7918,23 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                         ia += 1
                     else:
                         while True:
-                            if pending:
-                                pending = False
+                            if in_bin and pos < end:
+                                k = first + pos - (end - n_b)
+                                pm = info_p[k, 1]
+                                fires = True
+                                if pm < pmax:
+                                    r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                                    fires = _open_unit(r) * pmax < pm
                                 r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
                                 skip = _skip_unit(_open_unit(r), bin_log_keep[b], total - 1 - pos)
                                 if skip >= total - 1 - pos:
                                     pos = total
                                 else:
                                     pos += 1 + np.int64(skip)
-                            if in_bin and pos < end:
-                                k = first + pos - (end - n_b)
-                                pending = True
-                                pm = info_p[k, 1]
-                                if pm < pmax:
-                                    r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                                    if not _open_unit(r) * pmax < pm:
-                                        continue
+                                if not fires:
+                                    continue
+                                rs = r
+                                has_rs = True
                                 off = info[k, 0]
                                 if record:
                                     mi = info_mech[k]
@@ -7976,16 +7999,28 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                         if coef >= 0:
                             fc[nc] = alt
                             nc += 1
-                    for _ in range(n_gen):
+                    has_low = False
+                    low = np.uint64(0)
+                    for gi in range(n_gen):
                         n_ent = np.int64(pack[kk])
                         kk += 1
                         if coef < 0:
-                            while True:
-                                r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
-                                prod = (r >> np.uint64(32)) * d_u
-                                if (prod & low32) >= thresh:
-                                    break
-                            a = prod >> np.uint64(32)
+                            if d == 2 and has_rs and gi < _SKIP_FREE_BITS:
+                                a = (rs >> np.uint64(gi)) & one
+                            else:
+                                while True:
+                                    if has_low:
+                                        x = low
+                                        has_low = False
+                                    else:
+                                        r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                                        x = r >> np.uint64(32)
+                                        low = r & low32
+                                        has_low = True
+                                    prod = x * d_u
+                                    if (prod & low32) >= thresh:
+                                        break
+                                a = prod >> np.uint64(32)
                             if record:
                                 fc[nc] = np.int64(a)
                                 nc += 1

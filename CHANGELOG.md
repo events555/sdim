@@ -183,6 +183,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
+  `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
+  draws each candidate's geometric skip before its coefficients. At q = 2 the first 11 coefficients
+  of a binned mechanism are the low 11 bits of the skip's draw, and other coefficients use both
+  32-bit halves of each draw. The C++ walk also runs four independent shot lanes interleaved and
+  uses fixed-length flip lists. The distribution is unchanged. The skip reads only the top 53 bits
+  of its draw, so the low 11 bits are uniform and independent of it. The two 32-bit halves of a
+  uniform word are independent and uniform, and Lemire rejection is exact on each. The coin, skip
+  and coefficients therefore use disjoint independent bits, and the next candidate depends only on
+  the skip (see `_walk_kernel` in `sdim/dem.py`). Output still does not depend on how shots are
+  split across calls or threads (per-256-shot SplitMix64 blocks), on the SIMD level, on native
+  versus numba, or on libm. Evidence: old versus new walk
+  (`benchmarks/compare/dem_stream_check.py`) on rep/rot/unrot, d = 3, 5, q = 2, 3, 5, 65537,
+  dep/biased/dep1, 10^6 shots: 1,130,358 per-detector, pairwise, per-value and linear-combination
+  tests, max |z| 5.02 vs Bonferroni threshold 6.13 (family-wise 1e-3). A 10^7-shot run at d = 3
+  had max |z| 3.95 vs 5.37. `benchmarks/compare/run.py` agrees with stim (54/54) and xtim (48/48),
+  and the frame-vs-DEM self check agrees (65/65). Changed fingerprint keys (422 of 1726, all DEM-walk
+  outputs or decoder predictions on them) are listed in
+  `benchmarks/fingerprints-changes-dem-stream.txt`. At q = 2 the DEM sampler is 1.1–3.1× faster
+  than before. It is faster than stim in every cell of `benchmarks/bench_dem_sampling.py`, and
+  faster than xtim in every unpacked cell. Some packed cells are still slower than xtim
+  (repetition d ≥ 11, rotated d = 5–17, unrotated d = 5). q > 2 runs at the previous speed.
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both

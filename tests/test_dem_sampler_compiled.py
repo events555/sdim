@@ -55,17 +55,17 @@ def _reference_models():
 
 
 # sha256 (first 16 hex digits) of `sample(shots, seed)` over _SHOTS x _SEEDS, from the sampler with SplitMix64
-# block states, under numpy 2.4.6 and 1.26.4 alike.
+# block states and the coefficients drawn after the skip (`_walk_kernel`).
 _SHOTS = (1, 255, 256, 257, 1000, 3000)
 _SEEDS = (0, 1, 2 ** 64 + 3)
 _DIGESTS = {
-    "readme": "2293cd70438dc3f3",
-    "d2": "ae4dc0c94adc29d6",
-    "d3": "63e6e870678b14dd",
-    "d4": "a0409b3aada78aec",
-    "d5_many_bins": "8439932daffaec7c",
-    "d7": "a9a727ac98fe7d67",
-    "d2147483647": "595f407b0e79b1cc",
+    "readme": "6a8233ed1ed6c3d3",
+    "d2": "548f18f2d33b5469",
+    "d3": "976dc13ec543637b",
+    "d4": "00571fb05437b9b2",
+    "d5_many_bins": "bcac8101de81725d",
+    "d7": "150364e655692773",
+    "d2147483647": "41254b468e00dc40",
 }
 
 
