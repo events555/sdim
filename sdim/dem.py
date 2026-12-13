@@ -1259,12 +1259,12 @@ class DetectorErrorModel:
         if check_dimension_prime and not _is_prime(d):
             raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
         with _gc_paused():
-            compiled = _compile(circuit)
+            compiled = _shared_compile(circuit)
             dem = cls(dimension=d,
                       num_detectors=compiled.num_detectors,
                       num_observables=compiled.num_observables,
-                      detector_labels=compiled.detector_labels,
-                      observable_labels=compiled.observable_labels)
+                      detector_labels=list(compiled.detector_labels),
+                      observable_labels=list(compiled.observable_labels))
             # Same result as keeping every noise gate with prob > 0 and a visible unit fault, then
             # calling merge_lines(), but built from flat arrays.
             dem.mechanisms = compiled.mechanisms(merge)
@@ -4030,7 +4030,7 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     # int32 pack entries halve the sampler's memory traffic; they hold targets below n_targets and
     # residues below d.
     pack_dtype = np.int32 if n_targets <= np.iinfo(np.int32).max else np.int64
-    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order = _sample_plan(
+    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order = _shared_sample_plan(
         mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype,
         None if tables is None else tables[0])
     if flat is not None:
@@ -6376,6 +6376,44 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
                      q0s, q1s, probs, pis, tables, probe_start, ptr, tgt[:end], val[:end])
 
 
+# The last _compile of a circuit held as a store (see sdim.program._FrameCache): (the snapshot
+# of the circuit, as a sdim.program._DemCache, the `backward` it ran with, the _Compiled).  One
+# slot, so it holds at most one circuit's build.  False makes every call compile (the tests' oracle).
+_SHARED_COMPILE = [None]
+_SHARE_COMPILES = True
+
+
+def _random_states() -> tuple:
+    import random
+    state = np.random.get_state()
+    return random.getstate(), state[0], state[1].tobytes(), state[2:]
+
+
+def _shared_compile(circuit: Circuit) -> _Compiled:
+    """
+    _compile(circuit), the one of the call before when that was on the same circuit held as a store,
+    with the same blocks and params (compared with copies of them, as for the frame samplers' cache).
+    A _Compiled is only read by its callers.  One that holds a PauliTable, which a mechanism of the
+    model shares, is not kept; nor is one whose build drew from `random` or NumPy's global generator.
+    """
+    from .program import _DemCache, _FrameCache, _open_store
+    backward = _BACKWARD
+    if not _SHARE_COMPILES or _open_store(circuit) is None:
+        return _compile(circuit, backward)
+    entry = _SHARED_COMPILE[0]
+    if entry is not None and entry[1] == backward and entry[0].same_circuits([circuit]):
+        return entry[2]
+    before = _random_states()
+    compiled = _compile(circuit, backward)
+    if all(table is None for table in compiled.tables) and _random_states() == before:
+        try:
+            snapshot = _FrameCache.snapshot([circuit])
+        except Exception:
+            return compiled             # params that cannot be copied
+        _SHARED_COMPILE[0] = (_DemCache(snapshot, None, None, 0, 0), backward, compiled)
+    return compiled
+
+
 def _raise_random_targets(random_targets: list, n_det: int) -> None:
     """Raises the error of `_compile` for the targets (sorted, distinct) that a determinism probe reaches."""
     names = [(f"D{t}" if t < n_det else f"L{t - n_det}") for t in random_targets]
@@ -7289,6 +7327,27 @@ def _vose_alias(q, accept, alias):
             small[n_small] = g
             n_small += 1
     # What is left has scaled weight 1 up to rounding, and keeps its own row.
+
+
+# The last _sample_plan of a small model without tables: (its arguments as bytes, its result).  The
+# arrays it returns are only read once made, so samplers of equal models share them.
+_SHARED_PLAN = [None]
+_SHARED_PLAN_MAX_BYTES = 1 << 16
+
+
+def _shared_sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype, mech_table=None):
+    """_sample_plan, or the result of the call before when its arguments were equal byte for byte."""
+    arrays = (mech_prob, n_gens, sizes, ent_tgt, ent_val)
+    if (mech_table is not None or not all(type(a) is np.ndarray for a in arrays)
+            or sum(a.nbytes for a in arrays) > _SHARED_PLAN_MAX_BYTES):
+        return _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype, mech_table)
+    key = (d, montgomery, np.dtype(pack_dtype)) + tuple((a.dtype, a.shape, a.tobytes()) for a in arrays)
+    entry = _SHARED_PLAN[0]
+    if entry is not None and entry[0] == key:
+        return entry[1]
+    plan = _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype, mech_table)
+    _SHARED_PLAN[0] = (key, plan)
+    return plan
 
 
 def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype, mech_table=None):
