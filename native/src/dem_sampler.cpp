@@ -1,0 +1,296 @@
+// The set-up of sdim.dem.CompiledDemSampler in one call: what _sampler_arrays builds from the
+// mechanisms of a model without tables (DetectorErrorModel._flatten, _sample_plan and the arrays
+// of the fired lists), and the block states of _block_states.  Integer work and comparisons of
+// doubles only, except the cost, which repeats NumPy's pairwise sum operation for operation.
+#include "compile.hpp"
+
+#include <nanobind/ndarray.h>
+
+#include <algorithm>
+#include <utility>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace nb = nanobind;
+using namespace nb::literals;
+
+namespace sdim_native {
+namespace {
+
+template <typename T>
+nb::object array_of(std::vector<T>&& values, size_t rows, size_t cols = 0) {
+    auto* data = new std::vector<T>(std::move(values));
+    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
+    if (cols == 0) return nb::ndarray<nb::numpy, T, nb::ndim<1>>(data->data(), {rows}, owner).cast();
+    return nb::ndarray<nb::numpy, T, nb::ndim<2>>(data->data(), {rows, cols}, owner).cast();
+}
+
+nb::object bool_array(std::vector<uint8_t>&& values) {
+    auto* data = new std::vector<uint8_t>(std::move(values));
+    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<uint8_t>*>(p); });
+    return nb::ndarray<nb::numpy, bool, nb::ndim<1>>(reinterpret_cast<bool*>(data->data()), {data->size()}, owner)
+        .cast();
+}
+
+bool exact_int(PyObject* value, int64_t& out) {
+    if (!PyLong_CheckExact(value)) return false;
+#if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_LIMITED_API)
+    if (PyUnstable_Long_IsCompact(reinterpret_cast<PyLongObject*>(value))) {
+        out = static_cast<int64_t>(PyUnstable_Long_CompactValue(reinterpret_cast<PyLongObject*>(value)));
+        return true;
+    }
+#endif
+    int overflow = 0;
+    const long long v = PyLong_AsLongLongAndOverflow(value, &overflow);
+    if (overflow || (v == -1 && PyErr_Occurred())) {
+        PyErr_Clear();
+        return false;
+    }
+    out = static_cast<int64_t>(v);
+    return true;
+}
+
+// NumPy's pairwise sum of n doubles (pairwise_sum in loops_utils.h.src), the inner step of
+// np.add.reduce on a contiguous float64 array: the same additions in the same order.
+double pairwise_sum(const double* a, size_t n) {
+    if (n < 8) {
+        double res = -0.0;
+        for (size_t i = 0; i < n; ++i) res += a[i];
+        return res;
+    }
+    if (n <= 128) {
+        double r[8];
+        for (int j = 0; j < 8; ++j) r[j] = a[j];
+        size_t i = 8;
+        for (; i < n - (n % 8); i += 8)
+            for (int j = 0; j < 8; ++j) r[j] += a[i + j];
+        double res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        for (; i < n; ++i) res += a[i];
+        return res;
+    }
+    size_t n2 = n / 2;
+    n2 -= n2 % 8;
+    return pairwise_sum(a, n2) + pairwise_sum(a + n2, n - n2);
+}
+
+// float(x.sum()) of a float64 array x of non-negative numbers, as NumPy reduces it: one pairwise sum.
+double numpy_sum(const std::vector<double>& x) {
+    if (x.empty()) return 0.0;
+    return pairwise_sum(x.data(), x.size());
+}
+
+struct Names {
+    PyObject* probability = nullptr;
+    PyObject* generators = nullptr;
+    PyObject* table = nullptr;
+    bool ok() {
+        if (probability == nullptr) {
+            probability = PyUnicode_InternFromString("probability");
+            generators = PyUnicode_InternFromString("generators");
+            table = PyUnicode_InternFromString("table");
+        }
+        if (probability && generators && table) return true;
+        PyErr_Clear();
+        return false;
+    }
+};
+
+Names names;
+
+template <typename T>
+nb::object pack_array(const std::vector<int64_t>& order, const std::vector<int64_t>& block_off,
+                      const std::vector<int64_t>& n_gens, const std::vector<int64_t>& gen_ptr,
+                      const std::vector<int64_t>& sizes, const std::vector<int64_t>& ent_ptr,
+                      const std::vector<int64_t>& tgt, const std::vector<int64_t>& val) {
+    std::vector<T> pack(static_cast<size_t>(block_off.back()));
+    size_t pos = 0;
+    for (const int64_t m : order) {
+        pack[pos++] = static_cast<T>(n_gens[m]);
+        for (int64_t g = gen_ptr[m]; g < gen_ptr[m + 1]; ++g) {
+            pack[pos++] = static_cast<T>(sizes[g]);
+            for (int64_t e = ent_ptr[g]; e < ent_ptr[g + 1]; ++e) {
+                pack[pos++] = static_cast<T>(tgt[e]);
+                pack[pos++] = static_cast<T>(val[e]);
+            }
+        }
+    }
+    const size_t n = pack.size();
+    return array_of<T>(std::move(pack), n);
+}
+
+// What sdim.dem._sampler_arrays builds for a model of dimension d (checked by the caller) with
+// n_targets detectors and observables, before the bins' log(1 - pmax):
+// (mech_prob, n_gens, has_entries, pack, info, always_off, bin_ptr, bin_pmax, cost, order, never),
+// with cost the sum of _sample_plan before the bins are added and order the binned mechanisms then
+// the always-on ones.  None for anything _sampler_arrays would raise on or take another path for (a
+// list that is not a list of instances of mechanism_type, ErrorMechanism itself, whose
+// probabilities are Python floats, whose generators are lists of dicts of Python ints in int64 and
+// whose tables are None; a target out of range; a NaN probability), so that the caller runs its
+// own steps and raises its errors in its order.
+nb::object dem_sampler_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, int64_t n_targets,
+                            bool int32_pack) {
+    PyObject* list = mechanisms.ptr();
+    if (!PyList_CheckExact(list) || !PyType_Check(mechanism_type.ptr()) || d < 1 || !names.ok()) return nb::none();
+    auto* type = reinterpret_cast<PyTypeObject*>(mechanism_type.ptr());
+    const auto n_mech = static_cast<size_t>(PyList_GET_SIZE(list));
+    // Every item is an instance of the dataclass itself, so reading its fields runs no Python code
+    // and the list cannot change while it is read: one pass reads them all.
+    for (size_t i = 0; i < n_mech; ++i)
+        if (Py_TYPE(PyList_GET_ITEM(list, static_cast<Py_ssize_t>(i))) != type) return nb::none();
+    std::vector<double> prob(n_mech);
+    std::vector<int64_t> n_gens(n_mech), gen_ptr(n_mech + 1, 0), sizes, ent_ptr(1, 0), tgt, val;
+    sizes.reserve(3 * n_mech);
+    ent_ptr.reserve(3 * n_mech + 1);
+    tgt.reserve(6 * n_mech);
+    val.reserve(6 * n_mech);
+    std::vector<uint8_t> has_entries(n_mech);
+    const bool odd = d % 2 == 1;
+    for (size_t i = 0; i < n_mech; ++i) {
+        PyObject* mech = PyList_GET_ITEM(list, static_cast<Py_ssize_t>(i));
+        PyObject* p = PyObject_GetAttr(mech, names.probability);
+        if (p == nullptr || !PyFloat_CheckExact(p)) {
+            Py_XDECREF(p);
+            PyErr_Clear();
+            return nb::none();
+        }
+        prob[i] = PyFloat_AS_DOUBLE(p);
+        Py_DECREF(p);
+        PyObject* table = PyObject_GetAttr(mech, names.table);
+        if (table == nullptr) PyErr_Clear();
+        Py_XDECREF(table);
+        if (table != Py_None) return nb::none();
+        PyObject* gens = PyObject_GetAttr(mech, names.generators);
+        if (gens == nullptr || !PyList_CheckExact(gens)) {
+            Py_XDECREF(gens);
+            PyErr_Clear();
+            return nb::none();
+        }
+        nb::object hold = nb::steal(gens);
+        const auto k = static_cast<size_t>(PyList_GET_SIZE(gens));
+        n_gens[i] = static_cast<int64_t>(k);
+        for (size_t g = 0; g < k; ++g) {
+            PyObject* gen = PyList_GET_ITEM(gens, static_cast<Py_ssize_t>(g));
+            if (!PyDict_CheckExact(gen)) return nb::none();
+            Py_ssize_t pos = 0;
+            PyObject *key, *value;
+            int64_t size = 0;
+            while (PyDict_Next(gen, &pos, &key, &value)) {
+                int64_t t, v;
+                if (!exact_int(key, t) || !exact_int(value, v) || t < 0 || t >= n_targets) return nb::none();
+                v %= d;
+                if (v < 0) v += d;
+                if (odd) v = (v << 32) % d;
+                tgt.push_back(t);
+                val.push_back(v);
+                ++size;
+            }
+            sizes.push_back(size);
+            ent_ptr.push_back(ent_ptr.back() + size);
+        }
+        gen_ptr[i + 1] = gen_ptr[i] + static_cast<int64_t>(k);
+        has_entries[i] = ent_ptr[gen_ptr[i + 1]] > ent_ptr[gen_ptr[i]];
+    }
+    for (size_t i = 0; i < n_mech; ++i)
+        if (prob[i] != prob[i]) return nb::none();
+
+    auto bits = [&](int64_t i) {
+        int64_t b;
+        std::memcpy(&b, &prob[static_cast<size_t>(i)], sizeof b);
+        return b;
+    };
+    std::vector<int64_t> live, always, never;
+    int64_t always_work = 0;
+    std::vector<double> terms;
+    for (size_t i = 0; i < n_mech; ++i) {
+        const int64_t ents = ent_ptr[gen_ptr[i + 1]] - ent_ptr[gen_ptr[i]];
+        if (ents <= 0) continue;
+        const int64_t work = n_gens[i] + ents;
+        if (prob[i] > 0.0 && prob[i] < 1.0) {
+            live.push_back(static_cast<int64_t>(i));
+            terms.push_back(prob[i] * static_cast<double>(work));
+        } else if (prob[i] >= 1.0) {
+            always.push_back(static_cast<int64_t>(i));
+            always_work += work;
+        } else {
+            never.push_back(static_cast<int64_t>(i));
+        }
+    }
+    const double cost = static_cast<double>(always_work) + numpy_sum(terms);
+    // A stable sort of live by bin key. The key of a probability in (0, 1) is below 2**14.
+    const size_t n_live = live.size();
+    std::vector<int64_t> order(n_live);
+    order.reserve(n_live + always.size());
+    if (n_live < 512) {
+        std::vector<std::pair<int64_t, int64_t>> keyed(n_live);
+        for (size_t k = 0; k < n_live; ++k) keyed[k] = {bits(live[k]) >> 49, live[k]};
+        // The indices, distinct and increasing in live, break the ties as a stable sort would.
+        std::sort(keyed.begin(), keyed.end());
+        for (size_t k = 0; k < n_live; ++k) order[k] = keyed[k].second;
+    } else {
+        std::vector<int64_t> start((1 << 14) + 1, 0);
+        for (const int64_t i : live) ++start[static_cast<size_t>(bits(i) >> 49) + 1];
+        for (size_t b = 1; b < start.size(); ++b) start[b] += start[b - 1];
+        for (const int64_t i : live) order[static_cast<size_t>(start[static_cast<size_t>(bits(i) >> 49)]++)] = i;
+    }
+    order.insert(order.end(), always.begin(), always.end());
+    std::vector<int64_t> block_off(order.size() + 1, 0);
+    for (size_t k = 0; k < order.size(); ++k) {
+        const int64_t m = order[k];
+        block_off[k + 1] = block_off[k] + 1 + n_gens[m] + 2 * (ent_ptr[gen_ptr[m + 1]] - ent_ptr[gen_ptr[m]]);
+    }
+    std::vector<int64_t> info(2 * n_live), bin_ptr;
+    std::vector<double> bin_pmax;
+    for (size_t k = 0; k < n_live; ++k) {
+        info[2 * k] = block_off[k];
+        info[2 * k + 1] = bits(order[k]);
+        const double pk = prob[static_cast<size_t>(order[k])];
+        if (k == 0 || (bits(order[k]) >> 49) != (bits(order[k - 1]) >> 49)) {
+            bin_ptr.push_back(static_cast<int64_t>(k));
+            bin_pmax.push_back(pk);
+        } else if (pk > bin_pmax.back()) {
+            bin_pmax.back() = pk;
+        }
+    }
+    bin_ptr.push_back(static_cast<int64_t>(n_live));
+    std::vector<int64_t> always_off(block_off.begin() + static_cast<std::ptrdiff_t>(n_live), block_off.end() - 1);
+    nb::object pack = int32_pack ? pack_array<int32_t>(order, block_off, n_gens, gen_ptr, sizes, ent_ptr, tgt, val)
+                                 : pack_array<int64_t>(order, block_off, n_gens, gen_ptr, sizes, ent_ptr, tgt, val);
+    const size_t n_always = always_off.size(), n_bins = bin_ptr.size(),
+                 n_order = order.size(), n_never = never.size();
+    return nb::make_tuple(array_of<double>(std::move(prob), n_mech), array_of<int64_t>(std::move(n_gens), n_mech),
+                          bool_array(std::move(has_entries)), pack,
+                          array_of<int64_t>(std::move(info), n_live, 2),
+                          array_of<int64_t>(std::move(always_off), n_always),
+                          array_of<int64_t>(std::move(bin_ptr), n_bins),
+                          array_of<double>(std::move(bin_pmax), n_bins - 1), cost,
+                          array_of<int64_t>(std::move(order), n_order), array_of<int64_t>(std::move(never), n_never));
+}
+
+// _block_states: word j of block c is splitmix64's output function of base + (4c + j) * gamma
+// mod 2**64, base being seed + (4 first + 1) * gamma mod 2**64.
+nb::object block_states(uint64_t base, uint64_t gamma, size_t count) {
+    std::vector<uint64_t> words(4 * count);
+    for (size_t k = 0; k < words.size(); ++k) {
+        uint64_t z = base + static_cast<uint64_t>(k) * gamma;
+        z ^= z >> 30;
+        z *= 0xBF58476D1CE4E5B9ULL;
+        z ^= z >> 27;
+        z *= 0x94D049BB133111EBULL;
+        z ^= z >> 31;
+        words[k] = z;
+    }
+    return array_of<uint64_t>(std::move(words), count, 4);
+}
+
+}  // namespace
+
+void bind_dem_sampler(nb::module_& m) {
+    m.def("dem_sampler_plan", &dem_sampler_plan, "mechanisms"_a, "mechanism_type"_a, "d"_a, "n_targets"_a, "int32_pack"_a);
+    m.def("block_states", &block_states, "base"_a, "gamma"_a, "count"_a);
+    m.def("numpy_sum", [](nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> x) {
+        return numpy_sum(std::vector<double>(x.data(), x.data() + x.shape(0)));
+    }, "x"_a.noconvert());
+}
+
+}  // namespace sdim_native

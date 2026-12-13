@@ -2890,6 +2890,24 @@ def _postselected_sparse(result: tuple, masked) -> tuple:
     return kept + (discarded,)
 
 
+class _Undrawn(NamedTuple):
+    """
+    A block of which a sampler has returned the first `used` rows, drawn only up to them.
+
+    `CompiledDemSampler._kept` draws the whole block again, the same rows, when a call needs more, and
+    keeps it as the call that drew the first rows would have: bit-packed if `packed` (the number of
+    detectors) is not None.
+    """
+
+    block: int
+    used: int
+    packed: int | None
+
+
+# A `sample` call that ends within this many rows of a new block draws only those rows (`_Undrawn`).
+_PARTIAL_ROWS = 32
+
+
 class _Rest(NamedTuple):
     """
     The last block a sampler drew, while the calls have returned only its first `used` rows.
@@ -3045,7 +3063,9 @@ class CompiledDemSampler:
     A call that ends inside a block draws the whole block and keeps the
     rows it does not return for the next call, so between calls a sampler
     holds up to one block: 256 rows of the model's detectors and
-    observables. Calls from several threads take turns. A sampler cannot
+    observables. A `sample` call that ends within the first 32 rows of a
+    new block draws only those rows, and the next call that needs the
+    block draws it whole again (the same rows). Calls from several threads take turns. A sampler cannot
     be copied or pickled (copy.copy, copy.deepcopy and pickle raise
     TypeError), since a copy would return the same rows as the original.
     To sample in several threads or processes at once, compile one sampler
@@ -3139,6 +3159,20 @@ class CompiledDemSampler:
         if self._fast is not None:
             raise ValueError(f"a sampler with fast=True draws dense or bit-packed rows only, not {what}. "
                              f"Compile a sampler with fast=False for that")
+
+    def _kept(self):
+        """The `_Rest` of the last block (drawn whole now if it is `_Undrawn`), or None. Call with the lock."""
+        rest = self._rest
+        if type(rest) is not _Undrawn:
+            return rest
+        if rest.packed is not None:
+            det = np.zeros((_SAMPLE_CHUNK, (self._num_detectors + 7) // 8), dtype=np.uint8)
+            obs = np.zeros((_SAMPLE_CHUNK, (self._num_observables + 7) // 8), dtype=np.uint8)
+        else:
+            det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+            obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+        self._draw(rest.block, det, obs, rest.packed)
+        return _Rest(det, None, obs, rest.used, rest.packed)
 
     def _draw(self, block: int, det, obs, packed) -> int:
         """Fills det and obs from blocks block, block + 1, ... of the stream (see `_draw_blocks`), with this sampler's walk."""
@@ -3253,7 +3287,7 @@ class CompiledDemSampler:
         if (self._arrays is None and self._fast is None) or shots == 0:
             return det, obs
         with self._lock:
-            block, rest = self._next_block, self._rest
+            block, rest = self._next_block, self._kept()
             done = 0
             if rest is not None:
                 done = min(shots, _SAMPLE_CHUNK - rest.used)
@@ -3263,7 +3297,11 @@ class CompiledDemSampler:
             if whole:
                 block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed)
                 done += whole
-            if done < shots:
+            if done < shots and shots - done <= _PARTIAL_ROWS and self._fast is None:
+                # The walk draws a block's rows one shot after the other, so these are its first rows.
+                rest = _Undrawn(block, shots - done, packed)
+                block = self._draw(block, det[done:], obs[done:], packed)
+            elif done < shots:
                 rest_det, rest_obs = zeros(_SAMPLE_CHUNK)
                 block = self._draw(block, rest_det, rest_obs, packed)
                 det[done:] = rest_det[:shots - done]
@@ -3290,7 +3328,7 @@ class CompiledDemSampler:
         arrays, fired_arrays = self._arrays, self._fired_arrays
         parts = []
         with self._lock:
-            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
+            block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
             done = 0
             if rest is not None:
                 used = rest.used
@@ -3427,7 +3465,7 @@ class CompiledDemSampler:
         parts = []
         fired_parts = []
         with self._lock:
-            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
+            block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
             done = 0
             if rest is not None:
                 used = rest.used
@@ -4023,8 +4061,9 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     Returns (cost, args): the estimated work per shot, and the arguments of
     `_sample_chunks` after `states`, which are the same for every block.
     A list given as `flat` gets three items appended: (mech_prob, n_gens,
-    sizes) of `DetectorErrorModel._flatten`, for fault-count sampling,
-    (info_mech, always_mech, num_coefficients) for the fired lists, and
+    sizes) of `DetectorErrorModel._flatten`, for fault-count sampling, or
+    (mech_prob, has_entries) when the native plan (`_native_sampler_plan`)
+    packed the model, (info_mech, always_mech, num_coefficients) for the fired lists, and
     (never, loose_mech, loose_table) for `CompiledDemSampler.apply_fired`.
     never holds the mechanisms with a generator entry that have no block
     in `pack` (probability 0 or less), and loose_table[i] is the table of
@@ -4041,6 +4080,9 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     d = int(dem.dimension)
     if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
         raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
+    native = _native_sampler_plan(dem, d)
+    if native is not None:
+        return _native_sampler_arrays(native, d, flat)
     mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
     tables = dem._table_arrays()
     if flat is not None:
@@ -4075,6 +4117,48 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     thresh = np.uint64((1 << 32) % d)
     args = (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off, pack, d, thresh, nprime)
     return cost, args + (_NO_TABLES if tables is None else tables[1:])
+
+
+_NO_LOOSE = np.zeros(0, dtype=np.int64)
+
+
+def _native_sampler_plan(dem: DetectorErrorModel, d: int):
+    """
+    sdim._native's `dem_sampler_plan` of a model, or None.
+
+    None when there is no native module or the model is one that `_sampler_arrays` raises on or
+    packs otherwise (tables, probabilities or entries that are not Python floats and ints, a
+    target out of range, a NaN), which then goes through its own steps.
+    """
+    mechs = dem.mechanisms
+    n_targets = dem.num_detectors + dem.num_observables
+    if type(mechs) is not list or type(n_targets) is not int or not 0 <= n_targets < 1 << 62:
+        return None
+    native = _backend._native()
+    if native is None:
+        return None
+    return native.dem_sampler_plan(mechs, ErrorMechanism, d, n_targets, n_targets <= _INT32_MAX)
+
+
+_INT32_MAX = int(np.iinfo(np.int32).max)
+
+
+def _native_sampler_arrays(plan: tuple, d: int, flat: list | None) -> tuple:
+    """`_sampler_arrays` from `dem_sampler_plan`: the same arrays, value for value and dtype for dtype."""
+    mech_prob, n_gens, has_entries, pack, info, always_off, bin_ptr, bin_pmax, cost, order, never = plan
+    if flat is not None:
+        n_live = len(info)
+        # _FaultCountDraws takes (probability, has an entry) of every mechanism as they are.
+        flat.append((mech_prob, has_entries))
+        flat.append((order[:n_live], order[n_live:], n_gens))
+        flat.append((never, _NO_LOOSE, _NO_LOOSE))
+    bin_log_keep = np.array([_cached_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
+    cost += len(bin_pmax) / _SAMPLE_CHUNK
+    montgomery = d % 2 == 1
+    nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
+    thresh = np.uint64((1 << 32) % d)
+    args = (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off, pack, d, thresh, nprime)
+    return cost, args + _NO_TABLES
 
 
 _native_walk_module = None
@@ -4156,9 +4240,13 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     native = _native_walk() if axes is None else None
     plan = None
     if native is not None:
-        from ._backend import native_isa
         plan = _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d)
-        isa = native_isa()
+        isa = _backend.native_isa()
+        if n_tasks == 1 and plan is not None and native.dem_walk(
+                plan, 0, n_chunks, det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack,
+                d, int(thresh), int(nprime), tab_info, tab_keep, tab_alias, tab_coef, -1 if bits is None else bits,
+                isa):
+            return first + n_chunks
 
     def task(i):
         if plan is not None and native.dem_walk(
@@ -7540,6 +7628,9 @@ def _block_states(key, first: int, count: int) -> np.ndarray:
     seed + (4c + j + 1) * gamma mod 2**64.
     """
     start, gamma = key
+    native = _backend._native()
+    if native is not None and count >= 0 and 0 <= gamma < 1 << 64:
+        return native.block_states((start + (4 * first + 1) * gamma) % (1 << 64), gamma, count)
     shift_1, shift_2, shift_3 = _MIX_SHIFTS
     words = np.arange(4 * count, dtype=np.uint64)
     words *= np.uint64(gamma)

@@ -569,3 +569,114 @@ def test_linear_detectors_read_without_compiling_match_their_verdicts(q, monkeyp
     for s in ["rec[-1] + 1", "rec[-1]*rec[-2]", "01*rec[-1]", "rec[-1]\t+ rec[-2]", "+rec[-1]", "rec[-1] - -rec[-2]",
               "rec[\u0661]", "2**rec[-1]", "rec[i]", "rec[-1] -", "(rec[-1])"]:
         assert not dem_module._LINEAR_SOURCE.fullmatch(s), s
+
+
+def _random_model(q, rng):
+    """A model with every kind of mechanism `_sampler_arrays` meets: any probability, empty generators, any coefficients."""
+    from sdim.dem import DetectorErrorModel, ErrorMechanism
+    nd, no = rng.randint(0, 9), rng.randint(0, 3)
+    n = nd + no
+    probs = [0.0, -0.0, -0.25, 1.0, 1.5, 5e-324, 0.5, 1e-3, 1 - 2 ** -53, 0.125, 0.126]
+    mechs = []
+    for k in range(rng.randint(0, 40)):
+        p = rng.choice(probs) if rng.random() < 0.4 else rng.random() * rng.choice([1, 1e-2, 1e-5])
+        gens = []
+        for _ in range(rng.randint(0, 3)):
+            size = rng.randint(0, min(n, 3)) if n else 0
+            gens.append({t: rng.choice([rng.randrange(-3 * q, 3 * q), rng.randrange(-2 ** 62, 2 ** 62), 0])
+                         for t in rng.sample(range(n), size)})
+        mechs.append(ErrorMechanism(p, gens, f"m{k}"))
+    return DetectorErrorModel(q, nd, no, mechs)
+
+
+def _sampler_outcome(dem):
+    import sdim.dem as dem_module
+    from sdim.fault_count import _probabilities_and_entries
+    flat = []
+    try:
+        cost, args = dem_module._sampler_arrays(dem, flat)
+    except Exception as error:  # noqa: BLE001 - the error itself is compared
+        return type(error), str(error)
+    if len(flat[0]) == 3:
+        flat[0] = _probabilities_and_entries(flat[0])
+
+    def key(value):
+        if isinstance(value, np.ndarray):
+            return value.dtype.str, value.shape, value.flags.c_contiguous, value.tobytes()
+        if isinstance(value, (tuple, list)):
+            return tuple(map(key, value))
+        return type(value), value
+
+    return float(cost).hex(), key(args), key(flat)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_sampler_plan_matches_the_python_path(q, monkeypatch):
+    """dem_sampler_plan gives _sampler_arrays' arrays byte for byte, the rows of the sampler, and Python's errors."""
+    import sdim.dem as dem_module
+    from sdim.dem import ErrorMechanism
+    rng = random.Random(q)
+    native_runs = 0
+    for case in range(250):
+        dem = _random_model(q, rng)
+        kind = rng.random()
+        if dem.mechanisms and kind < 0.15:
+            # Each of these is refused by the native plan, and _sampler_arrays then raises or packs it itself.
+            m = rng.choice(dem.mechanisms)
+            change = rng.choice(["nan", "target", "negative", "float", "bool", "numpy", "big", "tuple"])
+            if change == "nan":
+                m.probability = float("nan")
+            elif change == "float":
+                m.probability = 1 if rng.random() < 0.5 else np.float64(0.25)
+            elif m.generators and m.generators[0] and change in ("target", "negative", "bool", "numpy", "big"):
+                t = next(iter(m.generators[0]))
+                if change == "target":
+                    m.generators[0][dem.num_detectors + dem.num_observables + rng.randint(0, 2)] = 1
+                elif change == "negative":
+                    m.generators[0][-1] = 1
+                elif change == "bool":
+                    m.generators[0][t] = True
+                elif change == "numpy":
+                    m.generators[0][t] = np.int64(2)
+                else:
+                    m.generators[0][t] = 1 << 70
+            elif change == "tuple":
+                m.generators = tuple(m.generators)
+        native = _sampler_outcome(dem)
+        native_runs += dem_module._native_sampler_plan(dem, q) is not None if dem.mechanisms else 0
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_native_sampler_plan", lambda *args: None)
+            python = _sampler_outcome(dem)
+            assert native == python, case
+            if isinstance(native[0], str) and dem.mechanisms and case % 5 == 0:
+                expected = dem.compile_sampler(case, dtype="auto").sample(300)
+        if isinstance(native[0], str) and dem.mechanisms and case % 5 == 0:
+            got = dem.compile_sampler(case, dtype="auto").sample(300)
+            assert all(np.array_equal(a, b) and a.dtype == b.dtype for a, b in zip(got, expected))
+    assert native_runs > 150
+    # A model with a table mechanism, and a model holding something other than a list, take the Python path.
+    from sdim.dem import DetectorErrorModel
+    dem = DetectorErrorModel(q, 2, 0, [ErrorMechanism(0.1, [{0: 1}], "a")])
+    assert dem_module._native_sampler_plan(dem, q) is not None
+    dem.mechanisms = tuple(dem.mechanisms)
+    assert dem_module._native_sampler_plan(dem, q) is None
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_block_states_and_sum_match_numpy(monkeypatch):
+    import sdim.dem as dem_module
+    native = _backend._native()
+    rng = random.Random(7)
+    for _ in range(200):
+        key = (rng.getrandbits(64), rng.getrandbits(64) | 1)
+        first, count = rng.choice([0, 1, 5, rng.getrandbits(62), (1 << 62) - 1]), rng.randint(0, 70)
+        got = dem_module._block_states(key, first, count)
+        with monkeypatch.context() as m:
+            m.setattr(_backend, "_native_module", False)
+            expected = dem_module._block_states(key, first, count)
+        assert got.dtype == expected.dtype and got.shape == expected.shape and np.array_equal(got, expected)
+    nrng = np.random.default_rng(3)
+    for size in list(range(0, 300)) + [1000, 4097, 8191, 8192, 8193, 50001]:
+        x = nrng.random(size) * nrng.integers(1, 60, size)
+        assert native.numpy_sum(x) == float(x.sum())
