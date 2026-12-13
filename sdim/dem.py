@@ -389,7 +389,7 @@ from ._geometric import _skip_unit, log_keep as _log_keep
 from ._jit import _kernel
 from .circuit import Circuit, _OperationStore
 from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
-from .program import (Program, _ARRAY_MIN_OPERATIONS, _detector_mod, _gate_table, _member, _prob_dist_cdf,
+from .program import (Program, _detector_mod, _gate_table, _member, _prob_dist_cdf,
                       _refuse_non_clifford_gates)
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
@@ -5039,6 +5039,10 @@ _CLASS_NAME_LIST = [_CLASS_CODE_NAMES.get(code) for code in range(len(_PROBE_COU
 # Whether a code is a two-qudit gate (N2), and whether it is a table gate.
 _CODE_TWO_QUDIT = np.array([False, False, False, True, False, True] + [False] * 3 + [True] * 15)
 _CODE_TABLE = np.array([False] * 4 + [True] * 2 + [False] * 18)
+# The tables above as dem_core.cpp reads them.
+_PROBE_QUDIT_FLAT = np.ascontiguousarray(_PROBE_QUDIT.ravel())
+_PROBE_KIND_FLAT = np.ascontiguousarray(_PROBE_KIND.ravel())
+_CODE_TWO_QUDIT_INT = _CODE_TWO_QUDIT.astype(np.int64)
 
 # The split of a channel of class keys treats a rate lambda_T with |lambda_T| at most this times
 # the largest |log F(U)| as rounding (see `_class_split`).
@@ -6149,34 +6153,26 @@ def _split_noise(operations, n_qudits: int, d: int = 0) -> tuple | None:
     if fields is None:
         return None
     gid, qudit, target, qudit_none, target_none = fields
-    lo = -n_qudits
-    # DETECTOR, LOGICAL_OBSERVABLE and TICK (ids 19 to 21) act on no qudit.
-    bad_qudit = ~qudit_none & ((qudit < lo) | (qudit >= n_qudits)) & ((gid < 19) | (gid > 21))
-    two_qudit = _member(gid, _TWO_QUDIT_GATE_TABLE) | (gid == _N2)
-    bad_target = ~target_none & ((target < lo) | (target >= n_qudits)) & two_qudit
-    bad = np.flatnonzero(bad_qudit | bad_target)
-    if len(bad):
-        i = int(bad[0])
-        q = operations[i].qudit_index if bad_qudit[i] else operations[i].target_index
+    from ._backend import _native
+    # sdim._native when it is there (instruction_fields read these with it): one pass.
+    split = _native().split_noise_fields(gid, qudit, target, qudit_none, target_none, n_qudits)
+    if type(split[0]) is str:
+        i = split[1]
+        q = operations[i].qudit_index if split[2] else operations[i].target_index
         raise IndexError(f"a gate acts on qudit {q}, but the circuit has {n_qudits} qudits")
-    present = gid != 0
-    is_noise = (gid == _N1) | (gid == _N2)
-    kept_mask = present & ~is_noise
-    noise_at = np.flatnonzero(is_noise)
-    ir_index = (np.cumsum(present) - 1)[noise_at]
-    kept_before = np.cumsum(kept_mask)[noise_at] - kept_mask[noise_at]
+    kept_mask, noise_at, ir_index, kept_before = split
     if is_store(operations):
         # The kept operations as a store of their own, and new instructions for the noise gates.
         kept = operations.subset(kept_mask)
         rows = _store_noise_rows(operations, noise_at, ir_index, gid, qudit, target, d, n_qudits) if d else None
         if rows is not None:
-            return kept, (rows, kept_before.tolist()), True
+            return kept, (rows, kept_before), True
         noise_ops = operations.instructions_at(noise_at.tolist())
     else:
         get = operations.__getitem__
         kept = list(map(get, np.flatnonzero(kept_mask).tolist()))
         noise_ops = list(map(get, noise_at.tolist()))
-    noise = list(zip(noise_ops, ir_index.tolist(), kept_before.tolist()))
+    noise = list(zip(noise_ops, ir_index.tolist(), kept_before))
     plain = True
     checked = checked_gate = None
     for instr in noise_ops:
@@ -6233,8 +6229,7 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
     from ._backend import compile_operations
     operations = compile_operations(circuit)
-    split = (_split_noise(operations, n_qudits, d) if is_store(operations)
-             or len(operations) >= _ARRAY_MIN_OPERATIONS else None)
+    split = _split_noise(operations, n_qudits, d)
     kept, noise, plain = split if split is not None else _split_noise_loop(operations, n_qudits)
 
     # _build_ir also samples one shot of noise; keep the caller's global RNG state untouched.
@@ -6258,37 +6253,53 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     qb = np.ascontiguousarray(ir_array["target_index"], dtype=np.int64)
     n_ops = len(gid)
 
-    # MUL multiplies X by a and Z by a^-1 mod d. Only MUL ops use these; every other op holds 1.
-    scalar = np.asarray(ir_array["scalar"], dtype=np.int64)
-    mul_a = np.ones(n_ops, dtype=np.int64)
-    mul_inv = np.ones(n_ops, dtype=np.int64)
-    for i in np.flatnonzero(gid == _MUL):
-        mul_a[i] = int(scalar[i]) % d
-        mul_inv[i] = pow(int(mul_a[i]), -1, d)
+    scalar = np.ascontiguousarray(ir_array["scalar"], dtype=np.int64)
+    # The passes below in sdim._native (dem_core.cpp) when it covers the circuit: the same arrays and errors.
+    from ._backend import _native
+    native = _native()
+    prep = native.dem_prep(gid, qa, qb, scalar, n_qudits, d) if native is not None and backward else None
+    if prep is not None:
+        qb, mul_a, mul_inv, rec_of_op, n_recs, error = prep
+        if error is not None:
+            if error[0] == "index":
+                raise IndexError(f"a gate acts on qudit {error[1]}, but the circuit has {n_qudits} qudits")
+            raise ValueError(f"IR op {error[1]} (gate id {error[2]}) acts on qudit {error[3]} twice; "
+                             "a two-qudit gate needs two different qudits")
+    else:
+        # MUL multiplies X by a and Z by a^-1 mod d. Only MUL ops use these; every other op holds 1.
+        mul_a = np.ones(n_ops, dtype=np.int64)
+        mul_inv = np.ones(n_ops, dtype=np.int64)
+        for i in np.flatnonzero(gid == _MUL):
+            mul_a[i] = int(scalar[i]) % d
+            mul_inv[i] = pow(int(mul_a[i]), -1, d)
 
-    # Measurement record index of each measuring op (sdim counts M and M_X only).
-    is_meas = (gid == _M) | (gid == _M_X)
-    rec_of_op = np.full(n_ops, -1, dtype=np.int64)
-    n_recs = int(is_meas.sum())
-    rec_of_op[is_meas] = np.arange(n_recs, dtype=np.int64)
+        # Measurement record index of each measuring op (sdim counts M and M_X only).
+        is_meas = (gid == _M) | (gid == _M_X)
+        rec_of_op = np.full(n_ops, -1, dtype=np.int64)
+        n_recs = int(is_meas.sum())
+        rec_of_op[is_meas] = np.arange(n_recs, dtype=np.int64)
 
-    qb, frame_ops, two_ops = _frame_qudits(gid, qa, qb, n_qudits)
+        qb, frame_ops, two_ops = _frame_qudits(gid, qa, qb, n_qudits)
 
     # For each measurement record, the detectors / observables that use it and their coefficients,
     # detectors first and then observables, each in order. Within a record, targets are increasing.
     dets, obs, det_labels, obs_labels = _detector_coefficients(detector_info, d)
     n_det = len(dets)
-    inc_rec, inc_tgt, inc_coef = [], [], []
-    for t, coeffs in enumerate(dets + obs):
-        inc_rec += coeffs.keys()
-        inc_tgt += [t] * len(coeffs)
-        inc_coef += coeffs.values()
-    inc_rec = np.array(inc_rec, dtype=np.int64)
-    by_rec = np.argsort(inc_rec, kind="stable")
-    rptr = np.zeros(n_recs + 1, dtype=np.int64)
-    rptr[1:] = np.cumsum(np.bincount(inc_rec, minlength=n_recs))
-    rtgt = np.ascontiguousarray(np.array(inc_tgt, dtype=np.int64)[by_rec])
-    rcoef = np.ascontiguousarray(np.array(inc_coef, dtype=np.int64)[by_rec])
+    incidence = native.dem_incidence(dets + obs, n_recs, d) if prep is not None else None
+    if incidence is not None:
+        rptr, rtgt, rcoef = incidence
+    else:
+        inc_rec, inc_tgt, inc_coef = [], [], []
+        for t, coeffs in enumerate(dets + obs):
+            inc_rec += coeffs.keys()
+            inc_tgt += [t] * len(coeffs)
+            inc_coef += coeffs.values()
+        inc_rec = np.array(inc_rec, dtype=np.int64)
+        by_rec = np.argsort(inc_rec, kind="stable")
+        rptr = np.zeros(n_recs + 1, dtype=np.int64)
+        rptr[1:] = np.cumsum(np.bincount(inc_rec, minlength=n_recs))
+        rtgt = np.ascontiguousarray(np.array(inc_tgt, dtype=np.int64)[by_rec])
+        rcoef = np.ascontiguousarray(np.array(inc_coef, dtype=np.int64)[by_rec])
 
     # Noise gates in IR order. Raise on the first bad one, as compile_unit_responses always has.
     if type(noise) is tuple:
@@ -6300,6 +6311,27 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
             [(instr, ir_index) for instr, ir_index, _ in noise], d, n_qudits)
         # The fault sits right after the gate: the kernel starts at the first op after probe_op.
         probe_ops = [noise[row][2] - 1 for row in gate_rows] if plain else ir_indices
+
+    if backward and incidence is not None:
+        code_arr = np.array(codes, dtype=np.int64)
+        q0_arr = np.array(q0s, dtype=np.int64)
+        q1_arr = np.array(q1s, dtype=np.int64)
+        out = native.dem_responses(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, code_arr, q0_arr,
+                                   q1_arr, np.array(probe_ops, dtype=np.int64), _PROBE_COUNT, _PROBE_QUDIT_FLAT,
+                                   _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT, d, n_qudits)
+        if out is not None:
+            kind = out[0] if type(out[0]) is str else None
+            if kind == "index":
+                raise IndexError(f"a gate acts on qudit {out[1]}, but the circuit has {n_qudits} qudits")
+            if kind == "twice":
+                i = out[1]
+                raise ValueError(f"N2@{ir_indices[i]} acts on qudit {q0s[i]} twice; "
+                                 "a two-qudit gate needs two different qudits")
+            if kind == "random":
+                _raise_random_targets(out[1], n_det)
+            probe_start, ptr, tgt, val = out
+            return _Compiled(d, n_det, len(obs), det_labels, obs_labels, ir_indices, gate_ids, codes, channels,
+                             q0s, q1s, probs, pis, tables, probe_start, ptr, tgt, val)
 
     # Unit-fault probes of the noise gates. A probe (qudit, 0) is an X fault and (qudit, 1) a Z fault.
     code_arr, q0_arr, q1_arr, probe_start, probe_loc, noise_qudit, noise_kind = _noise_probes(codes, q0s, q1s)
@@ -6337,14 +6369,19 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
                                     rcoef, probe_op, probe_qudit, probe_kind, d, n_targets, n_qudits)
     random_targets = np.unique(tgt[ptr[n_noise_probes]:]).tolist()
     if random_targets:
-        names = [(f"D{t}" if t < n_det else f"L{t - n_det}") for t in random_targets]
-        raise ValueError("These detectors / observables are not deterministic without noise, so they "
-                         f"have no detector error model: {', '.join(names[:20])}"
-                         + (" ..." if len(names) > 20 else ""))
+        _raise_random_targets(random_targets, n_det)
     end = int(ptr[n_noise_probes])
     ptr = ptr[:n_noise_probes + 1]
     return _Compiled(d, n_det, len(obs), det_labels, obs_labels, ir_indices, gate_ids, codes, channels,
                      q0s, q1s, probs, pis, tables, probe_start, ptr, tgt[:end], val[:end])
+
+
+def _raise_random_targets(random_targets: list, n_det: int) -> None:
+    """Raises the error of `_compile` for the targets (sorted, distinct) that a determinism probe reaches."""
+    names = [(f"D{t}" if t < n_det else f"L{t - n_det}") for t in random_targets]
+    raise ValueError("These detectors / observables are not deterministic without noise, so they "
+                     f"have no detector error model: {', '.join(names[:20])}"
+                     + (" ..." if len(names) > 20 else ""))
 
 
 def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
@@ -7295,6 +7332,24 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
         raise ValueError("a mechanism probability is NaN")
     if montgomery:
         ent_val = (ent_val << 32) % d
+    layout = None
+    if mech_prob.dtype == np.float64 and n_gens.dtype == np.int64 and sizes.dtype == np.int64:
+        from ._backend import _native
+        native = _native()
+        if native is not None:
+            layout = native.sample_layout(np.ascontiguousarray(mech_prob), np.ascontiguousarray(n_gens),
+                                          np.ascontiguousarray(sizes))
+    if layout is not None:
+        # The arrays below in one pass; the cost is summed here as below.
+        gen_ptr, ent_ptr, work, live, always, order, block_off, info, always_off, bin_ptr, bin_pmax = layout
+        cost = float(work[always].sum()) + float((mech_prob[live] * work[live]).sum())
+        pack = np.empty(int(block_off[-1]), dtype=pack_dtype)
+        if not _fill_sample_pack(order, n_gens, sizes, ent_tgt, ent_val, gen_ptr, ent_ptr, block_off, mech_table,
+                                 pack):
+            _layout_sample_pack(order, n_gens, sizes, ent_tgt, ent_val, gen_ptr, ent_ptr, block_off, mech_table, pack)
+        info = info.reshape(-1, 2)
+        bin_log_keep = np.array([_cached_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
+        return pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order
     n_mech = len(mech_prob)
     gen_ptr = np.zeros(n_mech + 1, dtype=np.int64)
     np.cumsum(n_gens, out=gen_ptr[1:])
@@ -7327,9 +7382,23 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
               else np.zeros(0, dtype=np.int64))
     bin_ptr = np.append(starts, n_live).astype(np.int64)
     bin_pmax = np.maximum.reduceat(mech_prob[live], starts) if n_live else np.zeros(0, dtype=np.float64)
-    bin_log_keep = np.array([_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
+    bin_log_keep = np.array([_cached_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
     return (pack, info, always_off, bin_ptr, np.ascontiguousarray(bin_pmax, dtype=np.float64), bin_log_keep, cost,
             order)
+
+
+# _log_keep of the bin maxima of _sample_plan, which are positive (so 0.0 and -0.0 never share a key):
+# models compiled again and again have the same few.
+_LOG_KEEP_CACHE = {}
+
+
+def _cached_log_keep(p: float) -> float:
+    value = _LOG_KEEP_CACHE.get(p)
+    if value is None:
+        if len(_LOG_KEEP_CACHE) >= 4096:
+            _LOG_KEEP_CACHE.clear()
+        value = _LOG_KEEP_CACHE[p] = _log_keep(p)
+    return value
 
 
 def _fill_sample_pack(order, n_gens, sizes, ent_tgt, ent_val, gen_ptr, ent_ptr, block_off, mech_table, pack) -> bool:

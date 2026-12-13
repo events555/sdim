@@ -36,13 +36,10 @@ def _key(model):
              for m in model.mechanisms])
 
 
-def _outcome(circuit, merge, monkeypatch, native, store=False):
+def _outcome(circuit, merge, monkeypatch, native):
     with monkeypatch.context() as m:
         if not native:
             _python(m)
-        elif store:
-            # The path of circuits with many operations: the store's arrays, no instructions.
-            m.setattr(backend, "_STORE_MIN_OPERATIONS", 0)
         try:
             return _key(DetectorErrorModel.from_circuit(circuit, merge=merge))
         except Exception as error:  # noqa: BLE001 - the error itself is compared
@@ -50,12 +47,13 @@ def _outcome(circuit, merge, monkeypatch, native, store=False):
 
 
 def _assert_same(make, monkeypatch):
-    """The same from_circuit(make()) from Python, the store's arrays and the instructions."""
+    """The same from_circuit(make()) from Python, the store's arrays (twice: the second time reads what the
+    first kept with them) and the instructions."""
     for merge in (True, False):
         expected = _outcome(make(), merge, monkeypatch, False)
         circuit = make()
         assert type(circuit_module.operations_of(circuit)) is circuit_module._OperationStore
-        assert _outcome(circuit, merge, monkeypatch, True, store=True) == expected
+        assert _outcome(circuit, merge, monkeypatch, True) == expected
         assert _outcome(circuit, merge, monkeypatch, True) == expected
         circuit.operations
         assert _outcome(circuit, merge, monkeypatch, True) == expected
@@ -162,20 +160,18 @@ def test_merges_many_equal_lines(monkeypatch):
 
 @pytest.mark.parametrize("d", [4, 6, 9])
 def test_composite_dimension(d, monkeypatch):
-    def outcome(make, native, store):
+    def outcome(circuit, native):
         with monkeypatch.context() as m:
             if not native:
                 _python(m)
-            elif store:
-                m.setattr(backend, "_STORE_MIN_OPERATIONS", 0)
-            return _key(DetectorErrorModel.from_circuit(make(), check_dimension_prime=False))
+            return _key(DetectorErrorModel.from_circuit(circuit, check_dimension_prime=False))
 
     for seed in range(4):
-        def make():
-            return _noisy_memory(d, seed, ("d", "f", "p", "n2"))
-        expected = outcome(make, False, False)
-        assert outcome(make, True, True) == expected
-        assert outcome(make, True, False) == expected
+        expected = outcome(_noisy_memory(d, seed, ("d", "f", "p", "n2")), False)
+        circuit = _noisy_memory(d, seed, ("d", "f", "p", "n2"))
+        assert outcome(circuit, True) == expected
+        circuit.operations
+        assert outcome(circuit, True) == expected
 
 
 def _params(circuit, call):
@@ -228,6 +224,50 @@ def test_qudit_outside_the_circuit_raises_the_same_error(monkeypatch):
         c.add_gate("DETECTOR", expr="rec[-1]")
         _params(c, 1)  # the store holds the gates as add_gate took them
         circuit_module.operations_of(c).blocks[1][1][0] = 7
+        return c
+
+    _assert_same(make, monkeypatch)
+
+
+@pytest.mark.parametrize("d", [2, 3, 2147483629])
+@pytest.mark.parametrize("n_random", [1, 25])
+def test_nondeterministic_targets_raise_the_same_error(d, n_random, monkeypatch):
+    def make():
+        c = Circuit(n_random + 1, d)
+        c.add_gate("N1", 0, prob=0.01)
+        c.add_gate("H", list(range(1, n_random + 1)))
+        c.add_gate("M", list(range(n_random + 1)))
+        c.add_gate("DETECTOR", expr=f"rec[-{n_random + 1}]")
+        for k in range(1, n_random + 1):
+            c.add_gate("DETECTOR" if k % 3 else "LOGICAL_OBSERVABLE", expr=f"rec[-{k}]")
+        return c
+
+    _assert_same(make, monkeypatch)
+
+
+@pytest.mark.parametrize("gate", ["CNOT", "CZ_INV", "SWAP"])
+def test_frame_gate_on_one_qudit_twice_raises_the_same_error(gate, monkeypatch):
+    def make():
+        c = Circuit(3, 5)
+        c.add_gate("N1", 1, prob=0.01)
+        c.add_gate(gate, 0, -3)
+        c.add_gate("M", [0, 1])
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        return c
+
+    _assert_same(make, monkeypatch)
+
+
+@pytest.mark.parametrize("call, field", [(1, 0), (1, 1), (2, 0)])
+def test_frame_gate_outside_the_circuit_raises_the_same_error(call, field, monkeypatch):
+    def make():
+        c = Circuit(3, 3)
+        c.add_gate("N1", 0, prob=0.01)
+        c.add_gate("CNOT", 1, 2)
+        c.add_gate("X", 2)
+        c.add_gate("M", [0, 1])
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        circuit_module.operations_of(c).blocks[call][field][0] = 7
         return c
 
     _assert_same(make, monkeypatch)

@@ -349,6 +349,8 @@ NB_MODULE(_native, m) {
     sdim_native::bind_tableau_run(m);
     sdim_native::bind_compile(m);
     sdim_native::bind_dem_build(m);
+    sdim_native::bind_dem_core(m);
+    sdim_native::bind_frame_prep(m);
 
     sdim_native::bind_frame_events(m);
 

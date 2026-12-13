@@ -473,17 +473,24 @@ print("compiled:", ",".join(used))
 """
 
 
-def test_first_use_compiles_only_two_kernels(tmp_path):
+@pytest.mark.parametrize("no_native", [False, True])
+def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
     """Cold start: building and sampling a model needs only the backward sweep and the sampler compiled
-    (each numba function costs seconds to compile on first use with an empty cache)."""
+    (each numba function costs seconds to compile on first use with an empty cache).  With sdim._native
+    the backward sweep is dem_core.cpp and the sampler its DEM walk (dem_walk.cpp), so no kernel is."""
+    from sdim._backend import _native
     script = tmp_path / "kernels.py"
     script.write_text(_COMPILED_KERNELS_SCRIPT)
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(dem_module.__file__)),
                                          env.get("PYTHONPATH", "")])
+    if no_native:
+        env["SDIM_NO_NATIVE"] = "1"
     proc = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=600)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "compiled: _backward_kernel,_sample_chunks" in proc.stdout, proc.stdout
+    native = not no_native and _native() is not None
+    expected = "compiled:" if native else "compiled: _backward_kernel,_sample_chunks"
+    assert proc.stdout.strip() == expected, proc.stdout
 
 
 def test_probe_kernel_reference_is_unchanged_by_block_size(monkeypatch):

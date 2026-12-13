@@ -117,6 +117,13 @@ _ONE_QUDIT_TABLE = _code_table({**{g: c for g, c in _ONE_QUDIT.items() if c != _
                                 **{g: _PAULI for g in _PAULI_POWERS}})
 _TWO_QUDIT_TABLE = _code_table(_TWO_QUDIT)
 _ANNOTATION_TABLE = _code_table({g: _SKIP for g in _ANNOTATIONS}) >= 0
+# _PAULI_POWERS by gate id, for sdim._native's runner_codes.
+_PAULI_TABLE = np.zeros(_ONE_QUDIT_TABLE.shape[0], dtype=np.bool_)
+_PAULI_A_TABLE = np.zeros(_ONE_QUDIT_TABLE.shape[0], dtype=np.int64)
+_PAULI_B_TABLE = np.zeros(_ONE_QUDIT_TABLE.shape[0], dtype=np.int64)
+for _gate_id, (_a, _b) in _PAULI_POWERS.items():
+    _PAULI_TABLE[_gate_id], _PAULI_A_TABLE[_gate_id], _PAULI_B_TABLE[_gate_id] = True, _a, _b
+del _gate_id, _a, _b
 _PLAIN = {int, type(None)}
 _QUDIT_INDEX = operator.attrgetter("qudit_index")
 # Below these numbers of operations times shots the gate-by-gate loop is as fast or faster, measured
@@ -550,7 +557,21 @@ class TableauRunner:
             targets = [instruction.target_index for instruction in operations]
             common = bool(count and set(map(type, qudits)) <= _PLAIN and set(map(type, targets)) <= _PLAIN
                           and set(map(type, gate_ids)) <= {int})
-        if common:
+        coded = None
+        if common and fields is not None:
+            from .._backend import _native
+            native = _native()
+            if native is not None:
+                # The loop of the masks below, in one pass.
+                gid, q, t, q_none, no_target = fields
+                coded = native.runner_codes(
+                    np.ascontiguousarray(gid, dtype=np.int64), np.ascontiguousarray(q, dtype=np.int64),
+                    np.ascontiguousarray(t, dtype=np.int64), np.ascontiguousarray(q_none, dtype=np.bool_),
+                    np.ascontiguousarray(no_target, dtype=np.bool_), n, d, _ONE_QUDIT_TABLE, _TWO_QUDIT_TABLE,
+                    _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE, _SKIP)
+        if coded is not None:
+            codes, qs, ts, args_a, args_b = coded
+        elif common:
             # The common case, at once: gates without parameters on plain int indices in range,
             # which Program.apply_gate passes to the gate as they are.  Without the extension None
             # becomes NaN, and an int beyond 2**53 is out of range either way.
