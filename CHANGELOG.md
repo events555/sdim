@@ -197,8 +197,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   previous build. One thread, median of 3 processes of `benchmarks/bench_frame_scale.py`, us per
   shot before / after / xtim, unpacked then packed: rotated d = 25 13.9 / 7.92 / 10.1 and 10.2 /
   5.17 / 6.95; unrotated d = 25 36.8 / 17.5 / 20.5 and 25.4 / 12.3 / 14.8; repetition d = 25
-  0.275 / 0.184 / 0.236 and 0.193 / 0.095 / 0.095 (a tie). q = 3 is unchanged (the event route
-  is q = 2 only).
+  0.275 / 0.184 / 0.236 and 0.193 / 0.095 / 0.095 (a tie).
+
+- The event frame sampler also runs at q > 2 (any q below 2**31) with the C++ extension
+  (`EventRunnerQ` and `frame_events_analyze_q`, native/src/frame_events_q.cpp, a file of its own so
+  that the q = 2 runner compiles as before). The analysis is the transpose of the frame kernels mod
+  q, and an event adds its exponent times a coefficient mod q to each of its columns. A fill's
+  Lemire draw on q can reject, so it cannot be jumped over: the runner makes every fill output,
+  several generator lanes at a time, marks the ones a fill rejects, counts past them and discards
+  them. The noise draws and skips are the frame kernels', so seeded outputs are unchanged. All
+  1726 fingerprints are equal in every mode (5 modes at q = 2 and 3, and under `XLIBM_MODE=1` and
+  `2`), and 1638 randomized cases (q = 2, 3, 5, 7, 65537, 2147483629; three codes; all noise forms;
+  0 to 20000 shots; int64, auto and bit-packed; arrays and iterators) are byte-identical to the
+  previous build under every instruction set and without the extension. Bit-packed outputs, and
+  q > 2 without the extension, keep the frame kernels. One thread, median of 3 processes of
+  `benchmarks/bench_frame_scale.py`, unpacked, us per shot before / after: q = 3 rotated d = 11
+  5.83 / 1.58 and d = 25 117 / 22.7; unrotated d = 11 11.7 / 3.14 and d = 25 364 / 54.4;
+  repetition d = 11 0.253 / 0.052 and d = 25 1.34 / 0.274; q = 5 rotated d = 25 270 / 22.9,
+  unrotated d = 25 693 / 54.4, repetition d = 25 3.47 / 0.264. q = 2 is unchanged (bit-packed
+  repetition d = 25 / 35 / 49 / 71, sdim / xtim: 0.095 / 0.097, 0.198 / 0.189, 0.394 / 0.396,
+  0.812 / 0.874; both grow as about d**2, as the number of noise gates does).
 
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
