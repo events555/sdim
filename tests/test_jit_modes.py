@@ -424,6 +424,9 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
     """
     env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"))
     env.pop("NUMBA_DISABLE_JIT", None)
+    # The DEM is built and sampled by sdim._native when it is in use, which compiles no kernel: the
+    # child runs the numba kernels, whose cache this checks.
+    env["SDIM_NO_NATIVE"] = "1"
     env["PYTHONPATH"] = os.pathsep.join([_TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p])
     reports = []
     stock_setup = "import sdim._jit\nsdim._jit._LAZY_LINK = False\n"
@@ -510,6 +513,9 @@ def test_loaded_kernel_entry_points_resolve_while_another_thread_links_them(tmp_
     """
     env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"))
     env.pop("NUMBA_DISABLE_JIT", None)
+    # The DEM is built and sampled by sdim._native when it is in use, which compiles no kernel: the
+    # child runs the numba kernels, whose cache this checks.
+    env["SDIM_NO_NATIVE"] = "1"
     env["PYTHONPATH"] = os.pathsep.join([_TESTS_DIR] + [p for p in [env.get("PYTHONPATH")] if p])
     reports = []
     for run in ("compile", "load"):
