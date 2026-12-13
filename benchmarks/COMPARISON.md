@@ -75,18 +75,24 @@ Where each tool is ahead, at the sizes run here:
   - compiling the DEM sampler: 1.7 to 17.2 times
   - sampling the DEM: 2.3 to 16.2 times
 
-- **Later decoder measurements** (not a rerun of this suite). The `decoder_compile` and `decode` ratios above were measured when shepherd still called PyMatching once per shot and built its graph one `add_edge` call at a time. With `decode_batch` at q = 2 and the check-matrix build, the same adapters (`step_decoder_compile`, `step_decode` on 2**20 shots, 131,072 to 151,515 at rotated L = 11; median of 5, one fresh process per row, 1 thread, shared 2-core host) gave:
+- **Later decoder measurements** (not a rerun of this suite). The `decoder_compile` and `decode` ratios above were measured when shepherd still called PyMatching once per shot and built its graph one `add_edge` call at a time. With `decode_batch` at q = 2, the check-matrix build and the certified decoding below, the same adapters (`step_decoder_compile`, `step_decode` on up to 2**20 shots, dep noise at p = 0.001; median of 3, one fresh process per row, 1 thread, shared 2-core host) gave, before (the batch decoder alone) / after / stim + PyMatching 2.4.0:
 
-  | circuit | sdim decoder_compile | stim decoder_compile | sdim decode | sdim decode, `fast=True` | stim decode |
-  |---|---|---|---|---|---|
-  | rotated L=3 | 0.494 ms | 0.288 ms | 79.9 ns | 59.7 ns | 67.4 ns |
-  | rotated L=5 | 1.84 ms | 1.96 ms | 642 ns | 464 ns | 450 ns |
-  | rotated L=11 | 16.7 ms | 27.0 ms | 8.82 us | 6.53 us | 6.14 us |
-  | repetition L=3 | 0.311 ms | 0.0276 ms | 34.3 ns | 22.7 ns | 25.5 ns |
-  | repetition L=5 | 0.526 ms | 0.0676 ms | 59.1 ns | 45.1 ns | 52.8 ns |
-  | repetition L=11 | 1.36 ms | 0.293 ms | 272 ns | 199 ns | 208 ns |
+  | circuit | decoder_compile before | after | stim | decode before | after | stim |
+  |---|---|---|---|---|---|---|
+  | repetition L=3 | 0.250 ms | 0.222 ms | 0.028 ms | 31 ns | 23 ns | 26 ns |
+  | repetition L=5 | 0.336 ms | 0.304 ms | 0.070 ms | 61 ns | 28 ns | 52 ns |
+  | repetition L=11 | 0.789 ms | 0.713 ms | 0.298 ms | 254 ns | 74 ns | 214 ns |
+  | repetition L=17 | 1.40 ms | 1.34 ms | 0.676 ms | 621 ns | 184 ns | 507 ns |
+  | rotated L=3 | 0.402 ms | 0.384 ms | 0.289 ms | 84 ns | 37 ns | 68 ns |
+  | rotated L=5 | 1.36 ms | 1.28 ms | 1.92 ms | 598 ns | 247 ns | 446 ns |
+  | rotated L=11 | 10.4 ms | 9.61 ms | 26.8 ms | 8.45 us | 5.48 us | 6.22 us |
+  | rotated L=17 | 40.1 ms | 37.1 ms | 108 ms | 38.0 us | 30.6 us | 25.7 us |
+  | unrotated L=3 | 0.624 ms | 0.550 ms | 0.554 ms | 158 ns | 71 ns | 115 ns |
+  | unrotated L=5 | 2.02 ms | 1.86 ms | 3.68 ms | 1.22 us | 503 ns | 865 ns |
+  | unrotated L=11 | 18.9 ms | 18.2 ms | 51.7 ms | 17.7 us | 14.2 us | 12.2 us |
+  | unrotated L=17 | 77.1 ms | 72.1 ms | 223 ms | 79.3 us | 61.5 us | 52.0 us |
 
-  The default decoder gives its graph 65 fault ids so that PyMatching reads the observables off the same shortest paths as shepherd's per-shot lift, which keeps its predictions identical to that lift; PyMatching then traces paths instead of XORing 64-bit masks, which accounts for most of the remaining 1.1 to 1.4 times. `fast=True` gives it one fault id per observable, as stim does, and may break minimum-weight ties differently.
+  The default decoder gives its graph 65 fault ids so that PyMatching reads the observables off the same shortest paths as shepherd's per-shot lift, which keeps its predictions identical to that lift, and makes PyMatching trace paths instead of XORing 64-bit masks. When the observables are a coboundary of the graph (q = 2 dep noise; not dep1 or biased surface-code noise), the default decoder now predicts without PyMatching every shot whose least-weight matching an LP-dual certificate proves unique (`shepherd.decoders._certify.presolve`), decodes the rest on a graph with 64-bit observable masks, keeps each shot that `_certify.certify` proves the 65-fault-id graph would predict the same, and decodes only the others again; predictions are unchanged. It still loses to stim at rotated L = 17 and unrotated L = 11 and 17 (1.16 to 1.19 times), where few shots have a provably unique matching and the certificate costs more than the margin, and in the build of small and repetition codes (2 to 8 times), whose fixed cost is the Python and numpy steps of reading the model's lines into edges. `fast=True` gives PyMatching one fault id per observable, as stim does, and may break minimum-weight ties differently.
 
   The circuit sampler gap grows with L: on the surface codes sdim's sampling time grows as about
   L^3.46 to L^3.54 and xtim's as about L^2.63 to L^2.77, and on the repetition code as L^2.2
