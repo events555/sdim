@@ -466,7 +466,9 @@ def test_chi_square_rejects_a_wrong_law():
     p1, p2 = 0.3, 0.4
     circuit = two_gates_one_detector(3, p1, p2)
     dem = DetectorErrorModel.from_circuit(circuit)
-    detectors, observables = dem.sample(200_000, seed=7)
+    # At 200000 shots the slightly-off law below gives a statistic of about 31 against a threshold
+    # of 27.6, which fails for some seeds; at 10**6 shots it is about 146.
+    detectors, observables = dem.sample(1_000_000, seed=7)
     assert law.chi_square_test(detectors, observables, law.circuit_law(circuit)).passed
 
     xor = p1 * (1 - p2) + (1 - p1) * p2
