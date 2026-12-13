@@ -915,9 +915,12 @@ def expected_events_per_shot(stream) -> float:
     """
     The expected number of noise events per shot of a sampled-noise stream (`sdim.program`'s
     stream of the frame kernel): the sum over its noise gates of the probability that the gate
-    fires on a shot.  Kept on the stream, whose noise does not change, for the second caller.
+    fires on a shot.  Kept in the stream's memo (shared by the streams of the same noise), or on
+    the stream, whose noise does not change, for the second caller.
     """
-    memo = getattr(stream, "__dict__", None)
+    memo = getattr(stream, "memo", None)
+    if type(memo) is not dict:
+        memo = getattr(stream, "__dict__", None)
     if memo is None:
         return _expected_events_per_shot(stream)
     rate = memo.get("_expected_events")
@@ -960,7 +963,12 @@ class PackedFrameShots:
     words (rec_hi is used at q = 3 only), valid until the next call.
     """
 
-    def __init__(self, stream, reference):
+    # What __init__ reads off the plan and the stream's noise, the same for every number of shots:
+    # given back to it as `layout` by a caller that keeps it (see sdim.program._FrameCache).
+    _LAYOUT = ("live_qudits", "live_slots", "fill_slot", "draw_fill", "draw_arg", "draw_op", "super_block",
+               "cap", "piece", "num_slots")
+
+    def __init__(self, stream, reference, layout=None):
         plan = stream.plan
         q = plan.dimension
         if q not in PACKED_DIMENSIONS:
@@ -972,6 +980,36 @@ class PackedFrameShots:
         self.alignment = stream.block
         self.measurement_rows = plan.measurement_rows
         self.num_records = plan.num_records
+        if layout is None:
+            self._make_layout(stream)
+        else:
+            for name, value in zip(self._LAYOUT, layout):
+                setattr(self, name, value)
+        self._buffers = None
+        if self.shots:
+            words = min(self.super_block, -(-self.shots // 64) * 64) // 64
+            num_slots = self.num_slots
+            self.xl = np.zeros((plan.n_qudits, words), dtype=np.uint64)
+            self.zl = np.zeros((plan.n_qudits, words), dtype=np.uint64)
+            self.fill_lo = np.zeros((num_slots, words), dtype=np.uint64)
+            three = (plan.n_qudits, words) if q == 3 else (1, 1)
+            self.xh = np.zeros(three, dtype=np.uint64)
+            self.zh = np.zeros(three, dtype=np.uint64)
+            self.fill_hi = np.zeros((num_slots, words) if q == 3 else (1, 1), dtype=np.uint64)
+            # Scratch that the kernels write before they read (entries below the event count), so
+            # it is not zeroed: at 2 MiB, that was most of the set-up of a small circuit.
+            self.events = np.empty(_EVENT_CAP + stream.block, dtype=np.int64)
+            self.order = np.empty(_EVENT_CAP + stream.block, dtype=np.int64)
+            self.starts = np.zeros(plan.noise_ops.shape[0] + 1, dtype=np.int64)
+
+    @property
+    def layout(self) -> tuple:
+        """The `layout` argument that makes the same sampler for another stream of the same plan and noise."""
+        return tuple(getattr(self, name) for name in self._LAYOUT)
+
+    def _make_layout(self, stream):
+        plan = stream.plan
+        q = plan.dimension
         planes = 1 if q == 2 else 2
         # The draw list: the fills of the live initial Z rows, then the fills and noise gates of
         # the ops, in the order _frame_ops draws them.
@@ -1004,21 +1042,7 @@ class PackedFrameShots:
         # A piece holds one bit per record per shot at q = 2 and two at q = 3, in whole super-blocks.
         piece = _PIECE_BYTES * 8 // max(planes * self.num_records, 1)
         self.piece = max(self.super_block, piece // self.super_block * self.super_block)
-        self._buffers = None
-        if self.shots:
-            words = min(self.super_block, -(-self.shots // 64) * 64) // 64
-            self.xl = np.zeros((plan.n_qudits, words), dtype=np.uint64)
-            self.zl = np.zeros((plan.n_qudits, words), dtype=np.uint64)
-            self.fill_lo = np.zeros((num_slots, words), dtype=np.uint64)
-            three = (plan.n_qudits, words) if q == 3 else (1, 1)
-            self.xh = np.zeros(three, dtype=np.uint64)
-            self.zh = np.zeros(three, dtype=np.uint64)
-            self.fill_hi = np.zeros((num_slots, words) if q == 3 else (1, 1), dtype=np.uint64)
-            # Scratch that the kernels write before they read (entries below the event count), so
-            # it is not zeroed: at 2 MiB, that was most of the set-up of a small circuit.
-            self.events = np.empty(_EVENT_CAP + block, dtype=np.int64)
-            self.order = np.empty(_EVENT_CAP + block, dtype=np.int64)
-            self.starts = np.zeros(plan.noise_ops.shape[0] + 1, dtype=np.int64)
+        self.num_slots = num_slots
 
     @property
     def position(self) -> int:
@@ -1080,6 +1104,13 @@ class PackedTargets:
         self.consts = np.ascontiguousarray(consts, dtype=np.int64)
         self.zero_flip = np.zeros(num_columns, dtype=np.int64)
         self._scratch = None
+
+    def fresh(self) -> "PackedTargets":
+        """The same targets, with scratch of their own."""
+        targets = object.__new__(PackedTargets)
+        targets.__dict__.update(self.__dict__)
+        targets._scratch = None
+        return targets
 
     def words(self, rec_lo, rec_hi, nw):
         """The target words of the first nw words of the records: (lo, hi), (num_columns, nw) uint64."""

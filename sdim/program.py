@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from typing import Tuple, Optional, Callable
-from .circuit import CircuitInstruction, Circuit
+import weakref
+from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau
@@ -1012,7 +1013,39 @@ class _FrameStream:
     together draw the same numbers, and give the same records, as one run over all the shots.
     """
 
-    def __init__(self, plan: _FramePlan, noise_model: NoiseModel | None):
+    # The arrays the constructor makes of the plan's noise, the same for every number of shots: given
+    # back to it as `noise` by a caller that keeps them (see _FrameCache), with the same plan's noise
+    # and noise model, which then are not checked again.
+    _NOISE = ("kinds", "modes", "log_q", "cdf_offset", "cdf_data", "cdf_len", "table_offset", "table_size",
+              "table_cdf", "table_exponents", "memo")
+
+    def __init__(self, plan: _FramePlan, noise_model: NoiseModel | None, noise: tuple | None = None):
+        if noise is not None:
+            for name, value in zip(self._NOISE, noise):
+                setattr(self, name, value)
+        else:
+            self._make_noise(plan, noise_model)
+        # One draw from NumPy's global generator seeds the kernel's generator.
+        seed = np.uint64(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+        self.plan = plan
+        self.position = 0
+        self.block = _frame_block_size(plan.n_qudits, bool(plan.zf.any() or plan.z_live0.any()))
+        if plan.shots:
+            width = min(self.block, plan.shots)
+            self.x = np.zeros((plan.n_qudits, width), dtype=np.int64)
+            self.z = np.zeros((plan.n_qudits, width), dtype=np.int64)
+            self.rng = np.zeros(4, dtype=np.uint64)
+            self.next_hit = np.zeros(self.kinds.shape[0], dtype=np.int64)
+            _init_sampled_noise(self.rng, seed, self.modes, self.log_q, plan.shots, self.next_hit)
+
+    @property
+    def noise(self) -> tuple:
+        """The `noise` argument that makes the same stream's noise for the plan with any number of shots."""
+        return tuple(getattr(self, name) for name in self._NOISE)
+
+    def _make_noise(self, plan: _FramePlan, noise_model: NoiseModel | None):
+        # What is computed from the noise alone (see sdim.frame_packed.expected_events_per_shot).
+        self.memo = {}
         d = plan.dimension
         num_noise = plan.noise_ops.shape[0]
         empty_i = np.zeros(0, dtype=np.int64)
@@ -1039,18 +1072,6 @@ class _FrameStream:
             self.cdf_offset, self.cdf_data, self.cdf_len = empty_i, empty_f, 0
             self.table_offset, self.table_size, self.table_cdf, self.table_exponents = (
                 empty_i, empty_i, empty_f, empty_table)
-        # One draw from NumPy's global generator seeds the kernel's generator.
-        seed = np.uint64(np.random.randint(0, 2 ** 64, dtype=np.uint64))
-        self.plan = plan
-        self.position = 0
-        self.block = _frame_block_size(plan.n_qudits, bool(plan.zf.any() or plan.z_live0.any()))
-        if plan.shots:
-            width = min(self.block, plan.shots)
-            self.x = np.zeros((plan.n_qudits, width), dtype=np.int64)
-            self.z = np.zeros((plan.n_qudits, width), dtype=np.int64)
-            self.rng = np.zeros(4, dtype=np.uint64)
-            self.next_hit = np.zeros(self.kinds.shape[0], dtype=np.int64)
-            _init_sampled_noise(self.rng, seed, self.modes, self.log_q, plan.shots, self.next_hit)
 
     def run(self, last: int, records: np.ndarray | None = None) -> np.ndarray:
         """
@@ -1606,8 +1627,12 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         operations = compile_operations(circuit)
         fields = None if is_store(operations) else shared_fields(operations)
         if is_store(operations):
-            # One gate id per block of the store.
-            found = bool(_member(operations.block_arrays()[1], _NON_CLIFFORD_TABLE).any())
+            # One gate id per block of the store, checked once until the next append.
+            arrays = operations.block_arrays()
+            derived = operations._derived
+            found = derived.get("non_clifford")
+            if found is None:
+                found = derived["non_clifford"] = bool(_member(arrays[1], _NON_CLIFFORD_TABLE).any())
         elif fields is not None:
             found = bool(_member(fields[0], _NON_CLIFFORD_TABLE).any())
         else:
@@ -2911,10 +2936,52 @@ def _same_tableau(a: tuple, b: tuple) -> bool:
         if x is None or y is None:
             if x is not y:
                 return False
-        elif type(x) is not np.ndarray or type(y) is not np.ndarray or x.dtype != y.dtype or x.shape != y.shape \
-                or not np.array_equal(x, y):
+        elif type(x) is not np.ndarray or type(y) is not np.ndarray or x.dtype != y.dtype or x.shape != y.shape:
+            return False
+        elif x.dtype.kind in "iub" and x.nbytes <= 1 << 16:
+            # Integer entries are equal exactly when their bytes are; cheaper than array_equal when small.
+            if x.tobytes() != y.tobytes():
+                return False
+        elif not np.array_equal(x, y):
             return False
     return True
+
+
+def _open_store(circuit):
+    """The circuit's _OperationStore while its instructions have not been made (see sdim.circuit), else None."""
+    operations = getattr(circuit, "__dict__", {}).get("operations")
+    if type(operations) is _OperationStore and not operations.closed:
+        return operations
+    return None
+
+
+# The last _FrameCache made for a program of one circuit held as a store (see _FrameCache): one
+# slot, so it holds at most one circuit's build besides the programs' own caches.
+_SHARED_FRAME_CACHE = [None]
+# False keeps every program to its own cache (the tests' oracle of a fresh program).
+_SHARE_FRAME_CACHES = True
+# (weak reference to the circuit, number of instructions) of the last _frame_shots on a single
+# circuit held as a store.
+_LAST_FRAME_STORE = [None]
+
+
+def _seen_again(slot, circuit, size) -> bool:
+    """Whether `slot` holds (circuit, size), the circuit by weak reference; then puts them in it."""
+    last = slot[0]
+    try:
+        slot[0] = (weakref.ref(circuit), size)
+    except TypeError:               # a Circuit subclass without weak references
+        slot[0] = None
+        return False
+    return last is not None and last[0]() is circuit and last[1] == size
+
+
+def _shared_frame_cache(circuits):
+    """The shared _FrameCache of `circuits` (a program's list), or None.  The caller checks that it matches."""
+    cache = _SHARED_FRAME_CACHE[0]
+    if _SHARE_FRAME_CACHES and cache is not None and len(circuits) == 1 and cache.circuits[0][0] is circuits[0]:
+        return cache
+    return None
 
 
 class _FrameCache:
@@ -2929,11 +2996,19 @@ class _FrameCache:
 
     * every circuit, its size, dimension and gate data, and the fields of each instruction
       (gate_name, qudit_index, target_index, gate_id, name, params), with a copy of each params
-      dict, so a change to a circuit, an instruction or its params is seen.
+      dict, so a change to a circuit, an instruction or its params is seen.  A circuit whose
+      instructions have not been made (its `_OperationStore`, see sdim.circuit) is held as the
+      store and its number of blocks instead: nothing outside the store holds its blocks or their
+      params dicts, so while the store stays the circuit's, open and of that size, its
+      instructions are unchanged, and the copies of the params see a change to an object that
+      a params dict holds (a pauli_probs table, a prob_dist).
     * the program's initial tableau, copied.
     * the number of qudits and the dimension of the current tableau, which size the IR.
 
     A later call uses the cache only when all of these are unchanged, and then builds nothing.
+    The last cache made for a program of one circuit held as a store is also kept for every
+    program (see _shared_frame_cache): a new Program of that circuit uses it under the same check,
+    so `Program(circuit).sample_detectors(...)` in a loop builds once.
 
     Memory: a tuple of fields and a params id per operation, the IR and frame plan (a few int64
     per operation), the detectors, and a copy of the initial tableau (4 n**2 + 2 n int64 for n
@@ -2975,6 +3050,11 @@ class _FrameCache:
         self.state_before = state_before  # random.getstate() before the reference shot it ran
         self.reference = reference        # its outcome of each record mod q
         self.detector_program = None      # the _DetectorProgram of the cached detectors
+        # What the samplers make of the plan whatever the number of shots: _FrameStream.noise,
+        # PackedFrameShots.layout, and the PackedTargets of the detector program.
+        self.stream_noise = None
+        self.packed_layout = None
+        self.packed_targets = None
 
     @staticmethod
     def snapshot(circuits) -> tuple:
@@ -2987,8 +3067,16 @@ class _FrameCache:
         entries, fields = [], []
         distinct = {}
         for circuit in circuits:
-            operations = circuit.operations
             entries.append((circuit, circuit.num_qudits, circuit.dimension, circuit.gate_data))
+            store = _open_store(circuit)
+            if store is not None:
+                # The store and its number of blocks (see the class docstring).
+                count = len(store.blocks)
+                params = [block[4] for block in store.blocks[:count]]
+                distinct.update(zip(map(id, params), params))
+                fields.append((store, count))
+                continue
+            operations = circuit.operations
             params = list(map(_INSTRUCTION_PARAMS, operations))
             ids = list(map(id, params))
             distinct.update(zip(ids, params))
@@ -3007,12 +3095,20 @@ class _FrameCache:
         """Whether `circuits` are the snapshot's circuits, with the same instructions and params."""
         if type(circuits) is not list or len(circuits) != len(self.circuits):
             return False
-        for circuit, (cached, num_qudits, dimension, gate_data), (fields, _) in zip(circuits, self.circuits,
-                                                                                     self.fields):
+        for circuit, (cached, num_qudits, dimension, gate_data), (fields, count) in zip(circuits, self.circuits,
+                                                                                         self.fields):
             if (circuit is not cached or circuit.num_qudits != num_qudits or circuit.dimension != dimension
-                    or circuit.gate_data is not gate_data or len(circuit.operations) != len(fields)):
+                    or circuit.gate_data is not gate_data):
+                return False
+            if type(fields) is _OperationStore:
+                # The store, still the circuit's, open and of the same size (see the class docstring).
+                if _open_store(circuit) is not fields or len(fields.blocks) != count:
+                    return False
+            elif _open_store(circuit) is not None or len(circuit.operations) != len(fields):
                 return False
         for circuit, (fields, ids) in zip(circuits, self.fields):
+            if type(fields) is _OperationStore:
+                continue
             operations = circuit.operations
             # Field by field, in C, and the params objects by identity.
             try:
@@ -3031,6 +3127,16 @@ class _FrameCache:
         copies = {id(params): params_copy for params, params_copy in zip(self.params, self.param_copies)}
         circuits = []
         for (circuit, num_qudits, dimension, gate_data), (fields, ids) in zip(self.circuits, self.fields):
+            if type(fields) is _OperationStore:
+                # The store's first `ids` blocks, with the copies of their params.  The circuit is
+                # not copied with copy.copy, which would make its own instructions.
+                blocks = [block[:4] + (copies[id(block[4])],) + block[5:] for block in fields.blocks[:ids]]
+                frozen = object.__new__(type(circuit))
+                frozen.__dict__.update(circuit.__dict__)
+                frozen.__dict__.update(num_qudits=num_qudits, dimension=dimension, gate_data=gate_data,
+                                       operations=_block_instructions(blocks))
+                circuits.append(frozen)
+                continue
             operations = []
             for (gate_name, qudit_index, target_index, gate_id, name), params_id in zip(fields, ids):
                 instruction = object.__new__(CircuitInstruction)
@@ -3824,10 +3930,14 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
-        # A cache from an earlier call, when nothing it was built from has changed (see _FrameCache).
+        # A cache from an earlier call, when nothing it was built from has changed (see _FrameCache):
+        # the program's own, or the one kept for its circuit.
         cache = self._frame_cache
+        if cache is None:
+            cache = _shared_frame_cache(self.circuits)
         if cache is not None and not cache.matches(self):
-            cache = self._frame_cache = None
+            cache = None
+        self._frame_cache = cache
         # Every mode checks the detector record references up front, before simulating anything.
         # The cached call checked them on the same circuits.
         if cache is None:
@@ -3867,7 +3977,7 @@ class Program:
         if events is not None:
             source, compute = events
         elif packed:
-            source, compute = self._packed_frame(source, program, widths, bit_packed)
+            source, compute = self._packed_frame(source, program, widths, bit_packed, self._frame_cache)
         elif detectors:
             def compute(records, outs):
                 program.fill(records, *outs)
@@ -3896,18 +4006,30 @@ class Program:
         return sampler
 
     @staticmethod
-    def _packed_frame(source: _FrameShots, program, widths, bit_packed: bool) -> tuple:
+    def _packed_frame(source: _FrameShots, program, widths, bit_packed: bool, cache=None) -> tuple:
         """
         The packed frame source (see sdim.frame_packed) of a frame source at a packed dimension,
         and the compute function of _ArraySampler on its words, for detectors (program) or
-        measurements (program None).  The values are those of the int64 frame kernel.
+        measurements (program None).  The values are those of the int64 frame kernel.  A
+        _FrameCache that made the source keeps what does not depend on its number of shots.
         """
         from . import frame_packed
-        packed = frame_packed.PackedFrameShots(source.stream, source.reference)
+        if cache is not None and source.stream.plan.op is not cache.plan.op:
+            cache = None
+        packed = frame_packed.PackedFrameShots(source.stream, source.reference,
+                                               None if cache is None else cache.packed_layout)
+        if cache is not None and cache.packed_layout is None:
+            cache.packed_layout = packed.layout
         q = packed.dimension
         if program is not None:
-            targets = tuple(frame_packed.PackedTargets(program.linear[is_logical], width, q)
-                            for is_logical, width in zip((False, True), widths))
+            if cache is not None and cache.packed_targets is not None and cache.detector_program is program:
+                targets = tuple(target.fresh() for target in cache.packed_targets)
+            else:
+                targets = tuple(frame_packed.PackedTargets(program.linear[is_logical], width, q)
+                                for is_logical, width in zip((False, True), widths))
+                if cache is not None and cache.detector_program is program:
+                    cache.packed_targets = targets
+                    targets = tuple(target.fresh() for target in targets)
 
             def compute(records, outs):
                 rec_lo, rec_hi, count = records
@@ -3953,12 +4075,21 @@ class Program:
                 dtype=np.int64)
         # A call on the circuits of the call before it, by identity and number of instructions, keeps
         # what it built for the calls after it (see _FrameCache).  A first call, or one after the
-        # circuits grew, does not, so it costs what it always did.
+        # circuits grew, does not, so it costs what it always did.  So does a call of any program
+        # on a single circuit held as a store, unchanged in size since the last such call, and that
+        # one keeps it for every program of the circuit (see _shared_frame_cache).
         from ._backend import compile_operations
         signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
-        if signature == self._frame_signature:
+        share = False
+        if len(self.circuits) == 1 and _SHARE_FRAME_CACHES and _open_store(self.circuits[0]) is not None:
+            share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
+        if signature == self._frame_signature or share:
             self._frame_cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
                                                       noise_model, plan, reference)
+            if self._frame_cache is not None:
+                self._frame_cache.stream_noise = stream.noise
+                if share:
+                    _SHARED_FRAME_CACHE[0] = self._frame_cache
         self._frame_signature = signature
         return _FrameShots(stream, reference), detector_info
 
@@ -4024,7 +4155,9 @@ class Program:
                  for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                 dtype=np.int64)
         plan = dataclasses.replace(cache.plan, shots=int(shots))
-        stream = _FrameStream(plan, cache.noise_model)
+        stream = _FrameStream(plan, cache.noise_model, cache.stream_noise)
+        if cache.stream_noise is None:
+            cache.stream_noise = stream.noise
         return _FrameShots(stream, reference), cache.detector_info
 
     def _tableau_shots(self, shots: int) -> tuple:
