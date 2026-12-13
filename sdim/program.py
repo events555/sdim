@@ -1384,12 +1384,26 @@ def _add_detector_entry(instruction, seen_measurements: int, num_detectors: int,
     detector_list.append(function)
 
 
-def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndarray, dimension: int):
+def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndarray, dimension: int,
+                     frame=None):
     """
     The DetectorData of Program._build_ir for the detectors and observables at detector_at of a
     store (store_ir's positions, with the measurements before each), in a batch or one by one.
+    With `frame`, (dimension, measurement rows) of a frame plan, sdim._native also gives the
+    linear rows of _DetectorProgram on them where it takes every detector (else None), last.
     """
     record_templates, compiled_detectors = _detector_caches()
+    if frame is not None and 0 < detector_at.shape[0] < _BATCH_MIN_DETECTORS:
+        from ._backend import _native
+        native = _native()
+        arrays = operations.block_arrays()
+        if native is not None and arrays is not None:
+            out = native.store_frame_detectors(arrays[0], arrays[1], arrays[3], detector_at, detector_seen,
+                                               record_templates, compiled_detectors, dimension, frame[0],
+                                               frame[1], _cached_linear_form)
+            if out is not None:
+                detector_data, detector_list, num_detector_events, num_logical_operators, linear = out
+                return detector_data, detector_list, None, [], num_detector_events, num_logical_operators, linear
     detector_data = []
     detector_list = []
     detector_groups = []
@@ -1440,15 +1454,19 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
         detector_logical.append(logical)
         num_logical_operators = int(np.count_nonzero(logical))
         num_detector_events = logical.shape[0] - num_logical_operators
-    return detector_data, detector_list, detector_groups, detector_logical, num_detector_events, num_logical_operators
+    return (detector_data, detector_list, detector_groups, detector_logical, num_detector_events,
+            num_logical_operators, None)
 
 
-def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra_shots: int, fast=None):
+def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra_shots: int, fast=None,
+                    frame=None):
     """
     Program._build_ir of one circuit held as a store, with lazy noise or without noise gates (the
     DEM's circuit without its noise gates): sdim._native builds the IR and the noise rows from the
     store's arrays (`fast`, from _store_ir, is made here when not given), and only the detectors go
-    through Python.  None where the Python build takes the circuit.
+    through Python.  None where the Python build takes the circuit.  `frame`, (dimension,
+    measurement rows) of the frame plan of the IR, lets sdim._native make the linear rows of
+    _DetectorProgram there too (see _store_detectors), which the detector data keeps for it.
     """
     if fast is None:
         fast = _store_ir(circuit, num_qudits, dimension)
@@ -1458,7 +1476,7 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
         return None         # noise to sample here
     ir_rows, noise_kind, noise_mode, noise_log_q, detector_at, detector_seen, seen_measurements, operations = fast
     (detector_data, detector_list, detector_groups, detector_logical, num_detector_events,
-     num_logical_operators) = _store_detectors(operations, detector_at, detector_seen, dimension)
+     num_logical_operators, linear) = _store_detectors(operations, detector_at, detector_seen, dimension, frame)
     detection_info = DetectorData(
         detector_data=detector_data,
         detector_functions=detector_list,
@@ -1469,6 +1487,8 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
     if detector_groups is not None:
         detection_info._groups = (detector_groups, np.concatenate(detector_logical) if detector_logical
                                   else np.zeros(0, dtype=np.bool_))
+    if linear is not None:
+        detection_info._linear = (frame[1], frame[0], linear)
     ir_array = ir_rows.view(_IR_DTYPE).reshape(-1)
     if not lazy_noise:
         return ir_array, np.empty((1, extra_shots, 2), dtype=np.int64), detection_info
@@ -2740,6 +2760,12 @@ class _DetectorProgram:
         self.num_detectors = int(detector_info.num_detector_events)
         self.num_observables = int(detector_info.num_logical_operators)
         self.acc = np.empty(_DETECTOR_TILE, dtype=np.int64)
+        # The rows that _store_build_ir made natively for these measurement rows, used once.
+        prepared = getattr(detector_info, "__dict__", {}).pop("_linear", None)
+        if prepared is not None and prepared[0] is measurement_rows and prepared[1] == dimension:
+            self.other = {False: [], True: []}
+            self.linear = {False: prepared[2][0], True: prepared[2][1]}
+            return
         groups = getattr(detector_info, "_groups", None)
         if groups is not None:
             self._from_groups(*groups, measurement_rows, dimension)
@@ -3205,6 +3231,8 @@ _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
 # native call each, with the steps between them here).
 _NATIVE_FUSED_PREP = True
+# Whether _fused_reference has sdim._native build the detectors and their linear rows (see _store_detectors).
+_NATIVE_FRAME_DETECTORS = True
 # (weak reference to the circuit, number of instructions) of the last _frame_shots on a single
 # circuit held as a store.
 _LAST_FRAME_STORE = [None]
@@ -4445,7 +4473,9 @@ class Program:
         self.__dict__["_reference_records"] = records
         self._pauli_samplers = None
         self._tableau_noise_enabled = True
-        ir_array, _, detector_info, noise_model = _store_build_ir(circuit, n, circuit.dimension, True, shots, fast)
+        frame = (int(d), out[10]) if _NATIVE_FRAME_DETECTORS else None
+        ir_array, _, detector_info, noise_model = _store_build_ir(circuit, n, circuit.dimension, True, shots, fast,
+                                                                  frame)
         plan = _FramePlan(int(d), int(n), int(shots), gate_ids, *out)
         # _FrameStream's noise arrays, which _make_noise makes the same: store_ir's noise rows are
         # one per noise gate of the plan, of kinds 0 to 3 and without tables, so its checks pass.

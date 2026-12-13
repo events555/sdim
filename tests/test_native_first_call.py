@@ -360,6 +360,53 @@ def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
     assert any(hits)
 
 
+_EXTRA_EXPRESSIONS = ["rec[-1] * rec[-2]", "2 * rec[-1] + 3", "(rec[-1] - rec[-2]) % 2", "rec[-1] ** 2",
+                      "rec[-2] + rec[-2]", "-rec[-1]", "rec[-1] + 10 ** 30", "0", "rec[-3] if True else 0"]
+
+
+def _detector_circuit(q, seed):
+    circuit = _ir_circuit(q, seed, plain=True)
+    rng = random.Random(seed)
+    for _ in range(rng.randrange(4)):
+        circuit.add_gate(rng.choice(["DETECTOR", "LOGICAL_OBSERVABLE"]), expr=rng.choice(_EXTRA_EXPRESSIONS),
+                         **({"label": "e"} if rng.random() < 0.5 else {}))
+    return circuit
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_frame_detectors_match_the_python_build(q, monkeypatch):
+    import sdim.program as program_module
+    made = []
+    init = program_module._DetectorProgram.__init__
+
+    def spy(self, info, rows, dimension):
+        prepared = "_linear" in getattr(info, "__dict__", {})
+        init(self, info, rows, dimension)
+        linear = [None if v is None else [(a.dtype, a.tobytes()) for a in v] for v in self.linear.values()]
+        made.append((prepared, info.detector_data, info.detector_functions, info.num_detector_events,
+                     info.num_logical_operators, info.total_measurements, linear, self.other))
+
+    monkeypatch.setattr(program_module._DetectorProgram, "__init__", spy)
+    hits = 0
+    for seed in range(10):
+        shots = 1 + seed * 7
+        # The first run fills the template and function caches that the native pass reads.
+        runs = [_frame_run(_detector_circuit(q, 500 * q + seed), seed, shots) for _ in range(2)]
+        with monkeypatch.context() as m:
+            m.setattr(program_module, "_NATIVE_FRAME_DETECTORS", False)
+            runs.append(_frame_run(_detector_circuit(q, 500 * q + seed), seed, shots))
+        assert runs[1] == runs[2] == runs[0]
+        assert len(made) == 3
+        assert made[1][1:] == made[2][1:]
+        assert not made[2][0]
+        if made[1][0]:
+            hits += 1
+            assert not (made[1][-1][False] or made[1][-1][True])
+        made.clear()
+    assert hits
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 def test_fresh_tableau_matches_deepcopy(q, monkeypatch):
     from sdim.program import _fresh_tableau

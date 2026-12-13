@@ -6510,7 +6510,7 @@ def _store_split(operations, circuit: Circuit, n_qudits: int, d: int):
 
     def detector_info():
         (detector_data, detector_list, _, _, num_detector_events,
-         num_logical_operators) = _store_detectors(operations, detector_at, detector_seen, circuit.dimension)
+         num_logical_operators, _) = _store_detectors(operations, detector_at, detector_seen, circuit.dimension)
         return DetectorData(
             detector_data=detector_data,
             detector_functions=detector_list,
