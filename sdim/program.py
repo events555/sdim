@@ -6,6 +6,7 @@ from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instru
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau
+from .tableau import tableau_prime as _tableau_prime
 from .tableau.tableau_gates import *
 from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
 from .pauli_channel import pauli_table_sampler
@@ -22,6 +23,7 @@ import numpy as np
 import ast
 import contextlib
 import copy
+import copyreg
 import dataclasses
 import functools
 import gc
@@ -2852,6 +2854,49 @@ class _DetectorProgram:
                 out[:, col] = column
 
 
+# The arrays of an ExtendedTableau, in the order of its _arrays(), that _fresh_tableau copies.
+_TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
+# The values that copy.deepcopy returns as they are.
+_ATOMIC_TYPES = frozenset((int, float, str, bool, type(None)))
+
+
+def _fresh_tableau(initial):
+    """
+    copy.deepcopy(initial), with the answer of its _fast_params cached, when that answer is the
+    kernels' parameters: the kernels on, an ExtendedTableau without a copyreg entry, an int dimension that they take,
+    an int number of qudits n, and a state of its six arrays, distinct, C-contiguous, int64 and of
+    _fast_params' shapes, besides values that deepcopy keeps as they are.  The copies are then
+    distinct, writeable and aligned too.  Else None, and the caller deep-copies.
+    """
+    if (not _tableau_prime.JIT_ENABLED or type(initial) is not ExtendedTableau
+            or copyreg.dispatch_table.get(ExtendedTableau) is not None):
+        return None
+    state = initial.__getstate__()
+    n = state.get("num_qudits")
+    d = state.get("dimension")
+    if type(n) is not int or type(d) is not int or not 2 <= d < 2 ** 31 or (d % 2 == 0 and d != 2):
+        return None
+    arrays = [state.get(key) for key in _TABLEAU_ARRAYS]
+    square, row = (n, n), (n,)
+    for array, shape in zip(arrays, (square, square, row, square, square, row)):
+        if (type(array) is not np.ndarray or array.dtype != _INT64 or array.shape != shape
+                or not array.flags.c_contiguous):
+            return None
+    if len(set(map(id, arrays))) != 6:
+        return None
+    if len(state) != 8:
+        # Besides the six arrays, only values that deepcopy keeps as they are.
+        for key, value in state.items():
+            if key not in _TABLEAU_ARRAYS and type(value) not in _ATOMIC_TYPES:
+                return None
+    copies = [array.copy() for array in arrays]
+    state.update(zip(_TABLEAU_ARRAYS, copies))
+    tableau = object.__new__(ExtendedTableau)
+    tableau.__dict__.update(state)
+    tableau._fast_key = (*copies, d, n, (d, d, 1) if d % 2 else (d, 2 * d, 2))
+    return tableau
+
+
 class _ReferenceRecords:
     """
     The measurements of a reference shot that `TableauRunner.run_records` ran, as arrays: each
@@ -2860,10 +2905,13 @@ class _ReferenceRecords:
     nested lists of MeasurementResult that the gate-by-gate loop of Program._run_tableau makes.
     """
 
-    def __init__(self, num_qudits: int, measured: dict, slots: np.ndarray, ops: np.ndarray, values: np.ndarray,
-                 deterministic: np.ndarray):
+    def __init__(self, num_qudits: int, measured: dict | None, slots: np.ndarray, ops: np.ndarray,
+                 values: np.ndarray, deterministic: np.ndarray, qudit_of: np.ndarray | None = None):
         self.num_qudits = num_qudits
+        # The qudit index of each measuring operation's result, by operation, or (measured None) of
+        # each measurement here, in qudit_of.
         self.measured = measured
+        self.qudit_of = qudit_of
         self.slots = slots
         self.ops = ops
         self.values = values
@@ -2872,9 +2920,11 @@ class _ReferenceRecords:
     def results(self) -> list:
         """The program's measurement_results: per qudit, per round, the one shot's MeasurementResult."""
         results = [[] for _ in range(self.num_qudits)]
-        measured = self.measured
-        for op, deterministic, value in zip(self.ops.tolist(), self.deterministic.tolist(), self.values.tolist()):
-            qudit_index = measured[op]
+        if self.measured is None:
+            indices = self.qudit_of.tolist()
+        else:
+            indices = list(map(self.measured.__getitem__, self.ops.tolist()))
+        for qudit_index, deterministic, value in zip(indices, self.deterministic.tolist(), self.values.tolist()):
             results[qudit_index].append([MeasurementResult(qudit_index, deterministic, value)])
         return results
 
@@ -3152,6 +3202,9 @@ _SHARED_FRAME_CACHE = [None]
 _SHARE_FRAME_CACHES = True
 # Whether _frame_shots may run its first-call setup in one pass (see Program._fused_reference).
 _FUSED_FRAME = True
+# Whether that pass makes its runner program, IR and frame plan in one native call (else in one
+# native call each, with the steps between them here).
+_NATIVE_FUSED_PREP = True
 # (weak reference to the circuit, number of instructions) of the last _frame_shots on a single
 # circuit held as a store.
 _LAST_FRAME_STORE = [None]
@@ -4255,7 +4308,7 @@ class Program:
         state_before = random.getstate() if keeps else None
         fused = None if keeps else self._fused_reference(shots)
         if fused is not None:
-            records, ir_array, detector_info, noise_model, plan, noise = fused
+            records, ir_array, detector_info, noise_model, plan, noise, reference = fused
             dimension = plan.dimension
         else:
             noise = None
@@ -4276,7 +4329,8 @@ class Program:
                 self.circuits, shots, sample_noise=False, num_qudits=num_qudits)
             plan = _prepare_frame(ir_array, max_rounds, num_qudits, dimension, shots)
         stream = _FrameStream(plan, noise_model, noise)
-        reference = None if records is None else records.reference(plan.record_qudit, dimension)
+        if fused is None:
+            reference = None if records is None else records.reference(plan.record_qudit, dimension)
         if reference is None:
             # Read from the reference shot's result objects, so every record must have one.
             results = self._measurement_results
@@ -4329,54 +4383,65 @@ class Program:
         n, d = initial.num_qudits, initial.dimension
         count = len(operations)
         if (arrays is None or count < runner._MIN_WORK or count < runner._MIN_PER_SHOT
-                or count * runner._QUDITS_SQUARED_PER_OPERATION < n ** 2
-                or _member(arrays[1], _NON_CLIFFORD_TABLE).any()):
+                or count * runner._QUDITS_SQUARED_PER_OPERATION < n ** 2):
             return None
-        program = native.store_runner_program(
-            arrays[0], arrays[1], arrays[2], arrays[5], arrays[6], n, d, runner._ONE_QUDIT_TABLE,
-            runner._TWO_QUDIT_TABLE, runner._ANNOTATION_TABLE, runner._PAULI_TABLE, runner._PAULI_A_TABLE,
-            runner._PAULI_B_TABLE, runner._SKIP)
-        if program is None:
-            return None
-        codes = program[:, 0]
-        if (codes < 0).any():
-            return None
-        fast = _store_ir(circuit, n, circuit.dimension)
-        if fast is None:
-            return None
-        rows = fast[0]
-        measuring = np.flatnonzero((codes == runner._MEASURE) | (codes == runner._MEASURE_X)
-                                   | (codes == runner._RESET))
-        slots = program[measuring, 1]
-        max_rounds = int(np.bincount(slots).max()) if slots.shape[0] else 0
-        gate_ids = np.ascontiguousarray(rows[:, 0])
-        out = native.prepare_frame(gate_ids, np.ascontiguousarray(rows[:, 1]), np.ascontiguousarray(rows[:, 2]),
-                                   np.ascontiguousarray(rows[:, 3]), _FRAME_GATE_TABLE, _NON_CLIFFORD_TABLE,
-                                   _TWO_QUDIT_FRAME_TABLE, max_rounds, n, d)
-        if out is None or type(out[0]) is str:
-            return None
-        tableau = copy.deepcopy(initial)
-        if not (type(tableau.dimension) is int and tableau._fast_params() is not None and tableau._writeable()):
-            return None
-        # The reference shot, as _run_tableau runs it with records (see _simulate_tableau).
+        if _NATIVE_FUSED_PREP:
+            # The checks, the runner program, the IR and the frame plan below, in one call.
+            prep = native.frame_reference_prep(
+                arrays[0], arrays[1], arrays[2], arrays[3], arrays[5], arrays[6], n, d, circuit.dimension,
+                _event_probability_mode, _NON_CLIFFORD_TABLE, runner._ONE_QUDIT_TABLE, runner._TWO_QUDIT_TABLE,
+                runner._ANNOTATION_TABLE, runner._PAULI_TABLE, runner._PAULI_A_TABLE, runner._PAULI_B_TABLE,
+                runner._SKIP, runner._MEASURE, runner._MEASURE_X, runner._RESET, _FRAME_GATE_TABLE,
+                _TWO_QUDIT_FRAME_TABLE)
+            if prep is None:
+                return None
+            program, k, fast, gate_ids, out = prep
+            fast = (*fast, operations)
+        else:
+            if _member(arrays[1], _NON_CLIFFORD_TABLE).any():
+                return None
+            program = native.store_runner_program(
+                arrays[0], arrays[1], arrays[2], arrays[5], arrays[6], n, d, runner._ONE_QUDIT_TABLE,
+                runner._TWO_QUDIT_TABLE, runner._ANNOTATION_TABLE, runner._PAULI_TABLE, runner._PAULI_A_TABLE,
+                runner._PAULI_B_TABLE, runner._SKIP)
+            if program is None:
+                return None
+            codes = program[:, 0]
+            if (codes < 0).any():
+                return None
+            fast = _store_ir(circuit, n, circuit.dimension)
+            if fast is None:
+                return None
+            rows = fast[0]
+            measuring = np.flatnonzero((codes == runner._MEASURE) | (codes == runner._MEASURE_X)
+                                       | (codes == runner._RESET))
+            slots = program[measuring, 1]
+            max_rounds = int(np.bincount(slots).max()) if slots.shape[0] else 0
+            gate_ids = np.ascontiguousarray(rows[:, 0])
+            out = native.prepare_frame(gate_ids, np.ascontiguousarray(rows[:, 1]),
+                                       np.ascontiguousarray(rows[:, 2]), np.ascontiguousarray(rows[:, 3]),
+                                       _FRAME_GATE_TABLE, _NON_CLIFFORD_TABLE, _TWO_QUDIT_FRAME_TABLE, max_rounds,
+                                       n, d)
+            if out is None or type(out[0]) is str:
+                return None
+            k = measuring.shape[0]
+        tableau = _fresh_tableau(initial)
+        if tableau is None:
+            tableau = copy.deepcopy(initial)
+            if not (type(tableau.dimension) is int and tableau._fast_params() is not None
+                    and tableau._writeable()):
+                return None
+        # The reference shot, as _run_tableau runs it with records (see _simulate_tableau): modulo(),
+        # the run, modulo() again, in one call.
         num_qudits = self._tableau_size()[0]
         self.measurement_results = [[] for _ in range(num_qudits)]
         self.stabilizer_tableau = tableau
-        tableau.modulo()
         fast_d, order, phase_order = tableau._fast_params()
-        k = measuring.shape[0]
-        ops = np.empty(k, dtype=np.int64)
-        values = np.empty(k, dtype=np.int64)
-        deterministic = np.empty(k, dtype=np.bool_)
-        k = native.tableau_run(program, runner._BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
-                               tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector,
-                               fast_d, order, phase_order, d == 2 and runner._BIT_ROWS, ops, values, deterministic,
-                               np.zeros(n, dtype=np.int64), runner.measurement_outcome)
-        tableau.modulo()
-        ops, values, deterministic = ops[:k], values[:k], deterministic[:k]
-        rest = measuring.tolist()
-        measured = dict(zip(rest, arrays[5][rest].tolist()))
-        records = _ReferenceRecords(num_qudits, measured, program[:, 1][ops], ops, values, deterministic)
+        ops, values, deterministic, slots, qudit_of, reference = native.tableau_run_reference(
+            program, runner._BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
+            tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector, fast_d, order,
+            phase_order, d == 2 and runner._BIT_ROWS, k, arrays[5], out[8], runner.measurement_outcome)
+        records = _ReferenceRecords(num_qudits, None, slots, ops, values, deterministic, qudit_of)
         self.__dict__["_reference_records"] = records
         self._pauli_samplers = None
         self._tableau_noise_enabled = True
@@ -4387,7 +4452,7 @@ class Program:
         noise = (noise_model.kind, noise_model.mode, noise_model.log_q, noise_model.cdf_offset,
                  noise_model.cdf_data, 0, noise_model.table_offset, noise_model.table_size,
                  noise_model.table_cdf, noise_model.table_exponents, {})
-        return records, ir_array, detector_info, noise_model, plan, noise
+        return records, ir_array, detector_info, noise_model, plan, noise, reference
 
     def _new_frame_cache(self, size, state_before, state_after, ir_array, detector_info, noise_model, plan,
                          reference):

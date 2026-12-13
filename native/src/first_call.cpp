@@ -4,6 +4,7 @@
 // None where that code would take another path.
 #include "compile.hpp"
 #include "dem_parts.hpp"
+#include "frame_parts.hpp"
 
 #include <nanobind/ndarray.h>
 
@@ -129,6 +130,8 @@ using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, n
 using ConstBoolVector = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using OutInt64Matrix = nb::ndarray<nb::numpy, int64_t, nb::ndim<2>>;
 
+}  // namespace
+
 // runner_codes (frame_prep.cpp) on the block arrays of a store, as TableauRunner.compile calls it on
 // the store's fields: the (count, 5) program of (code, qudit, target, a, b) rows, code -1 where the
 // operation goes one at a time.  None when the arrays do not match.
@@ -180,6 +183,8 @@ nb::object store_runner_program(ConstInt64Vector ends, ConstInt64Vector gate_ids
     }
     return OutInt64Matrix(data, {count, 5}, owner).cast();
 }
+
+namespace {
 
 
 using OutDouble = nb::ndarray<nb::numpy, double, nb::ndim<1>>;

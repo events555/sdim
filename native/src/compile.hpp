@@ -14,5 +14,6 @@ void bind_frame_prep(nanobind::module_& m);  // frame_prep.cpp
 void bind_first_call(nanobind::module_& m);  // first_call.cpp
 void bind_dem_fused(nanobind::module_& m);  // dem_fused.cpp
 void bind_dem_sampler(nanobind::module_& m);  // dem_sampler.cpp
+void bind_frame_fused(nanobind::module_& m);  // frame_fused.cpp
 
 }  // namespace sdim_native

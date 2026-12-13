@@ -3,6 +3,7 @@
 // sdim.dem._sample_plan.  Integer work and comparisons of doubles only (no arithmetic on them).  An error comes back as a tuple from which Python raises the message it always raised,
 // and a case these passes leave to Python (a MUL factor without an inverse) returns None.
 #include "compile.hpp"
+#include "frame_parts.hpp"
 
 #include <nanobind/ndarray.h>
 
@@ -94,6 +95,8 @@ void z_liveness(const std::vector<int64_t>& op, const std::vector<int64_t>& qa, 
     }
 }
 
+}  // namespace
+
 // The arrays of _prepare_frame after its dimension checks, from the IR columns:
 // (op, qa, qb, pa, pb, zf, z_live0, record_ops, record_qudit, record_round, measurement_rows,
 // noise_ops), or the first error in _prepare_frame's order: ("magic", position, gate id),
@@ -173,6 +176,8 @@ nb::object prepare_frame(ConstInt64Vector gate_ids, ConstInt64Vector qudit, Cons
                           ints(std::move(record_ops)), ints(std::move(record_qudit)), ints(std::move(record_round)),
                           ints(std::move(measurement_rows)), ints(std::move(noise_ops)));
 }
+
+namespace {
 
 // The all-at-once part of TableauRunner.compile on instruction fields: (codes, qs, ts, args_a,
 // args_b), with code -1 where the operation goes one at a time.  pauli_a / pauli_b hold each

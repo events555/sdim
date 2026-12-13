@@ -16,6 +16,7 @@
 #include <nanobind/ndarray.h>
 
 #include <bit>
+#include <memory>
 #include <cstdint>
 #include <vector>
 
@@ -790,9 +791,85 @@ I64 tableau_run(Program program, ConstVector codes, Matrix x, Matrix z, Vector p
     return count;
 }
 
+// _reduce_vector of tableau_optimized on `size` entries: each one outside [0, m) becomes a % m as
+// Python computes it.
+void reduce_entries(I64* a, size_t size, I64 m) {
+    for (size_t i = 0; i < size; ++i)
+        if (a[i] < 0 || a[i] >= m) a[i] = floor_mod(a[i], m);
+}
+
+// The reference shot of Program._fused_reference on a tableau whose arrays _fast_params accepts:
+// tableau.modulo(), tableau_run with room for `cap` measurements, tableau.modulo() again (the
+// second one only when the run returns).  Returns (ops, values, deterministic, the program's qudit
+// of each measurement, qudits[op] of each, the values mod d when the program's qudits are
+// record_qudit, else None).
+nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, Matrix z, Vector ph, Matrix dx,
+                                 Matrix dz, Vector dph, I64 d, I64 order, I64 po, bool bits, I64 cap,
+                                 ConstVector qudits, ConstVector record_qudit, nb::handle draw) {
+    if (d < 2 || order < 2 || cap < 0) throw nb::value_error("bad dimension, phase order or capacity");
+    const size_t n = x.shape(0);
+    const size_t blocks = x.shape(0) * x.shape(1);
+    for (auto* a : {&x, &z, &dx, &dz})
+        if (a->shape(0) * a->shape(1) != blocks) throw nb::value_error("the tableau blocks must be n x n");
+    reduce_entries(x.data(), blocks, d);
+    reduce_entries(z.data(), blocks, d);
+    reduce_entries(ph.data(), ph.shape(0), order);
+    reduce_entries(dx.data(), blocks, d);
+    reduce_entries(dz.data(), blocks, d);
+    reduce_entries(dph.data(), dph.shape(0), order);
+    std::vector<I64> ops(static_cast<size_t>(cap)), values(static_cast<size_t>(cap)), xcount(n);
+    std::unique_ptr<bool[]> det(new bool[static_cast<size_t>(cap) + 1]);
+    const size_t shape_cap[1] = {static_cast<size_t>(cap)};
+    const size_t shape_n[1] = {n};
+    const I64 count = tableau_run(program, codes, x, z, ph, dx, dz, dph, d, order, po, bits,
+                                  Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
+                                  BoolOut(det.get(), 1, shape_cap), Vector(xcount.data(), 1, shape_n), draw);
+    reduce_entries(x.data(), blocks, d);
+    reduce_entries(z.data(), blocks, d);
+    reduce_entries(ph.data(), ph.shape(0), order);
+    reduce_entries(dx.data(), blocks, d);
+    reduce_entries(dz.data(), blocks, d);
+    reduce_entries(dph.data(), dph.shape(0), order);
+    const size_t k = static_cast<size_t>(count);
+    const I64 rows = static_cast<I64>(program.shape(0));
+    const I64 nq = static_cast<I64>(qudits.shape(0));
+    std::vector<I64> slots(k), qudit_of(k), reduced(k);
+    std::vector<uint8_t> det_out(k);
+    bool same = record_qudit.shape(0) == k;
+    for (size_t i = 0; i < k; ++i) {
+        const I64 op = ops[i];
+        if (op < 0 || op >= rows || op >= nq) throw nb::value_error("measurement outside the program");
+        slots[i] = program.data()[5 * op + 1];
+        qudit_of[i] = qudits.data()[op];
+        reduced[i] = floor_mod(values[i], d);
+        det_out[i] = det[i];
+        if (same && record_qudit.data()[i] != slots[i]) same = false;
+    }
+    ops.resize(k);
+    values.resize(k);
+    auto ints = [](std::vector<I64>&& v) {
+        auto* data = new std::vector<I64>(std::move(v));
+        nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<I64>*>(p); });
+        return nb::ndarray<nb::numpy, I64, nb::ndim<1>>(data->data(), {data->size()}, owner).cast();
+    };
+    auto* bools = new std::vector<uint8_t>(std::move(det_out));
+    nb::capsule bool_owner(bools, [](void* p) noexcept { delete static_cast<std::vector<uint8_t>*>(p); });
+    nb::object det_array =
+        nb::ndarray<nb::numpy, bool, nb::ndim<1>>(reinterpret_cast<bool*>(bools->data()), {bools->size()}, bool_owner)
+            .cast();
+    nb::object reference = nb::none();
+    if (same) reference = ints(std::move(reduced));
+    return nb::make_tuple(ints(std::move(ops)), ints(std::move(values)), det_array, ints(std::move(slots)),
+                          ints(std::move(qudit_of)), reference);
+}
+
 }  // namespace
 
 void bind_tableau_run(nb::module_& m) {
+    m.def("tableau_run_reference", &tableau_run_reference, "program"_a.noconvert(), "codes"_a.noconvert(),
+          "x"_a.noconvert(), "z"_a.noconvert(), "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(),
+          "dph"_a.noconvert(), "d"_a, "order"_a, "po"_a, "bits"_a, "cap"_a, "qudits"_a.noconvert(),
+          "record_qudit"_a.noconvert(), "draw"_a);
     m.def("tableau_run", &tableau_run, "program"_a.noconvert(), "codes"_a.noconvert(), "x"_a.noconvert(),
           "z"_a.noconvert(), "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert(),
           "d"_a, "order"_a, "po"_a, "bits"_a, "ops"_a.noconvert(), "values"_a.noconvert(),

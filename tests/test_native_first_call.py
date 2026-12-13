@@ -349,11 +349,57 @@ def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
         shots = rng.choice([1, 9, 300])
         native = _frame_run(circuit, seed, shots)
         with monkeypatch.context() as m:
+            m.setattr(program_module, "_NATIVE_FUSED_PREP", False)
+            stepwise = _frame_run(circuit, seed, shots)
+        with monkeypatch.context() as m:
             m.setattr(program_module, "_FUSED_FRAME", False)
             m.setattr(program_module.Program, "_fused_reference", lambda self, shots: None)
             generic = _frame_run(circuit, seed, shots)
         assert native == generic
+        assert stepwise == generic
     assert any(hits)
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
+def test_fresh_tableau_matches_deepcopy(q, monkeypatch):
+    from sdim.program import _fresh_tableau
+    tableau = _tableau(q, q + 1)
+    tableau.extra = "kept"
+    fresh, deep = _fresh_tableau(tableau), copy.deepcopy(tableau)
+    if fresh is None:
+        assert deep._fast_params() is None
+        return
+    assert type(fresh) is ExtendedTableau
+    assert vars(fresh).keys() - {"_fast_key"} == vars(deep).keys()
+    for key, value in vars(deep).items():
+        if isinstance(value, np.ndarray):
+            got = vars(fresh)[key]
+            assert got.dtype == value.dtype and got.tobytes() == value.tobytes()
+            assert got.flags.c_contiguous and got.flags.writeable
+            assert not np.shares_memory(got, vars(tableau)[key])
+        else:
+            assert vars(fresh)[key] == value
+    assert type(fresh) is ExtendedTableau
+    assert all(a is b for a, b in zip(fresh._fast_key[:6], fresh._arrays()))
+    assert fresh._fast_key[6:8] == (q, 3) and fresh._fast_key[8] == deep._fast_params()
+    # Anything deepcopy might copy differently is left to it.
+    tableau.extra = [1]
+    assert _fresh_tableau(tableau) is None
+    del tableau.extra
+    tableau.z_block = np.asfortranarray(tableau.z_block)
+    assert _fresh_tableau(tableau) is None
+    tableau.z_block = tableau.x_block
+    assert _fresh_tableau(tableau) is None
+
+    class Sub(ExtendedTableau):
+        pass
+
+    assert _fresh_tableau(Sub(2, q)) is None
+    with monkeypatch.context() as m:
+        m.setattr("sdim.tableau.tableau_prime.JIT_ENABLED", False)
+        assert _fresh_tableau(ExtendedTableau(2, q)) is None
+    monkeypatch.setitem(copyreg.dispatch_table, ExtendedTableau, lambda t: (ExtendedTableau, (1, q)))
+    assert _fresh_tableau(ExtendedTableau(2, q)) is None
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
