@@ -3966,6 +3966,23 @@ def _sample_dtype(dtype, d) -> np.dtype:
             value NumPy does not read as a dtype, None included), or if it
             cannot hold d - 1.
     """
+    # The usual arguments (a dtype class or "auto", and an int d) give the same dtype every time.
+    key = (dtype, d) if type(d) is int and (type(dtype) is type or type(dtype) is str) else None
+    if key is not None:
+        known = _SAMPLE_DTYPES.get(key)
+        if known is not None:
+            return known
+    dt = _check_sample_dtype(dtype, d)
+    if key is not None and len(_SAMPLE_DTYPES) < 256:
+        _SAMPLE_DTYPES[key] = dt
+    return dt
+
+
+_SAMPLE_DTYPES: dict = {}
+
+
+def _check_sample_dtype(dtype, d) -> np.dtype:
+    """_sample_dtype, worked out."""
     try:
         d = int(d)
     except (TypeError, ValueError, OverflowError):

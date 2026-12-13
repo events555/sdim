@@ -950,8 +950,17 @@ def packing_pays(stream) -> bool:
     picks the faster one.
     """
     op = stream.plan.op
+    memo = getattr(stream, "memo", None)
+    if type(memo) is dict:
+        # Kept with the noise, as the expected events are, for this plan's ops.
+        kept = memo.get("_packing_pays")
+        if kept is not None and kept[0] is op and kept[1] == stream.plan.dimension:
+            return kept[2]
     other = int(np.count_nonzero((op != 17) & (op != 18)))
-    return expected_events_per_shot(stream) <= _EVENTS_PER_OP[stream.plan.dimension] * other
+    pays = expected_events_per_shot(stream) <= _EVENTS_PER_OP[stream.plan.dimension] * other
+    if type(memo) is dict:
+        memo["_packing_pays"] = (op, stream.plan.dimension, pays)
+    return pays
 
 
 class PackedFrameShots:
@@ -983,8 +992,7 @@ class PackedFrameShots:
         if layout is None:
             self._make_layout(stream)
         else:
-            for name, value in zip(self._LAYOUT, layout):
-                setattr(self, name, value)
+            self.__dict__.update(zip(self._LAYOUT, layout))
         self._buffers = None
         if self.shots:
             words = min(self.super_block, -(-self.shots // 64) * 64) // 64

@@ -1032,8 +1032,7 @@ class _FrameStream:
 
     def __init__(self, plan: _FramePlan, noise_model: NoiseModel | None, noise: tuple | None = None):
         if noise is not None:
-            for name, value in zip(self._NOISE, noise):
-                setattr(self, name, value)
+            self.__dict__.update(zip(self._NOISE, noise))
         else:
             self._make_noise(plan, noise_model)
         # One draw from NumPy's global generator seeds the kernel's generator.
@@ -4443,7 +4442,10 @@ class Program:
                 [self._measurement_results[q][m][0].measurement_value % dimension
                  for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                 dtype=np.int64)
-        plan = dataclasses.replace(cache.plan, shots=int(shots))
+        # dataclasses.replace(cache.plan, shots=shots), without its __init__ call.
+        plan = object.__new__(_FramePlan)
+        plan.__dict__.update(cache.plan.__dict__)
+        plan.shots = int(shots)
         stream = _FrameStream(plan, cache.noise_model, cache.stream_noise)
         if cache.stream_noise is None:
             cache.stream_noise = stream.noise
