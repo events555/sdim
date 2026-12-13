@@ -161,7 +161,10 @@ def test_constant_term_is_reported_first():
 
 @pytest.mark.parametrize("d, decide", [(3, "_exhaustive_coefficients"), (1000003, "_probed_coefficients")])
 def test_repeated_expressions_are_decided_once(d, decide, monkeypatch):
-    """Every detector is "(rec[0] + rec[1]) // 1" once sdim renumbers its records, so one verdict serves all."""
+    """
+    Every detector is "(rec[0] + rec[1]) // 1" once sdim renumbers its records, so one verdict serves
+    all, and later builds too.
+    """
     calls = []
     original = getattr(dem_module, decide)
 
@@ -176,7 +179,11 @@ def test_repeated_expressions_are_decided_once(d, decide, monkeypatch):
         return c
 
     monkeypatch.setattr(dem_module, decide, counted)
+    monkeypatch.setattr(dem_module, "_KNOWN_FORMS", {})
     dem = DetectorErrorModel.from_circuit(circuit("(rec[-1] + rec[-2]) // 1"))
+    assert len(calls) == 1
+    # Later builds read the verdict from _KNOWN_FORMS.
+    assert str(DetectorErrorModel.from_circuit(circuit("(rec[-1] + rec[-2]) // 1"))) == str(dem)
     assert len(calls) == 1
     assert str(dem) == str(DetectorErrorModel.from_circuit(circuit("rec[-1] + rec[-2]")))
 
