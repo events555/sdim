@@ -1041,11 +1041,15 @@ class _FrameStream:
         seed = np.uint64(np.random.randint(0, 2 ** 64, dtype=np.uint64))
         self.plan = plan
         self.position = 0
-        self.block = _frame_block_size(plan.n_qudits, bool(plan.zf.any() or plan.z_live0.any()))
+        # Memoised on the plan, whose arrays do not change; a cached plan's copies share it.
+        block = plan.__dict__.get("_block_size")
+        if block is None:
+            block = plan.__dict__["_block_size"] = _frame_block_size(
+                plan.n_qudits, bool(plan.zf.any() or plan.z_live0.any()))
+        self.block = block
+        # The frame rows of `run`, made on its first call: the packed and event samplers never use them.
+        self.x = self.z = None
         if plan.shots:
-            width = min(self.block, plan.shots)
-            self.x = np.zeros((plan.n_qudits, width), dtype=np.int64)
-            self.z = np.zeros((plan.n_qudits, width), dtype=np.int64)
             self.rng = np.zeros(4, dtype=np.uint64)
             self.next_hit = np.zeros(self.kinds.shape[0], dtype=np.int64)
             _init_sampled_noise(self.rng, seed, self.modes, self.log_q, plan.shots, self.next_hit)
@@ -1100,6 +1104,10 @@ class _FrameStream:
             # Records hold values in [0, d) with d < 2**31, so int32 is exact and halves their memory.
             records = np.empty((plan.num_records, last - first), dtype=np.int32)
         if last > first:
+            if self.x is None:
+                width = min(self.block, plan.shots)
+                self.x = np.zeros((plan.n_qudits, width), dtype=np.int64)
+                self.z = np.zeros((plan.n_qudits, width), dtype=np.int64)
             _frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0], plan.dimension,
                        self.x, self.z, plan.z_live0, self.block, records, first, last, plan.shots,
                        np.zeros((0, 0, 4), dtype=np.int64), self.kinds, self.modes, self.log_q, self.next_hit,
