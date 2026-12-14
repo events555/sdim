@@ -514,7 +514,10 @@ def test_native_packed_setup_matches_the_python_setup(q, monkeypatch):
             stream.memo, kept = memo, stream.memo
             assert frame_packed.packing_pays(stream)
             python = frame_packed.PackedFrameShots(stream, reference)
-            assert stream.memo == kept
+            # The native call bounds the expected events instead of computing them, so it may not
+            # have cached them; the rest of the memo is the same.
+            stream.memo.pop("_expected_events", None)
+            assert stream.memo == {k: v for k, v in kept.items() if k != "_expected_events"}
             stream.memo = kept
             assert packed.stream is stream and packed.reference is reference
             assert _state(packed) == _state(python)
@@ -853,6 +856,96 @@ def test_native_sampler_plan_matches_the_python_path(q, monkeypatch):
     assert dem_module._native_sampler_plan(dem, q) is None
 
 
+def _sampler_calls(sampler, rng, q, total):
+    """The results of a random sequence of calls of every kind on a compiled sampler, as bytes."""
+    out = []
+    done = 0
+    while done < total:
+        shots = rng.choice([0, 1, 2, 5, 31, 32, 33, 255, 256, 300, 700])
+        kind = rng.random()
+        if kind < 0.1:
+            det, obs, fired = sampler.sample(shots, return_fired=True)
+            again = sampler.apply_fired(fired)
+            out.append([fired.mechanism_index.tobytes(), fired.offsets.tobytes(), fired.coefficients.tobytes(),
+                        again[0].tobytes(), again[1].tobytes()])
+        elif kind < 0.2 and q == 2:
+            det, obs = sampler.sample(shots, bit_packed=True)
+        elif kind < 0.25:
+            det, obs, discarded = sampler.sample(shots, postselect=np.zeros(sampler.num_detectors, dtype=bool))
+            out.append(discarded)
+        elif kind < 0.3:
+            try:
+                det, obs = sampler.sample_with_fault_count(rng.randint(0, 3), min(shots, 40))[:2]
+            except ValueError as error:
+                out.append(str(error))
+                done += shots
+                continue
+        else:
+            det, obs = sampler.sample(shots)
+        out.append((det.dtype.str, det.shape, det.flags.c_contiguous, det.flags.writeable, det.tobytes(),
+                    obs.dtype.str, obs.shape, obs.tobytes()))
+        done += shots
+    return out
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_sampler_core_matches_the_python_path(q, monkeypatch):
+    """
+    A sampler packed by sdim._native's DemSamplerCore has the arrays of `_sampler_arrays` (made on
+    demand), and gives the rows, fired lists and fault-count draws of the sampler that
+    `_sampler_arrays` packs, under every kind of seed and dtype, with the same errors.
+    """
+    import sdim.dem as dem_module
+    rng = random.Random(1000 + q)
+    cores = 0
+    for case in range(120):
+        dem = _random_model(q, rng)
+        if case % 4 == 0 and dem.mechanisms:
+            m = rng.choice(dem.mechanisms)
+            m.probability = rng.choice([float("nan"), 1, 0.5])
+        seed = rng.choice([case, 2 ** 64 - 1 - case, -1, 2 ** 64, [case, 3], np.random.SeedSequence(case), True])
+        dtype = rng.choice(["auto", np.int64, np.uint8, np.int16, "int32"])
+
+        def run():
+            try:
+                sampler = dem.compile_sampler(seed, dtype=dtype)
+            except Exception as error:  # noqa: BLE001 - the error itself is compared
+                return type(error), str(error)
+            return sampler, _sampler_calls(sampler, random.Random(case), q, 1500)
+
+        got = run()
+        if not isinstance(got[0], type):
+            sampler = dem.compile_sampler(seed, dtype=dtype)
+            if sampler._core is not None:
+                cores += 1
+                flat = []
+                plan = dem_module._native_sampler_plan(dem, q, flat)
+                assert _sampler_outcome_of(sampler._arrays, sampler._flat()) == _sampler_outcome_of(plan, flat)
+                assert sampler._arrays is sampler._arrays and sampler._flat() is sampler._flat()
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_native_sampler_core", lambda *args: None)
+            expected = run()
+        if isinstance(got[0], type):
+            assert got == expected, case
+        else:
+            assert expected[0]._core is None
+            assert got[1] == expected[1], case
+    assert cores > 40
+
+
+def _sampler_outcome_of(arrays, flat):
+    def key(value):
+        if isinstance(value, np.ndarray):
+            return value.dtype.str, value.shape, value.flags.c_contiguous, value.tobytes()
+        if isinstance(value, (tuple, list)):
+            return tuple(map(key, value))
+        return type(value), value
+
+    cost, args = arrays
+    return float(cost).hex(), key(args), key(flat)
+
+
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_block_states_and_sum_match_numpy(monkeypatch):
     import sdim.dem as dem_module
@@ -985,3 +1078,162 @@ def test_int_seeded_sampler_matches_its_seed_sequence(q, monkeypatch):
                 have = sampler.sample_with_fault_count(k, 50)
                 assert all(np.array_equal(a, b) for a, b in zip(have, want)), case
     assert runs >= 20
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_tableau_identity_copies_and_basis_check_match_numpy():
+    from sdim.program import _default_tableau
+    from sdim.tableau import tableau_prime
+    native = _backend._native()
+    for n in list(range(0, 12)) + [40]:
+        got, expected = _default_tableau(n, 3).__dict__, tableau_prime.default_extended_tableau(n, 3).__dict__
+        assert list(got) == list(expected)
+        for key, value in expected.items():
+            if isinstance(value, np.ndarray):
+                other = got[key]
+                assert type(other) is np.ndarray and other.dtype == value.dtype and other.shape == value.shape
+                assert np.array_equal(other, value) and other.flags.c_contiguous and other.flags.writeable
+                assert other.flags.owndata
+            else:
+                assert got[key] == value and type(got[key]) is type(value)
+    assert native.tableau_identity(-1) is None and native.tableau_identity(1 << 20) is None
+    rng = np.random.default_rng(5)
+    for n in (0, 1, 2, 5):
+        arrays = [rng.integers(-9, 9, (n, n)), rng.integers(-9, 9, (n, n)), rng.integers(-9, 9, n),
+                  rng.integers(-9, 9, (n, n)), rng.integers(-9, 9, (n, n)), rng.integers(-9, 9, n)]
+        arrays[1].flags.writeable = False
+        copies = native.tableau_copies(*arrays, n)
+        assert len(copies) == 6
+        for copy_, array in zip(copies, arrays):
+            assert copy_ is not array and np.array_equal(copy_, array) and copy_.dtype == array.dtype
+            assert copy_.shape == array.shape and copy_.flags.writeable and copy_.flags.c_contiguous
+        bad = [
+            [arrays[0].astype(np.int32)] + arrays[1:],
+            [arrays[0].astype(">i8")] + arrays[1:],
+            [arrays[0].view(type("Sub", (np.ndarray,), {}))] + arrays[1:],
+            [arrays[0].tolist()] + arrays[1:],
+            arrays[:2] + [arrays[2].reshape(1, n)] + arrays[3:],
+            [arrays[0], arrays[0]] + arrays[2:],
+        ]
+        if n > 1:
+            bad.append([np.asfortranarray(arrays[0])] + arrays[1:])
+            bad.append([np.zeros((n, 2 * n), dtype=np.int64)[:, ::2]] + arrays[1:])
+        for case in bad:
+            assert native.tableau_copies(*case, n) is None
+        assert native.tableau_copies(*arrays, n + 1) is None
+    for _ in range(300):
+        d = int(rng.choice([1, 2, 3, 5, 7, 65537, 2147483629, (1 << 63) - 1]))
+        shape = tuple(rng.integers(0, 5, rng.integers(0, 3)))
+        x = np.asarray(rng.integers(-3, 4, shape) * (d if rng.random() < 0.5 else int(rng.integers(1, 3))))
+        if x.size and rng.random() < 0.3:
+            x.ravel()[0] = -(1 << 63)
+        expected = not x.any() or not (x % d != 0).any()
+        assert native.basis_state(x, d) is expected
+        assert native.basis_state(x.astype(np.int32), d) is None and native.basis_state(x, float(d)) is None
+    assert native.basis_state(np.zeros(3, dtype=np.int64), 0) is None
+    assert native.basis_state(np.zeros(3, dtype=np.int64), 1 << 63) is None
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3])
+def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
+    """
+    packed_frame_setup with bounds of the expected events in place of the rate gives what it gives
+    with the rate that frame_packed computes, or asks for that rate, on random noise near and far
+    from its thresholds.
+    """
+    import sdim.frame_packed as frame_packed
+    native = _backend._native()
+    calls = []
+
+    def capture(*arguments):
+        calls.append(list(arguments))
+        return None
+
+    circuit = Circuit(6, q)
+    for k in range(20):
+        circuit.add_gate("H", k % 6)
+        circuit.add_gate("CNOT", k % 6, (k + 1) % 6)
+        circuit.add_gate("N1", k % 6, prob=0.001, noise_channel="d")
+        circuit.add_gate("M", k % 6)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+    with monkeypatch.context() as m:
+        m.setattr(native, "packed_frame_setup", capture)
+        Program(circuit).sample_detectors(shots=1000, dtype="auto")
+    assert calls
+    base = calls[0]
+    assert base[13] == -1
+    other = int(np.count_nonzero((base[0] != 17) & (base[0] != 18)))
+    limit = frame_packed._EVENTS_PER_OP[q] * other
+    rng = np.random.default_rng(q)
+
+    def same(a, b, buffers=False):
+        if isinstance(a, np.ndarray):
+            return (isinstance(b, np.ndarray) and a.dtype == b.dtype and a.shape == b.shape
+                    and (buffers or np.array_equal(a, b)))
+        if isinstance(a, tuple):
+            return (isinstance(b, tuple) and len(a) == len(b)
+                    and all(same(x, y, buffers or i == 2) for i, (x, y) in enumerate(zip(a, b))))
+        return a == b and type(a) is type(b)
+
+    decided = asked = 0
+    for case in range(600):
+        count = int(rng.integers(0, 40))
+        modes = rng.choice([0, 1, 2, 2, 2, 3] if case % 4 == 0 else [0, 1, 2, 2, 2], count).astype(np.int64)
+        target = limit * rng.uniform(0.3, 1.7) if case % 3 else 10.0 ** rng.uniform(-14, 4)
+        log_q = np.log1p(-np.minimum(rng.dirichlet(np.ones(max(count, 1)))[:count] * target, 0.999999))
+        if case % 7 == 0 and count:
+            log_q[rng.integers(0, count)] = rng.choice([0.0, -0.0, np.nan, 0.5, -np.inf, -1e-300])
+        stream = SimpleNamespace(modes=modes, log_q=log_q, cdf_data=np.full(4, 0.25),
+                                 cdf_offset=np.zeros(count, dtype=np.int64))
+        with np.errstate(all="ignore"):
+            rate = frame_packed._expected_events_per_shot(stream)
+        for super_block in (base[14], 1 << 10):
+            exact = list(base)
+            exact[11], exact[14], exact[23] = rate, super_block, False
+            bounded = list(exact)
+            bounded[11], bounded[23], bounded[24], bounded[25] = 0.0, True, modes, log_q
+            try:
+                expected = native.packed_frame_setup(*exact)
+            except OverflowError:
+                expected = OverflowError
+            got = native.packed_frame_setup(*bounded)
+            if type(got) is str:
+                assert got == "rate"
+                asked += 1
+            else:
+                decided += 1
+                assert same(got, expected), (case, rate)
+    assert decided > 300 and asked > 20
+
+
+@pytest.mark.parametrize("q", [2, 3, 7])
+def test_sampler_calls_of_few_rows_continue_one_stream(q):
+    """
+    Calls of a few rows (each drawing a new block only up to them), mixed with the other kinds of
+    call, give the rows of one call for all the shots, and keep the sampler's own walk plan.
+    """
+    from sdim.dem import DetectorErrorModel
+    rng = random.Random(q)
+    for seed in range(6):
+        dem = DetectorErrorModel.from_circuit(_dem_circuit(q, 900 + seed), check_dimension_prime=False)
+        if not dem.mechanisms:
+            continue
+        whole = dem.compile_sampler(seed).sample(3000)
+        sampler = dem.compile_sampler(seed)
+        parts, total = [], 0
+        while total < 3000:
+            shots = min(3000 - total, rng.choice([1, 2, 5, 31, 32, 33, 255, 256, 300]))
+            kind = rng.random()
+            if kind < 0.15:
+                det, obs, _ = sampler.sample(shots, return_fired=True)
+            elif kind < 0.25 and q == 2:
+                det, obs = sampler.sample(shots, bit_packed=True)
+                det = np.unpackbits(det, axis=1, bitorder="little")[:, :dem.num_detectors].astype(whole[0].dtype)
+                obs = np.unpackbits(obs, axis=1, bitorder="little")[:, :dem.num_observables].astype(whole[1].dtype)
+            else:
+                det, obs = sampler.sample(shots)
+            parts.append((det, obs))
+            total += shots
+        assert np.array_equal(np.concatenate([p[0] for p in parts]), whole[0])
+        assert np.array_equal(np.concatenate([p[1] for p in parts]), whole[1])
