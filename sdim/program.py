@@ -4717,7 +4717,8 @@ class Program:
         _native, compile_operations, is_store = _backend._native, _backend.compile_operations, _backend.is_store
         runner = _sdim_module("tableau.tableau_runner")
         native = _native()
-        initial = self.initial_tableau
+        # A pending default tableau stays pending: the shot starts from a tableau made like it.
+        initial = self._shot_initial()
         if native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial):
             return None
         circuit = self.circuits[0]
@@ -4771,6 +4772,8 @@ class Program:
                 return None
             k = measuring.shape[0]
             z_used = None
+        if type(initial) is PendingIdentity:
+            initial = _default_tableau(n, d)
         tableau = _fresh_tableau(initial)
         if tableau is None:
             tableau = copy.deepcopy(initial)

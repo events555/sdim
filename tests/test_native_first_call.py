@@ -325,7 +325,9 @@ def _frame_run(circuit, seed, shots):
                for rounds in (program.measurement_results or [])]
     tableau = program.stabilizer_tableau
     arrays = None if tableau is None else [a.tobytes() for a in tableau._arrays()]
-    return result, random.getstate(), np.random.get_state()[1].tobytes(), records, arrays
+    initial = program.initial_tableau
+    initial = (type(initial), initial.num_qudits, initial.dimension, [a.tobytes() for a in initial._arrays()])
+    return result, random.getstate(), np.random.get_state()[1].tobytes(), records, arrays, initial
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")

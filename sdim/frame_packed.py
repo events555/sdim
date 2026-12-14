@@ -1203,26 +1203,23 @@ class PackedFrameShots:
         """sdim._native's PackedDraw2 for this layout and noise (q = 2), or None without the extension."""
         drawer = self.__dict__.get("_native_draw")
         if drawer is None:
-            from ._backend import _native, native_isa
-            module = _native()
+            module = _backend._native()
             drawer = False
             if module is not None and hasattr(module, "PackedDraw2"):
-                from . import _geometric as geo
-                from .dem_fast import _INV_C, _LN2, _LN_C
                 s = self.stream
+                i64, f64 = _I64, _F64
+                table_exponents = s.table_exponents
+                if not (type(table_exponents) is np.ndarray and table_exponents.dtype is i64
+                        and table_exponents.ndim == 2 and table_exponents.shape[1] == 4
+                        and table_exponents.flags.c_contiguous):
+                    table_exponents = np.ascontiguousarray(
+                        np.asarray(table_exponents, dtype=np.int64).reshape(-1, 4))
                 drawer = module.PackedDraw2(
                     np.ascontiguousarray(self.draw_fill, dtype=np.bool_).view(np.uint8),
-                    np.ascontiguousarray(self.draw_arg, dtype=np.int64), np.ascontiguousarray(s.kinds, dtype=np.int64),
-                    np.ascontiguousarray(s.modes, dtype=np.int64), np.ascontiguousarray(s.log_q, dtype=np.float64),
-                    np.ascontiguousarray(s.cdf_offset, dtype=np.int64),
-                    np.ascontiguousarray(s.cdf_data, dtype=np.float64), int(s.cdf_len),
-                    np.ascontiguousarray(s.table_offset, dtype=np.int64),
-                    np.ascontiguousarray(s.table_size, dtype=np.int64),
-                    np.ascontiguousarray(s.table_cdf, dtype=np.float64),
-                    np.ascontiguousarray(np.asarray(s.table_exponents, dtype=np.int64).reshape(-1, 4)),
-                    np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
-                    np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
-                    float(geo._LN2_LO), native_isa())
+                    _contiguous(self.draw_arg, i64), _contiguous(s.kinds, i64), _contiguous(s.modes, i64),
+                    _contiguous(s.log_q, f64), _contiguous(s.cdf_offset, i64), _contiguous(s.cdf_data, f64),
+                    int(s.cdf_len), _contiguous(s.table_offset, i64), _contiguous(s.table_size, i64),
+                    _contiguous(s.table_cdf, f64), table_exponents, *_draw_constants(), _backend.native_isa())
             self._native_draw = drawer
         return drawer or None
 
@@ -1251,6 +1248,33 @@ class PackedFrameShots:
                 e0, i0 = e_next, i1
             else:
                 col0, e0, i0 = stop, 0, 0
+
+
+_I64, _F64 = np.dtype(np.int64), np.dtype(np.float64)
+
+
+def _contiguous(array, dtype):
+    """np.ascontiguousarray(array, dtype=dtype), without the call when array already is one."""
+    if type(array) is np.ndarray and array.dtype is dtype and array.flags.c_contiguous and array.ndim:
+        return array
+    return np.ascontiguousarray(array, dtype=dtype)
+
+
+# The constant arguments of PackedDraw2 (the geometric-skip tables and ln 2), made whole on first use and then published in one assignment.
+_DRAW_CONSTANTS = None
+
+
+def _draw_constants() -> tuple:
+    global _DRAW_CONSTANTS
+    constants = _DRAW_CONSTANTS
+    if constants is None:
+        from . import _geometric as geo
+        from .dem_fast import _INV_C, _LN2, _LN_C
+        constants = (np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
+                     np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
+                     float(geo._LN2_LO))
+        _DRAW_CONSTANTS = constants
+    return constants
 
 
 class PackedTargets:
