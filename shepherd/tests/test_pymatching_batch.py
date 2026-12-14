@@ -27,6 +27,8 @@ from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
     _CHECK_MATRIX_MIN_EDGES, CompiledMatchingDecoder, MatchingDecoder, _batch_applies, _graph_edge_by_edge,
     _graph_from_check_matrix, _graph_from_columns, _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
 
+from shepherd.decoders._certify import _INF, _odd_cycle
+
 from test_pymatching_lift import (PASSES, decoder_for, hand_built, hand_built_faults, injected_faults,
                                   reference_decode)
 
@@ -162,6 +164,57 @@ def test_repeated_shots_that_cannot_be_matched_all_predict_zero():
     odd = np.zeros((5, nd), dtype=np.int64)
     odd[:, nd - 1] = 1                    # a single value on the chain without a boundary
     np.testing.assert_array_equal(compiled.decode_shots(odd), 0)
+
+
+def shortest_nonzero_closed_walk(n, edges, weights, masks) -> int:
+    """By Dijkstra over (node, XOR of the observables so far), from every node back to itself."""
+    import heapq
+    adj = [[] for _ in range(n)]
+    for (u, v), w, m in zip(edges, weights, masks):
+        adj[u].append((v, w, m))
+        adj[v].append((u, w, m))
+    best = _INF
+    for r in range(n):
+        dist = {(r, 0): 0}
+        heap = [(0, r, 0)]
+        while heap:
+            d, x, c = heapq.heappop(heap)
+            if d > dist[x, c]:
+                continue
+            if x == r and c:
+                best = min(best, d)
+                break
+            for y, w, m in adj[x]:
+                if d + w < dist.get((y, c ^ m), _INF):
+                    dist[y, c ^ m] = d + w
+                    heapq.heappush(heap, (d + w, y, c ^ m))
+    return best
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_odd_cycle_is_the_shortest_cycle_of_nonzero_observables(seed):
+    """`_odd_cycle` against a search over (node, observables) pairs, on small random graphs."""
+    rng = np.random.default_rng(seed)
+    n = int(rng.integers(2, 14))
+    pairs = [(int(u), int(v)) for u, v in rng.integers(0, n, size=(int(rng.integers(1, 3 * n)), 2)) if u != v]
+    weights = rng.integers(0, 6, size=len(pairs)).astype(np.int64)
+    masks = (rng.integers(0, 8, size=len(pairs)) * (rng.random(len(pairs)) < 0.3)).astype(np.uint64)
+    # Boundary edges (other end -1) are no part of any cycle.
+    ends = [(u, v) for u, v in pairs] + [(int(u), -1) for u in rng.integers(0, n, size=3)]
+    weights = np.concatenate([weights, np.zeros(3, dtype=np.int64)])
+    masks = np.concatenate([masks, np.full(3, 5, dtype=np.uint64)])
+    adj = [[] for _ in range(n)]
+    for e, (u, v) in enumerate(ends):
+        adj[u].append((v, e))
+        if v >= 0:
+            adj[v].append((u, e))
+    adj_start = np.cumsum([0] + [len(a) for a in adj]).astype(np.int64)
+    adj_other = np.array([y for a in adj for y, _ in a], dtype=np.int64)
+    adj_edge = np.array([e for a in adj for _, e in a], dtype=np.int64)
+    expected = shortest_nonzero_closed_walk(n, pairs, weights[:len(pairs)], masks[:len(pairs)])
+    assert _odd_cycle(n, weights, masks, adj_start, adj_other, adj_edge, np.int64(_INF)) == expected
+    for cap in (0, 3, 7):
+        assert _odd_cycle(n, weights, masks, adj_start, adj_other, adj_edge, np.int64(cap)) == min(cap, expected)
 
 
 # -- the batch path against the per-shot path, on the comparison's circuits ------------------------
@@ -300,7 +353,8 @@ def test_decode_shots_matches_the_per_shot_path_under_several_noise_models(q, fa
     dep noise the shots go through `_decode_certified`: `presolve` predicts the shots whose matching
     it proves the only one of least weight, `certify` proves most others, and `_decode_batch`'s graph decodes the rest again. The
     surface codes' graphs under dep1 and biased noise have edges between detectors that carry
-    observables, which are not a coboundary there, so `_decode_batch` decodes those alone.
+    observables, which are not a coboundary there, so the certificates also bound the shots'
+    paths by the shortest cycle of nonzero observables (`_certify._odd_cycle`).
     """
     shots = 300 if L < 11 else 60
     rng = np.random.default_rng(1000 * q + 10 * L + rotated)
@@ -315,7 +369,9 @@ def test_decode_shots_matches_the_per_shot_path_under_several_noise_models(q, fa
             got = compiled.decode_shots(array)
             assert got.tobytes() == expected.tobytes(), (noise, p)
         if q == 2:
-            assert bool(compiled._certified) == (noise == "dep" or family == "repetition"), noise
+            assert compiled._certified, noise
+            coboundary = compiled._certified[1][9] >= _INF
+            assert coboundary == (noise == "dep" or family == "repetition"), noise
 
 
 def test_presolve_reads_byte_arrays_in_place_and_its_gating_changes_no_prediction():
@@ -342,21 +398,23 @@ def test_presolve_reads_byte_arrays_in_place_and_its_gating_changes_no_predictio
     assert stats[:, 2].sum() > 0, "the gating skipped no shot"
 
 
+@pytest.mark.parametrize("coboundary", [True, False])
 @pytest.mark.parametrize("code, seed", [("repetition", 1), ("surface", 3)])
-def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, seed):
+def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, seed, coboundary):
     """
     Integer weights tie often, also between paths to boundary edges of different classes, where
     `fast` changes predictions: the certified decoding must decode such shots again and change
     no prediction, whichever of its two decodings `_certifies` picks for a block. Observable 1
-    of the hand-built graphs sits on random edges, which no certificate covers; here it sits on
-    random boundary edges instead, which keeps the observables a coboundary.
+    of the hand-built graphs sits on random edges, so the observables are not a coboundary and
+    the certificates need `_odd_cycle`'s bound; with `coboundary` it sits on random boundary
+    edges instead.
     """
     base = hand_built(code, 2, seed=seed)
-    assert base._certifies() is False
     obs = base.edge_obs.copy()
-    boundary = base.edge_v < 0
-    obs[:, 1] = 0
-    obs[boundary, 1] = np.random.default_rng(seed).integers(0, 2, size=int(boundary.sum()))
+    if coboundary:
+        boundary = base.edge_v < 0
+        obs[:, 1] = 0
+        obs[boundary, 1] = np.random.default_rng(seed).integers(0, 2, size=int(boundary.sum()))
     edges = dict(dimension=2, num_detectors=base.num_detectors, num_observables=2, edge_u=base.edge_u,
                  edge_cu=base.edge_cu, edge_v=base.edge_v, edge_cv=base.edge_cv, edge_obs=obs,
                  edge_weight=base.edge_weight, matching_passes=PASSES)
@@ -367,7 +425,8 @@ def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, se
     assert np.any(CompiledMatchingDecoder(**edges, fast=True).decode_shots(detections) != expected)
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
     assert compiled._certified, "the certified decoding was not taken"
-    assert 0 < compiled._certified[2] < 0.5          # the share of shots decoded again
+    assert (compiled._certified[1][9] >= _INF) == coboundary
+    assert 0 < compiled._certified[2] < (0.5 if coboundary else 1)    # the share decoded again
     compiled._costs[:3] = [1.0, 0.0, 1]           # `_decode_batch` alone measured as faster
     assert not compiled._certifies()
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
