@@ -364,7 +364,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 import array
-import contextlib
 import copy
 import dis
 import functools
@@ -513,22 +512,26 @@ def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
         raise failures[0]
 
 
-@contextlib.contextmanager
-def _gc_paused():
+class _gc_paused:
     """
-    Pauses Python's cyclic garbage collector.
+    Pauses Python's cyclic garbage collector (a context manager).
 
     Building a model creates many small dicts and mechanisms and no reference
     cycles, and every full collection that this allocation triggers walks the
     whole heap. Pausing the collector changes nothing but the time taken.
+    A class and not a generator function: entering it costs a model of a small
+    circuit a measurable part of its build.
     """
-    was_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        yield
-    finally:
-        if was_enabled:
+    __slots__ = ("was_enabled",)
+
+    def __enter__(self):
+        self.was_enabled = gc.isenabled()
+        gc.disable()
+
+    def __exit__(self, *exc):
+        if self.was_enabled:
             gc.enable()
+        return False
 
 
 # Miller-Rabin with these bases is exact for every n below _MILLER_RABIN_EXACT (Sorenson and Webster, 2015).
@@ -1263,11 +1266,22 @@ class DetectorErrorModel:
             raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
         with _gc_paused():
             compiled = _shared_compile(circuit)
-            dem = cls(dimension=d,
-                      num_detectors=compiled.num_detectors,
-                      num_observables=compiled.num_observables,
-                      detector_labels=list(compiled.detector_labels),
-                      observable_labels=list(compiled.observable_labels))
+            if cls is DetectorErrorModel:
+                # What __init__ and __post_init__ do with these arguments (the mechanisms are set below).
+                dem = object.__new__(cls)
+                dem.dimension = _plain_int(d)
+                dem.num_detectors = _plain_int(compiled.num_detectors)
+                dem.num_observables = _plain_int(compiled.num_observables)
+                dem.mechanisms = []
+                dem.detector_labels = _padded_labels(list(compiled.detector_labels), dem.num_detectors)
+                dem.observable_labels = _padded_labels(list(compiled.observable_labels), dem.num_observables)
+                dem.approximate = False
+            else:
+                dem = cls(dimension=d,
+                          num_detectors=compiled.num_detectors,
+                          num_observables=compiled.num_observables,
+                          detector_labels=list(compiled.detector_labels),
+                          observable_labels=list(compiled.observable_labels))
             # Same result as keeping every noise gate with prob > 0 and a visible unit fault, then
             # calling merge_lines(), but built from flat arrays.
             dem.mechanisms = compiled.mechanisms(merge)
@@ -6789,24 +6803,24 @@ def _shared_compile(circuit: Circuit) -> _Compiled:
     A _Compiled is only read by its callers.  One that holds a PauliTable, which a mechanism of the
     model shares, is not kept; nor is one whose build drew from `random` or NumPy's global generator.
     """
-    from .program import _DemCache, _FrameCache, _open_store, _seen_again
+    program = _program_module
     backward = _BACKWARD
-    store = _open_store(circuit) if _SHARE_COMPILES else None
+    store = program._open_store(circuit) if _SHARE_COMPILES else None
     if store is None:
         return _compile(circuit, backward)
     entry = _SHARED_COMPILE[0]
     if entry is not None and entry[1] == backward and entry[0].same_circuits([circuit]):
         return entry[2]
-    if not _seen_again(_LAST_COMPILE, circuit, len(store)):
+    if not program._seen_again(_LAST_COMPILE, circuit, len(store)):
         return _compile(circuit, backward)
     before = _random_states()
     compiled = _compile(circuit, backward)
     if all(table is None for table in compiled.tables) and _random_states() == before:
         try:
-            snapshot = _FrameCache.snapshot([circuit])
+            snapshot = program._FrameCache.snapshot([circuit])
         except Exception:
             return compiled             # params that cannot be copied
-        _SHARED_COMPILE[0] = (_DemCache(snapshot, None, None, 0, 0), backward, compiled)
+        _SHARED_COMPILE[0] = (program._DemCache(snapshot, None, None, 0, 0), backward, compiled)
     return compiled
 
 
