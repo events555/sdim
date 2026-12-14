@@ -241,6 +241,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   benchmark's 0.2 s calls (packed 47.7 against 29.0 us per shot): each call re-runs the tableau
   reference shot (about 60 ms). At about 1 s calls sdim is faster (31.1 against 35.7 packed, 32.4
   against 50.1 unpacked).
+- Faster repeated `Program` measurement sampling; seeded outputs are unchanged. The reference
+  shot is not a constant of the circuit: it depends on the random outcomes drawn on the way, but
+  affinely (mod q). Each outcome is a fixed affine function of the earlier draws, and Clifford
+  updates are linear in the Pauli frame. The frame cache therefore keeps a model, outcomes =
+  b + A r, where r is the vector of random draws. A comes from noise-free frame shots by
+  Gauss-Jordan elimination on the random records; it is unique, so it is the same for any seed.
+  b comes from one tableau shot. The model is built once, then published by a single assignment.
+  A call that starts from a new random state then evaluates the model instead of re-running the
+  tableau. The model is skipped when numba is disabled.
+  - q = 2 fill words are drawn in 8 jump-ahead lanes (AVX2/AVX-512). The xoshiro256** step is
+    linear over GF(2), so lane i starts from a precomputed jump and the words are the same.
+  - The per-call cache checks are cheaper: a large, mostly-zero initial tableau is compared by
+    its nonzeros, and the packed drawer is reused.
+  - Evidence: 1080 calls over 135 programs (q = 2, 3, 5) are byte-identical with the model on
+    and off. 1296 randomized calls are identical under avx512, avx2, sse2, scalar and
+    `SDIM_NO_NATIVE=1`, and 1512 packed cases are equal at caps 0 and 3000.
+  - Fresh processes, `benchmarks/bench_frame_sampling.py`, us per shot before (round above) /
+    after / stim: unrotated d = 17 measurements packed 47.7 / 24.6 / 28.8, unpacked 50.1 (1 s
+    calls) / 24.0 / 47.9; rotated d = 17 (after / stim) packed 9.88 / 15.5, unpacked 10.5 / 25.4.
+    Detectors stay
+    ahead of xtim, e.g. unrotated d = 17 packed 3.19 against 5.47 and unpacked 5.01 against 6.37.
+  - The call that builds the model costs about 0.14 s once at unrotated d = 17 (stim's calls take
+    about 0.03 s).
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
