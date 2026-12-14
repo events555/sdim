@@ -7,6 +7,7 @@
 #include "compile.hpp"
 #include "numpy_out.hpp"
 #include "dem_parts.hpp"
+#include "scratch_lease.hpp"
 
 #include <nanobind/ndarray.h>
 
@@ -175,20 +176,48 @@ nb::object dem_incidence(nb::handle targets, int64_t n_recs, int64_t d) {
 }
 
 // sdim.dem._backward_kernel: the response of every probe, (ptr, tgt, val) in probe order.
+// The working vectors of dem_responses_core (see scratch_lease.hpp).
+struct ResponseScratch {
+    std::vector<int64_t> probe_op, probe_qudit, probe_kind, bucket, visit, mstart, mlen, pool_t, pool_v, new_t,
+        new_v, res_start, res_len, res_t, res_v;
+
+    void trim() {
+        trim_vectors(kScratchBound, probe_op, probe_qudit, probe_kind, bucket, visit, mstart, mlen, pool_t, pool_v,
+                     new_t, new_v, res_start, res_len, res_t, res_v);
+    }
+};
+
 void backward_sweep(const int64_t* gid, const int64_t* qa, const int64_t* qb, const int64_t* mul_a,
                     const int64_t* mul_inv, const int64_t* rec_of_op, const int64_t* rptr, const int64_t* rtgt,
-                    const int64_t* rcoef, int64_t n_ops, const std::vector<int64_t>& visit,
-                    const std::vector<int64_t>& probe_op, const std::vector<int64_t>& probe_qudit,
-                    const std::vector<int64_t>& probe_kind, int64_t d, int64_t n_qudits, std::vector<int64_t>& ptr,
-                    std::vector<int64_t>& out_tgt, std::vector<int64_t>& out_val) {
+                    const int64_t* rcoef, int64_t n_ops, ResponseScratch& scratch, int64_t d, int64_t n_qudits,
+                    std::vector<int64_t>& ptr, std::vector<int64_t>& out_tgt, std::vector<int64_t>& out_val) {
+    const std::vector<int64_t>& visit = scratch.visit;
+    const std::vector<int64_t>& probe_op = scratch.probe_op;
+    const std::vector<int64_t>& probe_qudit = scratch.probe_qudit;
+    const std::vector<int64_t>& probe_kind = scratch.probe_kind;
     const int64_t n_probes = static_cast<int64_t>(visit.size());
     const int64_t n_maps = 2 * n_qudits;
-    std::vector<int64_t> mstart(static_cast<size_t>(n_maps), 0), mlen(static_cast<size_t>(n_maps), 0);
-    std::vector<int64_t> pool_t(static_cast<size_t>(std::max<int64_t>(1024, 2 * n_maps)));
-    std::vector<int64_t> pool_v(pool_t.size());
+    std::vector<int64_t>& mstart = scratch.mstart;
+    std::vector<int64_t>& mlen = scratch.mlen;
+    mstart.assign(static_cast<size_t>(n_maps), 0);
+    mlen.assign(static_cast<size_t>(n_maps), 0);
+    // The pool starts at the capacity it kept, if larger: where the maps sit in it changes, but
+    // not what they hold, so the responses are the same.
+    std::vector<int64_t>& pool_t = scratch.pool_t;
+    std::vector<int64_t>& pool_v = scratch.pool_v;
+    const size_t pool_size = std::max<size_t>(
+        static_cast<size_t>(std::max<int64_t>(1024, 2 * n_maps)), std::min(pool_t.capacity(), pool_v.capacity()));
+    pool_t.resize(pool_size);
+    pool_v.resize(pool_size);
     int64_t used = 0;
-    std::vector<int64_t> res_start(static_cast<size_t>(n_probes), 0), res_len(static_cast<size_t>(n_probes), 0);
-    std::vector<int64_t> res_t, res_v;
+    std::vector<int64_t>& res_start = scratch.res_start;
+    std::vector<int64_t>& res_len = scratch.res_len;
+    res_start.assign(static_cast<size_t>(n_probes), 0);
+    res_len.assign(static_cast<size_t>(n_probes), 0);
+    std::vector<int64_t>& res_t = scratch.res_t;
+    std::vector<int64_t>& res_v = scratch.res_v;
+    res_t.clear();
+    res_v.clear();
     int64_t act[2][3];
     int64_t v = 0;
     int64_t op = n_ops - 1;
@@ -274,7 +303,10 @@ void backward_sweep(const int64_t* gid, const int64_t* qa, const int64_t* qb, co
                 int64_t live = 0;
                 for (int64_t m = 0; m < n_maps; ++m) live += mlen[m];
                 const int64_t size = std::max({2 * (live + need), 2 * n_maps, int64_t(1024)});
-                std::vector<int64_t> new_t(static_cast<size_t>(size)), new_v(static_cast<size_t>(size));
+                std::vector<int64_t>& new_t = scratch.new_t;
+                std::vector<int64_t>& new_v = scratch.new_v;
+                new_t.resize(static_cast<size_t>(size));
+                new_v.resize(static_cast<size_t>(size));
                 int64_t pos = 0;
                 for (int64_t m = 0; m < n_maps; ++m) {
                     const int64_t s = mstart[m];
@@ -371,7 +403,14 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
         probe_start[i + 1] = probe_start[i] + probe_count.p[c[i]];
     }
     const int64_t n_noise = probe_start[n_gates];
-    std::vector<int64_t> probe_op, probe_qudit, probe_kind;
+    ScratchLease<ResponseScratch> lease;
+    ResponseScratch& scratch = *lease;
+    std::vector<int64_t>& probe_op = scratch.probe_op;
+    std::vector<int64_t>& probe_qudit = scratch.probe_qudit;
+    std::vector<int64_t>& probe_kind = scratch.probe_kind;
+    probe_op.clear();
+    probe_qudit.clear();
+    probe_kind.clear();
     probe_op.reserve(static_cast<size_t>(n_noise + n_qudits + n_ops));
     probe_qudit.reserve(probe_op.capacity());
     probe_kind.reserve(probe_op.capacity());
@@ -412,7 +451,10 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
     }
     // np.argsort(-probe_op, kind="stable"): by decreasing op, ties in probe order (a counting sort).
     const size_t n_probes = probe_op.size();
-    std::vector<int64_t> bucket(static_cast<size_t>(n_ops) + 2, 0), visit(n_probes);
+    std::vector<int64_t>& bucket = scratch.bucket;
+    std::vector<int64_t>& visit = scratch.visit;
+    bucket.assign(static_cast<size_t>(n_ops) + 2, 0);
+    visit.assign(n_probes, 0);
     for (int64_t p : probe_op) ++bucket[static_cast<size_t>(n_ops - 1 - p) + 1];
     for (size_t k = 1; k < bucket.size(); ++k) bucket[k] += bucket[k - 1];
     for (size_t k = 0; k < n_probes; ++k) visit[static_cast<size_t>(bucket[static_cast<size_t>(n_ops - 1 - probe_op[k])]++)] = static_cast<int64_t>(k);
@@ -420,7 +462,7 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
     std::vector<int64_t>& tgt = result.tgt;
     std::vector<int64_t>& val = result.val;
     backward_sweep(g, qa.p, qb.p, mul_a.p, mul_inv.p, rec_of_op.p, rptr.p, rtgt.p,
-                   rcoef.p, n_ops, visit, probe_op, probe_qudit, probe_kind, d, n_qudits, ptr, tgt, val);
+                   rcoef.p, n_ops, scratch, d, n_qudits, ptr, tgt, val);
     const int64_t end = ptr[static_cast<size_t>(n_noise)];
     if (end < static_cast<int64_t>(tgt.size())) {
         std::vector<int64_t> random(tgt.begin() + end, tgt.end());

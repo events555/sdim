@@ -1480,14 +1480,15 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
 
 
 def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra_shots: int, fast=None,
-                    frame=None):
+                    frame=None, ir=True):
     """
     Program._build_ir of one circuit held as a store, with lazy noise or without noise gates (the
     DEM's circuit without its noise gates): sdim._native builds the IR and the noise rows from the
     store's arrays (`fast`, from _store_ir, is made here when not given), and only the detectors go
     through Python.  None where the Python build takes the circuit.  `frame`, (dimension,
     measurement rows) of the frame plan of the IR, lets sdim._native make the linear rows of
-    _DetectorProgram there too (see _store_detectors), which the detector data keeps for it.
+    _DetectorProgram there too (see _store_detectors), which the detector data keeps for it.  With
+    ir false, the IR array (the first item) is None: for a caller that does not read it.
     """
     if fast is None:
         fast = _store_ir(circuit, num_qudits, dimension)
@@ -1510,7 +1511,7 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
                                   else np.zeros(0, dtype=np.bool_))
     if linear is not None:
         detection_info._linear = (frame[1], frame[0], linear)
-    ir_array = ir_rows.view(_IR_DTYPE).reshape(-1)
+    ir_array = ir_rows.view(_IR_DTYPE).reshape(-1) if ir else None
     if not lazy_noise:
         return ir_array, np.empty((1, extra_shots, 2), dtype=np.int64), detection_info
     count = noise_kind.shape[0]
@@ -3232,6 +3233,12 @@ class _ArraySampler:
 
     def take(self, count: int) -> tuple:
         outs = tuple(self.alloc((count, width), dtype=self.dtype) for width in self.widths)
+        source = self.source
+        if self.rest is None and 0 < count <= self.piece and count == source.shots - source.position:
+            # All the remaining shots in one piece: what the loop below does for them.
+            self.compute(source.next(count), outs)
+            self.returned += count
+            return outs
         done = 0
         if self.rest is not None:
             rest, used = self.rest
@@ -4647,11 +4654,54 @@ class Program:
         return Program._packed_compute(packed, targets, source, widths, bit_packed)
 
     @staticmethod
+    def _native_fills(frame_packed, targets):
+        """
+        The arguments of sdim._native's packed_fill that PackedTargets.fill passes for each target
+        (None for one that fills nothing) and the function, or None where a target is not a plain
+        PackedTargets or would not take the native call.
+        """
+        native = _backend._native()
+        call = None if native is None else getattr(native, "packed_fill", None)
+        fill = frame_packed.PackedTargets.fill
+        if call is None or fill.__module__ != "sdim.frame_packed" or fill.__qualname__ != "PackedTargets.fill":
+            return None
+        args = []
+        for target in targets:
+            if type(target) is not frame_packed.PackedTargets:
+                return None
+            if target.num_columns == 0:
+                args.append(None)
+            elif target.consts.shape[0] == target.num_columns:
+                args.append((target.q, target.offsets, target.rows, target.coefs, target.consts, target.zero_flip))
+            else:
+                return None
+        return args, call
+
+    @staticmethod
     def _packed_compute(packed, targets, source: _FrameShots, widths, bit_packed: bool) -> tuple:
         """_packed_frame's result from its packed source and its targets (None for measurements)."""
         frame_packed = _sdim_module("frame_packed")
         q = packed.dimension
         if targets is not None:
+            fills = Program._native_fills(frame_packed, targets)
+            if fills is not None:
+                fill, call = fills
+
+                def compute(records, outs):
+                    rec_lo, rec_hi, count = records
+                    if count:
+                        for target, args, out in zip(targets, fill, outs):
+                            # What target.fill does, with its arguments read once.
+                            if args is None:
+                                continue
+                            try:
+                                if call(rec_lo, rec_hi, *args, count, out, bit_packed):
+                                    continue
+                            except TypeError:
+                                pass
+                            target.fill(rec_lo, rec_hi, count, out, bit_packed)
+                return packed, compute
+
             def compute(records, outs):
                 rec_lo, rec_hi, count = records
                 for target, out in zip(targets, outs):
@@ -4835,8 +4885,9 @@ class Program:
         self._pauli_samplers = None
         self._tableau_noise_enabled = True
         frame = (int(d), out[10]) if _NATIVE_FRAME_DETECTORS else None
+        # The IR array is for a frame cache, which only a call without the fused reference makes.
         ir_array, _, detector_info, noise_model = _store_build_ir(circuit, n, circuit.dimension, True, shots, fast,
-                                                                  frame)
+                                                                  frame, ir=False)
         plan = _FramePlan(int(d), int(n), int(shots), gate_ids, *out)
         if z_used is not None:
             # _FrameStream's block size, from what sdim._native saw of zf and z_live0.
