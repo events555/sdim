@@ -2844,6 +2844,33 @@ class _DetectorProgram:
                 out[:, col] = column
 
 
+def _fill_results(results: list, measured: dict, ops: np.ndarray, values: np.ndarray,
+                  deterministic: np.ndarray, count: int) -> list:
+    """
+    Puts the first `count` measurements of one shot, as TableauRunner.run_records returns them,
+    into `results` (one list per qudit) as the gate-by-gate loop of Program._run_tableau does, and
+    returns the flat list of results in qudit order that _run_tableau returns for one shot.
+    """
+    from ._backend import _native
+    native = _native()
+    cls = MeasurementResult
+    if native is not None:
+        # The result objects are made as the unchanged dataclass's __init__ makes them, or by
+        # calling the class.
+        fast = (cls is _MEASUREMENT_RESULT and type(cls) is type and cls.__init__ is _MEASUREMENT_RESULT_INIT
+                and cls.__new__ is object.__new__ and cls.__setattr__ is object.__setattr__)
+        return native.fill_results(cls, fast, measured, ops, values, deterministic, count, results)
+    for op, is_deterministic, value in zip(ops[:count].tolist(), deterministic[:count].tolist(),
+                                           values[:count].tolist()):
+        qudit_index = measured[op]
+        results[qudit_index].append([cls(qudit_index, is_deterministic, value)])
+    return [rounds[0] for per_qudit in results for rounds in per_qudit]
+
+
+_MEASUREMENT_RESULT = MeasurementResult
+_MEASUREMENT_RESULT_INIT = MeasurementResult.__init__
+
+
 class _ReferenceRecords:
     """
     The measurements of a reference shot that `TableauRunner.run_records` ran, as arrays: each
@@ -3507,6 +3534,25 @@ class Program:
         self.__dict__["_reference_records"] = None
         self.__dict__["_measurement_results"] = value
 
+    # The tableau of the last tableau shot.  A shot on bit-packed rows keeps it packed (a
+    # LazyTableau under "_lazy_tableau", only while there is one; see _run_bits_shot), made into
+    # the tableau the first time it is read.
+    @property
+    def _stabilizer_tableau(self):
+        state = self.__dict__
+        if "_lazy_tableau" in state:
+            state["_stabilizer_tableau"] = state["_lazy_tableau"].materialize()
+            del state["_lazy_tableau"]
+        try:
+            return state["_stabilizer_tableau"]
+        except KeyError:
+            raise AttributeError("'Program' object has no attribute '_stabilizer_tableau'") from None
+
+    @_stabilizer_tableau.setter
+    def _stabilizer_tableau(self, value):
+        self.__dict__.pop("_lazy_tableau", None)
+        self.__dict__["_stabilizer_tableau"] = value
+
     def __getstate__(self):
         # A copy or a pickle holds the reference shot itself, under the public names that a
         # Program without these properties uses, and no cache (it holds compiled detector
@@ -3515,6 +3561,8 @@ class Program:
             self._settle_reference()
         if self.__dict__.get("_reference_records") is not None:
             self._measurement_results       # the result objects, from the arrays
+        if "_lazy_tableau" in self.__dict__:
+            self._stabilizer_tableau        # the tableau, from the packed one
         state = self.__dict__.copy()
         state.pop("_reference_records", None)
         for name in ("stabilizer_tableau", "measurement_results"):
@@ -3541,6 +3589,9 @@ class Program:
         pending = self.__dict__.get("_pending_reference")
         if pending is not None and pending.tableau:
             return pending.cache.size
+        if "_lazy_tableau" in self.__dict__:
+            lazy = self.__dict__["_lazy_tableau"]
+            return lazy.num_qudits, lazy.dimension
         tableau = self._stabilizer_tableau
         return tableau.num_qudits, tableau.dimension
 
@@ -4569,6 +4620,11 @@ class Program:
         # properties, and nothing in a shot replaces the objects.
         results = self._measurement_results
 
+        if options.shots == 1 and not records and runner is not None:
+            lazy = runner.bits_shot(self.initial_tableau, self._tableau_noise_enabled)
+            if lazy is not None:
+                return self._run_bits_shot(runner, lazy, results, options)
+
         # Iterate over each shot.
         for shot in range(options.shots):
             self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
@@ -4583,6 +4639,27 @@ class Program:
                                                       deterministic)
                 self.__dict__["_reference_records"] = reference_records
                 return reference_records
+            if options.shots == 1 and runner is not None and runner.accepts(tableau):
+                # One shot without noise to apply runs in sdim._native's tableau_run, with the
+                # draws and the final tableau of runner.run, and its results are made from the arrays.
+                arrays = runner.record_arrays()
+                arrays[0].fill(-1)
+                try:
+                    native_records = runner._native_records(tableau, self._tableau_noise_enabled, arrays)
+                except BaseException:
+                    # The results before a draw that raised, as the loop below keeps them: the
+                    # records are written in order, over operation indices of -1.
+                    written = np.flatnonzero(arrays[0] < 0)
+                    _fill_results(results, runner._measured, *arrays,
+                                  int(written[0]) if written.size else arrays[0].shape[0])
+                    raise
+                if native_records is not None:
+                    tableau.modulo()
+                    ops, values, deterministic = native_records
+                    flat = _fill_results(results, runner._measured, ops, values, deterministic, ops.shape[0])
+                    if options.show_measurement:
+                        self._print_shot(shot)
+                    return None if records else flat
             if runner is not None and runner.accepts(tableau):
                 for _, measurement_result in runner.run(tableau, self.apply_gate, self._tableau_noise_enabled):
                     qudit_index = measurement_result.qudit_index
@@ -4654,6 +4731,25 @@ class Program:
             return flattened_results
         else:
             return self.measurement_results
+
+    def _run_bits_shot(self, runner, lazy, results: list, options: SimulationOptions) -> list:
+        """
+        The one shot of _run_tableau on bit-packed rows (TableauRunner.bits_shot), with the draws,
+        results and final tableau of the loop below: the tableau stays packed until it is read (a
+        LazyTableau), and the results are made from the records' arrays.  If the shot raises, the
+        results before that are kept and the tableau is where the shot stopped, as in the loop.
+        """
+        # The shot's tableau replaces the program's, as the deep copy of the loop does.
+        self.stabilizer_tableau = None
+        self.__dict__["_lazy_tableau"] = lazy
+        ops, values, deterministic = runner.record_arrays()
+        try:
+            runner.run_bits_shot(lazy, ops, values, deterministic)
+        finally:
+            flat = _fill_results(results, runner._measured, ops, values, deterministic, lazy.shot.count)
+        if options.show_measurement:
+            self._print_shot(0)
+        return flat
 
     def _print_shot(self, shot: int):
         """Prints the stored results of one shot, numbered from 1, for show_measurement."""

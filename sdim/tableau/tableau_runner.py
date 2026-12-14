@@ -42,6 +42,7 @@ and O(G) for the compiled operations.
 """
 
 import bisect
+import copyreg
 import itertools
 import math
 import operator
@@ -553,11 +554,21 @@ class TableauRunner:
         args_a = np.zeros(count, dtype=np.int64)
         args_b = np.zeros(count, dtype=np.int64)
         program = None
+        cache_key = None
         if count and len(parts) == 1 and is_store(parts[0]):
             # A store's blocks straight to the rows of the common case below, in one native pass.
             from .._backend import _native
             native = _native()
             arrays = operations.block_arrays()
+            if native is not None and arrays is not None:
+                # What follows only reads the store (whose derived cache goes with its next
+                # append), n, d and the tables, unless an operation needs `qudit_positions`, so a
+                # runner made from them alone is kept there.  Nothing changes a runner once made.
+                cache_key = ("tableau_runner", cls, n, d)
+                tables = _store_tables()
+                kept = operations._derived.get(cache_key)
+                if kept is not None and kept[0] is arrays and all(map(operator.is_, kept[1], tables)):
+                    return kept[2]
             if native is not None and arrays is not None:
                 program = native.store_runner_program(
                     arrays[0], arrays[1], arrays[2], arrays[5], arrays[6], n, d, _ONE_QUDIT_TABLE,
@@ -624,7 +635,10 @@ class TableauRunner:
             qs[one | two] = q[one | two]
             ts[two] = t[two]
         measured = {}
-        for i in np.flatnonzero(codes < 0).tolist():
+        pending = np.flatnonzero(codes < 0).tolist()
+        if pending:
+            cache_key = None
+        for i in pending:
             # Everything else, one at a time.
             try:
                 compiled = _compile_operation(operations[i], d, n, qudit_positions)
@@ -646,7 +660,10 @@ class TableauRunner:
         else:
             # The common case gave these their qudit as it is in the operation, a plain int.
             measured.update(zip(rest, fields[1][rest].tolist()))
-        return cls(operations, codes, qs, ts, args_a, args_b, measured, d, n, program)
+        runner = cls(operations, codes, qs, ts, args_a, args_b, measured, d, n, program)
+        if cache_key is not None and program is not None:
+            operations._derived[cache_key] = (arrays, tables, runner)
+        return runner
 
     def run(self, tableau, apply_gate, noise_on):
         """
@@ -722,12 +739,14 @@ class TableauRunner:
         """The qudit index that the result of the measurement at operation `op` holds (see `run`)."""
         return self._measured[op]
 
-    def _native_records(self, tableau, noise_on):
+    def _native_records(self, tableau, noise_on, arrays=None):
         """
         `run_records` in one call to sdim._native's `tableau_run`, which runs the loop of `_chunks`
         with the noise off, kernel for kernel, and draws each random outcome with the same
         `measurement_outcome(d)` call in the same order.  None (nothing run) without the extension,
         with noise to apply, or for a tableau that `_chunks` refuses (it raises the error then).
+        The records go into `arrays` (of `record_arrays`) if given, in order: if a draw raises,
+        those before it are there.
         """
         if (bool(noise_on) and self._has_noise) or not _NATIVE_RUN:
             return None
@@ -737,10 +756,7 @@ class TableauRunner:
             return None
         tableau.modulo()
         d, order, po = tableau._fast_params()
-        count = self._num_measurements
-        ops = np.empty(count, dtype=np.int64)
-        values = np.empty(count, dtype=np.int64)
-        deterministic = np.empty(count, dtype=np.bool_)
+        ops, values, deterministic = self.record_arrays() if arrays is None else arrays
         xcount = np.zeros(self.num_qudits, dtype=np.int64)
         try:
             k = native.tableau_run(self._program, _BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
@@ -750,6 +766,41 @@ class TableauRunner:
         finally:
             self._last_xcount = xcount
         return ops[:k], values[:k], deterministic[:k]
+
+    def bits_shot(self, initial, noise_on):
+        """
+        Starts the one shot that `run` would run on `copy.deepcopy(initial)` at d = 2 without noise,
+        in sdim._native's BitsShot, which keeps the final tableau bit-packed: a LazyTableau, which
+        makes that deep copy's final state when it is first read, or None (nothing started) where
+        `run` would not run on bit-packed rows, without the extension, or where LazyTableau cannot
+        make the copy (see LazyTableau.of).  `initial` is only read.  `run_bits_shot` runs it.
+        """
+        if (self.dimension != 2 or not _BIT_ROWS or not _NATIVE_RUN or (bool(noise_on) and self._has_noise)
+                or type(initial) is not ExtendedTableau or type(initial.dimension) is not int
+                or initial.dimension != 2 or initial.num_qudits != self.num_qudits):
+            return None
+        from .._backend import _native
+        native = _native()
+        if native is None:
+            return None
+        # A deep copy's arrays are C-contiguous, writeable int64 ones that `accepts`; these are the
+        # same when the initial ones are (else the shot runs as before).
+        if initial._check_fast_params(initial._arrays()) is None:
+            return None
+        return LazyTableau.of(initial, native)
+
+    def record_arrays(self):
+        """Empty arrays for the records of one shot: operation (int64), outcome (int64), deterministic (bool)."""
+        count = self._num_measurements
+        return np.empty(count, dtype=np.int64), np.empty(count, dtype=np.int64), np.empty(count, dtype=np.bool_)
+
+    def run_bits_shot(self, lazy, ops, values, deterministic):
+        """
+        Runs the shot of `bits_shot` with the same draws as `run`, writing the records of
+        `run_records` into the arrays of `record_arrays`: `lazy.shot.count` of them, also when
+        something raises (a draw), with the tableau where the shot stopped, as `run` leaves them.
+        """
+        lazy.shot.run(self._program, _BIT_CODES, ops, values, deterministic, measurement_outcome)
 
     def _chunks(self, tableau, apply_gate, noise_on):
         """
@@ -893,6 +944,64 @@ class TableauRunner:
         elif code == _MEASURE_X:
             _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, False)
         return outcome
+
+
+_TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
+
+
+def _store_tables():
+    """The module tables a runner compiled from a store's blocks depends on, besides the store."""
+    return (_ONE_QUDIT_TABLE, _TWO_QUDIT_TABLE, _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE,
+            _SKIP, _MEASURE, _MEASURE_X, _RESET, _NOISE, _QUDIT_INDEX)
+
+
+class LazyTableau:
+    """
+    The tableau that `Program._run_tableau` keeps after a shot of `TableauRunner.bits_shot`: the
+    deep copy of the initial tableau that the shot ran on, with the shot's final state, made when
+    it is first read.  Until then the state is bit-packed in sdim._native's BitsShot, so a program
+    whose tableau is not read never makes, writes or reduces the n x n int64 arrays.
+
+    The copy's other entries are taken when the shot starts, so later changes to the initial
+    tableau do not reach it.  `of` only makes one for a tableau whose entries besides the six
+    arrays are ints or bools (which a deep copy keeps), so the made tableau is the deep copy.
+    """
+
+    __slots__ = ("shot", "items", "num_qudits", "dimension")
+
+    @classmethod
+    def of(cls, initial, native):
+        """A LazyTableau for a shot from `initial` (see TableauRunner.bits_shot), or None."""
+        if copyreg.dispatch_table.get(ExtendedTableau) is not None:
+            return None
+        items = []
+        for key, value in initial.__getstate__().items():
+            if key in _TABLEAU_ARRAYS:
+                value = None
+            elif type(value) is not int and type(value) is not bool:
+                return None
+            items.append((key, value))
+        if len(items) != len(initial.__getstate__()):
+            return None
+        lazy = object.__new__(cls)
+        lazy.items = items
+        lazy.num_qudits = initial.num_qudits
+        lazy.dimension = initial.dimension
+        lazy.shot = native.BitsShot(*initial._arrays())
+        return lazy
+
+    def materialize(self):
+        """The deep copy of the initial tableau after the shot (a new one at each call)."""
+        n = self.num_qudits
+        arrays = dict(zip(_TABLEAU_ARRAYS, (np.empty((n, n), dtype=np.int64), np.empty((n, n), dtype=np.int64),
+                                            np.empty(n, dtype=np.int64), np.empty((n, n), dtype=np.int64),
+                                            np.empty((n, n), dtype=np.int64), np.empty(n, dtype=np.int64))))
+        self.shot.store(*arrays.values())
+        tableau = object.__new__(ExtendedTableau)
+        tableau.__dict__.update({key: arrays[key] if key in arrays else value for key, value in self.items})
+        # The shot's run and its reduction checked these arrays (see TableauRunner.accepts).
+        tableau._fast_params()
+        return tableau
 
 
 class _Chain:
