@@ -934,7 +934,11 @@ def _expected_events_per_shot(stream) -> float:
     if modes.shape[0] == 0:
         return 0.0
     log_q = np.asarray(stream.log_q, dtype=np.float64)
-    fire = np.where(modes == _NOISE_GEOMETRIC, -np.expm1(log_q), 0.0)
+    geometric = modes == _NOISE_GEOMETRIC
+    if geometric.all():
+        # The array of the general case below, entry for entry, in fewer NumPy calls.
+        return float((-np.expm1(log_q)).sum())
+    fire = np.where(geometric, -np.expm1(log_q), 0.0)
     fire[modes == _NOISE_ALWAYS] = 1.0
     per_shot = np.flatnonzero(modes == _NOISE_PER_SHOT)
     if per_shot.shape[0]:
@@ -961,6 +965,17 @@ def packing_pays(stream) -> bool:
     if type(memo) is dict:
         memo["_packing_pays"] = (op, stream.plan.dimension, pays)
     return pays
+
+
+def _event_scratch(num_noise: int, super_block: int, shots: int, block: int) -> int:
+    """
+    Entries of the event buffers: _EVENT_CAP + block (see _packed_run), or fewer where the noise
+    gates cannot draw that many events in one super-block, since a gate draws at most one event per
+    shot (its geometric hits strictly increase) and a draw pass covers at most min(super_block,
+    shots) shots.  So a small call does not allocate (and free) two buffers of a megabyte each.
+    """
+    full = _EVENT_CAP + block
+    return min(full, num_noise * min(super_block, shots))
 
 
 def native_setup(stream, reference, program, widths):
@@ -1062,8 +1077,9 @@ class PackedFrameShots:
             self.fill_hi = np.zeros((num_slots, words) if q == 3 else (1, 1), dtype=np.uint64)
             # Scratch that the kernels write before they read (entries below the event count), so
             # it is not zeroed: at 2 MiB, that was most of the set-up of a small circuit.
-            self.events = np.empty(_EVENT_CAP + stream.block, dtype=np.int64)
-            self.order = np.empty(_EVENT_CAP + stream.block, dtype=np.int64)
+            scratch = _event_scratch(plan.noise_ops.shape[0], self.super_block, self.shots, stream.block)
+            self.events = np.empty(scratch, dtype=np.int64)
+            self.order = np.empty(scratch, dtype=np.int64)
             self.starts = np.zeros(plan.noise_ops.shape[0] + 1, dtype=np.int64)
 
     @property

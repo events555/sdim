@@ -171,7 +171,11 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
         const size_t words = static_cast<size_t>((super_block < rounded ? super_block : rounded) / 64);
         const size_t nq = static_cast<size_t>(n_qudits);
         const size_t slots = static_cast<size_t>(num_slots);
-        const size_t scratch = static_cast<size_t>(event_cap + block);
+        // frame_packed._event_scratch: a gate draws at most one event per shot of a super-block.
+        const int64_t span = super_block < shots ? super_block : shots;
+        const int64_t full = event_cap + block;
+        const size_t scratch = static_cast<size_t>(
+            num_noise == 0 ? 0 : (span > full / num_noise ? full : (num_noise * span < full ? num_noise * span : full)));
         buffers = nb::make_tuple(zeros_u64(nq, words), zeros_u64(nq, words), zeros_u64(slots, words),
                                  q == 3 ? zeros_u64(nq, words) : zeros_u64(1, 1),
                                  q == 3 ? zeros_u64(nq, words) : zeros_u64(1, 1),

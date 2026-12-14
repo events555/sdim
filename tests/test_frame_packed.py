@@ -349,6 +349,27 @@ def test_event_buffers_do_not_depend_on_noise(q, monkeypatch):
 
 
 @pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("cap", [None, 50, 64, 100])
+@pytest.mark.parametrize("shots", [1, 7, 64, 65])
+def test_event_buffers_fit_small_calls(q, cap, shots, monkeypatch):
+    """
+    A call whose noise gates cannot reach the cap gets event buffers of one entry per gate and shot,
+    which noise that always fires fills exactly; caps just below, at and above that still give the
+    int64 kernel's values.
+    """
+    if cap is not None:
+        monkeypatch.setattr(frame_packed, "_EVENT_CAP", cap)
+    monkeypatch.setattr(frame_packed, "_EVENTS_PER_OP", {2: float("inf"), 3: float("inf")})
+    built = _spy_packed(monkeypatch)
+    for p in (1.0, 0.5):
+        circuit = _dense_circuit(q, p, gates=12, cliffords=1)
+        _check(lambda: Program(circuit), monkeypatch, 4, shots=shots, dtype="auto")
+        source = built[-1]
+        full = frame_packed._EVENT_CAP + source.alignment
+        assert source.events.shape == source.order.shape == (min(full, 12 * min(source.super_block, shots)),)
+
+
+@pytest.mark.parametrize("q", [2, 3])
 def test_routing_by_noise_density(q, monkeypatch):
     """Dense noise on few Cliffords runs on the int64 kernel; sparse noise on the packed one."""
     built = _spy_packed(monkeypatch)

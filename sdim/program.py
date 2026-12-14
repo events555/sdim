@@ -1106,8 +1106,10 @@ class _FrameStream:
         if last > first:
             if self.x is None:
                 width = min(self.block, plan.shots)
+                # Both rows made before either is published: `x` is the one checked.
+                z = np.zeros((plan.n_qudits, width), dtype=np.int64)
+                self.z = z
                 self.x = np.zeros((plan.n_qudits, width), dtype=np.int64)
-                self.z = np.zeros((plan.n_qudits, width), dtype=np.int64)
             _frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0], plan.dimension,
                        self.x, self.z, plan.z_live0, self.block, records, first, last, plan.shots,
                        np.zeros((0, 0, 4), dtype=np.int64), self.kinds, self.modes, self.log_q, self.next_hit,
