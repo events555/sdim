@@ -65,6 +65,7 @@ from __future__ import annotations
 import numpy as np
 
 from ._jit import _kernel
+from . import _backend
 from .program import (_NOISE_ALWAYS, _NOISE_GEOMETRIC, _NOISE_N1_D, _NOISE_N1_F, _NOISE_N1_P,
                       _NOISE_NEVER, _NOISE_PAULI_CLASS, _NOISE_PAULI_TABLE, _NOISE_PER_SHOT, _Z_A, _Z_B,
                       _rng_below, _rng_double, _rng_next_hit)
@@ -985,8 +986,7 @@ def native_setup(stream, reference, program, widths):
     packing does not pay, (packed, targets) with targets None for no program, or None where the
     Python set-up must run (no sdim._native, or targets that PackedTargets converts or refuses).
     """
-    from ._backend import _native
-    native = _native()
+    native = _backend._native()
     if native is None:
         return None
     plan = stream.plan
@@ -1218,9 +1218,21 @@ class PackedTargets:
         return lo, hi
 
     def fill(self, rec_lo, rec_hi, count, out, bit_packed: bool):
-        """Writes the values of `count` shots into the rows of out (one value per entry, or bit-packed)."""
+        """
+        Writes the values of `count` shots into the rows of out (one value per entry, or
+        bit-packed): words then write, or sdim._native's packed_fill, which gives the same values.
+        """
         if count == 0 or self.num_columns == 0:
             return
+        native = _backend._native()
+        if native is not None and self.consts.shape[0] == self.num_columns:
+            try:
+                if native.packed_fill(rec_lo, rec_hi, self.q, self.offsets, self.rows, self.coefs, self.consts,
+                                      self.zero_flip, count, out, bit_packed):
+                    return
+            except TypeError:
+                # Arrays of other dtypes or layouts than the native call takes.
+                pass
         lo, hi = self.words(rec_lo, rec_hi, (count + 63) >> 6)
         write(lo, hi, self.q, self.zero_flip, count, out, bit_packed)
 
@@ -1233,7 +1245,16 @@ def write(lo, hi, q, flip, count, out, bit_packed: bool):
     """
     Writes `count` shots of the words lo (and hi at q = 3), (columns, words) uint64, plus flip,
     into the rows of out: one value per entry, or bit-packed (uint8, ceil(columns / 8) per row).
+    sdim._native writes the same values where it can.
     """
+    native = _backend._native()
+    if native is not None:
+        try:
+            if native.packed_write(lo, hi, q, flip, count, out, bit_packed):
+                return
+        except TypeError:
+            # Arrays of other dtypes or layouts than the native call takes.
+            pass
     tile_lo = np.empty(64, dtype=np.uint64)
     if bit_packed:
         _pack_rows(lo, flip, count, out, tile_lo)

@@ -14,6 +14,7 @@ from .tableau._draws import private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
 from ._jit import _kernel
 from ._random import randint as _randint
+from . import _backend
 from itertools import product, repeat
 from ._primes import isprime
 from numba import prange
@@ -31,6 +32,18 @@ import math
 import operator
 import random
 import re 
+
+_SDIM_MODULES: dict = {}
+
+
+def _sdim_module(name: str):
+    """The submodule sdim.<name>, imported on first use (it may import this module)."""
+    module = _SDIM_MODULES.get(name)
+    if module is None:
+        import importlib
+        module = _SDIM_MODULES[name] = importlib.import_module(f"{__package__}.{name}")
+    return module
+
 
 # Gate function dictionary
 GATE_FUNCTIONS: dict[int, Callable] = {
@@ -1404,7 +1417,7 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
     """
     record_templates, compiled_detectors = _detector_caches()
     if frame is not None and 0 < detector_at.shape[0] < _BATCH_MIN_DETECTORS:
-        from ._backend import _native
+        _native = _backend._native
         native = _native()
         arrays = operations.block_arrays()
         if native is not None and arrays is not None:
@@ -1844,7 +1857,8 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         ValueError: On the first T or T_INV, naming the gate and its position over all the
             circuits' operations, and pointing to sdim.magic.
     """
-    from ._backend import _native, compile_operations, is_store, shared_fields
+    _native, compile_operations, is_store, shared_fields = (
+        _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     native = _native()
     offset = 0
     for circuit in circuits:
@@ -1913,7 +1927,8 @@ def _check_record_references(circuits: list) -> None:
     The tableau simulation does not evaluate detectors, so it runs this check instead.
     Each distinct expression is parsed once, so repeated detectors cost a dictionary lookup.
     """
-    from ._backend import _native, compile_operations, is_store, shared_fields
+    _native, compile_operations, is_store, shared_fields = (
+        _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     seen_measurements = 0
     counts = {19: 0, 20: 0}
     needed_by_source = {}
@@ -4302,7 +4317,7 @@ class Program:
 
     def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False) -> _ArraySampler:
         # The checks, the reference shot and the IR all read the circuits' fields: once is enough.
-        from ._backend import shared_instruction_fields
+        shared_instruction_fields = _backend.shared_instruction_fields
         with shared_instruction_fields():
             return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed)
 
@@ -4332,7 +4347,8 @@ class Program:
             _check_record_references(self.circuits)
         # The dtype rule of every sampler of residues mod d.  sdim.dem imports this module, so the
         # helper is imported here.
-        from .dem import _check_bit_packed, _sample_dtype
+        _dem = _sdim_module("dem")
+        _check_bit_packed, _sample_dtype = _dem._check_bit_packed, _dem._sample_dtype
         dimension = self._tableau_size()[1]
         dtype = _sample_dtype(dtype, dimension)
         if bit_packed:
@@ -4356,14 +4372,14 @@ class Program:
         events = None
         if (_EVENT_FRAME and program is not None and type(source) is _FrameShots and source.dimension >= 2
                 and not (program.other[False] or program.other[True])):
-            from . import frame_events
+            frame_events = _sdim_module("frame_events")
             events = frame_events.event_frame(source.stream, program, widths, bit_packed)
         packed = (events is None and _PACKED_FRAME and type(source) is _FrameShots
                   and source.dimension in _PACKED_DIMENSIONS
                   and (program is None or not (program.other[False] or program.other[True])))
         native_packed = None
         if packed and _NATIVE_PACKED_SETUP and self._frame_cache is None:
-            from . import frame_packed
+            frame_packed = _sdim_module("frame_packed")
             native_packed = frame_packed.native_setup(source.stream, source.reference, program, widths)
             if native_packed is False:
                 packed = False
@@ -4410,7 +4426,7 @@ class Program:
         measurements (program None).  The values are those of the int64 frame kernel.  A
         _FrameCache that made the source keeps what does not depend on its number of shots.
         """
-        from . import frame_packed
+        frame_packed = _sdim_module("frame_packed")
         if cache is not None and source.stream.plan.op is not cache.plan.op:
             cache = None
         packed = frame_packed.PackedFrameShots(source.stream, source.reference,
@@ -4432,7 +4448,7 @@ class Program:
     @staticmethod
     def _packed_compute(packed, targets, source: _FrameShots, widths, bit_packed: bool) -> tuple:
         """_packed_frame's result from its packed source and its targets (None for measurements)."""
-        from . import frame_packed
+        frame_packed = _sdim_module("frame_packed")
         q = packed.dimension
         if targets is not None:
             def compute(records, outs):
@@ -4452,7 +4468,7 @@ class Program:
         """Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler)."""
         size = self._tableau_size()
         # Whether this call keeps a cache (see below), which alone needs the states of `random`.
-        from ._backend import compile_operations
+        compile_operations = _backend.compile_operations
         signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
         store_circuit = (len(self.circuits) == 1 and _SHARE_FRAME_CACHES
                          and _open_store(self.circuits[0]) is not None)
@@ -4522,8 +4538,8 @@ class Program:
         """
         if not _FUSED_FRAME or len(self.circuits) != 1:
             return None
-        from ._backend import _native, compile_operations, is_store
-        from .tableau import tableau_runner as runner
+        _native, compile_operations, is_store = _backend._native, _backend.compile_operations, _backend.is_store
+        runner = _sdim_module("tableau.tableau_runner")
         native = _native()
         initial = self.initial_tableau
         if native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial):

@@ -359,6 +359,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_fused(m);
     sdim_native::bind_frame_detectors(m);
     sdim_native::bind_frame_packed_setup(m);
+    sdim_native::bind_frame_packed_out(m);
     sdim_native::bind_cache_checks(m);
 
     sdim_native::bind_frame_events(m);
