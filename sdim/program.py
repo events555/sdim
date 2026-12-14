@@ -1514,20 +1514,27 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
     if not lazy_noise:
         return ir_array, np.empty((1, extra_shots, 2), dtype=np.int64), detection_info
     count = noise_kind.shape[0]
-    # np.full(count, -1) twice, without its Python wrapper.
-    cdf_offset = np.empty(count, dtype=np.int64)
-    cdf_offset.fill(-1)
-    table_offset = cdf_offset.copy()
+    native = _backend._native()
+    defaults = None if native is None else native.noise_defaults(count)
+    if defaults is not None:
+        cdf_offset, cdf_data, table_offset, table_size, table_cdf, table_exponents = defaults
+    else:
+        # np.full(count, -1) twice, without its Python wrapper.
+        cdf_offset = np.empty(count, dtype=np.int64)
+        cdf_offset.fill(-1)
+        table_offset = cdf_offset.copy()
+        cdf_data, table_size = np.zeros(0, dtype=np.float64), np.zeros(count, dtype=np.int64)
+        table_cdf, table_exponents = np.zeros(0, dtype=np.float64), np.zeros((0, 4), dtype=np.int64)
     noise_model = NoiseModel(
         kind=noise_kind,
         mode=noise_mode,
         log_q=noise_log_q,
         cdf_offset=cdf_offset,
-        cdf_data=np.zeros(0, dtype=np.float64),
+        cdf_data=cdf_data,
         table_offset=table_offset,
-        table_size=np.zeros(count, dtype=np.int64),
-        table_cdf=np.zeros(0, dtype=np.float64),
-        table_exponents=np.zeros((0, 4), dtype=np.int64),
+        table_size=table_size,
+        table_cdf=table_cdf,
+        table_exponents=table_exponents,
     )
     return ir_array, None, detection_info, noise_model
 
@@ -1627,6 +1634,25 @@ def _records_needed(source: str) -> int | None:
             return None
         k = int(reference.group(1) + reference.group(2))
         needed = max(needed, -k if k < 0 else k + 1)
+    return needed
+
+
+# _records_needed of the expressions seen, a pure function of the string.  Entries are only added
+# (one dict store each, atomic under the GIL) and the dict is replaced once it grows large.
+_RECORDS_NEEDED = {}
+
+
+def _records_needed_cached(source: str) -> int | None:
+    """_records_needed(source), remembered for str sources."""
+    global _RECORDS_NEEDED
+    cache = _RECORDS_NEEDED
+    needed = cache.get(source, -1)
+    if needed == -1:
+        needed = _records_needed(source)
+        if type(source) is str:
+            if len(cache) >= 4096:
+                cache = _RECORDS_NEEDED = {}
+            cache[source] = needed
     return needed
 
 
@@ -1943,7 +1969,7 @@ def _check_record_references(circuits: list) -> None:
             scan = _native().store_detector_records(arrays[0], arrays[1], arrays[3])
             if scan is not None:
                 expressions, first_seen, num_detectors, num_observables, num_measured = scan
-                needs = list(map(_records_needed, expressions))
+                needs = list(map(_records_needed_cached, expressions))
                 if None not in needs and all(map(int.__le__, needs, [seen + seen_measurements
                                                                      for seen in first_seen])):
                     counts[19] += num_detectors
@@ -2947,12 +2973,17 @@ def _fresh_tableau(initial):
             or copyreg.dispatch_table.get(ExtendedTableau) is not None):
         return None
     state = initial.__getstate__()
+    native = _backend._native()
+    if native is not None:
+        # This function's checks, copies and tableau in one call where it takes the state.
+        made = native.fresh_tableau(state, ExtendedTableau, _TABLEAU_ARRAYS, _ATOMIC_TYPES)
+        if made is not None:
+            return made or None
     n = state.get("num_qudits")
     d = state.get("dimension")
     if type(n) is not int or type(d) is not int or not 2 <= d < 2 ** 31 or (d % 2 == 0 and d != 2):
         return None
     arrays = [state.get(key) for key in _TABLEAU_ARRAYS]
-    native = _backend._native()
     # The checks and the copies below in one call, for arrays of NumPy's own int64 dtype.
     copies = None if native is None else native.tableau_copies(*arrays, n)
     if copies is None:

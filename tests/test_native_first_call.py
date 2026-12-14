@@ -925,6 +925,7 @@ def test_native_sampler_core_matches_the_python_path(q, monkeypatch):
                 assert sampler._arrays is sampler._arrays and sampler._flat() is sampler._flat()
         with monkeypatch.context() as m:
             m.setattr(dem_module, "_native_sampler_core", lambda *args: None)
+            m.setattr(dem_module, "_native_compiled_sampler", lambda *args: None)
             expected = run()
         if isinstance(got[0], type):
             assert got == expected, case
@@ -934,16 +935,65 @@ def test_native_sampler_core_matches_the_python_path(q, monkeypatch):
     assert cores > 40
 
 
-def _sampler_outcome_of(arrays, flat):
-    def key(value):
-        if isinstance(value, np.ndarray):
-            return value.dtype.str, value.shape, value.flags.c_contiguous, value.tobytes()
-        if isinstance(value, (tuple, list)):
-            return tuple(map(key, value))
-        return type(value), value
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_made_sampler_is_the_one_init_makes(q, monkeypatch):
+    """
+    compile_sampler's sampler made by sdim._native's dem_sampler_new in one call has the attributes
+    __init__ sets, in the same order and with equal values, and the same rows, fired lists and
+    fault-count draws, with the same errors.
+    """
+    import sdim.dem as dem_module
+    rng = random.Random(3000 + q)
+    made = 0
+    for case in range(100):
+        dem = _random_model(q, rng)
+        if case % 5 == 0 and dem.mechanisms:
+            rng.choice(dem.mechanisms).probability = rng.choice([float("nan"), 1, 0.0, 0.5])
+        seed = rng.choice([case, 2 ** 64 - 1 - case, 0, 2 ** 64 - 1])
+        dtype = rng.choice(["auto", np.int64, np.uint8, np.int16, "int32", np.float64])
+        try:
+            got = dem.compile_sampler(seed, dtype=dtype)
+        except Exception as error:  # noqa: BLE001 - the error itself is compared
+            got = (type(error), str(error))
+        try:
+            expected = dem_module.CompiledDemSampler(dem, seed, dtype)
+        except Exception as error:  # noqa: BLE001
+            expected = (type(error), str(error))
+        if isinstance(expected, tuple):
+            assert got == expected, case
+            continue
+        if dem_module._native_compiled_sampler(dem, seed, dtype) is not None:
+            made += 1
+        a, b = vars(got), vars(expected)
+        assert list(a) == list(b), case
+        for name in a:
+            x, y = a[name], b[name]
+            if name == "_core":
+                assert (x is None) == (y is None) and (x is None or x.key == y.key)
+            elif name == "_stream":
+                assert type(x) is type(y) and list(vars(x)) == list(vars(y)) and x._key == y._key
+                assert x._ahead == y._ahead and x._kept[0] == y._kept[0] and x._kept[1].shape == y._kept[1].shape
+            elif name in ("_lock", "_made_lock"):
+                assert type(x) is type(y) and x is not y and not x.locked() and a["_lock"] is not a["_made_lock"]
+            else:
+                assert _value_key(x) == _value_key(y), (case, name)
+        assert _sampler_calls(got, random.Random(case), q, 1500) == _sampler_calls(expected, random.Random(case), q,
+                                                                                    1500), case
+    assert made > 40
 
+
+def _value_key(value):
+    if isinstance(value, np.ndarray):
+        return value.dtype.str, value.shape, value.flags.c_contiguous, value.tobytes()
+    if isinstance(value, (tuple, list)):
+        return type(value), tuple(map(_value_key, value))
+    return type(value), value
+
+
+def _sampler_outcome_of(arrays, flat):
     cost, args = arrays
-    return float(cost).hex(), key(args), key(flat)
+    return float(cost).hex(), _value_key(args), _value_key(flat)
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
@@ -1078,6 +1128,85 @@ def test_int_seeded_sampler_matches_its_seed_sequence(q, monkeypatch):
                 have = sampler.sample_with_fault_count(k, 50)
                 assert all(np.array_equal(a, b) for a, b in zip(have, want)), case
     assert runs >= 20
+
+
+def _tableau_fingerprint(tableau):
+    if tableau is None:
+        return None
+    def key(value):
+        if isinstance(value, np.ndarray):
+            return ("array", value.dtype.str, value.shape, value.tobytes(), value.flags.c_contiguous,
+                    value.flags.writeable)
+        if isinstance(value, tuple):
+            return tuple(map(key, value))
+        return (type(value), value)
+    return type(tableau), [(k, key(v)) for k, v in vars(tableau).items()]
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_fresh_tableau_matches_the_python_body(monkeypatch):
+    from sdim import program
+    native = _backend._native()
+    python = SimpleNamespace(**{name: getattr(native, name) for name in dir(native) if not name.startswith("__")})
+    python.fresh_tableau = lambda *args: None
+    rng = random.Random(7)
+    made = 0
+    for trial in range(300):
+        q = rng.choice(DIMENSIONS + [4, 9, 2 ** 31 + 11])
+        n = rng.randint(0, 6)
+        tableau = ExtendedTableau(n, q) if q in DIMENSIONS else ExtendedTableau(n, 3)
+        if q not in DIMENSIONS:
+            tableau.dimension = q
+        for key in ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector"):
+            value = getattr(tableau, key)
+            value[...] = np.array([rng.randrange(-5, 5) for _ in range(value.size)]).reshape(value.shape)
+        r = rng.random()
+        if r < 0.1:
+            tableau.extra = rng.choice(["kept", 3, 1.5, None, True, [1], (2,), b"x"])
+        elif r < 0.15:
+            tableau.z_block = np.asfortranarray(tableau.z_block) if n > 1 else tableau.z_block
+        elif r < 0.2:
+            tableau.x_block = tableau.z_block
+        elif r < 0.25:
+            tableau.phase_vector = tableau.phase_vector.astype(np.int32)
+        elif r < 0.3:
+            del tableau.destab_x_block
+        elif r < 0.35:
+            tableau.num_qudits = rng.choice([float(n), -1, n + 1, 2 ** 70])
+        elif r < 0.4:
+            tableau.dimension = rng.choice([2.0, 1, 2 ** 70, True])
+        elif r < 0.45:
+            tableau.phase_vector = tableau.phase_vector.astype(">i8")
+        elif r < 0.5:
+            tableau.z_block = tableau.z_block[:, :] if n else tableau.z_block
+            tableau.z_block.flags.writeable = False
+        before = _tableau_fingerprint(tableau)
+        try:
+            got = _tableau_fingerprint(program._fresh_tableau(tableau))
+        except Exception as error:
+            got = (type(error), str(error))
+        assert _tableau_fingerprint(tableau) == before
+        with monkeypatch.context() as m:
+            m.setattr(_backend, "_native", lambda: python)
+            try:
+                expected = _tableau_fingerprint(program._fresh_tableau(tableau))
+            except Exception as error:
+                expected = (type(error), str(error))
+        assert got == expected, trial
+        made += got is not None and type(got) is tuple and got[0] is ExtendedTableau
+    assert made > 100
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("count", [0, 1, 5, 1000])
+def test_native_noise_defaults_match_numpy(count):
+    expected = (np.full(count, -1, dtype=np.int64), np.zeros(0, dtype=np.float64), np.full(count, -1, dtype=np.int64),
+                np.zeros(count, dtype=np.int64), np.zeros(0, dtype=np.float64), np.zeros((0, 4), dtype=np.int64))
+    got = _backend._native().noise_defaults(count)
+    assert len(got) == 6 and len({id(a) for a in got}) == 6
+    for a, b in zip(got, expected):
+        assert type(a) is np.ndarray and a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes()
+        assert a.flags.c_contiguous and a.flags.writeable and a.flags.owndata
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")

@@ -2145,6 +2145,10 @@ class DetectorErrorModel:
                 cannot be sampled.
         """
         self._refuse_sampling("compile_sampler")
+        if not fast and type(seed) is int and 0 <= seed < 1 << 64:
+            sampler = _native_compiled_sampler(self, seed, dtype)
+            if sampler is not None:
+                return sampler
         return CompiledDemSampler(self, seed, dtype, fast=fast)
 
     # -------------------------------------------------------------------- io
@@ -4298,14 +4302,7 @@ def _native_sampler_core(dem: DetectorErrorModel, seed):
     native = _backend._native()
     if native is None or _native_walk() is None:
         return None
-    constants = _MONTGOMERY.get(d)
-    if constants is None:
-        montgomery = d % 2 == 1
-        nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
-        thresh = np.uint64((1 << 32) % d)
-        if len(_MONTGOMERY) >= 256:
-            _MONTGOMERY.clear()
-        constants = _MONTGOMERY[d] = (thresh, nprime)
+    constants = _MONTGOMERY.get(d) or _montgomery(d)
     return native.dem_sampler_core(mechs, ErrorMechanism, d, num_detectors, num_observables,
                                    num_detectors + num_observables <= _INT32_MAX, _LOG_KEEP_CACHE, _log_keep,
                                    _SAMPLE_CHUNK, constants, _NO_TABLES, _NO_LOOSE, seed)
@@ -4313,6 +4310,56 @@ def _native_sampler_core(dem: DetectorErrorModel, seed):
 
 # (thresh, nprime) of _sampler_arrays by dimension.
 _MONTGOMERY: dict = {}
+
+
+def _montgomery(d: int) -> tuple:
+    """(thresh, nprime) of `_sampler_arrays` for dimension d, kept in `_MONTGOMERY`."""
+    montgomery = d % 2 == 1
+    nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
+    thresh = np.uint64((1 << 32) % d)
+    if len(_MONTGOMERY) >= 256:
+        _MONTGOMERY.clear()
+    constants = _MONTGOMERY[d] = (thresh, nprime)
+    return constants
+
+
+# The attributes CompiledDemSampler.__init__ sets, in its order, which `dem_sampler_new` sets too.
+_SAMPLER_FIELDS = ("_dtype", "_num_detectors", "_num_observables", "_fast", "_core", "_arrays_made", "_flat_made",
+                   "_live", "_walk", "_stream", "_fault_count_args", "_fault_count_made", "_dimension", "_replay",
+                   "_next_block", "_rest", "_rest_fired", "_scratch_made", "_lock", "_made_lock")
+# The tuple `ctx` of sdim._native's dem_sampler_new, made on first use.
+_NATIVE_SAMPLER_CONTEXT = None
+
+
+def _native_compiled_sampler(dem: DetectorErrorModel, seed: int, dtype):
+    """
+    CompiledDemSampler(dem, seed, dtype) made by sdim._native in one call, for an int seed in [0, 2**64), or None.
+
+    The sampler is the one __init__ makes, attribute for attribute. None where `_native_sampler_core`
+    is, and for a model without mechanisms; the caller then makes it with __init__. Raises what
+    `_sample_dtype`, the first step of __init__, raises.
+    """
+    global _NATIVE_SAMPLER_CONTEXT
+    d = dem.dimension
+    dt = _sample_dtype(dtype, d)
+    mechs = dem.mechanisms
+    num_detectors, num_observables = dem.num_detectors, dem.num_observables
+    if (type(mechs) is not list or not mechs or type(num_detectors) is not int or type(num_observables) is not int
+            or type(d) is not int or not 1 <= d <= _MAX_SAMPLE_DIMENSION
+            or not 0 <= num_detectors + num_observables < 1 << 62 or num_detectors < 0 or num_observables < 0):
+        return None
+    native = _backend._native()
+    if native is None or _native_walk() is None:
+        return None
+    ctx = _NATIVE_SAMPLER_CONTEXT
+    if ctx is None:
+        # Made whole, then published in one step.
+        ctx = (CompiledDemSampler, _BlockStream, (0, _NO_STATES), ErrorMechanism, _LOG_KEEP_CACHE, _log_keep,
+               _SAMPLE_CHUNK, _NO_TABLES, _NO_LOOSE, threading.Lock, _SAMPLER_FIELDS, ("_key", "_ahead", "_kept"), 64)
+        _NATIVE_SAMPLER_CONTEXT = ctx
+    return native.dem_sampler_new(ctx, mechs, d, num_detectors, num_observables,
+                                  num_detectors + num_observables <= _INT32_MAX, _MONTGOMERY.get(d) or _montgomery(d),
+                                  seed, dt)
 
 
 _native_walk_module = None
