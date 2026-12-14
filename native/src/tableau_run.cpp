@@ -16,6 +16,7 @@
 
 #include <nanobind/ndarray.h>
 
+#include <algorithm>
 #include <bit>
 #include <memory>
 #include <cstdint>
@@ -352,7 +353,8 @@ struct Dense {
 struct Bits {
     I64 n, nw, planes;
     std::vector<U64> x, z, dx, dz, p0, p1, dp0, dp1, c;
-    std::vector<U64> smask, dmask, sdot, ddot, colx, colz;
+    std::vector<U64> smask, dmask, sdot, ddot;
+    mutable std::vector<I64> word_scratch;  // det_phase's list of words
 
     U64& at(std::vector<U64>& a, I64 r, I64 w) { return a[r * nw + w]; }
 
@@ -360,8 +362,7 @@ struct Bits {
         : n(n_), nw(n_ > 0 ? (n_ + 63) / 64 : 1), planes(std::max<I64>(std::bit_width(static_cast<U64>(n_)), 1)) {
         for (auto* v : {&x, &z, &dx, &dz}) v->assign(n * nw, 0);
         for (auto* v : {&p0, &p1, &dp0, &dp1, &smask, &dmask, &sdot, &ddot}) v->assign(nw, 0);
-        colx.assign(n, 0);
-        colz.assign(n, 0);
+        word_scratch.assign(nw, 0);
         c.assign(planes * nw, 0);
         pack_rows(ax, x);
         pack_rows(az, z);
@@ -373,10 +374,29 @@ struct Bits {
             for (I64 w = 0; w < nw; ++w)
                 if (x[r * nw + w]) count_add(w, x[r * nw + w]);
     }
+    // The tableau of |0...0> that `ExtendedTableau(n, 2)` makes: Z_r stabilizes qudit r and X_r
+    // destabilizes it, all phases 0 and no X in any stabilizer.
+    explicit Bits(I64 n_)
+        : n(n_), nw(n_ > 0 ? (n_ + 63) / 64 : 1), planes(std::max<I64>(std::bit_width(static_cast<U64>(n_)), 1)) {
+        for (auto* v : {&x, &z, &dx, &dz}) v->assign(n * nw, 0);
+        for (auto* v : {&p0, &p1, &dp0, &dp1, &smask, &dmask, &sdot, &ddot}) v->assign(nw, 0);
+        word_scratch.assign(nw, 0);
+        c.assign(planes * nw, 0);
+        for (I64 r = 0; r < n; ++r) {
+            z[r * nw + (r >> 6)] = U64{1} << (r & 63);
+            dx[r * nw + (r >> 6)] = U64{1} << (r & 63);
+        }
+    }
     void pack_rows(const I64* a, std::vector<U64>& bits) {
-        for (I64 r = 0; r < n; ++r)
-            for (I64 i = 0; i < n; ++i)
-                if (a[r * n + i] & 1) bits[r * nw + (i >> 6)] |= U64{1} << (i & 63);
+        for (I64 r = 0; r < n; ++r) {
+            const I64* row = a + r * n;
+            for (I64 w = 0; w < nw; ++w) {
+                const I64 lo = 64 * w, hi = std::min(n, lo + 64);
+                U64 v = 0;
+                for (I64 i = lo; i < hi; ++i) v |= static_cast<U64>(row[i] & 1) << (i - lo);
+                bits[r * nw + w] = v;
+            }
+        }
     }
     void pack_phases(const I64* ph, std::vector<U64>& lo, std::vector<U64>& hi) {
         for (I64 i = 0; i < n; ++i) {
@@ -386,8 +406,14 @@ struct Bits {
     }
     void store(I64* ax, I64* az, I64* aph, I64* adx, I64* adz, I64* adph, I64* xcount) {
         auto unpack = [&](std::vector<U64>& bits, I64* a) {
-            for (I64 r = 0; r < n; ++r)
-                for (I64 i = 0; i < n; ++i) a[r * n + i] = static_cast<I64>((bits[r * nw + (i >> 6)] >> (i & 63)) & 1);
+            for (I64 r = 0; r < n; ++r) {
+                I64* row = a + r * n;
+                for (I64 w = 0; w < nw; ++w) {
+                    const I64 lo = 64 * w, hi = std::min(n, lo + 64);
+                    const U64 v = bits[r * nw + w];
+                    for (I64 i = lo; i < hi; ++i) row[i] = static_cast<I64>((v >> (i - lo)) & 1);
+                }
+            }
         };
         unpack(x, ax);
         unpack(z, az);
@@ -397,6 +423,7 @@ struct Bits {
             const I64 w = i >> 6, s = i & 63;
             aph[i] = static_cast<I64>(((p0[w] >> s) & 1) | (((p1[w] >> s) & 1) << 1));
             adph[i] = static_cast<I64>(((dp0[w] >> s) & 1) | (((dp1[w] >> s) & 1) << 1));
+            if (!xcount) continue;
             I64 v = 0;
             for (I64 k = 0; k < planes; ++k) v |= static_cast<I64>((c[k * nw + w] >> s) & 1) << k;
             xcount[i] = v;
@@ -428,48 +455,71 @@ struct Bits {
         for (I64 k = 0; k < planes; ++k) acc |= c[k * nw + w];
         return acc;
     }
+    // The gates read nw and the rows into locals first: a store through a U64 may alias the I64
+    // members, so the compiler would reload them at every word.
     void h(I64 q) {
-        for (I64 w = 0; w < nw; ++w) {
-            U64 xv = x[q * nw + w], zv = z[q * nw + w];
-            p1[w] ^= xv & zv;
-            x[q * nw + w] = zv;
-            z[q * nw + w] = xv;
-            x_change(w, xv, zv);
-            U64 dxv = dx[q * nw + w], dzv = dz[q * nw + w];
-            dp1[w] ^= dxv & dzv;
-            dx[q * nw + w] = dzv;
-            dz[q * nw + w] = dxv;
+        const I64 W = nw;
+        U64 *xq = &x[q * W], *zq = &z[q * W], *dxq = &dx[q * W], *dzq = &dz[q * W];
+        U64 *P1 = p1.data(), *DP1 = dp1.data();
+        for (I64 w = 0; w < W; ++w) {
+            U64 dxv = dxq[w], dzv = dzq[w];
+            DP1[w] ^= dxv & dzv;
+            dxq[w] = dzv;
+            dzq[w] = dxv;
+        }
+        for (I64 w = 0; w < W; ++w) {
+            U64 xv = xq[w], zv = zq[w];
+            P1[w] ^= xv & zv;
+            xq[w] = zv;
+            zq[w] = xv;
+            if (xv != zv) x_change(w, xv, zv);
         }
     }
     void p(I64 q, bool inverse) {
-        for (I64 w = 0; w < nw; ++w) {
-            U64 xv = x[q * nw + w];
-            p1[w] ^= (inverse ? ~p0[w] : p0[w]) & xv;
-            p0[w] ^= xv;
-            z[q * nw + w] ^= xv;
-            U64 dxv = dx[q * nw + w];
-            dp1[w] ^= (inverse ? ~dp0[w] : dp0[w]) & dxv;
-            dp0[w] ^= dxv;
-            dz[q * nw + w] ^= dxv;
+        const I64 W = nw;
+        const U64 inv = inverse ? ~U64{0} : 0;
+        const U64 *xq = &x[q * W], *dxq = &dx[q * W];
+        U64 *zq = &z[q * W], *dzq = &dz[q * W];
+        U64 *P0 = p0.data(), *P1 = p1.data(), *DP0 = dp0.data(), *DP1 = dp1.data();
+        for (I64 w = 0; w < W; ++w) {
+            U64 xv = xq[w];
+            P1[w] ^= (P0[w] ^ inv) & xv;
+            P0[w] ^= xv;
+            zq[w] ^= xv;
+            U64 dxv = dxq[w];
+            DP1[w] ^= (DP0[w] ^ inv) & dxv;
+            DP0[w] ^= dxv;
+            dzq[w] ^= dxv;
         }
     }
     void cnot(I64 a, I64 b) {
-        for (I64 w = 0; w < nw; ++w) {
-            U64 old = x[b * nw + w], nv = old ^ x[a * nw + w];
-            if (nv != old) {
-                x[b * nw + w] = nv;
+        const I64 W = nw;
+        U64 *za = &z[a * W], *dxb = &dx[b * W], *dza = &dz[a * W];
+        const U64 *zb = &z[b * W], *dxa = &dx[a * W], *dzb = &dz[b * W];
+        for (I64 w = 0; w < W; ++w) {
+            za[w] ^= zb[w];
+            dxb[w] ^= dxa[w];
+            dza[w] ^= dzb[w];
+        }
+        U64* xb = &x[b * W];
+        const U64* xa = &x[a * W];
+        for (I64 w = 0; w < W; ++w) {
+            const U64 add = xa[w];
+            if (add) {
+                const U64 old = xb[w], nv = old ^ add;
+                xb[w] = nv;
                 x_change(w, old, nv);
             }
-            z[a * nw + w] ^= z[b * nw + w];
-            dx[b * nw + w] ^= dx[a * nw + w];
-            dz[a * nw + w] ^= dz[b * nw + w];
         }
     }
     void pauli(I64 q, I64 a, I64 b) {
-        U64 ma = a ? ~U64{0} : 0, mb = b ? ~U64{0} : 0;
-        for (I64 w = 0; w < nw; ++w) {
-            p1[w] ^= (mb & x[q * nw + w]) ^ (ma & z[q * nw + w]);
-            dp1[w] ^= (mb & dx[q * nw + w]) ^ (ma & dz[q * nw + w]);
+        const I64 W = nw;
+        const U64 ma = a ? ~U64{0} : 0, mb = b ? ~U64{0} : 0;
+        const U64 *xq = &x[q * W], *zq = &z[q * W], *dxq = &dx[q * W], *dzq = &dz[q * W];
+        U64 *P1 = p1.data(), *DP1 = dp1.data();
+        for (I64 w = 0; w < W; ++w) {
+            P1[w] ^= (mb & xq[w]) ^ (ma & zq[w]);
+            DP1[w] ^= (mb & dxq[w]) ^ (ma & dzq[w]);
         }
     }
     static U64 prefix_xor(U64 v) {
@@ -482,25 +532,45 @@ struct Bits {
         return v;
     }
     I64 det_phase(I64 q) const {
-        I64 phase = 0;
+        // The phase is only needed mod 4: the p0 bits are summed mod 4 bit by bit (s0 + 2 s1) and
+        // the p1 bits mod 2 (their xor), so each word costs a few operations and the popcounts run
+        // once.  Words where the destabilizer has no bit add nothing.
+        const I64 W = nw;
+        const U64* dxq = &dx[q * W];
+        U64 s0 = 0, s1 = 0, odd = 0;
         bool slow = false;
-        for (I64 w = 0; w < nw; ++w) {
-            U64 m = dx[q * nw + w];
-            phase += popcount64(p0[w] & m) + 2 * popcount64(p1[w] & m);
+        // The words where the destabilizer has bits, in order: words without any add nothing below
+        // either (no bit of m, and the carry passes them unchanged).
+        I64* words = word_scratch.data();
+        I64 kw = 0;
+        for (I64 w = 0; w < W; ++w) {
+            U64 m = dxq[w];
+            if (!m) continue;
+            words[kw++] = w;
+            U64 a = p0[w] & m;
+            s1 ^= s0 & a;
+            s0 ^= a;
+            odd ^= p1[w] & m;
             if (m & has_x(w)) slow = true;
         }
+        I64 phase = popcount64(s0) + 2 * popcount64(s1) + 2 * popcount64(odd);
         if (slow) {
             I64 parity = 0;
+            const U64* X = x.data();
+            const U64* Z = z.data();
             for (I64 r = 0; r < n; ++r) {
+                const U64* xr = X + r * W;
                 U64 hit = 0;
-                for (I64 w = 0; w < nw; ++w) hit |= x[r * nw + w] & dx[q * nw + w];
+                for (I64 j = 0; j < kw; ++j) hit |= xr[words[j]] & dxq[words[j]];
                 if (!hit) continue;
+                const U64* zrow = Z + r * W;
                 U64 carry = 0;
-                for (I64 w = 0; w < nw; ++w) {
-                    U64 m = dx[q * nw + w];
-                    U64 zr = z[r * nw + w] & m;
+                for (I64 j = 0; j < kw; ++j) {
+                    const I64 w = words[j];
+                    U64 m = dxq[w];
+                    U64 zr = zrow[w] & m;
                     U64 before = (prefix_xor(zr) << 1) ^ carry;
-                    parity += popcount64(before & x[r * nw + w] & m);
+                    parity += popcount64(before & xr[w] & m);
                     if (popcount64(zr) & 1) carry = ~carry;
                 }
             }
@@ -514,9 +584,10 @@ struct Bits {
         return false;
     }
     I64 collapse(I64 q) {
+        const I64 W = nw;
         I64 f = -1;
-        for (I64 w = 0; w < nw; ++w) {
-            U64 v = x[q * nw + w];
+        for (I64 w = 0; w < W; ++w) {
+            U64 v = x[q * W + w];
             if (v) {
                 f = 64 * w + std::countr_zero(v);
                 break;
@@ -526,41 +597,56 @@ struct Bits {
         const unsigned bf = static_cast<unsigned>(f & 63);
         const U64 bit = U64{1} << bf;
         const I64 phf = static_cast<I64>((p0[wf] >> bf) & 1) | (static_cast<I64>((p1[wf] >> bf) & 1) << 1);
-        for (I64 w = 0; w < nw; ++w) {
-            smask[w] = x[q * nw + w];
-            dmask[w] = dx[q * nw + w];
+        for (I64 w = 0; w < W; ++w) {
+            smask[w] = x[q * W + w];
+            dmask[w] = dx[q * W + w];
             sdot[w] = 0;
             ddot[w] = 0;
         }
         smask[wf] &= ~bit;
         dmask[wf] &= ~bit;
+        // One pass over the rows does what three passes over them did: each row only changes itself,
+        // sdot and ddot read a row before it changes, and none of the row changes but the last
+        // (column f) touches bit f, so they commute with it.  Column f of the destabilizers becomes
+        // the old column f of the stabilizers, and column f of the stabilizers is cleared (Z_q is
+        // set below).
         for (I64 r = 0; r < n; ++r) {
-            colx[r] = (x[r * nw + wf] >> bf) & 1;
-            colz[r] = (z[r * nw + wf] >> bf) & 1;
-            if (colx[r])
-                for (I64 w = 0; w < nw; ++w) {
-                    sdot[w] ^= z[r * nw + w];
-                    ddot[w] ^= dz[r * nw + w];
+            U64* xr = &x[r * W];
+            U64* zr = &z[r * W];
+            U64* dxr = &dx[r * W];
+            U64* dzr = &dz[r * W];
+            const bool cx = (xr[wf] >> bf) & 1, cz = (zr[wf] >> bf) & 1;
+            if (cx) {
+                for (I64 w = 0; w < W; ++w) {
+                    sdot[w] ^= zr[w];
+                    ddot[w] ^= dzr[w];
                 }
-        }
-        for (I64 r = 0; r < n; ++r) {
-            if (colx[r])
-                for (I64 w = 0; w < nw; ++w) {
-                    U64 old = x[r * nw + w], nv = old ^ smask[w];
+                for (I64 w = 0; w < W; ++w) {
+                    U64 old = xr[w], nv = old ^ smask[w];
+                    if (w == wf) nv &= ~bit;
                     if (nv != old) {
-                        x[r * nw + w] = nv;
+                        xr[w] = nv;
                         x_change(w, old, nv);
                     }
-                    dx[r * nw + w] ^= dmask[w];
+                    dxr[w] ^= dmask[w];
                 }
-            if (colz[r])
-                for (I64 w = 0; w < nw; ++w) {
-                    z[r * nw + w] ^= smask[w];
-                    dz[r * nw + w] ^= dmask[w];
+                dxr[wf] |= bit;
+            } else {
+                dxr[wf] &= ~bit;
+            }
+            if (cz) {
+                for (I64 w = 0; w < W; ++w) {
+                    zr[w] ^= smask[w];
+                    dzr[w] ^= dmask[w];
                 }
+                dzr[wf] |= bit;
+                zr[wf] &= ~bit;
+            } else {
+                dzr[wf] &= ~bit;
+            }
         }
         const U64 lo = (phf & 1) ? ~U64{0} : 0, hi = (phf & 2) ? ~U64{0} : 0;
-        for (I64 w = 0; w < nw; ++w) {
+        for (I64 w = 0; w < W; ++w) {
             U64 m = smask[w];
             U64 carry = p0[w] & m & lo;
             p0[w] ^= m & lo;
@@ -570,22 +656,7 @@ struct Bits {
             dp0[w] ^= m & lo;
             dp1[w] ^= carry ^ (m & hi) ^ (ddot[w] & m);
         }
-        for (I64 r = 0; r < n; ++r) {
-            if (colx[r]) {
-                dx[r * nw + wf] |= bit;
-                U64 old = x[r * nw + wf];
-                x[r * nw + wf] = old & ~bit;
-                x_change(wf, old, old & ~bit);
-            } else {
-                dx[r * nw + wf] &= ~bit;
-            }
-            if (colz[r])
-                dz[r * nw + wf] |= bit;
-            else
-                dz[r * nw + wf] &= ~bit;
-            z[r * nw + wf] &= ~bit;
-        }
-        z[q * nw + wf] |= bit;
+        z[q * W + wf] |= bit;
         if (phf & 1) dp0[wf] |= bit; else dp0[wf] &= ~bit;
         if (phf & 2) dp1[wf] |= bit; else dp1[wf] &= ~bit;
         p0[wf] &= ~bit;
@@ -731,6 +802,24 @@ void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, nb::handle draw, 
     }
 }
 
+Codes read_codes(ConstVector codes) {
+    if (codes.shape(0) < 16) throw nb::value_error("bad program or codes");
+    const I64* cd = codes.data();
+    return Codes{cd[0], cd[1], cd[2], cd[3], cd[4], cd[5], cd[6], cd[7],
+                 cd[8], cd[9], cd[10], cd[11], cd[12], cd[13], cd[14], cd[15]};
+}
+
+// Every qudit of the program must be in range: compile checked that, so this only guards memory.
+void check_program(const Program& program, I64 n) {
+    if (program.shape(1) != 5) throw nb::value_error("bad program or codes");
+    const I64 g = static_cast<I64>(program.shape(0));
+    const I64* prog = program.data();
+    for (I64 i = 0; i < g; ++i) {
+        const I64* op = prog + 5 * i;
+        if (op[1] < 0 || op[1] >= n || op[2] < 0 || op[2] >= n) throw nb::value_error("qudit out of range");
+    }
+}
+
 I64 tableau_run(Program program, ConstVector codes, Matrix x, Matrix z, Vector ph, Matrix dx, Matrix dz, Vector dph,
                 I64 d, I64 order, I64 po, bool bits, Vector out_ops, Vector out_values, BoolOut out_det,
                 Vector xcount, nb::handle draw) {
@@ -790,6 +879,127 @@ I64 tableau_run(Program program, ConstVector codes, Matrix x, Matrix z, Vector p
     }
     std::copy(t.xcount.begin(), t.xcount.end(), xcount.data());
     return count;
+}
+
+// One shot of `Program.simulate(shots=1)` at d = 2 without noise: `run_bits` on a tableau packed
+// from the initial arrays (or the |0...0> tableau, without reading any), which keeps the packed
+// final tableau until `store` writes it out, so a program whose tableau is never read never makes
+// the int64 arrays.  `count` is the number of measurements recorded so far, also after a raise.
+struct BitsShot {
+    Bits t;
+    I64 count = 0;
+
+    explicit BitsShot(I64 n) : t(n) {}
+    BitsShot(Matrix x, Matrix z, Vector ph, Matrix dx, Matrix dz, Vector dph)
+        : t(check_shapes(x, z, ph, dx, dz, dph), z.data(), ph.data(), dx.data(), dz.data(), dph.data(),
+            static_cast<I64>(x.shape(0))) {}
+
+    static const I64* check_shapes(Matrix& x, Matrix& z, Vector& ph, Matrix& dx, Matrix& dz, Vector& dph) {
+        const I64 n = static_cast<I64>(x.shape(0));
+        for (auto* a : {&x, &z, &dx, &dz})
+            if (static_cast<I64>(a->shape(0)) != n || static_cast<I64>(a->shape(1)) != n)
+                throw nb::value_error("the tableau blocks must be n x n");
+        if (static_cast<I64>(ph.shape(0)) != n || static_cast<I64>(dph.shape(0)) != n)
+            throw nb::value_error("the phase vectors must have n entries");
+        return x.data();
+    }
+
+    I64 run(Program program, ConstVector codes, Vector out_ops, Vector out_values, BoolOut out_det,
+            nb::handle draw) {
+        const Codes k = read_codes(codes);
+        check_program(program, t.n);
+        if (out_values.shape(0) != out_ops.shape(0) || out_det.shape(0) != out_ops.shape(0))
+            throw nb::value_error("the outputs must have the same length");
+        const I64 cap = static_cast<I64>(out_ops.shape(0));
+        I64 *ops = out_ops.data(), *values = out_values.data();
+        bool* det = out_det.data();
+        count = 0;
+        auto record = [&](I64 i, I64 value, bool deterministic) {
+            if (count >= cap) throw nb::value_error("more measurements than outputs");
+            ops[count] = i;
+            values[count] = value;
+            det[count] = deterministic;
+            ++count;
+        };
+        run_bits(t, program.data(), static_cast<I64>(program.shape(0)), k, draw, record);
+        return count;
+    }
+
+    void store(Matrix x, Matrix z, Vector ph, Matrix dx, Matrix dz, Vector dph) {
+        check_shapes(x, z, ph, dx, dz, dph);
+        if (static_cast<I64>(x.shape(0)) != t.n) throw nb::value_error("the tableau blocks must be n x n");
+        t.store(x.data(), z.data(), ph.data(), dx.data(), dz.data(), dph.data(), nullptr);
+    }
+};
+
+using ConstBool = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+PyObject* interned(const char* name) {
+    PyObject* s = PyUnicode_InternFromString(name);
+    if (!s) throw nb::python_error();
+    return s;
+}
+
+// `Program._run_tableau`'s results of one shot from the arrays of `run_records`: for each record in
+// order, `results[measured[op]].append([MeasurementResult(measured[op], deterministic, value)])`,
+// then the flat list `[rounds[0] for per_qudit in results for rounds in per_qudit]`.  With `fast`
+// (the caller checked that `cls` is the unchanged dataclass, whose __init__ only sets the four
+// fields in order) a result is `object.__new__(cls)` with the four attributes set as __init__ sets
+// them; else `cls(qudit_index, deterministic, value)` is called.
+nb::list fill_results(nb::handle cls, bool fast, nb::dict measured, ConstVector ops, ConstVector values,
+                      ConstBool det, I64 count, nb::list results) {
+    if (count < 0 || count > static_cast<I64>(ops.shape(0)) || count > static_cast<I64>(values.shape(0)) ||
+        count > static_cast<I64>(det.shape(0)))
+        throw nb::value_error("count is out of range");
+    static PyObject* n_qudit = interned("qudit_index");
+    static PyObject* n_det = interned("deterministic");
+    static PyObject* n_value = interned("measurement_value");
+    static PyObject* n_tableau = interned("stabilizer_tableau");
+    if (fast && !PyType_Check(cls.ptr())) throw nb::type_error("fast needs a class");
+    nb::object empty = nb::steal(PyTuple_New(0));
+    if (!empty.is_valid()) throw nb::python_error();
+    PyTypeObject* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
+    const I64* op = ops.data();
+    const I64* value = values.data();
+    const bool* is_det = det.data();
+    for (I64 k = 0; k < count; ++k) {
+        nb::object key = nb::steal(PyLong_FromLongLong(op[k]));
+        if (!key.is_valid()) throw nb::python_error();
+        PyObject* q = PyDict_GetItemWithError(measured.ptr(), key.ptr());
+        if (!q) {
+            if (!PyErr_Occurred()) PyErr_SetObject(PyExc_KeyError, key.ptr());
+            throw nb::python_error();
+        }
+        nb::object qudit = nb::borrow(q);
+        nb::object v = nb::steal(PyLong_FromLongLong(value[k]));
+        if (!v.is_valid()) throw nb::python_error();
+        PyObject* d = is_det[k] ? Py_True : Py_False;
+        nb::object result;
+        if (fast) {
+            result = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
+            if (!result.is_valid() || PyObject_SetAttr(result.ptr(), n_qudit, qudit.ptr()) < 0 ||
+                PyObject_SetAttr(result.ptr(), n_det, d) < 0 || PyObject_SetAttr(result.ptr(), n_value, v.ptr()) < 0 ||
+                PyObject_SetAttr(result.ptr(), n_tableau, Py_None) < 0)
+                throw nb::python_error();
+        } else {
+            result = nb::steal(PyObject_CallFunctionObjArgs(cls.ptr(), qudit.ptr(), d, v.ptr(), nullptr));
+            if (!result.is_valid()) throw nb::python_error();
+        }
+        nb::object rounds = nb::steal(PyObject_GetItem(results.ptr(), qudit.ptr()));
+        if (!rounds.is_valid()) throw nb::python_error();
+        nb::object inner = nb::steal(PyList_New(1));
+        if (!inner.is_valid()) throw nb::python_error();
+        PyList_SET_ITEM(inner.ptr(), 0, result.release().ptr());
+        if (PyList_CheckExact(rounds.ptr())) {
+            if (PyList_Append(rounds.ptr(), inner.ptr()) < 0) throw nb::python_error();
+        } else {
+            rounds.attr("append")(inner);
+        }
+    }
+    nb::list flat;
+    for (nb::handle per_qudit : results)
+        for (nb::handle rounds : per_qudit) flat.append(rounds[0]);
+    return flat;
 }
 
 // _reduce_vector of tableau_optimized on `size` entries: each one outside [0, m) becomes a % m as
@@ -872,6 +1082,26 @@ void bind_tableau_run(nb::module_& m) {
           "does: on bit-packed rows when `bits` (d = 2), else on the arrays. Each measurement writes its "
           "operation, outcome and whether it was deterministic; a random one draws its outcome with "
           "draw(d). xcount gets the X counts of the stabilizers. Returns the number of measurements.");
+    nb::class_<BitsShot>(m, "BitsShot",
+                         "One noiseless d = 2 shot of TableauRunner on bit-packed rows: BitsShot(n) starts from "
+                         "the |0...0> tableau of ExtendedTableau(n, 2), BitsShot(x, z, ph, dx, dz, dph) from those "
+                         "arrays (read, not changed). run(...) runs the compiled operations as tableau_run does "
+                         "with bits; store(...) writes the tableau after the operations run so far (reduced) "
+                         "into six int64 arrays.")
+        .def(nb::init<I64>(), "n"_a)
+        .def(nb::init<Matrix, Matrix, Vector, Matrix, Matrix, Vector>(), "x"_a.noconvert(), "z"_a.noconvert(),
+             "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert())
+        .def("run", &BitsShot::run, "program"_a.noconvert(), "codes"_a.noconvert(), "ops"_a.noconvert(),
+             "values"_a.noconvert(), "deterministic"_a.noconvert(), "draw"_a)
+        .def("store", &BitsShot::store, "x"_a.noconvert(), "z"_a.noconvert(), "ph"_a.noconvert(),
+             "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert())
+        .def_ro("count", &BitsShot::count)
+        .def_prop_ro("num_qudits", [](const BitsShot& s) { return s.t.n; });
+    m.def("fill_results", &fill_results, "cls"_a, "fast"_a, "measured"_a, "ops"_a.noconvert(),
+          "values"_a.noconvert(), "deterministic"_a.noconvert(), "count"_a, "results"_a,
+          "Program._run_tableau's results of one shot from run_records' arrays: appends "
+          "[MeasurementResult(measured[op], deterministic, value)] to results[measured[op]] for each of the "
+          "first `count` records and returns the flat list of results in qudit order.");
 }
 
 }  // namespace sdim_native

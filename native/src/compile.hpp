@@ -12,6 +12,7 @@ void bind_dem_build(nanobind::module_& m);  // dem_build.cpp
 void bind_dem_core(nanobind::module_& m);  // dem_core.cpp
 void bind_frame_prep(nanobind::module_& m);  // frame_prep.cpp
 void bind_first_call(nanobind::module_& m);  // first_call.cpp
+void bind_circuit_append(nanobind::module_& m);  // circuit_append.cpp
 void bind_dem_fused(nanobind::module_& m);  // dem_fused.cpp
 void bind_dem_sampler(nanobind::module_& m);  // dem_sampler.cpp
 void bind_frame_fused(nanobind::module_& m);  // frame_fused.cpp
@@ -19,7 +20,7 @@ void bind_frame_detectors(nanobind::module_& m);  // frame_detectors.cpp
 void bind_frame_packed_setup(nanobind::module_& m);  // frame_packed_setup.cpp
 void bind_frame_packed_out(nanobind::module_& m);  // frame_packed_out.cpp
 void bind_cache_checks(nanobind::module_& m);  // cache_checks.cpp
+void bind_dem_edges(nanobind::module_& m);  // dem_edges.cpp
 void bind_frame_first(nanobind::module_& m);  // frame_first.cpp
-void bind_circuit_append(nanobind::module_& m);  // circuit_append.cpp
 
 }  // namespace sdim_native

@@ -12,6 +12,7 @@ import contextlib
 import json
 import math
 import os
+import pickle
 import random
 import time
 
@@ -116,7 +117,7 @@ def gate_by_gate():
 
 @contextlib.contextmanager
 def counting_runs():
-    """Counts the shots that the compiled loop runs."""
+    """Counts the shots that the compiled loop runs (`run`, or one shot in sdim._native)."""
     original = TableauRunner.run
     count = [0]
 
@@ -124,11 +125,25 @@ def counting_runs():
         count[0] += 1
         yield from original(self, *args, **kwargs)
 
+    def counted(name):
+        method = getattr(TableauRunner, name)
+
+        def call(self, *args, **kwargs):
+            out = method(self, *args, **kwargs)
+            count[0] += out is not None or name == "run_bits_shot"
+            return out
+        return method, call
+
+    natives = {name: counted(name) for name in ("_native_records", "run_bits_shot")}
     TableauRunner.run = run
+    for name, (_, call) in natives.items():
+        setattr(TableauRunner, name, call)
     try:
         yield count
     finally:
         TableauRunner.run = original
+        for name, (method, _) in natives.items():
+            setattr(TableauRunner, name, method)
 
 
 @pytest.fixture(params=["narrow", "int64"])
@@ -344,7 +359,9 @@ def test_errors_and_partial_records_match(always_compile, d):
         assert outcomes[0] == outcomes[1], bad.name
 
 
-def test_small_circuits_stay_on_the_gate_loop():
+def test_small_circuits_stay_on_the_gate_loop(monkeypatch):
+    # One shot of one store runs natively at any size (compiled once, kept in the store).
+    monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", False)
     circuit = build_circuit(3, 3, 20, 1)
     program = Program(circuit)
     args = (program.circuits, program.initial_tableau, program._qudit_positions)
@@ -448,3 +465,113 @@ def test_pauli_table_noise_matches_gate_loop(always_compile, d):
                          dict(shots=2, force_tableau=True)):
                 assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
     assert runs[0] > 0
+
+
+def test_one_native_shot_compiles_small_circuits():
+    from sdim._backend import _native
+    circuit = build_circuit(3, 3, 20, 1)
+    program = Program(circuit)
+    args = (program.circuits, program.initial_tableau, program._qudit_positions)
+    assert (TableauRunner.compile(*args) is not None) == (_native() is not None)
+    # Not for more shots, nor for several circuits.
+    assert TableauRunner.compile(*args, shots=2) is None
+    assert TableauRunner.compile([circuit, circuit], *args[1:]) is None
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+def test_small_circuits_give_the_gate_loops_shot(d):
+    # The small circuits that now take the compiled (native) shot: the same results, tableau,
+    # draws and pickles as the gate-by-gate loop.
+    for seed in range(8):
+        circuit = build_circuit(d, 1 + seed % 4, 6 + 7 * seed, 50 * d % 997 + seed, noise=seed % 2 == 0)
+        outs = []
+        for oracle in (False, True):
+            program = Program(circuit)
+            random.seed(seed)
+            np.random.seed(seed)
+            with (gate_by_gate() if oracle else contextlib.nullcontext()):
+                try:
+                    flat = program.simulate(shots=1)
+                    error = None
+                except Exception as e:  # noqa: BLE001 - both loops must raise the same
+                    flat, error = None, (type(e), str(e))
+            outs.append((pickle.dumps(flat), error, random.getstate(), np.random.get_state()[1].tobytes(),
+                         pickle.dumps(program), list(vars(program))))
+        assert outs[0] == outs[1], seed
+
+
+# The default tableau of a Program is made when it is first read (see Program.initial_tableau):
+# everything must be as when Program made ExtendedTableau(n, d) and its copy at once, which
+# Program(circuit, ExtendedTableau(n, d)) still does.
+
+def _eager(circuit):
+    from sdim.tableau.tableau_prime import ExtendedTableau
+    return Program(circuit, ExtendedTableau(circuit.num_qudits, circuit.dimension))
+
+
+def _program_state(program):
+    return (pickle.dumps(program), list(vars(program)), list(vars(program.stabilizer_tableau)),
+            list(vars(program.initial_tableau)),
+            program.initial_tableau.x_block is program.stabilizer_tableau.x_block)
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+def test_the_default_tableau_is_made_as_before(d):
+    import copy
+    circuit = memory_circuit(d, 3, 2)
+    for read in (lambda p: p.initial_tableau, lambda p: p.stabilizer_tableau, pickle.dumps,
+                 copy.copy, copy.deepcopy, lambda p: p.initial_tableau.x_block):
+        lazy, eager = Program(circuit), _eager(circuit)
+        read(lazy)
+        read(eager)
+        assert _program_state(lazy) == _program_state(eager)
+    assert pickle.dumps(Program(circuit)) == pickle.dumps(_eager(circuit))
+    assert pickle.dumps(copy.deepcopy(Program(circuit))) == pickle.dumps(copy.deepcopy(_eager(circuit)))
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+def test_the_default_tableau_simulates_as_before(d):
+    circuits = [memory_circuit(d, 3, 2), memory_circuit(d, 4, 3, noise=0)]
+    circuits += [build_circuit(d, n, depth, 31 * d % 1009 + n, noise=n % 2 == 0)
+                 for n, depth in ((1, 12), (3, 40), (6, 150), (9, 400))]
+    changes = [
+        None,
+        lambda p: p.stabilizer_tableau.phase_vector.__setitem__(0, 1),   # shared with the initial one
+        lambda p: p.initial_tableau.x_block.__setitem__((0, 0), 1),
+        lambda p: setattr(p, "stabilizer_tableau", copy.deepcopy(p.stabilizer_tableau)),
+        lambda p: setattr(p, "initial_tableau", copy.deepcopy(p.initial_tableau)),
+        lambda p: p.append_circuit(Circuit(p.circuits[0].num_qudits + 1, d)),
+    ]
+    import copy
+    for seed, circuit in enumerate(circuits):
+        for change in changes:
+            for shots in (1, 3):
+                outs = []
+                for make in (Program, _eager):
+                    program = make(circuit)
+                    if change is not None:
+                        change(program)
+                    random.seed(seed)
+                    np.random.seed(seed)
+                    try:
+                        result = program.simulate(shots=shots)
+                        error = None
+                    except Exception as e:  # noqa: BLE001 - both must raise the same
+                        result, error = None, (type(e), str(e))
+                    outs.append((pickle.dumps(result), error, random.getstate(),
+                                 np.random.get_state()[1].tobytes(), _program_state(program)))
+                assert outs[0] == outs[1], (seed, changes.index(change), shots)
+
+
+def test_the_default_tableau_samples_detectors_as_before():
+    for d in (2, 3):
+        circuit = memory_circuit(d, 3, 3)
+        outs = []
+        for make in (Program, _eager):
+            program = make(circuit)
+            random.seed(7)
+            np.random.seed(7)
+            detectors, observables = program.sample_detectors(5)
+            outs.append((detectors.tobytes(), observables.tobytes(), random.getstate(),
+                         np.random.get_state()[1].tobytes(), _program_state(program)))
+        assert outs[0] == outs[1]

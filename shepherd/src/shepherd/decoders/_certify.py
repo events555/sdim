@@ -34,6 +34,27 @@ so the mask path of a pair (x, boundary) is at most slack + s(x) long, slack = T
 shot is certified when slack + s(x) < m2(x) for every detection event x, whatever PyMatching
 matched it to.
 
+When the observables are not a coboundary of G (as with dep1 or biased noise on the surface
+codes), and every weight is >= 0, the label of a path is the XOR of its edges' observables.
+m1(x) and m2(x) are then the lengths of the shortest paths from x through a boundary edge and
+of the shortest ones with another label than theirs (`_boundary_labels`), and the argument
+above holds with labels for classes. The two paths of a pair (x, y) are each at most
+slack + s(x) + s(y) long, as above, and both shortest, so together they make a closed walk of
+length at most 2 (slack + s(x) + s(y)) whose label is the XOR of theirs. A closed walk with a
+nonzero label holds a cycle with a nonzero label that is no longer, so the two give the same
+observables when 2 (slack + s(x) + s(y)) is below the length of every such cycle of G
+(`_odd_cycle`). `presolve` then predicts only the shots it matches wholly to the boundary.
+
+Most shots need no shares (`certify`'s first pass). The mask paths together are T long and
+each is at least the distance between its ends (m1(x) for a pair (x, boundary)), whose sum
+over the pairs is at least T, the weight of a minimum matching: so every mask path is a
+shortest one, and so is every default path (all in PyMatching's integer weights). When no detection event x of the shot has
+m1(x) = m2(x) (a `tie`), every pair (x, boundary) is matched along paths of length m1(x) < m2(x)
+and so of one class or label. Every pair of detection events gives the same observables both
+ways when the observables are a coboundary, and otherwise when 2T is below the shortest cycle
+with a nonzero label, since each of its two paths is at most T long. Such a shot is certified
+at once; the others go through the shares above.
+
 The distances come from a ball around every node: its nearest `_BALL` nodes of G with their
 exact distances, and the radius R(x) that every node outside it is at least away. Shares start
 at half the nearest distance and grow by coordinate ascent, which keeps them feasible.
@@ -45,6 +66,9 @@ import heapq
 
 import numpy as np
 
+from numba import njit, types
+from numba.extending import intrinsic, overload
+
 from sdim._jit import _kernel
 
 # The nodes, the detection event included, in each node's ball.
@@ -53,6 +77,8 @@ _BALL = 48
 # The most detection events a certified shot has (the size of the distance matrix).
 _MAX_EVENTS = 1024
 
+# The length, in median edges, past which `tables` stops looking for a cycle of nonzero label.
+_CYCLE_EDGES = 16
 # The lengths of the rows of `_heads` that `certify` reads first and next: m1, m2, a radius
 # and the nearest nodes.
 _HEAD = 8
@@ -74,12 +100,43 @@ _PASSES = 3
 
 _INF = np.int64(1) << np.int64(50)
 
-# The index of the lowest set bit of a 64-bit word w, _DEBRUIJN[(w & -w) * _DEBRUIJN_MUL >> 58].
-_DEBRUIJN_MUL = np.uint64(0x03F79D71B4CB0A89)
-_DEBRUIJN = np.zeros(64, dtype=np.int64)
-for _i in range(64):
-    _DEBRUIJN[((((1 << _i) * int(_DEBRUIJN_MUL)) & (2 ** 64 - 1)) >> 58)] = _i
-del _i
+# A word of eight bytes, each 0 or 1, times this has those bytes as the bits of its top byte
+# (byte i as bit i): every other product of a set bit lands on its own bit below 56, so none carries.
+_PACK_MUL = np.uint64(0x0102040810204080)
+
+
+def _ctz64(x):
+    """The index of the lowest set bit of the nonzero uint64 x."""
+    x = int(x)
+    return (x & -x).bit_length() - 1
+
+
+@intrinsic
+def _cttz(typingctx, x):
+    sig = types.int64(types.uint64)
+
+    def codegen(context, builder, signature, args):
+        # True: a zero input is poison, and x is never 0.
+        return builder.zext(builder.cttz(args[0], context.get_constant(types.boolean, True)),
+                            context.get_value_type(types.int64))
+
+    return sig, codegen
+
+
+@overload(_ctz64)
+def _ctz64_jit(x):
+    def impl(x):
+        return _cttz(x)
+    return impl
+
+
+@_kernel(inline="always")
+def _popcount(v):
+    """The number of set bits of a uint64."""
+    v = v - ((v >> np.uint64(1)) & np.uint64(0x5555555555555555))
+    v = (v & np.uint64(0x3333333333333333)) + ((v >> np.uint64(2)) & np.uint64(0x3333333333333333))
+    v = (v + (v >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
+    return np.int64((v * np.uint64(0x0101010101010101)) >> np.uint64(56))
 
 
 def integer_weights(weight: np.ndarray) -> tuple[np.ndarray, float]:
@@ -179,6 +236,137 @@ def _boundary_classes(n, edge_u, edge_v, wint, cls, adj_start, adj_other, adj_ed
 
 
 @_kernel
+def _boundary_labels(n, edge_u, edge_v, wint, masks, adj_start, adj_other, adj_edge):
+    """
+    `_boundary_classes` for observables that are not a coboundary of G: the class of a path in
+    G followed by a boundary edge is the XOR of the observables of its edges, its label.
+
+    Returns:
+        tuple: (m1, m2, l1): int64 m1(x) and m2(x), the lengths of a shortest such path from x
+            and of a shortest one with another label (_INF where there is none), and the uint64
+            label of the shortest ones (0 where there are none).
+    """
+    m1 = np.full(n, _INF, dtype=np.int64)
+    m2 = np.full(n, _INF, dtype=np.int64)
+    l1 = np.zeros(n, dtype=np.uint64)
+    count = np.zeros(n, dtype=np.int64)
+    heap = [(np.int64(0), np.int64(0), np.uint64(0))]
+    heap.pop()
+    for e in range(edge_u.shape[0]):
+        if edge_v[e] < 0:
+            heapq.heappush(heap, (np.int64(wint[e]), np.int64(edge_u[e]), masks[e]))
+    while len(heap) > 0:
+        dist, x, c = heapq.heappop(heap)
+        if count[x] >= 2 or (count[x] == 1 and l1[x] == c):
+            continue
+        if count[x] == 0:
+            m1[x] = dist
+            l1[x] = c
+        else:
+            m2[x] = dist
+        count[x] += 1
+        for a in range(adj_start[x], adj_start[x + 1]):
+            y = adj_other[a]
+            if y < 0:
+                continue
+            c2 = c ^ masks[adj_edge[a]]
+            if count[y] >= 2 or (count[y] == 1 and l1[y] == c2):
+                continue
+            heapq.heappush(heap, (dist + wint[adj_edge[a]], y, c2))
+    return m1, m2, l1
+
+
+@_kernel
+def _odd_cycle(n, wint, masks, adj_start, adj_other, adj_edge, cap):
+    """
+    A lower bound on the length of every cycle of G whose edges' observables XOR to a nonzero
+    mask: the least such length when it is below `cap`, else `cap`. The weights must be >= 0.
+
+    From each node r, a Dijkstra search settles each node at most twice, with two different
+    labels (the XOR of the observables along the path from r), up to half the bound found so
+    far. A cycle C of length W through r has an edge (a, b) whose two arcs back to r are at
+    most W / 2 long; the two shortest labels at a and at b, both within those arcs, make with
+    (a, b) a closed walk of length <= W and nonzero label, which holds such a cycle.
+
+    Only some nodes need to be roots: with potentials from a spanning forest, every cycle of
+    nonzero label holds an edge whose label differs from its ends' potentials, and the roots
+    cover all such edges.
+    """
+    best = cap
+    phi = np.zeros(n, dtype=np.uint64)
+    seen = np.zeros(n, dtype=np.bool_)
+    root = np.zeros(n, dtype=np.bool_)
+    order = np.empty(n, dtype=np.int64)
+    for s in range(n):
+        if seen[s]:
+            continue
+        seen[s] = True
+        order[0] = s
+        head_, tail = 0, 1
+        while head_ < tail:
+            x = order[head_]
+            head_ += 1
+            for a in range(adj_start[x], adj_start[x + 1]):
+                y = adj_other[a]
+                if y >= 0 and not seen[y]:
+                    seen[y] = True
+                    phi[y] = phi[x] ^ masks[adj_edge[a]]
+                    order[tail] = y
+                    tail += 1
+    for x in range(n):
+        for a in range(adj_start[x], adj_start[x + 1]):
+            y = adj_other[a]
+            if y >= 0 and phi[x] ^ phi[y] != masks[adj_edge[a]] and not root[x] and not root[y]:
+                root[x] = True
+    count = np.zeros(n, dtype=np.int64)
+    d1 = np.zeros(n, dtype=np.int64)
+    d2 = np.zeros(n, dtype=np.int64)
+    l1 = np.zeros(n, dtype=np.uint64)
+    l2 = np.zeros(n, dtype=np.uint64)
+    touched = np.empty(n, dtype=np.int64)
+    heap = [(np.int64(0), np.int64(0), np.uint64(0))]
+    for r in range(n):
+        if not root[r]:
+            continue
+        nt = 0
+        heap.clear()
+        heap.append((np.int64(0), np.int64(r), np.uint64(0)))
+        while len(heap) > 0:
+            dist, x, c = heapq.heappop(heap)
+            if 2 * dist >= best:
+                break
+            if count[x] >= 2 or (count[x] == 1 and l1[x] == c):
+                continue
+            if count[x] == 0:
+                d1[x] = dist
+                l1[x] = c
+                touched[nt] = x
+                nt += 1
+            else:
+                d2[x] = dist
+                l2[x] = c
+                best = min(best, d1[x] + dist)
+            count[x] += 1
+            for a in range(adj_start[x], adj_start[x + 1]):
+                y = adj_other[a]
+                if y < 0:
+                    continue
+                w = wint[adj_edge[a]]
+                c2 = c ^ masks[adj_edge[a]]
+                # Closed walks through r with the settled paths to y.
+                if count[y] >= 1 and c2 != l1[y]:
+                    best = min(best, dist + w + d1[y])
+                if count[y] >= 2 and c2 != l2[y]:
+                    best = min(best, dist + w + d2[y])
+                if count[y] >= 2 or (count[y] == 1 and l1[y] == c2):
+                    continue
+                heapq.heappush(heap, (dist + w, y, c2))
+        for i in range(nt):
+            count[touched[i]] = 0
+    return best
+
+
+@_kernel
 def _balls(n, wint, adj_start, adj_other, adj_edge, size):
     """
     For every node x, its `size` nearest nodes in G (x included) with their exact distances,
@@ -250,18 +438,31 @@ def _heads(m1, m2, ball_ptr, ball_node, ball_dist, radius, shift, width):
 
 
 @_kernel
-def _proved(total, k, ev, share, head):
-    """Whether the shares prove the shot: slack + s(i) < m2(i) for every event i."""
+def _proved(total, k, ev, share, head, cycle):
+    """
+    Whether the shares prove the shot: slack + s(i) < m2(i) for every event i, and when the
+    observables are not a coboundary (cycle < _INF), 2 (slack + s(i) + s(j)) < cycle for every
+    two events i, j.
+    """
     slack = total
+    top1 = np.int64(0)
+    top2 = np.int64(0)
     for i in range(k):
         if share[i] >= _INF // 4:
             return False
         slack -= share[i]
+        if share[i] > top1:
+            top2 = top1
+            top1 = share[i]
+        elif share[i] > top2:
+            top2 = share[i]
     if slack < 0:
         return False
     for i in range(k):
         if slack + share[i] >= head[ev[i], 1]:
             return False
+    if k >= 2 and cycle < _INF and 2 * (slack + top1 + top2) >= cycle:
+        return False
     return True
 
 
@@ -355,28 +556,49 @@ def _ascend(full, k, ev, pos, share, head, shift, ball_ptr, ball_node, ball_dist
 
 
 @_kernel
-def certify(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius):
+def certify(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle,
+            ties):
     """
     Whether each shot of a block is certified (see the module docstring).
+
+    A shot with no event in `ties` (m1(x) = m2(x)) is certified at once when the observables
+    are a coboundary, and when its weight T has 2 T below `cycle` otherwise.
 
     The shares start at s(i) = min(m1(i), half the distance from i to its nearest other
     event), read off i's head row. When they do not prove the shot, coordinate ascent raises
     them with the distances of the head rows, and then with those of the balls.
 
     Args:
-        words: (shots, w) uint64 view of the uint8 syndromes PyMatching decoded, padded with
-            zeros to 8 * w >= n bytes per shot.
+        words: (shots, w) uint64 view of the bit-packed syndromes PyMatching decoded (node x
+            is bit x % 8 of byte x // 8), padded with zero bits to 64 * w >= n.
         n: The number of nodes.
         weights: (shots,) float64 weights decode_batch returned for them.
         scale: 2 * c of `integer_weights`, so that weights * scale are PyMatching's integers.
         head, shift: From `_heads`.
         ball_ptr, ball_node, ball_dist, radius: From `_balls`.
+        cycle: From `tables`.
+        ties: (w,) uint64 bit-packed nodes x with m1(x) = m2(x) < _INF (`tie_words`).
 
     Returns:
         (shots,) bool array.
     """
     shots = words.shape[0]
     ok = np.zeros(shots, dtype=np.bool_)
+    for s in range(shots):
+        row = words[s]
+        t = np.uint64(0)
+        for wi in range(words.shape[1]):
+            t |= row[wi] & ties[wi]
+        if t == 0:
+            if cycle >= _INF:
+                ok[s] = True
+            else:
+                wt = weights[s] * scale
+                total = np.int64(np.round(wt))
+                ok[s] = abs(wt - total) <= 0.25 and 2 * total < cycle
+    hard = np.flatnonzero(~ok)
+    if hard.size == 0:
+        return ok
     pos = np.full(n, -1, dtype=np.int16)
     ev = np.empty(_MAX_EVENTS, dtype=np.int64)
     share = np.empty(_MAX_EVENTS, dtype=np.int64)
@@ -389,23 +611,21 @@ def certify(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ba
     start = np.empty(_MAX_EVENTS + 1, dtype=np.int64)
     fill = np.empty(_MAX_EVENTS, dtype=np.int64)
     mask = (np.int64(1) << shift) - 1
-    for s in range(shots):
+    for s in hard:
+        row = words[s]
         k = 0
         for wi in range(words.shape[1]):
-            word = words[s, wi]
+            word = row[wi]
             while word != 0:
-                low = word & (~word + np.uint64(1))
-                word ^= low
                 if k < _MAX_EVENTS:
-                    ev[k] = 8 * wi + (_DEBRUIJN[(low * _DEBRUIJN_MUL) >> np.uint64(58)] >> 3)
+                    ev[k] = 64 * wi + _ctz64(word)
+                word &= word - np.uint64(1)
                 k += 1
         if k == 0:
             ok[s] = True
             continue
         if k > _MAX_EVENTS:
             continue
-        for i in range(k):
-            pos[ev[i]] = i
         ambiguous = False
         for i in range(k):
             x = ev[i]
@@ -420,36 +640,44 @@ def certify(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ba
                 dd = e >> shift
                 if dd >= 2 * cap:
                     break
-                if pos[e & mask] >= 0:
+                if _has_bit(row, e & mask):
                     v = dd // 2
                     break
             share[i] = min(v, cap)
-        good = not ambiguous
+        good = not ambiguous and cycle >= _INF
         if not good:
             wt = weights[s] * scale
             total = np.int64(np.round(wt))
             if abs(wt - total) <= 0.25:
-                good = _proved(total, k, ev, share, head)
+                good = _proved(total, k, ev, share, head, cycle)
                 if not good:
+                    for i in range(k):
+                        pos[ev[i]] = i
                     _ascend(False, k, ev, pos, share, wide, shift, ball_ptr, ball_node, ball_dist,
                             radius, pa, pb, pd, nb, nd, start, fill)
-                    good = _proved(total, k, ev, share, head)
-                if not good:
-                    _ascend(True, k, ev, pos, share, head, shift, ball_ptr, ball_node, ball_dist,
-                            radius, pa, pb, pd, nb, nd, start, fill)
-                    good = _proved(total, k, ev, share, head)
+                    good = _proved(total, k, ev, share, head, cycle)
+                    if not good:
+                        _ascend(True, k, ev, pos, share, head, shift, ball_ptr, ball_node, ball_dist,
+                                radius, pa, pb, pd, nb, nd, start, fill)
+                        good = _proved(total, k, ev, share, head, cycle)
+                    for i in range(k):
+                        pos[ev[i]] = -1
         ok[s] = good
-        for i in range(k):
-            pos[ev[i]] = -1
     return ok
 
 
+@njit(inline="always")
+def _has_bit(row, x):
+    """Whether node x is set in a bit-packed row of uint64 words."""
+    return (row[x >> 6] >> np.uint64(x & 63)) & np.uint64(1) != 0
+
+
 @_kernel
-def presolve(src, keep, words, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, p, to_boundary,
-             out, rest, stats):
+def presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p,
+             to_boundary, out, rest, stats):
     """
     Predicts the shots whose matching of least weight is unique and easy to prove so, and writes
-    the syndromes of the others to the first rows of `words`.
+    the bit-packed syndromes of the others to the first rows of `packed`.
 
     PyMatching's matching has the least weight in its integers, and the default decoder XORs
     the observables of shortest paths between the matched events (see the module docstring).
@@ -480,10 +708,13 @@ def presolve(src, keep, words, head, wide, shift, ball_ptr, ball_node, ball_dist
         src: (shots, >= w) uint64 view of a C-contiguous array of 1-byte values, one per
             detector: bit 0 of each byte is read, so x & 1 = x mod 2 at d = 2.
         keep: (w,) uint64, the byte 1 at the matchable nodes and 0 elsewhere.
-        words: (shots, w) uint64 array, 8 * w >= n, which may be `src` itself. Its first rows are
-            set to the uint8 syndromes (src & keep) of the shots left to PyMatching, in order,
-            as `certify` reads them.
-        head, wide, shift, ball_ptr, ball_node, ball_dist, radius, p, to_boundary: From `tables`.
+        packed: (shots, >= ceil(w / 8)) uint64 array. The first ceil(w / 8) words of its first
+            rows are set to the syndromes (src & keep) of the shots left to PyMatching, in
+            order, bit-packed as `decode_batch(bit_packed_shots=True)` and `certify` read them:
+            node x is bit x % 8 of byte x // 8, and the bits from n on are 0.
+        head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary: From
+            `tables`. With cycle < _INF (observables that are not a coboundary), p is 0 and
+            only shots that M matches wholly to the boundary are predicted.
         out: (shots, num_observables) int64 array of zeros; the rows of predicted shots are set.
         rest: (shots,) int64 array; its first entries are set to the shots left to PyMatching.
         stats: (_MAX_PRESOLVED // _BUCKET + 1, 3) int64 array, zeros at first and kept from
@@ -504,19 +735,21 @@ def presolve(src, keep, words, head, wide, shift, ball_ptr, ball_node, ball_dist
     gap = np.empty(cap, dtype=np.int64)
     share = np.empty(cap, dtype=np.int64)
     left = 0
+    nwords = keep.shape[0]
+    pw = (nwords + 7) // 8
     for s in range(shots):
-        row = words[left].view(np.uint8)
+        row = packed[left]
         k = 0
-        for wi in range(words.shape[1]):
-            word = src[s, wi] & keep[wi]
-            words[left, wi] = word
-            while word != 0 and k <= cap:
-                low = word & (~word + np.uint64(1))
-                word ^= low
-                if k < cap:
-                    ev[k] = 8 * wi + (_DEBRUIJN[(low * _DEBRUIJN_MUL) >> np.uint64(58)] >> 3)
-                k += 1
+        for j in range(pw):
+            acc = np.uint64(0)
+            for b in range(min(8, nwords - 8 * j)):
+                word = src[s, 8 * j + b] & keep[8 * j + b]
+                acc |= ((word * _PACK_MUL) >> np.uint64(56)) << np.uint64(8 * b)
+            row[j] = acc
+            k += _popcount(acc)
         solved = k <= cap
+        if not solved:
+            k = cap + 1
         bucket = k // _BUCKET
         if solved and k > 2:
             tries = stats[bucket, 0]
@@ -531,8 +764,14 @@ def presolve(src, keep, words, head, wide, shift, ball_ptr, ball_node, ball_dist
                 stats[bucket, 0] += 1
         mask = np.uint64(0)
         if solved and k > 0:
-            for i in range(k):
-                slot[ev[i]] = i
+            i = 0
+            for j in range(pw):
+                word = row[j]
+                while word != 0:
+                    ev[i] = 64 * j + _ctz64(word)
+                    slot[ev[i]] = i
+                    word &= word - np.uint64(1)
+                    i += 1
             # Each event's nearest event, from its row of `wide`, then from the rest of its ball
             # (both list nodes by distance).
             for i in range(k):
@@ -542,13 +781,13 @@ def presolve(src, keep, words, head, wide, shift, ball_ptr, ball_node, ball_dist
                     v = head[x, q] if q < _HEAD else wide[x, q]
                     if v < 0:
                         break
-                    if row[v & low_bits] != 0:
+                    if _has_bit(row, v & low_bits):
                         near[i] = slot[v & low_bits]
                         gap[i] = v >> shift
                         break
                 if near[i] < 0:
                     for e in range(ball_ptr[x] + width - 2, ball_ptr[x + 1]):
-                        if row[ball_node[e]] != 0:
+                        if _has_bit(row, ball_node[e]):
                             near[i] = slot[ball_node[e]]
                             gap[i] = ball_dist[e]
                             break
@@ -556,6 +795,9 @@ def presolve(src, keep, words, head, wide, shift, ball_ptr, ball_node, ball_dist
                 x = ev[i]
                 j = near[i]
                 if j >= 0 and near[j] == i and gap[i] < head[x, 0] + head[ev[j], 0]:
+                    if cycle < _INF:
+                        solved = False
+                        break
                     if j < i:
                         # Two shares below 2 m1 that add up to 2 dist (dist < m1(x) + m1(y)).
                         w = gap[i]
@@ -610,7 +852,7 @@ def presolve(src, keep, words, head, wide, shift, ball_ptr, ball_node, ball_dist
                     if 2 * d > reach:
                         checked = True
                         break
-                    if row[v & low_bits] != 0:
+                    if _has_bit(row, v & low_bits):
                         j = slot[v & low_bits]
                         if j != near[i] and share[i] + share[j] >= 2 * d:
                             solved = False
@@ -623,7 +865,7 @@ def presolve(src, keep, words, head, wide, shift, ball_ptr, ball_node, ball_dist
                         if 2 * d > reach:
                             checked = True
                             break
-                        if row[ball_node[e]] != 0:
+                        if _has_bit(row, ball_node[e]):
                             j = slot[ball_node[e]]
                             if j != near[i] and share[i] + share[j] >= 2 * d:
                                 solved = False
@@ -646,8 +888,9 @@ def presolve(src, keep, words, head, wide, shift, ball_ptr, ball_node, ball_dist
 
 def tables(num_nodes, edge_u, edge_v, edge_weight, edge_obs, num_observables, adj_start, adj_other, adj_edge):
     """
-    What `certify` reads for a decoder's graph, or None when the observables of G are not a
-    coboundary (or there are more than 64 of them), and no shot can be certified this way.
+    What `certify` reads for a decoder's graph, or None when there are more than 64 observables,
+    or they are not a coboundary of G and some weight is negative, and no shot can be certified
+    this way.
 
     Args:
         num_nodes: PyMatching's number of detectors; every edge end is below it.
@@ -656,36 +899,73 @@ def tables(num_nodes, edge_u, edge_v, edge_weight, edge_obs, num_observables, ad
         adj_start, adj_other, adj_edge: Every node's edges, as `CompiledMatchingDecoder` keeps them.
 
     Returns:
-        tuple: (n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, p,
-            to_boundary): the arguments of `certify` after `words` and `weights`, and those of
+        tuple: (n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p,
+            to_boundary, ties): the arguments of `certify` after `words` and `weights`, and those of
             `presolve` (p, the masks of `_potentials`, and to_boundary, the observables of a
-            shortest path from each node to the boundary).
+            shortest path from each node to the boundary). cycle is _INF when the observables
+            are a coboundary; otherwise p is 0, m1 and m2 are those of `_boundary_labels`, and
+            cycle is `_odd_cycle`'s bound.
     """
     if num_observables > 64:
         return None
     m = len(edge_u)
-    obs = np.asarray(edge_obs, dtype=np.int64).reshape(m, num_observables) % 2
-    masks = (obs.astype(np.uint64) << np.arange(num_observables, dtype=np.uint64)).sum(
-        axis=1, dtype=np.uint64) if num_observables else np.zeros(m, dtype=np.uint64)
-    masks = np.ascontiguousarray(masks, dtype=np.uint64)
+    masks = _masks(edge_obs, m, num_observables)
     n = int(num_nodes)
     edge_u = np.ascontiguousarray(edge_u, dtype=np.int64)
     edge_v = np.ascontiguousarray(edge_v, dtype=np.int64)
     ok, p = _potentials(n, edge_u, edge_v, masks, adj_start, adj_other, adj_edge)
-    if not ok:
-        return None
     wint, scale = integer_weights(edge_weight)
-    boundary = edge_v < 0
-    cls = np.zeros(m, dtype=np.int64)
-    sigma = np.zeros(1, dtype=np.uint64)
-    if boundary.any():
-        sigma, inverse = np.unique(p[edge_u[boundary]] ^ masks[boundary], return_inverse=True)
-        cls[boundary] = inverse.reshape(-1)
-    m1, m2, c1 = _boundary_classes(n, edge_u, edge_v, wint, cls, adj_start, adj_other, adj_edge)
-    # The observables of a shortest path from each node to the boundary (0 where there is none).
-    to_boundary = np.where(c1 >= 0, p ^ sigma[np.maximum(c1, 0)], np.uint64(0)).astype(np.uint64)
+    if ok:
+        cycle = _INF
+        boundary = edge_v < 0
+        cls = np.zeros(m, dtype=np.int64)
+        sigma = np.zeros(1, dtype=np.uint64)
+        if boundary.any():
+            sigma, inverse = np.unique(p[edge_u[boundary]] ^ masks[boundary], return_inverse=True)
+            cls[boundary] = inverse.reshape(-1)
+        m1, m2, c1 = _boundary_classes(n, edge_u, edge_v, wint, cls, adj_start, adj_other, adj_edge)
+        # The observables of a shortest path from each node to the boundary (0 where there is
+        # none).
+        to_boundary = np.where(c1 >= 0, p ^ sigma[np.maximum(c1, 0)], np.uint64(0)).astype(np.uint64)
+    else:
+        # The bounds below need lengths >= 0.
+        if m and wint.min() < 0:
+            return None
+        p = np.zeros(n, dtype=np.uint64)
+        m1, m2, to_boundary = _boundary_labels(n, edge_u, edge_v, wint, masks, adj_start, adj_other,
+                                               adj_edge)
+        # Searching for cycles is costly on large graphs, and the shots' bounds rarely need
+        # more than a few typical edges, so the search stops at _CYCLE_EDGES median edges.
+        cap = _INF
+        if m:
+            cap = min(_INF, _CYCLE_EDGES * max(1, int(np.median(wint))))
+        cycle = np.int64(_odd_cycle(n, wint, masks, adj_start, adj_other, adj_edge, np.int64(cap)))
     ball_ptr, ball_node, ball_dist, radius = _balls(n, wint, adj_start, adj_other, adj_edge, _BALL)
     shift = max(1, int(n).bit_length())
     head = _heads(m1, m2, ball_ptr, ball_node, ball_dist, radius, shift, _HEAD)
     wide = _heads(m1, m2, ball_ptr, ball_node, ball_dist, radius, shift, _WIDE)
-    return n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, p, to_boundary
+    return (n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary,
+            tie_words(m1, m2))
+
+
+def _masks(edge_obs, m, num_observables):
+    """The observables of each edge mod 2 as a uint64 mask (num_observables <= 64)."""
+    obs = np.asarray(edge_obs, dtype=np.int64).reshape(m, num_observables) % 2
+    masks = (obs.astype(np.uint64) << np.arange(num_observables, dtype=np.uint64)).sum(
+        axis=1, dtype=np.uint64) if num_observables else np.zeros(m, dtype=np.uint64)
+    return np.ascontiguousarray(masks, dtype=np.uint64)
+
+
+def coboundary(num_nodes, edge_u, edge_v, edge_obs, num_observables, adj_start, adj_other, adj_edge):
+    """Whether the observables of G's edges are a coboundary (see `tables`; num_observables <= 64)."""
+    masks = _masks(edge_obs, len(edge_u), num_observables)
+    return bool(_potentials(int(num_nodes), np.ascontiguousarray(edge_u, dtype=np.int64),
+                            np.ascontiguousarray(edge_v, dtype=np.int64), masks, adj_start, adj_other,
+                            adj_edge)[0])
+
+
+def tie_words(m1, m2):
+    """The nodes x with m1(x) = m2(x) < _INF, bit-packed as `certify` reads its words."""
+    tied = np.zeros(64 * max(1, -(-len(m1) // 64)), dtype=np.uint8)
+    tied[:len(m1)] = (m1 == m2) & (m2 < _INF)
+    return np.packbits(tied, bitorder="little").view(np.uint64)

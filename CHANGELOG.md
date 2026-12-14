@@ -183,6 +183,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- `Program(circuit)` makes its default tableau (the identity `ExtendedTableau(n, d)` and its copy
+  as the initial tableau) when either is first read, not in `__init__`. A one-shot `simulate` that
+  never reads it starts the packed q = 2 engine, or the q > 2 shot, from the identity directly.
+  Attributes, `vars()` order after a read, pickles, copies and the sharing between the two tableaus
+  are as before. One shot of a single circuit takes the native shot at any size (it was the numba
+  loop under a work threshold), and the q = 2 engine's gates and `det_phase` touch only the words
+  they need. `Program.simulate` documents its seeding (seed `random` for measurements and
+  `np.random` for noise). `tableau_run` step of `benchmarks/compare`, ms, before / after: rep
+  d = 3 0.202 / 0.040; rotated d = 17 9.99 / 5.04; unrotated d = 17 24.1 / 12.4 (Stim 0.004, 2.12, 5.73).
+
 - The q = 2 event frame sampler (`sdim.frame_events`) runs in C++ when the extension is present
   (`EventRunner`, native/src/frame_events.cpp): the same xoshiro256** draws in the same order,
   Lemire's draws, the libm-free skips of `sdim._geometric` (compiled with `-ffp-contract=off`) and
@@ -217,6 +227,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unrotated d = 25 693 / 54.4, repetition d = 25 3.47 / 0.264. q = 2 is unchanged (bit-packed
   repetition d = 25 / 35 / 49 / 71, sdim / xtim: 0.095 / 0.097, 0.198 / 0.189, 0.394 / 0.396,
   0.812 / 0.874; both grow as about d**2, as the number of noise gates does).
+
+- Faster q = 2 frame sampling; seeded outputs are unchanged. The event runner makes its generator
+  outputs in larger chunks and snapshots the stream instead of replaying it. A gate whose detector
+  columns lie in one or two 8-byte windows of the row toggles them with one or two 64-bit XORs of
+  precomputed masks (XOR commutes, so the bytes are the same). Bit-packed q = 2 measurement
+  sampling draws and writes the rows in C++ (native/src/frame_packed.cpp) with the frame kernels'
+  draws, and the cached reference shot of `Program` uses the record path. Evidence: all 1726
+  fingerprints are equal in 5 modes (q = 2 and 3) and with `XLIBM_MODE=2`. 4860 randomized
+  detector cases are byte-identical to the previous build under avx512, avx2, sse2, scalar and
+  `SDIM_NO_NATIVE=1`, and 1512 packed measurement cases are equal between the C++ and numba draws.
+  One thread, fresh processes, `benchmarks/bench_frame_sampling.py`, us per shot before / after /
+  best of stim and xtim:
+  - detectors, packed: rotated d = 7 0.0975 / 0.0857 / 0.103, d = 11 0.378 / 0.358 / 0.451,
+    d = 17 3.79 / 1.68 / 1.93; unrotated d = 7 0.177 / 0.161 / 0.186, d = 17 2.97 / 3.12 / 4.42;
+    repetition d = 17 0.045 / 0.040 / 0.055
+  - detectors, unpacked: rotated d = 17 4.02 / 2.51 / 3.12; unrotated d = 17 4.70 / 4.86 / 6.31
+  - measurements (stim): rotated d = 11 packed 4.00 / 2.97 / 4.63, unpacked 7.50 / 3.42 / 7.58;
+    unrotated d = 11 packed 8.81 / 5.90 / 8.10, unpacked 15.7 / 7.20 / 13.1
+
+  Every q = 2 detector cell (repetition, rotated and unrotated, d = 3 to 17) is faster than stim
+  and xtim by at least 14%. Unrotated d = 17 measurements are still slower than stim at the
+  benchmark's 0.2 s calls (packed 47.7 against 29.0 us per shot): each call re-runs the tableau
+  reference shot (about 60 ms). At about 1 s calls sdim is faster (31.1 against 35.7 packed, 32.4
+  against 50.1 unpacked).
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
@@ -302,6 +336,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2.3–184 us (500–1160 times faster), for example rotated d = 5 at q = 3: 0.102 against 78.9.
   At q = 2, rotated d = 11 packed is 0.210 against xtim's 0.218 (medians of 4 alternating runs,
   sdim faster in all 4), about 4% and not yet the 10% aimed for.
+- The DEM sampler is a little faster on large q > 2 rows and on q = 2 packed rows; seeded outputs
+  are unchanged. Above the 1024-byte limit of the four-lane walk, a q > 2 shot adds each fired
+  mechanism from a fixed 64-byte record indexed by the mechanism (the four-lane walk's records)
+  instead of following its offset into the packed model: about 3–5% (rotated d = 11 at q = 3:
+  0.77 to 0.75 us per shot; unrotated d = 11 at q = 5: 1.56 to 1.48; rotated d = 17 at q = 3:
+  3.06 to 2.90, means of 3 alternating runs). The q = 2 packed walk prefetches every cache line of
+  a mechanism's word record, not only its first and last: rotated d = 11 packed 0.214 to 0.205
+  against xtim's 0.215 (3 alternating runs, about 5%, still short of 10%). Prefetching 16 events
+  ahead instead of 8 was slower, and so was the four-lane walk above 1024 bytes. Bit-packed output
+  stays q = 2 only.
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
@@ -445,6 +489,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - shepherd: the `pymatching` docstring and the README say that for d > 2 it sees only which detectors fired, so some pairs of faults fail at any distance and its logical error rate rises with the distance and with d; use `union_find` for qudit circuits
 - `Circuit.add_gate` with a list of qudits checks the gate and its parameters once per call and creates the instructions in one loop. The instructions, their pickles, the circuit text and the errors are unchanged
 - `Circuit.add_gate` looks the gate id and name up once per call instead of once per instruction (with `GateData` itself; a subclass's `get_gate_id` and `get_gate_name` are still asked for every instruction), converts a list of qudits in one pass and reads a one-dimensional NumPy integer array (a plain `numpy.ndarray`, not a subclass such as a masked array) in one step. A new `GateData` copies the default gate table instead of building it gate by gate. The instructions, their pickles, the circuit text and the errors are unchanged
+- `Circuit.add_gate` and `add_gates` are faster on calls the circuit has seen before. A call whose gate, keywords and parameter values passed the checks before is made in C++ from what those checks gave, also on a new `Circuit`: new `GateData` copies of the default gate table share one cache, which dict watchers (Python 3.12+) drop when the default table, a gate, a gate's defaults or the copy's tables change. A `pauli_probs` channel written out again for every gate, or a stored table passed back, is answered from `sdim.pauli_channel`'s registries in C++, which it reads and changes as `_reuse_or_canonical` does. A new `GateData` copies the default table in C++. The cache is also checked against what no watched dict sees: a gate's `__dict__` replaced, its class changed, or `GateData.get_gate_name` replaced on the class or on one table (Python then answers the call). The instructions, their pickles, the circuit text, the errors and the registries are unchanged; without the C++ extension the Python code runs as before, and on Python before 3.12 (no dict watchers) the C++ path looks the gate up again on every call. With `benchmarks/compare`, q = 2, p = 0.001 (one thread, fresh processes), circuit build in ms before / after / stim / xtim: repetition d = 3 0.091 / 0.054 / 0.059 / 0.079, rotated d = 3 0.167 / 0.105 / 0.139 / 0.194, rotated d = 17 13.8 / 10.4 / 17.7 / 23.5, unrotated d = 17 26.9 / 20.1 / 33.1 / 41.2; with the biased (`PAULI1`) noise, repetition d = 3 0.167 / 0.070 / 0.080 / 0.102 and rotated d = 3 0.317 / 0.125 / 0.263 / 0.231
+- `Program.simulate(shots=1)` on the tableau runs its one shot in C++ from end to end. At q = 2 the shot starts from the initial tableau's bit-packed rows (no deep copy and no reduction) and keeps its final tableau packed until `stabilizer_tableau` is read, copied or pickled. That read gives the arrays, attributes and attribute order of the tableau the gate-by-gate loop leaves. At every q the result objects are made in C++ from the records, as the unchanged `MeasurementResult` dataclass makes them; a replaced or subclassed class is called. If a draw raises, the results before it are kept and the tableau is where the shot stopped, as before. The collapse of a random measurement runs in one pass over the rows, and the destabilizer phase is summed bit-sliced mod 4. A store's compiled tableau program is kept with the store until its next append. The results, the draws from `random`, the final tableau and the pickles are unchanged; without the C++ extension the Python code runs as before. With `benchmarks/compare` (step `tableau_run`, q = 2, one thread, fresh processes), in ms before / after / stim `TableauSimulator`: repetition d = 3 0.196 / 0.202 / 0.004, rotated d = 3 0.181 / 0.100 / 0.020, rotated d = 9 1.65 / 0.885 / 0.255, rotated d = 17 25.3 / 9.99 / 2.12, unrotated d = 17 28.8 / 24.1 / 5.73. Stim stays faster on every cell. Making about 9,800 `MeasurementResult` objects (Python objects with a `__dict__`) costs about 2.9 ms at rotated d = 17, more than stim's whole shot. `Program` itself costs more: building it with its `np.eye` identity tableaux, and packing them, take about 2.4 ms. The small cells stay on the Python floor of `Program` and `simulate`, about 0.1 ms
 - `Program.sample_detectors`, `iter_detectors`, `sample_measurements` and `iter_measurements` keep what a call builds (the IR, the noise model, the frame plan and the compiled detectors) on the program when the call has the same circuits as the call before it, and later calls reuse it while nothing it was built from has changed: the circuits, every field and params dict of their instructions, the initial tableau and the size of the current tableau are compared on each call. A reused call does not run the noiseless reference shot. It replays the shot's draws from Python's `random` module, so the module ends in the same state, and the shot runs when `measurement_results` or `stabilizer_tableau` is read, from the state of `random` before the call, so both hold what they held before. Detector and observable values never depend on the reference outcomes, so every output is the same, bit for bit. `measurement_results` and `stabilizer_tableau` are now properties. With `benchmarks/compare` on the rotated surface code at q = 2, p = 0.001, `frame_sample` went from 294 to 111 us per shot at d = 21 (stim: 29.4), from 12.7 to 11.3 at d = 11 (stim: 11.1) and from 1.01 to 1.02 at d = 5 (stim: 1.36). The check costs about 18 ms per call at d = 21. The cache holds a tuple per operation, the IR, the frame plan, the detectors and a copy of the initial tableau: about 62 MB at d = 21 (146,414 operations, 881 qudits), 24 MB of it the tableau. A reused call frees the results and tableau of the shot before it until they are read, so a program with the cache holds about 34 MB more than without it at d = 21 (86 against 52 MB) and about 5 MB more at d = 11
 - `DetectorErrorModel.to_generator_lines` computes the basis of each mechanism in a numba kernel that follows the Python algorithm step for step, for models whose entries are Python ints of int64 size. The lines, their order and the approximate flag are the same. The Python path still runs for other models. 68 ms against 507 ms for the q = 2, distance 21 rotated surface code
 - shepherd's `pymatching` decoder builds its matching edges from arrays of lines in numba (`decoders/_matching_edges.py`): merging the lines of one key, splitting hyperedges into edges, and one edge per pair of detectors, with the same edges, coefficients and weights bit for bit. The Python walk still runs for models with table mechanisms, probabilities that are not Python floats, and hyperedges that `hyperedges="raise"` refuses

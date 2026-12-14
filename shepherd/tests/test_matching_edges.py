@@ -13,8 +13,8 @@ pytest.importorskip("pymatching")
 from sdim import Circuit  # noqa: E402
 from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
 from shepherd.decoders import _matching_edges  # noqa: E402
-from shepherd.decoders._matching_edges import matching_edge_arrays  # noqa: E402
-from shepherd.decoders.edges import edge_model, resolve_edges  # noqa: E402
+from shepherd.decoders._matching_edges import matching_edge_arrays, native_matching_edges  # noqa: E402
+from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, edge_model, has_tables, resolve_edges  # noqa: E402
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import _MIN_Q, MatchingDecoder  # noqa: E402
 
 LARGE = (65537, 1000003, 2147483629)
@@ -127,8 +127,8 @@ def test_compiled_decoders_predict_the_same(d, monkeypatch):
     dem = DetectorErrorModel.from_circuit(_repetition_memory(5, d, 0.03))
     dets, obs = dem.compile_sampler(7).sample(500)
     fast = MatchingDecoder().compile_decoder_for_dem(dem)
-    monkeypatch.setattr(
-        "shepherd.decoders.pymatching_binarized_qudit_syndromes.matching_edge_arrays", lambda *args: None)
+    for name in ("matching_edge_arrays", "native_matching_edges"):
+        monkeypatch.setattr(f"shepherd.decoders.pymatching_binarized_qudit_syndromes.{name}", lambda *args: None)
     slow = MatchingDecoder().compile_decoder_for_dem(dem)
     for name in ("edge_u", "edge_v", "edge_cu", "edge_cv", "edge_obs", "edge_weight"):
         assert np.asarray(getattr(fast, name)).tobytes() == np.asarray(getattr(slow, name)).tobytes()
@@ -238,3 +238,102 @@ def test_merge_kernels_have_no_libm_calls(monkeypatch):
                 assert name not in lowered, name
         for asm in kernel.inspect_asm().values():
             assert "fmadd" not in asm.lower()
+
+
+def _native_or_skip():
+    from sdim._backend import _native
+    if _native() is None:
+        pytest.skip("sdim._native is not loaded")
+
+
+def _native_model(rng, d):
+    """A random model for the native edges: ranks 1 to 3, repeated lines, hyperedges, observables."""
+    nd = rng.randint(1, 12)
+    no = rng.randint(0, 3)
+    mechs = []
+    for _ in range(rng.randint(1, 40)):
+        gens = []
+        for _ in range(rng.choice([1, 1, 1, 2, 2, 3])):
+            ts = rng.sample(range(nd + no), rng.randint(1, min(4, nd + no)))
+            gens.append({t: rng.randint(-d, 2 * d) for t in ts})
+        p = rng.choice([0.0, 1.0, 0.5, 1e-3, 0.01, rng.random() * 0.1, 0.25])
+        mechs.append(ErrorMechanism(p, gens, "m"))
+    return DetectorErrorModel(d, nd, no, mechs)
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 7))
+def test_native_edges_are_the_numba_edges(d):
+    """
+    sdim._native.matching_edges against the numba path on "lines": the same arrays bit for bit
+    wherever it answers, and it answers wherever "auto" or "lines" resolves to "lines" and the
+    numba path does.
+    """
+    _native_or_skip()
+    rng = random.Random(1000 + d)
+    native_runs = 0
+    for _ in range(300):
+        dem = _native_model(rng, d)
+        for edges in ("auto", "lines"):
+            resolved = resolve_edges(edges, dem)
+            for hyperedges in ("decompose", "drop", "raise"):
+                fast = native_matching_edges(dem, edges, hyperedges, _MIN_Q, AUTO_MAX_LINES_PER_MECHANISM)
+                slow = matching_edge_arrays(dem, resolved, hyperedges, _MIN_Q)
+                if fast is None:
+                    assert resolved == "generators" or slow is None
+                    continue
+                assert resolved == "lines" and not has_tables(dem)
+                _assert_same(fast, slow)
+                native_runs += 1
+    assert native_runs > 600
+
+
+@pytest.mark.parametrize("d", (2, 3, 5))
+def test_native_edges_on_circuits_and_their_decoders(d, monkeypatch):
+    """A circuit with hyperedges: the native edges, and the decoders built with and without them."""
+    _native_or_skip()
+    dem = DetectorErrorModel.from_circuit(_repetition_memory(5, d, 0.03))
+    for hyperedges in ("decompose", "drop", "raise"):
+        fast = native_matching_edges(dem, "lines", hyperedges, _MIN_Q, AUTO_MAX_LINES_PER_MECHANISM)
+        slow = matching_edge_arrays(dem, "lines", hyperedges, _MIN_Q)
+        assert (fast is None) == (slow is None)
+        if fast is not None:
+            _assert_same(fast, slow)
+    dets, _ = dem.compile_sampler(7).sample(500)
+    fast = MatchingDecoder().compile_decoder_for_dem(dem)
+    monkeypatch.setattr("shepherd.decoders.pymatching_binarized_qudit_syndromes.native_matching_edges",
+                        lambda *args: None)
+    slow = MatchingDecoder().compile_decoder_for_dem(dem)
+    assert (fast.edges, fast.approximate_tables) == (slow.edges, slow.approximate_tables)
+    for name in ("edge_u", "edge_v", "edge_cu", "edge_cv", "edge_obs", "edge_weight"):
+        assert np.asarray(getattr(fast, name)).tobytes() == np.asarray(getattr(slow, name)).tobytes()
+    assert fast._matching.edges() == slow._matching.edges()
+    assert np.array_equal(fast.decode_shots(dets), slow.decode_shots(dets))
+
+
+def test_native_edges_leave_the_rest_to_the_usual_path():
+    """Tables, a non-float probability, a composite dimension, a subclass: None, as is "generators"."""
+    _native_or_skip()
+    from sdim.dem import GeneratorLineModel
+
+    line = ErrorMechanism(0.01, [{0: 1, 1: 1}])
+    args = ("decompose", _MIN_Q, AUTO_MAX_LINES_PER_MECHANISM)
+    assert native_matching_edges(DetectorErrorModel(2, 2, 0, [line]), "lines", *args) is not None
+    assert native_matching_edges(DetectorErrorModel(2, 2, 0, [line]), "generators", *args) is None
+    assert native_matching_edges(DetectorErrorModel(2, 2, 0, [ErrorMechanism(0, [{0: 1}])]), "lines", *args) is None
+    assert native_matching_edges(DetectorErrorModel(4, 2, 0, [line]), "lines", *args) is None
+    gl = DetectorErrorModel(2, 2, 0, [line]).to_generator_lines()
+    assert isinstance(gl, GeneratorLineModel) and native_matching_edges(gl, "lines", *args) is None
+    from sdim import Circuit
+    c = Circuit(2, 3)
+    c.add_gate("RESET", [0, 1])
+    c.add_gate("N1", 0, pauli_probs={"X": 0.2})
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-2]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    tables = DetectorErrorModel.from_circuit(c)
+    assert has_tables(tables) and native_matching_edges(tables, "lines", *args) is None
+    assert MatchingDecoder(edges="lines").compile_decoder_for_dem(tables).approximate_tables
+    # A rank-4 mechanism at q = 2 makes 15 lines: "auto" resolves to "generators", "lines" stays.
+    rank4 = DetectorErrorModel(2, 4, 0, [ErrorMechanism(0.01, [{j: 1} for j in range(4)])])
+    assert native_matching_edges(rank4, "auto", *args) is None
+    assert native_matching_edges(rank4, "lines", *args) is not None

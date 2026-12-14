@@ -354,6 +354,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_dem_core(m);
     sdim_native::bind_frame_prep(m);
     sdim_native::bind_first_call(m);
+    sdim_native::bind_circuit_append(m);
     sdim_native::bind_dem_fused(m);
     sdim_native::bind_dem_sampler(m);
     sdim_native::bind_frame_fused(m);
@@ -361,8 +362,8 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_packed_setup(m);
     sdim_native::bind_frame_packed_out(m);
     sdim_native::bind_cache_checks(m);
+    sdim_native::bind_dem_edges(m);
     sdim_native::bind_frame_first(m);
-    sdim_native::bind_circuit_append(m);
 
     sdim_native::bind_frame_events(m);
 
