@@ -302,6 +302,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2.3–184 us (500–1160 times faster), for example rotated d = 5 at q = 3: 0.102 against 78.9.
   At q = 2, rotated d = 11 packed is 0.210 against xtim's 0.218 (medians of 4 alternating runs,
   sdim faster in all 4), about 4% and not yet the 10% aimed for.
+- The DEM sampler is a little faster on large q > 2 rows and on q = 2 packed rows; seeded outputs
+  are unchanged. Above the 1024-byte limit of the four-lane walk, a q > 2 shot adds each fired
+  mechanism from a fixed 64-byte record indexed by the mechanism (the four-lane walk's records)
+  instead of following its offset into the packed model: about 3–5% (rotated d = 11 at q = 3:
+  0.77 to 0.75 us per shot; unrotated d = 11 at q = 5: 1.56 to 1.48; rotated d = 17 at q = 3:
+  3.06 to 2.90, means of 3 alternating runs). The q = 2 packed walk prefetches every cache line of
+  a mechanism's word record, not only its first and last: rotated d = 11 packed 0.214 to 0.205
+  against xtim's 0.215 (3 alternating runs, about 5%, still short of 10%). Prefetching 16 events
+  ahead instead of 8 was slower, and so was the four-lane walk above 1024 bytes. Bit-packed output
+  stays q = 2 only.
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
