@@ -961,6 +961,7 @@ nb::list fill_results(nb::handle cls, bool fast, nb::dict measured, ConstVector 
     for (nb::handle per_qudit : results)
         for (nb::handle rounds : per_qudit) flat.append(rounds[0]);
     return flat;
+}
 
 // _reduce_vector of tableau_optimized on `size` entries: each one outside [0, m) becomes a % m as
 // Python computes it.
