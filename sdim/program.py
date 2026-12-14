@@ -5,7 +5,7 @@ import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
-from .tableau.tableau_prime import ExtendedTableau
+from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau.tableau_gates import *
 from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
 from .pauli_channel import pauli_table_sampler
@@ -22,6 +22,7 @@ import numpy as np
 import ast
 import contextlib
 import copy
+import copyreg
 import dataclasses
 import functools
 import gc
@@ -3459,9 +3460,16 @@ class Program:
         self._frame_signature = None
         # The packed detector error model of method="dem" (see _DemCache).
         self._dem_cache = None
+        pending = None
         if tableau is None:
             if isprime(circuit.dimension):
-                self.stabilizer_tableau = ExtendedTableau(circuit.num_qudits, circuit.dimension)
+                n, d = circuit.num_qudits, circuit.dimension
+                if type(n) is int and type(d) is int and n >= 0:
+                    # ExtendedTableau(n, d) and its copy, made when one of them is first read.
+                    pending = PendingIdentity(n, d)
+                    self.stabilizer_tableau = pending
+                else:
+                    self.stabilizer_tableau = ExtendedTableau(n, d)
             else:
                 self.stabilizer_tableau = WeylTableau(circuit.num_qudits, circuit.dimension)
         else:
@@ -3474,7 +3482,7 @@ class Program:
                 self.stabilizer_tableau.dimension = operator.index(tableau.dimension)
         self.circuits = [circuit]
         self.measurement_results = []
-        self.initial_tableau = copy.copy(self.stabilizer_tableau)
+        self.initial_tableau = pending if pending is not None else copy.copy(self.stabilizer_tableau)
         self._tableau_noise_enabled = True
         # The sampling forms of the pauli_probs tables met while a tableau simulation runs (see
         # _simulate_tableau), or None outside one.
@@ -3544,14 +3552,61 @@ class Program:
             state["_stabilizer_tableau"] = state["_lazy_tableau"].materialize()
             del state["_lazy_tableau"]
         try:
-            return state["_stabilizer_tableau"]
+            tableau = state["_stabilizer_tableau"]
         except KeyError:
             raise AttributeError("'Program' object has no attribute '_stabilizer_tableau'") from None
+        if type(tableau) is PendingIdentity:
+            self._make_identity(tableau)
+            tableau = state["_stabilizer_tableau"]
+        return tableau
 
     @_stabilizer_tableau.setter
     def _stabilizer_tableau(self, value):
         self.__dict__.pop("_lazy_tableau", None)
         self.__dict__["_stabilizer_tableau"] = value
+
+    # The initial tableau.  The default one, and the tableau that starts as its copy, are made when
+    # one of them is first read (a PendingIdentity under both names until then; see _make_identity).
+    @property
+    def initial_tableau(self):
+        state = self.__dict__
+        try:
+            tableau = state["initial_tableau"]
+        except KeyError:
+            raise AttributeError("'Program' object has no attribute 'initial_tableau'") from None
+        if type(tableau) is PendingIdentity:
+            self._make_identity(tableau)
+            tableau = state["initial_tableau"]
+        return tableau
+
+    @initial_tableau.setter
+    def initial_tableau(self, value):
+        self.__dict__["initial_tableau"] = value
+
+    @initial_tableau.deleter
+    def initial_tableau(self):
+        try:
+            del self.__dict__["initial_tableau"]
+        except KeyError:
+            raise AttributeError("initial_tableau") from None
+
+    def _make_identity(self, pending) -> None:
+        """
+        Makes the default tableau that __init__ left pending, as __init__ made it before: the
+        tableau, ExtendedTableau(n, d), and the initial tableau, its shallow copy (which shares its
+        arrays), both at once, under whichever of the two names still holds `pending`.
+        """
+        state = self.__dict__
+        tableau = pending.make()
+        if state.get("_stabilizer_tableau") is pending:
+            state["_stabilizer_tableau"] = tableau
+        if state.get("initial_tableau") is pending:
+            state["initial_tableau"] = copy.copy(tableau)
+
+    def _shot_initial(self):
+        """The initial tableau as shots read it: a PendingIdentity stays one (see TableauRunner)."""
+        tableau = self.__dict__.get("initial_tableau")
+        return tableau if type(tableau) is PendingIdentity else self.initial_tableau
 
     def __getstate__(self):
         # A copy or a pickle holds the reference shot itself, under the public names that a
@@ -3563,6 +3618,10 @@ class Program:
             self._measurement_results       # the result objects, from the arrays
         if "_lazy_tableau" in self.__dict__:
             self._stabilizer_tableau        # the tableau, from the packed one
+        for name in ("_stabilizer_tableau", "initial_tableau"):
+            pending = self.__dict__.get(name)
+            if type(pending) is PendingIdentity:
+                self._make_identity(pending)
         state = self.__dict__.copy()
         state.pop("_reference_records", None)
         for name in ("stabilizer_tableau", "measurement_results"):
@@ -3592,7 +3651,9 @@ class Program:
         if "_lazy_tableau" in self.__dict__:
             lazy = self.__dict__["_lazy_tableau"]
             return lazy.num_qudits, lazy.dimension
-        tableau = self._stabilizer_tableau
+        tableau = self.__dict__.get("_stabilizer_tableau")
+        if type(tableau) is not PendingIdentity:
+            tableau = self._stabilizer_tableau
         return tableau.num_qudits, tableau.dimension
 
     def _settle_reference(self) -> None:
@@ -3644,6 +3705,10 @@ class Program:
         If the initial `tableau` is not one, the shots after the reference shot run on the tableau instead, which is as
         slow as `force_tableau=True`, and the results take the frame sampler's form described below.  Detectors are then
         evaluated on each shot's outcome shifts from the reference shot, (value - reference value) mod d, as for frame shots.
+
+        Random measurement outcomes are drawn from Python's `random` module, and noise (on the tableau and in the frame
+        sampler) from NumPy's global generator (`np.random`), so seed both (`random.seed` and `np.random.seed`) to
+        reproduce a noisy run.
 
         Args:
             shots (int): The number of times to run the simulation.
@@ -4613,7 +4678,7 @@ class Program:
         runner = None
         if not (options.verbose or options.show_gate or options.record_tableau):
             from .tableau.tableau_runner import TableauRunner
-            runner = TableauRunner.compile(self.circuits, self.initial_tableau, self._qudit_positions,
+            runner = TableauRunner.compile(self.circuits, self._shot_initial(), self._qudit_positions,
                                            self._tableau_noise_enabled, options.shots)
 
         # The loops below hold the results and the tableau of the shot in locals: both are
@@ -4621,13 +4686,18 @@ class Program:
         results = self._measurement_results
 
         if options.shots == 1 and not records and runner is not None:
-            lazy = runner.bits_shot(self.initial_tableau, self._tableau_noise_enabled)
+            lazy = runner.bits_shot(self._shot_initial(), self._tableau_noise_enabled)
             if lazy is not None:
                 return self._run_bits_shot(runner, lazy, results, options)
 
         # Iterate over each shot.
         for shot in range(options.shots):
-            self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
+            initial = self._shot_initial()
+            if type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None:
+                # What the deep copy of the tableau it stands for is.
+                self.stabilizer_tableau = initial.make()
+            else:
+                self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
             tableau = self._stabilizer_tableau
             measurement_counts = [0] * num_qudits  
             if records and runner is not None and options.shots == 1 and not options.show_measurement \
@@ -4765,6 +4835,8 @@ class Program:
         states are unchanged by that.  A stabilizer state is one exactly when no generator has an
         X part mod d.
         """
+        if type(self.__dict__.get("initial_tableau")) is PendingIdentity:
+            return True
         x_block = self.initial_tableau.x_block
         # The default tableau has no nonzero entry at all, which is much quicker to see than x mod d.
         return not x_block.any() or not (x_block % self.initial_tableau.dimension != 0).any()

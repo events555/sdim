@@ -352,6 +352,7 @@ struct Bits {
     I64 n, nw, planes;
     std::vector<U64> x, z, dx, dz, p0, p1, dp0, dp1, c;
     std::vector<U64> smask, dmask, sdot, ddot;
+    mutable std::vector<I64> word_scratch;  // det_phase's list of words
 
     U64& at(std::vector<U64>& a, I64 r, I64 w) { return a[r * nw + w]; }
 
@@ -359,6 +360,7 @@ struct Bits {
         : n(n_), nw(n_ > 0 ? (n_ + 63) / 64 : 1), planes(std::max<I64>(std::bit_width(static_cast<U64>(n_)), 1)) {
         for (auto* v : {&x, &z, &dx, &dz}) v->assign(n * nw, 0);
         for (auto* v : {&p0, &p1, &dp0, &dp1, &smask, &dmask, &sdot, &ddot}) v->assign(nw, 0);
+        word_scratch.assign(nw, 0);
         c.assign(planes * nw, 0);
         pack_rows(ax, x);
         pack_rows(az, z);
@@ -376,6 +378,7 @@ struct Bits {
         : n(n_), nw(n_ > 0 ? (n_ + 63) / 64 : 1), planes(std::max<I64>(std::bit_width(static_cast<U64>(n_)), 1)) {
         for (auto* v : {&x, &z, &dx, &dz}) v->assign(n * nw, 0);
         for (auto* v : {&p0, &p1, &dp0, &dp1, &smask, &dmask, &sdot, &ddot}) v->assign(nw, 0);
+        word_scratch.assign(nw, 0);
         c.assign(planes * nw, 0);
         for (I64 r = 0; r < n; ++r) {
             z[r * nw + (r >> 6)] = U64{1} << (r & 63);
@@ -450,48 +453,71 @@ struct Bits {
         for (I64 k = 0; k < planes; ++k) acc |= c[k * nw + w];
         return acc;
     }
+    // The gates read nw and the rows into locals first: a store through a U64 may alias the I64
+    // members, so the compiler would reload them at every word.
     void h(I64 q) {
-        for (I64 w = 0; w < nw; ++w) {
-            U64 xv = x[q * nw + w], zv = z[q * nw + w];
-            p1[w] ^= xv & zv;
-            x[q * nw + w] = zv;
-            z[q * nw + w] = xv;
-            x_change(w, xv, zv);
-            U64 dxv = dx[q * nw + w], dzv = dz[q * nw + w];
-            dp1[w] ^= dxv & dzv;
-            dx[q * nw + w] = dzv;
-            dz[q * nw + w] = dxv;
+        const I64 W = nw;
+        U64 *xq = &x[q * W], *zq = &z[q * W], *dxq = &dx[q * W], *dzq = &dz[q * W];
+        U64 *P1 = p1.data(), *DP1 = dp1.data();
+        for (I64 w = 0; w < W; ++w) {
+            U64 dxv = dxq[w], dzv = dzq[w];
+            DP1[w] ^= dxv & dzv;
+            dxq[w] = dzv;
+            dzq[w] = dxv;
+        }
+        for (I64 w = 0; w < W; ++w) {
+            U64 xv = xq[w], zv = zq[w];
+            P1[w] ^= xv & zv;
+            xq[w] = zv;
+            zq[w] = xv;
+            if (xv != zv) x_change(w, xv, zv);
         }
     }
     void p(I64 q, bool inverse) {
-        for (I64 w = 0; w < nw; ++w) {
-            U64 xv = x[q * nw + w];
-            p1[w] ^= (inverse ? ~p0[w] : p0[w]) & xv;
-            p0[w] ^= xv;
-            z[q * nw + w] ^= xv;
-            U64 dxv = dx[q * nw + w];
-            dp1[w] ^= (inverse ? ~dp0[w] : dp0[w]) & dxv;
-            dp0[w] ^= dxv;
-            dz[q * nw + w] ^= dxv;
+        const I64 W = nw;
+        const U64 inv = inverse ? ~U64{0} : 0;
+        const U64 *xq = &x[q * W], *dxq = &dx[q * W];
+        U64 *zq = &z[q * W], *dzq = &dz[q * W];
+        U64 *P0 = p0.data(), *P1 = p1.data(), *DP0 = dp0.data(), *DP1 = dp1.data();
+        for (I64 w = 0; w < W; ++w) {
+            U64 xv = xq[w];
+            P1[w] ^= (P0[w] ^ inv) & xv;
+            P0[w] ^= xv;
+            zq[w] ^= xv;
+            U64 dxv = dxq[w];
+            DP1[w] ^= (DP0[w] ^ inv) & dxv;
+            DP0[w] ^= dxv;
+            dzq[w] ^= dxv;
         }
     }
     void cnot(I64 a, I64 b) {
-        for (I64 w = 0; w < nw; ++w) {
-            U64 old = x[b * nw + w], nv = old ^ x[a * nw + w];
-            if (nv != old) {
-                x[b * nw + w] = nv;
+        const I64 W = nw;
+        U64 *za = &z[a * W], *dxb = &dx[b * W], *dza = &dz[a * W];
+        const U64 *zb = &z[b * W], *dxa = &dx[a * W], *dzb = &dz[b * W];
+        for (I64 w = 0; w < W; ++w) {
+            za[w] ^= zb[w];
+            dxb[w] ^= dxa[w];
+            dza[w] ^= dzb[w];
+        }
+        U64* xb = &x[b * W];
+        const U64* xa = &x[a * W];
+        for (I64 w = 0; w < W; ++w) {
+            const U64 add = xa[w];
+            if (add) {
+                const U64 old = xb[w], nv = old ^ add;
+                xb[w] = nv;
                 x_change(w, old, nv);
             }
-            z[a * nw + w] ^= z[b * nw + w];
-            dx[b * nw + w] ^= dx[a * nw + w];
-            dz[a * nw + w] ^= dz[b * nw + w];
         }
     }
     void pauli(I64 q, I64 a, I64 b) {
-        U64 ma = a ? ~U64{0} : 0, mb = b ? ~U64{0} : 0;
-        for (I64 w = 0; w < nw; ++w) {
-            p1[w] ^= (mb & x[q * nw + w]) ^ (ma & z[q * nw + w]);
-            dp1[w] ^= (mb & dx[q * nw + w]) ^ (ma & dz[q * nw + w]);
+        const I64 W = nw;
+        const U64 ma = a ? ~U64{0} : 0, mb = b ? ~U64{0} : 0;
+        const U64 *xq = &x[q * W], *zq = &z[q * W], *dxq = &dx[q * W], *dzq = &dz[q * W];
+        U64 *P1 = p1.data(), *DP1 = dp1.data();
+        for (I64 w = 0; w < W; ++w) {
+            P1[w] ^= (mb & xq[w]) ^ (ma & zq[w]);
+            DP1[w] ^= (mb & dxq[w]) ^ (ma & dzq[w]);
         }
     }
     static U64 prefix_xor(U64 v) {
@@ -507,11 +533,18 @@ struct Bits {
         // The phase is only needed mod 4: the p0 bits are summed mod 4 bit by bit (s0 + 2 s1) and
         // the p1 bits mod 2 (their xor), so each word costs a few operations and the popcounts run
         // once.  Words where the destabilizer has no bit add nothing.
+        const I64 W = nw;
+        const U64* dxq = &dx[q * W];
         U64 s0 = 0, s1 = 0, odd = 0;
         bool slow = false;
-        for (I64 w = 0; w < nw; ++w) {
-            U64 m = dx[q * nw + w];
+        // The words where the destabilizer has bits, in order: words without any add nothing below
+        // either (no bit of m, and the carry passes them unchanged).
+        I64* words = word_scratch.data();
+        I64 kw = 0;
+        for (I64 w = 0; w < W; ++w) {
+            U64 m = dxq[w];
             if (!m) continue;
+            words[kw++] = w;
             U64 a = p0[w] & m;
             s1 ^= s0 & a;
             s0 ^= a;
@@ -521,16 +554,21 @@ struct Bits {
         I64 phase = popcount64(s0) + 2 * popcount64(s1) + 2 * popcount64(odd);
         if (slow) {
             I64 parity = 0;
+            const U64* X = x.data();
+            const U64* Z = z.data();
             for (I64 r = 0; r < n; ++r) {
+                const U64* xr = X + r * W;
                 U64 hit = 0;
-                for (I64 w = 0; w < nw; ++w) hit |= x[r * nw + w] & dx[q * nw + w];
+                for (I64 j = 0; j < kw; ++j) hit |= xr[words[j]] & dxq[words[j]];
                 if (!hit) continue;
+                const U64* zrow = Z + r * W;
                 U64 carry = 0;
-                for (I64 w = 0; w < nw; ++w) {
-                    U64 m = dx[q * nw + w];
-                    U64 zr = z[r * nw + w] & m;
+                for (I64 j = 0; j < kw; ++j) {
+                    const I64 w = words[j];
+                    U64 m = dxq[w];
+                    U64 zr = zrow[w] & m;
                     U64 before = (prefix_xor(zr) << 1) ^ carry;
-                    parity += popcount64(before & x[r * nw + w] & m);
+                    parity += popcount64(before & xr[w] & m);
                     if (popcount64(zr) & 1) carry = ~carry;
                 }
             }
@@ -544,9 +582,10 @@ struct Bits {
         return false;
     }
     I64 collapse(I64 q) {
+        const I64 W = nw;
         I64 f = -1;
-        for (I64 w = 0; w < nw; ++w) {
-            U64 v = x[q * nw + w];
+        for (I64 w = 0; w < W; ++w) {
+            U64 v = x[q * W + w];
             if (v) {
                 f = 64 * w + std::countr_zero(v);
                 break;
@@ -556,9 +595,9 @@ struct Bits {
         const unsigned bf = static_cast<unsigned>(f & 63);
         const U64 bit = U64{1} << bf;
         const I64 phf = static_cast<I64>((p0[wf] >> bf) & 1) | (static_cast<I64>((p1[wf] >> bf) & 1) << 1);
-        for (I64 w = 0; w < nw; ++w) {
-            smask[w] = x[q * nw + w];
-            dmask[w] = dx[q * nw + w];
+        for (I64 w = 0; w < W; ++w) {
+            smask[w] = x[q * W + w];
+            dmask[w] = dx[q * W + w];
             sdot[w] = 0;
             ddot[w] = 0;
         }
@@ -570,17 +609,17 @@ struct Bits {
         // the old column f of the stabilizers, and column f of the stabilizers is cleared (Z_q is
         // set below).
         for (I64 r = 0; r < n; ++r) {
-            U64* xr = &x[r * nw];
-            U64* zr = &z[r * nw];
-            U64* dxr = &dx[r * nw];
-            U64* dzr = &dz[r * nw];
+            U64* xr = &x[r * W];
+            U64* zr = &z[r * W];
+            U64* dxr = &dx[r * W];
+            U64* dzr = &dz[r * W];
             const bool cx = (xr[wf] >> bf) & 1, cz = (zr[wf] >> bf) & 1;
             if (cx) {
-                for (I64 w = 0; w < nw; ++w) {
+                for (I64 w = 0; w < W; ++w) {
                     sdot[w] ^= zr[w];
                     ddot[w] ^= dzr[w];
                 }
-                for (I64 w = 0; w < nw; ++w) {
+                for (I64 w = 0; w < W; ++w) {
                     U64 old = xr[w], nv = old ^ smask[w];
                     if (w == wf) nv &= ~bit;
                     if (nv != old) {
@@ -594,7 +633,7 @@ struct Bits {
                 dxr[wf] &= ~bit;
             }
             if (cz) {
-                for (I64 w = 0; w < nw; ++w) {
+                for (I64 w = 0; w < W; ++w) {
                     zr[w] ^= smask[w];
                     dzr[w] ^= dmask[w];
                 }
@@ -605,7 +644,7 @@ struct Bits {
             }
         }
         const U64 lo = (phf & 1) ? ~U64{0} : 0, hi = (phf & 2) ? ~U64{0} : 0;
-        for (I64 w = 0; w < nw; ++w) {
+        for (I64 w = 0; w < W; ++w) {
             U64 m = smask[w];
             U64 carry = p0[w] & m & lo;
             p0[w] ^= m & lo;
@@ -615,7 +654,7 @@ struct Bits {
             dp0[w] ^= m & lo;
             dp1[w] ^= carry ^ (m & hi) ^ (ddot[w] & m);
         }
-        z[q * nw + wf] |= bit;
+        z[q * W + wf] |= bit;
         if (phf & 1) dp0[wf] |= bit; else dp0[wf] &= ~bit;
         if (phf & 2) dp1[wf] |= bit; else dp1[wf] &= ~bit;
         p0[wf] &= ~bit;

@@ -729,3 +729,21 @@ class ExtendedTableau(Tableau):
         self.x_block[:, col] *=  exponent 
         self.z_block[:, col] *= exponent
         self.phase_vector[col] %= self.order
+
+
+class PendingIdentity:
+    """
+    The default tableau of a Program, ExtendedTableau(num_qudits, dimension) (the |0...0> state),
+    before it is made: Program makes it when its tableau or initial tableau is first read, and a
+    shot that starts from it needs only its size.  `num_qudits` and `dimension` are ints.
+    """
+
+    __slots__ = ("num_qudits", "dimension")
+
+    def __init__(self, num_qudits: int, dimension: int):
+        self.num_qudits = num_qudits
+        self.dimension = dimension
+
+    def make(self) -> ExtendedTableau:
+        """A new ExtendedTableau(num_qudits, dimension)."""
+        return ExtendedTableau(self.num_qudits, self.dimension)
