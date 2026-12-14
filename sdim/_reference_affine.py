@@ -60,6 +60,19 @@ def _pack_columns(records, out):
 
 
 @_kernel
+def _transpose_words(rec, n, m, out):
+    """out[s] = the bits of shot s of rec (record i's shots as bits of the words rec[i]), as _pack_columns."""
+    for s in range(m):
+        for w in range(out.shape[1]):
+            out[s, w] = 0
+    for i in range(n):
+        w = i >> 6
+        sh = np.uint64(i & 63)
+        for s in range(m):
+            out[s, w] |= ((rec[i, s >> 6] >> np.uint64(s & 63)) & np.uint64(1)) << sh
+
+
+@_kernel
 def _eliminate_bits(shots, rows):
     """
     Gauss-Jordan elimination over GF(2) of the packed shots on the records `rows`: on success,
@@ -207,6 +220,37 @@ def _noiseless_shifts(plan, noise, shots: int, seed: int) -> np.ndarray:
     return records
 
 
+def _noiseless_shifts_packed(plan, noise, shots: int, seed: int) -> np.ndarray | None:
+    """
+    _noiseless_shifts at q = 2 with the packed frame kernel (sdim.frame_packed), whose records
+    are those of the int64 kernel, as shots (shots, ceil(num_records / 64)) of _pack_columns; or
+    None without the extension.
+    """
+    from ._backend import _native
+    if _native() is None or plan.dimension != 2:
+        return None
+    from . import frame_packed
+    from .program import _FramePlan, _FrameStream, _frame_block_size, _init_sampled_noise
+    stream = object.__new__(_FrameStream)
+    stream.__dict__.update(zip(_FrameStream._NOISE, noise))
+    stream.modes = np.zeros_like(stream.modes)           # _NOISE_NEVER
+    stream.memo = {}
+    run_plan = object.__new__(_FramePlan)
+    run_plan.__dict__.update(plan.__dict__)
+    run_plan.shots = int(shots)
+    stream.plan = run_plan
+    stream.position = 0
+    stream.block = _frame_block_size(plan.n_qudits, bool(plan.zf.any() or plan.z_live0.any()))
+    stream.rng = np.zeros(4, dtype=np.uint64)
+    stream.next_hit = np.zeros(stream.modes.shape[0], dtype=np.int64)
+    _init_sampled_noise(stream.rng, np.uint64(seed), stream.modes, stream.log_q, shots, stream.next_hit)
+    rec_lo, _, _ = frame_packed.PackedFrameShots(stream, None).next(shots)
+    n = int(plan.num_records)
+    out = np.empty((shots, max((n + 63) >> 6, 1)), dtype=np.uint64)
+    _transpose_words(rec_lo, n, shots, out)
+    return out
+
+
 def build(plan, noise, random_rows: np.ndarray, reference: np.ndarray) -> AffineReference | None:
     """
     The model of the reference outcomes of the plan's circuit, from the noise arrays of its
@@ -240,11 +284,14 @@ def build(plan, noise, random_rows: np.ndarray, reference: np.ndarray) -> Affine
         return None
     r0 = ref0[rows]
     for attempt in range(_MAX_TRIES):
-        records = _noiseless_shifts(plan, noise, m, _SEED + attempt)
+        shots = _noiseless_shifts_packed(plan, noise, m, _SEED + attempt) if q == 2 else None
+        if shots is None:
+            records = _noiseless_shifts(plan, noise, m, _SEED + attempt)
         if q == 2:
-            shots = np.empty((m, nw), dtype=np.uint64)
-            _pack_columns(records, shots)
-            del records
+            if shots is None:
+                shots = np.empty((m, nw), dtype=np.uint64)
+                _pack_columns(records, shots)
+                del records
             if not _eliminate_bits(shots, rows):
                 continue
             columns = np.ascontiguousarray(shots[:k])
