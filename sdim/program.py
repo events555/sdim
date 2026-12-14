@@ -3245,6 +3245,12 @@ class _FrameCache:
         self.stream_noise = None
         self.packed_layout = None
         self.packed_targets = None
+        # The records of the reference shot's random measurements, in the order of its draws (None
+        # where unknown), and the model of its outcomes as a function of the draws, made at the
+        # first call that needs other outcomes (an AffineReference, False where there is none;
+        # see sdim._reference_affine): made whole, then set by one assignment.
+        self.random_rows = None
+        self.affine = None
 
     @staticmethod
     def snapshot(circuits) -> tuple:
@@ -3339,6 +3345,34 @@ class _FrameCache:
             frozen.operations = operations
             circuits.append(frozen)
         return circuits
+
+
+def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
+    """
+    The AffineReference of the cache's reference shot (see sdim._reference_affine), if it predicts
+    `reference`, the outcomes the shot computed from the state `state` of `random`; else False.
+    """
+    model = None
+    if cache.random_rows is not None and cache.reference is not None:
+        noise = cache.stream_noise
+        if noise is None:
+            stream = object.__new__(_FrameStream)
+            stream._make_noise(cache.plan, cache.noise_model)
+            noise = stream.noise
+        from ._reference_affine import build
+        try:
+            model = build(cache.plan, noise, cache.random_rows, cache.reference)
+        except Exception:
+            model = None
+    if model is None:
+        return False
+    rng = random.Random()
+    rng.setstate(state)
+    d = int(cache.size[1])
+    draws = [rng.choice(range(d)) for _ in range(cache.draws)]
+    if not np.array_equal(model.outcomes(draws), np.asarray(reference, dtype=np.int64) % d):
+        return False
+    return model
 
 
 class _PendingReference:
@@ -4410,8 +4444,18 @@ class Program:
             initial_copy = copy.deepcopy(initial)
         except Exception:
             return None                 # params that cannot be copied
-        return _FrameCache(entries, fields, params, copies, (initial_copy, _tableau_arrays(initial_copy)), size,
-                           ir_array, detector_info, noise_model, plan, draws, state_before, reference)
+        cache = _FrameCache(entries, fields, params, copies, (initial_copy, _tableau_arrays(initial_copy)), size,
+                            ir_array, detector_info, noise_model, plan, draws, state_before, reference)
+        if records is not None and np.array_equal(records.slots, plan.record_qudit):
+            cache.random_rows = np.flatnonzero(~records.deterministic.astype(bool))
+        elif records is None:
+            results = self._measurement_results
+            cache.random_rows = np.flatnonzero(np.array(
+                [not results[q][m][0].deterministic
+                 for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())], dtype=bool))
+        if cache.random_rows is not None and cache.random_rows.shape[0] != draws:
+            cache.random_rows = None
+        return cache
 
     def _cached_frame_shots(self, cache: _FrameCache, shots: int, detectors: bool) -> tuple:
         """
@@ -4430,6 +4474,14 @@ class Program:
             # The earlier shot's results and tableau are no longer the program's: free them.
             self._measurement_results = self._stabilizer_tableau = None
             reference = cache.reference if same else None
+        elif cache.affine:
+            # The outcomes of the shot's draws from its model (see sdim._reference_affine): the
+            # same draws as above, and the shot itself left pending.
+            d = int(cache.size[1])
+            draws = [random.choice(range(d)) for _ in range(cache.draws)]
+            self._pending_reference = _PendingReference(cache, state, True, True)
+            self._measurement_results = self._stabilizer_tableau = None
+            reference = cache.affine.outcomes(draws)
         else:
             # As _frame_shots runs it: with records, natively where it can.
             self._tableau_noise_enabled = False
@@ -4445,6 +4497,8 @@ class Program:
                     [self._measurement_results[q][m][0].measurement_value % dimension
                      for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                     dtype=np.int64)
+            if cache.affine is None:
+                cache.affine = _affine_reference(cache, state, reference)
         # dataclasses.replace(cache.plan, shots=shots), without its __init__ call.
         plan = object.__new__(_FramePlan)
         plan.__dict__.update(cache.plan.__dict__)
