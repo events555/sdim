@@ -659,9 +659,14 @@ struct Bits {
         z[q * W + wf] |= bit;
         if (phf & 1) dp0[wf] |= bit; else dp0[wf] &= ~bit;
         if (phf & 2) dp1[wf] |= bit; else dp1[wf] &= ~bit;
-        p0[wf] &= ~bit;
-        p1[wf] &= ~bit;
+        // Phase f keeps its value until the outcome is drawn (set_outcome), as in
+        // _random_measure_kernel, so a draw that raises leaves the gate loop's tableau.
         return f;
+    }
+    void set_outcome(I64 f, I64 outcome) {
+        const U64 bit = U64{1} << (f & 63);
+        p0[f >> 6] &= ~bit;
+        if (outcome & 1) p1[f >> 6] |= bit; else p1[f >> 6] &= ~bit;
     }
 };
 
@@ -790,7 +795,7 @@ void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, const Draw& draw,
             const I64 outcome = draw(2);
             record(i, outcome, false);
             // tableau_bits._after_random
-            if (outcome & 1) t.p1[f >> 6] |= U64{1} << (f & 63);
+            t.set_outcome(f, outcome);
             if (code == k.reset) {
                 if (outcome & 1) t.pauli(q, 1, 0);
             } else if (code == k.measure_x) {

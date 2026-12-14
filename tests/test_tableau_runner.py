@@ -131,7 +131,11 @@ def counting_runs():
         def call(self, *args, **kwargs):
             shot = name in ("run_bits_shot", "run_bits_results")
             count[0] += shot
-            out = method(self, *args, **kwargs)
+            try:
+                out = method(self, *args, **kwargs)
+            except BaseException:
+                count[0] += not shot
+                raise
             count[0] += out is not None and not shot
             return out
         return method, call
@@ -634,26 +638,100 @@ def test_native_draws_match_the_gate_loop(d):
         assert stock == (name in ("module", "Random", "_Subclass")), name
 
 
-def test_a_draw_that_raises_keeps_the_results_before(monkeypatch):
-    circuit = build_circuit(2, 4, 120, 1, noise=False)
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+@pytest.mark.parametrize("raise_at", [1, 4, 9])
+@pytest.mark.parametrize("native_run", [True, False])
+def test_a_draw_that_raises_keeps_the_results_and_tableau_before(monkeypatch, always_compile, d, raise_at,
+                                                                  native_run):
+    # The results, the generator and the tableau (phases included) where the shot stopped, as in
+    # the gate-by-gate loop.
+    monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", native_run)
+    circuit = build_circuit(d, 4, 120, 1 + raise_at, noise=False)
     outs = []
-    for oracle in (False, True):
+    # The compiled loop, sample_measurements(method="tableau") and the gate-by-gate loop.
+    for mode in ("compiled", "array", "oracle"):
+        oracle = mode == "oracle"
         calls = [0]
         original = random.choice
 
         def choice(seq):
             calls[0] += 1
-            if calls[0] == 4:
+            if calls[0] == raise_at:
                 raise RuntimeError("draw")
             return original(seq)
         random.seed(3)
         program = Program(circuit)
         monkeypatch.setattr(random, "choice", choice)
         with (gate_by_gate() if oracle else counting_runs()) as runs, pytest.raises(RuntimeError, match="draw"):
-            program.simulate(shots=1)
+            if mode == "array":
+                program.sample_measurements(1, method="tableau")
+            else:
+                program.simulate(shots=1)
         monkeypatch.setattr(random, "choice", original)
-        assert oracle or runs[0] == 1
+        assert mode != "compiled" or runs[0] == 1
+        tableau = program.stabilizer_tableau
         outs.append((_results([r for rounds in program.measurement_results for shots in rounds for r in shots]),
-                     random.getstate()))
-    assert outs[0] == outs[1]
-    assert outs[0][0]
+                     random.getstate(), [getattr(tableau, name).tolist() for name in TABLEAU_ARRAYS]))
+    assert outs[0] == outs[2]
+    assert outs[1] == outs[2]
+
+
+def _circuit_order(circuit, results) -> list:
+    """The outcomes of simulate(shots=1)'s measurement_results in circuit order (M, M_X and RESET)."""
+    seen = {}
+    values = []
+    for instruction in circuit.operations:
+        if instruction.gate_id in (14, 15, 16):
+            q = instruction.qudit_index % circuit.num_qudits
+            k = seen.get(q, 0)
+            seen[q] = k + 1
+            values.append(results[q][k][0].measurement_value % circuit.dimension)
+    return values
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+@pytest.mark.parametrize("noise", [False, True])
+@pytest.mark.parametrize("path", ["compiled", "python", "gate_by_gate"])
+def test_tableau_sample_measurements_match_simulate(monkeypatch, d, noise, path):
+    # sample_measurements(shots, method="tableau") holds the values of `shots` simulate(shots=1)
+    # calls, with the same draws from both generators, and leaves the same results and tableau.
+    monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", path == "compiled")
+    loop = gate_by_gate if path == "gate_by_gate" else contextlib.nullcontext
+    circuits = [build_circuit(d, 5, 150, 40 + seed, noise=noise) for seed in range(3)]
+    circuits.append(memory_circuit(d, 5, 30, noise=0.05 if noise else 0))
+    for seed, circuit in enumerate(circuits):
+        random.seed(seed)
+        np.random.seed(seed)
+        program = Program(circuit)
+        with loop():
+            rows = []
+            for _ in range(3):
+                program.simulate(shots=1)
+                rows.append(_circuit_order(circuit, program.measurement_results))
+        expected = (rows, random.getstate(), pickle.dumps(np.random.get_state()), pickle.dumps(program))
+        random.seed(seed)
+        np.random.seed(seed)
+        program = Program(circuit)
+        with loop():
+            array = program.sample_measurements(3, method="tableau")
+        assert array.dtype == np.int64 and array.flags.c_contiguous
+        got = (array.tolist(), random.getstate(), pickle.dumps(np.random.get_state()), pickle.dumps(program))
+        assert got == expected
+        assert program.sample_measurements(0, method="tableau").shape == (0, len(rows[0]))
+        if d == 2:
+            random.seed(seed)
+            np.random.seed(seed)
+            packed = Program(circuit).sample_measurements(3, method="tableau", bit_packed=True)
+            assert packed.tolist() == np.packbits(np.array(rows, dtype=np.uint8), axis=1,
+                                                  bitorder="little").tolist()
+
+
+def test_tableau_sample_measurements_checks_its_arguments():
+    program = Program(build_circuit(3, 3, 20, 1))
+    with pytest.raises(ValueError, match="method"):
+        program.sample_measurements(1, method="tabl")
+    with pytest.raises(ValueError, match="negative"):
+        program.sample_measurements(-1, method="tableau")
+    with pytest.raises(ValueError, match="bit_packed"):
+        program.sample_measurements(1, method="tableau", bit_packed=True)
+    assert program.sample_measurements(2, method="tableau", dtype="auto").dtype == np.uint8
