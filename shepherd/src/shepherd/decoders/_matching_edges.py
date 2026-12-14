@@ -399,7 +399,8 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
     lines). The caller then takes the usual path.
 
     With a `max_weight`, returns (the edges, the decoder's check-matrix columns of them) instead,
-    the columns as `graph_columns` in dem_edges.cpp gives them (None where it refuses the edges).
+    the columns as `graph_columns` in dem_edges.cpp gives them (None where it refuses the edges),
+    but for their array of ones, which may be longer.
     """
     global _SDIM
     if _SDIM is None:
@@ -426,8 +427,30 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
     if max_weight is None:
         return native.matching_edges(dem.mechanisms, d, nd, no, max_lines, _line_probability,
                                      _HYPER_MODE[hyperedges], min_q)
-    return native.matching_edges(dem.mechanisms, d, nd, no, max_lines, _line_probability,
-                                 _HYPER_MODE[hyperedges], min_q, max_weight)
+    packed = getattr(native, "matching_graph", None)
+    if packed is None:
+        return native.matching_edges(dem.mechanisms, d, nd, no, max_lines, _line_probability,
+                                     _HYPER_MODE[hyperedges], min_q, max_weight)
+    found = packed(dem.mechanisms, d, nd, no, max_lines, _line_probability, _HYPER_MODE[hyperedges], min_q,
+                   max_weight)
+    if found is None:
+        return None
+    # The same arrays as matching_edges gives, as views of the three that matching_graph packs
+    # them into (see dem_edges.cpp).
+    ints, w, flags, dropped, info = found
+    m = w.shape[0]
+    a = 4 * m + m * no
+    edges = (ints[:m], ints[m:2 * m], ints[2 * m:3 * m], ints[3 * m:4 * m], ints[4 * m:a].reshape(m, no), w,
+             dropped)
+    if info is None:
+        return edges, None
+    batch, nodes, rows, ni, nf = info
+    b = a + ni
+    c = b + m + 1
+    e = c + nf
+    # `ones` is longer than either column array: CompiledMatchingDecoder cuts it to each.
+    return edges, (batch, flags, ints[a:b], ints[b:c], nodes, ints[c:e], ints[e:], rows,
+                   flags[max(ni, nf):].view(np.bool_))
 
 
 # sdim's (_native, DetectorErrorModel, _line_probability), imported on the first call.
