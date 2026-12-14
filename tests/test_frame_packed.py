@@ -20,6 +20,7 @@ import pytest
 from sympy import isprime
 
 import sdim.frame_packed as frame_packed
+from sdim import _backend
 import sdim.program as program_module
 from sdim.circuit import Circuit
 from sdim.program import Program, _rng_fill_below
@@ -268,8 +269,8 @@ def _dense_circuit(q, p, gates=300, cliffords=0):
 
 
 def _spy_packed(monkeypatch):
-    """The PackedFrameShots the samplers build, in a list (with the q = 2 event sampler off, which
-    would take the linear circuits here; see tests/test_frame_events.py)."""
+    """The PackedFrameShots the samplers build, by the class or by native_setup, in a list (with the
+    q = 2 event sampler off, which would take the linear circuits here; see tests/test_frame_events.py)."""
     monkeypatch.setattr(program_module, "_EVENT_FRAME", False)
     built = []
     original = frame_packed.PackedFrameShots
@@ -279,6 +280,15 @@ def _spy_packed(monkeypatch):
         return built[-1]
 
     monkeypatch.setattr(frame_packed, "PackedFrameShots", spy)
+    setup = frame_packed.native_setup
+
+    def native_spy(*args):
+        out = setup(*args)
+        if out:
+            built.append(out[0])
+        return out
+
+    monkeypatch.setattr(frame_packed, "native_setup", native_spy)
     return built
 
 
@@ -340,6 +350,27 @@ def test_event_buffers_do_not_depend_on_noise(q, monkeypatch):
 
 
 @pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("cap", [None, 50, 64, 100])
+@pytest.mark.parametrize("shots", [1, 7, 64, 65])
+def test_event_buffers_fit_small_calls(q, cap, shots, monkeypatch):
+    """
+    A call whose noise gates cannot reach the cap gets event buffers of one entry per gate and shot,
+    which noise that always fires fills exactly; caps just below, at and above that still give the
+    int64 kernel's values.
+    """
+    if cap is not None:
+        monkeypatch.setattr(frame_packed, "_EVENT_CAP", cap)
+    monkeypatch.setattr(frame_packed, "_EVENTS_PER_OP", {2: float("inf"), 3: float("inf")})
+    built = _spy_packed(monkeypatch)
+    for p in (1.0, 0.5):
+        circuit = _dense_circuit(q, p, gates=12, cliffords=1)
+        _check(lambda: Program(circuit), monkeypatch, 4, shots=shots, dtype="auto")
+        source = built[-1]
+        full = frame_packed._EVENT_CAP + source.alignment
+        assert source.events.shape == source.order.shape == (min(full, 12 * min(source.super_block, shots)),)
+
+
+@pytest.mark.parametrize("q", [2, 3])
 def test_routing_by_noise_density(q, monkeypatch):
     """Dense noise on few Cliffords runs on the int64 kernel; sparse noise on the packed one."""
     built = _spy_packed(monkeypatch)
@@ -355,3 +386,54 @@ def test_routing_by_noise_density(q, monkeypatch):
     random.seed(1)
     np.random.seed(1)
     np.testing.assert_array_equal(dense[0], Program(_dense_circuit(q, 0.5)).sample_detectors(100)[0])
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_packed_outputs_match_the_numba_kernels(monkeypatch):
+    # PackedTargets.fill and write through sdim._native against the numba kernels, on random record
+    # words: q = 2 and 3, every integer dtype, bit-packed rows, shot counts around words and many
+    # columns, and outputs that are slices of a larger array.
+    rng = np.random.default_rng(20260514)
+    dtypes = [np.uint8, np.int8, np.uint16, np.int16, np.uint32, np.int32, np.uint64, np.int64]
+    runs = 0
+    for case in range(60):
+        q = (2, 3)[case % 2]
+        count = int(rng.choice([1, 5, 63, 64, 65, 130, 257]))
+        nw = (count + 63) >> 6
+        num_records = int(rng.integers(1, 150))
+        rec_lo = rng.integers(0, 2 ** 63, size=(num_records, nw + case % 3), dtype=np.uint64)
+        rec_hi = (rng.integers(0, 2 ** 63, size=rec_lo.shape, dtype=np.uint64) & ~rec_lo if q == 3
+                  else np.zeros((1, 1), dtype=np.uint64))
+        num_columns = int(rng.integers(1, 140))
+        sizes = rng.integers(0, 5, size=num_columns)
+        offsets = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+        rows = rng.integers(0, num_records, size=int(offsets[-1])).astype(np.int64)
+        coefs = rng.integers(1, q, size=rows.shape[0]).astype(np.int64)
+        consts = rng.integers(0, q, size=num_columns).astype(np.int64)
+        linear = (offsets, rows, coefs, consts, np.arange(num_columns))
+        bit_packed = q == 2 and case % 3 == 0
+        dtype = np.uint8 if bit_packed else dtypes[case % len(dtypes)]
+        width = (num_columns + 7) // 8 if bit_packed else num_columns
+        flip = rng.integers(0, q, size=num_records).astype(np.int64)
+        record_width = (num_records + 7) // 8 if bit_packed else num_records
+        outputs = []
+        for native in (True, False):
+            with monkeypatch.context() as m:
+                if not native:
+                    m.setattr(_backend, "_native_module", False)
+                else:
+                    def unused(*args):
+                        raise AssertionError("the native call fell back to the numba kernels")
+                    for name in ("_packed_targets", "_spread", "_spread_bytes", "_pack_rows"):
+                        m.setattr(frame_packed, name, unused)
+                targets = frame_packed.PackedTargets(linear, num_columns, q)
+                out = np.full((count + 3, width), 7, dtype=dtype)
+                targets.fill(rec_lo, rec_hi, count, out[1:count + 1], bit_packed)
+                records = np.full((count + 2, record_width), 5, dtype=dtype)
+                frame_packed.write(rec_lo, rec_hi, q, flip, count, records[:count], bit_packed)
+                outputs.append((out, records))
+        (a, b), (c, d) = outputs
+        assert a.dtype == c.dtype and np.array_equal(a, c), case
+        assert b.dtype == d.dtype and np.array_equal(b, d), case
+        runs += 1
+    assert runs == 60

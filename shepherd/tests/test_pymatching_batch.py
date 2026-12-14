@@ -24,13 +24,22 @@ import pytest
 pytest.importorskip("pymatching")
 
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
-    _CHECK_MATRIX_MIN_EDGES, CompiledMatchingDecoder, MatchingDecoder, _graph_edge_by_edge,
-    _graph_from_check_matrix, _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
+    _CHECK_MATRIX_MIN_EDGES, CompiledMatchingDecoder, MatchingDecoder, _batch_applies, _graph_edge_by_edge,
+    _graph_from_check_matrix, _graph_from_columns, _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
+
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as _decoders
+from shepherd.decoders._certify import _INF, _odd_cycle
 
 from test_pymatching_lift import (PASSES, decoder_for, hand_built, hand_built_faults, injected_faults,
                                   reference_decode)
 
 SHOT_COUNTS = (0, 1, 2, 7, 333, 2001)
+
+
+@pytest.fixture(autouse=True)
+def certify_at_once(monkeypatch):
+    """The certified decoding from the first block on, whatever its tables cost to make."""
+    monkeypatch.setattr(_decoders, "_BUILD_SCALE", 0)
 
 
 def with_repeats(detections: np.ndarray, seed: int) -> np.ndarray:
@@ -162,6 +171,57 @@ def test_repeated_shots_that_cannot_be_matched_all_predict_zero():
     odd = np.zeros((5, nd), dtype=np.int64)
     odd[:, nd - 1] = 1                    # a single value on the chain without a boundary
     np.testing.assert_array_equal(compiled.decode_shots(odd), 0)
+
+
+def shortest_nonzero_closed_walk(n, edges, weights, masks) -> int:
+    """By Dijkstra over (node, XOR of the observables so far), from every node back to itself."""
+    import heapq
+    adj = [[] for _ in range(n)]
+    for (u, v), w, m in zip(edges, weights, masks):
+        adj[u].append((v, w, m))
+        adj[v].append((u, w, m))
+    best = _INF
+    for r in range(n):
+        dist = {(r, 0): 0}
+        heap = [(0, r, 0)]
+        while heap:
+            d, x, c = heapq.heappop(heap)
+            if d > dist[x, c]:
+                continue
+            if x == r and c:
+                best = min(best, d)
+                break
+            for y, w, m in adj[x]:
+                if d + w < dist.get((y, c ^ m), _INF):
+                    dist[y, c ^ m] = d + w
+                    heapq.heappush(heap, (d + w, y, c ^ m))
+    return best
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_odd_cycle_is_the_shortest_cycle_of_nonzero_observables(seed):
+    """`_odd_cycle` against a search over (node, observables) pairs, on small random graphs."""
+    rng = np.random.default_rng(seed)
+    n = int(rng.integers(2, 14))
+    pairs = [(int(u), int(v)) for u, v in rng.integers(0, n, size=(int(rng.integers(1, 3 * n)), 2)) if u != v]
+    weights = rng.integers(0, 6, size=len(pairs)).astype(np.int64)
+    masks = (rng.integers(0, 8, size=len(pairs)) * (rng.random(len(pairs)) < 0.3)).astype(np.uint64)
+    # Boundary edges (other end -1) are no part of any cycle.
+    ends = [(u, v) for u, v in pairs] + [(int(u), -1) for u in rng.integers(0, n, size=3)]
+    weights = np.concatenate([weights, np.zeros(3, dtype=np.int64)])
+    masks = np.concatenate([masks, np.full(3, 5, dtype=np.uint64)])
+    adj = [[] for _ in range(n)]
+    for e, (u, v) in enumerate(ends):
+        adj[u].append((v, e))
+        if v >= 0:
+            adj[v].append((u, e))
+    adj_start = np.cumsum([0] + [len(a) for a in adj]).astype(np.int64)
+    adj_other = np.array([y for a in adj for y, _ in a], dtype=np.int64)
+    adj_edge = np.array([e for a in adj for _, e in a], dtype=np.int64)
+    expected = shortest_nonzero_closed_walk(n, pairs, weights[:len(pairs)], masks[:len(pairs)])
+    assert _odd_cycle(n, weights, masks, adj_start, adj_other, adj_edge, np.int64(_INF)) == expected
+    for cap in (0, 3, 7):
+        assert _odd_cycle(n, weights, masks, adj_start, adj_other, adj_edge, np.int64(cap)) == min(cap, expected)
 
 
 # -- the batch path against the per-shot path, on the comparison's circuits ------------------------
@@ -300,7 +360,8 @@ def test_decode_shots_matches_the_per_shot_path_under_several_noise_models(q, fa
     dep noise the shots go through `_decode_certified`: `presolve` predicts the shots whose matching
     it proves the only one of least weight, `certify` proves most others, and `_decode_batch`'s graph decodes the rest again. The
     surface codes' graphs under dep1 and biased noise have edges between detectors that carry
-    observables, which are not a coboundary there, so `_decode_batch` decodes those alone.
+    observables, which are not a coboundary there, so the certificates also bound the shots'
+    paths by the shortest cycle of nonzero observables (`_certify._odd_cycle`).
     """
     shots = 300 if L < 11 else 60
     rng = np.random.default_rng(1000 * q + 10 * L + rotated)
@@ -315,7 +376,9 @@ def test_decode_shots_matches_the_per_shot_path_under_several_noise_models(q, fa
             got = compiled.decode_shots(array)
             assert got.tobytes() == expected.tobytes(), (noise, p)
         if q == 2:
-            assert bool(compiled._certified) == (noise == "dep" or family == "repetition"), noise
+            assert compiled._certified, noise
+            coboundary = compiled._certified[1][9] >= _INF
+            assert coboundary == (noise == "dep" or family == "repetition"), noise
 
 
 def test_presolve_reads_byte_arrays_in_place_and_its_gating_changes_no_prediction():
@@ -342,21 +405,23 @@ def test_presolve_reads_byte_arrays_in_place_and_its_gating_changes_no_predictio
     assert stats[:, 2].sum() > 0, "the gating skipped no shot"
 
 
+@pytest.mark.parametrize("coboundary", [True, False])
 @pytest.mark.parametrize("code, seed", [("repetition", 1), ("surface", 3)])
-def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, seed):
+def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, seed, coboundary):
     """
     Integer weights tie often, also between paths to boundary edges of different classes, where
     `fast` changes predictions: the certified decoding must decode such shots again and change
     no prediction, whichever of its two decodings `_certifies` picks for a block. Observable 1
-    of the hand-built graphs sits on random edges, which no certificate covers; here it sits on
-    random boundary edges instead, which keeps the observables a coboundary.
+    of the hand-built graphs sits on random edges, so the observables are not a coboundary and
+    the certificates need `_odd_cycle`'s bound; with `coboundary` it sits on random boundary
+    edges instead.
     """
     base = hand_built(code, 2, seed=seed)
-    assert base._certifies() is False
     obs = base.edge_obs.copy()
-    boundary = base.edge_v < 0
-    obs[:, 1] = 0
-    obs[boundary, 1] = np.random.default_rng(seed).integers(0, 2, size=int(boundary.sum()))
+    if coboundary:
+        boundary = base.edge_v < 0
+        obs[:, 1] = 0
+        obs[boundary, 1] = np.random.default_rng(seed).integers(0, 2, size=int(boundary.sum()))
     edges = dict(dimension=2, num_detectors=base.num_detectors, num_observables=2, edge_u=base.edge_u,
                  edge_cu=base.edge_cu, edge_v=base.edge_v, edge_cv=base.edge_cv, edge_obs=obs,
                  edge_weight=base.edge_weight, matching_passes=PASSES)
@@ -367,10 +432,122 @@ def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, se
     assert np.any(CompiledMatchingDecoder(**edges, fast=True).decode_shots(detections) != expected)
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
     assert compiled._certified, "the certified decoding was not taken"
-    assert 0 < compiled._certified[2] < 0.5          # the share of shots decoded again
+    assert (compiled._certified[1][9] >= _INF) == coboundary
+    assert 0 < compiled._certified[2] < (0.5 if coboundary else 1)    # the share decoded again
     compiled._costs[:3] = [1.0, 0.0, 1]           # `_decode_batch` alone measured as faster
     assert not compiled._certifies()
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+
+
+def test_small_first_calls_do_not_make_the_certified_tables(monkeypatch):
+    """
+    The tables cost far more than a few shots of `_decode_batch`, so small calls decode without
+    them until `_decode_batch` has taken `_AMORTIZE` times their estimated cost; the
+    predictions are the same either way.
+    """
+    monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1.0)
+    compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.003)
+    sampled, _ = dem.sample(64, seed=4)
+    detections = np.asarray(sampled, dtype=np.uint8)
+    expected = per_shot(compiled).decode_shots(detections)
+    for _ in range(3):
+        assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._certified is None
+    compiled._costs[5] = 1e6                    # as if `_decode_batch` had taken a long time
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._certified
+
+
+@pytest.mark.parametrize("noise", ["dep", "dep1"])
+def test_threads_that_decode_together_from_the_first_call_get_the_single_threaded_predictions(noise):
+    """
+    Four threads decode with one fresh decoder from its first call, while the lift's arrays,
+    the certified decoding's tables and its timings are made and updated, switching threads
+    as often as they can: every thread must get the predictions of a single thread. Under
+    dep1 the observables of the surface code are not a coboundary (`_odd_cycle`).
+    """
+    import threading
+
+    compiled, dem = compare_decoder("surface", True, 3, 2, noise, 0.01)
+    sampled, _ = dem.sample(400, seed=9)
+    detections = np.asarray(sampled, dtype=np.uint8)
+    arrays = (detections, detections.astype(np.int64), detections.astype(np.bool_))
+    expected = per_shot(compiled).decode_shots(detections)
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._certified
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(40):
+            fresh = MatchingDecoder(matching_passes=PASSES).compile_decoder_for_dem(dem)
+            barrier = threading.Barrier(4)
+            results, errors = [], []
+
+            def run(k, fresh=fresh, barrier=barrier, results=results, errors=errors):
+                barrier.wait()
+                try:
+                    for j in range(6):
+                        results.append(fresh.decode_shots(arrays[(k + j) % 3]).tobytes())
+                except Exception as e:      # noqa: BLE001 - reported by the assert below
+                    errors.append(e)
+
+            threads = [threading.Thread(target=run, args=(k,)) for k in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert not errors, errors
+            assert len(results) == 24 and all(r == expected.tobytes() for r in results)
+            assert fresh._certified
+    finally:
+        sys.setswitchinterval(interval)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_threads_that_make_the_lift_arrays_together_get_the_single_threaded_predictions(q):
+    """
+    Four threads make the first call of each of many fresh decoders together, right after a
+    barrier, switching threads as often as they can: the first one makes the lift's arrays
+    (`_build_lift`) while the others may already read them, and every thread must get the
+    predictions of a single thread. At q = 3 `decode_shots` lifts; at q = 2
+    `decode_shots_with_lines` does.
+    """
+    import threading
+
+    compiled, dem = compare_decoder("repetition", True, 3, q, "dep", 0.05)
+    sampled, _ = dem.sample(24, seed=8)
+    detections = np.asarray(sampled, dtype=np.int64)
+    if q == 2:
+        def call(decoder):
+            return decoder.decode_shots_with_lines(detections)[0].tobytes()
+    else:
+        def call(decoder):
+            return decoder.decode_shots(detections).tobytes()
+    expected = call(compiled)
+    decoders = [MatchingDecoder(matching_passes=PASSES).compile_decoder_for_dem(dem) for _ in range(400)]
+    barrier = threading.Barrier(4)
+    results, errors = [], []
+
+    def run():
+        for fresh in decoders:
+            barrier.wait()
+            try:
+                results.append(call(fresh))
+            except Exception as e:      # noqa: BLE001 - reported by the assert below
+                errors.append(e)
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=run) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(interval)
+    assert not errors, errors[:3]
+    assert len(results) == 4 * len(decoders) and all(r == expected for r in results)
 
 
 # -- the graph from a check matrix -----------------------------------------------------------------
@@ -416,6 +593,120 @@ def test_check_matrix_graph_is_the_edge_by_edge_graph(source, q):
                 fast.decode_to_edges_array(row)
             continue
         np.testing.assert_array_equal(fast.decode_to_edges_array(row), expected)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("source", ["hand_built", "repetition", "rotated"])
+def test_numba_columns_give_the_check_matrix_graph(source, q):
+    """`_graph_from_columns` makes the matrices of `_graph_from_check_matrix`: the same graph."""
+    import numba
+    if numba.config.DISABLE_JIT:
+        pytest.skip("numba JIT is disabled")
+    if source == "hand_built":
+        compiled = hand_built("surface", q, seed=5)
+    else:
+        compiled, _ = circuit_decoder("repetition" if source == "repetition" else "surface", True,
+                                      3 if source == "repetition" else 5, q)
+    m = len(compiled.edge_u)
+    with_ids = np.nonzero(np.asarray(compiled.edge_obs, dtype=np.int64).reshape(m, -1) % 2)
+    for faulted, fault_ids in ((False, None), (True, with_ids)):
+        fast = _graph_from_columns(compiled, faulted)
+        if fast is None:
+            # Only a hand-built decoder may hold other dtypes; the compiled ones never do.
+            assert source == "hand_built"
+            continue
+        assert_same_graph(fast, _graph_edge_by_edge(compiled, fault_ids))
+        assert_same_graph(fast, _graph_from_check_matrix(compiled, fault_ids))
+
+
+def _derived(compiled) -> tuple:
+    m = compiled._matching
+    return (compiled._batch, compiled._num_nodes, compiled._matchable.tobytes(), m.edges(), m.num_detectors,
+            m.num_nodes, m.num_fault_ids)
+
+
+@pytest.mark.parametrize("noise", ["dep", "dep1", "biased"])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_native_build_gives_the_python_build(q, noise, monkeypatch):
+    """
+    `_build`'s state (batch flag, graph, matchable detectors) three ways: from the columns
+    `compile_decoder_for_dem` gets with its native edges, from `graph_columns` on the decoder's
+    arrays, and without the native module; for the default and `fast` settings, on circuits and
+    on hand-built graphs (which mix dtypes and write inner edges either way round).
+    """
+    if getattr(_decoders._sdim_native(), "graph_columns", None) is None:
+        pytest.skip("sdim._native is not available")
+    built = [compare_decoder(family, rotated, L, q, noise, 0.02)[1]
+             for family, rotated, L in (("repetition", True, 3), ("repetition", True, 11), ("surface", True, 3),
+                                        ("surface", True, 5), ("surface", False, 3))]
+    for dem in built:
+        for fast in (False, True):
+            fused = MatchingDecoder(matching_passes=PASSES, fast=fast).compile_decoder_for_dem(dem)
+            arrays = {k: getattr(fused, k) for k in ("dimension", "num_detectors", "num_observables", "edge_u",
+                                                     "edge_cu", "edge_v", "edge_cv", "edge_obs", "edge_weight")}
+            again = CompiledMatchingDecoder(**arrays, fast=fast)
+            with monkeypatch.context() as patch:
+                patch.setattr(_decoders, "_sdim_native", lambda: None)
+                python = CompiledMatchingDecoder(**arrays, fast=fast)
+            assert _derived(fused) == _derived(again) == _derived(python)
+    for seed in range(3):
+        compiled = hand_built("surface", q, seed=seed)
+        arrays = {k: getattr(compiled, k) for k in ("dimension", "num_detectors", "num_observables", "edge_u",
+                                                    "edge_cu", "edge_v", "edge_cv", "edge_obs", "edge_weight")}
+        with monkeypatch.context() as patch:
+            patch.setattr(_decoders, "_sdim_native", lambda: None)
+            python = CompiledMatchingDecoder(**arrays)
+        assert _derived(CompiledMatchingDecoder(**arrays)) == _derived(python)
+
+
+def test_numba_columns_refuse_what_the_check_matrix_refuses():
+    compiled = hand_built("surface", 2, seed=5)
+    edges = dict(dimension=2, num_detectors=compiled.num_detectors, num_observables=compiled.num_observables,
+                 edge_u=np.asarray(compiled.edge_u, dtype=np.int64), edge_cu=compiled.edge_cu,
+                 edge_v=np.asarray(compiled.edge_v, dtype=np.int64), edge_cv=compiled.edge_cv,
+                 edge_obs=np.asarray(compiled.edge_obs, dtype=np.int64),
+                 edge_weight=np.asarray(compiled.edge_weight, dtype=np.float64))
+    heavy = edges["edge_weight"].copy()
+    heavy[3] = 2.0 ** 25
+    loop = edges["edge_v"].copy()
+    loop[0] = edges["edge_u"][0]
+    negative = edges["edge_u"].copy()
+    negative[1] = -1
+    for change in ({"edge_weight": heavy}, {"edge_v": loop}, {"edge_weight": heavy * np.nan},
+                   {"edge_u": negative}, {"edge_u": edges["edge_u"].astype(np.int32)}):
+        odd = CompiledMatchingDecoder.__new__(CompiledMatchingDecoder)
+        odd.__dict__.update({**edges, **change})
+        assert _graph_from_columns(odd, True) is None
+        assert _graph_from_columns(odd, False) is None
+        assert odd._build_native() is False
+
+
+def test_batch_edges_kernel_agrees_with_numpy():
+    """The numba test of `_batch_applies` against its numpy one, on edge cases of the weights."""
+    rng = np.random.default_rng(3)
+    for weights in ([1.0, 2.0, 3.0], [0.5, 2.0], [1e-9, 2.0], [1.0, 0.0], [-1.0, 2.0], [1.0, np.inf],
+                    [1.0, np.nan], [2.0 ** 24, 1.0], [7.0, 7.0], [1.5, 2.0 ** 24 - 1], [3.0, 2.0 ** -30]):
+        w = np.asarray(weights, dtype=np.float64)
+        m = w.shape[0]
+        for cu, cv, v in (([1] * m, [1] * m, [1] * m), ([1] * m, [2] * m, [1] * m),
+                          ([1] * m, [2] * m, [-1] * m), ([3] * m, [5] * m, [1] * m), ([2] * m, [1] * m, [-1] * m)):
+            arrays = dict(dimension=2, num_observables=1, edge_u=np.zeros(m, dtype=np.int64),
+                          edge_cu=np.asarray(cu, dtype=np.int64), edge_v=np.asarray(v, dtype=np.int64),
+                          edge_cv=np.asarray(cv, dtype=np.int64), edge_weight=w)
+            fast = CompiledMatchingDecoder.__new__(CompiledMatchingDecoder)
+            fast.__dict__.update(arrays)
+            slow = CompiledMatchingDecoder.__new__(CompiledMatchingDecoder)
+            slow.__dict__.update({**arrays, "edge_weight": list(weights)})     # not an ndarray: numpy
+            assert _batch_applies(fast) == _batch_applies(slow), (weights, cu, cv, v)
+    w = rng.random(50) * 10
+    arrays = dict(dimension=2, num_observables=1, edge_u=np.zeros(50, dtype=np.int64),
+                  edge_cu=np.ones(50, dtype=np.int64), edge_v=np.ones(50, dtype=np.int64),
+                  edge_cv=np.ones(50, dtype=np.int64), edge_weight=w)
+    fast = CompiledMatchingDecoder.__new__(CompiledMatchingDecoder)
+    fast.__dict__.update(arrays)
+    slow = CompiledMatchingDecoder.__new__(CompiledMatchingDecoder)
+    slow.__dict__.update({**arrays, "edge_weight": w.tolist()})
+    assert _batch_applies(fast) == _batch_applies(slow)
 
 
 def test_check_matrix_graph_is_refused_where_it_would_differ():

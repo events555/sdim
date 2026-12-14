@@ -522,7 +522,8 @@ def test_threads_do_not_change_the_samples_of_a_table_model(monkeypatch, threads
     monkeypatch.setattr(dem_module, "_run_tasks", run_tasks)
     sampler = dem.compile_sampler(seed=5)
     parts = [sampler.sample(n) for n in (1000, 250_000, 7, 48_993)]
-    assert max(used) == threads and min(used) == 1
+    # The small batches run on one thread (the native walk runs a one-task call without `_run_tasks`).
+    assert max(used) == threads and set(used) <= {1, threads}
     assert (np.concatenate([p[0] for p in parts]) == whole[0]).all()
     assert (np.concatenate([p[1] for p in parts]) == whole[1]).all()
     again = dem.sample(300_000, seed=5)

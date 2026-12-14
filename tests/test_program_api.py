@@ -470,3 +470,20 @@ def test_custom_tableau_numpy_sizes_become_python_ints(d, tableau_class):
 def test_sizes_out_of_range_are_still_value_errors(args):
     with pytest.raises(ValueError):
         Circuit(*args)
+
+
+@pytest.mark.parametrize("n", [1, 5])
+@pytest.mark.parametrize("d", [2, 3, 7])
+def test_default_tableau_matches_the_dataclass(n, d):
+    """Program's own tableau is ExtendedTableau(n, d): the same attributes, in the same order."""
+    made = Program(Circuit(n, d)).stabilizer_tableau
+    expected = ExtendedTableau(n, d)
+    assert type(made) is ExtendedTableau
+    assert list(made.__dict__) == list(expected.__dict__)
+    for key, value in expected.__dict__.items():
+        got = made.__dict__[key]
+        if isinstance(value, np.ndarray):
+            assert got.dtype == value.dtype and got.shape == value.shape and np.array_equal(got, value)
+            assert got.flags.c_contiguous and got.flags.writeable and got.base is None
+        else:
+            assert type(got) is type(value) and got == value

@@ -425,3 +425,91 @@ def test_shared_cache_after_the_instructions_are_made():
     assert results == _values(fresh.measurement_results)
     for _ in range(2):
         _check_against_fresh(Program(c), "sample_detectors", 30, lambda: Program(c))
+
+
+needs_native = pytest.mark.skipif(_native() is None, reason="the in-place checks are sdim._native's")
+
+
+def _random_states(rng):
+    """States of a random.Random: fresh seeds, draws across the 624-word refill, gauss_next set."""
+    states = []
+    for seed in (0, 1, 2 ** 64 + 9, rng.getrandbits(80)):
+        generator = random.Random(seed)
+        states.append(generator.getstate())
+        for draws in (1, 622, 1, 1, 700):
+            for _ in range(draws):
+                generator.random()
+            states.append(generator.getstate())
+        generator.gauss(0.0, 1.0)
+        states.append(generator.getstate())
+    return states
+
+
+@needs_native
+def test_random_state_check_equals_getstate():
+    """_random_matches answers random.getstate() == state for any pair of states it is given."""
+    saved = random.getstate()
+    try:
+        states = _random_states(random.Random(5))
+        keys = [sdim_program._random_state_key(state) for state in states]
+        assert all(key is not None for key in keys)
+        for now in states:
+            random.setstate(now)
+            for state, key in zip(states, keys):
+                assert sdim_program._random_matches(key) == (random.getstate() == state)
+        # A getstate that is not the standard library's of the module's generator is asked instead.
+        random.setstate(states[0])
+        own = random.getstate
+        random.getstate = lambda: own()
+        try:
+            assert sdim_program._random_matches(keys[0]) is None
+        finally:
+            random.getstate = own
+    finally:
+        random.setstate(saved)
+
+
+@needs_native
+def test_same_tableau_native_equals_python():
+    """same_small_int_arrays gives _same_tableau's answer of its loop, or -1 and the loop decides."""
+    native = _native()
+    rng = np.random.default_rng(3)
+    base = [rng.integers(0, 5, size=shape).astype(np.int64) for shape in ((3, 3), (3, 3), (3,))]
+
+    def python_loop(a, b):
+        for x, y in zip(a, b):
+            if x is None or y is None:
+                if x is not y:
+                    return False
+            elif type(x) is not np.ndarray or type(y) is not np.ndarray or x.dtype != y.dtype or x.shape != y.shape:
+                return False
+            elif x.dtype.kind in "iub" and x.nbytes <= 1 << 16:
+                if x.tobytes() != y.tobytes():
+                    return False
+            elif not np.array_equal(x, y):
+                return False
+        return True
+
+    variants = [
+        lambda a: a.copy(),
+        lambda a: a.astype(np.int32),
+        lambda a: a.astype(np.uint8),
+        lambda a: a.astype(np.bool_),
+        lambda a: a.astype(np.float64),
+        lambda a: a.astype(np.dtype(">i8")),
+        lambda a: a.reshape(-1),
+        lambda a: np.asfortranarray(a),
+        lambda a: a[::-1].copy(),
+        lambda a: np.where(a == a.flat[0], a + 1, a),
+        lambda a: np.zeros((300, 300), dtype=np.int64),
+        lambda a: None,
+        lambda a: a.tolist(),
+        lambda a: a.view(np.matrix) if a.ndim == 2 else a,
+    ]
+    for i in range(400):
+        a = tuple(rng.choice(variants)(x) if rng.random() < 0.3 else x for x in base)
+        b = tuple(rng.choice(variants)(x) if rng.random() < 0.3 else x.copy() for x in base)
+        expected = python_loop(a, b)
+        got = native.same_small_int_arrays(np.ndarray, a, b, 1 << 16)
+        assert got == -1 or bool(got) == expected
+        assert sdim_program._same_tableau((1, 2, 3, a), (1, 2, 3, b)) == expected

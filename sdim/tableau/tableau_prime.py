@@ -729,3 +729,41 @@ class ExtendedTableau(Tableau):
         self.x_block[:, col] *=  exponent 
         self.z_block[:, col] *= exponent
         self.phase_vector[col] %= self.order
+
+
+def _identity_rows(n: int) -> np.ndarray:
+    """np.eye(n, dtype=np.int64), in fewer NumPy calls."""
+    rows = np.zeros((n, n), dtype=np.int64)
+    rows.ravel()[::n + 1] = 1
+    return rows
+
+
+def default_extended_tableau(n: int, d: int):
+    """
+    ExtendedTableau(n, d) for Python ints n >= 0 and d: the same attributes, made in the same
+    order, without the dataclass __init__ and __post_init__.
+    """
+    tableau = object.__new__(ExtendedTableau)
+    tableau.__dict__.update(
+        num_qudits=n, dimension=d, phase_vector=np.zeros(n, dtype=np.int64), z_block=_identity_rows(n),
+        x_block=np.zeros((n, n), dtype=np.int64), destab_phase_vector=np.zeros(n, dtype=np.int64),
+        destab_z_block=np.zeros((n, n), dtype=np.int64), destab_x_block=_identity_rows(n))
+    return tableau
+
+
+class PendingIdentity:
+    """
+    The default tableau of a Program, ExtendedTableau(num_qudits, dimension) (the |0...0> state),
+    before it is made: Program makes it when its tableau or initial tableau is first read, and a
+    shot that starts from it needs only its size.  `num_qudits` and `dimension` are ints.
+    """
+
+    __slots__ = ("num_qudits", "dimension")
+
+    def __init__(self, num_qudits: int, dimension: int):
+        self.num_qudits = num_qudits
+        self.dimension = dimension
+
+    def make(self) -> ExtendedTableau:
+        """A new ExtendedTableau(num_qudits, dimension)."""
+        return default_extended_tableau(self.num_qudits, self.dimension)

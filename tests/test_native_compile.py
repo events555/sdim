@@ -7,6 +7,7 @@ and 2147483629 with every gate the parser takes, resets, measurements and noise.
 
 import copy
 import math
+import pickle
 import random
 
 import numpy as np
@@ -135,6 +136,127 @@ def test_a_draw_that_raises_leaves_the_tableau_where_it_stopped(monkeypatch):
             results.append([getattr(tableau, name).copy() for name in ARRAYS])
         for a, b in zip(*results):
             np.testing.assert_array_equal(a, b)
+
+
+def _simulate_once(circuit, seed, native, monkeypatch, draw=None):
+    """Program(circuit).simulate(shots=1) through the native shot or the numba loop."""
+    monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", native)
+    if draw is not None:
+        monkeypatch.setattr(tableau_runner, "measurement_outcome", draw)
+    program = Program(circuit)
+    random.seed(seed)
+    try:
+        flat = program.simulate(shots=1)
+        error = None
+    except KeyboardInterrupt as e:
+        flat, error = None, e
+    return program, flat, error, random.getstate()
+
+
+def _assert_same_simulation(circuit, seed, monkeypatch, draw=None):
+    outs = []
+    for native in (False, True):
+        program, flat, error, state = _simulate_once(circuit, seed, native, monkeypatch, draw and draw())
+        outs.append((pickle.dumps(flat), pickle.dumps(program.measurement_results), type(error), state,
+                     list(vars(program.stabilizer_tableau)), pickle.dumps(program), list(vars(program))))
+    assert outs[0] == outs[1]
+
+
+@pytest.mark.parametrize("d", DIMENSIONS)
+def test_simulate_one_shot_matches_the_numba_loop(d, monkeypatch):
+    """The whole of simulate(shots=1): its results, the program's state and pickle, and the draws."""
+    for seed in range(6):
+        n = [3, 9, 70][seed % 3]
+        circuit = _measurement_heavy(d, n, 220, 300 * d % 991 + seed)
+        _assert_same_simulation(circuit, seed, monkeypatch)
+        _assert_same_simulation(memory_circuit(d, 5, 3, noise=0), seed, monkeypatch)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_simulate_one_shot_on_many_words_at_d2(seed, monkeypatch):
+    """The packed q=2 engine past one and two 64-bit words, where det_phase skips empty words."""
+    n = [65, 129, 200, 140][seed]
+    _assert_same_simulation(_measurement_heavy(2, n, 1500, 77 + seed), seed, monkeypatch)
+    _assert_same_simulation(build_circuit(2, n, 1200, 91 + seed, noise=False), seed, monkeypatch)
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_simulate_one_shot_keeps_the_results_before_a_draw_that_raises(d, monkeypatch):
+    def draw():
+        calls = []
+
+        def outcome(dimension):
+            calls.append(dimension)
+            if len(calls) == 4:
+                raise KeyboardInterrupt
+            return len(calls) % dimension
+        return outcome
+
+    _assert_same_simulation(_measurement_heavy(d, 9, 200, 77), 1, monkeypatch, draw)
+
+
+def test_simulate_one_shot_packed_tableau_is_read_like_the_tableau(monkeypatch):
+    """The q=2 shot keeps its tableau packed: every way of reading it gives the loop's tableau."""
+    circuit = _measurement_heavy(2, 9, 200, 5)
+    reads = (lambda p: p.stabilizer_tableau, lambda p: pickle.loads(pickle.dumps(p)).stabilizer_tableau,
+             lambda p: copy.deepcopy(p).stabilizer_tableau, lambda p: p.__getstate__()["stabilizer_tableau"],
+             lambda p: copy.copy(p).stabilizer_tableau)
+    for read in reads:
+        oracle = read(_simulate_once(circuit, 2, False, monkeypatch)[0])
+        program = _simulate_once(circuit, 2, True, monkeypatch)[0]
+        assert program.__dict__["_lazy_tableau"] is not None
+        assert program._tableau_size() == (9, 2)
+        tableau = read(program)
+        assert "_lazy_tableau" not in vars(program)
+        assert list(vars(tableau)) == list(vars(oracle))
+        for name in ARRAYS:
+            assert getattr(tableau, name).dtype == getattr(oracle, name).dtype
+            np.testing.assert_array_equal(getattr(tableau, name), getattr(oracle, name))
+    # A tableau set after the shot replaces the packed one.
+    program = _simulate_once(circuit, 2, True, monkeypatch)[0]
+    program.stabilizer_tableau = oracle
+    assert program.stabilizer_tableau is oracle and "_lazy_tableau" not in vars(program)
+
+
+@pytest.mark.parametrize("d", [2, 5])
+def test_simulate_one_shot_calls_a_replaced_result_class(d, monkeypatch):
+    """A MeasurementResult that is not the dataclass is called as the loop calls it."""
+    import sdim.program as program_module
+    from sdim.tableau.dataclasses import MeasurementResult
+
+    made = []
+
+    class Result(MeasurementResult):
+        def __init__(self, *args):
+            made.append(args)
+            super().__init__(*args)
+
+    circuit = _measurement_heavy(d, 9, 200, 9)
+    monkeypatch.setattr(program_module, "MeasurementResult", Result)
+    flat = _simulate_once(circuit, 4, True, monkeypatch)[1]
+    assert all(type(r) is Result for r in flat) and len(made) == len(flat)
+    monkeypatch.setattr(program_module, "MeasurementResult", MeasurementResult)
+    oracle = _simulate_once(circuit, 4, False, monkeypatch)[1]
+    assert [vars(r) for r in flat] == [vars(r) for r in oracle]
+
+
+def test_fill_results_without_the_extension_matches(monkeypatch):
+    import sdim._backend
+    import sdim.program as program_module
+
+    circuit = _measurement_heavy(3, 9, 200, 13)
+    program = Program(circuit)
+    runner = TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions)
+    random.seed(0)
+    ops, values, det = runner.run_records(copy.deepcopy(program.initial_tableau), program.apply_gate, False)
+    outs = []
+    for native in (True, False):
+        if not native:
+            monkeypatch.setattr(sdim._backend, "_native", lambda: None)
+        results = [[] for _ in range(9)]
+        flat = program_module._fill_results(results, runner._measured, ops, values, det, ops.shape[0] - 3)
+        outs.append((pickle.dumps(results), pickle.dumps(flat)))
+    assert outs[0] == outs[1]
 
 
 @pytest.mark.parametrize("d", DIMENSIONS)

@@ -1111,7 +1111,8 @@ class _FaultCountDraws:
         self.num_detectors = num_detectors
         self.num_observables = num_observables
         # Only the probabilities and which mechanisms have an entry are kept, not the arrays of `_flatten`.
-        self._flat = None if flat is None else _probabilities_and_entries(flat)
+        # `flat` is (mech_prob, n_gens, sizes) of `DetectorErrorModel._flatten`, or these two arrays already.
+        self._flat = None if flat is None else flat if len(flat) == 2 else _probabilities_and_entries(flat)
         # How many numbers each mechanism draws when it fires (`sdim.dem._sampler_arrays`), for the fired lists.
         self._num_coefficients = num_coefficients
         self._seed = seed

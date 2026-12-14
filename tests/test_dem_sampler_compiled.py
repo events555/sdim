@@ -190,6 +190,39 @@ def test_compiled_calls_continue_the_stream_of_one_sample_call(name):
             np.testing.assert_array_equal(got[1], obs)
 
 
+@pytest.mark.parametrize("name", ["d2", "d3", "d7"])
+def test_calls_that_end_early_in_a_block_continue_the_stream_in_every_form(name):
+    """A call that ends within the first rows of a new block draws only those; the next call of any kind redraws it."""
+    dem = _reference_models()[name]
+    rng = np.random.default_rng(3)
+    for seed in range(6):
+        det, obs = dem.sample(2100, seed=seed)
+        sampler, done = dem.compile_sampler(seed), 0
+        while done < 1800:
+            n = int(rng.choice([1, 5, 31, 32, 33, 200, 256, 300]))
+            form = int(rng.integers(4))
+            if form == 1 and name != "d2":
+                form = 0
+            if form == 0:
+                got_det, got_obs = sampler.sample(n)
+            elif form == 1:
+                got_det, got_obs = sampler.sample(n, bit_packed=True)
+                got_det = np.unpackbits(got_det, axis=1, count=det.shape[1], bitorder="little")
+                got_obs = np.unpackbits(got_obs, axis=1, count=obs.shape[1], bitorder="little")
+            elif form == 2:
+                got_det, got_obs, fired = sampler.sample(n, return_fired=True)
+                again = dem.compile_sampler(seed)
+                again.sample(done)
+                for got, want in zip(fired, again.sample(n, return_fired=True)[2]):
+                    np.testing.assert_array_equal(got, want)
+            else:
+                sparse, got_obs = sampler.sample_sparse(n)
+                got_det = sparse.to_dense(det.shape[1])
+            np.testing.assert_array_equal(got_det, det[done:done + n])
+            np.testing.assert_array_equal(got_obs, obs[done:done + n])
+            done += n
+
+
 def test_compiled_sampler_is_reproducible_call_by_call():
     dem = _reference_models()["d3"]
     a, b, c = dem.compile_sampler(11), dem.compile_sampler(11), dem.compile_sampler(12)
@@ -243,20 +276,20 @@ def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch):
     det, obs = dem.sample(1000, seed=5)
     sampler = dem.compile_sampler(5)
     first = sampler.sample(100)
-    run_tasks = dem_module._run_tasks
+    draw_blocks = dem_module._draw_blocks
     calls = []
 
-    def interrupted(*args):
+    def interrupted(*args, **kwargs):
         # The call below draws one whole block, then fails on its last, partly returned block.
         calls.append(args)
         if len(calls) == 2:
             raise RuntimeError("interrupted")
-        run_tasks(*args)
+        return draw_blocks(*args, **kwargs)
 
-    monkeypatch.setattr(dem_module, "_run_tasks", interrupted)
+    monkeypatch.setattr(dem_module, "_draw_blocks", interrupted)
     with pytest.raises(RuntimeError, match="interrupted"):
         sampler.sample(600)
-    monkeypatch.setattr(dem_module, "_run_tasks", run_tasks)
+    monkeypatch.setattr(dem_module, "_draw_blocks", draw_blocks)
     rest = sampler.sample(900)
     np.testing.assert_array_equal(np.concatenate([first[0], rest[0]]), det)
     np.testing.assert_array_equal(np.concatenate([first[1], rest[1]]), obs)

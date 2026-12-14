@@ -470,6 +470,10 @@ def _reuse_or_canonical(pauli_probs, d: int, num_qudits: int, name: str) -> dict
     exponent tuples, equal to what canonical_pauli_probs returns for it, and listed as returned.
     So a channel written out again for every gate, such as {"X*": px, "X*Z*": py, "Z*": pz}, is
     checked once.  The cost is linear in its number of entries and does not grow with d.
+
+    The native known-call path of Circuit.add_gate answers these two cases in C++ (while
+    sdim.circuit._reuse_or_canonical is this function), reading and changing _VALIDATED,
+    _RECIPES and _validated_entries as this function does, and calls it for every other case.
     """
     entry = _VALIDATED.get(id(pauli_probs))
     if (entry is not None and entry[0] is pauli_probs and entry[1] == d and entry[2] == num_qudits
