@@ -22,8 +22,8 @@ nb::object ints(std::vector<int64_t>&& values) { return numpy_array<int64_t>(std
 
 // From `_member(arrays[1], _NON_CLIFFORD_TABLE).any()` up to `native.prepare_frame`: None where
 // _fused_reference returns None there, else (runner program, number of measuring operations, the
-// store_ir tuple, the IR's gate ids, the prepare_frame tuple).  `n` and `d` are the initial
-// tableau's, `dimension` the circuit's.
+// store_ir tuple, the IR's gate ids, the prepare_frame tuple, whether the plan uses Z).  `n` and
+// `d` are the initial tableau's, `dimension` the circuit's.
 nb::object frame_reference_prep(PartsInt64 ends, PartsInt64 gate_ids, PartsInt64 kinds, nb::list params,
                                 PartsInt64 qudits, PartsInt64 targets, int64_t n, int64_t d, nb::handle dimension,
                                 nb::handle probability_mode, PartsBool non_clifford, PartsInt64 one_table,
@@ -73,7 +73,14 @@ nb::object frame_reference_prep(PartsInt64 ends, PartsInt64 gate_ids, PartsInt64
                                    PartsInt64(columns[2].data(), 1, shape), PartsInt64(columns[3].data(), 1, shape),
                                    frame_table, non_clifford, two_qudit_frame_table, max_rounds, n, d);
     if (out.is_none() || PyUnicode_Check(nb::borrow<nb::tuple>(out)[0].ptr())) return nb::none();
-    return nb::make_tuple(program, measuring, fast, ints(std::move(columns[0])), out);
+    // Whether the plan's frame kernel uses Z (_FrameStream's block size): zf.any() or z_live0.any().
+    nb::tuple plan = nb::borrow<nb::tuple>(out);
+    PartsInt64 zf = nb::cast<PartsInt64>(plan[5]);
+    PartsBool z_live0 = nb::cast<PartsBool>(plan[6]);
+    bool z_used = false;
+    for (size_t i = 0; i < zf.shape(0) && !z_used; ++i) z_used = zf.data()[i] != 0;
+    for (size_t i = 0; i < z_live0.shape(0) && !z_used; ++i) z_used = z_live0.data()[i];
+    return nb::make_tuple(program, measuring, fast, ints(std::move(columns[0])), out, z_used);
 }
 
 }  // namespace

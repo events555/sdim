@@ -997,16 +997,27 @@ def native_setup(stream, reference, program, widths):
         pays = memo.get("_packing_pays")
         if pays is not None and pays[0] is plan.op and pays[1] == q:
             kept = int(bool(pays[2]))
-    rate = 0.0 if kept == 0 else expected_events_per_shot(stream)
+    rate = 0.0
+    if kept != 0:
+        kept_rate = memo if type(memo) is dict else getattr(stream, "__dict__", None)
+        rate = None if kept_rate is None else kept_rate.get("_expected_events")
+    # Without the rate, sdim._native bounds it from the noise, which decides everything the rate
+    # decides unless it is close to a threshold: then it asks for the rate itself.
+    bound = rate is None
     if program is None:
         linear = (None, None)
         widths = (0, 0)
     else:
         linear = (program.linear[False], program.linear[True])
-    out = native.packed_frame_setup(
-        plan.op, plan.zf, plan.z_live0, plan.pa, _Z_A, plan.n_qudits, plan.num_records, plan.noise_ops.shape[0],
-        plan.shots, stream.block, q, rate, _EVENTS_PER_OP[q], kept, _SUPER_BLOCK_BYTES, _SUPER_BLOCK_SHOTS,
-        _EVENT_CAP, _PIECE_BYTES, program is not None, linear[0], widths[0], linear[1], widths[1])
+    arguments = [plan.op, plan.zf, plan.z_live0, plan.pa, _Z_A, plan.n_qudits, plan.num_records,
+                 plan.noise_ops.shape[0], plan.shots, stream.block, q, 0.0 if bound else rate, _EVENTS_PER_OP[q],
+                 kept, _SUPER_BLOCK_BYTES, _SUPER_BLOCK_SHOTS, _EVENT_CAP, _PIECE_BYTES, program is not None, linear[0],
+                 widths[0], linear[1], widths[1], bound, *((stream.modes, stream.log_q) if bound else (None, None))]
+    out = native.packed_frame_setup(*arguments)
+    if type(out) is str:
+        arguments[11] = expected_events_per_shot(stream)
+        arguments[23] = False
+        out = native.packed_frame_setup(*arguments)
     if out is None:
         return None
     pays, layout, buffers, arrays = out

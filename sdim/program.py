@@ -2919,6 +2919,20 @@ _TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "dest
 _ATOMIC_TYPES = frozenset((int, float, str, bool, type(None)))
 
 
+def _default_tableau(n: int, d: int):
+    """tableau_prime.default_extended_tableau(n, d), with its arrays made by sdim._native where it can."""
+    native = _backend._native()
+    arrays = None if native is None else native.tableau_identity(n)
+    if arrays is None:
+        return _tableau_prime.default_extended_tableau(n, d)
+    phase, z, x, destab_phase, destab_z, destab_x = arrays
+    tableau = object.__new__(ExtendedTableau)
+    tableau.__dict__.update(
+        num_qudits=n, dimension=d, phase_vector=phase, z_block=z, x_block=x, destab_phase_vector=destab_phase,
+        destab_z_block=destab_z, destab_x_block=destab_x)
+    return tableau
+
+
 def _fresh_tableau(initial):
     """
     copy.deepcopy(initial), with the answer of its _fast_params cached, when that answer is the
@@ -2936,19 +2950,24 @@ def _fresh_tableau(initial):
     if type(n) is not int or type(d) is not int or not 2 <= d < 2 ** 31 or (d % 2 == 0 and d != 2):
         return None
     arrays = [state.get(key) for key in _TABLEAU_ARRAYS]
-    square, row = (n, n), (n,)
-    for array, shape in zip(arrays, (square, square, row, square, square, row)):
-        if (type(array) is not np.ndarray or array.dtype != _INT64 or array.shape != shape
-                or not array.flags.c_contiguous):
+    native = _backend._native()
+    # The checks and the copies below in one call, for arrays of NumPy's own int64 dtype.
+    copies = None if native is None else native.tableau_copies(*arrays, n)
+    if copies is None:
+        square, row = (n, n), (n,)
+        for array, shape in zip(arrays, (square, square, row, square, square, row)):
+            if (type(array) is not np.ndarray or array.dtype != _INT64 or array.shape != shape
+                    or not array.flags.c_contiguous):
+                return None
+        if len(set(map(id, arrays))) != 6:
             return None
-    if len(set(map(id, arrays))) != 6:
-        return None
     if len(state) != 8:
         # Besides the six arrays, only values that deepcopy keeps as they are.
         for key, value in state.items():
             if key not in _TABLEAU_ARRAYS and type(value) not in _ATOMIC_TYPES:
                 return None
-    copies = [array.copy() for array in arrays]
+    if copies is None:
+        copies = [array.copy() for array in arrays]
     state.update(zip(_TABLEAU_ARRAYS, copies))
     tableau = object.__new__(ExtendedTableau)
     tableau.__dict__.update(state)
@@ -3645,7 +3664,7 @@ class Program:
         if tableau is None:
             n, d = circuit.num_qudits, circuit.dimension
             if type(n) is int and type(d) is int and n >= 0 and isprime(d):
-                self.stabilizer_tableau = _tableau_prime.default_extended_tableau(n, d)
+                self.stabilizer_tableau = _default_tableau(n, d)
             elif isprime(circuit.dimension):
                 self.stabilizer_tableau = ExtendedTableau(circuit.num_qudits, circuit.dimension)
             else:
@@ -4564,7 +4583,7 @@ class Program:
                 _TWO_QUDIT_FRAME_TABLE)
             if prep is None:
                 return None
-            program, k, fast, gate_ids, out = prep
+            program, k, fast, gate_ids, out, z_used = prep
             fast = (*fast, operations)
         else:
             if _member(arrays[1], _NON_CLIFFORD_TABLE).any():
@@ -4594,6 +4613,7 @@ class Program:
             if out is None or type(out[0]) is str:
                 return None
             k = measuring.shape[0]
+            z_used = None
         tableau = _fresh_tableau(initial)
         if tableau is None:
             tableau = copy.deepcopy(initial)
@@ -4618,6 +4638,9 @@ class Program:
         ir_array, _, detector_info, noise_model = _store_build_ir(circuit, n, circuit.dimension, True, shots, fast,
                                                                   frame)
         plan = _FramePlan(int(d), int(n), int(shots), gate_ids, *out)
+        if z_used is not None:
+            # _FrameStream's block size, from what sdim._native saw of zf and z_live0.
+            plan.__dict__["_block_size"] = _frame_block_size(plan.n_qudits, z_used)
         # _FrameStream's noise arrays, which _make_noise makes the same: store_ir's noise rows are
         # one per noise gate of the plan, of kinds 0 to 3 and without tables, so its checks pass.
         noise = (noise_model.kind, noise_model.mode, noise_model.log_q, noise_model.cdf_offset,
@@ -4921,9 +4944,14 @@ class Program:
         states are unchanged by that.  A stabilizer state is one exactly when no generator has an
         X part mod d.
         """
-        x_block = self.initial_tableau.x_block
+        initial = self.initial_tableau
+        x_block = initial.x_block
+        native = _backend._native()
+        found = None if native is None else native.basis_state(x_block, initial.dimension)
+        if found is not None:
+            return found
         # The default tableau has no nonzero entry at all, which is much quicker to see than x mod d.
-        return not x_block.any() or not (x_block % self.initial_tableau.dimension != 0).any()
+        return not x_block.any() or not (x_block % initial.dimension != 0).any()
 
     def _sample_with_tableau(self, options: SimulationOptions, building_error_mechanism: bool = False) -> tuple:
         """

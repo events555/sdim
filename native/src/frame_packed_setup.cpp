@@ -72,6 +72,38 @@ nb::object targets(nb::handle linear, int64_t num_columns) {
                           zero_flip);
 }
 
+// Bounds lo <= rate <= hi of frame_packed._expected_events_per_shot on (modes, log_q), whatever
+// rounding NumPy's expm1 and sum make, or false where they are not at hand: arrays of other
+// dtypes or lengths, per-shot noise (whose rate reads the cdf), or a log_q that is not finite and
+// at most 0.  With x = log_q <= 0 a geometric gate fires with probability 1 - e**x, between
+// -x / (1 - x) and -x; always-firing gates add exactly 1, other modes 0.  The margin covers the
+// rounding of NumPy's terms and sums, and of the bounds' own, for any number of gates below 10**9.
+bool rate_bounds(nb::handle modes, nb::handle log_q, double& lo, double& hi) {
+    nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> m;
+    nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> l;
+    if (!nb::try_cast(modes, m, false) || !nb::try_cast(log_q, l, false)) return false;
+    const size_t count = m.shape(0);
+    if (l.shape(0) != count || count >= 1000000000) return false;
+    lo = hi = 0.0;
+    for (size_t k = 0; k < count; ++k) {
+        const int64_t mode = m.data()[k];
+        if (mode == 2) {            // _NOISE_GEOMETRIC
+            const double x = l.data()[k];
+            if (!(x <= 0.0) || !(x >= -std::numeric_limits<double>::max())) return false;
+            lo += -x / (1.0 - x);
+            hi += -x;
+        } else if (mode == 1) {     // _NOISE_ALWAYS
+            lo += 1.0;
+            hi += 1.0;
+        } else if (mode == 3) {     // _NOISE_PER_SHOT
+            return false;
+        }
+    }
+    lo *= 1.0 - 1e-6;
+    hi *= 1.0 + 1e-6;
+    return true;
+}
+
 // False where packing_pays is false (`kept`, when not -1, is its memoised answer), None where
 // the Python set-up must run (lengths that do not match, targets it converts or refuses), else
 // (pays, layout, buffers, targets): PackedFrameShots' `layout` tuple, its buffers (xl, zl,
@@ -82,11 +114,15 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
                               int64_t q, double rate, double events_per_op, int64_t kept, int64_t super_block_bytes,
                               int64_t super_block_shots, int64_t event_cap, int64_t piece_bytes, bool with_targets,
                               nb::handle linear_detectors, int64_t num_detectors, nb::handle linear_observables,
-                              int64_t num_observables) {
+                              int64_t num_observables, bool bounded, nb::handle modes, nb::handle log_q) {
     const size_t count = op.shape(0);
     if (zf.shape(0) != count || pa.shape(0) != count || (q != 2 && q != 3) || n_qudits < 0 || num_records < 0
         || num_noise < 0 || shots < 0 || block < 1)
         return nb::none();
+    // `bounded` asks for bounds of the rate in its place (see rate_bounds): the answer where they
+    // decide it as the rate would, else the string "rate", for a call with the rate.
+    double lo = 0.0, hi = 0.0;
+    if (bounded && !rate_bounds(modes, log_q, lo, hi)) return nb::str("rate");
     bool pays;
     if (kept >= 0) {
         pays = kept != 0;
@@ -97,7 +133,16 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
             other += (o != 17 && o != 18);
         }
         // Python's float * int: `other` converts exactly (it is below 2**53).
-        pays = rate <= events_per_op * static_cast<double>(other);
+        const double limit = events_per_op * static_cast<double>(other);
+        if (!bounded) {
+            pays = rate <= limit;
+        } else if (hi <= limit) {
+            pays = true;
+        } else if (lo > limit) {
+            pays = false;
+        } else {
+            return nb::str("rate");
+        }
     }
     if (!pays) return nb::make_tuple(false, nb::none(), nb::none(), nb::none());
     nb::object target_arrays = nb::none();
@@ -149,7 +194,14 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
     const int64_t bits = planes * (2 * n_qudits + num_slots);
     int64_t shots_fit = super_block_bytes * 8 / (bits > 1 ? bits : 1);
     if (shots_fit < 1) shots_fit = 1;
-    if (rate > 0) {
+    if (bounded && hi > 0) {
+        // The quotient below stays at least shots_fit (and finite) for every rate in [lo, hi].
+        const double fit_lo = static_cast<double>(event_cap) / (2 * hi);
+        const double fit_hi = static_cast<double>(event_cap) / (2 * lo);
+        if (!(lo > 0) || !(fit_lo >= static_cast<double>(shots_fit) + 1)
+            || !(fit_hi <= std::numeric_limits<double>::max()))
+            return nb::str("rate");
+    } else if (!bounded && rate > 0) {
         // int(cap / (2 * rate)) where it is below shots_fit: the quotient is finite and at least 0.
         const double fit = static_cast<double>(event_cap) / (2 * rate);
         // An infinite quotient (a subnormal rate) is the OverflowError of Python's int(): its set-up raises it.
@@ -193,7 +245,8 @@ void bind_frame_packed_setup(nb::module_& m) {
           "pa"_a.noconvert(), "z_a"_a, "n_qudits"_a, "num_records"_a, "num_noise"_a, "shots"_a, "block"_a, "q"_a,
           "rate"_a, "events_per_op"_a, "kept"_a, "super_block_bytes"_a, "super_block_shots"_a, "event_cap"_a,
           "piece_bytes"_a, "with_targets"_a, "linear_detectors"_a.none(), "num_detectors"_a,
-          "linear_observables"_a.none(), "num_observables"_a);
+          "linear_observables"_a.none(), "num_observables"_a, "bounded"_a = false, "modes"_a.none() = nb::none(),
+          "log_q"_a.none() = nb::none());
 }
 
 }  // namespace sdim_native

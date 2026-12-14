@@ -19,5 +19,6 @@ void bind_frame_detectors(nanobind::module_& m);  // frame_detectors.cpp
 void bind_frame_packed_setup(nanobind::module_& m);  // frame_packed_setup.cpp
 void bind_frame_packed_out(nanobind::module_& m);  // frame_packed_out.cpp
 void bind_cache_checks(nanobind::module_& m);  // cache_checks.cpp
+void bind_frame_first(nanobind::module_& m);  // frame_first.cpp
 
 }  // namespace sdim_native
