@@ -12,5 +12,6 @@ void bind_dem_build(nanobind::module_& m);  // dem_build.cpp
 void bind_dem_core(nanobind::module_& m);  // dem_core.cpp
 void bind_frame_prep(nanobind::module_& m);  // frame_prep.cpp
 void bind_first_call(nanobind::module_& m);  // first_call.cpp
+void bind_circuit_append(nanobind::module_& m);  // circuit_append.cpp
 
 }  // namespace sdim_native

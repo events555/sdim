@@ -8,6 +8,7 @@ from array import array
 from bisect import bisect_right
 from _thread import allocate_lock
 import math
+import os
 import numpy as np
 import operator
 
@@ -97,6 +98,135 @@ def _exact_array_qudit_list(qudits, name: str):
         return qudits.tolist()
     return _qudit_list(qudits, name)
 
+
+# What Circuit._check_gate made of the add_gate and add_gates calls seen so far, in any circuit
+# (see _known_call and _remember_call).  The key is (gate name, control is None, target is None,
+# parameter names...), and the entry (upper-case name, primary name, gate id, gate table's name,
+# arg count, the tuples of parameter values that passed or None).  The gate table's name is not
+# used: get_gate_name is asked again, as a table may give two gates one id.
+_KNOWN_CALLS = {}
+_KNOWN_LIMIT = 4096
+# The types of the N1 and N2 parameter values remembered: _check_gate reads them with == and
+# float(), which these types answer the same way for equal values, whatever their types.
+_KNOWN_VALUE_TYPES = frozenset((str, int, float, bool))
+
+
+
+def _first_append_known(*args):
+    """
+    The first call of _append_known: looks up the C++ version of the known-call path
+    (sdim._native.append_known, see native/src/circuit_append.cpp), puts it or _no_append_known
+    in _append_known, and runs it.  The extension is not loaded when SDIM_NO_NATIVE is set, as in
+    sdim._backend, and `import sdim` does not load it.
+    """
+    global _append_known
+    found = _no_append_known
+    if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() not in ("1", "true", "yes", "on"):
+        try:
+            from . import _native
+            _native.circuit_append_configure(_KNOWN_CALLS, GateData)
+            found = _native.append_known
+        except (ImportError, AttributeError):
+            pass
+    _append_known = found
+    return found(*args)
+
+
+def _no_append_known(blocks, gate_data, gate_name, control, target, kwargs) -> bool:
+    return False
+
+
+# append_known(blocks, gate_data, gate_name, control, target, kwargs): appends the block of a
+# call that _known_call accepts, with qudits given as ints or non-empty lists of ints, exactly as
+# the Python path does, and returns True; returns False, having changed nothing, for any other
+# call.  The C++ version when the extension is loaded, _no_append_known otherwise.
+_append_known = _first_append_known
+
+def _known_call(gate_data, key, kwargs):
+    """
+    What _check_gate and the lookups after it give for a call with this key (whose first item is
+    the gate name) and kwargs on this gate table, if _KNOWN_CALLS holds the call: the parameters
+    (kwargs with the gate's defaults filled in as _check_gate fills them), the gate name in upper
+    case, the gate id and the gate table's name of the gate.  None for a call to check in full,
+    kwargs then unchanged.
+
+    An entry holds when the gate table still resolves the name to the same gate (alias, id, arg
+    count and name), and, for N1 and N2, whose checks read the parameter values, when a call with
+    equal values (of the types in _KNOWN_VALUE_TYPES) has passed.  _check_gate looks at nothing
+    else: the other gates' checks read only the names of the parameters, and the key holds those.
+    The objects returned are those the full path gives, so that pickles are equal: a new
+    upper-case string, the gate's own id, and the name from get_gate_name (the key of the first
+    gate of the table with the id).
+    """
+    entry = _KNOWN_CALLS.get(key)
+    if entry is None or type(gate_data) is not GateData:
+        return None
+    upper, primary, gate_id, name, arg_count, values = entry
+    gate_map = gate_data.gateMap
+    gate = gate_map.get(primary)
+    if (gate is None or gate.gate_id != gate_id or gate.arg_count != arg_count
+            or gate_data.aliasMap.get(upper, upper) != primary or (upper != primary and upper in gate_map)):
+        return None
+    defaults = gate.defaults
+    if values is not None:
+        params = kwargs
+        if defaults:
+            for item in defaults:
+                if item not in params:
+                    if params is kwargs:
+                        params = kwargs.copy()
+                    params[item] = defaults[item]
+        given = (*params.values(),)
+        try:
+            if given not in values:
+                return None
+        except TypeError:
+            return None
+        for value in given:
+            if type(value) not in _KNOWN_VALUE_TYPES:
+                return None
+        return params, key[0].upper(), gate.gate_id, gate_data.get_gate_name(gate.gate_id)
+    if defaults:
+        for item, value in defaults.items():
+            kwargs.setdefault(item, value)
+    return kwargs, key[0].upper(), gate.gate_id, gate_data.get_gate_name(gate.gate_id)
+
+
+def _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name, gate_id, name) -> None:
+    """
+    Records in _KNOWN_CALLS what _check_gate made of a call that passed it, `before` being its
+    parameters as given and kwargs as _check_gate left them.  Only for a call where _check_gate
+    added the gate's defaults and changed nothing else, on a GateData, and not for T, T_INV and
+    MUL, whose checks read the dimension; for N1 and N2 only with parameter values of the types
+    in _KNOWN_VALUE_TYPES (not a pauli_probs table or a prob_dist, whose checks read the dimension).
+    """
+    if type(gate_data) is not GateData or primary_name in NON_CLIFFORD_GATES or primary_name == "MUL":
+        return
+    gate = gate_data.gateMap.get(primary_name)
+    if gate is None or gate.gate_id != gate_id:
+        return
+    expected = dict(before)
+    if gate.defaults:
+        for item, value in gate.defaults.items():
+            expected.setdefault(item, value)
+    items = tuple(kwargs.items())
+    if (len(items) != len(expected)
+            or any(a[0] != b[0] or a[1] is not b[1] for a, b in zip(expected.items(), items))):
+        return
+    head = (gate_name_upper, primary_name, gate_id, name, gate.arg_count)
+    if primary_name in _GATE_PARAMS:
+        values = (*kwargs.values(),)
+        if not all(type(value) in _KNOWN_VALUE_TYPES for value in values):
+            return
+        entry = _KNOWN_CALLS.get(key)
+        if entry is None or entry[:5] != head or entry[5] is None or len(entry[5]) >= _KNOWN_LIMIT:
+            entry = (*head, set())
+        entry[5].add(values)
+    else:
+        entry = (*head, None)
+    if len(_KNOWN_CALLS) >= _KNOWN_LIMIT and key not in _KNOWN_CALLS:
+        _KNOWN_CALLS.clear()
+    _KNOWN_CALLS[key] = entry
 
 @dataclass
 class CircuitInstruction:
@@ -607,6 +737,12 @@ class Circuit:
             TypeError: If a qudit index is not an integer.
         """
         fields = self.__dict__
+        operations = fields.get("operations")
+        if (type(operations) is _OperationStore and type(self) is Circuit and _make_instructions is _new_instructions
+                and _append_known(operations.blocks, fields["gate_data"], gate_name, control, target, kwargs)):
+            if operations.closed:
+                operations.late()
+            return
         # Lists of Python ints for uniform processing (see _qudit_list).  A list is converted here,
         # and handed to _qudit_list only when that fails, for its error.  A one-dimensional NumPy
         # integer array is converted in one step (see _exact_array_qudit_list), to the same ints.
@@ -642,6 +778,32 @@ class Circuit:
                 target = _exact_array_qudit_list(target, "target")
 
         gate_data = fields["gate_data"]
+        if type(operations) is _OperationStore and type(gate_name) is str and type(self) is Circuit:
+            # A call like one checked before (see _known_call) skips _check_gate.
+            key = (gate_name, control is None, target is None, *kwargs)
+            known = _known_call(gate_data, key, kwargs) if _make_instructions is _new_instructions else None
+            if known is not None:
+                kwargs, gate_name_upper, gate_id, name = known
+                if not has_control:
+                    control = (None,)
+                elif has_target:
+                    if len(control) == 1:
+                        control = control * len(target)
+                    elif len(target) == 1:
+                        target = target * len(control)
+                    elif len(control) != len(target):
+                        raise ValueError("Invalid combination of control and target qubits")
+                    if any(map(operator.eq, control, target)):
+                        raise ValueError(f"{name} needs two different qudits.")
+                if control:
+                    operations.blocks.append((control, target, gate_id, (control[0] is not None) | (target is not None) << 1,
+                                              kwargs, gate_data, gate_name_upper, name))
+                    if operations.closed:
+                        operations.late()
+                return
+            before = tuple(kwargs.items())
+        else:
+            key = None
         gate_name_upper, primary_name = self._check_gate(gate_name, has_control, has_target, kwargs)
 
         if not has_control:
@@ -677,7 +839,8 @@ class Circuit:
         if gate_id is None:
             raise ValueError(f"Gate {gate_name_upper} not found")
         head = (gate_data, gate_id, gate_data.get_gate_name(gate_id))
-        operations = fields["operations"]
+        if key is not None:
+            _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name, gate_id, head[2])
         if type(operations) is _OperationStore and _make_instructions is _new_instructions:
             operations.blocks.append((control, target, gate_id, (control[0] is not None) | (target is not None) << 1,
                                       kwargs, gate_data, gate_name_upper, head[2]))
@@ -861,6 +1024,13 @@ class Circuit:
                 that cannot be paired, the same qudit twice in a pair, or None in a list of qudits.
             TypeError: If a qudit index is not an integer.
         """
+        fields = self.__dict__
+        operations = fields.get("operations")
+        if (type(operations) is _OperationStore and type(self) is Circuit and _make_instructions is _new_instructions
+                and _append_known(operations.blocks, fields["gate_data"], gate_name, control, target, kwargs)):
+            if operations.closed:
+                operations.late()
+            return
         controls = _bulk_qudit_list(control, "control")
         targets = _bulk_qudit_list(target, "target")
         if (controls is not None and not controls) or (targets is not None and not targets):
@@ -868,7 +1038,32 @@ class Circuit:
             self.add_gate(gate_name, controls, targets, **kwargs)
             return
 
-        gate_data = self.gate_data
+        gate_data = fields["gate_data"]
+        key = None
+        if type(operations) is _OperationStore and type(gate_name) is str and type(self) is Circuit:
+            # A call like one checked before (see _known_call) skips _check_gate.
+            key = (gate_name, controls is None, targets is None, *kwargs)
+            known = _known_call(gate_data, key, kwargs) if _make_instructions is _new_instructions else None
+            if known is not None:
+                kwargs, gate_name_upper, gate_id, name = known
+                if controls is None:
+                    controls = (None,)
+                elif targets is not None:
+                    if len(controls) == 1:
+                        controls = controls * len(targets)
+                    elif len(targets) == 1:
+                        targets = targets * len(controls)
+                    elif len(controls) != len(targets):
+                        raise ValueError("Invalid combination of control and target qubits")
+                    if any(map(operator.eq, controls, targets)):
+                        raise ValueError(f"{name} needs two different qudits.")
+                operations.blocks.append((controls, targets, gate_id, (controls[0] is not None) | (targets is not None) << 1,
+                                          kwargs, gate_data, gate_name_upper, name))
+                if operations.closed:
+                    operations.late()
+                return
+            before = tuple(kwargs.items())
+
         name_upper = gate_name.upper()
         if gate_data.aliasMap.get(name_upper, name_upper) not in gate_data.gateMap:
             # An unknown gate.  add_gate reports a pairing or repeated-qudit error before it
@@ -880,7 +1075,7 @@ class Circuit:
             # The checks of add_gate, run once, with its errors: of the qudits it only looks at
             # whether they are given (a pair of distinct ones is checked below).
             has_control, has_target = controls is not None, targets is not None
-            gate_name_upper, _ = self._check_gate(gate_name, has_control, has_target, kwargs)
+            gate_name_upper, primary_name = self._check_gate(gate_name, has_control, has_target, kwargs)
             if has_target and not has_control:
                 len(None)       # add_gate's TypeError for a target without a control
             gate_id = gate_data.get_gate_id(gate_name_upper)
@@ -888,6 +1083,8 @@ class Circuit:
                 raise ValueError(f"Gate {gate_name_upper} not found")
             head = (gate_data, gate_id, gate_data.get_gate_name(gate_id))
             params = kwargs
+            if key is not None:
+                _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name, gate_id, head[2])
         else:
             # The existing checks, run once.  Qudits 0 and 1 stand in for the real ones: add_gate
             # looks at a qudit only to tell whether it is given and whether a pair repeats one.
@@ -912,7 +1109,6 @@ class Circuit:
             if any(map(operator.eq, controls, targets)):
                 raise ValueError(f"{head[2]} needs two different qudits.")
 
-        operations = self.__dict__["operations"]
         if type(operations) is _OperationStore and _make_instructions is _new_instructions:
             operations.blocks.append((controls, targets, head[1], (controls[0] is not None) | (targets is not None) << 1,
                                       params, head[0], gate_name_upper, head[2]))
