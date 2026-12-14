@@ -116,7 +116,7 @@ def gate_by_gate():
 
 @contextlib.contextmanager
 def counting_runs():
-    """Counts the shots that the compiled loop runs."""
+    """Counts the shots that the compiled loop runs (`run`, or one shot in sdim._native)."""
     original = TableauRunner.run
     count = [0]
 
@@ -124,11 +124,25 @@ def counting_runs():
         count[0] += 1
         yield from original(self, *args, **kwargs)
 
+    def counted(name):
+        method = getattr(TableauRunner, name)
+
+        def call(self, *args, **kwargs):
+            out = method(self, *args, **kwargs)
+            count[0] += out is not None or name == "run_bits_shot"
+            return out
+        return method, call
+
+    natives = {name: counted(name) for name in ("_native_records", "run_bits_shot")}
     TableauRunner.run = run
+    for name, (_, call) in natives.items():
+        setattr(TableauRunner, name, call)
     try:
         yield count
     finally:
         TableauRunner.run = original
+        for name, (method, _) in natives.items():
+            setattr(TableauRunner, name, method)
 
 
 @pytest.fixture(params=["narrow", "int64"])

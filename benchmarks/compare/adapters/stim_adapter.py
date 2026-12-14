@@ -34,6 +34,9 @@ What each step does, through stim's Python API:
 - stats_frame, stats_dem: unpacked samples of either sampler into a `StatsAccumulator`.
 - dem_lines: the undecomposed model, flattened, as [probability, detectors, observables] per
   error instruction, in the form of the sdim adapter's `dem_lines`.
+- tableau_run: one noiseless shot on stim's tableau simulator, `stim.TableauSimulator(seed=...)`
+  and `do_circuit` on the parsed circuit, of the gate list of the sdim adapter's `tableau_run`
+  (the spec without noise, without the R ops that act on |0>).
 """
 
 from __future__ import annotations
@@ -330,6 +333,42 @@ def step_dem_lines(ctx):
     return {"unit": "lines", "values": [], "extra": {"lines": out, "mechanisms": len(out)}}
 
 
+def _without_fresh_resets(ir: MemoryCircuit) -> MemoryCircuit:
+    """The circuit without the R ops that come before any other use of their qudit, as in the sdim adapter."""
+    import dataclasses
+    used, ops = set(), []
+    for op in ir.ops:
+        if op.name == "R" and not used & set(op.targets):
+            used.update(op.targets)
+            continue
+        used.update(op.targets)
+        ops.append(op)
+    return dataclasses.replace(ir, ops=ops)
+
+
+def step_tableau_run(ctx):
+    """One noiseless shot on the tableau: TableauSimulator(seed) and do_circuit, of the parsed circuit."""
+    import numpy as np
+    import stim
+    from circuits import build, detector_values
+    _require_qubits(ctx)
+    ir = build(ctx.spec.replace(noise="none"))
+    c = stim.Circuit(to_stim_text(_without_fresh_resets(ir)))
+    seed = ctx.settings.seed + 5
+
+    def run():
+        sim = stim.TableauSimulator(seed=seed)
+        sim.do_circuit(c)
+        return sim.current_measurement_record()
+
+    out = time_call(run, ctx.settings)
+    dets, obs = detector_values(ir, np.array([run()], dtype=np.int64))
+    out["extra"] = {"api": "TableauSimulator(seed).do_circuit(c)", "qudits": ir.num_qudits,
+                    "nonzero_detectors": int(np.count_nonzero(dets)),
+                    "nonzero_observables": int(np.count_nonzero(obs)), "detectors": int(dets.shape[1])}
+    return out
+
+
 STEPS = {
     "build": Step(step_build),
     "dem": Step(step_dem, ("build",)),
@@ -347,6 +386,7 @@ STEPS = {
     "frame_sample_unpacked": Step(step_frame_sample_unpacked, ("build",)),
     "measure_sample_unpacked": Step(step_measure_sample_unpacked, ("build",)),
     "dem_sample_unpacked": Step(step_dem_sample_unpacked, ("dem",)),
+    "tableau_run": Step(step_tableau_run),
 }
 
 
