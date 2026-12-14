@@ -3,6 +3,9 @@
 // Python loop per block.  Each gives exactly what the Python code it replaces gives, and returns
 // None where that code would take another path.
 #include "compile.hpp"
+#include "numpy_out.hpp"
+#include "dem_parts.hpp"
+#include "frame_parts.hpp"
 
 #include <nanobind/ndarray.h>
 
@@ -19,11 +22,7 @@ namespace {
 
 using OutInt64 = nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>;
 
-nb::object ints(std::vector<int64_t>&& values) {
-    auto* data = new std::vector<int64_t>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
-    return OutInt64(data->data(), {data->size()}, owner).cast();
-}
+nb::object ints(std::vector<int64_t>&& values) { return numpy_array<int64_t>(std::move(values)); }
 
 // An item as array("q").append stores it: through __index__, with OverflowError and TypeError
 // meaning "no arrays" (false) and any other error raised.
@@ -128,6 +127,8 @@ using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, n
 using ConstBoolVector = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using OutInt64Matrix = nb::ndarray<nb::numpy, int64_t, nb::ndim<2>>;
 
+}  // namespace
+
 // runner_codes (frame_prep.cpp) on the block arrays of a store, as TableauRunner.compile calls it on
 // the store's fields: the (count, 5) program of (code, qudit, target, a, b) rows, code -1 where the
 // operation goes one at a time.  None when the arrays do not match.
@@ -177,17 +178,15 @@ nb::object store_runner_program(ConstInt64Vector ends, ConstInt64Vector gate_ids
         }
         start = end;
     }
-    return OutInt64Matrix(data, {count, 5}, owner).cast();
+    return numpy_wrap<int64_t>(data, count, 5, owner);
 }
+
+namespace {
 
 
 using OutDouble = nb::ndarray<nb::numpy, double, nb::ndim<1>>;
 
-nb::object doubles(std::vector<double>&& values) {
-    auto* data = new std::vector<double>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<double>*>(p); });
-    return OutDouble(data->data(), {data->size()}, owner).cast();
-}
+nb::object doubles(std::vector<double>&& values) { return numpy_array<double>(std::move(values)); }
 
 // dict.get(key) of an exact dict, borrowed, or nullptr when absent.  Errors are raised.
 PyObject* dict_get(PyObject* dict, PyObject* key) {
@@ -237,26 +236,31 @@ struct IrKeys {
 // noise gate, params other than an exact dict, a probability other than an exact float or int, an
 // invalid noise channel or MUL scalar, or a dimension outside int64.  It raises nothing of its own,
 // so the Python build then raises its errors in its order.
-nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds, nb::list params,
-                    ConstInt64Vector qudits, ConstInt64Vector targets, int64_t num_qudits, nb::handle dimension,
-                    nb::handle probability_mode) {
+}  // namespace
+
+bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* params, I64Span qudits, I64Span targets,
+                   int64_t num_qudits, nb::handle dimension, nb::handle probability_mode, StoreIr& out) {
     static IrKeys* keys = new IrKeys();
-    const size_t blocks = ends.shape(0);
-    const size_t count = blocks ? static_cast<size_t>(ends.data()[blocks - 1]) : 0;
-    if (gate_ids.shape(0) != blocks || kinds.shape(0) != blocks ||
-        static_cast<size_t>(PyList_GET_SIZE(params.ptr())) != blocks || qudits.shape(0) != count ||
-        targets.shape(0) != count)
-        return nb::none();
+    const size_t blocks = ends.n;
+    const size_t count = blocks ? static_cast<size_t>(ends.p[blocks - 1]) : 0;
+    if (gate_ids.n != blocks || kinds.n != blocks || !PyList_CheckExact(params) ||
+        static_cast<size_t>(PyList_GET_SIZE(params)) != blocks || qudits.n != count || targets.n != count)
+        return false;
     constexpr int64_t no_qudit = -(int64_t(1) << 62);
     for (size_t i = 0; i < count; ++i)
-        if (qudits.data()[i] == no_qudit || targets.data()[i] == no_qudit) return nb::none();
+        if (qudits.p[i] == no_qudit || targets.p[i] == no_qudit) return false;
     int overflow = 0;
     const long long d = PyLong_AsLongLongAndOverflow(dimension.ptr(), &overflow);
     if (d == -1 && PyErr_Occurred()) throw nb::python_error();
-    if (overflow || d < 1) return nb::none();
+    if (overflow || d < 1) return false;
 
-    std::vector<int64_t> ir, noise_kind, noise_mode, detector_at, detector_seen;
-    std::vector<double> noise_log_q;
+    std::vector<int64_t>& ir = out.ir;
+    std::vector<int64_t>& noise_kind = out.noise_kind;
+    std::vector<int64_t>& noise_mode = out.noise_mode;
+    std::vector<int64_t>& detector_at = out.detector_at;
+    std::vector<int64_t>& detector_seen = out.detector_seen;
+    std::vector<double>& noise_log_q = out.noise_log_q;
+    ir.clear(); noise_kind.clear(); noise_mode.clear(); detector_at.clear(); detector_seen.clear(); noise_log_q.clear();
     ir.reserve(4 * count);
     // (mode, log_q) per probability, by bits, as the build's probability_modes does by value.
     std::vector<std::pair<uint64_t, std::pair<int64_t, double>>> modes;
@@ -269,6 +273,11 @@ nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64
                 log_q = known.second.second;
                 return true;
             }
+        if (probability_mode.is_none()) {
+            mode = 0;
+            log_q = 0.0;
+            return true;
+        }
         nb::object result = probability_mode(nb::float_(probability));
         if (!PyTuple_CheckExact(result.ptr()) || PyTuple_GET_SIZE(result.ptr()) != 2) return false;
         PyObject* m = PyTuple_GET_ITEM(result.ptr(), 0);
@@ -284,48 +293,48 @@ nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64
     int64_t measured = 0;
     size_t start = 0;
     for (size_t b = 0; b < blocks; ++b) {
-        const size_t end = static_cast<size_t>(ends.data()[b]);
-        if (end < start || end > count) return nb::none();
-        const int64_t g = gate_ids.data()[b];
-        const int64_t kind = kinds.data()[b];
-        PyObject* block_params = PyList_GET_ITEM(params.ptr(), b);
+        const size_t end = static_cast<size_t>(ends.p[b]);
+        if (end < start || end > count) return false;
+        const int64_t g = gate_ids.p[b];
+        const int64_t kind = kinds.p[b];
+        PyObject* block_params = PyList_GET_ITEM(params, b);
         int64_t scalar = -1, row_kind = 0, row_mode = 0;
         double row_log_q = 0.0;
         if (g == 17 || g == 18 || g == 22) {
-            if (!PyDict_CheckExact(block_params)) return nb::none();
+            if (!PyDict_CheckExact(block_params)) return false;
         }
         if (g == 17 || g == 18) {
             PyObject* table = dict_get(block_params, keys->pauli_probs.ptr());
-            if (table != nullptr && table != Py_None) return nb::none();
+            if (table != nullptr && table != Py_None) return false;
             double probability = 0.0;
             if (g == 17) {
                 PyObject* channel = dict_get(block_params, keys->noise_channel.ptr());
                 if (channel == nullptr) channel = dict_get(block_params, keys->channel.ptr());
                 if (channel == nullptr) channel = keys->d.ptr();
-                if (!PyUnicode_CheckExact(channel)) return nb::none();
+                if (!PyUnicode_CheckExact(channel)) return false;
                 if (PyUnicode_Compare(channel, keys->d.ptr()) == 0) row_kind = 0;
                 else if (PyUnicode_Compare(channel, keys->f.ptr()) == 0) row_kind = 1;
                 else if (PyUnicode_Compare(channel, keys->p.ptr()) == 0) row_kind = 2;
-                else return nb::none();
+                else return false;
                 PyObject* value = dict_get(block_params, keys->prob.ptr());
-                if (value == nullptr || !exact_float(value, probability)) return nb::none();
+                if (value == nullptr || !exact_float(value, probability)) return false;
             } else {
                 PyObject* distribution = dict_get(block_params, keys->prob_dist.ptr());
-                if (distribution != nullptr && distribution != Py_None) return nb::none();
+                if (distribution != nullptr && distribution != Py_None) return false;
                 row_kind = 3;
                 PyObject* value = dict_get(block_params, keys->prob.ptr());
-                if (value != nullptr && !exact_float(value, probability)) return nb::none();
+                if (value != nullptr && !exact_float(value, probability)) return false;
             }
-            if (!mode_of(probability, row_mode, row_log_q)) return nb::none();
+            if (!mode_of(probability, row_mode, row_log_q)) return false;
         } else if (g == 22) {
             PyObject* value = dict_get(block_params, keys->a.ptr());
             if (value == nullptr) value = dict_get(block_params, keys->scalar.ptr());
-            if (value == nullptr || !PyLong_CheckExact(value)) return nb::none();
+            if (value == nullptr || !PyLong_CheckExact(value)) return false;
             nb::object reduced = nb::steal(PyNumber_Remainder(value, dimension.ptr()));
             if (!reduced.is_valid()) throw nb::python_error();
             scalar = PyLong_AsLongLong(reduced.ptr());
             if (scalar == -1 && PyErr_Occurred()) throw nb::python_error();
-            if (gcd(static_cast<uint64_t>(scalar), static_cast<uint64_t>(d)) != 1) return nb::none();
+            if (gcd(static_cast<uint64_t>(scalar), static_cast<uint64_t>(d)) != 1) return false;
         }
         for (size_t i = start; i < end; ++i) {
             if (g == 19 || g == 20) {
@@ -341,11 +350,11 @@ nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64
             if (g == 0) continue;
             int64_t q = -1, t = -1;
             if (kind & 1) {
-                q = qudits.data()[i];
+                q = qudits.p[i];
                 if (q < 0 && q >= -num_qudits) q += num_qudits;
             }
             if (kind & 2) {
-                t = targets.data()[i];
+                t = targets.p[i];
                 if (t < 0 && t >= -num_qudits) t += num_qudits;
             }
             ir.push_back(g);
@@ -355,14 +364,25 @@ nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64
         }
         start = end;
     }
-    const size_t rows = ir.size() / 4;
-    auto* data = new std::vector<int64_t>(std::move(ir));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
-    nb::object ir_array = OutInt64Matrix(data->data(), {rows, 4}, owner).cast();
-    return nb::make_tuple(ir_array, ints(std::move(noise_kind)), ints(std::move(noise_mode)),
-                          doubles(std::move(noise_log_q)), ints(std::move(detector_at)),
-                          ints(std::move(detector_seen)), nb::int_(measured));
+    out.measured = measured;
+    return true;
 }
+
+nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds, nb::list params,
+                    ConstInt64Vector qudits, ConstInt64Vector targets, int64_t num_qudits, nb::handle dimension,
+                    nb::handle probability_mode) {
+    StoreIr out;
+    if (!store_ir_core(span(ends), span(gate_ids), span(kinds), params.ptr(), span(qudits), span(targets), num_qudits,
+                       dimension, probability_mode, out))
+        return nb::none();
+    const size_t rows = out.ir.size() / 4;
+    nb::object ir_array = numpy_array<int64_t>(std::move(out.ir), rows, 4);
+    return nb::make_tuple(ir_array, ints(std::move(out.noise_kind)), ints(std::move(out.noise_mode)),
+                          doubles(std::move(out.noise_log_q)), ints(std::move(out.detector_at)),
+                          ints(std::move(out.detector_seen)), nb::int_(out.measured));
+}
+
+namespace {
 
 using OutBool = nb::ndarray<nb::numpy, bool, nb::ndim<1>>;
 
@@ -407,7 +427,7 @@ nb::object packed_layout(ConstInt64Vector op, ConstInt64Vector zf, ConstBoolVect
         draw_arg.push_back(is_fill ? fill_slot[i] : pa.data()[i]);
         draw_op.push_back(static_cast<int64_t>(i));
     }
-    nb::object draw_fill = OutBool(fill, {drawn}, fill_owner).cast();
+    nb::object draw_fill = numpy_wrap<bool>(fill, drawn, 0, fill_owner);
     return nb::make_tuple(ints(std::move(live)), ints(std::move(live_slots)), ints(std::move(fill_slot)), draw_fill,
                           ints(std::move(draw_arg)), ints(std::move(draw_op)), nb::int_(slot));
 }
@@ -444,8 +464,8 @@ nb::object store_fields(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstI
         }
         start = end;
     }
-    nb::object qudit_none = OutBool(none, {count}, owner).cast();
-    nb::object target_none = OutBool(none + count, {count}, owner).cast();
+    nb::object qudit_none = numpy_wrap<bool>(none, count, 0, owner);
+    nb::object target_none = numpy_wrap<bool>(none + count, count, 0, owner);
     return nb::make_tuple(ints(std::move(gid)), ints(std::move(qudit)), ints(std::move(target)), qudit_none,
                           target_none);
 }
@@ -458,13 +478,13 @@ nb::object store_fields(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstI
 // with targets counting the detectors and then the observables and first error None or
 // (is observable, index, label, reason); None, with nothing else done, where the Python loop
 // returns None or a label is not a str.
-nb::object store_terms(ConstInt64Vector ends, ConstInt64Vector gate_ids, nb::list params,
-                       ConstInt64Vector detector_at, ConstInt64Vector detector_seen, nb::handle resolve) {
-    const size_t blocks = ends.shape(0);
-    const size_t n = detector_at.shape(0);
-    if (gate_ids.shape(0) != blocks || static_cast<size_t>(PyList_GET_SIZE(params.ptr())) != blocks ||
-        detector_seen.shape(0) != n)
-        return nb::none();
+bool store_terms_core(I64Span ends, I64Span gate_ids, PyObject* params, I64Span detector_at, I64Span detector_seen,
+                      nb::handle resolve, StoreTerms& result) {
+    const size_t blocks = ends.n;
+    const size_t n = detector_at.n;
+    if (gate_ids.n != blocks || !PyList_CheckExact(params) || static_cast<size_t>(PyList_GET_SIZE(params)) != blocks ||
+        detector_seen.n != n)
+        return false;
     struct Entry {
         bool ok = false;
         int64_t needed = 0;
@@ -478,24 +498,33 @@ nb::object store_terms(ConstInt64Vector ends, ConstInt64Vector gate_ids, nb::lis
     static PyObject* expr_key = PyUnicode_InternFromString("expr");
     static PyObject* label_key = PyUnicode_InternFromString("label");
     if (expr_key == nullptr || label_key == nullptr) throw nb::python_error();
-    nb::list det_labels, obs_labels;
-    nb::object empty = nb::str("");
-    std::vector<int64_t> recs, tgts, coefs;
+    nb::list& det_labels = result.det_labels;
+    nb::list& obs_labels = result.obs_labels;
+    det_labels = nb::list();
+    obs_labels = nb::list();
+    static PyObject* empty_str = PyUnicode_InternFromString("");
+    if (empty_str == nullptr) throw nb::python_error();
+    nb::handle empty(empty_str);
+    std::vector<int64_t>& recs = result.recs;
+    std::vector<int64_t>& tgts = result.tgts;
+    std::vector<int64_t>& coefs = result.coefs;
+    recs.clear(); tgts.clear(); coefs.clear();
     std::vector<char> logical;
-    nb::object error = nb::none();
-    const int64_t* end = ends.data();
+    nb::object& error = result.error;
+    error = nb::none();
+    const int64_t* end = ends.p;
     for (size_t i = 0; i < n; ++i) {
-        const int64_t at = detector_at.data()[i];
+        const int64_t at = detector_at.p[i];
         const size_t block = static_cast<size_t>(std::upper_bound(end, end + blocks, at) - end);
-        if (block >= blocks) return nb::none();
-        PyObject* block_params = PyList_GET_ITEM(params.ptr(), block);
-        if (!PyDict_CheckExact(block_params)) return nb::none();
+        if (block >= blocks) return false;
+        PyObject* block_params = PyList_GET_ITEM(params, block);
+        if (!PyDict_CheckExact(block_params)) return false;
         PyObject* expr = PyDict_GetItemWithError(block_params, expr_key);
         if (expr == nullptr) {
             if (PyErr_Occurred()) throw nb::python_error();
-            return nb::none();
+            return false;
         }
-        if (!PyUnicode_CheckExact(expr)) return nb::none();
+        if (!PyUnicode_CheckExact(expr)) return false;
         PyObject* index = PyDict_GetItemWithError(entry_of.ptr(), expr);
         if (index == nullptr && PyErr_Occurred()) throw nb::python_error();
         size_t e;
@@ -508,11 +537,11 @@ nb::object store_terms(ConstInt64Vector ends, ConstInt64Vector gate_ids, nb::lis
                 PyObject* needed = PyTuple_GET_ITEM(got.ptr(), 0);
                 PyObject* reason = PyTuple_GET_ITEM(got.ptr(), 1);
                 int overflow = 0;
-                if (!PyLong_CheckExact(needed) || !PyUnicode_CheckExact(reason)) return nb::none();
+                if (!PyLong_CheckExact(needed) || !PyUnicode_CheckExact(reason)) return false;
                 entry.needed = PyLong_AsLongLongAndOverflow(needed, &overflow);
                 if (overflow || PyErr_Occurred()) {
                     PyErr_Clear();
-                    return nb::none();
+                    return false;
                 }
                 entry.reason = nb::borrow(reason);
             } else if (PyTuple_CheckExact(got.ptr()) && PyTuple_GET_SIZE(got.ptr()) == 4) {
@@ -521,29 +550,29 @@ nb::object store_terms(ConstInt64Vector ends, ConstInt64Vector gate_ids, nb::lis
                 int overflow = 0;
                 if (!PyLong_CheckExact(items[0]) || !PyBool_Check(items[1]) || !PyTuple_CheckExact(items[2]) ||
                     !PyTuple_CheckExact(items[3]) || PyTuple_GET_SIZE(items[2]) != PyTuple_GET_SIZE(items[3]))
-                    return nb::none();
+                    return false;
                 entry.needed = PyLong_AsLongLongAndOverflow(items[0], &overflow);
                 if (overflow || PyErr_Occurred()) {
                     PyErr_Clear();
-                    return nb::none();
+                    return false;
                 }
                 entry.shifted = items[1] == Py_True;
                 for (int k = 2; k < 4; ++k) {
                     auto& out = k == 2 ? entry.recs : entry.coefs;
                     for (Py_ssize_t j = 0; j < PyTuple_GET_SIZE(items[k]); ++j) {
                         PyObject* v = PyTuple_GET_ITEM(items[k], j);
-                        if (!PyLong_CheckExact(v)) return nb::none();
+                        if (!PyLong_CheckExact(v)) return false;
                         const long long x = PyLong_AsLongLongAndOverflow(v, &overflow);
                         if (overflow || PyErr_Occurred()) {
                             PyErr_Clear();
-                            return nb::none();
+                            return false;
                         }
                         out.push_back(static_cast<int64_t>(x));
                     }
                 }
                 entry.ok = true;
             } else {
-                return nb::none();
+                return false;
             }
             e = entries.size();
             entries.push_back(std::move(entry));
@@ -551,12 +580,12 @@ nb::object store_terms(ConstInt64Vector ends, ConstInt64Vector gate_ids, nb::lis
             if (PyDict_SetItem(entry_of.ptr(), expr, key.ptr()) != 0) throw nb::python_error();
         }
         const Entry& entry = entries[e];
-        const int64_t seen = detector_seen.data()[i];
-        if (seen < entry.needed) return nb::none();
+        const int64_t seen = detector_seen.p[i];
+        if (seen < entry.needed) return false;
         PyObject* label = PyDict_GetItemWithError(block_params, label_key);
         if (label == nullptr && PyErr_Occurred()) throw nb::python_error();
-        if (label != nullptr && !PyUnicode_CheckExact(label)) return nb::none();
-        const bool is_logical = gate_ids.data()[block] == 20;
+        if (label != nullptr && !PyUnicode_CheckExact(label)) return false;
+        const bool is_logical = gate_ids.p[block] == 20;
         nb::list& labels = is_logical ? obs_labels : det_labels;
         nb::handle shown = label != nullptr && PyUnicode_GET_LENGTH(label) ? nb::handle(label) : nb::handle(empty);
         const int64_t target = static_cast<int64_t>(labels.size());
@@ -578,10 +607,20 @@ nb::object store_terms(ConstInt64Vector ends, ConstInt64Vector gate_ids, nb::lis
     const int64_t n_det = static_cast<int64_t>(det_labels.size());
     for (size_t k = 0; k < tgts.size(); ++k)
         if (logical[k]) tgts[k] += n_det;
-    const int64_t n_obs = static_cast<int64_t>(obs_labels.size());
-    return nb::make_tuple(n_det, n_obs, det_labels, obs_labels, ints(std::move(recs)), ints(std::move(tgts)),
-                          ints(std::move(coefs)), error);
+    result.n_det = n_det;
+    result.n_obs = static_cast<int64_t>(obs_labels.size());
+    return true;
 }
+
+nb::object store_terms(ConstInt64Vector ends, ConstInt64Vector gate_ids, nb::list params,
+                       ConstInt64Vector detector_at, ConstInt64Vector detector_seen, nb::handle resolve) {
+    StoreTerms t;
+    if (!store_terms_core(span(ends), span(gate_ids), params.ptr(), span(detector_at), span(detector_seen), resolve, t))
+        return nb::none();
+    return nb::make_tuple(t.n_det, t.n_obs, t.det_labels, t.obs_labels, ints(std::move(t.recs)), ints(std::move(t.tgts)),
+                          ints(std::move(t.coefs)), t.error);
+}
+
 
 void bind_first_call(nb::module_& m) {
     m.def("store_block_arrays", &store_block_arrays, "blocks"_a, "count"_a);

@@ -65,6 +65,7 @@ from __future__ import annotations
 import numpy as np
 
 from ._jit import _kernel
+from . import _backend
 from .program import (_NOISE_ALWAYS, _NOISE_GEOMETRIC, _NOISE_N1_D, _NOISE_N1_F, _NOISE_N1_P,
                       _NOISE_NEVER, _NOISE_PAULI_CLASS, _NOISE_PAULI_TABLE, _NOISE_PER_SHOT, _Z_A, _Z_B,
                       _rng_below, _rng_double, _rng_next_hit)
@@ -934,7 +935,11 @@ def _expected_events_per_shot(stream) -> float:
     if modes.shape[0] == 0:
         return 0.0
     log_q = np.asarray(stream.log_q, dtype=np.float64)
-    fire = np.where(modes == _NOISE_GEOMETRIC, -np.expm1(log_q), 0.0)
+    geometric = modes == _NOISE_GEOMETRIC
+    if geometric.all():
+        # The array of the general case below, entry for entry, in fewer NumPy calls.
+        return float((-np.expm1(log_q)).sum())
+    fire = np.where(geometric, -np.expm1(log_q), 0.0)
     fire[modes == _NOISE_ALWAYS] = 1.0
     per_shot = np.flatnonzero(modes == _NOISE_PER_SHOT)
     if per_shot.shape[0]:
@@ -961,6 +966,72 @@ def packing_pays(stream) -> bool:
     if type(memo) is dict:
         memo["_packing_pays"] = (op, stream.plan.dimension, pays)
     return pays
+
+
+def _event_scratch(num_noise: int, super_block: int, shots: int, block: int) -> int:
+    """
+    Entries of the event buffers: _EVENT_CAP + block (see _packed_run), or fewer where the noise
+    gates cannot draw that many events in one super-block, since a gate draws at most one event per
+    shot (its geometric hits strictly increase) and a draw pass covers at most min(super_block,
+    shots) shots.  So a small call does not allocate (and free) two buffers of a megabyte each.
+    """
+    full = _EVENT_CAP + block
+    return min(full, num_noise * min(super_block, shots))
+
+
+def native_setup(stream, reference, program, widths):
+    """
+    packing_pays(stream), then PackedFrameShots(stream, reference) and (for a `program`) the
+    PackedTargets of its detectors and observables, in one call of sdim._native: False where
+    packing does not pay, (packed, targets) with targets None for no program, or None where the
+    Python set-up must run (no sdim._native, or targets that PackedTargets converts or refuses).
+    """
+    native = _backend._native()
+    if native is None:
+        return None
+    plan = stream.plan
+    q = plan.dimension
+    memo = getattr(stream, "memo", None)
+    kept = -1
+    if type(memo) is dict:
+        pays = memo.get("_packing_pays")
+        if pays is not None and pays[0] is plan.op and pays[1] == q:
+            kept = int(bool(pays[2]))
+    rate = 0.0 if kept == 0 else expected_events_per_shot(stream)
+    if program is None:
+        linear = (None, None)
+        widths = (0, 0)
+    else:
+        linear = (program.linear[False], program.linear[True])
+    out = native.packed_frame_setup(
+        plan.op, plan.zf, plan.z_live0, plan.pa, _Z_A, plan.n_qudits, plan.num_records, plan.noise_ops.shape[0],
+        plan.shots, stream.block, q, rate, _EVENTS_PER_OP[q], kept, _SUPER_BLOCK_BYTES, _SUPER_BLOCK_SHOTS,
+        _EVENT_CAP, _PIECE_BYTES, program is not None, linear[0], widths[0], linear[1], widths[1])
+    if out is None:
+        return None
+    pays, layout, buffers, arrays = out
+    if type(memo) is dict and kept < 0:
+        memo["_packing_pays"] = (plan.op, q, pays)
+    if not pays:
+        return False
+    packed = object.__new__(_SETUP_CLASSES[0])
+    state = packed.__dict__
+    state.update(stream=stream, reference=reference, dimension=q, shots=plan.shots, alignment=stream.block,
+                 measurement_rows=plan.measurement_rows, num_records=plan.num_records)
+    state.update(zip(_SETUP_CLASSES[0]._LAYOUT, layout))
+    state["_buffers"] = None
+    if buffers is not None:
+        state.update(zip(("xl", "zl", "fill_lo", "xh", "zh", "fill_hi", "events", "order", "starts"), buffers))
+    targets = None
+    if arrays is not None:
+        targets = []
+        for num_columns, (offsets, rows, coefs, consts, zero_flip) in zip(widths, arrays):
+            target = object.__new__(_SETUP_CLASSES[1])
+            target.__dict__.update(q=q, num_columns=num_columns, offsets=offsets, rows=rows, coefs=coefs,
+                                   consts=consts, zero_flip=zero_flip, _scratch=None)
+            targets.append(target)
+        targets = tuple(targets)
+    return packed, targets
 
 
 class PackedFrameShots:
@@ -1006,8 +1077,9 @@ class PackedFrameShots:
             self.fill_hi = np.zeros((num_slots, words) if q == 3 else (1, 1), dtype=np.uint64)
             # Scratch that the kernels write before they read (entries below the event count), so
             # it is not zeroed: at 2 MiB, that was most of the set-up of a small circuit.
-            self.events = np.empty(_EVENT_CAP + stream.block, dtype=np.int64)
-            self.order = np.empty(_EVENT_CAP + stream.block, dtype=np.int64)
+            scratch = _event_scratch(plan.noise_ops.shape[0], self.super_block, self.shots, stream.block)
+            self.events = np.empty(scratch, dtype=np.int64)
+            self.order = np.empty(scratch, dtype=np.int64)
             self.starts = np.zeros(plan.noise_ops.shape[0] + 1, dtype=np.int64)
 
     @property
@@ -1146,18 +1218,43 @@ class PackedTargets:
         return lo, hi
 
     def fill(self, rec_lo, rec_hi, count, out, bit_packed: bool):
-        """Writes the values of `count` shots into the rows of out (one value per entry, or bit-packed)."""
+        """
+        Writes the values of `count` shots into the rows of out (one value per entry, or
+        bit-packed): words then write, or sdim._native's packed_fill, which gives the same values.
+        """
         if count == 0 or self.num_columns == 0:
             return
+        native = _backend._native()
+        if native is not None and self.consts.shape[0] == self.num_columns:
+            try:
+                if native.packed_fill(rec_lo, rec_hi, self.q, self.offsets, self.rows, self.coefs, self.consts,
+                                      self.zero_flip, count, out, bit_packed):
+                    return
+            except TypeError:
+                # Arrays of other dtypes or layouts than the native call takes.
+                pass
         lo, hi = self.words(rec_lo, rec_hi, (count + 63) >> 6)
         write(lo, hi, self.q, self.zero_flip, count, out, bit_packed)
 
+
+
+# The classes that native_setup makes, as defined here.
+_SETUP_CLASSES = (PackedFrameShots, PackedTargets)
 
 def write(lo, hi, q, flip, count, out, bit_packed: bool):
     """
     Writes `count` shots of the words lo (and hi at q = 3), (columns, words) uint64, plus flip,
     into the rows of out: one value per entry, or bit-packed (uint8, ceil(columns / 8) per row).
+    sdim._native writes the same values where it can.
     """
+    native = _backend._native()
+    if native is not None:
+        try:
+            if native.packed_write(lo, hi, q, flip, count, out, bit_packed):
+                return
+        except TypeError:
+            # Arrays of other dtypes or layouts than the native call takes.
+            pass
     tile_lo = np.empty(64, dtype=np.uint64)
     if bit_packed:
         _pack_rows(lo, flip, count, out, tile_lo)

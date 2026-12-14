@@ -729,3 +729,23 @@ class ExtendedTableau(Tableau):
         self.x_block[:, col] *=  exponent 
         self.z_block[:, col] *= exponent
         self.phase_vector[col] %= self.order
+
+
+def _identity_rows(n: int) -> np.ndarray:
+    """np.eye(n, dtype=np.int64), in fewer NumPy calls."""
+    rows = np.zeros((n, n), dtype=np.int64)
+    rows.ravel()[::n + 1] = 1
+    return rows
+
+
+def default_extended_tableau(n: int, d: int):
+    """
+    ExtendedTableau(n, d) for Python ints n >= 0 and d: the same attributes, made in the same
+    order, without the dataclass __init__ and __post_init__.
+    """
+    tableau = object.__new__(ExtendedTableau)
+    tableau.__dict__.update(
+        num_qudits=n, dimension=d, phase_vector=np.zeros(n, dtype=np.int64), z_block=_identity_rows(n),
+        x_block=np.zeros((n, n), dtype=np.int64), destab_phase_vector=np.zeros(n, dtype=np.int64),
+        destab_z_block=np.zeros((n, n), dtype=np.int64), destab_x_block=_identity_rows(n))
+    return tableau
