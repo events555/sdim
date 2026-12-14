@@ -16,11 +16,13 @@ using namespace nb::literals;
 namespace sdim_native {
 namespace {
 
-DemInt64 view(const std::vector<int64_t>& values) { return DemInt64(values.data(), {values.size()}); }
+nb::object n_det_obj(int64_t v) { return nb::int_(v); }
 
-DemInt64 as_view(nb::handle array) { return nb::cast<DemInt64>(array); }
-
-bool is_str(nb::handle item) { return PyUnicode_Check(item.ptr()); }
+nb::object to_numpy(std::vector<int64_t>&& values) {
+    auto* data = new std::vector<int64_t>(std::move(values));
+    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
+    return nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(data->data(), {data->size()}, owner).cast();
+}
 
 // The unit-fault responses of `_compile` (its arguments of _Compiled after the dimension) for the
 // store's block arrays, or None where `_compile` would take another path or raise: nothing here
@@ -29,8 +31,8 @@ bool is_str(nb::handle item) { return PyUnicode_Check(item.ptr()); }
 // gates is the store's (store_ir) without them, and the detectors take the cached terms of
 // `resolve` (store_terms).
 nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, nb::list params, DemInt64 qudits,
-                             DemInt64 targets, int64_t n_qudits, nb::handle dimension, int64_t d,
-                             nb::handle probability_mode, nb::handle resolve, int64_t n1_id, double den1,
+                             DemInt64 targets, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
+                             int64_t n1_id, double den1,
                              double den2, double den4, DemInt64 probe_count, DemInt64 probe_qudit,
                              DemInt64 probe_kind, DemInt64 code_two_qudit) {
     const size_t blocks = ends.shape(0);
@@ -58,36 +60,41 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
         start = end;
     }
     // _store_split.
-    nb::object split = split_noise_fields(view(gid), qudits, targets, DemBool(none.get(), {count}),
-                                          DemBool(none.get() + count, {count}), n_qudits);
-    if (split.is_none() || is_str(split[0])) return nb::none();
-    DemInt64 noise_at = as_view(split[1]);
-    nb::object ir_index_obj = split[2];
-    DemInt64 ir_index = as_view(ir_index_obj);
-    nb::object kept_before = split[3];
-    const size_t n_noise = noise_at.shape(0);
+    NoiseSplit split;
+    if (split_noise_core(gid.data(), qudits.data(), targets.data(), none.get(), none.get() + count, count, n_qudits,
+                         split, nullptr) != 0)
+        return nb::none();
+    const std::vector<int64_t>& noise_at = split.noise_at;
+    const std::vector<int64_t>& ir_index = split.ir_index;
+    const size_t n_noise = noise_at.size();
     std::vector<int64_t> noise_gid(n_noise), noise_q(n_noise), noise_t(n_noise), block_of(n_noise);
     for (size_t k = 0; k < n_noise; ++k) {
-        const int64_t at = noise_at.data()[k];
+        const int64_t at = noise_at[k];
         noise_gid[k] = gid[static_cast<size_t>(at)];
         noise_q[k] = qudits.data()[at];
         noise_t[k] = targets.data()[at];
         block_of[k] = std::upper_bound(ends.data(), ends.data() + blocks, at) - ends.data();
     }
-    nb::object rows = noise_rows_arrays(view(noise_gid), view(noise_q), view(noise_t), view(block_of), params,
-                                        ir_index, n1_id, n_qudits, den1, den2, den4);
-    if (rows.is_none()) return nb::none();
-    nb::object ir = store_ir(ends, gate_ids, kinds, params, qudits, targets, n_qudits, dimension, probability_mode);
-    if (ir.is_none()) return nb::none();
-    nb::object terms = store_terms(ends, gate_ids, params, as_view(ir[4]), as_view(ir[5]), resolve);
-    if (terms.is_none() || !terms[7].is_none()) return nb::none();
+    NoiseRowInts row_ints;
+    nb::object rows = noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), params.ptr(),
+                                      span(ir_index), n1_id, n_qudits, den1, den2, den4, &row_ints);
+    if (rows.is_none() || row_ints.codes.size() != n_noise) return nb::none();
+    // The DEM reads no noise modes, so none are computed.
+    StoreIr ir;
+    if (!store_ir_core(span(ends), span(gate_ids), span(kinds), params.ptr(), span(qudits), span(targets), n_qudits,
+                       dimension, nb::none(), ir))
+        return nb::none();
+    StoreTerms terms;
+    if (!store_terms_core(span(ends), span(gate_ids), params.ptr(), span(ir.detector_at), span(ir.detector_seen),
+                          resolve, terms) ||
+        !terms.error.is_none())
+        return nb::none();
 
     // The IR rows of the gates other than noise gates.
-    auto ir_rows = nb::cast<nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>>(ir[0]);
-    const size_t n_rows = ir_rows.shape(0);
+    const size_t n_rows = ir.ir.size() / 4;
     std::vector<char> drop(n_rows, 0);
     for (size_t k = 0; k < n_noise; ++k) {
-        const int64_t r = ir_index.data()[k];
+        const int64_t r = ir_index[k];
         if (r < 0 || static_cast<size_t>(r) >= n_rows) return nb::none();
         drop[static_cast<size_t>(r)] = 1;
     }
@@ -99,57 +106,52 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
     op_scalar.reserve(n_ops);
     for (size_t r = 0; r < n_rows; ++r) {
         if (drop[r]) continue;
-        const int64_t* row = ir_rows.data() + 4 * r;
+        const int64_t* row = ir.ir.data() + 4 * r;
         op_gid.push_back(row[0]);
         op_qa.push_back(row[1]);
         op_qb.push_back(row[2]);
         op_scalar.push_back(row[3]);
     }
-    nb::object prep = dem_prep(view(op_gid), view(op_qa), view(op_qb), view(op_scalar), n_qudits, d);
-    if (prep.is_none() || !prep[5].is_none()) return nb::none();
-    const int64_t n_recs = nb::cast<int64_t>(prep[4]);
+    DemPrep prep;
+    if (!dem_prep_core(span(op_gid), span(op_qa), span(op_qb), span(op_scalar), n_qudits, d, prep) || prep.error != 0)
+        return nb::none();
+    const int64_t n_recs = prep.n_recs;
 
     // The incidence: (record, target, coefficient) sorted by record and then target, stably.
-    DemInt64 inc_rec = as_view(terms[4]), inc_tgt = as_view(terms[5]), inc_coef = as_view(terms[6]);
-    const size_t n_inc = inc_rec.shape(0);
-    if (inc_tgt.shape(0) != n_inc || inc_coef.shape(0) != n_inc) return nb::none();
+    const std::vector<int64_t>& inc_rec = terms.recs;
+    const std::vector<int64_t>& inc_tgt = terms.tgts;
+    const std::vector<int64_t>& inc_coef = terms.coefs;
+    const size_t n_inc = inc_rec.size();
+    if (inc_tgt.size() != n_inc || inc_coef.size() != n_inc) return nb::none();
     for (size_t k = 0; k < n_inc; ++k)
-        if (inc_rec.data()[k] < 0 || inc_rec.data()[k] >= n_recs) return nb::none();
+        if (inc_rec[k] < 0 || inc_rec[k] >= n_recs) return nb::none();
     std::vector<int64_t> order(n_inc);
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) {
-        const int64_t ra = inc_rec.data()[a], rb = inc_rec.data()[b];
-        return ra != rb ? ra < rb : inc_tgt.data()[a] < inc_tgt.data()[b];
+        const int64_t ra = inc_rec[a], rb = inc_rec[b];
+        return ra != rb ? ra < rb : inc_tgt[a] < inc_tgt[b];
     });
     std::vector<int64_t> rptr(static_cast<size_t>(n_recs) + 1, 0), rtgt(n_inc), rcoef(n_inc);
     for (size_t k = 0; k < n_inc; ++k) {
-        ++rptr[static_cast<size_t>(inc_rec.data()[k]) + 1];
-        rtgt[k] = inc_tgt.data()[order[k]];
-        rcoef[k] = inc_coef.data()[order[k]];
+        ++rptr[static_cast<size_t>(inc_rec[k]) + 1];
+        rtgt[k] = inc_tgt[order[k]];
+        rcoef[k] = inc_coef[order[k]];
     }
     for (size_t r = 0; r < static_cast<size_t>(n_recs); ++r) rptr[r + 1] += rptr[r];
 
-    // The noise gates: their codes and qudits from the rows, each probed after the gate before it.
-    std::vector<int64_t> codes(n_noise), q0(n_noise), q1(n_noise), gate_op(n_noise);
-    PyObject* columns[4] = {nb::object(rows[5]).ptr(), nb::object(rows[2]).ptr(), nb::object(rows[3]).ptr(),
-                            kept_before.ptr()};
-    std::vector<int64_t>* outs[4] = {&codes, &q0, &q1, &gate_op};
-    for (int c = 0; c < 4; ++c) {
-        if (!PyList_CheckExact(columns[c]) || static_cast<size_t>(PyList_GET_SIZE(columns[c])) != n_noise)
-            return nb::none();
-        for (size_t k = 0; k < n_noise; ++k) {
-            const long long v = PyLong_AsLongLong(PyList_GET_ITEM(columns[c], static_cast<Py_ssize_t>(k)));
-            if (v == -1 && PyErr_Occurred()) throw nb::python_error();
-            (*outs[c])[k] = c == 3 ? v - 1 : v;
-        }
-    }
-    nb::object out = dem_responses(view(op_gid), view(op_qa), as_view(prep[0]), as_view(prep[1]), as_view(prep[2]),
-                                   as_view(prep[3]), view(rptr), view(rtgt), view(rcoef), view(codes), view(q0),
-                                   view(q1), view(gate_op), probe_count, probe_qudit, probe_kind, code_two_qudit, d,
-                                   n_qudits);
-    if (out.is_none() || is_str(out[0])) return nb::none();
-    return nb::make_tuple(terms[0], terms[1], terms[2], terms[3], rows[0], rows[1], rows[5], rows[4], rows[2],
-                          rows[3], rows[6], rows[7], rows[8], out[0], out[1], out[2], out[3]);
+    // The noise gates, each probed after the gate before it.
+    std::vector<int64_t> gate_op(n_noise);
+    for (size_t k = 0; k < n_noise; ++k) gate_op[k] = split.kept_before[k] - 1;
+    DemResponses out;
+    if (dem_responses_core(span(op_gid), span(op_qa), span(prep.qb), span(prep.mul_a), span(prep.mul_inv),
+                           span(prep.rec_of_op), span(rptr), span(rtgt), span(rcoef), span(row_ints.codes),
+                           span(row_ints.q0), span(row_ints.q1), span(gate_op), span(probe_count), span(probe_qudit),
+                           span(probe_kind), span(code_two_qudit), d, n_qudits, out) != 0)
+        return nb::none();
+    return nb::make_tuple(n_det_obj(terms.n_det), n_det_obj(terms.n_obs), terms.det_labels, terms.obs_labels,
+                          rows[0], rows[1], rows[5], rows[4], rows[2], rows[3], rows[6], rows[7], rows[8],
+                          to_numpy(std::move(out.probe_start)), to_numpy(std::move(out.ptr)),
+                          to_numpy(std::move(out.tgt)), to_numpy(std::move(out.val)));
 }
 
 }  // namespace
@@ -157,7 +159,7 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
 void bind_dem_fused(nb::module_& m) {
     m.def("dem_compile_store", &dem_compile_store, "ends"_a.noconvert(), "gate_ids"_a.noconvert(),
           "kinds"_a.noconvert(), "params"_a, "qudits"_a.noconvert(), "targets"_a.noconvert(), "n_qudits"_a,
-          "dimension"_a, "d"_a, "probability_mode"_a, "resolve"_a, "n1_id"_a, "den1"_a, "den2"_a, "den4"_a,
+          "dimension"_a, "d"_a, "resolve"_a, "n1_id"_a, "den1"_a, "den2"_a, "den4"_a,
           "probe_count"_a.noconvert(), "probe_qudit"_a.noconvert(), "probe_kind"_a.noconvert(),
           "code_two_qudit"_a.noconvert(),
           "The arguments of sdim.dem._Compiled after the dimension for a circuit held as a store, from its block "

@@ -390,7 +390,7 @@ from ._jit import _kernel
 from .circuit import Circuit, _OperationStore
 from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
 from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_table, _member, _prob_dist_cdf,
-                      _detector_caches, _event_probability_mode, _refuse_non_clifford_gates, _store_detectors,
+                      _detector_caches, _refuse_non_clifford_gates, _store_detectors,
                       _store_ir)
 from . import program as _program_module
 
@@ -6567,7 +6567,7 @@ def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int):
             _NOISE_DENOMINATORS.clear()
         den = _NOISE_DENOMINATORS[d] = [1.0 - 1 / d ** k for k in (1, 2, 4)]
     out = native.dem_compile_store(arrays[0], arrays[1], arrays[2], arrays[3], arrays[5], arrays[6], n_qudits,
-                                   circuit.dimension, d, _event_probability_mode, _store_resolver(d), _N1, *den,
+                                   circuit.dimension, d, _store_resolver(d), _N1, *den,
                                    _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT)
     if out is None:
         return None

@@ -454,7 +454,8 @@ PyObject* key(int k) {
 // dict of str keys without pauli_probs or prob_dist, an N1 channel d, f or p, prob an exact float or
 // int (present for N1), and a probability at most the fully mixing value.
 template <class Gate>
-nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4) {
+nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4,
+                   NoiseRowInts* ints = nullptr) {
     static PyObject* channel_names[4] = {nullptr};
     if (channel_names[0] == nullptr) {
         const char* raw[4] = {"d", "f", "p", "d2"};
@@ -470,6 +471,15 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
     int64_t parsed_gate = 0;
     nb::object parsed_channel, parsed_prob, parsed_pi, parsed_code, parsed_gate_obj;
     nb::object params_ref;  // keeps parsed_params alive
+    int64_t parsed_code_int = 0;
+    if (ints != nullptr) {
+        ints->codes.clear();
+        ints->q0.clear();
+        ints->q1.clear();
+        ints->codes.reserve(static_cast<size_t>(n));
+        ints->q0.reserve(static_cast<size_t>(n));
+        ints->q1.reserve(static_cast<size_t>(n));
+    }
     for (Py_ssize_t i = 0; i < n; ++i) {
         PyObject *params = nullptr, *ir_index = nullptr;
         int64_t g = 0, q0 = 0, q1 = -1;
@@ -535,6 +545,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
             if (pi > limit) return nb::none();
             parsed_pi = nb::steal(PyFloat_FromDouble(1.0 < pi ? 1.0 : pi));
             parsed_code = nb::steal(PyLong_FromLong(code));
+            parsed_code_int = code;
             parsed_gate_obj = nb::steal(PyLong_FromLongLong(g));
             if (!parsed_prob.is_valid() || !parsed_pi.is_valid() || !parsed_code.is_valid() ||
                 !parsed_gate_obj.is_valid())
@@ -545,6 +556,11 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         }
         if (!n1 && q1 < 0 && q1 >= -n_qudits) q1 += n_qudits;
         if (q0 < 0 && q0 >= -n_qudits) q0 += n_qudits;
+        if (ints != nullptr) {
+            ints->codes.push_back(parsed_code_int);
+            ints->q0.push_back(q0);
+            ints->q1.push_back(q1);
+        }
         PyObject* made[3] = {PyLong_FromLongLong(q0), PyLong_FromLongLong(q1), PyLong_FromSsize_t(i)};
         if (made[0] == nullptr || made[1] == nullptr || made[2] == nullptr) {
             for (int m = 0; m < 3; ++m) Py_XDECREF(made[m]);
@@ -595,28 +611,34 @@ nb::object noise_rows(nb::handle noise_obj, int64_t n1_id, int64_t n_qudits, dou
 // See noise_rows_arrays below.
 }  // namespace
 
-nb::object noise_rows_arrays(ConstInt64Vector gid, ConstInt64Vector q0s, ConstInt64Vector q1s,
-                             ConstInt64Vector block_of, nb::handle block_params, ConstInt64Vector ir_indices,
-                             int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4) {
-    PyObject* params_list = block_params.ptr();
-    const auto n = static_cast<Py_ssize_t>(gid.shape(0));
-    if (!PyList_CheckExact(params_list) || q0s.shape(0) != gid.shape(0) || q1s.shape(0) != gid.shape(0) ||
-        block_of.shape(0) != gid.shape(0) || ir_indices.shape(0) != gid.shape(0))
+nb::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_of, PyObject* params_list,
+                           I64Span ir_indices, int64_t n1_id, int64_t n_qudits, double den1, double den2,
+                           double den4, NoiseRowInts* ints) {
+    const auto n = static_cast<Py_ssize_t>(gid.n);
+    if (!PyList_CheckExact(params_list) || q0s.n != gid.n || q1s.n != gid.n || block_of.n != gid.n ||
+        ir_indices.n != gid.n)
         return nb::none();
     auto gate = [&](Py_ssize_t i, PyObject*& params, int64_t& g, int64_t& q0, int64_t& q1, PyObject*& ir_index,
                     nb::object& hold) {
-        const int64_t b = block_of.data()[i];
+        const int64_t b = block_of.p[i];
         if (b < 0 || b >= PyList_GET_SIZE(params_list)) return false;
         params = PyList_GET_ITEM(params_list, b);
         hold = nb::borrow(params);
-        g = gid.data()[i];
-        q0 = q0s.data()[i];
-        q1 = q1s.data()[i];
-        ir_index = PyLong_FromLongLong(ir_indices.data()[i]);
+        g = gid.p[i];
+        q0 = q0s.p[i];
+        q1 = q1s.p[i];
+        ir_index = PyLong_FromLongLong(ir_indices.p[i]);
         if (ir_index == nullptr) throw nb::python_error();
         return true;
     };
-    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4);
+    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4, ints);
+}
+
+nb::object noise_rows_arrays(ConstInt64Vector gid, ConstInt64Vector q0s, ConstInt64Vector q1s,
+                             ConstInt64Vector block_of, nb::handle block_params, ConstInt64Vector ir_indices,
+                             int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4) {
+    return noise_rows_core(span(gid), span(q0s), span(q1s), span(block_of), block_params.ptr(), span(ir_indices),
+                           n1_id, n_qudits, den1, den2, den4, nullptr);
 }
 
 namespace {

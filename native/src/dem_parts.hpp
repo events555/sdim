@@ -7,11 +7,76 @@
 #include <nanobind/ndarray.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace sdim_native {
 
 using DemInt64 = nanobind::ndarray<const int64_t, nanobind::ndim<1>, nanobind::c_contig, nanobind::device::cpu>;
 using DemBool = nanobind::ndarray<const bool, nanobind::ndim<1>, nanobind::c_contig, nanobind::device::cpu>;
+
+// A read-only int64 buffer: what the passes below read from an array, with no array made.
+struct I64Span {
+    const int64_t* p = nullptr;
+    size_t n = 0;
+};
+inline I64Span span(const DemInt64& a) { return {a.data(), a.shape(0)}; }
+inline I64Span span(const std::vector<int64_t>& v) { return {v.data(), v.size()}; }
+
+// store_ir's results (see first_call.cpp): IR rows (4 per row), noise columns, detector positions.
+struct StoreIr {
+    std::vector<int64_t> ir, noise_kind, noise_mode, detector_at, detector_seen;
+    std::vector<double> noise_log_q;
+    int64_t measured = 0;
+};
+// store_ir without making arrays; false where store_ir returns None.  A None probability_mode
+// leaves the mode columns 0 (callers that do not read them).
+bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* params, I64Span qudits, I64Span targets,
+                   int64_t num_qudits, nanobind::handle dimension, nanobind::handle probability_mode, StoreIr& out);
+
+// store_terms's results.
+struct StoreTerms {
+    int64_t n_det = 0, n_obs = 0;
+    nanobind::list det_labels, obs_labels;
+    std::vector<int64_t> recs, tgts, coefs;
+    nanobind::object error;
+};
+bool store_terms_core(I64Span ends, I64Span gate_ids, PyObject* params, I64Span detector_at, I64Span detector_seen,
+                      nanobind::handle resolve, StoreTerms& out);
+
+// split_noise_fields's results: status 0 (ok), 1 (a qudit outside the circuit: "bad").
+struct NoiseSplit {
+    std::vector<int64_t> noise_at, ir_index, kept_before;
+};
+int split_noise_core(const int64_t* gid, const int64_t* qudit, const int64_t* target, const bool* qudit_none,
+                     const bool* target_none, size_t n, int64_t n_qudits, NoiseSplit& out, std::vector<bool>* keep);
+
+// dem_prep's results; error 0 (None), 1 ("index", e1) or 2 ("twice", e1, e2, e3).
+struct DemPrep {
+    std::vector<int64_t> qb, mul_a, mul_inv, rec_of_op;
+    int64_t n_recs = 0;
+    int error = 0;
+    int64_t e1 = 0, e2 = 0, e3 = 0;
+};
+bool dem_prep_core(I64Span gid, I64Span qa, I64Span qb, I64Span scalar, int64_t n_qudits, int64_t d, DemPrep& out);
+
+// dem_responses's results: status -1 (None), 0 (ok: the four vectors), 1 (error: an error tuple).
+struct DemResponses {
+    std::vector<int64_t> probe_start, ptr, tgt, val;
+    nanobind::object error;
+};
+int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Span mul_inv, I64Span rec_of_op,
+                       I64Span rptr, I64Span rtgt, I64Span rcoef, I64Span codes, I64Span q0, I64Span q1,
+                       I64Span gate_op, I64Span probe_count, I64Span probe_qudit_table, I64Span probe_kind_table,
+                       I64Span code_two_qudit, int64_t d, int64_t n_qudits, DemResponses& out);
+
+// noise_rows_arrays's columns (a tuple of 10 lists, or None) and, when it is not None, the
+// codes and qudits of the gates as ints.
+struct NoiseRowInts {
+    std::vector<int64_t> codes, q0, q1;
+};
+nanobind::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_of, PyObject* block_params,
+                                 I64Span ir_indices, int64_t n1_id, int64_t n_qudits, double den1, double den2,
+                                 double den4, NoiseRowInts* ints);
 
 nanobind::object store_ir(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, nanobind::list params, DemInt64 qudits,
                           DemInt64 targets, int64_t num_qudits, nanobind::handle dimension,

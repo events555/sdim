@@ -54,22 +54,27 @@ int64_t inverse_mod(int64_t a, int64_t d) {
 // _frame_qudits raises them.  None when a MUL factor has no inverse (Python's pow raises).
 }  // namespace
 
-nb::object dem_prep(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Vector qb, ConstInt64Vector scalar,
-                    int64_t n_qudits, int64_t d) {
-    const size_t n = gid.shape(0);
-    if (d < 2 || d >= (int64_t(1) << 31) || qa.shape(0) != n || qb.shape(0) != n || scalar.shape(0) != n)
-        return nb::none();
-    const int64_t* g = gid.data();
-    const int64_t* a = qa.data();
-    const int64_t* b = qb.data();
-    const int64_t* s = scalar.data();
-    std::vector<int64_t> mul_a(n, 1), mul_inv(n, 1), rec_of_op(n, -1), qb2(b, b + n);
+bool dem_prep_core(I64Span gid, I64Span qa, I64Span qb, I64Span scalar, int64_t n_qudits, int64_t d, DemPrep& out) {
+    const size_t n = gid.n;
+    if (d < 2 || d >= (int64_t(1) << 31) || qa.n != n || qb.n != n || scalar.n != n) return false;
+    const int64_t* g = gid.p;
+    const int64_t* a = qa.p;
+    const int64_t* b = qb.p;
+    const int64_t* s = scalar.p;
+    std::vector<int64_t>& mul_a = out.mul_a;
+    std::vector<int64_t>& mul_inv = out.mul_inv;
+    std::vector<int64_t>& rec_of_op = out.rec_of_op;
+    std::vector<int64_t>& qb2 = out.qb;
+    mul_a.assign(n, 1);
+    mul_inv.assign(n, 1);
+    rec_of_op.assign(n, -1);
+    qb2.assign(b, b + n);
     int64_t n_recs = 0;
     for (size_t i = 0; i < n; ++i) {
         if (g[i] == kMul) {
             const int64_t f = ((s[i] % d) + d) % d;
             const int64_t inv = inverse_mod(f, d);
-            if (inv < 0) return nb::none();
+            if (inv < 0) return false;
             mul_a[i] = f;
             mul_inv[i] = inv;
         }
@@ -103,14 +108,31 @@ nb::object dem_prep(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Vector 
             see(a[i]);
         }
     }
-    nb::object error = nb::none();
+    out.n_recs = n_recs;
+    out.error = 0;
     if (any && (lo < 0 || hi >= n_qudits)) {
-        error = nb::make_tuple("index", lo < 0 ? lo : hi);
+        out.error = 1;
+        out.e1 = lo < 0 ? lo : hi;
     } else if (same >= 0) {
-        error = nb::make_tuple("twice", same, g[same], a[same]);
+        out.error = 2;
+        out.e1 = same;
+        out.e2 = g[same];
+        out.e3 = a[same];
     }
-    return nb::make_tuple(to_numpy(std::move(qb2)), to_numpy(std::move(mul_a)), to_numpy(std::move(mul_inv)),
-                          to_numpy(std::move(rec_of_op)), n_recs, error);
+    return true;
+}
+
+nb::object dem_prep(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Vector qb, ConstInt64Vector scalar,
+                    int64_t n_qudits, int64_t d) {
+    DemPrep p;
+    if (!dem_prep_core(span(gid), span(qa), span(qb), span(scalar), n_qudits, d, p)) return nb::none();
+    nb::object error = nb::none();
+    if (p.error == 1)
+        error = nb::make_tuple("index", p.e1);
+    else if (p.error == 2)
+        error = nb::make_tuple("twice", p.e1, p.e2, p.e3);
+    return nb::make_tuple(to_numpy(std::move(p.qb)), to_numpy(std::move(p.mul_a)), to_numpy(std::move(p.mul_inv)),
+                          to_numpy(std::move(p.rec_of_op)), p.n_recs, error);
 }
 
 namespace {
@@ -329,37 +351,36 @@ void backward_sweep(const int64_t* gid, const int64_t* qa, const int64_t* qb, co
 // ("twice", gate) or ("random", targets) for the errors _compile raises, or None.
 }  // namespace
 
-nb::object dem_responses(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Vector qb, ConstInt64Vector mul_a,
-                         ConstInt64Vector mul_inv, ConstInt64Vector rec_of_op, ConstInt64Vector rptr,
-                         ConstInt64Vector rtgt, ConstInt64Vector rcoef, ConstInt64Vector codes, ConstInt64Vector q0,
-                         ConstInt64Vector q1, ConstInt64Vector gate_op, ConstInt64Vector probe_count,
-                         ConstInt64Vector probe_qudit_table, ConstInt64Vector probe_kind_table,
-                         ConstInt64Vector code_two_qudit, int64_t d, int64_t n_qudits) {
-    const int64_t n_ops = static_cast<int64_t>(gid.shape(0));
-    const size_t n_gates = codes.shape(0);
-    const int64_t n_codes = static_cast<int64_t>(probe_count.shape(0));
-    if (d < 2 || d >= (int64_t(1) << 31) || n_qudits < 0 || qa.shape(0) != gid.shape(0) ||
-        qb.shape(0) != gid.shape(0) || mul_a.shape(0) != gid.shape(0) || mul_inv.shape(0) != gid.shape(0) ||
-        rec_of_op.shape(0) != gid.shape(0) || rptr.shape(0) < 1 || rtgt.shape(0) != rcoef.shape(0) ||
-        q0.shape(0) != n_gates || q1.shape(0) != n_gates || gate_op.shape(0) != n_gates ||
-        probe_qudit_table.shape(0) != 4 * probe_count.shape(0) || probe_kind_table.shape(0) != 4 * probe_count.shape(0) ||
-        code_two_qudit.shape(0) != probe_count.shape(0))
-        return nb::none();
-    const int64_t* g = gid.data();
-    const int64_t* c = codes.data();
-    std::vector<int64_t> probe_start(n_gates + 1, 0);
+int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Span mul_inv, I64Span rec_of_op,
+                       I64Span rptr, I64Span rtgt, I64Span rcoef, I64Span codes, I64Span q0, I64Span q1,
+                       I64Span gate_op, I64Span probe_count, I64Span probe_qudit_table, I64Span probe_kind_table,
+                       I64Span code_two_qudit, int64_t d, int64_t n_qudits, DemResponses& result) {
+    const int64_t n_ops = static_cast<int64_t>(gid.n);
+    const size_t n_gates = codes.n;
+    const int64_t n_codes = static_cast<int64_t>(probe_count.n);
+    if (d < 2 || d >= (int64_t(1) << 31) || n_qudits < 0 || qa.n != gid.n || qb.n != gid.n || mul_a.n != gid.n ||
+        mul_inv.n != gid.n || rec_of_op.n != gid.n || rptr.n < 1 || rtgt.n != rcoef.n || q0.n != n_gates ||
+        q1.n != n_gates || gate_op.n != n_gates || probe_qudit_table.n != 4 * probe_count.n ||
+        probe_kind_table.n != 4 * probe_count.n || code_two_qudit.n != probe_count.n)
+        return -1;
+    const int64_t* g = gid.p;
+    const int64_t* c = codes.p;
+    std::vector<int64_t>& probe_start = result.probe_start;
+    probe_start.assign(n_gates + 1, 0);
     for (size_t i = 0; i < n_gates; ++i) {
-        if (c[i] < 0 || c[i] >= n_codes) return nb::none();
-        probe_start[i + 1] = probe_start[i] + probe_count.data()[c[i]];
+        if (c[i] < 0 || c[i] >= n_codes) return -1;
+        probe_start[i + 1] = probe_start[i] + probe_count.p[c[i]];
     }
     const int64_t n_noise = probe_start[n_gates];
     std::vector<int64_t> probe_op, probe_qudit, probe_kind;
-    probe_op.reserve(static_cast<size_t>(n_noise + n_qudits));
+    probe_op.reserve(static_cast<size_t>(n_noise + n_qudits + n_ops));
+    probe_qudit.reserve(probe_op.capacity());
+    probe_kind.reserve(probe_op.capacity());
     for (size_t i = 0; i < n_gates; ++i)
         for (int64_t k = 0; k < probe_start[i + 1] - probe_start[i]; ++k) {
-            probe_op.push_back(gate_op.data()[i]);
-            probe_qudit.push_back(probe_qudit_table.data()[4 * c[i] + k] == 0 ? q0.data()[i] : q1.data()[i]);
-            probe_kind.push_back(probe_kind_table.data()[4 * c[i] + k]);
+            probe_op.push_back(gate_op.p[i]);
+            probe_qudit.push_back(probe_qudit_table.p[4 * c[i] + k] == 0 ? q0.p[i] : q1.p[i]);
+            probe_kind.push_back(probe_kind_table.p[4 * c[i] + k]);
         }
     for (int64_t q = 0; q < n_qudits; ++q) {
         probe_op.push_back(-1);
@@ -369,21 +390,26 @@ nb::object dem_responses(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Ve
     for (int64_t i = 0; i < n_ops; ++i)
         if (g[i] == kM || g[i] == kMX || g[i] == kReset) {
             probe_op.push_back(i);
-            probe_qudit.push_back(qa.data()[i]);
+            probe_qudit.push_back(qa.p[i]);
             probe_kind.push_back(g[i] == kMX ? 0 : 1);
         }
     if (!probe_qudit.empty()) {
         const auto [lo, hi] = std::minmax_element(probe_qudit.begin(), probe_qudit.end());
-        if (*lo < 0 || *hi >= n_qudits) return nb::make_tuple("index", *lo < 0 ? *lo : *hi);
+        if (*lo < 0 || *hi >= n_qudits) {
+            result.error = nb::make_tuple("index", *lo < 0 ? *lo : *hi);
+            return 1;
+        }
     }
     for (size_t i = 0; i < n_gates; ++i)
-        if (code_two_qudit.data()[c[i]] && q0.data()[i] == q1.data()[i])
-            return nb::make_tuple("twice", static_cast<int64_t>(i));
+        if (code_two_qudit.p[c[i]] && q0.p[i] == q1.p[i]) {
+            result.error = nb::make_tuple("twice", static_cast<int64_t>(i));
+            return 1;
+        }
     for (int64_t p : probe_op)
-        if (p < -1 || p >= n_ops) return nb::none();
+        if (p < -1 || p >= n_ops) return -1;
     for (int64_t i = 0; i < n_ops; ++i) {
-        const int64_t r = rec_of_op.data()[i];
-        if (r >= 0 && r + 1 >= static_cast<int64_t>(rptr.shape(0))) return nb::none();
+        const int64_t r = rec_of_op.p[i];
+        if (r >= 0 && r + 1 >= static_cast<int64_t>(rptr.n)) return -1;
     }
     // np.argsort(-probe_op, kind="stable"): by decreasing op, ties in probe order (a counting sort).
     const size_t n_probes = probe_op.size();
@@ -391,9 +417,11 @@ nb::object dem_responses(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Ve
     for (int64_t p : probe_op) ++bucket[static_cast<size_t>(n_ops - 1 - p) + 1];
     for (size_t k = 1; k < bucket.size(); ++k) bucket[k] += bucket[k - 1];
     for (size_t k = 0; k < n_probes; ++k) visit[static_cast<size_t>(bucket[static_cast<size_t>(n_ops - 1 - probe_op[k])]++)] = static_cast<int64_t>(k);
-    std::vector<int64_t> ptr, tgt, val;
-    backward_sweep(g, qa.data(), qb.data(), mul_a.data(), mul_inv.data(), rec_of_op.data(), rptr.data(), rtgt.data(),
-                   rcoef.data(), n_ops, visit, probe_op, probe_qudit, probe_kind, d, n_qudits, ptr, tgt, val);
+    std::vector<int64_t>& ptr = result.ptr;
+    std::vector<int64_t>& tgt = result.tgt;
+    std::vector<int64_t>& val = result.val;
+    backward_sweep(g, qa.p, qb.p, mul_a.p, mul_inv.p, rec_of_op.p, rptr.p, rtgt.p,
+                   rcoef.p, n_ops, visit, probe_op, probe_qudit, probe_kind, d, n_qudits, ptr, tgt, val);
     const int64_t end = ptr[static_cast<size_t>(n_noise)];
     if (end < static_cast<int64_t>(tgt.size())) {
         std::vector<int64_t> random(tgt.begin() + end, tgt.end());
@@ -401,12 +429,30 @@ nb::object dem_responses(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Ve
         random.erase(std::unique(random.begin(), random.end()), random.end());
         nb::list names;
         for (int64_t t : random) names.append(t);
-        return nb::make_tuple("random", names);
+        result.error = nb::make_tuple("random", names);
+        return 1;
     }
     ptr.resize(static_cast<size_t>(n_noise) + 1);
-    return nb::make_tuple(to_numpy(std::move(probe_start)), to_numpy(std::move(ptr)), to_numpy(std::move(tgt)),
-                          to_numpy(std::move(val)));
+    return 0;
 }
+
+nb::object dem_responses(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Vector qb, ConstInt64Vector mul_a,
+                         ConstInt64Vector mul_inv, ConstInt64Vector rec_of_op, ConstInt64Vector rptr,
+                         ConstInt64Vector rtgt, ConstInt64Vector rcoef, ConstInt64Vector codes, ConstInt64Vector q0,
+                         ConstInt64Vector q1, ConstInt64Vector gate_op, ConstInt64Vector probe_count,
+                         ConstInt64Vector probe_qudit_table, ConstInt64Vector probe_kind_table,
+                         ConstInt64Vector code_two_qudit, int64_t d, int64_t n_qudits) {
+    DemResponses r;
+    const int status = dem_responses_core(span(gid), span(qa), span(qb), span(mul_a), span(mul_inv), span(rec_of_op),
+                                          span(rptr), span(rtgt), span(rcoef), span(codes), span(q0), span(q1),
+                                          span(gate_op), span(probe_count), span(probe_qudit_table),
+                                          span(probe_kind_table), span(code_two_qudit), d, n_qudits, r);
+    if (status < 0) return nb::none();
+    if (status > 0) return r.error;
+    return nb::make_tuple(to_numpy(std::move(r.probe_start)), to_numpy(std::move(r.ptr)), to_numpy(std::move(r.tgt)),
+                          to_numpy(std::move(r.val)));
+}
+
 
 namespace {
 
@@ -414,6 +460,39 @@ namespace {
 // ("bad", index, whether it is the qudit and not the target), or (kept mask, noise positions, IR
 // index of each noise gate, kept operations before each as a list).
 }  // namespace
+
+int split_noise_core(const int64_t* g, const int64_t* q, const int64_t* t, const bool* qn, const bool* tn, size_t n,
+                     int64_t n_qudits, NoiseSplit& out, std::vector<bool>* keep) {
+    const int64_t lo = -n_qudits;
+    for (size_t i = 0; i < n; ++i) {
+        const bool bad_qudit = !qn[i] && (q[i] < lo || q[i] >= n_qudits) && (g[i] < 19 || g[i] > 21);
+        const bool two = (g[i] >= 9 && g[i] <= 13) || g[i] == 18;
+        const bool bad_target = !tn[i] && (t[i] < lo || t[i] >= n_qudits) && two;
+        if (bad_qudit || bad_target) {
+            out.noise_at.assign(1, static_cast<int64_t>(i));
+            out.ir_index.assign(1, bad_qudit ? 1 : 0);
+            return 1;
+        }
+    }
+    out.noise_at.clear();
+    out.ir_index.clear();
+    out.kept_before.clear();
+    if (keep != nullptr) keep->assign(n, false);
+    int64_t present = 0, kept = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const bool noise = g[i] == 17 || g[i] == 18;
+        const bool k = g[i] != 0 && !noise;
+        if (keep != nullptr) (*keep)[i] = k;
+        if (noise) {
+            out.noise_at.push_back(static_cast<int64_t>(i));
+            out.ir_index.push_back(present);
+            out.kept_before.push_back(kept);
+        }
+        present += g[i] != 0;
+        kept += k;
+    }
+    return 0;
+}
 
 nb::object split_noise_fields(ConstInt64Vector gid, ConstInt64Vector qudit, ConstInt64Vector target,
                               nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu> qudit_none,
@@ -423,36 +502,18 @@ nb::object split_noise_fields(ConstInt64Vector gid, ConstInt64Vector qudit, Cons
     if (qudit.shape(0) != n || target.shape(0) != n || qudit_none.shape(0) != n || target_none.shape(0) != n ||
         n_qudits < 0)
         return nb::none();
-    const int64_t* g = gid.data();
-    const int64_t* q = qudit.data();
-    const int64_t* t = target.data();
-    const bool* qn = qudit_none.data();
-    const bool* tn = target_none.data();
-    const int64_t lo = -n_qudits;
-    for (size_t i = 0; i < n; ++i) {
-        const bool bad_qudit = !qn[i] && (q[i] < lo || q[i] >= n_qudits) && (g[i] < 19 || g[i] > 21);
-        const bool two = (g[i] >= 9 && g[i] <= 13) || g[i] == 18;
-        const bool bad_target = !tn[i] && (t[i] < lo || t[i] >= n_qudits) && two;
-        if (bad_qudit || bad_target) return nb::make_tuple("bad", static_cast<int64_t>(i), bad_qudit);
-    }
+    NoiseSplit split;
+    std::vector<bool> keep_bits;
+    if (split_noise_core(gid.data(), qudit.data(), target.data(), qudit_none.data(), target_none.data(), n, n_qudits,
+                         split, &keep_bits) != 0)
+        return nb::make_tuple("bad", split.noise_at[0], split.ir_index[0] != 0);
     auto* keep = new bool[n ? n : 1];
     nb::capsule own_keep(keep, [](void* p) noexcept { delete[] static_cast<bool*>(p); });
-    std::vector<int64_t> noise_at, ir_index;
+    for (size_t i = 0; i < n; ++i) keep[i] = keep_bits[i];
     nb::list kept_before;
-    int64_t present = 0, kept = 0;
-    for (size_t i = 0; i < n; ++i) {
-        const bool noise = g[i] == 17 || g[i] == 18;
-        keep[i] = g[i] != 0 && !noise;
-        if (noise) {
-            noise_at.push_back(static_cast<int64_t>(i));
-            ir_index.push_back(present);
-            kept_before.append(kept);
-        }
-        present += g[i] != 0;
-        kept += keep[i];
-    }
+    for (int64_t k : split.kept_before) kept_before.append(k);
     return nb::make_tuple(nb::ndarray<nb::numpy, bool, nb::ndim<1>>(keep, {n}, own_keep).cast(),
-                          to_numpy(std::move(noise_at)), to_numpy(std::move(ir_index)), kept_before);
+                          to_numpy(std::move(split.noise_at)), to_numpy(std::move(split.ir_index)), kept_before);
 }
 
 namespace {

@@ -870,3 +870,46 @@ def test_native_block_states_and_sum_match_numpy(monkeypatch):
     for size in list(range(0, 300)) + [1000, 4097, 8191, 8192, 8193, 50001]:
         x = nrng.random(size) * nrng.integers(1, 60, size)
         assert native.numpy_sum(x) == float(x.sum())
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_fused_dem_compile_fields_match_the_python_compile(q, monkeypatch):
+    """
+    dem_compile_store, which runs its passes on buffers with no arrays between them, gives every
+    field of the _Compiled that the Python steps of `_compile` give, on random plain circuits.
+    """
+    import sdim.dem as dem_module
+    monkeypatch.setattr(dem_module, "_SHARE_COMPILES", False)
+    hits = 0
+    for seed in range(40):
+        circuit = _dem_circuit(q, 91000 * q + seed)
+        try:
+            native = dem_module._compile(circuit)
+            fused = dem_module._store_compiled(_backend.compile_operations(circuit), circuit, circuit.num_qudits,
+                                               int(circuit.dimension))
+        except Exception as error:
+            native, fused = (type(error), str(error)), None
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_store_compiled", lambda *args: None)
+            try:
+                python = dem_module._compile(circuit)
+            except Exception as error:
+                python = (type(error), str(error))
+        if isinstance(python, tuple):
+            assert native == python
+            assert fused is None
+            continue
+        if fused is None:
+            continue
+        hits += 1
+        for got in (native, fused):
+            for name in ("dimension", "num_detectors", "num_observables", "detector_labels", "observable_labels",
+                         "ir_index", "gate_id", "codes", "channels", "q0", "q1", "prob", "pi", "tables"):
+                assert getattr(got, name) == getattr(python, name), name
+                assert [type(v) for v in getattr(got, name) or []] == [type(v) for v in getattr(python, name) or []] \
+                    if isinstance(getattr(python, name), list) else True
+            for name in ("probe_start", "ptr", "tgt", "val"):
+                assert getattr(got, name).dtype == np.int64
+                np.testing.assert_array_equal(getattr(got, name), getattr(python, name))
+    assert hits >= 5
