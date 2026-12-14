@@ -276,13 +276,21 @@ nb::object block_states(uint64_t base, uint64_t gamma, size_t count) {
     return array_of<uint64_t>(std::move(words), count, 4);
 }
 
-// The 12 items of dem_sampler_plan with the bins' log(1 - pmax) of sdim.dem._cached_log_keep (a lookup in its dict
-// `cache`, and on a miss log_keep(p) stored there, the dict cleared first when it holds 4096 or
-// more) inserted after bin_pmax, and its cost with the bins added (cost + n_bins / chunk).
-// None as dem_sampler_plan is.
+// sdim.dem._sampler_arrays of a model that dem_sampler_plan packs, in one call: (cost, args), with
+// args (bin_ptr, bin_pmax, bin_log_keep, info, info.view(float64), always_off, pack, d, thresh,
+// nprime) + no_tables, `constants` being (thresh, nprime), and the three items of `flat` appended
+// to it when it is a list: (mech_prob, has_entries), (order[:n_live], order[n_live:], n_gens) and
+// (never, no_loose, no_loose).  The bins' log(1 - pmax) are those of sdim.dem._cached_log_keep (a
+// lookup in its dict `cache`, and on a miss log_keep(p) stored there, the dict cleared first when
+// it holds 4096 or more), and the cost has the bins added (cost + n_bins / chunk).  None as
+// dem_sampler_plan is.
 nb::object dem_sampler_setup(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, int64_t n_targets,
-                             bool int32_pack, nb::handle cache, nb::handle log_keep, int64_t chunk) {
-    if (!PyDict_CheckExact(cache.ptr()) || chunk < 1) return nb::none();
+                             bool int32_pack, nb::handle cache, nb::handle log_keep, int64_t chunk,
+                             nb::handle constants, nb::handle no_tables, nb::handle no_loose, nb::handle flat) {
+    if (!PyDict_CheckExact(cache.ptr()) || chunk < 1 || !PyTuple_CheckExact(constants.ptr())
+        || PyTuple_GET_SIZE(constants.ptr()) != 2 || !PyTuple_CheckExact(no_tables.ptr())
+        || (!flat.is_none() && !PyList_CheckExact(flat.ptr())) || !numpy_out_detail::numpy().ok())
+        return nb::none();
     nb::object plan = dem_sampler_plan(mechanisms, mechanism_type, d, n_targets, int32_pack);
     if (plan.is_none()) return plan;
     PyObject* items = plan.ptr();
@@ -306,25 +314,38 @@ nb::object dem_sampler_setup(nb::handle mechanisms, nb::handle mechanism_type, i
         if (v == -1.0 && PyErr_Occurred()) throw nb::python_error();
         keep[b] = v;
     }
+    auto item = [&](Py_ssize_t k) { return nb::borrow(PyTuple_GET_ITEM(items, k)); };
+    // plan: (mech_prob, n_gens, has_entries, pack, info, always_off, bin_ptr, bin_pmax, cost, order, never)
+    nb::object info = item(4);
+    nb::object info_p = nb::steal(PyObject_CallMethod(info.ptr(), "view", "O", numpy_out_detail::numpy().f64));
+    if (!info_p.is_valid()) throw nb::python_error();
     const double cost = PyFloat_AS_DOUBLE(PyTuple_GET_ITEM(items, 8)) +
                         static_cast<double>(n_bins) / static_cast<double>(chunk);
-    nb::object out = nb::steal(PyTuple_New(12));
-    if (!out.is_valid()) throw nb::python_error();
-    for (Py_ssize_t k = 0, j = 0; k < 12; ++k) {
-        PyObject* item;
-        if (k == 8) {
-            item = array_of<double>(std::move(keep), n_bins).release().ptr();
-        } else if (k == 9) {
-            item = PyFloat_FromDouble(cost);
-            if (item == nullptr) throw nb::python_error();
-            ++j;
-        } else {
-            item = PyTuple_GET_ITEM(items, j++);
-            Py_INCREF(item);
-        }
-        PyTuple_SET_ITEM(out.ptr(), k, item);
+    const Py_ssize_t n_tables = PyTuple_GET_SIZE(no_tables.ptr());
+    nb::object args = nb::steal(PyTuple_New(10 + n_tables));
+    if (!args.is_valid()) throw nb::python_error();
+    nb::object parts[10] = {item(6), item(7), array_of<double>(std::move(keep), n_bins), info, info_p, item(5),
+                            item(3), nb::int_(d), nb::borrow(PyTuple_GET_ITEM(constants.ptr(), 0)),
+                            nb::borrow(PyTuple_GET_ITEM(constants.ptr(), 1))};
+    for (Py_ssize_t k = 0; k < 10; ++k) PyTuple_SET_ITEM(args.ptr(), k, parts[k].release().ptr());
+    for (Py_ssize_t k = 0; k < n_tables; ++k) {
+        PyObject* t = PyTuple_GET_ITEM(no_tables.ptr(), k);
+        Py_INCREF(t);
+        PyTuple_SET_ITEM(args.ptr(), 10 + k, t);
     }
-    return out;
+    if (!flat.is_none()) {
+        nb::object order = item(9);
+        const Py_ssize_t n_live = PyObject_Length(info.ptr());
+        nb::object head = nb::steal(PySequence_GetSlice(order.ptr(), 0, n_live));
+        nb::object tail = head.is_valid() ? nb::steal(PySequence_GetSlice(order.ptr(), n_live, PY_SSIZE_T_MAX))
+                                          : nb::object();
+        if (n_live < 0 || !tail.is_valid()) throw nb::python_error();
+        nb::object rows[3] = {nb::make_tuple(item(0), item(2)), nb::make_tuple(head, tail, item(1)),
+                              nb::make_tuple(item(10), no_loose, no_loose)};
+        for (auto& row : rows)
+            if (PyList_Append(flat.ptr(), row.ptr()) != 0) throw nb::python_error();
+    }
+    return nb::make_tuple(cost, args);
 }
 
 // The (seed, gamma) of sdim.dem._stream_key for np.random.SeedSequence(seed) with an int seed in
@@ -370,7 +391,8 @@ nb::object seed_stream_key(nb::handle seed) {
 
 void bind_dem_sampler(nb::module_& m) {
     m.def("dem_sampler_setup", &dem_sampler_setup, "mechanisms"_a, "mechanism_type"_a, "d"_a, "n_targets"_a,
-          "int32_pack"_a, "cache"_a, "log_keep"_a, "chunk"_a);
+          "int32_pack"_a, "cache"_a, "log_keep"_a, "chunk"_a, "constants"_a, "no_tables"_a, "no_loose"_a,
+          "flat"_a.none());
     m.def("seed_stream_key", &seed_stream_key, "seed"_a);
     m.def("dem_sampler_plan", &dem_sampler_plan, "mechanisms"_a, "mechanism_type"_a, "d"_a, "n_targets"_a, "int32_pack"_a);
     m.def("block_states", &block_states, "base"_a, "gamma"_a, "count"_a);

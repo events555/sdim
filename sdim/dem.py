@@ -3118,6 +3118,8 @@ class CompiledDemSampler:
             self._arrays = None
         else:
             self._arrays = _sampler_arrays(dem, flat) if dem.mechanisms else None
+        # The DemWalkPlan of `_arrays` (False where dem_walk does not take them), made on the first draw.
+        self._walk = [None]
         # An int seed gives the same SeedSequence whenever it is made: the stream takes its key from
         # sdim._native and the fault-count draws make it on first use. Any other seed is made into one
         # SeedSequence for both streams now, so that with seed=None they come from the same fresh entropy.
@@ -3234,7 +3236,7 @@ class CompiledDemSampler:
         """Fills det and obs from blocks block, block + 1, ... of the stream (see `_draw_blocks`), with this sampler's walk."""
         if self._fast is not None:
             return self._fast.draw(self._stream, block, det, obs, packed is not None)
-        return _draw_blocks(self._arrays, self._stream, block, det, obs, bits=packed)
+        return _draw_blocks(self._arrays, self._stream, block, det, obs, bits=packed, walk=self._walk)
 
     def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
         """
@@ -3314,6 +3316,18 @@ class CompiledDemSampler:
                 outside 0 .. num_detectors - 1 or an index twice.
         """
         shots = operator.index(shots)
+        if (0 < shots <= _PARTIAL_ROWS and not (bit_packed or return_fired) and postselect is None
+                and self._rest is None and self._arrays is not None):
+            # The steps below for a few dense rows with no rows kept: the rows of a new block, drawn
+            # only up to them (`_Undrawn`).
+            det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
+            obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+            with self._lock:
+                if self._rest is None:
+                    block = self._next_block
+                    after = _draw_blocks(self._arrays, self._stream, block, det, obs, walk=self._walk)
+                    self._next_block, self._rest = after, _Undrawn(block, shots, None)
+                    return det, obs
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
         if bit_packed:
@@ -4136,9 +4150,9 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     d = int(dem.dimension)
     if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
         raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
-    native = _native_sampler_plan(dem, d)
+    native = _native_sampler_plan(dem, d, flat)
     if native is not None:
-        return _native_sampler_arrays(native, d, flat)
+        return native
     mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
     tables = dem._table_arrays()
     if flat is not None:
@@ -4178,9 +4192,10 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
 _NO_LOOSE = np.zeros(0, dtype=np.int64)
 
 
-def _native_sampler_plan(dem: DetectorErrorModel, d: int):
+def _native_sampler_plan(dem: DetectorErrorModel, d: int, flat: list | None = None):
     """
-    sdim._native's `dem_sampler_plan` of a model, or None.
+    `_sampler_arrays` of a model from sdim._native's `dem_sampler_setup`, or None: the same arrays,
+    value for value and dtype for dtype, and the same items appended to `flat`.
 
     None when there is no native module or the model is one that `_sampler_arrays` raises on or
     packs otherwise (tables, probabilities or entries that are not Python floats and ints, a
@@ -4193,23 +4208,6 @@ def _native_sampler_plan(dem: DetectorErrorModel, d: int):
     native = _backend._native()
     if native is None:
         return None
-    # The plan with the bins' _cached_log_keep and the cost of the bins added (see _native_sampler_arrays).
-    return native.dem_sampler_setup(mechs, ErrorMechanism, d, n_targets, n_targets <= _INT32_MAX, _LOG_KEEP_CACHE,
-                                    _log_keep, _SAMPLE_CHUNK)
-
-
-_INT32_MAX = int(np.iinfo(np.int32).max)
-
-
-def _native_sampler_arrays(plan: tuple, d: int, flat: list | None) -> tuple:
-    """`_sampler_arrays` from `dem_sampler_plan`: the same arrays, value for value and dtype for dtype."""
-    mech_prob, n_gens, has_entries, pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order, never = plan
-    if flat is not None:
-        n_live = len(info)
-        # _FaultCountDraws takes (probability, has an entry) of every mechanism as they are.
-        flat.append((mech_prob, has_entries))
-        flat.append((order[:n_live], order[n_live:], n_gens))
-        flat.append((never, _NO_LOOSE, _NO_LOOSE))
     constants = _MONTGOMERY.get(d)
     if constants is None:
         montgomery = d % 2 == 1
@@ -4218,8 +4216,12 @@ def _native_sampler_arrays(plan: tuple, d: int, flat: list | None) -> tuple:
         if len(_MONTGOMERY) >= 256:
             _MONTGOMERY.clear()
         constants = _MONTGOMERY[d] = (thresh, nprime)
-    args = (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off, pack, d) + constants
-    return cost, args + _NO_TABLES
+    # (thresh, nprime) as above, the bins' _cached_log_keep and the cost of the bins added.
+    return native.dem_sampler_setup(mechs, ErrorMechanism, d, n_targets, n_targets <= _INT32_MAX, _LOG_KEEP_CACHE,
+                                    _log_keep, _SAMPLE_CHUNK, constants, _NO_TABLES, _NO_LOOSE, flat)
+
+
+_INT32_MAX = int(np.iinfo(np.int32).max)
 
 
 # (thresh, nprime) of _sampler_arrays by dimension.
@@ -4254,13 +4256,15 @@ def _native_walk():
     return _native_walk_module or None
 
 
-def _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d):
+def _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d, keep: bool = True):
     """
     The `DemWalkPlan` of a sampler's arrays, or None when `dem_walk` does not take them.
 
-    A plan is made once per `pack` array (once per compiled sampler) and kept until the array is
-    freed: its per-mechanism records cost a pass over the mechanisms.
+    With `keep`, a plan is made once per `pack` array and kept until the array is freed: its
+    per-mechanism records cost a pass over the mechanisms.  A compiled sampler keeps its own.
     """
+    if not keep:
+        return native.dem_walk_plan(info, pack, tab_info, always_off, bin_ptr, int(d))
     key = id(pack)
     entry = _native_walk_plans.get(key)
     if entry is not None and entry[0]() is pack:
@@ -4272,7 +4276,7 @@ def _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d):
 
 
 def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes: tuple | None = None,
-                 bits: int | None = None) -> int:
+                 bits: int | None = None, walk: list | None = None) -> int:
     """
     Fills det and obs, zero arrays with one row per shot, from blocks first, first + 1, ... of a stream.
 
@@ -4285,7 +4289,8 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     a model at d = 2, det and obs are bit-packed uint8 rows (see
     `_bit_packed_rows`) and the blocks are drawn by `_sample_chunks_bits`,
     which gives the rows of `_sample_chunks` packed. Otherwise the blocks are
-    drawn by `_sample_chunks`.
+    drawn by `_sample_chunks`. `walk`, a one-item list kept with `arrays`,
+    keeps their DemWalkPlan for the next calls.
 
     Returns:
         int: The block after the last one used.
@@ -4300,7 +4305,14 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     native = _native_walk() if axes is None else None
     plan = None
     if native is not None:
-        plan = _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d)
+        plan = None if walk is None else walk[0]
+        if plan is None:
+            plan = _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d, walk is None)
+            if walk is not None:
+                # Made whole before it is kept, so another thread sees None or the plan.
+                walk[0] = False if plan is None else plan
+        elif plan is False:
+            plan = None
         isa = _backend.native_isa()
         if n_tasks == 1 and plan is not None and native.dem_walk(
                 plan, 0, n_chunks, det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack,

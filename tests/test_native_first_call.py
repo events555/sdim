@@ -1115,3 +1115,35 @@ def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
                 decided += 1
                 assert same(got, expected), (case, rate)
     assert decided > 300 and asked > 20
+
+
+@pytest.mark.parametrize("q", [2, 3, 7])
+def test_sampler_calls_of_few_rows_continue_one_stream(q):
+    """
+    Calls of a few rows (each drawing a new block only up to them), mixed with the other kinds of
+    call, give the rows of one call for all the shots, and keep the sampler's own walk plan.
+    """
+    from sdim.dem import DetectorErrorModel
+    rng = random.Random(q)
+    for seed in range(6):
+        dem = DetectorErrorModel.from_circuit(_dem_circuit(q, 900 + seed), check_dimension_prime=False)
+        if not dem.mechanisms:
+            continue
+        whole = dem.compile_sampler(seed).sample(3000)
+        sampler = dem.compile_sampler(seed)
+        parts, total = [], 0
+        while total < 3000:
+            shots = min(3000 - total, rng.choice([1, 2, 5, 31, 32, 33, 255, 256, 300]))
+            kind = rng.random()
+            if kind < 0.15:
+                det, obs, _ = sampler.sample(shots, return_fired=True)
+            elif kind < 0.25 and q == 2:
+                det, obs = sampler.sample(shots, bit_packed=True)
+                det = np.unpackbits(det, axis=1, bitorder="little")[:, :dem.num_detectors].astype(whole[0].dtype)
+                obs = np.unpackbits(obs, axis=1, bitorder="little")[:, :dem.num_observables].astype(whole[1].dtype)
+            else:
+                det, obs = sampler.sample(shots)
+            parts.append((det, obs))
+            total += shots
+        assert np.array_equal(np.concatenate([p[0] for p in parts]), whole[0])
+        assert np.array_equal(np.concatenate([p[1] for p in parts]), whole[1])
