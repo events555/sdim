@@ -124,12 +124,20 @@ struct Mechanisms {
     std::vector<int64_t> gen_ptr{0};   // generators of mechanism i: gen_ptr[i] .. gen_ptr[i + 1]
     std::vector<int64_t> ent_ptr{0};   // entries of generator g: ent_ptr[g] .. ent_ptr[g + 1]
     std::vector<int64_t> tgt, val;     // val reduced mod d into [0, d)
-    std::vector<double> line_prob;     // the line probability of each mechanism
+    std::vector<double> prob;          // the probability of each mechanism
+    std::vector<double> line_prob;     // the line probability of each mechanism (on "lines" only)
 };
 
+// How `read_mechanisms` resolves the decoder's `edges`: "lines" (refusing a mechanism above
+// max_lines lines), "auto" ("generators" when a mechanism has more than max_lines lines, as
+// shepherd's resolve_edges), or "generators".
+enum Form { kLinesForm = 0, kAutoForm = 1, kGeneratorsForm = 2 };
+
 // Reads `mechanisms`, or returns false (with no Python error set) where the numba path must run.
-bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* line_probability, Mechanisms& out) {
+bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* line_probability, Mechanisms& out,
+                     int form = kLinesForm, bool* generators = nullptr) {
     if (!PyList_CheckExact(mechs)) return false;
+    bool over = form == kGeneratorsForm;
     static PyObject* names[3] = {nullptr, nullptr, nullptr};
     if (names[0] == nullptr) {
         PyObject* g = PyUnicode_InternFromString("generators");
@@ -147,10 +155,8 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
         names[2] = t;
         names[0] = g;
     }
-    // Line probabilities already found, by (rank, probability bits).
-    std::vector<std::pair<std::pair<int64_t, uint64_t>, double>> known;
     const Py_ssize_t n = PyList_GET_SIZE(mechs);
-    out.line_prob.reserve(static_cast<std::size_t>(n));
+    out.prob.reserve(static_cast<std::size_t>(n));
     for (Py_ssize_t i = 0; i < n; ++i) {
         // Reading an attribute can run Python code, which could change the list.
         if (PyList_GET_SIZE(mechs) != n) return false;
@@ -180,9 +186,12 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
         if (k == 0) return false;
         // (d**k - 1) / (d - 1) lines, checked against max_lines without overflow.
         int64_t lines = 0, power = 1;
-        for (Py_ssize_t j = 0; j < k; ++j) {
+        for (Py_ssize_t j = 0; !over && j < k; ++j) {
             lines += power;
-            if (lines > max_lines) return false;
+            if (lines > max_lines) {
+                if (form == kLinesForm) return false;
+                over = true;
+            }
             power *= d;
             if (power > max_lines * d) power = max_lines * d;
         }
@@ -200,7 +209,18 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
             out.ent_ptr.push_back(static_cast<int64_t>(out.tgt.size()));
         }
         out.gen_ptr.push_back(out.gen_ptr.back() + k);
-        // sdim.dem._subgroup_line_probabilities. A mechanism without generators makes no line.
+        out.prob.push_back(p);
+    }
+    if (PyList_GET_SIZE(mechs) != n) return false;
+    if (generators != nullptr) *generators = over;
+    if (over) return true;
+    // Line probabilities already found, by (rank, probability bits).
+    std::vector<std::pair<std::pair<int64_t, uint64_t>, double>> known;
+    out.line_prob.reserve(static_cast<std::size_t>(n));
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        const double p = out.prob[i];
+        const int64_t k = out.gen_ptr[i + 1] - out.gen_ptr[i];
+        // sdim.dem._subgroup_line_probabilities.
         double pl = p;
         if (k > 1) {
             if (p == 1.0) {
@@ -382,6 +402,209 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
     return kOk;
 }
 
+// sdim.dem._generator_line_arrays and _generator_line_kernel, step for step: the lines of each
+// mechanism's generators (not of their whole span), each with the mechanism's probability, in
+// mechanism order and not merged (`edges_of_lines` merges equal keys). Refuses what that path
+// leaves to Python: a target outside [0, n_targets) and a mechanism above _DENSE_MECHANISM_LIMIT.
+Status generator_lines(const Mechanisms& mm, int64_t d, int64_t nd, int64_t n_targets, Lines& lines) {
+    constexpr int64_t kDenseLimit = int64_t{1} << 16;
+    const auto n_mech = static_cast<int64_t>(mm.gen_ptr.size()) - 1;
+    for (const int64_t t : mm.tgt)
+        if (t < 0 || t >= n_targets) return kRefuse;
+    int64_t max_m = 1, max_k = 1;
+    for (int64_t i = 0; i < n_mech; ++i) {
+        const int64_t k = mm.gen_ptr[i + 1] - mm.gen_ptr[i];
+        const int64_t per = mm.ent_ptr[mm.gen_ptr[i + 1]] - mm.ent_ptr[mm.gen_ptr[i]];
+        if (k * per > kDenseLimit) return kRefuse;
+        max_k = std::max(max_k, k);
+        max_m = std::max(max_m, per);
+    }
+    const Field field(d);
+    auto inv2 = [&](int64_t a) { return d == 2 && a == 1 ? int64_t{1} : field.inverse(a); };
+    auto mul2 = [&](int64_t x, int64_t y) { return d == 2 ? (x & y) : (x * y) % d; };
+    auto sub_mul2 = [&](int64_t x, int64_t c, int64_t y) {
+        if (d == 2) return x ^ (c & y);
+        int64_t r = x - (c * y) % d;
+        if (r < 0) r += d;
+        return r;
+    };
+    std::vector<int64_t> cols(static_cast<std::size_t>(max_m));
+    std::vector<int64_t> cand(static_cast<std::size_t>(3 * max_k * max_m)), rref(static_cast<std::size_t>(max_k * max_m));
+    std::vector<int64_t> chosen(static_cast<std::size_t>(max_k * max_m)), v(static_cast<std::size_t>(max_m));
+    std::vector<int64_t> pivot(static_cast<std::size_t>(max_k)), cls(static_cast<std::size_t>(max_k)),
+        lead_inv(static_cast<std::size_t>(max_k)), chosen_pivot(static_cast<std::size_t>(max_k));
+    std::vector<int64_t> weight(static_cast<std::size_t>(3 * max_k)), order(static_cast<std::size_t>(3 * max_k));
+    auto emit = [&](const int64_t* row, int64_t m, int64_t i) {
+        int64_t first = 0;
+        while (row[first] == 0) ++first;
+        const int64_t inv = inv2(row[first]);
+        for (int64_t u = first; u < m; ++u) {
+            if (row[u] != 0) {
+                lines.tgt.push_back(cols[u]);
+                lines.val.push_back(mul2(row[u], inv));
+            }
+        }
+        lines.ptr.push_back(static_cast<int64_t>(lines.tgt.size()));
+        lines.prob.push_back(mm.prob[i]);
+    };
+    for (int64_t i = 0; i < n_mech; ++i) {
+        const int64_t g0 = mm.gen_ptr[i];
+        const int64_t k = mm.gen_ptr[i + 1] - g0;
+        if (k == 0) continue;
+        int64_t m = 0;
+        for (int64_t e = mm.ent_ptr[g0]; e < mm.ent_ptr[g0 + k]; ++e)
+            if (mm.val[e] != 0) cols[m++] = mm.tgt[e];
+        if (m == 0) continue;
+        std::sort(cols.begin(), cols.begin() + m);
+        m = std::unique(cols.begin(), cols.begin() + m) - cols.begin();
+        auto col_of = [&](int64_t t) { return std::lower_bound(cols.begin(), cols.begin() + m, t) - cols.begin(); };
+        // 1. The generators with a non-zero entry.
+        const int64_t n_cand_max = 3 * k;
+        std::fill(cand.begin(), cand.begin() + n_cand_max * m, 0);
+        int64_t kk = 0;
+        for (int64_t j = 0; j < k; ++j) {
+            bool nonzero = false;
+            for (int64_t e = mm.ent_ptr[g0 + j]; e < mm.ent_ptr[g0 + j + 1]; ++e) {
+                if (mm.val[e] != 0) {
+                    cand[kk * m + col_of(mm.tgt[e])] = mm.val[e];
+                    nonzero = true;
+                }
+            }
+            if (nonzero) ++kk;
+        }
+        if (kk == 1) {
+            emit(cand.data(), m, i);
+            continue;
+        }
+        // 2. The reduced row echelon form of the span, rows in order of their pivots.
+        std::copy(cand.begin(), cand.begin() + kk * m, rref.begin());
+        int64_t rank = 0;
+        for (int64_t c = 0; c < m && rank < kk; ++c) {
+            int64_t p = -1;
+            for (int64_t a = rank; a < kk; ++a) {
+                if (rref[a * m + c] != 0) {
+                    p = a;
+                    break;
+                }
+            }
+            if (p < 0) continue;
+            if (p != rank)
+                for (int64_t u = 0; u < m; ++u) std::swap(rref[p * m + u], rref[rank * m + u]);
+            const int64_t inv = inv2(rref[rank * m + c]);
+            if (inv != 1)
+                for (int64_t u = 0; u < m; ++u) rref[rank * m + u] = mul2(rref[rank * m + u], inv);
+            for (int64_t a = 0; a < kk; ++a) {
+                if (a == rank) continue;
+                const int64_t f = rref[a * m + c];
+                if (f != 0)
+                    for (int64_t u = 0; u < m; ++u) rref[a * m + u] = sub_mul2(rref[a * m + u], f, rref[rank * m + u]);
+            }
+            pivot[rank] = c;
+            ++rank;
+        }
+        // 3. The candidates: generators, rows, and differences within each parallel class.
+        int64_t n_cand = kk;
+        for (int64_t a = 0; a < rank; ++a, ++n_cand)
+            std::copy(rref.begin() + a * m, rref.begin() + (a + 1) * m, cand.begin() + n_cand * m);
+        for (int64_t a = 0; a < rank; ++a) {
+            cls[a] = -1;
+            lead_inv[a] = 0;
+        }
+        int64_t n_cls = 0;
+        for (int64_t a = 0; a < rank; ++a) {
+            const int64_t pa = pivot[a];
+            if (cols[pa] >= nd) continue;
+            int64_t count = 0, first = -1;
+            for (int64_t u = 0; u < m; ++u) {
+                if (u != pa && cols[u] < nd && rref[a * m + u] != 0) {
+                    ++count;
+                    if (first < 0) first = u;
+                }
+            }
+            if (count < 2) continue;
+            lead_inv[a] = inv2(rref[a * m + first]);
+            for (int64_t b = 0; b < a; ++b) {
+                if (cls[b] < 0) continue;
+                const int64_t pb = pivot[b];
+                bool same = true;
+                for (int64_t u = 0; u < m; ++u) {
+                    if (u == pa || u == pb || cols[u] >= nd) continue;
+                    if (mul2(rref[a * m + u], lead_inv[a]) != mul2(rref[b * m + u], lead_inv[b])) {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same) {
+                    cls[a] = cls[b];
+                    break;
+                }
+            }
+            if (cls[a] < 0) cls[a] = n_cls++;
+        }
+        for (int64_t c = 0; c < n_cls; ++c) {
+            int64_t prev = -1;
+            for (int64_t a = 0; a < rank; ++a) {
+                if (cls[a] != c) continue;
+                if (prev >= 0) {
+                    const int64_t c1 = lead_inv[prev], c2 = lead_inv[a];
+                    for (int64_t u = 0; u < m; ++u)
+                        cand[n_cand * m + u] = sub_mul2(mul2(rref[prev * m + u], c1), c2, rref[a * m + u]);
+                    ++n_cand;
+                }
+                prev = a;
+            }
+        }
+        // 4. Greedy by weight, stable: the generators first among equal weights, then the rows.
+        for (int64_t x = 0; x < n_cand; ++x) {
+            weight[x] = 0;
+            for (int64_t u = 0; u < m; ++u)
+                if (cand[x * m + u] != 0 && cols[u] < nd) ++weight[x];
+            order[x] = x;
+        }
+        for (int64_t x = 1; x < n_cand; ++x) {
+            const int64_t t = order[x];
+            int64_t y = x;
+            while (y > 0 && weight[order[y - 1]] > weight[t]) {
+                order[y] = order[y - 1];
+                --y;
+            }
+            order[y] = t;
+        }
+        std::fill(chosen.begin(), chosen.begin() + rank * m, 0);
+        int64_t n_chosen = 0;
+        for (int64_t o = 0; o < n_cand; ++o) {
+            const int64_t x = order[o];
+            std::copy(cand.begin() + x * m, cand.begin() + (x + 1) * m, v.begin());
+            for (int64_t b = 0; b < n_chosen; ++b) {
+                const int64_t f = v[chosen_pivot[b]];
+                if (f != 0)
+                    for (int64_t u = 0; u < m; ++u) v[u] = sub_mul2(v[u], f, chosen[b * m + u]);
+            }
+            int64_t p = -1;
+            for (int64_t u = 0; u < m; ++u) {
+                if (v[u] != 0) {
+                    p = u;
+                    break;
+                }
+            }
+            if (p < 0) continue;
+            const int64_t inv = inv2(v[p]);
+            for (int64_t u = 0; u < m; ++u) v[u] = mul2(v[u], inv);
+            for (int64_t b = 0; b < n_chosen; ++b) {
+                const int64_t f = chosen[b * m + p];
+                if (f != 0)
+                    for (int64_t u = 0; u < m; ++u) chosen[b * m + u] = sub_mul2(chosen[b * m + u], f, v[u]);
+            }
+            std::copy(v.begin(), v.begin() + m, chosen.begin() + n_chosen * m);
+            chosen_pivot[n_chosen] = p;
+            ++n_chosen;
+            emit(cand.data() + x * m, m, i);
+            if (n_chosen == rank) break;
+        }
+    }
+    return kOk;
+}
+
 struct Edges {
     std::vector<int64_t> u, cu, v, cv, obs;
     std::vector<double> weight;
@@ -389,7 +612,10 @@ struct Edges {
 };
 
 // shepherd's _merged_edge_keys, _split_hyperedges and _pair_edges on the distinct lines.
-Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyper_mode, double min_q, Edges& out) {
+// With `distinct` false, equal lines on one or two detectors share a key, numbered in order of
+// first appearance, with their probabilities merged in line order (as `_merged_edge_keys`).
+Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyper_mode, double min_q, Edges& out,
+                      bool distinct = true) {
     const int64_t n_lines = L.count();
     const int64_t* lptr = L.ptr.data();
     const int64_t* ltgt = L.tgt.data();
@@ -398,6 +624,10 @@ Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyp
     std::vector<int64_t> rep;
     std::vector<double> merged;
     std::vector<int64_t> hyper;
+    std::size_t size = 16;
+    if (!distinct)
+        while (size < 2 * static_cast<std::size_t>(n_lines)) size <<= 1;
+    std::vector<int64_t> slot(distinct ? 0 : size, -1);
     for (int64_t line = 0; line < n_lines; ++line) {
         const int64_t start = lptr[line], stop = lptr[line + 1];
         if (stop == start || lval[start] != 1) return kRefuse;
@@ -411,6 +641,29 @@ Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyp
         if (n_det > 2) {
             hyper.push_back(line);
             continue;
+        }
+        if (!distinct) {
+            const int64_t len = stop - start;
+            std::size_t s = line_hash(ltgt + start, lval + start, len) & (size - 1);
+            bool same = false;
+            for (;; s = (s + 1) & (size - 1)) {
+                const int64_t g = slot[s];
+                if (g < 0) break;
+                const int64_t c = lptr[rep[g]];
+                same = lptr[rep[g] + 1] - c == len;
+                for (int64_t e = 0; same && e < len; ++e)
+                    same = ltgt[c + e] == ltgt[start + e] && lval[c + e] == lval[start + e];
+                if (same) {
+                    const double a = merged[g], p = L.prob[line];
+                    if (!(0.0 <= a && a <= 1.0) || !(0.0 <= p && p <= 1.0)) return kRefuse;
+                    const double r = merge_certified(a, p);
+                    if (r != r) return kRefuse;
+                    merged[g] = r;
+                    break;
+                }
+            }
+            if (same) continue;
+            slot[s] = static_cast<int64_t>(rep.size());
         }
         rep.push_back(line);
         merged.push_back(L.prob[line]);
@@ -745,12 +998,15 @@ nb::object columns_of(const int64_t* pu, const int64_t* pcu, const int64_t* pv, 
 // and cols = (batch, nodes, rows, len(indices), len(ids)), or None where `graph_columns` refuses
 // the edges (ints and bytes then end after obs and hold no byte). None where `matching_edges` is.
 nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
-                          nb::handle line_probability, int hyper_mode, double min_q, double max_weight) {
+                          nb::handle line_probability, int hyper_mode, double min_q, double max_weight,
+                          int form) {
     if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || max_lines < 1 || hyper_mode < 0 ||
-        hyper_mode > 2 || !(max_weight >= 0))
+        hyper_mode > 2 || !(max_weight >= 0) || form < kLinesForm || form > kGeneratorsForm)
         return nb::none();
     Mechanisms mm;
-    if (!read_mechanisms(mechanisms.ptr(), d, max_lines, line_probability.ptr(), mm)) return nb::none();
+    bool generators = false;
+    if (!read_mechanisms(mechanisms.ptr(), d, max_lines, line_probability.ptr(), mm, form, &generators))
+        return nb::none();
     Lines lines;
     Edges edges;
     Columns c;
@@ -759,10 +1015,14 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
     std::vector<uint8_t> bytes;
     {
         nb::gil_scoped_release release;
-        ok = expand_and_merge(mm, d, lines) == kOk;
-        for (std::size_t e = 0; ok && e < lines.tgt.size(); ++e)
-            ok = lines.tgt[e] >= 0 && lines.tgt[e] < nd + no;
-        ok = ok && edges_of_lines(lines, d, nd, no, hyper_mode, min_q, edges) == kOk;
+        if (generators) {
+            ok = generator_lines(mm, d, nd, nd + no, lines) == kOk;
+        } else {
+            ok = expand_and_merge(mm, d, lines) == kOk;
+            for (std::size_t e = 0; ok && e < lines.tgt.size(); ++e)
+                ok = lines.tgt[e] >= 0 && lines.tgt[e] < nd + no;
+        }
+        ok = ok && edges_of_lines(lines, d, nd, no, hyper_mode, min_q, edges, !generators) == kOk;
         if (ok) {
             const auto m = static_cast<int64_t>(edges.u.size());
             cols = find_columns(edges.u.data(), edges.cu.data(), edges.v.data(), edges.cv.data(), edges.weight.data(),
@@ -785,7 +1045,7 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
     nb::object info = cols ? nb::object(nb::make_tuple(c.batch, c.nodes, c.rows, c.indices.size(), c.ids.size()))
                            : nb::none();
     return nb::make_tuple(to_array(std::move(ints), {ni}), to_array(std::move(edges.weight), {m}),
-                          to_array(std::move(bytes), {nb_}), edges.dropped, info);
+                          to_array(std::move(bytes), {nb_}), edges.dropped, info, generators);
 }
 
 nb::object graph_columns(I64 u, I64 cu, I64 v, I64 cv, F64 w, I64 obs, int64_t nd, int64_t no, bool binary,
@@ -809,8 +1069,9 @@ void bind_dem_edges(nb::module_& m) {
           "The edges of shepherd's matching decoder for a model's mechanisms (see dem_edges.cpp), or None; "
           "with a max_weight >= 0, (the edges, their graph_columns).");
     m.def("matching_graph", &matching_graph, "mechanisms"_a, "d"_a, "nd"_a, "no"_a, "max_lines"_a,
-          "line_probability"_a, "hyper_mode"_a, "min_q"_a, "max_weight"_a,
-          "matching_edges with a max_weight, its arrays packed into three (see dem_edges.cpp), or None.");
+          "line_probability"_a, "hyper_mode"_a, "min_q"_a, "max_weight"_a, "form"_a = 0,
+          "matching_edges with a max_weight, its arrays packed into three (see dem_edges.cpp), and whether "
+          "it took the generators (form 0 lines, 1 auto, 2 generators), or None.");
     m.def("graph_columns", &graph_columns, "u"_a.noconvert(), "cu"_a.noconvert(), "v"_a.noconvert(),
           "cv"_a.noconvert(), "w"_a.noconvert(), "obs"_a.noconvert(), "nd"_a, "no"_a, "binary"_a, "max_weight"_a,
           "The batch flag, check-matrix columns and matchable detectors of shepherd's matching decoder, or None.");

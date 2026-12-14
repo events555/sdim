@@ -1729,8 +1729,8 @@ class MatchingDecoder(Decoder, name="pymatching"):
         edges = native_matching_edges(dem, self.edges, self.hyperedges, _MIN_Q, AUTO_MAX_LINES_PER_MECHANISM,
                                       _MAX_EDGE_WEIGHT)
         if edges is not None:
-            edges, columns = edges
-            resolved, tables = "lines", False
+            edges, columns, resolved = edges
+            tables = False
         else:
             resolved = resolve_edges(self.edges, dem)
             edges = matching_edge_arrays(dem, resolved, self.hyperedges, _MIN_Q)
@@ -1779,3 +1779,30 @@ def _decompose(vec: dict[int, int], nd: int, d: int,
         if sub is not None:
             return [key, *sub]
     return None
+
+
+def _warm_up(calls: int = 10) -> None:
+    """
+    Builds a two-detector decoder `calls` times on the native path, so that the first decoders a
+    program builds do not pay for the steps done once per process (the caches of this module and
+    of `_matching_edges`, PyMatching's loader) or for a cold interpreter (Python specializes code
+    on its first runs). Nothing where sdim._native is not loaded: the numba path would compile
+    its kernels here. Any error is left for a real build to raise.
+    """
+    try:
+        from sdim._backend import _native
+        from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+        if _native() is None:
+            return
+        dem = DetectorErrorModel(2, 2, 1, [ErrorMechanism(0.01, [{0: 1, 1: 1}]),
+                                           ErrorMechanism(0.02, [{0: 1, 2: 1}]),
+                                           ErrorMechanism(0.01, [{0: 1}, {1: 1}])])
+        decoder = MatchingDecoder()
+        for _ in range(calls):
+            decoder.compile_decoder_for_dem(dem)
+    except Exception:
+        pass
+
+
+_warm_up()

@@ -385,6 +385,7 @@ def _lines(dem, resolved: str):
 
 
 _HYPER_MODE = {"decompose": 0, "drop": 1, "raise": 2}
+_FORM = {"lines": 0, "auto": 1, "generators": 2}     # matching_graph's `form`
 
 
 def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_max_lines: int,
@@ -398,9 +399,10 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
     them a model "auto" resolves to "generators" (a mechanism with more than `auto_max_lines`
     lines). The caller then takes the usual path.
 
-    With a `max_weight`, returns (the edges, the decoder's check-matrix columns of them) instead,
-    the columns as `graph_columns` in dem_edges.cpp gives them (None where it refuses the edges),
-    but for their array of ones, which may be longer.
+    With a `max_weight`, returns (the edges, the decoder's check-matrix columns of them, the
+    resolved setting) instead, the columns as `graph_columns` in dem_edges.cpp gives them (None
+    where it refuses the edges), but for their array of ones, which may be longer. There `edges`
+    may also resolve to "generators": the edges of `matching_edge_arrays(dem, "generators", ...)`.
     """
     global _SDIM
     if _SDIM is None:
@@ -414,8 +416,10 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
         max_lines = auto_max_lines
     elif edges == "lines":
         max_lines = 10 ** 6          # the cap of DetectorErrorModel._line_arrays
-    else:
+    elif edges != "generators" or max_weight is None:
         return None
+    else:
+        max_lines = 1
     native = _native()
     if native is None or type(dem) is not DetectorErrorModel or hyperedges not in _HYPER_MODE:
         return None
@@ -429,28 +433,32 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
                                      _HYPER_MODE[hyperedges], min_q)
     packed = getattr(native, "matching_graph", None)
     if packed is None:
-        return native.matching_edges(dem.mechanisms, d, nd, no, max_lines, _line_probability,
-                                     _HYPER_MODE[hyperedges], min_q, max_weight)
+        if edges == "generators":
+            return None
+        found = native.matching_edges(dem.mechanisms, d, nd, no, max_lines, _line_probability,
+                                      _HYPER_MODE[hyperedges], min_q, max_weight)
+        return None if found is None else (*found, "lines")
     found = packed(dem.mechanisms, d, nd, no, max_lines, _line_probability, _HYPER_MODE[hyperedges], min_q,
-                   max_weight)
+                   max_weight, _FORM[edges])
     if found is None:
         return None
     # The same arrays as matching_edges gives, as views of the three that matching_graph packs
     # them into (see dem_edges.cpp).
-    ints, w, flags, dropped, info = found
+    ints, w, flags, dropped, info, generators = found
+    resolved = "generators" if generators else "lines"
     m = w.shape[0]
     a = 4 * m + m * no
     edges = (ints[:m], ints[m:2 * m], ints[2 * m:3 * m], ints[3 * m:4 * m], ints[4 * m:a].reshape(m, no), w,
              dropped)
     if info is None:
-        return edges, None
+        return edges, None, resolved
     batch, nodes, rows, ni, nf = info
     b = a + ni
     c = b + m + 1
     e = c + nf
     # `ones` is longer than either column array: CompiledMatchingDecoder cuts it to each.
     return edges, (batch, flags, ints[a:b], ints[b:c], nodes, ints[c:e], ints[e:], rows,
-                   flags[max(ni, nf):].view(np.bool_))
+                   flags[max(ni, nf):].view(np.bool_)), resolved
 
 
 # sdim's (_native, DetectorErrorModel, _line_probability), imported on the first call.

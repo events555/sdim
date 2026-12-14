@@ -287,6 +287,74 @@ def test_native_edges_are_the_numba_edges(d):
     assert native_runs > 600
 
 
+def _generator_model(rng, d):
+    """A random model for the native generator lines: ranks 1 to 5, zero entries, shared lines."""
+    nd = rng.randint(1, 10)
+    no = rng.randint(0, 3)
+    pool = [{t: rng.randint(-d, 2 * d) for t in rng.sample(range(nd + no), rng.randint(1, min(4, nd + no)))}
+            for _ in range(6)]
+    mechs = []
+    for _ in range(rng.randint(1, 30)):
+        gens = []
+        for _ in range(rng.choice([1, 1, 2, 2, 3, 4, 4, 5])):
+            if rng.random() < 0.3:
+                gens.append(dict(rng.choice(pool)))
+            else:
+                ts = rng.sample(range(nd + no), rng.randint(1, min(5, nd + no)))
+                gens.append({t: rng.choice([0, rng.randint(-d, 2 * d)]) for t in ts})
+        p = rng.choice([0.0, 1.0, 0.5, 1e-3, 0.01, rng.random() * 0.1, 0.25])
+        mechs.append(ErrorMechanism(p, gens, "m"))
+    return DetectorErrorModel(d, nd, no, mechs)
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 7))
+def test_native_generator_edges_are_the_numba_edges(d):
+    """
+    sdim._native.matching_graph on "generators", and on "auto" where it resolves to them, against
+    the numba path: the same arrays bit for bit, and the same resolved setting.
+    """
+    _native_or_skip()
+    from shepherd.decoders.pymatching_binarized_qudit_syndromes import _MAX_EDGE_WEIGHT
+
+    rng = random.Random(2000 + d)
+    runs = {"lines": 0, "generators": 0}
+    for _ in range(300):
+        dem = _generator_model(rng, d)
+        for edges in ("auto", "lines", "generators"):
+            resolved = resolve_edges(edges, dem)
+            for hyperedges in ("decompose", "drop", "raise"):
+                found = native_matching_edges(dem, edges, hyperedges, _MIN_Q, AUTO_MAX_LINES_PER_MECHANISM,
+                                              _MAX_EDGE_WEIGHT)
+                slow = matching_edge_arrays(dem, resolved, hyperedges, _MIN_Q)
+                if found is None:
+                    continue
+                assert slow is not None and found[2] == resolved
+                _assert_same(found[0], slow)
+                runs[resolved] += 1
+    assert runs["generators"] > 600 and runs["lines"] > 200
+
+
+@pytest.mark.parametrize("d", (2, 3))
+def test_native_generator_edges_on_a_surface_code_decoder(d, monkeypatch):
+    """A noisy surface code decoded on its generators, with the native edges and without them."""
+    _native_or_skip()
+    from shepherd.benchmarking.ler import LogicalErrorRate
+    from shepherd.codes.css import surface_code
+    from shepherd.noise_model import NoiseModel
+
+    noise = NoiseModel.circuit_level(d, 0.01, two_qudit="N2")
+    dem = DetectorErrorModel.from_circuit(noise.apply(LogicalErrorRate(d, rounds=3).build(surface_code(3, d))))
+    dets, _ = dem.compile_sampler(3).sample(300)
+    fast = MatchingDecoder(edges="generators").compile_decoder_for_dem(dem)
+    monkeypatch.setattr("shepherd.decoders.pymatching_binarized_qudit_syndromes.native_matching_edges",
+                        lambda *args: None)
+    slow = MatchingDecoder(edges="generators").compile_decoder_for_dem(dem)
+    assert fast.edges == slow.edges == "generators"
+    for name in ("edge_u", "edge_v", "edge_cu", "edge_cv", "edge_obs", "edge_weight"):
+        assert np.asarray(getattr(fast, name)).tobytes() == np.asarray(getattr(slow, name)).tobytes()
+    assert np.array_equal(fast.decode_shots(dets), slow.decode_shots(dets))
+
+
 @pytest.mark.parametrize("d", (2, 3, 5))
 def test_native_edges_on_circuits_and_their_decoders(d, monkeypatch):
     """A circuit with hyperedges: the native edges, and the decoders built with and without them."""
