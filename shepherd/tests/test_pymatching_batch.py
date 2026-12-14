@@ -432,6 +432,51 @@ def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, se
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
 
 
+@pytest.mark.parametrize("noise", ["dep", "dep1"])
+def test_threads_that_decode_together_from_the_first_call_get_the_single_threaded_predictions(noise):
+    """
+    Four threads decode with one fresh decoder from its first call, while the lift's arrays,
+    the certified decoding's tables and its timings are made and updated, switching threads
+    as often as they can: every thread must get the predictions of a single thread. Under
+    dep1 the observables of the surface code are not a coboundary (`_odd_cycle`).
+    """
+    import threading
+
+    compiled, dem = compare_decoder("surface", True, 3, 2, noise, 0.01)
+    sampled, _ = dem.sample(400, seed=9)
+    detections = np.asarray(sampled, dtype=np.uint8)
+    arrays = (detections, detections.astype(np.int64), detections.astype(np.bool_))
+    expected = per_shot(compiled).decode_shots(detections)
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._certified
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(40):
+            fresh = MatchingDecoder(matching_passes=PASSES).compile_decoder_for_dem(dem)
+            barrier = threading.Barrier(4)
+            results, errors = [], []
+
+            def run(k, fresh=fresh, barrier=barrier, results=results, errors=errors):
+                barrier.wait()
+                try:
+                    for j in range(6):
+                        results.append(fresh.decode_shots(arrays[(k + j) % 3]).tobytes())
+                except Exception as e:      # noqa: BLE001 - reported by the assert below
+                    errors.append(e)
+
+            threads = [threading.Thread(target=run, args=(k,)) for k in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert not errors, errors
+            assert len(results) == 24 and all(r == expected.tobytes() for r in results)
+            assert fresh._certified
+    finally:
+        sys.setswitchinterval(interval)
+
+
 # -- the graph from a check matrix -----------------------------------------------------------------
 
 def assert_same_graph(a, b) -> None:

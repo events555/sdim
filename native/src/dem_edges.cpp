@@ -142,9 +142,10 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
             PyErr_Clear();
             return false;
         }
-        names[0] = g;
+        // names[0] last: it marks the others as set (all under the GIL).
         names[1] = p;
         names[2] = t;
+        names[0] = g;
     }
     // Line probabilities already found, by (rank, probability bits).
     std::vector<std::pair<std::pair<int64_t, uint64_t>, double>> known;

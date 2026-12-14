@@ -216,32 +216,39 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """
         The arrays the lifting kernel and `_certify.tables` read (`_LIFT`). At d = 2 most decoders
         decode every block with `decode_batch`, so they are made on first use, not by `_build`.
-        Two threads may both make them; both write the same arrays.
+        Two threads may both make them; each publishes complete arrays, all at once, so no
+        thread reads an array another is still filling.
         """
         d = self.dimension
         # The kernel finds the edge of a matched pair (u, v) in u's adjacency list: entries
-        # _adj_start[u] .. _adj_start[u + 1] - 1 of _adj_other (the other end, -1 for the
-        # boundary) and _adj_edge (the edge index). Every edge is listed at both of its ends.
+        # adj_start[u] .. adj_start[u + 1] - 1 of adj_other (the other end, -1 for the
+        # boundary) and adj_edge (the edge index). Every edge is listed at both of its ends.
         # "disallow" above refuses a second edge on the same pair, so the lookup is unique.
         edge_u = np.ascontiguousarray(self.edge_u, dtype=np.int64)
         edge_v = np.ascontiguousarray(self.edge_v, dtype=np.int64)
         inner = np.flatnonzero(edge_v >= 0)
         ends = np.concatenate([edge_u, edge_v[inner]])
         order = np.argsort(ends, kind="stable")
-        self._adj_other = np.concatenate([edge_v, edge_u[inner]])[order]
-        self._adj_edge = np.concatenate([np.arange(len(edge_u), dtype=np.int64), inner])[order]
-        self._adj_start = np.zeros(self.num_detectors + 1, dtype=np.int64)
-        np.cumsum(np.bincount(ends, minlength=self.num_detectors), out=self._adj_start[1:])
-        self._edge_u, self._edge_v = edge_u, edge_v
+        adj_start = np.zeros(self.num_detectors + 1, dtype=np.int64)
+        np.cumsum(np.bincount(ends, minlength=self.num_detectors), out=adj_start[1:])
         # Coefficients reduced mod d (the same residues as the stored ones, so every product in
         # the kernel is below d**2 < 2**62), and each edge's inverse coefficient at both ends, 0
         # where there is none (the boundary end, or a coefficient that shares a factor with d).
-        self._coef_u = np.ascontiguousarray(np.asarray(self.edge_cu, dtype=np.int64) % d)
-        self._coef_v = np.ascontiguousarray(np.asarray(self.edge_cv, dtype=np.int64) % d)
-        self._inv_u = _inverses(self._coef_u, d)
-        self._inv_v = _inverses(self._coef_v, d)
-        self._obs = np.ascontiguousarray(
-            np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables) % d)
+        coef_u = np.ascontiguousarray(np.asarray(self.edge_cu, dtype=np.int64) % d)
+        coef_v = np.ascontiguousarray(np.asarray(self.edge_cv, dtype=np.int64) % d)
+        self.__dict__.update({
+            "_adj_other": np.concatenate([edge_v, edge_u[inner]])[order],
+            "_adj_edge": np.concatenate([np.arange(len(edge_u), dtype=np.int64), inner])[order],
+            "_adj_start": adj_start,
+            "_edge_u": edge_u,
+            "_edge_v": edge_v,
+            "_coef_u": coef_u,
+            "_coef_v": coef_v,
+            "_inv_u": _inverses(coef_u, d),
+            "_inv_v": _inverses(coef_v, d),
+            "_obs": np.ascontiguousarray(
+                np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables) % d),
+        })
 
     @staticmethod
     def _key(u: int, v: int) -> tuple[int, int]:
