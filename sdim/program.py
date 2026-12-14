@@ -4795,17 +4795,20 @@ class Program:
             self._measurement_results = self._stabilizer_tableau = None
             reference = cache.reference if same else None
         else:
+            # As _frame_shots runs it: with records, natively where it can.
             self._tableau_noise_enabled = False
             try:
-                self._simulate_tableau(SimulationOptions(shots=1))
+                records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
             finally:
                 self._tableau_noise_enabled = True
             dimension = int(cache.size[1])
             plan = cache.plan
-            reference = np.array(
-                [self._measurement_results[q][m][0].measurement_value % dimension
-                 for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
-                dtype=np.int64)
+            reference = None if records is None else records.reference(plan.record_qudit, dimension)
+            if reference is None:
+                reference = np.array(
+                    [self._measurement_results[q][m][0].measurement_value % dimension
+                     for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
+                    dtype=np.int64)
         # dataclasses.replace(cache.plan, shots=shots), without its __init__ call.
         plan = object.__new__(_FramePlan)
         plan.__dict__.update(cache.plan.__dict__)
