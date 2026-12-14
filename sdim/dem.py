@@ -3118,16 +3118,23 @@ class CompiledDemSampler:
             self._arrays = None
         else:
             self._arrays = _sampler_arrays(dem, flat) if dem.mechanisms else None
-        # One SeedSequence for both streams, so that with seed=None they come from the same fresh entropy.
-        seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
-        self._stream = _BlockStream(seed, ahead=64)
-        if fast:
-            self._fault_count = None
+        # An int seed gives the same SeedSequence whenever it is made: the stream takes its key from
+        # sdim._native and the fault-count draws make it on first use. Any other seed is made into one
+        # SeedSequence for both streams now, so that with seed=None they come from the same fresh entropy.
+        key = None
+        if type(seed) is int and 0 <= seed < 1 << 64:
+            native = _backend._native()
+            key = native.seed_stream_key(seed) if native is not None else None
+        if key is None:
+            seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+            self._stream = _BlockStream(seed, ahead=64)
         else:
-            from .fault_count import _FaultCountDraws
-            self._fault_count = _FaultCountDraws(dem.dimension, dem.num_detectors, dem.num_observables,
-                                                 flat[0] if flat else None, seed, self._dtype,
-                                                 flat[1][2] if flat else None)
+            self._stream = _BlockStream._keyed(key, 64)
+        # The arguments of the fault-count draws (`_fault_count`), made on first use.
+        self._fault_count_args = None if fast else (
+            dem.dimension, dem.num_detectors, dem.num_observables, flat[0] if flat else None, seed, self._dtype,
+            flat[1][2] if flat else None)
+        self._fault_count_made = None
         # What the fired lists need: the mechanism of every packed block and how many numbers it draws.
         self._fired_arrays = flat[1] if flat else None
         # What `apply_fired` reads on its first call, which builds `_replay` from them and the packed model.
@@ -3139,9 +3146,44 @@ class CompiledDemSampler:
         self._rest = None
         # (block, its fired lists) for the block of `_rest`, when a call with return_fired drew or needed it.
         self._rest_fired = None
-        # The scratch rows of `sample_sparse`, made on its first call.
-        self._scratch = _ScratchRows(dem.num_detectors, dem.dimension)
+        # The scratch rows of `sample_sparse` (`_scratch`), made on its first call.
+        self._scratch_made = None
         self._lock = threading.Lock()
+        # Guards the making of `_fault_count` and `_scratch`, which may happen with `_lock` held.
+        self._made_lock = threading.Lock()
+
+    @property
+    def _fault_count(self):
+        """The `_FaultCountDraws` of the sampler (None with fast=True), made on first use."""
+        draws = self._fault_count_made
+        if draws is None:
+            with self._made_lock:
+                draws = self._fault_count_made
+                args = self._fault_count_args
+                if draws is None and args is not None:
+                    from .fault_count import _FaultCountDraws
+                    dimension, num_detectors, num_observables, flat, seed, dtype, coefficients = args
+                    if not isinstance(seed, np.random.SeedSequence):
+                        seed = np.random.SeedSequence(seed)
+                    draws = _FaultCountDraws(dimension, num_detectors, num_observables, flat, seed, dtype,
+                                             coefficients)
+                    # Published whole: a thread that reads it without the lock sees None or this. The
+                    # arguments go only after it, and are read only under the lock.
+                    self._fault_count_made = draws
+                    self._fault_count_args = None
+        return draws
+
+    @property
+    def _scratch(self):
+        """The `_ScratchRows` of `sample_sparse`, made on first use."""
+        scratch = self._scratch_made
+        if scratch is None:
+            with self._made_lock:
+                scratch = self._scratch_made
+                if scratch is None:
+                    scratch = _ScratchRows(self._num_detectors, self._dimension)
+                    self._scratch_made = scratch
+        return scratch
 
     def __reduce_ex__(self, protocol):
         # copy.copy, copy.deepcopy and pickle all end up here, since the class has no __copy__ or __deepcopy__.
@@ -4151,7 +4193,9 @@ def _native_sampler_plan(dem: DetectorErrorModel, d: int):
     native = _backend._native()
     if native is None:
         return None
-    return native.dem_sampler_plan(mechs, ErrorMechanism, d, n_targets, n_targets <= _INT32_MAX)
+    # The plan with the bins' _cached_log_keep and the cost of the bins added (see _native_sampler_arrays).
+    return native.dem_sampler_setup(mechs, ErrorMechanism, d, n_targets, n_targets <= _INT32_MAX, _LOG_KEEP_CACHE,
+                                    _log_keep, _SAMPLE_CHUNK)
 
 
 _INT32_MAX = int(np.iinfo(np.int32).max)
@@ -4159,20 +4203,27 @@ _INT32_MAX = int(np.iinfo(np.int32).max)
 
 def _native_sampler_arrays(plan: tuple, d: int, flat: list | None) -> tuple:
     """`_sampler_arrays` from `dem_sampler_plan`: the same arrays, value for value and dtype for dtype."""
-    mech_prob, n_gens, has_entries, pack, info, always_off, bin_ptr, bin_pmax, cost, order, never = plan
+    mech_prob, n_gens, has_entries, pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order, never = plan
     if flat is not None:
         n_live = len(info)
         # _FaultCountDraws takes (probability, has an entry) of every mechanism as they are.
         flat.append((mech_prob, has_entries))
         flat.append((order[:n_live], order[n_live:], n_gens))
         flat.append((never, _NO_LOOSE, _NO_LOOSE))
-    bin_log_keep = np.array([_cached_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
-    cost += len(bin_pmax) / _SAMPLE_CHUNK
-    montgomery = d % 2 == 1
-    nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
-    thresh = np.uint64((1 << 32) % d)
-    args = (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off, pack, d, thresh, nprime)
+    constants = _MONTGOMERY.get(d)
+    if constants is None:
+        montgomery = d % 2 == 1
+        nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
+        thresh = np.uint64((1 << 32) % d)
+        if len(_MONTGOMERY) >= 256:
+            _MONTGOMERY.clear()
+        constants = _MONTGOMERY[d] = (thresh, nprime)
+    args = (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off, pack, d) + constants
     return cost, args + _NO_TABLES
+
+
+# (thresh, nprime) of _sampler_arrays by dimension.
+_MONTGOMERY: dict = {}
 
 
 _native_walk_module = None
@@ -4246,11 +4297,6 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     states = stream.states(first, n_chunks)
     n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
-    bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
-    if bits is not None:
-        kernel, extra = _sample_chunks_bits, (np.int64(bits),)
-    else:
-        kernel, extra = (_sample_chunks, ()) if axes is None else (_sample_chunks_magic, axes)
     native = _native_walk() if axes is None else None
     plan = None
     if native is not None:
@@ -4261,6 +4307,11 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
                 d, int(thresh), int(nprime), tab_info, tab_keep, tab_alias, tab_coef, -1 if bits is None else bits,
                 isa):
             return first + n_chunks
+    bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
+    if bits is not None:
+        kernel, extra = _sample_chunks_bits, (np.int64(bits),)
+    else:
+        kernel, extra = (_sample_chunks, ()) if axes is None else (_sample_chunks_magic, axes)
 
     def task(i):
         if plan is not None and native.dem_walk(
@@ -7694,6 +7745,15 @@ class _BlockStream:
         self._ahead = ahead
         # The states computed last and the block of the first one, in one field so they always match.
         self._kept = (0, np.zeros((0, 4), dtype=np.uint64))
+
+    @classmethod
+    def _keyed(cls, key: tuple, ahead: int = 0) -> "_BlockStream":
+        """The stream of a seed whose `_stream_key` is `key`."""
+        self = object.__new__(cls)
+        self._key = key
+        self._ahead = ahead
+        self._kept = (0, np.zeros((0, 4), dtype=np.uint64))
+        return self
 
     def states(self, first: int, count: int) -> np.ndarray:
         """The states of blocks first .. first + count - 1, as a (count, 4) uint64 array."""

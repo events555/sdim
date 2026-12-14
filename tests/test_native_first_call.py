@@ -913,3 +913,75 @@ def test_fused_dem_compile_fields_match_the_python_compile(q, monkeypatch):
                 assert getattr(got, name).dtype == np.int64
                 np.testing.assert_array_equal(getattr(got, name), getattr(python, name))
     assert hits >= 5
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_seed_stream_key_matches_seed_sequence():
+    """seed_stream_key(seed) is _stream_key(SeedSequence(seed)) for every int seed in [0, 2**64)."""
+    import sdim.dem as dem_module
+    native = _backend._native()
+    rng = random.Random(11)
+    seeds = [0, 1, 2, 255, 256, (1 << 32) - 1, 1 << 32, (1 << 32) + 1, (1 << 64) - 1, (1 << 63)]
+    seeds += [rng.getrandbits(rng.choice([8, 31, 32, 33, 63, 64])) for _ in range(3000)]
+    for seed in seeds:
+        assert native.seed_stream_key(seed) == dem_module._stream_key(np.random.SeedSequence(seed)), seed
+    for seed in (-1, 1 << 64, 1 << 100):
+        assert native.seed_stream_key(seed) is None
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_int_seeded_sampler_matches_its_seed_sequence(q, monkeypatch):
+    """
+    A sampler with an int seed (stream key from sdim._native, fault-count draws made on first use)
+    gives the rows and fault-count draws of the one seeded with SeedSequence(seed), or with no
+    extension, also when its lazy fields are first made from many threads at once.
+    """
+    import threading
+    rng = random.Random(q + 5)
+    runs = 0
+    for case in range(40):
+        dem = _random_model(q, rng)
+        if not dem.mechanisms:
+            continue
+        seed = rng.choice([0, 1 << 32, (1 << 64) - 1, rng.getrandbits(64), rng.getrandbits(20)])
+        try:
+            expected = dem.compile_sampler(np.random.SeedSequence(seed)).sample(200)
+        except Exception as error:  # noqa: BLE001 - the same error from both
+            with pytest.raises(type(error)):
+                dem.compile_sampler(seed).sample(200)
+            continue
+        runs += 1
+        got = dem.compile_sampler(seed).sample(200)
+        assert all(np.array_equal(a, b) and a.dtype == b.dtype for a, b in zip(got, expected)), case
+        with monkeypatch.context() as m:
+            m.setattr(_backend, "_native_module", False)
+            python = dem.compile_sampler(seed).sample(200)
+        assert all(np.array_equal(a, b) for a, b in zip(python, expected)), case
+        if case % 4 == 0:
+            k = min(1, len(dem.mechanisms))
+            try:
+                want = dem.compile_sampler(np.random.SeedSequence(seed)).sample_with_fault_count(k, 50)
+            except ValueError as error:
+                want = str(error)
+            sampler = dem.compile_sampler(seed)
+            made, barrier = [], threading.Barrier(4)
+
+            def touch():
+                barrier.wait()
+                made.append((sampler._fault_count, sampler._scratch))
+
+            threads = [threading.Thread(target=touch) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert all(a is made[0][0] and b is made[0][1] for a, b in made)
+            if isinstance(want, str):
+                with pytest.raises(ValueError) as raised:
+                    sampler.sample_with_fault_count(k, 50)
+                assert str(raised.value) == want
+            else:
+                have = sampler.sample_with_fault_count(k, 50)
+                assert all(np.array_equal(a, b) for a, b in zip(have, want)), case
+    assert runs >= 20
