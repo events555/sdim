@@ -3372,6 +3372,9 @@ _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
 # native call each, with the steps between them here).
 _NATIVE_FUSED_PREP = True
+# Whether _fused_reference runs the reference shot of a pending default tableau at d = 2 on a
+# LazyTableau (False: on the int64 arrays of a fresh default tableau, the same results and tableau).
+_LAZY_REFERENCE = True
 # Whether _fused_reference has sdim._native build the detectors and their linear rows (see _store_detectors).
 _NATIVE_FRAME_DETECTORS = True
 # The first call of a packed frame sampler sets it up in one call of sdim._native (see
@@ -4794,28 +4797,39 @@ class Program:
                 return None
             k = measuring.shape[0]
             z_used = None
-        tableau = None
+        tableau = lazy = None
         if type(initial) is PendingIdentity:
-            tableau = _fresh_default_tableau(n, d)
-            if tableau is None:
-                initial = _default_tableau(n, d)
-        if tableau is None:
+            if d == 2 and runner._BIT_ROWS and _LAZY_REFERENCE:
+                # The shot runs on the bit-packed rows of the |0...0> tableau and keeps them until the
+                # tableau is read (see _run_bits_shot): no n x n arrays are made, reduced or packed.
+                lazy = runner.LazyTableau.identity(initial, native)
+            if lazy is None:
+                tableau = _fresh_default_tableau(n, d)
+                if tableau is None:
+                    initial = _default_tableau(n, d)
+        if tableau is None and lazy is None:
             tableau = _fresh_tableau(initial)
-        if tableau is None:
-            tableau = copy.deepcopy(initial)
-            if not (type(tableau.dimension) is int and tableau._fast_params() is not None
-                    and tableau._writeable()):
-                return None
+            if tableau is None:
+                tableau = copy.deepcopy(initial)
+                if not (type(tableau.dimension) is int and tableau._fast_params() is not None
+                        and tableau._writeable()):
+                    return None
         # The reference shot, as _run_tableau runs it with records (see _simulate_tableau): modulo(),
         # the run, modulo() again, in one call.
         num_qudits = self._tableau_size()[0]
         self.measurement_results = [[] for _ in range(num_qudits)]
-        self.stabilizer_tableau = tableau
-        fast_d, order, phase_order = tableau._fast_params()
-        ops, values, deterministic, slots, qudit_of, reference = native.tableau_run_reference(
-            program, runner._BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
-            tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector, fast_d, order,
-            phase_order, d == 2 and runner._BIT_ROWS, k, arrays[5], out[8], runner.measurement_outcome)
+        if lazy is not None:
+            self.stabilizer_tableau = None
+            self.__dict__["_lazy_tableau"] = lazy
+            ops, values, deterministic, slots, qudit_of, reference = lazy.shot.run_reference(
+                program, runner._BIT_CODES, k, arrays[5], out[8], runner.measurement_outcome)
+        else:
+            self.stabilizer_tableau = tableau
+            fast_d, order, phase_order = tableau._fast_params()
+            ops, values, deterministic, slots, qudit_of, reference = native.tableau_run_reference(
+                program, runner._BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
+                tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector, fast_d, order,
+                phase_order, d == 2 and runner._BIT_ROWS, k, arrays[5], out[8], runner.measurement_outcome)
         records = _ReferenceRecords(num_qudits, None, slots, ops, values, deterministic, qudit_of)
         self.__dict__["_reference_records"] = records
         self._pauli_samplers = None

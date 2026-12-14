@@ -362,6 +362,60 @@ def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
     assert any(hits)
 
 
+def _tableau_state(program):
+    tableau = program.stabilizer_tableau
+    return [(key, (value.dtype, value.shape, value.tobytes()) if isinstance(value, np.ndarray) else
+             value if key != "_fast_key" else len(value)) for key, value in vars(tableau).items()]
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_lazy_reference_matches_the_dense_reference(monkeypatch):
+    import sdim.program as program_module
+    import sdim.tableau.tableau_runner as runner
+    lazy_seen = []
+    fused = program_module.Program._fused_reference
+
+    def spy(self, shots):
+        result = fused(self, shots)
+        lazy_seen.append("_lazy_tableau" in self.__dict__)
+        return result
+
+    monkeypatch.setattr(program_module.Program, "_fused_reference", spy)
+    monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
+    outcome = runner.measurement_outcome
+    rng = random.Random(41)
+    for seed in range(24):
+        circuit = _ir_circuit(2, 5000 + seed, plain=seed % 3 != 2)
+        shots = rng.choice([1, 9, 300])
+        fail_at = rng.choice([None, None, 0, 1, 3])
+        runs = []
+        for lazy in (True, False):
+            draws = [0]
+
+            def draw(d):
+                if draws[0] == fail_at:
+                    raise RuntimeError("draw")
+                draws[0] += 1
+                return outcome(d)
+
+            with monkeypatch.context() as m:
+                m.setattr(program_module, "_LAZY_REFERENCE", lazy)
+                m.setattr(runner, "measurement_outcome", draw)
+                random.seed(seed)
+                np.random.seed(seed)
+                program = Program(circuit)
+                try:
+                    result = [(a.dtype, a.shape, a.tobytes())
+                              for a in map(np.asarray, program.sample_detectors(shots=shots, dtype="auto"))]
+                except Exception as error:
+                    result = (type(error), str(error))
+                records = [[[(r.qudit_index, r.deterministic, r.measurement_value) for r in s] for s in rounds]
+                           for rounds in program.measurement_results]
+                runs.append((result, random.getstate(), records, _tableau_state(program), draws[0]))
+        assert runs[0] == runs[1]
+    assert sum(lazy_seen) > 5 and lazy_seen.count(False) >= sum(lazy_seen)
+
+
 _EXTRA_EXPRESSIONS = ["rec[-1] * rec[-2]", "2 * rec[-1] + 3", "(rec[-1] - rec[-2]) % 2", "rec[-1] ** 2",
                       "rec[-2] + rec[-2]", "-rec[-1]", "rec[-1] + 10 ** 30", "0", "rec[-3] if True else 0"]
 
