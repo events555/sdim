@@ -550,6 +550,61 @@ def test_native_packed_setup_matches_the_python_setup(q, monkeypatch):
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_packed_run_matches_the_python_loop(monkeypatch):
+    from sdim import frame_packed
+    calls = []
+    run_native = frame_packed.PackedFrameShots._run_native
+
+    def spy(self, *args):
+        calls.append(1)
+        return run_native(self, *args)
+
+    monkeypatch.setattr(frame_packed.PackedFrameShots, "_run_native", spy)
+    drawers = []
+    drawer = frame_packed.PackedFrameShots._drawer
+
+    def drawer_spy(self):
+        made = drawer(self)
+        drawers.append(made is not None)
+        return made
+
+    monkeypatch.setattr(frame_packed.PackedFrameShots, "_drawer", drawer_spy)
+    rng = random.Random(29)
+    for seed in range(24):
+        circuit = _detector_circuit(2, 9100 + seed) if seed % 3 else _ir_circuit(2, 9100 + seed)
+        how = (rng.choice(["detectors", "measurements"]), rng.random() < 0.5, rng.choice([None, 64, 1000]))
+        shots = rng.choice([1, 63, 300, 5000, 40000])
+        del calls[:]
+        native = _packed_run(circuit, seed, shots, how)
+        assert not calls        # packed_run2 ran every pass
+        with monkeypatch.context() as m:
+            m.setattr(frame_packed, "_NATIVE_RUN", False)
+            python = _packed_run(circuit, seed, shots, how)
+        assert native == python
+    assert sum(drawers) > 20
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
+def test_fresh_default_tableau_is_the_copy_of_the_default(q):
+    import sdim.program as program_module
+    for n in (1, 2, 5, 17):
+        made = program_module._fresh_default_tableau(n, q)
+        copied = program_module._fresh_tableau(program_module._default_tableau(n, q))
+        assert list(vars(made)) == list(vars(copied))
+        for key, value in vars(copied).items():
+            other = vars(made)[key]
+            if isinstance(value, np.ndarray):
+                assert (other.dtype, other.shape, other.tobytes()) == (value.dtype, value.shape, value.tobytes())
+                assert other.flags.c_contiguous and other.flags.writeable
+            elif key == "_fast_key":
+                assert other[6:] == value[6:]
+                assert other[:6] == made._arrays() and len(set(map(id, other[:6]))) == 6
+            else:
+                assert other == value
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("rate", [0.0, 5e-324, 1e-300, 1e-9, 0.37, 2.5, 1e6, 1e300, float("inf"), float("nan")])
 @pytest.mark.parametrize("q", [2, 3])
 def test_native_packed_sizes_match_the_python_sizes(q, rate):

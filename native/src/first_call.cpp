@@ -89,7 +89,8 @@ nb::object store_block_arrays(nb::list blocks, Py_ssize_t count) {
     ends.reserve(count);
     gate_ids.reserve(count);
     kinds.reserve(count);
-    nb::list params;
+    nb::object params = nb::steal(PyList_New(count));
+    if (!params.is_valid()) throw nb::python_error();
     int64_t size = 0;
     for (Py_ssize_t b = 0; b < count; ++b) {
         PyObject* block = PyList_GET_ITEM(blocks.ptr(), b);
@@ -103,7 +104,9 @@ nb::object store_block_arrays(nb::list blocks, Py_ssize_t count) {
             return nb::none();
         gate_ids.push_back(gate_id);
         kinds.push_back(kind);
-        params.append(nb::borrow(PyTuple_GET_ITEM(block, 4)));
+        PyObject* param = PyTuple_GET_ITEM(block, 4);
+        Py_INCREF(param);
+        PyList_SET_ITEM(params.ptr(), b, param);
         if (kind & 1) {
             if (!extend(controls, qudits)) return nb::none();
         } else {
@@ -117,8 +120,13 @@ nb::object store_block_arrays(nb::list blocks, Py_ssize_t count) {
         size += n;
         ends.push_back(size);
     }
-    nb::list ends_list;
-    for (int64_t e : ends) ends_list.append(nb::int_(e));
+    nb::object ends_list = nb::steal(PyList_New(count));
+    if (!ends_list.is_valid()) throw nb::python_error();
+    for (Py_ssize_t b = 0; b < count; ++b) {
+        PyObject* e = PyLong_FromLongLong(ends[static_cast<size_t>(b)]);
+        if (e == nullptr) throw nb::python_error();
+        PyList_SET_ITEM(ends_list.ptr(), b, e);
+    }
     return nb::make_tuple(ints(std::move(ends)), ints(std::move(gate_ids)), ints(std::move(kinds)), params,
                           nb::int_(size), ints(std::move(qudits)), ints(std::move(targets)), ends_list);
 }

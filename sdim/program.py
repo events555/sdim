@@ -2988,6 +2988,28 @@ def _default_tableau(n: int, d: int):
     return tableau
 
 
+def _fresh_default_tableau(n: int, d: int):
+    """
+    _fresh_tableau(_default_tableau(n, d)) without the copy, where sdim._native makes the default
+    tableau's arrays: nothing else holds that tableau, so its own arrays are those of a copy.
+    None where _fresh_tableau would not take it this way (the caller then does both).
+    """
+    if (not _tableau_prime.JIT_ENABLED or copyreg.dispatch_table.get(ExtendedTableau) is not None
+            or type(n) is not int or type(d) is not int or not 2 <= d < 2 ** 31 or (d % 2 == 0 and d != 2)):
+        return None
+    native = _backend._native()
+    arrays = None if native is None else native.tableau_identity(n)
+    if arrays is None:
+        return None
+    phase, z, x, destab_phase, destab_z, destab_x = arrays
+    tableau = object.__new__(ExtendedTableau)
+    tableau.__dict__.update(
+        num_qudits=n, dimension=d, phase_vector=phase, z_block=z, x_block=x, destab_phase_vector=destab_phase,
+        destab_z_block=destab_z, destab_x_block=destab_x)
+    tableau._fast_key = (x, z, phase, destab_x, destab_z, destab_phase, d, n, (d, d, 1) if d % 2 else (d, 2 * d, 2))
+    return tableau
+
+
 def _fresh_tableau(initial):
     """
     copy.deepcopy(initial), with the answer of its _fast_params cached, when that answer is the
@@ -4772,9 +4794,13 @@ class Program:
                 return None
             k = measuring.shape[0]
             z_used = None
+        tableau = None
         if type(initial) is PendingIdentity:
-            initial = _default_tableau(n, d)
-        tableau = _fresh_tableau(initial)
+            tableau = _fresh_default_tableau(n, d)
+            if tableau is None:
+                initial = _default_tableau(n, d)
+        if tableau is None:
+            tableau = _fresh_tableau(initial)
         if tableau is None:
             tableau = copy.deepcopy(initial)
             if not (type(tableau.dimension) is int and tableau._fast_params() is not None
