@@ -286,6 +286,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # where there is none (the boundary end, or a coefficient that shares a factor with d).
         coef_u = np.ascontiguousarray(np.asarray(self.edge_cu, dtype=np.int64) % d)
         coef_v = np.ascontiguousarray(np.asarray(self.edge_cv, dtype=np.int64) % d)
+        # Every array is finished before any is published, and all are published by one
+        # dict update, so a thread that reads them sees none of them or all of them, complete.
         self.__dict__.update({
             "_adj_other": np.concatenate([edge_v, edge_u[inner]])[order],
             "_adj_edge": np.concatenate([np.arange(len(edge_u), dtype=np.int64), inner])[order],

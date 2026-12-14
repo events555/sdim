@@ -401,6 +401,13 @@ struct Plan {
     // detector entries, byte << 8 | bit << 5 | generator, padded with generator 31 on the bytes of
     // its entries in turn.
     mutable std::vector<uint32_t> bytes;
+    // At d > 2, for the lanes (walk_lanes_body with a LaneModSink), when no binned mechanism is a
+    // table, has more than 4 generators or more than kFixMax entries, and every target is below
+    // 2**27: mechanism k's record at qfix[qfix_at + kFixMax k ..], one 64-byte line, is its entries
+    // value << 32 | generator << 27 | target (the value as in `pack`), padded with entries of value
+    // 0 on the targets of its entries in turn. Empty otherwise.
+    std::vector<uint64_t> qfix;
+    size_t qfix_at = 0;
     std::vector<uint32_t> off;
     std::vector<double> pmv;
     // d = 2 and no mechanism has more than 32 generators: a fired mechanism's coefficients fit in a
@@ -953,6 +960,13 @@ struct LaneEvent {
     uint32_t shot;
 };
 
+// An event at d > 2: the coefficients of the mechanism's generators (Plan::qfix: at most 4).
+struct QLaneEvent {
+    uint32_t k;
+    uint32_t shot;
+    uint32_t a[4];
+};
+
 // The fewest numbers r >> 11 for which open_unit(r) * pmax < pm fails (2**53 if none).
 inline uint64_t coin_threshold(double pmax, double pm) {
     uint64_t lo = 0, hi = uint64_t{1} << 53;  // the predicate holds below lo and fails at hi
@@ -975,7 +989,7 @@ inline uint64_t coin_threshold(double pmax, double pm) {
 // The LaneBins of a plan, or false when the lanes do not take it.
 bool lane_bins(const Plan& plan, const int64_t* bin_ptr, const double* bin_pmax, const double* bin_log_keep,
                int64_t n_bins, int64_t n_always, int64_t chunk, LaneBin* out) {
-    if (!plan.masked || n_always != 0 || n_bins > kLaneBins || chunk < 1 || chunk > (int64_t{1} << 16)) return false;
+    if (!(plan.masked || !plan.qfix.empty()) || n_always != 0 || n_bins > kLaneBins || chunk < 1 || chunk > (int64_t{1} << 16)) return false;
     for (int64_t b = 0; b < n_bins; ++b) {
         if (!plan.bin_small[b]) return false;
         LaneBin& B = out[b];
@@ -1012,6 +1026,7 @@ inline uint64_t min8(const uint64_t* K) {
 struct Lane {
     Stream* st;
     std::vector<LaneEvent> ev;
+    std::vector<QLaneEvent> qev;
     int64_t c = -1;
     int64_t lo = 0;
     int64_t n_shots = 0;
@@ -1159,6 +1174,52 @@ struct LaneDenseSink {
     inline Row at(int64_t row) const { return {det + row * ds, obs + row * os, nd}; }
 };
 
+// Dense rows at d > 2 from Plan::qfix, for the lanes: Mont when d is odd (the values in `pack` are
+// in Montgomery form, as `Walker::apply` reads them). A lane's events are in shot order; each shot
+// is summed in a scratch row of the detectors then the observables (DenseOut's), which stays in
+// the L1 cache, and copied out whole.
+template <typename T, bool Mont>
+struct LaneModSink {
+    T* det;
+    T* obs;
+    int64_t ds, os, nd, no;
+    int64_t d;
+    uint64_t thresh;
+    uint64_t nprime;
+    const uint64_t* rec;
+    T* row;
+    [[gnu::always_inline]] inline void prefetch(uint32_t k) const { __builtin_prefetch(rec + kFixMax * k); }
+    // Mechanism k fired with coefficients a: a loop of fixed length, without a branch.
+    [[gnu::always_inline]] inline void fire(uint32_t k, const uint32_t* a) const {
+        const uint64_t* r = rec + kFixMax * k;
+        const uint64_t d_u = static_cast<uint64_t>(d);
+#pragma GCC unroll 8
+        for (int64_t j = 0; j < kFixMax; ++j) {
+            const uint64_t e = r[j];
+            const uint64_t prod = static_cast<uint64_t>(a[(e >> 27) & 3]) * (e >> 32);
+            uint64_t inc;
+            if constexpr (Mont) {
+                const uint64_t q = ((prod & kLow32) * nprime) & kLow32;
+                const uint64_t x = (prod + q * d_u) >> 32;
+                inc = x >= d_u ? x - d_u : x;
+            } else {
+                inc = prod % d_u;
+            }
+            T* p = row + (e & ((uint64_t{1} << 27) - 1));
+            const int64_t y = static_cast<int64_t>(*p) + static_cast<int64_t>(inc);
+            *p = static_cast<T>(y >= d ? y - d : y);
+        }
+    }
+    void flush(int64_t shot) const {
+        std::memcpy(det + shot * ds, row, sizeof(T) * nd);
+        if (no) std::memcpy(obs + shot * os, row + nd, sizeof(T) * no);
+        std::memset(row, 0, sizeof(T) * (nd + no));
+    }
+};
+
+template <typename Sink>
+concept FiresCoefs = requires(const Sink& s, uint32_t k, const uint32_t* a) { s.fire(k, a); };
+
 // Mechanism k fired in `row` with coefficient mask `mask`, from Plan::fix: a loop of fixed length.
 template <typename Sink>
 [[gnu::always_inline]] inline void apply_fixed(const uint32_t* fx, const Sink& sink, uint32_t k, uint32_t mask,
@@ -1179,6 +1240,19 @@ template <typename Sink>
         sink.prefetch(k);
     } else {
         __builtin_prefetch(fx + kFixMax * k);
+    }
+}
+
+template <typename Sink>
+void lane_apply(const uint32_t*, const uint32_t*, const uint32_t*, const QLaneEvent* ev, int64_t ne, int64_t lo,
+                const Sink& sink) {
+    for (int64_t e = 0; e < ne;) {
+        const uint32_t shot = ev[e].shot;
+        for (; e < ne && ev[e].shot == shot; ++e) {
+            if (e + kPrefetch < ne) sink.prefetch(ev[e + kPrefetch].k);
+            sink.fire(ev[e].k, ev[e].a);
+        }
+        sink.flush(lo + shot);
     }
 }
 
@@ -1225,13 +1299,16 @@ template <bool Simd, typename Sink>
                                                    const uint8_t* meta8, const uint32_t* flip, const uint32_t* foff, const uint32_t* fx,
                                                    const Sink& sink, int64_t shots, int64_t chunk,
                                                    const uint64_t* states, int64_t c_lo, int64_t c_hi) {
+    // d > 2: a candidate that fires draws its coefficients after its skip, as Walker::fire does.
+    constexpr bool Q = FiresCoefs<Sink>;
+    using Ev = std::conditional_t<Q, QLaneEvent, LaneEvent>;
     Lane lanes[kLanes];
     std::unique_ptr<Stream> streams[kLanes];
     int64_t li[kLanes];
     int64_t lnev[kLanes];
     uint64_t lkey[kLanes];
     int64_t lcap[kLanes];
-    LaneEvent* lev[kLanes];
+    Ev* lev[kLanes];
     int64_t next_c = c_lo;
     int live = 0;
     for (int l = 0; l < kLanes; ++l) {
@@ -1239,12 +1316,17 @@ template <bool Simd, typename Sink>
         std::memset(streams[l]->ln, 0, sizeof streams[l]->ln);
         streams[l]->simd = Simd;
         lanes[l].st = streams[l].get();
-        lanes[l].ev.resize(1024);
         li[l] = 0;
         lnev[l] = 0;
         lkey[l] = 0;
         lcap[l] = 1024;
-        lev[l] = lanes[l].ev.data();
+        if constexpr (Q) {
+            lanes[l].qev.resize(1024);
+            lev[l] = lanes[l].qev.data();
+        } else {
+            lanes[l].ev.resize(1024);
+            lev[l] = lanes[l].ev.data();
+        }
     }
     // Starts lane l on block next_c, or leaves it idle (n_shots = 0) when there is none.
     auto start = [&](int l) {
@@ -1295,9 +1377,14 @@ template <bool Simd, typename Sink>
             int64_t i = li[l];
             int64_t nev = lnev[l];
             if (nev >= lcap[l]) [[unlikely]] {
-                L.ev.resize(2 * L.ev.size());
-                lev[l] = L.ev.data();
-                lcap[l] = static_cast<int64_t>(L.ev.size());
+                if constexpr (Q) {
+                    L.qev.resize(2 * L.qev.size());
+                    lev[l] = L.qev.data();
+                } else {
+                    L.ev.resize(2 * L.ev.size());
+                    lev[l] = L.ev.data();
+                }
+                lcap[l] = 2 * lcap[l];
             }
             if (i + 34 > st.n) [[unlikely]] {
                 st.i = i;
@@ -1317,9 +1404,11 @@ template <bool Simd, typename Sink>
             const bool fires = (st.buf[i] >> 11) < B.thr[cls];
             i += B.coin[cls];
             const int64_t at = i++;
-            const uint32_t mask = static_cast<uint32_t>(st.buf[at]) & ((uint32_t{1} << ngen) - 1);
-            lev[l][nev] = {static_cast<uint32_t>(k), mask, static_cast<uint32_t>(s)};
-            nev += fires & (mask != 0);
+            if constexpr (!Q) {
+                const uint32_t mask = static_cast<uint32_t>(st.buf[at]) & ((uint32_t{1} << ngen) - 1);
+                lev[l][nev] = {static_cast<uint32_t>(k), mask, static_cast<uint32_t>(s)};
+                nev += fires & (mask != 0);
+            }
             const int64_t left = L.tot[b] - 1 - pos;
             const double x = st.ln[at] * B.inv;
             const double delta = (x + B.abs_inv) * kMargin;
@@ -1332,6 +1421,44 @@ template <bool Simd, typename Sink>
                 skip = x2 >= static_cast<double>(left) ? left : static_cast<int64_t>(x2);
             }
             skip = std::min(skip, left);
+            if constexpr (Q) {
+                if (fires) {
+                    // Walker::fire's next_coef: the high then the low half of each number, a value
+                    // x * d >> 32 kept when the low 32 bits of x * d are at least thresh.
+                    Ev& E = lev[l][nev];
+                    E.k = static_cast<uint32_t>(k);
+                    E.shot = static_cast<uint32_t>(s);
+                    const uint64_t d_u = static_cast<uint64_t>(sink.d);
+                    uint64_t any = 0, low = 0;
+                    bool has_low = false;
+                    for (int64_t gi = 0; gi < ngen; ++gi) {
+                        uint64_t prod;
+                        while (true) {
+                            uint64_t x;
+                            if (has_low) {
+                                x = low;
+                                has_low = false;
+                            } else {
+                                if (i >= st.n) [[unlikely]] {
+                                    st.i = i;
+                                    st.refill(g);
+                                    i = st.i;
+                                }
+                                const uint64_t r = st.buf[i++];
+                                x = r >> 32;
+                                low = r & kLow32;
+                                has_low = true;
+                            }
+                            prod = x * d_u;
+                            if ((prod & kLow32) >= sink.thresh) break;
+                        }
+                        E.a[gi] = static_cast<uint32_t>(prod >> 32);
+                        any |= prod >> 32;
+                    }
+                    for (int64_t gi = ngen; gi < 4; ++gi) E.a[gi] = 0;
+                    nev += any != 0;
+                }
+            }
             const uint64_t np = static_cast<uint64_t>(pos + 1 + skip);
             const uint64_t shot = (np * B.magic) >> B.shift;
             const uint64_t nk = shot << 40 | static_cast<uint64_t>(b) << 32 | np;
@@ -1700,9 +1827,11 @@ void walk_lanes(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const u
                 int64_t c_lo, int64_t c_hi, bool simd) {
     nb::gil_scoped_release release;
 #if SDIM_WALK_X86
-    if (simd && chunk <= 256) {
-        walk_vlanes_avx512(g, bins, n_bins, meta8, flip, foff, fx, sink, shots, chunk, states, c_lo, c_hi);
-        return;
+    if constexpr (!FiresCoefs<Sink>) {
+        if (simd && chunk <= 256) {
+            walk_vlanes_avx512(g, bins, n_bins, meta8, flip, foff, fx, sink, shots, chunk, states, c_lo, c_hi);
+            return;
+        }
     }
     if (simd) {
         walk_lanes_avx512(g, bins, n_bins, meta8, flip, foff, fx, sink, shots, chunk, states, c_lo, c_hi);
@@ -1837,6 +1966,35 @@ bool fill_flips(Plan& plan, const P* pack, ConstI64_2 tab_info) {
     return true;
 }
 
+// Plan::qfix of the binned mechanisms, or none (left empty) when one does not fit.
+template <typename P>
+void fill_qfix(Plan& plan, const P* pack) {
+    const int64_t n = plan.n_mech;
+    std::vector<uint64_t> q(static_cast<size_t>(n * kFixMax + 8), 0);
+    // The records start on a 64-byte line.
+    const size_t at = (8 - (reinterpret_cast<std::uintptr_t>(q.data()) / 8) % 8) % 8;
+    for (int64_t k = 0; k < n; ++k) {
+        int64_t kk = plan.off[k];
+        const int64_t n_gen = static_cast<int64_t>(pack[kk++]);
+        if (n_gen < 0 || n_gen > 4) return;
+        uint64_t* r = q.data() + at + kFixMax * k;
+        int64_t n_e = 0;
+        for (int64_t gi = 0; gi < n_gen; ++gi) {
+            const int64_t n_ent = static_cast<int64_t>(pack[kk++]);
+            if (n_ent < 0 || n_e + n_ent > kFixMax) return;
+            for (int64_t j = 0; j < n_ent; ++j, kk += 2) {
+                const int64_t t = static_cast<int64_t>(pack[kk]);
+                const int64_t c = static_cast<int64_t>(pack[kk + 1]);
+                if (t < 0 || t >= (int64_t{1} << 27) || c < 0 || c >= plan.d) return;
+                r[n_e++] = static_cast<uint64_t>(c) << 32 | static_cast<uint64_t>(gi) << 27 | static_cast<uint64_t>(t);
+            }
+        }
+        for (int64_t j = n_e; j < kFixMax; ++j) r[j] = n_e ? r[j % n_e] & ((uint64_t{1} << 27) - 1) : 0;
+    }
+    plan.qfix = std::move(q);
+    plan.qfix_at = at;
+}
+
 // The plan of a sampler's arrays, or None when the walk does not take them.
 nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI64_1 always_off, ConstI64_1 bin_ptr,
                      int64_t d) {
@@ -1897,6 +2055,13 @@ nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI6
             }
         }
     }
+    if (d > 2) {
+        if (plan->pack_bits == 32) {
+            fill_qfix(*plan, static_cast<const int32_t*>(pack.data()));
+        } else {
+            fill_qfix(*plan, static_cast<const int64_t*>(pack.data()));
+        }
+    }
     const int64_t n_bins = static_cast<int64_t>(bin_ptr.shape(0)) - 1;
     if (n_bins < 0 || bin_ptr.data()[0] != 0 || bin_ptr.data()[n_bins] != plan->n_mech) return nb::none();
     plan->bin_ptr.assign(bin_ptr.data(), bin_ptr.data() + n_bins + 1);
@@ -1907,7 +2072,7 @@ nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI6
     for (int64_t b = 0; b < n_bins; ++b) {
         const int64_t lo = plan->bin_ptr[b], hi = plan->bin_ptr[b + 1];
         if (hi < lo) return nb::none();
-        bool small = plan->masked;
+        bool small = plan->masked || !plan->qfix.empty();
         int n_cls = 0;
         for (int64_t k = lo; k < hi && small; ++k) {
             const uint32_t meta = plan->meta[k];
@@ -2072,7 +2237,24 @@ bool run_dense(const Model<P>& m, const Plan& plan, const LaneBin* lb, AnyRows d
     T* op = static_cast<T*>(obs.data());
     const int64_t ds = static_cast<int64_t>(det.stride(0)), os = static_cast<int64_t>(obs.stride(0));
     const bool masked = plan.masked;
-    if (lb != nullptr) {
+    // At d > 2 the lanes win while the scratch row of a shot is small (measured: rotated d=5..9 and
+    // unrotated d=5..7 at q=3 gain 4-22%; repetition d=25 (624 detectors) is even and rotated d=11
+    // (1320) loses ~3%); past that the Walker's path below is used. Both give the same output.
+    if (lb != nullptr && m.d != 2 && (nd + no) * static_cast<int64_t>(sizeof(T)) <= 1024) {
+        const uint64_t* rec = plan.qfix.data() + plan.qfix_at;
+        std::vector<T> row(static_cast<size_t>(nd + no), T{0});
+        if (m.nprime != 0) {
+            walk_lanes(g_tables, lb, m.n_bins, plan.meta8.data(), nullptr, nullptr, nullptr,
+                       LaneModSink<T, true>{dp, op, ds, os, nd, no, m.d, m.thresh, m.nprime, rec, row.data()}, shots, chunk, states,
+                       c_lo, c_hi, simd);
+        } else {
+            walk_lanes(g_tables, lb, m.n_bins, plan.meta8.data(), nullptr, nullptr, nullptr,
+                       LaneModSink<T, false>{dp, op, ds, os, nd, no, m.d, m.thresh, m.nprime, rec, row.data()}, shots, chunk, states,
+                       c_lo, c_hi, simd);
+        }
+        return true;
+    }
+    if (lb != nullptr && m.d == 2) {
         walk_lanes(g_tables, lb, m.n_bins, plan.meta8.data(), plan.flip.data(), plan.foff.data(),
                    fixed_lists(plan), LaneDenseSink<T>{dp, op, ds, os, nd}, shots, chunk, states, c_lo, c_hi,
                    simd);
@@ -2119,7 +2301,7 @@ bool run(const Plan& plan, AnyPack pack_any, int64_t c_lo, int64_t c_hi, AnyRows
     if (c_hi > c_lo && (c_hi - 1) * chunk >= shots) return false;
     const uint64_t* st = states.data();
     LaneBin lane_bin[kLaneBins];
-    const LaneBin* lb = d == 2 && lane_bins(plan, bin_ptr.data(), bin_pmax.data(), bin_log_keep.data(), n_bins,
+    const LaneBin* lb = (d == 2 || !plan.qfix.empty()) && lane_bins(plan, bin_ptr.data(), bin_pmax.data(), bin_log_keep.data(), n_bins,
                                             n_always, chunk, lane_bin)
                             ? lane_bin
                             : nullptr;
