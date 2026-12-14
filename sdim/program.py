@@ -1819,6 +1819,8 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
 # Who refuses T and T_INV when a Program is built or run.
 _PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulator)"
 _NON_CLIFFORD_ID_SET = frozenset(NON_CLIFFORD_GATE_IDS)
+# Up to this many gate ids, _refuse_non_clifford_gates looks them up in the set above.
+_SMALL_ID_SCAN = 256
 # The table of sdim._native's first_gate_in for that check, wide enough for every gate id.
 _NON_CLIFFORD_SCAN = np.zeros(256, dtype=np.bool_)
 _NON_CLIFFORD_SCAN[list(NON_CLIFFORD_GATE_IDS)] = True
@@ -1854,7 +1856,13 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
             derived = operations._derived
             found = derived.get("non_clifford")
             if found is None:
-                found = derived["non_clifford"] = bool(_member(arrays[1], _NON_CLIFFORD_TABLE).any())
+                gate_ids = arrays[1]
+                # A set lookup over a few block ids costs less than the NumPy calls of _member.
+                if gate_ids.shape[0] <= _SMALL_ID_SCAN:
+                    found = not _NON_CLIFFORD_ID_SET.isdisjoint(gate_ids.tolist())
+                else:
+                    found = bool(_member(gate_ids, _NON_CLIFFORD_TABLE).any())
+                derived["non_clifford"] = found
         elif fields is not None:
             found = bool(_member(fields[0], _NON_CLIFFORD_TABLE).any())
         else:
@@ -3208,6 +3216,13 @@ def _same_tableau(a: tuple, b: tuple) -> bool:
     """Whether two results of _tableau_arrays are equal, arrays compared by dtype, shape and entries."""
     if a[:3] != b[:3]:
         return False
+    from ._backend import _native
+    native = _native()
+    if native is not None:
+        # The loop below in one call, where it is sure of the answer (else -1).
+        same = native.same_small_int_arrays(np.ndarray, a[3], b[3], 1 << 16)
+        if same >= 0:
+            return bool(same)
     for x, y in zip(a[3], b[3]):
         if x is None or y is None:
             if x is not y:
@@ -3340,6 +3355,7 @@ class _FrameCache:
         self.plan = plan
         self.draws = draws                # random.choice(range(q)) calls of the reference shot
         self.state_before = state_before  # random.getstate() before the reference shot it ran
+        self.state_key = None             # its _random_state_key, set by Program._new_frame_cache
         self.reference = reference        # its outcome of each record mod q
         self.detector_program = None      # the _DetectorProgram of the cached detectors
         # What the samplers make of the plan whatever the number of shots: _FrameStream.noise,
@@ -3443,6 +3459,83 @@ class _FrameCache:
         return circuits
 
 
+# How the cached frame sampler calls compare the state of `random` with the cached one without
+# random.getstate(), which copies 625 ints: None until checked, then (sdim._native, _random.Random)
+# where sdim._native reads CPython's Mersenne Twister in place as getstate() reads it, else False.
+_MT_READER = None
+_RANDOM_GETSTATE = random.Random.getstate
+
+
+def _mt_reader():
+    """_MT_READER, checked on first use against getstate() of generators in several states."""
+    global _MT_READER
+    reader = _MT_READER
+    if reader is None:
+        reader = False
+        from ._backend import _native
+        native = _native()
+        if native is not None:
+            try:
+                import _random
+                import struct
+                base = _random.Random
+                same = True
+                for seed, draws in ((0, 0), (1, 1), (2 ** 70 + 5, 623), (12345, 625), (7, 2000)):
+                    generator = random.Random(seed)
+                    for _ in range(draws):
+                        generator.getrandbits(32)
+                    internal = generator.getstate()[1]
+                    same &= native.mt_state(base, generator) == struct.pack("=i624I", internal[-1], *internal[:-1])
+                if same:
+                    reader = (native, base)
+            except Exception:
+                reader = False
+        _MT_READER = reader
+    return reader
+
+
+def _random_state_key(state):
+    """
+    (version, the index and words as sdim._native's mt_state gives them, gauss_next) of a result
+    of random.getstate(), for _random_matches, or None.
+    """
+    if not _mt_reader():
+        return None
+    try:
+        import struct
+        version, internal, gauss = state
+        if type(internal) is not tuple or len(internal) != 625:
+            return None
+        return version, struct.pack("=i624I", internal[-1], *internal[:-1]), gauss
+    except Exception:
+        return None
+
+
+def _random_matches(key):
+    """
+    Whether random.getstate() would equal the state of `key` (see _random_state_key), read in
+    place: True or False, or None where only getstate() can tell (no key, or a `random` whose
+    getstate is not the standard library's of its own generator).
+    """
+    reader = _MT_READER
+    if not reader or key is None:
+        return None
+    getstate = random.getstate
+    generator = getattr(getstate, "__self__", None)
+    if (type(generator) is not random.Random or getattr(getstate, "__func__", None) is not _RANDOM_GETSTATE
+            or random.Random.getstate is not _RANDOM_GETSTATE):
+        return None
+    version, data, gauss = key
+    # The comparisons of a tuple ==, in its order: version, the generator's words, gauss_next.
+    now = generator.VERSION
+    if not (now is version or now == version):
+        return False
+    if not reader[0].mt_state_equals(reader[1], generator, data):
+        return False
+    now = generator.gauss_next
+    return now is gauss or now == gauss
+
+
 class _PendingReference:
     """A reference shot that a cached call did not run (see _FrameCache): its cache and its random state."""
 
@@ -3535,7 +3628,10 @@ class Program:
         # The packed detector error model of method="dem" (see _DemCache).
         self._dem_cache = None
         if tableau is None:
-            if isprime(circuit.dimension):
+            n, d = circuit.num_qudits, circuit.dimension
+            if type(n) is int and type(d) is int and n >= 0 and isprime(d):
+                self.stabilizer_tableau = _tableau_prime.default_extended_tableau(n, d)
+            elif isprime(circuit.dimension):
                 self.stabilizer_tableau = ExtendedTableau(circuit.num_qudits, circuit.dimension)
             else:
                 self.stabilizer_tableau = WeylTableau(circuit.num_qudits, circuit.dimension)
@@ -4542,8 +4638,10 @@ class Program:
             initial_copy = copy.deepcopy(initial)
         except Exception:
             return None                 # params that cannot be copied
-        return _FrameCache(entries, fields, params, copies, (initial_copy, _tableau_arrays(initial_copy)), size,
-                           ir_array, detector_info, noise_model, plan, draws, state_before, reference)
+        cache = _FrameCache(entries, fields, params, copies, (initial_copy, _tableau_arrays(initial_copy)), size,
+                            ir_array, detector_info, noise_model, plan, draws, state_before, reference)
+        cache.state_key = _random_state_key(state_before)
+        return cache
 
     def _cached_frame_shots(self, cache: _FrameCache, shots: int, detectors: bool) -> tuple:
         """
@@ -4552,8 +4650,14 @@ class Program:
         measurements are sampled from a state of `random` other than the cached shot's, whose
         outcomes they need.  Then the shot runs as in _frame_shots.
         """
-        state = random.getstate()
-        same = state == cache.state_before
+        same = _random_matches(cache.state_key)
+        if same is None:
+            state = random.getstate()
+            same = state == cache.state_before
+        elif same:
+            state = cache.state_before
+        elif detectors:
+            state = random.getstate()
         if detectors or same:
             d = int(cache.size[1])
             for _ in range(cache.draws):
