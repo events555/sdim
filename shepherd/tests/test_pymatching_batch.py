@@ -272,6 +272,107 @@ def test_batch_path_matches_the_per_shot_path_for_any_number_of_observables(q, n
     assert per_shot(compiled).decode_shots(detections).tobytes() == expected.tobytes()
 
 
+# -- the certified decoding at q = 2 ---------------------------------------------------------------
+
+def compare_decoder(family: str, rotated: bool, L: int, q: int, noise: str, p: float):
+    """The default decoder of a memory circuit of benchmarks/compare, and its model."""
+    if not os.path.isdir(_COMPARE):
+        pytest.skip("benchmarks/compare is not in this checkout")
+    sys.path[:0] = [os.path.join(_COMPARE, "adapters"), _COMPARE]
+    try:
+        from circuits import Spec, build
+        from sdim_adapter import to_sdim
+    finally:
+        del sys.path[:2]
+    from sdim.dem import DetectorErrorModel
+    spec = Spec(family=family, L=L, d=q, rotated=rotated, noise=noise, p=p)
+    dem = DetectorErrorModel.from_circuit(to_sdim(build(spec)))
+    return MatchingDecoder(matching_passes=PASSES).compile_decoder_for_dem(dem), dem
+
+
+@pytest.mark.parametrize("L", [3, 5, 11])
+@pytest.mark.parametrize("family, rotated", [("repetition", True), ("surface", True), ("surface", False)])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_decode_shots_matches_the_per_shot_path_under_several_noise_models(q, family, rotated, L):
+    """
+    `decode_shots` against `_match_and_lift` alone, byte for byte, on sampled shots of three noise
+    models and on random syndromes dense enough that some shots are not certified. At q = 2 with
+    dep noise the shots go through `_decode_certified`: `presolve` predicts the shots whose matching
+    it proves the only one of least weight, `certify` proves most others, and `_decode_batch`'s graph decodes the rest again. The
+    surface codes' graphs under dep1 and biased noise have edges between detectors that carry
+    observables, which are not a coboundary there, so `_decode_batch` decodes those alone.
+    """
+    shots = 300 if L < 11 else 60
+    rng = np.random.default_rng(1000 * q + 10 * L + rotated)
+    for noise, p in (("dep", 0.001), ("dep1", 0.004), ("biased", 0.01)):
+        compiled, dem = compare_decoder(family, rotated, L, q, noise, p)
+        nd = compiled.num_detectors
+        sampled, _ = dem.sample(shots, seed=int(rng.integers(1 << 30)))
+        dense = rng.integers(1, q, size=(shots // 3, nd)) * (rng.random((shots // 3, nd)) < 0.03)
+        detections = with_repeats(np.concatenate([np.asarray(sampled, dtype=np.int64), dense]), seed=L)
+        expected = per_shot(compiled).decode_shots(detections)
+        for array in (detections, detections.astype(np.uint8)):
+            got = compiled.decode_shots(array)
+            assert got.tobytes() == expected.tobytes(), (noise, p)
+        if q == 2:
+            assert bool(compiled._certified) == (noise == "dep" or family == "repetition"), noise
+
+
+def test_presolve_reads_byte_arrays_in_place_and_its_gating_changes_no_prediction():
+    """
+    The rotated d = 5 code has 120 detectors, so C-contiguous byte arrays are read as 64-bit
+    words in place; strided and wider arrays go through `_fired_mod2`. At p = 0.006 many shots
+    have more than eight events, and `presolve` must predict some of them. Its gating, which
+    skips shot sizes that rarely succeed, must change no prediction either.
+    """
+    compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.006)
+    assert compiled.num_detectors % 8 == 0
+    sampled, _ = dem.sample(3000, seed=5)
+    detections = with_repeats(np.asarray(sampled, dtype=np.uint8), seed=5)
+    expected = per_shot(compiled).decode_shots(detections)
+    wide = np.zeros((len(detections), compiled.num_detectors + 8), dtype=np.uint8)
+    wide[:, :compiled.num_detectors] = detections
+    for array in (detections, detections.astype(np.bool_), wide[:, :compiled.num_detectors],
+                  detections.astype(np.int32)):
+        assert compiled.decode_shots(array).tobytes() == expected.tobytes(), array.dtype
+    stats = compiled._certified[3]
+    assert stats[1:, 1].sum() > 0, "no shot of eight or more events was presolved"
+    stats[:, :2] = [1 << 20, 0]                   # every size measured as never succeeding
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert stats[:, 2].sum() > 0, "the gating skipped no shot"
+
+
+@pytest.mark.parametrize("code, seed", [("repetition", 1), ("surface", 3)])
+def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, seed):
+    """
+    Integer weights tie often, also between paths to boundary edges of different classes, where
+    `fast` changes predictions: the certified decoding must decode such shots again and change
+    no prediction, whichever of its two decodings `_certifies` picks for a block. Observable 1
+    of the hand-built graphs sits on random edges, which no certificate covers; here it sits on
+    random boundary edges instead, which keeps the observables a coboundary.
+    """
+    base = hand_built(code, 2, seed=seed)
+    assert base._certifies() is False
+    obs = base.edge_obs.copy()
+    boundary = base.edge_v < 0
+    obs[:, 1] = 0
+    obs[boundary, 1] = np.random.default_rng(seed).integers(0, 2, size=int(boundary.sum()))
+    edges = dict(dimension=2, num_detectors=base.num_detectors, num_observables=2, edge_u=base.edge_u,
+                 edge_cu=base.edge_cu, edge_v=base.edge_v, edge_cv=base.edge_cv, edge_obs=obs,
+                 edge_weight=base.edge_weight, matching_passes=PASSES)
+    compiled = CompiledMatchingDecoder(**edges)
+    detections = hand_built_faults(compiled, 5000, seed=seed)
+    detections = with_repeats(detections[detections[:, -3:].sum(axis=1) % 2 == 0], seed=6)   # all can be matched
+    expected = per_shot(compiled).decode_shots(detections)
+    assert np.any(CompiledMatchingDecoder(**edges, fast=True).decode_shots(detections) != expected)
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._certified, "the certified decoding was not taken"
+    assert 0 < compiled._certified[2] < 0.5          # the share of shots decoded again
+    compiled._costs[:3] = [1.0, 0.0, 1]           # `_decode_batch` alone measured as faster
+    assert not compiled._certifies()
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+
+
 # -- the graph from a check matrix -----------------------------------------------------------------
 
 def assert_same_graph(a, b) -> None:
