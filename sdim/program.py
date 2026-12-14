@@ -3233,6 +3233,9 @@ _FUSED_FRAME = True
 _NATIVE_FUSED_PREP = True
 # Whether _fused_reference has sdim._native build the detectors and their linear rows (see _store_detectors).
 _NATIVE_FRAME_DETECTORS = True
+# The first call of a packed frame sampler sets it up in one call of sdim._native (see
+# sdim.frame_packed.native_setup); False keeps the Python set-up.
+_NATIVE_PACKED_SETUP = True
 # (weak reference to the circuit, number of instructions) of the last _frame_shots on a single
 # circuit held as a store.
 _LAST_FRAME_STORE = [None]
@@ -4251,10 +4254,19 @@ class Program:
             events = frame_events.event_frame(source.stream, program, widths, bit_packed)
         packed = (events is None and _PACKED_FRAME and type(source) is _FrameShots
                   and source.dimension in _PACKED_DIMENSIONS
-                  and (program is None or not (program.other[False] or program.other[True]))
-                  and _packing_pays(source.stream))
+                  and (program is None or not (program.other[False] or program.other[True])))
+        native_packed = None
+        if packed and _NATIVE_PACKED_SETUP and self._frame_cache is None:
+            from . import frame_packed
+            native_packed = frame_packed.native_setup(source.stream, source.reference, program, widths)
+            if native_packed is False:
+                packed = False
+        if packed and native_packed is None:
+            packed = _packing_pays(source.stream)
         if events is not None:
             source, compute = events
+        elif native_packed:
+            source, compute = self._packed_compute(*native_packed, source, widths, bit_packed)
         elif packed:
             source, compute = self._packed_frame(source, program, widths, bit_packed, self._frame_cache)
         elif detectors:
@@ -4299,17 +4311,24 @@ class Program:
                                                None if cache is None else cache.packed_layout)
         if cache is not None and cache.packed_layout is None:
             cache.packed_layout = packed.layout
-        q = packed.dimension
+        targets = None
         if program is not None:
             if cache is not None and cache.packed_targets is not None and cache.detector_program is program:
                 targets = tuple(target.fresh() for target in cache.packed_targets)
             else:
-                targets = tuple(frame_packed.PackedTargets(program.linear[is_logical], width, q)
+                targets = tuple(frame_packed.PackedTargets(program.linear[is_logical], width, packed.dimension)
                                 for is_logical, width in zip((False, True), widths))
                 if cache is not None and cache.detector_program is program:
                     cache.packed_targets = targets
                     targets = tuple(target.fresh() for target in targets)
+        return Program._packed_compute(packed, targets, source, widths, bit_packed)
 
+    @staticmethod
+    def _packed_compute(packed, targets, source: _FrameShots, widths, bit_packed: bool) -> tuple:
+        """_packed_frame's result from its packed source and its targets (None for measurements)."""
+        from . import frame_packed
+        q = packed.dimension
+        if targets is not None:
             def compute(records, outs):
                 rec_lo, rec_hi, count = records
                 for target, out in zip(targets, outs):

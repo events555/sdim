@@ -963,6 +963,62 @@ def packing_pays(stream) -> bool:
     return pays
 
 
+def native_setup(stream, reference, program, widths):
+    """
+    packing_pays(stream), then PackedFrameShots(stream, reference) and (for a `program`) the
+    PackedTargets of its detectors and observables, in one call of sdim._native: False where
+    packing does not pay, (packed, targets) with targets None for no program, or None where the
+    Python set-up must run (no sdim._native, or targets that PackedTargets converts or refuses).
+    """
+    from ._backend import _native
+    native = _native()
+    if native is None:
+        return None
+    plan = stream.plan
+    q = plan.dimension
+    memo = getattr(stream, "memo", None)
+    kept = -1
+    if type(memo) is dict:
+        pays = memo.get("_packing_pays")
+        if pays is not None and pays[0] is plan.op and pays[1] == q:
+            kept = int(bool(pays[2]))
+    rate = 0.0 if kept == 0 else expected_events_per_shot(stream)
+    if program is None:
+        linear = (None, None)
+        widths = (0, 0)
+    else:
+        linear = (program.linear[False], program.linear[True])
+    out = native.packed_frame_setup(
+        plan.op, plan.zf, plan.z_live0, plan.pa, _Z_A, plan.n_qudits, plan.num_records, plan.noise_ops.shape[0],
+        plan.shots, stream.block, q, rate, _EVENTS_PER_OP[q], kept, _SUPER_BLOCK_BYTES, _SUPER_BLOCK_SHOTS,
+        _EVENT_CAP, _PIECE_BYTES, program is not None, linear[0], widths[0], linear[1], widths[1])
+    if out is None:
+        return None
+    pays, layout, buffers, arrays = out
+    if type(memo) is dict and kept < 0:
+        memo["_packing_pays"] = (plan.op, q, pays)
+    if not pays:
+        return False
+    packed = object.__new__(_SETUP_CLASSES[0])
+    state = packed.__dict__
+    state.update(stream=stream, reference=reference, dimension=q, shots=plan.shots, alignment=stream.block,
+                 measurement_rows=plan.measurement_rows, num_records=plan.num_records)
+    state.update(zip(_SETUP_CLASSES[0]._LAYOUT, layout))
+    state["_buffers"] = None
+    if buffers is not None:
+        state.update(zip(("xl", "zl", "fill_lo", "xh", "zh", "fill_hi", "events", "order", "starts"), buffers))
+    targets = None
+    if arrays is not None:
+        targets = []
+        for num_columns, (offsets, rows, coefs, consts, zero_flip) in zip(widths, arrays):
+            target = object.__new__(_SETUP_CLASSES[1])
+            target.__dict__.update(q=q, num_columns=num_columns, offsets=offsets, rows=rows, coefs=coefs,
+                                   consts=consts, zero_flip=zero_flip, _scratch=None)
+            targets.append(target)
+        targets = tuple(targets)
+    return packed, targets
+
+
 class PackedFrameShots:
     """
     The records of the frame shots after the reference shot, piece by piece, from the packed
@@ -1152,6 +1208,10 @@ class PackedTargets:
         lo, hi = self.words(rec_lo, rec_hi, (count + 63) >> 6)
         write(lo, hi, self.q, self.zero_flip, count, out, bit_packed)
 
+
+
+# The classes that native_setup makes, as defined here.
+_SETUP_CLASSES = (PackedFrameShots, PackedTargets)
 
 def write(lo, hi, q, flip, count, out, bit_packed: bool):
     """

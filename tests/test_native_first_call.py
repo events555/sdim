@@ -468,10 +468,107 @@ def test_packed_layout_matches_the_python_draw_list(q, monkeypatch):
 
     monkeypatch.setattr(frame_packed.PackedFrameShots, "_make_layout", spy)
     monkeypatch.setattr(frame_packed, "packing_pays", lambda stream: True)    # either kernel gives the same values
+    monkeypatch.setattr("sdim.program._NATIVE_PACKED_SETUP", False)
     for seed in range(12):
         _frame_run(_ir_circuit(q, 5000 + seed), seed, 300)
     assert checked
 
+
+
+def _packed_run(circuit, seed, shots, how):
+    random.seed(seed)
+    np.random.seed(seed)
+    program = Program(circuit)
+    kind, bit_packed, chunk = how
+    try:
+        if kind == "measurements":
+            result = [program.sample_measurements(shots, dtype="auto", bit_packed=bit_packed, chunk_size=chunk)]
+        else:
+            result = list(program.sample_detectors(shots, dtype="auto", bit_packed=bit_packed, chunk_size=chunk))
+    except (ValueError, TypeError, IndexError) as error:
+        return type(error), str(error)
+    return [(a.dtype, a.shape, a.tobytes()) for a in result], random.getstate(), np.random.get_state()[1].tobytes()
+
+
+def _state(obj):
+    # events and order are scratch that the kernels write before they read: their contents are not compared.
+    return {k: (v.dtype, v.shape, None if k in ("events", "order") else v.tobytes(), v.flags.c_contiguous,
+                v.flags.writeable) if isinstance(v, np.ndarray) else v
+            for k, v in vars(obj).items() if k not in ("stream", "reference")}
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3])
+def test_native_packed_setup_matches_the_python_setup(q, monkeypatch):
+    import sdim.program as program_module
+    from sdim import frame_packed
+    setup = frame_packed.native_setup
+    made = []
+
+    def spy(stream, reference, program, widths):
+        memo = dict(stream.memo)
+        out = setup(stream, reference, program, widths)
+        if out:
+            packed, targets = out
+            # What the Python set-up makes of the same stream, with the memo the native call started from.
+            stream.memo, kept = memo, stream.memo
+            assert frame_packed.packing_pays(stream)
+            python = frame_packed.PackedFrameShots(stream, reference)
+            assert stream.memo == kept
+            stream.memo = kept
+            assert packed.stream is stream and packed.reference is reference
+            assert _state(packed) == _state(python)
+            assert list(vars(packed)) == list(vars(python))
+            if program is None:
+                assert targets is None
+            else:
+                for target, logical, width in zip(targets, (False, True), widths):
+                    expected = frame_packed.PackedTargets(program.linear[logical], width, q)
+                    assert _state(target) == _state(expected)
+                    assert list(vars(target)) == list(vars(expected))
+        made.append(out)
+        return out
+
+    monkeypatch.setattr(frame_packed, "native_setup", spy)
+    rng = random.Random(11 * q)
+    for seed in range(16):
+        circuit = _detector_circuit(q, 7000 * q + seed) if seed % 4 else _ir_circuit(q, 7000 * q + seed)
+        how = (rng.choice(["detectors", "measurements"]), q == 2 and rng.random() < 0.5,
+               rng.choice([None, 64, 1000]))
+        shots = rng.choice([0, 1, 63, 300, 5000])
+        native = _packed_run(circuit, seed, shots, how)
+        with monkeypatch.context() as m:
+            m.setattr(program_module, "_NATIVE_PACKED_SETUP", False)
+            python = _packed_run(circuit, seed, shots, how)
+        assert native == python
+    assert any(made)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("rate", [0.0, 5e-324, 1e-300, 1e-9, 0.37, 2.5, 1e6, 1e300, float("inf"), float("nan")])
+@pytest.mark.parametrize("q", [2, 3])
+def test_native_packed_sizes_match_the_python_sizes(q, rate):
+    from sdim import frame_packed
+    rng = np.random.default_rng(int(q * 1000 + (rate if rate == rate and rate < 1e9 else 7) * 10))
+    for count, n, records, shots, block in [(0, 0, 0, 0, 64), (40, 5, 9, 1, 64), (300, 40, 200, 5000, 4096),
+                                            (5, 3000, 1, 70000, 128), (2000, 2, 400000, 9, 64)]:
+        op = rng.integers(0, 20, count).astype(np.int64)
+        plan = SimpleNamespace(op=op, zf=rng.integers(0, 4, count).astype(np.int64),
+                               z_live0=rng.random(n) < 0.3, pa=rng.integers(0, 9, count).astype(np.int64),
+                               dimension=q, n_qudits=n, num_records=records, shots=shots,
+                               noise_ops=np.flatnonzero((op == 17) | (op == 18)), measurement_rows=None)
+        stream = SimpleNamespace(plan=plan, block=block, memo={"_expected_events": rate})
+        native = frame_packed.native_setup(stream, None, None, (0, 0))
+        stream.memo = {"_expected_events": rate}
+        if 0 < rate < 1e-300 and frame_packed.packing_pays(stream):
+            assert native is None       # the Python set-up raises its OverflowError
+            with pytest.raises(OverflowError):
+                frame_packed.PackedFrameShots(stream, None)
+            continue
+        if not frame_packed.packing_pays(stream):
+            assert native is False
+            continue
+        assert _state(native[0]) == _state(frame_packed.PackedFrameShots(stream, None))
 
 def _dem(circuit):
     from sdim.dem import DetectorErrorModel
