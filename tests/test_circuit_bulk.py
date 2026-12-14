@@ -726,3 +726,103 @@ def test_compiled_outputs_do_not_read_the_operations():
     assert outputs[0] == outputs[1]
     if _native() is not None:
         assert type(circuit_module.operations_of(stored)) is circuit_module._OperationStore
+
+
+# The known-call path: a call like one that _check_gate has passed skips it (see
+# sdim.circuit._known_call), in C++ when the extension is loaded (sdim._native.append_known).
+
+def _random_call(rng, n):
+    """A random add_gate or add_gates call on n qudits, often one that raises."""
+    q = lambda: int(rng.integers(n))
+    def qudits():
+        kind = rng.integers(6)
+        if kind == 0:
+            return q()
+        if kind == 1:
+            return []
+        if kind == 2:
+            return np.array([q() for _ in range(rng.integers(1, 4))])
+        if kind == 3:
+            return [q(), True] if rng.random() < 0.3 else [q()]
+        return [q() for _ in range(rng.integers(1, 5))]
+    gate = rng.choice(["H", "h", "R", "DFT", "H_INV", "X", "M", "m", "RESET", "CNOT", "cnot", "CNOT_INV", "CZ",
+                       "SWAP", "N1", "n1", "N2", "TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "FOO", "MUL"])
+    gate = gate if rng.random() < 0.05 else str(gate)       # mostly str, sometimes numpy.str_
+    upper = gate.upper()
+    control = None if upper in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE") and rng.random() < 0.9 else qudits()
+    target = qudits() if upper in ("CNOT", "CNOT_INV", "CZ", "SWAP", "N2") and rng.random() < 0.9 else None
+    if rng.random() < 0.05:
+        control, target = target, control
+    kwargs = {}
+    if upper == "N1":
+        for key, values in (("noise_channel", ["d", "f", "p", "x"]), ("prob", [0.001, 0.25, 1, True, 2.0, "0.5"])):
+            if rng.random() < 0.6:
+                kwargs[key] = values[rng.integers(len(values))]
+    elif upper == "N2" and rng.random() < 0.7:
+        kwargs["prob"] = [0.01, 0.5, 1.5][rng.integers(3)]
+    elif upper in ("DETECTOR", "LOGICAL_OBSERVABLE") and rng.random() < 0.8:
+        kwargs["expr"] = ["rec[-1]", "rec[-1] - rec[-2]", "0"][rng.integers(3)]
+    elif upper == "MUL":
+        kwargs["a"] = 2
+    if rng.random() < 0.05:
+        kwargs["bogus"] = 1
+    return ("add_gates" if rng.random() < 0.6 else "add_gate"), gate, control, target, kwargs
+
+
+def _run_calls(calls, d, n):
+    circuit, outcomes = Circuit(n, d), []
+    for i, (method, gate, control, target, kwargs) in enumerate(calls):
+        if i == len(calls) // 2:
+            circuit = pickle.loads(pickle.dumps(circuit))       # a gate table with its own strings
+        try:
+            getattr(circuit, method)(gate, control, target, **kwargs)
+            outcomes.append(None)
+        except Exception as error:      # noqa: BLE001 - the error is what is compared
+            outcomes.append((type(error), str(error)))
+    return outcomes, pickle.dumps(circuit), _ops(circuit)
+
+
+@pytest.mark.parametrize("d", [3, 5, 7, 65537, 2147483629])
+def test_known_calls_give_what_the_full_checks_give(d, monkeypatch):
+    """Native, Python and uncached paths append the same blocks and raise the same errors."""
+    rng = np.random.default_rng(d)
+    calls = [_random_call(rng, 6) for _ in range(400)]
+    circuit_module._KNOWN_CALLS.clear()
+    first = _run_calls(calls, d, 6)            # fills _KNOWN_CALLS
+    assert len(circuit_module._KNOWN_CALLS) > 20
+    hits = []
+    append = circuit_module._append_known
+    monkeypatch.setattr(circuit_module, "_append_known", lambda *args: hits.append(append(*args)) or hits[-1])
+    native = _run_calls(calls, d, 6)           # the C++ path, when the extension is loaded
+    from sdim._backend import _native
+    if _native() is not None:
+        assert append is _native().append_known and sum(hits) > 50     # ints and lists of ints only
+    with monkeypatch.context() as m:
+        m.setattr(circuit_module, "_append_known", circuit_module._no_append_known)
+        python = _run_calls(calls, d, 6)
+        m.setattr(circuit_module, "_known_call", lambda *args: None)
+        full = _run_calls(calls, d, 6)
+    assert sum(outcome is None for outcome in full[0]) > 100
+    assert first == native == python == full
+
+
+def test_a_changed_gate_table_is_checked_again():
+    for append in (None, circuit_module._no_append_known):
+        with pytest.MonkeyPatch.context() as m:
+            if append is not None:
+                m.setattr(circuit_module, "_append_known", append)
+            c = Circuit(4, 3)
+            c.add_gates("R", [0, 1])
+            c.add_gate("N1", 0, prob=0.5)
+            c.gate_data.aliasMap["R"] = "X"
+            c.add_gates("R", [0, 1])
+            c.gate_data.gateMap["N1"].defaults = {"noise_channel": "f", "prob": 0.5}
+            c.add_gate("N1", 0, prob=0.5)
+            c.gate_data.gateMap["M"].arg_count = 2
+            with pytest.raises(ValueError, match="acts on two qudits"):
+                c.add_gates("M", [0])
+            with pytest.raises(ValueError, match="N1 prob must be between 0 and 1"):
+                c.add_gate("N1", 0, prob=1.5)
+            assert [(op.name, op.params) for op in c.operations] == [
+                ("H", {}), ("H", {}), ("N1", {"prob": 0.5, "noise_channel": "d"}), ("X", {}), ("X", {}),
+                ("N1", {"prob": 0.5, "noise_channel": "f"})]

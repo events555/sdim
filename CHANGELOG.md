@@ -276,6 +276,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - unrotated d = 25: 7.74 / 7.57 / 8.21
 
   Every q = 2 cell of `benchmarks/bench_dem_sampling.py` is now faster than xtim and stim.
+- The DEM sampler at q > 2 runs the four-lane walk of q = 2 on small codes; seeded outputs are
+  unchanged. A lane draws a fired mechanism's coefficients from its own stream in the order the
+  per-shot walker does, and adds the mechanism's fixed 64-byte record (at most 8 targets, 4
+  generators) into a per-shot scratch row that is copied out whole. Addition mod q does not depend
+  on order, so the rows are the previous build's. It is used while a shot's row is at most 1024
+  bytes (rotated d ≤ 9, unrotated d ≤ 7, repetition d ≤ 25 at q ≤ 255). Larger rows keep the previous path, which is
+  faster there. Evidence: all 1726 fingerprints are equal in 5 modes and with `XLIBM_MODE=1` and
+  `2`. 888 q > 2 circuit cases (rep/rot/unrot, d = 3, 5, 11; q = 3, 5, 7, 11, 65537;
+  dep/dep1/biased; 5 dtypes; split calls) are byte-identical to the previous build under every
+  instruction set and with `SDIM_NO_NATIVE=1`. One thread, fresh processes, unpacked, us per shot
+  before / after (medians of 3):
+  - q = 3: repetition d = 3 / 5 / 11: 0.0080 / 0.0045, 0.0172 / 0.0119, 0.0664 / 0.0530; rotated:
+    0.0279 / 0.0189, 0.101 / 0.082, 0.783 / 0.771; unrotated: 0.0387 / 0.0267, 0.159 / 0.142,
+    1.49 / 1.48
+  - q = 5: repetition 0.0075 / 0.0048, 0.0175 / 0.0115, 0.0687 / 0.0534; rotated 0.0283 / 0.0189,
+    0.103 / 0.079, 0.799 / 0.788; unrotated 0.0389 / 0.0260, 0.161 / 0.137, 1.54 / 1.51
+  - q = 7: repetition 0.0076 / 0.0037, 0.0167 / 0.0108, 0.0682 / 0.0523; rotated 0.0276 / 0.0188,
+    0.102 / 0.079, 0.792 / 0.800; unrotated 0.0381 / 0.0291, 0.165 / 0.138, 1.54 / 1.51
+
+  `benchmarks/bench_dem_sampling.py` has a `quickqudits` tool and `--noise` / `--fresh` options.
+  QuickQudits 1.0.1 has no detector error model, so it times its Pauli frame sampler plus the
+  detector computation on the fresh-ancilla DEP1 circuit (not like for like). There, at q = 3, 5
+  and 7, d = 3 and 5, sdim's DEM sampler takes 0.004–0.17 us per shot against QuickQudits'
+  2.3–184 us (500–1160 times faster), for example rotated d = 5 at q = 3: 0.102 against 78.9.
+  At q = 2, rotated d = 11 packed is 0.210 against xtim's 0.218 (medians of 4 alternating runs,
+  sdim faster in all 4), about 4% and not yet the 10% aimed for.
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
