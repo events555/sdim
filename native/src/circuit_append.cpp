@@ -320,6 +320,203 @@ int resolve(PyObject* gate_data, PyObject* gate_name, bool has_control, bool has
     return 1;
 }
 
+// sdim.pauli_channel._reuse_or_canonical for the two cases it answers from its registries: a
+// table it returned recently, and a dict of str keys and float values equal to one it has a recipe
+// for. It reads and changes the same registries (_VALIDATED, _RECIPES, _validated_entries) in the
+// same order, so later calls on either path see the same state. Returns 1 with the table in
+// table_out, 0 when Python is to answer (nothing read has been changed), -1 on an error.
+PyObject* pauli_function = nullptr;     // the function checked to be the original (strong)
+PyObject* pauli_globals = nullptr;      // its globals (strong)
+PyObject *s_validated = nullptr, *s_recipes = nullptr, *s_validated_entries = nullptr,
+         *s_validated_size = nullptr, *s_validated_entries_max = nullptr, *s_recipe_entries = nullptr;
+
+bool is_pauli_function(PyObject* function) {
+    if (function == pauli_function) return true;
+    if (!PyFunction_Check(function)) return false;
+    if (s_validated == nullptr) {
+        struct { PyObject** slot; const char* text; } names[] = {
+            {&s_validated, "_VALIDATED"}, {&s_recipes, "_RECIPES"}, {&s_validated_entries, "_validated_entries"},
+            {&s_validated_size, "_VALIDATED_SIZE"}, {&s_validated_entries_max, "_VALIDATED_ENTRIES"},
+            {&s_recipe_entries, "_RECIPE_ENTRIES"},
+        };
+        for (auto& n : names) {
+            *n.slot = PyUnicode_InternFromString(n.text);
+            if (*n.slot == nullptr) { PyErr_Clear(); return false; }
+        }
+    }
+    PyObject* globals = PyFunction_GetGlobals(function);
+    PyObject* module = PyDict_GetItemString(globals, "__name__");
+    if (module == nullptr || !PyUnicode_Check(module) || PyUnicode_CompareWithASCIIString(module, "sdim.pauli_channel") != 0)
+        return false;
+    if (PyDict_GetItemWithError(globals, s_reuse_or_canonical) != function) { PyErr_Clear(); return false; }
+    Py_INCREF(function);
+    Py_INCREF(globals);
+    Py_XSETREF(pauli_function, function);
+    Py_XSETREF(pauli_globals, globals);
+    return true;
+}
+
+// An exact int of the pauli_channel globals as a Py_ssize_t, or -1 when it is missing or not one.
+Py_ssize_t global_size(PyObject* name) {
+    PyObject* value = PyDict_GetItemWithError(pauli_globals, name);
+    if (value == nullptr || !PyLong_CheckExact(value)) { PyErr_Clear(); return -1; }
+    Py_ssize_t n = PyLong_AsSsize_t(value);
+    if (n < 0) { PyErr_Clear(); return -1; }
+    return n;
+}
+
+// Entry [3] (the length) of a registry entry as Python made it, or -1.
+Py_ssize_t entry_length(PyObject* entry) {
+    if (!PyTuple_CheckExact(entry) || PyTuple_GET_SIZE(entry) != 4) return -1;
+    PyObject* n = PyTuple_GET_ITEM(entry, 3);
+    if (!PyLong_CheckExact(n)) return -1;
+    Py_ssize_t value = PyLong_AsSsize_t(n);
+    if (value < 0) { PyErr_Clear(); return -1; }
+    return value;
+}
+
+int pauli_reuse(nb::object& table_out, PyObject* pauli_probs, PyObject* d, PyObject* num_qudits) {
+    PyObject* validated = PyDict_GetItemWithError(pauli_globals, s_validated);
+    PyObject* recipes = PyDict_GetItemWithError(pauli_globals, s_recipes);
+    if (validated == nullptr || recipes == nullptr || !PyDict_CheckExact(validated) || !PyDict_CheckExact(recipes)
+        || !PyLong_CheckExact(d) || !PyLong_CheckExact(num_qudits)) {
+        PyErr_Clear();
+        return 0;
+    }
+    Py_ssize_t size_max = global_size(s_validated_size), entries_max = global_size(s_validated_entries_max),
+               recipe_entries = global_size(s_recipe_entries), entries = global_size(s_validated_entries);
+    if (size_max < 0 || entries_max < 0 || recipe_entries < 0 || entries < 0) return 0;
+    nb::object hold_validated = nb::borrow(validated), hold_recipes = nb::borrow(recipes);
+
+    nb::object id = nb::steal(PyLong_FromVoidPtr(pauli_probs));
+    if (!id.is_valid()) return -1;
+    Py_ssize_t length = PyDict_GET_SIZE(pauli_probs);
+    PyObject* entry = PyDict_GetItemWithError(validated, id.ptr());
+    if (entry == nullptr && PyErr_Occurred()) return -1;
+    if (entry != nullptr) {
+        if (!PyTuple_CheckExact(entry) || PyTuple_GET_SIZE(entry) != 4) return 0;
+        if (PyTuple_GET_ITEM(entry, 0) == pauli_probs) {
+            // Exact ints compare without calling Python code; anything else is left to Python.
+            PyObject *ed = PyTuple_GET_ITEM(entry, 1), *eq = PyTuple_GET_ITEM(entry, 2);
+            if (!PyLong_CheckExact(ed) || !PyLong_CheckExact(eq)) return 0;
+            int same_d = PyObject_RichCompareBool(ed, d, Py_EQ);
+            if (same_d < 0) return -1;
+            int same_q = PyObject_RichCompareBool(eq, num_qudits, Py_EQ);
+            if (same_q < 0) return -1;
+            if (same_d && same_q) {
+                Py_ssize_t n = entry_length(entry);
+                if (n < 0) return 0;
+                if (n == length) {
+                    table_out = nb::borrow(pauli_probs);
+                    return 1;
+                }
+            }
+        }
+    }
+    if (length == 0 || length > recipe_entries) return 0;
+    nb::object items = nb::steal(PyTuple_New(length));
+    if (!items.is_valid()) return -1;
+    {
+        Py_ssize_t pos = 0, i = 0;
+        PyObject *k, *v;
+        while (PyDict_Next(pauli_probs, &pos, &k, &v)) {
+            if (!PyUnicode_CheckExact(k) || !PyFloat_CheckExact(v)) return 0;
+            PyObject* item = PyTuple_Pack(2, k, v);
+            if (item == nullptr) return -1;
+            PyTuple_SET_ITEM(items.ptr(), i++, item);
+        }
+    }
+    nb::object cache_key = nb::steal(PyTuple_Pack(3, d, num_qudits, items.ptr()));
+    if (!cache_key.is_valid()) return -1;
+    PyObject* recipe = PyDict_GetItemWithError(recipes, cache_key.ptr());
+    if (recipe == nullptr) return PyErr_Occurred() ? -1 : 0;
+    if (!PyTuple_CheckExact(recipe)) return 0;
+    nb::object hold_recipe = nb::borrow(recipe);
+    Py_ssize_t steps = PyTuple_GET_SIZE(recipe);
+    for (Py_ssize_t i = 0; i < steps; ++i) {
+        PyObject* step = PyTuple_GET_ITEM(recipe, i);
+        if (!PyTuple_CheckExact(step) || PyTuple_GET_SIZE(step) != 2 || !PyTuple_CheckExact(PyTuple_GET_ITEM(step, 0))
+            || !PyLong_CheckExact(PyTuple_GET_ITEM(step, 1)))
+            return 0;
+        Py_ssize_t position = PyLong_AsSsize_t(PyTuple_GET_ITEM(step, 1));
+        if (position < 0 || position >= length) { PyErr_Clear(); return 0; }
+        // Keys of int exponents and "*" hash without Python code.
+        PyObject* exponents = PyTuple_GET_ITEM(step, 0);
+        for (Py_ssize_t j = 0; j < PyTuple_GET_SIZE(exponents); ++j) {
+            PyObject* e = PyTuple_GET_ITEM(exponents, j);
+            if (!PyLong_CheckExact(e) && !PyUnicode_CheckExact(e)) return 0;
+        }
+    }
+
+    // { (*exponents,): items[position][1] for exponents, position in recipe }: new tuples.
+    nb::object table = nb::steal(PyDict_New());
+    if (!table.is_valid()) return -1;
+    for (Py_ssize_t i = 0; i < steps; ++i) {
+        PyObject* step = PyTuple_GET_ITEM(recipe, i);
+        PyObject* exponents = PyTuple_GET_ITEM(step, 0);
+        Py_ssize_t n = PyTuple_GET_SIZE(exponents);
+        nb::object key = nb::steal(PyTuple_New(n));
+        if (!key.is_valid()) return -1;
+        for (Py_ssize_t j = 0; j < n; ++j) {
+            PyObject* e = PyTuple_GET_ITEM(exponents, j);
+            Py_INCREF(e);
+            PyTuple_SET_ITEM(key.ptr(), j, e);
+        }
+        Py_ssize_t position = PyLong_AsSsize_t(PyTuple_GET_ITEM(step, 1));
+        PyObject* value = PyTuple_GET_ITEM(PyTuple_GET_ITEM(items.ptr(), position), 1);
+        if (PyDict_SetItem(table.ptr(), key.ptr(), value) < 0) return -1;
+    }
+
+    // _remember(table, d, num_qudits).
+    Py_ssize_t table_length = PyDict_GET_SIZE(table.ptr());
+    nb::object table_id = nb::steal(PyLong_FromVoidPtr(table.ptr()));
+    if (!table_id.is_valid()) return -1;
+    Py_ssize_t old_length = 0;
+    PyObject* old = PyDict_GetItemWithError(validated, table_id.ptr());
+    if (old == nullptr && PyErr_Occurred()) return -1;
+    if (old != nullptr) {
+        // Only a table that is alive can be listed under its id, and this one is new.
+        return 0;
+    }
+    nb::object length_object = nb::steal(PyLong_FromSsize_t(table_length));
+    if (!length_object.is_valid()) return -1;
+    nb::object new_entry = nb::steal(PyTuple_Pack(4, table.ptr(), d, num_qudits, length_object.ptr()));
+    if (!new_entry.is_valid()) return -1;
+    if (PyDict_SetItem(validated, table_id.ptr(), new_entry.ptr()) < 0) return -1;
+    entries = entries + table_length - old_length;
+    if (entries > entries_max) {
+        entries = 0;
+        Py_ssize_t pos = 0;
+        PyObject *k, *v;
+        while (PyDict_Next(validated, &pos, &k, &v)) {
+            Py_ssize_t n = entry_length(v);
+            if (n < 0) {
+                PyErr_SetString(PyExc_RuntimeError, "sdim: malformed pauli_probs registry entry");
+                return -1;
+            }
+            entries += n;
+        }
+    }
+    while (PyDict_GET_SIZE(validated) > 1 && (PyDict_GET_SIZE(validated) > size_max || entries > entries_max)) {
+        Py_ssize_t pos = 0;
+        PyObject *k, *v;
+        if (!PyDict_Next(validated, &pos, &k, &v)) break;
+        nb::object oldest = nb::borrow(k), oldest_entry = nb::borrow(v);
+        Py_ssize_t n = entry_length(v);
+        if (n < 0) {
+            PyErr_SetString(PyExc_RuntimeError, "sdim: malformed pauli_probs registry entry");
+            return -1;
+        }
+        if (PyDict_DelItem(validated, oldest.ptr()) < 0) return -1;
+        entries -= n;
+    }
+    nb::object entries_object = nb::steal(PyLong_FromSsize_t(entries));
+    if (!entries_object.is_valid()) return -1;
+    if (PyDict_SetItem(pauli_globals, s_validated_entries, entries_object.ptr()) < 0) return -1;
+    table_out = std::move(table);
+    return 1;
+}
+
 // The block of a call that resolved to this gate (see resolve), made as the Python known path
 // makes it: 1 with the block in block_out, 0 when Python is to handle the call (nothing changed),
 // -1 on an error.
@@ -420,15 +617,21 @@ int emit(nb::object& block_out, PyObject* gate_data, PyObject* gate_name, PyObje
         PyObject* function = PyDict_GetItemWithError(circuit_globals, s_reuse_or_canonical);
         if (function == nullptr) return PyErr_Occurred() ? -1 : 0;
         nb::object hold_function = nb::borrow(function), hold_table = nb::borrow(pauli_probs);
-        nb::object label = nb::steal(PyUnicode_FromFormat("%U pauli_probs", PyTuple_GET_ITEM(entry, 1)));
-        if (!label.is_valid()) return -1;
-        PyObject* args[4] = {pauli_probs, dimension, PyTuple_GET_ITEM(entry, 4), label.ptr()};
-        nb::object table = nb::steal(PyObject_Vectorcall(function, args, 4, nullptr));
-        if (!table.is_valid()) {
-            // Python checks the call again and raises the error itself.
-            if (!PyErr_ExceptionMatches(PyExc_Exception)) return -1;
-            PyErr_Clear();
-            return 0;
+        nb::object table;
+        int reused = is_pauli_function(function)
+            ? pauli_reuse(table, pauli_probs, dimension, PyTuple_GET_ITEM(entry, 4)) : 0;
+        if (reused < 0) return -1;
+        if (!reused) {
+            nb::object label = nb::steal(PyUnicode_FromFormat("%U pauli_probs", PyTuple_GET_ITEM(entry, 1)));
+            if (!label.is_valid()) return -1;
+            PyObject* args[4] = {pauli_probs, dimension, PyTuple_GET_ITEM(entry, 4), label.ptr()};
+            table = nb::steal(PyObject_Vectorcall(function, args, 4, nullptr));
+            if (!table.is_valid()) {
+                // Python checks the call again and raises the error itself.
+                if (!PyErr_ExceptionMatches(PyExc_Exception)) return -1;
+                PyErr_Clear();
+                return 0;
+            }
         }
         if (PyDict_SetItem(kwargs, s_pauli_probs, table.ptr()) < 0) return -1;
     } else if (values == Py_None && has_defaults) {

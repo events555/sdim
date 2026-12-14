@@ -940,3 +940,59 @@ def test_a_change_to_the_default_table_is_seen_by_new_gate_tables_only(monkeypat
     (old, new) = _on_both_paths(scenario)
     assert [op[-1] for op in old[1]] == [[("noise_channel", str, "d"), ("prob", float, 0.01)]] * 8
     assert [op[-1][1][2] for op in new[1]] == [0.25] * 4
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+def test_pauli_tables_and_their_registry_match_the_python_path(d):
+    """
+    Channels written out again, stored tables passed back (as they are or changed in place) and a
+    small registry that drops tables: the C++ known path leaves the circuits and the registries of
+    sdim.pauli_channel as _reuse_or_canonical leaves them.
+    """
+    import sdim.pauli_channel as pauli_channel
+    sources = {"N1": [{"X*": 0.001, "Z*": 0.01}, {"X*": 0.1, "X*Z*": 0.05, "Z*": 0.2}, {"X": 0.1, "Z": 0.05},
+                      {"Y": 0.2}, {"X": 0.1, "Z": 1.5}],
+               "N2": [{"X*,Z*": 0.01, "Z*,X*": 0.02}, {"X,X": 0.01}, {"Z,I": 0.2, "X,Z": 0.1}]}
+
+    def scenario():
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(pauli_channel, "_VALIDATED", {})
+            m.setattr(pauli_channel, "_RECIPES", {})
+            m.setattr(pauli_channel, "_validated_entries", 0)
+            m.setattr(pauli_channel, "_VALIDATED_SIZE", 6)
+            m.setattr(pauli_channel, "_VALIDATED_ENTRIES", 9)
+            rng = np.random.default_rng(d + 1)
+            circuits = [Circuit(3, d) for _ in range(3)]
+            # Tables are taken from the registry: reading circuit.operations would end the build.
+            seen, outcomes, states = [], [], []
+            for _ in range(250):
+                gate = ["N1", "N2"][rng.integers(2)]
+                kind = rng.integers(5)
+                if kind < 2 or not seen:
+                    table = dict(sources[gate][rng.integers(len(sources[gate]))])
+                else:
+                    table = seen[rng.integers(len(seen))]
+                    gate = "N1" if len(next(iter(table))) == 2 else "N2"
+                    if kind == 3:
+                        table[next(iter(table))] = 0.125
+                    elif kind == 4 and len(table) > 1:
+                        del table[next(reversed(table))]
+                c = circuits[rng.integers(len(circuits))]
+                try:
+                    if gate == "N1":
+                        c.add_gates(gate, [0, 1], pauli_probs=table)
+                    else:
+                        c.add_gates(gate, [0], [1], pauli_probs=table)
+                    outcomes.append(None)
+                except Exception as e:
+                    outcomes.append((type(e), str(e)))
+                for entry in pauli_channel._VALIDATED.values():
+                    if not any(entry[0] is t for t in seen):
+                        seen.append(entry[0])
+                index = {id(t): i for i, t in enumerate(seen)}
+                states.append((pauli_channel._validated_entries,
+                               [(index[id(e[0])], e[1], e[2], e[3]) for e in pauli_channel._VALIDATED.values()],
+                               list(pauli_channel._RECIPES)))
+            return _built(*circuits), outcomes, states
+
+    _on_both_paths(scenario)
