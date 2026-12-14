@@ -182,6 +182,26 @@ def test_random_merges_match_the_oracle_bit_for_bit(seed):
     assert uncertified > 0          # the subnormal draws
 
 
+_NATIVE = __import__("sdim._backend", fromlist=["_native"])._native()
+
+
+@pytest.mark.skipif(_NATIVE is None or not hasattr(_NATIVE, "merge_pair"), reason="needs sdim._native")
+@pytest.mark.parametrize("seed", range(3))
+def test_native_merge_matches_python_bit_for_bit(seed):
+    """sdim._native's merge_pair (the merge of dem_mechanisms) against `_merge_pair`, ties and errors included."""
+    pairs = _random_pairs(100 + seed, 20_000) + TIES + [(a, b) for a in EDGES for b in EDGES]
+    pairs += [(-0.0, 0.5), (0.5, -0.0), (-0.0, -0.0)]
+    for a, b in pairs:
+        assert _bits(_NATIVE.merge_pair(a, b)) == _bits(_merge_pair.__wrapped__(a, b)), (a, b)
+    for bad in (-0.1, 1.5, math.nan, math.inf, -math.inf, -5e-324, math.nextafter(1.0, 2.0), 1e300):
+        for args in ((bad, 0.25), (0.25, bad), (bad, bad)):
+            with pytest.raises(ValueError) as python_error:
+                _merge_pair.__wrapped__(*args)
+            with pytest.raises(ValueError) as native_error:
+                _NATIVE.merge_pair(*args)
+            assert str(native_error.value) == str(python_error.value)
+
+
 def test_many_probabilities_merge_exactly():
     rng = random.Random(5)
     for n in range(3, 12):

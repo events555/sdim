@@ -513,6 +513,7 @@ struct Model {
     const uint32_t* foff;
     const uint32_t* off;  // n_mech binned ones, then the always-on ones
     const double* pmv;
+    const uint64_t* qrec = nullptr;  // Plan::qfix of the binned mechanisms at d > 2, if it has them
 };
 
 // Bit-packed rows at d = 2 (stim's bit_packed=True layout), written in place.
@@ -851,6 +852,62 @@ struct Walker {
         ptr[n_shots] = ne;
     }
 
+    // The events e0 .. e1 - 1 of a shot added to a dense row from the fixed 64-byte records of
+    // Model::qrec (one line a mechanism, indexed by k, without a branch on the coefficients); an
+    // always-on mechanism reads its generators from the pack. Addition mod d is order-free, so the
+    // row is the one the pack's loop gives.
+    template <bool Mont, typename T>
+    [[gnu::always_inline]] inline void apply_qfix(int64_t e0, int64_t e1, T* row) const {
+        const P* pack = m.pack;
+        const uint64_t d_u = static_cast<uint64_t>(m.d);
+        const int64_t d = m.d;
+        const uint64_t nprime = m.nprime;
+        const uint64_t* rec = m.qrec;
+        const int64_t n_mech = m.n_mech;
+        const auto add_inc = [&](int64_t t, uint64_t inc) {
+            T* p = row + t;
+            const int64_t y = static_cast<int64_t>(*p) + static_cast<int64_t>(inc);
+            *p = static_cast<T>(y >= d ? y - d : y);
+        };
+        const auto add = [&](int64_t t, uint64_t prod) {
+            if constexpr (Mont) {
+                const uint64_t q = ((prod & kLow32) * nprime) & kLow32;
+                const uint64_t x = (prod + q * d_u) >> 32;
+                add_inc(t, x >= d_u ? x - d_u : x);
+            } else {
+                add_inc(t, prod % d_u);
+            }
+        };
+        for (int64_t e = e0; e < e1; ++e) {
+            if (e + kPrefetch < ne) __builtin_prefetch(rec + kFixMax * static_cast<int64_t>(ev[e + kPrefetch].k));
+            const uint32_t k = ev[e].k;
+            const uint32_t* a = coefs.data() + ev[e].val + 1;
+            if (static_cast<int64_t>(k) < n_mech) [[likely]] {
+                const uint64_t* r = rec + kFixMax * static_cast<int64_t>(k);
+#pragma GCC unroll 8
+                for (int64_t j = 0; j < kFixMax; ++j) {
+                    const uint64_t x = r[j];
+                    add(static_cast<int64_t>(x & ((uint64_t{1} << 27) - 1)),
+                        static_cast<uint64_t>(a[(x >> 27) & 3]) * (x >> 32));
+                }
+                continue;
+            }
+            int64_t kk = static_cast<int64_t>(m.off[k]) + 1;
+            const int64_t n_gen = a[-1];
+            for (int64_t gi = 0; gi < n_gen; ++gi) {
+                const int64_t n_ent = static_cast<int64_t>(pack[kk++]);
+                for (int64_t j = 0; j < n_ent; ++j, kk += 2) {
+                    if constexpr (Mont) {
+                        add(static_cast<int64_t>(pack[kk]), static_cast<uint64_t>(a[gi]) * static_cast<uint64_t>(pack[kk + 1]));
+                    } else {
+                        add_inc(static_cast<int64_t>(pack[kk]),
+                                static_cast<uint64_t>(static_cast<int64_t>(a[gi]) * static_cast<int64_t>(pack[kk + 1]) % d));
+                    }
+                }
+            }
+        }
+    }
+
     // The second pass: the generators of the events of each shot, added to its row.
     template <typename Out>
     void apply(int64_t lo, int64_t n_shots, const int64_t* ptr, Out& out) {
@@ -878,6 +935,17 @@ struct Walker {
                 }
                 out.end();
                 continue;
+            }
+            if constexpr (requires { out.row; }) {
+                if (m.qrec != nullptr) {
+                    if (nprime != 0) {
+                        apply_qfix<true>(ptr[s], ptr[s + 1], out.row.data());
+                    } else {
+                        apply_qfix<false>(ptr[s], ptr[s + 1], out.row.data());
+                    }
+                    out.end();
+                    continue;
+                }
             }
             for (int64_t e = ptr[s]; e < ptr[s + 1]; ++e) {
                 if (e + 2 * kPrefetch < ne) __builtin_prefetch(m.off + ev[e + 2 * kPrefetch].k);
@@ -1074,8 +1142,10 @@ struct LaneWordSink : LaneBitsSink {
     const uint64_t* words;
     [[gnu::always_inline]] inline void prefetch(uint32_t k) const {
         const uint64_t* r = words + kStride * k;
-        __builtin_prefetch(r);
-        if constexpr (kStride > 8) __builtin_prefetch(r + kStride - 1);
+        // Every line of the record: one of more than 8 words can span three.
+#pragma GCC unroll 4
+        for (int64_t o = 0; o < kStride; o += 8) __builtin_prefetch(r + o);
+        if constexpr (kStride % 8 != 1) __builtin_prefetch(r + kStride - 1);
     }
     [[gnu::always_inline]] static inline void xor_window(uint8_t* p, uint64_t v) {
         // One read-modify-write instruction: a load before the store would map the zero page on
@@ -2297,6 +2367,7 @@ bool run(const Plan& plan, AnyPack pack_any, int64_t c_lo, int64_t c_hi, AnyRows
                static_cast<const P*>(pack_any.data()), d, thresh, nprime, tab_info.data(),
                tab_keep.data(), tab_alias.data(), tab_coef.data(), plan.meta.data(), plan.bin_small.data(),
                plan.bin_pm.data(), plan.meta8.data(), plan.flip.data(), plan.foff.data(), plan.off.data(), plan.pmv.data()};
+    if (d > 2 && !plan.qfix.empty()) m.qrec = plan.qfix.data() + plan.qfix_at;
     const int64_t shots = static_cast<int64_t>(obs.shape(0));
     if (c_hi > c_lo && (c_hi - 1) * chunk >= shots) return false;
     const uint64_t* st = states.data();

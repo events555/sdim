@@ -364,7 +364,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 import array
-import contextlib
 import copy
 import dis
 import functools
@@ -391,7 +390,9 @@ from ._jit import _kernel
 from .circuit import Circuit, _OperationStore
 from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
 from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_table, _member, _prob_dist_cdf,
-                      _detector_caches, _refuse_non_clifford_gates, _store_detectors, _store_ir)
+                      _detector_caches, _refuse_non_clifford_gates, _store_detectors,
+                      _store_ir)
+from . import program as _program_module
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
 _VISIBLE_DEPRECATION_WARNING = getattr(np, "exceptions", np).VisibleDeprecationWarning
@@ -511,22 +512,26 @@ def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
         raise failures[0]
 
 
-@contextlib.contextmanager
-def _gc_paused():
+class _gc_paused:
     """
-    Pauses Python's cyclic garbage collector.
+    Pauses Python's cyclic garbage collector (a context manager).
 
     Building a model creates many small dicts and mechanisms and no reference
     cycles, and every full collection that this allocation triggers walks the
     whole heap. Pausing the collector changes nothing but the time taken.
+    A class and not a generator function: entering it costs a model of a small
+    circuit a measurable part of its build.
     """
-    was_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        yield
-    finally:
-        if was_enabled:
+    __slots__ = ("was_enabled",)
+
+    def __enter__(self):
+        self.was_enabled = gc.isenabled()
+        gc.disable()
+
+    def __exit__(self, *exc):
+        if self.was_enabled:
             gc.enable()
+        return False
 
 
 # Miller-Rabin with these bases is exact for every n below _MILLER_RABIN_EXACT (Sorenson and Webster, 2015).
@@ -1261,11 +1266,22 @@ class DetectorErrorModel:
             raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
         with _gc_paused():
             compiled = _shared_compile(circuit)
-            dem = cls(dimension=d,
-                      num_detectors=compiled.num_detectors,
-                      num_observables=compiled.num_observables,
-                      detector_labels=list(compiled.detector_labels),
-                      observable_labels=list(compiled.observable_labels))
+            if cls is DetectorErrorModel:
+                # What __init__ and __post_init__ do with these arguments (the mechanisms are set below).
+                dem = object.__new__(cls)
+                dem.dimension = _plain_int(d)
+                dem.num_detectors = _plain_int(compiled.num_detectors)
+                dem.num_observables = _plain_int(compiled.num_observables)
+                dem.mechanisms = []
+                dem.detector_labels = _padded_labels(list(compiled.detector_labels), dem.num_detectors)
+                dem.observable_labels = _padded_labels(list(compiled.observable_labels), dem.num_observables)
+                dem.approximate = False
+            else:
+                dem = cls(dimension=d,
+                          num_detectors=compiled.num_detectors,
+                          num_observables=compiled.num_observables,
+                          detector_labels=list(compiled.detector_labels),
+                          observable_labels=list(compiled.observable_labels))
             # Same result as keeping every noise gate with prob > 0 and a visible unit fault, then
             # calling merge_lines(), but built from flat arrays.
             dem.mechanisms = compiled.mechanisms(merge)
@@ -2888,6 +2904,24 @@ def _postselected_sparse(result: tuple, masked) -> tuple:
     return kept + (discarded,)
 
 
+class _Undrawn(NamedTuple):
+    """
+    A block of which a sampler has returned the first `used` rows, drawn only up to them.
+
+    `CompiledDemSampler._kept` draws the whole block again, the same rows, when a call needs more, and
+    keeps it as the call that drew the first rows would have: bit-packed if `packed` (the number of
+    detectors) is not None.
+    """
+
+    block: int
+    used: int
+    packed: int | None
+
+
+# A `sample` call that ends within this many rows of a new block draws only those rows (`_Undrawn`).
+_PARTIAL_ROWS = 32
+
+
 class _Rest(NamedTuple):
     """
     The last block a sampler drew, while the calls have returned only its first `used` rows.
@@ -3043,7 +3077,9 @@ class CompiledDemSampler:
     A call that ends inside a block draws the whole block and keeps the
     rows it does not return for the next call, so between calls a sampler
     holds up to one block: 256 rows of the model's detectors and
-    observables. Calls from several threads take turns. A sampler cannot
+    observables. A `sample` call that ends within the first 32 rows of a
+    new block draws only those rows, and the next call that needs the
+    block draws it whole again (the same rows). Calls from several threads take turns. A sampler cannot
     be copied or pickled (copy.copy, copy.deepcopy and pickle raise
     TypeError), since a copy would return the same rows as the original.
     To sample in several threads or processes at once, compile one sampler
@@ -3082,16 +3118,23 @@ class CompiledDemSampler:
             self._arrays = None
         else:
             self._arrays = _sampler_arrays(dem, flat) if dem.mechanisms else None
-        # One SeedSequence for both streams, so that with seed=None they come from the same fresh entropy.
-        seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
-        self._stream = _BlockStream(seed, ahead=64)
-        if fast:
-            self._fault_count = None
+        # An int seed gives the same SeedSequence whenever it is made: the stream takes its key from
+        # sdim._native and the fault-count draws make it on first use. Any other seed is made into one
+        # SeedSequence for both streams now, so that with seed=None they come from the same fresh entropy.
+        key = None
+        if type(seed) is int and 0 <= seed < 1 << 64:
+            native = _backend._native()
+            key = native.seed_stream_key(seed) if native is not None else None
+        if key is None:
+            seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+            self._stream = _BlockStream(seed, ahead=64)
         else:
-            from .fault_count import _FaultCountDraws
-            self._fault_count = _FaultCountDraws(dem.dimension, dem.num_detectors, dem.num_observables,
-                                                 flat[0] if flat else None, seed, self._dtype,
-                                                 flat[1][2] if flat else None)
+            self._stream = _BlockStream._keyed(key, 64)
+        # The arguments of the fault-count draws (`_fault_count`), made on first use.
+        self._fault_count_args = None if fast else (
+            dem.dimension, dem.num_detectors, dem.num_observables, flat[0] if flat else None, seed, self._dtype,
+            flat[1][2] if flat else None)
+        self._fault_count_made = None
         # What the fired lists need: the mechanism of every packed block and how many numbers it draws.
         self._fired_arrays = flat[1] if flat else None
         # What `apply_fired` reads on its first call, which builds `_replay` from them and the packed model.
@@ -3103,9 +3146,44 @@ class CompiledDemSampler:
         self._rest = None
         # (block, its fired lists) for the block of `_rest`, when a call with return_fired drew or needed it.
         self._rest_fired = None
-        # The scratch rows of `sample_sparse`, made on its first call.
-        self._scratch = _ScratchRows(dem.num_detectors, dem.dimension)
+        # The scratch rows of `sample_sparse` (`_scratch`), made on its first call.
+        self._scratch_made = None
         self._lock = threading.Lock()
+        # Guards the making of `_fault_count` and `_scratch`, which may happen with `_lock` held.
+        self._made_lock = threading.Lock()
+
+    @property
+    def _fault_count(self):
+        """The `_FaultCountDraws` of the sampler (None with fast=True), made on first use."""
+        draws = self._fault_count_made
+        if draws is None:
+            with self._made_lock:
+                draws = self._fault_count_made
+                args = self._fault_count_args
+                if draws is None and args is not None:
+                    from .fault_count import _FaultCountDraws
+                    dimension, num_detectors, num_observables, flat, seed, dtype, coefficients = args
+                    if not isinstance(seed, np.random.SeedSequence):
+                        seed = np.random.SeedSequence(seed)
+                    draws = _FaultCountDraws(dimension, num_detectors, num_observables, flat, seed, dtype,
+                                             coefficients)
+                    # Published whole: a thread that reads it without the lock sees None or this. The
+                    # arguments go only after it, and are read only under the lock.
+                    self._fault_count_made = draws
+                    self._fault_count_args = None
+        return draws
+
+    @property
+    def _scratch(self):
+        """The `_ScratchRows` of `sample_sparse`, made on first use."""
+        scratch = self._scratch_made
+        if scratch is None:
+            with self._made_lock:
+                scratch = self._scratch_made
+                if scratch is None:
+                    scratch = _ScratchRows(self._num_detectors, self._dimension)
+                    self._scratch_made = scratch
+        return scratch
 
     def __reduce_ex__(self, protocol):
         # copy.copy, copy.deepcopy and pickle all end up here, since the class has no __copy__ or __deepcopy__.
@@ -3137,6 +3215,20 @@ class CompiledDemSampler:
         if self._fast is not None:
             raise ValueError(f"a sampler with fast=True draws dense or bit-packed rows only, not {what}. "
                              f"Compile a sampler with fast=False for that")
+
+    def _kept(self):
+        """The `_Rest` of the last block (drawn whole now if it is `_Undrawn`), or None. Call with the lock."""
+        rest = self._rest
+        if type(rest) is not _Undrawn:
+            return rest
+        if rest.packed is not None:
+            det = np.zeros((_SAMPLE_CHUNK, (self._num_detectors + 7) // 8), dtype=np.uint8)
+            obs = np.zeros((_SAMPLE_CHUNK, (self._num_observables + 7) // 8), dtype=np.uint8)
+        else:
+            det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+            obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+        self._draw(rest.block, det, obs, rest.packed)
+        return _Rest(det, None, obs, rest.used, rest.packed)
 
     def _draw(self, block: int, det, obs, packed) -> int:
         """Fills det and obs from blocks block, block + 1, ... of the stream (see `_draw_blocks`), with this sampler's walk."""
@@ -3251,7 +3343,7 @@ class CompiledDemSampler:
         if (self._arrays is None and self._fast is None) or shots == 0:
             return det, obs
         with self._lock:
-            block, rest = self._next_block, self._rest
+            block, rest = self._next_block, self._kept()
             done = 0
             if rest is not None:
                 done = min(shots, _SAMPLE_CHUNK - rest.used)
@@ -3261,7 +3353,11 @@ class CompiledDemSampler:
             if whole:
                 block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed)
                 done += whole
-            if done < shots:
+            if done < shots and shots - done <= _PARTIAL_ROWS and self._fast is None:
+                # The walk draws a block's rows one shot after the other, so these are its first rows.
+                rest = _Undrawn(block, shots - done, packed)
+                block = self._draw(block, det[done:], obs[done:], packed)
+            elif done < shots:
                 rest_det, rest_obs = zeros(_SAMPLE_CHUNK)
                 block = self._draw(block, rest_det, rest_obs, packed)
                 det[done:] = rest_det[:shots - done]
@@ -3288,7 +3384,7 @@ class CompiledDemSampler:
         arrays, fired_arrays = self._arrays, self._fired_arrays
         parts = []
         with self._lock:
-            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
+            block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
             done = 0
             if rest is not None:
                 used = rest.used
@@ -3425,7 +3521,7 @@ class CompiledDemSampler:
         parts = []
         fired_parts = []
         with self._lock:
-            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
+            block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
             done = 0
             if rest is not None:
                 used = rest.used
@@ -4021,8 +4117,9 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     Returns (cost, args): the estimated work per shot, and the arguments of
     `_sample_chunks` after `states`, which are the same for every block.
     A list given as `flat` gets three items appended: (mech_prob, n_gens,
-    sizes) of `DetectorErrorModel._flatten`, for fault-count sampling,
-    (info_mech, always_mech, num_coefficients) for the fired lists, and
+    sizes) of `DetectorErrorModel._flatten`, for fault-count sampling, or
+    (mech_prob, has_entries) when the native plan (`_native_sampler_plan`)
+    packed the model, (info_mech, always_mech, num_coefficients) for the fired lists, and
     (never, loose_mech, loose_table) for `CompiledDemSampler.apply_fired`.
     never holds the mechanisms with a generator entry that have no block
     in `pack` (probability 0 or less), and loose_table[i] is the table of
@@ -4039,6 +4136,9 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     d = int(dem.dimension)
     if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
         raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
+    native = _native_sampler_plan(dem, d)
+    if native is not None:
+        return _native_sampler_arrays(native, d, flat)
     mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
     tables = dem._table_arrays()
     if flat is not None:
@@ -4073,6 +4173,57 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     thresh = np.uint64((1 << 32) % d)
     args = (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off, pack, d, thresh, nprime)
     return cost, args + (_NO_TABLES if tables is None else tables[1:])
+
+
+_NO_LOOSE = np.zeros(0, dtype=np.int64)
+
+
+def _native_sampler_plan(dem: DetectorErrorModel, d: int):
+    """
+    sdim._native's `dem_sampler_plan` of a model, or None.
+
+    None when there is no native module or the model is one that `_sampler_arrays` raises on or
+    packs otherwise (tables, probabilities or entries that are not Python floats and ints, a
+    target out of range, a NaN), which then goes through its own steps.
+    """
+    mechs = dem.mechanisms
+    n_targets = dem.num_detectors + dem.num_observables
+    if type(mechs) is not list or type(n_targets) is not int or not 0 <= n_targets < 1 << 62:
+        return None
+    native = _backend._native()
+    if native is None:
+        return None
+    # The plan with the bins' _cached_log_keep and the cost of the bins added (see _native_sampler_arrays).
+    return native.dem_sampler_setup(mechs, ErrorMechanism, d, n_targets, n_targets <= _INT32_MAX, _LOG_KEEP_CACHE,
+                                    _log_keep, _SAMPLE_CHUNK)
+
+
+_INT32_MAX = int(np.iinfo(np.int32).max)
+
+
+def _native_sampler_arrays(plan: tuple, d: int, flat: list | None) -> tuple:
+    """`_sampler_arrays` from `dem_sampler_plan`: the same arrays, value for value and dtype for dtype."""
+    mech_prob, n_gens, has_entries, pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order, never = plan
+    if flat is not None:
+        n_live = len(info)
+        # _FaultCountDraws takes (probability, has an entry) of every mechanism as they are.
+        flat.append((mech_prob, has_entries))
+        flat.append((order[:n_live], order[n_live:], n_gens))
+        flat.append((never, _NO_LOOSE, _NO_LOOSE))
+    constants = _MONTGOMERY.get(d)
+    if constants is None:
+        montgomery = d % 2 == 1
+        nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
+        thresh = np.uint64((1 << 32) % d)
+        if len(_MONTGOMERY) >= 256:
+            _MONTGOMERY.clear()
+        constants = _MONTGOMERY[d] = (thresh, nprime)
+    args = (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off, pack, d) + constants
+    return cost, args + _NO_TABLES
+
+
+# (thresh, nprime) of _sampler_arrays by dimension.
+_MONTGOMERY: dict = {}
 
 
 _native_walk_module = None
@@ -4146,17 +4297,21 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     states = stream.states(first, n_chunks)
     n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
+    native = _native_walk() if axes is None else None
+    plan = None
+    if native is not None:
+        plan = _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d)
+        isa = _backend.native_isa()
+        if n_tasks == 1 and plan is not None and native.dem_walk(
+                plan, 0, n_chunks, det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack,
+                d, int(thresh), int(nprime), tab_info, tab_keep, tab_alias, tab_coef, -1 if bits is None else bits,
+                isa):
+            return first + n_chunks
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     if bits is not None:
         kernel, extra = _sample_chunks_bits, (np.int64(bits),)
     else:
         kernel, extra = (_sample_chunks, ()) if axes is None else (_sample_chunks_magic, axes)
-    native = _native_walk() if axes is None else None
-    plan = None
-    if native is not None:
-        from ._backend import native_isa
-        plan = _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d)
-        isa = native_isa()
 
     def task(i):
         if plan is not None and native.dem_walk(
@@ -6015,6 +6170,8 @@ class _Compiled:
     and generator built from them.
     """
 
+    no_tables = False   # True when no noise gate has a table (tables is all None)
+
     def __init__(self, dimension, num_detectors, num_observables, detector_labels, observable_labels,
                  ir_index, gate_id, codes, channels, q0, q1, prob, pi, tables, probe_start, ptr, tgt, val):
         self.dimension = dimension
@@ -6076,17 +6233,19 @@ class _Compiled:
         d = self.dimension
         start = self.probe_start
         pi = self.pi
-        has_table = _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
-        any_table = bool(has_table.any())
+        has_table = None if self.no_tables else _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
+        any_table = has_table is not None and bool(has_table.any())
         if not any_table:
             native = _backend._native()
             if native is not None:
                 # The mechanisms below, made in one pass over the arrays.
-                out = native.dem_mechanisms(ErrorMechanism, _merge_pair, _CLASS_NAME_LIST, d, merge,
+                out = native.dem_mechanisms(ErrorMechanism, _CLASS_NAME_LIST, d, merge,
                                             self.codes, self.channels, self.ir_index, self.q0, self.q1,
                                             self.prob, pi, start, self.ptr, self.tgt, self.val)
                 if out is not None:
                     return out
+        if has_table is None:
+            has_table = _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
         nonempty = np.diff(self.ptr) > 0
         # Every noise gate has at least one probe, so reduceat sees no empty segment.
         rank = np.add.reduceat(nonempty.astype(np.int64), start[:-1])
@@ -6265,31 +6424,73 @@ def _store_noise_rows(store, noise_at, ir_index, gid, qudit, target, d: int, n_q
                                     ir_index.astype(np.int64), _N1, n_qudits, *den)
 
 
-def _store_coefficients(operations, detector_at: np.ndarray, detector_seen: np.ndarray, d: int):
+# A detector expression that is a sum of record references, each scaled by an optional integer
+# literal on either side, with an optional minus sign before the first: rec[-1] + rec[-2],
+# 2 * rec[-1] - rec[-3], -rec[0], ...  Only ASCII digits and spaces; integer literals as Python
+# writes them (no leading zeros).
+_LINEAR_INT = r"(?:0|[1-9][0-9]*)"
+_LINEAR_TERM = (rf"(?:({_LINEAR_INT}) *\* *)?rec *\[ *([+-]?) *([0-9]+) *\](?: *\* *({_LINEAR_INT}))?")
+_LINEAR_SOURCE = re.compile(rf" *-? *{_LINEAR_TERM}(?: *[+-] *{_LINEAR_TERM})* *")
+_LINEAR_PART = re.compile(rf"([+-]?) *{_LINEAR_TERM}")
+
+
+def _linear_terms(expr: str, d: int):
     """
-    What `_detector_coefficients` gives for the detectors of a store at detector_at, as flat
-    (record, target, coefficient) lists, where every detector takes the usual case of
-    `sdim.program._store_detectors` (a params dict whose str expression has a cached template
-    and function, with its references in range) and the verdict on its function is already in
-    `_KNOWN_FORMS`: (num detectors, num observables, detector labels, observable labels, records,
-    targets, coefficients, error).  Targets count the detectors and then the observables; error
-    is the message of the first detector or observable that is not affine, raised by the caller
-    where `_detector_coefficients` would raise it.  None otherwise, with nothing done.
+    What `_store_resolver`'s resolve makes of a detector expression that _LINEAR_SOURCE matches,
+    without compiling it: its function is `_detector_mod` of a linear form with integer coefficients,
+    which `_symbolic_result` reads exactly and finds affine with no constant term at every d.  The
+    record indices and coefficients are those of `_record_template` and of the verdict, in the
+    order resolve adds them up: (records needed, shifted, records, coefficients), or None when
+    `_record_template` gives None (references of mixed signs).
     """
-    native = _backend._native()
-    arrays = operations.block_arrays()
-    if native is None or arrays is None:
-        return None
+    position, records, coefficients = {}, [], []
+    negative = None
+    needed = 0
+    for sign, left, ref_sign, ref, right in _LINEAR_PART.findall(expr):
+        k = int(ref_sign + ref)
+        if negative is None:
+            negative = k < 0
+        elif (k < 0) != negative:
+            return None
+        needed = max(needed, -k if k < 0 else k + 1)
+        c = int(left or 1) * int(right or 1)
+        j = position.get(k)
+        if j is None:
+            j = position[k] = len(records)
+            records.append(k)
+            coefficients.append(0)
+        coefficients[j] += -c if sign == "-" else c
+    # rec[k] is record needed + k for k < 0 at `needed` records; distinct k are distinct records.
+    terms = [(needed + k if k < 0 else k, c % d) for k, c in zip(records, coefficients)]
+    terms = [(a, c) for a, c in terms if c]
+    return needed, bool(negative), tuple(a for a, _ in terms), tuple(c for _, c in terms)
+
+
+def _store_resolver(d: int):
+    """
+    The `resolve(expr)` of sdim._native's store_terms for `_store_coefficients` at dimension d:
+    None (no fast path), (records needed, the reason the detector's function is not affine), or
+    (records needed, shifted, records, coefficients), cached in _STORE_TERMS.  Expressions that
+    _LINEAR_SOURCE matches are read without compiling them (`_linear_terms`), unless a test has
+    replaced a function that decides them.
+    """
     record_templates, compiled_detectors = _detector_caches()
     known = _KNOWN_FORMS
     terms_of = _STORE_TERMS
     if len(terms_of) > _MAX_KNOWN_FORMS:
         terms_of.clear()
+    linear = _LINEAR_DECIDERS == (_program_module._record_template, _program_module._compile_detector,
+                                  _decide_form, _symbolic_result)
 
     def resolve(expr):
         cached = terms_of.get((expr, d))
-        if cached is not None and cached[0] in known:
+        if cached is not None and (cached[0] is None or cached[0] in known):
             return cached[1]
+        if linear and type(expr) is str and _LINEAR_SOURCE.fullmatch(expr):
+            result = _linear_terms(expr, d)
+            if result is not None:
+                terms_of[expr, d] = (None, result)
+            return result
         template = record_templates.get(expr)
         if template is None:
             return None
@@ -6312,7 +6513,25 @@ def _store_coefficients(operations, detector_at: np.ndarray, detector_seen: np.n
             result = (template[2], bool(template[3]), tuple(a for a, _ in terms), tuple(c for _, c in terms))
         terms_of[expr, d] = ((function.__code__, len(arguments), d), result)
         return result
+    return resolve
 
+
+def _store_coefficients(operations, detector_at: np.ndarray, detector_seen: np.ndarray, d: int):
+    """
+    What `_detector_coefficients` gives for the detectors of a store at detector_at, as flat
+    (record, target, coefficient) lists, where every detector takes the usual case of
+    `sdim.program._store_detectors` (a params dict whose str expression has a cached template
+    and function, with its references in range) and the verdict on its function is already in
+    `_KNOWN_FORMS`: (num detectors, num observables, detector labels, observable labels, records,
+    targets, coefficients, error).  Targets count the detectors and then the observables; error
+    is the message of the first detector or observable that is not affine, raised by the caller
+    where `_detector_coefficients` would raise it.  None otherwise, with nothing done.
+    """
+    native = _backend._native()
+    arrays = operations.block_arrays()
+    if native is None or arrays is None:
+        return None
+    resolve = _store_resolver(d)
     out = native.store_terms(arrays[0], arrays[1], arrays[3], detector_at, detector_seen, resolve)
     if out is None:
         return None
@@ -6356,7 +6575,7 @@ def _store_split(operations, circuit: Circuit, n_qudits: int, d: int):
 
     def detector_info():
         (detector_data, detector_list, _, _, num_detector_events,
-         num_logical_operators) = _store_detectors(operations, detector_at, detector_seen, circuit.dimension)
+         num_logical_operators, _) = _store_detectors(operations, detector_at, detector_seen, circuit.dimension)
         return DetectorData(
             detector_data=detector_data,
             detector_functions=detector_list,
@@ -6370,6 +6589,42 @@ def _store_split(operations, circuit: Circuit, n_qudits: int, d: int):
         ir_rows = ir_rows[keep]
     return (ir_rows.view(_IR_DTYPE).reshape(-1), detector_info() if coefficients is None else detector_info,
             (rows, kept_before), coefficients)
+
+
+# The functions whose verdicts _linear_terms gives without calling them.
+_LINEAR_DECIDERS = (_program_module._record_template, _program_module._compile_detector, _decide_form,
+                    _symbolic_result)
+
+# (1 - 1/d, 1 - 1/d**2, 1 - 1/d**4) of _store_noise_rows, by d.
+_NOISE_DENOMINATORS: dict = {}
+
+
+def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int):
+    """
+    The _Compiled of `_compile` for a circuit held as a store, from sdim._native's dem_compile_store
+    (the steps of `_store_split` and of `_compile` after it, in one call), or None, with nothing
+    done that `_compile` leaves undone, where those take another path or raise.
+    """
+    native = _backend._native()
+    if native is None or not is_store(operations):
+        return None
+    arrays = operations.block_arrays()
+    if (arrays is None or type(circuit.dimension) is not int or type(n_qudits) is not int
+            or not 2 <= d < 2 ** 31 or not 0 <= n_qudits < 2 ** 62):
+        return None
+    den = _NOISE_DENOMINATORS.get(d)
+    if den is None:
+        if len(_NOISE_DENOMINATORS) > 64:
+            _NOISE_DENOMINATORS.clear()
+        den = _NOISE_DENOMINATORS[d] = [1.0 - 1 / d ** k for k in (1, 2, 4)]
+    out = native.dem_compile_store(arrays[0], arrays[1], arrays[2], arrays[3], arrays[5], arrays[6], n_qudits,
+                                   circuit.dimension, d, _store_resolver(d), _N1, *den,
+                                   _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT)
+    if out is None:
+        return None
+    compiled = _Compiled(d, *out)
+    compiled.no_tables = True
+    return compiled
 
 
 def _split_build(circuit: Circuit, operations, n_qudits: int, d: int) -> tuple:
@@ -6422,6 +6677,10 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     # One pass over the circuit: the non-noise ops, and each noise gate with its IR index
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
     operations = _backend.compile_operations(circuit)
+    if backward:
+        compiled = _store_compiled(operations, circuit, n_qudits, d)
+        if compiled is not None:
+            return compiled
     fused = _store_split(operations, circuit, n_qudits, d) if backward else None
     coefficients = None
     if fused is not None:
@@ -6595,24 +6854,24 @@ def _shared_compile(circuit: Circuit) -> _Compiled:
     A _Compiled is only read by its callers.  One that holds a PauliTable, which a mechanism of the
     model shares, is not kept; nor is one whose build drew from `random` or NumPy's global generator.
     """
-    from .program import _DemCache, _FrameCache, _open_store, _seen_again
+    program = _program_module
     backward = _BACKWARD
-    store = _open_store(circuit) if _SHARE_COMPILES else None
+    store = program._open_store(circuit) if _SHARE_COMPILES else None
     if store is None:
         return _compile(circuit, backward)
     entry = _SHARED_COMPILE[0]
     if entry is not None and entry[1] == backward and entry[0].same_circuits([circuit]):
         return entry[2]
-    if not _seen_again(_LAST_COMPILE, circuit, len(store)):
+    if not program._seen_again(_LAST_COMPILE, circuit, len(store)):
         return _compile(circuit, backward)
     before = _random_states()
     compiled = _compile(circuit, backward)
     if all(table is None for table in compiled.tables) and _random_states() == before:
         try:
-            snapshot = _FrameCache.snapshot([circuit])
+            snapshot = program._FrameCache.snapshot([circuit])
         except Exception:
             return compiled             # params that cannot be copied
-        _SHARED_COMPILE[0] = (_DemCache(snapshot, None, None, 0, 0), backward, compiled)
+        _SHARED_COMPILE[0] = (program._DemCache(snapshot, None, None, 0, 0), backward, compiled)
     return compiled
 
 
@@ -7434,6 +7693,9 @@ def _block_states(key, first: int, count: int) -> np.ndarray:
     seed + (4c + j + 1) * gamma mod 2**64.
     """
     start, gamma = key
+    native = _backend._native()
+    if native is not None and count >= 0 and 0 <= gamma < 1 << 64:
+        return native.block_states((start + (4 * first + 1) * gamma) % (1 << 64), gamma, count)
     shift_1, shift_2, shift_3 = _MIX_SHIFTS
     words = np.arange(4 * count, dtype=np.uint64)
     words *= np.uint64(gamma)
@@ -7483,6 +7745,15 @@ class _BlockStream:
         self._ahead = ahead
         # The states computed last and the block of the first one, in one field so they always match.
         self._kept = (0, np.zeros((0, 4), dtype=np.uint64))
+
+    @classmethod
+    def _keyed(cls, key: tuple, ahead: int = 0) -> "_BlockStream":
+        """The stream of a seed whose `_stream_key` is `key`."""
+        self = object.__new__(cls)
+        self._key = key
+        self._ahead = ahead
+        self._kept = (0, np.zeros((0, 4), dtype=np.uint64))
+        return self
 
     def states(self, first: int, count: int) -> np.ndarray:
         """The states of blocks first .. first + count - 1, as a (count, 4) uint64 array."""

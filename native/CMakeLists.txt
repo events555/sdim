@@ -82,7 +82,12 @@ endif()
 
 set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp src/compile.cpp src/dem_walk.cpp src/dem_edges.cpp
     src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp
-    src/frame_prep.cpp src/first_call.cpp src/circuit_append.cpp)
+    src/frame_prep.cpp src/first_call.cpp src/circuit_append.cpp src/dem_fused.cpp src/dem_sampler.cpp
+    src/frame_fused.cpp
+    src/frame_detectors.cpp
+    src/frame_packed_setup.cpp
+    src/frame_packed_out.cpp
+    src/cache_checks.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that
 # retry has no .pth file, so it falls back to scikit-build-core's own import hook, which imports
@@ -115,9 +120,9 @@ target_compile_features(_native PRIVATE cxx_std_20)
 # The DEM walk and the frame sampler's geometric skips must round every binary64 operation on its
 # own, as numba and sdim._geometric do: no fused multiply-add.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(src/dem_walk.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  set_source_files_properties(src/dem_walk.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 elseif(MSVC)
-  set_source_files_properties(src/dem_walk.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+  set_source_files_properties(src/dem_walk.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
 endif()
 set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
 # No -march: the extension targets the baseline of its architecture, and the kernels choose

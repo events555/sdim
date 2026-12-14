@@ -1,13 +1,18 @@
 // The per-gate passes of sdim.dem.DetectorErrorModel.from_circuit: reading the plain noise gates
 // (_noise_rows) and making the error mechanisms from the unit-fault responses (_Compiled.mechanisms).
 // Each returns None for anything other than the plain case, and the Python code then does the work
-// itself, so every error is raised by Python. Probabilities are only compared and divided (one IEEE
-// division, as Python's float division) here; merges call back into sdim.dem._merge_pair.
+// itself, so every error but a merge's is raised by Python. Probabilities are only compared and divided
+// (one IEEE division, as Python's float division) here, and merged in integer arithmetic exactly as
+// sdim.dem._merge_pair merges them (merge_pair_exact, with its ValueError).
 #include "compile.hpp"
+#include "dem_parts.hpp"
 
 #include <nanobind/ndarray.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -63,8 +68,115 @@ int64_t inverse_mod(int64_t a, int64_t d) {
     return s0 < 0 ? s0 + d : s0;
 }
 
+// sdim.dem._merge_pair in integer arithmetic: a + b - a * b of two doubles in [0, 1], rounded once
+// to the nearest double (ties to even), as Python's division of the exact ints gives it.  Each
+// input is m * 2**x (m < 2**53, x >= -1074), so every term is an integer in units of 2**-kOffset
+// and the exact value fits in kLimbs 64-bit limbs.
+constexpr int kOffset = 2200;
+constexpr int kLimbs = 36;
+
+struct Wide {
+    uint64_t limb[kLimbs] = {};
+
+    // Adds (or subtracts, for sign < 0) v * 2**shift, v < 2**128.
+    void add(unsigned __int128 v, int shift, int sign) {
+        int k = shift / 64;
+        const int r = shift % 64;
+        uint64_t parts[3] = {static_cast<uint64_t>(v), static_cast<uint64_t>(v >> 64), 0};
+        if (r) {
+            parts[2] = parts[1] >> (64 - r);
+            parts[1] = (parts[1] << r) | (parts[0] >> (64 - r));
+            parts[0] <<= r;
+        }
+        uint64_t carry = 0;
+        for (int j = 0; k < kLimbs; ++j, ++k) {
+            const uint64_t part = j < 3 ? parts[j] : 0;
+            if (j >= 3 && carry == 0) break;
+            if (sign > 0) {
+                const unsigned __int128 t = static_cast<unsigned __int128>(limb[k]) + part + carry;
+                limb[k] = static_cast<uint64_t>(t);
+                carry = static_cast<uint64_t>(t >> 64);
+            } else {
+                const unsigned __int128 t = static_cast<unsigned __int128>(part) + carry;
+                const uint64_t sub = static_cast<uint64_t>(t);
+                const uint64_t high = static_cast<uint64_t>(t >> 64);
+                carry = high + (limb[k] < sub ? 1 : 0);
+                limb[k] -= sub;
+            }
+        }
+    }
+    bool bit(int i) const { return i >= 0 && ((limb[i / 64] >> (i % 64)) & 1); }
+    bool any_below(int i) const {
+        for (int k = 0; k < kLimbs && 64 * k < i; ++k) {
+            const int top = i - 64 * k;
+            const uint64_t mask = top >= 64 ? ~uint64_t{0} : ((uint64_t{1} << top) - 1);
+            if (limb[k] & mask) return true;
+        }
+        return false;
+    }
+    int top() const {
+        for (int k = kLimbs - 1; k >= 0; --k)
+            if (limb[k]) return 64 * k + 63 - __builtin_clzll(limb[k]);
+        return -1;
+    }
+    uint64_t bits_from(int lsb, int count) const {  // bits lsb .. lsb + count - 1, count <= 53
+        uint64_t out = 0;
+        for (int c = count - 1; c >= 0; --c) out = (out << 1) | (bit(lsb + c) ? 1 : 0);
+        return out;
+    }
+};
+
+void decode(double x, uint64_t& m, int& e) {
+    uint64_t bits;
+    std::memcpy(&bits, &x, sizeof bits);
+    const int field = static_cast<int>((bits >> 52) & 0x7FF);
+    m = bits & ((uint64_t{1} << 52) - 1);
+    if (field) m |= uint64_t{1} << 52;
+    e = field ? field - 1075 : -1074;
+}
+
+[[noreturn]] void refuse_merge(double x) {
+    char* text = PyOS_double_to_string(x, 'r', 0, Py_DTSF_ADD_DOT_0, nullptr);
+    if (text == nullptr) throw nb::python_error();
+    std::string message = std::string("cannot merge a mechanism with probability ") + text + ": it is not in [0, 1]";
+    PyMem_Free(text);
+    throw nb::value_error(message.c_str());
+}
+
+double merge_pair_exact(double a, double b) {
+    if (!(0.0 <= a && a <= 1.0)) refuse_merge(a);
+    if (!(0.0 <= b && b <= 1.0)) refuse_merge(b);
+    uint64_t ma, mb;
+    int ea, eb;
+    decode(a, ma, ea);
+    decode(b, mb, eb);
+    Wide n;
+    if (ma) n.add(ma, ea + kOffset, 1);
+    if (mb) n.add(mb, eb + kOffset, 1);
+    if (ma && mb) n.add(static_cast<unsigned __int128>(ma) * mb, ea + eb + kOffset, -1);
+    const int t = n.top();
+    if (t < 0) return 0.0;
+    // The lowest bit kept: 53 bits from the top, or the bit of 2**-1074 below the normal range.
+    int lsb = std::max(t - 52, kOffset - 1074);
+    uint64_t q = n.bits_from(lsb, t - lsb + 1);
+    if (n.bit(lsb - 1) && (n.any_below(lsb - 1) || (q & 1))) ++q;
+    if (q == (uint64_t{1} << 53)) {
+        q >>= 1;
+        ++lsb;
+    }
+    const int exponent = lsb - kOffset;  // the value is q * 2**exponent
+    uint64_t bits;
+    if (q >= (uint64_t{1} << 52))
+        bits = (static_cast<uint64_t>(exponent + 52 + 1023) << 52) | (q - (uint64_t{1} << 52));
+    else
+        bits = q;  // subnormal: exponent == -1074
+    double out;
+    std::memcpy(&out, &bits, sizeof out);
+    return out;
+}
+
 // See dem_mechanisms below.
-nb::object dem_mechanisms(nb::handle cls, nb::handle merge_pair, nb::handle class_names, int64_t d, bool merge,
+nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, bool merge,
                           nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
                           nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, ConstInt64Vector probe_start,
                           ConstInt64Vector ptr_arr, ConstInt64Vector tgt_arr, ConstInt64Vector val_arr) {
@@ -286,7 +398,8 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle merge_pair, nb::handle clas
                 first.push_back(j);
                 members.emplace_back();
             } else {
-                PyObject* merged = PyObject_CallFunctionObjArgs(merge_pair.ptr(), prob[g].ptr(), pj, nullptr);
+                PyObject* merged = PyFloat_FromDouble(merge_pair_exact(PyFloat_AS_DOUBLE(prob[g].ptr()),
+                                                                       PyFloat_AS_DOUBLE(pj)));
                 if (merged == nullptr) throw nb::python_error();
                 prob[g] = nb::steal(merged);
                 members[g].push_back(j);
@@ -341,7 +454,8 @@ PyObject* key(int k) {
 // dict of str keys without pauli_probs or prob_dist, an N1 channel d, f or p, prob an exact float or
 // int (present for N1), and a probability at most the fully mixing value.
 template <class Gate>
-nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4) {
+nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4,
+                   NoiseRowInts* ints = nullptr) {
     static PyObject* channel_names[4] = {nullptr};
     if (channel_names[0] == nullptr) {
         const char* raw[4] = {"d", "f", "p", "d2"};
@@ -357,6 +471,15 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
     int64_t parsed_gate = 0;
     nb::object parsed_channel, parsed_prob, parsed_pi, parsed_code, parsed_gate_obj;
     nb::object params_ref;  // keeps parsed_params alive
+    int64_t parsed_code_int = 0;
+    if (ints != nullptr) {
+        ints->codes.clear();
+        ints->q0.clear();
+        ints->q1.clear();
+        ints->codes.reserve(static_cast<size_t>(n));
+        ints->q0.reserve(static_cast<size_t>(n));
+        ints->q1.reserve(static_cast<size_t>(n));
+    }
     for (Py_ssize_t i = 0; i < n; ++i) {
         PyObject *params = nullptr, *ir_index = nullptr;
         int64_t g = 0, q0 = 0, q1 = -1;
@@ -422,6 +545,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
             if (pi > limit) return nb::none();
             parsed_pi = nb::steal(PyFloat_FromDouble(1.0 < pi ? 1.0 : pi));
             parsed_code = nb::steal(PyLong_FromLong(code));
+            parsed_code_int = code;
             parsed_gate_obj = nb::steal(PyLong_FromLongLong(g));
             if (!parsed_prob.is_valid() || !parsed_pi.is_valid() || !parsed_code.is_valid() ||
                 !parsed_gate_obj.is_valid())
@@ -432,6 +556,11 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         }
         if (!n1 && q1 < 0 && q1 >= -n_qudits) q1 += n_qudits;
         if (q0 < 0 && q0 >= -n_qudits) q0 += n_qudits;
+        if (ints != nullptr) {
+            ints->codes.push_back(parsed_code_int);
+            ints->q0.push_back(q0);
+            ints->q1.push_back(q1);
+        }
         PyObject* made[3] = {PyLong_FromLongLong(q0), PyLong_FromLongLong(q1), PyLong_FromSsize_t(i)};
         if (made[0] == nullptr || made[1] == nullptr || made[2] == nullptr) {
             for (int m = 0; m < 3; ++m) Py_XDECREF(made[m]);
@@ -480,39 +609,51 @@ nb::object noise_rows(nb::handle noise_obj, int64_t n1_id, int64_t n_qudits, dou
 }
 
 // See noise_rows_arrays below.
-nb::object noise_rows_arrays(ConstInt64Vector gid, ConstInt64Vector q0s, ConstInt64Vector q1s,
-                             ConstInt64Vector block_of, nb::handle block_params, ConstInt64Vector ir_indices,
-                             int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4) {
-    PyObject* params_list = block_params.ptr();
-    const auto n = static_cast<Py_ssize_t>(gid.shape(0));
-    if (!PyList_CheckExact(params_list) || q0s.shape(0) != gid.shape(0) || q1s.shape(0) != gid.shape(0) ||
-        block_of.shape(0) != gid.shape(0) || ir_indices.shape(0) != gid.shape(0))
+}  // namespace
+
+nb::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_of, PyObject* params_list,
+                           I64Span ir_indices, int64_t n1_id, int64_t n_qudits, double den1, double den2,
+                           double den4, NoiseRowInts* ints) {
+    const auto n = static_cast<Py_ssize_t>(gid.n);
+    if (!PyList_CheckExact(params_list) || q0s.n != gid.n || q1s.n != gid.n || block_of.n != gid.n ||
+        ir_indices.n != gid.n)
         return nb::none();
     auto gate = [&](Py_ssize_t i, PyObject*& params, int64_t& g, int64_t& q0, int64_t& q1, PyObject*& ir_index,
                     nb::object& hold) {
-        const int64_t b = block_of.data()[i];
+        const int64_t b = block_of.p[i];
         if (b < 0 || b >= PyList_GET_SIZE(params_list)) return false;
         params = PyList_GET_ITEM(params_list, b);
         hold = nb::borrow(params);
-        g = gid.data()[i];
-        q0 = q0s.data()[i];
-        q1 = q1s.data()[i];
-        ir_index = PyLong_FromLongLong(ir_indices.data()[i]);
+        g = gid.p[i];
+        q0 = q0s.p[i];
+        q1 = q1s.p[i];
+        ir_index = PyLong_FromLongLong(ir_indices.p[i]);
         if (ir_index == nullptr) throw nb::python_error();
         return true;
     };
-    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4);
+    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4, ints);
 }
 
+nb::object noise_rows_arrays(ConstInt64Vector gid, ConstInt64Vector q0s, ConstInt64Vector q1s,
+                             ConstInt64Vector block_of, nb::handle block_params, ConstInt64Vector ir_indices,
+                             int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4) {
+    return noise_rows_core(span(gid), span(q0s), span(q1s), span(block_of), block_params.ptr(), span(ir_indices),
+                           n1_id, n_qudits, den1, den2, den4, nullptr);
+}
+
+namespace {
 }  // namespace
 
 void bind_dem_build(nb::module_& m) {
-    m.def("dem_mechanisms", &dem_mechanisms, "cls"_a, "merge_pair"_a, "class_names"_a, "d"_a, "merge"_a,
+    m.def("dem_mechanisms", &dem_mechanisms, "cls"_a, "class_names"_a, "d"_a, "merge"_a,
           "codes"_a, "channels"_a, "ir_index"_a, "q0"_a, "q1"_a, "prob"_a, "pi"_a, "probe_start"_a, "ptr"_a,
           "tgt"_a, "val"_a,
           "The mechanisms of sdim.dem._Compiled.mechanisms for gates without a table, made as instances of "
-          "`cls` (cls.__new__ and the attributes probability, generators, source and table), merging with "
-          "`merge_pair`. None, with nothing made, for anything else.");
+          "`cls` (cls.__new__ and the attributes probability, generators, source and table), merging as "
+          "sdim.dem._merge_pair does (merge_pair below). None, with nothing made, for anything else.");
+    m.def("merge_pair", &merge_pair_exact, "a"_a, "b"_a,
+          "sdim.dem._merge_pair: a + b - a * b of two floats in [0, 1] rounded once (ties to even), in integer "
+          "arithmetic, with the same ValueError outside [0, 1].");
     m.def("noise_rows", &noise_rows, "noise"_a, "n1_id"_a, "n_qudits"_a, "den1"_a, "den2"_a, "den4"_a,
           "The columns of sdim.dem._noise_rows for plain N1 / N2 gates (a dict of str keys with prob and the "
           "channel d, f or p), or None for anything else, a gate that would raise included.");

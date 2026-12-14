@@ -197,8 +197,11 @@ def test_add_gate_reads_a_numpy_array_as_add_gates_does():
 
 
 @pytest.mark.parametrize("q", (2, 3, 5) + LARGE)
-def test_the_default_gate_table_equals_the_one_built_gate_by_gate(monkeypatch, q):
+@pytest.mark.parametrize("python_copy", (False, True))
+def test_the_default_gate_table_equals_the_one_built_gate_by_gate(monkeypatch, q, python_copy):
     import sdim.gatedata as gatedata
+    if python_copy:     # else sdim._native.gate_table_copy, when the extension is loaded
+        monkeypatch.setattr(gatedata, "_copy_table", gatedata._no_copy_table)
     copied = gatedata.GateData(q)
     monkeypatch.setattr(gatedata, "_DEFAULT_GATES", [])
     built = gatedata.GateData(q)
