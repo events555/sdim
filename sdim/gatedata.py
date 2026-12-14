@@ -333,6 +333,11 @@ class GateData:
         raise ValueError(f"Gate ID {gate_id} not found")
 
 
+# GateData.get_gate_name as defined here.  The C++ known-call path of Circuit.add_gate (see
+# native/src/circuit_append.cpp) finds names as it does, and only while GateData has this one.
+_GET_GATE_NAME = GateData.get_gate_name
+
+
 # The default gate table of GateData: (name, arg_count, defaults) in id order, and the aliases in
 # the order they are registered.  Filled once at import from a GateData built gate by gate.
 _DEFAULT_GATES: list = []

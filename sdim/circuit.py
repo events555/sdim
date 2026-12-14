@@ -1,4 +1,4 @@
-from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension
+from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension, _GET_GATE_NAME
 from .pauli_channel import _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
@@ -127,7 +127,8 @@ def _first_append_known(*args):
     if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() not in ("1", "true", "yes", "on"):
         try:
             from . import _native
-            _native.circuit_append_configure(_KNOWN_CALLS, GateData, Circuit, _OperationStore, globals())
+            _native.circuit_append_configure(_KNOWN_CALLS, GateData, Circuit, _OperationStore, globals(),
+                                             _GET_GATE_NAME)
             found = _native.append_known
         except (ImportError, AttributeError):
             pass

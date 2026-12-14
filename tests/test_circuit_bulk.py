@@ -996,3 +996,75 @@ def test_pauli_tables_and_their_registry_match_the_python_path(d):
             return _built(*circuits), outcomes, states
 
     _on_both_paths(scenario)
+
+
+def _gate_change_scenario(change, d):
+    """Calls on fresh circuits (pristine copies) and on one changed circuit, before and after a
+    change that no watched dict sees: a gate's __dict__ replaced or its class changed, or
+    GateData.get_gate_name replaced (on the class or the circuit's gate table)."""
+    from sdim.gatedata import Gate, GateData
+
+    class IdGate(Gate):
+        @property
+        def gate_id(self):
+            return self.__dict__["gate_id"]
+
+        @gate_id.setter
+        def gate_id(self, value):
+            self.__dict__["gate_id"] = value
+
+    def scenario():
+        out, kept = [], []
+        changed, other = Circuit(3, d), Circuit(3, d)
+        calls = (("add_gates", ("H", [0, 1])), ("add_gate", ("M", 2)), ("add_gates", ("N1", [0, 1])),
+                 ("add_gate", ("CNOT", 0, 1)), ("add_gate", ("H", 2)))
+        for c in (changed, other):
+            for method, args in calls:
+                getattr(c, method)(*args)
+        gate_map = changed.gate_data.gateMap
+        h_id = gate_map["H"].gate_id
+        with pytest.MonkeyPatch.context() as m:
+            if change in ("dict", "dict dropped"):
+                # The first gate (I) takes the id of H, and M acts on two qudits.
+                first = next(iter(gate_map.values()))
+                kept.append(first.__dict__)
+                first.__dict__ = dict(first.__dict__, gate_id=h_id)
+                kept.append(gate_map["M"].__dict__)
+                gate_map["M"].__dict__ = dict(gate_map["M"].__dict__, arg_count=2)
+                if change == "dict dropped":
+                    kept.clear()
+            elif change == "dict of the gate":
+                kept.append(gate_map["N1"].__dict__)
+                gate_map["N1"].__dict__ = dict(gate_map["N1"].__dict__, defaults={"prob": 0.25, "noise_channel": "f"})
+            elif change == "class":
+                for gate in gate_map.values():
+                    gate.__class__ = IdGate
+                next(iter(gate_map.values())).__dict__["gate_id"] = h_id
+            elif change == "class of one":
+                first = next(iter(gate_map.values()))
+                first.__class__ = IdGate
+                first.__dict__["gate_id"] = h_id
+            elif change == "get_gate_name":
+                m.setattr(GateData, "get_gate_name", lambda self, gate_id: "renamed")
+            else:
+                changed.gate_data.get_gate_name = lambda gate_id: "renamed"
+            for c in (other, changed, Circuit(3, d)):
+                for method, args in calls * 2:
+                    try:
+                        getattr(c, method)(*args)
+                        out.append(None)
+                    except ValueError as error:
+                        out.append(str(error))
+                out.append(_ops(c))     # the gate table holds local objects, which do not pickle
+        return out
+    return scenario
+
+
+@pytest.mark.parametrize("change", ["dict", "dict dropped", "dict of the gate", "class", "class of one",
+                                    "get_gate_name", "get_gate_name of the table"])
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+def test_a_gate_table_change_no_watched_dict_sees_is_checked_again(change, d):
+    out = _on_both_paths(_gate_change_scenario(change, d))
+    # The change shows: the calls on the changed circuit (after the other's 10 and its record)
+    # differ from those on a fresh one.
+    assert out[11:22] != out[22:33]

@@ -14,8 +14,11 @@
 // of the table) are kept for the gate table of the last circuit, and read again only after a
 // change.  Dict watchers (PyDict_AddWatcher) report the changes: they watch the GateData's
 // __dict__, its gateMap and aliasMap, the __dict__ of every gate in gateMap and every defaults
-// dict, and _KNOWN_CALLS.  The type versions of GateData and of the gates are compared on every
-// call, and so are the __dict__ objects of the GateData and of the gate called.  Python 3.11, which
+// dict, and _KNOWN_CALLS.  What no watched dict reports is compared on every call: the type
+// versions of GateData and of the gates, the __dict__ of the GateData, and the type and __dict__ of
+// every gate up to the one called (gate.__dict__ = ... and gate.__class__ = ... change no watched
+// dict; the name scan reads the gates before it).  The lookups are made only while GateData and
+// the GateData have the get_gate_name of sdim.gatedata, whose scan they repeat.  Python 3.11, which
 // has no dict watchers, looks everything up on every call.
 //
 // gate_table_copy fills a new GateData with the default gate table (see
@@ -44,6 +47,7 @@ PyObject* gate_data_type = nullptr;     // sdim.gatedata.GateData
 PyObject* circuit_type = nullptr;       // sdim.circuit.Circuit
 PyObject* store_type = nullptr;         // sdim.circuit._OperationStore
 PyObject* circuit_globals = nullptr;    // the globals of sdim.circuit
+PyObject* get_gate_name = nullptr;      // GateData.get_gate_name as sdim.gatedata defines it
 Py_ssize_t blocks_offset = -1, closed_offset = -1;   // of the _OperationStore slots
 
 PyObject* s_gate_map = nullptr;
@@ -63,6 +67,7 @@ PyObject* s_blocks = nullptr;
 PyObject* s_closed = nullptr;
 PyObject* s_reuse_or_canonical = nullptr;
 PyObject* s_num_gates = nullptr;
+PyObject* s_get_gate_name = nullptr;
 PyObject* empty_tuple = nullptr;
 
 // A new reference to x as a list of Python ints ([x] for an int, a copy of a list of ints), or
@@ -239,6 +244,18 @@ int resolve(PyObject* gate_data, PyObject* gate_name, bool has_control, bool has
     PyObject* arg_count = PyTuple_GET_ITEM(entry, 4);
     PyObject* values = PyTuple_GET_ITEM(entry, 5);
     if (values != Py_None && !PyAnySet_Check(values) && !PyUnicode_CheckExact(values)) return 0;
+
+    // _known_call asks gate_data.get_gate_name for the name, and the scan below does what the
+    // original does: Python handles the call when GateData or gate_data has another one.  (A
+    // change to either changes the type version or a watched __dict__, so kept lookups are not
+    // used after it either.)
+    if (_PyType_Lookup(Py_TYPE(gate_data), s_get_gate_name) != get_gate_name) return 0;
+    {
+        PyObject* fields = dict_of(gate_data);
+        if (fields == nullptr || !PyDict_CheckExact(fields)) return 0;
+        int own = PyDict_Contains(fields, s_get_gate_name);
+        if (own != 0) return own < 0 ? -1 : 0;
+    }
 
     // The gate table still resolves the name to the gate of the entry (see _known_call).
     f.gate_map = nb::steal(PyObject_GetAttr(gate_data, s_gate_map));
@@ -694,15 +711,68 @@ struct Resolved {
     bool has_control, has_target;
     PyObject* key;
     PyObject* entry;
-    PyObject* gate;
-    PyObject* gate_dict;      // borrowed: the gate's __dict__, watched
-    PyTypeObject* gate_type;  // borrowed: the gate holds it
-    unsigned int gate_type_version;
+    Py_ssize_t gates_read;    // the gates the lookups read: the first ones of the gate map, up to
+                              // the gate called (get_gate_name scans them for its id)
     PyObject* id;
     PyObject* name;
     PyObject* defaults;
     PyObject* last_given;     // the last parameter values found in the entry's set, or nullptr
 };
+
+// The gates of a gate map, in its order, as they were when watched: a gate's __dict__ can be
+// replaced (gate.__dict__ = ...) and its class changed (gate.__class__ = ...) without an event
+// from any watched dict, so kept lookups are used only while the gates they read have the same
+// __dict__ and type.  The dicts are held, so that no other dict takes the address of one.
+struct Gates {
+    struct Kept {
+        PyObject* gate;                   // borrowed: the gate map, watched, holds it
+        PyObject** slot;                  // where the gate keeps its __dict__
+        PyObject* dict;                   // strong
+    };
+    std::vector<Kept> kept;
+    PyTypeObject* type = nullptr;         // borrowed: of every gate
+    unsigned int type_version = 0;
+
+    bool add(PyObject* gate, PyObject* dict) {
+        PyObject** slot = _PyObject_GetDictPtr(gate);
+        if (slot == nullptr || *slot != dict) {
+            PyErr_Clear();
+            return false;
+        }
+        kept.push_back({gate, slot, Py_NewRef(dict)});
+        return true;
+    }
+    // Whether the first n gates still have their __dict__ and type (whose version is unchanged).
+    bool unchanged(Py_ssize_t n) const {
+        if (n > (Py_ssize_t)kept.size() || type == nullptr || type->tp_version_tag != type_version) return false;
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            if (Py_TYPE(kept[i].gate) != type || *kept[i].slot != kept[i].dict) return false;
+        }
+        return true;
+    }
+    // The position of gate, or -1.
+    Py_ssize_t find(PyObject* gate) const {
+        for (std::size_t i = 0; i < kept.size(); ++i) {
+            if (kept[i].gate == gate) return (Py_ssize_t)i;
+        }
+        return -1;
+    }
+};
+
+// Dicts no longer held by a Gates, released outside the watcher callback (where nothing is freed).
+std::vector<PyObject*> to_release;
+
+void retire(Gates& g) {
+    for (const Gates::Kept& k : g.kept) to_release.push_back(k.dict);
+    g = Gates();
+}
+
+void release_retired() {
+    if (to_release.empty()) return;
+    std::vector<PyObject*> old;
+    old.swap(to_release);
+    for (PyObject* d : old) Py_DECREF(d);
+}
 
 struct Table {
     PyObject* gate_data = nullptr;        // strong, so that its address is not reused
@@ -711,6 +781,7 @@ struct Table {
     unsigned int gate_data_type_version = 0;
     bool valid = false;
     std::vector<PyObject*> watched;       // nullptr once deallocated
+    Gates gates;
     std::vector<Resolved> resolved;
 };
 
@@ -727,6 +798,7 @@ struct Copy {
     PyObject* fields = nullptr;           // its __dict__ (borrowed)
     unsigned int type_version = 0;
     unsigned long epoch = 0;
+    Gates gates;
 };
 
 // The templates and aliases of the copies, watched (the defaults dicts and the aliases), the type
@@ -738,6 +810,8 @@ struct Pristine {
     unsigned int gate_type_version = 0;
     unsigned long epoch = 1;
     unsigned long resolved_epoch = 1;     // the epoch of resolved
+    unsigned int resolved_type_version = 0;  // the type version of the copies resolved is for (a
+                                          // change to GateData, get_gate_name say, changes it)
     std::vector<Resolved> resolved;
 };
 
@@ -764,6 +838,7 @@ int on_dict_event(PyDict_WatchEvent event, PyObject* dict, PyObject*, PyObject*)
         for (Copy& c : copies) {
             if (c.fields == dict) {
                 if (last_copy == &c) last_copy = nullptr;
+                retire(c.gates);
                 c = Copy();
             }
         }
@@ -787,7 +862,6 @@ void drop_list(std::vector<Resolved>& list) {
         Py_DECREF(r.gate_name);
         Py_DECREF(r.key);
         Py_DECREF(r.entry);
-        Py_XDECREF(r.gate);
         Py_DECREF(r.id);
         Py_DECREF(r.name);
         Py_DECREF(r.defaults);
@@ -806,6 +880,7 @@ void drop_table() {
     }
     table.watched.clear();
     table.valid = false;
+    retire(table.gates);
     drop_list(table.resolved);
     PyObject* old = table.gate_data;
     table.gate_data = nullptr;
@@ -856,12 +931,21 @@ void build_table(PyObject* gate_data) {
     PyObject *k, *gate;
     while (table.valid && PyDict_Next(gate_map, &pos, &k, &gate)) {
         nb::object hold = nb::borrow(gate);
-        if (!plain_type_check(Py_TYPE(gate))) {
+        if (table.gates.type == nullptr) {
+            if (!plain_type_check(Py_TYPE(gate))) {
+                table.valid = false;
+                return;
+            }
+            table.gates.type = Py_TYPE(gate);
+            table.gates.type_version = version_of(Py_TYPE(gate));
+        }
+        if (Py_TYPE(gate) != table.gates.type) {
             table.valid = false;
             return;
         }
         PyObject* gate_fields = dict_of(gate);
-        if (gate_fields == nullptr || !PyDict_CheckExact(gate_fields) || !watch(gate_fields)) {
+        if (gate_fields == nullptr || !PyDict_CheckExact(gate_fields) || !watch(gate_fields)
+            || !table.gates.add(gate, gate_fields)) {
             table.valid = false;
             return;
         }
@@ -914,26 +998,20 @@ Resolved* find(std::vector<Resolved>& list, PyObject* gate_name, bool has_contro
     return nullptr;
 }
 
-// Keeps the lookups f in list; gate (with its __dict__ and type) is nullptr for the lookups kept for
-// every pristine copy, and defaults is then the template's dict.
+// Keeps the lookups f in list, which read the gates of gates up to f.gate; defaults is the
+// template's dict for the lookups kept for every pristine copy.
 void keep(std::vector<Resolved>& list, PyObject* gate_name, bool has_control, bool has_target, Found& f,
-          PyObject* gate, PyObject* defaults) {
+          const Gates& gates, PyObject* defaults) {
+    Py_ssize_t position = gates.find(f.gate.ptr());
+    if (position < 0 || !gates.unchanged(position + 1)) return;
     if (list.size() >= 64) drop_list(list);
-    PyObject* gate_dict = nullptr;
-    if (gate != nullptr) {
-        gate_dict = dict_of(gate);
-        if (gate_dict == nullptr) return;
-    }
     Resolved r;
     r.gate_name = Py_NewRef(gate_name);
     r.has_control = has_control;
     r.has_target = has_target;
     r.key = f.key.inc_ref().ptr();
     r.entry = f.entry.inc_ref().ptr();
-    r.gate = Py_XNewRef(gate);
-    r.gate_dict = gate_dict;
-    r.gate_type = gate == nullptr ? nullptr : Py_TYPE(gate);
-    r.gate_type_version = gate == nullptr ? 0 : r.gate_type->tp_version_tag;
+    r.gates_read = position + 1;
     r.id = f.id.inc_ref().ptr();
     r.name = f.name.inc_ref().ptr();
     r.defaults = Py_NewRef(defaults);
@@ -1004,6 +1082,7 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
     nb::object hold_dimension = nb::borrow(dimension), block;
 
 #if SDIM_DICT_WATCH
+    release_retired();
     if (known_changed) {
         known_changed = false;
         drop_resolved();
@@ -1013,9 +1092,10 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
     std::vector<Resolved>* list = nullptr;
     Copy* copy = pristine_copy(gate_data);
     if (copy != nullptr) {
-        if (pristine.resolved_epoch != pristine.epoch) {
+        if (pristine.resolved_epoch != pristine.epoch || pristine.resolved_type_version != copy->type_version) {
             drop_list(pristine.resolved);
             pristine.resolved_epoch = pristine.epoch;
+            pristine.resolved_type_version = copy->type_version;
         }
         list = &pristine.resolved;
     } else if (table.valid && table.gate_data == gate_data
@@ -1025,10 +1105,7 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
     }
     if (list != nullptr) {
         Resolved* r = find(*list, gate_name, has_control, has_target, kwargs);
-        if (r != nullptr
-            && (r->gate == nullptr
-                || (Py_TYPE(r->gate) == r->gate_type && r->gate_type->tp_version_tag == r->gate_type_version
-                    && dict_of(r->gate) == r->gate_dict))) {
+        if (r != nullptr && (copy != nullptr ? copy->gates : table.gates).unchanged(r->gates_read)) {
             nb::object entry = nb::borrow(r->entry), id = nb::borrow(r->id), name = nb::borrow(r->name);
             nb::object defaults = nb::borrow(r->defaults), last = nb::borrow(r->last_given), given;
             std::size_t index = r - list->data();
@@ -1057,13 +1134,14 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
             // resolve ran no Python code for a cacheable call, but the copy is checked again.
             PyObject* defaults = template_defaults(PyTuple_GET_ITEM(f.entry.ptr(), 1));
             if (same_entry && defaults != nullptr && pristine_copy(gate_data) == copy
-                && pristine.resolved_epoch == pristine.epoch) {
-                keep(pristine.resolved, gate_name, has_control, has_target, f, nullptr, defaults);
+                && pristine.resolved_epoch == pristine.epoch
+                && pristine.resolved_type_version == copy->type_version) {
+                keep(pristine.resolved, gate_name, has_control, has_target, f, copy->gates, defaults);
             }
         } else {
             if (table.gate_data != gate_data || !table.valid) build_table(gate_data);
             if (table.valid && table.gate_map == f.gate_map.ptr() && same_entry) {
-                keep(table.resolved, gate_name, has_control, has_target, f, f.gate.ptr(), f.defaults.ptr());
+                keep(table.resolved, gate_name, has_control, has_target, f, table.gates, f.defaults.ptr());
             }
         }
     }
@@ -1096,6 +1174,7 @@ bool intern_names() {
         {&s_make_instructions, "_make_instructions"}, {&s_new_instructions, "_new_instructions"},
         {&s_pauli_probs, "pauli_probs"}, {&s_blocks, "blocks"}, {&s_closed, "closed"},
         {&s_reuse_or_canonical, "_reuse_or_canonical"}, {&s_num_gates, "num_gates"},
+        {&s_get_gate_name, "get_gate_name"},
     };
     for (auto& n : names) {
         *n.slot = PyUnicode_InternFromString(n.text);
@@ -1118,12 +1197,13 @@ Py_ssize_t slot_offset(PyObject* type, PyObject* name) {
 bool ensure_watcher();
 #endif
 
-// circuit_append_configure(_KNOWN_CALLS, GateData, Circuit, _OperationStore, sdim.circuit globals)
+// circuit_append_configure(_KNOWN_CALLS, GateData, Circuit, _OperationStore, sdim.circuit globals,
+//                          GateData.get_gate_name as defined)
 PyObject* configure(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 5 || !PyDict_CheckExact(args[0]) || !PyType_Check(args[1]) || !PyType_Check(args[2])
+    if (nargs != 6 || !PyDict_CheckExact(args[0]) || !PyType_Check(args[1]) || !PyType_Check(args[2])
         || !PyType_Check(args[3]) || !PyDict_CheckExact(args[4])) {
         PyErr_SetString(PyExc_TypeError,
-                        "circuit_append_configure takes a dict, three types and a dict");
+                        "circuit_append_configure takes a dict, three types, a dict and a function");
         return nullptr;
     }
     if (!intern_names()) return nullptr;
@@ -1139,8 +1219,9 @@ PyObject* configure(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     if (watcher >= 0 && PyDict_Watch(watcher, args[0]) < 0) return nullptr;
     known_changed = false;
 #endif
-    PyObject** slots[] = {&known_calls, &gate_data_type, &circuit_type, &store_type, &circuit_globals};
-    for (int i = 0; i < 5; ++i) {
+    PyObject** slots[] = {&known_calls, &gate_data_type, &circuit_type, &store_type, &circuit_globals,
+                          &get_gate_name};
+    for (int i = 0; i < 6; ++i) {
         Py_INCREF(args[i]);
         Py_XSETREF(*slots[i], args[i]);
     }
@@ -1199,11 +1280,16 @@ void register_copy(PyObject* gate_data, PyObject* gate_map, PyObject* alias_map,
     }
     bool ok = PyDict_Watch(watcher, fields) == 0 && PyDict_Watch(watcher, gate_map) == 0
               && PyDict_Watch(watcher, alias_map) == 0;
+    Gates gates;
+    gates.type = gate_type;
+    gates.type_version = version_of(gate_type);
+    gates.kept.reserve(PyDict_GET_SIZE(gate_map));
     Py_ssize_t pos = 0;
     PyObject *k, *gate;
     while (ok && PyDict_Next(gate_map, &pos, &k, &gate)) {
         PyObject* gate_fields = Py_TYPE(gate) == gate_type ? dict_of(gate) : nullptr;
-        ok = gate_fields != nullptr && PyDict_CheckExact(gate_fields) && PyDict_Watch(watcher, gate_fields) == 0;
+        ok = gate_fields != nullptr && PyDict_CheckExact(gate_fields) && PyDict_Watch(watcher, gate_fields) == 0
+             && gates.add(gate, gate_fields);
         if (ok) {
             PyObject* defaults = PyDict_GetItemWithError(gate_fields, s_defaults);
             ok = defaults != nullptr
@@ -1212,18 +1298,24 @@ void register_copy(PyObject* gate_data, PyObject* gate_map, PyObject* alias_map,
     }
     if (!ok) {
         PyErr_Clear();
+        retire(gates);
         return;
     }
     for (Copy& c : copies) {
-        if (c.gate_data == gate_data) c = Copy();
+        if (c.gate_data == gate_data) {
+            retire(c.gates);
+            c = Copy();
+        }
     }
     Copy& c = copies[next_copy];
     next_copy = (next_copy + 1) % copy_count;
     if (last_copy == &c) last_copy = nullptr;
+    retire(c.gates);
     c.gate_data = gate_data;
     c.fields = fields;
     c.type_version = version;
     c.epoch = pristine.epoch;
+    c.gates = std::move(gates);
 }
 #endif
 
@@ -1238,6 +1330,9 @@ PyObject* gate_table_copy(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
         return nullptr;
     }
     if (!intern_names()) return nullptr;
+#if SDIM_DICT_WATCH
+    release_retired();
+#endif
     PyObject* gate_data = args[0];
     PyTypeObject* type = (PyTypeObject*)args[1];
     PyObject* templates = args[2];
@@ -1289,7 +1384,8 @@ PyMethodDef methods[] = {
      "append_known(circuit, gate_name, control, target, kwargs): the block of a known add_gate or "
      "add_gates call (see sdim.circuit._KNOWN_CALLS), appended; False for a call that Python handles."},
     {"circuit_append_configure", (PyCFunction)(void (*)(void))configure, METH_FASTCALL,
-     "Gives append_known _KNOWN_CALLS, GateData, Circuit, _OperationStore and the globals of sdim.circuit."},
+     "Gives append_known _KNOWN_CALLS, GateData, Circuit, _OperationStore, the globals of sdim.circuit "
+     "and GateData.get_gate_name as sdim.gatedata defines it."},
     {"gate_table_copy", (PyCFunction)(void (*)(void))gate_table_copy, METH_FASTCALL,
      "gate_table_copy(gate_data, Gate, templates, aliases, num_gates): fills a new GateData with a copy of "
      "a gate table (see sdim.gatedata._copy_default_table)."},
