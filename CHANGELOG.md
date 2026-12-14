@@ -183,6 +183,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- `Program(circuit)` makes its default tableau (the identity `ExtendedTableau(n, d)` and its copy
+  as the initial tableau) when either is first read, not in `__init__`. A one-shot `simulate` that
+  never reads it starts the packed q = 2 engine, or the q > 2 shot, from the identity directly.
+  Attributes, `vars()` order after a read, pickles, copies and the sharing between the two tableaus
+  are as before. One shot of a single circuit takes the native shot at any size (it was the numba
+  loop under a work threshold), and the q = 2 engine's gates and `det_phase` touch only the words
+  they need. `Program.simulate` documents its seeding (seed `random` for measurements and
+  `np.random` for noise). `tableau_run` step of `benchmarks/compare`, ms, before / after: rep
+  d = 3 0.202 / 0.040; rotated d = 17 9.99 / 5.04; unrotated d = 17 24.1 / 12.4 (Stim 0.004, 2.12, 5.73).
+
 - The q = 2 event frame sampler (`sdim.frame_events`) runs in C++ when the extension is present
   (`EventRunner`, native/src/frame_events.cpp): the same xoshiro256** draws in the same order,
   Lemire's draws, the libm-free skips of `sdim._geometric` (compiled with `-ffp-contract=off`) and
