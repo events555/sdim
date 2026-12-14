@@ -2,6 +2,7 @@
 // sdim/program.py's _store_detectors gives below _BATCH_MIN_DETECTORS when every detector takes
 // its usual case, and the linear rows that _DetectorProgram.__init__ then builds from them.
 #include "compile.hpp"
+#include "numpy_out.hpp"
 #include "frame_parts.hpp"
 
 #include <algorithm>
@@ -16,11 +17,7 @@ namespace {
 
 using OutInt64 = nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>;
 
-nb::object ints(std::vector<int64_t>&& values) {
-    auto* data = new std::vector<int64_t>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
-    return OutInt64(data->data(), {data->size()}, owner).cast();
-}
+nb::object ints(std::vector<int64_t>&& values) { return numpy_array<int64_t>(std::move(values)); }
 
 // An exact int that fits int64, into `out`.
 bool small_int(PyObject* value, int64_t& out) {

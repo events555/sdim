@@ -3,6 +3,7 @@
 // Python loop per block.  Each gives exactly what the Python code it replaces gives, and returns
 // None where that code would take another path.
 #include "compile.hpp"
+#include "numpy_out.hpp"
 #include "dem_parts.hpp"
 #include "frame_parts.hpp"
 
@@ -21,11 +22,7 @@ namespace {
 
 using OutInt64 = nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>;
 
-nb::object ints(std::vector<int64_t>&& values) {
-    auto* data = new std::vector<int64_t>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
-    return OutInt64(data->data(), {data->size()}, owner).cast();
-}
+nb::object ints(std::vector<int64_t>&& values) { return numpy_array<int64_t>(std::move(values)); }
 
 // An item as array("q").append stores it: through __index__, with OverflowError and TypeError
 // meaning "no arrays" (false) and any other error raised.
@@ -181,7 +178,7 @@ nb::object store_runner_program(ConstInt64Vector ends, ConstInt64Vector gate_ids
         }
         start = end;
     }
-    return OutInt64Matrix(data, {count, 5}, owner).cast();
+    return numpy_wrap<int64_t>(data, count, 5, owner);
 }
 
 namespace {
@@ -189,11 +186,7 @@ namespace {
 
 using OutDouble = nb::ndarray<nb::numpy, double, nb::ndim<1>>;
 
-nb::object doubles(std::vector<double>&& values) {
-    auto* data = new std::vector<double>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<double>*>(p); });
-    return OutDouble(data->data(), {data->size()}, owner).cast();
-}
+nb::object doubles(std::vector<double>&& values) { return numpy_array<double>(std::move(values)); }
 
 // dict.get(key) of an exact dict, borrowed, or nullptr when absent.  Errors are raised.
 PyObject* dict_get(PyObject* dict, PyObject* key) {
@@ -383,9 +376,7 @@ nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64
                        dimension, probability_mode, out))
         return nb::none();
     const size_t rows = out.ir.size() / 4;
-    auto* data = new std::vector<int64_t>(std::move(out.ir));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
-    nb::object ir_array = OutInt64Matrix(data->data(), {rows, 4}, owner).cast();
+    nb::object ir_array = numpy_array<int64_t>(std::move(out.ir), rows, 4);
     return nb::make_tuple(ir_array, ints(std::move(out.noise_kind)), ints(std::move(out.noise_mode)),
                           doubles(std::move(out.noise_log_q)), ints(std::move(out.detector_at)),
                           ints(std::move(out.detector_seen)), nb::int_(out.measured));
@@ -436,7 +427,7 @@ nb::object packed_layout(ConstInt64Vector op, ConstInt64Vector zf, ConstBoolVect
         draw_arg.push_back(is_fill ? fill_slot[i] : pa.data()[i]);
         draw_op.push_back(static_cast<int64_t>(i));
     }
-    nb::object draw_fill = OutBool(fill, {drawn}, fill_owner).cast();
+    nb::object draw_fill = numpy_wrap<bool>(fill, drawn, 0, fill_owner);
     return nb::make_tuple(ints(std::move(live)), ints(std::move(live_slots)), ints(std::move(fill_slot)), draw_fill,
                           ints(std::move(draw_arg)), ints(std::move(draw_op)), nb::int_(slot));
 }
@@ -473,8 +464,8 @@ nb::object store_fields(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstI
         }
         start = end;
     }
-    nb::object qudit_none = OutBool(none, {count}, owner).cast();
-    nb::object target_none = OutBool(none + count, {count}, owner).cast();
+    nb::object qudit_none = numpy_wrap<bool>(none, count, 0, owner);
+    nb::object target_none = numpy_wrap<bool>(none + count, count, 0, owner);
     return nb::make_tuple(ints(std::move(gid)), ints(std::move(qudit)), ints(std::move(target)), qudit_none,
                           target_none);
 }

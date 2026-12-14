@@ -2,6 +2,7 @@
 // dem_parts.hpp one after the other, with the array steps between them that _compile does in
 // NumPy (the fields of the store, the split of the noise gates, the incidence of the records).
 #include "compile.hpp"
+#include "numpy_out.hpp"
 #include "dem_parts.hpp"
 
 #include <algorithm>
@@ -19,9 +20,7 @@ namespace {
 nb::object n_det_obj(int64_t v) { return nb::int_(v); }
 
 nb::object to_numpy(std::vector<int64_t>&& values) {
-    auto* data = new std::vector<int64_t>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
-    return nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(data->data(), {data->size()}, owner).cast();
+    return numpy_array<int64_t>(std::move(values));
 }
 
 // The unit-fault responses of `_compile` (its arguments of _Compiled after the dimension) for the

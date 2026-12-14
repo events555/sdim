@@ -2,6 +2,7 @@
 // program of the reference shot, the IR and the frame plan of a circuit held as a store, chained
 // as the Python code chains them, with nothing in between that Python must see.
 #include "compile.hpp"
+#include "numpy_out.hpp"
 #include "frame_parts.hpp"
 
 #include <algorithm>
@@ -17,11 +18,7 @@ namespace {
 using Int64Matrix = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using OutInt64 = nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>;
 
-nb::object ints(std::vector<int64_t>&& values) {
-    auto* data = new std::vector<int64_t>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
-    return OutInt64(data->data(), {data->size()}, owner).cast();
-}
+nb::object ints(std::vector<int64_t>&& values) { return numpy_array<int64_t>(std::move(values)); }
 
 // From `_member(arrays[1], _NON_CLIFFORD_TABLE).any()` up to `native.prepare_frame`: None where
 // _fused_reference returns None there, else (runner program, number of measuring operations, the

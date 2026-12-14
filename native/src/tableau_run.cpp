@@ -12,6 +12,7 @@
 // two reduced values below 2**31, so it is below 2**62 and fits int64; sums of two reduced values
 // are below 2**32.
 #include "compile.hpp"
+#include "numpy_out.hpp"
 
 #include <nanobind/ndarray.h>
 
@@ -847,16 +848,8 @@ nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, M
     }
     ops.resize(k);
     values.resize(k);
-    auto ints = [](std::vector<I64>&& v) {
-        auto* data = new std::vector<I64>(std::move(v));
-        nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<I64>*>(p); });
-        return nb::ndarray<nb::numpy, I64, nb::ndim<1>>(data->data(), {data->size()}, owner).cast();
-    };
-    auto* bools = new std::vector<uint8_t>(std::move(det_out));
-    nb::capsule bool_owner(bools, [](void* p) noexcept { delete static_cast<std::vector<uint8_t>*>(p); });
-    nb::object det_array =
-        nb::ndarray<nb::numpy, bool, nb::ndim<1>>(reinterpret_cast<bool*>(bools->data()), {bools->size()}, bool_owner)
-            .cast();
+    auto ints = [](std::vector<I64>&& v) { return numpy_array<I64>(std::move(v)); };
+    nb::object det_array = numpy_bools(std::move(det_out));
     nb::object reference = nb::none();
     if (same) reference = ints(std::move(reduced));
     return nb::make_tuple(ints(std::move(ops)), ints(std::move(values)), det_array, ints(std::move(slots)),

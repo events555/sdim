@@ -5,6 +5,7 @@
 // An error is returned as a tuple that sdim.dem turns into the message it always raised, and
 // anything these passes do not cover returns None, so the Python code does the work (and raises).
 #include "compile.hpp"
+#include "numpy_out.hpp"
 #include "dem_parts.hpp"
 
 #include <nanobind/ndarray.h>
@@ -25,9 +26,7 @@ using OutArray = nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>;
 constexpr int64_t kM = 14, kMX = 15, kReset = 16, kMul = 22;
 
 nb::object to_numpy(std::vector<int64_t>&& values) {
-    auto* data = new std::vector<int64_t>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
-    return OutArray(data->data(), {data->size()}, owner).cast();
+    return numpy_array<int64_t>(std::move(values));
 }
 
 bool frame_gate(int64_t g) { return (g >= 5 && g <= 16) || g == kMul; }
@@ -512,7 +511,7 @@ nb::object split_noise_fields(ConstInt64Vector gid, ConstInt64Vector qudit, Cons
     for (size_t i = 0; i < n; ++i) keep[i] = keep_bits[i];
     nb::list kept_before;
     for (int64_t k : split.kept_before) kept_before.append(k);
-    return nb::make_tuple(nb::ndarray<nb::numpy, bool, nb::ndim<1>>(keep, {n}, own_keep).cast(),
+    return nb::make_tuple(numpy_wrap<bool>(keep, n, 0, own_keep),
                           to_numpy(std::move(split.noise_at)), to_numpy(std::move(split.ir_index)), kept_before);
 }
 

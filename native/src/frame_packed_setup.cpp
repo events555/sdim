@@ -2,6 +2,7 @@
 // packing_pays, PackedFrameShots.__init__ (with _make_layout) and PackedTargets.__init__ compute
 // for a plan, given its expected noise events per shot (which numpy computes, with its expm1).
 #include "compile.hpp"
+#include "numpy_out.hpp"
 #include "frame_parts.hpp"
 
 #include <cstdint>
@@ -21,11 +22,7 @@ using OutBool = nb::ndarray<nb::numpy, bool, nb::ndim<1>>;
 using OutU64Matrix = nb::ndarray<nb::numpy, uint64_t, nb::ndim<2>>;
 using Strict64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
-nb::object ints(std::vector<int64_t>&& values) {
-    auto* data = new std::vector<int64_t>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
-    return OutInt64(data->data(), {data->size()}, owner).cast();
-}
+nb::object ints(std::vector<int64_t>&& values) { return numpy_array<int64_t>(std::move(values)); }
 
 void* allocate(size_t bytes, bool zeroed) {
     void* p = zeroed ? std::calloc(bytes ? bytes : 1, 1) : std::malloc(bytes ? bytes : 1);
@@ -35,6 +32,8 @@ void* allocate(size_t bytes, bool zeroed) {
 
 // np.zeros((rows, cols), dtype=np.uint64).
 nb::object zeros_u64(size_t rows, size_t cols) {
+    nb::object fresh = numpy_fresh<uint64_t>(rows, cols, true);
+    if (!fresh.is_none()) return fresh;
     void* p = allocate(rows * cols * sizeof(uint64_t), true);
     nb::capsule owner(p, [](void* q) noexcept { std::free(q); });
     return OutU64Matrix(static_cast<uint64_t*>(p), {rows, cols}, owner).cast();
@@ -42,6 +41,8 @@ nb::object zeros_u64(size_t rows, size_t cols) {
 
 // np.zeros(n, dtype=np.int64), or np.empty with zeroed false.
 nb::object vector_i64(size_t n, bool zeroed) {
+    nb::object fresh = numpy_fresh<int64_t>(n, 0, zeroed);
+    if (!fresh.is_none()) return fresh;
     void* p = allocate(n * sizeof(int64_t), zeroed);
     nb::capsule owner(p, [](void* q) noexcept { std::free(q); });
     return OutInt64(static_cast<int64_t*>(p), {n}, owner).cast();
@@ -142,7 +143,7 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
         draw_arg.push_back(is_fill ? fill_slot[i] : pa.data()[i]);
         draw_op.push_back(static_cast<int64_t>(i));
     }
-    nb::object draw_fill = OutBool(fill, {drawn}, fill_owner).cast();
+    nb::object draw_fill = numpy_wrap<bool>(fill, drawn, 0, fill_owner);
     const int64_t num_slots = slot;
     const int64_t planes = q == 2 ? 1 : 2;
     const int64_t bits = planes * (2 * n_qudits + num_slots);

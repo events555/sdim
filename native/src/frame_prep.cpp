@@ -3,6 +3,7 @@
 // sdim.dem._sample_plan.  Integer work and comparisons of doubles only (no arithmetic on them).  An error comes back as a tuple from which Python raises the message it always raised,
 // and a case these passes leave to Python (a MUL factor without an inverse) returns None.
 #include "compile.hpp"
+#include "numpy_out.hpp"
 #include "frame_parts.hpp"
 
 #include <nanobind/ndarray.h>
@@ -25,19 +26,13 @@ using OutBool = nb::ndarray<nb::numpy, bool, nb::ndim<1>>;
 
 template <typename T, typename Out>
 nb::object to_numpy(std::vector<T>&& values) {
-    auto* data = new std::vector<T>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
-    return Out(data->data(), {data->size()}, owner).cast();
+    return numpy_array<T>(std::move(values));
 }
 
 nb::object ints(std::vector<int64_t>&& v) { return to_numpy<int64_t, OutInt64>(std::move(v)); }
 
 // std::vector<bool> is packed, so the bool output is built from a vector of uint8_t of 0 / 1.
-nb::object bools(std::vector<uint8_t>&& values) {
-    auto* data = new std::vector<uint8_t>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<uint8_t>*>(p); });
-    return OutBool(reinterpret_cast<bool*>(data->data()), {data->size()}, owner).cast();
-}
+nb::object bools(std::vector<uint8_t>&& values) { return numpy_bools(std::move(values)); }
 
 bool in_table(const bool* table, size_t size, int64_t g) {
     return g >= 0 && static_cast<uint64_t>(g) < size && table[g];

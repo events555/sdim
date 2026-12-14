@@ -3,12 +3,11 @@
 // of the fired lists), and the block states of _block_states.  Integer work and comparisons of
 // doubles only, except the cost, which repeats NumPy's pairwise sum operation for operation.
 #include "compile.hpp"
+#include "numpy_out.hpp"
 
 #include <nanobind/ndarray.h>
 
 #include <algorithm>
-#include <stdexcept>
-#include <type_traits>
 #include <utility>
 #include <cstdint>
 #include <cstring>
@@ -20,102 +19,12 @@ using namespace nb::literals;
 namespace sdim_native {
 namespace {
 
-// numpy.empty and the dtypes the arrays here take, looked up once (with the GIL held).
-struct NumpyEmpty {
-    PyObject* empty = nullptr;
-    PyObject* f64 = nullptr;
-    PyObject* i64 = nullptr;
-    PyObject* i32 = nullptr;
-    PyObject* u64 = nullptr;
-    PyObject* boolean = nullptr;
-    bool failed = false;
-    bool ok() {
-        if (empty != nullptr) return true;
-        if (failed) return false;
-        PyObject* numpy = PyImport_ImportModule("numpy");
-        PyObject* dtype = numpy ? PyObject_GetAttrString(numpy, "dtype") : nullptr;
-        PyObject* fn = numpy ? PyObject_GetAttrString(numpy, "empty") : nullptr;
-        PyObject* got[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
-        const char* names[5] = {"float64", "int64", "int32", "uint64", "bool"};
-        bool all = dtype != nullptr && fn != nullptr;
-        for (int k = 0; all && k < 5; ++k) {
-            got[k] = PyObject_CallFunction(dtype, "s", names[k]);
-            all = got[k] != nullptr;
-        }
-        Py_XDECREF(numpy);
-        Py_XDECREF(dtype);
-        if (!all) {
-            PyErr_Clear();
-            Py_XDECREF(fn);
-            for (PyObject* g : got) Py_XDECREF(g);
-            failed = true;
-            return false;
-        }
-        f64 = got[0], i64 = got[1], i32 = got[2], u64 = got[3], boolean = got[4];
-        empty = fn;     // last: published once everything it needs is in place
-        return true;
-    }
-    template <typename T>
-    PyObject* dtype() const {
-        if constexpr (std::is_same_v<T, double>) return f64;
-        else if constexpr (std::is_same_v<T, int64_t>) return i64;
-        else if constexpr (std::is_same_v<T, int32_t>) return i32;
-        else if constexpr (std::is_same_v<T, uint64_t>) return u64;
-        else return boolean;
-    }
-};
-
-NumpyEmpty numpy_empty;
-
-// A new C-contiguous NumPy array of shape (rows,) or (rows, cols) holding `bytes` bytes copied
-// from `data`, made by numpy.empty (much cheaper than through a capsule and the buffer protocol);
-// nullptr if numpy.empty is not at hand, the caller then makes it the other way.
-template <typename T>
-PyObject* empty_copy(size_t rows, size_t cols, const void* data, size_t bytes) {
-    if (!numpy_empty.ok()) return nullptr;
-    PyObject* dtype = numpy_empty.dtype<T>();
-    PyObject* shape = cols == 0 ? PyLong_FromSize_t(rows) : Py_BuildValue("(nn)", static_cast<Py_ssize_t>(rows),
-                                                                          static_cast<Py_ssize_t>(cols));
-    if (shape == nullptr) throw nb::python_error();
-    PyObject* args[2] = {shape, dtype};
-    PyObject* array = PyObject_Vectorcall(numpy_empty.empty, args, 2, nullptr);
-    Py_DECREF(shape);
-    if (array == nullptr) throw nb::python_error();
-    if (bytes != 0) {
-        Py_buffer view;
-        if (PyObject_GetBuffer(array, &view, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS) != 0) {
-            Py_DECREF(array);
-            throw nb::python_error();
-        }
-        if (static_cast<size_t>(view.len) != bytes) {
-            PyBuffer_Release(&view);
-            Py_DECREF(array);
-            throw std::runtime_error("numpy.empty gave an array of another size");
-        }
-        std::memcpy(view.buf, data, bytes);
-        PyBuffer_Release(&view);
-    }
-    return array;
-}
-
 template <typename T>
 nb::object array_of(std::vector<T>&& values, size_t rows, size_t cols = 0) {
-    PyObject* made = empty_copy<T>(rows, cols, values.data(), values.size() * sizeof(T));
-    if (made != nullptr) return nb::steal(made);
-    auto* data = new std::vector<T>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
-    if (cols == 0) return nb::ndarray<nb::numpy, T, nb::ndim<1>>(data->data(), {rows}, owner).cast();
-    return nb::ndarray<nb::numpy, T, nb::ndim<2>>(data->data(), {rows, cols}, owner).cast();
+    return numpy_array<T>(std::move(values), rows, cols);
 }
 
-nb::object bool_array(std::vector<uint8_t>&& values) {
-    PyObject* made = empty_copy<bool>(values.size(), 0, values.data(), values.size());
-    if (made != nullptr) return nb::steal(made);
-    auto* data = new std::vector<uint8_t>(std::move(values));
-    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<uint8_t>*>(p); });
-    return nb::ndarray<nb::numpy, bool, nb::ndim<1>>(reinterpret_cast<bool*>(data->data()), {data->size()}, owner)
-        .cast();
-}
+nb::object bool_array(std::vector<uint8_t>&& values) { return numpy_bools(std::move(values)); }
 
 bool exact_int(PyObject* value, int64_t& out) {
     if (!PyLong_CheckExact(value)) return false;

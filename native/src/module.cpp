@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "axpy_mod.hpp"
+#include "numpy_out.hpp"
 #include "compile.hpp"
 #include "cpu.hpp"
 #include "dem_walk.hpp"
@@ -337,9 +338,10 @@ nb::object flat_generators(nb::handle mechanisms) {
     auto release = [](void* p) noexcept { delete[] static_cast<int64_t*>(p); };
     nb::capsule own_counts(counts, release), own_sizes(sizes, release), own_tgt(tgt, release), own_val(val, release);
     if (!ok || gi != n_gens || ei != n_entries) return nb::none();
-    using Out = nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>;
-    return nb::make_tuple(Out(counts, {n_mechs}, own_counts).cast(), Out(sizes, {n_gens}, own_sizes).cast(),
-                          Out(tgt, {n_entries}, own_tgt).cast(), Out(val, {n_entries}, own_val).cast());
+    return nb::make_tuple(sdim_native::numpy_wrap<int64_t>(counts, n_mechs, 0, own_counts),
+                          sdim_native::numpy_wrap<int64_t>(sizes, n_gens, 0, own_sizes),
+                          sdim_native::numpy_wrap<int64_t>(tgt, n_entries, 0, own_tgt),
+                          sdim_native::numpy_wrap<int64_t>(val, n_entries, 0, own_val));
 }
 
 }  // namespace
