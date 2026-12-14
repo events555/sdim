@@ -39,11 +39,12 @@ namespace {
 
 // The generator's outputs, made kBuf at a time with ln_fast of their skip_n: every gate's draws
 // wait on the skips before them, and this takes the logarithms out of that chain.  `gen` is the
-// state after the buffered outputs, `snap` the state before them.  A jump drops the outputs not
-// taken, so the buffer starts at kMin outputs after a jump and doubles up to kBuf.
+// state after the buffered outputs, `snap[i]` the state before output 16 i.  A jump drops the
+// outputs not taken, so the buffer starts at kMin outputs after a jump and doubles up to kBuf.
 struct StreamBuf {
-    static constexpr int kBuf = 256, kMin = 16;
-    Rng gen, snap;
+    static constexpr int kBuf = 256, kMin = 16, kSnap = 16;
+    Rng gen;
+    Rng snap[kBuf / kSnap];
     const LogTables* T;
     int want = kMin;
     bool vec = false;  // the AVX-512 batches (the runner's instruction set is avx512)
@@ -96,8 +97,8 @@ struct Stream {
     // The state after the outputs taken so far (dropping the rest of the buffer).
     Rng state() const {
         if (pos == len) return b->gen;
-        Rng r = b->snap;
-        for (int i = 0; i < pos; ++i) r.next();
+        Rng r = b->snap[pos / StreamBuf::kSnap];
+        for (int i = 0; i < pos % StreamBuf::kSnap; ++i) r.step();
         return r;
     }
 
@@ -168,21 +169,24 @@ void scramble_avx512(uint64_t* raw, int n) {
 }
 #endif
 
+// n is a multiple of kSnap.
 void StreamBuf::refill(int n) {
-    snap = gen;
 #if SDIM_FE_X86
     if (vec) {
-        for (int i = 0; i < n; ++i) raw[i] = gen.step();
+        for (int c = 0; c < n; c += kSnap) {
+            snap[c / kSnap] = gen;
+            for (int i = c; i < c + kSnap; ++i) raw[i] = gen.step();
+        }
         scramble_avx512(raw, n);
         ln_batch_avx512(*T, raw, ln, n);
-    } else {
-        for (int i = 0; i < n; ++i) raw[i] = gen.next();
-        ln_batch_scalar(*T, raw, ln, n);
+        return;
     }
-#else
-    for (int i = 0; i < n; ++i) raw[i] = gen.next();
-    ln_batch_scalar(*T, raw, ln, n);
 #endif
+    for (int c = 0; c < n; c += kSnap) {
+        snap[c / kSnap] = gen;
+        for (int i = c; i < c + kSnap; ++i) raw[i] = gen.next();
+    }
+    ln_batch_scalar(*T, raw, ln, n);
 }
 
 // --------------------------------------------------------------------------
@@ -230,6 +234,13 @@ void spread_u8_avx2(const uint64_t* bits, uint8_t* out, int64_t n) {
 }
 #endif
 
+SDIM_FE_INLINE void xor64(void* p, uint64_t m) {
+    uint64_t v;
+    std::memcpy(&v, p, 8);
+    v ^= m;
+    std::memcpy(p, &v, 8);
+}
+
 struct ByteTable {
     uint64_t v[256];
     ByteTable() {
@@ -274,16 +285,19 @@ struct alignas(64) GateRec {
     double inv;        // 1 / log(1 - p)
     uint8_t kind;
     uint8_t mode;
-    uint8_t n_inline;  // columns in cols (2, 4 or 8), or kList
+    uint8_t n_inline;  // columns in cols (2, 4 or 8), kWindow, kWindow2 or kList
     uint8_t pad;
     uint32_t runs;     // fill runs before the gate in a block
     uint32_t codes;    // inline: the component of column t in bits 3 t .. 3 t + 2
-    // Inline: up to 8 column positions.  Else: words 0 .. 1 the start of the columns in `list`,
-    // words 2 .. 3 the ends of the four components (16 bits each, relative to the start).
+    // Inline: up to 8 column positions.  kWindow: the masks of the four components (words 2 c
+    // .. 2 c + 1) over the 64 detector bits from byte `codes` of a row.  kWindow2: word 0 the
+    // index of the gate's eight masks in the runner's `wmask_` (see to_window).  Else: words
+    // 0 .. 1 the start of the columns in `list`, words 2 .. 3 the ends of the four components
+    // (16 bits each, relative to the start).
     uint32_t cols[8];
 };
 static_assert(sizeof(GateRec) == 64);
-constexpr uint8_t kList = 255;
+constexpr uint8_t kList = 255, kWindow = 254, kWindow2 = 253;
 
 // A run's scratch.  The gates wait for the block of their next hit in `slots` (block b in slot
 // b % slots.size()) while it is fewer than slots.size() blocks ahead, else in `far`, which moves
@@ -390,6 +404,7 @@ public:
                 }
                 r.n_inline = static_cast<uint8_t>(n);
                 r.codes = codes;
+                to_window(r, (n_det + 7) >> 3, wmask_);
             } else {
                 r.n_inline = kList;
                 uint64_t start = static_cast<uint64_t>(row[4]);
@@ -537,8 +552,75 @@ private:
         }
     }
 
+    // An inline gate whose columns are detectors within 8 bytes of a row (of nbytes >= 8) as
+    // kWindow: XORing the 64 bits from byte `base` with the masks of the drawn components flips
+    // the same bits as the columns one by one.  Within two such windows (from bytes base and
+    // base2, nbytes < 2**16), as kWindow2: the masks of window w and component c in wmask[8 i +
+    // 4 w + c], the bases in codes (base | base2 << 16).  (Little-endian rows only: run_blocks's
+    // sinks.)
+    static void to_window(GateRec& r, int64_t nbytes, std::vector<uint64_t>& wmask) {
+        if (std::endian::native != std::endian::little || nbytes < 8) return;
+        uint32_t lo = UINT32_MAX, hi = 0;
+        for (int t = 0; t < r.n_inline; ++t) {
+            if (((r.codes >> (3 * t)) & 7) > 3) continue;
+            if (r.cols[t] >= static_cast<uint64_t>(nbytes) * 8) return;  // an observable
+            lo = std::min(lo, r.cols[t] >> 3);
+            hi = std::max(hi, r.cols[t] >> 3);
+        }
+        if (lo == UINT32_MAX) return;
+        const uint32_t last = static_cast<uint32_t>(nbytes - 8);
+        const uint32_t base = std::min(lo, last);
+        uint32_t base2 = base;
+        if (hi >= base + 8) {
+            if (nbytes >= (int64_t{1} << 16) || wmask.size() >= (size_t{1} << 31)) return;
+            uint32_t lo2 = UINT32_MAX;
+            for (int t = 0; t < r.n_inline; ++t) {
+                if (((r.codes >> (3 * t)) & 7) > 3 || (r.cols[t] >> 3) < base + 8) continue;
+                lo2 = std::min(lo2, r.cols[t] >> 3);
+            }
+            base2 = std::min(lo2, last);
+            if (hi >= base2 + 8) return;
+        }
+        uint64_t m[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        for (int t = 0; t < r.n_inline; ++t) {
+            const uint32_t comp = (r.codes >> (3 * t)) & 7;
+            if (comp > 3) continue;
+            const uint32_t byte = r.cols[t] >> 3;
+            const uint32_t w = byte < base + 8 ? 0 : 1;
+            m[4 * w + comp] ^= uint64_t{1} << (r.cols[t] - 8 * (w ? base2 : base));
+        }
+        if (base2 == base) {
+            std::memcpy(r.cols, m, 32);
+            r.codes = base;
+            r.n_inline = kWindow;
+            return;
+        }
+        r.cols[0] = static_cast<uint32_t>(wmask.size() / 8);
+        wmask.insert(wmask.end(), m, m + 8);
+        r.codes = base | (base2 << 16);
+        r.n_inline = kWindow2;
+    }
+
+    SDIM_FE_INLINE static uint64_t select(const uint64_t* m, unsigned bits) {
+        return (m[0] & (0 - static_cast<uint64_t>(bits & 1))) ^ (m[1] & (0 - static_cast<uint64_t>((bits >> 1) & 1))) ^
+               (m[2] & (0 - static_cast<uint64_t>((bits >> 2) & 1))) ^
+               (m[3] & (0 - static_cast<uint64_t>((bits >> 3) & 1)));
+    }
+
     template <class Row>
     SDIM_FE_INLINE void toggle(Row row, const GateRec& r, unsigned bits) const {
+        if (r.n_inline == kWindow) {
+            uint64_t m[4];
+            std::memcpy(m, r.cols, sizeof(m));
+            row.flip64(r.codes, select(m, bits));
+            return;
+        }
+        if (r.n_inline == kWindow2) {
+            const uint64_t* m = wmask_.data() + 8 * static_cast<size_t>(r.cols[0]);
+            row.flip64(r.codes & 0xFFFF, select(m, bits));
+            row.flip64(r.codes >> 16, select(m + 4, bits));
+            return;
+        }
         if (r.n_inline != kList) {
             const uint32_t codes = r.codes;
             auto one = [&](int t) { row.flip(r.cols[t], (bits >> ((codes >> (3 * t)) & 7)) & 1); };
@@ -594,6 +676,28 @@ private:
         return static_cast<unsigned>((x1 & 1) | ((z1 & 1) << 1) | ((x2 & 1) << 2) | ((z2 & 1) << 3));
     }
 
+    // draw2 without a branch on the kind when the buffer holds the four outputs a draw can take
+    // and none of the rare cases occurs (else draw2 itself, from the same outputs).  The same
+    // values: below(1) is 0; below(2) is the output's top bit, since the threshold
+    // (2**32 - 2) % 2 is 0; below(3) is the high word of (r >> 32) * 3 unless its low word is 0
+    // (the threshold (2**32 - 3) % 3 is 1); the bits of 1 + below(3) are x1 | z1 << 1.
+    SDIM_FE_INLINE static unsigned draw2_fast(Stream& rng, int kind) {
+        if (SDIM_FE_LIKELY(rng.len - rng.pos >= 4)) {
+            const uint64_t* r = rng.b->raw + rng.pos;
+            const uint64_t m = (r[0] >> 32) * 3;
+            const unsigned two = static_cast<unsigned>((r[0] >> 63) | ((r[1] >> 63) << 1) | ((r[2] >> 63) << 2) |
+                                                       ((r[3] >> 63) << 3));
+            const unsigned one = kind == kN1D ? static_cast<unsigned>(1 + (m >> 32)) : (kind == kN1F ? 1u : 2u);
+            const bool pair = kind > kN1P;
+            const bool rare = pair ? two == 0 : (kind == kN1D && static_cast<uint32_t>(m) == 0);
+            if (SDIM_FE_LIKELY(!rare)) {
+                rng.pos += pair ? 4 : 1;
+                return pair ? two : one;
+            }
+        }
+        return draw2(rng, kind);
+    }
+
     // _draw2.
     SDIM_FE_INLINE static unsigned draw2(Stream& rng, int kind) {
         if (kind == kN1D) {
@@ -618,6 +722,7 @@ private:
     struct WordRow {
         uint64_t* row;
         SDIM_FE_INLINE void flip(uint32_t c, uint64_t bit) const { row[c >> 6] ^= bit << (c & 63); }
+        SDIM_FE_INLINE void flip64(uint32_t byte, uint64_t m) const { xor64(reinterpret_cast<char*>(row) + byte, m); }
     };
 
     // The rows are the template, flipped, then written out (spread to values, or copied).
@@ -653,6 +758,7 @@ private:
                 d[c >> 3] ^= static_cast<uint8_t>(bit << (c & 7));
             }
         }
+        SDIM_FE_INLINE void flip64(uint32_t byte, uint64_t m) const { xor64(d + byte, m); }
     };
 
     // Bit-packed output with byte rows (stride 1 within a row): the detectors' template goes
@@ -889,7 +995,7 @@ private:
                     int64_t h = geometric ? R.next : b0;
                     const bool table = kind == kPauliTable || kind == kPauliClass;
                     while (h < bend) {
-                        unsigned bits = table ? draw_table(rng, kind, k) : draw2(rng, kind);
+                        unsigned bits = table ? draw_table(rng, kind, k) : draw2_fast(rng, kind);
                         if (bits) toggle(sink.row(h - b0), R, bits);
                         if (geometric) {
                             h = next_hit(rng, T_, lk_.data() + k, R.inv, h, shots);
@@ -931,6 +1037,7 @@ private:
     std::vector<double> lk_;
     std::vector<uint32_t> list_;
     std::vector<uint64_t> templ_;
+    std::vector<uint64_t> wmask_;  // kWindow2 gates' masks
     std::vector<int64_t> every_, cdf_offset_, table_offset_, table_size_, table_exp_;
     std::vector<double> cdf_data_, table_cdf_;
     std::vector<uint64_t> polys_full_;
@@ -963,6 +1070,7 @@ void bind_frame_events(nb::module_& m) {
              "Draws the shots first .. last - 1 into rows 0 .. last - first - 1 of det_out and obs_out, "
              "advancing rng and next_hit in place, as sdim.frame_events._event_run does.");
     bind_frame_events_q(m);
+    bind_frame_packed(m);
 }
 
 }  // namespace sdim_native
