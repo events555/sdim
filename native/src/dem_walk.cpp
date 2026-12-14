@@ -2222,6 +2222,25 @@ bool dem_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows
 
 }  // namespace
 
+namespace sdim_walk {
+
+nb::object plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI64_1 always_off, ConstI64_1 bin_ptr,
+                int64_t d) {
+    return make_plan(info, pack, tab_info, always_off, bin_ptr, d);
+}
+
+bool tables_set() { return g_tables_set.load(); }
+
+bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk, ConstU64_2 states,
+          ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep, ConstI64_1 always_off, AnyPack pack,
+          int64_t d, uint64_t thresh, uint64_t nprime, ConstI64_2 tab_info, ConstU64_1 tab_keep,
+          ConstI64_1 tab_alias, ConstU64_1 tab_coef, int64_t bits_nd, const std::string& isa) {
+    return dem_walk(nb::cast<const Plan&>(plan), c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep,
+                    always_off, pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, isa);
+}
+
+}  // namespace sdim_walk
+
 void register_dem_walk(nb::module_& m) {
     nb::class_<Plan>(m, "DemWalkPlan", "What dem_walk reads of a DEM sampler's arrays, made once per sampler.");
     m.def("dem_walk_tables", &set_tables, "ln_c"_a.noconvert(), "ln_c_lo"_a.noconvert(), "inv_c"_a.noconvert(),

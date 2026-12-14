@@ -52,19 +52,11 @@ bool int64_view(PyObject* array, int ndim, Py_ssize_t rows, Py_ssize_t cols, Py_
 // numpy.empty((rows,) for a vector, else (rows, cols), int64), with its data at `data`.
 nb::object empty_int64(bool vector, size_t rows, size_t cols, int64_t*& data) {
     auto& np = numpy_out_detail::numpy();
-    PyObject* shape = vector ? PyLong_FromSize_t(rows)
-                                : Py_BuildValue("(nn)", static_cast<Py_ssize_t>(rows), static_cast<Py_ssize_t>(cols));
-    if (shape == nullptr) throw nb::python_error();
-    PyObject* args[2] = {shape, np.i64};
-    PyObject* array = PyObject_Vectorcall(np.empty, args, 2, nullptr);
-    Py_DECREF(shape);
+    void* out = nullptr;
+    PyObject* array = np.empty(np.i64, vector ? 1 : 2, rows, cols, out);
     if (array == nullptr) throw nb::python_error();
-    nb::object owned = nb::steal(array);
-    Py_buffer view;
-    if (PyObject_GetBuffer(array, &view, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS) != 0) throw nb::python_error();
-    data = static_cast<int64_t*>(view.buf);
-    PyBuffer_Release(&view);
-    return owned;
+    data = static_cast<int64_t*>(out);
+    return nb::steal(array);
 }
 
 // Largest tableau block made here: np.zeros of a larger one gets lazily zeroed pages, which a

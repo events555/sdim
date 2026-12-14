@@ -1516,13 +1516,17 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
     if not lazy_noise:
         return ir_array, np.empty((1, extra_shots, 2), dtype=np.int64), detection_info
     count = noise_kind.shape[0]
+    # np.full(count, -1) twice, without its Python wrapper.
+    cdf_offset = np.empty(count, dtype=np.int64)
+    cdf_offset.fill(-1)
+    table_offset = cdf_offset.copy()
     noise_model = NoiseModel(
         kind=noise_kind,
         mode=noise_mode,
         log_q=noise_log_q,
-        cdf_offset=np.full(count, -1, dtype=np.int64),
+        cdf_offset=cdf_offset,
         cdf_data=np.zeros(0, dtype=np.float64),
-        table_offset=np.full(count, -1, dtype=np.int64),
+        table_offset=table_offset,
         table_size=np.zeros(count, dtype=np.int64),
         table_cdf=np.zeros(0, dtype=np.float64),
         table_exponents=np.zeros((0, 4), dtype=np.int64),
@@ -3679,7 +3683,16 @@ class Program:
                 self.stabilizer_tableau.dimension = operator.index(tableau.dimension)
         self.circuits = [circuit]
         self.measurement_results = []
-        self.initial_tableau = copy.copy(self.stabilizer_tableau)
+        tableau = self._stabilizer_tableau
+        if type(tableau) is ExtendedTableau and copyreg.dispatch_table.get(ExtendedTableau) is None:
+            # What copy.copy makes through ExtendedTableau.__copy__, without the calls.
+            initial = object.__new__(ExtendedTableau)
+            state = initial.__dict__
+            state.update(tableau.__dict__)
+            state.pop("_fast_key", None)
+            self.initial_tableau = initial
+        else:
+            self.initial_tableau = copy.copy(tableau)
         self._tableau_noise_enabled = True
         # The sampling forms of the pauli_probs tables met while a tableau simulation runs (see
         # _simulate_tableau), or None outside one.

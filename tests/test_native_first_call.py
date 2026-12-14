@@ -856,6 +856,96 @@ def test_native_sampler_plan_matches_the_python_path(q, monkeypatch):
     assert dem_module._native_sampler_plan(dem, q) is None
 
 
+def _sampler_calls(sampler, rng, q, total):
+    """The results of a random sequence of calls of every kind on a compiled sampler, as bytes."""
+    out = []
+    done = 0
+    while done < total:
+        shots = rng.choice([0, 1, 2, 5, 31, 32, 33, 255, 256, 300, 700])
+        kind = rng.random()
+        if kind < 0.1:
+            det, obs, fired = sampler.sample(shots, return_fired=True)
+            again = sampler.apply_fired(fired)
+            out.append([fired.mechanism_index.tobytes(), fired.offsets.tobytes(), fired.coefficients.tobytes(),
+                        again[0].tobytes(), again[1].tobytes()])
+        elif kind < 0.2 and q == 2:
+            det, obs = sampler.sample(shots, bit_packed=True)
+        elif kind < 0.25:
+            det, obs, discarded = sampler.sample(shots, postselect=np.zeros(sampler.num_detectors, dtype=bool))
+            out.append(discarded)
+        elif kind < 0.3:
+            try:
+                det, obs = sampler.sample_with_fault_count(rng.randint(0, 3), min(shots, 40))[:2]
+            except ValueError as error:
+                out.append(str(error))
+                done += shots
+                continue
+        else:
+            det, obs = sampler.sample(shots)
+        out.append((det.dtype.str, det.shape, det.flags.c_contiguous, det.flags.writeable, det.tobytes(),
+                    obs.dtype.str, obs.shape, obs.tobytes()))
+        done += shots
+    return out
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_sampler_core_matches_the_python_path(q, monkeypatch):
+    """
+    A sampler packed by sdim._native's DemSamplerCore has the arrays of `_sampler_arrays` (made on
+    demand), and gives the rows, fired lists and fault-count draws of the sampler that
+    `_sampler_arrays` packs, under every kind of seed and dtype, with the same errors.
+    """
+    import sdim.dem as dem_module
+    rng = random.Random(1000 + q)
+    cores = 0
+    for case in range(120):
+        dem = _random_model(q, rng)
+        if case % 4 == 0 and dem.mechanisms:
+            m = rng.choice(dem.mechanisms)
+            m.probability = rng.choice([float("nan"), 1, 0.5])
+        seed = rng.choice([case, 2 ** 64 - 1 - case, -1, 2 ** 64, [case, 3], np.random.SeedSequence(case), True])
+        dtype = rng.choice(["auto", np.int64, np.uint8, np.int16, "int32"])
+
+        def run():
+            try:
+                sampler = dem.compile_sampler(seed, dtype=dtype)
+            except Exception as error:  # noqa: BLE001 - the error itself is compared
+                return type(error), str(error)
+            return sampler, _sampler_calls(sampler, random.Random(case), q, 1500)
+
+        got = run()
+        if not isinstance(got[0], type):
+            sampler = dem.compile_sampler(seed, dtype=dtype)
+            if sampler._core is not None:
+                cores += 1
+                flat = []
+                plan = dem_module._native_sampler_plan(dem, q, flat)
+                assert _sampler_outcome_of(sampler._arrays, sampler._flat()) == _sampler_outcome_of(plan, flat)
+                assert sampler._arrays is sampler._arrays and sampler._flat() is sampler._flat()
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_native_sampler_core", lambda *args: None)
+            expected = run()
+        if isinstance(got[0], type):
+            assert got == expected, case
+        else:
+            assert expected[0]._core is None
+            assert got[1] == expected[1], case
+    assert cores > 40
+
+
+def _sampler_outcome_of(arrays, flat):
+    def key(value):
+        if isinstance(value, np.ndarray):
+            return value.dtype.str, value.shape, value.flags.c_contiguous, value.tobytes()
+        if isinstance(value, (tuple, list)):
+            return tuple(map(key, value))
+        return type(value), value
+
+    cost, args = arrays
+    return float(cost).hex(), key(args), key(flat)
+
+
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_block_states_and_sum_match_numpy(monkeypatch):
     import sdim.dem as dem_module
