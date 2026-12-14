@@ -349,11 +349,104 @@ def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
         shots = rng.choice([1, 9, 300])
         native = _frame_run(circuit, seed, shots)
         with monkeypatch.context() as m:
+            m.setattr(program_module, "_NATIVE_FUSED_PREP", False)
+            stepwise = _frame_run(circuit, seed, shots)
+        with monkeypatch.context() as m:
             m.setattr(program_module, "_FUSED_FRAME", False)
             m.setattr(program_module.Program, "_fused_reference", lambda self, shots: None)
             generic = _frame_run(circuit, seed, shots)
         assert native == generic
+        assert stepwise == generic
     assert any(hits)
+
+
+_EXTRA_EXPRESSIONS = ["rec[-1] * rec[-2]", "2 * rec[-1] + 3", "(rec[-1] - rec[-2]) % 2", "rec[-1] ** 2",
+                      "rec[-2] + rec[-2]", "-rec[-1]", "rec[-1] + 10 ** 30", "0", "rec[-3] if True else 0"]
+
+
+def _detector_circuit(q, seed):
+    circuit = _ir_circuit(q, seed, plain=True)
+    rng = random.Random(seed)
+    for _ in range(rng.randrange(4)):
+        circuit.add_gate(rng.choice(["DETECTOR", "LOGICAL_OBSERVABLE"]), expr=rng.choice(_EXTRA_EXPRESSIONS),
+                         **({"label": "e"} if rng.random() < 0.5 else {}))
+    return circuit
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_frame_detectors_match_the_python_build(q, monkeypatch):
+    import sdim.program as program_module
+    made = []
+    init = program_module._DetectorProgram.__init__
+
+    def spy(self, info, rows, dimension):
+        prepared = "_linear" in getattr(info, "__dict__", {})
+        init(self, info, rows, dimension)
+        linear = [None if v is None else [(a.dtype, a.tobytes()) for a in v] for v in self.linear.values()]
+        made.append((prepared, info.detector_data, info.detector_functions, info.num_detector_events,
+                     info.num_logical_operators, info.total_measurements, linear, self.other))
+
+    monkeypatch.setattr(program_module._DetectorProgram, "__init__", spy)
+    hits = 0
+    for seed in range(10):
+        shots = 1 + seed * 7
+        # The first run fills the template and function caches that the native pass reads.
+        runs = [_frame_run(_detector_circuit(q, 500 * q + seed), seed, shots) for _ in range(2)]
+        with monkeypatch.context() as m:
+            m.setattr(program_module, "_NATIVE_FRAME_DETECTORS", False)
+            runs.append(_frame_run(_detector_circuit(q, 500 * q + seed), seed, shots))
+        assert runs[1] == runs[2] == runs[0]
+        assert len(made) == 3
+        assert made[1][1:] == made[2][1:]
+        assert not made[2][0]
+        if made[1][0]:
+            hits += 1
+            assert not (made[1][-1][False] or made[1][-1][True])
+        made.clear()
+    assert hits
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
+def test_fresh_tableau_matches_deepcopy(q, monkeypatch):
+    from sdim.program import _fresh_tableau
+    tableau = _tableau(q, q + 1)
+    tableau.extra = "kept"
+    fresh, deep = _fresh_tableau(tableau), copy.deepcopy(tableau)
+    if fresh is None:
+        assert deep._fast_params() is None
+        return
+    assert type(fresh) is ExtendedTableau
+    assert vars(fresh).keys() - {"_fast_key"} == vars(deep).keys()
+    for key, value in vars(deep).items():
+        if isinstance(value, np.ndarray):
+            got = vars(fresh)[key]
+            assert got.dtype == value.dtype and got.tobytes() == value.tobytes()
+            assert got.flags.c_contiguous and got.flags.writeable
+            assert not np.shares_memory(got, vars(tableau)[key])
+        else:
+            assert vars(fresh)[key] == value
+    assert type(fresh) is ExtendedTableau
+    assert all(a is b for a, b in zip(fresh._fast_key[:6], fresh._arrays()))
+    assert fresh._fast_key[6:8] == (q, 3) and fresh._fast_key[8] == deep._fast_params()
+    # Anything deepcopy might copy differently is left to it.
+    tableau.extra = [1]
+    assert _fresh_tableau(tableau) is None
+    del tableau.extra
+    tableau.z_block = np.asfortranarray(tableau.z_block)
+    assert _fresh_tableau(tableau) is None
+    tableau.z_block = tableau.x_block
+    assert _fresh_tableau(tableau) is None
+
+    class Sub(ExtendedTableau):
+        pass
+
+    assert _fresh_tableau(Sub(2, q)) is None
+    with monkeypatch.context() as m:
+        m.setattr("sdim.tableau.tableau_prime.JIT_ENABLED", False)
+        assert _fresh_tableau(ExtendedTableau(2, q)) is None
+    monkeypatch.setitem(copyreg.dispatch_table, ExtendedTableau, lambda t: (ExtendedTableau, (1, q)))
+    assert _fresh_tableau(ExtendedTableau(2, q)) is None
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
@@ -375,10 +468,110 @@ def test_packed_layout_matches_the_python_draw_list(q, monkeypatch):
 
     monkeypatch.setattr(frame_packed.PackedFrameShots, "_make_layout", spy)
     monkeypatch.setattr(frame_packed, "packing_pays", lambda stream: True)    # either kernel gives the same values
+    monkeypatch.setattr("sdim.program._NATIVE_PACKED_SETUP", False)
     for seed in range(12):
         _frame_run(_ir_circuit(q, 5000 + seed), seed, 300)
     assert checked
 
+
+
+def _packed_run(circuit, seed, shots, how):
+    random.seed(seed)
+    np.random.seed(seed)
+    program = Program(circuit)
+    kind, bit_packed, chunk = how
+    try:
+        if kind == "measurements":
+            result = [program.sample_measurements(shots, dtype="auto", bit_packed=bit_packed, chunk_size=chunk)]
+        else:
+            result = list(program.sample_detectors(shots, dtype="auto", bit_packed=bit_packed, chunk_size=chunk))
+    except (ValueError, TypeError, IndexError) as error:
+        return type(error), str(error)
+    return [(a.dtype, a.shape, a.tobytes()) for a in result], random.getstate(), np.random.get_state()[1].tobytes()
+
+
+def _state(obj):
+    # events and order are scratch that the kernels write before they read: their contents are not compared.
+    return {k: (v.dtype, v.shape, None if k in ("events", "order") else v.tobytes(), v.flags.c_contiguous,
+                v.flags.writeable) if isinstance(v, np.ndarray) else v
+            for k, v in vars(obj).items() if k not in ("stream", "reference")}
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3])
+def test_native_packed_setup_matches_the_python_setup(q, monkeypatch):
+    import sdim.program as program_module
+    from sdim import frame_packed
+    setup = frame_packed.native_setup
+    made = []
+
+    def spy(stream, reference, program, widths):
+        memo = dict(stream.memo)
+        out = setup(stream, reference, program, widths)
+        if out:
+            packed, targets = out
+            # What the Python set-up makes of the same stream, with the memo the native call started from.
+            stream.memo, kept = memo, stream.memo
+            assert frame_packed.packing_pays(stream)
+            python = frame_packed.PackedFrameShots(stream, reference)
+            # The native call bounds the expected events instead of computing them, so it may not
+            # have cached them; the rest of the memo is the same.
+            stream.memo.pop("_expected_events", None)
+            assert stream.memo == {k: v for k, v in kept.items() if k != "_expected_events"}
+            stream.memo = kept
+            assert packed.stream is stream and packed.reference is reference
+            assert _state(packed) == _state(python)
+            assert list(vars(packed)) == list(vars(python))
+            if program is None:
+                assert targets is None
+            else:
+                for target, logical, width in zip(targets, (False, True), widths):
+                    expected = frame_packed.PackedTargets(program.linear[logical], width, q)
+                    assert _state(target) == _state(expected)
+                    assert list(vars(target)) == list(vars(expected))
+        made.append(out)
+        return out
+
+    monkeypatch.setattr(frame_packed, "native_setup", spy)
+    rng = random.Random(11 * q)
+    for seed in range(16):
+        circuit = _detector_circuit(q, 7000 * q + seed) if seed % 4 else _ir_circuit(q, 7000 * q + seed)
+        how = (rng.choice(["detectors", "measurements"]), q == 2 and rng.random() < 0.5,
+               rng.choice([None, 64, 1000]))
+        shots = rng.choice([0, 1, 63, 300, 5000])
+        native = _packed_run(circuit, seed, shots, how)
+        with monkeypatch.context() as m:
+            m.setattr(program_module, "_NATIVE_PACKED_SETUP", False)
+            python = _packed_run(circuit, seed, shots, how)
+        assert native == python
+    assert any(made)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("rate", [0.0, 5e-324, 1e-300, 1e-9, 0.37, 2.5, 1e6, 1e300, float("inf"), float("nan")])
+@pytest.mark.parametrize("q", [2, 3])
+def test_native_packed_sizes_match_the_python_sizes(q, rate):
+    from sdim import frame_packed
+    rng = np.random.default_rng(int(q * 1000 + (rate if rate == rate and rate < 1e9 else 7) * 10))
+    for count, n, records, shots, block in [(0, 0, 0, 0, 64), (40, 5, 9, 1, 64), (300, 40, 200, 5000, 4096),
+                                            (5, 3000, 1, 70000, 128), (2000, 2, 400000, 9, 64)]:
+        op = rng.integers(0, 20, count).astype(np.int64)
+        plan = SimpleNamespace(op=op, zf=rng.integers(0, 4, count).astype(np.int64),
+                               z_live0=rng.random(n) < 0.3, pa=rng.integers(0, 9, count).astype(np.int64),
+                               dimension=q, n_qudits=n, num_records=records, shots=shots,
+                               noise_ops=np.flatnonzero((op == 17) | (op == 18)), measurement_rows=None)
+        stream = SimpleNamespace(plan=plan, block=block, memo={"_expected_events": rate})
+        native = frame_packed.native_setup(stream, None, None, (0, 0))
+        stream.memo = {"_expected_events": rate}
+        if 0 < rate < 1e-300 and frame_packed.packing_pays(stream):
+            assert native is None       # the Python set-up raises its OverflowError
+            with pytest.raises(OverflowError):
+                frame_packed.PackedFrameShots(stream, None)
+            continue
+        if not frame_packed.packing_pays(stream):
+            assert native is False
+            continue
+        assert _state(native[0]) == _state(frame_packed.PackedFrameShots(stream, None))
 
 def _dem(circuit):
     from sdim.dem import DetectorErrorModel
@@ -441,16 +634,27 @@ def _bad_detector(circuit, rng):
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_store_dem_compile_matches_the_generic_build(q, monkeypatch):
+    """
+    The fused native compile (_store_compiled), the store split (_store_split) and the generic
+    build give the same model or error, with the verdicts on the detectors unknown, read without
+    compiling them (_linear_terms) or known.
+    """
     import sdim.dem as dem_module
+    import sdim.program as program_module
     hits = []
-    split = dem_module._store_split
+    fused = dem_module._store_compiled
 
     def spy(*args):
-        result = split(*args)
-        hits.append(result is not None and result[3] is not None)
+        result = fused(*args)
+        hits.append(result is not None)
         return result
 
-    monkeypatch.setattr(dem_module, "_store_split", spy)
+    def cold():
+        dem_module._KNOWN_FORMS.clear()
+        dem_module._STORE_TERMS.clear()
+        program_module._DETECTOR_CACHES[:] = [None, {}, {}]
+
+    monkeypatch.setattr(dem_module, "_store_compiled", spy)
     monkeypatch.setattr(dem_module, "_SHARE_COMPILES", False)
     rng = random.Random(11 * q)
     for seed in range(24):
@@ -460,10 +664,576 @@ def test_store_dem_compile_matches_the_generic_build(q, monkeypatch):
         if seed % 5 == 1:
             _bad_detector(circuit, rng)
             circuit.add_gate("DETECTOR", expr="rec[-1]")
+        cold()
         first, again = _dem(circuit), _dem(circuit)     # the second with the verdicts known
         with monkeypatch.context() as m:
+            m.setattr(dem_module, "_LINEAR_DECIDERS", None)
+            cold()
+            compiled = _dem(circuit), _dem(circuit)
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_store_compiled", lambda *args: None)
+            split = _dem(circuit)
             m.setattr(dem_module, "_store_split", lambda *args: None)
             generic = _dem(circuit)
         assert first == generic
         assert again == generic
+        assert compiled == (generic, generic)
+        assert split == generic
     assert any(hits)
+    assert not all(hits)
+
+
+def _linear_source(rng, negative):
+    """A detector expression that _LINEAR_SOURCE matches, mostly with references of one sign."""
+    def space():
+        return rng.choice(["", "", " ", "  "])
+
+    def literal():
+        return str(rng.choice([0, 1, 2, 3, 7, 10, 2 ** 64 + 1, rng.randint(0, 99)]))
+
+    def term():
+        sign = negative if rng.random() < 0.95 else not negative
+        k = rng.randint(1, 6)
+        ref = (f"rec{space()}[{space()}{'-' if sign else rng.choice(['', '+'])}{space()}"
+               f"{k if sign else k - 1}{space()}]")
+        r = rng.random()
+        if r < 0.2:
+            return f"{literal()}{space()}*{space()}{ref}"
+        if r < 0.4:
+            return f"{ref}{space()}*{space()}{literal()}"
+        return ref
+
+    parts = [space() + rng.choice(["", "", "-"]) + space() + term()]
+    for _ in range(rng.randint(0, 4)):
+        parts.append(f"{space()}{rng.choice('+-')}{space()}{term()}")
+    return "".join(parts) + space()
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_linear_detectors_read_without_compiling_match_their_verdicts(q, monkeypatch):
+    """
+    _linear_terms gives what the store resolver makes of a plain linear detector from its compiled
+    function's verdict, and a model built cold (nothing compiled) is the one built from the verdicts,
+    errors (references out of range) included.
+    """
+    import sdim.dem as dem_module
+    import sdim.program as program_module
+    from sdim.dem import DetectorErrorModel
+    monkeypatch.setattr(dem_module, "_SHARE_COMPILES", False)
+    rng = random.Random(q)
+
+    def cold():
+        dem_module._KNOWN_FORMS.clear()
+        dem_module._STORE_TERMS.clear()
+        program_module._DETECTOR_CACHES[:] = [None, {}, {}]
+
+    def build(circuit):
+        try:
+            return str(DetectorErrorModel.from_circuit(circuit, check_dimension_prime=False))
+        except Exception as error:
+            return (type(error), str(error))
+
+    linear = 0
+    for _ in range(150):
+        negative = rng.random() < 0.7
+        sources = [_linear_source(rng, negative) for _ in range(rng.randint(1, 4))]
+        assert all(dem_module._LINEAR_SOURCE.fullmatch(s) for s in sources)
+        c = Circuit(2, q)
+        for _ in range(rng.choice([6, 7, 8, 8, 3])):
+            c.add_gate("N1", 0, noise_channel=rng.choice("dfp"), prob=0.01)
+            c.add_gate("M", 0)
+        for s in sources:
+            c.add_gate(rng.choice(["DETECTOR", "DETECTOR", "LOGICAL_OBSERVABLE"]), expr=s)
+        cold()
+        fast = build(c)
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_LINEAR_DECIDERS", None)
+            cold()
+            assert build(c) == fast
+            # With the verdicts known, the resolver reads each expression from them.
+            resolve = dem_module._store_resolver(q)
+            for s in sources:
+                expected = resolve(s)
+                if expected is not None:
+                    linear += 1
+                    assert dem_module._linear_terms(s, q) == expected, s
+    assert linear > 100
+    for s in ["rec[-1] + 1", "rec[-1]*rec[-2]", "01*rec[-1]", "rec[-1]\t+ rec[-2]", "+rec[-1]", "rec[-1] - -rec[-2]",
+              "rec[\u0661]", "2**rec[-1]", "rec[i]", "rec[-1] -", "(rec[-1])"]:
+        assert not dem_module._LINEAR_SOURCE.fullmatch(s), s
+
+
+def _random_model(q, rng):
+    """A model with every kind of mechanism `_sampler_arrays` meets: any probability, empty generators, any coefficients."""
+    from sdim.dem import DetectorErrorModel, ErrorMechanism
+    nd, no = rng.randint(0, 9), rng.randint(0, 3)
+    n = nd + no
+    probs = [0.0, -0.0, -0.25, 1.0, 1.5, 5e-324, 0.5, 1e-3, 1 - 2 ** -53, 0.125, 0.126]
+    mechs = []
+    for k in range(rng.randint(0, 40)):
+        p = rng.choice(probs) if rng.random() < 0.4 else rng.random() * rng.choice([1, 1e-2, 1e-5])
+        gens = []
+        for _ in range(rng.randint(0, 3)):
+            size = rng.randint(0, min(n, 3)) if n else 0
+            gens.append({t: rng.choice([rng.randrange(-3 * q, 3 * q), rng.randrange(-2 ** 62, 2 ** 62), 0])
+                         for t in rng.sample(range(n), size)})
+        mechs.append(ErrorMechanism(p, gens, f"m{k}"))
+    return DetectorErrorModel(q, nd, no, mechs)
+
+
+def _sampler_outcome(dem):
+    import sdim.dem as dem_module
+    from sdim.fault_count import _probabilities_and_entries
+    flat = []
+    try:
+        cost, args = dem_module._sampler_arrays(dem, flat)
+    except Exception as error:  # noqa: BLE001 - the error itself is compared
+        return type(error), str(error)
+    if len(flat[0]) == 3:
+        flat[0] = _probabilities_and_entries(flat[0])
+
+    def key(value):
+        if isinstance(value, np.ndarray):
+            return value.dtype.str, value.shape, value.flags.c_contiguous, value.tobytes()
+        if isinstance(value, (tuple, list)):
+            return tuple(map(key, value))
+        return type(value), value
+
+    return float(cost).hex(), key(args), key(flat)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_sampler_plan_matches_the_python_path(q, monkeypatch):
+    """dem_sampler_plan gives _sampler_arrays' arrays byte for byte, the rows of the sampler, and Python's errors."""
+    import sdim.dem as dem_module
+    from sdim.dem import ErrorMechanism
+    rng = random.Random(q)
+    native_runs = 0
+    for case in range(250):
+        dem = _random_model(q, rng)
+        kind = rng.random()
+        if dem.mechanisms and kind < 0.15:
+            # Each of these is refused by the native plan, and _sampler_arrays then raises or packs it itself.
+            m = rng.choice(dem.mechanisms)
+            change = rng.choice(["nan", "target", "negative", "float", "bool", "numpy", "big", "tuple"])
+            if change == "nan":
+                m.probability = float("nan")
+            elif change == "float":
+                m.probability = 1 if rng.random() < 0.5 else np.float64(0.25)
+            elif m.generators and m.generators[0] and change in ("target", "negative", "bool", "numpy", "big"):
+                t = next(iter(m.generators[0]))
+                if change == "target":
+                    m.generators[0][dem.num_detectors + dem.num_observables + rng.randint(0, 2)] = 1
+                elif change == "negative":
+                    m.generators[0][-1] = 1
+                elif change == "bool":
+                    m.generators[0][t] = True
+                elif change == "numpy":
+                    m.generators[0][t] = np.int64(2)
+                else:
+                    m.generators[0][t] = 1 << 70
+            elif change == "tuple":
+                m.generators = tuple(m.generators)
+        native = _sampler_outcome(dem)
+        native_runs += dem_module._native_sampler_plan(dem, q) is not None if dem.mechanisms else 0
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_native_sampler_plan", lambda *args: None)
+            python = _sampler_outcome(dem)
+            assert native == python, case
+            if isinstance(native[0], str) and dem.mechanisms and case % 5 == 0:
+                expected = dem.compile_sampler(case, dtype="auto").sample(300)
+        if isinstance(native[0], str) and dem.mechanisms and case % 5 == 0:
+            got = dem.compile_sampler(case, dtype="auto").sample(300)
+            assert all(np.array_equal(a, b) and a.dtype == b.dtype for a, b in zip(got, expected))
+    assert native_runs > 150
+    # A model with a table mechanism, and a model holding something other than a list, take the Python path.
+    from sdim.dem import DetectorErrorModel
+    dem = DetectorErrorModel(q, 2, 0, [ErrorMechanism(0.1, [{0: 1}], "a")])
+    assert dem_module._native_sampler_plan(dem, q) is not None
+    dem.mechanisms = tuple(dem.mechanisms)
+    assert dem_module._native_sampler_plan(dem, q) is None
+
+
+def _sampler_calls(sampler, rng, q, total):
+    """The results of a random sequence of calls of every kind on a compiled sampler, as bytes."""
+    out = []
+    done = 0
+    while done < total:
+        shots = rng.choice([0, 1, 2, 5, 31, 32, 33, 255, 256, 300, 700])
+        kind = rng.random()
+        if kind < 0.1:
+            det, obs, fired = sampler.sample(shots, return_fired=True)
+            again = sampler.apply_fired(fired)
+            out.append([fired.mechanism_index.tobytes(), fired.offsets.tobytes(), fired.coefficients.tobytes(),
+                        again[0].tobytes(), again[1].tobytes()])
+        elif kind < 0.2 and q == 2:
+            det, obs = sampler.sample(shots, bit_packed=True)
+        elif kind < 0.25:
+            det, obs, discarded = sampler.sample(shots, postselect=np.zeros(sampler.num_detectors, dtype=bool))
+            out.append(discarded)
+        elif kind < 0.3:
+            try:
+                det, obs = sampler.sample_with_fault_count(rng.randint(0, 3), min(shots, 40))[:2]
+            except ValueError as error:
+                out.append(str(error))
+                done += shots
+                continue
+        else:
+            det, obs = sampler.sample(shots)
+        out.append((det.dtype.str, det.shape, det.flags.c_contiguous, det.flags.writeable, det.tobytes(),
+                    obs.dtype.str, obs.shape, obs.tobytes()))
+        done += shots
+    return out
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_sampler_core_matches_the_python_path(q, monkeypatch):
+    """
+    A sampler packed by sdim._native's DemSamplerCore has the arrays of `_sampler_arrays` (made on
+    demand), and gives the rows, fired lists and fault-count draws of the sampler that
+    `_sampler_arrays` packs, under every kind of seed and dtype, with the same errors.
+    """
+    import sdim.dem as dem_module
+    rng = random.Random(1000 + q)
+    cores = 0
+    for case in range(120):
+        dem = _random_model(q, rng)
+        if case % 4 == 0 and dem.mechanisms:
+            m = rng.choice(dem.mechanisms)
+            m.probability = rng.choice([float("nan"), 1, 0.5])
+        seed = rng.choice([case, 2 ** 64 - 1 - case, -1, 2 ** 64, [case, 3], np.random.SeedSequence(case), True])
+        dtype = rng.choice(["auto", np.int64, np.uint8, np.int16, "int32"])
+
+        def run():
+            try:
+                sampler = dem.compile_sampler(seed, dtype=dtype)
+            except Exception as error:  # noqa: BLE001 - the error itself is compared
+                return type(error), str(error)
+            return sampler, _sampler_calls(sampler, random.Random(case), q, 1500)
+
+        got = run()
+        if not isinstance(got[0], type):
+            sampler = dem.compile_sampler(seed, dtype=dtype)
+            if sampler._core is not None:
+                cores += 1
+                flat = []
+                plan = dem_module._native_sampler_plan(dem, q, flat)
+                assert _sampler_outcome_of(sampler._arrays, sampler._flat()) == _sampler_outcome_of(plan, flat)
+                assert sampler._arrays is sampler._arrays and sampler._flat() is sampler._flat()
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_native_sampler_core", lambda *args: None)
+            expected = run()
+        if isinstance(got[0], type):
+            assert got == expected, case
+        else:
+            assert expected[0]._core is None
+            assert got[1] == expected[1], case
+    assert cores > 40
+
+
+def _sampler_outcome_of(arrays, flat):
+    def key(value):
+        if isinstance(value, np.ndarray):
+            return value.dtype.str, value.shape, value.flags.c_contiguous, value.tobytes()
+        if isinstance(value, (tuple, list)):
+            return tuple(map(key, value))
+        return type(value), value
+
+    cost, args = arrays
+    return float(cost).hex(), key(args), key(flat)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_block_states_and_sum_match_numpy(monkeypatch):
+    import sdim.dem as dem_module
+    native = _backend._native()
+    rng = random.Random(7)
+    for _ in range(200):
+        key = (rng.getrandbits(64), rng.getrandbits(64) | 1)
+        first, count = rng.choice([0, 1, 5, rng.getrandbits(62), (1 << 62) - 1]), rng.randint(0, 70)
+        got = dem_module._block_states(key, first, count)
+        with monkeypatch.context() as m:
+            m.setattr(_backend, "_native_module", False)
+            expected = dem_module._block_states(key, first, count)
+        assert got.dtype == expected.dtype and got.shape == expected.shape and np.array_equal(got, expected)
+    nrng = np.random.default_rng(3)
+    for size in list(range(0, 300)) + [1000, 4097, 8191, 8192, 8193, 50001]:
+        x = nrng.random(size) * nrng.integers(1, 60, size)
+        assert native.numpy_sum(x) == float(x.sum())
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_fused_dem_compile_fields_match_the_python_compile(q, monkeypatch):
+    """
+    dem_compile_store, which runs its passes on buffers with no arrays between them, gives every
+    field of the _Compiled that the Python steps of `_compile` give, on random plain circuits.
+    """
+    import sdim.dem as dem_module
+    monkeypatch.setattr(dem_module, "_SHARE_COMPILES", False)
+    hits = 0
+    for seed in range(40):
+        circuit = _dem_circuit(q, 91000 * q + seed)
+        try:
+            native = dem_module._compile(circuit)
+            fused = dem_module._store_compiled(_backend.compile_operations(circuit), circuit, circuit.num_qudits,
+                                               int(circuit.dimension))
+        except Exception as error:
+            native, fused = (type(error), str(error)), None
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_store_compiled", lambda *args: None)
+            try:
+                python = dem_module._compile(circuit)
+            except Exception as error:
+                python = (type(error), str(error))
+        if isinstance(python, tuple):
+            assert native == python
+            assert fused is None
+            continue
+        if fused is None:
+            continue
+        hits += 1
+        for got in (native, fused):
+            for name in ("dimension", "num_detectors", "num_observables", "detector_labels", "observable_labels",
+                         "ir_index", "gate_id", "codes", "channels", "q0", "q1", "prob", "pi", "tables"):
+                assert getattr(got, name) == getattr(python, name), name
+                assert [type(v) for v in getattr(got, name) or []] == [type(v) for v in getattr(python, name) or []] \
+                    if isinstance(getattr(python, name), list) else True
+            for name in ("probe_start", "ptr", "tgt", "val"):
+                assert getattr(got, name).dtype == np.int64
+                np.testing.assert_array_equal(getattr(got, name), getattr(python, name))
+    assert hits >= 5
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_seed_stream_key_matches_seed_sequence():
+    """seed_stream_key(seed) is _stream_key(SeedSequence(seed)) for every int seed in [0, 2**64)."""
+    import sdim.dem as dem_module
+    native = _backend._native()
+    rng = random.Random(11)
+    seeds = [0, 1, 2, 255, 256, (1 << 32) - 1, 1 << 32, (1 << 32) + 1, (1 << 64) - 1, (1 << 63)]
+    seeds += [rng.getrandbits(rng.choice([8, 31, 32, 33, 63, 64])) for _ in range(3000)]
+    for seed in seeds:
+        assert native.seed_stream_key(seed) == dem_module._stream_key(np.random.SeedSequence(seed)), seed
+    for seed in (-1, 1 << 64, 1 << 100):
+        assert native.seed_stream_key(seed) is None
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_int_seeded_sampler_matches_its_seed_sequence(q, monkeypatch):
+    """
+    A sampler with an int seed (stream key from sdim._native, fault-count draws made on first use)
+    gives the rows and fault-count draws of the one seeded with SeedSequence(seed), or with no
+    extension, also when its lazy fields are first made from many threads at once.
+    """
+    import threading
+    rng = random.Random(q + 5)
+    runs = 0
+    for case in range(40):
+        dem = _random_model(q, rng)
+        if not dem.mechanisms:
+            continue
+        seed = rng.choice([0, 1 << 32, (1 << 64) - 1, rng.getrandbits(64), rng.getrandbits(20)])
+        try:
+            expected = dem.compile_sampler(np.random.SeedSequence(seed)).sample(200)
+        except Exception as error:  # noqa: BLE001 - the same error from both
+            with pytest.raises(type(error)):
+                dem.compile_sampler(seed).sample(200)
+            continue
+        runs += 1
+        got = dem.compile_sampler(seed).sample(200)
+        assert all(np.array_equal(a, b) and a.dtype == b.dtype for a, b in zip(got, expected)), case
+        with monkeypatch.context() as m:
+            m.setattr(_backend, "_native_module", False)
+            python = dem.compile_sampler(seed).sample(200)
+        assert all(np.array_equal(a, b) for a, b in zip(python, expected)), case
+        if case % 4 == 0:
+            k = min(1, len(dem.mechanisms))
+            try:
+                want = dem.compile_sampler(np.random.SeedSequence(seed)).sample_with_fault_count(k, 50)
+            except ValueError as error:
+                want = str(error)
+            sampler = dem.compile_sampler(seed)
+            made, barrier = [], threading.Barrier(4)
+
+            def touch():
+                barrier.wait()
+                made.append((sampler._fault_count, sampler._scratch))
+
+            threads = [threading.Thread(target=touch) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert all(a is made[0][0] and b is made[0][1] for a, b in made)
+            if isinstance(want, str):
+                with pytest.raises(ValueError) as raised:
+                    sampler.sample_with_fault_count(k, 50)
+                assert str(raised.value) == want
+            else:
+                have = sampler.sample_with_fault_count(k, 50)
+                assert all(np.array_equal(a, b) for a, b in zip(have, want)), case
+    assert runs >= 20
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_tableau_identity_copies_and_basis_check_match_numpy():
+    from sdim.program import _default_tableau
+    from sdim.tableau import tableau_prime
+    native = _backend._native()
+    for n in list(range(0, 12)) + [40]:
+        got, expected = _default_tableau(n, 3).__dict__, tableau_prime.default_extended_tableau(n, 3).__dict__
+        assert list(got) == list(expected)
+        for key, value in expected.items():
+            if isinstance(value, np.ndarray):
+                other = got[key]
+                assert type(other) is np.ndarray and other.dtype == value.dtype and other.shape == value.shape
+                assert np.array_equal(other, value) and other.flags.c_contiguous and other.flags.writeable
+                assert other.flags.owndata
+            else:
+                assert got[key] == value and type(got[key]) is type(value)
+    assert native.tableau_identity(-1) is None and native.tableau_identity(1 << 20) is None
+    rng = np.random.default_rng(5)
+    for n in (0, 1, 2, 5):
+        arrays = [rng.integers(-9, 9, (n, n)), rng.integers(-9, 9, (n, n)), rng.integers(-9, 9, n),
+                  rng.integers(-9, 9, (n, n)), rng.integers(-9, 9, (n, n)), rng.integers(-9, 9, n)]
+        arrays[1].flags.writeable = False
+        copies = native.tableau_copies(*arrays, n)
+        assert len(copies) == 6
+        for copy_, array in zip(copies, arrays):
+            assert copy_ is not array and np.array_equal(copy_, array) and copy_.dtype == array.dtype
+            assert copy_.shape == array.shape and copy_.flags.writeable and copy_.flags.c_contiguous
+        bad = [
+            [arrays[0].astype(np.int32)] + arrays[1:],
+            [arrays[0].astype(">i8")] + arrays[1:],
+            [arrays[0].view(type("Sub", (np.ndarray,), {}))] + arrays[1:],
+            [arrays[0].tolist()] + arrays[1:],
+            arrays[:2] + [arrays[2].reshape(1, n)] + arrays[3:],
+            [arrays[0], arrays[0]] + arrays[2:],
+        ]
+        if n > 1:
+            bad.append([np.asfortranarray(arrays[0])] + arrays[1:])
+            bad.append([np.zeros((n, 2 * n), dtype=np.int64)[:, ::2]] + arrays[1:])
+        for case in bad:
+            assert native.tableau_copies(*case, n) is None
+        assert native.tableau_copies(*arrays, n + 1) is None
+    for _ in range(300):
+        d = int(rng.choice([1, 2, 3, 5, 7, 65537, 2147483629, (1 << 63) - 1]))
+        shape = tuple(rng.integers(0, 5, rng.integers(0, 3)))
+        x = np.asarray(rng.integers(-3, 4, shape) * (d if rng.random() < 0.5 else int(rng.integers(1, 3))))
+        if x.size and rng.random() < 0.3:
+            x.ravel()[0] = -(1 << 63)
+        expected = not x.any() or not (x % d != 0).any()
+        assert native.basis_state(x, d) is expected
+        assert native.basis_state(x.astype(np.int32), d) is None and native.basis_state(x, float(d)) is None
+    assert native.basis_state(np.zeros(3, dtype=np.int64), 0) is None
+    assert native.basis_state(np.zeros(3, dtype=np.int64), 1 << 63) is None
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3])
+def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
+    """
+    packed_frame_setup with bounds of the expected events in place of the rate gives what it gives
+    with the rate that frame_packed computes, or asks for that rate, on random noise near and far
+    from its thresholds.
+    """
+    import sdim.frame_packed as frame_packed
+    native = _backend._native()
+    calls = []
+
+    def capture(*arguments):
+        calls.append(list(arguments))
+        return None
+
+    circuit = Circuit(6, q)
+    for k in range(20):
+        circuit.add_gate("H", k % 6)
+        circuit.add_gate("CNOT", k % 6, (k + 1) % 6)
+        circuit.add_gate("N1", k % 6, prob=0.001, noise_channel="d")
+        circuit.add_gate("M", k % 6)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+    with monkeypatch.context() as m:
+        m.setattr(native, "packed_frame_setup", capture)
+        Program(circuit).sample_detectors(shots=1000, dtype="auto")
+    assert calls
+    base = calls[0]
+    assert base[13] == -1
+    other = int(np.count_nonzero((base[0] != 17) & (base[0] != 18)))
+    limit = frame_packed._EVENTS_PER_OP[q] * other
+    rng = np.random.default_rng(q)
+
+    def same(a, b, buffers=False):
+        if isinstance(a, np.ndarray):
+            return (isinstance(b, np.ndarray) and a.dtype == b.dtype and a.shape == b.shape
+                    and (buffers or np.array_equal(a, b)))
+        if isinstance(a, tuple):
+            return (isinstance(b, tuple) and len(a) == len(b)
+                    and all(same(x, y, buffers or i == 2) for i, (x, y) in enumerate(zip(a, b))))
+        return a == b and type(a) is type(b)
+
+    decided = asked = 0
+    for case in range(600):
+        count = int(rng.integers(0, 40))
+        modes = rng.choice([0, 1, 2, 2, 2, 3] if case % 4 == 0 else [0, 1, 2, 2, 2], count).astype(np.int64)
+        target = limit * rng.uniform(0.3, 1.7) if case % 3 else 10.0 ** rng.uniform(-14, 4)
+        log_q = np.log1p(-np.minimum(rng.dirichlet(np.ones(max(count, 1)))[:count] * target, 0.999999))
+        if case % 7 == 0 and count:
+            log_q[rng.integers(0, count)] = rng.choice([0.0, -0.0, np.nan, 0.5, -np.inf, -1e-300])
+        stream = SimpleNamespace(modes=modes, log_q=log_q, cdf_data=np.full(4, 0.25),
+                                 cdf_offset=np.zeros(count, dtype=np.int64))
+        with np.errstate(all="ignore"):
+            rate = frame_packed._expected_events_per_shot(stream)
+        for super_block in (base[14], 1 << 10):
+            exact = list(base)
+            exact[11], exact[14], exact[23] = rate, super_block, False
+            bounded = list(exact)
+            bounded[11], bounded[23], bounded[24], bounded[25] = 0.0, True, modes, log_q
+            try:
+                expected = native.packed_frame_setup(*exact)
+            except OverflowError:
+                expected = OverflowError
+            got = native.packed_frame_setup(*bounded)
+            if type(got) is str:
+                assert got == "rate"
+                asked += 1
+            else:
+                decided += 1
+                assert same(got, expected), (case, rate)
+    assert decided > 300 and asked > 20
+
+
+@pytest.mark.parametrize("q", [2, 3, 7])
+def test_sampler_calls_of_few_rows_continue_one_stream(q):
+    """
+    Calls of a few rows (each drawing a new block only up to them), mixed with the other kinds of
+    call, give the rows of one call for all the shots, and keep the sampler's own walk plan.
+    """
+    from sdim.dem import DetectorErrorModel
+    rng = random.Random(q)
+    for seed in range(6):
+        dem = DetectorErrorModel.from_circuit(_dem_circuit(q, 900 + seed), check_dimension_prime=False)
+        if not dem.mechanisms:
+            continue
+        whole = dem.compile_sampler(seed).sample(3000)
+        sampler = dem.compile_sampler(seed)
+        parts, total = [], 0
+        while total < 3000:
+            shots = min(3000 - total, rng.choice([1, 2, 5, 31, 32, 33, 255, 256, 300]))
+            kind = rng.random()
+            if kind < 0.15:
+                det, obs, _ = sampler.sample(shots, return_fired=True)
+            elif kind < 0.25 and q == 2:
+                det, obs = sampler.sample(shots, bit_packed=True)
+                det = np.unpackbits(det, axis=1, bitorder="little")[:, :dem.num_detectors].astype(whole[0].dtype)
+                obs = np.unpackbits(obs, axis=1, bitorder="little")[:, :dem.num_observables].astype(whole[1].dtype)
+            else:
+                det, obs = sampler.sample(shots)
+            parts.append((det, obs))
+            total += shots
+        assert np.array_equal(np.concatenate([p[0] for p in parts]), whole[0])
+        assert np.array_equal(np.concatenate([p[1] for p in parts]), whole[1])

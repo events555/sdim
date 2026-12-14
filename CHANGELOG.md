@@ -240,6 +240,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repetition d = 25 / 35 / 49 / 71, sdim / xtim: 0.095 / 0.097, 0.198 / 0.189, 0.394 / 0.396,
   0.812 / 0.874; both grow as about d**2, as the number of noise gates does).
 
+- Faster q = 2 frame sampling; seeded outputs are unchanged. The event runner makes its generator
+  outputs in larger chunks and snapshots the stream instead of replaying it. A gate whose detector
+  columns lie in one or two 8-byte windows of the row toggles them with one or two 64-bit XORs of
+  precomputed masks (XOR commutes, so the bytes are the same). Bit-packed q = 2 measurement
+  sampling draws and writes the rows in C++ (native/src/frame_packed.cpp) with the frame kernels'
+  draws, and the cached reference shot of `Program` uses the record path. Evidence: all 1726
+  fingerprints are equal in 5 modes (q = 2 and 3) and with `XLIBM_MODE=2`. 4860 randomized
+  detector cases are byte-identical to the previous build under avx512, avx2, sse2, scalar and
+  `SDIM_NO_NATIVE=1`, and 1512 packed measurement cases are equal between the C++ and numba draws.
+  One thread, fresh processes, `benchmarks/bench_frame_sampling.py`, us per shot before / after /
+  best of stim and xtim:
+  - detectors, packed: rotated d = 7 0.0975 / 0.0857 / 0.103, d = 11 0.378 / 0.358 / 0.451,
+    d = 17 3.79 / 1.68 / 1.93; unrotated d = 7 0.177 / 0.161 / 0.186, d = 17 2.97 / 3.12 / 4.42;
+    repetition d = 17 0.045 / 0.040 / 0.055
+  - detectors, unpacked: rotated d = 17 4.02 / 2.51 / 3.12; unrotated d = 17 4.70 / 4.86 / 6.31
+  - measurements (stim): rotated d = 11 packed 4.00 / 2.97 / 4.63, unpacked 7.50 / 3.42 / 7.58;
+    unrotated d = 11 packed 8.81 / 5.90 / 8.10, unpacked 15.7 / 7.20 / 13.1
+
+  Every q = 2 detector cell (repetition, rotated and unrotated, d = 3 to 17) is faster than stim
+  and xtim by at least 14%. Unrotated d = 17 measurements are still slower than stim at the
+  benchmark's 0.2 s calls (packed 47.7 against 29.0 us per shot): each call re-runs the tableau
+  reference shot (about 60 ms). At about 1 s calls sdim is faster (31.1 against 35.7 packed, 32.4
+  against 50.1 unpacked).
+
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
   draws each candidate's geometric skip before its coefficients. At q = 2 the first 11 coefficients
@@ -324,6 +348,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2.3–184 us (500–1160 times faster), for example rotated d = 5 at q = 3: 0.102 against 78.9.
   At q = 2, rotated d = 11 packed is 0.210 against xtim's 0.218 (medians of 4 alternating runs,
   sdim faster in all 4), about 4% and not yet the 10% aimed for.
+- The DEM sampler is a little faster on large q > 2 rows and on q = 2 packed rows; seeded outputs
+  are unchanged. Above the 1024-byte limit of the four-lane walk, a q > 2 shot adds each fired
+  mechanism from a fixed 64-byte record indexed by the mechanism (the four-lane walk's records)
+  instead of following its offset into the packed model: about 3–5% (rotated d = 11 at q = 3:
+  0.77 to 0.75 us per shot; unrotated d = 11 at q = 5: 1.56 to 1.48; rotated d = 17 at q = 3:
+  3.06 to 2.90, means of 3 alternating runs). The q = 2 packed walk prefetches every cache line of
+  a mechanism's word record, not only its first and last: rotated d = 11 packed 0.214 to 0.205
+  against xtim's 0.215 (3 alternating runs, about 5%, still short of 10%). Prefetching 16 events
+  ahead instead of 8 was slower, and so was the four-lane walk above 1024 bytes. Bit-packed output
+  stays q = 2 only.
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
