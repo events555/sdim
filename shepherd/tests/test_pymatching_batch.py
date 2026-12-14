@@ -27,12 +27,19 @@ from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
     _CHECK_MATRIX_MIN_EDGES, CompiledMatchingDecoder, MatchingDecoder, _batch_applies, _graph_edge_by_edge,
     _graph_from_check_matrix, _graph_from_columns, _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
 
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as _decoders
 from shepherd.decoders._certify import _INF, _odd_cycle
 
 from test_pymatching_lift import (PASSES, decoder_for, hand_built, hand_built_faults, injected_faults,
                                   reference_decode)
 
 SHOT_COUNTS = (0, 1, 2, 7, 333, 2001)
+
+
+@pytest.fixture(autouse=True)
+def certify_at_once(monkeypatch):
+    """The certified decoding from the first block on, whatever its tables cost to make."""
+    monkeypatch.setattr(_decoders, "_BUILD_SCALE", 0)
 
 
 def with_repeats(detections: np.ndarray, seed: int) -> np.ndarray:
@@ -432,6 +439,25 @@ def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, se
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
 
 
+def test_small_first_calls_do_not_make_the_certified_tables(monkeypatch):
+    """
+    The tables cost far more than a few shots of `_decode_batch`, so small calls decode without
+    them until `_decode_batch` has taken `_AMORTIZE` times their estimated cost; the
+    predictions are the same either way.
+    """
+    monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1.0)
+    compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.003)
+    sampled, _ = dem.sample(64, seed=4)
+    detections = np.asarray(sampled, dtype=np.uint8)
+    expected = per_shot(compiled).decode_shots(detections)
+    for _ in range(3):
+        assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._certified is None
+    compiled._costs[5] = 1e6                    # as if `_decode_batch` had taken a long time
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._certified
+
+
 @pytest.mark.parametrize("noise", ["dep", "dep1"])
 def test_threads_that_decode_together_from_the_first_call_get_the_single_threaded_predictions(noise):
     """
@@ -475,6 +501,53 @@ def test_threads_that_decode_together_from_the_first_call_get_the_single_threade
             assert fresh._certified
     finally:
         sys.setswitchinterval(interval)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_threads_that_make_the_lift_arrays_together_get_the_single_threaded_predictions(q):
+    """
+    Four threads make the first call of each of many fresh decoders together, right after a
+    barrier, switching threads as often as they can: the first one makes the lift's arrays
+    (`_build_lift`) while the others may already read them, and every thread must get the
+    predictions of a single thread. At q = 3 `decode_shots` lifts; at q = 2
+    `decode_shots_with_lines` does.
+    """
+    import threading
+
+    compiled, dem = compare_decoder("repetition", True, 3, q, "dep", 0.05)
+    sampled, _ = dem.sample(24, seed=8)
+    detections = np.asarray(sampled, dtype=np.int64)
+    if q == 2:
+        def call(decoder):
+            return decoder.decode_shots_with_lines(detections)[0].tobytes()
+    else:
+        def call(decoder):
+            return decoder.decode_shots(detections).tobytes()
+    expected = call(compiled)
+    decoders = [MatchingDecoder(matching_passes=PASSES).compile_decoder_for_dem(dem) for _ in range(400)]
+    barrier = threading.Barrier(4)
+    results, errors = [], []
+
+    def run():
+        for fresh in decoders:
+            barrier.wait()
+            try:
+                results.append(call(fresh))
+            except Exception as e:      # noqa: BLE001 - reported by the assert below
+                errors.append(e)
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=run) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(interval)
+    assert not errors, errors[:3]
+    assert len(results) == 4 * len(decoders) and all(r == expected for r in results)
 
 
 # -- the graph from a check matrix -----------------------------------------------------------------
@@ -546,6 +619,46 @@ def test_numba_columns_give_the_check_matrix_graph(source, q):
         assert_same_graph(fast, _graph_from_check_matrix(compiled, fault_ids))
 
 
+def _derived(compiled) -> tuple:
+    m = compiled._matching
+    return (compiled._batch, compiled._num_nodes, compiled._matchable.tobytes(), m.edges(), m.num_detectors,
+            m.num_nodes, m.num_fault_ids)
+
+
+@pytest.mark.parametrize("noise", ["dep", "dep1", "biased"])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_native_build_gives_the_python_build(q, noise, monkeypatch):
+    """
+    `_build`'s state (batch flag, graph, matchable detectors) three ways: from the columns
+    `compile_decoder_for_dem` gets with its native edges, from `graph_columns` on the decoder's
+    arrays, and without the native module; for the default and `fast` settings, on circuits and
+    on hand-built graphs (which mix dtypes and write inner edges either way round).
+    """
+    if getattr(_decoders._sdim_native(), "graph_columns", None) is None:
+        pytest.skip("sdim._native is not available")
+    built = [compare_decoder(family, rotated, L, q, noise, 0.02)[1]
+             for family, rotated, L in (("repetition", True, 3), ("repetition", True, 11), ("surface", True, 3),
+                                        ("surface", True, 5), ("surface", False, 3))]
+    for dem in built:
+        for fast in (False, True):
+            fused = MatchingDecoder(matching_passes=PASSES, fast=fast).compile_decoder_for_dem(dem)
+            arrays = {k: getattr(fused, k) for k in ("dimension", "num_detectors", "num_observables", "edge_u",
+                                                     "edge_cu", "edge_v", "edge_cv", "edge_obs", "edge_weight")}
+            again = CompiledMatchingDecoder(**arrays, fast=fast)
+            with monkeypatch.context() as patch:
+                patch.setattr(_decoders, "_sdim_native", lambda: None)
+                python = CompiledMatchingDecoder(**arrays, fast=fast)
+            assert _derived(fused) == _derived(again) == _derived(python)
+    for seed in range(3):
+        compiled = hand_built("surface", q, seed=seed)
+        arrays = {k: getattr(compiled, k) for k in ("dimension", "num_detectors", "num_observables", "edge_u",
+                                                    "edge_cu", "edge_v", "edge_cv", "edge_obs", "edge_weight")}
+        with monkeypatch.context() as patch:
+            patch.setattr(_decoders, "_sdim_native", lambda: None)
+            python = CompiledMatchingDecoder(**arrays)
+        assert _derived(CompiledMatchingDecoder(**arrays)) == _derived(python)
+
+
 def test_numba_columns_refuse_what_the_check_matrix_refuses():
     compiled = hand_built("surface", 2, seed=5)
     edges = dict(dimension=2, num_detectors=compiled.num_detectors, num_observables=compiled.num_observables,
@@ -565,6 +678,7 @@ def test_numba_columns_refuse_what_the_check_matrix_refuses():
         odd.__dict__.update({**edges, **change})
         assert _graph_from_columns(odd, True) is None
         assert _graph_from_columns(odd, False) is None
+        assert odd._build_native() is False
 
 
 def test_batch_edges_kernel_agrees_with_numpy():

@@ -387,7 +387,8 @@ def _lines(dem, resolved: str):
 _HYPER_MODE = {"decompose": 0, "drop": 1, "raise": 2}
 
 
-def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_max_lines: int):
+def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_max_lines: int,
+                          max_weight: float | None = None):
     """
     `matching_edge_arrays(dem, "lines", hyperedges, min_q)` in one call to sdim._native
     (native/src/dem_edges.cpp), for a model whose `edges` setting resolves to "lines" and that has
@@ -396,9 +397,17 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
     "generators", or anything the native code leaves to this module (see dem_edges.cpp), among
     them a model "auto" resolves to "generators" (a mechanism with more than `auto_max_lines`
     lines). The caller then takes the usual path.
+
+    With a `max_weight`, returns (the edges, the decoder's check-matrix columns of them) instead,
+    the columns as `graph_columns` in dem_edges.cpp gives them (None where it refuses the edges).
     """
-    from sdim._backend import _native
-    from sdim.dem import DetectorErrorModel, _line_probability
+    global _SDIM
+    if _SDIM is None:
+        from sdim._backend import _native
+        from sdim.dem import DetectorErrorModel, _line_probability
+
+        _SDIM = (_native, DetectorErrorModel, _line_probability)
+    _native, DetectorErrorModel, _line_probability = _SDIM
 
     if edges == "auto":
         max_lines = auto_max_lines
@@ -414,8 +423,15 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
         return None
     if not (2 <= d < 2 ** 31 and 0 <= nd < 2 ** 62 and 0 <= no < 2 ** 62):
         return None
+    if max_weight is None:
+        return native.matching_edges(dem.mechanisms, d, nd, no, max_lines, _line_probability,
+                                     _HYPER_MODE[hyperedges], min_q)
     return native.matching_edges(dem.mechanisms, d, nd, no, max_lines, _line_probability,
-                                 _HYPER_MODE[hyperedges], min_q)
+                                 _HYPER_MODE[hyperedges], min_q, max_weight)
+
+
+# sdim's (_native, DetectorErrorModel, _line_probability), imported on the first call.
+_SDIM = None
 
 
 def matching_edge_arrays(dem, resolved: str, hyperedges: str, min_q: float):

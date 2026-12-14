@@ -611,8 +611,11 @@ nb::object to_array(std::vector<T>&& data, std::initializer_list<std::size_t> sh
     return nb::ndarray<nb::numpy, T>(owned->data(), shape.size(), shape.begin(), owner).cast();
 }
 
+nb::object columns_of(const int64_t* pu, const int64_t* pcu, const int64_t* pv, const int64_t* pcv, const double* pw,
+                      const int64_t* po, int64_t m, int64_t nd, int64_t no, bool binary, double max_weight);
+
 nb::object matching_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
-                          nb::handle line_probability, int hyper_mode, double min_q) {
+                          nb::handle line_probability, int hyper_mode, double min_q, double max_weight) {
     if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || max_lines < 1 || hyper_mode < 0 ||
         hyper_mode > 2)
         return nb::none();
@@ -631,10 +634,102 @@ nb::object matching_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
     }
     if (!ok) return nb::none();
     const std::size_t m = edges.u.size();
-    return nb::make_tuple(to_array(std::move(edges.u), {m}), to_array(std::move(edges.cu), {m}),
+    // With a max_weight, also `graph_columns` of these edges (None where it refuses them).
+    nb::object columns;
+    if (max_weight >= 0)
+        columns = columns_of(edges.u.data(), edges.cu.data(), edges.v.data(), edges.cv.data(), edges.weight.data(),
+                             edges.obs.data(), static_cast<int64_t>(m), nd, no, d == 2, max_weight);
+    nb::object result = nb::make_tuple(to_array(std::move(edges.u), {m}), to_array(std::move(edges.cu), {m}),
                           to_array(std::move(edges.v), {m}), to_array(std::move(edges.cv), {m}),
                           to_array(std::move(edges.obs), {m, static_cast<std::size_t>(no)}),
                           to_array(std::move(edges.weight), {m}), edges.dropped);
+    if (max_weight < 0) return result;
+    return nb::make_tuple(result, columns);
+}
+
+using I64 = nb::ndarray<const int64_t, nb::c_contig, nb::device::cpu>;
+using F64 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+int64_t mod2(int64_t x) { return ((x % 2) + 2) % 2; }
+
+// shepherd's `_batch_edges` (pymatching_binarized_qudit_syndromes.py), operation for operation.
+bool batch_edges(const int64_t* cu, const int64_t* v, const int64_t* cv, const double* w, int64_t m) {
+    for (int64_t k = 0; k < m; ++k)
+        if (mod2(cu[k]) != 1 || (v[k] >= 0 && mod2(cv[k]) != 1)) return false;
+    double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+    bool integral = true;
+    for (int64_t k = 0; k < m; ++k) {
+        const double x = w[k];
+        if (!std::isfinite(x)) return false;
+        lo = std::min(lo, x);
+        hi = std::max(hi, x);
+        if (integral && std::floor(x) != x) integral = false;
+    }
+    if (lo <= 0) return false;
+    const double scale = integral ? 1.0 : 16777215.0 / hi;
+    return lo * scale >= 1;
+}
+
+// What shepherd's CompiledMatchingDecoder._build derives from its edges before it loads the
+// PyMatching graph: whether `_batch_applies` (for d = 2, `binary`), the arrays of
+// `_check_columns` with the observables as fault ids when it does, and the detectors with an
+// edge. None wherever that path might differ: a node outside [0, nd) (v = -1 is the boundary),
+// a self-loop, a weight above `max_weight` in absolute value or not a number, observables that
+// are not m rows of `no`, or no edges. The caller then takes its own path.
+nb::object columns_of(const int64_t* pu, const int64_t* pcu, const int64_t* pv, const int64_t* pcv, const double* pw,
+                      const int64_t* po, int64_t m, int64_t nd, int64_t no, bool binary, double max_weight) {
+    if (m == 0 || no < 0 || nd < 1) return nb::none();
+    for (int64_t k = 0; k < m; ++k) {
+        if (pu[k] < 0 || pu[k] >= nd || pv[k] < -1 || pv[k] >= nd || pu[k] == pv[k] || !(std::fabs(pw[k]) <= max_weight))
+            return nb::none();
+    }
+    const bool batch = binary && no > 0 && batch_edges(pcu, pv, pcv, pw, m);
+    std::vector<int64_t> indptr(static_cast<std::size_t>(m + 1)), fptr(static_cast<std::size_t>(m + 1), 0);
+    std::vector<uint8_t> has_edge(static_cast<std::size_t>(nd), 0);
+    int64_t nodes = 0, rows = 0;
+    for (int64_t k = 0; k < m; ++k) {
+        indptr[k + 1] = indptr[k] + (pv[k] >= 0 ? 2 : 1);
+        nodes = std::max(nodes, std::max(pu[k], pv[k]) + 1);
+        has_edge[pu[k]] = 1;
+        if (pv[k] >= 0) has_edge[pv[k]] = 1;
+        fptr[k + 1] = fptr[k];
+        if (batch)
+            for (int64_t o = 0; o < no; ++o)
+                if (po[k * no + o] % 2 != 0) {
+                    ++fptr[k + 1];
+                    rows = std::max(rows, o + 1);
+                }
+    }
+    std::vector<int64_t> indices(static_cast<std::size_t>(indptr[m])), ids(static_cast<std::size_t>(fptr[m]));
+    for (int64_t k = 0; k < m; ++k) {
+        indices[indptr[k]] = pu[k];
+        if (pv[k] >= 0) indices[indptr[k] + 1] = pv[k];
+        int64_t j = fptr[k];
+        if (batch)
+            for (int64_t o = 0; o < no; ++o)
+                if (po[k * no + o] % 2 != 0) ids[j++] = o;
+    }
+    const std::size_t ni = indices.size(), nf = ids.size(), mp = static_cast<std::size_t>(m + 1);
+    std::vector<uint8_t> ones(std::max(ni, nf), 1);
+    auto* mask = new std::vector<uint8_t>(std::move(has_edge));
+    nb::capsule owner(mask, [](void* p) noexcept { delete static_cast<std::vector<uint8_t>*>(p); });
+    std::size_t shape[1] = {static_cast<std::size_t>(nd)};
+    nb::object matchable =
+        nb::ndarray<nb::numpy, bool>(reinterpret_cast<bool*>(mask->data()), 1, shape, owner).cast();
+    return nb::make_tuple(batch, to_array(std::move(ones), {std::max(ni, nf)}), to_array(std::move(indices), {ni}),
+                          to_array(std::move(indptr), {mp}), nodes, to_array(std::move(ids), {nf}),
+                          to_array(std::move(fptr), {mp}), rows, matchable);
+}
+
+nb::object graph_columns(I64 u, I64 cu, I64 v, I64 cv, F64 w, I64 obs, int64_t nd, int64_t no, bool binary,
+                         double max_weight) {
+    const int64_t m = static_cast<int64_t>(u.size());
+    if (u.ndim() != 1 || cu.ndim() != 1 || v.ndim() != 1 || cv.ndim() != 1 ||
+        static_cast<int64_t>(cu.size()) != m || static_cast<int64_t>(v.size()) != m ||
+        static_cast<int64_t>(cv.size()) != m || static_cast<int64_t>(w.size()) != m || obs.ndim() < 1 ||
+        static_cast<int64_t>(obs.shape(0)) != m || static_cast<int64_t>(obs.size()) != m * no)
+        return nb::none();
+    return columns_of(u.data(), cu.data(), v.data(), cv.data(), w.data(), obs.data(), m, nd, no, binary, max_weight);
 }
 
 }  // namespace
@@ -643,8 +738,12 @@ namespace sdim_native {
 
 void bind_dem_edges(nb::module_& m) {
     m.def("matching_edges", &matching_edges, "mechanisms"_a, "d"_a, "nd"_a, "no"_a, "max_lines"_a,
-          "line_probability"_a, "hyper_mode"_a, "min_q"_a,
-          "The edges of shepherd's matching decoder for a model's mechanisms (see dem_edges.cpp), or None.");
+          "line_probability"_a, "hyper_mode"_a, "min_q"_a, "max_weight"_a = -1.0,
+          "The edges of shepherd's matching decoder for a model's mechanisms (see dem_edges.cpp), or None; "
+          "with a max_weight >= 0, (the edges, their graph_columns).");
+    m.def("graph_columns", &graph_columns, "u"_a.noconvert(), "cu"_a.noconvert(), "v"_a.noconvert(),
+          "cv"_a.noconvert(), "w"_a.noconvert(), "obs"_a.noconvert(), "nd"_a, "no"_a, "binary"_a, "max_weight"_a,
+          "The batch flag, check-matrix columns and matchable detectors of shepherd's matching decoder, or None.");
 }
 
 }  // namespace sdim_native
