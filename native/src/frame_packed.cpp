@@ -260,6 +260,7 @@ public:
             if (k < 0 || (!draw_fill_[e] && static_cast<size_t>(k) >= g)) {
                 throw nb::value_error("PackedDraw2: a draw entry is out of range");
             }
+            if (!draw_fill_[e]) ++noise_entries_;
         }
     }
 
@@ -269,7 +270,9 @@ public:
                                                I64W events) {
         if (rng.shape(0) != 4 || next_hit.shape(0) != kinds_.size() || block < 64 || (block & 63) ||
             end - col0 > static_cast<int64_t>(fill_lo.shape(1)) * 64 ||
-            static_cast<int64_t>(events.shape(0)) < cap + block || col0 < 0 || end < col0 || e_start < 0) {
+            col0 < 0 || end < col0 || e_start < 0 ||
+            // A noise entry draws at most one event per shot, and a pass stops once it reaches cap.
+            static_cast<int64_t>(events.shape(0)) < std::min(cap + block, noise_entries_ * (end - col0))) {
             throw nb::value_error("PackedDraw2.draw: inconsistent arguments");
         }
         for (size_t e = 0; e < draw_arg_.size(); ++e) {
@@ -419,6 +422,7 @@ private:
     LogTables T_{};
     int fill_kind_ = kFillScalar;
     int64_t cdf_len_ = 0;
+    int64_t noise_entries_ = 0;
     std::vector<uint8_t> draw_fill_;
     std::vector<int64_t> draw_arg_, kinds_, modes_, cdf_offset_, table_offset_, table_size_, table_exp_;
     std::vector<double> lk_, inv_, cdf_data_, table_cdf_;
