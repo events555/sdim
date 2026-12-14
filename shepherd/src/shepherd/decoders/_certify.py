@@ -45,6 +45,16 @@ nonzero label holds a cycle with a nonzero label that is no longer, so the two g
 observables when 2 (slack + s(x) + s(y)) is below the length of every such cycle of G
 (`_odd_cycle`). `presolve` then predicts only the shots it matches wholly to the boundary.
 
+Most shots need no shares (`certify`'s first pass). The mask paths together are T long and
+each is at least the distance between its ends (m1(x) for a pair (x, boundary)), whose sum
+over the pairs is at least T, the weight of a minimum matching: so every mask path is a
+shortest one, and so is every default path (all in PyMatching's integer weights). When no detection event x of the shot has
+m1(x) = m2(x) (a `tie`), every pair (x, boundary) is matched along paths of length m1(x) < m2(x)
+and so of one class or label. Every pair of detection events gives the same observables both
+ways when the observables are a coboundary, and otherwise when 2T is below the shortest cycle
+with a nonzero label, since each of its two paths is at most T long. Such a shot is certified
+at once; the others go through the shares above.
+
 The distances come from a ball around every node: its nearest `_BALL` nodes of G with their
 exact distances, and the radius R(x) that every node outside it is at least away. Shares start
 at half the nearest distance and grow by coordinate ascent, which keeps them feasible.
@@ -546,9 +556,13 @@ def _ascend(full, k, ev, pos, share, head, shift, ball_ptr, ball_node, ball_dist
 
 
 @_kernel
-def certify(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle):
+def certify(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle,
+            ties):
     """
     Whether each shot of a block is certified (see the module docstring).
+
+    A shot with no event in `ties` (m1(x) = m2(x)) is certified at once when the observables
+    are a coboundary, and when its weight T has 2 T below `cycle` otherwise.
 
     The shares start at s(i) = min(m1(i), half the distance from i to its nearest other
     event), read off i's head row. When they do not prove the shot, coordinate ascent raises
@@ -563,12 +577,28 @@ def certify(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ba
         head, shift: From `_heads`.
         ball_ptr, ball_node, ball_dist, radius: From `_balls`.
         cycle: From `tables`.
+        ties: (w,) uint64 bit-packed nodes x with m1(x) = m2(x) < _INF (`tie_words`).
 
     Returns:
         (shots,) bool array.
     """
     shots = words.shape[0]
     ok = np.zeros(shots, dtype=np.bool_)
+    for s in range(shots):
+        row = words[s]
+        t = np.uint64(0)
+        for wi in range(words.shape[1]):
+            t |= row[wi] & ties[wi]
+        if t == 0:
+            if cycle >= _INF:
+                ok[s] = True
+            else:
+                wt = weights[s] * scale
+                total = np.int64(np.round(wt))
+                ok[s] = abs(wt - total) <= 0.25 and 2 * total < cycle
+    hard = np.flatnonzero(~ok)
+    if hard.size == 0:
+        return ok
     pos = np.full(n, -1, dtype=np.int16)
     ev = np.empty(_MAX_EVENTS, dtype=np.int64)
     share = np.empty(_MAX_EVENTS, dtype=np.int64)
@@ -581,7 +611,7 @@ def certify(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ba
     start = np.empty(_MAX_EVENTS + 1, dtype=np.int64)
     fill = np.empty(_MAX_EVENTS, dtype=np.int64)
     mask = (np.int64(1) << shift) - 1
-    for s in range(shots):
+    for s in hard:
         row = words[s]
         k = 0
         for wi in range(words.shape[1]):
@@ -870,7 +900,7 @@ def tables(num_nodes, edge_u, edge_v, edge_weight, edge_obs, num_observables, ad
 
     Returns:
         tuple: (n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p,
-            to_boundary): the arguments of `certify` after `words` and `weights`, and those of
+            to_boundary, ties): the arguments of `certify` after `words` and `weights`, and those of
             `presolve` (p, the masks of `_potentials`, and to_boundary, the observables of a
             shortest path from each node to the boundary). cycle is _INF when the observables
             are a coboundary; otherwise p is 0, m1 and m2 are those of `_boundary_labels`, and
@@ -879,10 +909,7 @@ def tables(num_nodes, edge_u, edge_v, edge_weight, edge_obs, num_observables, ad
     if num_observables > 64:
         return None
     m = len(edge_u)
-    obs = np.asarray(edge_obs, dtype=np.int64).reshape(m, num_observables) % 2
-    masks = (obs.astype(np.uint64) << np.arange(num_observables, dtype=np.uint64)).sum(
-        axis=1, dtype=np.uint64) if num_observables else np.zeros(m, dtype=np.uint64)
-    masks = np.ascontiguousarray(masks, dtype=np.uint64)
+    masks = _masks(edge_obs, m, num_observables)
     n = int(num_nodes)
     edge_u = np.ascontiguousarray(edge_u, dtype=np.int64)
     edge_v = np.ascontiguousarray(edge_v, dtype=np.int64)
@@ -917,4 +944,28 @@ def tables(num_nodes, edge_u, edge_v, edge_weight, edge_obs, num_observables, ad
     shift = max(1, int(n).bit_length())
     head = _heads(m1, m2, ball_ptr, ball_node, ball_dist, radius, shift, _HEAD)
     wide = _heads(m1, m2, ball_ptr, ball_node, ball_dist, radius, shift, _WIDE)
-    return n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary
+    return (n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary,
+            tie_words(m1, m2))
+
+
+def _masks(edge_obs, m, num_observables):
+    """The observables of each edge mod 2 as a uint64 mask (num_observables <= 64)."""
+    obs = np.asarray(edge_obs, dtype=np.int64).reshape(m, num_observables) % 2
+    masks = (obs.astype(np.uint64) << np.arange(num_observables, dtype=np.uint64)).sum(
+        axis=1, dtype=np.uint64) if num_observables else np.zeros(m, dtype=np.uint64)
+    return np.ascontiguousarray(masks, dtype=np.uint64)
+
+
+def coboundary(num_nodes, edge_u, edge_v, edge_obs, num_observables, adj_start, adj_other, adj_edge):
+    """Whether the observables of G's edges are a coboundary (see `tables`; num_observables <= 64)."""
+    masks = _masks(edge_obs, len(edge_u), num_observables)
+    return bool(_potentials(int(num_nodes), np.ascontiguousarray(edge_u, dtype=np.int64),
+                            np.ascontiguousarray(edge_v, dtype=np.int64), masks, adj_start, adj_other,
+                            adj_edge)[0])
+
+
+def tie_words(m1, m2):
+    """The nodes x with m1(x) = m2(x) < _INF, bit-packed as `certify` reads its words."""
+    tied = np.zeros(64 * max(1, -(-len(m1) // 64)), dtype=np.uint8)
+    tied[:len(m1)] = (m1 == m2) & (m2 < _INF)
+    return np.packbits(tied, bitorder="little").view(np.uint64)

@@ -94,7 +94,7 @@ from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
 from shepherd.decoders.edges import edge_sources
-from shepherd.decoders._certify import _BUCKET, _MAX_PRESOLVED, certify, presolve, tables
+from shepherd.decoders._certify import _BUCKET, _MAX_PRESOLVED, certify, coboundary, presolve, tables
 from shepherd.decoders._matching_edges import matching_edge_arrays, native_matching_edges
 
 if TYPE_CHECKING:
@@ -166,7 +166,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_u: np.ndarray, edge_cu: np.ndarray, edge_v: np.ndarray, edge_cv: np.ndarray,
                  edge_obs: np.ndarray, edge_weight: np.ndarray, num_dropped_hyperedges: int = 0,
-                 matching_passes: int = 4, fast: bool = False):
+                 matching_passes: int = 4, fast: bool = False, _columns=None):
         self.dimension = dimension
         self.matching_passes = matching_passes
         self.fast = bool(fast)
@@ -180,30 +180,80 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self.edge_obs = edge_obs
         self.edge_weight = edge_weight
         self.num_dropped_hyperedges = num_dropped_hyperedges   # for inspection only
-        self._build()
+        self._build(_columns)
 
-    def _build(self) -> None:
+    def _build(self, columns=None) -> None:
         """
         Derived state: the PyMatching graph, and the arrays the lifting kernel reads, which
         `_build_lift` makes on first use. Rebuilt after unpickling, so a decoder pickled by an
-        older version gets them too.
+        older version gets them too. `columns`: what `graph_columns` gives for these edges, when
+        the caller has it (`compile_decoder_for_dem`).
         """
-        self._batch = _batch_applies(self)
-        self._matching = _matching_graph(self)
+        if not self._build_native(columns):
+            self._batch = _batch_applies(self)
+            self._matching = _matching_graph(self)
+            # PyMatching wants syndromes of exactly its own length, which ends at the last
+            # detector that has an edge. Detectors without edges can never be matched, so they
+            # are left out.
+            self._num_nodes = self._matching.num_detectors
+            has_edge = np.zeros(self.num_detectors, dtype=bool)
+            has_edge[self.edge_u] = True
+            has_edge[self.edge_v[self.edge_v >= 0]] = True
+            self._matchable = has_edge[:self._num_nodes]
         # The graph with the observables as its only fault ids and `certify`'s tables, made on
-        # the first block that `_decode_certified` may decode: None until then, False when it may not.
+        # the first block that `_decode_certified` may decode once they pay (`_worth_building`):
+        # None until then, False when it may not.
         self._certified = None
         # Seconds per shot of the last blocks decoded by `_decode_certified` and by
         # `_decode_batch` alone, which `_certifies` weighs (None until measured), the blocks
-        # seen, and whether a block was decoded each way.
-        self._costs = [None, None, 0, False, False]
-        # PyMatching wants syndromes of exactly its own length, which ends at the last detector
-        # that has an edge. Detectors without edges can never be matched, so they are left out.
-        self._num_nodes = self._matching.num_detectors
-        has_edge = np.zeros(self.num_detectors, dtype=bool)
-        has_edge[self.edge_u] = True
-        has_edge[self.edge_v[self.edge_v >= 0]] = True
+        # seen, whether a block was decoded each way, the seconds `_decode_batch` took in all,
+        # and whether the observables are a coboundary (None until `_worth_building` asks).
+        self._costs = [None, None, 0, False, False, 0.0, None]
+
+    def _build_native(self, found=None) -> bool:
+        """
+        `_build`'s `_batch`, `_matching`, `_num_nodes` and `_matchable` from one call to
+        sdim._native (`graph_columns` in native/src/dem_edges.cpp, the steps of `_batch_applies`
+        and `_graph_from_columns` with the same results) and PyMatching's check-matrix loader,
+        which gives the graph `_graph_edge_by_edge` builds (`_graph_from_check_matrix`). False,
+        having set nothing, where it does not apply: no native module, or edges that are not
+        C-contiguous 1-D int64 nodes and coefficients, float64 weights and int64 observables, or
+        that the native call leaves to `_build`. `found`: that call's result, when the caller has
+        it.
+        """
+        if found is not None:
+            return self._load_native(found)
+        u, cu, v, cv, w, obs = (self.edge_u, self.edge_cu, self.edge_v, self.edge_cv, self.edge_weight,
+                                self.edge_obs)
+        nd, no = self.num_detectors, self.num_observables
+        if not (type(u) is type(cu) is type(v) is type(cv) is type(w) is type(obs) is np.ndarray
+                and u.dtype == cu.dtype == v.dtype == cv.dtype == obs.dtype == np.int64
+                and w.dtype == np.float64 and type(nd) is int and type(no) is int and 0 < nd < 2 ** 62
+                and 0 <= no < 2 ** 62 and type(self.dimension) is int
+                and all(a.flags.c_contiguous for a in (u, cu, v, cv, w, obs))):
+            return False
+        graph_columns = getattr(_sdim_native(), "graph_columns", None)
+        if graph_columns is None:
+            return False
+        found = graph_columns(u, cu, v, cv, w, obs, nd, no, self.dimension == 2, _MAX_EDGE_WEIGHT)
+        return found is not None and self._load_native(found)
+
+    def _load_native(self, found) -> bool:
+        """`_build_native` from what `graph_columns` gave for this decoder's edges."""
+        batch, ones, indices, indptr, nodes, ids, fptr, rows, has_edge = found
+        w = self.edge_weight
+        m = w.shape[0]
+        no = self.num_observables
+        check = _csc(ones[:indices.shape[0]], indices, indptr, (nodes, m))
+        faults = _csc(ones[:ids.shape[0]], ids, fptr, (rows, m))
+        matching = _load_columns(check, faults, w)
+        if batch:
+            matching.ensure_num_fault_ids(no if self.fast else max(no, _BATCH_MIN_FAULT_IDS))
+        self._batch = batch
+        self._matching = matching
+        self._num_nodes = matching.num_detectors
         self._matchable = has_edge[:self._num_nodes]
+        return True
 
     def __getattr__(self, name: str):
         # Only called for a missing attribute: the lift's arrays before their first use.
@@ -320,31 +370,37 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # Blocks of shots, so that the int64 residuals and the fired masks take about
         # _BLOCK_ENTRIES entries whatever the batch size.
         step = max(1, _BLOCK_ENTRIES // max(1, detections.shape[1]))
+        # `_decode_certified` keeps no int64 arrays of a block, so it takes larger ones.
+        wide = step * _CERTIFIED_BLOCK
         buffer = None
-        for start in range(0, shots, step):
-            block = detections[start:start + step]
+        start = 0
+        while start < shots:
+            certified = self._batch and self._certifies(shots - start, start == 0)
+            stop = start + (wide if certified else step)
+            block = detections[start:stop]
+            begin, start = start, stop
             if self._batch:
-                certified = self._certifies()
                 began = time.perf_counter()
                 if certified:
                     if buffer is None:
                         width = -(-self._num_nodes // 8)
-                        rows = min(step, shots)
+                        rows = min(wide, shots)
                         buffer = (np.empty((rows, width), dtype=np.uint64),
                                   np.empty((rows, -(-width // 8)), dtype=np.uint64))
-                    done = self._decode_certified(block, buffer, out[start:start + step])
+                    done = self._decode_certified(block, buffer, out[begin:stop])
                 else:
                     fired = _fired_mod2(block, self._matchable)
                     if fired is None and self.fast:
                         # A float array: `fast` must not fall back to the lift (see
                         # `_decode_batch`), so its values go through `_residuals` first.
                         fired = _fired_mod2(_residuals(block, 2), self._matchable)
-                    done = fired is not None and self._decode_batch(fired, out[start:start + step])
+                    done = fired is not None and self._decode_batch(fired, out[begin:stop])
                 if done:
                     self._timed(certified, began, block.shape[0])
                     continue
-            residuals = _residuals(block, self.dimension)
-            self._match_and_lift(residuals, out[start:start + step], self.matching_passes)
+            for at in range(begin, min(stop, shots), step):
+                residuals = _residuals(detections[at:at + step], self.dimension)
+                self._match_and_lift(residuals, out[at:at + step], self.matching_passes)
         return out
 
     def _decode_batch(self, fired: np.ndarray, out: np.ndarray) -> bool:
@@ -400,17 +456,24 @@ class CompiledMatchingDecoder(CompiledDecoder):
         out[:] = predictions[:, :no]
         return True
 
-    def _certifies(self) -> bool:
+    def _certifies(self, remaining: int = 0, first: bool = False) -> bool:
         """
         Whether `decode_shots` decodes its next block with `_decode_certified` rather than
-        `_decode_batch`. Both give the same predictions, so this only weighs their speed: the
-        certified decoding, unless the last blocks decoded each way found it slower. It is tried
-        again every `_RETRY_BLOCKS` blocks, and `_decode_batch` is first timed after a block
-        where `_decode_certified` decoded more than `_RETRY_FRACTION` of the shots again.
+        `_decode_batch`. Both give the same predictions, so this only weighs their speed: not
+        before its tables pay for themselves (`_worth_building`), then the certified decoding,
+        unless the last blocks decoded each way found it slower. It is tried again every
+        `_RETRY_BLOCKS` blocks, and `_decode_batch` is first timed after a block where
+        `_decode_certified` decoded more than `_RETRY_FRACTION` of the shots again.
+
+        Args:
+            remaining: The shots of this `decode_shots` call from the next block on.
+            first: Whether the next block is the first of its call.
         """
         if self.fast or not self._batch:
             return False
         if self._certified is None:
+            if not self._worth_building(remaining, first):
+                return False
             self._certified = _masks_and_tables(self)
         if self._certified is False:
             return False
@@ -421,12 +484,47 @@ class CompiledMatchingDecoder(CompiledDecoder):
             return self._certified[2] <= _RETRY_FRACTION
         return certified <= exact
 
+    def _worth_building(self, remaining: int, first: bool) -> bool:
+        """
+        Whether to make `_decode_certified`'s tables before the next block, which costs about
+        `_BUILD_SECONDS` once per process (loading the kernels) and `_BUILD_SECONDS_PER_EDGE`
+        per edge, and saves some `_GAIN` of `_decode_batch`'s time per shot. They are made when
+        the rest of this call saves that much, or, at the start of a call, when `_decode_batch`
+        has already taken `_AMORTIZE` times as long. A first call so is never made slower by
+        more than the estimate is off, and the cost is paid for many small calls. The estimates
+        are those of a slow shared machine; they change only when the tables are made.
+        """
+        if numba.config.DISABLE_JIT or self.num_observables > 64:
+            self._certified = False
+            return False
+        costs = self._costs
+        per_shot = costs[1]
+        if _BUILD_SCALE == 0:
+            return True
+        if per_shot is None:
+            return False
+
+        def pays(cob: bool) -> bool:
+            cost = _BUILD_SCALE * ((0 if _LOADED else _BUILD_SECONDS)
+                                   + len(self.edge_u) * _BUILD_SECONDS_PER_EDGE[cob])
+            return remaining * per_shot * _GAIN[cob] >= cost or (first and costs[5] >= _AMORTIZE * cost)
+
+        if not pays(True):
+            return False
+        if costs[6] is None:
+            self._build_lift()
+            costs[6] = coboundary(self._num_nodes, self._edge_u, self._edge_v, self.edge_obs,
+                                  self.num_observables, self._adj_start, self._adj_other, self._adj_edge)
+        return pays(costs[6])
+
     def _timed(self, certified: bool, began: float, shots: int) -> None:
         """Records the seconds per shot of a block that `_certifies` chose to decode as it did."""
-        if not self._batch or self.fast or not self._certified or shots == 0:
+        if not self._batch or self.fast or self._certified is False or shots == 0:
             return
         costs = self._costs
         costs[2] += 1
+        if not certified:
+            costs[5] += time.perf_counter() - began
         # The first block of each kind also prepares PyMatching's graph, so it is not timed.
         if costs[3 + (not certified)]:
             costs[0 if certified else 1] = (time.perf_counter() - began) / shots
@@ -459,7 +557,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             untouched), and None when `block` is neither an integer nor a boolean array.
         """
         masks, found, _, stats, keep = self._certified
-        n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary = found
+        n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary, ties = found
         no = self.num_observables
         shots = block.shape[0]
         width = keep.shape[0]
@@ -494,7 +592,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             except ValueError:
                 return False
             ok = certify(packed[:left], n, weights, scale, head, wide, shift,
-                         ball_ptr, ball_node, ball_dist, radius, cycle)
+                         ball_ptr, ball_node, ball_dist, radius, cycle, ties)
             redo = np.flatnonzero(~ok)
             again = redo.size
             if again:
@@ -768,16 +866,18 @@ def _masks_and_tables(decoder: CompiledMatchingDecoder):
     if found is None:
         return False
     # Loads the kernel now, so that the first block's time is the decoding's alone.
-    certify(np.zeros((0, 1), dtype=np.uint64), found[0], np.zeros(0), *found[1:10])
+    certify(np.zeros((0, 1), dtype=np.uint64), found[0], np.zeros(0), *found[1:10], found[12])
     width = -(-decoder._num_nodes // 8)
     keep = np.zeros(8 * width, dtype=np.uint8)
     keep[:decoder._num_nodes] = decoder._matchable
     keep = keep.view(np.uint64)
     empty = np.zeros((0, width), dtype=np.uint64)
-    presolve(empty, keep, empty, *found[2:],
+    presolve(empty, keep, empty, *found[2:12],
              np.zeros((0, decoder.num_observables), dtype=np.int64), np.zeros(0, dtype=np.int64),
              np.zeros((1, 3), dtype=np.int64))
     stats = np.zeros((_MAX_PRESOLVED // _BUCKET + 1, 3), dtype=np.int64)
+    global _LOADED
+    _LOADED = True
     return [_matching_graph(decoder, masks=True), found, 0.0, stats, keep]
 
 
@@ -980,17 +1080,49 @@ def _check_columns(u, v, w, obs, max_weight):
 def _load_columns(check, faults, w) -> pymatching.Matching:
     """The graph of PyMatching's check-matrix loader on these matrices and weights."""
     m = w.shape[0]
-    matching = pymatching.Matching()
-    loader = getattr(_cpp_pymatching(), "sparse_column_check_matrix_to_matching_graph", None)
-    if loader is None:
+    global _LOADER
+    if _LOADER is None:
+        _LOADER = getattr(_cpp_pymatching(), "sparse_column_check_matrix_to_matching_graph", False)
+    loader = _LOADER
+    if not loader:
+        matching = pymatching.Matching()
         matching.load_from_check_matrix(check, weights=w, faults_matrix=faults, merge_strategy="disallow",
                                         use_virtual_boundary_node=True)
     else:
         # What load_from_check_matrix does for these arguments: its other steps (converting the
         # matrices to csc_matrix, dropping stored zeros, error probabilities of -1, no
-        # repetitions) change nothing here.
-        matching._matching_graph = loader(check, w, np.full(m, -1.0), "disallow", True, 1, None, None, faults)
+        # repetitions) change nothing here. Matching() would make an empty graph only to drop it:
+        # its __init__ sets nothing but the graph.
+        matching = pymatching.Matching.__new__(pymatching.Matching)
+        matching._matching_graph = loader(check, w, _no_probabilities(m), "disallow", True, 1, None, None, faults)
     return matching
+
+
+# PyMatching's C++ check-matrix loader, False where it has none, None until looked up;
+# scipy.sparse.csc_matrix, None until imported.
+_LOADER = None
+_CSC_MATRIX = None
+
+
+def _no_probabilities(m: int) -> np.ndarray:
+    """m error probabilities of -1 (none), a read-only view of one shared array."""
+    global _NO_PROBABILITIES
+    shared = _NO_PROBABILITIES      # read once: another thread may replace it meanwhile
+    if shared.shape[0] < m:
+        shared = np.full(max(m, 2 * shared.shape[0]), -1.0)
+        shared.flags.writeable = False
+        _NO_PROBABILITIES = shared
+    return shared[:m]
+
+
+_NO_PROBABILITIES = np.full(0, -1.0)
+
+
+def _sdim_native():
+    """sdim's native module, or None (none built, or SDIM_NO_NATIVE set)."""
+    from sdim._backend import _native
+
+    return _native()
 
 
 def _cpp_pymatching():
@@ -1008,8 +1140,12 @@ def _csc(data, indices, indptr, shape):
     and copies where scipy allows it: PyMatching's loader reads only its data, indices, indptr
     and shape. The arrays are made by `_graph_from_check_matrix`, and valid.
     """
-    from scipy.sparse import csc_matrix
+    global _CSC_MATRIX
+    if _CSC_MATRIX is None:
+        from scipy.sparse import csc_matrix
 
+        _CSC_MATRIX = csc_matrix
+    csc_matrix = _CSC_MATRIX
     matrix = csc_matrix.__new__(csc_matrix)
     try:
         matrix.data, matrix.indices, matrix.indptr, matrix._shape = data, indices, indptr, shape
@@ -1044,6 +1180,20 @@ _DERIVED = ("_batch", "_matching", "_certified", "_costs", "_num_nodes", "_match
 # block where `_decode_certified` decoded more than this fraction of the shots again.
 _RETRY_BLOCKS = 32
 _RETRY_FRACTION = 0.02
+
+# `_decode_certified` takes blocks this many times as large as the others.
+_CERTIFIED_BLOCK = 4
+
+# `_worth_building`'s estimates, indexed by whether the observables are a coboundary: the
+# seconds to load the kernels, then per edge to make the tables (`_odd_cycle` makes the others
+# dearer), and the share of `_decode_batch`'s time the certified decoding saves. Tests set
+# _BUILD_SCALE to 0 to make the tables at once; _LOADED is set once a process has made them.
+_BUILD_SECONDS = 0.06
+_BUILD_SECONDS_PER_EDGE = (1.4e-5, 2.5e-6)
+_GAIN = (0.12, 0.25)
+_AMORTIZE = 3
+_BUILD_SCALE = 1.0
+_LOADED = False
 
 # decode_shots works on blocks of about this many (shot, detector) entries.
 _BLOCK_ENTRIES = 1 << 20
@@ -1575,8 +1725,11 @@ class MatchingDecoder(Decoder, name="pymatching"):
         # arrays in numba where it can (see decoders/_matching_edges.py), else from the line
         # mechanisms in Python. All three give the same edges bit for bit.
         check_edges(self.edges)
-        edges = native_matching_edges(dem, self.edges, self.hyperedges, _MIN_Q, AUTO_MAX_LINES_PER_MECHANISM)
+        columns = None
+        edges = native_matching_edges(dem, self.edges, self.hyperedges, _MIN_Q, AUTO_MAX_LINES_PER_MECHANISM,
+                                      _MAX_EDGE_WEIGHT)
         if edges is not None:
+            edges, columns = edges
             resolved, tables = "lines", False
         else:
             resolved = resolve_edges(self.edges, dem)
@@ -1590,7 +1743,7 @@ class MatchingDecoder(Decoder, name="pymatching"):
             dimension=d, num_detectors=nd, num_observables=no,
             edge_u=edge_u, edge_cu=edge_cu, edge_v=edge_v, edge_cv=edge_cv,
             edge_obs=edge_obs, edge_weight=edge_weight, num_dropped_hyperedges=dropped,
-            matching_passes=self.matching_passes, fast=self.fast)
+            matching_passes=self.matching_passes, fast=self.fast, _columns=columns)
 
         compiled.edges = resolved              # "lines" or "generators": what the lines were built from
         compiled.approximate_tables = tables
