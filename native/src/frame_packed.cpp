@@ -682,6 +682,46 @@ void bind_frame_packed(nb::module_& m) {
         "lo"_a.noconvert(), "flip"_a.noconvert(), "shots"_a, "out"_a.noconvert(), "bit_packed"_a, "isa"_a,
         "sdim.frame_packed.write at q = 2 into C-contiguous uint8 rows (one value per byte, or bit-packed).");
 
+    using Raw = nb::ndarray<nb::ro, nb::c_contig, nb::device::cpu>;
+    m.def(
+        "same_bytes",
+        [](Raw a, Raw b) {
+            if (a.nbytes() != b.nbytes()) return false;
+            const void* pa = a.data();
+            const void* pb = b.data();
+            const size_t n = a.nbytes();
+            nb::gil_scoped_release release;
+            return n == 0 || pa == pb || std::memcmp(pa, pb, n) == 0;
+        },
+        "a"_a.noconvert(), "b"_a.noconvert(),
+        "Whether two C-contiguous arrays hold the same bytes (the caller checks dtype and shape).");
+
+    using I64R = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+    m.def(
+        "same_sparse",
+        [](I64R x, I64R index, I64R values) {
+            const int64_t n = static_cast<int64_t>(x.shape(0));
+            const int64_t m = static_cast<int64_t>(index.shape(0));
+            if (static_cast<int64_t>(values.shape(0)) != m) throw nb::value_error("same_sparse: inconsistent arguments");
+            const int64_t* xs = x.data();
+            const int64_t* is = index.data();
+            const int64_t* vs = values.data();
+            nb::gil_scoped_release release;
+            int64_t pos = 0;
+            for (int64_t k = 0; k <= m; ++k) {
+                const int64_t i = k < m ? is[k] : n;
+                if (i < pos || i > n || (k < m && i == n)) return false;
+                uint64_t acc = 0;
+                for (int64_t j = pos; j < i; ++j) acc |= static_cast<uint64_t>(xs[j]);
+                if (acc != 0) return false;
+                if (k < m && xs[i] != vs[k]) return false;
+                pos = i + 1;
+            }
+            return true;
+        },
+        "x"_a.noconvert(), "index"_a.noconvert(), "values"_a.noconvert(),
+        "Whether the int64 array x is zero except x[index[k]] = values[k] (index increasing).");
+
     nb::class_<PackedDraw2>(m, "PackedDraw2", "The draw pass of sdim.frame_packed's q = 2 kernel for one layout.")
         .def(nb::init<PackedDraw2::U8, PackedDraw2::I64, PackedDraw2::I64, PackedDraw2::I64, PackedDraw2::F64,
                       PackedDraw2::I64, PackedDraw2::F64, int64_t, PackedDraw2::I64, PackedDraw2::I64,

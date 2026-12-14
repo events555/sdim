@@ -279,6 +279,34 @@ def test_program_not_in_a_basis_state_is_not_cached():
     assert program._frame_cache is None
 
 
+def test_large_tableau_changed_in_place():
+    """The cache keeps a large basis-state tableau by its nonzero entries: an in-place change of
+    one entry (Z -> Z^2 on qudit 0, still a basis state) is seen, and the next call is fresh."""
+    c = _memory(3, n=50)
+
+    def mutate(program):
+        program.initial_tableau.z_block[0, 0] = 2
+        program.initial_tableau.destab_x_block[0, 0] = 2
+
+    random.seed(4)
+    np.random.seed(4)
+    program = Program(c)
+    for method in ("sample_measurements", "sample_detectors"):
+        _check_against_fresh(program, method, 40, lambda: Program(c))
+    old = program._frame_cache
+    assert old is not None and program.initial_tableau.z_block.nbytes > 1 << 16
+    mutate(program)
+
+    def fresh():
+        f = Program(c)
+        mutate(f)
+        return f
+
+    for method in ("sample_measurements", "sample_detectors"):
+        _check_against_fresh(program, method, 40, fresh)
+    assert program._frame_cache is not old
+
+
 @pytest.mark.parametrize("d", (3, 65537))
 def test_nonlinear_detectors(d):
     """Detectors evaluated by their compiled functions give the fresh values too."""

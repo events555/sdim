@@ -3110,6 +3110,50 @@ def _tableau_arrays(tableau) -> tuple:
     return type(tableau), tableau.num_qudits, tableau.dimension, arrays
 
 
+class _SparseArray:
+    """A large int64 array of a cached tableau kept as its nonzero entries (see _compact_tableau)."""
+
+    __slots__ = ("dtype", "shape", "index", "values")
+
+    def __init__(self, array: np.ndarray):
+        flat = array.reshape(-1)
+        self.dtype = array.dtype
+        self.shape = array.shape
+        self.index = np.ascontiguousarray(np.flatnonzero(flat), dtype=np.int64)
+        self.values = np.ascontiguousarray(flat[self.index], dtype=np.int64)
+
+    def equals(self, x) -> bool:
+        """Whether x is an ndarray of this dtype and shape with these entries."""
+        if type(x) is not np.ndarray or x.dtype != self.dtype or x.shape != self.shape:
+            return False
+        from ._backend import _native
+        module = _native()
+        if module is not None and hasattr(module, "same_sparse") and x.flags.c_contiguous:
+            return bool(module.same_sparse(x.reshape(-1), self.index, self.values))
+        flat = x.reshape(-1)
+        return int(np.count_nonzero(flat)) == self.index.shape[0] and np.array_equal(flat[self.index], self.values)
+
+
+def _compact_tableau(arrays: tuple) -> tuple:
+    """
+    A result of _tableau_arrays to compare against (_same_tableau): its large, mostly zero int64
+    arrays (a basis state's blocks) as _SparseArray, so that a comparison reads the other side only.
+    """
+    def compact(x):
+        if (type(x) is np.ndarray and x.dtype == np.int64 and x.nbytes > 1 << 16
+                and 4 * int(np.count_nonzero(x)) < x.size):
+            return _SparseArray(x)
+        return x
+    return arrays[:3] + (tuple(compact(x) for x in arrays[3]),)
+
+
+def _same_bytes():
+    """sdim._native.same_bytes, or None without the extension."""
+    from ._backend import _native
+    module = _native()
+    return getattr(module, "same_bytes", None) if module is not None else None
+
+
 def _same_tableau(a: tuple, b: tuple) -> bool:
     """Whether two results of _tableau_arrays are equal, arrays compared by dtype, shape and entries."""
     if a[:3] != b[:3]:
@@ -3118,11 +3162,18 @@ def _same_tableau(a: tuple, b: tuple) -> bool:
         if x is None or y is None:
             if x is not y:
                 return False
+        elif type(y) is _SparseArray:
+            if not y.equals(x):
+                return False
         elif type(x) is not np.ndarray or type(y) is not np.ndarray or x.dtype != y.dtype or x.shape != y.shape:
             return False
         elif x.dtype.kind in "iub" and x.nbytes <= 1 << 16:
             # Integer entries are equal exactly when their bytes are; cheaper than array_equal when small.
             if x.tobytes() != y.tobytes():
+                return False
+        elif x.dtype.kind in "iub" and x.flags.c_contiguous and y.flags.c_contiguous and _same_bytes() is not None:
+            # A large tableau: one memcmp, without array_equal's temporary.
+            if not _same_bytes()(x, y):
                 return False
         elif not np.array_equal(x, y):
             return False
@@ -4444,7 +4495,7 @@ class Program:
             initial_copy = copy.deepcopy(initial)
         except Exception:
             return None                 # params that cannot be copied
-        cache = _FrameCache(entries, fields, params, copies, (initial_copy, _tableau_arrays(initial_copy)), size,
+        cache = _FrameCache(entries, fields, params, copies, (initial_copy, _compact_tableau(_tableau_arrays(initial_copy))), size,
                             ir_array, detector_info, noise_model, plan, draws, state_before, reference)
         if records is not None and np.array_equal(records.slots, plan.record_qudit):
             cache.random_rows = np.flatnonzero(~records.deterministic.astype(bool))
