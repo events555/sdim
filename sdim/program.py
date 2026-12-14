@@ -5,7 +5,7 @@ import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
-from .tableau.tableau_prime import ExtendedTableau
+from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau import tableau_prime as _tableau_prime
 from .tableau.tableau_gates import *
 from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
@@ -797,10 +797,8 @@ def _frame_block_size(n_qudits: int, z_used: bool) -> int:
     """
     bytes_per_shot = (16 if z_used else 8) * max(int(n_qudits), 1)
     target = (1 << 20) // bytes_per_shot
-    block = 64
-    while block * 2 <= target and block < 4096:
-        block *= 2
-    return block
+    # The largest power of two at most target, kept in [64, 4096].
+    return min(max(1 << max(target.bit_length() - 1, 0), 64), 4096)
 
 
 def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray, d: int) -> tuple:
@@ -1051,7 +1049,7 @@ class _FrameStream:
         else:
             self._make_noise(plan, noise_model)
         # One draw from NumPy's global generator seeds the kernel's generator.
-        seed = np.uint64(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+        seed = np.random.randint(0, 2 ** 64, dtype=np.uint64)
         self.plan = plan
         self.position = 0
         # Memoised on the plan, whose arrays do not change; a cached plan's copies share it.
@@ -1516,13 +1514,17 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
     if not lazy_noise:
         return ir_array, np.empty((1, extra_shots, 2), dtype=np.int64), detection_info
     count = noise_kind.shape[0]
+    # np.full(count, -1) twice, without its Python wrapper.
+    cdf_offset = np.empty(count, dtype=np.int64)
+    cdf_offset.fill(-1)
+    table_offset = cdf_offset.copy()
     noise_model = NoiseModel(
         kind=noise_kind,
         mode=noise_mode,
         log_q=noise_log_q,
-        cdf_offset=np.full(count, -1, dtype=np.int64),
+        cdf_offset=cdf_offset,
         cdf_data=np.zeros(0, dtype=np.float64),
-        table_offset=np.full(count, -1, dtype=np.int64),
+        table_offset=table_offset,
         table_size=np.zeros(count, dtype=np.int64),
         table_cdf=np.zeros(0, dtype=np.float64),
         table_exponents=np.zeros((0, 4), dtype=np.int64),
@@ -2946,6 +2948,20 @@ _TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "dest
 _ATOMIC_TYPES = frozenset((int, float, str, bool, type(None)))
 
 
+def _default_tableau(n: int, d: int):
+    """tableau_prime.default_extended_tableau(n, d), with its arrays made by sdim._native where it can."""
+    native = _backend._native()
+    arrays = None if native is None else native.tableau_identity(n)
+    if arrays is None:
+        return _tableau_prime.default_extended_tableau(n, d)
+    phase, z, x, destab_phase, destab_z, destab_x = arrays
+    tableau = object.__new__(ExtendedTableau)
+    tableau.__dict__.update(
+        num_qudits=n, dimension=d, phase_vector=phase, z_block=z, x_block=x, destab_phase_vector=destab_phase,
+        destab_z_block=destab_z, destab_x_block=destab_x)
+    return tableau
+
+
 def _fresh_tableau(initial):
     """
     copy.deepcopy(initial), with the answer of its _fast_params cached, when that answer is the
@@ -2963,19 +2979,24 @@ def _fresh_tableau(initial):
     if type(n) is not int or type(d) is not int or not 2 <= d < 2 ** 31 or (d % 2 == 0 and d != 2):
         return None
     arrays = [state.get(key) for key in _TABLEAU_ARRAYS]
-    square, row = (n, n), (n,)
-    for array, shape in zip(arrays, (square, square, row, square, square, row)):
-        if (type(array) is not np.ndarray or array.dtype != _INT64 or array.shape != shape
-                or not array.flags.c_contiguous):
+    native = _backend._native()
+    # The checks and the copies below in one call, for arrays of NumPy's own int64 dtype.
+    copies = None if native is None else native.tableau_copies(*arrays, n)
+    if copies is None:
+        square, row = (n, n), (n,)
+        for array, shape in zip(arrays, (square, square, row, square, square, row)):
+            if (type(array) is not np.ndarray or array.dtype != _INT64 or array.shape != shape
+                    or not array.flags.c_contiguous):
+                return None
+        if len(set(map(id, arrays))) != 6:
             return None
-    if len(set(map(id, arrays))) != 6:
-        return None
     if len(state) != 8:
         # Besides the six arrays, only values that deepcopy keeps as they are.
         for key, value in state.items():
             if key not in _TABLEAU_ARRAYS and type(value) not in _ATOMIC_TYPES:
                 return None
-    copies = [array.copy() for array in arrays]
+    if copies is None:
+        copies = [array.copy() for array in arrays]
     state.update(zip(_TABLEAU_ARRAYS, copies))
     tableau = object.__new__(ExtendedTableau)
     tableau.__dict__.update(state)
@@ -3669,12 +3690,16 @@ class Program:
         self._frame_signature = None
         # The packed detector error model of method="dem" (see _DemCache).
         self._dem_cache = None
+        pending = None
         if tableau is None:
-            n, d = circuit.num_qudits, circuit.dimension
-            if type(n) is int and type(d) is int and n >= 0 and isprime(d):
-                self.stabilizer_tableau = _tableau_prime.default_extended_tableau(n, d)
-            elif isprime(circuit.dimension):
-                self.stabilizer_tableau = ExtendedTableau(circuit.num_qudits, circuit.dimension)
+            if isprime(circuit.dimension):
+                n, d = circuit.num_qudits, circuit.dimension
+                if type(n) is int and type(d) is int and n >= 0:
+                    # ExtendedTableau(n, d) and its copy, made when one of them is first read.
+                    pending = PendingIdentity(n, d)
+                    self.stabilizer_tableau = pending
+                else:
+                    self.stabilizer_tableau = ExtendedTableau(n, d)
             else:
                 self.stabilizer_tableau = WeylTableau(circuit.num_qudits, circuit.dimension)
         else:
@@ -3687,7 +3712,19 @@ class Program:
                 self.stabilizer_tableau.dimension = operator.index(tableau.dimension)
         self.circuits = [circuit]
         self.measurement_results = []
-        self.initial_tableau = copy.copy(self.stabilizer_tableau)
+        if pending is not None:
+            self.initial_tableau = pending
+        else:
+            tableau = self._stabilizer_tableau
+            if type(tableau) is ExtendedTableau and copyreg.dispatch_table.get(ExtendedTableau) is None:
+                # What copy.copy makes through ExtendedTableau.__copy__, without the calls.
+                initial = object.__new__(ExtendedTableau)
+                state = initial.__dict__
+                state.update(tableau.__dict__)
+                state.pop("_fast_key", None)
+                self.initial_tableau = initial
+            else:
+                self.initial_tableau = copy.copy(tableau)
         self._tableau_noise_enabled = True
         # The sampling forms of the pauli_probs tables met while a tableau simulation runs (see
         # _simulate_tableau), or None outside one.
@@ -3757,14 +3794,61 @@ class Program:
             state["_stabilizer_tableau"] = state["_lazy_tableau"].materialize()
             del state["_lazy_tableau"]
         try:
-            return state["_stabilizer_tableau"]
+            tableau = state["_stabilizer_tableau"]
         except KeyError:
             raise AttributeError("'Program' object has no attribute '_stabilizer_tableau'") from None
+        if type(tableau) is PendingIdentity:
+            self._make_identity(tableau)
+            tableau = state["_stabilizer_tableau"]
+        return tableau
 
     @_stabilizer_tableau.setter
     def _stabilizer_tableau(self, value):
         self.__dict__.pop("_lazy_tableau", None)
         self.__dict__["_stabilizer_tableau"] = value
+
+    # The initial tableau.  The default one, and the tableau that starts as its copy, are made when
+    # one of them is first read (a PendingIdentity under both names until then; see _make_identity).
+    @property
+    def initial_tableau(self):
+        state = self.__dict__
+        try:
+            tableau = state["initial_tableau"]
+        except KeyError:
+            raise AttributeError("'Program' object has no attribute 'initial_tableau'") from None
+        if type(tableau) is PendingIdentity:
+            self._make_identity(tableau)
+            tableau = state["initial_tableau"]
+        return tableau
+
+    @initial_tableau.setter
+    def initial_tableau(self, value):
+        self.__dict__["initial_tableau"] = value
+
+    @initial_tableau.deleter
+    def initial_tableau(self):
+        try:
+            del self.__dict__["initial_tableau"]
+        except KeyError:
+            raise AttributeError("initial_tableau") from None
+
+    def _make_identity(self, pending) -> None:
+        """
+        Makes the default tableau that __init__ left pending, as __init__ made it before: the
+        tableau, ExtendedTableau(n, d), and the initial tableau, its shallow copy (which shares its
+        arrays), both at once, under whichever of the two names still holds `pending`.
+        """
+        state = self.__dict__
+        tableau = _default_tableau(pending.num_qudits, pending.dimension)
+        if state.get("_stabilizer_tableau") is pending:
+            state["_stabilizer_tableau"] = tableau
+        if state.get("initial_tableau") is pending:
+            state["initial_tableau"] = copy.copy(tableau)
+
+    def _shot_initial(self):
+        """The initial tableau as shots read it: a PendingIdentity stays one (see TableauRunner)."""
+        tableau = self.__dict__.get("initial_tableau")
+        return tableau if type(tableau) is PendingIdentity else self.initial_tableau
 
     def __getstate__(self):
         # A copy or a pickle holds the reference shot itself, under the public names that a
@@ -3776,6 +3860,10 @@ class Program:
             self._measurement_results       # the result objects, from the arrays
         if "_lazy_tableau" in self.__dict__:
             self._stabilizer_tableau        # the tableau, from the packed one
+        for name in ("_stabilizer_tableau", "initial_tableau"):
+            pending = self.__dict__.get(name)
+            if type(pending) is PendingIdentity:
+                self._make_identity(pending)
         state = self.__dict__.copy()
         state.pop("_reference_records", None)
         for name in ("stabilizer_tableau", "measurement_results"):
@@ -3805,7 +3893,9 @@ class Program:
         if "_lazy_tableau" in self.__dict__:
             lazy = self.__dict__["_lazy_tableau"]
             return lazy.num_qudits, lazy.dimension
-        tableau = self._stabilizer_tableau
+        tableau = self.__dict__.get("_stabilizer_tableau")
+        if type(tableau) is not PendingIdentity:
+            tableau = self._stabilizer_tableau
         return tableau.num_qudits, tableau.dimension
 
     def _settle_reference(self) -> None:
@@ -3857,6 +3947,10 @@ class Program:
         If the initial `tableau` is not one, the shots after the reference shot run on the tableau instead, which is as
         slow as `force_tableau=True`, and the results take the frame sampler's form described below.  Detectors are then
         evaluated on each shot's outcome shifts from the reference shot, (value - reference value) mod d, as for frame shots.
+
+        Random measurement outcomes are drawn from Python's `random` module, and noise (on the tableau and in the frame
+        sampler) from NumPy's global generator (`np.random`), so seed both (`random.seed` and `np.random.seed`) to
+        reproduce a noisy run.
 
         Args:
             shots (int): The number of times to run the simulation.
@@ -4615,7 +4709,7 @@ class Program:
                 _TWO_QUDIT_FRAME_TABLE)
             if prep is None:
                 return None
-            program, k, fast, gate_ids, out = prep
+            program, k, fast, gate_ids, out, z_used = prep
             fast = (*fast, operations)
         else:
             if _member(arrays[1], _NON_CLIFFORD_TABLE).any():
@@ -4645,6 +4739,7 @@ class Program:
             if out is None or type(out[0]) is str:
                 return None
             k = measuring.shape[0]
+            z_used = None
         tableau = _fresh_tableau(initial)
         if tableau is None:
             tableau = copy.deepcopy(initial)
@@ -4669,6 +4764,9 @@ class Program:
         ir_array, _, detector_info, noise_model = _store_build_ir(circuit, n, circuit.dimension, True, shots, fast,
                                                                   frame)
         plan = _FramePlan(int(d), int(n), int(shots), gate_ids, *out)
+        if z_used is not None:
+            # _FrameStream's block size, from what sdim._native saw of zf and z_live0.
+            plan.__dict__["_block_size"] = _frame_block_size(plan.n_qudits, z_used)
         # _FrameStream's noise arrays, which _make_noise makes the same: store_ir's noise rows are
         # one per noise gate of the plan, of kinds 0 to 3 and without tables, so its checks pass.
         noise = (noise_model.kind, noise_model.mode, noise_model.log_q, noise_model.cdf_offset,
@@ -4734,17 +4832,20 @@ class Program:
             self._measurement_results = self._stabilizer_tableau = None
             reference = cache.reference if same else None
         else:
+            # As _frame_shots runs it: with records, natively where it can.
             self._tableau_noise_enabled = False
             try:
-                self._simulate_tableau(SimulationOptions(shots=1))
+                records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
             finally:
                 self._tableau_noise_enabled = True
             dimension = int(cache.size[1])
             plan = cache.plan
-            reference = np.array(
-                [self._measurement_results[q][m][0].measurement_value % dimension
-                 for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
-                dtype=np.int64)
+            reference = None if records is None else records.reference(plan.record_qudit, dimension)
+            if reference is None:
+                reference = np.array(
+                    [self._measurement_results[q][m][0].measurement_value % dimension
+                     for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
+                    dtype=np.int64)
         # dataclasses.replace(cache.plan, shots=shots), without its __init__ call.
         plan = object.__new__(_FramePlan)
         plan.__dict__.update(cache.plan.__dict__)
@@ -4865,7 +4966,7 @@ class Program:
         runner = None
         if not (options.verbose or options.show_gate or options.record_tableau):
             from .tableau.tableau_runner import TableauRunner
-            runner = TableauRunner.compile(self.circuits, self.initial_tableau, self._qudit_positions,
+            runner = TableauRunner.compile(self.circuits, self._shot_initial(), self._qudit_positions,
                                            self._tableau_noise_enabled, options.shots)
 
         # The loops below hold the results and the tableau of the shot in locals: both are
@@ -4873,13 +4974,18 @@ class Program:
         results = self._measurement_results
 
         if options.shots == 1 and not records and runner is not None:
-            lazy = runner.bits_shot(self.initial_tableau, self._tableau_noise_enabled)
+            lazy = runner.bits_shot(self._shot_initial(), self._tableau_noise_enabled)
             if lazy is not None:
                 return self._run_bits_shot(runner, lazy, results, options)
 
         # Iterate over each shot.
         for shot in range(options.shots):
-            self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
+            initial = self._shot_initial()
+            if type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None:
+                # What the deep copy of the tableau it stands for is.
+                self.stabilizer_tableau = initial.make()
+            else:
+                self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
             tableau = self._stabilizer_tableau
             measurement_counts = [0] * num_qudits  
             if records and runner is not None and options.shots == 1 and not options.show_measurement \
@@ -5017,9 +5123,16 @@ class Program:
         states are unchanged by that.  A stabilizer state is one exactly when no generator has an
         X part mod d.
         """
-        x_block = self.initial_tableau.x_block
+        if type(self.__dict__.get("initial_tableau")) is PendingIdentity:
+            return True
+        initial = self.initial_tableau
+        x_block = initial.x_block
+        native = _backend._native()
+        found = None if native is None else native.basis_state(x_block, initial.dimension)
+        if found is not None:
+            return found
         # The default tableau has no nonzero entry at all, which is much quicker to see than x mod d.
-        return not x_block.any() or not (x_block % self.initial_tableau.dimension != 0).any()
+        return not x_block.any() or not (x_block % initial.dimension != 0).any()
 
     def _sample_with_tableau(self, options: SimulationOptions, building_error_mechanism: bool = False) -> tuple:
         """

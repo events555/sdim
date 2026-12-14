@@ -23,7 +23,7 @@ namespace numpy_out_detail {
 
 // numpy.empty and the dtypes made here, looked up once with the GIL held.
 struct Numpy {
-    PyObject* empty = nullptr;
+    PyObject* empty_fn = nullptr;
     PyObject* f64 = nullptr;
     PyObject* i64 = nullptr;
     PyObject* i32 = nullptr;
@@ -31,9 +31,102 @@ struct Numpy {
     PyObject* u8 = nullptr;
     PyObject* boolean = nullptr;
     bool failed = false;
+    // NumPy's C API, read from its _ARRAY_API capsule once ok() holds: the ndarray type and
+    // PyArray_NewFromDescr, which numpy.empty calls itself.  Null where they could not be checked
+    // (see load_api); numpy.empty then makes the arrays.
+    using NewFromDescr = PyObject* (*)(PyTypeObject*, PyObject*, int, const Py_ssize_t*, const Py_ssize_t*, void*,
+                                       int, PyObject*);
+    PyTypeObject* array_type = nullptr;
+    NewFromDescr new_from_descr = nullptr;
+
+    // The data pointer of an array that new_from_descr made: the field after the object header.
+    static char* data_of(PyObject* array) {
+        return *reinterpret_cast<char**>(reinterpret_cast<char*>(array) + sizeof(PyObject));
+    }
+
+    // Takes the C API from the capsule, and keeps it only if it makes what numpy.empty makes here:
+    // an exact ndarray of the dtype and shape asked for, whose buffer starts at data_of.
+    void load_api() {
+        PyObject* module = PyImport_ImportModule("numpy._core._multiarray_umath");
+        if (module == nullptr) {
+            PyErr_Clear();
+            module = PyImport_ImportModule("numpy.core._multiarray_umath");
+        }
+        PyObject* capsule = module ? PyObject_GetAttrString(module, "_ARRAY_API") : nullptr;
+        Py_XDECREF(module);
+        void** api = nullptr;
+        if (capsule != nullptr && PyCapsule_CheckExact(capsule))
+            api = static_cast<void**>(PyCapsule_GetPointer(capsule, nullptr));
+        Py_XDECREF(capsule);
+        PyErr_Clear();
+        if (api == nullptr) return;
+        PyObject* numpy = PyImport_ImportModule("numpy");
+        PyObject* ndarray = numpy ? PyObject_GetAttrString(numpy, "ndarray") : nullptr;
+        Py_XDECREF(numpy);
+        const bool same_type = ndarray != nullptr && ndarray == static_cast<PyObject*>(api[2]);
+        Py_XDECREF(ndarray);   // the type lives as long as NumPy, which this module holds
+        PyErr_Clear();
+        if (!same_type) return;
+        auto make = reinterpret_cast<NewFromDescr>(api[94]);
+        auto type = static_cast<PyTypeObject*>(api[2]);
+        PyObject* dtypes[2] = {i64, u8};
+        const Py_ssize_t sizes[2] = {8, 1};
+        for (int k = 0; k < 2; ++k) {
+            const Py_ssize_t dims[2] = {3, 2};
+            Py_INCREF(dtypes[k]);
+            PyObject* array = make(type, dtypes[k], 2, dims, nullptr, nullptr, 0, nullptr);
+            if (array == nullptr) {
+                PyErr_Clear();
+                return;
+            }
+            Py_buffer view;
+            bool good = Py_TYPE(array) == type
+                        && PyObject_GetBuffer(array, &view, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) == 0;
+            if (good) {
+                good = view.buf == data_of(array) && view.len == 6 * sizes[k] && view.itemsize == sizes[k]
+                       && view.ndim == 2 && view.shape[0] == 3 && view.shape[1] == 2;
+                PyBuffer_Release(&view);
+            }
+            PyObject* dtype = good ? PyObject_GetAttrString(array, "dtype") : nullptr;
+            good = good && dtype == dtypes[k];
+            Py_XDECREF(dtype);
+            Py_DECREF(array);
+            PyErr_Clear();
+            if (!good) return;
+        }
+        array_type = type;
+        new_from_descr = make;
+    }
+
+    // A new C-contiguous array of `dtype` and shape (rows,) (nd 1) or (rows, cols) (nd 2) as
+    // numpy.empty makes it, its data at `data`; null with a Python error set on failure.
+    PyObject* empty(PyObject* dtype, int nd, size_t rows, size_t cols, void*& data) {
+        if (new_from_descr != nullptr) {
+            const Py_ssize_t dims[2] = {static_cast<Py_ssize_t>(rows), static_cast<Py_ssize_t>(cols)};
+            Py_INCREF(dtype);   // stolen
+            PyObject* array = new_from_descr(array_type, dtype, nd, dims, nullptr, nullptr, 0, nullptr);
+            if (array != nullptr) data = data_of(array);
+            return array;
+        }
+        PyObject* shape = nd == 1 ? PyLong_FromSize_t(rows)
+                                  : Py_BuildValue("(nn)", static_cast<Py_ssize_t>(rows), static_cast<Py_ssize_t>(cols));
+        if (shape == nullptr) return nullptr;
+        PyObject* args[2] = {shape, dtype};
+        PyObject* array = PyObject_Vectorcall(empty_fn, args, 2, nullptr);
+        Py_DECREF(shape);
+        if (array == nullptr) return nullptr;
+        Py_buffer view;
+        if (PyObject_GetBuffer(array, &view, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS) != 0) {
+            Py_DECREF(array);
+            return nullptr;
+        }
+        data = view.buf;
+        PyBuffer_Release(&view);
+        return array;
+    }
 
     bool ok() {
-        if (empty != nullptr) return true;
+        if (empty_fn != nullptr) return true;
         if (failed) return false;
         PyObject* numpy = PyImport_ImportModule("numpy");
         PyObject* dtype = numpy ? PyObject_GetAttrString(numpy, "dtype") : nullptr;
@@ -56,7 +149,8 @@ struct Numpy {
             return false;
         }
         f64 = got[0], i64 = got[1], i32 = got[2], u64 = got[3], u8 = got[4], boolean = got[5];
-        empty = fn;     // last: set once everything it needs is in place
+        load_api();
+        empty_fn = fn;     // last: set once everything it needs is in place
         return true;
     }
 
@@ -88,28 +182,11 @@ template <typename T>
 nb::object numpy_copy(const void* data, size_t rows, size_t cols = 0) {
     auto& np = numpy_out_detail::numpy();
     if (!np.ok()) return nb::none();
-    PyObject* shape = cols == 0 ? PyLong_FromSize_t(rows)
-                                : Py_BuildValue("(nn)", static_cast<Py_ssize_t>(rows), static_cast<Py_ssize_t>(cols));
-    if (shape == nullptr) throw nb::python_error();
-    PyObject* args[2] = {shape, np.dtype<T>()};
-    PyObject* array = PyObject_Vectorcall(np.empty, args, 2, nullptr);
-    Py_DECREF(shape);
+    void* out = nullptr;
+    PyObject* array = np.empty(np.dtype<T>(), cols == 0 ? 1 : 2, rows, cols, out);
     if (array == nullptr) throw nb::python_error();
     const size_t bytes = rows * (cols == 0 ? 1 : cols) * sizeof(T);
-    if (bytes != 0) {
-        Py_buffer view;
-        if (PyObject_GetBuffer(array, &view, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS) != 0) {
-            Py_DECREF(array);
-            throw nb::python_error();
-        }
-        if (static_cast<size_t>(view.len) != bytes) {
-            PyBuffer_Release(&view);
-            Py_DECREF(array);
-            throw std::runtime_error("numpy.empty made an array of another size");
-        }
-        std::memcpy(view.buf, data, bytes);
-        PyBuffer_Release(&view);
-    }
+    if (bytes != 0) std::memcpy(out, data, bytes);
     return nb::steal(array);
 }
 
@@ -120,22 +197,10 @@ nb::object numpy_fresh(size_t rows, size_t cols, bool zeroed) {
     const size_t bytes = rows * (cols == 0 ? 1 : cols) * sizeof(T);
     auto& np = numpy_out_detail::numpy();
     if (bytes > numpy_out_detail::kCopyBytes || !np.ok()) return nb::none();
-    PyObject* shape = cols == 0 ? PyLong_FromSize_t(rows)
-                                : Py_BuildValue("(nn)", static_cast<Py_ssize_t>(rows), static_cast<Py_ssize_t>(cols));
-    if (shape == nullptr) throw nb::python_error();
-    PyObject* args[2] = {shape, np.dtype<T>()};
-    PyObject* array = PyObject_Vectorcall(np.empty, args, 2, nullptr);
-    Py_DECREF(shape);
+    void* out = nullptr;
+    PyObject* array = np.empty(np.dtype<T>(), cols == 0 ? 1 : 2, rows, cols, out);
     if (array == nullptr) throw nb::python_error();
-    if (zeroed && bytes != 0) {
-        Py_buffer view;
-        if (PyObject_GetBuffer(array, &view, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS) != 0) {
-            Py_DECREF(array);
-            throw nb::python_error();
-        }
-        std::memset(view.buf, 0, static_cast<size_t>(view.len));
-        PyBuffer_Release(&view);
-    }
+    if (zeroed && bytes != 0) std::memset(out, 0, bytes);
     return nb::steal(array);
 }
 

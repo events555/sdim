@@ -16,7 +16,6 @@ only on the first call that needs it, so the extension never slows `import sdim`
 
 from __future__ import annotations
 
-import contextlib
 import os
 import threading
 
@@ -232,21 +231,23 @@ def make_instructions(cls, gate_data, gate_name, controls, targets, gate_id, nam
 _FIELDS = threading.local()
 
 
-@contextlib.contextmanager
-def shared_instruction_fields():
+class shared_instruction_fields:
     """
     While this context is open (in this thread), `instruction_fields` reads each list of
     operations once and gives later calls on the same, unchanged list copies of what it read.  For
     one compile that reads its circuits in several places: nothing changes the circuits inside it.
-    A list of another length, or another list at the same address, is read again.
+    A list of another length, or another list at the same address, is read again.  A class rather
+    than a contextlib generator, which costs microseconds per use on a first call.
     """
-    outer = getattr(_FIELDS, "memo", None)
-    if outer is None:
-        _FIELDS.memo = {}
-    try:
-        yield
-    finally:
+    __slots__ = ("_outer",)
+
+    def __enter__(self):
+        outer = self._outer = getattr(_FIELDS, "memo", None)
         if outer is None:
+            _FIELDS.memo = {}
+
+    def __exit__(self, *exc_info):
+        if self._outer is None:
             _FIELDS.memo = None
 
 

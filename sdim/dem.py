@@ -3111,35 +3111,49 @@ class CompiledDemSampler:
         self._num_observables = dem.num_observables
         # The model packed for the fast walk (sdim.dem_fast), or None for the default walk.
         self._fast = None
-        flat = []
+        # The sampler's packed model: sdim._native's DemSamplerCore, which keeps the arrays of
+        # `_sampler_arrays` with its walk plan and makes them as Python arrays only when asked (see
+        # `_arrays`), or None, the arrays then being made here, in `_arrays_made`, and the items
+        # `_sampler_arrays` appends to `flat` in `_flat_made`.
+        self._core = None
+        self._arrays_made = None
+        self._flat_made = None
+        # Whether the sampler draws anything: the fast walk, or a model with mechanisms.
+        self._live = bool(fast or dem.mechanisms)
         if fast:
             from .dem_fast import FastWalk
             self._fast = FastWalk(dem)
-            self._arrays = None
+        elif dem.mechanisms:
+            self._core = _native_sampler_core(dem, seed)
+            if self._core is None:
+                flat = self._flat_made = []
+                self._arrays_made = _sampler_arrays(dem, flat)
         else:
-            self._arrays = _sampler_arrays(dem, flat) if dem.mechanisms else None
+            self._flat_made = []
+        # The DemWalkPlan of `_arrays` (False where dem_walk does not take them), made on the first draw.
+        self._walk = [None]
         # An int seed gives the same SeedSequence whenever it is made: the stream takes its key from
         # sdim._native and the fault-count draws make it on first use. Any other seed is made into one
         # SeedSequence for both streams now, so that with seed=None they come from the same fresh entropy.
-        key = None
-        if type(seed) is int and 0 <= seed < 1 << 64:
+        core = self._core
+        key = core.key if core is not None else None
+        if key is None and type(seed) is int and 0 <= seed < 1 << 64:
             native = _backend._native()
             key = native.seed_stream_key(seed) if native is not None else None
         if key is None:
             seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
             self._stream = _BlockStream(seed, ahead=64)
+            if core is not None:
+                core.set_key(*self._stream._key)
         else:
             self._stream = _BlockStream._keyed(key, 64)
-        # The arguments of the fault-count draws (`_fault_count`), made on first use.
+        # The arguments of the fault-count draws (`_fault_count`), made on first use with the items of `_flat`.
         self._fault_count_args = None if fast else (
-            dem.dimension, dem.num_detectors, dem.num_observables, flat[0] if flat else None, seed, self._dtype,
-            flat[1][2] if flat else None)
+            dem.dimension, dem.num_detectors, dem.num_observables, seed, self._dtype)
         self._fault_count_made = None
-        # What the fired lists need: the mechanism of every packed block and how many numbers it draws.
-        self._fired_arrays = flat[1] if flat else None
-        # What `apply_fired` reads on its first call, which builds `_replay` from them and the packed model.
+        # What `apply_fired` reads on its first call, which builds `_replay` from `_loose`, `_fired_arrays`
+        # and the packed model.
         self._dimension = dem.dimension
-        self._loose = flat[2] if flat else None
         self._replay = None
         self._next_block = 0
         # The last block drawn, while the calls have returned only its first rows (a `_Rest`).
@@ -3162,7 +3176,9 @@ class CompiledDemSampler:
                 args = self._fault_count_args
                 if draws is None and args is not None:
                     from .fault_count import _FaultCountDraws
-                    dimension, num_detectors, num_observables, flat, seed, dtype, coefficients = args
+                    dimension, num_detectors, num_observables, seed, dtype = args
+                    items = self._flat()
+                    flat, coefficients = (items[0], items[1][2]) if items else (None, None)
                     if not isinstance(seed, np.random.SeedSequence):
                         seed = np.random.SeedSequence(seed)
                     draws = _FaultCountDraws(dimension, num_detectors, num_observables, flat, seed, dtype,
@@ -3171,7 +3187,34 @@ class CompiledDemSampler:
                     # arguments go only after it, and are read only under the lock.
                     self._fault_count_made = draws
                     self._fault_count_args = None
+                    made = self._flat_made
+                    if made:
+                        # Only the draws need the first item from now on: the sampler lets it go.
+                        self._flat_made = [None, *made[1:]]
         return draws
+
+    def _flat(self):
+        """The items `_sampler_arrays` appends to its `flat` list for the sampler's model: [] without mechanisms, None with fast=True."""
+        core = self._core
+        return core.flat() if core is not None else self._flat_made
+
+    @property
+    def _arrays(self):
+        """What `_sampler_arrays` returns for the sampler's model, or None with fast=True or no mechanisms."""
+        core = self._core
+        return core.arrays() if core is not None else self._arrays_made
+
+    @property
+    def _fired_arrays(self):
+        """What the fired lists need: the mechanism of every packed block and how many numbers it draws."""
+        items = self._flat()
+        return items[1] if items else None
+
+    @property
+    def _loose(self):
+        """The mechanisms without a block in the packed model (see `_sampler_arrays`), for `apply_fired`."""
+        items = self._flat()
+        return items[2] if items else None
 
     @property
     def _scratch(self):
@@ -3234,7 +3277,10 @@ class CompiledDemSampler:
         """Fills det and obs from blocks block, block + 1, ... of the stream (see `_draw_blocks`), with this sampler's walk."""
         if self._fast is not None:
             return self._fast.draw(self._stream, block, det, obs, packed is not None)
-        return _draw_blocks(self._arrays, self._stream, block, det, obs, bits=packed)
+        core = self._core
+        if core is not None:
+            return _draw_blocks(None, self._stream, block, det, obs, bits=packed, walk=self._walk, core=core)
+        return _draw_blocks(self._arrays, self._stream, block, det, obs, bits=packed, walk=self._walk)
 
     def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
         """
@@ -3314,6 +3360,28 @@ class CompiledDemSampler:
                 outside 0 .. num_detectors - 1 or an index twice.
         """
         shots = operator.index(shots)
+        if (0 < shots <= _PARTIAL_ROWS and not (bit_packed or return_fired) and postselect is None
+                and self._rest is None and self._fast is None and self._live):
+            # The steps below for a few dense rows with no rows kept: the rows of a new block, drawn
+            # only up to them (`_Undrawn`).
+            core = self._core
+            if core is not None:
+                isa = _backend.native_isa()
+                with self._lock:
+                    if self._rest is None:
+                        block = self._next_block
+                        rows = core.sample_small(shots, self._dtype, block, isa)
+                        if rows is not None:
+                            self._next_block, self._rest = block + 1, _Undrawn(block, shots, None)
+                            return rows
+            det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
+            obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+            with self._lock:
+                if self._rest is None:
+                    block = self._next_block
+                    after = _draw_blocks(self._arrays, self._stream, block, det, obs, walk=self._walk)
+                    self._next_block, self._rest = after, _Undrawn(block, shots, None)
+                    return det, obs
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
         if bit_packed:
@@ -3340,7 +3408,7 @@ class CompiledDemSampler:
                     np.zeros((rows, self._num_observables), dtype=dtype))
 
         det, obs = zeros(shots)
-        if (self._arrays is None and self._fast is None) or shots == 0:
+        if not self._live or shots == 0:
             return det, obs
         with self._lock:
             block, rest = self._next_block, self._kept()
@@ -4136,9 +4204,9 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     d = int(dem.dimension)
     if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
         raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
-    native = _native_sampler_plan(dem, d)
+    native = _native_sampler_plan(dem, d, flat)
     if native is not None:
-        return _native_sampler_arrays(native, d, flat)
+        return native
     mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
     tables = dem._table_arrays()
     if flat is not None:
@@ -4178,9 +4246,10 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
 _NO_LOOSE = np.zeros(0, dtype=np.int64)
 
 
-def _native_sampler_plan(dem: DetectorErrorModel, d: int):
+def _native_sampler_plan(dem: DetectorErrorModel, d: int, flat: list | None = None):
     """
-    sdim._native's `dem_sampler_plan` of a model, or None.
+    `_sampler_arrays` of a model from sdim._native's `dem_sampler_setup`, or None: the same arrays,
+    value for value and dtype for dtype, and the same items appended to `flat`.
 
     None when there is no native module or the model is one that `_sampler_arrays` raises on or
     packs otherwise (tables, probabilities or entries that are not Python floats and ints, a
@@ -4193,23 +4262,6 @@ def _native_sampler_plan(dem: DetectorErrorModel, d: int):
     native = _backend._native()
     if native is None:
         return None
-    # The plan with the bins' _cached_log_keep and the cost of the bins added (see _native_sampler_arrays).
-    return native.dem_sampler_setup(mechs, ErrorMechanism, d, n_targets, n_targets <= _INT32_MAX, _LOG_KEEP_CACHE,
-                                    _log_keep, _SAMPLE_CHUNK)
-
-
-_INT32_MAX = int(np.iinfo(np.int32).max)
-
-
-def _native_sampler_arrays(plan: tuple, d: int, flat: list | None) -> tuple:
-    """`_sampler_arrays` from `dem_sampler_plan`: the same arrays, value for value and dtype for dtype."""
-    mech_prob, n_gens, has_entries, pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order, never = plan
-    if flat is not None:
-        n_live = len(info)
-        # _FaultCountDraws takes (probability, has an entry) of every mechanism as they are.
-        flat.append((mech_prob, has_entries))
-        flat.append((order[:n_live], order[n_live:], n_gens))
-        flat.append((never, _NO_LOOSE, _NO_LOOSE))
     constants = _MONTGOMERY.get(d)
     if constants is None:
         montgomery = d % 2 == 1
@@ -4218,8 +4270,45 @@ def _native_sampler_arrays(plan: tuple, d: int, flat: list | None) -> tuple:
         if len(_MONTGOMERY) >= 256:
             _MONTGOMERY.clear()
         constants = _MONTGOMERY[d] = (thresh, nprime)
-    args = (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off, pack, d) + constants
-    return cost, args + _NO_TABLES
+    # (thresh, nprime) as above, the bins' _cached_log_keep and the cost of the bins added.
+    return native.dem_sampler_setup(mechs, ErrorMechanism, d, n_targets, n_targets <= _INT32_MAX, _LOG_KEEP_CACHE,
+                                    _log_keep, _SAMPLE_CHUNK, constants, _NO_TABLES, _NO_LOOSE, flat)
+
+
+_INT32_MAX = int(np.iinfo(np.int32).max)
+
+
+def _native_sampler_core(dem: DetectorErrorModel, seed):
+    """
+    The DemSamplerCore of sdim._native for a model with mechanisms, or None.
+
+    The core holds what `_native_sampler_plan` returns and appends to `flat` (made as Python arrays
+    by its `arrays` and `flat` on demand, the same arrays), the DemWalkPlan of those arrays, and the
+    stream key of `seed` when it is an int in [0, 2**64) (else the caller sets it). None where
+    `_native_sampler_plan` is, and where the dimension is one `_sampler_arrays` raises on or the
+    native walk is missing; the caller then takes `_sampler_arrays`' steps.
+    """
+    mechs = dem.mechanisms
+    num_detectors, num_observables = dem.num_detectors, dem.num_observables
+    d = dem.dimension
+    if (type(mechs) is not list or type(num_detectors) is not int or type(num_observables) is not int
+            or type(d) is not int or not 1 <= d <= _MAX_SAMPLE_DIMENSION
+            or not 0 <= num_detectors + num_observables < 1 << 62 or num_detectors < 0 or num_observables < 0):
+        return None
+    native = _backend._native()
+    if native is None or _native_walk() is None:
+        return None
+    constants = _MONTGOMERY.get(d)
+    if constants is None:
+        montgomery = d % 2 == 1
+        nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
+        thresh = np.uint64((1 << 32) % d)
+        if len(_MONTGOMERY) >= 256:
+            _MONTGOMERY.clear()
+        constants = _MONTGOMERY[d] = (thresh, nprime)
+    return native.dem_sampler_core(mechs, ErrorMechanism, d, num_detectors, num_observables,
+                                   num_detectors + num_observables <= _INT32_MAX, _LOG_KEEP_CACHE, _log_keep,
+                                   _SAMPLE_CHUNK, constants, _NO_TABLES, _NO_LOOSE, seed)
 
 
 # (thresh, nprime) of _sampler_arrays by dimension.
@@ -4254,13 +4343,15 @@ def _native_walk():
     return _native_walk_module or None
 
 
-def _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d):
+def _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d, keep: bool = True):
     """
     The `DemWalkPlan` of a sampler's arrays, or None when `dem_walk` does not take them.
 
-    A plan is made once per `pack` array (once per compiled sampler) and kept until the array is
-    freed: its per-mechanism records cost a pass over the mechanisms.
+    With `keep`, a plan is made once per `pack` array and kept until the array is freed: its
+    per-mechanism records cost a pass over the mechanisms.  A compiled sampler keeps its own.
     """
+    if not keep:
+        return native.dem_walk_plan(info, pack, tab_info, always_off, bin_ptr, int(d))
     key = id(pack)
     entry = _native_walk_plans.get(key)
     if entry is not None and entry[0]() is pack:
@@ -4272,7 +4363,7 @@ def _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d):
 
 
 def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes: tuple | None = None,
-                 bits: int | None = None) -> int:
+                 bits: int | None = None, walk: list | None = None, core=None) -> int:
     """
     Fills det and obs, zero arrays with one row per shot, from blocks first, first + 1, ... of a stream.
 
@@ -4285,11 +4376,23 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     a model at d = 2, det and obs are bit-packed uint8 rows (see
     `_bit_packed_rows`) and the blocks are drawn by `_sample_chunks_bits`,
     which gives the rows of `_sample_chunks` packed. Otherwise the blocks are
-    drawn by `_sample_chunks`.
+    drawn by `_sample_chunks`. `walk`, a one-item list kept with `arrays`,
+    keeps their DemWalkPlan for the next calls. With `core`, the sampler's
+    sdim._native DemSamplerCore, `arrays` is None: the core draws the blocks
+    in the single call of dem_walk below when it makes one, and gives the
+    arrays otherwise.
 
     Returns:
         int: The block after the last one used.
     """
+    if core is not None:
+        shots = det.shape[0]
+        n_chunks = -(-shots // _SAMPLE_CHUNK)
+        if n_chunks <= 1 or shots * core.cost <= _SAMPLE_PARALLEL_WORK or _thread_count() <= 1:
+            if core.draw(det, obs, stream.states(first, n_chunks), n_chunks, -1 if bits is None else bits,
+                         _backend.native_isa()):
+                return first + n_chunks
+        arrays = core.arrays()
     cost, (bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off, pack, d, thresh, nprime, tab_info, tab_keep,
            tab_alias, tab_coef) = arrays
     shots = det.shape[0]
@@ -4300,7 +4403,14 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     native = _native_walk() if axes is None else None
     plan = None
     if native is not None:
-        plan = _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d)
+        plan = None if walk is None else walk[0]
+        if plan is None:
+            plan = _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d, walk is None)
+            if walk is not None:
+                # Made whole before it is kept, so another thread sees None or the plan.
+                walk[0] = False if plan is None else plan
+        elif plan is False:
+            plan = None
         isa = _backend.native_isa()
         if n_tasks == 1 and plan is not None and native.dem_walk(
                 plan, 0, n_chunks, det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack,
@@ -7708,6 +7818,10 @@ def _block_states(key, first: int, count: int) -> np.ndarray:
     return words.reshape(count, 4)
 
 
+# The states a stream keeps before its first call: none (shared, since nothing is written to an empty array).
+_NO_STATES = np.zeros((0, 4), dtype=np.uint64)
+
+
 class _BlockStream:
     """
     The xoshiro256** states of the blocks of one sampler stream, from its seed.
@@ -7744,7 +7858,7 @@ class _BlockStream:
         self._key = _stream_key(seed)
         self._ahead = ahead
         # The states computed last and the block of the first one, in one field so they always match.
-        self._kept = (0, np.zeros((0, 4), dtype=np.uint64))
+        self._kept = (0, _NO_STATES)
 
     @classmethod
     def _keyed(cls, key: tuple, ahead: int = 0) -> "_BlockStream":
@@ -7752,7 +7866,7 @@ class _BlockStream:
         self = object.__new__(cls)
         self._key = key
         self._ahead = ahead
-        self._kept = (0, np.zeros((0, 4), dtype=np.uint64))
+        self._kept = (0, _NO_STATES)
         return self
 
     def states(self, first: int, count: int) -> np.ndarray:

@@ -183,6 +183,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- `Program(circuit)` makes its default tableau (the identity `ExtendedTableau(n, d)` and its copy
+  as the initial tableau) when either is first read, not in `__init__`. A one-shot `simulate` that
+  never reads it starts the packed q = 2 engine, or the q > 2 shot, from the identity directly.
+  Attributes, `vars()` order after a read, pickles, copies and the sharing between the two tableaus
+  are as before. One shot of a single circuit takes the native shot at any size (it was the numba
+  loop under a work threshold), and the q = 2 engine's gates and `det_phase` touch only the words
+  they need. `Program.simulate` documents its seeding (seed `random` for measurements and
+  `np.random` for noise). `tableau_run` step of `benchmarks/compare`, ms, before / after: rep
+  d = 3 0.202 / 0.040; rotated d = 17 9.99 / 5.04; unrotated d = 17 24.1 / 12.4 (Stim 0.004, 2.12, 5.73).
+
 - The q = 2 event frame sampler (`sdim.frame_events`) runs in C++ when the extension is present
   (`EventRunner`, native/src/frame_events.cpp): the same xoshiro256** draws in the same order,
   Lemire's draws, the libm-free skips of `sdim._geometric` (compiled with `-ffp-contract=off`) and
@@ -217,6 +227,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unrotated d = 25 693 / 54.4, repetition d = 25 3.47 / 0.264. q = 2 is unchanged (bit-packed
   repetition d = 25 / 35 / 49 / 71, sdim / xtim: 0.095 / 0.097, 0.198 / 0.189, 0.394 / 0.396,
   0.812 / 0.874; both grow as about d**2, as the number of noise gates does).
+
+- Faster q = 2 frame sampling; seeded outputs are unchanged. The event runner makes its generator
+  outputs in larger chunks and snapshots the stream instead of replaying it. A gate whose detector
+  columns lie in one or two 8-byte windows of the row toggles them with one or two 64-bit XORs of
+  precomputed masks (XOR commutes, so the bytes are the same). Bit-packed q = 2 measurement
+  sampling draws and writes the rows in C++ (native/src/frame_packed.cpp) with the frame kernels'
+  draws, and the cached reference shot of `Program` uses the record path. Evidence: all 1726
+  fingerprints are equal in 5 modes (q = 2 and 3) and with `XLIBM_MODE=2`. 4860 randomized
+  detector cases are byte-identical to the previous build under avx512, avx2, sse2, scalar and
+  `SDIM_NO_NATIVE=1`, and 1512 packed measurement cases are equal between the C++ and numba draws.
+  One thread, fresh processes, `benchmarks/bench_frame_sampling.py`, us per shot before / after /
+  best of stim and xtim:
+  - detectors, packed: rotated d = 7 0.0975 / 0.0857 / 0.103, d = 11 0.378 / 0.358 / 0.451,
+    d = 17 3.79 / 1.68 / 1.93; unrotated d = 7 0.177 / 0.161 / 0.186, d = 17 2.97 / 3.12 / 4.42;
+    repetition d = 17 0.045 / 0.040 / 0.055
+  - detectors, unpacked: rotated d = 17 4.02 / 2.51 / 3.12; unrotated d = 17 4.70 / 4.86 / 6.31
+  - measurements (stim): rotated d = 11 packed 4.00 / 2.97 / 4.63, unpacked 7.50 / 3.42 / 7.58;
+    unrotated d = 11 packed 8.81 / 5.90 / 8.10, unpacked 15.7 / 7.20 / 13.1
+
+  Every q = 2 detector cell (repetition, rotated and unrotated, d = 3 to 17) is faster than stim
+  and xtim by at least 14%. Unrotated d = 17 measurements are still slower than stim at the
+  benchmark's 0.2 s calls (packed 47.7 against 29.0 us per shot): each call re-runs the tableau
+  reference shot (about 60 ms). At about 1 s calls sdim is faster (31.1 against 35.7 packed, 32.4
+  against 50.1 unpacked).
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now

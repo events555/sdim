@@ -172,6 +172,14 @@ def test_simulate_one_shot_matches_the_numba_loop(d, monkeypatch):
         _assert_same_simulation(memory_circuit(d, 5, 3, noise=0), seed, monkeypatch)
 
 
+@pytest.mark.parametrize("seed", range(4))
+def test_simulate_one_shot_on_many_words_at_d2(seed, monkeypatch):
+    """The packed q=2 engine past one and two 64-bit words, where det_phase skips empty words."""
+    n = [65, 129, 200, 140][seed]
+    _assert_same_simulation(_measurement_heavy(2, n, 1500, 77 + seed), seed, monkeypatch)
+    _assert_same_simulation(build_circuit(2, n, 1200, 91 + seed, noise=False), seed, monkeypatch)
+
+
 @pytest.mark.parametrize("d", [2, 3])
 def test_simulate_one_shot_keeps_the_results_before_a_draw_that_raises(d, monkeypatch):
     def draw():

@@ -675,6 +675,33 @@ def _packed_apply3(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, x
 
 
 @_kernel
+def _packed_apply(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, q, xl, xh, zl, zh, fill_lo, fill_hi, events,
+                  order, starts, n, rec_lo, rec_hi, nw, r0, i0, i1):
+    """
+    The apply pass of a draw pass's n events (see _packed_run): the ops i0 .. i1 - 1 on nw words
+    of shots, with records from word r0 of rec_lo (and rec_hi).
+    """
+    # The apply pass visits the noise gates in op order, so it takes the events sorted by gate,
+    # and within a gate in shot order (the order they were drawn in): a counting sort.
+    starts[:] = 0
+    for e in range(n):
+        starts[(events[e] >> 24) + 1] += 1
+    for k in range(1, starts.shape[0]):
+        starts[k] += starts[k - 1]
+    for e in range(n):
+        k = events[e] >> 24
+        order[starts[k]] = events[e]
+        starts[k] += 1
+    if i1 > i0:
+        if q == 2:
+            _packed_apply2(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, xl, zl, fill_lo, order,
+                           n, rec_lo, r0, i0, i1)
+        else:
+            _packed_apply3(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, xl, xh, zl, zh, fill_lo,
+                           fill_hi, order, n, rec_lo, rec_hi, r0, i0, i1)
+
+
+@_kernel
 def _packed_run(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, draw_fill, draw_arg, draw_op, q, block,
                 super_block, cap, xl, xh, zl, zh, fill_lo, fill_hi, events, order, starts, rec_lo, rec_hi, first,
                 last, shots, kinds, modes, log_q, next_hit, cdf_offset, cdf_data, cdf_len, table_offset, table_size,
@@ -707,26 +734,8 @@ def _packed_run(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, draw_fil
             i1 = draw_op[e_next] if e_next < n_entries else n_ops
         else:
             i1 = n_ops
-        # The apply pass visits the noise gates in op order, so it takes the events sorted by gate,
-        # and within a gate in shot order (the order they were drawn in): a counting sort.
-        starts[:] = 0
-        for e in range(n):
-            starts[(events[e] >> 24) + 1] += 1
-        for k in range(1, starts.shape[0]):
-            starts[k] += starts[k - 1]
-        for e in range(n):
-            k = events[e] >> 24
-            order[starts[k]] = events[e]
-            starts[k] += 1
-        nw = (stop - col0 + 63) >> 6
-        r0 = (col0 - first) >> 6
-        if i1 > i0:
-            if q == 2:
-                _packed_apply2(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, xl, zl, fill_lo, order,
-                               n, rec_lo, r0, i0, i1)
-            else:
-                _packed_apply3(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, nw, xl, xh, zl, zh, fill_lo,
-                               fill_hi, order, n, rec_lo, rec_hi, r0, i0, i1)
+        _packed_apply(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, q, xl, xh, zl, zh, fill_lo, fill_hi,
+                      events, order, starts, n, rec_lo, rec_hi, (stop - col0 + 63) >> 6, (col0 - first) >> 6, i0, i1)
         if e_next > 0:
             e0 = e_next
             i0 = i1
@@ -997,16 +1006,27 @@ def native_setup(stream, reference, program, widths):
         pays = memo.get("_packing_pays")
         if pays is not None and pays[0] is plan.op and pays[1] == q:
             kept = int(bool(pays[2]))
-    rate = 0.0 if kept == 0 else expected_events_per_shot(stream)
+    rate = 0.0
+    if kept != 0:
+        kept_rate = memo if type(memo) is dict else getattr(stream, "__dict__", None)
+        rate = None if kept_rate is None else kept_rate.get("_expected_events")
+    # Without the rate, sdim._native bounds it from the noise, which decides everything the rate
+    # decides unless it is close to a threshold: then it asks for the rate itself.
+    bound = rate is None
     if program is None:
         linear = (None, None)
         widths = (0, 0)
     else:
         linear = (program.linear[False], program.linear[True])
-    out = native.packed_frame_setup(
-        plan.op, plan.zf, plan.z_live0, plan.pa, _Z_A, plan.n_qudits, plan.num_records, plan.noise_ops.shape[0],
-        plan.shots, stream.block, q, rate, _EVENTS_PER_OP[q], kept, _SUPER_BLOCK_BYTES, _SUPER_BLOCK_SHOTS,
-        _EVENT_CAP, _PIECE_BYTES, program is not None, linear[0], widths[0], linear[1], widths[1])
+    arguments = [plan.op, plan.zf, plan.z_live0, plan.pa, _Z_A, plan.n_qudits, plan.num_records,
+                 plan.noise_ops.shape[0], plan.shots, stream.block, q, 0.0 if bound else rate, _EVENTS_PER_OP[q],
+                 kept, _SUPER_BLOCK_BYTES, _SUPER_BLOCK_SHOTS, _EVENT_CAP, _PIECE_BYTES, program is not None, linear[0],
+                 widths[0], linear[1], widths[1], bound, *((stream.modes, stream.log_q) if bound else (None, None))]
+    out = native.packed_frame_setup(*arguments)
+    if type(out) is str:
+        arguments[11] = expected_events_per_shot(stream)
+        arguments[23] = False
+        out = native.packed_frame_setup(*arguments)
     if out is None:
         return None
     pays, layout, buffers, arrays = out
@@ -1162,7 +1182,10 @@ class PackedFrameShots:
             hi = np.empty((self.num_records, nw) if self.dimension == 3 else (1, 1), dtype=np.uint64)
             self._buffers = (lo, hi)
         rec_lo, rec_hi = self._buffers
-        if count:
+        drawer = self._drawer() if count and self.dimension == 2 else None
+        if drawer is not None:
+            self._run_native(drawer, first, last, rec_lo, rec_hi)
+        elif count:
             _packed_run(
                 plan.op, plan.qa, plan.qb, plan.pa, plan.zf, self.fill_slot, self.live_qudits, self.live_slots,
                 self.draw_fill, self.draw_arg, self.draw_op, plan.dimension, stream.block, self.super_block,
@@ -1174,6 +1197,60 @@ class PackedFrameShots:
                 stream.rng)
         stream.position = last
         return rec_lo, rec_hi, count
+
+
+    def _drawer(self):
+        """sdim._native's PackedDraw2 for this layout and noise (q = 2), or None without the extension."""
+        drawer = self.__dict__.get("_native_draw")
+        if drawer is None:
+            from ._backend import _native, native_isa
+            module = _native()
+            drawer = False
+            if module is not None and hasattr(module, "PackedDraw2"):
+                from . import _geometric as geo
+                from .dem_fast import _INV_C, _LN2, _LN_C
+                s = self.stream
+                drawer = module.PackedDraw2(
+                    np.ascontiguousarray(self.draw_fill, dtype=np.bool_).view(np.uint8),
+                    np.ascontiguousarray(self.draw_arg, dtype=np.int64), np.ascontiguousarray(s.kinds, dtype=np.int64),
+                    np.ascontiguousarray(s.modes, dtype=np.int64), np.ascontiguousarray(s.log_q, dtype=np.float64),
+                    np.ascontiguousarray(s.cdf_offset, dtype=np.int64),
+                    np.ascontiguousarray(s.cdf_data, dtype=np.float64), int(s.cdf_len),
+                    np.ascontiguousarray(s.table_offset, dtype=np.int64),
+                    np.ascontiguousarray(s.table_size, dtype=np.int64),
+                    np.ascontiguousarray(s.table_cdf, dtype=np.float64),
+                    np.ascontiguousarray(np.asarray(s.table_exponents, dtype=np.int64).reshape(-1, 4)),
+                    np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
+                    np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
+                    float(geo._LN2_LO), native_isa())
+            self._native_draw = drawer
+        return drawer or None
+
+    def _run_native(self, drawer, first, last, rec_lo, rec_hi):
+        """_packed_run at q = 2 with the draw pass of `drawer` (PackedDraw2): the same draws and records."""
+        stream = self.stream
+        plan = stream.plan
+        op = plan.op
+        n_ops = op.shape[0]
+        n_entries = self.draw_fill.shape[0]
+        block, cap, shots = stream.block, self.cap, plan.shots
+        col0, e0, i0 = first, 0, 0
+        while col0 < last:
+            end = min(col0 + self.super_block, last)
+            n, stop, e_next = drawer.draw(block, col0, end, e0, cap, shots, stream.next_hit, stream.rng,
+                                          self.fill_lo, self.events)
+            if e_next > 0:
+                stop = min(col0 + block, last)
+                i1 = int(self.draw_op[e_next]) if e_next < n_entries else n_ops
+            else:
+                i1 = n_ops
+            _packed_apply(op, plan.qa, plan.qb, plan.pa, plan.zf, self.fill_slot, self.live_qudits, self.live_slots,
+                          2, self.xl, self.xh, self.zl, self.zh, self.fill_lo, self.fill_hi, self.events, self.order,
+                          self.starts, n, rec_lo, rec_hi, (stop - col0 + 63) >> 6, (col0 - first) >> 6, i0, i1)
+            if e_next > 0:
+                e0, i0 = e_next, i1
+            else:
+                col0, e0, i0 = stop, 0, 0
 
 
 class PackedTargets:
@@ -1241,12 +1318,30 @@ class PackedTargets:
 # The classes that native_setup makes, as defined here.
 _SETUP_CLASSES = (PackedFrameShots, PackedTargets)
 
+def _native_write():
+    """sdim._native's packed_write2, or None without the extension."""
+    from ._backend import _native
+    module = _native()
+    return None if module is None else getattr(module, "packed_write2", None)
+
+
+def _isa() -> str:
+    from ._backend import native_isa
+    return native_isa()
+
+
 def write(lo, hi, q, flip, count, out, bit_packed: bool):
     """
     Writes `count` shots of the words lo (and hi at q = 3), (columns, words) uint64, plus flip,
     into the rows of out: one value per entry, or bit-packed (uint8, ceil(columns / 8) per row).
     sdim._native writes the same values where it can.
     """
+    if (q == 2 and out.dtype == np.uint8 and out.flags.c_contiguous and lo.flags.c_contiguous and out.ndim == 2
+            and out.shape[0] >= count and out.shape[1] == ((lo.shape[0] + 7) >> 3 if bit_packed else lo.shape[0])):
+        native = _native_write()
+        if native is not None:
+            native(lo, np.ascontiguousarray(flip, dtype=np.int64), count, out, bit_packed, _isa())
+            return
     native = _backend._native()
     if native is not None:
         try:
