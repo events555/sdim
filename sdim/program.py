@@ -797,10 +797,8 @@ def _frame_block_size(n_qudits: int, z_used: bool) -> int:
     """
     bytes_per_shot = (16 if z_used else 8) * max(int(n_qudits), 1)
     target = (1 << 20) // bytes_per_shot
-    block = 64
-    while block * 2 <= target and block < 4096:
-        block *= 2
-    return block
+    # The largest power of two at most target, kept in [64, 4096].
+    return min(max(1 << max(target.bit_length() - 1, 0), 64), 4096)
 
 
 def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray, d: int) -> tuple:
@@ -1051,7 +1049,7 @@ class _FrameStream:
         else:
             self._make_noise(plan, noise_model)
         # One draw from NumPy's global generator seeds the kernel's generator.
-        seed = np.uint64(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+        seed = np.random.randint(0, 2 ** 64, dtype=np.uint64)
         self.plan = plan
         self.position = 0
         # Memoised on the plan, whose arrays do not change; a cached plan's copies share it.

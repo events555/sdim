@@ -3187,6 +3187,10 @@ class CompiledDemSampler:
                     # arguments go only after it, and are read only under the lock.
                     self._fault_count_made = draws
                     self._fault_count_args = None
+                    made = self._flat_made
+                    if made:
+                        # Only the draws need the first item from now on: the sampler lets it go.
+                        self._flat_made = [None, *made[1:]]
         return draws
 
     def _flat(self):
@@ -3275,13 +3279,7 @@ class CompiledDemSampler:
             return self._fast.draw(self._stream, block, det, obs, packed is not None)
         core = self._core
         if core is not None:
-            # _draw_blocks' single call of dem_walk, when it makes one.
-            shots = det.shape[0]
-            n_chunks = -(-shots // _SAMPLE_CHUNK)
-            if n_chunks <= 1 or shots * core.cost <= _SAMPLE_PARALLEL_WORK or _thread_count() <= 1:
-                if core.draw(det, obs, self._stream.states(block, n_chunks), n_chunks,
-                             -1 if packed is None else packed, _backend.native_isa()):
-                    return block + n_chunks
+            return _draw_blocks(None, self._stream, block, det, obs, bits=packed, walk=self._walk, core=core)
         return _draw_blocks(self._arrays, self._stream, block, det, obs, bits=packed, walk=self._walk)
 
     def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
@@ -4365,7 +4363,7 @@ def _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d, keep
 
 
 def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes: tuple | None = None,
-                 bits: int | None = None, walk: list | None = None) -> int:
+                 bits: int | None = None, walk: list | None = None, core=None) -> int:
     """
     Fills det and obs, zero arrays with one row per shot, from blocks first, first + 1, ... of a stream.
 
@@ -4379,11 +4377,22 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     `_bit_packed_rows`) and the blocks are drawn by `_sample_chunks_bits`,
     which gives the rows of `_sample_chunks` packed. Otherwise the blocks are
     drawn by `_sample_chunks`. `walk`, a one-item list kept with `arrays`,
-    keeps their DemWalkPlan for the next calls.
+    keeps their DemWalkPlan for the next calls. With `core`, the sampler's
+    sdim._native DemSamplerCore, `arrays` is None: the core draws the blocks
+    in the single call of dem_walk below when it makes one, and gives the
+    arrays otherwise.
 
     Returns:
         int: The block after the last one used.
     """
+    if core is not None:
+        shots = det.shape[0]
+        n_chunks = -(-shots // _SAMPLE_CHUNK)
+        if n_chunks <= 1 or shots * core.cost <= _SAMPLE_PARALLEL_WORK or _thread_count() <= 1:
+            if core.draw(det, obs, stream.states(first, n_chunks), n_chunks, -1 if bits is None else bits,
+                         _backend.native_isa()):
+                return first + n_chunks
+        arrays = core.arrays()
     cost, (bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off, pack, d, thresh, nprime, tab_info, tab_keep,
            tab_alias, tab_coef) = arrays
     shots = det.shape[0]
