@@ -679,35 +679,47 @@ def test_native_packed_run_keeps_compact_ops_only_for_the_same_arrays(monkeypatc
     monkeypatch.setattr(frame_packed.PackedFrameShots, "_drawer", drawer_spy)
     for seed in range(12):
         _packed_run(_ir_circuit(2, 9300 + seed), seed, [63, 300, 5000][seed % 3], ("detectors", False, None))
-    permuted = 0
+    permuted = marked = 0
     for packed, made, state in seen.values():
         plan = packed.stream.plan
+        # The kept ops (the same arrays: made at the latest by the second run of them), then the ops
+        # of equal copies, which a first run only marks.
+        done, native, python = _forked_runs(packed, made, state)
         size = made._apply_ops_size()
         assert isinstance(size, int)
-        # The kept ops (the same arrays), then the ops of equal copies.
+        assert done is True and native == python
         done, native, python = _forked_runs(packed, made, state)
         assert done is True and native == python and made._apply_ops_size() == size
         copies = {name: getattr(plan, name).copy() for name in ("op", "qa", "qb", "pa", "zf")}
         done, native, python = _forked_runs(packed, made, state, **copies)
+        # A first run of new arrays makes their ops only if it spans several super-blocks.
+        first = size if plan.shots > packed.super_block else None
+        assert done is True and native == python and made._apply_ops_size() == first
+        marked += first is None
+        done, native, python = _forked_runs(packed, made, state, **copies)
         assert done is True and native == python and made._apply_ops_size() == size
-        # Noise kinds that do not rise with the op: the arrays themselves are followed.
+        # Noise kinds that do not rise with the op: the arrays themselves are followed, also on a
+        # second run of them.
         noise = np.flatnonzero((plan.op == 17) | (plan.op == 18))
         if len(noise) > 1:
             pa = plan.pa.copy()
             pa[noise] = pa[noise[::-1]]
-            done, native, python = _forked_runs(packed, made, state, pa=pa)
-            assert done is True and native == python and made._apply_ops_size() is None
+            for _ in range(2):
+                done, native, python = _forked_runs(packed, made, state, pa=pa)
+                assert done is True and native == python and made._apply_ops_size() is None
             permuted += 1
-        # A qudit or a record out of range: nothing runs or changes.
+        # A qudit or a record out of range: nothing runs or changes, on a first run (the per-op
+        # checks) and on a second (the bounds of the compact ops).
         for name, gates, bound in (("qa", (5, 18), packed.xl.shape[0]), ("pa", (14, 16), packed.num_records)):
             at = np.flatnonzero((plan.op >= gates[0]) & (plan.op <= gates[1]))
             if len(at):
                 bad = getattr(plan, name).copy()
                 bad[at[-1]] = bound
-                done, native, _ = _forked_runs(packed, made, state, python=False, **{name: bad})
-                assert done is None
-                assert native == (bytes(len(native[0])), state[0].tobytes(), state[1].tobytes())
-    assert len(seen) > 8 and permuted > 4
+                for _ in range(2):
+                    done, native, _ = _forked_runs(packed, made, state, python=False, **{name: bad})
+                    assert done is None
+                    assert native == (bytes(len(native[0])), state[0].tobytes(), state[1].tobytes())
+    assert len(seen) > 8 and permuted > 4 and marked > 4
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
