@@ -294,6 +294,11 @@ def canon(x, depth=0):
             # Small float arrays (probabilities, fault-count laws) in full, so that a comparison
             # can tell a last-bit rounding change from a real one.
             return ["ndarray", x.dtype.str, list(x.shape), [float(v).hex() for v in x.ravel()]]
+        if x.dtype.kind == "f":
+            # Larger ones: the exact digest, and that of the values rounded to float32, which
+            # last-bit changes of float64 values leave alone (but for a 2^-29 chance per value).
+            f32 = _sha(np.ascontiguousarray(x, dtype=np.float32).tobytes())
+            return ["ndarray", x.dtype.str, list(x.shape), _sha(np.ascontiguousarray(x).tobytes()), "f32 " + f32]
         return ["ndarray", x.dtype.str, list(x.shape), _sha(np.ascontiguousarray(x).tobytes())]
     if isinstance(x, np.generic):
         return [type(x).__name__, repr(x.item())]
@@ -914,6 +919,9 @@ def load(out, name):
 _NUMBER = re.compile(r"[-+]?0x[0-9a-f]+(?:\.[0-9a-f]*)?p[-+]?\d+|[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 
 
+_F64_DIGEST = re.compile(r'"[0-9a-f]{24}", "f32 ')
+
+
 def _close_text(a, b, ulps=8):
     """Two texts equal except for floats within `ulps` units in the last place of each other."""
     ta, tb = _NUMBER.split(a), _NUMBER.split(b)
@@ -997,7 +1005,7 @@ def compare_dirs(out, a, b):
                     counts["stream"] += 1
                 continue
             if _expected(key, EXPECTED_ROUNDING) and x["r"][0] == y["r"][0] == "ok" and x["rng"] == y["rng"] \
-                    and _close_text(json.dumps(x["r"]), json.dumps(y["r"])):
+                    and _close_text(*(_F64_DIGEST.sub('"f32 ', json.dumps(v["r"])) for v in (x, y))):
                 counts["rounding"] += 1
                 continue
             if key.startswith("task_id/") and x["r"][0] == y["r"][0] == "ok" and x["rng"] == y["rng"]:
