@@ -1,0 +1,68 @@
+Mon Dec 14 11:57:13 PM PST 2026
+ 23:57:13  up 3 days  7:10,  30 users,  load average: 8.84, 11.89, 15.28
+=== py311-new GC_OFF=
+python 3.11.17 backend ? /tmp/sdim-matrix-sohan100/b12m/py311-new/venv-native/lib/python3.11/site-packages/sdim/__init__.py
+attempt 0: small 0.0296 large 0.2654 ratio 8.97
+attempt 1: small 0.0217 large 0.1701 ratio 7.84
+attempt 2: small 0.0188 large 0.1845 ratio 9.81
+attempt 3: small 0.0179 large 0.2562 ratio 14.33
+attempt 4: small 0.0341 large 0.2369 ratio 6.94
+rounds   150: 0.0042 s, 27.9 us/round
+rounds   300: 0.0087 s, 28.9 us/round
+rounds   600: 0.0214 s, 35.6 us/round
+rounds  1200: 0.0852 s, 71.0 us/round
+rounds  2400: 0.1838 s, 76.6 us/round
+rounds  4800: 0.3153 s, 65.7 us/round
+=== py311-new GC_OFF=1
+python 3.11.17 backend ? /tmp/sdim-matrix-sohan100/b12m/py311-new/venv-native/lib/python3.11/site-packages/sdim/__init__.py
+gc disabled
+attempt 0: small 0.0235 large 0.1149 ratio 4.88
+attempt 1: small 0.0225 large 0.1166 ratio 5.17
+attempt 2: small 0.0205 large 0.0938 ratio 4.58
+attempt 3: small 0.0164 large 0.0936 ratio 5.72
+attempt 4: small 0.0164 large 0.0924 ratio 5.63
+rounds   150: 0.0034 s, 22.7 us/round
+rounds   300: 0.0065 s, 21.8 us/round
+rounds   600: 0.0237 s, 39.5 us/round
+rounds  1200: 0.0515 s, 42.9 us/round
+rounds  2400: 0.1524 s, 63.5 us/round
+rounds  4800: 0.2457 s, 51.2 us/round
+=== py312-new GC_OFF=
+python 3.12.15 backend ? /tmp/sdim-matrix-sohan100/b12m/py312-new/venv-native/lib/python3.12/site-packages/sdim/__init__.py
+attempt 0: small 0.0267 large 0.1375 ratio 5.15
+attempt 1: small 0.0245 large 0.1453 ratio 5.94
+attempt 2: small 0.0237 large 0.1377 ratio 5.82
+attempt 3: small 0.0231 large 0.1326 ratio 5.75
+attempt 4: small 0.0229 large 0.1154 ratio 5.04
+rounds   150: 0.0040 s, 26.6 us/round
+rounds   300: 0.0081 s, 27.1 us/round
+rounds   600: 0.0212 s, 35.4 us/round
+rounds  1200: 0.0461 s, 38.4 us/round
+rounds  2400: 0.1067 s, 44.4 us/round
+rounds  4800: 0.2111 s, 44.0 us/round
+=== py313-new GC_OFF=
+python 3.13.16 backend ? /tmp/sdim-matrix-sohan100/b12m/py313-new/venv-native/lib/python3.13/site-packages/sdim/__init__.py
+attempt 0: small 0.0279 large 0.1318 ratio 4.72
+attempt 1: small 0.0255 large 0.1344 ratio 5.27
+attempt 2: small 0.0234 large 0.1092 ratio 4.66
+attempt 3: small 0.0189 large 0.1071 ratio 5.65
+attempt 4: small 0.0195 large 0.1073 ratio 5.50
+rounds   150: 0.0040 s, 26.4 us/round
+rounds   300: 0.0079 s, 26.4 us/round
+rounds   600: 0.0216 s, 35.9 us/round
+rounds  1200: 0.0455 s, 37.9 us/round
+rounds  2400: 0.1077 s, 44.9 us/round
+rounds  4800: 0.2204 s, 45.9 us/round
+=== py314-new GC_OFF=
+python 3.14.8 backend ? /tmp/sdim-matrix-sohan100/b12m/py314-new/venv-native/lib/python3.14/site-packages/sdim/__init__.py
+attempt 0: small 0.0384 large 0.1705 ratio 4.44
+attempt 1: small 0.0301 large 0.1141 ratio 3.80
+attempt 2: small 0.0206 large 0.1127 ratio 5.48
+attempt 3: small 0.0200 large 0.1116 ratio 5.59
+attempt 4: small 0.0215 large 0.1121 ratio 5.23
+rounds   150: 0.0042 s, 28.0 us/round
+rounds   300: 0.0083 s, 27.7 us/round
+rounds   600: 0.0209 s, 34.8 us/round
+rounds  1200: 0.0486 s, 40.5 us/round
+rounds  2400: 0.1147 s, 47.8 us/round
+rounds  4800: 0.2361 s, 49.2 us/round
