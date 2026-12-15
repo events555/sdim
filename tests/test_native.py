@@ -744,6 +744,23 @@ def test_linear_groups_holds_its_groups_while_an_array_import_runs_python():
     assert _native.linear_groups(logical, list(keep), rows) is None
 
 
+def test_gate_columns_refuses_offsets_whose_differences_wrap():
+    # frame_events_gate_columns took each gate's ends as off[4i + j] - off[4i] in int64: offsets
+    # INT64_MAX and INT64_MIN + 7 wrapped to an end of 8, its bounds check overflowed as well, and
+    # the inline path read comp_cols before its start.
+    _require_native()
+    from sdim import _native
+
+    big, small = np.iinfo(np.int64).max, np.iinfo(np.int64).min
+    comp = np.arange(8, dtype=np.int32)
+    gate = np.zeros((1, 8), dtype=np.int64)
+    _native.frame_events_gate_columns(np.array([0, 2, 4, 6, 8], dtype=np.int64), comp, True, gate)
+    assert gate[0, 3] < 0 and gate[0, 4:].view(np.int32).tolist() == list(range(8))
+    for off in ([big, big, big, big, small + 7], [big, small, small, small, small + 7], [5, 5, 5, 5, 9]):
+        with pytest.raises(ValueError, match="out of range"):
+            _native.frame_events_gate_columns(np.array(off, dtype=np.int64), comp, True, gate)
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):
