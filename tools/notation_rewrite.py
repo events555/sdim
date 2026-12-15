@@ -1141,6 +1141,13 @@ _ack("sdim/fault_count.py", "Estimates a decoder's logical error rate")
 _ack("sdim/magic.py", "The mechanisms of the model and the axes their law needs",
      "Packs a model for `sdim.dem._sample_chunks_magic`")
 RULES["sdim/program.py"].append(Rule("record dtype bounds", contains="# Records hold values in [0, d)", many=True))
+# Added by the b12 streams (optional: absent on b11 and earlier heads).
+RULES.setdefault("benchmarks/compat/pickle_compat.py", []).append(
+    Rule("d is the distance already", contains="A distance-d repetition code", action=KEEP))
+RULES["sdim/dem.py"].append(
+    Rule("1-d is one-dimensional", contains="of a contiguous 1-d float64 array",
+         protect=("1-d float64 array",), optional=True))
+_ack("benchmarks/sanitize/fuzz_b11.py", "Differential fuzz of the native surface added in b11")
 _ack("sdim/program.py", "Runs the list of `Circuit` and applies", "Samples detector and observable values with the Pauli",
      "Samples detector and observable values like `sample_detectors`",
      "Samples measurement outcomes like `sample_measurements`", "Appends the frame shots of `frame_run`",
