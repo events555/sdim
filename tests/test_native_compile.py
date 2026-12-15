@@ -589,6 +589,59 @@ def test_ir_and_plan_match_the_python_path(d, monkeypatch):
                 assert a == b, field.name
 
 
+def _expressions_reference(items, labels):
+    """What params_expressions gives on the params objects `items`, in Python: (out, expression_of) or None."""
+    if any(type(p) is not dict for p in items):
+        return None
+    ids = {}
+    of = []
+    for p in items:
+        expr = p.get("expr")
+        if type(expr) is not str:
+            return None
+        of.append(ids.setdefault(expr, len(ids)))
+    return (list(ids), [p.get("label", "") for p in items] if labels else None), of
+
+
+def test_params_expressions_at_reads_the_blocks_params():
+    """
+    params_expressions_at(params, blocks, ...) is params_expressions on [params[b] for b in blocks]
+    without that list (the same expressions, labels and indices, equal strings sharing an index),
+    and None for a block outside params or params that is not a list.
+    """
+    native = _native()
+    rng = random.Random(17)
+    odd = [None, [], {"expr": 5}, {"label": "x"}, {"expr": b"rec[-1]"}]
+    seen_none = seen_value = 0
+    for _ in range(300):
+        params = []
+        for _ in range(rng.randint(1, 10)):
+            if rng.random() < 0.03:
+                params.append(rng.choice(odd))
+                continue
+            p = {"expr": "".join(["rec[-", str(rng.randint(1, 4)), "]"])}    # equal strings, new objects
+            if rng.random() < 0.4:
+                p["label"] = rng.choice(["", "x", 5])
+            params.append(p)
+        blocks = np.array([rng.randrange(len(params)) for _ in range(rng.randint(1, 25))], dtype=np.int64)
+        items = [params[b] for b in blocks.tolist()]
+        for labels in (False, True):
+            want = _expressions_reference(items, labels)
+            for call in (lambda of: native.params_expressions_at(params, blocks, of, labels),
+                         lambda of: native.params_expressions(items, of, labels)):
+                of = np.full(blocks.shape[0], -7, dtype=np.int64)
+                assert call(of) == (None if want is None else want[0])
+                if want is not None:
+                    assert of.tolist() == want[1]
+            seen_none += want is None
+            seen_value += want is not None
+    assert seen_none > 10 and seen_value > 100
+    one = [{"expr": "rec[-1]"}]
+    for blocks, params in (([1], one), ([-1], one), ([0], tuple(one))):
+        assert native.params_expressions_at(params, np.array(blocks, dtype=np.int64),
+                                            np.empty(1, dtype=np.int64), True) is None
+
+
 def test_detector_errors_match_the_python_path(monkeypatch):
     """A reference out of range, and a params object that is not a plain dict, among many detectors."""
     circuit = _detector_circuit(3, 24, 14, 7)

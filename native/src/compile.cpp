@@ -8,6 +8,7 @@
 #include <nanobind/ndarray.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -41,46 +42,78 @@ nb::object detector_expressions(nb::handle operations, ConstInt64Vector position
     return params_expressions(params, expression_of, labels);
 }
 
-// detector_expressions on the params objects of the detectors, in order (a list).
-nb::object params_expressions(nb::list params, Int64Vector expression_of, bool labels) {
-    const std::size_t count = params.size();
+// detector_expressions on the params objects param(0), ..., param(count - 1), which the caller
+// keeps alive.  An expression seen before takes its index from the dict without a new int.
+template <class Param>
+nb::object expressions_of(std::size_t count, Param param, Int64Vector expression_of, bool labels) {
     if (expression_of.shape(0) != count) return nb::none();
     nb::str expr_key("expr"), label_key("label");
     nb::dict ids;
     nb::list uniques;
-    nb::list label_list;
     int64_t* out = expression_of.data();
     for (std::size_t k = 0; k < count; ++k) {
-        PyObject* p = PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(k));
-        if (!PyDict_CheckExact(p)) return nb::none();
+        if (!PyDict_CheckExact(param(k))) return nb::none();
     }
     for (std::size_t k = 0; k < count; ++k) {
-        PyObject* p = PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(k));
-        PyObject* expr = PyDict_GetItemWithError(p, expr_key.ptr());
+        PyObject* expr = PyDict_GetItemWithError(param(k), expr_key.ptr());
         if (expr == nullptr) {
             if (PyErr_Occurred()) PyErr_Clear();
             return nb::none();
         }
         if (!PyUnicode_CheckExact(expr)) return nb::none();
-        nb::object next = nb::int_(PyDict_GET_SIZE(ids.ptr()));
-        PyObject* id = PyDict_SetDefault(ids.ptr(), expr, next.ptr());
-        if (id == nullptr) throw nb::python_error();
-        if (id == next.ptr()) uniques.append(nb::borrow(expr));
-        out[k] = PyLong_AsLongLong(id);
+        PyObject* id = PyDict_GetItemWithError(ids.ptr(), expr);
+        if (id != nullptr) {
+            out[k] = PyLong_AsLongLong(id);
+            continue;
+        }
+        if (PyErr_Occurred()) throw nb::python_error();
+        const Py_ssize_t next = PyDict_GET_SIZE(ids.ptr());
+        nb::object next_id = nb::int_(next);
+        if (PyDict_SetItem(ids.ptr(), expr, next_id.ptr()) != 0) throw nb::python_error();
+        uniques.append(nb::borrow(expr));
+        out[k] = static_cast<int64_t>(next);
     }
     if (!labels) return nb::make_tuple(uniques, nb::none());
     nb::str empty("");
+    PyObject* made = PyList_New(static_cast<Py_ssize_t>(count));
+    if (made == nullptr) throw nb::python_error();
+    nb::object label_list = nb::steal(made);
     for (std::size_t k = 0; k < count; ++k) {
-        PyObject* p = PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(k));
-        PyObject* label = PyDict_GetItemWithError(p, label_key.ptr());
+        PyObject* label = PyDict_GetItemWithError(param(k), label_key.ptr());
         if (label == nullptr) {
             if (PyErr_Occurred()) throw nb::python_error();
-            label_list.append(empty);
-        } else {
-            label_list.append(nb::borrow(label));
+            label = empty.ptr();
         }
+        Py_INCREF(label);
+        PyList_SET_ITEM(made, static_cast<Py_ssize_t>(k), label);
     }
     return nb::make_tuple(uniques, label_list);
+}
+
+// detector_expressions on the params objects of the detectors, in order (a list).
+nb::object params_expressions(nb::list params, Int64Vector expression_of, bool labels) {
+    PyObject* list = params.ptr();
+    return expressions_of(
+        params.size(), [list](std::size_t k) { return PyList_GET_ITEM(list, static_cast<Py_ssize_t>(k)); },
+        expression_of, labels);
+}
+
+// params_expressions on [params[b] for b in blocks] without that list: None when params is not a
+// list or a block is outside it.  The objects are held here, so a lookup that runs Python code
+// cannot free one.
+nb::object params_expressions_at(nb::handle params, ConstInt64Vector blocks, Int64Vector expression_of,
+                                 bool labels) {
+    PyObject* list = params.ptr();
+    if (!PyList_CheckExact(list)) return nb::none();
+    const std::size_t count = blocks.shape(0);
+    const Py_ssize_t size = PyList_GET_SIZE(list);
+    std::vector<nb::object> held(count);
+    for (std::size_t k = 0; k < count; ++k) {
+        const int64_t b = blocks.data()[k];
+        if (b < 0 || b >= size) return nb::none();
+        held[k] = nb::borrow(PyList_GET_ITEM(list, static_cast<Py_ssize_t>(b)));
+    }
+    return expressions_of(count, [&held](std::size_t k) { return held[k].ptr(); }, expression_of, labels);
 }
 
 // The entries (base + k, labels[k], table[k, :lengths[k]] as a list of ints, logical[k]).
@@ -175,6 +208,10 @@ void bind_compile(nb::module_& m) {
           "if it is there, else ''. None otherwise. Raises what reading a params attribute raises.");
     m.def("params_expressions", &params_expressions, "params"_a, "expression_of"_a.noconvert(), "labels"_a,
           "detector_expressions on the list of the detectors' params objects, in order.");
+    m.def("params_expressions_at", &params_expressions_at, "params"_a, "blocks"_a.noconvert(),
+          "expression_of"_a.noconvert(), "labels"_a,
+          "params_expressions on [params[b] for b in blocks], or None when params is not a list or a "
+          "block is outside it.");
     m.def("detector_entries", &detector_entries, "table"_a.noconvert(), "lengths"_a.none(), "labels"_a,
           "logical"_a.noconvert(), "base"_a,
           "The list of (base + k, labels[k], the first lengths[k] values of row k of table as a list of "

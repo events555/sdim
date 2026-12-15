@@ -509,6 +509,25 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     instead of copying them into four columns first. Evidence: the random-IR native/Python test
     (valid and invalid IR) still passes, and a new test compares the fused path's plan, gate ids
     and use of Z with `prepare_frame` on the IR's columns at every tested dimension.
+  - The native detector batch of a circuit store reads each detector's params object from the
+    store's per-block list (`params_expressions_at`) instead of building a list of one per
+    detector, and an expression seen before takes its index without a new int. The batch pads the
+    expressions' arguments with one masked assignment instead of a loop of row slices, gathers
+    each detector's function through an object array, and, with entries left unmade, makes the
+    padded table of the entries only when they are made. About 1.2 ms of 3.2 ms off
+    `_detector_batch` at unrot-17 (q = 2, login node, pinned). Evidence: a new test compares
+    `params_expressions_at` and `params_expressions` with a Python reference on random params
+    (odd objects, labels, equal strings that are distinct objects, blocks out of range), and the
+    native/loop setup tests and the lazy-entries test, which run the padded entries, still pass.
+  - Bounds of the expected noise events per shot now also decide the packed super-block where
+    the event cap sets it: `packed_frame_setup` takes the super-block that both ends of the
+    bounds give, and asks Python for the exact rate only where they differ. Before, any call where
+    the cap could bind asked for the rate and made a second call, as every unrotated distance-17
+    qubit call did. The layout and every value are unchanged, since the shot capacity is
+    non-decreasing in the rate's quotient. `native_setup` at unrot-17, rot-17 and rot-11 (q = 2)
+    goes from 1.59, 0.85 and 0.27 ms to 0.84, 0.47 and 0.15 ms (login node, pinned). Evidence: the
+    bounded-versus-exact test now also runs with a small event cap and requires more than 20
+    decided cases where the cap sets the super-block (187 at q = 2 and 66 at q = 3; 0 before).
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
