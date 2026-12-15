@@ -31,6 +31,8 @@ Keep it off Lustre.
 | `fp_calib_d95.sh <label> <q...>` | Calibration: d95e5bf, the commit of the last real Windows CI run (48901025953), in numba mode against its own baseline. |
 | `cmp_dumps.py <CI dump zip> <dump dir>` | Diffs a fingerprint dump made under Wine against CI's `--dump` artifact, file by file. |
 | `stub_exposure.sh <ucrtbase.spec>` | Lists imports of the Windows Python and the venvs that hit functions Wine's ucrtbase only stubs. |
+| `msvc_lint.sh <checkout> [python with nanobind]` | No MSVC needed: compiles every `native/src` file with `g++ -fsyntax-only` after a pre-include that loads the standard, Python and nanobind headers and then switches the predefined macros to MSVC x64's (`_MSC_VER`, `_M_X64`, `_WIN32`; no `__GNUC__`, `__clang__`, `__x86_64__`, `__SIZEOF_INT128__`). It poisons `__int128`, `__attribute__`, `__restrict__` and the `__builtin_*` functions and rejects variable-length arrays. It finds GNU extensions that GCC and clang (llvm-mingw too) accept and MSVC rejects. It does not find MSVC's own conformance gaps or includes that only libstdc++ or libc++ provide transitively. |
+| `probes/smoke_sdim.py <scratch dir>` | Import and smoke test of the installed package. After its `platform` lines (C long, NumPy's default integer, encoding) and the backend report, its output must equal a Linux run's line for line (strip the CRs). |
 | `probes/` | Minimal reproducers for each Wine artifact and each Windows finding (see below). |
 
 Example on one node, from the checkout root:
@@ -104,7 +106,10 @@ Known Wine and host artifacts:
 
 What only real Windows can show:
 
-- MSVC code generation with `/fp:precise`.
+- That MSVC compiles `native/src` at all. Since d95e5bf, the last real Windows CI run, the
+  extension grew from 3 to 25 translation units, and llvm-mingw's clang accepts GNU extensions
+  that MSVC rejects (`msvc_lint.sh` and `test_native.py` catch the known ones).
+- MSVC code generation with `/fp:precise`, and MSVC's STL.
 - Microsoft's UCRT libm.
 - The GetProcessTimes tick.
 - NT file locking and sharing modes.
