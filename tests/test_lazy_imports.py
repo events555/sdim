@@ -167,6 +167,53 @@ def test_missing_names_raise_attribute_error_as_before():
                      "module 'sdim.tableau' has no attribute 'no_such_name'"]
 
 
+def test_native_pymatching_decoding_does_not_initialize_numba():
+    """
+    The shepherd kernels are made on first use, so a native PyMatching decode of a qubit DEM needs
+    no numba. A qudit decode lifts the matching with a numba kernel, which then compiles as before.
+    """
+    lines = _run("""
+import importlib.util, sys
+import numpy as np
+import sdim
+from sdim import _backend
+from sdim.dem import DetectorErrorModel
+from shepherd.decoder import Decoder
+import shepherd.decoders, shepherd.decoders._certify, shepherd.decoders.union_find
+import shepherd.decoders.pymatching_keppens, shepherd.decoders.pymatching_binarized_qudit_syndromes
+assert not {'numba', 'sdim._jit'} & sys.modules.keys()
+
+def decode(d):
+    c = sdim.Circuit(5, d)
+    for _ in range(3):
+        c.add_gate('N1', [0, 2, 4], prob=0.05)
+        c.add_gate('CNOT', 0, 1)
+        c.add_gate('CNOT_INV', 2, 1)
+        c.add_gate('CNOT', 2, 3)
+        c.add_gate('CNOT_INV', 4, 3)
+        c.add_gate('M', [1, 3])
+        c.add_gate('DETECTOR', expr='rec[-2]')
+        c.add_gate('DETECTOR', expr='rec[-1]')
+        c.add_gate('RESET', [1, 3])
+    c.add_gate('M', [0, 2, 4])
+    c.add_gate('LOGICAL_OBSERVABLE', expr='rec[-3]')
+    dem = DetectorErrorModel.from_circuit(c)
+    detectors, _ = dem.compile_sampler(1).sample(64)
+    decoder = Decoder.create('pymatching').compile_decoder_for_dem(dem)
+    for shots in (detectors[:1], detectors):
+        assert np.asarray(decoder.decode_shots(shots)).shape[0] == len(shots)
+
+if _backend.native_available() and importlib.util.find_spec('pymatching'):
+    decode(2)
+    assert not {'numba', 'sdim._jit'} & sys.modules.keys()
+    decode(3)
+    print('checked', 'numba' in sys.modules)
+else:
+    print('no native decoder')
+""")
+    assert lines in (["checked True"], ["no native decoder"])
+
+
 def test_shepherd_reads_its_version_on_first_access():
     lines = _run("\n".join([
         "import sys",

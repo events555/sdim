@@ -167,9 +167,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
-from sdim._jit import _kernel
 
 from shepherd import gf_q
+from shepherd.decoders._jit import _kernel
 from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.edges import check_edges, edge_model, has_tables
 from shepherd.decoders.edges import edge_sources

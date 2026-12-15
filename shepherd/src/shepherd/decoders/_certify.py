@@ -66,10 +66,7 @@ import heapq
 
 import numpy as np
 
-from numba import njit, types
-from numba.extending import intrinsic, overload
-
-from sdim._jit import _kernel
+from shepherd.decoders._jit import _kernel, njit, on_first_kernel
 
 # The nodes, the detection event included, in each node's ball.
 _BALL = 48
@@ -122,8 +119,8 @@ def _ctz64(x):
     return (x & -x).bit_length() - 1
 
 
-@intrinsic
 def _cttz(typingctx, x):
+    from numba import types
     sig = types.int64(types.uint64)
 
     def codegen(context, builder, signature, args):
@@ -134,11 +131,21 @@ def _cttz(typingctx, x):
     return sig, codegen
 
 
-@overload(_ctz64)
 def _ctz64_jit(x):
     def impl(x):
         return _cttz(x)
     return impl
+
+
+def _register_ctz64():
+    """`_cttz` as numba's intrinsic and `_ctz64_jit` as `_ctz64`'s overload, before the first kernel."""
+    global _cttz
+    from numba.extending import intrinsic, overload
+    _cttz = intrinsic(_cttz)
+    overload(_ctz64)(_ctz64_jit)
+
+
+on_first_kernel(_register_ctz64)
 
 
 @_kernel(inline="always")
