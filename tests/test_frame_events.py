@@ -253,6 +253,39 @@ def test_native_runner_equals_kernel(dense, p, monkeypatch):
     assert any(used)
 
 
+@pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
+def test_native_runner_isas(monkeypatch):
+    """Each instruction set's generator and logarithm batches (scalar, AVX2, AVX-512) give the kernel's bytes."""
+    from sdim import _backend
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 0)
+    monkeypatch.setattr(program_module, "_EVENT_FRAME", True)
+    original = frame_events._Layout.native
+    built = []
+
+    def native(self):
+        fresh = self._native is None
+        runner = original(self)
+        if fresh and runner is not None:
+            built.append(_backend.native_isa())
+        return runner
+
+    isas = _backend.native_supported_isas()
+    cases = [dict(shots=n, dtype=np.uint8) for n in (1, 65, 5003)] + [dict(shots=n, bit_packed=True) for n in (63, 4111)]
+    for isa in isas:
+        monkeypatch.setattr(_backend, "_default_isa", isa)
+        for p in (0.002, 0.3):
+            circuit = _memory(3, 9, p, seed=11)
+            for kwargs in cases:
+                results = []
+                for runner in (lambda self: None, native):
+                    monkeypatch.setattr(frame_events._Layout, "native", runner)
+                    random.seed(8)
+                    np.random.seed(8)
+                    results.append(Program(circuit).sample_detectors(**kwargs))
+                _same(*results)
+    assert sorted(set(built)) == sorted(isas)
+
+
 # --------------------------------------------------------------------------
 # q > 2 (EventRunnerQ)
 

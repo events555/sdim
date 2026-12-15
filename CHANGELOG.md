@@ -403,13 +403,24 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
   - The jumps of the event sampler's generator no longer find its characteristic polynomial at
     first use: the polynomial is kept as a constant, and a test checks it against Berlekamp-Massey.
     All jump polynomials come from one kernel call that makes no arrays.
+  - The q = 2 event sampler computes the logarithms of its geometric skips four at a time with
+    AVX2 when the extension's instruction set is avx2 (before, only avx512 had a vector path; CPUs
+    without AVX-512, such as AMD Zen 3, ran them one at a time). The operations are the scalar
+    `ln_fast`'s, each correctly rounded, in the same order, without FMA, so the values are the
+    same bits: a harness compared them over 125,152 edge inputs and 400 million random generator
+    outputs, and a test runs the sampler under every instruction set against the non-native kernel.
+    Packed detector samples with depolarizing noise on the benchmark node (AMD Zen 3, avx2; median
+    of 5 interleaved fresh processes on one core under its lock), µs per shot before and after:
+    rotated surface code d = 9 0.248 to 0.210, d = 13 0.789 to 0.676, d = 17 1.876 to 1.622;
+    unrotated d = 9 0.482 to 0.412, d = 13 1.558 to 1.344, d = 17 3.347 to 2.911; repetition
+    d = 81 1.205 to 1.069 (xtim, packed: 0.195, 0.601, 1.376, 0.366, 1.110, 2.876, 0.869).
   - A Program's first frame call can keep its cache, which before was kept from the second call
-    on, so its second call skips the reference shot and the build. This ships turned off
-    (`_FIRST_CALL_CACHE_BYTES = 0`): its cost to a Program used only once is not yet measured
-    within bounds, so caching starts at the second call, as before. Turned on (the tests set
-    `_FIRST_CALL_CACHE_CAP`, 64 MiB), it applies only when the
+    on, so its second call skips the reference shot and the build. It applies only when the
     initial tableau is still the lazily created identity (no `copyreg` entry for
-    `ExtendedTableau`) and the cache is estimated at most that cap.
+    `ExtendedTableau`), the frame plan's arrays take at least 512 KiB
+    (`_FIRST_CALL_CACHE_MIN_PLAN_BYTES`; a smaller plan comes from a call of about 2 ms or less,
+    rotated d = 9 or unrotated d = 7 and up at q = 2), and the cache is estimated at most 64 MiB
+    (`_FIRST_CALL_CACHE_BYTES = _FIRST_CALL_CACHE_CAP`; 0 turns first-call caches off).
     Otherwise caching starts at the second call, as before. The estimate (4 times the frame
     plan's arrays, plus 300 bytes per instruction or store block, plus 128 KiB) is 1.3 to 2.9
     times the RSS measured for caches at d = 17 and 21, q = 2 and 3, after every kind of call.
@@ -419,6 +430,19 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     shot, so a process that samples many circuits holds one cache at a time. A first call that
     keeps nothing leaves the Program as before, and results and random draws are the same on
     every call, on or off.
+  - A cache no longer replays the reference shot's draws when it is made: that check runs once,
+    at the cache's first use, on a private generator, and a cache that fails it is not used. The
+    affine model's random rows are made with the model. A cache made at a first call and never
+    used costs about 0.03 to 0.05 ms (before: 0.14 to 0.17 ms).
+  - Single use, first-call caches on against off. A warm process makes one call on each of 7 new
+    circuit objects, so no call finds a cache; each arm is the median of 9 fresh processes,
+    interleaved on one core of the benchmark node under its lock. Plans below the floor
+    (repetition d = 21 and 29) run the same code either way and stay within noise (+1.3%, +2.2%).
+    Above it no cell is more than 1.5% slower (repetition d = 33, measurements), and the larger
+    ones are faster, ms per call: unrotated d = 17 33.3 to 25.9 (detectors) and 33.3 to 25.5
+    (measurements), rotated d = 17 12.6 to 11.8 and 13.6 to 11.5, rotated d = 11 4.31 to 3.63 and
+    3.56 to 3.38. (The slot lets go of the last cache before the next reference shot, whose arrays
+    then reuse that memory: fewer page faults.)
   - One-time checks of a process move to where they pay off. `_choice_draws` makes a process's
     first 2048 reference-shot draws with `random.choice` itself, and checks its batched draws
     (about 2 ms) only after that. A cache's first use compares `random.getstate()`; its later uses

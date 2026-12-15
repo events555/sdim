@@ -3671,14 +3671,13 @@ _SHARED_FRAME_CACHE = [None]
 _SHARE_FRAME_CACHES = True
 # A program's first call of an array sampler keeps its _FrameCache (see Program._frame_shots) where
 # _frame_cache_bytes estimates it at most this size; 0 keeps caches from the second call on only.
-# It ships at 0 until the cost of a first-call cache to a Program used once is measured within
-# bounds; _FIRST_CALL_CACHE_CAP is the cap the first-call cache is tested and documented with.
+# _FIRST_CALL_CACHE_CAP is the cap it ships, is tested and is documented with.
 _FIRST_CALL_CACHE_CAP = 64 << 20
-_FIRST_CALL_CACHE_BYTES = 0
-# A first call keeps its cache only where its circuits list at least this many instructions or
-# blocks of a store (see _frame_cache_items): a smaller call takes about 1 ms or less, and the
-# cache's fixed cost would be a larger share of it than the second call it saves is worth.
-_FIRST_CALL_CACHE_MIN_ITEMS = 400
+_FIRST_CALL_CACHE_BYTES = _FIRST_CALL_CACHE_CAP
+# A first call keeps its cache only where the arrays of its frame plan take at least this many
+# bytes (see _frame_plan_bytes): a smaller plan comes from a call of about 2 ms or less, where the
+# cache's fixed cost (about 0.05 ms) would be a larger share of a single use than 3%.
+_FIRST_CALL_CACHE_MIN_PLAN_BYTES = 512 << 10
 # Whether _frame_shots may run its first-call setup in one pass (see Program._fused_reference).
 _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
@@ -3716,7 +3715,7 @@ def _shared_frame_cache(circuits):
     return None
 
 
-def _frame_cache_bytes(plan, circuits) -> int:
+def _frame_cache_bytes(plan, circuits, plan_bytes=None) -> int:
     """
     An upper estimate of the memory a _FrameCache of `plan` holds for a pending default tableau,
     native buffers included (see its memory paragraph): 4 times the plan's arrays (with the IR,
@@ -3725,8 +3724,14 @@ def _frame_cache_bytes(plan, circuits) -> int:
     qudits is made only if asked (see _FrameCache.initial); its 4 n**2 + 2 n int64 are not counted,
     nor is the affine model, which has its own bound (see sdim._reference_affine).
     """
-    total = 4 * sum(value.nbytes for value in vars(plan).values() if type(value) is np.ndarray) + (128 << 10)
-    return total + 300 * _frame_cache_items(circuits)
+    if plan_bytes is None:
+        plan_bytes = _frame_plan_bytes(plan)
+    return 4 * plan_bytes + (128 << 10) + 300 * _frame_cache_items(circuits)
+
+
+def _frame_plan_bytes(plan) -> int:
+    """The bytes of the arrays of a frame plan."""
+    return sum(value.nbytes for value in vars(plan).values() if type(value) is np.ndarray)
 
 
 def _frame_cache_items(circuits) -> int:
@@ -3765,10 +3770,10 @@ class _FrameCache:
 
     A later call uses the cache only when all of these are unchanged, and then builds nothing.
     The cache is made at a program's first call where the initial tableau is still the pending
-    default one (no copy of it is made), the circuits list at least _FIRST_CALL_CACHE_MIN_ITEMS
-    (400) instructions or store blocks, and _frame_cache_bytes estimates it at most
-    _FIRST_CALL_CACHE_BYTES (0, so never, as shipped; _FIRST_CALL_CACHE_CAP, 64 MiB, when turned
-    on); otherwise at the second call on the same circuits, as before.
+    default one (no copy of it is made), the frame plan's arrays take at least
+    _FIRST_CALL_CACHE_MIN_PLAN_BYTES (512 KiB), and _frame_cache_bytes estimates it at most
+    _FIRST_CALL_CACHE_BYTES (_FIRST_CALL_CACHE_CAP, 64 MiB; 0 turns first-call caches off);
+    otherwise at the second call on the same circuits, as before.
     The last cache made for a program of one circuit held as a store is also kept for every
     program (see _shared_frame_cache): a new Program of that circuit uses it under the same check,
     so `Program(circuit).sample_detectors(...)` in a loop builds once.  That one slot holds the
@@ -5455,8 +5460,8 @@ class Program:
         """
         Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler).
         Keeps what it built as the program's _FrameCache: at the program's first call where its
-        initial tableau is the pending default one, its circuits list at least
-        _FIRST_CALL_CACHE_MIN_ITEMS instructions or store blocks, and the cache is estimated at most
+        initial tableau is the pending default one, its frame plan's arrays take at least
+        _FIRST_CALL_CACHE_MIN_PLAN_BYTES, and the cache is estimated at most
         _FIRST_CALL_CACHE_BYTES, else at a call on the circuits of the call before it.  Results
         and random draws are those of a call that keeps nothing.
         """
@@ -5505,11 +5510,11 @@ class Program:
                 [results[q][m][0].measurement_value % dimension
                  for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                 dtype=np.int64)
-        # The call keeps what it built for the calls after it (see _FrameCache): a first call on at
-        # least _FIRST_CALL_CACHE_MIN_ITEMS instructions where the cache is estimated at most
-        # _FIRST_CALL_CACHE_BYTES (see _frame_cache_bytes), and any call on the circuits of the call
-        # before it, by identity and number of instructions.  A smaller or larger first call, or
-        # one after the circuits grew, keeps nothing, so it costs what it always did.
+        # The call keeps what it built for the calls after it (see _FrameCache): a first call whose
+        # plan's arrays take at least _FIRST_CALL_CACHE_MIN_PLAN_BYTES where the cache is estimated
+        # at most _FIRST_CALL_CACHE_BYTES (see _frame_cache_bytes), and any call on the circuits of
+        # the call before it, by identity and number of instructions.  A smaller or larger first
+        # call, or one after the circuits grew, keeps nothing, so it costs what it always did.
         # The cache of a program of one circuit held as a store is also kept for every program of
         # the circuit (see _shared_frame_cache); so is a larger one at a call of any program on that
         # circuit, unchanged in size since the last such call.
@@ -5668,17 +5673,20 @@ class Program:
         a current tableau of another size than the initial one.  Whether the draws are
         random.choice(range(q)) once per random measurement, q being the dimension, is checked at
         the cache's first use (see _FrameCache.draws_hold).  Also None where `limit` is given (a
-        first call) and the circuits list fewer than _FIRST_CALL_CACHE_MIN_ITEMS instructions or
-        store blocks, the initial tableau is not the pending default one, whose copy the cache
-        would make, or _frame_cache_bytes estimates the cache above it.
+        first call) and the frame plan's arrays take less than _FIRST_CALL_CACHE_MIN_PLAN_BYTES,
+        the initial tableau is not the pending default one, whose copy the cache would make, or
+        _frame_cache_bytes estimates the cache above it.
         """
-        if limit is not None and _frame_cache_items(self.circuits) < _FIRST_CALL_CACHE_MIN_ITEMS:
-            return None
+        plan_bytes = None
+        if limit is not None:
+            plan_bytes = _frame_plan_bytes(plan)
+            if plan_bytes < _FIRST_CALL_CACHE_MIN_PLAN_BYTES:
+                return None
         initial = self._shot_initial()
         pending = type(initial) is PendingIdentity and _tableau_prime.plain_copies()
         # A first call that keeps nothing leaves the program as the uncached call does: it checks
         # before self.initial_tableau, which would make a pending tableau that a copy hook then copies.
-        if limit is not None and (not pending or _frame_cache_bytes(plan, self.circuits) > limit):
+        if limit is not None and (not pending or _frame_cache_bytes(plan, self.circuits, plan_bytes) > limit):
             return None
         if not pending:
             initial = self.initial_tableau
