@@ -2,8 +2,8 @@
 Tests of sdim.magic.analyze, the sparse analysis of Clifford+T circuits.
 
 Three independent checks: the plain-Python sparse reference of tests/_magic_sparse.py (every
-object, at small and at large d), the dense statevector oracle of tests/_statevector.py (the
-determinism verdict and the noiseless value, at d = 3, 5, 7), and sdim.dem on circuits without
+object, at small and at large q), the dense statevector oracle of tests/_statevector.py (the
+determinism verdict and the noiseless value, at q = 3, 5, 7), and sdim.dem on circuits without
 T gates.
 """
 import time
@@ -264,10 +264,10 @@ def test_nonzero_reference_value_is_recorded(d):
     assert an.num_axes == 2 and an.axis_phase.tolist() != [0, 0]
 
 
-# ------------------------------------------------------------------------------ closed forms at any d
+# ------------------------------------------------------------------------------ closed forms at any q
 @pytest.mark.parametrize("d", SMALL + LARGE)
 def test_worked_example_closed_form(d):
-    """The objects of the worked example of the theory note, which have the same form at every d."""
+    """The objects of the worked example of the theory note, which have the same form at every q."""
     an = magic.analyze(ref.to_sdim(circuits.worked_example(d)), compress=False)
     assert an.lam == (2 if d == 3 else 1)
     assert an.axis_sign.tolist() == [1, -1, 1, -1] and an.axis_qudit.tolist() == [0, 0, 0, 0]
@@ -283,8 +283,8 @@ def test_worked_example_closed_form(d):
 @pytest.mark.parametrize("d", SMALL + LARGE)
 def test_phase_axis_values_closed_form(d):
     """
-    The circuit acts on sum_k |kk> as X_0, so Z_0 Z_1^-1 reads 1 and X_0 X_1 reads 0 at every d.
-    Its axes carry phases, so the value needs the b terms and, at d = 3, the sum mod 9.
+    The circuit acts on sum_k |kk> as X_0, so Z_0 Z_1^-1 reads 1 and X_0 X_1 reads 0 at every q.
+    Its axes carry phases, so the value needs the b terms and, at q = 3, the sum mod 9.
     """
     an = magic.analyze(ref.to_sdim(circuits.phase_axis(d)))
     assert an.reference.tolist() == [1, 0]
@@ -503,7 +503,7 @@ def test_memory_circuit_matches_the_statevector(d):
 
 @pytest.mark.parametrize("d", LARGE)
 def test_large_d_memory_circuit_runs_in_seconds(d):
-    """No cost in d: the analysis of a distance 15 memory at a large prime takes what it takes at d = 3."""
+    """No cost in q: the analysis of a distance 15 memory at a large prime takes what it takes at q = 3."""
     magic.analyze(memory_circuit(3, 3, 2))          # compile the kernel
     times = {}
     for dim in (3, d):

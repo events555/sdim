@@ -14,7 +14,7 @@ class PauliString:
     """
     Class for organizing tensor products of single-qudit Pauli operators.
 
-    Represents ω^overall_phase · ⊗_i X^{x_i} Z^{z_i}, with ω = e^{2πi/d}: on each qudit, Z acts
+    Represents ω^overall_phase · ⊗_i X^{x_i} Z^{z_i}, with ω = e^{2πi/q}: on each qudit, Z acts
     first and X second. With Z X = ω X Z, every product of these stays in this form.
     """
 
@@ -61,7 +61,7 @@ class PauliString:
     def __pow__(self, exponent: int) -> PauliString:
         """
         self^exponent; a negative exponent gives a power of the inverse. Every Pauli satisfies
-        P^(2d) = I (P^d is I for odd d and ±I for even d), so the exponent is taken mod 2d.
+        P^(2q) = I (P^q is I for odd q and ±I for even q), so the exponent is taken mod 2q.
         """
         result = PauliString.identity(self.dimension, self.num_qudits)
         for _ in range(int(exponent) % (2 * self.dimension)):

@@ -68,7 +68,7 @@ def test_errors_unchanged_for_tables_sdim_did_not_produce():
         circuit.add_gate("N1", 0, pauli_probs={"X": 0.6, "Z": 0.6})
     with pytest.raises(ValueError, match="N2 pauli_probs must be a mapping"):
         circuit.add_gate("N2", 0, 1, pauli_probs=[0.1])
-    # A table stored for d = 5 and N2 is checked again for another d or arity.
+    # A table stored for q = 5 and N2 is checked again for another q or arity.
     _, stored = _stored(5)
     with pytest.raises(ValueError):
         Circuit(2, 3).add_gate("N2", 0, 1, pauli_probs=stored)

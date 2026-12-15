@@ -35,8 +35,8 @@ class CompiledDecoder(ABC):
     # avoid carrying state from one shot to the next.
     deduplicate_syndromes: ClassVar[bool] = True
 
-    # True if decode_shots takes detections of any integer dtype that holds d - 1, such as the
-    # uint8 arrays the worker samples for d <= 256 (dtype="auto" in sdim). A decoder that sets it
+    # True if decode_shots takes detections of any integer dtype that holds q - 1, such as the
+    # uint8 arrays the worker samples for q <= 256 (dtype="auto" in sdim). A decoder that sets it
     # promises that decode_shots returns, for every such dtype, exactly the predictions it returns
     # for the same values as int64. The worker then hands it the sampler's arrays as they are,
     # instead of converting them to int64 first. The usual way to keep the promise is to ignore
@@ -48,9 +48,9 @@ class CompiledDecoder(ABC):
     @abstractmethod
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """
-        detections: (shots, num_detectors) int64 array of detector values mod d (any integer
+        detections: (shots, num_detectors) int64 array of detector values mod q (any integer
                     dtype if `takes_narrow_detections` is True).
-        returns:    (shots, num_observables) integer array of predicted observable shifts mod d.
+        returns:    (shots, num_observables) integer array of predicted observable shifts mod q.
 
         Must not modify the compiled decoder (see the class docstring). Per-shot work that adapts
         to the syndrome, such as reweighting edges from belief-propagation marginals or a second

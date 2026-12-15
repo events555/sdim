@@ -1,6 +1,6 @@
 """
 Where the time of bench_sampling's to_generator_lines row goes (shepherd's test_parent_stops_a_slow_stage needs
-the row to finish within --time-limit 2 in a fresh process): builds the dimension-sweep circuit (q=65537, L=3) and
+the row to finish within --time-limit 2 in a fresh process): builds the dimension-sweep circuit (q=65537, d=3) and
 its DEM as the row does, then times dem.to_generator_lines() three times in the same process and reports whether
 numba's CPU target was already initialized and whether `_generator_line_kernel` came from the cache.
 

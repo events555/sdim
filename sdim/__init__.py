@@ -44,7 +44,7 @@ Measured qudit (3) as (1) and was deterministic
 - **diophantine**: NumPy-based implementation of the Diophantine solver. The simulators no longer use it.
 - **unitary**: Functions for generating and working with unitary matrices.
 - **dem**: Compact detector error models (DEMs) for noisy qudit circuits.
-- **magic**: Exact sampling of noisy Clifford+T circuits with the qudit `T` and `T_INV` gates at odd prime d: the analysis (`analyze`), the extended detector error model (`model`, `to_dem`), the sampler (`compile_sampler`), the first-order decoder model (`to_generator_lines`) and exact correction after decoding (`compile_corrector`).
+- **magic**: Exact sampling of noisy Clifford+T circuits with the qudit `T` and `T_INV` gates at odd prime q: the analysis (`analyze`), the extended detector error model (`model`, `to_dem`), the sampler (`compile_sampler`), the first-order decoder model (`to_generator_lines`) and exact correction after decoding (`compile_corrector`).
 - **fault_count**: Sampling a DEM by the number of mechanisms that fire, and the stratified logical error rate.
 - **dem_legacy**: The original DEM, which lists every Pauli error explicitly. Small dimensions only.
 - **pauli_channel**: The Pauli keys of the per-Pauli noise channels of N1 and N2 (`pauli_probs`): `parse_pauli_key`, `format_pauli_key` and `canonical_pauli_probs`.
@@ -69,6 +69,12 @@ Measured qudit (3) as (1) and was deterministic
 
 """
 
+# importlib loads here, while `import sdim` holds sdim's import lock. On CPython 3.11 and 3.12, a first
+# `import importlib` in __getattr__ could run while another thread imports importlib.machinery (through
+# inspect), and that thread then loads an uninitialized source copy of importlib._bootstrap. A private
+# name keeps dir(sdim) and `from sdim import *` as they were.
+import importlib as _importlib
+
 # Import the defining module, not a proxy for a class or function. The import machinery
 # serializes its initialization; only a successful lookup is published on the package.
 _LAZY_NAMES = {
@@ -92,13 +98,12 @@ _STAR_NAMES = sorted(set(_LAZY_NAMES) | {n for n in _LAZY_SUBMODULES if not n.st
 
 
 def __getattr__(name):
-    import importlib
     if name == "__all__":
         return list(_STAR_NAMES)
     if name in _LAZY_NAMES:
-        value = getattr(importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
+        value = getattr(_importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
     elif name in _LAZY_SUBMODULES:
-        value = importlib.import_module(f"{__name__}.{name}")
+        value = _importlib.import_module(f"{__name__}.{name}")
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     globals()[name] = value

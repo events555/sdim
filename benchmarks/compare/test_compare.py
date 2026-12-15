@@ -242,7 +242,7 @@ def test_d2_tests_each_rate_once():
 
 
 def test_negated_columns_are_caught():
-    """Negating every other column of sdim's d = 3 samples keeps every rate, joint rate and value
+    """Negating every other column of sdim's q = 3 samples keeps every rate, joint rate and value
     histogram (the noise is symmetric) but not the joint values."""
     from sdim import Program
     spec = Spec("repetition", 3, d=3, noise="dep1", p=0.01)

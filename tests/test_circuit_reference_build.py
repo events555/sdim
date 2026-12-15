@@ -97,7 +97,7 @@ def reference_add_gate(self, gate_name, control=None, target=None, **kwargs):
     elif gate and gate.arg_count == 2 and (control is None or target is None):
         raise ValueError(f"{primary_name} acts on two qudits: give both a control and a target qudit.")
 
-    # T and T_INV exist only for odd prime d (see sdim.gatedata.t_phase_exponent).
+    # T and T_INV exist only for odd prime q (see sdim.gatedata.t_phase_exponent).
     if primary_name in NON_CLIFFORD_GATES:
         _check_t_dimension(self.dimension, primary_name)
 
@@ -142,7 +142,7 @@ def reference_add_gate(self, gate_name, control=None, target=None, **kwargs):
         if not 0.0 <= float(kwargs["prob"]) <= 1.0:
             raise ValueError(f"N2 prob must be between 0 and 1, not {kwargs['prob']}.")
     elif primary_name == "N2":
-        # Same checks (and messages) as the simulators.  A (d, d, d, d) array is accepted and
+        # Same checks (and messages) as the simulators.  A (q, q, q, q) array is accepted and
         # stored flat, in the (x1, z1, x2, z2) lexicographic order the simulators use.
         dist = np.asarray(kwargs["prob_dist"], dtype=float)
         if dist.ndim != 1:
@@ -150,7 +150,7 @@ def reference_add_gate(self, gate_name, control=None, target=None, **kwargs):
             kwargs["prob_dist"] = dist = dist.reshape(-1)
         _prob_dist_cdf(dist, self.dimension)
     elif primary_name == "MUL":
-        # The simulators read the scalar as int(a) % d and need it to be invertible mod d.
+        # The simulators read the scalar as int(a) % q and need it to be invertible mod q.
         scalar = kwargs.get("a", kwargs.get("scalar"))
         if scalar is None:
             raise ValueError("MUL needs its scalar, as a= (or scalar=).")

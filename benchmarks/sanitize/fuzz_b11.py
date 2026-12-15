@@ -5,7 +5,7 @@ Usage: python -P fuzz_b11.py <mode> <cases> <seed>
 
 It extends fuzz_native.py:
   cases     bit_packed=True for frame, tableau and DEM sampling at every dimension (the ValueError
-            for d != 2 must match), sample_measurements(method="tableau") with and without
+            for q != 2 must match), sample_measurements(method="tableau") with and without
             exposed circuit.operations, then measurement_results and stabilizer_tableau.
   mutate    a Program keeps being used while its circuit changes between calls: add_gate,
             in-place edits of an instruction (qudit_index, gate_id, params), list edits

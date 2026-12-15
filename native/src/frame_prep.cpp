@@ -39,7 +39,7 @@ bool in_table(const bool* table, size_t size, int64_t g) {
     return g >= 0 && static_cast<uint64_t>(g) < size && table[g];
 }
 
-// a^-1 mod d for 0 <= a < d, or -1 when gcd(a, d) != 1.
+// a^-1 mod q for 0 <= a < q, or -1 when gcd(a, q) != 1.
 int64_t inverse_mod(int64_t a, int64_t d) {
     int64_t r0 = d, r1 = a, s0 = 0, s1 = 1;
     while (r1 != 0) {
@@ -103,7 +103,7 @@ void z_liveness(size_t m, const int64_t* op, const int64_t* qa, const int64_t* q
 // (op, qa, qb, pa, pb, zf, z_live0, record_ops, record_qudit, record_round, measurement_rows,
 // noise_ops), or the first error in _prepare_frame's order: ("magic", position, gate id),
 // ("qudit" | "target", gate id, index) or ("rounds", qudit, its records).  None when a MUL factor
-// has no inverse mod d, or d < 2.  Row i of the IR is g[i * stride], qudit[i * stride], ...; its gate
+// has no inverse mod q, or q < 2.  Row i of the IR is g[i * stride], qudit[i * stride], ...; its gate
 // ids are also copied to gate_copy when that is not null (all of them unless a T or T_INV comes
 // first), and *z_used is set to zf.any() or z_live0.any() for a plan.
 nb::object prepare_frame_rows(const int64_t* g, const int64_t* qudit, const int64_t* target, const int64_t* scalar,

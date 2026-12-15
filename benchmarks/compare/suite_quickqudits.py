@@ -1,7 +1,7 @@
 """
-Suite "quickqudits": sdim against QuickQudits at prime d.
+Suite "quickqudits": sdim against QuickQudits at prime q.
 
-QuickQudits (QUICK-JKU/QuickQudits) has a stabilizer tableau and a Pauli frame sampler for prime d,
+QuickQudits (QUICK-JKU/QuickQudits) has a stabilizer tableau and a Pauli frame sampler for prime q,
 with single-qudit Weyl noise channels, and measures every qudit once at the end of the circuit. It
 has no reset, no two-qudit noise, no detectors and no detector error model. Both tools therefore
 run the `fresh_ancillas=True` circuits with the single-qudit noise models "dep1" and "biased" (see
@@ -9,10 +9,10 @@ adapters/quickqudits_adapter.py for the translation and its op-by-op check).
 
 * Correctness: the detector / observable statistics (`stats_frame`) and the measurement record
   statistics (`stats_measure`, the same record order on both sides) of the two frame samplers, by
-  two-proportion z-tests (harness.compare_stats), at d = 3, 5, 7 and at the larger primes where
+  two-proportion z-tests (harness.compare_stats), at q = 3, 5, 7 and at the larger primes where
   QuickQudits' dense noise tables fit; and noiseless determinism (every detector 0 on the tableau
-  and in the sampler) at d up to 2147483629.
-* Speed against L and against q: circuit build, one noiseless shot on the tableau, sampler set-up,
+  and in the sampler) at q up to 2147483629.
+* Speed against d and against q: circuit build, one noiseless shot on the tableau, sampler set-up,
   detector sampling (QuickQudits: its sampler plus `circuits.detector_values`) and raw measurement
   sampling, and sdim's DEM steps (QuickQudits has none).
 """
@@ -73,7 +73,7 @@ def jobs(quick: bool):
                  (_spec("surface", 3, 257, rotated=False), 10_000)]
     else:
         stats = []
-        for d in (3, 5, 7):   # most shots at d = 3, where a wrong noise normalisation (8/9) would show most
+        for d in (3, 5, 7):   # most shots at q = 3, where a wrong noise normalisation (8/9) would show most
             for family, rotated in CODES:
                 for noise in ("dep1", "biased"):
                     stats.append((_spec(family, 3, d, rotated, noise), 300_000 if d == 3 else 100_000))
@@ -95,7 +95,7 @@ def jobs(quick: bool):
         both(spec, ["tableau_run"] + STATS_STEPS, {"shots": 2_000 if quick else 20_000, "chunk": 1 << 13},
              "determinism")
 
-    # Speed against L at d = 3.
+    # Speed against d at q = 3.
     if quick:
         sweep_L = [("surface", True, (3, 5))]
     else:
@@ -105,7 +105,7 @@ def jobs(quick: bool):
         for L in Ls:
             both(_speed_spec(family, L, 3, rotated), SPEED_STEPS, {}, "speed-L")
 
-    # Speed against q at L = 5 (L = 3 for --quick); the d = 3 circuit is the one of the sweep in L.
+    # Speed against q at d = 5 (d = 3 for --quick); the q = 3 circuit is the one of the sweep in d.
     L = _q_L(quick)
     qs = (3, 257, 65537) if quick else (3, 5, 7, 11, 13, 31, 127, 257, 1031) + LARGE
     seen = {j.spec.key() for j in out}
@@ -171,7 +171,7 @@ def _label(spec: dict) -> str:
 
 
 def _select(records, group, quick):
-    """The records of a table: a group, or for the sweeps in q every circuit of the sweep (d = 3 is in speed-L)."""
+    """The records of a table: a group, or for the sweeps in q every circuit of the sweep (q = 3 is in speed-L)."""
     if group == "speed-q":
         out = [r for r in records if _in_q_sweep(r, quick)]
     elif group == "speed-q-noiseless":
@@ -325,11 +325,11 @@ Modelling differences, all forced by what QuickQudits 1.0.1 supports:
 - QuickQudits has no detectors: its detector values are computed from its records by
   `circuits.detector_values` (NumPy), which is inside the timed `frame_sample` and `frame_compile` calls.
   `measure_sample` is its sampler alone. It has no detector error model, so the DEM steps are sdim only.
-- Each QuickQudits sampling call runs the circuit on a fresh tableau and measures it for its reference
-  (as each sdim call runs a reference shot), and returns int64 (shots, qudits) arrays; shots per call
-  are capped so that a call stays within about 40% of the memory limit. For both tools the per-shot
-  times therefore hold that reference run spread over the batch (at least `min_batch` = 4096 shots
-  and 1 s per call), which is a large part of the per-shot time at the largest L.
+- Each QuickQudits sampling call runs the circuit on a fresh tableau and measures it for its reference,
+  and returns int64 (shots, qudits) arrays; shots per call are capped so that a call stays within about
+  40% of the memory limit. sdim's frame sampler must preserve reference-shot semantics, but repeated
+  calls on an unchanged program can replay the random draws and defer the tableau work. The per-shot
+  timings spread each tool's actual per-call work over its batch.
 - The QuickQudits circuit is built with its public API, creating each distinct noise model once with
   `add_noise_channel` and appending the same NoiseChannel gate elsewhere with `QuantumCircuit.append`;
   `add_noise_channel` at every location would rebuild and hash a d^2 table each time. The build step

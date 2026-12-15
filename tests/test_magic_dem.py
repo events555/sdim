@@ -5,11 +5,11 @@ model `to_generator_lines` of `sdim.magic`.
 The references are as follows:
 
 - the `MagicModel` the export came from: equal laws through `MagicModel.law`, equal samples for
-  one seed, at small and at large d;
+  one seed, at small and at large q;
 - the text form read back: an equal object, the same text, equal laws and samples;
 - `DetectorErrorModel.from_circuit(...).to_generator_lines` on circuits without T gates;
 - the closed law of each mechanism (`MagicModel.law`) and the dense statevector oracle
-  tests/_statevector.py at d = 3, 5, 7, for the claim that the support of every fault of a
+  tests/_statevector.py at q = 3, 5, 7, for the claim that the support of every fault of a
   mechanism lies in the span of its lines.
 """
 from __future__ import annotations
@@ -55,7 +55,7 @@ def rank(rows, d):
 
 
 def in_span(vector, rows, d):
-    """Whether the sparse vector lies in the span of the sparse rows over F_d."""
+    """Whether the sparse vector lies in the span of the sparse rows over F_q."""
     vector = {t: v % d for t, v in vector.items() if v % d}
     return not vector or rank(list(rows) + [vector], d) == rank(rows, d)
 
@@ -110,7 +110,7 @@ def support_generators(dem, m):
 
 
 def support_rank(dem, m):
-    """The rank of the set of all outcomes of all faults of subgroup mechanism m, by enumerating F_d^r."""
+    """The rank of the set of all outcomes of all faults of subgroup mechanism m, by enumerating F_q^r."""
     d = dem.dimension
     vectors = set()
     for c in itertools.product(range(d), repeat=len(dem.rows(m))):
@@ -251,7 +251,7 @@ def test_text_form_by_hand():
     assert dem.probability.tolist() == [0.1, dem.tables[0].probability, 0.25]
     assert dem.sources == ["first", "", ""]
     assert str(MagicDetectorErrorModel.from_text(str(dem))) == str(dem)
-    # Values are read mod d and repeated entries add up.
+    # Values are read mod q and repeated entries add up.
     other = MagicDetectorErrorModel.from_text(small_text().replace("D1=2 A0=1", "D1=1 A0=6 D1=1"))
     assert other == dem
 
@@ -456,8 +456,8 @@ def test_lines_of_a_circuit_without_t_gates_are_those_of_sdim_dem(d, merge):
 def test_rotating_mechanisms_lie_in_their_lines(d):
     """
     For every mechanism that rotates a live axis, the support of the exact law of its faults lies
-    in the span of its lines shifted by the quadratic offset, and in the span itself. At small d
-    every coefficient of each single row is tried, so at d = 3 both c = 1 and c = 2, where
+    in the span of its lines shifted by the quadratic offset, and in the span itself. At small q
+    every coefficient of each single row is tried, so at q = 3 both c = 1 and c = 2, where
     c**2 = 1 and the offset is c A + B.
     """
     rng = np.random.default_rng(d % 983)
@@ -626,7 +626,7 @@ def coset_points(law, d):
 def test_table_lines_have_the_exact_marginals(d):
     """
     For every line of a table mechanism, the probability that the line carries a non-zero shift,
-    pi (1 - 1/d), against the exact probability that the mechanism's outcome is a non-zero point
+    pi (1 - 1/q), against the exact probability that the mechanism's outcome is a non-zero point
     of the line. The two agree exactly when every row of the table is a point (a shift or an
     offset with no coins) or a coin line through 0. In every case each row's outcomes lie in the
     span of the lines.
@@ -682,7 +682,7 @@ def test_decoder_model_refuses_tables_and_sampling():
 
 @pytest.mark.parametrize("d", LARGE)
 def test_large_d_export_and_lines_run_in_seconds(d):
-    """No cost in d: export, text, parse and lines of a distance 9 memory have the sizes they have at d = 3."""
+    """No cost in q: export, text, parse and lines of a distance 9 memory have the sizes they have at q = 3."""
     sizes = {}
     for dim in (3, d):
         model = magic.model(noisy_memory(dim, 9, 9))

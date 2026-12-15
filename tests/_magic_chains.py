@@ -14,12 +14,12 @@ keeps the same law with rows whose size does not grow with the number of later T
   a run with one total T add up to W (= sum of the signs of the run) times the term of one axis;
 - pieces: the total of a chain is constant between the positions where the summed chain rows of
   the fired faults are not zero. A piece reads only the runs it cuts at its ends and the runs
-  inside it whose W is not zero mod d;
+  inside it whose W is not zero mod q;
 - private columns: a gauge column that only one chain row kappa~_h has. The change of gauge
   coordinates u'_k = kappa_h . u at that column makes every kappa row short: kappa_g is then
   e_k plus the chain rows after h, for h the last axis with a private column before g.
 
-Everything is a Python integer mod d, so the code runs unchanged at d = 2147483629.
+Everything is a Python integer mod q, so the code runs unchanged at q = 2147483629.
 """
 from __future__ import annotations
 
@@ -123,7 +123,7 @@ class ChainForm:
                         self.run_of[h] = len(self.runs)
                     self.runs.append((c, start, i))
                     start = i
-        # Prefix sums of the signs along each chain, and the runs with a net sign that is not 0 mod d.
+        # Prefix sums of the signs along each chain, and the runs with a net sign that is not 0 mod q.
         self.sign_sum = []
         for chain in self.chains:
             acc, out = 0, [0]

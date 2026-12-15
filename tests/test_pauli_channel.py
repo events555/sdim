@@ -48,7 +48,7 @@ def _words(a, b):
 
 
 def _sample_exponents(d, count, rng):
-    """All exponents 0 to d - 1 for small d, else the edges and a random sample."""
+    """All exponents 0 to q - 1 for small q, else the edges and a random sample."""
     if d <= 7:
         return list(range(d))
     return sorted({0, 1, 2, d - 2, d - 1} | {rng.randrange(d) for _ in range(count)})
@@ -114,7 +114,7 @@ def test_the_documented_examples():
     assert parse_pauli_key("X^2Z^3", d, 1) == (2, 3)
     assert parse_pauli_key("X1Z1", d, 1) == (1, 1)
     assert [parse_pauli_key(key, d, 2) for key in ["Z,Z", "X2Z,I", "I,Z3"]] == [(0, 1, 0, 1), (2, 1, 0, 0), (0, 0, 0, 3)]
-    # At d = 2 Y is XZ up to a phase, which a Pauli channel does not see.
+    # At q = 2 Y is XZ up to a phase, which a Pauli channel does not see.
     assert parse_pauli_key("XZ", 2, 1) == (1, 1)
 
 
@@ -129,7 +129,7 @@ def test_large_prime_exponents():
 
 @pytest.mark.parametrize("d", LARGE_PRIMES)
 def test_exponent_range_boundary_at_large_d(d, tmp_path):
-    """Exponent d - 1 is the largest one, d is refused, and nothing here loops over the d residues."""
+    """Exponent q - 1 is the largest one, q is refused, and nothing here loops over the q residues."""
     top = d - 1
     accepted = {
         f"X{top}": (top, 0), f"Z^{top}": (0, top), f"X{top}Z{top}": (top, top), f"X^{top}Z": (top, 1),
@@ -198,7 +198,7 @@ def test_format_pauli_key():
 
 # Each entry: (key, d, num_qudits, a fragment of the message).
 REJECTED_KEYS = [
-    # String exponents of 0 or at least d, which are not reduced mod d, and leading zeros
+    # String exponents of 0 or at least q, which are not reduced mod q, and leading zeros
     ("X0", 3, 1, "exponent 0"),
     ("Z0", 3, 1, "exponent 0"),
     ("X0Z", 3, 1, "exponent 0"),
@@ -213,7 +213,7 @@ REJECTED_KEYS = [
     ("X" + "9" * 5000, 1000003, 1, "not reduced mod d"),
     ("X01", 5, 1, "leading zero"),
     ("Z^02", 5, 1, "leading zero"),
-    # Tuples of the wrong length or with entries outside 0 to d - 1
+    # Tuples of the wrong length or with entries outside 0 to q - 1
     ((1,), 3, 1, "has 1 exponents"),
     ((1, 0, 0), 3, 1, "has 3 exponents"),
     ((1, 0, 0, 0), 3, 1, "has 4 exponents"),
@@ -924,7 +924,7 @@ def test_legacy_dem_refuses_pauli_probs(gate):
 @pytest.mark.parametrize("d", LARGE_PRIMES)
 @pytest.mark.parametrize("gate", ["N1", "N2"])
 def test_large_d_runs_in_the_simulators_and_the_dem(d, gate):
-    """The simulators and sdim.dem run the channel at large d."""
+    """The simulators and sdim.dem run the channel at large q."""
     for run in ("tableau", "force_tableau", "frame", "frame_raw", "initial_tableau"):
         SIMULATOR_RUNS[run](_guarded_circuit(gate, noise_first=False, d=d))
     dem = DetectorErrorModel.from_circuit(_guarded_circuit(gate, noise_first=False, d=d))

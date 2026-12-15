@@ -5,7 +5,7 @@ Tests of table mechanisms in sdim.dem: the exact form of a general Pauli channel
 and an N2 gate with `prob_dist`, into one mechanism that holds a `PauliTable`.
 These tests check the compiled model against the law oracle in tests/_law.py
 on small circuits, the file format by exact round trips, the same code path
-at large d without enumerating anything, the refusals of the methods that
+at large q without enumerating anything, the refusals of the methods that
 read subgroup mechanisms only, and the cost of compiling.
 """
 
@@ -48,7 +48,7 @@ def random_table(rng, d, num_qudits, entries=None, total=None):
 
 
 def random_prob_dist(rng, d, dense):
-    """A random N2 prob_dist: d**4 entries that sum to 1, sparse or dense."""
+    """A random N2 prob_dist: q**4 entries that sum to 1, sparse or dense."""
     dist = np.zeros(d ** 4)
     support = range(d ** 4) if dense else rng.sample(range(1, d ** 4), 5)
     for index in support:
@@ -252,7 +252,7 @@ def test_x_listed_without_its_square(d, basis):
     The channel that applies X (or Z) with probability p and nothing else has no product form.
 
     Its law is p on the shift 1 and 1 - p on the shift 0. An independent
-    line mechanism on the same generator would put weight on 2, ..., d - 1.
+    line mechanism on the same generator would put weight on 2, ..., q - 1.
     """
     p = 0.3
     c = Circuit(1, d)
@@ -682,7 +682,7 @@ def test_composite_dimension_follows_check_dimension_prime(tmp_path):
         DetectorErrorModel.read_from_file(path)
     read = round_trip(dem, tmp_path, check_dimension_prime=False)
     assert read.mechanisms[0].table == table
-    # A table mechanism is exact at composite d too: the law is that of its rows.
+    # A table mechanism is exact at composite q too: the law is that of its rows.
     expected = np.zeros((6, 6))
     expected[0, 0], expected[2, 3], expected[0, 5] = 0.625, 0.25, 0.125
     assert np.abs(law.dem_law(read) - expected).max() < 1e-15
@@ -825,7 +825,7 @@ def test_to_lines_refuse_a_model_with_a_table_and_the_sampler_draws_it(index):
 
 
 def test_generator_lines_do_not_read_a_table_as_a_subgroup():
-    """X with probability 0.2 at d = 5 moves the detector by 1, never by 2, 3 or 4, so it has no line form."""
+    """X with probability 0.2 at q = 5 moves the detector by 1, never by 2, 3 or 4, so it has no line form."""
     c = Circuit(1, 5)
     c.add_gate("RESET", 0)
     c.add_gate("N1", 0, pauli_probs={"X": 0.2})
@@ -993,7 +993,7 @@ def test_large_dimension_refusals_cost_nothing(d):
 
 @pytest.mark.parametrize("d", LARGE_PRIMES)
 def test_large_dimension_table_with_many_entries(d):
-    """A table of 20000 listed Paulis costs its entries: nothing is expanded to d**2 or d**4."""
+    """A table of 20000 listed Paulis costs its entries: nothing is expanded to q**2 or q**4."""
     rng = random.Random(d)
     entries = {}
     while len(entries) < 20000:
