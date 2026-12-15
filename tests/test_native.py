@@ -294,6 +294,49 @@ def test_every_cpython_symbol_of_the_extension_may_stay_undefined_on_macos():
     assert not missing, f"add to SDIM_DARWIN_UNDEFINED in native/CMakeLists.txt: {' '.join(missing)}"
 
 
+def test_native_sources_keep_gnu_extensions_to_gnu_branches():
+    """
+    MSVC, which builds the Windows wheels, has no __int128, __builtin_* or __attribute__, while
+    GCC and clang (also llvm-mingw's) accept them, so only a Windows build would see a use that is
+    not guarded; three files had such uses. Each use must be in a branch that only GCC and clang
+    compile: under defined(__GNUC__), defined(__clang__) or defined(__SIZEOF_INT128__), or after
+    the branch of defined(_MSC_VER) && !defined(__clang__). benchmarks/xplat/windows/msvc_lint.sh
+    checks more.
+    """
+    import re
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src")
+    if not os.path.isdir(src):
+        pytest.skip("needs the native/ sources")
+    gnu = re.compile(r"(?<!!)defined\((__GNUC__|__clang__|__SIZEOF_INT128__)\)")
+    msvc = re.compile(r"defined\(_MSC_VER\)\s*&&\s*!defined\(__clang__\)")
+    extension = re.compile(r"__int128|__builtin_\w+|__attribute__")
+    bad = []
+    for name in sorted(os.listdir(src)):
+        if not name.endswith((".cpp", ".hpp", ".h")):
+            continue
+        stack = []  # per open #if: the conditions of the branches before this one, and this branch's (None for #else)
+        with open(os.path.join(src, name), encoding="utf-8") as f:
+            for number, line in enumerate(f, 1):
+                directive = re.match(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)", line)
+                if directive:
+                    kind, rest = directive.groups()
+                    if kind in ("if", "ifdef", "ifndef"):
+                        stack.append(([], f"defined({rest.strip()})" if kind == "ifdef" else rest))
+                    elif kind in ("elif", "else"):
+                        before, current = stack[-1]
+                        stack[-1] = (before + [current], rest if kind == "elif" else None)
+                    else:
+                        stack.pop()
+                    continue
+                code = line.split("//")[0]
+                if not extension.search(code):
+                    continue
+                if not any((current is not None and gnu.search(current)) or any(msvc.search(c) for c in before)
+                           for before, current in stack):
+                    bad.append(f"native/src/{name}:{number}: {code.strip()}")
+    assert not bad, "GNU extensions outside a GCC/clang branch:\n" + "\n".join(bad)
+
+
 def test_sdim_native_isa_selects_and_refuses():
     _require_native()
     code = "from sdim import _backend; print(_backend.native_isa())"
