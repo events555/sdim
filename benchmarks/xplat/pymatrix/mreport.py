@@ -88,6 +88,11 @@ def load_cell(c):
                 versions.setdefault(kind, json.loads(js))
             except ValueError:
                 pass
+    if not versions and (d / "requirements.txt").exists():
+        # No host finished this cell's setup: the versions it locked, marked as such in the Python column.
+        lock = dict(re.findall(r"^([A-Za-z0-9_.-]+)==(\S+)", (d / "requirements.txt").read_text(), re.M))
+        m = re.match(r"py(\d)(\d+)", c)
+        versions["native"] = dict(lock, python=f"{m.group(1)}.{m.group(2)} (lock)" if m else "(lock)")
     claims = []
     for h in (d / "claims").glob("*/host") if (d / "claims").exists() else []:
         try:
