@@ -2377,6 +2377,10 @@ nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI6
     }
     const int64_t n_bins = static_cast<int64_t>(bin_ptr.shape(0)) - 1;
     if (n_bins < 0 || bin_ptr.data()[0] != 0 || bin_ptr.data()[n_bins] != plan->n_mech) return nb::none();
+    // Non-decreasing from 0 to n_mech, so every bin lies in [0, n_mech], before the loop below reads
+    // meta[k] and writes meta8[k] for the bin's mechanisms.
+    for (int64_t b = 0; b < n_bins; ++b)
+        if (bin_ptr.data()[b + 1] < bin_ptr.data()[b]) return nb::none();
     plan->bin_ptr.assign(bin_ptr.data(), bin_ptr.data() + n_bins + 1);
     plan->bin_small.assign(static_cast<size_t>(n_bins), 0);
     plan->bin_pm.assign(static_cast<size_t>(4 * n_bins), 0.0);
@@ -2384,7 +2388,6 @@ nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI6
     plan->meta8.assign(static_cast<size_t>(plan->n_mech) + 4, 0);
     for (int64_t b = 0; b < n_bins; ++b) {
         const int64_t lo = plan->bin_ptr[b], hi = plan->bin_ptr[b + 1];
-        if (hi < lo) return nb::none();
         bool small = plan->masked || !plan->qfix.empty();
         int n_cls = 0;
         for (int64_t k = lo; k < hi && small; ++k) {

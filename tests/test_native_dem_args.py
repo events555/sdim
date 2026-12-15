@@ -165,6 +165,26 @@ def test_dem_walk_plan_refuses_a_block_past_the_pack():
     assert r.stdout.strip() == "plan None"
 
 
+_BINS = (
+    "import numpy as np; from sdim import dem as D; from sdim.dem import DetectorErrorModel, ErrorMechanism; "
+    "n = D._native_walk(); d = DIM; "
+    "dem = DetectorErrorModel(d, 10, 1, [ErrorMechanism(0.3, [{0: 1, 9: 1, 10: 1}], 'm')] * 3); "
+    "_, a = D._sampler_arrays(dem); bin_ptr, info, always_off, pack, tab_info = a[0], a[3], a[5], a[6], a[10]; "
+    "assert bin_ptr.tolist() == [0, 3] and n.dem_walk_plan(info, pack, tab_info, always_off, bin_ptr, d); "
+    "print([n.dem_walk_plan(info, pack, tab_info, always_off, np.array(b, np.int64), d) "
+    "for b in ([0, 7, 3], [0, 1 << 20, 3], [0, 2, 1, 3])])")
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_dem_walk_plan_refuses_bins_past_the_mechanisms(d):
+    # bin_ptr [0, 7, 3] with 3 mechanisms: make_plan read meta[k] and wrote meta8[k] for k up to 6
+    # before the second bin, which falls, made it refuse.
+    _walk()
+    r = _child(_BINS.replace("DIM", str(d)))
+    assert r.returncode == 0, r.stderr[-500:]
+    assert r.stdout.strip() == "[None, None, None]"
+
+
 _RESPONSES = r"""
 import numpy as np
 from sdim import _native as N
