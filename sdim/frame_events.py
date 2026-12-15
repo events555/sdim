@@ -251,8 +251,25 @@ def jump_polys(steps: np.ndarray) -> np.ndarray:
 
 
 @_kernel(inline="always")
+def _trim(rows, lo, hi, i):
+    """Narrows [lo[i], hi[i]) to the nonzero words of row i (both 0 when it has none), so that rows
+    whose bits cancelled are not scanned and XORed over their old span."""
+    a = lo[i]
+    b = hi[i]
+    while a < b and rows[i, a] == 0:
+        a += 1
+    while b > a and rows[i, b - 1] == 0:
+        b -= 1
+    if a >= b:
+        a = 0
+        b = 0
+    lo[i] = a
+    hi[i] = b
+
+
+@_kernel(inline="always")
 def _xor_row(dst, dlo, dhi, src, slo, shi, i, j):
-    """Row i of dst ^= row j of src, with the word ranges [lo, hi) of the rows kept as unions."""
+    """Row i of dst ^= row j of src, with the word ranges [lo, hi) of the rows kept tight."""
     lo = slo[j]
     hi = shi[j]
     if lo >= hi:
@@ -265,6 +282,7 @@ def _xor_row(dst, dlo, dhi, src, slo, shi, i, j):
     else:
         dlo[i] = min(dlo[i], lo)
         dhi[i] = max(dhi[i], hi)
+    _trim(dst, dlo, dhi, i)
 
 
 @_kernel(inline="always")
@@ -314,24 +332,24 @@ def _xor_cols(rows, lo, hi, i, cols, start, stop):
         else:
             lo[i] = min(lo[i], w)
             hi[i] = max(hi[i], w + 1)
+    _trim(rows, lo, hi, i)
 
 
 @_kernel
 def _append_bits(rows, lo, hi, i, out, n):
-    """Appends the columns of the set bits of row i to out from n on, growing out; returns (out, n)."""
+    """Writes the columns of the set bits of row i to out from n on; returns the new n, or -1 when out
+    has no room for them."""
     for w in range(lo[i], hi[i]):
         word = rows[i, w]
         while word:
             bit = word & (np.uint64(0) - word)
             c = np.int64(w) * 64 + np.int64(_ctz(bit))
             if n == out.shape[0]:
-                grown = np.empty(2 * out.shape[0] + 16, dtype=np.int32)
-                grown[:n] = out[:n]
-                out = grown
+                return -1
             out[n] = np.int32(c)
             n += 1
             word ^= bit
-    return out, n
+    return n
 
 
 @_kernel(inline="always")
@@ -354,29 +372,20 @@ def _ctz(bit):
 
 
 @_kernel
-def _analyze(op, qa, qb, pa, zf, n_qudits, num_records, rec_off, rec_cols, ncols, num_gates):
+def _analyze(op, qa, qb, pa, zf, n_qudits, num_records, rec_off, rec_cols, num_gates, sx, sz, xlo, xhi, zlo, zhi,
+             comp_start, comp_end, cols, written, seen):
     """
     Runs the transpose of _packed_apply2 backwards over the ops (see the module docstring) and
-    returns (ok, comp_off, comp_cols): ok is False when a fill or an initial Z row reaches a column
-    (or a record that a column reads is never written), and otherwise the columns of component
-    4 k + j of noise gate k are comp_cols[comp_off[4 k + j]:comp_off[4 k + j + 1]], for j = 0, 1,
-    2, 3 the X and Z parts of its first qudit and of its second.  rec_off and rec_cols list the
-    columns that read each record.
+    returns the number n of entries of cols it wrote, -1 when a fill or an initial Z row reaches a
+    column (or a record that a column reads is never written), or -2 when cols has no room.  On
+    success the columns of component 4 k + j of noise gate k are cols[comp_start[4 k + j]:
+    comp_end[4 k + j]], for j = 0, 1, 2, 3 the X and Z parts of its first qudit and of its second.
+    rec_off and rec_cols list the columns that read each record.  The caller gives the scratch, all
+    zero (sx and sz of one bit per column, xlo to zhi their rows' word ranges, written per record,
+    seen per gate): a kernel that makes arrays imports numba's array support when it is loaded from
+    numba's cache, which costs more than the analysis.
     """
-    words = (ncols + 63) >> 6
-    sx = np.zeros((n_qudits, words), dtype=np.uint64)
-    sz = np.zeros((n_qudits, words), dtype=np.uint64)
-    xlo = np.zeros(n_qudits, dtype=np.int64)
-    xhi = np.zeros(n_qudits, dtype=np.int64)
-    zlo = np.zeros(n_qudits, dtype=np.int64)
-    zhi = np.zeros(n_qudits, dtype=np.int64)
-    comp_off = np.zeros(4 * num_gates + 1, dtype=np.int64)
-    comp_end = np.zeros(4 * num_gates, dtype=np.int64)
-    comp_start = np.zeros(4 * num_gates, dtype=np.int64)
-    cols = np.empty(1024, dtype=np.int32)
     n = 0
-    written = np.zeros(num_records, dtype=np.bool_)
-    seen = np.zeros(num_gates, dtype=np.bool_)
     for i in range(op.shape[0] - 1, -1, -1):
         g = op[i]
         a = qa[i]
@@ -389,21 +398,23 @@ def _analyze(op, qa, qb, pa, zf, n_qudits, num_records, rec_off, rec_cols, ncols
         elif g == _NOISE1 or g == _NOISE2:
             k = pa[i]
             if k < 0 or k >= num_gates or seen[k]:
-                return False, comp_off, np.empty(0, dtype=np.int32)
+                return -1
             seen[k] = True
             b = qb[i]
             for j in range(4):
                 comp_start[4 * k + j] = n
                 q = a if j < 2 else b
                 if j % 2 == 0:
-                    cols, n = _append_bits(sx, xlo, xhi, q, cols, n)
+                    n = _append_bits(sx, xlo, xhi, q, cols, n)
                 elif f & (_Z_A if j == 1 else _Z_B):
-                    cols, n = _append_bits(sz, zlo, zhi, q, cols, n)
+                    n = _append_bits(sz, zlo, zhi, q, cols, n)
+                if n < 0:
+                    return -2
                 comp_end[4 * k + j] = n
         elif g == _M_X:
             r = pa[i]
             if _row_nonzero(sx, xlo, xhi, a):
-                return False, comp_off, np.empty(0, dtype=np.int32)
+                return -1
             _clear_row(sx, xlo, xhi, a)
             if not written[r]:
                 written[r] = True
@@ -412,7 +423,7 @@ def _analyze(op, qa, qb, pa, zf, n_qudits, num_records, rec_off, rec_cols, ncols
             r = pa[i]
             if f & _Z_A:
                 if _row_nonzero(sz, zlo, zhi, a):
-                    return False, comp_off, np.empty(0, dtype=np.int32)
+                    return -1
                 _clear_row(sz, zlo, zhi, a)
             if g == _RESET:
                 _clear_row(sx, xlo, xhi, a)
@@ -442,23 +453,14 @@ def _analyze(op, qa, qb, pa, zf, n_qudits, num_records, rec_off, rec_cols, ncols
     # Every block starts from X = 0 and a Z row that is random (live) or left from before.
     for qu in range(n_qudits):
         if _row_nonzero(sz, zlo, zhi, qu):
-            return False, comp_off, np.empty(0, dtype=np.int32)
+            return -1
     for r in range(num_records):
         if rec_off[r + 1] > rec_off[r] and not written[r]:
-            return False, comp_off, np.empty(0, dtype=np.int32)
+            return -1
     for k in range(num_gates):
         if not seen[k]:
-            return False, comp_off, np.empty(0, dtype=np.int32)
-    # The components were appended backwards; lay them out in gate order.
-    out = np.empty(n, dtype=np.int32)
-    m = 0
-    for c in range(4 * num_gates):
-        comp_off[c] = m
-        for e in range(comp_start[c], comp_end[c]):
-            out[m] = cols[e]
-            m += 1
-    comp_off[4 * num_gates] = m
-    return True, comp_off, out
+            return -1
+    return n
 
 
 # --------------------------------------------------------------------------
@@ -585,6 +587,9 @@ _G_NEXT, _G_LOGQ, _G_KIND, _G_ENDS, _G_START = range(5)
 _INLINE = 8
 _MAX_ENDS = 0x7FFF
 _LOW32 = np.int64(0xFFFFFFFF)
+# The column lists of _analyze first get 8 entries per noise gate and this many more; it runs again
+# with 4 times the room when they do not fit.
+_ANALYZE_ROOM = 4096
 
 
 @_kernel(inline="always")
@@ -917,9 +922,10 @@ class EventModel:
             return None
         op, zf = plan.op, plan.zf
         n_det, n_obs = int(widths[0]), int(widths[1])
+        ncols = n_det + n_obs
         num_records = plan.num_records
-        rows_of = [[] for _ in range(num_records)]
-        consts = np.zeros(n_det + n_obs, dtype=np.uint8)
+        consts = np.zeros(ncols, dtype=np.uint8)
+        term_rows, term_cols = [], []
         for is_logical, base, width in ((False, 0, n_det), (True, n_det, n_obs)):
             form = linear[is_logical]
             if form is None:
@@ -932,29 +938,52 @@ class EventModel:
             # The packed kernels XOR the records of a column and add its constant as 0 or 1.
             if np.any((coefs % 2) != 1) or np.any((cs != 0) & (cs != 1)):
                 return None
+            if np.any((rows < 0) | (rows >= num_records)):
+                return None
             consts[base:base + width] = cs
-            for t in range(width):
-                for r in rows[offsets[t]:offsets[t + 1]].tolist():
-                    if not 0 <= r < num_records:
-                        return None
-                    rows_of[r].append(base + t)
-        # A record read twice by a column toggles it twice.
+            term_rows.append(rows)
+            term_cols.append(base + np.repeat(np.arange(width, dtype=np.int64), np.diff(offsets)))
+        # A record read twice by a column toggles it twice: a record's columns are those it is read
+        # by an odd number of times, in increasing order.
+        rows = np.concatenate(term_rows) if term_rows else np.zeros(0, dtype=np.int64)
+        cols = np.concatenate(term_cols) if term_cols else np.zeros(0, dtype=np.int64)
+        key = np.sort(rows * max(ncols, 1) + cols)
+        if key.shape[0]:
+            start = np.flatnonzero(np.concatenate([[True], key[1:] != key[:-1]]))
+            odd = np.diff(np.append(start, key.shape[0])) % 2 == 1
+            key = key[start[odd]]
+        rec_rows = key // max(ncols, 1)
+        rec_cols = key - rec_rows * max(ncols, 1)
         rec_off = np.zeros(num_records + 1, dtype=np.int64)
-        flat = []
-        for r, cols_r in enumerate(rows_of):
-            kept = sorted(c for c in set(cols_r) if cols_r.count(c) % 2)
-            flat.extend(kept)
-            rec_off[r + 1] = len(flat)
-        rec_cols = np.array(flat, dtype=np.int64)
+        np.cumsum(np.bincount(rec_rows, minlength=num_records), out=rec_off[1:])
         noise_ops = plan.noise_ops
         num_gates = int(noise_ops.shape[0])
         if num_gates and not np.array_equal(plan.pa[noise_ops], np.arange(num_gates)):
             return None
-        ok, comp_off, comp_cols = _analyze(op, plan.qa, plan.qb, plan.pa, zf, np.int64(plan.n_qudits),
-                                           np.int64(num_records), rec_off, rec_cols, np.int64(n_det + n_obs),
-                                           np.int64(num_gates))
-        if not ok:
+        ncols_words = (ncols + 63) >> 6
+        n_qudits = int(plan.n_qudits)
+        cap = 8 * num_gates + _ANALYZE_ROOM
+        while True:
+            sx = np.zeros((n_qudits, ncols_words), dtype=np.uint64)
+            sz = np.zeros((n_qudits, ncols_words), dtype=np.uint64)
+            ranges = np.zeros((4, n_qudits), dtype=np.int64)
+            comp_start = np.zeros(4 * num_gates, dtype=np.int64)
+            comp_end = np.zeros(4 * num_gates, dtype=np.int64)
+            cols = np.empty(cap, dtype=np.int32)
+            n = _analyze(op, plan.qa, plan.qb, plan.pa, zf, np.int64(n_qudits), np.int64(num_records), rec_off,
+                         rec_cols, np.int64(num_gates), sx, sz, ranges[0], ranges[1], ranges[2], ranges[3],
+                         comp_start, comp_end, cols, np.zeros(num_records, dtype=np.bool_),
+                         np.zeros(num_gates, dtype=np.bool_))
+            if n != -2:
+                break
+            cap *= 4
+        if n < 0:
             return None
+        # The components were written backwards; lay them out in gate order.
+        lengths = comp_end - comp_start
+        comp_off = np.zeros(4 * num_gates + 1, dtype=np.int64)
+        np.cumsum(lengths, out=comp_off[1:])
+        comp_cols = cols[np.repeat(comp_start - comp_off[:-1], lengths) + np.arange(comp_off[-1], dtype=np.int64)]
         # A gate's record keeps its column counts in 16 bits.
         if num_gates and int((comp_off[4::4] - comp_off[:-1:4]).max()) > _MAX_ENDS:
             return None

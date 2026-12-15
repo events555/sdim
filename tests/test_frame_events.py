@@ -152,6 +152,29 @@ def test_toggle_buffer_overflow(monkeypatch):
     assert built and all(b is not None for b in built)
 
 
+def test_analysis_runs_again_with_more_room(monkeypatch):
+    """Noise whose effects reach more columns than the analysis first makes room for: it runs again
+    (twice here) with more, and the values are those of the frame kernels."""
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 0)
+    monkeypatch.setattr(frame_events, "_ANALYZE_ROOM", 1)
+    calls = []
+    original = frame_events._analyze
+
+    def spy(*args):
+        calls.append(original(*args))
+        return calls[-1]
+
+    monkeypatch.setattr(frame_events, "_analyze", spy)
+    built = _spy(monkeypatch)
+    circuit = _memory(2, 3, 0.2)
+    for _ in range(60):
+        circuit.add_gate("DETECTOR", expr="rec[-1] + rec[-3]")
+    _check(circuit, monkeypatch, shots=1000, dtype="auto")
+    _check(circuit, monkeypatch, shots=333, bit_packed=True)
+    assert built and all(b is not None for b in built)
+    assert calls.count(-2) >= 2 and calls[-1] > 0
+
+
 @pytest.mark.parametrize("seed", range(6))
 def test_random_noise(seed, monkeypatch):
     """Noise of random forms at random places, and Cliffords between them."""

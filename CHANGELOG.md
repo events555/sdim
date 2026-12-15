@@ -315,6 +315,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The packed q = 2 writer transposes 256 shots per column tile. The packed super-block and its
     event cap are larger: 4 MB of frame, and 2^18 events. Scratch memory per sampler is now up
     to about 8 MB. Outputs do not depend on either size.
+  - The q = 2 detector event model builds faster, and the model is unchanged. Its record
+    lists are made with numpy. The analysis keeps each bit row's word range tight, so rows whose
+    bits cancelled are no longer scanned and XORed over their old span. Its kernel makes no
+    arrays: it gets its scratch from the caller and runs again with more room when the column
+    lists do not fit.
   - Evidence:
     - Randomized tests check that the affine model equals the tableau reference shot over random
       circuits at q = 2, 3 and 5.
