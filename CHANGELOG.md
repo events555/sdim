@@ -227,7 +227,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stock: `random.Random` (or a subclass that keeps its `choice`, `_randbelow` and `getrandbits`),
   as the module's or `private_draws`'s generator. It calls the generator's own `getrandbits` as
   `random.Random._randbelow` does, so the outcomes and the generator state are unchanged; any other
-  generator or a patched `random.choice` is still called per draw. The shot makes its
+  generator or a patched `random.choice` is still called per draw, in the gate loop as before, which
+  keeps each outcome as the draw returns it (a float, a NumPy integer, an int past int64). The shot makes its
   `MeasurementResult` objects in the same native call (no record arrays), with an operation-to-qudit
   table and a presized flat list. Types, attributes, pickles and the results kept before a draw
   that raises are as before. `tableau_run` step of `benchmarks/compare`, ms, before / after:

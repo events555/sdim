@@ -760,9 +760,12 @@ class TableauRunner:
         The records go into `arrays` (of `record_arrays`) if given, in order: if a draw raises,
         those before it are there. With arrays, also finish the shot's reduction. A fresh
         identity and stock draws need neither reduction: the native loop preserves reduced
-        entries and the generator cannot run user code on the tableau.
+        entries and the generator cannot run user code on the tableau. None too for a generator
+        that is not stock: the native loop keeps each outcome as an int64, and `_chunks` keeps
+        whatever the draw returns.
         """
-        if (bool(noise_on) and self._has_noise) or not _NATIVE_RUN:
+        if ((bool(noise_on) and self._has_noise) or not _NATIVE_RUN
+                or stock_getrandbits(measurement_outcome) is None):
             return None
         native = _backend._native()
         if native is None or not self.accepts(tableau):
@@ -788,10 +791,12 @@ class TableauRunner:
     def lazy_shot(self, initial, noise_on):
         """
         Starts one noiseless shot in private native storage. For qubits the shot runs on
-        bit-packed rows; for odd primes only use a default identity, stock draws and a bounded
-        dense buffer. Returns None where the shot needs the ordinary copy of `initial`.
+        bit-packed rows; for odd primes only use a default identity and a bounded dense buffer.
+        Both need stock draws (see `_native_records`). Returns None where the shot needs the
+        ordinary copy of `initial`.
         """
         if (not _NATIVE_RUN or (bool(noise_on) and self._has_noise)
+                or stock_getrandbits(measurement_outcome) is None
                 or (type(initial) is not ExtendedTableau and type(initial) is not PendingIdentity)
                 or type(initial.dimension) is not int or initial.dimension != self.dimension
                 or initial.num_qudits != self.num_qudits):
@@ -799,8 +804,7 @@ class TableauRunner:
         if self.dimension == 2:
             if not _BIT_ROWS:
                 return None
-        elif (type(initial) is not PendingIdentity or not 1 <= self.num_qudits <= 1024
-              or stock_getrandbits(measurement_outcome) is None):
+        elif type(initial) is not PendingIdentity or not 1 <= self.num_qudits <= 1024:
             return None
         native = _backend._native()
         if native is None:
@@ -1074,8 +1078,9 @@ def _one_native_shot(parts, shots) -> bool:
     """
     A single native shot can pay for compilation even after reading Circuit.operations turned
     the store into a list. Only stores cache the runner; mutable lists are read anew every time.
+    Not for a generator that is not stock, whose shot runs the gate loop (see `_native_records`).
     """
-    if int(shots) != 1 or len(parts) != 1 or not _NATIVE_RUN:
+    if int(shots) != 1 or len(parts) != 1 or not _NATIVE_RUN or stock_getrandbits(measurement_outcome) is None:
         return False
     ops = parts[0]
     return _backend._native() is not None and (is_store(ops) and bool(ops) or (

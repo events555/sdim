@@ -716,6 +716,34 @@ def test_native_draws_match_the_gate_loop(d):
         assert stock == (name in ("module", "Random", "_Subclass")), name
 
 
+@pytest.mark.parametrize("d,n", [(2, 8), (2, 70), (3, 8), (2147483629, 8)])
+def test_one_shot_keeps_what_a_patched_choice_returns(monkeypatch, d, n):
+    # The native shot keeps outcomes as int64s, so a generator that is not stock runs the gate loop,
+    # which keeps the drawn objects as they are, raises their own TypeError, and draws as before.
+    circuit = Circuit(n, d)
+    for q in range(n):
+        circuit.add_gate("H", q)
+    circuit.add_gate("M", list(range(n)))
+    original = random.choice
+    for wrap in (float, np.int64, lambda v: v + 2 ** 64, lambda v: "x"):
+        outs = []
+        for oracle in (False, True):
+            random.seed(1)
+            program = Program(circuit)
+            monkeypatch.setattr(random, "choice", lambda seq: wrap(original(seq)))
+            with gate_by_gate() if oracle else contextlib.nullcontext():
+                try:
+                    program.simulate()
+                    error = None
+                except TypeError as exc:
+                    error = str(exc)
+            monkeypatch.setattr(random, "choice", original)
+            values = [r.measurement_value for rounds in program.measurement_results for shots in rounds for r in shots]
+            outs.append((error, [(type(v), v) for v in values], random.getstate()))
+        assert outs[0] == outs[1]
+        assert (outs[0][0] is None) == (wrap(0) != "x")
+
+
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
 @pytest.mark.parametrize("raise_at", [1, 4, 9])
 @pytest.mark.parametrize("native_run", [True, False])
