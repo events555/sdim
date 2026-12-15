@@ -299,10 +299,12 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
         max_k = std::max(max_k, k);
         max_e = std::max(max_e, n_e);
     }
-    // A sum of max_k products of residues fits in 64 bits: one reduction per sum.
-    const unsigned __int128 top = static_cast<unsigned __int128>(d - 1) * static_cast<unsigned __int128>(d - 1);
-    const bool one_reduction = top * static_cast<unsigned __int128>(std::max<int64_t>(max_k, 1)) <
-                               (static_cast<unsigned __int128>(1) << 64);
+    // A sum of max_k products of residues fits in 64 bits: one reduction per sum. That is
+    // (d - 1)**2 * max_k < 2**64, checked by division (MSVC has no unsigned __int128).
+    const uint64_t top = static_cast<uint64_t>(d - 1);
+    const uint64_t most = std::numeric_limits<uint64_t>::max();
+    const bool one_reduction =
+        top == 0 || (top <= most / top && top * top <= most / static_cast<uint64_t>(std::max<int64_t>(max_k, 1)));
     std::size_t size = 16;
     while (size < 2 * static_cast<std::size_t>(capacity)) size <<= 1;
     std::vector<int64_t> slot(size, -1);

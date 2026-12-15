@@ -30,6 +30,9 @@ one() {
   AWD=$SRC AENV="$e" nice -n 19 $T/arun.sh $V/bin/python -P benchmarks/fingerprints.py --quiet \
       --check benchmarks/fingerprints.json --q $q --dump $OUT/dump-$m/q$q > $OUT/$m-q$q.log 2>&1
   rc=$?
+  # proot exits with the status of the last process to end, so a main process that died before a child
+  # (e.g. fingerprints' spawn worker) can show rc=0. No "check against" line is a failure.
+  grep -q '^check against' $OUT/$m-q$q.log || [ $rc -ne 0 ] || rc=99
   echo "$m q=$q rc=$rc $(( $(date +%s) - s ))s $(grep '^check against' $OUT/$m-q$q.log | sed 's/.*json: //')" >> $OUT/summary.txt
 }
 export -f one
