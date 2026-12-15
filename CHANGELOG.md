@@ -210,6 +210,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeping the full Python parser for other expressions.
 - Packed shots starting from the default qubit state reuse a known Z measurement until a
   gate can change it. RESET still records the pre-correction value and applies the correction.
+  During runs of qubit projections, the native engine skips groups of rows with no
+  support in the pivot column and rebuilds its index after entangling gates.
 
 - `Program.sample_measurements(shots, method="tableau")` runs each shot on the stabilizer tableau,
   noise included, as `simulate(shots=1)` does, and returns the outcomes as an array (one column per

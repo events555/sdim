@@ -77,6 +77,20 @@ def _measurement_heavy(d, n, depth, seed):
     return c
 
 
+def test_projection_batches_cross_row_groups_and_rebuild_after_cnot(monkeypatch):
+    circuit = Circuit(259, 2)
+    rng = random.Random(412)
+    for _ in range(2):
+        circuit.add_gate("H", list(range(0, 259, 2)))
+        for _ in range(370):
+            a, b = rng.sample(range(259), 2)
+            circuit.add_gate("CNOT", a, b)
+        for q in rng.sample(range(259), 180):
+            circuit.add_gate(rng.choice(["H", "P", "Z"]), q)
+            circuit.add_gate(rng.choice(["M", "M_X", "RESET"]), q)
+    _assert_same_shot(circuit, 19, monkeypatch)
+
+
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_reference_shot_on_random_circuits(d, monkeypatch):
     for seed in range(8):
