@@ -4,13 +4,14 @@
 # shepherd's thread tests. Reports go to $D/logs/tsan/<job>.<pid>; a summary to $D/logs/tsan/jobs.tsv.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-D=${SAN_DIR:-/tmp/sdim-sanitize}; SRC=$(cd "$here/../.." && pwd); L=$D/logs/tsan
+# ONLY=regex runs the matching jobs only; LOG_TAG=name logs to $D/logs/<name> instead of $D/logs/tsan.
+D=${SAN_DIR:-/tmp/sdim-sanitize}; SRC=$(cd "$here/../.." && pwd); L=$D/logs/${LOG_TAG:-tsan}
 mkdir -p "$L"; rm -f "$L"/*; : > "$L/jobs.tsv"
 R=$here/run.sh
 job() {  # job <name> <dir> <numba threads> <cmd...>
   name=$1 dir=$2 nt=$3; shift 3
   start=$(date +%s)
-  ( cd "$dir" && NUMBA_NUM_THREADS=$nt \
+  ( cd "$dir" && SAN_NUMBA_THREADS=$nt \
     TSAN_OPTIONS="halt_on_error=0:second_deadlock_stack=1:history_size=4:suppressions=$here/tsan.supp:log_path=$L/$name" \
     timeout 10800 "$R" tsan "$@" > "$L/$name.out" 2>&1 )
   rc=$?
@@ -36,7 +37,7 @@ PT="python -P -m pytest -q -p no:cacheprovider --import-mode=append"
   echo "shepherd_thread $SRC/shepherd 1 $PT tests -k thread"
   echo "shepherd_magic_exact_correction $SRC/shepherd 1 $PT tests/test_magic_exact_correction.py"
   echo "shepherd_pymatching_batch_nt4 $SRC/shepherd 4 $PT tests/test_pymatching_batch.py"
-} | xargs -P "${P:-8}" -L 1 bash -c 'job "$@"' _
+} | grep -E "^(${ONLY:-.*}) " | xargs -P "${P:-8}" -L 1 bash -c 'job "$@"' _
 sort "$L/jobs.tsv" -o "$L/jobs.tsv"
 cat "$L/jobs.tsv"
 echo "reports: $(cat "$L"/*.[0-9]* 2>/dev/null | grep -c 'WARNING: ThreadSanitizer')"
