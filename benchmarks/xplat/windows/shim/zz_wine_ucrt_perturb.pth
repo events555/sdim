@@ -1,0 +1,1 @@
+import os; os.environ.get("SDIM_WINE_LIBM_PERTURB", "0") not in ("", "0") and __import__("_wine_ucrt_perturb")
