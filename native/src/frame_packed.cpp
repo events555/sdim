@@ -527,6 +527,7 @@ public:
             }
             if (!draw_fill_[e]) ++noise_entries_;
             else max_fill_arg_ = std::max(max_fill_arg_, k);
+            if (!draw_fill_[e] && modes_[k] == kGeometric) geometric_.push_back(k);
         }
     }
 
@@ -542,6 +543,7 @@ public:
             throw nb::value_error("PackedDraw2.draw: inconsistent arguments");
         }
         if (!fills_below(fill_lo.shape(0))) throw nb::value_error("PackedDraw2.draw: a fill slot is out of range");
+        if (!hits_from(next_hit.data(), col0)) throw nb::value_error("PackedDraw2.draw: a gate's next hit is before col0");
         nb::gil_scoped_release release;
         return draw_raw(block, col0, end, e_start, cap, shots, next_hit.data(), rng.data(), fill_lo.data(),
                         static_cast<int64_t>(fill_lo.shape(1)), events.data());
@@ -566,6 +568,13 @@ public:
     int64_t noise_entries() const { return noise_entries_; }
     // Whether every fill entry's slot is below `rows` (the check of draw).
     bool fills_below(size_t rows) const { return max_fill_arg_ < static_cast<int64_t>(rows); }
+    // Whether the next hit of every geometric gate a noise entry draws is col0 or later (the check
+    // of draw: each pass leaves them at its end or past it, and a hit before col0 has no row).
+    bool hits_from(const int64_t* hits, int64_t col0) const {
+        for (int64_t k : geometric_)
+            if (hits[k] < col0) return false;
+        return true;
+    }
     // packed_run2's ops of the last plan and layout it ran (see ApplyOps), or null.  The drawer can
     // be shared between threads (a stream's memo), so these hold a lock; the GIL is held, so the
     // one a replacement drops goes (its references with it) after the lock, with the GIL.
@@ -717,6 +726,7 @@ private:
     int64_t cdf_len_ = 0;
     int64_t noise_entries_ = 0;
     int64_t max_fill_arg_ = -1;   // the largest fill entry's slot, -1 without one
+    std::vector<int64_t> geometric_;   // the gate of each noise entry of a geometric gate
     mutable std::mutex apply_mu_;
     std::shared_ptr<const ApplyOps> apply_ops_;
     std::vector<uint8_t> draw_fill_;
@@ -1343,7 +1353,8 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
         !drawer->fills_below(static_cast<size_t>(fill_rows)) || block < 64 || (block & 63) || super_block < 1 ||
         first < 0 || (first & 63) || last < first || last > shots || (last - first) > rw * 64 ||
         xw * 64 < std::min(std::max(super_block, block), last - first) ||
-        fw * 64 < std::min(std::max(super_block, block), last - first) || super_block > 65536)
+        fw * 64 < std::min(std::max(super_block, block), last - first) || super_block > 65536 ||
+        !drawer->hits_from(hits.p<int64_t>(), first))
         return nb::none();
     const int64_t* op = pv[0].p<int64_t>();
     const int64_t *qa = pv[1].p<int64_t>(), *qb = pv[2].p<int64_t>(), *pa = pv[3].p<int64_t>();

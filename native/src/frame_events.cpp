@@ -480,6 +480,12 @@ public:
         }
         uint64_t* state = rng_arr.data();
         int64_t* next = next_arr.data();
+        // A geometric gate's next hit is a row of this call or later (each call leaves it at last or past it).
+        for (int64_t k = 0; k < num_gates_; ++k) {
+            if (recs_[k].mode == kGeometric && next[k] < first) {
+                throw nb::value_error("EventRunner.run: a gate's next hit is before `first`");
+            }
+        }
         const uint64_t* pl = polys_last.data();
         std::unique_ptr<Scratch> sc = take();
         {
