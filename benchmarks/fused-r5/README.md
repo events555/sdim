@@ -2,13 +2,20 @@
 
 ## Disposition
 
-The class-channel fusion optimization is **not included** in this branch.
-Round 5 required byte identity to both b17 and `test` (`bc3bd5d`). Those
-baselines already disagree, so preserving b17 cannot satisfy that gate.
-The proposed change is retained outside the repository in
+The class-channel fusion optimization is under validation.
+The coordinator clarified the round-5 gate at 02:57 PST: byte identity
+to b17 on every compared workload, including DEM contents and seeded
+rows; identity to `test` (`bc3bd5d`) wherever b17 itself equals test,
+including frame rows, both global RNG states, errors and pickles.
+The documented earlier DEM changes belong to the user's commit 0989e45,
+an ancestor of b17 but not bc3bd5d; they require no new user decision.
+No tests or fingerprint baselines change.
+
+The initial proposed change is retained outside the repository in
 `$HOME/sdim-wp7-val/reports/stream-fused.d/proposed-class-fusion.patch`
 (SHA256 `1fcf90b4a7a76cd3daa23f81a485ee68341926e5f74c8765e2c0d208dd1615d4`).
-It must not be treated as an accepted optimization.
+It must not be treated as an accepted optimization until all validation
+and performance gates pass.
 
 ## Reproduction of the inherited incompatibility
 
