@@ -109,9 +109,41 @@ def _capture(fn):
     return value, buf.getvalue()
 
 def _sv(r):
-    # cirq statevectors differ in the last bits between runs of the same OLD script; compare rounded
+    # cirq statevectors differ in the last bits between runs of the same OLD script; compare rounded,
+    # as complex128 (b12m returns complex128 where OLD returned complex64: CHANGELOG, documented)
     v, out = r
-    return (None if v is None else np.round(np.asarray(v), 4) + 0.0), out
+    return (None if v is None else np.round(np.asarray(v, dtype=np.complex128), 4) + 0.0), out
+
+def _pack(v):
+    # stim's bit_packed=True layout (column c in bit c % 8 of byte c // 8), for OLD, which lacks bit_packed
+    if isinstance(v, tuple):
+        return tuple(_pack(x) for x in v)
+    return np.packbits(np.asarray(v).astype(np.uint8), axis=-1, bitorder="little")
+
+def _has_kw(f, k):
+    import inspect
+    try:
+        return k in inspect.signature(f).parameters
+    except (TypeError, ValueError):
+        return False
+
+def _bp(p, meth, shots, **kw):
+    f = getattr(p, meth)
+    return f(shots, bit_packed=True, **kw) if _has_kw(f, "bit_packed") else _pack(f(shots, **kw))
+
+def _bpi(p, meth, shots, **kw):
+    f = getattr(p, meth)
+    if _has_kw(f, "bit_packed"):
+        return list(f(shots, bit_packed=True, **kw))
+    return [_pack(c) for c in f(shots, **kw)]
+
+def _bld(c, gate, *targets):
+    import gc
+    before = gc.isenabled()
+    with c.building() as x:
+        inside = gc.isenabled()
+        c.add_gate(gate, *targets)
+    return x is c, before, inside, gc.isenabled(), len(c.operations)
 
 def _try(fn):
     try:

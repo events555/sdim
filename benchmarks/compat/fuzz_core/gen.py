@@ -38,7 +38,7 @@ INT_DTYPES = ("int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "u
 
 KINDS = (  # (kind, weight)
     ("sample", 34), ("simulate", 10), ("build", 14), ("text", 8), ("invalid", 14), ("mutate", 7),
-    ("tableau", 5), ("misc", 5), ("cirq", 2), ("copy", 6),
+    ("tableau", 5), ("misc", 5), ("cirq", 2), ("copy", 6), ("newapi", 8),
 )
 
 
@@ -163,7 +163,11 @@ class CircuitGen:
     def __init__(self, rng, var, n, d, bad=0.0, magic=None):
         self.rng, self.var, self.n, self.d, self.bad = rng, var, n, d, bad
         self.records = 0
-        self.magic = (d % 2 == 1 and is_prime(d) and d < 2 ** 31) if magic is None else magic
+        # T gates make Program refuse the circuit, so only one odd-prime circuit in five gets them (with
+        # every odd-prime circuit eligible, about 28% of Program() calls raised and the samples after them
+        # did not run).
+        self.magic = ((d % 2 == 1 and is_prime(d) and d < 2 ** 31 and rng.random() < 0.2)
+                      if magic is None else magic)
         self.steps = []
 
     def gate(self, name, control=None, target=None, kwargs=None, method="add_gate"):
@@ -851,19 +855,82 @@ def k_cirq(rng, steps):
         steps.append(["show", f"_sv(_capture(lambda: sdim.cirq_statevector_from_circuit(c0, ignore_noise={rng.random() < 0.8})))"])
 
 
+def k_newapi(rng, steps):
+    """API that OLD lacks.  About half the cases compare bit_packed=True with OLD's samples packed in
+    stim's layout (d = 2, same seed: _bp/_bpi); the others are new_only (native compared with pure):
+    method="dem"/"tableau", bit_packed for other dimensions or with odd values, Circuit.building."""
+    from interp import lit
+    if rng.random() < 0.5:
+        n, nops = size_choice(rng)
+        new_circuit(rng, steps, "c0", n, 2, nops)
+        steps.append(["let", "p0", "Program(c0)"])
+        for _ in range(rng.randint(1, 5)):
+            meth = rng.choice(("sample_measurements", "sample_detectors", "iter_measurements", "iter_detectors"))
+            shots = shots_value(rng, 0.05)
+            if huge(shots):
+                shots = 3
+            parts = [lit(shots)]
+            if rng.random() < 0.4:
+                parts.append(f"chunk_size={lit(chunk_value(rng))}")
+            if rng.random() < 0.3:
+                parts.append(f"dtype={lit(rng.choice(('int8', 'int64', 'auto', 'uint8')))}")
+            fn = "_bpi" if meth.startswith("iter") else "_bp"
+            steps.append(["show", f"{fn}(p0, {meth!r}, {', '.join(parts)})"])
+            if rng.random() < 0.25:
+                user_draw(rng, steps)
+        return False
+    d = pick_d(rng)
+    n, nops = size_choice(rng)
+    new_circuit(rng, steps, "c0", n, d, nops, magic=False)
+    steps.append(["let", "p0", "Program(c0)"])
+    small = nops <= 45
+    for i in range(rng.randint(1, 6)):
+        shots = shots_value(rng, 0.05)
+        if huge(shots):
+            shots = 3
+        bp = rng.choice((False, True, True, False, 1, "yes", None))
+        r = rng.random()
+        if r < 0.3:
+            m = rng.choice(("dem", "frame", "dem", "DEM", "tableau", None))
+            steps.append(["call", f"r{i}", "p0", "sample_detectors", [shots], dict(sampler_kwargs(rng, 0.05), method=m, bit_packed=bp), None])
+        elif r < 0.5:
+            m = rng.choice(("tableau", "frame", "tableau", "dem"))
+            if m == "tableau" and isinstance(shots, int) and shots > (64 if small else 8):
+                shots = 8
+            steps.append(["call", f"r{i}", "p0", "sample_measurements", [shots], dict(sampler_kwargs(rng, 0.05), method=m, bit_packed=bp), None])
+        elif r < 0.65:
+            m = rng.choice(("dem", "frame", "tableau"))
+            steps.append(["call", None, "p0", "iter_detectors", [shots], dict(sampler_kwargs(rng, 0.05), method=m, bit_packed=bp), rng.choice(("list", "next"))])
+        elif r < 0.75:
+            steps.append(["call", None, "p0", "iter_measurements", [shots], dict(sampler_kwargs(rng, 0.05), bit_packed=bp), rng.choice(("list", "next"))])
+        elif r < 0.85:
+            steps.append(["show", f"_bld(c0, {rng.choice(('H', 'X', 'M', 'P'))!r}, {rng.randrange(n)})"])
+            steps.append(["let", "p0", "Program(c0)"])
+        elif r < 0.93:
+            user_draw(rng, steps)
+        else:
+            steps.append(["seed", rng.randrange(2 ** 32)])
+    return True
+
+
 GEN = {"sample": k_sample, "simulate": k_simulate, "build": k_build, "text": k_text, "invalid": k_invalid,
-       "mutate": k_mutate, "tableau": k_tableau, "misc": k_misc, "cirq": k_cirq, "copy": k_copy}
+       "mutate": k_mutate, "tableau": k_tableau, "misc": k_misc, "cirq": k_cirq, "copy": k_copy,
+       "newapi": k_newapi}
 
 
 def make_case(seed: int, kind: str | None = None) -> dict:
     rng = random.Random(seed)
     kind = kind or _pick_kind(rng)
     steps = [["seed", rng.randrange(2 ** 32)]]
+    new_only = False
     if kind == "sample":
         k_sample(rng, steps, invalid=0.08 if rng.random() < 0.3 else 0.0)
     else:
-        GEN[kind](rng, steps)
-    return {"seed": seed, "kind": kind, "fresh": rng.random() < 0.02, "steps": steps}
+        new_only = GEN[kind](rng, steps) is True
+    case = {"seed": seed, "kind": kind, "fresh": rng.random() < 0.02, "steps": steps}
+    if new_only:
+        case["new_only"] = True
+    return case
 
 
 if __name__ == "__main__":

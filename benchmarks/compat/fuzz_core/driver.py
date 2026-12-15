@@ -14,7 +14,10 @@ same case sequence; 2 % of the cases restart the lane first, i.e. run in a fresh
 first env is the reference.  A finding is the first step whose record differs; its signature is
 (env class, step label, differing field[, exception types]).  New signatures are shrunk
 (delta debugging over steps, then smaller shot counts and q) in a separate lane and written as a
-standalone reproducer (OUT/repro/SIG.py) with each env's output (OUT/repro/SIG.ENV.txt).
+standalone reproducer (OUT/repro/SIG.py) with each env's output (OUT/repro/SIG.ENV.txt).  Cases
+marked new_only (gen kind "newapi": bit_packed=, method=, Circuit.building, which OLD lacks) are
+compared between the second and third env only (native~pure); the other newapi cases compare
+bit_packed=True with OLD's samples packed in stim's layout.
 """
 
 from __future__ import annotations
@@ -451,17 +454,19 @@ class Fuzzer:
 
     def handle(self, case, res):
         ref = res[self.ref]
+        # new_only cases use API that OLD lacks (bit_packed=, method=, Circuit.building): native~pure only.
+        new_only = bool(case.get("new_only"))
         with self.lock:
             self.done += 1
-            self.cov.add(case, ref)
+            self.cov.add(case, res[self.envs[1][0]] if new_only else ref)
             for name, r in res.items():
                 self.counts[f"{name}:{r.get('status')}"] += 1
             self.caselog.write(json.dumps([case["seed"], case["kind"], len(case["steps"]),
                                            {n: r.get("t", r.get("status")) for n, r in res.items()}]) + "\n")
         diffs = {}
-        if ref.get("status") == "timeout":
+        if ref.get("status") == "timeout" and not new_only:
             return
-        for name, _, _ in self.envs[1:]:
+        for name, _, _ in ([] if new_only else self.envs[1:]):
             d = diff_records(ref, res[name])
             if d:
                 if d[1] == "status:ok->timeout":
@@ -573,7 +578,8 @@ class Fuzzer:
             outs[name] = run_repro(path, python, extra, self.tmp)
             with open(os.path.join(self.out, "repro", f"{f['id']}.{name}.txt"), "w") as fh:
                 fh.write(outs[name])
-        f["repro_differs"] = {n: outs[n] != outs[self.ref] for n in env_names[1:]}
+        base = self.envs[1][0] if case.get("new_only") else self.ref
+        f["repro_differs"] = {n: outs[n] != outs[base] for n in env_names[1:] if n != base}
 
     def save_findings(self):
         with self.lock:
@@ -638,6 +644,23 @@ def recheck(args):
             note = head[0].split(". ", 1)[1].strip() if head and ". " in head[0] else ""
             with open(path, "w") as fh:
                 fh.write(repro_script(json.load(open(stem + ".case.json")), note))
+        if os.path.exists(stem + ".case.json") and json.load(open(stem + ".case.json")).get("new_only"):
+            # API that OLD lacks: compare every env with native (fresh if given, else the stored output).
+            outs = {}
+            for name, python, extra in envs:
+                outs[name] = run_repro(path, python, extra, tmp)
+                with open(f"{stem}.{tag}-{name}.txt", "w") as fh:
+                    fh.write(outs[name])
+            ref = outs.get("native")
+            if ref is None and os.path.exists(stem + ".native.txt"):
+                ref = open(stem + ".native.txt").read()
+            row = ["new-only"]
+            for name, out in outs.items():
+                if name not in ("old", "native"):
+                    bad += out != ref
+                    row.append(f"{name}={'same-as-native' if out == ref else 'DIFFERS'}")
+            print(os.path.basename(stem), " ".join(row), flush=True)
+            continue
         stored = open(stem + ".old.txt").read() if os.path.exists(stem + ".old.txt") and not args.regen else None
         ref, row = stored, []
         for k, (name, python, extra) in enumerate(envs):

@@ -4,7 +4,7 @@
 #   run.sh [CANDIDATE] [--smoke | --minutes M] [--cases N] [--first S] [--lanes L]
 #
 # CANDIDATE is one of
-#   $HOME/sdim-wp7-val/dist/TAG          (uses wheels/native/*.whl; default: dist/b12a)
+#   $HOME/sdim-wp7-val/dist/TAG          (uses wheels/native/*.whl; default: dist/b12m)
 #   a directory holding a cp312 linux_x86_64 wheel, or the wheel file itself
 #   a repo.tar.gz (a native wheel is built from it with SDIM_REQUIRE_NATIVE=1)
 # Modes compared: old (bc3bd5d pure wheel), native (candidate wheel, SDIM_REQUIRE_NATIVE=1),
@@ -17,7 +17,7 @@
 # Re-check the stored reproducers of an earlier run on this candidate:  run.sh CANDIDATE --recheck OUTDIR
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CAND="${1:-$HOME/sdim-wp7-val/dist/b12a}"
+CAND="${1:-$HOME/sdim-wp7-val/dist/b12m}"
 shift || true
 MODE=(--minutes 30)
 EXTRA=()
@@ -81,7 +81,11 @@ else
 fi
 NEWV="$WORK/venv-$TAG"
 venv "$NEWV"
-VIRTUAL_ENV="$NEWV" "$UV" pip install -q --no-deps --force-reinstall "$WHEEL"
+SUM=$(sha256sum "$WHEEL" | cut -d' ' -f1)
+if [ "$(cat "$NEWV/.wheel" 2>/dev/null)" != "$SUM" ]; then   # not under running workers of the same wheel
+  VIRTUAL_ENV="$NEWV" "$UV" pip install -q --no-deps --force-reinstall "$WHEEL"
+  echo "$SUM" > "$NEWV/.wheel"
+fi
 (cd /tmp && SDIM_REQUIRE_NATIVE=1 "$NEWV/bin/python" -P -c "import sdim, sys; assert '$NEWV' in sdim.__file__, sdim.__file__; print('NEW', sdim.__file__)")
 sha256sum "$WHEEL"
 
