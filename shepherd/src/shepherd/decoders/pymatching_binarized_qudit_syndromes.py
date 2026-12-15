@@ -581,8 +581,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
             src = fired.base.view(np.uint64)
         predicted = np.zeros((shots, no), dtype=np.int64)
         rest = np.empty(shots, dtype=np.int64)
-        left = presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle,
-                        p, to_boundary, predicted, rest, stats)
+        native = _native_presolve()
+        if native is not None:
+            left = native(src, keep, packed, wide, shift, ball_ptr, ball_node, ball_dist, radius, int(cycle),
+                          p, to_boundary, predicted, rest, stats)
+        else:
+            left = presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle,
+                            p, to_boundary, predicted, rest, stats)
         again = 0
         if left:
             # The same detection events, in the same order, as the uint8 syndromes would give.
@@ -872,9 +877,10 @@ def _masks_and_tables(decoder: CompiledMatchingDecoder):
     keep[:decoder._num_nodes] = decoder._matchable
     keep = keep.view(np.uint64)
     empty = np.zeros((0, width), dtype=np.uint64)
-    presolve(empty, keep, empty, *found[2:12],
-             np.zeros((0, decoder.num_observables), dtype=np.int64), np.zeros(0, dtype=np.int64),
-             np.zeros((1, 3), dtype=np.int64))
+    if _native_presolve() is None:
+        presolve(empty, keep, empty, *found[2:12],
+                 np.zeros((0, decoder.num_observables), dtype=np.int64), np.zeros(0, dtype=np.int64),
+                 np.zeros((1, 3), dtype=np.int64))
     stats = np.zeros((_MAX_PRESOLVED // _BUCKET + 1, 3), dtype=np.int64)
     global _LOADED
     _LOADED = True
@@ -1123,6 +1129,15 @@ def _sdim_native():
     from sdim._backend import _native
 
     return _native()
+
+
+def _native_presolve():
+    """
+    `_certify.presolve` in sdim's native module (`decode_presolve`, which takes the same
+    arguments but `head` and gives the same results), or None: no native module, or one built
+    before it had the kernel.
+    """
+    return getattr(_sdim_native(), "decode_presolve", None)
 
 
 def _cpp_pymatching():
