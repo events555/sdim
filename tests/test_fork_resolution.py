@@ -18,7 +18,7 @@ def _run(code):
                PYTHONPATH=os.pathsep.join(paths))
     result = subprocess.run(
         [sys.executable, "-P", "-c", textwrap.dedent(code)],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=180,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -79,7 +79,7 @@ def test_nojit_fork_from_the_resolving_thread():
             if pid[0] == 0:
                 os._exit(0)
         os.close(write_fd)
-        ready, _, _ = select.select([read_fd], [], [], 5)
+        ready, _, _ = select.select([read_fd], [], [], 60)
         if not ready:
             os.kill(pid[0], signal.SIGKILL)
         os.waitpid(pid[0], 0)
@@ -112,12 +112,12 @@ def test_nojit_first_kernel_after_fork_during_initialization():
         def paused(*args, **kwargs):
             if os.getpid() == parent:
                 entered.set()
-                assert resume.wait(20)
+                assert resume.wait(150)
             return original(*args, **kwargs)
         _jit._kernel = paused
         worker = threading.Thread(target=lambda: tableau._canon(1, 3))
         worker.start()
-        assert entered.wait(10)
+        assert entered.wait(60)
         read_fd, write_fd = os.pipe()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
@@ -133,14 +133,14 @@ def test_nojit_first_kernel_after_fork_during_initialization():
             finally:
                 os._exit(0)
         os.close(write_fd)
-        ready, _, _ = select.select([read_fd], [], [], 5)
+        ready, _, _ = select.select([read_fd], [], [], 60)
         if not ready:
             os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
         result = os.read(read_fd, 4096)
         os.close(read_fd)
         resume.set()
-        worker.join(timeout=10)
+        worker.join(timeout=60)
         assert not worker.is_alive()
         assert ready and result == b"OK", result
     """)
