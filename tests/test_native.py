@@ -707,6 +707,43 @@ def test_dem_mechanisms_holds_what_it_reads_of_its_lists_while_cls_new_runs():
     assert made(False, False) == [(0.125, [{0: 1}], "N1[X]@0:q0", None), (0.25, [{0: 1}], "N1[X]@1:q0", None)]
 
 
+def test_linear_groups_holds_its_groups_while_an_array_import_runs_python():
+    # nanobind's array import calls an object's __dlpack__ (Python code), which could clear `groups`
+    # or change the places of a group checked before it.
+    _require_native()
+    from sdim import _native
+
+    def i64(*v):
+        return np.array(v, dtype=np.int64)
+
+    class Hostile:
+        def __init__(self, arr, act):
+            self.arr, self.act = arr, act
+
+        def __dlpack__(self, *args, **kwargs):
+            self.act()
+            return self.arr.__dlpack__(*args, **kwargs)
+
+        def __dlpack_device__(self):
+            return self.arr.__dlpack_device__()
+
+    table, logical, rows = np.zeros((1, 1), dtype=np.int64), np.zeros(2, dtype=np.bool_), i64(5)
+    made = _native.linear_groups(logical, [(i64(0), table, i64(0), i64(1), 0), (i64(1), table, i64(0), i64(1), 0)],
+                                 rows)
+    assert made[1] is None and made[0][1].tolist() == [5, 5]
+
+    groups = []
+    keep = [(Hostile(i64(0), groups.clear), table, i64(0), i64(1), 0), (i64(1), table, i64(0), i64(1), 0)]
+    groups.extend(keep)
+    made = _native.linear_groups(logical, groups, rows)
+    assert made[1] is None and made[0][1].tolist() == [5, 5]
+
+    places = i64(0)
+    keep = [(i64(0), table, places, i64(1), 0),
+            (Hostile(i64(1), lambda: places.__setitem__(0, 1 << 40)), table, i64(0), i64(1), 0)]
+    assert _native.linear_groups(logical, list(keep), rows) is None
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):
