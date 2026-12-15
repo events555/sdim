@@ -224,7 +224,8 @@ def census():
             with open(log, "a", encoding="utf-8") as f:
                 f.write(f"CMake Error: probe: {record['toolchain']}\n")
     elif sys.platform == "darwin":
-        env.setdefault("MACOSX_DEPLOYMENT_TARGET", "10.15")  # [tool.cibuildwheel.macos] environment
+        env.setdefault("MACOSX_DEPLOYMENT_TARGET",
+                       "11.0" if os.environ.get("RUNNER_ARCH") == "ARM64" else "10.15")
     rc = run("census-pip", py() + ["-m", "pip", "install", "ninja", "nanobind>=2.0"], 10, log, env=env)
     try:
         record["cmake"] = subprocess.run(["cmake", "--version"], capture_output=True, text=True,
