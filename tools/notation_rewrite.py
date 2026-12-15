@@ -979,11 +979,14 @@ RULES.update({
              action=OLD),
     ],
     "sdim/dem.py": [
-        Rule("q is a probability; it becomes r; the formulas in code spans use the dimension",
+        Rule("q is a probability; it becomes r; the formulas in code spans and the plaintext "
+             "block use the dimension",
              contains="Compact detector error models (DEMs)", rename=(("q", "r"),), action=OLD,
              code=("d**2 - 1", "d**4 - 1", "pi = p / (1 - 1/d)", "pi = p * d**(2n) / (d**(2n) - 1)",
                    "(d**(2n) - 1) / (d - 1)", "pi_line = 1 - (1 - pi) ** (d ** (1 - 2n))", "d**(2n-1)",
-                   "1 - 1/d", "1 - 1/d**2", "1 - 1/d**4")),
+                   "1 - 1/d", "1 - 1/d**2", "1 - 1/d**4"),
+             post=(("F(U) = sum_S p_S (-1/(d - 1))**|S and U|",
+                    "F(U) = sum_S p_S (-1/(q - 1))**|S and U|"),)),
         Rule("q is a probability; it becomes r (d is a local of to_lines)",
              contains="Expands the model into independent", rename=(("q", "r"),), action=OLD),
         Rule("q is a probability; it becomes t, as r is the rank (d is a local of "
