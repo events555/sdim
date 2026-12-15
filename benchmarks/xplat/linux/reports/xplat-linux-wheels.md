@@ -1,4 +1,4 @@
-FINAL-HEAD t32 linux-wheels: newest fails the optional PyMatching import; 194afcf recheck and floors pass 833185b
+FINAL-HEAD t32 linux-wheels: newest and slim fail only the optional PyMatching import; 194afcf rechecks and floors pass 833185b
 
 # Final head t32
 
@@ -13,8 +13,11 @@ job's package installs but not preparing the base image.
 | tests / wheel, build and metadata steps | PASS | 2 strict distribution checks | 2.10 |
 | tests / test, 3.13 newest, original | FAIL | 6201 / 1 / 40 | 27.10 |
 | 3.13 newest, 194afcf, affected file only | PASS | 12 / 0 / 0 | 3.82 |
+| 3.13 newest, separate editable shepherd + fingerprint continuation | PASS | 1726 AVX2, 1726 numba, 994 scalar, 994 SSE2 equal; zero changed, missing or new | 15.58 (18.72 with reinstall) |
 | tests / test, 3.11 floors, 194afcf | PASS | 6237 / 0 / 5 | 35.28 |
 | wheels / source, 3.13 native then numba | PASS | 216 / 0 / 38; 174 / 0 / 80 | 3.30 |
+| wheels / no-compiler, original | FAIL | 5710 / 1 / 531 | 26.25 |
+| no-compiler, 194afcf affected file then editable steps | PASS | 12 / 0 / 0; 162 / 0 / 80 | 3.42 |
 
 ## Test-only failure
 
@@ -30,6 +33,17 @@ The 3.13 recheck was not a second full suite. The original failing job stopped b
 the shepherd install and fingerprints. The floors job pins numpy 1.23.2, sympy 1.9,
 cirq-core 1.0 and numba 0.59 from `pyproject.toml`, then installs the editable project
 without dependencies; the workflow does not request fingerprints on floors.
+
+`python:3.13-slim` had none of cc, c++, gcc, g++, clang or clang++. The regular
+install took 56 seconds and selected numba. The installed suite had the same single
+failure as 3.13 newest. After the file-only recheck in the same environment, the
+remaining editable install (11 seconds), checkout-path and numba assertions, and
+editable tests passed. Neither original failure is counted as a pass.
+
+The two jobs used the push-event command excluding tomography, each collecting
+6,242 tests. The separate `tests.yml` shepherd matrix and installed-wheel pytest
+step were not run in the remaining time. The wheel build and metadata results above
+do not stand in for those tests.
 
 ## Distribution contents
 
@@ -59,3 +73,5 @@ per replay, six compiler jobs, one thread each for numba, OpenBLAS and OpenMP.
 `SDIM_REQUIRE_NATIVE=1` where required. Push-event selection: no dispatch-only
 tomography. The Ubuntu `linux_x86_64` wheel tests the local compiler and sdist,
 not the manylinux release build. No uploads or Actions runs.
+
+FINAL-HEAD t32 linux-wheels: newest and slim fail only the optional import; 194afcf rechecks, floors, source, pure and all fingerprint modes pass 833185b
