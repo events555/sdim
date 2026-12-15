@@ -93,6 +93,20 @@ def test_missing_names_raise_attribute_error_as_before():
                      "module 'sdim.tableau' has no attribute 'no_such_name'"]
 
 
+def test_sdim_reads_its_version_on_first_access():
+    lines = _run("\n".join([
+        "import sdim",
+        "print('__version__' in dir(sdim), '__version__' in vars(sdim))",
+        "from importlib.metadata import PackageNotFoundError, version",
+        "try:",
+        "    expected = version('sdim')",
+        "except PackageNotFoundError:",
+        "    expected = '0.0.0+unknown'",
+        "print(sdim.__version__ == expected, '__version__' in vars(sdim))",
+    ]))
+    assert lines == ["True False", "True True"]
+
+
 def test_shepherd_reads_its_version_on_first_access():
     lines = _run("\n".join([
         "import sys",

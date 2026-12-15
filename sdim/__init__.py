@@ -93,7 +93,13 @@ def __getattr__(name):
     import importlib
     if name == "__all__":
         return list(_STAR_NAMES)
-    if name in _LAZY_NAMES:
+    if name == "__version__":
+        from importlib.metadata import PackageNotFoundError, version
+        try:
+            value = version(__name__)
+        except PackageNotFoundError:  # An uninstalled source tree, as in shepherd.
+            value = "0.0.0+unknown"
+    elif name in _LAZY_NAMES:
         value = getattr(importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
     elif name in _LAZY_SUBMODULES:
         value = importlib.import_module(f"{__name__}.{name}")
@@ -104,5 +110,5 @@ def __getattr__(name):
 
 
 def __dir__():
-    return sorted(set(globals()) | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES))
+    return sorted(set(globals()) | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES) | {"__version__"})
 
