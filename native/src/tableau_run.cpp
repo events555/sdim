@@ -725,10 +725,14 @@ template <typename Record>
 I64 run_dense(Dense& t, const I64* prog, I64 g, const Codes& k, const Draw& draw, Record record) {
     for (I64 i = 0; i < g; ++i) {
         const I64* op = prog + 5 * i;
-        const I64 code = op[0], q = op[1];
+        const I64 code = op[0], q = op[1], tq = op[2];
+        // The caller checked every row, but draw(d) runs Python code that can change the program,
+        // and the program can share memory with the tableau or output arrays: each row's qudits are
+        // read once and checked here.
+        if (q < 0 || q >= t.n || tq < 0 || tq >= t.n) throw nb::value_error("qudit out of range");
         if (code == k.skip || code == k.noise) continue;
         if (code == k.cnot || code == k.cnot_inv) {
-            t.cnot(q, op[2], code == k.cnot_inv);
+            t.cnot(q, tq, code == k.cnot_inv);
         } else if (code == k.measure || code == k.reset || code == k.measure_x) {
             if (code == k.measure_x) t.hadamard(q, true);
             const I64* xq = t.row(t.x, q);
@@ -772,12 +776,10 @@ I64 run_dense(Dense& t, const I64* prog, I64 g, const Codes& k, const Draw& draw
         } else if (code == k.p || code == k.p_inv) {
             t.phase(q, code == k.p_inv);
         } else if (code == k.cz || code == k.cz_inv) {
-            const I64 tq = op[2];
             t.hadamard(tq, true);
             t.cnot(q, tq, code == k.cz_inv);
             t.hadamard(tq, false);
         } else if (code == k.swap) {
-            const I64 tq = op[2];
             t.cnot(q, tq, false);
             t.hadamard(q, false);
             t.hadamard(tq, false);
@@ -798,10 +800,12 @@ template <typename Record>
 void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, const Draw& draw, Record record) {
     for (I64 i = 0; i < g; ++i) {
         const I64* op = prog + 5 * i;
-        const I64 code = op[0], q = op[1];
+        const I64 code = op[0], q = op[1], tq = op[2];
+        // As in run_dense: draw(d) can change the program after the caller checked it.
+        if (q < 0 || q >= t.n || tq < 0 || tq >= t.n) throw nb::value_error("qudit out of range");
         if (code == k.skip || code == k.noise || code == k.multiply) continue;
         if (code == k.cnot || code == k.cnot_inv) {
-            t.cnot(q, op[2]);
+            t.cnot(q, tq);
         } else if (code == k.measure || code == k.reset || code == k.measure_x) {
             if (code == k.measure_x) t.h(q);
             I64 outcome = t.known_z.empty() ? -1 : t.known_z[q];
@@ -831,12 +835,10 @@ void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, const Draw& draw,
         } else if (code == k.p_inv) {
             t.p(q, true);
         } else if (code == k.cz || code == k.cz_inv) {
-            const I64 tq = op[2];
             t.h(tq);
             t.cnot(q, tq);
             t.h(tq);
         } else if (code == k.swap) {
-            const I64 tq = op[2];
             t.cnot(q, tq);
             t.h(q);
             t.h(tq);

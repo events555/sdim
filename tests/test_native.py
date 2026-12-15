@@ -262,6 +262,41 @@ def test_store_checks_hold_what_a_key_eq_can_free():
     assert seen == [expected]
 
 
+def test_tableau_runs_check_each_row_where_draw_can_change_it():
+    _require_native()
+    from sdim import _native
+    from sdim.tableau.tableau_runner import _BIT_CODES, _H, _MEASURE
+
+    def program():
+        return np.array([[_H, 0, 0, 0, 0], [_MEASURE, 0, 0, 0, 0], [_H, 1, 0, 0, 0]], dtype=np.int64)
+
+    def changing(prog):
+        def draw(d):
+            prog[2, 1] = 1 << 40
+            return 0
+        return draw
+
+    def zeros(*shape, dtype=np.int64):
+        return np.zeros(shape, dtype=dtype)
+
+    def out():
+        return zeros(4), zeros(4), zeros(4, dtype=np.bool_)
+
+    eye = np.eye(2, dtype=np.int64)
+    prog = program()
+    with pytest.raises(ValueError, match="qudit out of range"):
+        _native.tableau_run(prog, _BIT_CODES, zeros(2, 2), eye.copy(), zeros(2), eye.copy(), zeros(2, 2), zeros(2),
+                            3, 3, 1, False, *out(), zeros(2), changing(prog))
+    for shot in (_native.BitsShot(2), _native.DenseShot(2, 3)):
+        prog = program()
+        with pytest.raises(ValueError, match="qudit out of range"):
+            shot.run(prog, _BIT_CODES, *out(), changing(prog))
+        prog, results = program(), [[], []]
+        with pytest.raises(ValueError, match="qudit out of range"):
+            shot.run_results(prog, _BIT_CODES, changing(prog), None, lambda *a: a, False, {1: 0}, None, results, 4)
+        assert results == [[[(0, False, 0)]], []]
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 @pytest.mark.parametrize("shift", [1, -1, 3, -8])
 def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):
