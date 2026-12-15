@@ -314,7 +314,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     Twister words, so the values are the same. If a `copyreg` entry for `ExtendedTableau` is
     registered after the cache was made, the next call still makes the tableau through that
     entry, as before. Such a cache makes the identity tableau itself only when a reference shot
-    or a comparison needs it, and checks for plain params dicts more cheaply.
+    or a comparison needs it, and checks for plain params dicts more cheaply. When every params
+    dict of the circuits holds only plain values, the cache checks them once, in C, and copies them
+    with `dict.copy`: making the cache's snapshot went from 7.9 to 3.0 ms at unrotated d = 17 (9660
+    params dicts) and from 4.5 to 1.7 ms at rotated d = 17.
   - The packed q = 2 writer transposes 256 shots per column tile. The packed super-block and its
     event cap are larger: 4 MB of frame, and 2^18 events. Scratch memory per sampler is now up
     to about 8 MB. Outputs do not depend on either size.
@@ -344,6 +347,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - first call: 0.16 / 0.030
     - first call from a new random state (builds the model): 0.17 / 0.029
     - later calls: 0.022 / 0.028
+    - measured again after the changes above (a Program's calls of 16, then 4 x 1024 packed
+      measurement shots, fresh processes, median of 7, one core): 0.112, 0.072, 0.037 (the call
+      that builds the model), 0.017 / stim 0.0017, 0.031, 0.031, 0.030. Packed detectors:
+      0.119, 0.081, 0.0075, 0.0069 / stim 0.0017, 0.032, 0.0285, 0.0277.
 
     Most of the compile gap is importing numba (about 0.17 s).
 
