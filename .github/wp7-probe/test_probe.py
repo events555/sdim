@@ -429,6 +429,9 @@ ERROR tests/test_gamma.py
         ab = [dict(version="old", rc=1, seconds=3.0, outcomes={
                    "tests/test_dem_tables_old.py::test_compile_time_is_near_linear_in_the_circuit_size[3-False]": "FAILED",
                    "tests/test_law_oracle_old.py::test_expression_cost_does_not_grow_with_the_record_count": "PASSED"}),
+              dict(version="v1", rc=0, seconds=3.5, outcomes={
+                   "tests/test_dem_tables_v1.py::test_compile_time_is_near_linear_in_the_circuit_size[3-False]": "PASSED",
+                   "tests/test_law_oracle_v1.py::test_expression_cost_does_not_grow_with_the_record_count": "PASSED"}),
               dict(version="new", rc=1, seconds=4.0, outcomes={})]  # the new run crashed before any test
         rows = {name: (values, limit) for name, values, limit in t2.quantities(results, 1.0, ab)}
         over = lambda name: (lambda v, l: (t2.base.stats(v, l)["over_limit"], len(v)))(*rows[name])
@@ -442,6 +445,7 @@ ERROR tests/test_gamma.py
         self.assertEqual(over("law_wall_best3"), (0, 1))
         self.assertEqual((over("law_wall_one_warm"), rows["law_wall_best3_warm"][0]), ((0, 3), [0.2]))
         self.assertEqual((over("ab_old_expo"), over("ab_old_law")), ((1, 1), (0, 1)))
+        self.assertEqual((over("ab_v1_expo"), over("ab_v1_law")), ((0, 1), (0, 1)))
         self.assertEqual((over("ab_new_expo"), over("ab_new_law")), ((1, 1), (1, 1)))  # missing counts as failed
         self.assertEqual(rows["ab_old_seconds"], ([3.0], None))
 
@@ -463,11 +467,11 @@ ERROR tests/test_gamma.py
         self.assertEqual((len(got["expo"]), len(got["law"]), len(durations), cut, failures), (7 * 4 + 2 * 4, 7, 7, False, []))
         self.assertEqual(sum(t is True for _, _, t in seen), 2 * 4)
 
-        # A/B: old and new alternate, a failure keeps the last 15 lines, the copied old files are removed
+        # A/B: old, v1 and new rotate, a failure keeps the last 15 lines, the copied old and v1 files are removed
         order = []
 
         def runner(args):
-            order.append(args[-1].split("::")[0].endswith("_old.py"))
+            order.append(args[-1].split("::")[0].rsplit("_", 1)[-1][:-3])
             return (1, "\n".join(f"line {i}" for i in range(40)), 1.0) if len(order) == 3 else (0, "tests/a.py::t PASSED", 1.0)
 
         with tempfile.TemporaryDirectory() as root, patch.object(t2, "ROOT", root), \
@@ -475,10 +479,12 @@ ERROR tests/test_gamma.py
             os.mkdir(os.path.join(root, "tests"))
             runs, durations, cut = t2.collect_ab(2, 60.0, runner)
             self.assertEqual(os.listdir(os.path.join(root, "tests")), [])
-        self.assertEqual(order, [True, False, False, True])
-        self.assertEqual([(r["version"], r["rc"]) for r in runs], [("old", 0), ("new", 0), ("new", 1), ("old", 0)])
+        self.assertEqual(order, ["old", "v1", "oracle", "v1", "oracle", "old"])
+        self.assertEqual([(r["version"], r["rc"]) for r in runs],
+                         [("old", 0), ("v1", 0), ("new", 1), ("v1", 0), ("new", 0), ("old", 0)])
         self.assertEqual(runs[2]["tail"], [f"line {i}" for i in range(25, 40)])
         self.assertTrue(os.path.isfile(Path(probe_path).resolve().with_name("old-tests") / "test_law_oracle_old.py"))
+        self.assertTrue(os.path.isfile(Path(probe_path).resolve().with_name("old-tests") / "test_dem_tables_v1.py"))
 
         # fork: n runs, rc and the last line, a failure keeps its tail; nothing on Windows
         def fork_runner(args):

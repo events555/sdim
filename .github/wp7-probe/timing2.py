@@ -1,4 +1,4 @@
-"""Timing-fix probe: variants of the two wall-clock tests, an A/B of the old and the new test files, and
+"""Timing-fix probe: variants of the two wall-clock tests, an A/B of the old, the first-fix and the new test files, and
 the fork tests, on the installed wheel.
 
     python -P .github/wp7-probe/timing2.py --leg LEG --out probe-out [--runs 30] [--var-minutes 8]
@@ -22,10 +22,13 @@ the checkout's package, `sdim` the wheel (a fresh process stops with status 4 if
     calls of law.propagate_fault in a fresh process, limit time_budget(1.0); law_{wall|cpu}_one is
     call 1 (the test as it is), _best3 the best of calls 1 to 3, with _warm the same from calls 4 to 6
     (singles: calls 4, 5, 6; best of 3: calls 4 to 6).
-(b) A/B. Rounds of two real pytest invocations, the old files (.github/wp7-probe/old-tests, copied to
-    tests/*_old.py for the phase) and the new ones (tests/), each a fresh process of the two plain
-    exponent cases and the law test; the order of the two alternates. ab_{old|new}_{expo|law}: value 1
-    is a test that did not pass, limit 0.5 (over limit = failed). ab_{old|new}_seconds: invocation time.
+(b) A/B. Rounds of three real pytest invocations of the two plain exponent cases and the law test, each
+    a fresh process: `old` = the files of b24 (3 calls, as before the fix), `v1` = the first fix (interleaved
+    rounds, 11 rounds, best of 3 law calls) and `new` = tests/ (v1 plus a further batch of rounds after a
+    pause when the exponent is not below the limit). The old and v1 files are in .github/wp7-probe/old-tests
+    and are copied to tests/*_old.py and tests/*_v1.py for the phase; the order of the three rotates.
+    ab_{old|v1|new}_{expo|law}: value 1 is a test that did not pass, limit 0.5 (over limit = failed).
+    ab_{old|v1|new}_seconds: invocation time.
 (c) FORK. Not on Windows: pytest tests/test_circuit_bulk.py -k fork, --fork-runs fresh processes in a
     row; per run rc, seconds and, if it failed, the last 15 lines.
 
@@ -65,6 +68,8 @@ LAW_CALLS = 6
 AB_EXPO = "test_compile_time_is_near_linear_in_the_circuit_size"
 AB_LAW = "test_expression_cost_does_not_grow_with_the_record_count"
 OLD_FILES = ("test_dem_tables", "test_law_oracle")
+AB_VERSIONS = ("old", "v1", "new")
+AB_SUFFIX = {"old": "_old", "v1": "_v1", "new": ""}
 OUTCOME_RE = re.compile(r"^(\S+::\S+) (PASSED|FAILED|ERROR)\b")
 
 
@@ -103,7 +108,7 @@ def quantities(results, law_limit, ab_runs=()):
             rows.append((f"law_{clock}_best3", [min(c[ci] for c in r["calls"][:3]) for r in law], law_limit))
             rows.append((f"law_{clock}_one_warm", [c[ci] for r in law for c in r["calls"][3:]], law_limit))
             rows.append((f"law_{clock}_best3_warm", [min(c[ci] for c in r["calls"][3:]) for r in law], law_limit))
-    for version in ("old", "new"):
+    for version in AB_VERSIONS:
         mine = [r for r in ab_runs if r["version"] == version]
         for label, token in (("expo", AB_EXPO), ("law", AB_LAW)):
             values = [0.0 if outcome == "PASSED" else 1.0
@@ -262,7 +267,7 @@ def run_pytest(args, env=None):
 
 
 def ab_targets(version):
-    suffix = "_old" if version == "old" else ""
+    suffix = AB_SUFFIX[version]
     return [f"tests/test_dem_tables{suffix}.py::{AB_EXPO}[{d}-False]" for d in DS] + \
            [f"tests/test_law_oracle{suffix}.py::{AB_LAW}"]
 
@@ -272,13 +277,15 @@ def collect_ab(runs, minutes, runner=None):
     copied = []
     try:
         for stem in OLD_FILES:
-            target = os.path.join(ROOT, "tests", stem + "_old.py")
-            shutil.copyfile(os.path.join(HERE, "old-tests", stem + "_old.py"), target)
-            copied.append(target)
+            for version in ("old", "v1"):
+                name = stem + AB_SUFFIX[version] + ".py"
+                target = os.path.join(ROOT, "tests", name)
+                shutil.copyfile(os.path.join(HERE, "old-tests", name), target)
+                copied.append(target)
         results = []
 
         def one_round(no):
-            for version in (("old", "new") if no % 2 == 0 else ("new", "old")):
+            for version in AB_VERSIONS[no % 3:] + AB_VERSIONS[:no % 3]:
                 rc, text, seconds = runner(["-v", "--tb=short", "-rfE"] + ab_targets(version))
                 outcomes = parse_outcomes(text)
                 record = dict(version=version, round=no, rc=rc, seconds=round(seconds, 2), outcomes=outcomes)
