@@ -140,8 +140,9 @@ PyObject* block_params(PyObject* blocks, Py_ssize_t i) {
 // one list, per block the size of its dict, then its keys and values in order; or None where a
 // block's params are not an exact dict whose keys are exact str and whose values are of exact type
 // int, float, str, bool or None.  Those objects cannot change, so the list holds them as they are
-// instead of copies of the dicts.  Nothing here runs Python code, so the blocks and dicts cannot
-// change during the loop.
+// instead of copies of the dicts.  Only PyList_New runs Python code: on Python 3.11 it can run the
+// cyclic GC, whose finalizers can change the blocks, so the second pass checks them again (None if
+// they changed).
 nb::object store_params_snapshot(nb::list blocks, Py_ssize_t count) {
     PyObject* list = blocks.ptr();
     if (count < 0 || count > PyList_GET_SIZE(list)) return nb::none();
@@ -158,19 +159,23 @@ nb::object store_params_snapshot(nb::list blocks, Py_ssize_t count) {
     }
     nb::object out = nb::steal(PyList_New(total));
     if (!out.is_valid()) throw nb::python_error();
+    if (count > PyList_GET_SIZE(list)) return nb::none();
     Py_ssize_t at = 0;
     for (Py_ssize_t i = 0; i < count; ++i) {
         PyObject* params = block_params(list, i);
+        if (params == nullptr || 1 + 2 * PyDict_GET_SIZE(params) > total - at) return nb::none();
         PyObject* size = PyLong_FromSsize_t(PyDict_GET_SIZE(params));
         if (size == nullptr) throw nb::python_error();
         PyList_SET_ITEM(out.ptr(), at++, size);
         Py_ssize_t pos = 0;
         PyObject *k, *v;
         while (PyDict_Next(params, &pos, &k, &v)) {
+            if (!PyUnicode_CheckExact(k) || !plain_value(v)) return nb::none();
             PyList_SET_ITEM(out.ptr(), at++, Py_NewRef(k));
             PyList_SET_ITEM(out.ptr(), at++, Py_NewRef(v));
         }
     }
+    if (at != total) return nb::none();
     return out;
 }
 

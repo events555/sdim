@@ -352,6 +352,38 @@ def test_avx512_is_offered_only_with_every_subset_its_kernels_use():
     assert {"avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl"} <= set(flags)
 
 
+@pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
+@pytest.mark.parametrize("offset", range(9))
+def test_store_params_snapshot_checks_the_blocks_again_after_its_list_allocation(offset):
+    # A garbage cycle's finalizer runs at the GC allocation `offset` after the threshold is set; at
+    # one offset that is the snapshot list's, between the two passes over the blocks.
+    _require_native()
+    import gc
+
+    from sdim import _native
+
+    blocks = [(0, 0, 0, 0, {"expr": "rec[-1]", "p": 1}), (0, 0, 0, 0, {"q": 2.0})]
+    keep = []
+
+    class Bomb:
+        def __init__(self):
+            self.me = self
+
+        def __del__(self):
+            blocks[0] = None
+
+    threshold = gc.get_threshold()
+    gc.collect()
+    try:
+        keep.extend([] for _ in range(200))      # empties the list free list
+        Bomb()
+        gc.set_threshold(gc.get_count()[0] + offset)
+        out = _native.store_params_snapshot(blocks, 2)
+    finally:
+        gc.set_threshold(*threshold)
+    assert out in (None, [2, "expr", "rec[-1]", "p", 1, 1, "q", 2.0])
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 @pytest.mark.parametrize("shift", [1, -1, 3, -8])
 def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):
