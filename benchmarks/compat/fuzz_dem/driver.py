@@ -6,6 +6,7 @@ shepherd decoders, OLD (origin/test bc3bd5d) against NEW (the candidate, native 
         --env new-pure=/v-new/bin/python:SDIM_NO_NATIVE=1 --seeds 0:100000 --jobs 15 --out OUT \
         [--fresh 0.002] [--time-limit SECONDS]
     python driver.py smoke ...same envs... --out OUT          (at most 3 minutes)
+    python driver.py run ...same envs... --seeds=-1000:0 --out OUT  (legacy builders only)
     python driver.py shrink --out OUT [--sig N | --all] [--max-tests 80]
     python driver.py summary --out OUT
 
@@ -257,7 +258,7 @@ def compare_rec(a, b, mode, strict):
         use_mask = mode == "nondet" or (mode == "stream" and not strict)
         va, vb = (a.get("m"), b.get("m")) if use_mask else (ra[1], rb[1])
         if va != vb:
-            if mode == "round" and (_close_text(json.dumps(va), json.dumps(vb)) or _close_big(va, vb)):
+            if mode == "round" and not strict and (_close_text(json.dumps(va), json.dumps(vb)) or _close_big(va, vb)):
                 pass
             else:
                 path, sub = first_diff(va, vb)
@@ -266,6 +267,8 @@ def compare_rec(a, b, mode, strict):
         out.append(("rng", f"{a.get('rng')} | {b.get('rng')}"))
     if a.get("out") != b.get("out"):
         out.append(("stdout", f"{_short(a.get('out'))} | {_short(b.get('out'))}"))
+    if a.get("err") != b.get("err"):
+        out.append(("stderr", f"{_short(a.get('err'))} | {_short(b.get('err'))}"))
     if a.get("warn") != b.get("warn"):
         out.append(("warnings", f"{_short(a.get('warn'))} | {_short(b.get('warn'))}"))
     return out
@@ -461,6 +464,8 @@ def run(args):
     while True:
         now = time.time()
         if args.time_limit and now - t_start > args.time_limit:
+            if args.cmd == "smoke":
+                break
             stop = True
         for name in names:
             for w in pools[name]:
@@ -525,10 +530,14 @@ def run(args):
     for ws in pools.values():
         for w in ws:
             w.kill()
-    book.s["elapsed"] = round(book.s.get("elapsed", 0) + 0.0, 1)
+            if w.hello:
+                book.s["hello"][w.name] = w.hello
+    book.s["elapsed"] = round(time.time() - t_start, 1)
     book.save()
     print(f"done: {finished} cases, {len(book.s['sigs'])} signatures", flush=True)
     summary(args)
+    if args.cmd == "smoke" and (not finished or finished != total):
+        raise SystemExit(f"incomplete smoke run: {finished}/{total} cases")
 
 
 # --------------------------------------------------------------------------------------------
@@ -734,7 +743,7 @@ def main(argv=None):
         p = sp.add_parser(name)
         p.add_argument("--env", action="append", required=True)
         p.add_argument("--out", required=True)
-        p.add_argument("--seeds", default="0:300")
+        p.add_argument("--seeds", default="0:10" if name == "smoke" else "0:300")
         p.add_argument("--step", default="1")
         p.add_argument("--jobs", type=int, default=15)
         p.add_argument("--fresh", type=float, default=0.002)
@@ -750,8 +759,7 @@ def main(argv=None):
     p.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     if args.cmd == "smoke":
-        args.time_limit = args.time_limit or 150
-        args.seeds = args.seeds if args.seeds != "0:300" else "0:100000"
+        args.time_limit = min(args.time_limit or 150, 150)
         run(args)
     elif args.cmd == "run":
         run(args)

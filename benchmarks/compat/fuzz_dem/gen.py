@@ -626,8 +626,70 @@ def _prime(n):
 SHAPES = ("corpus", "corpus", "rep", "rep", "mech", "mech", "text", "rep_big", "magic", "rep")
 
 
+def legacy_blocks(rng, q):
+    """Build directly, without enumerating q**4 Pauli errors at large q."""
+    d, l = rng.randrange(6), rng.randrange(3)
+    a, b = rng.randrange(1, q), rng.randrange(1, q)
+    p = rng.choice(("0.0", "1.0", _mech_prob(rng, False)))
+    invalid = rng.choice(("-0.25", "1.25", "float('nan')"))
+    shots = rng.choice((0, 1, 3, 17))
+    coord = rng.choice((None, (d, l, 0, 1)))
+    label = rng.choice(("DETECTOR", "LOGICAL_OBSERVABLE"))
+    target = rng.choice(("DETECTOR", "LOGICAL_OBSERVABLE"))
+    blocks = [
+        ("legacy/build", "from sdim import dem_legacy as dl\n"
+         f"legacy = dl.DetectorErrorModel(dimension={q})\n"
+         f"dp, lp = [({d}, {a})], [({l}, {b})]\n_ = (legacy, dp, lp)"),
+        ("legacy/add_error_mechanism",
+         f"err = legacy.add_error_mechanism({p}, dp, lp)\n"
+         "_ = (err, err is legacy.instructions[-1], dp, lp, legacy, str(legacy))"),
+        ("legacy/add_error_mechanism",
+         f"other = legacy.add_error_mechanism({_mech_prob(rng, False)}, dp, lp)\n"
+         "_ = (other, other == err, other is err, dp, lp, legacy)"),
+        ("legacy/add_detector_label",
+         f"label = legacy.add_detector_label(dl.DEMInstructionType.{label}, coord={coord!r}, id_num={d})\n"
+         "_ = (label, label is legacy.instructions[-1], str(legacy))"),
+        ("legacy/add_packed_pair",
+         f"_ = (err.add_packed_pair(dl.DEMTargetType.{target}, 0, 1), err, legacy)"),
+        ("legacy/get_unpacked_pairs",
+         "_ = (err.get_unpacked_pairs(dl.DEMTargetType.DETECTOR), "
+         "err.get_unpacked_pairs(dl.DEMTargetType.LOGICAL_OBSERVABLE), list(err))"),
+        ("legacy/bad_pair", "_ = err.add_packed_pair(dl.DEMTargetType.SEPARATOR, 0, 1)"),
+        ("legacy/merge_errors", "_ = (legacy.merge_errors(), legacy, str(legacy), err, other)"),
+        ("legacy/update_sampler", "_ = (legacy.update_sampler(), legacy.shift_list)"),
+        ("legacy/sample", f"_ = legacy.sample({shots})"),
+        ("legacy/sample", "_ = legacy.sample(2)"),
+        ("legacy/copy", "_ = (copy.copy(legacy), copy.deepcopy(legacy), pickle.loads(pickle.dumps(legacy)))"),
+        ("legacy/write_to_file",
+         "path = os.path.join(_tmp, 'legacy.sdem')\n"
+         "written = legacy.write_to_file(_tmp, 'legacy.sdem', comment='seeded')\n"
+         "with open(path, 'rb') as f:\n    _ = (written, f.read())"),
+        ("legacy/read_from_file", "loaded = dl.DetectorErrorModel()\n"
+         "_ = (loaded.read_from_file(path), loaded, str(loaded))"),
+        ("legacy/overwrite_refused", "_ = loaded.read_from_file(path, overwrite=False)"),
+        ("legacy/overwrite", "_ = (loaded.read_from_file(path, overwrite=True), loaded, loaded.flatten())"),
+        ("legacy/bad_probability", "bad = dl.DetectorErrorModel(dimension=3)\n"
+         f"bad.add_error_mechanism({invalid}, [(0, 1)], [])\n"
+         "_ = bad.sample(1)"),
+    ]
+    # Probe width and error semantics apart from the model that is sampled. A rejected
+    # input must not turn the rest of the case into a cascade of missing-object errors.
+    if rng.randrange(4) == 0:
+        value = rng.choice(("np.uint8(1)", "np.int32(1)", "np.int64(1)", "1.0", "None", "-1", "2 ** 32"))
+        blocks.append(("legacy/scalar",
+                       f"probe = dl.DetectorErrorModel(dimension={q})\n"
+                       f"event = probe.add_error_mechanism(0.5, [({value}, 1)], [])\n"
+                       "_ = (probe.num_detectors, event.get_unpacked_pairs(dl.DEMTargetType.DETECTOR), str(probe))"))
+    return [[key, "exact", src] for key, src in blocks]
+
+
 def make_case(seed: int) -> dict:
     rng = random.Random(seed)
+    # Negative seeds select the legacy-only corpus for quick, independent replay.
+    if seed < 0:
+        q = rng.choice(SMALL_QS + BIG_QS)
+        return {"seed": seed, "shape": "legacy", "q": q, "p_bad": 0.0,
+                "blocks": [[i, *b] for i, b in enumerate(legacy_blocks(rng, q))]}
     shape = SHAPES[seed % len(SHAPES)]
     p_bad = rng.choice((0.0, 0.0, 0.05, 0.15, 0.4))
     blocks = []
@@ -682,6 +744,9 @@ def make_case(seed: int) -> dict:
         blocks.append(["dem/sample", "stream", f"_law = _exact(dem)\n_ = dem.sample({rng.choice((20000, 50000))}, seed={s})"])
         blocks.append(["fc/sample_with_fault_count", "exact",
                        f"_ = dem.compile_sampler(seed={s}).sample_with_fault_count({rng.randint(0, 4)}, {rng.choice((5000, 20000))})"])
+    if shape == "mech":
+        # Append only: keep all previous block indices, inputs and RNG seeds stable.
+        blocks.extend(legacy_blocks(rng, q))
     for i, b in enumerate(blocks):
         b.insert(0, i)
     return {"seed": seed, "shape": shape, "q": q, "p_bad": p_bad, "blocks": blocks}

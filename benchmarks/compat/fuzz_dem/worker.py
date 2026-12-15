@@ -8,7 +8,7 @@ See gen.py for what a case is.  For each block it records:
   r    ["ok", canon(_)] | ["raise", "module.Type", message] | ["timeout", seconds]
   m    the masked canon (stream / nondet blocks): array bytes and the random-sized leading dims dropped
   rng  digest of random.getstate() and numpy.random.get_state() after the block
-  out  what the block printed; warn: sorted "Category: message" of the warnings it raised
+  out/err  Python stdout/stderr; warn: "Category: message" in order, including duplicates
   st   for dense sampler rows with an exact law: shots, zero counts per column and the law
 Masks (nondeterministic fields): " at 0x..." addresses, the per-case temporary directory.
 """
@@ -164,12 +164,13 @@ def run_case(case):
             ns.pop("_law", None)
             seed_all((int(seed) * 1009 + idx) % (2 ** 63))
             buf = io.StringIO()
+            err = io.StringIO()
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
                 signal.alarm(BLOCK_TIMEOUT)
                 tb = time.perf_counter()
                 try:
-                    with contextlib.redirect_stdout(buf):
+                    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
                         exec(compile(src, f"<block {idx} {key}>", "exec"), ns)
                     value = ns.get("_")
                     rec = {"r": ["ok", canon(value)]}
@@ -188,15 +189,17 @@ def run_case(case):
                 except BlockTimeout:
                     rec = {"r": ["timeout", BLOCK_TIMEOUT]}
                 except Exception as e:  # noqa: BLE001 (what is raised is compared)
-                    rec = {"r": ["raise", type(e).__module__ + "." + type(e).__qualname__, _clean(str(e))[:3000]]}
+                    rec = {"r": ["raise", type(e).__module__ + "." + type(e).__qualname__, _clean(str(e))]}
                 finally:
                     signal.alarm(0)
             rec["rng"] = rng_digest()
             printed = buf.getvalue()
             if printed:
-                rec["out"] = _clean(printed)[:2000]
+                rec["out"] = _clean(printed)
+            if err.getvalue():
+                rec["err"] = _clean(err.getvalue())
             if caught:
-                rec["warn"] = sorted({_clean(f"{w.category.__name__}: {w.message}")[:500] for w in caught})
+                rec["warn"] = [_clean(f"{w.category.__name__}: {w.message}") for w in caught]
             rec["t"] = round(time.perf_counter() - tb, 4)
             out.append([idx, key, mode, rec])
             if rec["r"][0] == "timeout":
