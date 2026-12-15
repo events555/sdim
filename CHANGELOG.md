@@ -322,7 +322,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     lists are made with numpy. The analysis keeps each bit row's word range tight, so rows whose
     bits cancelled are no longer scanned and XORed over their old span. Its kernel makes no
     arrays: it gets its scratch from the caller and runs again with more room when the column
-    lists do not fit.
+    lists do not fit. The gate records of its sampler (the inline columns and their slot codes)
+    come from one kernel that makes no arrays, instead of NumPy passes over 32 entries per gate
+    (about 26 ms down to 3 ms at unrotated d = 17, 74,003 noise gates).
   - The jumps of the event sampler's generator no longer find its characteristic polynomial at
     first use: the polynomial is kept as a constant, and a test checks it against Berlekamp-Massey.
     All jump polynomials come from one kernel call that makes no arrays.
