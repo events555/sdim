@@ -24,6 +24,8 @@ from numba.core.compiler_lock import global_compiler_lock
 from numba.core.dispatcher import Dispatcher
 from numba.core.typing.templates import Signature
 
+from . import _jit_words  # Register overloads before compiling any sampler.
+
 try:
     from numba.core.runtime import rtsys as _rtsys
 except ImportError:  # a numba without its runtime here loads every kernel the usual way

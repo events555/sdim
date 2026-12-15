@@ -207,9 +207,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
-from numba import njit
 
-from ._jit import _kernel
+from ._lazy_jit import _kernel, njit
 from .circuit import Circuit
 from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK, _SURROGATE_PAIR,
                   _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,

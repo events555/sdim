@@ -13,14 +13,12 @@ from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
 from .pauli_channel import pauli_table_sampler
 from .tableau._draws import private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
-from ._jit import _kernel
+from ._lazy_jit import _kernel
 from ._random import randint as _randint
+from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
 from . import _backend
 from itertools import product, repeat
 from ._primes import isprime
-from numba import prange
-from numba.core import types
-from numba.typed import Dict
 import numpy as np
 import ast
 import contextlib
@@ -4727,13 +4725,11 @@ class Program:
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
         dimension = self._tableau_size()[1]
-        # int64 already holds every supported residue. Avoid importing the DEM sampler
-        # just to validate the default on the first unpacked tableau call.
+        # int64 already holds every supported residue.
         if dtype is not np.int64 or bit_packed or type(dimension) is not int:
-            _dem = _sdim_module("dem")
-            dtype = _dem._sample_dtype(dtype, dimension)
+            dtype = _sample_dtype(dtype, dimension)
             if bit_packed:
-                _dem._check_bit_packed(dimension)
+                _check_bit_packed(dimension)
         # simulate's checks, up front.
         _refuse_non_clifford_gates(self.circuits, _PROGRAM_REFUSAL)
         _check_record_references(self.circuits)
@@ -4748,7 +4744,7 @@ class Program:
             count = sum(instruction.gate_id in (14, 15, 16)
                         for circuit in self.circuits for instruction in circuit.operations)
             out = np.empty((0, count), dtype=dtype)
-        return _dem._bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
+        return _bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
 
     def _keep_records(self, runner, num_qudits: int, arrays, count: int) -> np.ndarray:
         """Keeps the first `count` records of `arrays` as the shot's measurement_results; returns the outcomes."""
@@ -4853,7 +4849,7 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
-        from .dem import _SAMPLE_CHUNK, _BlockStream, _check_bit_packed, _sample_dtype
+        from .dem import _SAMPLE_CHUNK, _BlockStream
         size = self._tableau_size()
         dtype = _sample_dtype(dtype, size[1])
         if bit_packed:
@@ -4949,10 +4945,6 @@ class Program:
         # The cached call checked them on the same circuits.
         if cache is None:
             _check_record_references(self.circuits)
-        # The dtype rule of every sampler of residues mod d.  sdim.dem imports this module, so the
-        # helper is imported here.
-        _dem = _sdim_module("dem")
-        _check_bit_packed, _sample_dtype = _dem._check_bit_packed, _dem._sample_dtype
         dimension = cache.size[1] if cache is not None else self._tableau_size()[1]
         dtype = _sample_dtype(dtype, dimension)
         if bit_packed:

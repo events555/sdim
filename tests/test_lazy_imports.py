@@ -41,7 +41,10 @@ def _run(code: str) -> list[str]:
 
 def test_import_sdim_and_building_circuits_leave_numba_unimported():
     lines = _run("\n".join([
-        "import sys, sdim",
+        "import sys",
+        "numpy_loaded = 'numpy' in sys.modules",
+        "import sdim",
+        "assert numpy_loaded or 'numpy' not in sys.modules",
         "assert sdim.__file__.startswith(sys.argv[1]), sdim.__file__",
         "from sdim import Circuit, MeasurementResult, Tableau, WeylTableau, read_circuit, write_circuit",
         "c = Circuit(2, 3)",
@@ -58,7 +61,78 @@ def test_import_sdim_and_building_circuits_leave_numba_unimported():
         "print(sdim.tableau.hadamard_optimized is sdim.tableau.tableau_optimized.hadamard_optimized)",
         "print(len(Program(c).simulate(shots=2)))",
     ]))
-    assert lines == ["False", "True", "True True", "True", "True", "2"]
+    assert lines == ["False", "False", "True True", "True", "True", "2"]
+
+
+def test_concurrent_first_import_and_first_kernel():
+    _run("""
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+barrier = Barrier(8, timeout=120)
+
+def first(i):
+    barrier.wait()
+    import sdim
+    if i % 3 == 0:
+        from sdim import Program
+    elif i % 3 == 1:
+        import sdim.dem
+    else:
+        import sdim.tableau.tableau_prime
+    from sdim import _backend
+    import numpy as np
+    names = (sdim.Circuit, sdim.Program, sdim.ExtendedTableau, sdim.dem.DetectorErrorModel)
+    pending = _backend._axpy_mod_numba
+    assert 'numba' not in sys.modules and 'sdim._jit' not in sys.modules
+    barrier.wait()
+    y = np.array([1, 2], dtype=np.int64)
+    _backend.axpy_mod(y, y, 1, 3, backend='numba')
+    assert y.tolist() == [2, 1]
+    assert 'numba' in sys.modules
+    assert pending.resolve() is _backend._axpy_mod_numba
+    return names, _backend._axpy_mod_numba
+
+with ThreadPoolExecutor(8) as pool:
+    assert len(set(pool.map(first, range(8)))) == 1
+""")
+
+
+def test_native_event_and_dem_sampling_do_not_initialize_numba():
+    _run("""
+import sys, pickle, numpy
+ma_loaded = "numpy.ma" in sys.modules
+import sdim
+from sdim import _backend
+if _backend.native_available():
+    c = sdim.Circuit(3, 2)
+    for _ in range(8):
+        c.add_gate('RESET', [0, 1, 2])
+        c.add_gate('N1', 0, prob=0.02)
+        c.add_gate('CNOT', 0, 1)
+        c.add_gate('M', [1, 2])
+        c.add_gate('DETECTOR', expr='rec[-1] + rec[-2]')
+    program = pickle.loads(pickle.dumps(sdim.Program(c)))
+    assert type(program) is sdim.Program
+    for n in (1, 16):
+        rows, _ = program.sample_detectors(n, dtype='auto')
+        assert rows.shape == (n, 8)
+    # Noisy tableau shots use fallback kernels. Use a native-eligible circuit here.
+    clean = sdim.Circuit(3, 2)
+    for _ in range(8):
+        clean.add_gate('RESET', [0, 1, 2])
+        clean.add_gate('H', 0)
+        clean.add_gate('CNOT', 0, 1)
+        clean.add_gate('M', [1, 2])
+    packed = sdim.Program(clean).sample_measurements(1, method='tableau', bit_packed=True)
+    assert packed.shape == (1, 5)
+    assert 'sdim.dem' not in sys.modules
+    model = sdim.dem.DetectorErrorModel.from_circuit(c)
+    assert model.compile_sampler(1).sample(16)[0].shape == (16, 8)
+    assert not {'numba', 'sdim._jit'} & sys.modules.keys()
+    assert ma_loaded or 'numpy.ma' not in sys.modules
+""")
 
 
 def test_star_imports_and_dir_give_every_name_as_before():

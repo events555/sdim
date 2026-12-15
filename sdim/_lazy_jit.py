@@ -1,0 +1,83 @@
+"""Defer Numba and dispatcher construction until a fallback kernel is needed."""
+
+import functools
+import os
+import sys
+
+
+def jit_enabled():
+    # Respect an existing config. For YAML or an invalid setting, let Numba
+    # interpret it (including its own warnings) rather than guessing.
+    if "numba" not in sys.modules and not os.path.isfile(".numba_config.yaml"):
+        try:
+            return not int(os.environ.get("NUMBA_DISABLE_JIT", "0"))
+        except ValueError:
+            pass
+    from numba import config
+    return not config.DISABLE_JIT
+
+
+def thread_count():
+    """Numba's configured thread count without starting its pool."""
+    if "numba" not in sys.modules and not os.path.isfile(".numba_config.yaml"):
+        value = os.environ.get("NUMBA_NUM_THREADS")
+        if value is None:
+            if hasattr(os, "sched_getaffinity"):
+                return max(1, len(os.sched_getaffinity(0)))
+            return max(1, os.cpu_count() or 1)
+        try:
+            return max(1, int(value))
+        except ValueError:
+            pass
+    import numba
+    from numba.np.ufunc import parallel
+    if getattr(parallel, "_is_initialized", False):
+        return max(1, int(numba.get_num_threads()))
+    return max(1, int(numba.config.NUMBA_NUM_THREADS))
+
+
+class _Kernel:
+    def __init__(self, func, options, cached):
+        functools.update_wrapper(self, func)
+        self._options = options
+        self._cached = cached
+        self._dispatcher = None
+
+    def resolve(self):
+        if self._dispatcher is None:
+            from . import _jit
+            # Numba can also reach us under this reentrant lock while typing a
+            # caller. Take no separate lock that could invert that order.
+            with _jit.global_compiler_lock:
+                if self._dispatcher is None:
+                    func = self.__wrapped__
+                    if self._cached:
+                        dispatcher = _jit._kernel(func, **self._options)
+                    else:
+                        dispatcher = _jit.njit(**self._options)(func)
+                    self._dispatcher = dispatcher
+                    # Keep existing imports callable; subsequent module lookups
+                    # go straight to the dispatcher, including in hot loops.
+                    if func.__globals__.get(func.__name__) is self:
+                        func.__globals__[func.__name__] = dispatcher
+        return self._dispatcher
+
+    def __call__(self, *args, **kwargs):
+        return self.resolve()(*args, **kwargs)
+
+    def __getattr__(self, name):
+        # Includes _numba_type_ when another kernel references this one.
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(self.resolve(), name)
+
+
+def _kernel(func=None, **options):
+    if func is None:
+        return functools.partial(_kernel, **options)
+    return _Kernel(func, options, True)
+
+
+def njit(**options):
+    """The uncached, always-inlined helpers of the DEM kernels."""
+    return lambda func: _Kernel(func, options, False)

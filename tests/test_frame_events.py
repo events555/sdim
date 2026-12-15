@@ -112,6 +112,16 @@ def test_kept_polynomial_is_the_characteristic_polynomial():
     assert low.dtype == np.uint64 and low.tolist() == list(frame_events._P_LOW_WORDS)
 
 
+def test_native_jump_polynomials_match_fallback(monkeypatch):
+    from sdim import _backend
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    steps = np.array([0, 1, 64, 256, 65537, 1 << 48, 2 ** 63 - 1, 512], dtype=np.int64)
+    native = frame_events.jump_polys(steps)
+    monkeypatch.setattr(_backend, "_native_module", False)
+    np.testing.assert_array_equal(native, frame_events.jump_polys(steps))
+
+
 @pytest.mark.parametrize("p", [0.001, 0.05, 0.5])
 @pytest.mark.parametrize("kwargs", [dict(shots=1000), dict(shots=777, dtype="auto"), dict(shots=513, bit_packed=True),
                                     dict(shots=1, dtype="auto"), dict(shots=4099, dtype=np.int32)])
