@@ -28,7 +28,7 @@ _DECODERS = ("pymatching", "union_find")
 
 
 def _circuit(q: int):
-    """Every Clifford gate and noise channel, deterministic detectors, and a random measurement."""
+    """Every Clifford gate and noise channel, deterministic detectors, and random M and M_X measurements."""
     from sdim import Circuit
 
     c = Circuit(6, q)
@@ -57,6 +57,9 @@ def _circuit(q: int):
     c.add_gate("DETECTOR", expr="rec[-5]")
     c.add_gate("DETECTOR", expr="rec[-4]")
     c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-3] + rec[-2]")
+    # Qudit 2 was measured in Z, so its M_X is random, a branch of its own in the tableau loops. After
+    # the detectors, it changes neither them nor the detector error model.
+    c.add_gate("M_X", 2)
     return c
 
 
@@ -68,6 +71,9 @@ def _compile_dimension(q: int) -> None:
     c = _circuit(q)
     Program(c).simulate()
     Program(c).simulate(shots=8)
+    # Noisy shots run the compiled tableau loop on the tableau's own int64 arrays, not on its
+    # narrow copy. Eight shots of this circuit are enough operations for it (see TableauRunner.compile).
+    Program(c).simulate(shots=8, force_tableau=True)
     program = Program(c)
     program.sample_measurements(4)
     program.sample_measurements(4, dtype="auto")
