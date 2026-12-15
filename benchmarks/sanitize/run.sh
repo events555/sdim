@@ -6,7 +6,9 @@ variant=$1; shift
 here=$(cd "$(dirname "$0")" && pwd)
 D=${SAN_DIR:-/tmp/sdim-sanitize}
 export PATH=$D/$variant/bin:$PATH VIRTUAL_ENV=$D/$variant
-export OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 SDIM_REQUIRE_NATIVE=1
+# numba's thread count is also sdim's (dem._thread_count): SAN_NUMBA_THREADS=4 runs the samplers' worker
+# threads. A caller's NUMBA_NUM_THREADS is deliberately not inherited, so stray environments stay single-threaded.
+export OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=${SAN_NUMBA_THREADS:-1} OPENBLAS_NUM_THREADS=1 SDIM_REQUIRE_NATIVE=1
 export PYTHONMALLOC=malloc   # route CPython's small objects through ASan/TSan's allocator too
 case $variant in
   asan)

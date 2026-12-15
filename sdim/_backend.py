@@ -16,6 +16,7 @@ only on the first call that needs it, so the extension never slows `import sdim`
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 
@@ -37,9 +38,18 @@ _native_error = None
 _default_isa = None
 
 
+# Threads that run without the extension for now (see _without_native): thread id -> depth.
+_fallback_threads = {}
+
+
 def _native():
-    """The module `sdim._native`, or None when it is not built or SDIM_NO_NATIVE is set."""
+    """
+    The module `sdim._native`, or None when it is not built, SDIM_NO_NATIVE is set or the
+    calling thread is inside _without_native().
+    """
     global _native_module, _native_error
+    if _fallback_threads and threading.get_ident() in _fallback_threads:
+        return None
     if _native_module is None:
         module = False
         if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() in _TRUE:
@@ -52,6 +62,24 @@ def _native():
                 module = False
         _native_module = module
     return _native_module or None
+
+
+@contextlib.contextmanager
+def _without_native():
+    """
+    Runs the block in the calling thread as without the extension: `_native()` returns None there
+    (other threads are not affected).  Nestable.
+    """
+    ident = threading.get_ident()
+    _fallback_threads[ident] = _fallback_threads.get(ident, 0) + 1
+    try:
+        yield
+    finally:
+        depth = _fallback_threads[ident] - 1
+        if depth:
+            _fallback_threads[ident] = depth
+        else:
+            del _fallback_threads[ident]
 
 
 def backend() -> str:

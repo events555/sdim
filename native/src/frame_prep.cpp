@@ -55,46 +55,45 @@ int64_t inverse_mod(int64_t a, int64_t d) {
     return ((s0 % d) + d) % d;
 }
 
-// prepare_frame's working vectors that it does not return.
+// prepare_frame's working vector that it does not return.
 struct PrepScratch {
-    std::vector<int64_t> scalars, rounds;
-    std::vector<uint8_t> two;
-    void trim() { trim_vectors(kScratchBound, scalars, rounds, two); }
+    std::vector<int64_t> rounds;
+    void trim() { trim_vectors(kScratchBound, rounds); }
 };
 
 constexpr int64_t kZA = 1, kZB = 2;  // sdim.program._Z_A, _Z_B
 
-// sdim.program._z_liveness.
-void z_liveness(const std::vector<int64_t>& op, const std::vector<int64_t>& qa, const std::vector<int64_t>& qb,
-                std::vector<int64_t>& flags, std::vector<uint8_t>& live) {
-    for (size_t k = op.size(); k-- > 0;) {
+// sdim.program._z_liveness, writing every flag (0 where it leaves one alone).
+void z_liveness(size_t m, const int64_t* op, const int64_t* qa, const int64_t* qb, int64_t* flags,
+                std::vector<uint8_t>& live) {
+    for (size_t k = m; k-- > 0;) {
         const int64_t g = op[k], a = qa[k], b = qb[k];
+        int64_t f = 0;
         if (g == 9 || g == 10) {
             if (live[a]) {
-                flags[k] = kZA;
+                f = kZA;
                 live[b] = 1;
             }
         } else if (g == 11 || g == 12 || g == 18) {
-            int64_t f = 0;
             if (live[a]) f |= kZA;
             if (live[b]) f |= kZB;
-            flags[k] = f;
         } else if (g == 7 || g == 8 || g == 17 || g == 22) {
-            if (live[a]) flags[k] = kZA;
+            if (live[a]) f = kZA;
         } else if (g == 5 || g == 6) {
-            if (live[a]) flags[k] = kZA;
+            if (live[a]) f = kZA;
             live[a] = 1;
         } else if (g == 13) {
             const uint8_t t = live[a];
             live[a] = live[b];
             live[b] = t;
-            flags[k] = kZA | kZB;
+            f = kZA | kZB;
         } else if (g == 14 || g == 16) {
-            if (live[a]) flags[k] = kZA;
+            if (live[a]) f = kZA;
             live[a] = 0;
         } else if (g == 15) {
             live[a] = 1;
         }
+        flags[k] = f;
     }
 }
 
@@ -104,101 +103,113 @@ void z_liveness(const std::vector<int64_t>& op, const std::vector<int64_t>& qa, 
 // (op, qa, qb, pa, pb, zf, z_live0, record_ops, record_qudit, record_round, measurement_rows,
 // noise_ops), or the first error in _prepare_frame's order: ("magic", position, gate id),
 // ("qudit" | "target", gate id, index) or ("rounds", qudit, its records).  None when a MUL factor
-// has no inverse mod d, or d < 2.
+// has no inverse mod d, or d < 2.  Row i of the IR is g[i * stride], qudit[i * stride], ...; its gate
+// ids are also copied to gate_copy when that is not null (all of them unless a T or T_INV comes
+// first), and *z_used is set to zf.any() or z_live0.any() for a plan.
+nb::object prepare_frame_rows(const int64_t* g, const int64_t* qudit, const int64_t* target, const int64_t* scalar,
+                              size_t stride, size_t count, PartsBool frame_table, PartsBool magic_table,
+                              PartsBool two_qudit_table, int64_t max_rounds, int64_t n, int64_t d,
+                              int64_t* gate_copy, bool* z_used) {
+    if (d < 2 || d >= (int64_t(1) << 31) || n < 0) return nb::none();
+    const bool* frame = frame_table.data();
+    const size_t frame_size = frame_table.shape(0);
+    // One pass for the first T / T_INV (checked before anything else) and the sizes of the outputs.
+    size_t m = 0, n_records = 0, n_measured = 0, n_noise = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const int64_t o = g[i * stride];
+        if (gate_copy) gate_copy[i] = o;
+        if (in_table(magic_table.data(), magic_table.shape(0), o))
+            return nb::make_tuple("magic", static_cast<int64_t>(i), o);
+        if (!in_table(frame, frame_size, o)) continue;
+        ++m;
+        n_records += o == 14 || o == 15 || o == 16;
+        n_measured += o == 14 || o == 15;
+        n_noise += o == 17 || o == 18;
+    }
+    // Every value of these is written below, so they start uninitialised.
+    RawArray<int64_t> op(m), qa(m), qb(m), pa(m), pb(m), zf(m);
+    RawArray<int64_t> record_ops(n_records), record_qudit(n_records), record_round(n_records);
+    RawArray<int64_t> measurement_rows(n_measured), noise_ops(n_noise);
+    ScratchLease<PrepScratch> lease;
+    std::vector<int64_t>& rounds = lease->rounds;
+    rounds.assign(static_cast<size_t>(n), 0);
+    // One pass for the rest. Its errors keep the order of the separate checks: the first qudit index
+    // out of range, then the first target index, then the first record past max_rounds, then a MUL
+    // factor without an inverse (None).
+    const int64_t none = -1;
+    int64_t target_error = none, round_error = none;
+    bool no_inverse = false;
+    size_t k = 0, row = 0, measured = 0, noise = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const int64_t o = g[i * stride];
+        if (!in_table(frame, frame_size, o)) continue;
+        int64_t a = qudit[i * stride], b = target[i * stride];
+        if (a < -n || a >= n) return nb::make_tuple("qudit", o, a);
+        if (a < 0) a += n;
+        if (in_table(two_qudit_table.data(), two_qudit_table.shape(0), o)) {
+            if (b < -n || b >= n) {
+                if (target_error == none) target_error = static_cast<int64_t>(k);
+            } else if (b < 0) {
+                b += n;
+            }
+        } else {
+            b = a;
+        }
+        int64_t x = 0, y = 0;
+        if (o == 14 || o == 15 || o == 16) {
+            x = static_cast<int64_t>(row);
+            record_ops[row] = static_cast<int64_t>(k);
+            record_qudit[row] = a;
+            const int64_t r = rounds[a]++;
+            record_round[row] = r;
+            if (r >= max_rounds && round_error == none) round_error = x;
+            if (o != 16) measurement_rows[measured++] = x;
+            ++row;
+        } else if (o == 22) {
+            const int64_t f = ((scalar[i * stride] % d) + d) % d;
+            const int64_t inv = inverse_mod(f, d);
+            if (inv < 0) {
+                no_inverse = true;
+            } else {
+                x = f;
+                y = inv;
+            }
+        } else if (o == 17 || o == 18) {
+            x = static_cast<int64_t>(noise);
+            noise_ops[noise++] = static_cast<int64_t>(k);
+        }
+        op[k] = o;
+        qa[k] = a;
+        qb[k] = b;
+        pa[k] = x;
+        pb[k] = y;
+        ++k;
+    }
+    if (target_error != none) return nb::make_tuple("target", op[target_error], qb[target_error]);
+    if (round_error != none)
+        return nb::make_tuple("rounds", record_qudit[round_error], rounds[record_qudit[round_error]]);
+    if (no_inverse) return nb::none();
+    std::vector<uint8_t> live(static_cast<size_t>(n), 0);
+    z_liveness(m, op.data.get(), qa.data.get(), qb.data.get(), zf.data.get(), live);
+    if (z_used) {
+        bool used = false;
+        for (size_t k = 0; k < m && !used; ++k) used = zf[k] != 0;
+        for (size_t q = 0; q < live.size() && !used; ++q) used = live[q] != 0;
+        *z_used = used;
+    }
+    auto out = [](RawArray<int64_t>& values, size_t size) { return numpy_array<int64_t>(std::move(values), size); };
+    return nb::make_tuple(out(op, m), out(qa, m), out(qb, m), out(pa, m), out(pb, m), out(zf, m),
+                          bools(std::move(live)), out(record_ops, n_records), out(record_qudit, n_records),
+                          out(record_round, n_records), out(measurement_rows, n_measured), out(noise_ops, n_noise));
+}
+
 nb::object prepare_frame(ConstInt64Vector gate_ids, ConstInt64Vector qudit, ConstInt64Vector target,
                          ConstInt64Vector scalar, ConstBoolVector frame_table, ConstBoolVector magic_table,
                          ConstBoolVector two_qudit_table, int64_t max_rounds, int64_t n, int64_t d) {
     const size_t count = gate_ids.shape(0);
-    if (d < 2 || d >= (int64_t(1) << 31) || n < 0 || qudit.shape(0) != count || target.shape(0) != count ||
-        scalar.shape(0) != count)
-        return nb::none();
-    const int64_t* g = gate_ids.data();
-    for (size_t i = 0; i < count; ++i)
-        if (in_table(magic_table.data(), magic_table.shape(0), g[i]))
-            return nb::make_tuple("magic", static_cast<int64_t>(i), g[i]);
-    size_t m = 0;
-    for (size_t i = 0; i < count; ++i) m += in_table(frame_table.data(), frame_table.shape(0), g[i]);
-    ScratchLease<PrepScratch> lease;
-    std::vector<int64_t>& scalars = lease->scalars;
-    scalars.clear();
-    scalars.reserve(m);
-    std::vector<int64_t> op, qa, qb;
-    op.reserve(m);
-    qa.reserve(m);
-    qb.reserve(m);
-    for (size_t i = 0; i < count; ++i) {
-        if (!in_table(frame_table.data(), frame_table.shape(0), g[i])) continue;
-        op.push_back(g[i]);
-        qa.push_back(qudit.data()[i]);
-        qb.push_back(target.data()[i]);
-        scalars.push_back(scalar.data()[i]);
-    }
-    std::vector<uint8_t>& two = lease->two;
-    two.assign(m, 0);
-    for (size_t k = 0; k < m; ++k) two[k] = in_table(two_qudit_table.data(), two_qudit_table.shape(0), op[k]);
-    for (size_t k = 0; k < m; ++k)
-        if (qa[k] < -n || qa[k] >= n) return nb::make_tuple("qudit", op[k], qa[k]);
-    for (size_t k = 0; k < m; ++k)
-        if (qa[k] < 0) qa[k] += n;
-    for (size_t k = 0; k < m; ++k)
-        if (two[k] && (qb[k] < -n || qb[k] >= n)) return nb::make_tuple("target", op[k], qb[k]);
-    for (size_t k = 0; k < m; ++k) {
-        if (two[k]) {
-            if (qb[k] < 0) qb[k] += n;
-        } else {
-            qb[k] = qa[k];
-        }
-    }
-    std::vector<int64_t> pa(m, 0), pb(m, 0);
-    std::vector<int64_t> record_ops, record_qudit, record_round, measurement_rows, noise_ops;
-    std::vector<int64_t>& rounds = lease->rounds;
-    rounds.assign(static_cast<size_t>(n), 0);
-    size_t n_records = 0, n_measured = 0, n_noise = 0;
-    for (size_t k = 0; k < m; ++k) {
-        n_records += op[k] == 14 || op[k] == 15 || op[k] == 16;
-        n_measured += op[k] == 14 || op[k] == 15;
-        n_noise += op[k] == 17 || op[k] == 18;
-    }
-    record_ops.reserve(n_records);
-    record_qudit.reserve(n_records);
-    record_round.reserve(n_records);
-    measurement_rows.reserve(n_measured);
-    noise_ops.reserve(n_noise);
-    for (size_t k = 0; k < m; ++k) {
-        const int64_t o = op[k];
-        if (o == 14 || o == 15 || o == 16) {
-            const int64_t row = static_cast<int64_t>(record_ops.size());
-            pa[k] = row;
-            record_ops.push_back(static_cast<int64_t>(k));
-            record_qudit.push_back(qa[k]);
-            record_round.push_back(rounds[qa[k]]++);
-            if (o != 16) measurement_rows.push_back(row);
-        }
-    }
-    for (size_t r = 0; r < record_round.size(); ++r)
-        if (record_round[r] >= max_rounds) return nb::make_tuple("rounds", record_qudit[r], rounds[record_qudit[r]]);
-    for (size_t k = 0; k < m; ++k) {
-        if (op[k] == 22) {
-            const int64_t f = ((scalars[k] % d) + d) % d;
-            const int64_t inv = inverse_mod(f, d);
-            if (inv < 0) return nb::none();
-            pa[k] = f;
-            pb[k] = inv;
-        }
-    }
-    for (size_t k = 0; k < m; ++k) {
-        if (op[k] == 17 || op[k] == 18) {
-            pa[k] = static_cast<int64_t>(noise_ops.size());
-            noise_ops.push_back(static_cast<int64_t>(k));
-        }
-    }
-    std::vector<int64_t> zf(m, 0);
-    std::vector<uint8_t> live(static_cast<size_t>(n), 0);
-    z_liveness(op, qa, qb, zf, live);
-    return nb::make_tuple(ints(std::move(op)), ints(std::move(qa)), ints(std::move(qb)), ints(std::move(pa)),
-                          ints(std::move(pb)), ints(std::move(zf)), bools(std::move(live)),
-                          ints(std::move(record_ops)), ints(std::move(record_qudit)), ints(std::move(record_round)),
-                          ints(std::move(measurement_rows)), ints(std::move(noise_ops)));
+    if (qudit.shape(0) != count || target.shape(0) != count || scalar.shape(0) != count) return nb::none();
+    return prepare_frame_rows(gate_ids.data(), qudit.data(), target.data(), scalar.data(), 1, count, frame_table,
+                              magic_table, two_qudit_table, max_rounds, n, d, nullptr, nullptr);
 }
 
 namespace {

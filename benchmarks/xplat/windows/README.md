@@ -28,10 +28,12 @@ Keep it off Lustre.
 | `install.sh <checkout> <wheels-win313> [pure wheel]` | Installs the win_amd64 wheel into `C:\venv` and the pure wheel into `C:\venv-pure`, plus shepherd from the checkout, all with `--no-deps`. Builds the two Wine-only DLLs (`shim/build_shims.sh`) and copies them with their `.py`/`.pth` loaders into both venvs; the loaders stay inert unless their variable is set. Prints the backend report of each venv. |
 | `fp_canon.sh <label> [args]` | CI's fingerprint step: `fingerprints.py --check benchmarks/fingerprints.json --all-modes --dump`. `MODES=` limits it to the current backend, `PY='C:\venv-pure\Scripts\python.exe' SDIM_NO_NATIVE=1` selects the pure package, `SRC` the checkout. |
 | `run_shards.sh <label> <n> <tests\|shepherd/tests> [regex]` | One `python -P -m pytest --import-mode=append` process per test file, `n` at a time, from the checkout, so the installed package is tested. `test_tomography.py` is excluded, as in CI. Writes `out/<label>/summary.txt`. |
+| `run_candidate.sh A\|B <repo.tar.gz> <tag>` | The whole recheck of one candidate snapshot on two nodes: build (stops if it fails), install, smoke and the UCRT shim self-check on both; then A runs the plain `--all-modes` fingerprints beside the native sdim tests (P=10), then the pure-package tests; B runs the `SDIM_WINE_LIBM_PERTURB=1` fingerprints beside the shepherd tests (P=8), then the pure-package fingerprints plain and with `SDIM_WINE_LIBM_PERTURB=2`. `WHEELS` is the wheel directory of setup.sh; extra `CXXFLAGS` reach the first configure. |
 | `fp_calib_d95.sh <label> <q...>` | Calibration: d95e5bf, the commit of the last real Windows CI run (48901025953), in numba mode against its own baseline. |
 | `cmp_dumps.py <CI dump zip> <dump dir>` | Diffs a fingerprint dump made under Wine against CI's `--dump` artifact, file by file. |
 | `stub_exposure.sh <ucrtbase.spec>` | Lists imports of the Windows Python and the venvs that hit functions Wine's ucrtbase only stubs. |
-| `msvc_lint.sh <checkout> [python with nanobind]` | No MSVC needed: compiles every `native/src` file with `g++ -fsyntax-only` after a pre-include that loads the standard, Python and nanobind headers and then switches the predefined macros to MSVC x64's (`_MSC_VER`, `_M_X64`, `_WIN32`; no `__GNUC__`, `__clang__`, `__x86_64__`, `__SIZEOF_INT128__`). It poisons `__int128`, `__attribute__`, `__restrict__` and the `__builtin_*` functions and rejects variable-length arrays. It finds GNU extensions that GCC and clang (llvm-mingw too) accept and MSVC rejects. It does not find MSVC's own conformance gaps or includes that only libstdc++ or libc++ provide transitively. |
+| `msvc_lint.sh <checkout> [python with nanobind]` | No MSVC needed: compiles every `native/src` file with `g++ -fsyntax-only` after a pre-include that loads the standard, Python and nanobind headers and then switches the predefined macros to MSVC x64's (`_MSC_VER`, `_M_X64`, `_WIN32`; no `__GNUC__`, `__clang__`, `__x86_64__`, `__SIZEOF_INT128__`). It poisons `__int128`, `__attribute__`, `__restrict__`, GNU inline assembly (`asm`, `__asm__`; MSVC x64 has none) and every `__builtin_*` that `native/src` names, and rejects variable-length arrays. Then, without a compiler, it requires `native/src` to be ASCII (C4819), rejects integer literals with a single `L`/`UL` suffix and every plain `long` that is not in its reviewed list (`long` is 32 bits on Windows). It finds GNU extensions that GCC and clang (llvm-mingw too) accept and MSVC rejects. It does not find MSVC's own conformance gaps or includes that only libstdc++ or libc++ provide transitively. |
+| `strict_includes.py <compile_commands.json> [flags]` | Re-runs each `native/src` compile command of the llvm-mingw build (`ninja -t compdb` in the build directory, configured or built) with `-fsyntax-only`. libc++ 23 drops its transitive includes by default, so a translation unit that passes includes the standard headers it uses rather than relying on libc++ or libstdc++ to pull them in, which MSVC's STL may not do. |
 | `probes/smoke_sdim.py <scratch dir>` | Import and smoke test of the installed package. After its `platform` lines (C long, NumPy's default integer, encoding) and the backend report, its output must equal a Linux run's line for line (strip the CRs). |
 | `probes/` | Minimal reproducers for each Wine artifact and each Windows finding (see below). |
 
@@ -107,10 +109,49 @@ Known Wine and host artifacts:
 What only real Windows can show:
 
 - That MSVC compiles `native/src` at all. Since d95e5bf, the last real Windows CI run, the
-  extension grew from 3 to 25 translation units, and llvm-mingw's clang accepts GNU extensions
-  that MSVC rejects (`msvc_lint.sh` and `test_native.py` catch the known ones).
+  extension grew from 3 to 25 translation units. Only `cpu.cpp` and `axpy_mod.cpp` are unchanged
+  since then; the other 23 have never been compiled by MSVC or by any MSVC-mode front end.
+  llvm-mingw's clang is GNU-mode and accepts GNU extensions that MSVC rejects (`msvc_lint.sh` and
+  `test_native.py` catch the known ones). clang-cl would need MSVC's STL with the vcruntime and
+  Windows SDK headers, which come under Microsoft's license. llvm-mingw's libc++ does not parse
+  with `--target=x86_64-pc-windows-msvc`.
 - MSVC code generation with `/fp:precise`, and MSVC's STL.
 - Microsoft's UCRT libm.
 - The GetProcessTimes tick.
 - NT file locking and sharing modes.
 - multiprocessing spawn on a real NT kernel.
+- Which `msvcp140.dll` the wheel vendors, and whether the wheel loads without the VC++
+  redistributable (next section).
+
+## MSVC runtime DLLs (real Windows only)
+
+With the default `/MD`, the MSVC-built `_native.pyd` imports `MSVCP140.dll`, `VCRUNTIME140.dll`,
+`VCRUNTIME140_1.dll` and the `api-ms-win-crt-*` set. python.org's CPython ships only the two
+vcruntime DLLs. cibuildwheel's default Windows repair command,
+`delvewheel repair -w {dest_dir} -v {wheel}`, therefore vendors `msvcp140.dll` as
+`sdim.libs/msvcp140-<hash>.dll` and patches `sdim/__init__.py`. In run 48901025953 it took the
+first copy on the runner's PATH, a JDK's 14.40, for an extension built by toolset 14.52, and it
+warned about the mismatch. If the DLL fails to load, `sdim._backend` falls back to numba without a
+warning; only `report()` shows the `ImportError`.
+
+This branch carries two fixes, in separate commits (8a3551e and 7f67496), so either can be
+integrated alone:
+
+- **delvewheel with `--add-path C:\Windows\System32`** in `[tool.cibuildwheel.windows]` of
+  `pyproject.toml`. delvewheel searches that directory before PATH, so it vendors the runner's
+  installed redistributable.
+- **Static runtime `/MT`** (`CMAKE_MSVC_RUNTIME_LIBRARY` under `if(MSVC)` in
+  `native/CMakeLists.txt`). Nothing is left to vendor. It is safe for this tree because NumPy
+  buffers are freed by the extension's own capsule deleters, and nanobind's ABI tag keeps /MT and
+  /MD modules apart.
+
+Neither changes the compiled sdim code. With `/MT`, CRT math comes from the build SDK instead of
+the machine's `ucrtbase.dll`, and the fingerprints do not depend on libm's last bits (see
+`SDIM_WINE_LIBM_PERTURB`), so no fingerprint should change. On real Windows, check:
+
+- the `copying ... msvcp140.dll` line of `delvewheel -v`, with no "newer platform toolset"
+  warning;
+- the imports of the `.pyd`:
+  `python -c "import pefile,sys; p=pefile.PE(sys.argv[1]); print([e.dll.decode() for e in p.DIRECTORY_ENTRY_IMPORT])" <pyd>`;
+- that `python -P -c "import sdim._backend as b; print(b.report())"` says `native` on a machine
+  without the VC++ redistributable.

@@ -450,6 +450,26 @@ def test_decode_batch_needs_d2_and_positive_weights():
         np.testing.assert_array_equal(zero.decode_shots(detections), expected[3])
 
 
+def test_observable_count_whose_product_with_the_edges_wraps_is_left_to_python():
+    """
+    num_observables disagreeing with edge_obs, such that edges * observables wraps int64 to
+    edge_obs.size (8 * (2**61 + 1) == 8 mod 2**64): the native graph_columns refuses it instead of
+    reading past edge_obs, and the decoder builds as it does without the native module.
+    """
+    m = 8
+    ints = lambda x: np.asarray(x, dtype=np.int64)
+    edges = dict(edge_u=ints(range(m)), edge_cu=ints([1] * m), edge_v=ints([-1] * m), edge_cv=ints([1] * m),
+                 edge_obs=np.zeros((m, 1), dtype=np.int64), edge_weight=np.ones(m))
+    from sdim._backend import _native
+    native = _native()
+    if native is not None and hasattr(native, "graph_columns"):
+        e = edges
+        assert native.graph_columns(e["edge_u"], e["edge_cu"], e["edge_v"], e["edge_cv"], e["edge_weight"],
+                                    e["edge_obs"], m, 2 ** 61 + 1, True, 2.0 ** 24 - 1) is None
+    compiled = CompiledMatchingDecoder(dimension=2, num_detectors=m, num_observables=2 ** 61 + 1, **edges)
+    assert compiled._num_nodes == m
+
+
 # -- the fast setting ------------------------------------------------------------------------------
 
 def grid_decoders(rows: int, cols: int, seed: int, spread: bool) -> tuple:

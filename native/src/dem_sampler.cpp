@@ -100,15 +100,16 @@ std::vector<T> pack_values(const std::vector<int64_t>& order, const std::vector<
                            const std::vector<int64_t>& n_gens, const std::vector<int64_t>& gen_ptr,
                            const std::vector<int64_t>& sizes, const std::vector<int64_t>& ent_ptr,
                            const std::vector<int64_t>& tgt, const std::vector<int64_t>& val) {
-    std::vector<T> pack(static_cast<size_t>(block_off.back()));
-    size_t pos = 0;
+    // Every item is written once, in order: reserved rather than zeroed first.
+    std::vector<T> pack;
+    pack.reserve(static_cast<size_t>(block_off.back()));
     for (const int64_t m : order) {
-        pack[pos++] = static_cast<T>(n_gens[m]);
+        pack.push_back(static_cast<T>(n_gens[m]));
         for (int64_t g = gen_ptr[m]; g < gen_ptr[m + 1]; ++g) {
-            pack[pos++] = static_cast<T>(sizes[g]);
+            pack.push_back(static_cast<T>(sizes[g]));
             for (int64_t e = ent_ptr[g]; e < ent_ptr[g + 1]; ++e) {
-                pack[pos++] = static_cast<T>(tgt[e]);
-                pack[pos++] = static_cast<T>(val[e]);
+                pack.push_back(static_cast<T>(tgt[e]));
+                pack.push_back(static_cast<T>(val[e]));
             }
         }
     }
@@ -138,16 +139,16 @@ struct PlanParts {
 // the always-on ones.  None for anything _sampler_arrays would raise on or take another path for (a
 // list that is not a list of instances of mechanism_type, ErrorMechanism itself, whose
 // probabilities are Python floats, whose generators are lists of dicts of Python ints in int64 and
-// whose tables are None; a target out of range; a NaN probability), so that the caller runs its
-// own steps and raises its errors in its order.
+// whose tables are None; a target out of range; a NaN probability; an int32 pack with
+// n_targets > INT32_MAX), so that the caller runs its own steps and raises its errors in its order.
 bool build_parts(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, int64_t n_targets, bool int32_pack,
                  PlanParts& out) {
     PyObject* list = mechanisms.ptr();
     if (!PyList_CheckExact(list) || !PyType_Check(mechanism_type.ptr()) || d < 1 || !names.ok()) return false;
+    // An int32 pack holds targets up to INT32_MAX only (sdim asks for one when n_targets <= INT32_MAX).
+    if (int32_pack && n_targets > INT32_MAX) return false;
     auto* type = reinterpret_cast<PyTypeObject*>(mechanism_type.ptr());
     const auto n_mech = static_cast<size_t>(PyList_GET_SIZE(list));
-    // Every item is an instance of the dataclass itself, so reading its fields runs no Python code
-    // and the list cannot change while it is read: one pass reads them all.
     for (size_t i = 0; i < n_mech; ++i)
         if (Py_TYPE(PyList_GET_ITEM(list, static_cast<Py_ssize_t>(i))) != type) return false;
     std::vector<double> prob(n_mech);
@@ -159,7 +160,12 @@ bool build_parts(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, in
     std::vector<uint8_t> has_entries(n_mech);
     const bool odd = d % 2 == 1;
     for (size_t i = 0; i < n_mech; ++i) {
+        // mechanism_type is the caller's: reading a field can run Python code (a property or
+        // __getattribute__) that changes the list, so read it again for each mechanism and hold it.
+        if (static_cast<size_t>(PyList_GET_SIZE(list)) != n_mech) return false;
         PyObject* mech = PyList_GET_ITEM(list, static_cast<Py_ssize_t>(i));
+        if (Py_TYPE(mech) != type) return false;
+        nb::object hold_mech = nb::borrow(mech);
         PyObject* p = PyObject_GetAttr(mech, names.probability);
         if (p == nullptr || !PyFloat_CheckExact(p)) {
             Py_XDECREF(p);
@@ -190,8 +196,10 @@ bool build_parts(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, in
             while (PyDict_Next(gen, &pos, &key, &value)) {
                 int64_t t, v;
                 if (!exact_int(key, t) || !exact_int(value, v) || t < 0 || t >= n_targets) return false;
-                v %= d;
-                if (v < 0) v += d;
+                if (v < 0 || v >= d) {
+                    v %= d;
+                    if (v < 0) v += d;
+                }
                 if (odd) v = (v << 32) % d;
                 tgt.push_back(t);
                 val.push_back(v);
@@ -688,7 +696,13 @@ nb::object dem_sampler_new(nb::handle ctx, nb::handle mechanisms, int64_t d, int
     auto item = [&](Py_ssize_t k) { return nb::handle(PyTuple_GET_ITEM(c, k)); };
     PyObject* names_s = item(10).ptr();
     PyObject* names_b = item(11).ptr();
-    if (!PyType_Check(item(0).ptr()) || !PyType_Check(item(1).ptr()) || !PyTuple_CheckExact(names_s)
+    // object.__new__ called from C below skips the check that refuses a class with another C base (a dict
+    // made so has no keys table): each class's own tp_new must be object.__new__, as sdim's are.
+    auto plain = [](nb::handle type) {
+        return PyType_Check(type.ptr())
+               && reinterpret_cast<PyTypeObject*>(type.ptr())->tp_new == PyBaseObject_Type.tp_new;
+    };
+    if (!plain(item(0)) || !plain(item(1)) || !PyTuple_CheckExact(names_s)
         || PyTuple_GET_SIZE(names_s) != 20 || !PyTuple_CheckExact(names_b) || PyTuple_GET_SIZE(names_b) != 3
         || !PyLong_CheckExact(item(6).ptr()) || !PyLong_CheckExact(seed.ptr()))
         return nb::none();
