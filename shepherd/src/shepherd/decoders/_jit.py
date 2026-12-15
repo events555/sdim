@@ -41,7 +41,7 @@ else:
     def _run_pending() -> None:
         from sdim import _jit
         # The lock _lazy_jit makes kernels under (reentrant): a kernel waits for the setups.
-        with _jit.global_compiler_lock:
+        with _lazy_jit._resolution_lock(_jit):
             while _pending:
                 _pending[0]()
                 del _pending[0]

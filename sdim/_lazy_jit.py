@@ -3,9 +3,19 @@
 import functools
 import os
 import sys
+from _thread import RLock
 
 
 _env_jit_enabled = None
+_no_jit_lock = RLock()
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_no_jit_lock._at_fork_reinit)
+
+
+def _resolution_lock(jit):
+    # Disabled JIT only creates Python wrappers, so it need not take Numba's
+    # compiler lock, which can be inherited locked by a forked child.
+    return _no_jit_lock if jit.numba.config.DISABLE_JIT else jit.global_compiler_lock
 
 
 def jit_enabled():
@@ -58,7 +68,7 @@ class _Kernel:
             from . import _jit
             # Numba can also reach us under this reentrant lock while typing a
             # caller. Take no separate lock that could invert that order.
-            with _jit.global_compiler_lock:
+            with _resolution_lock(_jit):
                 if self._dispatcher is None:
                     func = self.__wrapped__
                     if self._cached:
