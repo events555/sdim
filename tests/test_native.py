@@ -399,6 +399,34 @@ def test_fast_results_need_a_class_that_object_new_makes():
     assert _native.fill_results(Results, False, {0: 0}, ops, values, det, 1, [[]]) == [{}]
 
 
+def test_params_expressions_holds_its_params_while_a_key_eq_runs():
+    # Looking up "expr" runs the __eq__ of a key with the same hash; one that clears the list must
+    # not make the next item read through the list's freed array.
+    _require_native()
+    from sdim import _native
+
+    params = []
+
+    class Key:
+        armed = False
+
+        def __hash__(self):
+            return hash("expr")
+
+        def __eq__(self, other):
+            if Key.armed:
+                Key.armed = False
+                params.clear()
+            return False
+
+    params += [{Key(): 0, "expr": "a"}, {"expr": "b"}, {"expr": "c", "label": "L"}]
+    keep = list(params)
+    Key.armed = True
+    out = np.zeros(3, dtype=np.int64)
+    assert _native.params_expressions(params, out, True) == (["a", "b", "c"], ["", "", "L"])
+    assert out.tolist() == [0, 1, 2] and len(keep) == 3
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 @pytest.mark.parametrize("shift", [1, -1, 3, -8])
 def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):

@@ -43,7 +43,11 @@ nb::object detector_expressions(nb::handle operations, ConstInt64Vector position
 
 // detector_expressions on the params objects of the detectors, in order (a list).
 nb::object params_expressions(nb::list params, Int64Vector expression_of, bool labels) {
-    const std::size_t count = params.size();
+    // The dict lookups below can run a key's __eq__ (Python code), which could change the list: a
+    // tuple of its items keeps them and their number.
+    nb::object items = nb::steal(PySequence_Tuple(params.ptr()));
+    if (!items.is_valid()) throw nb::python_error();
+    const std::size_t count = static_cast<std::size_t>(PyTuple_GET_SIZE(items.ptr()));
     if (expression_of.shape(0) != count) return nb::none();
     nb::str expr_key("expr"), label_key("label");
     nb::dict ids;
@@ -51,11 +55,11 @@ nb::object params_expressions(nb::list params, Int64Vector expression_of, bool l
     nb::list label_list;
     int64_t* out = expression_of.data();
     for (std::size_t k = 0; k < count; ++k) {
-        PyObject* p = PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(k));
+        PyObject* p = PyTuple_GET_ITEM(items.ptr(), static_cast<Py_ssize_t>(k));
         if (!PyDict_CheckExact(p)) return nb::none();
     }
     for (std::size_t k = 0; k < count; ++k) {
-        PyObject* p = PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(k));
+        PyObject* p = PyTuple_GET_ITEM(items.ptr(), static_cast<Py_ssize_t>(k));
         PyObject* expr = PyDict_GetItemWithError(p, expr_key.ptr());
         if (expr == nullptr) {
             if (PyErr_Occurred()) PyErr_Clear();
@@ -71,7 +75,7 @@ nb::object params_expressions(nb::list params, Int64Vector expression_of, bool l
     if (!labels) return nb::make_tuple(uniques, nb::none());
     nb::str empty("");
     for (std::size_t k = 0; k < count; ++k) {
-        PyObject* p = PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(k));
+        PyObject* p = PyTuple_GET_ITEM(items.ptr(), static_cast<Py_ssize_t>(k));
         PyObject* label = PyDict_GetItemWithError(p, label_key.ptr());
         if (label == nullptr) {
             if (PyErr_Occurred()) throw nb::python_error();
