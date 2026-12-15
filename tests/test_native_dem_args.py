@@ -205,3 +205,131 @@ def test_dem_responses_refuses_arrays_dem_prep_does_not_make(change):
     r = _child(_RESPONSES.replace("CHANGE", f"dict({change})"))
     assert r.returncode == 0, r.stderr[-500:]
     assert r.stdout.strip() == "None"
+
+
+_EDGES = r"""
+import numpy as np
+from sdim import _native as N
+
+
+class Mech:
+    table = None
+    probability = 0.1
+
+    def __init__(self, gens):
+        self.generators = gens
+
+
+lp = lambda p, d, k: 0.0
+m = 8
+print(CALL)
+"""
+
+
+@pytest.mark.parametrize("call", [
+    # m * no wraps to 8 == obs.size: find_columns would read obs past its 8 entries.
+    "N.graph_columns(np.arange(m), np.ones(m, np.int64), np.full(m, -1), np.ones(m, np.int64), np.ones(m), "
+    "np.zeros((m, 1), np.int64), m, 2 ** 61 + 1, True, 2.0 ** 24)",
+    # (3**40 - 1) / 2 lines: the hash table's size doubled past 2**63 and the call never returned.
+    "N.matching_edges([Mech([{j: 1} for j in range(40)])], 3, 40, 0, 2 ** 63 - 1, lp, 0, 1e-300)",
+    # A line of probability 0 got weight inf where _pair_edges raises ZeroDivisionError.
+    "N.matching_edges([Mech([{0: 1, 1: 1}])], 2, 2, 0, 8, lp, 0, 0.0)",
+    "N.matching_graph([Mech([{0: 1, 1: 1}])], 2, 2, 0, 8, lp, 0, 0.0, 2.0 ** 24, 0)",
+], ids=["graph_columns_obs_count_overflow", "matching_edges_lines_past_memory", "matching_edges_min_q_zero",
+        "matching_graph_min_q_zero"])
+def test_matching_edges_refuses_arguments_shepherd_does_not_pass(call):
+    try:
+        from sdim import _native  # noqa: F401
+    except ImportError:
+        _missing()
+    r = subprocess.run([sys.executable, "-P", "-c", _EDGES.replace("CALL", call)], capture_output=True, text=True,
+                       timeout=120)
+    assert r.returncode == 0, r.stderr[-500:]
+    assert r.stdout.strip() == "None"
+
+
+_PRESOLVE = r"""
+import numpy as np
+from sdim import _native as N
+n, nwords, shift = 64, 8, 62
+src = np.zeros((1, nwords), dtype=np.uint64)
+src.view(np.uint8)[0, :2] = 1          # events at nodes 0 and 1
+keep = np.zeros(nwords, dtype=np.uint64)
+keep.view(np.uint8)[:n] = 1
+wide = np.full((n, 4), -1, dtype=np.int64)
+wide[:, :3] = 5, 10, 0                 # m1, m2, reach 0: the events are far, so their balls are read
+ball_ptr = np.zeros(n + 1, dtype=np.int64)
+ball_ptr[1:] = 1
+ball_node, ball_dist = np.array([1], dtype=np.int64), np.ones(1, dtype=np.int64)
+CHANGE
+try:
+    left = N.decode_presolve(src, keep, np.zeros((1, 1), np.uint64), wide, shift, ball_ptr, ball_node, ball_dist,
+                             np.full(n, 3, np.int64), 1 << 50, np.zeros(n, np.uint64), np.zeros(n, np.uint64),
+                             np.zeros((1, 1), np.int64), np.zeros(1, np.int64), np.zeros((33, 3), np.int64))
+    print("left", left)
+except ValueError as e:
+    print("ValueError", e)
+"""
+
+
+@pytest.mark.parametrize("change, refused", [
+    ("", False),
+    ("wide[:, 2] = 3; wide[0, 3] = (1 << shift) | 1", False),
+    ("wide[:, 2] = 3; wide[0, 3] = (1 << shift) | (1 << 61)", True),
+    ("ball_node[0] = 1 << 61", True),
+    ("ball_ptr[:2] = 1 << 40, (1 << 40) + 1", True),
+    ("ball_ptr[:2] = 1, 0", True),
+], ids=["far_events", "listed_node", "wide_node_past_the_tables", "ball_node_past_the_tables",
+        "ball_ptr_past_ball_node", "ball_ptr_decreasing"])
+def test_decode_presolve_refuses_tables_certify_does_not_make(change, refused):
+    try:
+        from sdim import _native  # noqa: F401
+    except ImportError:
+        _missing()
+    r = subprocess.run([sys.executable, "-P", "-c", _PRESOLVE.replace("CHANGE", change)], capture_output=True,
+                       text=True, timeout=120)
+    assert r.returncode == 0, r.stderr[-500:]
+    assert r.stdout.startswith("ValueError" if refused else "left"), r.stdout
+
+
+_TABLES = r"""
+import ctypes, mmap, sys
+import numpy as np
+from sdim import _native as N
+i64 = lambda *a: np.array(a, dtype=np.int64)
+e = np.zeros(0, dtype=np.int64)
+if sys.platform.startswith("linux"):
+    # adj_start = [0] as the last word before a page with no access.
+    mm = mmap.mmap(-1, 2 * mmap.PAGESIZE)
+    buf = (ctypes.c_char * (2 * mmap.PAGESIZE)).from_buffer(mm)
+    libc = ctypes.CDLL(None)
+    libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    assert libc.mprotect(ctypes.addressof(buf) + mmap.PAGESIZE, mmap.PAGESIZE, 0) == 0
+    guarded = np.ndarray((1,), np.int64, buffer=buf, offset=mmap.PAGESIZE - 8)
+    guarded[0] = 0
+try:
+    CALL
+    print("returned")
+except ValueError as err:
+    print("ValueError", err)
+"""
+
+
+@pytest.mark.parametrize("call", [
+    # 3 * width wraps to 2: the rows of head (or wide) were written far past its buffer.
+    "N.decode_tables(3, e, e, e, np.zeros(0, np.uint64), i64(0, 0, 0, 0), e, e, 48, (2 ** 64 + 2) // 3, 16, 16)",
+    "N.decode_tables(3, e, e, e, np.zeros(0, np.uint64), i64(0, 0, 0, 0), e, e, 48, 8, (2 ** 64 + 2) // 3, 16)",
+    # n + 1 wraps to INT64_MIN, so a 1-entry adj_start passed the length check and was read past.
+    "N.decode_coboundary(2 ** 63 - 1, np.zeros(0, np.uint64), guarded, e, e)",
+], ids=["head_width_overflow", "wide_width_overflow", "coboundary_n_max"])
+def test_decode_tables_refuses_sizes_that_overflow(call):
+    try:
+        from sdim import _native  # noqa: F401
+    except ImportError:
+        _missing()
+    if "guarded" in call and not sys.platform.startswith("linux"):
+        pytest.skip("needs mprotect")
+    r = subprocess.run([sys.executable, "-P", "-c", _TABLES.replace("CALL", call)], capture_output=True, text=True,
+                       timeout=120)
+    assert r.returncode == 0, r.stderr[-500:]
+    assert r.stdout.startswith("ValueError"), r.stdout
