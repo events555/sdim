@@ -183,6 +183,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- `sample_measurements(method="tableau")` now copies a custom initial tableau once per shot,
+  just like `simulate()`, even when the compiled runner declines the tableau. A copy hook no
+  longer consumes extra randomness or raises one shot early.
+
 - Reading `Circuit.operations` no longer forces small, noiseless single shots back to the
   gate-by-gate loop with the native extension. The exposed list and detector expressions are
   checked afresh on every call. The packed qubit engine skips untouched rows during collapse

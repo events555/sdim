@@ -787,6 +787,56 @@ def test_tableau_sample_measurements_match_simulate(monkeypatch, d, noise, path)
                                                   bitorder="little").tolist()
 
 
+@pytest.mark.parametrize("mode", ["default", "custom", "declined"])
+@pytest.mark.parametrize("shots", [1, 2, 3])
+def test_tableau_array_copies_once_per_shot(monkeypatch, mode, shots):
+    from sdim.tableau.tableau_prime import ExtendedTableau
+
+    calls = []
+    deepcopy = ExtendedTableau.__deepcopy__
+
+    class Custom(ExtendedTableau):
+        def __deepcopy__(self, memo):
+            calls.append((random.random(), np.random.random()))
+            if shots == 3 and len(calls) == 2:
+                raise RuntimeError("copy of shot two")
+            return deepcopy(self, memo)
+
+    circuit = Circuit(1, 2)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", 0)
+    if mode == "declined":
+        # Compile for an ordinary initial tableau, but decline its copy.
+        monkeypatch.setattr(tableau_runner, "_MIN_PER_SHOT", 0)
+        monkeypatch.setattr(tableau_runner, "_MIN_WORK", 0)
+        monkeypatch.setattr(tableau_runner, "_BIT_ROWS", False)
+        monkeypatch.setattr(ExtendedTableau, "__deepcopy__", lambda self, memo: Custom(1, 2).__deepcopy__(memo))
+
+    def run(array):
+        initial = None if mode == "default" else Custom(1, 2) if mode == "custom" else ExtendedTableau(1, 2)
+        program = Program(circuit, initial)
+        calls.clear()
+        random.seed(3)
+        np.random.seed(3)
+        try:
+            if array:
+                rows = program.sample_measurements(shots, method="tableau").tolist()
+            else:
+                rows = [[program.simulate()[0].measurement_value] for _ in range(shots)]
+            outcome = rows
+        except RuntimeError as exc:
+            outcome = type(exc), str(exc)
+        return (outcome, calls.copy(), random.getstate(), pickle.dumps(np.random.get_state()),
+                program.measurement_results)
+
+    expected = run(False)
+    assert run(True) == expected
+    if mode != "default":
+        assert len(expected[1]) == min(shots, 2)
+        if shots == 3:
+            assert expected[0] == (RuntimeError, "copy of shot two")
+
+
 def test_tableau_sample_measurements_checks_its_arguments():
     program = Program(build_circuit(3, 3, 20, 1))
     with pytest.raises(ValueError, match="method"):
