@@ -778,6 +778,14 @@ def rmtree(path):
         shutil.rmtree(path, onerror=_force_remove)
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
 class Kit:
     def __init__(self, args):
         self.args = args
@@ -798,6 +806,7 @@ class Kit:
         self.logs = P.join(self.work, "logs")
         self.tmp = P.join(self.work, "t")
         self.wheels_dir = P.join(self.work, "wheels")
+        self.dump_root = P.join(self.work, "fingerprint-dump")
         self.state_path = P.join(self.work, "state.json")
         self.state = {"kit": KIT_VERSION, "invocations": [], "phases": {}, "info": {}}
         self.invocation = 0
@@ -1493,6 +1502,12 @@ class Kit:
                 m["mode"], m["equal"], m["changed"], m["missing"], m["new"]) for m in f["modes"]) or detail
             if status == PASS and f["keys"]:
                 status = WARN  # --no-fail: the run passes, and every changed key is still reported
+            # Out of src (re-copied on every run) into one directory per Python, so --resume and release keep them.
+            src_dump, dest = os.path.join(self.src, "fingerprint-dump"), os.path.join(self.dump_root, tag)
+            rmtree(dest)
+            if os.path.isdir(src_dump):
+                os.makedirs(self.dump_root, exist_ok=True)
+                shutil.move(src_dump, dest)
         return status, detail, extra
 
     # ---- plan: what runs at each level, all of it read from pyproject.toml ----
@@ -1635,11 +1650,12 @@ class Kit:
                "invocations": self.state["invocations"], "phases": {n: phases[n] for n in names}}
         with open(os.path.join(self.work, "report.json"), "w", encoding="utf-8") as f:
             f.write(self.redact(json.dumps(rep, indent=1, sort_keys=True, default=str)))
-        zpath = self.make_zip()
+        zpath, (n_zip, n_dumps) = self.make_zip()
         lines = self.redact("\n".join(summary)).splitlines()
         if len(lines) + 1 > SUMMARY_MAX_LINES:
             lines = self.redact("\n".join(self.summary(names, ok, compact=True))).splitlines()
-        lines.append("zip: %s (in the work dir)" % os.path.basename(zpath))
+        lines.append("zip: %s (in the work dir)%s" % (os.path.basename(zpath), "; %d of %d fingerprint dumps in it" % (
+            n_zip, n_dumps) if n_dumps else ""))
         if len(lines) > SUMMARY_MAX_LINES:
             lines = lines[:SUMMARY_MAX_LINES - 1] + ["... (truncated; everything is in report.md)"]
         self.say("")
@@ -1652,6 +1668,7 @@ class Kit:
             for tag in {n.split(":")[0] for n in names if ":" in n}:
                 rmtree(self.venv_python(tag)[0])
                 rmtree(os.path.join(self.work, "b", tag))
+            rmtree(self.dump_root)
         return 0 if ok else 1
 
     def summary(self, names, ok, compact=False):
@@ -1818,16 +1835,36 @@ class Kit:
             for f in sorted(os.listdir(self.logs)):
                 with open(os.path.join(self.logs, f), encoding="utf-8", errors="replace") as fh:
                     z.writestr("logs/" + f, self.redact(fh.read()))
-            dump = os.path.join(self.src, "fingerprint-dump")
-            if os.path.isdir(dump):
-                for r, _, fs in os.walk(dump):
-                    for f in fs:
-                        full = os.path.join(r, f)
-                        z.write(full, "fingerprint-dump/" + os.path.relpath(full, dump).replace(os.sep, "/"))
+            n_dumps = self.zip_dumps(z)
             sums = os.path.join(self.wheels_dir, "SHA256SUMS")
             if os.path.exists(sums):
                 z.write(sums, "SHA256SUMS")
-        return path
+        return path, n_dumps
+
+    def zip_dumps(self, z):
+        """The fingerprint dumps are about 1 GB per Python. An equal key's dump equals CI's, so the zip gets
+        only the dumps of changed, missing or new keys (all with --zip-all-dumps), and a SHA256 list of every
+        dump. Returns (dumps in the zip, dumps on disk)."""
+        if not os.path.isdir(self.dump_root):
+            return 0, 0
+        wanted = set()
+        for n, p in self.state["phases"].items():
+            for k in (p.get("fingerprints") or {}).get("keys", []):
+                wanted.add((n.split(":")[0], k.split()[-1].replace("/", "__") + ".txt"))
+        manifest, added = [], 0
+        for tag in sorted(os.listdir(self.dump_root)):
+            top = os.path.join(self.dump_root, tag)
+            for r, dirs, fs in os.walk(top):
+                dirs.sort()
+                for f in sorted(fs):
+                    full = os.path.join(r, f)
+                    rel = tag + "/" + os.path.relpath(full, top).replace(os.sep, "/")
+                    manifest.append("%s  %10d  %s" % (sha256_file(full), os.path.getsize(full), rel))
+                    if self.args.zip_all_dumps or (tag, f) in wanted:
+                        z.write(full, "fingerprint-dump/" + rel)
+                        added += 1
+        z.writestr("fingerprint-dump/SHA256SUMS", "\n".join(manifest) + "\n")
+        return added, len(manifest)
 
 
 def git_info(project, runner):
@@ -1946,7 +1983,9 @@ def parse_args(argv=None):
     p.add_argument("--work-dir", metavar="DIR", help="default: C:\\sx on Windows, ~/sdim-xplat-work-<arch> on macOS, ~/sdim-xplat-work on Linux")
     p.add_argument("--project", default=DEFAULT_PROJECT, help=argparse.SUPPRESS)
     p.add_argument("--resume", action="store_true", help="skip the phases an earlier run finished")
-    p.add_argument("--keep", action="store_true", help="keep the venvs and build trees after a passing run")
+    p.add_argument("--keep", action="store_true", help="keep the venvs, build trees and fingerprint dumps after a passing run")
+    p.add_argument("--zip-all-dumps", action="store_true",
+                   help="put every fingerprint dump into the zip (default: only those of changed, missing or new keys)")
     p.add_argument("--dry-run", action="store_true", help="print every command and environment variable; run nothing")
     p.add_argument("--fake-platform", choices=FAKE_PLATFORMS, help="dry run as if on this platform")
     p.add_argument("--arch", choices=("arm64", "x86_64"), help="macOS: the wheel's architecture (default: this process's)")

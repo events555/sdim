@@ -143,8 +143,9 @@ At the end the kit prints a block of at most 60 lines between these two markers:
 ```
 
 **Paste that block into the chat.** If we ask for more, send the zip file it names, for example
-`sdim-xplat-win-amd64-9e221039.zip`. The zip is in the work directory and contains the logs,
-`report.md` and `report.json`.
+`sdim-xplat-win-amd64-9e221039.zip`. The zip is in the work directory. It contains the logs,
+`report.md`, `report.json`, and the fingerprint dumps of any fingerprint that differs from CI's.
+It is usually a few MB.
 
 The exit code is 0 only if every phase passed. A failed build is still useful to us: the
 summary lists **every** compile and link error, grouped by source file (the build keeps going
@@ -163,8 +164,9 @@ Phases that already passed are skipped, and the report shows which run did which
 `--resume`, the kit starts over. If you changed files in the checkout since the earlier run (for
 example with `git apply`), `--resume` notices it and builds and tests again.
 
-After a passing run, the venvs and build trees are deleted. The wheels, logs and reports are
-kept (add `--keep` to keep everything). To free all of the space, delete the work directory.
+After a passing run, the venvs, build trees and fingerprint dumps (about 1 GB per Python) are
+deleted. The wheels, logs, reports and the zip are kept (add `--keep` to keep everything). To
+free all of the space, delete the work directory.
 
 ## 6. Troubleshooting (top 6)
 
@@ -257,8 +259,28 @@ what to share.
   the repair step on it.
 - Other options: `--python 3.12`, `--pythons 3.11 3.12 3.13 3.14`, `--work-dir`, `--keep`,
   `--jobs N`, `--generator {auto,ninja,vs}`.
+- If the summary would exceed 60 lines (for example `release` with four Pythons), each Python
+  whose phases all passed is folded into one line. Wheel SHA256 lines, failures and changed
+  fingerprint keys are always kept. `report.md` always has the unfolded summary.
+- `fingerprints.py --dump` writes about 1.1 GB per Python, most of it in three q=65537
+  `to_lines` files. After each fingerprints phase, the kit moves the dump to
+  `<work>/fingerprint-dump/cpXY/`. The zip gets only the dumps of changed, missing or new keys,
+  plus `fingerprint-dump/SHA256SUMS`, which lists every dump. `--zip-all-dumps` puts all of them
+  in the zip (about 60 MB compressed per Python).
 - The kit's own tests: `python benchmarks/xplat/kit/test_kit.py`. They use the standard library
   only, finish in under a second and run on Python 3.8 and later on any OS. They cover the
   `--fake-platform` plans of all four platforms, the reading of `pyproject.toml`, the PE and ELF
-  readers, error grouping, the MSVC runtime verdicts, `--resume` after a source change, and
-  redaction.
+  readers, error grouping, the MSVC runtime verdicts, `--resume` after a source change, the
+  60-line summary, and redaction.
+- How the kit was tested without Windows or a Mac:
+  - Linux x86_64: every level ran for real.
+  - Windows: `--wheel` with an llvm-mingw `win_amd64` wheel (see
+    [../windows/README.md](../windows/README.md)), run by Windows CPython under Wine. This
+    covers the venv, install, repair, import, test and report phases.
+  - Differences under Wine:
+    - There is no MSVC, so `env` is a WARN and `build` is a SKIP.
+    - Wine's `ucrtbase` lacks the C99 complex functions that NumPy needs. The harness therefore
+      drops the repo's UCRT shim into the kit's venv (the shim does nothing on real Windows).
+    - Everything runs about 3 times slower.
+  - macOS: only `--fake-platform darwin-arm64` and `darwin-x86_64` plans, checked against
+    [../macos/README.md](../macos/README.md).

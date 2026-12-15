@@ -2,7 +2,8 @@
 
 They cover the command and environment construction for every platform through --fake-platform
 dry runs, the reading of pyproject.toml's [tool.cibuildwheel], the binary readers, the error
-grouping, the MSVC runtime verdicts, --resume after a source change, and the redaction."""
+grouping, the MSVC runtime verdicts, --resume after a source change, the 60-line summary, the
+fingerprint dumps in the zip, and the redaction."""
 
 import contextlib
 import io
@@ -486,6 +487,26 @@ class ResumeTest(unittest.TestCase):
                 f.write("int b;\n")
             self.assertIn("sources changed", k.note_tree_change())
             self.assertEqual(sorted(k.state["phases"]), ["cp313:venv", "env"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_zip_has_only_mismatched_dumps(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            k = v.Kit(v.parse_args(["--work-dir", tmp]))
+            for tag, name in (("cp312", "q=7__rep__dem__text.txt"), ("cp313", "q=7__rep__dem__text.txt"),
+                              ("cp313", "q=2__rot__sample.txt")):
+                os.makedirs(os.path.join(k.dump_root, tag), exist_ok=True)
+                with open(os.path.join(k.dump_root, tag, name), "w") as f:
+                    f.write(tag + name)
+            k.state["phases"]["cp313:4-fingerprints"] = {"fingerprints": {"keys": ["numba CHANGED q=7/rep/dem/text"]}}
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                self.assertEqual(k.zip_dumps(z), (1, 3))
+            with zipfile.ZipFile(buf) as z:
+                self.assertEqual(sorted(z.namelist()), ["fingerprint-dump/SHA256SUMS",
+                                                        "fingerprint-dump/cp313/q=7__rep__dem__text.txt"])
+                self.assertEqual(len(z.read("fingerprint-dump/SHA256SUMS").splitlines()), 3)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
