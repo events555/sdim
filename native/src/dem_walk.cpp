@@ -34,15 +34,21 @@
 #define SDIM_WALK_X86 1
 #endif
 
+// SDIM_WALK_ALIGN: the lane walks start on a 64-byte boundary, so their loops keep the same offsets
+// in cache lines and uop-cache windows whatever code precedes them (with identical machine code, a
+// start at 32 mod 64 instead of 0 cost 1-2 % per shot).
 #if defined(__GNUC__) || defined(__clang__)
 #define SDIM_WALK_TARGET(x) __attribute__((target(x)))
 #define SDIM_WALK_PREFETCH(p) __builtin_prefetch(p)
+#define SDIM_WALK_ALIGN __attribute__((aligned(64)))
 #elif defined(SDIM_WALK_X86)
 #define SDIM_WALK_TARGET(x)
 #define SDIM_WALK_PREFETCH(p) _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0)
+#define SDIM_WALK_ALIGN
 #else
 #define SDIM_WALK_TARGET(x)
 #define SDIM_WALK_PREFETCH(p) ((void)(p))
+#define SDIM_WALK_ALIGN
 #endif
 
 #include <nanobind/nanobind.h>
@@ -1641,7 +1647,7 @@ template <int Level, typename Sink>
 }
 
 template <typename Sink>
-void walk_lanes_scalar(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const uint8_t* meta8,
+SDIM_WALK_ALIGN void walk_lanes_scalar(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const uint8_t* meta8,
                        const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, const Sink& sink, int64_t shots, int64_t chunk,
                        const uint64_t* states, int64_t c_lo, int64_t c_hi) {
     walk_lanes_body<kLevelScalar>(g, bins, n_bins, meta8, flip, foff, fx, sink, shots, chunk, states, c_lo, c_hi);
@@ -1649,7 +1655,7 @@ void walk_lanes_scalar(const GeoTables& g, const LaneBin* bins, int64_t n_bins, 
 
 #if SDIM_WALK_X86
 template <typename Sink>
-SDIM_WALK_TARGET("avx512f,avx512dq,avx512cd,avx512bw,avx2,bmi,bmi2,lzcnt,popcnt,sse4.1")
+SDIM_WALK_TARGET("avx512f,avx512dq,avx512cd,avx512bw,avx2,bmi,bmi2,lzcnt,popcnt,sse4.1") SDIM_WALK_ALIGN
 void walk_lanes_avx512(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const uint8_t* meta8,
                        const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, const Sink& sink, int64_t shots, int64_t chunk,
                        const uint64_t* states, int64_t c_lo, int64_t c_hi) {
@@ -1659,7 +1665,7 @@ void walk_lanes_avx512(const GeoTables& g, const LaneBin* bins, int64_t n_bins, 
 // The scalar lanes with SSE4.1's floor and the AVX2 ln_batch: the same numbers (floor_sse41 is
 // floor_exact up to the sign of a zero, which no caller reads).
 template <typename Sink>
-SDIM_WALK_TARGET("avx2")
+SDIM_WALK_TARGET("avx2") SDIM_WALK_ALIGN
 void walk_lanes_avx2(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const uint8_t* meta8,
                      const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, const Sink& sink, int64_t shots, int64_t chunk,
                      const uint64_t* states, int64_t c_lo, int64_t c_hi) {
