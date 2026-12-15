@@ -1653,7 +1653,7 @@ void vl_draw(VLanes& V, __mmask8 want) {
 }
 
 // ln_batch_avx512 of one register.
-SDIM_VL_TARGET [[gnu::always_inline]] inline __m512d vl_ln(const GeoTables& g, __m512i rv) {
+[[gnu::always_inline]] SDIM_VL_TARGET inline __m512d vl_ln(const GeoTables& g, __m512i rv) {
     const __m512d top = _mm512_cvtepu64_pd(_mm512_srli_epi64(rv, 11));
     const __m512d u = _mm512_mul_pd(_mm512_add_pd(top, _mm512_set1_pd(0.5)), _mm512_set1_pd(1.0 / 9007199254740992.0));
     const __m512i n = _mm512_cvttpd_epu64(_mm512_mul_pd(u, _mm512_set1_pd(18014398509481984.0)));
@@ -1721,7 +1721,7 @@ struct VGroup {
     __m512i vi, vh, vnev, vnsh, evbase;
 };
 
-SDIM_VL_TARGET [[gnu::always_inline]] inline void vl_load(VGroup& G) {
+[[gnu::always_inline]] SDIM_VL_TARGET inline void vl_load(VGroup& G) {
     for (int b = 0; b < kLaneBins; ++b) G.K[b] = _mm512_load_si512(G.V->K[b]);
     G.vi = _mm512_load_si512(G.V->i);
     G.vh = _mm512_load_si512(G.V->h);
@@ -1733,7 +1733,7 @@ SDIM_VL_TARGET [[gnu::always_inline]] inline void vl_load(VGroup& G) {
 // Writes the group's blocks that are done to their rows, starts lanes on the next blocks, draws
 // numbers for the lanes that are short of them and makes room for events.
 template <typename Sink>
-SDIM_VL_TARGET [[gnu::noinline]] void vl_service(VGroup& G, __mmask8 act, const GeoTables& g, const LaneBin* bins,
+[[gnu::noinline]] SDIM_VL_TARGET void vl_service(VGroup& G, __mmask8 act, const GeoTables& g, const LaneBin* bins,
                                                  int64_t n_bins, const uint32_t* flip, const uint32_t* foff, const uint32_t* fx,
                                                  const Sink& sink, int64_t shots, int64_t chunk,
                                                  const uint64_t* states, int64_t& next_c, int64_t c_hi) {
@@ -1790,7 +1790,7 @@ SDIM_VL_TARGET [[gnu::noinline]] void vl_service(VGroup& G, __mmask8 act, const 
 
 // One candidate of each lane of the group, or false (and nothing done) when the group needs
 // vl_service first.
-SDIM_VL_TARGET [[gnu::always_inline]] inline bool vl_step(VGroup& G, const VConst& C, const GeoTables& g,
+[[gnu::always_inline]] SDIM_VL_TARGET inline bool vl_step(VGroup& G, const VConst& C, const GeoTables& g,
                                                          const LaneBin* bins, const uint8_t* meta8, bool more,
                                                          __mmask8& act_out) {
     const __m512i one = _mm512_set1_epi64(1);

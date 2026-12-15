@@ -146,6 +146,19 @@ def test_numeric_label_is_not_mistaken_for_an_index():
     assert message("5").startswith("DETECTOR 6 (label '5') refers to rec[-9]")
 
 
+@pytest.mark.parametrize("expr,needed", [
+    ("2*rec[-2] - (rec[-14] + rec[-1])", 14),
+    ("2rec[-9] + rec[-1]", 1),
+    ("rec[-0] + rec[-0002]", 2),
+    ("rec[-2] + rec[+4]", 5),
+    ("rec[-2] + rec[ - \u0663 ]", 3),
+    ("rec[-1] - rec[-9223372036854775808]", 2**63),
+    ("rec[-1] + rec[-2.5]", None),
+])
+def test_relative_record_check_preserves_index_syntax(expr, needed):
+    assert program_module._records_needed(expr) == needed
+
+
 def test_record_reference_check_parses_each_expression_once(monkeypatch):
     """
     The up-front check used to parse every detector expression again (about 0.1 s for 30000
