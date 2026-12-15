@@ -31,7 +31,7 @@ import numpy as np
 
 from sdim.tableau.dataclasses import MeasurementResult, Tableau
 
-# A generator while measuring: (phase as a Python int mod d, vector [z..., x...] mod the order).
+# A generator while measuring: (phase as a Python int mod q, vector [z..., x...] mod the order).
 _Generator = Tuple[int, np.ndarray]
 
 
@@ -39,7 +39,7 @@ def _mulmod(values: np.ndarray, k: int, modulus: int) -> np.ndarray:
     """
     Returns (values * k) % modulus without int64 overflow, for a modulus below 2**32.
 
-    The blocks of a composite tableau are kept mod 2d, which is close to 2**32 for d near 2**31,
+    The blocks of a composite tableau are kept mod 2q, which is close to 2**32 for q near 2**31,
     so a plain product of two entries can reach 2**64.  Splitting k into 16-bit halves keeps every
     intermediate value below 2**49.  Arrays of Python integers (dtype=object) are exact already.
     """

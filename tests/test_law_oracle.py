@@ -4,7 +4,7 @@ Tests of the law oracle in tests/_law.py.
 The oracle computes the exact joint law of detectors and observables in two
 ways: from a `sdim.dem.DetectorErrorModel` and from the circuit itself with
 its own frame propagator. These tests check the two against each other, the
-propagator against the frame simulator, both laws against stim at d = 2, and
+propagator against the frame simulator, both laws against stim at q = 2, and
 the chi-square helper against the existing DEM sampler.
 """
 
@@ -258,7 +258,7 @@ def test_hand_law_single_flip_channel():
 
 
 def test_hand_law_single_depolarizing_channel():
-    # Of the 8 non-identity Paulis X^x Z^z at d = 3, two have x = 0 and three each have x = 1 and x = 2.
+    # Of the 8 non-identity Paulis X^x Z^z at q = 3, two have x = 0 and three each have x = 1 and x = 2.
     p = 0.1
     expected = np.array([1 - p + 2 * p / 8, 3 * p / 8, 3 * p / 8])
     circuit = single_qudit(3, "d", p)
@@ -281,13 +281,13 @@ def test_hand_law_two_gates_add_instead_of_xor():
     for merge in (True, False):
         dem = DetectorErrorModel.from_circuit(circuit, merge=merge)
         assert np.allclose(law.dem_law(dem), expected, atol=TOLERANCE, rtol=0)
-    # The XOR rule p1 (1 - p2) + (1 - p1) p2 for the chance of any shift is wrong at d = 3.
+    # The XOR rule p1 (1 - p2) + (1 - p1) p2 for the chance of any shift is wrong at q = 3.
     xor = p1 * (1 - p2) + (1 - p1) * p2
     assert abs((1 - expected[0]) - xor) > 1e-3
 
 
 def test_hand_law_of_a_dem_with_two_targets():
-    # One mechanism on the line spanned by (1, 2) and one on (0, 1), at d = 3.
+    # One mechanism on the line spanned by (1, 2) and one on (0, 1), at q = 3.
     q1, q2 = 0.3, 0.6
     dem = DetectorErrorModel(3, 1, 1, [ErrorMechanism(q1, [{0: 1, 1: 2}]), ErrorMechanism(q2, [{1: 1}])])
     expected = np.zeros((3, 3))
@@ -333,7 +333,7 @@ def test_propagate_fault_public_entry_point():
 
 
 # --------------------------------------------------------------------------
-# d = 2 against stim
+# q = 2 against stim
 
 
 _STIM_NAMES = {"RESET": "R", "CNOT": "CX", "CNOT_INV": "CX", "H": "H", "H_INV": "H", "M": "M", "M_X": "MX",
@@ -342,7 +342,7 @@ _STIM_NOISE = {"d": "DEPOLARIZE1", "f": "X_ERROR", "p": "Z_ERROR"}
 
 
 def stim_law(circuit, stim):
-    """The law of stim's detector error model for a d = 2 sdim circuit."""
+    """The law of stim's detector error model for a q = 2 sdim circuit."""
     lines = []
     num_observables = 0
     for op in circuit.operations:
@@ -462,7 +462,7 @@ def test_dem_sampler_passes_chi_square_against_the_law(case):
 
 
 def test_chi_square_rejects_a_wrong_law():
-    """The XOR-merged model of two gates on one detector has the wrong law at d = 3."""
+    """The XOR-merged model of two gates on one detector has the wrong law at q = 3."""
     p1, p2 = 0.3, 0.4
     circuit = two_gates_one_detector(3, p1, p2)
     dem = DetectorErrorModel.from_circuit(circuit)
@@ -523,7 +523,7 @@ def test_chi_square_checks_its_input():
 
 
 def test_refuses_laws_that_are_too_large():
-    circuit = repetition_code(5, 2)  # 7 targets at d = 5 is 78125 outcomes
+    circuit = repetition_code(5, 2)  # 7 targets at q = 5 is 78125 outcomes
     with pytest.raises(ValueError, match="outcomes"):
         law.circuit_law(circuit)
     with pytest.raises(ValueError, match="outcomes"):
@@ -607,7 +607,7 @@ def test_refuses_a_long_noise_chain_before_propagating():
     assert time.perf_counter() - start < 0.5
 
     # Noise at the end of a circuit walks nothing, but every fault is still charged, so the
-    # table cannot grow without bound: 1000 N1 'd' gates at d = 256 are 65 million faults.
+    # table cannot grow without bound: 1000 N1 'd' gates at q = 256 are 65 million faults.
     late = Circuit(1, 256)
     for _ in range(1000):
         late.add_gate("N1", 0, noise_channel="d", prob=1e-4)

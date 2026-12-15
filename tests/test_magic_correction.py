@@ -4,11 +4,11 @@ Tests of the exact correction after decoding: `sdim.magic.ExactCorrector` (secti
 
 References:
 
-- the dense statevector oracle tests/_statevector.py at d = 3, 5, 7: with the faults of a
+- the dense statevector oracle tests/_statevector.py at q = 3, 5, 7: with the faults of a
   hypothesis forced, the law of the observables given every syndrome, its support, its
   uniformity, the probability of the syndrome and the prediction that the tie rule picks are
   read off the joint law by brute force;
-- at every d, including large primes, a reference in Python on `MagicAnalysis.law`;
+- at every q, including large primes, a reference in Python on `MagicAnalysis.law`;
 - the first-order prediction itself on circuits without T gates.
 """
 from __future__ import annotations

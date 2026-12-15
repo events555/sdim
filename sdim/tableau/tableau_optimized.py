@@ -8,9 +8,9 @@ There are two families of kernels here.
   leave the touched entries unreduced; `ExtendedTableau` reduces them afterwards.
 
 * The numba kernels (names starting with an underscore) are the fast path.  `ExtendedTableau` uses
-  them only for C-contiguous, writeable int64 arrays when the dimension d is odd or 2 and below
-  2**31, and only when numba's JIT is on (`JIT_ENABLED`).  The phase order (d for odd d, 4 for
-  d = 2) is then also below 2**31.  These kernels read every entry reduced (mod d for the X and Z
+  them only for C-contiguous, writeable int64 arrays when the dimension q is odd or 2 and below
+  2**31, and only when numba's JIT is on (`JIT_ENABLED`).  The phase order (q for odd q, 4 for
+  q = 2) is then also below 2**31.  These kernels read every entry reduced (mod q for the X and Z
   blocks, mod the order for the phases), write back fully reduced values, and compute exactly the
   same results as the reference path.
 
@@ -150,8 +150,8 @@ def cnot_inv_optimized(x_block, z_block, destab_x_block, destab_z_block,
 # Fast path: numba kernels for int64 arrays.
 #
 # Layout: x[row, col] is the X power of stabilizer `col` on qudit `row` (likewise z), and ph[col]
-# is the phase of stabilizer `col`.  d is the dimension, `order` the phase order (d for odd d, 4 for
-# d = 2) and `po` the phase_order factor (1 for odd d, 2 for d = 2), so order == po * d.
+# is the phase of stabilizer `col`.  q is the dimension, `order` the phase order (q for odd q, 4 for
+# q = 2) and `po` the phase_order factor (1 for odd q, 2 for q = 2), so order == po * q.
 # ---------------------------------------------------------------------------------------------
 
 @_kernel

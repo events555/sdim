@@ -18,7 +18,7 @@ circuit as well as at its end.
 
 The unit responses of `compile_unit_responses` are compared exactly with
 sdim's own Pauli frame simulator, `DetectorErrorModel.sample` is compared
-statistically with frame sampling, and at d = 2 the decorrelated model is
+statistically with frame sampling, and at q = 2 the decorrelated model is
 compared with stim's detector error model.
 
 test_reference_tableau_has_no_overflow is a regression test for a bug found
@@ -274,7 +274,7 @@ def test_random_circuits_are_deterministic_and_cover_every_gate(d, seed):
 
 # A C from a random search on 5 qudits. RESET, H on qudits 0 and 1, C, C^-1,
 # H_INV on 0 and 1, then M on every qudit must read all zeros. Before the tableau
-# reduced mod d after every gate, int64 overflow broke this at d = 101 and 1000003.
+# reduced mod q after every gate, int64 overflow broke this at q = 101 and 1000003.
 _OVERFLOW_SEQUENCE = [
     ("SWAP", 1, 2), ("SWAP", 2, 0), ("CZ", 2, 0), ("P_INV", 0), ("SWAP", 4, 2), ("P_INV", 0),
     ("SWAP", 3, 1), ("SWAP", 4, 0), ("CNOT_INV", 4, 2), ("SWAP", 4, 2), ("CZ", 0, 4), ("P", 3),
@@ -422,14 +422,14 @@ def test_dem_sampler_matches_frame_sampler_random_gates(d, seed):
 
 
 # --------------------------------------------------------------------------
-# d = 2 against stim
+# q = 2 against stim
 
 
 def _to_stim(circuit):
     """
-    Translates a d = 2 sdim circuit to stim.
+    Translates a q = 2 sdim circuit to stim.
 
-    At d = 2 the sdim tableau has H = H_INV = H, P = S (X -> i XZ = Y) and
+    At q = 2 the sdim tableau has H = H_INV = H, P = S (X -> i XZ = Y) and
     P_INV = S_DAG, CNOT = CNOT_INV = CX and CZ = CZ_INV = CZ.
 
     sdim's M_X, like stim's MX, measures in the X basis and leaves the qubit in

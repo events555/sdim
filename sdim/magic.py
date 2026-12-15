@@ -1,5 +1,5 @@
 """
-Analysis of qudit Clifford+T circuits: the extended detector error model for odd prime d.
+Analysis of qudit Clifford+T circuits: the extended detector error model for odd prime q.
 
 `analyze` takes a circuit with `T` and `T_INV` gates next to the Clifford gates, measurements,
 resets, detectors and observables of sdim, and builds the sparse model of
@@ -109,7 +109,7 @@ print(m.law([(0, (1, 0))]))                             # CosetLaw(offset={}, ba
 
 The law of a set of fired faults depends on the sums F of their f and T of their tau only
 (section 4 of the note), and `MagicAnalysis.law(F, T)` returns it as an offset and a basis of
-the coin space over F_d (section 6). The quadratic Pauli term of the note is a function of T,
+the coin space over F_q (section 6). The quadratic Pauli term of the note is a function of T,
 so it is computed there and not stored per fault.
 
 ## Sampling
@@ -168,7 +168,7 @@ on a qudit of the gate.
   elimination costs the fill it meets, at most (distinct columns) x (rank) x (column length).
 - Determinism test: (D2) costs the sum over the pairs (run of equal axes with a net sign, detector
   j) with `img[g, j] != 0` of the length of `kappa_g`, and (D1) the sum of its square, each times a
-  log for a sort. Runs whose signs add up to 0 mod d (a `T` and the `T_INV` that undoes it) cost
+  log for a sort. Runs whose signs add up to 0 mod q (a `T` and the `T_INV` that undoes it) cost
   nothing.
 - Fault table: the sweep also costs the pairs (detector or axis, unit fault) that meet, and
   the table is linear in its entries, in time and in memory.
@@ -185,8 +185,8 @@ on a qudit of the gate.
   restarts of the rows kappa' are chosen along each chain so that the row of each run that can
   be a term (its row img is not empty) has at most one entry more than the per-axis row kappa_g
   of the run. The other runs get an empty row.
-- Nothing depends on d. Every stored number is a residue below d < 2**31, a product of two
-  residues is reduced at once, and inverses come from `pow(a, -1, d)` or one modular power.
+- Nothing depends on q. Every stored number is a residue below q < 2**31, a product of two
+  residues is reduced at once, and inverses come from `pow(a, -1, q)` or one modular power.
   There is no table indexed by a residue and no array with two circuit-sized dimensions.
 
 The sweep is a numba kernel. The compression and the determinism test are NumPy code on flat
@@ -239,7 +239,7 @@ class MagicCircuitError(ValueError):
 
     The message starts with the name of the refusal, which is also in `code`:
 
-    - `UNSUPPORTED_DIMENSION`: d is 2, composite or not below 2**31.
+    - `UNSUPPORTED_DIMENSION`: q is 2, composite or not below 2**31.
     - `NONCOMMUTING_T_GATES`: two T or T_INV gates have axes that do not commute. `gates` holds
       their two instruction indices.
     - `NONDETERMINISTIC_DETECTOR`: a detector or observable is random without noise. `targets`
@@ -268,16 +268,16 @@ class MagicAnalysis:
     Targets are the detectors, in circuit order, followed by the observables: target j is
     detector j for j < `num_detectors` and observable j - `num_detectors` otherwise. Axis g
     belongs to the g-th `T` or `T_INV` gate in circuit order. All sparse rows are stored as CSR
-    arrays of int64 with entries in increasing column order and values in [1, d).
+    arrays of int64 with entries in increasing column order and values in [1, q).
 
     Attributes:
-        dimension (int): The qudit dimension d, an odd prime.
+        dimension (int): The qudit dimension q, an odd prime.
         num_qudits (int): Number of qudits of the circuit.
         num_detectors (int): Number of detectors.
         num_observables (int): Number of logical observables.
         detector_labels (list): Labels of the detectors, as `sdim.dem` reads them.
         observable_labels (list): Labels of the observables.
-        lam (int): 6 times the cubic coefficient of T: 2 at d = 3 and 1 for d >= 5.
+        lam (int): 6 times the cubic coefficient of T: 2 at q = 3 and 1 for q >= 5.
         axis_instruction (np.ndarray): Index in `circuit.operations` of the gate of each axis.
         axis_qudit (np.ndarray): Qudit of that gate.
         axis_sign (np.ndarray): +1 for `T` and -1 for `T_INV`.
@@ -421,12 +421,12 @@ class MagicAnalysis:
         The sums run over the rotated axes, the keys of T. The term with T_g**2 / 2 is the
         quadratic Pauli term of the composite fault. For one fault c (f, tau) this is the
         closed form (6.3). A basis of the coin space comes from an elimination with modular
-        inverses over the gauge columns that the rotated axes touch. Nothing depends on d or on
+        inverses over the gauge columns that the rotated axes touch. Nothing depends on q or on
         the size of the circuit.
 
         Args:
-            F (dict): {target: value}. Values are taken mod d.
-            T (dict): {axis: value}. Values are taken mod d.
+            F (dict): {target: value}. Values are taken mod q.
+            T (dict): {axis: value}. Values are taken mod q.
 
         Returns:
             CosetLaw: The offset and the basis of the coin space, in canonical form. The points
@@ -1044,7 +1044,7 @@ class _Chains(NamedTuple):
         run_of (np.ndarray): Per position, its run.
         run_start, run_end (np.ndarray): Per run, its first position and its end (exclusive).
         sign_prefix (np.ndarray): sign_prefix[p] is the sum of sigma over the positions below p.
-        net_runs (np.ndarray): The runs whose net sign is not 0 mod d and whose row img is not
+        net_runs (np.ndarray): The runs whose net sign is not 0 mod q and whose row img is not
             empty, increasing.
         run_live (np.ndarray): 1 for a run whose row img is not empty.
         run_axis (np.ndarray): The axis of the first position of each run.
@@ -1579,7 +1579,7 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         MagicAnalysis: The model of the accepted circuit.
 
     Raises:
-        MagicCircuitError: A `ValueError`. `UNSUPPORTED_DIMENSION` if d is 2, composite or not
+        MagicCircuitError: A `ValueError`. `UNSUPPORTED_DIMENSION` if q is 2, composite or not
             below 2**31. `NONCOMMUTING_T_GATES` if two `T` or `T_INV` gates have axes that do not
             commute; the message names the first such pair by instruction index and qudit.
             `NONDETERMINISTIC_DETECTOR` if a detector or observable is random without noise; the
@@ -1741,7 +1741,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
 # ------------------------------------------------------------------------------ the fault table
 class CosetLaw(NamedTuple):
     """
-    The law of a fault set: uniform on `offset` plus the span of `basis` over F_d.
+    The law of a fault set: uniform on `offset` plus the span of `basis` over F_q.
 
     The points are shifts of the detector and observable outcomes from their noiseless values,
     which is what sdim reports. Both parts are sparse and in canonical form, so two equal laws
@@ -1749,7 +1749,7 @@ class CosetLaw(NamedTuple):
     vector as its pivot, and the offset is zero on every pivot.
 
     Attributes:
-        offset (dict): {target: value in [1, d)}. An empty dict is the zero shift.
+        offset (dict): {target: value in [1, q)}. An empty dict is the zero shift.
         basis (list): The basis of the coin space, a list of dicts {target: value}, ordered by
             pivot. An empty list means that the law is the plain shift `offset`.
     """
@@ -2242,7 +2242,7 @@ class _FaultTable:
         of every fault of the mechanism (section 6.6 of the note). The method gives these
         vectors, with the mechanism's probability, to the basis rule of
         `DetectorErrorModel.to_generator_lines`: one line per basis vector of S, each with
-        probability pi, chosen greedily by weight, and nothing depends on d. A mechanism whose
+        probability pi, chosen greedily by weight, and nothing depends on q. A mechanism whose
         faults change nothing gets no line. An axis with an empty row img changes no outcome and
         is left out.
 
@@ -2261,14 +2261,14 @@ class _FaultTable:
         its rows f and of the rows img of its rotated axes. No generator depends on a value of a
         coefficient. The time is that of `DetectorErrorModel.to_generator_lines` on these
         generators, polynomial in their number and in the targets they touch per mechanism, and
-        linear in the number of mechanisms. Nothing depends on d.
+        linear in the number of mechanisms. Nothing depends on q.
 
         Args:
             approximate (bool): Replace each table mechanism by first-order lines, as
                 `DetectorErrorModel.to_generator_lines` does. A table mechanism with a row
                 of its table that rotates a live axis gets the line of each row's shift or
                 offset and the lines of a basis of each row's coin space, grouped by line, with
-                pi = min(1, q d / (d - 1) + s): q is the total of the rows whose shift or offset
+                pi = min(1, t q / (q - 1) + s): t is the total of the rows whose shift or offset
                 lies on the line and s the total of the rows that have it as a coin line. Only
                 the rows of the table count, not its coordinates. Defaults to False, which
                 refuses a model with a table mechanism.
@@ -2926,7 +2926,7 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> Mag
     rows: time and memory are linear in the number of noise gates plus the pairs (detector or
     chain target, unit fault) that meet. The chain targets of section 15 of `MAGIC.md` keep this
     linear in the rounds of a qudit that is checked many times with T gates around each check.
-    Nothing depends on d, and no array has two circuit-sized dimensions.
+    Nothing depends on q, and no array has two circuit-sized dimensions.
 
     Args:
         circuit (Circuit): The noisy circuit.
@@ -3808,7 +3808,7 @@ def _chain_arrays(an) -> tuple:
     Returns:
         tuple: (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase,
             img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val), int64 arrays (lam an int).
-            Every value is a residue below d.
+            Every value is a residue below q.
     """
     ch = _chains_of(an)
     return (int(an.lam), ch.ch_end, ch.run_of, ch.run_start, ch.run_end, ch.sign_prefix, ch.net_runs, ch.run_live,
@@ -3888,7 +3888,7 @@ class MagicSampler:
 
     1. The mechanisms that fire, and the coefficients of each, come from the walk of
        `sdim.dem.CompiledDemSampler`: mechanisms in bins of similar probability, a geometric
-       skip to the next candidate in a bin, uniform coefficients on Z_d for a subgroup mechanism
+       skip to the next candidate in a bin, uniform coefficients on Z_q for a subgroup mechanism
        and one row of the alias table for a table mechanism.
     2. Each fired generator adds its row f to the detectors and observables and its chain row
        tau to the chain totals (section 15 of `MAGIC.md`). The sums do not depend on the order of
@@ -3896,10 +3896,10 @@ class MagicSampler:
     3. The chain positions that the shot touched are sorted, and their prefix sums along each
        chain give the totals T_g, constant on pieces. Each piece with T != 0 gives a term for
        each run of equal axes that it cuts at its ends and for each run inside it whose signs do
-       not add up to 0 mod d (section 15.3). For each term (run, W, A) the sampler draws a coin u_k
-       uniform on Z_d for every gauge column k of the run's row kappa' (the coordinates of
+       not add up to 0 mod q (section 15.3). For each term (run, W, A) the sampler draws a coin u_k
+       uniform on Z_q for every gauge column k of the run's row kappa' (the coordinates of
        section 15.4) that the shot has not drawn, and adds lam W A (A / 2 + b + kappa' . u) img,
-       all mod d. A shot without terms is the plain shift F. Chain entries that reach no axis
+       all mod q. A shot without terms is the plain shift F. Chain entries that reach no axis
        with a non-empty row img are dropped when the sampler is compiled.
 
     Seeding and threads are those of `sdim.dem.CompiledDemSampler`: shots come in blocks of 256,
@@ -3920,7 +3920,7 @@ class MagicSampler:
     of the run (section 15.4). It does not grow with the number of detectors, gates or T gates
     beyond what the fired faults touch: on a qudit checked R times with a `T_INV` before and a
     `T` after each check, a fault rotates one run whatever R is, where the per-axis form rotates
-    about 2 R axes. Nothing depends on d: every value is a residue below d < 2**31, a product of
+    about 2 R axes. Nothing depends on q: every value is a residue below q < 2**31, a product of
     two residues is reduced before the next, and no table is indexed by a residue. Each call
     allocates its output, shots x (detectors + observables) in the sampler's dtype, and per task
     the scratch of the walk plus a few int64 values per axis, per run and per gauge column.
@@ -3934,19 +3934,19 @@ class MagicSampler:
         seed (int, sequence of ints or np.random.SeedSequence, optional): Seed of the stream, as
             for `sdim.dem.DetectorErrorModel.sample`. Fresh entropy is used if None.
         dtype (optional): Integer dtype of the arrays `sample` returns, or "auto" for the
-            narrowest of uint8, uint16 and uint32 that holds d - 1, as in `sdim.dem`. Defaults
+            narrowest of uint8, uint16 and uint32 that holds q - 1, as in `sdim.dem`. Defaults
             to np.int64.
 
     Attributes:
         num_detectors (int): Number of detectors (read-only).
         num_observables (int): Number of logical observables (read-only).
         dtype (np.dtype): Dtype of the arrays `sample` returns (read-only).
-        dimension (int): The qudit dimension d (read-only).
+        dimension (int): The qudit dimension q (read-only).
 
     Raises:
         TypeError: If `model` is neither a `MagicModel` nor a `MagicDetectorErrorModel`.
         ValueError: If dtype is not "auto" or an integer dtype in native byte order, or cannot
-            hold d - 1, or a mechanism probability is NaN.
+            hold q - 1, or a mechanism probability is NaN.
     """
 
     def __init__(self, model: MagicModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
@@ -3990,7 +3990,7 @@ class MagicSampler:
 
     @property
     def dimension(self) -> int:
-        """The qudit dimension d."""
+        """The qudit dimension q."""
         return self._dimension
 
     def sample(self, shots: int, *, postselect=None):
@@ -4005,7 +4005,7 @@ class MagicSampler:
         the shots are split between calls. The filter runs after the shots are drawn and is the
         one of `sdim.dem`: it reads the masked detectors of a shot in increasing order and stops
         at the first non-zero one, so it costs at most the masked detectors per shot, whatever
-        d is. The kept rows move up in place and the arrays then shrink to them.
+        q is. The kept rows move up in place and the arrays then shrink to them.
 
         Args:
             shots (int): Number of samples, a Python or NumPy integer. With `postselect`, the
@@ -4018,7 +4018,7 @@ class MagicSampler:
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors) and
-                observable values with shape (shots, num_observables), as residues mod d of the
+                observable values with shape (shots, num_observables), as residues mod q of the
                 sampler's dtype. With `postselect`, the kept shots only, and a third item: the
                 number of discarded shots, an int.
 
@@ -4088,7 +4088,7 @@ class MagicSampler:
         fault into the outcomes and the chain totals, and `sdim.dem._rotate` with the given coins.
         The coins are in the gauge coordinates of section 15.4 of `MAGIC.md`. The law of the
         sampler for this fault set is the law of the result with each coin of the returned
-        columns uniform on Z_d.
+        columns uniform on Z_q.
 
         Args:
             faults: Pairs (mechanism, coefficients), as `MagicModel.fault` takes them.
@@ -4162,7 +4162,7 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
 
     Raises:
         MagicCircuitError: As `analyze` raises, for a circuit that is refused.
-        ValueError: As `model` raises, and if dtype is not valid or cannot hold d - 1.
+        ValueError: As `model` raises, and if dtype is not valid or cannot hold q - 1.
         TypeError: If `source` is not a `Circuit`, a `MagicModel` or a `MagicDetectorErrorModel`.
     """
     if isinstance(source, _FaultTable):
@@ -4189,7 +4189,7 @@ class Hypothesis(NamedTuple):
         shot_ptr (np.ndarray): int64, length shots + 1. It starts at 0, does not decrease and ends
             at len(row).
         row (np.ndarray): int64 index of each entry's row of the fault table.
-        coefficient (np.ndarray): int64 coefficient of each entry, read mod d.
+        coefficient (np.ndarray): int64 coefficient of each entry, read mod q.
     """
 
     shot_ptr: np.ndarray
@@ -4202,7 +4202,7 @@ class ExactCorrection(NamedTuple):
     The result of `ExactCorrector.correct`: one prediction per shot and what the law says of it.
 
     Attributes:
-        predictions (np.ndarray): (shots, num_observables) int64 in [0, d). The predicted shift of
+        predictions (np.ndarray): (shots, num_observables) int64 in [0, q). The predicted shift of
             each observable from its noiseless value, as decoders predict it.
         lossy (np.ndarray): (shots,) bool. True when the hypothesis and the syndrome leave some
             observable undetermined (`rank` > 0).
@@ -4210,7 +4210,7 @@ class ExactCorrection(NamedTuple):
             hypothesis. The prediction is then the reference prediction (`first_order`).
         rank (np.ndarray): (shots,) int64. The dimension of the space of observable values that
             the hypothesis leaves open given the syndrome. Every point of the support has
-            conditional probability d**-rank, the prediction included. 0 when `outside`.
+            conditional probability q**-rank, the prediction included. 0 when `outside`.
     """
 
     predictions: np.ndarray

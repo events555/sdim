@@ -4,12 +4,12 @@ Tests of `sdim.magic.model`: the fault table and the mechanisms of noisy Cliffor
 Four independent references are used:
 
 - `DetectorErrorModel.from_circuit` on circuits without T gates, where the model must hold the
-  same mechanisms, at small and at large d;
-- the dense statevector oracle tests/_statevector.py at d = 3, 5, 7, with a fault forced at the
+  same mechanisms, at small and at large q;
+- the dense statevector oracle tests/_statevector.py at q = 3, 5, 7, with a fault forced at the
   place of a noise gate, for every unit fault, for faults with other coefficients, for the rows
   of table channels and for random fault sets;
-- the sparse reference tests/_magic_sparse.py, which has no cost in d, at large d;
-- closed forms of single-fault laws at large d.
+- the sparse reference tests/_magic_sparse.py, which has no cost in q, at large q;
+- closed forms of single-fault laws at large q.
 """
 from __future__ import annotations
 

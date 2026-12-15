@@ -13,11 +13,11 @@ next T_INV it leaves a quadratic phase rotation, so the next check is random. Th
 rotating faults that make the circuit a non-trivial test of the sampler.
 
 The checks:
-  * the circuit is accepted at d = 3, 5 and at large primes, and a single X fault on the data
+  * the circuit is accepted at q = 3, 5 and at large primes, and a single X fault on the data
     gives a random check (a coin space that touches a detector),
-  * `postselect` keeps the rows of the unfiltered call, in order, at every d, however the shots
+  * `postselect` keeps the rows of the unfiltered call, in order, at every q, however the shots
     are split between calls, and refuses a bad mask by name,
-  * at d = 3 and d = 5 the acceptance and the law of the observable after post-selection agree
+  * at q = 3 and q = 5 the acceptance and the law of the observable after post-selection agree
     with the exact law of tests/_statevector.py.
 """
 

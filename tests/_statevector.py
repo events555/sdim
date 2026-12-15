@@ -16,18 +16,18 @@ What it supports:
     - DETECTOR and LOGICAL_OBSERVABLE with sdim's semantics (see `detector_law`);
     - forced Pauli faults X^x Z^z at any location (see `Fault`);
     - the noise gates N1 ('d', 'f' and 'p' with prob) and N2 (prob, or an explicit prob_dist over
-      the d**4 Paulis in sdim's (x1, z1, x2, z2) order).  They are enumerated exactly: each one
+      the q**4 Paulis in sdim's (x1, z1, x2, z2) order).  They are enumerated exactly: each one
       branches into the Paulis it applies, with their probabilities, so the law is the exact
       mixture.  A circuit whose branch tree grows past `max_branches` leaves is refused with a
       ValueError, so this is for small circuits only.
 
 The gate matrices below are written out here and do not come from sdim.  The answers depend only on
 the Circuit container (gate names, qudits and parameters), not on sdim's tableau, frame simulator or
-detector code.  Prime dimensions only (d = 2 included, without T).
+detector code.  Prime dimensions only (q = 2 included, without T).
 
-This is a small-d test tool and is dense by design: a state of n qudits holds d**n amplitudes and a
-gate matrix d**2 (two-qudit: d**4) entries, and each measurement multiplies the work by up to d.
-It is exempt from sdim's large-d scaling requirement, and it refuses by name instead of running
+This is a small-q test tool and is dense by design: a state of n qudits holds q**n amplitudes and a
+gate matrix q**2 (two-qudit: q**4) entries, and each measurement multiplies the work by up to q.
+It is exempt from sdim's large-q scaling requirement, and it refuses by name instead of running
 slowly: a ValueError that starts with "the statevector oracle is a small-d test tool" whenever a
 state or a gate matrix would hold more than 2**22 entries (`MAX_ENTRIES`), and when the branch
 tree has more than `max_branches` leaves.

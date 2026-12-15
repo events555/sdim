@@ -1,9 +1,9 @@
 """
 Tests for `DetectorErrorModel.to_generator_lines`.
 
-The oracles are independent of the method. At small d the subgroup of a mechanism is
+The oracles are independent of the method. At small q the subgroup of a mechanism is
 enumerated element by element, `to_lines` gives its lines, and the exact law of one mechanism
-is written out value by value. At large d nothing is enumerated: the checks are conservation
+is written out value by value. At large q nothing is enumerated: the checks are conservation
 laws (each line lies in the subgroup it came from, ranks are kept, the number of lines is the
 sum of the ranks) computed with a separate Gaussian elimination in Python ints.
 """

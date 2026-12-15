@@ -3,18 +3,18 @@ Tests of first-order lines for table mechanisms in sdim.dem.
 
 `to_lines(approximate=True)` and `to_generator_lines(approximate=True)` turn a
 table mechanism into one line per group of rows whose shifts span the same
-line, with pi = min(1, q d / (d - 1)) for a group of total probability q.
+line, with pi = min(1, r q / (q - 1)) for a group of total probability r.
 These tests check:
   * a hand computation of pi, the grouping (equal shifts, s and a * s, rows
     that shift nothing) and the cap at 1,
-  * against the exact law of tests/_law.py at d = 2, 3, 5, with every table
+  * against the exact law of tests/_law.py at q = 2, 3, 5, with every table
     scaled by t: the law of which line (or zero) the outcome lies on, and
     whether each detector or observable changes, agree to order t**2, and at
-    d = 2 so does the whole law. At d > 2 the values within a line do not
-    (one row X at d = 5 is off by 3t/4), and a table that is uniform on the
+    q = 2 so does the whole law. At q > 2 the values within a line do not
+    (one row X at q = 5 is off by 3t/4), and a table that is uniform on the
     non-zero multiples of one shift is copied exactly,
-  * at d = 65537, 1000003 and 2147483629: at most one line per row, s and
-    a * s grouped for a large unit a, no cost in d, the result marked,
+  * at q = 65537, 1000003 and 2147483629: at most one line per row, s and
+    a * s grouped for a large unit a, no cost in q, the result marked,
   * the `approximate` mark through merge_lines, str, write_to_file and
     read_from_file, and the sampling refusal,
   * a model without tables gives the same text either way, and both methods
@@ -84,7 +84,7 @@ def total_variation(p, q):
 
 
 def changed(law_array, target):
-    """P(target != 0) under a law of shape (d,) * n."""
+    """P(target != 0) under a law of shape (q,) * n."""
     return 1.0 - float(np.take(law_array, 0, axis=target).sum())
 
 
@@ -92,7 +92,7 @@ def changed(law_array, target):
 
 
 def test_hand_computation_of_pi():
-    """X 0.01, X**2 0.02 and X**3 0.005 at d = 5 are one line with q = 0.035, so pi = 0.035 * 5 / 4 = 0.04375."""
+    """X 0.01, X**2 0.02 and X**3 0.005 at q = 5 are one line with r = 0.035, so pi = 0.035 * 5 / 4 = 0.04375."""
     rows = [((1, 0), 0.01), ((2, 0), 0.02), ((3, 0), 0.005), ((0, 1), 0.1)]
     dem = DetectorErrorModel(5, 1, 0, [table_mechanism(rows, [{0: 1}, {}], source="N1@1:q0")])
     out = dem.to_lines(approximate=True)
@@ -101,12 +101,12 @@ def test_hand_computation_of_pi():
     assert line.generators == [{0: 1}] and line.source == "N1@1:q0"
     assert math.isclose(line.probability, 0.04375, rel_tol=1e-15)
     assert line.probability == math.fsum([0.01, 0.02, 0.005]) * 5 / 4
-    # The line moves the detector with probability pi * (1 - 1/d) = q, as the table does.
+    # The line moves the detector with probability pi * (1 - 1/q) = r, as the table does.
     assert math.isclose(line.probability * 4 / 5, 0.035, rel_tol=1e-15)
 
 
 def test_pi_is_capped_at_one():
-    """X with probability 0.6 at d = 2 gives q d / (d - 1) = 1.2, so pi = 1."""
+    """X with probability 0.6 at q = 2 gives r q / (q - 1) = 1.2, so pi = 1."""
     dem = DetectorErrorModel(2, 1, 0, [table_mechanism([((1, 0), 0.6)], [{0: 1}, {}])])
     assert [m.probability for m in dem.to_lines(approximate=True).mechanisms] == [1.0]
     assert [m.probability for m in dem.to_generator_lines(approximate=True).mechanisms] == [1.0]
@@ -237,7 +237,7 @@ def test_a_table_uniform_on_one_line_is_copied_exactly(d):
         np.testing.assert_allclose(law.dem_law(lines), law.dem_law(exact), rtol=0, atol=1e-15)
 
 
-# ---------------------------------------------------------------- large d
+# ---------------------------------------------------------------- large q
 
 
 def large_model(d, mechanisms=1):

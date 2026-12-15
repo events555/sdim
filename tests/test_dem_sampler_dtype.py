@@ -1,9 +1,9 @@
 """Tests for the `dtype` argument of `DetectorErrorModel.sample`, `compile_sampler` and `CompiledDemSampler`.
 
-The sampler writes residues mod d into arrays of the given integer dtype. For a fixed seed every dtype must
-return the values that the default int64 returns, also at the largest d each dtype holds, where the sums the
-sampler forms before it reduces mod d do not fit the dtype. dtype="auto" picks the narrowest of uint8, uint16 and
-uint32 that holds d - 1. Every other dtype is refused with a ValueError. The tests at q = 65537, 1000003 and
+The sampler writes residues mod q into arrays of the given integer dtype. For a fixed seed every dtype must
+return the values that the default int64 returns, also at the largest q each dtype holds, where the sums the
+sampler forms before it reduces mod q do not fit the dtype. dtype="auto" picks the narrowest of uint8, uint16 and
+uint32 that holds q - 1. Every other dtype is refused with a ValueError. The tests at q = 65537, 1000003 and
 2147483629 compare the narrow dtypes with int64 for fixed seeds, which needs no enumeration over Z_q.
 """
 

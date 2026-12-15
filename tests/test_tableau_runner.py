@@ -507,8 +507,8 @@ def test_small_circuits_give_the_gate_loops_shot(d):
 
 
 # The default tableau of a Program is made when it is first read (see Program.initial_tableau):
-# everything must be as when Program made ExtendedTableau(n, d) and its copy at once, which
-# Program(circuit, ExtendedTableau(n, d)) still does.
+# everything must be as when Program made ExtendedTableau(n, q) and its copy at once, which
+# Program(circuit, ExtendedTableau(n, q)) still does.
 
 def _eager(circuit):
     from sdim.tableau.tableau_prime import ExtendedTableau
@@ -583,7 +583,7 @@ def test_the_default_tableau_samples_detectors_as_before():
         assert outs[0] == outs[1]
 
 
-# The one native shot at d = 2 draws in sdim._native (with the generator's getrandbits, as
+# The one native shot at q = 2 draws in sdim._native (with the generator's getrandbits, as
 # random.Random._randbelow does) and makes the results there: whatever the generator, the same
 # results, draws and generator state as the gate-by-gate loop.
 

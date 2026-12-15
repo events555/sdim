@@ -480,7 +480,7 @@ def test_seeded_samples_follow_the_circuit_law(d):
     assert law.chi_square_test(np.asarray(det).T, np.asarray(obs).T, exact).passed
 
 
-# At d = 2 a class key names one Pauli: X* = X, Z* = Z, X*Z* = Y (up to phase). stim's
+# At q = 2 a class key names one Pauli: X* = X, Z* = Z, X*Z* = Y (up to phase). stim's
 # PAULI_CHANNEL_2 arguments list IX, IY, ..., ZZ, first letter on the first target.
 _STIM_LETTERS = {"I": (0, 0), "X": (1, 0), "Z": (0, 1), "Y": (1, 1)}
 _STIM_N2_ORDER = ["IX", "IY", "IZ", "XI", "XX", "XY", "XZ", "YI", "YX", "YY", "YZ", "ZI", "ZX", "ZY", "ZZ"]
@@ -511,7 +511,7 @@ def _stim_readout(gate, table):
 
 
 def _line_probabilities(dem):
-    """{detectors hit: probability of the flip} of a d = 2 model in lines: a line {I, P} flips with pi / 2."""
+    """{detectors hit: probability of the flip} of a q = 2 model in lines: a line {I, P} flips with pi / 2."""
     out = {}
     for m in dem.to_lines().mechanisms:
         (generator,) = m.generators
@@ -574,7 +574,7 @@ def test_d2_channels_outside_the_subgroup_split_are_refused():
 
 
 # --------------------------------------------------------------------------
-# Large d: exact laws of one gate, without enumeration
+# Large q: exact laws of one gate, without enumeration
 
 def _decimal_split(stored, d, width, digits=50):
     """log F(U) and lambda_T of a stored class table, in Decimal arithmetic with `digits` digits."""
@@ -784,7 +784,7 @@ def test_full_mixing_is_refused(d, p):
 
 
 def test_just_below_full_mixing_is_split():
-    """The float 2/3 is below 2/3 by about 3.7e-17, so X* at d = 3 is not quite fully mixing: pi_X rounds to 1."""
+    """The float 2/3 is below 2/3 by about 3.7e-17, so X* at q = 3 is not quite fully mixing: pi_X rounds to 1."""
     assert Fraction(2 / 3) < Fraction(2, 3)
     dem = DetectorErrorModel.from_circuit(_bell_readout(3, "N1", {"X*": 2 / 3}), merge=False)
     assert _split_of(dem, 2) == {1: 1.0}

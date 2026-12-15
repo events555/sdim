@@ -65,7 +65,7 @@ GATE_FUNCTIONS: dict[int, Callable] = {
     15: apply_measure_x, # Measure gate in X basis
     16: apply_reset, # Reset gate
     17: apply_single_qudit_noise, # Single qudit Pauli noise gate ('d', 'f', 'p' or a 'pauli_probs' table), skipped in the noiseless reference tableau shot of the frame sampler
-    18: apply_two_qudit_noise, # 2 qudit Pauli noise gate, uniform non-identity with probability 'prob', an explicit 'prob_dist' over the d**4 Paulis, or a 'pauli_probs' table; skipped in the noiseless reference shot
+    18: apply_two_qudit_noise, # 2 qudit Pauli noise gate, uniform non-identity with probability 'prob', an explicit 'prob_dist' over the q**4 Paulis, or a 'pauli_probs' table; skipped in the noiseless reference shot
     19: apply_I, # Generic detectors
     20: apply_I, # Logical operator detectors
     21: apply_I, # TICK, do nothing.
@@ -134,13 +134,13 @@ class NoiseModel:
         table_offset[j]: start of this gate's table in table_cdf and table_exponents (kinds 5 and 6
             only, else -1).
         table_size[j]: the number of entries of this gate's table (kinds 5 and 6 only, else 0).
-    cdf_data holds the normalized cumulative distributions over the d**4 two-qudit Paulis, each
+    cdf_data holds the normalized cumulative distributions over the q**4 two-qudit Paulis, each
     computed exactly as np.random.choice computes it.
     table_cdf holds, for each distinct pauli_probs table, the cumulative distribution of its entry
     given that the gate fires, ending in 1.0, and table_exponents (shape (entries, 4)) holds the
     exponents (x1, z1, x2, z2) of each entry, with x2 = z2 = 0 for N1.  For a table of class keys
     (kind 6) a row holds the class's support pattern instead, 1 on a starred coordinate and 0
-    elsewhere, and the kernel draws each starred exponent uniformly from 1 .. d - 1.  Gates whose
+    elsewhere, and the kernel draws each starred exponent uniformly from 1 .. q - 1.  Gates whose
     tables have equal content share one copy.  The table fields may be left out (None) when no
     gate has kind 5 or 6.
     """
@@ -233,7 +233,7 @@ def _prob_dist_cdf(distribution, dimension: int) -> np.ndarray:
     """
     Validates an N2 prob_dist exactly as the sampled path does and returns its cumulative distribution.
 
-    The checks run in the same order as before: the length, then the d**4 size limit, then
+    The checks run in the same order as before: the length, then the q**4 size limit, then
     np.random.choice's own checks (1-D, non-negative, no NaN, sums to 1).  The returned array is
     the normalized cumulative sum np.random.choice draws from, so searching it with a uniform
     draw gives the same distribution.
@@ -386,8 +386,8 @@ def _rng_next_hit(state, log_q, s, limit):
 # --------------------------------------------------------------------------
 # Frame kernel
 #
-# Frame values are kept reduced to [0, d) after every gate, so no intermediate value exceeds
-# 2 * d (or d**2 for MUL) and nothing can overflow int64 for d < 2**31.
+# Frame values are kept reduced to [0, q) after every gate, so no intermediate value exceeds
+# 2 * q (or q**2 for MUL) and nothing can overflow int64 for q < 2**31.
 #
 # Z-frame liveness: the Z part of the frame only matters where it can still flow into the X part
 # (through H, H_INV or M_X) before M or RESET overwrites it with a random value.  M_X records the
@@ -896,7 +896,7 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
 @dataclass
 class _FrameRun:
     """Raw output of the frame simulation, before it is turned into result objects."""
-    records: np.ndarray            # (num_records, shots) int32: x mod d at each M / M_X / RESET, in circuit order
+    records: np.ndarray            # (num_records, shots) int32: x mod q at each M / M_X / RESET, in circuit order
     record_qudit: np.ndarray       # qudit of each record
     record_round: np.ndarray       # measurement round of each record on its qudit
     detector_results: DetectorResults
@@ -912,8 +912,8 @@ class _FramePlan:
     op: np.ndarray                 # the frame ops (instructions that change the frame), in circuit order
     qa: np.ndarray
     qb: np.ndarray
-    pa: np.ndarray                 # record row (M / M_X / RESET), noise gate index (N1 / N2), or a mod d (MUL)
-    pb: np.ndarray                 # a^-1 mod d (MUL)
+    pa: np.ndarray                 # record row (M / M_X / RESET), noise gate index (N1 / N2), or a mod q (MUL)
+    pb: np.ndarray                 # a^-1 mod q (MUL)
     zf: np.ndarray                 # Z-liveness flags of each op
     z_live0: np.ndarray            # which qudits' initial random Z can reach the X frame
     record_ops: np.ndarray         # the op index of each record
@@ -2047,12 +2047,12 @@ def _check_record_references(circuits: list) -> None:
 # --------------------------------------------------------------------------
 # Ring expressions in the frame sampler
 #
-# The frame sampler evaluates detector expressions on int64 rows of record values in [0, d).  A sum
-# of a few products already leaves int64 for d near 2**31, as do literals of 2**63 or more and
-# powers of records at any d.  Ring expressions are built from integer literals, rec[j], +, -,
-# unary + and -, *, ** by a non-negative literal and % by a literal that d divides, so they need
-# their operands only mod d.  The frame sampler evaluates one that could leave int64 by calling its
-# compiled function on _RingRows, which reduce operands mod d where needed (see _detector_values).
+# The frame sampler evaluates detector expressions on int64 rows of record values in [0, q).  A sum
+# of a few products already leaves int64 for q near 2**31, as do literals of 2**63 or more and
+# powers of records at any q.  Ring expressions are built from integer literals, rec[j], +, -,
+# unary + and -, *, ** by a non-negative literal and % by a literal that q divides, so they need
+# their operands only mod q.  The frame sampler evaluates one that could leave int64 by calling its
+# compiled function on _RingRows, which reduce operands mod q where needed (see _detector_values).
 
 _INT64_MAX = 2 ** 63 - 1
 
@@ -2196,9 +2196,9 @@ def _ring_operator(op, reflected: bool):
 class _RingRow:
     """
     The values of part of a detector expression, one int64 entry per shot, with a bound on their
-    magnitude over all record rows in [0, d).  Its operators reduce operands mod d only where a
+    magnitude over all record rows in [0, q).  Its operators reduce operands mod q only where a
     value could leave int64, so the row holds the part's int64 values until an operand is reduced,
-    and its values mod d after.
+    and its values mod q after.
     """
     __slots__ = ('row', 'bound', 'evaluation')
 
@@ -2480,7 +2480,7 @@ def _compile_detector(source: str, dimension: int):
     is complete when the first lambda compiles, so it is compiled once.
 
     Only a function of the first kind keeps (source, dimension), as `compiled_from`, for the frame
-    sampler: ring expressions are evaluated exactly mod d (see _RingRow); other expressions are
+    sampler: ring expressions are evaluated exactly mod q (see _RingRow); other expressions are
     evaluated with NumPy int64 arithmetic as before, which is exact as long as their intermediate
     values stay within int64.
     """
@@ -2514,11 +2514,11 @@ def _evaluate_detectors(gate_ids: np.ndarray, records: np.ndarray, measurement_r
     """
     Evaluates the detector and observable functions, in circuit order, on the measurement shifts.
 
-    Each function gets the list of shift rows (x mod d at each measurement it reads, one int64
+    Each function gets the list of shift rows (x mod q at each measurement it reads, one int64
     entry per shot) that the frame loop used to hand it.  Shift rows never change once written,
     so evaluating after the frame loop gives the same values as evaluating in place.
 
-    Ring expressions are evaluated exactly mod d: a function from _compile_detector whose ring
+    Ring expressions are evaluated exactly mod q: a function from _compile_detector whose ring
     expression could leave int64 is called on _RingRows (see _detector_values).  Other expressions
     are evaluated with NumPy int64 arithmetic as before, which is exact as long as their
     intermediate values stay within int64.
@@ -3127,7 +3127,7 @@ class _ReferenceRecords:
 
     def reference(self, record_qudit: np.ndarray, dimension: int) -> np.ndarray | None:
         """
-        The outcomes mod d in the order of records on the qudits `record_qudit`, when that is the
+        The outcomes mod q in the order of records on the qudits `record_qudit`, when that is the
         order of the measurements here (it is for records of the same circuits), else None.
         """
         if not np.array_equal(self.slots, record_qudit):
@@ -3456,7 +3456,7 @@ _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
 # native call each, with the steps between them here).
 _NATIVE_FUSED_PREP = True
-# Whether _fused_reference runs the reference shot of a pending default tableau at d = 2 on a
+# Whether _fused_reference runs the reference shot of a pending default tableau at q = 2 on a
 # LazyTableau (False: on the int64 arrays of a fresh default tableau, the same results and tableau).
 _LAZY_REFERENCE = True
 # Whether _fused_reference has sdim._native build the detectors and their linear rows (see _store_detectors).

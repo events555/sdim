@@ -531,7 +531,7 @@ def _chi2_against_exact(dem, shots, seed):
 
 
 def test_sampler_matches_exact_distribution_rank_two():
-    """One rank-2 mechanism at d = 3: P(v) = (1 - pi) [v = 0] + pi / 9 * #{(a1, a2): a1 g1 + a2 g2 = v}."""
+    """One rank-2 mechanism at q = 3: P(v) = (1 - pi) [v = 0] + pi / 9 * #{(a1, a2): a1 g1 + a2 g2 = v}."""
     dem = DetectorErrorModel(3, 2, 1, [ErrorMechanism(0.3, [{0: 1, 1: 2}, {1: 1, 2: 1}], "m")])
     det, obs = dem.sample(90_000, seed=5)
     vals = np.concatenate([det, obs], axis=1)

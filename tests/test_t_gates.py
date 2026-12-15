@@ -169,7 +169,7 @@ def test_relation_to_watson_campbell_anwar_browne(d):
         assert np.allclose(t, mp(watson, pow(6, -1, d)))
 
 
-# The checks tests/test_unitary_protocols.py runs on the gates of sdim.unitary, which exist at every d.
+# The checks tests/test_unitary_protocols.py runs on the gates of sdim.unitary, which exist at every q.
 _CIRQ_CHECKS = [getattr(cirq.testing, name) for name in (
     "assert_specifies_has_unitary_if_unitary",
     "assert_has_consistent_qid_shape",
@@ -379,7 +379,7 @@ def test_tableau_apply_gate_refuses_t(d):
 
 
 def test_composite_tableau_refuses_t_built_without_add_gate():
-    """add_gate refuses T at d = 4, but an instruction built by hand still reaches no simulator."""
+    """add_gate refuses T at q = 4, but an instruction built by hand still reaches no simulator."""
     c = Circuit(2, 4)
     c.add_gate("H", 0)
     instruction = CircuitInstruction(c.gate_data, "T", 0)
@@ -434,7 +434,7 @@ def test_the_same_circuit_without_t_still_runs():
 
 
 # --------------------------------------------------------------------------
-# Large dimensions: nothing here costs anything in d
+# Large dimensions: nothing here costs anything in q
 
 LARGE_PRIMES = (65537, 1000003, 2147483629)
 # Composites that a weak primality test could take for primes: strong pseudoprimes to the first bases

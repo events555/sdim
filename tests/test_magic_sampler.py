@@ -3,16 +3,16 @@ Tests of `sdim.magic.compile_sampler`: the exact sampler of noisy Clifford+T cir
 
 The references are as follows:
 
-- the dense statevector oracle tests/_statevector.py at d = 3, 5, 7. The law that the sampler's
+- the dense statevector oracle tests/_statevector.py at q = 3, 5, 7. The law that the sampler's
   per-shot code gives a fault set (run through the test hook `MagicSampler._shot` on every value
   of the coins it reads) must equal the statevector law with those faults forced, point for point
   and with equal weights. Samples of the whole noisy circuit must pass a chi-square test against
   the statevector's noisy law;
 - `sdim.dem.CompiledDemSampler`, which must give the same rows for the same seed on every model
-  in which no fault rotates an axis, at small and at large d;
-- `MagicModel.law` at large d, without enumeration: the per-shot code is affine in the coins, so
+  in which no fault rotates an axis, at small and at large q;
+- `MagicModel.law` at large q, without enumeration: the per-shot code is affine in the coins, so
   its law is the coset spanned by its values at the unit coins;
-- samples at large d, which must lie in the coset of the model's law and have uniform coins.
+- samples at large q, which must lie in the coset of the model's law and have uniform coins.
 """
 from __future__ import annotations
 

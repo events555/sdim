@@ -1,27 +1,27 @@
 """
 pymatching_binarized_qudit_syndromes.py -- the "pymatching" decoder: minimum-weight perfect
-matching on binarized qudit syndromes, with the matched edges lifted back to Z_d.
+matching on binarized qudit syndromes, with the matched edges lifted back to Z_q.
 
-PyMatching works over Z_2, so it is given only *which* detectors fired (value != 0 mod d), not by
+PyMatching works over Z_2, so it is given only *which* detectors fired (value != 0 mod q), not by
 how much. Compiling and decoding go like this:
 
 1. `dem.to_lines()` splits every mechanism into independent line mechanisms: with probability pi
-   a line adds a * v to the detectors and observables, with a uniform on Z_d.
+   a line adds a * v to the detectors and observables, with a uniform on Z_q.
 2. A line touching one or two detectors is an edge (one detector: an edge to the boundary). A line
    touching three or more (a "hyperedge") is written, if possible, as a sum of multiples of edges
    that already exist, and its probability is added to theirs, like stim's decompose_errors.
    The `hyperedges` setting says what happens to lines that cannot be split this way.
 3. Lines on the same pair of detectors become one matching edge. Its weight is
-   log((1 - q) / q), where q is the chance that at least one of those lines makes a non-zero shift
-   (a line does so with probability pi * (d - 1) / d). The most likely line gives the edge's
+   log((1 - t) / t), where t is the chance that at least one of those lines makes a non-zero shift
+   (a line does so with probability pi * (q - 1) / q). The most likely line gives the edge's
    coefficients: which multiple of the shift lands on each endpoint and on each observable.
 4. To decode a shot, PyMatching matches the detectors that fired. The matched edges form a forest,
    and their powers are found by peeling it from the leaves. At a leaf detector with residual r and
-   one remaining edge e, the power is a = r / e[leaf] mod d. That multiple of e is subtracted from
+   one remaining edge e, the power is a = r / e[leaf] mod q. That multiple of e is subtracted from
    the residuals of both of e's endpoints, the edge is removed, and the next leaf is peeled. The
    prediction is the sum of a * e[observables] over all matched edges. PyMatching is called once
    per distinct syndrome of a call, and a numba kernel (`_lift_pass`) then peels the matchings of all shots at once.
-   At d = 2 the peeling gives every matched edge power 1, so where nothing rounds an edge weight
+   At q = 2 the peeling gives every matched edge power 1, so where nothing rounds an edge weight
    to zero `decode_shots` asks PyMatching's `decode_batch` for the whole block instead, with the
    same predictions (see `CompiledMatchingDecoder._decode_batch`). Shots whose matching is
    provably unique are predicted without PyMatching (when the edges' observables are not a
@@ -30,43 +30,43 @@ how much. Compiling and decoding go like this:
    `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The `fast` setting, off by
    default, makes that call cheaper, and can then change the prediction of a shot that has two
    or more corrections of minimum weight (see `MatchingDecoder`).
-5. Binarizing loses the syndrome values while matching. For d > 2 the detectors that fired need
+5. Binarizing loses the syndrome values while matching. For q > 2 the detectors that fired need
    not pair up the way their values do (an edge moves +a to one end and -a to the other, so it
    cannot explain D3=2, D5=2), and peeling can then leave a non-zero residual. That residual is a
    syndrome too, so it is matched and peeled again, up to `matching_passes` times in all. On the
    qudit repetition code in the tests, a second pass cuts the logical error rate about 4x.
 
 Limitations:
-- Not the decoder for large d. Use "union_find" there. Binarizing keeps which detectors fired and
-  drops their values, and at large d almost every fired mechanism of rank 2 lights three
+- Not the decoder for large q. Use "union_find" there. Binarizing keeps which detectors fired and
+  drops their values, and at large q almost every fired mechanism of rank 2 lights three
   detectors whose values add to zero, which matching cannot pair. This decoder compiles and
-  decodes at any prime d below 2**31 (see the `edges` setting), but from distance 7 on it is
-  worse than not decoding at large d. Logical error rates on circuit-level surface codes at
+  decodes at any prime q below 2**31 (see the `edges` setting), but from distance 7 on it is
+  worse than not decoding at large q. Logical error rates on circuit-level surface codes at
   p = 0.003:
-    distance 5, lines, 200,000 shots: 0.037 at d = 3, 0.072 at d = 5, 0.092 at d = 7 and 0.121
-      at d = 17, against 0.112, 0.127, 0.134 and 0.145 without decoding. Union-find on the same
+    distance 5, lines, 200,000 shots: 0.037 at q = 3, 0.072 at q = 5, 0.092 at q = 7 and 0.121
+      at q = 17, against 0.112, 0.127, 0.134 and 0.145 without decoding. Union-find on the same
       model gives 0.0004, 0.0013, 0.0002 and 0.003 (1,000 to 10,000 shots).
-    distance 5, generators, 20,000 shots: 0.146 at d = 65537 and 0.147 at d = 2147483629,
+    distance 5, generators, 20,000 shots: 0.146 at q = 65537 and 0.147 at q = 2147483629,
       against 0.155 and 0.151 without decoding.
-    distance 7, large d: 0.29 to 0.30, against 0.25 to 0.275 without decoding.
-    distance 11, large d: 0.69 to 0.77, against 0.49 to 0.54 without decoding.
-    distance 7, d = 257, 2,000 shots: 596 errors on lines and 577 on generators, against 547
+    distance 7, large q: 0.29 to 0.30, against 0.25 to 0.275 without decoding.
+    distance 11, large q: 0.69 to 0.77, against 0.49 to 0.54 without decoding.
+    distance 7, q = 257, 2,000 shots: 596 errors on lines and 577 on generators, against 547
       without decoding.
 - Even with re-matching, this decoder is not optimal for qudits. Detection events whose values
-  add to zero mod d (D0=D1=D2=1 at d = 3) need no boundary, but their binarized count is odd, so
+  add to zero mod q (D0=D1=D2=1 at q = 3) need no boundary, but their binarized count is odd, so
   matching sends one of them to the boundary anyway.
   Two faults on edges that share a detector make such a triple whenever their powers do not
-  cancel there, which at d > 2 is most of the time. So some pairs of faults fail at any code
-  distance: the logical error rate grows about as p**2 and rises with the distance and with d,
+  cancel there, which at q > 2 is most of the time. So some pairs of faults fail at any code
+  distance: the logical error rate grows about as p**2 and rises with the distance and with q,
   where union-find falls. On the circuit-level surface memory at p = 0.005 (10,000 shots),
-  d = 3: 0.015, 0.021 and 0.044 at distance 3, 5 and 7, against 0.009, 0.005 and 0.001 for
-  union-find (d = 2: 0.010, 0.005 and 0.001). Use "union_find" for qudit circuits; this decoder
-  is for d = 2 and for comparison.
+  q = 3: 0.015, 0.021 and 0.044 at distance 3, 5 and 7, against 0.009, 0.005 and 0.001 for
+  union-find (q = 2: 0.010, 0.005 and 0.001). Use "union_find" for qudit circuits; this decoder
+  is for q = 2 and for comparison.
 - A shot whose fired detectors have odd parity in a component with no boundary cannot be matched.
   It is predicted as "no logical shift" (and will usually count as an error).
-- to_lines makes (d**k - 1) / (d - 1) lines from a rank-k mechanism, and an N2 mechanism has rank
-  up to 4, so compiling from lines gets slow for large d. The `edges` setting switches step 1 to
-  `dem.to_generator_lines()`, whose size does not depend on d (see `MatchingDecoder`).
+- to_lines makes (q**k - 1) / (q - 1) lines from a rank-k mechanism, and an N2 mechanism has rank
+  up to 4, so compiling from lines gets slow for large q. The `edges` setting switches step 1 to
+  `dem.to_generator_lines()`, whose size does not depend on q (see `MatchingDecoder`).
 """
 
 from __future__ import annotations
@@ -764,7 +764,7 @@ def _residuals(block, d: int) -> np.ndarray:
 
 def _fired_mod2(block, matchable: np.ndarray, padded: bool = False) -> np.ndarray | None:
     """
-    The binarized syndromes of a block at d = 2, read from the caller's array without an int64
+    The binarized syndromes of a block at q = 2, read from the caller's array without an int64
     copy, or None when `block` is not an integer or boolean array (the caller then takes the
     path through `_residuals`).
 
@@ -802,7 +802,7 @@ def _fired_mod2(block, matchable: np.ndarray, padded: bool = False) -> np.ndarra
 
 def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
     """
-    Whether `decode_shots` may decode with one `decode_batch` call (`_decode_batch`): d = 2,
+    Whether `decode_shots` may decode with one `decode_batch` call (`_decode_batch`): q = 2,
     observables to predict, every edge coefficient odd (invertible mod 2), and every edge weight
     at least 1 after PyMatching scales the weights before rounding them to integers (by 1 when
     they are all integers, else by (2**24 - 1) / the largest weight), so that no edge rounds to
@@ -1228,7 +1228,7 @@ def _fired_rows(residuals, active, matchable):
     The shots of `active` that still have a residual on a matchable detector.
 
     Args:
-        residuals: (shots, num_detectors) int64 values mod d.
+        residuals: (shots, num_detectors) int64 values mod q.
         active: int64 row indices into `residuals`.
         matchable: (matching nodes,) bool, True for the detectors that have an edge.
 
@@ -1281,7 +1281,7 @@ def _fired_events(residuals, active, matchable):
     of those detectors.
 
     Args:
-        residuals: (shots, num_detectors) int64 values mod d.
+        residuals: (shots, num_detectors) int64 values mod q.
         active: int64 row indices into `residuals`.
         matchable: (matching nodes,) bool, True for the detectors that have an edge.
 

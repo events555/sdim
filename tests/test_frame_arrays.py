@@ -516,7 +516,7 @@ def test_dtype_that_cannot_hold_d_minus_1_is_refused(d, dtype):
 
 
 def test_non_linear_value_outside_a_narrow_dtype_is_refused():
-    """A float expression can give d itself after % d; int64 keeps it as simulate does, uint8 refuses it."""
+    """A float expression can give q itself after % q; int64 keeps it as simulate does, uint8 refuses it."""
     c = Circuit(1, 256)
     c.add_gate("M", 0)
     c.add_gate("DETECTOR", expr="rec[0] * 0.0 - 1e-20")
@@ -547,7 +547,7 @@ NON_LINEAR_SOURCES = [
     "rec[0] * 1.0", "rec[0] + True",
 ]
 
-# Not a complete expression: its function is (rec[0]) + (rec[1]) % d, which only the function itself evaluates.
+# Not a complete expression: its function is (rec[0]) + (rec[1]) % q, which only the function itself evaluates.
 INCOMPLETE_SOURCE = "rec[0]) + (rec[1]"
 
 

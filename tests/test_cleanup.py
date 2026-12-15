@@ -29,7 +29,7 @@ def _plain_ints(mechanisms):
 
 
 def _appended(entry):
-    """A model at d = 251 with 3 detectors and 1 observable, its mechanisms appended after construction."""
+    """A model at q = 251 with 3 detectors and 1 observable, its mechanisms appended after construction."""
     dem = DetectorErrorModel(251, 3, 1)
     dem.mechanisms += [
         ErrorMechanism(0.1, [{0: 2, 1: entry(200)}], "a"),        # 200 * 126 (2**-1 mod 251) overflows a uint8

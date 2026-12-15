@@ -3,13 +3,13 @@ Checks of the statevector oracle in tests/_statevector.py against sdim's own sim
 an independent copy of a dense simulator kept as a second reference.
 
 - Its gate matrices equal sdim.unitary's.
-- On random Clifford circuits with mid-circuit M, M_X and RESET (d = 2, 3, 5), the tableau and the
+- On random Clifford circuits with mid-circuit M, M_X and RESET (q = 2, 3, 5), the tableau and the
   frame sampler only produce records of non-zero exact probability, at the exact frequencies.
-- On small noisy circuits (d = 3, 5), its exact law equals the law of sdim.dem's model, frame samples
+- On small noisy circuits (q = 3, 5), its exact law equals the law of sdim.dem's model, frame samples
   follow it, and a forced fault gives the response that sdim.dem and the frame simulator's
   enumeration mode give.
 - On a two-qudit magic state protocol, written as an sdim Circuit, its law equals the law of the
-  second reference for a sample of fault sets (d = 3, 5).
+  second reference for a sample of fault sets (q = 3, 5).
 """
 
 import itertools

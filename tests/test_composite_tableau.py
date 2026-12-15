@@ -3,7 +3,7 @@ Regression tests for the composite-dimension tableau (WeylTableau).
 
 The reference is an exact statevector simulation built from the gate matrices in sdim.unitary.
 A WeylTableau generator (p, z, x) is the operator omega^-p tau^(x.z) X^x Z^z, with
-tau = exp(i pi (d^2 + 1) / d), and the state is its +1 eigenstate.
+tau = exp(i pi (q^2 + 1) / q), and the state is its +1 eigenstate.
 """
 
 import copy
@@ -189,7 +189,7 @@ def _random_circuit(d, n, depth, rng, mid_measurements=3):
     return c
 
 
-# 1. modulo() reduced the blocks mod d instead of mod the order
+# 1. modulo() reduced the blocks mod q instead of mod the order
 
 @pytest.mark.parametrize("d", [4, 6, 8])
 def test_periodic_modulo_keeps_even_dimension_signs(d):
@@ -240,13 +240,13 @@ def test_weyl_modulo_reduces_blocks_mod_order():
     np.testing.assert_array_equal(t.z_block, before[0])
     np.testing.assert_array_equal(t.x_block, before[1])
     np.testing.assert_array_equal(t.phase_vector, before[2])
-    assert t.x_block[0, 0] == 11    # 2d - 1, not d - 1
+    assert t.x_block[0, 0] == 11    # 2q - 1, not q - 1
 
 
 # 2. measure_z gave zero-probability outcomes for some representatives mod 2d
 
 # A circuit found by the review: the outcome support of qudit 0 is {0, 2, 4}.  With MUL 5 and MUL 1
-# the old measurement shifted the X entry of a generator by d and corrected its phase by d / 2, which
+# the old measurement shifted the X entry of a generator by q and corrected its phase by q / 2, which
 # is only right when the generator's Z entry on that qudit is odd; it was even, so every outcome was odd.
 _REVIEW_OPS = [
     ('CNOT_INV', 1, 0, None), ('H', 0, None, None), ('CZ', 0, 1, None), ('SWAP', 1, 0, None),
@@ -398,7 +398,7 @@ def test_partially_random_outcomes_are_uniform(d):
         assert counts[support].min() > shots / s * 0.75
 
 
-# 3. coprime sets of size d and int64 overflow at large composite d
+# 3. coprime sets of size q and int64 overflow at large composite q
 
 def test_bell_pair_measures_quickly_at_large_even_dimension():
     d = 2147483646
@@ -480,7 +480,7 @@ def test_circuit_and_inverse_return_to_zero_at_large_dimension(d):
 # numpy 1.x (the version in poetry.lock) reduces an array of Python integers (dtype=object) with
 # `a or b`, so np.any returns the integers themselves rather than booleans; numpy 2 returns booleans.
 # The measurement took `~np.any(block % d, axis=0)` as a mask, which on numpy 1.x is a bitwise NOT of
-# integers and raised IndexError whenever the Python-integer path ran (every large composite d).
+# integers and raised IndexError whenever the Python-integer path ran (every large composite q).
 # Tests that take `numpy1_any` run the measurement with np.any behaving as in numpy 1.x, whatever
 # numpy is installed.
 

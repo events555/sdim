@@ -3,7 +3,7 @@ The builds kept between calls on equal inputs: the last `_compile` of DetectorEr
 on a circuit held as a store (`sdim.dem._shared_compile`), the last packed plan of a small model's
 sampler (`sdim.dem._shared_sample_plan`) and the gate names of add_gate (`sdim.gatedata._gate_name`).
 Each must give what a build from scratch gives, bit for bit, after any change to the circuit or the
-model between calls, at d = 2, 3, 5, 7, 65537 and 2147483629.
+model between calls, at q = 2, 3, 5, 7, 65537 and 2147483629.
 """
 import contextlib
 import random

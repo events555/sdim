@@ -2,7 +2,7 @@
 Numerical proof of sdim/tableau/MAGIC.md, the theory note for qudit T gates.
 
 Every formula of the note is implemented as plain reference code in tests/_magic_reference.py and
-compared here with a dense statevector or a dense unitary at d = 3, 5 and 7. The section numbers in
+compared here with a dense statevector or a dense unitary at q = 3, 5 and 7. The section numbers in
 the test names and docstrings are those of the note.
 """
 import itertools
@@ -228,7 +228,7 @@ def test_s3_single_gate_identity(d):
 
 
 def test_s3_qutrit_identity_t_x_t_dag():
-    """At d = 3, T X T^dag = xi X diag(1, w^-1, 1), and diag(1, w^-1, 1) = w^(k^2 + k) is P^2 Z^2."""
+    """At q = 3, T X T^dag = xi X diag(1, w^-1, 1), and diag(1, w^-1, 1) = w^(k^2 + k) is P^2 Z^2."""
     m = ref.matrices(3)
     xi, w = np.exp(2j * np.pi / 9), m["w"]
     D = np.diag([1, 1 / w, 1])
@@ -516,7 +516,7 @@ def test_s7_determinism_fixed_cases(d):
 
 def test_s7_qutrit_value_uses_ninth_roots():
     """
-    At d = 3 three T gates make Z. The outcome of H, T, T, T, M_X is deterministic and its value
+    At q = 3 three T gates make Z. The outcome of H, T, T, T, M_X is deterministic and its value
     comes from the Z_9 sum of the test, which is 3 here and contributes 3 / 3 = 1.
     """
     circ = Circuit(3, 1, [("H", 0), ("T", 0), ("T", 0), ("T", 0), ("M_X", 0)], [{0: 1}])

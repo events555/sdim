@@ -68,16 +68,16 @@ def _is_odd_prime(n: int) -> bool:
 
 def _check_t_dimension(dimension: int, name: str = "T") -> None:
     """
-    Raises unless T and T_INV are defined at this dimension: an odd prime d >= 3.
+    Raises unless T and T_INV are defined at this dimension: an odd prime q >= 3.
 
-    The test costs O(log(d)**3) bit operations the first time for each d, then a cache lookup.
+    The test costs O(log(q)**3) bit operations the first time for each q, then a cache lookup.
 
     Args:
-        dimension (int): The qudit dimension d.
+        dimension (int): The qudit dimension q.
         name (str): The gate to name in the message. Defaults to "T".
 
     Raises:
-        ValueError: If d is 2 or not prime.  The message names the gate and the dimension.
+        ValueError: If q is 2 or not prime.  The message names the gate and the dimension.
     """
     if not _is_odd_prime(operator.index(dimension)):
         raise ValueError(f"{name} is defined only for an odd prime dimension (d = 3, 5, 7, ...), not d = {dimension}. "

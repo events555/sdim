@@ -2,8 +2,8 @@
 Tests of sdim.magic.analyze, the sparse analysis of Clifford+T circuits.
 
 Three independent checks: the plain-Python sparse reference of tests/_magic_sparse.py (every
-object, at small and at large d), the dense statevector oracle of tests/_statevector.py (the
-determinism verdict and the noiseless value, at d = 3, 5, 7), and sdim.dem on circuits without
+object, at small and at large q), the dense statevector oracle of tests/_statevector.py (the
+determinism verdict and the noiseless value, at q = 3, 5, 7), and sdim.dem on circuits without
 T gates.
 """
 import time

@@ -58,9 +58,9 @@ class FailedShot:
 
     Attributes:
         shot: Its index among the kept shots of the batch (post-selected shots are left out).
-        syndrome: The non-zero detectors of the shot, detector index -> value mod d, in order.
-        predicted: The decoder's observable values, mod d.
-        observed: The true observable values, mod d.
+        syndrome: The non-zero detectors of the shot, detector index -> value mod q, in order.
+        predicted: The decoder's observable values, mod q.
+        observed: The true observable values, mod q.
         mechanisms: The mechanisms that fired, in increasing index order.
     """
 

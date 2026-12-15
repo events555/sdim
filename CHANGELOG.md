@@ -191,6 +191,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `benchmarks/compare/run.py` writes into `benchmarks/COMPARISON.md`, the printed output of the
   benchmark scripts, and `sdim/tableau/MAGIC.md`, where q names a qudit (a note at its top says
   so). Earlier entries of this changelog keep the notation of their time.
+  The docstrings and comments of the Python sources use it too, except where they name a variable,
+  parameter or option `d` or `L` of the code, where q names a qudit or a probability next to the
+  dimension d, and in the benchmark scripts whose options, printed output or keys use the old names.
 - `Program.sample_measurements(shots, method="tableau")` runs each shot on the stabilizer tableau,
   noise included, as `simulate(shots=1)` does, and returns the outcomes as an array (one column per
   M, M_X and RESET in circuit order, as the default `method="frame"`) without building a

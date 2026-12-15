@@ -5,12 +5,12 @@ Compact detector error models (DEMs) for qudit circuits.
 and logical observables into a list of independent error mechanisms, one per
 noise gate that a detector or observable can see, or up to 15 for a gate whose
 `pauli_probs` has class keys. The model is exact, and its size does not
-depend on the qudit dimension. It works the same at d = 3 and at
-d = 1000003.
+depend on the qudit dimension. It works the same at q = 3 and at
+q = 1000003.
 
 The older model in `sdim.dem_legacy` makes one mechanism per Pauli error value
-(`d**2 - 1` for each N1 and `d**4 - 1` for each N2) and treats them as
-independent. At d = 1000003 that is 10**24 mechanisms per N2 gate. It is also
+(`q**2 - 1` for each N1 and `q**4 - 1` for each N2) and treats them as
+independent. At q = 1000003 that is 10**24 mechanisms per N2 gate. It is also
 only approximate. A depolarizing channel applies exactly one of its errors, so
 those errors are disjoint cases, not independent events.
 
@@ -49,20 +49,20 @@ ERROR(0.001) D1=1 L0=1 | D0=1 D1=1 # N2@7:q1,q2
 
 An `ERROR(pi) g_1 | g_2 | ...` line means that with probability `pi` the
 mechanism adds `a_1*g_1 + a_2*g_2 + ...` to the detectors and observables,
-where each `a_j` is uniform on Z_d (zero included). `Dk=v` and `Lk=v` give
-the coefficient, mod d, on detector k and observable k. The comment names the
+where each `a_j` is uniform on Z_q (zero included). `Dk=v` and `Lk=v` give
+the coefficient, mod q, on detector k and observable k. The comment names the
 noise gate(s) the mechanism came from. `write_to_file` and `read_from_file`
 use the same format, with detector and observable labels written as JSON
 string literals on `DETECTOR Dk "label"` and `LOGICAL_OBSERVABLE Lk "label"`
 lines.
 
-The N1 lines show `pi` slightly above 0.01 because one of the d equally likely
-shifts is the identity, so `pi = p / (1 - 1/d)`. The X fault after the second
+The N1 lines show `pi` slightly above 0.01 because one of the q equally likely
+shifts is the identity, so `pi = p / (1 - 1/q)`. The X fault after the second
 N1 changes detector 0 by -1 and observable 0 by +1. A mechanism with one
 generator adds a uniformly random multiple of it, so `merge_lines` scales
 every such generator to make its first coefficient 1. The line becomes
 `D0=1 L0=-1`, which prints as `L0=1000002` since coefficients are written as
-residues mod d.
+residues mod q.
 
 `dem.sample` checks and packs the whole model on every call. To draw many
 small batches (a decoder taking 256 shots at a time, say), compile a sampler
@@ -91,7 +91,7 @@ assert (dem.apply_fired(fired)[0] == detectors).all()
 
 The rows and the random stream are the same with and without the lists, and
 the lists take one index per fired mechanism and one number per drawn
-coefficient, whatever d and the number of detectors.
+coefficient, whatever q and the number of detectors.
 `sample_with_fault_count` takes `return_fired=True` as well.
 
 ## Fault-count sampling
@@ -111,7 +111,7 @@ detectors, observables = sampler.sample_with_fault_count(3, 1000)   # exactly 3 
 `fault_count_distribution` is exact (a convolution of binomials with
 non-negative terms only), and `sample_with_fault_count` draws from the exact
 law of a shot given K = k. A fired subgroup mechanism still draws its
-coefficients uniformly on Z_d, zero included. A fired table mechanism draws
+coefficients uniformly on Z_q, zero included. A fired table mechanism draws
 row k of its table with probability p_k / P, P being the total of the
 table, and adds that row's combination of its generators, which can be
 zero. K counts a table mechanism once, whatever its number of rows.
@@ -120,38 +120,38 @@ of a window and returns sum_k P(K = k) f_k, with f_k the failure rate at
 K = k, together with the mass of K outside the window, which bounds what
 the strata left out can add. Mechanisms of equal probability are handled
 as one group, so the cost follows the number of distinct probabilities and
-the fault count, not the number of mechanisms or d. These draws use their
+the fault count, not the number of mechanisms or q. These draws use their
 own random stream, so they leave the values of `sample` unchanged. The
 docstring of `sdim.fault_count` has the details.
 
 ## How it works
 
 Write an n-qudit Pauli error, up to phase, as a vector
-`(x_1, z_1, ..., x_n, z_n)` in G = Z_d^(2n). Call the channel "with
+`(x_1, z_1, ..., x_n, z_n)` in G = Z_q^(2n). Call the channel "with
 probability pi, apply a uniformly random element of the subgroup S" a
 subgroup mechanism. Its Fourier transform is `1 - pi` on the characters of G
 that are non-trivial on S, and 1 on the rest. Independent channels multiply in
 the Fourier domain, so subgroup mechanisms combine by multiplying their
-`1 - pi` factors. For prime d this gives three facts the module relies on.
+`1 - pi` factors. For prime q this gives three facts the module relies on.
 
 1. Depolarizing noise of strength p on n qudits (a uniformly random
    non-identity Pauli with probability p) is a single subgroup mechanism on
-   all of G, with `pi = p * d**(2n) / (d**(2n) - 1)`. The detector responses
+   all of G, with `pi = p * q**(2n) / (q**(2n) - 1)`. The detector responses
    of its 2n unit faults, X and Z on each qudit, describe it completely. When
-   it fires it adds `sum_j a_j * response_j` with each `a_j` uniform on Z_d.
+   it fires it adds `sum_j a_j * response_j` with each `a_j` uniform on Z_q.
    This is what `from_circuit` stores.
-2. The same mechanism splits exactly into `(d**(2n) - 1) / (d - 1)`
+2. The same mechanism splits exactly into `(q**(2n) - 1) / (q - 1)`
    independent mechanisms, one per line (1-dimensional subgroup) of G, each
-   with `pi_line = 1 - (1 - pi) ** (d ** (1 - 2n))`. This works because every
-   non-trivial character is non-trivial on exactly `d**(2n-1)` lines. At
-   d = 2 a line {I, P} that fires with probability pi applies P with
+   with `pi_line = 1 - (1 - pi) ** (q ** (1 - 2n))`. This works because every
+   non-trivial character is non-trivial on exactly `q**(2n-1)` lines. At
+   q = 2 a line {I, P} that fires with probability pi applies P with
    probability pi / 2, and the formulas reduce to Gidney's decorrelated
    depolarization, `1/2 - 1/2 sqrt(1 - 4p/3)` and
    `1/2 - 1/2 (1 - 16p/15)**(1/8)` (https://algassert.com/post/2001).
    `DetectorErrorModel.to_lines` does this expansion.
 3. Two mechanisms on the same subgroup merge into one with
-   `1 - pi = (1 - pi_1)(1 - pi_2)`. At d = 2 this is the usual XOR rule
-   `p_1 (1 - p_2) + (1 - p_1) p_2`. The XOR rule is wrong for d > 2, since a
+   `1 - pi = (1 - pi_1)(1 - pi_2)`. At q = 2 this is the usual XOR rule
+   `p_1 (1 - p_2) + (1 - p_1) p_2`. The XOR rule is wrong for q > 2, since a
    shift applied twice adds up to twice the shift instead of cancelling.
 
 The unit-fault responses follow the frame update rules of
@@ -225,7 +225,7 @@ second one of `ERROR[T0] D0=1 L0=1 |`, as empty too. With the probability
 of a row the mechanism adds
 `c_1*g_1 + ... + c_n*g_n`, and with 1 minus the total of the table it adds
 nothing. Gates whose tables have the same rows share one `PauliTable`, and a
-table costs its listed rows whatever d is.
+table costs its listed rows whatever q is.
 
 `sample` and `compile_sampler` draw a table mechanism from its exact law.
 The mechanism fires with the total of its table, in the same probability
@@ -233,16 +233,16 @@ bins as every other mechanism. When it fires, the sampler draws one row
 from the alias table of its `PauliTable` (`PauliTable.alias_table`, built
 once per table in time linear in its rows) and adds that row's combination
 of the generators. A firing costs two random draws and the entries of the
-generators, whatever the number of rows and whatever d.
+generators, whatever the number of rows and whatever q.
 
 A table mechanism has no exact split into independent lines, so `to_lines`
 and `to_generator_lines` refuse it unless they are called with
 `approximate=True`. Then the rows are grouped by the line their shift
 spans, rows that shift nothing are dropped, and a group of total
-probability q becomes one line with pi = min(1, q d / (d - 1)), at most one
-line per row whatever d is. The lines keep, to first order, the probability
+probability r becomes one line with pi = min(1, r q / (q - 1)), at most one
+line per row whatever q is. The lines keep, to first order, the probability
 that each line of detector space is hit, but within a line the values
-become uniform, which matches the table to first order only at d = 2 or
+become uniform, which matches the table to first order only at q = 2 or
 when the rows are uniform on the line. The result is marked `approximate`,
 which a file keeps as an `APPROXIMATE` line, and an approximate model
 refuses `sample` and `compile_sampler`. `to_lines` has the details.
@@ -252,19 +252,19 @@ refuses `sample` and `compile_sampler`. `to_lines` has the details.
 A `pauli_probs` key with `*` in place of its exponents (`X*`, `Z*` and `X*Z*`
 on N1, `Z*,Z*` or `X*,I` on N2) names a class: the Paulis whose non-zero
 exponents are exactly the starred coordinates. Its probability p_S is spread
-uniformly over the (d - 1)**|S| Paulis of the class S. This is the form of a
-biased channel at large d, since a class costs one entry whatever d is. Such
+uniformly over the (q - 1)**|S| Paulis of the class S. This is the form of a
+biased channel at large q, since a class costs one entry whatever q is. Such
 a channel is the same on every Pauli of a class, so its Fourier transform at
 a character depends only on the support U of the character:
 
 ```plaintext
-F(U) = sum_S p_S (-1/(d - 1))**|S and U|      (p of S = {} is 1 - sum p_S)
+F(U) = sum_S p_S (-1/(q - 1))**|S and U|      (p of S = {} is 1 - sum p_S)
 ```
 
 A subgroup mechanism on G_T, the Paulis supported on the coordinates T,
 multiplies F(U) by 1 - pi_T when T meets U. `from_circuit` therefore solves
 `log F(U) = -sum over T meeting U of lambda_T` by a Moebius inversion over
-the subsets (xtim's dem_solve_channel does the same at d = 2 with a
+the subsets (xtim's dem_solve_channel does the same at q = 2 with a
 Walsh-Hadamard transform) and sets pi_T = 1 - exp(-lambda_T). Each T with
 pi_T > 0 becomes an ordinary subgroup mechanism whose generators are the
 responses of the coordinates in T, named by the class key of T:
@@ -299,10 +299,10 @@ mechanisms that fire together already make an X*Z* Pauli.
 These mechanisms are exact and independent, so `sample`, `to_lines`,
 `to_generator_lines` and the decoders take them as they take any other
 subgroup mechanism. The
-solve costs at most 256 terms per distinct table (N2) whatever d is, with
+solve costs at most 256 terms per distinct table (N2) whatever q is, with
 the transform summed exactly over a common denominator and each binary64
 logarithm and exponential correctly rounded, so that it keeps its
-precision at d = 2147483629 and near full mixing, and so that every platform
+precision at q = 2147483629 and near full mixing, and so that every platform
 and Python gives the same bits. The C library's `log1p` and `expm1` do not:
 they differ between platforms and between processor features, and the sums
 of the transform magnify a difference of one unit in the last place.
@@ -315,41 +315,41 @@ Not every class channel has this split. When some lambda_T is negative,
 `from_circuit` raises a ValueError that names the gate and, for the most
 negative rate, the class T, its weight, and the weight that the other rates,
 as independent mechanisms, already put on T. A Z-biased channel with no X*Z*
-part, `{"X*": 1e-3, "Z*": 1e-2}`, is such a case at every d: it gives X*Z*
-the weight 0, and independent X* and Z* parts put about 1.01e-05 there. At d = 2 the split covers fewer channels than stim's split
+part, `{"X*": 1e-3, "Z*": 1e-2}`, is such a case at every q: it gives X*Z*
+the weight 0, and independent X* and Z* parts put about 1.01e-05 there. At q = 2 the split covers fewer channels than stim's split
 into lines {I, P}: PAULI_CHANNEL_1(0.001, 0.002, 0.01) has stim's split and
 no subgroup split, since Y would need a larger rate than X. A `pauli_probs`
 table that lists every Pauli compiles to an exact table mechanism instead,
-at small d.
+at small q.
 
 ## Limitations
 
-- The dimension must be prime, so that Z_d is a field. `from_circuit` with
-  `check_dimension_prime=False` still builds the model for a composite d
-  (the frame rules and the subgroup argument hold over Z_d), but `merge_lines`
+- The dimension must be prime, so that Z_q is a field. `from_circuit` with
+  `check_dimension_prime=False` still builds the model for a composite q
+  (the frame rules and the subgroup argument hold over Z_q), but `merge_lines`
   then leaves lines whose leading coefficient is not a unit unmerged, and
   `to_lines` refuses composite dimensions.
-- An N2 `prob_dist` lists all d**4 two-qudit Paulis, so `from_circuit` reads
-  one of at most 10**7 entries (d up to 56) and keeps its non-zero entries
+- An N2 `prob_dist` lists all q**4 two-qudit Paulis, so `from_circuit` reads
+  one of at most 10**7 entries (q up to 56) and keeps its non-zero entries
   as a table. Use `pauli_probs`, which lists only the Paulis that can occur,
-  at larger d.
+  at larger q.
 - A `pauli_probs` table holds only the Paulis it lists, so it cannot give
-  every power of X at large d. Use class keys there.
+  every power of X at large q. Use class keys there.
 - `to_lines` and `to_generator_lines` raise a ValueError for a model with a
   table mechanism, unless they are called with `approximate=True`, which
   gives first-order lines and marks the result approximate. Such a model
   refuses `sample` and `compile_sampler`. Sample the original model.
 - Detector and observable expressions must be linear in their measurement
   records, with no constant term. `from_circuit` checks this exactly for
-  plain arithmetic at prime d (and at any d when it has degree at most 1)
-  and for expressions over few records (d**n <= 4096), and other
+  plain arithmetic at prime q (and at any q when it has degree at most 1)
+  and for expressions over few records (q**n <= 4096), and other
   expressions only on random inputs, which can miss one that is not linear
-  (see its docstring). At prime d, plain arithmetic too large to check
+  (see its docstring). At prime q, plain arithmetic too large to check
   raises a ValueError.
 - Every detector and observable must be deterministic without noise.
   `from_circuit` checks this.
-- Noise probabilities can go up to the fully mixing value (`1 - 1/d` for
-  N1 'f' and 'p', `1 - 1/d**2` for N1 'd', `1 - 1/d**4` for N2), where
+- Noise probabilities can go up to the fully mixing value (`1 - 1/q` for
+  N1 'f' and 'p', `1 - 1/q**2` for N1 'd', `1 - 1/q**4` for N2), where
   pi = 1. Stronger noise biases away from the identity and has no subgroup
   form, so `from_circuit` rejects it.
 - A channel of class keys compiles only when its split into subgroup
@@ -415,11 +415,11 @@ _SAMPLE_CHUNK = 256
 _SAMPLE_PARALLEL_WORK = 200_000
 # Sampler tasks per thread. Each task is a run of consecutive blocks; more tasks balance the load better.
 _SAMPLE_TASKS_PER_THREAD = 8
-# The sampler's arithmetic needs d < 2**31 (see `_sample_chunks`), and so does `_expand_lines`.
+# The sampler's arithmetic needs q < 2**31 (see `_sample_chunks`), and so does `_expand_lines`.
 _MAX_SAMPLE_DIMENSION = 2 ** 31 - 1
 # With fewer unit-fault probes than this, the forward kernel runs them on the calling thread.
 _PROBE_PARALLEL_MIN = 2048
-# from_circuit reads an N2 prob_dist, which lists all d**4 two-qudit Paulis, up to this many entries.
+# from_circuit reads an N2 prob_dist, which lists all q**4 two-qudit Paulis, up to this many entries.
 _MAX_PROB_DIST_ENTRIES = 10 ** 7
 # Compute unit-fault responses with one backward sweep (True) or by pushing every unit fault forward
 # to the end of the circuit (False). Both give the same model; the forward kernel is the reference.
@@ -720,16 +720,16 @@ def depolarizing_subgroup_probability(p: float, dimension: int, num_qudits: int)
 
     Depolarizing noise applies a uniformly random non-identity Pauli with
     probability p. The equivalent subgroup mechanism applies a uniformly random
-    Pauli, identity included, with probability pi. One in d**(2n) of those
-    draws is the identity, so pi = p / (1 - d**(-2n)).
+    Pauli, identity included, with probability pi. One in q**(2n) of those
+    draws is the identity, so pi = p / (1 - q**(-2n)).
 
-    d**(-2n) is the quotient of two Python ints, rounded once (to 0.0 when it
-    is below the smallest float), so pi is the same on every platform and no d
+    q**(-2n) is the quotient of two Python ints, rounded once (to 0.0 when it
+    is below the smallest float), so pi is the same on every platform and no q
     or n overflows.
 
     Args:
         p (float): Depolarizing probability.
-        dimension (int): Qudit dimension d.
+        dimension (int): Qudit dimension q.
         num_qudits (int): Number of qudits n the channel acts on.
 
     Returns:
@@ -743,15 +743,15 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
     Probability of each line mechanism when a subgroup mechanism is split into lines.
 
     A mechanism with probability pi on a rank-k subgroup is the same channel as
-    (d**k - 1) / (d - 1) independent mechanisms, one per line of the subgroup,
-    each with probability 1 - (1 - pi) ** (d ** (1 - k)). For d = 2 this is
+    (q**k - 1) / (q - 1) independent mechanisms, one per line of the subgroup,
+    each with probability 1 - (1 - pi) ** (q ** (1 - k)). For q = 2 this is
     Gidney's decorrelated depolarization. A rank-1 mechanism is its own only
     line, so its line probability is pi exactly; the formula, evaluated in
     floating point, can change the last bit, and differently on different
     platforms.
 
     For rank 2 or more the formula is evaluated as -expm1(w * log1p(-pi)), as
-    with the C library, but with w = d ** (1 - k) the quotient of two integers
+    with the C library, but with w = q ** (1 - k) the quotient of two integers
     rounded once and log1p and expm1 correctly rounded (`sdim._class_math`,
     integer arithmetic only). Each step is then the same on every platform and
     every Python version, while the `pow`, `log1p` and `expm1` of a C library
@@ -761,7 +761,7 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
 
     Args:
         pi (float): Probability of the rank-k mechanism.
-        dimension (int): Qudit dimension d.
+        dimension (int): Qudit dimension q.
         subgroup_rank (int): Rank k of the subgroup (2n for n-qudit depolarizing).
 
     Returns:
@@ -807,7 +807,7 @@ def merge_subgroup_probabilities(*pis: float) -> float:
     Merges independent mechanisms that act on the same subgroup.
 
     The merged probability satisfies 1 - pi = (1 - pi_1)(1 - pi_2)...
-    At d = 2, where a line that fires with probability pi applies its Pauli
+    At q = 2, where a line that fires with probability pi applies its Pauli
     with probability pi / 2, this is the XOR rule p_1 (1 - p_2) + (1 - p_1) p_2.
 
     The result is the double nearest to the real number 1 - (1 - pi_1)(1 - pi_2)...
@@ -1077,7 +1077,7 @@ class ErrorMechanism:
     Without a table this is a subgroup mechanism. With probability
     `probability` it fires and adds
     a_1 * generators[0] + a_2 * generators[1] + ... to the detector and
-    observable values, with each a_j uniform on Z_d. Zero is included, so a
+    observable values, with each a_j uniform on Z_q. Zero is included, so a
     mechanism can fire and still change nothing.
 
     With a table this is a table mechanism, the exact form of a general
@@ -1097,7 +1097,7 @@ class ErrorMechanism:
     Attributes:
         probability (float): Firing probability. For a table mechanism, the
             total of the table.
-        generators (list[dict[int, int]]): Sparse vectors {target: coefficient mod d}.
+        generators (list[dict[int, int]]): Sparse vectors {target: coefficient mod q}.
             Targets 0 to num_detectors - 1 are detectors, and target
             num_detectors + k is logical observable k.
         source (str): Name of the noise gate(s) the mechanism came from.
@@ -1346,21 +1346,21 @@ class DetectorErrorModel:
         """
         Expands the model into independent rank-1 (line) mechanisms.
 
-        A rank-k mechanism with probability pi becomes (d**k - 1) / (d - 1)
+        A rank-k mechanism with probability pi becomes (q**k - 1) / (q - 1)
         line mechanisms with probability `line_probability(pi, d, k)`. Lines
-        are enumerated in the error space Z_d^k and then mapped through the
+        are enumerated in the error space Z_q^k and then mapped through the
         generators, so the expansion stays exact when the generators are
         linearly dependent. Lines with no effect are dropped and repeated
         lines are merged.
 
         Each line mechanism, when it fires, adds a uniformly random multiple
-        a * v (a uniform on Z_d, zero included) of its one vector v. At d = 2
-        that is a single shift applied with probability pi / 2; for d > 2 the
-        d - 1 non-zero multiples of v are equally likely. The number of lines
-        grows like d**(k-1), so this is only practical for small d. It is the
+        a * v (a uniform on Z_q, zero included) of its one vector v. At q = 2
+        that is a single shift applied with probability pi / 2; for q > 2 the
+        q - 1 non-zero multiples of v are equally likely. The number of lines
+        grows like q**(k-1), so this is only practical for small q. It is the
         form to use for decoders that expect independent mechanisms that each
         move along one direction of detector space, and for comparing with
-        stim at d = 2.
+        stim at q = 2.
 
         Table mechanisms. A general Pauli channel has no exact split into
         independent lines, so a model with a table mechanism is refused
@@ -1368,30 +1368,30 @@ class DetectorErrorModel:
         first-order lines, as follows:
 
         1. Row k of the table, with probability p_k and coefficients c_k,
-           shifts the detectors and observables by s_k = sum_j c_kj g_j mod d,
+           shifts the detectors and observables by s_k = sum_j c_kj g_j mod q,
            g_j being the mechanism's generators. Rows with s_k = 0 are dropped.
         2. The rows are grouped by the line their shift spans, so s and a * s
-           (a a unit mod d) are in one group. Let q be the sum of the
+           (a a unit mod q) are in one group. Let r be the sum of the
            probabilities of a group.
         3. Each group becomes one line mechanism on its shift, scaled so its
            first coefficient is 1, with probability
-           pi = min(1, q * d / (d - 1)).
+           pi = min(1, r * q / (q - 1)).
 
-        The table mechanism moves along a group's line with probability q,
+        The table mechanism moves along a group's line with probability r,
         and a line mechanism with probability pi moves along its line with
-        probability pi * (d - 1) / d, so this pi matches q exactly while
-        q <= (d - 1) / d. What the lines keep, at every d: the probability
+        probability pi * (q - 1) / q, so this pi matches r exactly while
+        r <= (q - 1) / q. What the lines keep, at every q: the probability
         that the mechanism's shift is a non-zero point of a given line, and
         so the probability that a detector or observable changes, to first
         order in the probabilities of the table. Two lines of one table both
-        fire with probability of order q**2, where the rows of the table are
+        fire with probability of order r**2, where the rows of the table are
         disjoint, so the joint law agrees to first order only. Within a line
-        the shift becomes uniform on the d - 1 non-zero multiples, so the
-        law of the values themselves agrees to first order only at d = 2, or
-        when the rows of each group put equal probability on all d - 1
-        multiples of its shift. A table with one such group, and q at most
-        (d - 1) / d, is copied exactly. A table mechanism gives at most one
-        line per row, whatever d is, and the lines go through the same
+        the shift becomes uniform on the q - 1 non-zero multiples, so the
+        law of the values themselves agrees to first order only at q = 2, or
+        when the rows of each group put equal probability on all q - 1
+        multiples of its shift. A table with one such group, and r at most
+        (q - 1) / q, is copied exactly. A table mechanism gives at most one
+        line per row, whatever q is, and the lines go through the same
         merging as the others. The result is marked `approximate`.
 
         Args:
@@ -1409,7 +1409,7 @@ class DetectorErrorModel:
 
         Raises:
             ValueError: If the dimension is not prime (the line decomposition
-                needs Z_d to be a field), a mechanism needs more than
+                needs Z_q to be a field), a mechanism needs more than
                 `max_lines_per_mechanism` lines, a probability is not in
                 [0, 1], or the model has a table mechanism and `approximate`
                 is False. With `approximate` True, also if a table mechanism
@@ -1521,9 +1521,9 @@ class DetectorErrorModel:
         """
         Replaces every mechanism by one line per basis vector of its subgroup.
 
-        `to_lines` is exact and makes (d**k - 1) / (d - 1) lines from a rank-k
+        `to_lines` is exact and makes (q**k - 1) / (q - 1) lines from a rank-k
         mechanism. This method makes k of them, so the size of its result does
-        not depend on d. The price is that the result is an approximation of
+        not depend on q. The price is that the result is an approximation of
         the model whenever a mechanism has rank 2 or more. The returned
         `GeneratorLineModel` says so in its `approximate` attribute.
 
@@ -1543,34 +1543,34 @@ class DetectorErrorModel:
         heuristic and not a minimum. Every basis vector is sorted by target
         and scaled so that its first coefficient is 1, as `merge_lines` does.
         The work for one mechanism is polynomial in its number of generators
-        and in the number of targets they touch, and nothing depends on d.
+        and in the number of targets they touch, and nothing depends on q.
 
         The probability rule. A mechanism that fires with probability pi adds
-        a_1 * b_1 + ... + a_r * b_r with (a_1, ..., a_r) uniform on Z_d^r. Its
-        coordinate a_j is therefore zero with probability 1 - pi * (1 - 1/d)
-        and takes each non-zero value with probability pi / d. That is the law
+        a_1 * b_1 + ... + a_r * b_r with (a_1, ..., a_r) uniform on Z_q^r. Its
+        coordinate a_j is therefore zero with probability 1 - pi * (1 - 1/q)
+        and takes each non-zero value with probability pi / q. That is the law
         of a line mechanism on b_j with probability pi, so every line gets
 
             probability(line j) = pi.
 
-        The same number comes out of the exact decomposition: d**(r - 1) of
+        The same number comes out of the exact decomposition: q**(r - 1) of
         the lines of `to_lines` have a non-zero j-th coordinate, each has
-        probability 1 - (1 - pi) ** (d ** (1 - r)), and merging them with
+        probability 1 - (1 - pi) ** (q ** (1 - r)), and merging them with
         `merge_subgroup_probabilities` gives 1 - (1 - pi) = pi.
 
         What is exact and what is not. Each line alone has the exact law of
         its coordinate, for every pi. So the probability that line j carries a
-        non-zero shift, pi * (1 - 1/d), is exact, and so is the expected
-        number of lines that do, r * pi * (1 - 1/d). A detector touched by
+        non-zero shift, pi * (1 - 1/q), is exact, and so is the expected
+        number of lines that do, r * pi * (1 - 1/q). A detector touched by
         exactly one line of a mechanism fires with its exact probability. The
         joint law is not kept: the r lines fire independently, while the r
         coordinates of the mechanism fire together. Two coordinates are both
-        non-zero with probability pi * (1 - 1/d)**2 in the mechanism and
-        pi**2 * (1 - 1/d)**2 in the result, and a detector touched by m lines
-        of one mechanism fires with probability (1 - (1 - pi)**m) * (1 - 1/d)
-        in place of pi * (1 - 1/d). No choice of r independent lines can match
+        non-zero with probability pi * (1 - 1/q)**2 in the mechanism and
+        pi**2 * (1 - 1/q)**2 in the result, and a detector touched by m lines
+        of one mechanism fires with probability (1 - (1 - pi)**m) * (1 - 1/q)
+        in place of pi * (1 - 1/q). No choice of r independent lines can match
         the joint law to first order in pi when r >= 2, because the mechanism
-        puts first-order weight on all (d**r - 1) / (d - 1) lines of S. A
+        puts first-order weight on all (q**r - 1) / (q - 1) lines of S. A
         mechanism of rank 1 is copied exactly.
 
         Lines of different mechanisms that coincide are not merged, so the
@@ -1583,11 +1583,11 @@ class DetectorErrorModel:
         unless `approximate` is True. Then each table mechanism becomes the
         first-order lines that `to_lines` makes from it, by the same rule:
         the rows are grouped by the line their shift spans, rows with no
-        shift are dropped, and a group with total probability q gets
-        pi = min(1, q * d / (d - 1)). That is at most one line per row,
-        whatever d is, and the result is marked `approximate`.
+        shift are dropped, and a group with total probability t gets
+        pi = min(1, t * q / (q - 1)). That is at most one line per row,
+        whatever q is, and the result is marked `approximate`.
 
-        Use this as the input of a decoder at large d, where `to_lines` cannot
+        Use this as the input of a decoder at large q, where `to_lines` cannot
         be built. It is not for sampling: `sample` and `compile_sampler` of an
         approximate result raise a ValueError, since they would draw the lines
         independently. Sample this model instead.
@@ -1606,7 +1606,7 @@ class DetectorErrorModel:
                 replaced, or this model is approximate itself.
 
         Raises:
-            ValueError: If the dimension is not prime (a basis needs Z_d to be
+            ValueError: If the dimension is not prime (a basis needs Z_q to be
                 a field), a target or coefficient is not an integer, or the
                 model has a table mechanism and `approximate` is False. With
                 `approximate` True, also if a table mechanism is not
@@ -2536,7 +2536,7 @@ class SparseDetectors(NamedTuple):
     The non-zero detectors of shot s are
     `detector_index[offsets[s]:offsets[s + 1]]`, in strictly increasing
     order, and `value[offsets[s]:offsets[s + 1]]` holds their values,
-    residues in 1 .. d - 1. A detector that is not listed is 0 in that
+    residues in 1 .. q - 1. A detector that is not listed is 0 in that
     shot. `CompiledDemSampler.sample_sparse` returns this form, and its
     shots are the non-zero entries of the rows `CompiledDemSampler.sample`
     returns for the same stream. The size is one number per shot and two
@@ -2997,7 +2997,7 @@ class _ScratchRows:
     The scratch rows of `_sample_chunks_sparse`, one per thread that draws, reused from call to call.
 
     A row is (acc, marks, touched, spare, dirty): acc holds num_detectors
-    entries in the narrowest dtype that holds d - 1 (1 to 4 bytes), marks
+    entries in the narrowest dtype that holds q - 1 (1 to 4 bytes), marks
     is a uint64 bitmap of one bit per detector, touched and spare are
     int32 arrays of num_detectors + 1 entries (detector indices are below
     2**31), of which a shot uses only as many as it touches, and dirty is
@@ -4099,7 +4099,7 @@ def _apply_fired(fired, dtype, d: int, num_detectors: int, num_observables: int,
     return det, obs
 
 
-# The dtypes dtype="auto" picks from, narrowest first. uint32 holds every residue the sampler draws (d < 2**31).
+# The dtypes dtype="auto" picks from, narrowest first. uint32 holds every residue the sampler draws (q < 2**31).
 _AUTO_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32))
 
 
@@ -4671,8 +4671,8 @@ def _monomial_product(a: tuple, b: tuple, period: int):
     """
     The `_Polynomial.c` key of the product of two monomials given as (position, exponent) pairs.
 
-    With period = d - 1 (prime d) exponents are reduced to 1 .. d - 1, which keeps the function
-    on Z_d the same, since x ** d = x there.
+    With period = q - 1 (prime q) exponents are reduced to 1 .. q - 1, which keeps the function
+    on Z_q the same, since x ** q = x there.
     """
     powers = dict(a)
     for j, e in b:
@@ -4967,17 +4967,17 @@ def _is_straight_line_arithmetic(fn) -> bool:
 
 def _symbolic_coefficients(fn, n: int, dimension: int, cache: dict, name: str | None = None):
     """
-    Coefficients (c_0, c_1, ..., c_n) mod d of a detector function, from one symbolic call.
+    Coefficients (c_0, c_1, ..., c_n) mod q of a detector function, from one symbolic call.
 
     Returns None when the function is not plain straight-line arithmetic or uses an operation
     that `_Polynomial` refuses; the caller then decides it numerically (`_numeric_coefficients`).
-    The call gives the function as a polynomial mod d. For prime d that settles exactly whether
-    it is affine on Z_d^n: if not, this raises the ValueError the numeric path raises, naming
-    `name`, or without a name returns None. For composite d a polynomial of degree 2 or more can
+    The call gives the function as a polynomial mod q. For prime q that settles exactly whether
+    it is affine on Z_q^n: if not, this raises the ValueError the numeric path raises, naming
+    `name`, or without a name returns None. For composite q a polynomial of degree 2 or more can
     still be affine (2 x**2 = 2 x mod 4), so it gives None.
 
-    For prime d, plain arithmetic whose expansion stops at `_MAX_PRODUCT_TERMS` also raises
-    (see `_too_large_to_check`), unless Z_d^n is small enough for the numeric path to evaluate
+    For prime q, plain arithmetic whose expansion stops at `_MAX_PRODUCT_TERMS` also raises
+    (see `_too_large_to_check`), unless Z_q^n is small enough for the numeric path to evaluate
     everywhere: random probes would rarely see a product of many records. The result depends
     only on the code object and n, so it is cached on them.
     """
@@ -5051,18 +5051,18 @@ def _too_large_to_check(fn, n: int, dimension: int):
             f"of multiples of records")
 
 
-# The numeric path evaluates a detector function on all of Z_d^n when that has at most this many
+# The numeric path evaluates a detector function on all of Z_q^n when that has at most this many
 # points, which decides exactly whether it is affine. Each point costs about a microsecond, and a
 # repeated expression is only decided once (see `_numeric_coefficients`).
 _MAX_EXHAUSTIVE_POINTS = 2 ** 12
-# Random inputs that the numeric probes try at d = 2. There a polynomial of degree k that is not
+# Random inputs that the numeric probes try at q = 2. There a polynomial of degree k that is not
 # affine differs from the affine function read off the unit vectors on at least a share 2**-k of
-# the inputs (1 - k/d at prime d > k), so larger d get fewer: 128 / log2(d), but at least 16.
+# the inputs (1 - k/q at prime q > k), so larger q get fewer: 128 / log2(q), but at least 16.
 _RANDOM_PROBES = 128
 
 
 def _can_evaluate_everywhere(n: int, dimension: int) -> bool:
-    """Whether Z_d^n has at most `_MAX_EXHAUSTIVE_POINTS` points (n is small then, since d >= 2)."""
+    """Whether Z_q^n has at most `_MAX_EXHAUSTIVE_POINTS` points (n is small then, since q >= 2)."""
     return n < _MAX_EXHAUSTIVE_POINTS.bit_length() and dimension ** n <= _MAX_EXHAUSTIVE_POINTS
 
 
@@ -5094,12 +5094,12 @@ def _exhaustive_coefficients(fn, n: int, dimension: int):
 
 def _probed_coefficients(fn, n: int, dimension: int):
     """
-    Coefficients (c_0, c_1, ..., c_n) mod d of a detector function, read by evaluating it on probes.
+    Coefficients (c_0, c_1, ..., c_n) mod q of a detector function, read by evaluating it on probes.
 
     Evaluating on the zero vector gives the constant term and on unit vectors the coefficients,
     and further probes look for an input where the function is not affine. Unlike the symbolic
     call and `_exhaustive_coefficients`, this misses a function that agrees with an affine one on
-    every probe, such as the product of many records at d = 2. The probes depend only on n and d,
+    every probe, such as the product of many records at q = 2. The probes depend only on n and q,
     so the verdict does not depend on where the detector sits. If a probe shows the function is
     not affine, this returns the reason, as `_exhaustive_coefficients` does.
     """
@@ -5143,10 +5143,10 @@ def _probed_coefficients(fn, n: int, dimension: int):
 
 def _numeric_coefficients(fn, n: int, dimension: int, cache: dict):
     """
-    Coefficients (c_0, c_1, ..., c_n) mod d of a detector function that `_symbolic_coefficients`
+    Coefficients (c_0, c_1, ..., c_n) mod q of a detector function that `_symbolic_coefficients`
     leaves undecided, or the reason it is not affine.
 
-    With at most `_MAX_EXHAUSTIVE_POINTS` points in Z_d^n the function is evaluated on all of
+    With at most `_MAX_EXHAUSTIVE_POINTS` points in Z_q^n the function is evaluated on all of
     them, which decides exactly; otherwise it is probed, which can miss a function that is not
     affine. The verdict is cached on the code object and n when nothing else can change it: no
     defaults or closure, and the globals sdim compiles detectors with.
@@ -5167,11 +5167,11 @@ def _numeric_coefficients(fn, n: int, dimension: int, cache: dict):
     return result
 
 
-# Per (code, number of records, d) of a detector function sdim compiled: its coefficients, or why
+# Per (code, number of records, q) of a detector function sdim compiled: its coefficients, or why
 # it is not affine (see _decide_form).  Cleared when it grows past _MAX_KNOWN_FORMS.
 _KNOWN_FORMS: dict = {}
 _MAX_KNOWN_FORMS = 1 << 14
-# Per (expression, d): the key of its verdict in _KNOWN_FORMS and what _store_coefficients makes of
+# Per (expression, q): the key of its verdict in _KNOWN_FORMS and what _store_coefficients makes of
 # it, used while that verdict is known.  The template and function of an expression never change.
 _STORE_TERMS: dict = {}
 
@@ -5206,23 +5206,23 @@ def _detector_coefficients(detector_info, dimension: int):
     function of the values of the records it reads (`rec[0]`, `rec[1]`, ...
     are the records listed in its arguments, in order), wrapped in
     `sdim.program._detector_mod` (normally). Whether such a function of n
-    records is affine on Z_d^n is decided by the first of these that applies:
+    records is affine on Z_q^n is decided by the first of these that applies:
 
     - Plain straight-line arithmetic (record lookups by constant index,
       integer constants, unary minus, binary +, - and *, ** by a non-negative
-      integer constant, % by a non-zero multiple of d) whose products stay
+      integer constant, % by a non-zero multiple of q) whose products stay
       within `_MAX_PRODUCT_TERMS`: one call on symbolic `_Polynomial` records
-      gives it exactly as a polynomial mod d. Degree at most 1 proves it
-      affine, with its coefficients, and for prime d a higher degree proves
+      gives it exactly as a polynomial mod q. Degree at most 1 proves it
+      affine, with its coefficients, and for prime q a higher degree proves
       it is not.
-    - Z_d^n has at most `_MAX_EXHAUSTIVE_POINTS` points: the function is
-      evaluated on all of them, which decides exactly at any d.
-    - Prime d and plain arithmetic whose expansion stops at
+    - Z_q^n has at most `_MAX_EXHAUSTIVE_POINTS` points: the function is
+      evaluated on all of them, which decides exactly at any q.
+    - Prime q and plain arithmetic whose expansion stops at
       `_MAX_PRODUCT_TERMS`: it is rejected for its constant term, if it has
       one, or else as too large to check.
     - Anything else (calls such as abs, //, comparisons, unary +, % by other
       numbers, ** by a negative number or a record, or a polynomial of degree
-      2 or more at composite d): it is evaluated on the zero vector (the
+      2 or more at composite q): it is evaluated on the zero vector (the
       constant term) and unit vectors (the coefficients), then checked for
       linearity on doubled unit vectors, random inputs and, for at most 40
       records, every pair of unit vectors. A function that is not affine but
@@ -5233,12 +5233,12 @@ def _detector_coefficients(detector_info, dimension: int):
 
     Args:
         detector_info: The DetectorData returned by `Program._build_ir`.
-        dimension (int): Qudit dimension d.
+        dimension (int): Qudit dimension q.
 
     Returns:
         tuple: (dets, obs, det_labels, obs_labels). dets and obs hold, for each
             detector and each observable in order, a dict {absolute measurement
-            record index: coefficient mod d}, with the coefficients of a record
+            record index: coefficient mod q}, with the coefficients of a record
             read twice added up and zero coefficients left out. The labels are
             the DETECTOR / LOGICAL_OBSERVABLE labels, "" for none.
 
@@ -5261,7 +5261,7 @@ def _detector_coefficients(detector_info, dimension: int):
         form = forms.get((unique_index, n))
         if form is None:
             fn = functions[unique_index]
-            # The verdict of a function sdim compiled depends only on its code, n and d.
+            # The verdict of a function sdim compiled depends only on its code, n and q.
             key = (fn.__code__, n, dimension) if _compiled_by_sdim(fn) else None
             form = None if key is None else known.get(key)
             if form is None:
@@ -6752,7 +6752,7 @@ def _store_split(operations, circuit: Circuit, n_qudits: int, d: int):
 _LINEAR_DECIDERS = (_program_module._record_template, _program_module._compile_detector, _decide_form,
                     _symbolic_result)
 
-# (1 - 1/d, 1 - 1/d**2, 1 - 1/d**4) of _store_noise_rows, by d.
+# (1 - 1/q, 1 - 1/q**2, 1 - 1/q**4) of _store_noise_rows, by q.
 _NOISE_DENOMINATORS: dict = {}
 
 
@@ -7066,7 +7066,7 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
             value, a two-qudit gate acts on one qudit twice, a detector or
             observable expression has a non-zero constant term, is found not
             to be linear in its records or is plain arithmetic too large to
-            check at prime d (see `DetectorErrorModel.from_circuit`), or a
+            check at prime q (see `DetectorErrorModel.from_circuit`), or a
             detector or observable is not deterministic without noise.
         IndexError: If a gate acts on a qudit outside the circuit.
     """

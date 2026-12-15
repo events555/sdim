@@ -369,7 +369,7 @@ def test_a_pair_without_an_edge_raises_key_error():
 
 
 def test_a_coefficient_without_an_inverse_raises_value_error():
-    # d = 4 is not prime: the edge's coefficient 2 at detector 0 has no inverse.
+    # q = 4 is not prime: the edge's coefficient 2 at detector 0 has no inverse.
     compiled = CompiledMatchingDecoder(
         dimension=4, num_detectors=1, num_observables=1,
         edge_u=np.array([0]), edge_cu=np.array([2]), edge_v=np.array([-1]), edge_cv=np.array([0]),
@@ -391,12 +391,12 @@ def test_detections_of_the_wrong_shape_are_refused(shape):
     assert compiled.decode_shots(np.ones((5, 4), dtype=np.int64)).shape == (5, 1)
 
 
-# -- decode_batch at d = 2 -------------------------------------------------------------------------
+# -- decode_batch at q = 2 -------------------------------------------------------------------------
 
 @pytest.mark.parametrize("code", ["repetition", "surface"])
 def test_decode_batch_at_d2_matches_the_per_shot_path(code, monkeypatch):
     """
-    At d = 2, decode_shots decodes a block with one decode_batch call. The hand-built graphs have
+    At q = 2, decode_shots decodes a block with one decode_batch call. The hand-built graphs have
     small integer weights, so equal-weight paths are common: PyMatching's 64-bit observable masks
     disagree with decode_to_edges_array on some of these shots, and the batch path must not.
     """
@@ -454,7 +454,7 @@ def test_decode_batch_needs_d2_and_positive_weights():
 
 def grid_decoders(rows: int, cols: int, seed: int, spread: bool) -> tuple:
     """
-    The default and the fast decoder at d = 2 on a rows x cols grid of detectors, with boundary
+    The default and the fast decoder at q = 2 on a rows x cols grid of detectors, with boundary
     edges on the first and last column. Observable 0 is on the left boundary edges, observable 1
     on a random third of the edges. The weights are 1 or 2, so that corrections of equal weight
     are common, or with `spread`, random integers from 1000 to 59999.
@@ -571,7 +571,7 @@ def shortest_path_observables(adjacent: defaultdict, x: int, y: int) -> tuple[in
 @pytest.mark.parametrize("code", ["repetition", "surface"])
 def test_fast_differs_only_between_paths_of_equal_weight(code):
     """
-    On the hand-built graphs at d = 2, whose weights tie often: PyMatching reports the same
+    On the hand-built graphs at q = 2, whose weights tie often: PyMatching reports the same
     matching weight with both settings on every shot. Where the predictions differ, both settings
     matched the same pairs of detection events, that weight is the sum of the pairs' shortest
     distances, and each prediction is a sum over the pairs of the observables of a shortest path

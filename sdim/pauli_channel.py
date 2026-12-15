@@ -19,7 +19,7 @@ times X^a2 Z^b2 on the second.  A key is written in one of two forms:
 A class key writes `*` in place of every exponent it has: `X*`, `Z*` and `X*Z*` on one qudit, and
 words such as `Z*,Z*`, `X*,I` or `X*Z*,X*Z*` on two (a caret is allowed, `X^*`).  It names a class
 of Paulis: those whose non-zero exponents sit exactly on the starred coordinates.  `X*` is the
-class of X^a for a = 1 .. d - 1, and `X*Z*` the (d - 1)**2 Paulis X^a Z^b with a and b both
+class of X^a for a = 1 .. q - 1, and `X*Z*` the (q - 1)**2 Paulis X^a Z^b with a and b both
 non-zero.  The probability of a class key is the total of its class, spread uniformly over the
 Paulis in it.  As a tuple, a class key holds the string `*` on each starred coordinate and 0 on
 the others, such as `("*", 0)` for `X*` or `(0, "*", 0, "*")` for `Z*,Z*`.  A class key does not
@@ -404,7 +404,7 @@ def _excess_over_one(probabilities) -> float:
 
 # The tables that canonical_pauli_probs returned most recently, keyed by id(), so that Circuit.add_gate
 # can take a table passed back in (the params["pauli_probs"] of a gate, say) without the check that
-# is linear in its entries.  Each value holds (table, d, num_qudits, len(table)).  The reference to the
+# is linear in its entries.  Each value holds (table, q, num_qudits, len(table)).  The reference to the
 # table keeps it alive, so its id cannot be reused by another object while it is listed.  The listed
 # tables are at most _VALIDATED_SIZE tables and at most _VALIDATED_ENTRIES entries in all, except that
 # the newest table is always listed, whatever its size.  The oldest is dropped first, and a dropped
@@ -442,7 +442,7 @@ def _remember(table: dict, d: int, num_qudits: int) -> None:
 
 
 # How canonical_pauli_probs maps a dict of string keys and float probabilities to its table, keyed
-# by (d, num_qudits, the dict's items): the exponents of each entry of the table, in its order, and
+# by (q, num_qudits, the dict's items): the exponents of each entry of the table, in its order, and
 # the position of the item that gives its probability.  _reuse_or_canonical reads it for a dict
 # equal to one it checked before.  At most _RECIPES_SIZE dicts are kept, each of a few entries.
 _RECIPES: dict = {}
@@ -607,12 +607,12 @@ class PauliTableSampler:
     with `conditional` instead.
 
     A table of class keys (uniform is True) picks a class the same way.  The simulator then draws
-    each starred exponent uniformly from 1 .. d - 1, independently, which applies every Pauli of
+    each starred exponent uniformly from 1 .. q - 1, independently, which applies every Pauli of
     the class with the same probability.  For such a table, exponents holds the support pattern
     of each class: 1 on a starred coordinate and 0 elsewhere.
 
     Every array holds one row per listed entry, so the memory is linear in the number of entries
-    and does not depend on d.
+    and does not depend on q.
 
     Attributes:
         num_qudits (int): 1 for N1, 2 for N2.

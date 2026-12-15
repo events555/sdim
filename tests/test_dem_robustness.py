@@ -88,7 +88,7 @@ def test_numpy_entries_added_after_construction(i):
 
 def test_numpy_dimension_set_after_construction(monkeypatch):
     """A NumPy dimension set after the constructor overflowed the line count of to_lines (which then started
-    listing about d**3 lines) and made merge_lines raise TypeError."""
+    listing about q**3 lines) and made merge_lines raise TypeError."""
     def expand(*args):
         raise AssertionError("to_lines expanded the mechanism")
 
@@ -117,8 +117,8 @@ def test_entries_that_are_not_integers_are_left_for_sample_to_reject():
 
 
 def test_to_lines_refuses_too_many_lines_for_a_numpy_dimension(monkeypatch):
-    """With a NumPy dimension, the line count (d ** k - 1) // (d - 1) overflowed int64 and went negative, so
-    to_lines skipped the max_lines_per_mechanism check and started listing about d**3 lines."""
+    """With a NumPy dimension, the line count (q ** k - 1) // (q - 1) overflowed int64 and went negative, so
+    to_lines skipped the max_lines_per_mechanism check and started listing about q**3 lines."""
     def expand(*args):
         raise AssertionError("to_lines expanded the mechanism")
 
@@ -268,7 +268,7 @@ def test_composite_dimensions_keep_the_numeric_path_for_higher_degrees():
 
 
 def test_large_products_are_too_large_to_check():
-    """Expanding a product of long sums, or a high power of one, is bounded. Past the bound, at prime d and over
+    """Expanding a product of long sums, or a high power of one, is bounded. Past the bound, at prime q and over
     too many records to evaluate everywhere, the detector is rejected as too large to check: the probes that
     used to decide it rarely see a product of many records."""
     n = 200

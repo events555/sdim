@@ -1,10 +1,10 @@
 """Exact values from the Pauli frame sampler where int64 arithmetic used to overflow.
 
 Ring expressions (integer literals, rec[j], +, -, unary + and -, *, ** by a non-negative literal and %
-by a literal that d divides) must give their exact value mod d on the measurement shifts, for dimensions
+by a literal that q divides) must give their exact value mod q on the measurement shifts, for dimensions
 near 2**31, literals of 2**63 or more, and products and powers of records alike.  Every other expression
 must give the same values as before, from NumPy int64 arithmetic.  Measurement outcomes must be
-(reference + shift) mod d, under NumPy 2 and under NumPy 1.x's value-based casting alike.
+(reference + shift) mod q, under NumPy 2 and under NumPy 1.x's value-based casting alike.
 """
 
 import itertools
@@ -194,7 +194,7 @@ NON_RING = [
 ]
 if np.lib.NumpyVersion(np.__version__) >= "2.0.0":
     # A power by a computed exponent beyond int64, which NumPy 2 refuses at once (NumPy 1.x computes it on
-    # Python ints, without end).  The ring pass used to take it mod d first, with a million squarings.
+    # Python ints, without end).  The ring pass used to take it mod q first, with a million squarings.
     NON_RING.append("rec[0] ** 2 ** 2 ** 20")
 
 

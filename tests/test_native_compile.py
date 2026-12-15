@@ -1,7 +1,7 @@
 """
 The compile pipeline of the frame samplers in sdim._native against the Python and numba path it
 replaces (SDIM_NO_NATIVE=1 runs only the latter): the same arrays, the same reference shot, the
-same final tableau and the same draws from `random`, on random circuits at d = 2, 3, 5, 7, 65537
+same final tableau and the same draws from `random`, on random circuits at q = 2, 3, 5, 7, 65537
 and 2147483629 with every gate the parser takes, resets, measurements and noise.
 """
 

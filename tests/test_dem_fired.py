@@ -435,8 +435,8 @@ def test_sampler_replay_of_one_shot_is_fast_after_the_first_call():
 # The default call is what it was
 
 
-# sha256 of the rows of sample(1), sample(7), ..., sample(2000) (SPLITS) for model_of(d, kind), recorded
-# from calls without fired lists. Keys are d/kind/seed/dtype.
+# sha256 of the rows of sample(1), sample(7), ..., sample(2000) (SPLITS) for model_of(q, kind), recorded
+# from calls without fired lists. Keys are q/kind/seed/dtype.
 RECORDED = {
     '2/mixed/0/auto': 'a4faab4a1c1fd0e2',
     '2/mixed/0/int64': '9f9b928df2729d9e',

@@ -2,7 +2,7 @@
 A compiled gate loop for the tableau shots of `Program`, on the prime-dimension `ExtendedTableau`.
 
 `Program._simulate_tableau` used to apply one gate at a time from Python and reduce the whole
-tableau mod d every 64 gates.  On a surface code memory circuit with n qudits and G gates that
+tableau mod q every 64 gates.  On a surface code memory circuit with n qudits and G gates that
 reduction costs about G * n**2 / 64, and it dominated the reference shot of the frame sampler:
 4.5 s of 5.4 s at distance 21 (n = 1261, G = 150468).  The numba gate kernels in
 `tableau_optimized` already leave every entry they touch reduced, so after one reduction at the
@@ -33,11 +33,11 @@ every residue mod the phase order, and writes it back at the end.  All arithmeti
 narrower, so a gate moves 2 to 8 times fewer bytes.  Noise gates go through `Program.apply_gate`,
 which needs the tableau's own int64 arrays, so with noise on the loop works on those.
 
-Cost per shot, for n qudits, G gates, M measurements and a dimension d below 2**31: O(n**2) to copy
+Cost per shot, for n qudits, G gates, M measurements and a dimension q below 2**31: O(n**2) to copy
 and reduce the tableau and to count the X powers, O(n) per gate, O(n) per deterministic measurement
 whose stabilizers have no X power, and O(n * k) per other measurement, where k is the number of
-stabilizers involved.  Nothing depends on d except the width of the copy (1 byte per entry below
-d = 127, 2 below 32767, 4 above).  Memory is the tableau's 4 n**2 + 2 n entries, the narrow copy,
+stabilizers involved.  Nothing depends on q except the width of the copy (1 byte per entry below
+q = 127, 2 below 32767, 4 above).  Memory is the tableau's 4 n**2 + 2 n entries, the narrow copy,
 and O(G) for the compiled operations.
 """
 
@@ -87,7 +87,7 @@ _DONE = 0
 _RANDOM = 1        # a random measurement at the returned position, rotated into the Z basis
 _NOISE_GATE = 2    # a noise gate at the returned position, while noise is on
 
-# Whether shots at d = 2 without noise run on bit-packed rows (tableau_bits), which give the same
+# Whether shots at q = 2 without noise run on bit-packed rows (tableau_bits), which give the same
 # results as the int64 loop faster; False keeps the int64 loop.
 _BIT_ROWS = True
 # The codes in the order `tableau_bits._run_bits` reads them.
@@ -202,9 +202,9 @@ def _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, inverse):
 @_kernel
 def _hadamard_qubit_rows(xr, zr, ph, xcount):
     """
-    H on rows of a reduced tableau at d = 2, where H and H^-1 agree: (x, z) -> (z, x), and the
+    H on rows of a reduced tableau at q = 2, where H and H^-1 agree: (x, z) -> (z, x), and the
     phase (mod 4) gains 2 x z, a flip of its bit 1.  This is what `_hadamard_rows` computes from
-    reduced rows at d = 2 (d - v is v for v in {0, 1}), without its reduction passes, which change
+    reduced rows at q = 2 (q - v is v for v in {0, 1}), without its reduction passes, which change
     nothing on a reduced tableau.  xcount (empty for the destabilizers) follows the new X row.
     """
     count = xcount.shape[0] != 0
@@ -1015,7 +1015,7 @@ class LazyTableau:
 
     @classmethod
     def identity(cls, initial, native):
-        """A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, d)."""
+        """A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, q)."""
         if copyreg.dispatch_table.get(ExtendedTableau) is not None:
             return None
         items = _fresh_items(initial.num_qudits, initial.dimension)

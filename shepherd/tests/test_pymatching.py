@@ -1,4 +1,4 @@
-"""Tests of the "pymatching" decoder (binarized MWPM lifted to Z_d), on the qudit repetition code."""
+"""Tests of the "pymatching" decoder (binarized MWPM lifted to Z_q), on the qudit repetition code."""
 
 from __future__ import annotations
 

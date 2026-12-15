@@ -195,7 +195,7 @@ def test_distribution_refusals():
 # The conditional law
 
 def _ten_mechanisms(with_always=False, grouped=False):
-    """Ten counted mechanisms at d = 3, ranks 1 and 2, on 3 detectors and 1 observable.
+    """Ten counted mechanisms at q = 3, ranks 1 and 2, on 3 detectors and 1 observable.
 
     With `with_always`, a pi = 1 mechanism, a pi = 0 mechanism and one without entries are mixed in,
     so indices into `dem.mechanisms` differ from positions among the counted mechanisms. With
@@ -651,7 +651,7 @@ def test_rows_only_move_the_targets_of_the_fired_mechanisms():
 
 
 # ---------------------------------------------------------------------------
-# Large dimensions: no enumeration, checks that hold for any d
+# Large dimensions: no enumeration, checks that hold for any q
 
 _LARGE_DIMENSIONS = [65537, 1000003, 2147483629]
 _MASK64 = (1 << 64) - 1
@@ -1008,7 +1008,7 @@ def test_fixed_seed_values_of_sample_with_fault_count():
 # The stratified estimator
 
 def _code_model(p, with_always=False):
-    """A small d = 3 model: 4 detectors, 1 observable, 14 mechanisms of ranks 1 and 2."""
+    """A small q = 3 model: 4 detectors, 1 observable, 14 mechanisms of ranks 1 and 2."""
     mechs = []
     for i in range(5):
         # A chain of data errors, each seen by two neighbouring detectors (one at the ends).
@@ -1135,7 +1135,7 @@ def test_stratified_estimate_bookkeeping():
     decode.calls.clear()
     many = stratified_logical_error_rate(dem, decode, 4, 3000, seed=8, batch_size=512)
     assert many.failures.tolist() == one.failures.tolist() and max(decode.calls) == 512
-    # Predictions may be any representatives mod d, in any integer dtype.
+    # Predictions may be any representatives mod q, in any integer dtype.
     shifted = stratified_logical_error_rate(dem, lambda x: (decode(x) + 3).astype(np.int16), 4, 3000, seed=8)
     assert shifted.failures.tolist() == one.failures.tolist()
     # A compiled sampler goes on with its own fault-count stream.

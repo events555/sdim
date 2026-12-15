@@ -25,7 +25,7 @@ from sdim.program import Program, SimulationOptions, simulate_frame
 
 @pytest.mark.parametrize("p", [1e-4, 0.01, 0.2, 0.7])
 def test_gidney_qubit_formulas(p):
-    """At d = 2 the line probabilities reduce to Gidney's closed forms."""
+    """At q = 2 the line probabilities reduce to Gidney's closed forms."""
     # rel_tol is loose because the closed forms lose digits to cancellation at small p.
     pi1 = depolarizing_subgroup_probability(p, 2, 1)
     assert math.isclose(line_probability(pi1, 2, 2) / 2,
@@ -273,7 +273,7 @@ def test_mechanism_count_independent_of_dimension():
 
 
 # --------------------------------------------------------------------------
-# d = 2 against stim (stim's DEPOLARIZE1/2 use Gidney's decorrelation)
+# q = 2 against stim (stim's DEPOLARIZE1/2 use Gidney's decorrelation)
 
 
 def test_matches_stim_at_qubit_dimension():
@@ -365,7 +365,7 @@ def test_probability_above_full_mixing_is_rejected():
 
 
 def test_fully_mixing_probability_is_supported():
-    """pi = 1 exactly (X with probability 1/2 at d = 2) used to crash the merge."""
+    """pi = 1 exactly (X with probability 1/2 at q = 2) used to crash the merge."""
     dem = DetectorErrorModel.from_circuit(_flip_circuit(2, 0.5, 0.01))
     assert len(dem.mechanisms) == 1 and dem.mechanisms[0].probability == 1.0
     lines = dem.to_lines()
@@ -691,8 +691,8 @@ print([_is_prime(c) for c in (318665857834031151167461, 331704406467988738596198
 
 
 def test_large_prime_dimensions_are_checked_quickly(tmp_path):
-    """The prime check was trial division up to sqrt(d): DIMENSION 2**89 - 1 never finished reading, and
-    to_lines at d = 2**61 - 1 never finished either. (In a subprocess, so the old code fails on the timeout.)"""
+    """The prime check was trial division up to sqrt(q): DIMENSION 2**89 - 1 never finished reading, and
+    to_lines at q = 2**61 - 1 never finished either. (In a subprocess, so the old code fails on the timeout.)"""
     import os
     import subprocess
     import sys
