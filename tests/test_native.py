@@ -680,6 +680,33 @@ def test_dem_sampler_plan_reads_its_mechanisms_again_after_a_field_runs_python()
     assert _native.dem_sampler_plan(mechs, Mech, 3, 1, True)[0].tolist() == [0.125] * 3
 
 
+def test_dem_mechanisms_holds_what_it_reads_of_its_lists_while_cls_new_runs():
+    # cls.__new__ is Python code: emptying the lists there must not change the mechanisms made.
+    _require_native()
+    from sdim import _native
+
+    arrays = [np.array(v, dtype=np.int64) for v in ([0, 1, 2], [0, 1, 2], [0, 0], [1, 1])]
+
+    def made(merge, clear):
+        lists = [[0, 0], ["", ""], [0, 1], [0, 0], [0, 0], [float("0.125"), float("0.25")],
+                 [float("0.125"), float("0.25")]]
+        names = ["X"]
+
+        class Mech:
+            def __new__(cls):
+                if clear:
+                    for items in lists + [names]:
+                        items.clear()
+                return object.__new__(cls)
+
+        out = _native.dem_mechanisms(Mech, names, 3, merge, *lists, *arrays)
+        return [(m.probability, m.generators, m.source, m.table) for m in out]
+
+    for merge in (False, True):
+        assert made(merge, True) == made(merge, False)
+    assert made(False, False) == [(0.125, [{0: 1}], "N1[X]@0:q0", None), (0.25, [{0: 1}], "N1[X]@1:q0", None)]
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):
