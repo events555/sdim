@@ -187,6 +187,22 @@ def test_the_extension_module_checks_its_own_arguments():
     _native.axpy_mod(buf, buf, 1, 7)                     # the same array is fine
 
 
+def test_make_instructions_reads_the_lists_once_when_setattr_changes_them():
+    _require_native()
+    from sdim import _native
+
+    controls, targets = [1, 2, 3], [4, 5, 6]
+
+    class Emptying:
+        def __setattr__(self, key, value):
+            controls.clear()
+            targets.clear()
+            object.__setattr__(self, key, value)
+
+    made = _native.make_instructions(Emptying, 0, "CNOT", controls, targets, 5, "CNOT", {})
+    assert [(op.qudit_index, op.target_index) for op in made] == [(1, 4), (2, 5), (3, 6)]
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 @pytest.mark.parametrize("shift", [1, -1, 3, -8])
 def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):

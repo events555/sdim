@@ -213,13 +213,20 @@ nb::object make_instructions(nb::handle cls, nb::handle gate_data, nb::handle ga
                              nb::handle targets, nb::handle gate_id, nb::handle name, nb::handle params) {
     if (!PyType_Check(cls.ptr())) return nb::none();
     auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
-    PyObject* c = controls.ptr();
-    PyObject* t = targets.ptr();
-    if (!PyList_CheckExact(c) && !PyTuple_CheckExact(c)) return nb::none();
-    const Py_ssize_t count = PySequence_Fast_GET_SIZE(c);
-    const bool has_targets = t != Py_None;
-    if (has_targets && ((!PyList_CheckExact(t) && !PyTuple_CheckExact(t)) || PySequence_Fast_GET_SIZE(t) != count))
+    const bool has_targets = targets.ptr() != Py_None;
+    if ((!PyList_CheckExact(controls.ptr()) && !PyTuple_CheckExact(controls.ptr()))
+        || (has_targets && !PyList_CheckExact(targets.ptr()) && !PyTuple_CheckExact(targets.ptr())))
         return nb::none();
+    // Tuples of the qudits as given: cls.__setattr__ (Python code) runs below and may change the
+    // lists, whose items must stay alive and in range meanwhile.
+    nb::object c_items = nb::steal(PySequence_Tuple(controls.ptr()));
+    if (!c_items.is_valid()) throw nb::python_error();
+    nb::object t_items = has_targets ? nb::steal(PySequence_Tuple(targets.ptr())) : nb::none();
+    if (!t_items.is_valid()) throw nb::python_error();
+    PyObject* c = c_items.ptr();
+    PyObject* t = t_items.ptr();
+    const Py_ssize_t count = PyTuple_GET_SIZE(c);
+    if (has_targets && PyTuple_GET_SIZE(t) != count) return nb::none();
     if (type->tp_new == nullptr) return nb::none();
     static PyObject* names[7] = {nullptr};
     if (names[0] == nullptr) {
@@ -239,8 +246,8 @@ nb::object make_instructions(nb::handle cls, nb::handle gate_data, nb::handle ga
         PyObject* obj = type->tp_new(type, empty.ptr(), nullptr);
         if (obj == nullptr) throw nb::python_error();
         PyList_SET_ITEM(out.ptr(), i, obj);
-        PyObject* values[7] = {gate_data.ptr(), gate_name.ptr(), PySequence_Fast_GET_ITEM(c, i),
-                               has_targets ? PySequence_Fast_GET_ITEM(t, i) : Py_None, gate_id.ptr(), name.ptr(),
+        PyObject* values[7] = {gate_data.ptr(), gate_name.ptr(), PyTuple_GET_ITEM(c, i),
+                               has_targets ? PyTuple_GET_ITEM(t, i) : Py_None, gate_id.ptr(), name.ptr(),
                                params.ptr()};
         for (int f = 0; f < 7; ++f) {
             if (PyObject_SetAttr(obj, names[f], values[f]) < 0) throw nb::python_error();
