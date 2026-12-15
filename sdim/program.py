@@ -643,16 +643,7 @@ def _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
 
 
 def _seed_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
-    """
-    _init_sampled_noise, by sdim._native's init_sampled_noise where it takes the arrays (the same numbers).
-
-    A shot count outside int64 raises the OverflowError that the numba kernel raises once it is
-    compiled for int64 shots, after the same draws, with the extension or without it.  Left to
-    numba, the error would depend on what the process compiled before: the first call compiles
-    the kernel for uint64 shots and fails later, in NumPy or in the extension's bindings.
-    """
-    if not -2 ** 63 <= operator.index(shots) < 2 ** 63:
-        raise OverflowError("int too big to convert")
+    """_init_sampled_noise, by sdim._native's init_sampled_noise where it takes the arrays (the same numbers)."""
     native = _backend._native()
     init = None if native is None else getattr(native, "init_sampled_noise", None)
     if init is None or init(rng, int(seed), modes, log_q, shots, next_hit,
