@@ -525,13 +525,18 @@ bool store_terms_core(I64Span ends, I64Span gate_ids, PyObject* params, I64Span 
         const int64_t at = detector_at.p[i];
         const size_t block = static_cast<size_t>(std::upper_bound(end, end + blocks, at) - end);
         if (block >= blocks) return false;
-        PyObject* block_params = PyList_GET_ITEM(params, block);
+        // resolve() and a key's __eq__ in the lookups are Python code, which can change `params` and
+        // its dicts: the list's length is checked again for each detector, and what is read is held.
+        if (static_cast<size_t>(PyList_GET_SIZE(params)) != blocks) return false;
+        nb::object held_params = nb::borrow(PyList_GET_ITEM(params, block));
+        PyObject* block_params = held_params.ptr();
         if (!PyDict_CheckExact(block_params)) return false;
         PyObject* expr = PyDict_GetItemWithError(block_params, expr_key);
         if (expr == nullptr) {
             if (PyErr_Occurred()) throw nb::python_error();
             return false;
         }
+        nb::object held_expr = nb::borrow(expr);
         if (!PyUnicode_CheckExact(expr)) return false;
         PyObject* index = PyDict_GetItemWithError(entry_of.ptr(), expr);
         if (index == nullptr && PyErr_Occurred()) throw nb::python_error();
@@ -592,6 +597,7 @@ bool store_terms_core(I64Span ends, I64Span gate_ids, PyObject* params, I64Span 
         if (seen < entry.needed) return false;
         PyObject* label = PyDict_GetItemWithError(block_params, label_key);
         if (label == nullptr && PyErr_Occurred()) throw nb::python_error();
+        nb::object held_label = nb::borrow(label);
         if (label != nullptr && !PyUnicode_CheckExact(label)) return false;
         const bool is_logical = gate_ids.p[block] == 20;
         nb::list& labels = is_logical ? obs_labels : det_labels;

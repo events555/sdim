@@ -489,6 +489,25 @@ def test_store_detector_records_holds_its_params_while_a_key_eq_runs():
     assert _native.store_detector_records(ends, gid, params) == (["rec[-1]", "rec[-2]"], [0, 0], 3, 0, 0)
 
 
+def test_store_terms_holds_its_params_while_resolve_runs():
+    _require_native()
+    from sdim import _native
+
+    params = []
+
+    def emptying(expr):
+        params.clear()
+        return (0, False, (), ())
+
+    ends, gid = np.array([1, 2], dtype=np.int64), np.array([19, 19], dtype=np.int64)
+    at, seen = np.array([0, 1], dtype=np.int64), np.array([5, 5], dtype=np.int64)
+    params.extend([{"expr": "rec[-1]" + "x" * 40, "label": "a"}, {"expr": "rec[-2]" + "y" * 40}])
+    assert _native.store_terms(ends, gid, params, at, seen, emptying) is None       # the list changed: Python's path
+    params.extend([{"expr": "rec[-1]", "label": "a"}, {"expr": "rec[-2]"}])
+    out = _native.store_terms(ends, gid, params, at, seen, lambda expr: (0, False, (), ()))
+    assert out[:4] == (2, 0, ["a", ""], []) and out[7] is None
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):
