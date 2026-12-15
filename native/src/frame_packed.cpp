@@ -529,6 +529,26 @@ public:
             else max_fill_arg_ = std::max(max_fill_arg_, k);
             if (!draw_fill_[e] && modes_[k] == kGeometric) geometric_.push_back(k);
         }
+        // The table or distribution of each gate a noise entry draws, as EventRunner checks them
+        // (each test keeps its operands in range): run reads a per-shot gate's cdf_len entries at
+        // cdf_offset, and draw_pauli the table of a firing table gate.
+        for (size_t e = 0; e < draw_arg_.size(); ++e) {
+            if (draw_fill_[e]) continue;
+            const int64_t k = draw_arg_[e], kind = kinds_[k], mode = modes_[k];
+            if (mode == kNever) continue;
+            if (mode == kPerShot) {
+                if (cdf_len_ < 1 || cdf_offset_[k] < 0 ||
+                    cdf_offset_[k] > static_cast<int64_t>(cdf_data_.size()) - cdf_len_) {
+                    throw nb::value_error("PackedDraw2: a gate's distribution is out of range");
+                }
+            } else if (kind == kPauliTable || kind == kPauliClass) {
+                const int64_t off = table_offset_[k], size = table_size_[k];
+                if (off < 0 || size < 1 || off > static_cast<int64_t>(table_cdf_.size()) - size ||
+                    off > static_cast<int64_t>(r.n_table_exp) - size) {
+                    throw nb::value_error("PackedDraw2: a gate's table is out of range");
+                }
+            }
+        }
     }
 
     // _packed_draw at q = 2, with the same arguments and result (see there).
