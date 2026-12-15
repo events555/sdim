@@ -507,6 +507,7 @@ struct Stream {
     int64_t fill = 0;  // the size of the next refill: small blocks need few draws
     int64_t used = 0;    // the draws of the block before buf[0]
     int64_t expect = 0;  // the draws the stream's previous block took (0: no block yet)
+    int64_t min_new = 64;  // the fewest new draws of a refill once expect is known
     int level = kLevelScalar;
     // Not zeroed when made (`new Stream`, 25 KB): refill writes buf[0 .. n) and ln[0 .. n + kSkipWindow),
     // the last kSkipWindow as 0, so that the skip_pre windows past n read numbers that were written.
@@ -541,8 +542,9 @@ struct Stream {
     // Only how many draws are made ahead depends on the sizes here, not their values or order. The
     // first block's refills grow 64, 128, ... kCap; the next blocks, which take about as many draws
     // as the one before, make what that one took plus a margin, so that the draws left unused at the
-    // end of a block are few rather than up to most of a kCap refill. At least 64 new draws: every
-    // reader needs at most 34 past i after a refill.
+    // end of a block are few rather than up to most of a kCap refill. At least min_new new draws:
+    // 64 by default, as the Walker reads up to 34 past i after a refill; the lanes read at most 2.
+    // The new draws are rounded up to a multiple of 4, the width of ln_batch_avx2.
     [[gnu::noinline]] void refill(const GeoTables& g) {
         const int64_t m = n - i;
         used += i;
@@ -550,7 +552,8 @@ struct Stream {
         std::memmove(ln, ln + i, sizeof(double) * m);
         int64_t f = fill;
         fill = std::min(2 * fill, kCap);
-        if (expect > 0) f = std::min(kCap, std::max(m + 64, expect - used + expect / 32 + 16));
+        if (expect > 0) f = std::max(m + min_new, expect - used + expect / 32 + 16);
+        f = std::min(kCap, m + ((f - m + 3) & ~int64_t{3}));
         for (int64_t j = m; j < f; ++j) buf[j] = rng.next();
 #if SDIM_WALK_X86
         if (level == kLevelAvx512) {
@@ -1530,6 +1533,7 @@ template <int Level, typename Sink>
         }
         streams[l].reset(new Stream);
         streams[l]->level = Level;
+        streams[l]->min_new = 16;
         lanes[l].st = streams[l].get();
         lcap[l] = kLaneEvents;
         if constexpr (Q) {
@@ -1599,7 +1603,8 @@ template <int Level, typename Sink>
                 }
                 lcap[l] = 2 * lcap[l];
             }
-            if (i + 34 > st.n) [[unlikely]] {
+            // A step reads buf[i] and buf[i + coin] (coin <= 1); the coefficients refill themselves.
+            if (i + 2 > st.n) [[unlikely]] {
                 st.i = i;
                 st.refill(g);
                 i = st.i;
