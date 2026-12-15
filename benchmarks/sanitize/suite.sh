@@ -2,12 +2,14 @@
 # Run every test file of sdim and shepherd, one pytest process per file, under a sanitizer variant.
 # Usage: suite.sh <variant> [parallel] [pytest args...]
 # Writes $D/logs/<variant>/<suite>__<file>.log and a summary table $D/logs/<variant>/summary.tsv.
+# LOG_TAG=name writes to $D/logs/<name> instead (e.g. for a forced SDIM_NATIVE_ISA); FILES="tests/a.py
+# tests/b.py" runs only those sdim files.
 set -uo pipefail
 variant=$1; P=${2:-8}; shift; shift || true
 here=$(cd "$(dirname "$0")" && pwd)
 D=${SAN_DIR:-/tmp/sdim-sanitize}
 SRC=$(cd "$here/../.." && pwd)
-L=$D/logs/$variant
+L=$D/logs/${LOG_TAG:-$variant}
 mkdir -p "$L"
 : > "$L/summary.tsv"
 one() {
@@ -23,8 +25,12 @@ one() {
 }
 export -f one; export variant D SRC L here
 {
-  for f in "$SRC"/tests/test_*.py; do echo "sdim tests/$(basename "$f")"; done
-  for f in "$SRC"/shepherd/tests/test_*.py; do echo "shepherd tests/$(basename "$f")"; done
+  if [ -n "${FILES:-}" ]; then
+    for f in $FILES; do echo "sdim $f"; done
+  else
+    for f in "$SRC"/tests/test_*.py; do echo "sdim tests/$(basename "$f")"; done
+    for f in "$SRC"/shepherd/tests/test_*.py; do echo "shepherd tests/$(basename "$f")"; done
+  fi
 } | xargs -P "$P" -L 1 bash -c 'one "$0" "$1" '"$*"
 sort "$L/summary.tsv" -o "$L/summary.tsv"
 awk -F'\t' '$3 != 0' "$L/summary.tsv"
