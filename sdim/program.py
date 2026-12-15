@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Tuple, Optional, Callable
+from _thread import RLock
 import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
@@ -1889,6 +1890,10 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     native = _native()
+    if native is not None and type(circuits) is list and len(circuits) == 1:
+        store = _open_store(circuits[0])
+        if store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
+            return
     offset = 0
     for circuit in circuits:
         operations = compile_operations(circuit)
@@ -1974,6 +1979,10 @@ def _check_record_references(circuits: list) -> None:
             derived = operations._derived
             kept = derived.get("record_excess")
             exprs = None
+            if kept is not None and not kept[0]:
+                # No detector blocks, hence no mutable expression to re-read.
+                seen_measurements += kept[1][3]
+                continue
             if kept is not None or hasattr(native, "store_detector_exprs"):
                 exprs = native.store_detector_exprs(arrays[0], arrays[1], arrays[3])
             if kept is not None and exprs is not None and kept[0] == exprs:
@@ -3191,13 +3200,14 @@ class _TableauShots:
         values = np.zeros((self.num_records, 0), dtype=np.int64)
         if count:
             program = self.program
-            try:
-                program._simulate_tableau(SimulationOptions(shots=count))
-                results = program.measurement_results
-            finally:
-                # The program's state is the reference shot's, as after the frame simulator.
-                program.measurement_results = self.reference_results
-                program.stabilizer_tableau = self.reference_tableau
+            with program._lock, _circuit_locks(program.circuits):
+                try:
+                    program._simulate_tableau(SimulationOptions(shots=count))
+                    results = program.measurement_results
+                finally:
+                    # The program's state is the reference shot's, as after the frame simulator.
+                    program.measurement_results = self.reference_results
+                    program.stabilizer_tableau = self.reference_tableau
             values = np.array([[r.measurement_value for r in results[q][m]] for q, m in self.slots],
                               dtype=np.int64).reshape(self.num_records, count)
         self.position += count
@@ -3356,8 +3366,9 @@ def _same_value(a, b) -> bool:
 
 def _tableau_arrays(tableau) -> tuple:
     """The state of a tableau that a shot starts from: its type, size and arrays (see _FrameCache)."""
-    arrays = tuple(getattr(tableau, name, None) for name in (
-        "x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector"))
+    arrays = (getattr(tableau, "x_block", None), getattr(tableau, "z_block", None),
+              getattr(tableau, "phase_vector", None), getattr(tableau, "destab_x_block", None),
+              getattr(tableau, "destab_z_block", None), getattr(tableau, "destab_phase_vector", None))
     return type(tableau), tableau.num_qudits, tableau.dimension, arrays
 
 
@@ -3409,8 +3420,7 @@ def _same_tableau(a: tuple, b: tuple) -> bool:
     """Whether two results of _tableau_arrays are equal, arrays compared by dtype, shape and entries."""
     if a[:3] != b[:3]:
         return False
-    from ._backend import _native
-    native = _native()
+    native = _backend._native()
     if native is not None:
         # The loop below in one call, where it is sure of the answer (else -1).
         same = native.same_small_int_arrays(np.ndarray, a[3], b[3], 1 << 16)
@@ -3830,12 +3840,42 @@ class _DemShots:
         return first
 
 
+def _circuit_lock(circuit):
+    # The store and its materialized list use the same RLock.
+    operations = circuit.__dict__.get("operations")
+    return operations if type(operations) is _OperationStore else circuit._run_lock
+
+
+@contextlib.contextmanager
+def _multiple_circuit_locks(circuits):
+    # Two Programs may run the same circuits in opposite orders.
+    with contextlib.ExitStack() as stack:
+        for circuit in sorted(circuits, key=id):
+            stack.enter_context(_circuit_lock(circuit))
+        yield
+
+
+def _circuit_locks(circuits):
+    return _circuit_lock(circuits[0]) if len(circuits) == 1 else _multiple_circuit_locks(circuits)
+
+
+def _serialized(method):
+    @functools.wraps(method)
+    def call(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return call
+
+
 class Program:
     """
     Represents a quantum program with a circuit and stabilizer tableau.
 
     This class handles the initialization and simulation of a quantum program,
     including applying gates and managing measurement results.
+
+    Calls sharing one Program take turns, including reads of its lazy results and tableau.
+    An iterator releases the lock between chunks. See the README for mutation and RNG rules.
 
     Attributes:
         stabilizer_tableau: The current state of the quantum system.
@@ -3855,9 +3895,13 @@ class Program:
         ValueError: If the circuit holds T or T_INV, which are not Clifford gates (see sdim.magic).
             append_circuit and simulate refuse them as well.
     """
+    __slots__ = ("_lock", "__dict__", "__weakref__")
+
     def __init__(self, circuit: Circuit, tableau=None):
+        self._lock = RLock()
         # Before the tableau is allocated: a circuit with T can never run here (see sdim.magic).
-        _refuse_non_clifford_gates([circuit], _PROGRAM_REFUSAL)
+        with _circuit_lock(circuit):
+            _refuse_non_clifford_gates([circuit], _PROGRAM_REFUSAL)
         # The frame samplers' cache and the reference shot it has not run yet (see _FrameCache).
         self._pending_reference = None
         self._frame_cache = None
@@ -3871,6 +3915,19 @@ class Program:
                 if type(n) is int and type(d) is int and n >= 0:
                     # ExtendedTableau(n, d) and its copy, made when one of them is first read.
                     pending = PendingIdentity(n, d)
+                    if type(self) is Program:
+                        # Before publication there is no pending shot or reader. Initialize
+                        # in the setters' order without taking the same lock three more times.
+                        state = self.__dict__
+                        state.pop("_lazy_tableau", None)
+                        state["_stabilizer_tableau"] = pending
+                        self.circuits = [circuit]
+                        state["_reference_records"] = None
+                        state["_measurement_results"] = []
+                        state["initial_tableau"] = pending
+                        self._tableau_noise_enabled = True
+                        self._pauli_samplers = None
+                        return
                     self.stabilizer_tableau = pending
                 else:
                     self.stabilizer_tableau = ExtendedTableau(n, d)
@@ -3908,35 +3965,39 @@ class Program:
     # frame sampler call left out (see _FrameCache) runs when one of them is read.
     @property
     def stabilizer_tableau(self):
-        pending = self.__dict__.get("_pending_reference")
-        if pending is not None and pending.tableau:
-            self._settle_reference()
-        return self._stabilizer_tableau
+        with self._lock:
+            pending = self.__dict__.get("_pending_reference")
+            if pending is not None and pending.tableau:
+                self._settle_reference()
+            return self._stabilizer_tableau
 
     @stabilizer_tableau.setter
     def stabilizer_tableau(self, value):
-        pending = self.__dict__.get("_pending_reference")
-        if pending is not None:
-            pending.tableau = False
-            if not pending.results:
-                self._pending_reference = None
-        self._stabilizer_tableau = value
+        with self._lock:
+            pending = self.__dict__.get("_pending_reference")
+            if pending is not None:
+                pending.tableau = False
+                if not pending.results:
+                    self._pending_reference = None
+            self._stabilizer_tableau = value
 
     @property
     def measurement_results(self):
-        pending = self.__dict__.get("_pending_reference")
-        if pending is not None and pending.results:
-            self._settle_reference()
-        return self._measurement_results
+        with self._lock:
+            pending = self.__dict__.get("_pending_reference")
+            if pending is not None and pending.results:
+                self._settle_reference()
+            return self._measurement_results
 
     @measurement_results.setter
     def measurement_results(self, value):
-        pending = self.__dict__.get("_pending_reference")
-        if pending is not None:
-            pending.results = False
-            if not pending.tableau:
-                self._pending_reference = None
-        self._measurement_results = value
+        with self._lock:
+            pending = self.__dict__.get("_pending_reference")
+            if pending is not None:
+                pending.results = False
+                if not pending.tableau:
+                    self._pending_reference = None
+            self._measurement_results = value
 
     # The results of the last tableau shot.  The frame samplers' reference shot keeps them as arrays
     # (a _ReferenceRecords, see _run_tableau), made into the nested lists of MeasurementResult the
@@ -3985,21 +4046,24 @@ class Program:
     # one of them is first read (a PendingIdentity under both names until then; see _make_identity).
     @property
     def initial_tableau(self):
-        state = self.__dict__
-        try:
-            tableau = state["initial_tableau"]
-        except KeyError:
-            raise AttributeError("'Program' object has no attribute 'initial_tableau'") from None
-        if type(tableau) is PendingIdentity:
-            self._make_identity(tableau)
-            tableau = state["initial_tableau"]
-        return tableau
+        with self._lock:
+            state = self.__dict__
+            try:
+                tableau = state["initial_tableau"]
+            except KeyError:
+                raise AttributeError("'Program' object has no attribute 'initial_tableau'") from None
+            if type(tableau) is PendingIdentity:
+                self._make_identity(tableau)
+                tableau = state["initial_tableau"]
+            return tableau
 
     @initial_tableau.setter
     def initial_tableau(self, value):
-        self.__dict__["initial_tableau"] = value
+        with self._lock:
+            self.__dict__["initial_tableau"] = value
 
     @initial_tableau.deleter
+    @_serialized
     def initial_tableau(self):
         try:
             del self.__dict__["initial_tableau"]
@@ -4024,6 +4088,7 @@ class Program:
         tableau = self.__dict__.get("initial_tableau")
         return tableau if type(tableau) is PendingIdentity else self.initial_tableau
 
+    @_serialized
     def __getstate__(self):
         # A copy or a pickle holds the reference shot itself, under the public names that a
         # Program without these properties uses, and no cache (it holds compiled detector
@@ -4048,6 +4113,7 @@ class Program:
         return state
 
     def __setstate__(self, state):
+        self._lock = RLock()
         state = dict(state)
         # The public names of __getstate__, as a Program pickled before these were properties has them too.
         for name in ("stabilizer_tableau", "measurement_results"):
@@ -4085,16 +4151,17 @@ class Program:
         self._pending_reference = None
         cache = pending.cache
         helper = object.__new__(Program)
+        helper._lock = self._lock
         helper.__dict__.update(_pending_reference=None, _frame_cache=None, _frame_signature=None, _dem_cache=None,
                                _tableau_noise_enabled=False, _pauli_samplers=None, _measurement_results=[])
-        helper.circuits = self.circuits if cache.same_circuits(self.circuits) else cache.frozen_circuits()
         helper.initial_tableau = cache.initial[0]
         helper._stabilizer_tableau = cache.initial[0]
         # The shot draws from a generator of its own in the saved state, so the module's generator
         # is neither read nor set (another thread may be drawing from it).
         rng = random.Random()
         rng.setstate(pending.state)
-        with private_draws(rng):
+        with _circuit_locks(self.circuits), private_draws(rng):
+            helper.circuits = self.circuits if cache.same_circuits(self.circuits) else cache.frozen_circuits()
             helper._simulate_tableau(SimulationOptions(shots=1))
         if pending.results:
             self._measurement_results = helper._measurement_results
@@ -4173,6 +4240,10 @@ class Program:
                 exact=exact,
                 raw_detector_output=raw_detector_output
             )
+        with self._lock, _circuit_locks(self.circuits):
+            return self._simulate(options, building_error_mechanism)
+
+    def _simulate(self, options: SimulationOptions, building_error_mechanism: bool):
         # Every mode refuses T and T_INV (again: the circuits may have changed since the Program was
         # built) and checks the detector record references up front, before simulating anything.
         _refuse_non_clifford_gates(self.circuits, _PROGRAM_REFUSAL)
@@ -4340,8 +4411,9 @@ class Program:
                 is not deterministic without noise).
             IndexError: If a gate acts on a qudit outside the program.
         """
-        sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method)
-        return sampler.take(sampler.shots)
+        with self._lock, _circuit_locks(self.circuits):
+            sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method)
+            return sampler.take(sampler.shots)
 
     def iter_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
                        bit_packed: bool = False, method: str = "frame"):
@@ -4402,7 +4474,8 @@ class Program:
                 also as in `sample_detectors`.
             IndexError: If a gate acts on a qudit outside the program.
         """
-        sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method)
+        with self._lock, _circuit_locks(self.circuits):
+            sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method)
         return sampler.chunks(sampler.chunk_size)
 
     def sample_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
@@ -4509,12 +4582,13 @@ class Program:
                 that refers to a measurement record that does not exist.  With
                 method="tableau", what `simulate(shots=1)` raises.
         """
-        if method == "tableau":
-            return self._tableau_measurements(shots, chunk_size, dtype, bool(bit_packed))
-        if method != "frame":
-            raise ValueError(f'method must be "frame" or "tableau", not {method!r}.')
-        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed))
-        return sampler.take(sampler.shots)[0]
+        with self._lock, _circuit_locks(self.circuits):
+            if method == "tableau":
+                return self._tableau_measurements(shots, chunk_size, dtype, bool(bit_packed))
+            if method != "frame":
+                raise ValueError(f'method must be "frame" or "tableau", not {method!r}.')
+            sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed))
+            return sampler.take(sampler.shots)[0]
 
     def _tableau_measurements(self, shots, chunk_size, dtype, bit_packed: bool) -> np.ndarray:
         """sample_measurements(method="tableau"): `shots` shots of simulate(shots=1), as one array."""
@@ -4565,7 +4639,7 @@ class Program:
 
     def _run_record_shot(self) -> np.ndarray:
         """_tableau_record_shot without the pauli_probs cache (see _simulate_tableau)."""
-        from .tableau.tableau_runner import TableauRunner
+        TableauRunner = _sdim_module("tableau.tableau_runner").TableauRunner
         num_qudits = self._tableau_size()[0]
         self.measurement_results = [[] for _ in range(num_qudits)]
         noise_on = self._tableau_noise_enabled
@@ -4604,7 +4678,7 @@ class Program:
             deterministic.fill(True)
             k = 0
             try:
-                for first, second in runner._chunks(tableau, self.apply_gate, noise_on):
+                for first, second in runner._chunks(tableau, self._shot_gate(), noise_on):
                     if second is None:
                         m = first.shape[0]
                         ops[k:k + m] = first[:, 0]
@@ -4678,7 +4752,8 @@ class Program:
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
         """
-        sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed))
+        with self._lock, _circuit_locks(self.circuits):
+            sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed))
         return sampler.chunks(sampler.chunk_size)
 
     def _detector_sampler(self, shots, chunk_size, dtype, bit_packed: bool, method) -> _ArraySampler:
@@ -4803,7 +4878,7 @@ class Program:
         # helper is imported here.
         _dem = _sdim_module("dem")
         _check_bit_packed, _sample_dtype = _dem._check_bit_packed, _dem._sample_dtype
-        dimension = self._tableau_size()[1]
+        dimension = cache.size[1] if cache is not None else self._tableau_size()[1]
         dtype = _sample_dtype(dtype, dimension)
         if bit_packed:
             _check_bit_packed(dimension)
@@ -5353,7 +5428,7 @@ class Program:
         # does not print, so it only runs without verbose, show_gate and record_tableau.
         runner = None
         if not (options.verbose or options.show_gate or options.record_tableau):
-            from .tableau.tableau_runner import TableauRunner
+            TableauRunner = _sdim_module("tableau.tableau_runner").TableauRunner
             runner = TableauRunner.compile(self.circuits, self._shot_initial(), self._qudit_positions,
                                            self._tableau_noise_enabled, options.shots)
 
@@ -5380,7 +5455,7 @@ class Program:
             measurement_counts = [0] * num_qudits  
             if records and runner is not None and options.shots == 1 and not options.show_measurement \
                     and runner.accepts(tableau):
-                ops, values, deterministic = runner.run_records(tableau, self.apply_gate,
+                ops, values, deterministic = runner.run_records(tableau, self._shot_gate(),
                                                                 self._tableau_noise_enabled)
                 tableau.modulo()
                 reference_records = _ReferenceRecords(num_qudits, runner._measured, runner._qs[ops], ops, values,
@@ -5409,7 +5484,7 @@ class Program:
                         self._print_shot(shot)
                     return None if records else flat
             if runner is not None and runner.accepts(tableau):
-                for _, measurement_result in runner.run(tableau, self.apply_gate, self._tableau_noise_enabled):
+                for _, measurement_result in runner.run(tableau, self._shot_gate(), self._tableau_noise_enabled):
                     qudit_index = measurement_result.qudit_index
                     rounds = results[qudit_index]
                     measurement_number = measurement_counts[qudit_index]
@@ -5422,6 +5497,7 @@ class Program:
                 if options.show_measurement:
                     self._print_shot(shot)
                 continue
+            apply_gate = self._shot_gate()
             for circuit in self.circuits:
                 # One shot reads the operations once, so new instructions cost no more than the list.
                 for time, gate in enumerate(compile_operations(circuit) if options.shots == 1
@@ -5433,7 +5509,7 @@ class Program:
                     if time % 64 == 0:
                         tableau.modulo()
 
-                    measurement_result = self.apply_gate(gate)
+                    measurement_result = apply_gate(gate)
                     if measurement_result is not None:
                         qudit_index = measurement_result.qudit_index
                         if options.record_tableau:
@@ -5569,6 +5645,14 @@ class Program:
                 self._print_shot(shot)
         return self.measurement_results, self._combine_detector_results(detector_info, detector_results, options.raw_detector_output)
 
+    def _shot_gate(self):
+        # The run already holds the lock. Keep overrides, but don't re-lock once per gate.
+        gate = self.apply_gate
+        if getattr(gate, "__func__", None) is _PROGRAM_APPLY_GATE and gate.__self__ is self:
+            return _PROGRAM_APPLY_GATE.__wrapped__.__get__(self)
+        return gate
+
+    @_serialized
     def apply_gate(self, instruc: CircuitInstruction) -> MeasurementResult:
         """
         Applies a gate to the stabilizer tableau.
@@ -6387,6 +6471,7 @@ class Program:
         #print(noise_array)
         return ir_array, noise_array, detection_info
 
+    @_serialized
     def append_circuit(self, circuit: Circuit):
         """
         Appends a circuit to the existing Program.
@@ -6405,7 +6490,8 @@ class Program:
         """
         if self.circuits[-1].dimension != circuit.dimension:
             raise ValueError("Circuits must have the same dimension")
-        _refuse_non_clifford_gates(self.circuits + [circuit], _PROGRAM_REFUSAL)
+        with _circuit_locks(self.circuits + [circuit]):
+            _refuse_non_clifford_gates(self.circuits + [circuit], _PROGRAM_REFUSAL)
         initial_tableau = self._with_zero_qudits(self.initial_tableau, circuit.num_qudits)
         stabilizer_tableau = self._with_zero_qudits(self.stabilizer_tableau, circuit.num_qudits)
         self.initial_tableau, self.stabilizer_tableau = initial_tableau, stabilizer_tableau
@@ -6447,6 +6533,7 @@ class Program:
             extended.destab_phase_vector = extend_phases(tableau.destab_phase_vector)
         return extended
 
+    @_serialized
     def print_measurements(self):
         """
         Prints the measurement results.
@@ -6475,5 +6562,9 @@ class Program:
                         print(f"{measurement_result} during measurement {measurement_number}")
                 print()
 
+    @_serialized
     def __str__(self) -> str:
         return str(self.stabilizer_tableau)
+
+
+_PROGRAM_APPLY_GATE = Program.apply_gate
