@@ -1651,13 +1651,7 @@ class Kit:
         with open(os.path.join(self.work, "report.json"), "w", encoding="utf-8") as f:
             f.write(self.redact(json.dumps(rep, indent=1, sort_keys=True, default=str)))
         zpath, (n_zip, n_dumps) = self.make_zip()
-        lines = self.redact("\n".join(summary)).splitlines()
-        if len(lines) + 1 > SUMMARY_MAX_LINES:
-            lines = self.redact("\n".join(self.summary(names, ok, compact=True))).splitlines()
-        lines.append("zip: %s (in the work dir)%s" % (os.path.basename(zpath), "; %d of %d fingerprint dumps in it" % (
-            n_zip, n_dumps) if n_dumps else ""))
-        if len(lines) > SUMMARY_MAX_LINES:
-            lines = lines[:SUMMARY_MAX_LINES - 1] + ["... (truncated; everything is in report.md)"]
+        lines = self.paste_block(names, ok, summary, zpath, n_zip, n_dumps)
         self.say("")
         self.say("=" * 24 + " COPY FROM HERE " + "=" * 24)
         for l in lines:
@@ -1670,6 +1664,24 @@ class Kit:
                 rmtree(os.path.join(self.work, "b", tag))
             rmtree(self.dump_root)
         return 0 if ok else 1
+
+    def paste_block(self, names, ok, summary, zpath, n_zip, n_dumps):
+        """The block between the COPY markers: at most SUMMARY_MAX_LINES lines, whose last line (never cut)
+        names the zip, and on a failure says what to send back."""
+        dumps = "; %d of %d fingerprint dumps in it" % (n_zip, n_dumps) if n_dumps else ""
+        if ok:
+            trailer = ["zip: %s (in the work dir)%s" % (self.plat.path.basename(zpath), dumps)]
+        else:
+            # Only the home directory is shortened here (to ~), so the user can find the file.
+            trailer = ["SEND BACK: this block, and attach the zip %s (logs and reports, redacted)%s" % (
+                Redactor()(zpath), dumps)]
+        room = SUMMARY_MAX_LINES - len(trailer)
+        lines = self.redact("\n".join(summary)).splitlines()
+        if len(lines) > room:
+            lines = self.redact("\n".join(self.summary(names, ok, compact=True))).splitlines()
+        if len(lines) > room:
+            lines = lines[:room - 1] + ["... (truncated; everything is in report.md)"]
+        return lines + trailer
 
     def summary(self, names, ok, compact=False):
         info, phases = self.state["info"], self.state["phases"]

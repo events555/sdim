@@ -433,6 +433,26 @@ class LogTest(unittest.TestCase):
 
 
 class SummaryTest(unittest.TestCase):
+    def test_failed_build_block(self):
+        k = v.Kit(v.parse_args(["--fake-platform", "win-amd64"]))
+        ph, names = k.state["phases"], ["env", "snapshot", "cp313:venv", "cp313:build"]
+        for n in names:
+            ph[n] = {"status": v.PASS, "seconds": 1.0, "detail": ""}
+        errors = [("native/src/f%02d.cpp" % (i % 22), str(i), "C2065: 'x%d': undeclared identifier" % i) for i in range(60)]
+        link = ["CMake Error at native/CMakeLists.txt:12", "LINK : fatal error LNK1104", "x"]
+        ph["cp313:build"].update(status=v.FAIL, log="logs/cp313-build.log", errors={
+            "errors": errors, "by_file": {f: 3 for f, _, _ in errors}, "failed_targets": ["a.obj"] * 22, "link": link})
+        block = k.paste_block(names, False, k.summary(names, False), "C:\\sx\\sdim-xplat-win-amd64-462192d4.zip", 0, 0)
+        self.assertLessEqual(len(block), v.SUMMARY_MAX_LINES, "\n".join(block))
+        self.assertTrue(block[-1].startswith("SEND BACK: ") and "sdim-xplat-win-amd64-462192d4.zip" in block[-1], block[-1])
+        shown = [l for l in block if l.startswith("  native/src/") or l.startswith("  link/cmake: ")]
+        self.assertEqual(len(shown), 40)
+        self.assertIn("  ... 23 more errors in report.md and logs/cp313-build.log", block)
+        k.summary = lambda names, ok, compact=False: ["y"] * 80
+        ok_block = k.paste_block(names[:3], True, ["x"] * 80, "C:\\sx\\z.zip", 0, 0)
+        self.assertEqual(len(ok_block), v.SUMMARY_MAX_LINES)
+        self.assertEqual(ok_block[-2:], ["... (truncated; everything is in report.md)", "zip: z.zip (in the work dir)"])
+
     def test_release_summary_fits(self):
         k = v.Kit(v.parse_args(["--fake-platform", "win-amd64", "--level", "release"]))
         ph, names = k.state["phases"], ["env", "snapshot"]

@@ -147,9 +147,12 @@ At the end the kit prints a block of at most 60 lines between these two markers:
 `report.md`, `report.json`, and the fingerprint dumps of any fingerprint that differs from CI's.
 It is usually a few MB.
 
-The exit code is 0 only if every phase passed. A failed build is still useful to us: the
-summary lists **every** compile and link error, grouped by source file (the build keeps going
-after the first error), so a single run tells us everything that needs fixing.
+The exit code is 0 only if every phase passed. A failed build is still useful to us. The build
+keeps going after the first error (Ninja `-k0`; on Windows also with `--generator vs`), and the
+summary lists the first 40 distinct compile and link errors, with a count per source file. One
+run therefore tells us everything that needs fixing. The last line of a failing summary starts
+with `SEND BACK:` and names the zip to attach, for example
+`C:\sx\sdim-xplat-win-amd64-462192d4.zip`.
 
 ## 5. Stopping and resuming
 
