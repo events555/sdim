@@ -114,7 +114,7 @@ struct Graph {
 void check_adjacency(const char* name, int64_t n, int64_t m, const I64In1& adj_start, const I64In1& adj_other,
                      const I64In1& adj_edge) {
     const int64_t na = len(adj_other);
-    if (n < 0 || len(adj_start) < n + 1 || len(adj_edge) != na)
+    if (n < 0 || len(adj_start) - 1 < n || len(adj_edge) != na)
         throw std::invalid_argument(std::string(name) + ": arrays of the wrong shape");
     const int64_t* start = adj_start.data();
     for (int64_t x = 0; x < n; ++x)
@@ -360,7 +360,8 @@ nb::object tables(int64_t n, I64In1 edge_u, I64In1 edge_v, I64In1 wint, U64In1 m
                   int64_t cycle_edges) {
     const int64_t m = len(edge_u);
     if (len(edge_v) != m || len(wint) != m || len(masks) != m || n < 0 || n >= (int64_t(1) << 62) || ball < 1 ||
-        head_width < 3 || wide_width < 3 || cycle_edges < 1)
+        head_width < 3 || wide_width < 3 || cycle_edges < 1 ||
+        (n > 0 && (head_width > INT64_MAX / n || wide_width > INT64_MAX / n)))
         throw std::invalid_argument("decode_tables: arrays of the wrong shape");
     check_adjacency("decode_tables", n, m, adj_start, adj_other, adj_edge);
     Graph g;

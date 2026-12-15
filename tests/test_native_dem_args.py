@@ -290,3 +290,46 @@ def test_decode_presolve_refuses_tables_certify_does_not_make(change, refused):
                        text=True, timeout=120)
     assert r.returncode == 0, r.stderr[-500:]
     assert r.stdout.startswith("ValueError" if refused else "left"), r.stdout
+
+
+_TABLES = r"""
+import ctypes, mmap, sys
+import numpy as np
+from sdim import _native as N
+i64 = lambda *a: np.array(a, dtype=np.int64)
+e = np.zeros(0, dtype=np.int64)
+if sys.platform.startswith("linux"):
+    # adj_start = [0] as the last word before a page with no access.
+    mm = mmap.mmap(-1, 2 * mmap.PAGESIZE)
+    buf = (ctypes.c_char * (2 * mmap.PAGESIZE)).from_buffer(mm)
+    libc = ctypes.CDLL(None)
+    libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    assert libc.mprotect(ctypes.addressof(buf) + mmap.PAGESIZE, mmap.PAGESIZE, 0) == 0
+    guarded = np.ndarray((1,), np.int64, buffer=buf, offset=mmap.PAGESIZE - 8)
+    guarded[0] = 0
+try:
+    CALL
+    print("returned")
+except ValueError as err:
+    print("ValueError", err)
+"""
+
+
+@pytest.mark.parametrize("call", [
+    # 3 * width wraps to 2: the rows of head (or wide) were written far past its buffer.
+    "N.decode_tables(3, e, e, e, np.zeros(0, np.uint64), i64(0, 0, 0, 0), e, e, 48, (2 ** 64 + 2) // 3, 16, 16)",
+    "N.decode_tables(3, e, e, e, np.zeros(0, np.uint64), i64(0, 0, 0, 0), e, e, 48, 8, (2 ** 64 + 2) // 3, 16)",
+    # n + 1 wraps to INT64_MIN, so a 1-entry adj_start passed the length check and was read past.
+    "N.decode_coboundary(2 ** 63 - 1, np.zeros(0, np.uint64), guarded, e, e)",
+], ids=["head_width_overflow", "wide_width_overflow", "coboundary_n_max"])
+def test_decode_tables_refuses_sizes_that_overflow(call):
+    try:
+        from sdim import _native  # noqa: F401
+    except ImportError:
+        _missing()
+    if "guarded" in call and not sys.platform.startswith("linux"):
+        pytest.skip("needs mprotect")
+    r = subprocess.run([sys.executable, "-P", "-c", _TABLES.replace("CALL", call)], capture_output=True, text=True,
+                       timeout=120)
+    assert r.returncode == 0, r.stderr[-500:]
+    assert r.stdout.startswith("ValueError"), r.stdout
