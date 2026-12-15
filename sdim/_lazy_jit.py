@@ -36,7 +36,15 @@ def _refresh_registries():
 def _resolution_lock(jit):
     # Disabled JIT only creates Python wrappers, so it need not take Numba's
     # compiler lock, which can be inherited locked by a forked child.
-    return _no_jit_lock if jit.numba.config.DISABLE_JIT else jit.global_compiler_lock
+    if jit.numba.config.DISABLE_JIT:
+        return _no_jit_lock
+    # Numba makes its CPU contexts under a lock of their own and then takes its compiler lock.
+    # Make them before the caller takes the compiler lock: making the first dispatcher under it
+    # deadlocks with another thread's first numba.njit. Once made, reading them takes no lock.
+    from numba.core.registry import cpu_target
+    cpu_target.typing_context
+    cpu_target.target_context
+    return jit.global_compiler_lock
 
 
 def jit_enabled():

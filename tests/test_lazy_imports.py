@@ -105,6 +105,35 @@ def test_an_outside_njit_sees_overloads_each_new_kernel_registers():
     assert lines == ["True", "8"]
 
 
+def test_a_kernel_resolving_while_another_thread_makes_its_first_njit_does_not_deadlock():
+    # numba makes its CPU contexts under their own lock, then takes the compiler lock; a kernel
+    # resolving under the compiler lock must not be the first to ask for those contexts.
+    lines = _run("\n".join([
+        "import os, threading, time",
+        "import numba",
+        "from sdim import _jit",
+        "from sdim.tableau import tableau_optimized as tableau",
+        "original, inside = _jit._kernel, threading.Event()",
+        "def slow(*args, **kwargs):",
+        "    inside.set()",
+        "    time.sleep(1.0)",
+        "    return original(*args, **kwargs)",
+        "_jit._kernel = slow",
+        "worker = threading.Thread(target=tableau._canon.resolve, daemon=True)",
+        "worker.start()",
+        "assert inside.wait(60)",
+        "other = threading.Thread(target=lambda: numba.njit(lambda: 0), daemon=True)",
+        "other.start()",
+        "other.join(60)",
+        "worker.join(60)",
+        "if other.is_alive() or worker.is_alive():",
+        "    print('deadlock', flush=True)",
+        "    os._exit(0)",
+        "print(tableau._canon(1, 3))",
+    ]))
+    assert lines == ["1"]
+
+
 def test_concurrent_first_import_and_first_kernel():
     _run("""
 import sys
