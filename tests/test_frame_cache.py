@@ -228,6 +228,48 @@ def test_model_that_mispredicts_falls_back_to_the_reference_shot(d, monkeypatch)
     assert built and all(m is not None for m in built)
 
 
+def test_all_plain_params_check():
+    """_all_plain, which the cache's snapshot takes for thousands of params dicts, is all(_plain_params)."""
+    import collections
+    cases = [[], [{}], [{"prob": 0.1, "noise_channel": "f"}, {}], [{"a": 1, "b": True, "c": None}],
+             [{}, collections.OrderedDict()], [{"p": np.float64(0.1)}], [{"d": [0.9, 0.1]}], [{"d": {"x": 1}}],
+             [{}, {"t": (1, 2)}], [{}, None], [{"p": 0.1}, {"q": 1 + 2j}], [{}] * 3 + [{"r": np.arange(2)}]]
+    for params in cases:
+        assert sdim_program._all_plain(params) == all(map(sdim_program._plain_params, params)), params
+
+
+def test_model_product_of_repeated_records():
+    """The q = 2 model's product (_reference_affine._model_bits), which computes a record equal to an
+    earlier one only once, equals each record's own product, and fails on a record with a check bit."""
+    from sdim._reference_affine import _model_bits
+
+    rng = np.random.default_rng(5)
+    for mw, k, n in [(1, 40, 90), (2, 64, 200), (3, 130, 300)]:
+        kw = (k + 63) >> 6
+        distinct = rng.integers(0, 2**63, size=(12, mw), dtype=np.int64).astype(np.uint64)
+        distinct[3] = 0
+        rec = np.ascontiguousarray(distinct[rng.integers(0, 12, size=n)])
+        bits = np.unpackbits(rec.view(np.uint8), axis=1, bitorder="little")
+        matrix = rng.integers(0, 2**63, size=(mw * 64, mw), dtype=np.int64).astype(np.uint64)
+        mbits = np.unpackbits(matrix.view(np.uint8), axis=1, bitorder="little")
+        mbits[:, k:] = 0
+        matrix = np.packbits(mbits, axis=1, bitorder="little").view(np.uint64)
+        expected = np.packbits((bits.astype(np.int64) @ mbits) % 2, axis=1, bitorder="little").view(np.uint64)
+
+        def product(matrix):
+            out = np.full((n, kw), 7, dtype=np.uint64)
+            slots = np.full(1 << (2 * n - 1).bit_length(), -1, dtype=np.int64)
+            ok = _model_bits(rec, n, mw, matrix, k, np.zeros((mw * 8, 256, mw), dtype=np.uint64),
+                             np.empty(mw, dtype=np.uint64), slots, out)
+            return ok, out
+
+        ok, out = product(matrix)
+        assert ok and np.array_equal(out, expected[:, :kw])
+        used = int(np.flatnonzero(bits.any(axis=0))[-1])
+        mbits[used, k] = 1
+        assert not product(np.packbits(mbits, axis=1, bitorder="little").view(np.uint64))[0]
+
+
 @pytest.mark.parametrize("change", ["add_gate", "params_in_place", "params_replaced", "instruction_in_place",
                                     "initial_tableau", "append_circuit", "dimension_of_params"])
 def test_changes_between_calls(change):
