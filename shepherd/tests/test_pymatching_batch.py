@@ -859,8 +859,8 @@ def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, se
 def test_small_first_calls_do_not_make_the_certified_tables(monkeypatch):
     """
     The tables cost far more than a few shots of `_decode_batch`, so small calls decode without
-    them until `_decode_batch` has taken `_AMORTIZE` times their estimated cost; the
-    predictions are the same either way.
+    them until `_decode_batch` has taken `_AMORTIZE` times their estimated cost and
+    `_SHORT_RUN_SECONDS`; the predictions are the same either way.
     """
     monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1.0)
     compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.003)
@@ -869,6 +869,9 @@ def test_small_first_calls_do_not_make_the_certified_tables(monkeypatch):
     expected = per_shot(compiled).decode_shots(detections)
     for _ in range(3):
         assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._certified is None
+    compiled._costs[5] = 0.9 * _decoders._SHORT_RUN_SECONDS     # a short run of many small calls
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
     assert compiled._certified is None
     compiled._costs[5] = 1e6                    # as if `_decode_batch` had taken a long time
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()

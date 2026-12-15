@@ -494,9 +494,12 @@ class CompiledMatchingDecoder(CompiledDecoder):
         decoder and `_NATIVE_BUILD_SECONDS_PER_EDGE` per edge, and saves some `_GAIN` of
         `_decode_batch`'s time per shot. They are made when
         the rest of this call saves that much, or, at the start of a call, when `_decode_batch`
-        has already taken `_AMORTIZE` times as long. A first call so is never made slower by
-        more than the estimate is off, and the cost is paid for many small calls. The estimates
-        are those of a slow shared machine; they change only when the tables are made.
+        has already taken `_AMORTIZE` times as long and at least `_SHORT_RUN_SECONDS`. A first
+        call so is never made slower by more than the estimate is off, and the cost is paid
+        for many small calls, but not in a run whose decoding takes less than
+        `_SHORT_RUN_SECONDS`, which the tables of a small decoder would make slower if it ended
+        soon after them. The estimates are those of a slow shared machine; they change only
+        when the tables are made.
         """
         if numba.config.DISABLE_JIT or self.num_observables > 64:
             self._certified = False
@@ -516,7 +519,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
             else:
                 cost = _BUILD_SCALE * ((0 if _LOADED else _BUILD_SECONDS)
                                        + len(self.edge_u) * _BUILD_SECONDS_PER_EDGE[cob])
-            return remaining * per_shot * _GAIN[cob] >= cost or (first and costs[5] >= _AMORTIZE * cost)
+            return remaining * per_shot * _GAIN[cob] >= cost or (
+                first and costs[5] >= max(_AMORTIZE * cost, _SHORT_RUN_SECONDS))
 
         if not pays(True):
             return False
@@ -1277,6 +1281,8 @@ _NATIVE_BUILD_SECONDS = 5e-4
 _NATIVE_BUILD_SECONDS_PER_EDGE = (1.2e-5, 2e-6)
 _GAIN = (0.12, 0.25)
 _AMORTIZE = 3
+# Many small calls make the tables only once `_decode_batch` has taken this long in all.
+_SHORT_RUN_SECONDS = 0.05
 _BUILD_SCALE = 1.0
 _LOADED = False
 
