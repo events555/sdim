@@ -439,3 +439,82 @@ def test_native_packed_outputs_match_the_numba_kernels(monkeypatch):
         assert b.dtype == d.dtype and np.array_equal(b, d), case
         runs += 1
     assert runs == 60
+
+
+@pytest.mark.skipif(getattr(_backend._native(), "init_sampled_noise", None) is None, reason="needs sdim._native")
+def test_native_noise_seeding_matches_the_numba_kernel():
+    # sdim._native's init_sampled_noise against program._init_sampled_noise: the generator state and
+    # the first hit of every geometric gate, with the other gates' entries left as they were.  Tiny p
+    # with 2**62 shots puts the quotient within the margin of an integer, so the exact skip runs.
+    native = _backend._native()
+    constants = frame_packed._draw_constants()
+    rng = np.random.default_rng(20261214)
+    for case in range(240):
+        g = int(rng.choice([0, 1, 2, 7, 64, 300]))
+        modes = rng.choice(np.array([0, 1, 2, 3], dtype=np.int64), size=g, p=[0.1, 0.1, 0.7, 0.1])
+        p = 10.0 ** rng.uniform(-18, -0.001, size=g)
+        if case % 4 == 1:
+            p = np.full(g, 0.5)
+        log_q = np.log1p(-p)
+        shots = int(rng.choice([1, 2, 63, 64, 1000, 2 ** 40, 2 ** 62]))
+        seed = rng.integers(0, 2 ** 64, dtype=np.uint64)
+        filler = rng.integers(-5, 5, size=g).astype(np.int64)
+        state = [np.full(4, 3, dtype=np.uint64) for _ in range(2)]
+        hits = [filler.copy(), filler.copy()]
+        assert native.init_sampled_noise(state[0], int(seed), modes, log_q, shots, hits[0], constants) is True
+        program_module._init_sampled_noise(state[1], seed, modes, log_q, shots, hits[1])
+        assert np.array_equal(state[0], state[1]), case
+        assert np.array_equal(hits[0], hits[1]), case
+    # Anything else is left to the kernel, with nothing changed: a geometric gate whose log_q is not
+    # finite and negative, arrays of other dtypes or lengths, and outputs that share memory.
+    modes = np.array([2, 2], dtype=np.int64)
+    for bad in (0.0, -0.0, 1.0, np.inf, -np.inf, np.nan):
+        state, hits = np.zeros(4, dtype=np.uint64), np.full(2, 9, dtype=np.int64)
+        log_q = np.array([-0.1, bad])
+        assert native.init_sampled_noise(state, 5, modes, log_q, 10, hits, constants) is None
+        assert not state.any() and (hits == 9).all()
+    log_q = np.array([-0.1, -0.2])
+    both = np.zeros(6, dtype=np.int64)
+    shared = modes.copy()
+    for args in ((np.zeros(4, dtype=np.int64), modes, log_q, np.zeros(2, dtype=np.int64)),
+                 (np.zeros(3, dtype=np.uint64), modes, log_q, np.zeros(2, dtype=np.int64)),
+                 (np.zeros(4, dtype=np.uint64), modes.astype(np.int32), log_q, np.zeros(2, dtype=np.int64)),
+                 (np.zeros(4, dtype=np.uint64), modes, log_q, np.zeros(3, dtype=np.int64)),
+                 (both.view(np.uint64)[:4], modes, log_q, both[3:5]),
+                 (both.view(np.uint64)[2:], modes, log_q, both[1:3]),
+                 (np.zeros(4, dtype=np.uint64), shared, log_q, shared)):
+        before = [a.copy() for a in args]
+        assert native.init_sampled_noise(args[0], 5, args[1], args[2], 10, args[3], constants) is None
+        assert all(np.array_equal(a, b) for a, b in zip(args, before))
+    # A shot count outside int64, or not an integer, is declined as well, not refused by the binding.
+    for shots in (2 ** 63, 2 ** 64, -(2 ** 63) - 1, -1, 10.0, "10"):
+        state, hits = np.zeros(4, dtype=np.uint64), np.full(2, 9, dtype=np.int64)
+        assert native.init_sampled_noise(state, 5, modes, log_q, shots, hits, constants) is None
+        assert not state.any() and (hits == 9).all()
+    state, hits = np.zeros(4, dtype=np.uint64), np.full(2, 9, dtype=np.int64)
+    assert native.init_sampled_noise(state, 5, modes, log_q, np.int64(10), hits, constants) is True
+
+
+@pytest.mark.skipif(getattr(_backend._native(), "init_sampled_noise", None) is None, reason="needs sdim._native")
+@pytest.mark.parametrize("shots", [2 ** 63, 2 ** 64])
+def test_shot_counts_beyond_int64_raise_as_without_the_extension(shots, monkeypatch):
+    # sample_detectors and sample_measurements raise the error of the numba kernel that seeds the
+    # noise, with the extension or without it, after the same draws.
+    circuit = Circuit(2, 2)
+    circuit.add_gates("N1", [0, 1], prob=0.1, noise_channel="d")
+    circuit.add_gates("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    outcomes = []
+    for native in (True, False):
+        with monkeypatch.context() as m:
+            if not native:
+                m.setattr(_backend, "_native_module", False)
+            for run in (lambda p: p.sample_detectors(shots), lambda p: p.sample_measurements(shots)):
+                random.seed(3)
+                np.random.seed(3)
+                with pytest.raises(Exception) as info:
+                    run(Program(circuit))
+                outcomes.append((type(info.value), str(info.value), random.getstate(),
+                                 np.random.get_state()[1].tobytes(), np.random.get_state()[2]))
+    assert outcomes[:2] == outcomes[2:]
+    assert outcomes[0][0] is OverflowError

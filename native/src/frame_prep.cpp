@@ -203,44 +203,99 @@ nb::object prepare_frame(ConstInt64Vector gate_ids, ConstInt64Vector qudit, Cons
 
 namespace {
 
-// The all-at-once part of TableauRunner.compile on instruction fields: (codes, qs, ts, args_a,
-// args_b), with code -1 where the operation goes one at a time.  pauli_a / pauli_b hold each
-// Pauli's powers by gate id (zero elsewhere), reduced here mod d as Python's % does.
+// The all-at-once part of TableauRunner.compile: (code, q, t, a, b), with code -1
+// where the operation goes one at a time. Both input forms use the same tables.
+struct RunnerRows {
+    int64_t n, d;
+    const ConstInt64Vector &one_table, &two_table;
+    const ConstBoolVector &annotation_table, &pauli_table;
+    const ConstInt64Vector &pauli_a, &pauli_b;
+    int64_t skip_code;
+
+    bool valid() const {
+        const size_t size = one_table.shape(0);
+        return d > 0 && two_table.shape(0) == size && annotation_table.shape(0) == size &&
+               pauli_table.shape(0) == size && pauli_a.shape(0) == size && pauli_b.shape(0) == size;
+    }
+
+    void encode(int64_t* row, int64_t g, int64_t qi, int64_t ti, bool qn, bool tn) const {
+        row[0] = -1;
+        if (g < 0 || static_cast<uint64_t>(g) >= one_table.shape(0)) return;
+        const bool q_in = !qn && qi >= 0 && qi < n;
+        const bool t_in = !tn && ti >= 0 && ti < n;
+        if (one_table.data()[g] >= 0 && q_in && tn) {
+            row[0] = one_table.data()[g];
+            row[1] = qi;
+            if (pauli_table.data()[g]) {
+                row[3] = ((pauli_a.data()[g] % d) + d) % d;
+                row[4] = ((pauli_b.data()[g] % d) + d) % d;
+            }
+        } else if (two_table.data()[g] >= 0 && q_in && t_in && qi != ti) {
+            row[0] = two_table.data()[g];
+            row[1] = qi;
+            row[2] = ti;
+        } else if (annotation_table.data()[g] && qn && tn) {
+            row[0] = skip_code;
+        }
+    }
+};
+
 nb::object runner_codes(ConstInt64Vector gid, ConstInt64Vector q, ConstInt64Vector t, ConstBoolVector q_none,
                         ConstBoolVector no_target, int64_t n, int64_t d, ConstInt64Vector one_table,
                         ConstInt64Vector two_table, ConstBoolVector annotation_table, ConstBoolVector pauli_table,
                         ConstInt64Vector pauli_a, ConstInt64Vector pauli_b, int64_t skip_code) {
+    const RunnerRows rows{n, d, one_table, two_table, annotation_table, pauli_table, pauli_a, pauli_b, skip_code};
     const size_t count = gid.shape(0);
-    const size_t size = one_table.shape(0);
-    if (d < 1 || q.shape(0) != count || t.shape(0) != count || q_none.shape(0) != count ||
-        no_target.shape(0) != count || two_table.shape(0) != size || annotation_table.shape(0) != size ||
-        pauli_table.shape(0) != size || pauli_a.shape(0) != size || pauli_b.shape(0) != size)
+    if (!rows.valid() || q.shape(0) != count || t.shape(0) != count || q_none.shape(0) != count ||
+        no_target.shape(0) != count)
         return nb::none();
-    std::vector<int64_t> codes(count, -1), qs(count, 0), ts(count, 0), args_a(count, 0), args_b(count, 0);
-    for (size_t i = 0; i < count; ++i) {
-        const int64_t g = gid.data()[i];
-        if (g < 0 || static_cast<uint64_t>(g) >= size) continue;
-        const int64_t qi = q.data()[i], ti = t.data()[i];
-        const bool qn = q_none.data()[i], tn = no_target.data()[i];
-        const bool q_in = !qn && qi >= 0 && qi < n;
-        const bool t_in = !tn && ti >= 0 && ti < n;
-        if (one_table.data()[g] >= 0 && q_in && tn) {
-            codes[i] = one_table.data()[g];
-            qs[i] = qi;
-            if (pauli_table.data()[g]) {
-                args_a[i] = ((pauli_a.data()[g] % d) + d) % d;
-                args_b[i] = ((pauli_b.data()[g] % d) + d) % d;
-            }
-        } else if (two_table.data()[g] >= 0 && q_in && t_in && qi != ti) {
-            codes[i] = two_table.data()[g];
-            qs[i] = qi;
-            ts[i] = ti;
-        } else if (annotation_table.data()[g] && qn && tn) {
-            codes[i] = skip_code;
-        }
+    std::vector<int64_t> program(count * 5, 0);
+    for (size_t i = 0; i < count; ++i)
+        rows.encode(program.data() + 5 * i, gid.data()[i], q.data()[i], t.data()[i], q_none.data()[i],
+                    no_target.data()[i]);
+    return numpy_array<int64_t>(std::move(program), count, 5);
+}
+
+// A materialized list has to be read anew. Compile ordinary instructions directly,
+// keeping the actual qudit objects rather than rebuilding them from the program.
+nb::object list_runner_program(nb::list operations, nb::handle instruction, int64_t n, int64_t d,
+                               ConstInt64Vector one_table, ConstInt64Vector two_table,
+                               ConstBoolVector annotation_table, ConstBoolVector pauli_table,
+                               ConstInt64Vector pauli_a, ConstInt64Vector pauli_b, int64_t skip_code,
+                               int64_t measure, int64_t measure_x, int64_t reset, int64_t noise) {
+    const RunnerRows rows{n, d, one_table, two_table, annotation_table, pauli_table, pauli_a, pauli_b, skip_code};
+    if (!rows.valid()) return nb::none();
+    static PyObject* gate = PyUnicode_InternFromString("gate_id");
+    static PyObject* qudit = PyUnicode_InternFromString("qudit_index");
+    static PyObject* target = PyUnicode_InternFromString("target_index");
+    if (!gate || !qudit || !target) throw nb::python_error();
+    const Py_ssize_t count = PyList_GET_SIZE(operations.ptr());
+    std::vector<int64_t> program(static_cast<size_t>(count) * 5, 0);
+    nb::dict measured;
+    bool has_noise = false;
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        if (PyList_GET_SIZE(operations.ptr()) != count) return nb::none();
+        nb::object op = nb::borrow(PyList_GET_ITEM(operations.ptr(), i));
+        if (reinterpret_cast<PyObject*>(Py_TYPE(op.ptr())) != instruction.ptr()) return nb::none();
+        nb::object g = nb::steal(PyObject_GetAttr(op.ptr(), gate));
+        if (!g.is_valid()) throw nb::python_error();
+        nb::object q = nb::steal(PyObject_GetAttr(op.ptr(), qudit));
+        if (!q.is_valid()) throw nb::python_error();
+        nb::object t = nb::steal(PyObject_GetAttr(op.ptr(), target));
+        if (!t.is_valid()) throw nb::python_error();
+        int64_t id, qi = 0, ti = 0;
+        if (!instruction_int64(g.ptr(), id) || (!q.is_none() && !instruction_int64(q.ptr(), qi)) ||
+            (!t.is_none() && !instruction_int64(t.ptr(), ti)))
+            return nb::none();
+        int64_t* row = program.data() + 5 * i;
+        rows.encode(row, id, qi, ti, q.is_none(), t.is_none());
+        const int64_t code = row[0];
+        if (code < 0) return nb::none();
+        if (code == measure || code == measure_x || code == reset) measured[nb::int_(i)] = q;
+        if (code == noise) has_noise = true;
     }
-    return nb::make_tuple(ints(std::move(codes)), ints(std::move(qs)), ints(std::move(ts)), ints(std::move(args_a)),
-                          ints(std::move(args_b)));
+    return nb::make_tuple(numpy_array<int64_t>(std::move(program), static_cast<size_t>(count), 5),
+                          measured, has_noise);
 }
 
 // The arrays of _sample_plan before the pack is filled, for mechanism probabilities (no NaN), their
@@ -310,6 +365,10 @@ void bind_frame_prep(nb::module_& m) {
           "q_none"_a.noconvert(), "no_target"_a.noconvert(), "n"_a, "d"_a, "one_table"_a.noconvert(),
           "two_table"_a.noconvert(), "annotation_table"_a.noconvert(), "pauli_table"_a.noconvert(),
           "pauli_a"_a.noconvert(), "pauli_b"_a.noconvert(), "skip_code"_a);
+    m.def("list_runner_program", &list_runner_program, "operations"_a, "instruction"_a, "n"_a, "d"_a,
+          "one_table"_a.noconvert(), "two_table"_a.noconvert(), "annotation_table"_a.noconvert(),
+          "pauli_table"_a.noconvert(), "pauli_a"_a.noconvert(), "pauli_b"_a.noconvert(), "skip"_a,
+          "measure"_a, "measure_x"_a, "reset"_a, "noise"_a);
     m.def("sample_layout", &sample_layout, "mech_prob"_a.noconvert(), "n_gens"_a.noconvert(), "sizes"_a.noconvert());
 }
 

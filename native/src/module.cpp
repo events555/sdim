@@ -75,20 +75,6 @@ sdim_native::Isa resolve_isa(const std::string& name) {
     return isa;
 }
 
-// Reads a Python int that fits in int64 into out. False for any other object (bool, a subclass
-// of int, None, an int beyond int64): the caller then takes its Python path.
-bool exact_int64(PyObject* value, int64_t& out) {
-    if (!PyLong_CheckExact(value)) return false;
-    int overflow = 0;
-    const long long v = PyLong_AsLongLongAndOverflow(value, &overflow);
-    if (overflow || (v == -1 && PyErr_Occurred())) {
-        PyErr_Clear();
-        return false;
-    }
-    out = static_cast<int64_t>(v);
-    return true;
-}
-
 // See instruction_fields below.
 bool read_instruction_fields(nb::handle operations, int64_t* gid, int64_t* qudit, int64_t* target,
                              bool* qudit_none, bool* target_none, std::size_t count) {
@@ -113,12 +99,12 @@ bool read_instruction_fields(nb::handle operations, int64_t* gid, int64_t* qudit
             }
             int64_t v = 0;
             if (f == 0) {
-                ok = exact_int64(value, gid[i]);
+                ok = sdim_native::instruction_int64(value, gid[i]);
             } else if (value == Py_None) {
                 (f == 1 ? qudit_none : target_none)[i] = true;
                 (f == 1 ? qudit : target)[i] = 0;
             } else {
-                ok = exact_int64(value, v);
+                ok = sdim_native::instruction_int64(value, v);
                 (f == 1 ? qudit_none : target_none)[i] = false;
                 (f == 1 ? qudit : target)[i] = v;
             }
@@ -327,7 +313,8 @@ nb::object flat_generators(nb::handle mechanisms) {
             Py_ssize_t pos = 0;
             PyObject *key, *value;
             while (PyDict_Next(gen, &pos, &key, &value)) {
-                if (ei >= n_entries || !exact_int64(key, tgt[ei]) || !exact_int64(value, val[ei])) {
+                if (ei >= n_entries || !sdim_native::instruction_int64(key, tgt[ei]) ||
+                    !sdim_native::instruction_int64(value, val[ei])) {
                     ok = false;
                     break;
                 }
@@ -365,6 +352,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_store_checks(m);
     sdim_native::bind_dem_edges(m);
     sdim_native::bind_frame_first(m);
+    sdim_native::bind_decode_presolve(m);
 
     sdim_native::bind_frame_events(m);
 

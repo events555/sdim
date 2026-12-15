@@ -224,9 +224,10 @@ for _name, _cap in (("rep_phenom", None), ("surface_cc", None), ("surface_phenom
 
 def get_study(name: str) -> Study:
     """A built-in study by name, or `path/to/file.py:NAME` for a Study defined in a file."""
-    if ":" in name and name.split(":", 1)[0].endswith(".py"):
+    # Split at the last colon: a Windows path has one after its drive letter.
+    if ":" in name and name.rsplit(":", 1)[0].endswith(".py"):
         import runpy
-        path, attr = name.split(":", 1)
+        path, attr = name.rsplit(":", 1)
         obj = runpy.run_path(path).get(attr)
         if not isinstance(obj, Study):
             raise KeyError(f"{path} defines no Study called {attr!r}")

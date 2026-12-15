@@ -3,8 +3,22 @@
 #pragma once
 
 #include <nanobind/nanobind.h>
+#include <cstdint>
 
 namespace sdim_native {
+
+// The list compilers leave subclasses, bools and integers outside int64 to Python.
+inline bool instruction_int64(PyObject* value, int64_t& out) {
+    if (!PyLong_CheckExact(value)) return false;
+    int overflow = 0;
+    const long long v = PyLong_AsLongLongAndOverflow(value, &overflow);
+    if (overflow || (v == -1 && PyErr_Occurred())) {
+        PyErr_Clear();
+        return false;
+    }
+    out = static_cast<int64_t>(v);
+    return true;
+}
 
 void bind_tableau_run(nanobind::module_& m);
 void bind_compile(nanobind::module_& m);
@@ -23,5 +37,6 @@ void bind_cache_checks(nanobind::module_& m);  // cache_checks.cpp
 void bind_store_checks(nanobind::module_& m);  // store_checks.cpp
 void bind_dem_edges(nanobind::module_& m);  // dem_edges.cpp
 void bind_frame_first(nanobind::module_& m);  // frame_first.cpp
+void bind_decode_presolve(nanobind::module_& m);  // decode_presolve.cpp
 
 }  // namespace sdim_native

@@ -28,7 +28,7 @@ from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
     _graph_from_check_matrix, _graph_from_columns, _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
 
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as _decoders
-from shepherd.decoders._certify import _INF, _odd_cycle
+from shepherd.decoders._certify import _BUCKET, _INF, _MAX_PRESOLVED, _odd_cycle, presolve
 
 from test_pymatching_lift import (PASSES, decoder_for, hand_built, hand_built_faults, injected_faults,
                                   reference_decode)
@@ -423,6 +423,88 @@ def test_presolve_on_large_codes_gives_the_default_predictions(rotated, L, p, sh
     assert compiled.decode_shots(detections).tobytes() == plain.decode_shots(detections).tobytes()
     stats = compiled._certified[3]
     assert stats[:, 1].sum() > share * stats[:, 0].sum(), "presolve proved too few of the shots it tried"
+
+
+def _presolve_rows(detections, width, pad):
+    """`_decode_certified`'s `src` for uint8 `detections` and `width` words of nodes, with `pad`
+    more words per row (a row stride above the width when pad > 0)."""
+    raw = np.zeros((len(detections), 8 * (width + pad)), dtype=np.uint8)
+    cols = min(detections.shape[1], 8 * width)
+    raw[:, :cols] = detections[:, :cols]
+    return raw.view(np.uint64)[:, :width]
+
+
+@pytest.mark.parametrize("case", ["repetition-3", "repetition-11", "rotated-5", "rotated-5-dep1", "unrotated-5",
+                                  "rotated-11", "unrotated-11", "hand-repetition", "hand-surface"])
+def test_native_presolve_gives_numba_presolve_bit_for_bit(case):
+    """
+    `sdim._native.decode_presolve` against `_certify.presolve` on the same shots: sampled ones,
+    uniformly random ones from sparse to dense (big clusters, greedy matching, Bellman-Ford,
+    retries with whole balls), with rows read in place and with a wider row stride, from fresh
+    and from random bucket counts (half the buckets gated). The shots left to PyMatching, their order
+    and bit-packed rows, the predictions and the counts must all be equal. dep1 and the
+    hand-built graphs have observables that are not a coboundary.
+    """
+    native = _decoders._native_presolve()
+    if native is None:
+        pytest.skip("sdim._native has no decode_presolve")
+    rng = np.random.default_rng(len(case))
+    if case.startswith("hand"):
+        compiled = hand_built(case.split("-")[1], 2, seed=4)
+        parts = [hand_built_faults(compiled, 1500, seed=4) % 2]
+    else:
+        name, L, *noise = case.split("-")
+        family = "repetition" if name == "repetition" else "surface"
+        compiled, dem = compare_decoder(family, name != "unrotated", int(L), 2, (noise or ["dep"])[0], 0.004)
+        parts = [np.asarray(dem.sample(1500, seed=4)[0])]
+    nd = compiled.num_detectors
+    parts += [rng.random((300, nd)) < density for density in (0.003, 0.01, 0.03, 0.1, 0.3)]
+    detections = np.concatenate(parts).astype(np.uint8)[rng.permutation(sum(map(len, parts)))]
+    no = compiled.num_observables
+    _, found, _, _, keep = _decoders._masks_and_tables(compiled)
+    n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary, _ = found
+    for initial in ("zero", "random"):
+        counts = np.zeros((_MAX_PRESOLVED // _BUCKET + 1, 3), dtype=np.int64)
+        if initial == "random":
+            counts[:] = rng.integers(0, 64, size=counts.shape) + [32, 0, 0]
+            counts[::2, :2] = [64, 0]                   # the even buckets gated
+        stats = [counts.copy(), counts.copy()]
+        for b, block in enumerate(np.array_split(detections, 4)):
+            src = _presolve_rows(block, keep.shape[0], pad=b % 2)
+            outs = []
+            for k, kernel in enumerate(("numba", "native")):
+                packed = np.full((len(block), (keep.shape[0] + 7) // 8 + 1), 7, dtype=np.uint64)
+                predicted = np.zeros((len(block), no), dtype=np.int64)
+                rest = np.full(len(block), -1, dtype=np.int64)
+                if kernel == "numba":
+                    left = presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dist, radius,
+                                    cycle, p, to_boundary, predicted, rest, stats[k])
+                else:
+                    left = native(src, keep, packed, wide, shift, ball_ptr, ball_node, ball_dist, radius, int(cycle),
+                                  p, to_boundary, predicted, rest, stats[k])
+                outs.append((left, rest.tobytes(), packed.tobytes(), predicted.tobytes(), stats[k].tobytes()))
+            assert outs[0] == outs[1], (case, initial, b)
+            assert 0 < outs[0][0] < len(block), "every shot was presolved, or none"
+        assert initial == "zero" or stats[0][:, 2].sum() > counts[:, 2].sum(), "no shot was gated"
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+@pytest.mark.parametrize("code", ["repetition", "surface"])
+def test_predictions_with_and_without_the_native_presolve_are_the_default_ones(q, code, monkeypatch):
+    """
+    `decode_shots` with sdim's native presolve, with numba's, and one shot at a time, on the
+    hand-built graphs at every q (only q = 2 presolves).
+    """
+    compiled = hand_built(code, q, seed=q % 101)
+    detections = with_repeats(hand_built_faults(compiled, 2000, seed=q % 103), seed=q % 107)
+    detections = detections[detections[:, -3:].sum(axis=1) % q == 0]       # all can be matched
+    expected = per_shot(compiled).decode_shots(detections)
+    numba_only = pickle.loads(pickle.dumps(compiled))
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(_decoders, "_native_presolve", lambda: None)
+        assert numba_only.decode_shots(detections).tobytes() == expected.tobytes()
+    assert bool(compiled._certified) == bool(numba_only._certified) == (q == 2)
 
 
 @pytest.mark.parametrize("coboundary", [True, False])

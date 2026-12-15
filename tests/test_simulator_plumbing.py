@@ -146,6 +146,19 @@ def test_numeric_label_is_not_mistaken_for_an_index():
     assert message("5").startswith("DETECTOR 6 (label '5') refers to rec[-9]")
 
 
+@pytest.mark.parametrize("expr,needed", [
+    ("2*rec[-2] - (rec[-14] + rec[-1])", 14),
+    ("2rec[-9] + rec[-1]", 1),
+    ("rec[-0] + rec[-0002]", 2),
+    ("rec[-2] + rec[+4]", 5),
+    ("rec[-2] + rec[ - \u0663 ]", 3),
+    ("rec[-1] - rec[-9223372036854775808]", 2**63),
+    ("rec[-1] + rec[-2.5]", None),
+])
+def test_relative_record_check_preserves_index_syntax(expr, needed):
+    assert program_module._records_needed(expr) == needed
+
+
 def test_record_reference_check_parses_each_expression_once(monkeypatch):
     """
     The up-front check used to parse every detector expression again (about 0.1 s for 30000
@@ -427,6 +440,30 @@ def test_frame_kernels_compile_once_without_literal_specializations(tmp_path):
     result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
                             capture_output=True, text=True, timeout=900)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("array", [False, True])
+def test_warm_simulation_rechecks_detector_params_and_refuses_appended_t_first(array):
+    from sdim import _backend
+
+    circuit = Circuit(1, 3)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    program = Program(circuit)
+    run = (lambda: program.sample_measurements(1, method="tableau")) if array else program.simulate
+    run()
+    run()
+    store = _backend.compile_operations(circuit)
+    params = store.blocks[1][4] if _backend.is_store(store) else store[1].params
+    params["expr"] = "rec[-2]"
+    with pytest.raises(ValueError, match=r"refers to rec\[-2\]"):
+        run()
+    params["expr"] = "rec[-1]"
+    run()
+    circuit.add_gate("T", 0)
+    params["expr"] = "rec[-2]"
+    with pytest.raises(ValueError, match="Clifford"):
+        run()
 
 
 def test_the_kept_record_reference_check_follows_the_params_and_appends():
