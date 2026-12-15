@@ -18,8 +18,9 @@
 // versions of GateData and of the gates, the __dict__ of the GateData, and the type and __dict__ of
 // every gate up to the one called (gate.__dict__ = ... and gate.__class__ = ... change no watched
 // dict; the name scan reads the gates before it).  The lookups are made only while GateData and
-// the GateData have the get_gate_name of sdim.gatedata, whose scan they repeat.  Python 3.11, which
-// has no dict watchers, looks everything up on every call.
+// the GateData have the get_gate_name of sdim.gatedata, whose scan they repeat, and its
+// get_gate_id, whose lookup they repeat.  Python 3.11, which has no dict watchers, looks
+// everything up on every call.
 //
 // gate_table_copy fills a new GateData with the default gate table (see
 // sdim.gatedata._copy_default_table), as the Python code does.
@@ -49,6 +50,7 @@ PyObject* circuit_type = nullptr;       // sdim.circuit.Circuit
 PyObject* store_type = nullptr;         // sdim.circuit._OperationStore
 PyObject* circuit_globals = nullptr;    // the globals of sdim.circuit
 PyObject* get_gate_name = nullptr;      // GateData.get_gate_name as sdim.gatedata defines it
+PyObject* get_gate_id = nullptr;        // GateData.get_gate_id as sdim.gatedata defines it, if given
 Py_ssize_t blocks_offset = -1, closed_offset = -1, readers_offset = -1;   // of the _OperationStore slots
 
 PyObject* s_gate_map = nullptr;
@@ -70,6 +72,7 @@ PyObject* s_readers = nullptr;
 PyObject* s_reuse_or_canonical = nullptr;
 PyObject* s_num_gates = nullptr;
 PyObject* s_get_gate_name = nullptr;
+PyObject* s_get_gate_id = nullptr;
 PyObject* empty_tuple = nullptr;
 
 // A new reference to x as a list of Python ints ([x] for an int, a copy of a list of ints), or
@@ -248,14 +251,16 @@ int resolve(PyObject* gate_data, PyObject* gate_name, bool has_control, bool has
     if (values != Py_None && !PyAnySet_Check(values) && !PyUnicode_CheckExact(values)) return 0;
 
     // _known_call asks gate_data.get_gate_name for the name, and the scan below does what the
-    // original does: Python handles the call when GateData or gate_data has another one.  (A
-    // change to either changes the type version or a watched __dict__, so kept lookups are not
-    // used after it either.)
+    // original does: Python handles the call when GateData or gate_data has another one.  The
+    // same for get_gate_id, whose lookup the code below repeats.  (A change to either changes the
+    // type version or a watched __dict__, so kept lookups are not used after it either.)
     if (_PyType_Lookup(Py_TYPE(gate_data), s_get_gate_name) != get_gate_name) return 0;
+    if (get_gate_id != nullptr && _PyType_Lookup(Py_TYPE(gate_data), s_get_gate_id) != get_gate_id) return 0;
     {
         PyObject* fields = dict_of(gate_data);
         if (fields == nullptr || !PyDict_CheckExact(fields)) return 0;
         int own = PyDict_Contains(fields, s_get_gate_name);
+        if (own == 0) own = PyDict_Contains(fields, s_get_gate_id);
         if (own != 0) return own < 0 ? -1 : 0;
     }
 
@@ -1183,7 +1188,7 @@ bool intern_names() {
         {&s_make_instructions, "_make_instructions"}, {&s_new_instructions, "_new_instructions"},
         {&s_pauli_probs, "pauli_probs"}, {&s_blocks, "blocks"}, {&s_closed, "closed"}, {&s_readers, "readers"},
         {&s_reuse_or_canonical, "_reuse_or_canonical"}, {&s_num_gates, "num_gates"},
-        {&s_get_gate_name, "get_gate_name"},
+        {&s_get_gate_name, "get_gate_name"}, {&s_get_gate_id, "get_gate_id"},
     };
     for (auto& n : names) {
         *n.slot = PyUnicode_InternFromString(n.text);
@@ -1207,12 +1212,12 @@ bool ensure_watcher();
 #endif
 
 // circuit_append_configure(_KNOWN_CALLS, GateData, Circuit, _OperationStore, sdim.circuit globals,
-//                          GateData.get_gate_name as defined)
+//                          GateData.get_gate_name as defined[, GateData.get_gate_id as defined])
 PyObject* configure(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 6 || !PyDict_CheckExact(args[0]) || !PyType_Check(args[1]) || !PyType_Check(args[2])
+    if ((nargs != 6 && nargs != 7) || !PyDict_CheckExact(args[0]) || !PyType_Check(args[1]) || !PyType_Check(args[2])
         || !PyType_Check(args[3]) || !PyDict_CheckExact(args[4])) {
         PyErr_SetString(PyExc_TypeError,
-                        "circuit_append_configure takes a dict, three types, a dict and a function");
+                        "circuit_append_configure takes a dict, three types, a dict and one or two functions");
         return nullptr;
     }
     if (!intern_names()) return nullptr;
@@ -1235,6 +1240,7 @@ PyObject* configure(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
         Py_INCREF(args[i]);
         Py_XSETREF(*slots[i], args[i]);
     }
+    Py_XSETREF(get_gate_id, nargs == 7 ? Py_NewRef(args[6]) : nullptr);
     blocks_offset = blocks;
     closed_offset = closed;
     readers_offset = readers;
@@ -1366,6 +1372,10 @@ PyObject* gate_table_copy(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     }
     for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(templates); ++i) {
         PyObject* t = PyTuple_GET_ITEM(templates, i);
+        if (type->tp_new == nullptr) {
+            PyErr_Format(PyExc_TypeError, "cannot create '%s' instances", type->tp_name);
+            return nullptr;
+        }
         nb::object gate = nb::steal(type->tp_new(type, empty_tuple, nullptr));
         if (!gate.is_valid()) return nullptr;
         PyObject* fields[4] = {s_name, s_arg_count, s_gate_id, s_defaults};
@@ -1396,7 +1406,7 @@ PyMethodDef methods[] = {
      "add_gates call (see sdim.circuit._KNOWN_CALLS), appended; False for a call that Python handles."},
     {"circuit_append_configure", (PyCFunction)(void (*)(void))configure, METH_FASTCALL,
      "Gives append_known _KNOWN_CALLS, GateData, Circuit, _OperationStore, the globals of sdim.circuit "
-     "and GateData.get_gate_name as sdim.gatedata defines it."},
+     "and GateData.get_gate_name (and optionally get_gate_id) as sdim.gatedata defines them."},
     {"gate_table_copy", (PyCFunction)(void (*)(void))gate_table_copy, METH_FASTCALL,
      "gate_table_copy(gate_data, Gate, templates, aliases, num_gates): fills a new GateData with a copy of "
      "a gate table (see sdim.gatedata._copy_default_table)."},

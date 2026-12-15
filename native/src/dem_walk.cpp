@@ -28,6 +28,9 @@
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 #define SDIM_WALK_X86 1
 #endif
 
@@ -47,6 +50,7 @@
 #include <nanobind/stl/string.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -494,6 +498,20 @@ struct Plan {
     int64_t n_mech = 0;
     int64_t pack_size = 0;
     int pack_bits = 0;
+    // The pack that make_plan checked (run takes no other), and the largest target of a mechanism
+    // (-1 if none): the rows must hold it.
+    const void* pack_data = nullptr;
+    int64_t max_target = -1;
+    // tab_info as make_plan checked it, whether a mechanism uses each table, and the sizes of
+    // tab_keep / tab_alias and of tab_coef that the rows of those tables read.
+    std::vector<int64_t> tab_info;
+    std::vector<char> tab_used;
+    int64_t tab_slots = 0;
+    int64_t tab_coefs = 0;
+    // The table arrays (data and size of tab_info, tab_keep, tab_alias, tab_coef) that a run last
+    // found consistent with tab_info: the check costs a pass over the tables, once.
+    mutable std::mutex tab_mu;
+    mutable std::array<std::pair<const void*, size_t>, 4> tab_seen{};
 };
 
 // The random numbers of one block, a buffer at a time, with ln_fast of each and their top bits.
@@ -505,6 +523,9 @@ struct Stream {
     int64_t i = 0;
     int64_t n = 0;
     int64_t fill = 0;  // the size of the next refill: small blocks need few draws
+    int64_t used = 0;    // the draws of the block before buf[0]
+    int64_t expect = 0;  // the draws the stream's previous block took (0: no block yet)
+    int64_t min_new = 64;  // the fewest new draws of a refill once expect is known
     int level = kLevelScalar;
     // Not zeroed when made (`new Stream`, 25 KB): refill writes buf[0 .. n) and ln[0 .. n + kSkipWindow),
     // the last kSkipWindow as 0, so that the skip_pre windows past n read numbers that were written.
@@ -526,19 +547,31 @@ struct Stream {
         sk_hi = at + kSkipWindow;
     }
 
+    // i is the draws the previous block took past buf[0] (the caller writes it back first).
     void start(const uint64_t* state) {
+        if (n > 0) expect = used + i;
         rng = Rng{state[0], state[1], state[2], state[3]};
         i = n = 0;
+        used = 0;
         fill = 64;
         sk_hi = 0;
     }
 
+    // Only how many draws are made ahead depends on the sizes here, not their values or order. The
+    // first block's refills grow 64, 128, ... kCap; the next blocks, which take about as many draws
+    // as the one before, make what that one took plus a margin, so that the draws left unused at the
+    // end of a block are few rather than up to most of a kCap refill. At least min_new new draws:
+    // 64 by default, as the Walker reads up to 34 past i after a refill; the lanes read at most 2.
+    // The new draws are rounded up to a multiple of 4, the width of ln_batch_avx2.
     [[gnu::noinline]] void refill(const GeoTables& g) {
         const int64_t m = n - i;
+        used += i;
         std::memmove(buf, buf + i, sizeof(uint64_t) * m);
         std::memmove(ln, ln + i, sizeof(double) * m);
-        const int64_t f = fill;
+        int64_t f = fill;
         fill = std::min(2 * fill, kCap);
+        if (expect > 0) f = std::max(m + min_new, expect - used + expect / 32 + 16);
+        f = std::min(kCap, m + ((f - m + 3) & ~int64_t{3}));
         for (int64_t j = m; j < f; ++j) buf[j] = rng.next();
 #if SDIM_WALK_X86
         if (level == kLevelAvx512) {
@@ -1473,7 +1506,7 @@ void lane_apply(const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, 
 
 #if SDIM_WALK_X86
 SDIM_WALK_TARGET("sse4.1")
-inline double floor_sse41(double x) { return _mm_cvtsd_f64(_mm_floor_sd(_mm_setzero_pd(), _mm_set_sd(x))); }
+inline double floor_sse41(double x) { return _mm_cvtsd_f64(_mm_round_sd(_mm_setzero_pd(), _mm_set_sd(x), _MM_FROUND_TO_NEG_INF)); }
 #endif
 
 template <bool Simd>
@@ -1520,6 +1553,7 @@ template <int Level, typename Sink>
         }
         streams[l].reset(new Stream);
         streams[l]->level = Level;
+        streams[l]->min_new = 16;
         lanes[l].st = streams[l].get();
         lcap[l] = kLaneEvents;
         if constexpr (Q) {
@@ -1543,6 +1577,7 @@ template <int Level, typename Sink>
         const int64_t c = next_c++;
         ++live;
         L.c = c;
+        st.i = li[l];
         st.start(states + 4 * c);
         L.lo = c * chunk;
         L.n_shots = std::min(chunk, shots - L.lo);
@@ -1588,7 +1623,8 @@ template <int Level, typename Sink>
                 }
                 lcap[l] = 2 * lcap[l];
             }
-            if (i + 34 > st.n) [[unlikely]] {
+            // A step reads buf[i] and buf[i + coin] (coin <= 1); the coefficients refill themselves.
+            if (i + 2 > st.n) [[unlikely]] {
                 st.i = i;
                 st.refill(g);
                 i = st.i;
@@ -2128,10 +2164,17 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
     plan.off.resize(static_cast<size_t>(n));
     plan.pmv.clear();
     // The class of each distinct pmax bits, numbered in order of first appearance: an open-addressing
-    // table of at least twice as many slots as mechanisms (slot value 0 empty, else class + 1).
-    size_t n_slots = 16;
-    while (n_slots < 2 * static_cast<size_t>(n)) n_slots <<= 1;
+    // table of at least twice as many slots as classes (slot value 0 empty, else class + 1), doubled
+    // as classes are added. A model has few distinct probabilities, and mechanisms of one come in runs.
+    size_t n_slots = 64;
     std::vector<std::pair<uint64_t, uint32_t>> slots(n_slots, {0, 0});
+    auto slot_of = [&](uint64_t bits) {
+        size_t h = static_cast<size_t>((bits * 0x9E3779B97F4A7C15ULL) >> 32) & (n_slots - 1);
+        while (slots[h].second != 0 && slots[h].first != bits) h = (h + 1) & (n_slots - 1);
+        return h;
+    };
+    uint64_t last_bits = 0;
+    uint32_t last_class = 0;  // class + 1 of last_bits, 0 before the first mechanism
     bool masked = plan.d == 2;
     for (int64_t k = 0; k < n; ++k) {
         const int64_t off = info.data()[2 * k];
@@ -2139,23 +2182,34 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
         const int64_t ng = static_cast<int64_t>(pack[off]);
         int64_t gens = ng;
         if (ng < 0) {
-            if (-ng - 1 >= n_tab) return false;
+            if (ng < -n_tab) return false;
             gens = tab_info.data()[5 * (-ng - 1) + 3];
         }
         masked = masked && gens <= 32;
         uint64_t pm_bits;
         std::memcpy(&pm_bits, &info.data()[2 * k + 1], sizeof pm_bits);
-        size_t h = static_cast<size_t>((pm_bits * 0x9E3779B97F4A7C15ULL) >> 32) & (n_slots - 1);
-        while (slots[h].second != 0 && slots[h].first != pm_bits) h = (h + 1) & (n_slots - 1);
-        if (slots[h].second == 0) {
-            if (plan.pmv.size() >= (size_t{1} << (32 - kMetaShift))) return false;
-            slots[h] = {pm_bits, static_cast<uint32_t>(plan.pmv.size()) + 1};
-            double pm;
-            std::memcpy(&pm, &pm_bits, sizeof pm);
-            plan.pmv.push_back(pm);
+        if (last_class == 0 || pm_bits != last_bits) {
+            size_t h = slot_of(pm_bits);
+            if (slots[h].second == 0) {
+                if (plan.pmv.size() >= (size_t{1} << (32 - kMetaShift))) return false;
+                if (2 * (plan.pmv.size() + 1) > n_slots) {
+                    std::vector<std::pair<uint64_t, uint32_t>> old(2 * n_slots, {0, 0});
+                    old.swap(slots);
+                    n_slots *= 2;
+                    for (const auto& s : old)
+                        if (s.second != 0) slots[slot_of(s.first)] = s;
+                    h = slot_of(pm_bits);
+                }
+                slots[h] = {pm_bits, static_cast<uint32_t>(plan.pmv.size()) + 1};
+                double pm;
+                std::memcpy(&pm, &pm_bits, sizeof pm);
+                plan.pmv.push_back(pm);
+            }
+            last_bits = pm_bits;
+            last_class = slots[h].second;
         }
         const uint32_t code = ng >= 0 && ng <= kSkipFree ? static_cast<uint32_t>(ng) : kMetaSlow;
-        plan.meta[k] = ((slots[h].second - 1) << kMetaShift) | code;
+        plan.meta[k] = ((last_class - 1) << kMetaShift) | code;
         plan.off[k] = static_cast<uint32_t>(off);
     }
     plan.masked = masked;
@@ -2166,6 +2220,8 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
 template <typename P>
 bool fill_flips(Plan& plan, const P* pack, ConstI64_2 tab_info) {
     plan.flip.clear();
+    // A record is a count and at most one item per entry, and an entry takes two words of the pack.
+    plan.flip.reserve(plan.off.size() + static_cast<size_t>(plan.pack_size) / 2);
     plan.foff.assign(plan.off.size(), 0);
     for (size_t k = 0; k < plan.off.size(); ++k) {
         int64_t kk = plan.off[k];
@@ -2223,6 +2279,65 @@ void fill_qfix(Plan& plan, const P* pack) {
     plan.qfix_at = at;
 }
 
+// Whether every mechanism's block in `pack` (n_gen, then per generator n_ent and n_ent (target,
+// coefficient) pairs; a table's n_gen when negative) lies inside it with targets >= 0 and
+// coefficients in [0, d), and every row of tab_info is one the walk can read; records the largest
+// target, tab_info, the tables the blocks use and the table sizes their rows read.
+template <typename P>
+bool check_blocks(Plan& plan, const P* pack, ConstI64_2 tab_info) {
+    const int64_t n_tab = tab_info.shape(0) ? static_cast<int64_t>(tab_info.shape(0)) : 0;
+    const int64_t* ti = tab_info.data();
+    for (int64_t t = 0; t < n_tab; ++t) {
+        const int64_t* r = ti + 5 * t;
+        const int64_t n_alt = r[1], n_gen = r[3];
+        if (r[0] < 0 || n_alt < 0 || n_alt >= (int64_t{1} << 32) || r[2] < 0 || n_gen < 0) return false;
+        if (r[4] != (n_alt ? (int64_t{1} << 32) % n_alt : 0)) return false;
+    }
+    std::vector<char> used(static_cast<size_t>(n_tab), 0);
+    int64_t max_t = -1;
+    const int64_t size = plan.pack_size;
+    for (const uint32_t off : plan.off) {
+        int64_t kk = off;
+        int64_t n_gen = static_cast<int64_t>(pack[kk++]);
+        if (n_gen < 0) {
+            if (n_gen < -n_tab) return false;
+            used[static_cast<size_t>(-n_gen - 1)] = 1;
+            n_gen = ti[5 * (-n_gen - 1) + 3];
+        }
+        for (int64_t gi = 0; gi < n_gen; ++gi) {
+            if (kk >= size) return false;
+            const int64_t n_ent = static_cast<int64_t>(pack[kk++]);
+            if (n_ent < 0 || n_ent > (size - kk) / 2) return false;
+            for (int64_t j = 0; j < n_ent; ++j, kk += 2) {
+                const int64_t t = static_cast<int64_t>(pack[kk]);
+                const int64_t c = static_cast<int64_t>(pack[kk + 1]);
+                if (t < 0 || c < 0 || c >= plan.d) return false;
+                max_t = std::max(max_t, t);
+            }
+        }
+    }
+    // Only the tables of the blocks are read (_table_arrays gives a table of no rows no slots and no
+    // coefficients; its mechanisms are left out).
+    int64_t slots = 0, coefs = 0;
+    for (int64_t t = 0; t < n_tab; ++t) {
+        if (!used[static_cast<size_t>(t)]) continue;
+        const int64_t* r = ti + 5 * t;
+        const int64_t n_alt = r[1], n_gen = r[3];
+        if (r[0] > INT64_MAX - n_alt) return false;
+        slots = std::max(slots, r[0] + n_alt);
+        // fire reads n_gen coefficients of row alt < max(n_alt, 1) from r[2].
+        const int64_t rows = std::max<int64_t>(n_alt, 1);
+        if (n_gen > 0 && rows > (INT64_MAX - r[2]) / n_gen) return false;
+        coefs = std::max(coefs, r[2] + rows * n_gen);
+    }
+    plan.max_target = max_t;
+    plan.tab_info.assign(ti, ti + 5 * n_tab);
+    plan.tab_used = std::move(used);
+    plan.tab_slots = slots;
+    plan.tab_coefs = coefs;
+    return true;
+}
+
 // The plan of a sampler's arrays, or None when the walk does not take them.
 nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI64_1 always_off, ConstI64_1 bin_ptr,
                      int64_t d) {
@@ -2255,11 +2370,17 @@ nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI6
                                                  : static_cast<const int64_t*>(pack.data())[off];
         int64_t gens = ng;
         if (ng < 0) {
-            if (-ng - 1 >= n_tab) return nb::none();
+            if (ng < -n_tab) return nb::none();
             gens = tab_info.data()[5 * (-ng - 1) + 3];
         }
         if (gens > 32) plan->masked = false;
     }
+    // Every block inside the pack, and the tables' rows, before anything below reads them.
+    const bool ok_blocks = plan->pack_bits == 32
+                               ? check_blocks(*plan, static_cast<const int32_t*>(pack.data()), tab_info)
+                               : check_blocks(*plan, static_cast<const int64_t*>(pack.data()), tab_info);
+    if (!ok_blocks) return nb::none();
+    plan->pack_data = pack.data();
     if (plan->masked) {
         const bool ok_flip = plan->pack_bits == 32
                                  ? fill_flips(*plan, static_cast<const int32_t*>(pack.data()), tab_info)
@@ -2461,6 +2582,37 @@ void run_walk(const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const u
     walk<P, Masked>(g_tables, m, out, shots, chunk, states, c_lo, c_hi, level);
 }
 
+// Whether the table arrays go with the plan: tab_info its rows, tab_keep, tab_alias and tab_coef as
+// long as the rows read, and each alias a row of its own table (Walker::fire reads its
+// coefficients). Checked once for the same arrays.
+bool tables_ok(const Plan& plan, ConstI64_2 tab_info, ConstU64_1 tab_keep, ConstI64_1 tab_alias,
+               ConstU64_1 tab_coef) {
+    const size_t n_info = tab_info.shape(0) ? 5 * static_cast<size_t>(tab_info.shape(0)) : 0;
+    if (n_info != plan.tab_info.size()) return false;
+    if (n_info == 0) return true;
+    const std::array<std::pair<const void*, size_t>, 4> arrays = {{{tab_info.data(), n_info},
+                                                                   {tab_keep.data(), tab_keep.shape(0)},
+                                                                   {tab_alias.data(), tab_alias.shape(0)},
+                                                                   {tab_coef.data(), tab_coef.shape(0)}}};
+    std::lock_guard<std::mutex> lock(plan.tab_mu);
+    if (plan.tab_seen == arrays) return true;
+    if (std::memcmp(tab_info.data(), plan.tab_info.data(), sizeof(int64_t) * n_info) != 0) return false;
+    if (static_cast<int64_t>(tab_keep.shape(0)) < plan.tab_slots ||
+        static_cast<int64_t>(tab_alias.shape(0)) < plan.tab_slots ||
+        static_cast<int64_t>(tab_coef.shape(0)) < plan.tab_coefs)
+        return false;
+    for (size_t t = 0; t < n_info; t += 5) {
+        const int64_t* r = plan.tab_info.data() + t;
+        if (!plan.tab_used[t / 5] || r[1] < 2) continue;
+        for (int64_t j = 0; j < r[1]; ++j) {
+            const int64_t a = tab_alias.data()[r[0] + j];
+            if (a < 0 || a >= r[1]) return false;
+        }
+    }
+    plan.tab_seen = arrays;
+    return true;
+}
+
 template <typename P, typename T>
 bool run_dense(const Model<P>& m, const Plan& plan, const LaneBin* lb, AnyRows det, AnyRows obs, int64_t nd,
                int64_t no, int64_t shots, int64_t chunk, const uint64_t* states, int64_t c_lo, int64_t c_hi,
@@ -2519,6 +2671,18 @@ bool run(const Plan& plan, AnyPack pack_any, int64_t c_lo, int64_t c_hi, AnyRows
     if (tab_info.shape(0) && tab_info.shape(1) != 5) return false;
     if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<int64_t>(states.shape(0)) < c_hi) return false;
     if (d != plan.d || chunk < 1) return false;
+    // The pack the plan checked, at most 2**16 rows a block (the lanes' limit; _SAMPLE_CHUNK is 256),
+    // and the constants of `d` (_sampler_arrays): rejection below thresh, which must end.
+    if (pack_any.data() != plan.pack_data || chunk > (int64_t{1} << 16)) return false;
+    const uint64_t d_u = static_cast<uint64_t>(d);
+    if (thresh != (uint64_t{1} << 32) % d_u) return false;
+    if (nprime != 0 && (nprime > kLow32 || d_u % 2 == 0 || ((nprime * d_u) & kLow32) != kLow32)) return false;
+    // Each bin's pmax and log(1 - pmax) as _sampler_arrays makes them: the skips are then finite.
+    for (int64_t b = 0; b < n_bins; ++b) {
+        const double pmax = bin_pmax.data()[b], lk = bin_log_keep.data()[b];
+        if (!(pmax > 0.0 && pmax < 1.0) || !(lk < 0.0) || !std::isfinite(lk)) return false;
+    }
+    if (!tables_ok(plan, tab_info, tab_keep, tab_alias, tab_coef)) return false;
     if (static_cast<int64_t>(plan.bin_ptr.size()) != n_bins + 1 ||
         !std::equal(plan.bin_ptr.begin(), plan.bin_ptr.end(), bin_ptr.data()))
         return false;
@@ -2540,10 +2704,13 @@ bool run(const Plan& plan, AnyPack pack_any, int64_t c_lo, int64_t c_hi, AnyRows
                             ? lane_bin
                             : nullptr;
     if (bits_nd >= 0) {
-        if (d != 2) return false;
+        if (d != 2 || bits_nd > (int64_t{1} << 62)) return false;
         const int64_t width = static_cast<int64_t>(det.shape(1));
         if (!row_ok<uint8_t>(det, shots, width) || width != (bits_nd + 7) / 8) return false;
         if (!row_ok<uint8_t>(obs, shots, static_cast<int64_t>(obs.shape(1)))) return false;
+        // A target t >= bits_nd is bit t - bits_nd of the observables' bytes.
+        const int64_t obs_bit = plan.max_target - bits_nd;
+        if (obs_bit >= 0 && (obs_bit >> 3) >= static_cast<int64_t>(obs.shape(1))) return false;
         if (lb != nullptr) {
             const LaneBitsSink sink{static_cast<uint8_t*>(det.data()), static_cast<uint8_t*>(obs.data()),
                                     static_cast<int64_t>(det.stride(0)), static_cast<int64_t>(obs.stride(0)), bits_nd};
@@ -2597,6 +2764,7 @@ bool run(const Plan& plan, AnyPack pack_any, int64_t c_lo, int64_t c_hi, AnyRows
         return true;
     }
     const int64_t nd = static_cast<int64_t>(det.shape(1)), no = static_cast<int64_t>(obs.shape(1));
+    if (plan.max_target - nd >= no) return false;
     const bool is_uint = det.dtype().code == static_cast<uint8_t>(nb::dlpack::dtype_code::UInt);
     switch (det.dtype().bits) {
         case 8:
@@ -2677,5 +2845,7 @@ void register_dem_walk(nb::module_& m) {
           "bits_nd"_a, "isa"_a,
           "sdim.dem._sample_chunks (bits_nd < 0) or _sample_chunks_bits (bits_nd = the number of detectors) "
           "on blocks c_lo .. c_hi - 1 of zero rows: the same rows, byte for byte. Returns False, with nothing "
-          "written, when an argument has a shape or dtype the walk does not take (the caller then runs numba).");
+          "written, when an argument has a shape, dtype or value the walk does not take (a pack other than "
+          "the plan's, rows narrower than its targets, tables other than its own, bins or constants that "
+          "_sampler_arrays does not make; the caller then runs numba).");
 }

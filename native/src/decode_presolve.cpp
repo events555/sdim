@@ -615,6 +615,23 @@ int64_t presolve(U64In2 src, U64In1 keep, U64Out2 packed, I64In2 wide, int64_t s
     const uint8_t* keep_bytes = reinterpret_cast<const uint8_t*>(keep.data());
     for (int64_t x = 0; x < 8 * nwords; ++x)
         if (keep_bytes[x] > (x < n ? 1 : 0)) throw std::invalid_argument("presolve: keep is not 0 or 1 at each node");
+    // Each node the solver reads from `wide` (up to a row's first -1) or from a ball is a node, and
+    // each ball lies inside ball_node and ball_dist.
+    const int64_t* bp = ball_ptr.data();
+    const int64_t n_ball = static_cast<int64_t>(ball_node.shape(0));
+    if (bp[0] < 0 || static_cast<int64_t>(ball_dist.shape(0)) != n_ball)
+        throw std::invalid_argument("presolve: ball_ptr, ball_node and ball_dist do not match");
+    const int64_t low_mask = (int64_t{1} << shift) - 1;
+    for (int64_t x = 0; x < n; ++x) {
+        if (bp[x + 1] < bp[x] || bp[x + 1] > n_ball)
+            throw std::invalid_argument("presolve: ball_ptr, ball_node and ball_dist do not match");
+        const int64_t* wx = wide.data() + x * cols;
+        for (int64_t q = 3; q < cols && wx[q] >= 0; ++q)
+            if ((wx[q] & low_mask) >= n) throw std::invalid_argument("presolve: wide lists a node past the tables");
+    }
+    for (int64_t e = bp[0]; e < bp[n]; ++e)
+        if (ball_node.data()[e] < 0 || ball_node.data()[e] >= n)
+            throw std::invalid_argument("presolve: ball_node lists a node past the tables");
 
     Solver S;
     S.wide = wide.data();

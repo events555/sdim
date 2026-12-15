@@ -523,18 +523,18 @@ def cirq_statevector_from_circuit(circuit, print_circuit=False, ignore_noise=Tru
             a noise gate raises NotImplementedError.
 
     Returns:
-        np.ndarray: The final state vector given by the Cirq simulator, as complex128.
+        np.ndarray: The final state vector given by the Cirq simulator, as complex64 (the dtype of
+        Cirq's default simulator). Cirq simulates in complex128; the result is rounded once.
     """
     import cirq
     # Start with an initial state. For a quantum computer, this is usually the state |0...0>.
     cirq_circuit = circuit_to_cirq_circuit(circuit, print_circuit=print_circuit, ignore_noise=ignore_noise)
     # Simulate the Cirq circuit in double precision: Cirq 1.8 stopped renormalizing the final state, and
-    # in complex64 the total probability then drifts by about 1e-5 over a thousand qutrit gates.
+    # in complex64 the total probability then drifts by about 1e-5 over a thousand qutrit gates.  The
+    # state is returned in complex64, the dtype of Cirq's default simulator that this returned before.
     simulator = cirq.Simulator(dtype=np.complex128)
     result = simulator.simulate(cirq_circuit)
-    
-    # Return the final state vector.
-    return result.final_state_vector
+    return result.final_state_vector.astype(np.complex64)
 
 
 # Cirq takes about a second to import, so this module imports it, sdim.unitary (whose gates are
