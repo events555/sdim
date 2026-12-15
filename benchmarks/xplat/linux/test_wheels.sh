@@ -4,8 +4,10 @@
 #   1. per id: cibuildwheel's test venv (testvenv), then an assertion that sdim and sdim._native are
 #      imported from the venv's site-packages (python -P), then
 #   2. cp311, cp312, cp314: the default test-command, all items joined by " && " as cibuildwheel does;
-#      cp313 (the override): items 1 and 2, item 3 (fingerprints --all-modes --dump, as written) and
-#      item 4 (the test suite without test_tomography.py) split into CHUNKS jobs with chunkplug;
+#      cp313 (the override): items 1 and 2, then (FULL=1, default) items 3 and 4 joined by " && " in one
+#      process, as CI runs them (fingerprints --all-modes --dump, then the test suite without
+#      test_tomography.py), or (FULL=0) item 3 alone; and item 4 split into CHUNKS jobs with chunkplug
+#      (CHUNKS=0: none), which reorders the tests (it found D1);
 #   3. EXTRA=1: in the cp311/cp312/cp314 venvs, pymatching + shepherd --no-deps, then the cp313
 #      fingerprint command (--dump /project/fingerprint-dump-<id>).
 # At most P jobs at once (default 16). Logs: $XBASE/c/<name>/log/tests/.
@@ -14,7 +16,7 @@ set -uo pipefail
 NAME=$1; shift
 XBASE=${XBASE:-/tmp/sdim-xlinux}
 S=$(dirname "$(readlink -f "$0")")
-P=${P:-16}; CHUNKS=${CHUNKS:-12}; EXTRA=${EXTRA:-1}
+P=${P:-16}; CHUNKS=${CHUNKS:-12}; EXTRA=${EXTRA:-1}; FULL=${FULL:-1}
 IDS=("$@"); [ ${#IDS[@]} -gt 0 ] || IDS=(cp311-manylinux_x86_64 cp312-manylinux_x86_64 cp313-manylinux_x86_64 cp314-manylinux_x86_64)
 L=$XBASE/c/$NAME/log/tests; mkdir -p "$L"
 W="$S/cibw.sh $NAME"
@@ -36,7 +38,8 @@ done
   for id in "${IDS[@]}"; do
     v=${id%%-*}
     if [ "$v" = cp313 ]; then
-      printf 'fp-%s\t%s test %s 3\n' "$v" "$W" "$id"
+      if [ "$FULL" = 1 ]; then printf 'full-%s\t%s test %s 3 4\n' "$v" "$W" "$id"
+      else printf 'fp-%s\t%s test %s 3\n' "$v" "$W" "$id"; fi
       for ((i = 0; i < CHUNKS; i++)); do printf 'item4-%s-%02d\t%s chunk %s 4 %d/%d\n' "$v" $i "$W" "$id" $i "$CHUNKS"; done
     else
       printf 'test-%s\t%s test %s\n' "$v" "$W" "$id"
@@ -44,8 +47,8 @@ done
     fi
   done
 } | sort > "$L/jobs.tsv"
-# longest first: fingerprints, then the chunks, then the short default commands
-{ grep '^fp-' "$L/jobs.tsv"; grep '^item4-' "$L/jobs.tsv"; grep '^test-' "$L/jobs.tsv"; } > "$L/jobs.ordered.tsv"
+# longest first: cp313 items 3+4, fingerprints, then the chunks, then the short default commands
+{ grep '^full-' "$L/jobs.tsv"; grep '^fp-' "$L/jobs.tsv"; grep '^item4-' "$L/jobs.tsv"; grep '^test-' "$L/jobs.tsv"; } > "$L/jobs.ordered.tsv"
 s=$(date +%s)
 "$S/jobs.sh" "$L" "$P" < "$L/jobs.ordered.tsv"
 echo "all jobs done in $(( $(date +%s) - s )) s" >> "$L/summary.txt"

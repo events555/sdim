@@ -7,11 +7,11 @@ it agrees with sdim statistically and times every step under the same rules.
 
 On 2026-12-15 UTC we ran the full comparison on an exclusive Perlmutter CPU node.
 Each adapter ran alone on logical CPU 0, one thread at a time. The four suite sections
-use the unmodified runner and the installed b9 native wheel. From the extracted b9 archive,
-with the source package moved **outside** the checkout so it cannot shadow the wheel:
+use the fresh-input harness in this revision and the installed b12a native wheel. From the extracted b12a archive,
+with this revision's `benchmarks/compare/` scripts and the source package moved **outside** the checkout so it cannot shadow the wheel:
 
 ```bash
-export PATH=/tmp/sdim-bench-wp76/b9/bin:$PATH
+export PATH=/tmp/sdim-bench-wp76/b12a/bin:$PATH
 export PYTHONPATH=$PWD:$PWD/shepherd/src
 export COMPARE_PYTHON_STIM=/tmp/sdim-bench/venv-stim/bin/python
 export COMPARE_PYTHON_XTIM=/tmp/sdim-bench/venv-xtim/bin/python
@@ -19,6 +19,7 @@ export COMPARE_PYTHON_QUICKQUDITS=/tmp/sdim-bench/venv-qq/bin/python
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 TZ=UTC
 python -P -c 'import sdim, sdim._native, sys; print(sdim.__file__); assert sdim.__file__.startswith(sys.prefix + "/lib/python3.12/site-packages/")'
 flock /tmp/sdim-bench.lock taskset -c 0 python benchmarks/compare/run.py --quiet-machine --timeout 600
+flock /tmp/sdim-bench.lock taskset -c 0 python benchmarks/compare/supplement.py
 ```
 
 A tool whose Python is not given gets the status `unavailable` in every cell.
@@ -48,37 +49,73 @@ significance. Lower is better: all ratios here are sdim / other. We use the defa
 the faster warm Stim sampler format, and Stim's packed first call. A first call includes
 startup work and uses 16 shots for sampling or decoding, not the warm batch size.
 
-| Other | Step | Warm wins / compared | Warm ratio range | First-call losses |
+**Read before comparing.**
+
+- Setup (`dem`, `frame_compile`, `dem_compile`, `decoder_compile`) uses a fresh
+  sdim circuit or DEM per repetition, built outside the timer. The separate
+  warm-cached results reuse an object and can substantially understate cost.
+  Do not quote the previous cached xtim setup win count (38/38) as fresh.
+- Default sdim sampling against xtim is **unpacked uint8 vs packed**. For
+  like-for-like outputs see the packed supplement, not the default ratios.
+- Matching graphs differ: the [review](compare/review/REPORT.md) found about
+  0.2% different predictions on two surface-code examples despite similar
+  logical error rates. Stim graph decomposition is excluded from its build;
+  Shepherd decomposes inside its build.
+- Stim and xtim builds include the harness's text writer as well as parsing.
+  QuickQudits frame timing includes NumPy detector derivation; use
+  `measure_sample` for the direct comparison.
+- Steps share a warm process within each job. Cold-input first calls exclude
+  interpreter startup but can include JIT, cache loading or lazy imports. They
+  are separate observations, with many losses even where the median wins.
+
+<!-- BEGIN headline -->
+| Other | Step | Default wins / compared | Ratio range | First-call losses |
 |---|---|---:|---:|---:|
-| stim | build | 24/24 | 0.454-0.908 | 10 |
-| stim | dem | 24/24 | 0.086-0.569 | 2 |
-| stim | frame_compile | 0/24 | 2.79-10.43 | 24 |
-| stim | frame_sample | 24/24 | 0.073-0.524 | 24 |
-| stim | dem_compile | 15/24 | 0.466-2.14 | 11 |
-| stim | dem_sample | 24/24 | 0.056-0.139 | 1 |
-| stim | decoder_compile | 22/24 | 0.155-1.62 | 11 |
-| stim | decode | 19/24 | 0.475-1.29 | 20 |
-| xtim | build | 38/38 | 0.575-0.970 | 8 |
-| xtim | dem | 38/38 | 0.224-0.727 | 20 |
-| xtim | frame_compile | 38/38 | 0.013-0.701 | 27 |
-| xtim | frame_sample | 2/38 | 0.942-5.65 | 25 |
-| xtim | dem_compile | 35/38 | 0.194-1.40 | 10 |
-| xtim | dem_sample | 2/38 | 0.505-5.66 | 8 |
-| QuickQudits | build | 23/23 | 0.0032-0.460 | 0 |
-| QuickQudits | tableau_run | 26/26 | 0.011-0.139 | 0 |
-| QuickQudits | frame_compile | 23/23 | 0.000022-0.039 | 4 |
-| QuickQudits | frame_sample | 28/28 | 0.000071-0.011 | 5 |
-| QuickQudits | measure_sample | 28/28 | 0.00050-0.082 | 0 |
+| stim | build | 24/24 | 0.4537-0.9228 | 10 |
+| stim | dem | 23/24 | 0.1328-1.324 | 2 |
+| stim | frame_compile | 0/24 | 16.18-33.17 | 24 |
+| stim | frame_sample | 24/24 | 0.07225-0.5258 | 24 |
+| stim | dem_compile | 14/24 | 0.7197-3.536 | 11 |
+| stim | dem_sample | 24/24 | 0.05559-0.1394 | 2 |
+| stim | decoder_compile | 22/24 | 0.1885-2.166 | 12 |
+| stim | decode | 21/24 | 0.3727-1.21 | 20 |
+| xtim | build | 38/38 | 0.5681-0.9438 | 9 |
+| xtim | dem | 19/38 | 0.3313-9.078 | 20 |
+| xtim | frame_compile | 34/38 | 0.06534-4.055 | 24 |
+| xtim | frame_sample | 1/38 | 0.9502-5.614 | 38 |
+| xtim | dem_compile | 29/38 | 0.2986-2.436 | 11 |
+| xtim | dem_sample | 2/38 | 0.5056-5.616 | 9 |
+| quickqudits | build | 23/23 | 0.003066-0.4642 | 0 |
+| quickqudits | tableau_run | 26/26 | 0.00736-0.122 | 0 |
+| quickqudits | frame_compile | 23/23 | 9.063e-05-0.1383 | 7 |
+| quickqudits | frame_sample | 28/28 | 7.041e-05-0.01064 | 3 |
+| quickqudits | measure_sample | 28/28 | 0.0005019-0.08214 | 5 |
+<!-- END headline -->
 
-Stim wins every circuit-sampler setup, but sdim wins every warm sampling comparison
-against Stim. Against xtim the direction reverses: circuit setup is faster for sdim,
-but each sampler loses 36 of 38 warm comparisons. QuickQudits wins no comparable warm
-cell but does win nine first calls. Missing, unsupported and memory-limited cells are
-not wins. The QuickQudits detail tables below use the **inverse** ratio.
+**How much caching mattered here.** Against xtim, the warm-cached sdim
+results would have given 38/38 DEM builds, 38/38 frame setups and 35/38 DEM
+setups. The fresh counts are 19, 34 and 29. Against Stim, DEM builds fall
+from 24 to 23 and DEM setups from 15 to 14. Across Stim's circuits the median
+fresh/cached ratio for frame setup is 10.56, not a small first-call effect.
 
-The optional `fast=True` decoder is separate. It loses 2 of 24 warm builds and 9 of
-24 warm decode cells to Stim + PyMatching (12 and 18 first calls respectively).
-It can choose different corrections on minimum-weight ties.
+These are the headline default results. An unsupported or memory-limited cell
+does not count as a win. The generated QuickQudits tables use the inverse ratio.
+The opt-in decoder can break ties differently. Neither its results nor the
+supplemental timings below replace any headline cell.
+
+| Other | Separate variant / step | Wins / compared | Warm ratio range | First-call losses |
+|---|---|---:|---:|---:|
+| stim | speed_fast_decode / decoder_compile | 22/24 | 0.1962-2.249 | 12 |
+| stim | speed_fast_decode / decode | 21/24 | 0.9023-1.023 | 18 |
+| quickqudits | speed / array | 26/26 | 0.006936-0.1212 | 0 |
+| stim | packed / frame_sample | 24/24 | 0.01198-0.1348 | 24 |
+| stim | packed / dem_sample | 24/24 | 0.01262-0.1062 | 3 |
+| stim | via_dem / frame_sample | 24/24 | 0.005523-0.1013 | 24 |
+| stim | tableau / tableau_run | 0/24 | 1.788-8.496 | 24 |
+| stim | tableau / array | 15/24 | 0.5105-8.748 | 24 |
+| xtim | packed / frame_sample | 9/38 | 0.3393-3.923 | 38 |
+| xtim | packed / dem_sample | 2/38 | 0.4913-4.532 | 17 |
+| xtim | via_dem / frame_sample | 38/38 | 0.2627-0.6152 | 38 |
 
 ### One noiseless tableau shot
 
@@ -91,32 +128,140 @@ five in microseconds, from `tableau_run` and its raw `extra.array_values_s`.
 
 | Fresh ancillas, dep1 sweep (noise removed) | Dimension | Default | Array | QuickQudits |
 |---|---:|---:|---:|---:|
-| rotated L=3 | 3 | 136.27 | 125.27 | 4491.5 |
-| rotated L=5 | 3 | 612.91 | 547.06 | 24098 |
-| rotated L=7 | 3 | 5827.7 | 5626.3 | 84361 |
-| rotated L=9 | 3 | 22820 | 19212 | 2.4824e+05 |
-| rotated L=11 | 3 | 71841 | 70847 | 6.2779e+05 |
-| rotated L=13 | 3 | 2.0768e+05 | 2.065e+05 | 1.4931e+06 |
-| repetition L=3 | 3 | 80.927 | 80.074 | 864.19 |
-| repetition L=5 | 3 | 95.084 | 84.804 | 2584 |
-| repetition L=9 | 3 | 169.35 | 134.11 | 9036.3 |
-| repetition L=13 | 3 | 373.11 | 299.21 | 21111 |
-| repetition L=17 | 3 | 862.46 | 1529.6 | 37899 |
-| repetition L=25 | 3 | 5836.1 | 5287 | 1.0323e+05 |
-| unrotated L=3 | 3 | 179.45 | 165.62 | 7218.1 |
-| unrotated L=5 | 3 | 1408.1 | 1306.8 | 48229 |
-| unrotated L=7 | 3 | 17313 | 15475 | 2.0106e+05 |
-| rotated L=5 | 5 | 615.28 | 551.88 | 25596 |
-| rotated L=5 | 7 | 609.99 | 550.94 | 26784 |
-| rotated L=5 | 11 | 613.61 | 548.37 | 28291 |
-| rotated L=5 | 13 | 613.01 | 547.3 | 28620 |
-| rotated L=5 | 31 | 616.04 | 649.52 | 32277 |
-| rotated L=5 | 127 | 626.61 | 556.92 | 37254 |
-| rotated L=5 | 257 | 641.84 | 574.49 | 33568 |
-| rotated L=5 | 1031 | 644.36 | 580.45 | 39683 |
-| rotated L=5 | 65537 | 671.34 | 598.1 | 34979 |
-| rotated L=5 | 1000003 | 660.51 | 590.55 | 45585 |
-| rotated L=5 | 2147483629 | 823.65 | 750.07 | 78352 |
+| rotated L=3 | 3 | 64.034 | 63.152 | 4492.8 |
+| rotated L=5 | 3 | 458.77 | 421.23 | 24831 |
+| rotated L=7 | 3 | 2766.7 | 2709.3 | 82603 |
+| rotated L=9 | 3 | 11870 | 11556 | 2.4468e+05 |
+| rotated L=11 | 3 | 62549 | 60501 | 6.3181e+05 |
+| rotated L=13 | 3 | 1.8152e+05 | 1.8043e+05 | 1.4883e+06 |
+| repetition L=3 | 3 | 33.835 | 38.234 | 864.8 |
+| repetition L=5 | 3 | 41.54 | 41.81 | 2580.7 |
+| repetition L=9 | 3 | 96.316 | 83.011 | 8968.9 |
+| repetition L=13 | 3 | 260.74 | 214.1 | 20115 |
+| repetition L=17 | 3 | 608.32 | 521.75 | 38765 |
+| repetition L=25 | 3 | 2346.6 | 2150.9 | 1.0381e+05 |
+| unrotated L=3 | 3 | 91.698 | 86.256 | 7443.4 |
+| unrotated L=5 | 3 | 1134.6 | 1084 | 48187 |
+| unrotated L=7 | 3 | 8419.7 | 8214.5 | 1.9882e+05 |
+| rotated L=5 | 5 | 450.15 | 422.59 | 25840 |
+| rotated L=5 | 7 | 448.37 | 422.01 | 27161 |
+| rotated L=5 | 11 | 450.55 | 423.01 | 28635 |
+| rotated L=5 | 13 | 450.69 | 422.65 | 28754 |
+| rotated L=5 | 31 | 453.35 | 420.81 | 32584 |
+| rotated L=5 | 127 | 454.74 | 429.36 | 37746 |
+| rotated L=5 | 257 | 464.16 | 438.61 | 33983 |
+| rotated L=5 | 1031 | 464.41 | 437.48 | 38696 |
+| rotated L=5 | 65537 | 487.39 | 455.28 | 35010 |
+| rotated L=5 | 1000003 | 477.97 | 449.68 | 45545 |
+| rotated L=5 | 2147483629 | 585.83 | 552.11 | 79596 |
+
+**Stim supplement, dimension 2.** Same 24 speed specifications, noiseless
+`tableau_run` on both sides (Stim: `TableauSimulator.do_circuit` and current
+measurement record), medians in microseconds. This is not a frame sampler.
+
+| Circuit | Default objects | Array | Stim |
+|---|---:|---:|---:|
+| rotated L=3 | 51.109 | 44.556 | 19.448 |
+| rotated L=5 | 116.74 | 62.801 | 43.444 |
+| rotated L=7 | 295.09 | 101.48 | 99.893 |
+| rotated L=9 | 576.56 | 177.94 | 245.56 |
+| rotated L=11 | 1029.2 | 306.95 | 486.45 |
+| rotated L=13 | 1798.7 | 540.85 | 774.2 |
+| rotated L=15 | 2864.1 | 924.3 | 1283.4 |
+| rotated L=17 | 4468.7 | 1457 | 2003.6 |
+| rotated L=21 | 9311 | 3464.3 | 4630 |
+| unrotated L=3 | 60.547 | 46.891 | 22.474 |
+| unrotated L=5 | 182.48 | 81.657 | 68.132 |
+| unrotated L=7 | 506.17 | 171.72 | 228.85 |
+| unrotated L=9 | 1107.2 | 370.12 | 533.04 |
+| unrotated L=11 | 2166.2 | 766.9 | 1078.1 |
+| unrotated L=13 | 3820 | 1440.3 | 2136.8 |
+| unrotated L=15 | 6799.9 | 2904.4 | 3654.5 |
+| unrotated L=17 | 11985 | 5613.5 | 6134.2 |
+| repetition L=3 | 39.496 | 40.668 | 4.649 |
+| repetition L=5 | 45.357 | 41.26 | 6.673 |
+| repetition L=9 | 74.083 | 44.807 | 13.716 |
+| repetition L=17 | 181.22 | 60.386 | 38.985 |
+| repetition L=33 | 699.58 | 107.35 | 134.05 |
+| repetition L=65 | 2657.8 | 290.61 | 529.53 |
+| repetition L=101 | 7240 | 647.43 | 1268.4 |
+
+### Packed vs packed only
+
+`supplement.py` runs each step in a fresh adapter process with the same harness.
+The packed competitor sets the batch by the usual growth rule. For this step,
+sdim uses that exact batch for all five repeats. These are detector and
+observable outputs, not raw measurements. `frame` is `sample_detectors` with
+`bit_packed=True`; `via_dem` adds `method="dem"` and uses a different random
+stream. Both compare with the competitor's circuit sampler. `DEM` is the
+compiled model sampler's `sample(bit_packed=True)` against its counterpart.
+Times are ns/shot; parentheses show sdim / packed competitor. The separate
+[summary](compare/results/supplement.json) includes first calls and spreads.
+
+| Other | Circuit | Frame shots | Other frame | sdim frame | sdim via_dem | DEM shots | Other DEM | sdim DEM |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| stim | rotated L=3 dep | 1048576 | 250.47 | 10.521 (0.04201) | 7.1946 (0.02872) | 1048576 | 231.1 | 9.4475 (0.04088) |
+| stim | rotated L=5 dep | 1048576 | 1999.6 | 38.485 (0.01925) | 21.202 (0.0106) | 1048576 | 1999.4 | 39.316 (0.01966) |
+| stim | rotated L=7 dep | 697234 | 935.53 | 102.76 (0.1098) | 53.988 (0.05771) | 697234 | 953.33 | 101.2 (0.1062) |
+| stim | rotated L=9 dep | 335125 | 1996.7 | 240.03 (0.1202) | 112.5 (0.05634) | 335125 | 2060.4 | 190.86 (0.09263) |
+| stim | rotated L=11 dep | 186284 | 3661.2 | 433.3 (0.1183) | 204.58 (0.05588) | 186284 | 3831.8 | 369.3 (0.09638) |
+| stim | rotated L=13 dep | 114082 | 5991 | 770.86 (0.1287) | 338.9 (0.05657) | 114082 | 6281.1 | 631.72 (0.1006) |
+| stim | rotated L=15 dep | 74877 | 9583.5 | 1143.5 (0.1193) | 525.04 (0.05479) | 74877 | 10132 | 955.4 (0.09429) |
+| stim | rotated L=17 dep | 51771 | 13561 | 1827.9 (0.1348) | 770.01 (0.05678) | 51771 | 14366 | 1381.3 (0.09615) |
+| stim | rotated L=21 dep | 27728 | 26334 | 3314.5 (0.1259) | 1529.7 (0.05809) | 27728 | 28023 | 2615.5 (0.09333) |
+| stim | unrotated L=3 dep | 1048576 | 450.76 | 14.789 (0.03281) | 9.7238 (0.02157) | 1048576 | 589.38 | 13.062 (0.02216) |
+| stim | unrotated L=5 dep | 1048576 | 3505 | 68.398 (0.01951) | 33.735 (0.009625) | 1048576 | 3583.3 | 56.697 (0.01582) |
+| stim | unrotated L=7 dep | 398863 | 1645.6 | 197.93 (0.1203) | 91.158 (0.05539) | 398863 | 1690.8 | 148.76 (0.08799) |
+| stim | unrotated L=9 dep | 186284 | 3589 | 464.61 (0.1295) | 199.14 (0.05549) | 186284 | 3752.6 | 353.24 (0.09413) |
+| stim | unrotated L=11 dep | 101641 | 6683.1 | 840.22 (0.1257) | 372.07 (0.05567) | 101641 | 7034.4 | 669.57 (0.09519) |
+| stim | unrotated L=13 dep | 61440 | 11993 | 1519.8 (0.1267) | 640.11 (0.05337) | 61440 | 12429 | 1091.4 (0.08781) |
+| stim | unrotated L=15 dep | 39939 | 17599 | 2249.1 (0.1278) | 1000.7 (0.05686) | 39939 | 18786 | 1723.8 (0.09176) |
+| stim | unrotated L=17 dep | 27410 | 26222 | 3252.1 (0.124) | 1513.8 (0.05773) | 27410 | 28110 | 2505.5 (0.08913) |
+| stim | repetition L=3 dep | 1048576 | 43.665 | 5.2846 (0.121) | 4.4237 (0.1013) | 1048576 | 42.87 | 3.8614 (0.09007) |
+| stim | repetition L=5 dep | 1048576 | 263.05 | 6.5078 (0.02474) | 4.7132 (0.01792) | 1048576 | 239.91 | 7.1777 (0.02992) |
+| stim | repetition L=9 dep | 1048576 | 1341.2 | 16.071 (0.01198) | 7.4069 (0.005523) | 1048576 | 1355.6 | 17.111 (0.01262) |
+| stim | repetition L=17 dep | 928842 | 769.8 | 52.664 (0.06841) | 19.428 (0.02524) | 928842 | 727.94 | 49.033 (0.06736) |
+| stim | repetition L=33 dep | 246497 | 2833.6 | 176.96 (0.06245) | 66.228 (0.02337) | 246497 | 2704.6 | 172.01 (0.0636) |
+| stim | repetition L=65 dep | 63535 | 11010 | 746.86 (0.06783) | 251.1 (0.02281) | 63535 | 10548 | 641.93 (0.06086) |
+| stim | repetition L=101 dep | 26314 | 27492 | 1932.2 (0.07028) | 730.43 (0.02657) | 26314 | 26304 | 1622.6 (0.06168) |
+| xtim | rotated L=3 biased | 1048576 | 21.099 | 13.439 (0.637) | 7.122 (0.3376) | 1048576 | 6.8359 | 22.396 (3.276) |
+| xtim | rotated L=5 biased | 1048576 | 51.461 | 51.872 (1.008) | 18.493 (0.3593) | 1048576 | 20.315 | 83.005 (4.086) |
+| xtim | rotated L=7 biased | 697234 | 122.51 | 143.95 (1.175) | 44.975 (0.3671) | 697234 | 53.638 | 221.7 (4.133) |
+| xtim | rotated L=9 biased | 335125 | 256.5 | 320.91 (1.251) | 85.21 (0.3322) | 335125 | 112.12 | 476.26 (4.248) |
+| xtim | rotated L=11 biased | 186284 | 469.89 | 604.32 (1.286) | 153.18 (0.326) | 186284 | 206.07 | 811.78 (3.939) |
+| xtim | rotated L=13 biased | 114082 | 778.56 | 1061 (1.363) | 262.83 (0.3376) | 114082 | 361.05 | 1365.6 (3.782) |
+| xtim | rotated L=15 biased | 74877 | 1218.4 | 1635.4 (1.342) | 408.6 (0.3354) | 74877 | 578.69 | 1764.3 (3.049) |
+| xtim | rotated L=17 biased | 51771 | 1786.9 | 2659.1 (1.488) | 612.41 (0.3427) | 51771 | 854.9 | 2235.5 (2.615) |
+| xtim | rotated L=19 biased | 37277 | 2614.5 | 3641.1 (1.393) | 868.5 (0.3322) | 37277 | 1216.9 | 2901.4 (2.384) |
+| xtim | unrotated L=3 biased | 1048576 | 25.244 | 19.327 (0.7656) | 9.0727 (0.3594) | 1048576 | 8.5008 | 34.268 (4.031) |
+| xtim | unrotated L=5 biased | 1048576 | 78.142 | 87.501 (1.12) | 26.856 (0.3437) | 1048576 | 33.665 | 147.4 (4.378) |
+| xtim | unrotated L=7 biased | 398863 | 215.59 | 266.96 (1.238) | 68.841 (0.3193) | 398863 | 91.685 | 415.47 (4.532) |
+| xtim | unrotated L=9 biased | 186284 | 468.3 | 660.93 (1.411) | 154.48 (0.3299) | 186284 | 207.67 | 936.2 (4.508) |
+| xtim | unrotated L=11 biased | 101641 | 870.97 | 1192.8 (1.37) | 294.09 (0.3377) | 101641 | 407.59 | 1516.1 (3.72) |
+| xtim | unrotated L=13 biased | 61440 | 1457.7 | 2138.5 (1.467) | 505.01 (0.3464) | 61440 | 703.73 | 1988.9 (2.826) |
+| xtim | repetition L=3 biased | 1048576 | 15.098 | 5.7192 (0.3788) | 3.9656 (0.2627) | 1048576 | 5.1111 | 2.5111 (0.4913) |
+| xtim | repetition L=9 biased | 1048576 | 20.557 | 19.804 (0.9634) | 5.5619 (0.2706) | 1048576 | 6.6196 | 9.217 (1.392) |
+| xtim | repetition L=27 biased | 368224 | 63.482 | 158.97 (2.504) | 27.497 (0.4331) | 368224 | 31.911 | 90.861 (2.847) |
+| xtim | repetition L=81 biased | 40913 | 423.22 | 1660.4 (3.923) | 260.35 (0.6152) | 40913 | 286.67 | 659.9 (2.302) |
+| xtim | rotated L=3 dep | 1048576 | 18.954 | 10.631 (0.5609) | 7.1649 (0.378) | 1048576 | 6.7204 | 9.4531 (1.407) |
+| xtim | rotated L=5 dep | 1048576 | 40.579 | 38.344 (0.9449) | 21.158 (0.5214) | 1048576 | 17.76 | 39.33 (2.215) |
+| xtim | rotated L=7 dep | 697234 | 90.051 | 102.76 (1.141) | 54.324 (0.6033) | 697234 | 42.59 | 100.6 (2.362) |
+| xtim | rotated L=9 dep | 335125 | 187.01 | 240.14 (1.284) | 112.32 (0.6006) | 335125 | 94.548 | 190.56 (2.016) |
+| xtim | rotated L=11 dep | 186284 | 347.16 | 425.84 (1.227) | 202.95 (0.5846) | 186284 | 181.89 | 368.57 (2.026) |
+| xtim | rotated L=13 dep | 114082 | 574.08 | 770.89 (1.343) | 339.16 (0.5908) | 114082 | 310.21 | 631.18 (2.035) |
+| xtim | rotated L=15 dep | 74877 | 895.8 | 1147.8 (1.281) | 523.01 (0.5839) | 74877 | 478.54 | 952.08 (1.99) |
+| xtim | rotated L=17 dep | 51771 | 1300.4 | 1815 (1.396) | 775.27 (0.5962) | 51771 | 723.4 | 1382.1 (1.911) |
+| xtim | rotated L=19 dep | 37277 | 1896 | 2470.8 (1.303) | 1098.6 (0.5794) | 37277 | 1023.3 | 1933.4 (1.889) |
+| xtim | unrotated L=3 dep | 1048576 | 21.458 | 14.104 (0.6573) | 9.7701 (0.4553) | 1048576 | 8.2075 | 12.969 (1.58) |
+| xtim | unrotated L=5 dep | 1048576 | 58.622 | 67.856 (1.158) | 33.745 (0.5756) | 1048576 | 27.758 | 56.534 (2.037) |
+| xtim | unrotated L=7 dep | 398863 | 157.17 | 194.56 (1.238) | 90.602 (0.5765) | 398863 | 77.072 | 149.08 (1.934) |
+| xtim | unrotated L=9 dep | 186284 | 348.07 | 467.2 (1.342) | 197.47 (0.5673) | 186284 | 178.61 | 354.05 (1.982) |
+| xtim | unrotated L=11 dep | 101641 | 634.97 | 828.07 (1.304) | 372 (0.5859) | 101641 | 340.25 | 667.12 (1.961) |
+| xtim | unrotated L=13 dep | 61440 | 1060.8 | 1523.1 (1.436) | 630.27 (0.5941) | 61440 | 591.85 | 1085.8 (1.835) |
+| xtim | repetition L=3 dep | 1048576 | 15.576 | 5.2844 (0.3393) | 4.4287 (0.2843) | 1048576 | 5.3355 | 3.8462 (0.7209) |
+| xtim | repetition L=9 dep | 1048576 | 24.939 | 16.225 (0.6506) | 7.452 (0.2988) | 1048576 | 8.4407 | 17.019 (2.016) |
+| xtim | repetition L=27 dep | 368224 | 99.094 | 117.83 (1.189) | 44.979 (0.4539) | 368224 | 49.233 | 115.43 (2.345) |
+| xtim | repetition L=81 dep | 40913 | 783.61 | 1175 (1.499) | 410.5 (0.5239) | 40913 | 454.31 | 989.48 (2.178) |
 
 ## Correctness at a glance
 
@@ -240,7 +385,7 @@ Each suite section says which call of each tool implements each step.
 - **Separate processes and environments.** Each tool runs in its own Python environment, through
   an adapter process that the runner drives over a JSON protocol on its standard input and
   output. No tool is patched, and none of their code is copied into this repository.
-- **Compile and JIT time are reported apart.** The first call of each step is timed and reported
+- **Compile and JIT time are reported apart.** The first call of each step in a warm process is timed and reported
   in the "first call" tables.
 - **Median and spread.** A cell is the median of 5 timed calls after one untimed warm-up, with
   the minimum and maximum in parentheses.
@@ -276,14 +421,14 @@ Each suite section says which call of each tool implements each step.
 | Memory | 515140 MB as reported by the runner |
 | OS / Python | Linux x86_64, Python 3.12.12 |
 | Threads | 1 per tool, CPU 0, exclusive allocation |
-| Load | 1-minute average 1.0-1.1 at suite boundaries; the longer averages include prior activity. No competing user workload at the start or finish. |
-| UTC | 2026-12-15 01:52:16 to 02:56:10; sdim 3 min 13 s, stim 19 min 48 s, xtim 3 min 35 s, QuickQudits 37 min 11 s |
+| Load | 1-minute average 0.7-1.1 at suite boundaries; no competing job before or after either run |
+| Full run (UTC) | 2026-12-15T05:21:40 to 2026-12-15T06:25:28 |
 
 ### Versions
 
 | Tool | Version | Environment |
 |---|---|---|
-| sdim | 1.4.0, native b9 wheel (see "Which code" below) | `/tmp/sdim-bench-wp76/b9`: numpy 2.5.5, numba 0.68.1, pymatching 2.4.0 (for shepherd's decoder) |
+| sdim | 1.4.0, native b12a wheel (see "Which code" below) | `/tmp/sdim-bench-wp76/b12a`: numpy 2.5.5, numba 0.68.1, pymatching 2.4.0 (for shepherd's decoder) |
 | stim | 1.16.0 from PyPI; the wheel loads `stim._stim_sse2` on this CPU | `/tmp/sdim-bench/venv-stim`: pymatching 2.4.0, numpy 2.5.5 |
 | xtim | 4.4.0 (engine `xtim-engine-19`), built from source at commit `112136dcacde6f0d49e66dfce5e0a5c27a25f0f0`, which the summaries record as `xtim_commit` (PyPI has 4.3.0 only), MIT licence | `/tmp/sdim-bench/venv-xtim`: numpy 2.5.5 |
 | QuickQudits | 1.0.1, installed from commit `20094b0bb533ca8a32b0199ca92ac95e31a46415`, which the summaries record as `quickqudits_commit`, with the `numba` and `plot` extras (arXiv 2603.23641), Apache-2.0 licence | `/tmp/sdim-bench/venv-qq`: numpy 2.5.5, numba 0.68.1, llvmlite 0.50.0, matplotlib 3.11.2, sympy 1.14.0 |
@@ -293,9 +438,10 @@ the runner takes each tool's Python from `--python TOOL=PATH` or `COMPARE_PYTHON
 
 ### Which code
 
-The runner, Shepherd and installed native wheel are from b9
-(`b7c4433ebb081e34a98482fafdc9fab459c1c7f0`, wheel SHA-256
-`0e3ffd7bf0b263f6be7be46a5679d390908913d9a5300ef2cd578146f7765fae`).
+Shepherd and the installed native wheel are from b12a
+(`git rev-parse origin/wp7-merge-b12a`: `9e221039a22694b96e86b458f6b8f1c6e0004927`, wheel SHA-256
+`a7e641890ec9765941da63c932b1d7fed2654a3965b323ab5a8fc47b90a0d3da`).
+The comparison harness is from this report revision, not the wheel snapshot.
 The verified source archive has no Git metadata and the adapter falls back to the
 project version. The summaries supply the wheel label and commit from the distribution
 manifest in place of the fallback "(checkout)" and empty commit. No timing, verdict
@@ -361,8 +507,8 @@ Every other comparison relies on sdim's two samplers agreeing, so this suite che
 each other on the same statistics, at d = 2 to 2147483629.
 
 <!-- BEGIN suite:sdim -->
-Run 2026-12-15T01:52:16 to 2026-12-15T01:55:29: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.0/16.8/65.8 at the start and 1.0/9.4/53.8 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. Code (sdim and this harness) from commit b7c4433ebb08.
-- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit b7c4433ebb081e34a98482fafdc9fab459c1c7f0
+Run 2026-12-15T05:21:40 to 2026-12-15T05:24:43: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 0.7/0.9/1.0 at the start and 1.1/1.0/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. Code (sdim and this harness) from commit 9e221039a226.
+- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 9e221039a22694b96e86b458f6b8f1c6e0004927
 
 Two-proportion z-tests of the circuit sampler (frame) against the DEM sampler, of every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every non-zero value of every column, and for d > 2 the joint values: the rate of D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are zero on both sides are not tested. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 when the two agree (lower when many tests are on rates near 0 or 1). `resolution` is the standard error of the difference of two rates at the median rate of the tested columns, and `detectable` = (threshold + 1.96) x resolution is the difference of a rate near that median that its own test detects with probability about 97.5% (a rate further from 1/2 has a smaller standard error).
 
@@ -443,9 +589,11 @@ The closest comparison of the first full run, repetition-L3-r3-d2-biased10-p0.01
 ## stim at d = 2: sdim against stim
 
 <!-- BEGIN suite:stim -->
-Run 2026-12-15T01:55:29 to 2026-12-15T02:15:17: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.0/9.4/53.8 at the start and 1.0/1.2/15.7 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. Code (sdim and this harness) from commit b7c4433ebb08.
-- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit b7c4433ebb081e34a98482fafdc9fab459c1c7f0
+Run 2026-12-15T05:24:43 to 2026-12-15T05:44:24: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.1/1.0/1.0 at the start and 1.0/1.0/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. Code (sdim and this harness) from commit 9e221039a226.
+- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 9e221039a22694b96e86b458f6b8f1c6e0004927
 - stim: numpy 2.5.5, pymatching 2.4.0, stim 1.16.0, stim_module stim._stim_sse2
+
+**Setup comparisons use fresh sdim inputs.** The first call of a step is in a warm adapter process, not a fresh interpreter. Reused inputs are shown separately below.
 
 ### Correctness
 
@@ -522,325 +670,329 @@ Noise dep at p = 0.001, L rounds at distance L, 1 thread(s) per tool. Each cell 
 
 Who is faster, by step:
 
-- build: stim faster in 0 of 24 circuits (sdim / stim from 0.454 at unrotated L=11 to 0.908 at repetition L=3); sdim faster at unrotated L=11 (2.2x), rotated L=13 (2.18x), unrotated L=9 (2.15x), rotated L=11 (2.14x), rotated L=9 (2.12x), unrotated L=5 (2.12x), rotated L=7 (2.11x), unrotated L=13 (2.11x), rotated L=15 (2.09x), unrotated L=7 (2.08x), unrotated L=17 (2.08x), unrotated L=15 (2.07x), rotated L=21 (2.05x), rotated L=17 (2.03x), rotated L=5 (1.88x), unrotated L=3 (1.67x), repetition L=33 (1.61x), repetition L=101 (1.61x), repetition L=65 (1.59x), repetition L=17 (1.47x), rotated L=3 (1.47x), repetition L=9 (1.39x), repetition L=5 (1.25x), repetition L=3 (1.1x).
-- dem: stim faster in 0 of 24 circuits (sdim / stim from 0.0862 at rotated L=9 to 0.569 at repetition L=3); sdim faster at rotated L=9 (11.6x), unrotated L=7 (11.3x), rotated L=11 (10.2x), unrotated L=9 (10.2x), unrotated L=5 (9.92x), rotated L=7 (9.91x), rotated L=13 (9.53x), unrotated L=11 (8.94x), unrotated L=15 (8.67x), unrotated L=13 (8.63x), rotated L=21 (8.61x), rotated L=17 (8.54x), rotated L=15 (8.51x), rotated L=5 (8.45x), unrotated L=17 (8.37x), repetition L=33 (7.16x), repetition L=65 (6.47x), unrotated L=3 (6.4x), repetition L=101 (6.2x), repetition L=17 (5.51x), rotated L=3 (5.03x), repetition L=9 (4.58x), repetition L=5 (3x), repetition L=3 (1.76x).
-- frame_compile: stim faster in 24 of 24 circuits (sdim / stim from 2.79 at repetition L=101 to 10.4 at unrotated L=13).
-- frame_sample (stim in its faster output form): stim faster in 0 of 24 circuits (sdim / stim from 0.073 at unrotated L=5 to 0.524 at repetition L=3); sdim faster at unrotated L=5 (13.7x), repetition L=17 (9.99x), rotated L=5 (9.55x), repetition L=9 (9.42x), repetition L=33 (9.32x), repetition L=65 (9.27x), repetition L=101 (9.25x), rotated L=11 (6.36x), rotated L=15 (6.29x), rotated L=7 (6.12x), unrotated L=7 (6.07x), rotated L=9 (6.01x), unrotated L=11 (6.01x), unrotated L=17 (5.94x), rotated L=13 (5.89x), unrotated L=13 (5.82x), unrotated L=9 (5.82x), rotated L=21 (5.8x), unrotated L=15 (5.74x), rotated L=17 (5.58x), unrotated L=3 (4.52x), repetition L=5 (2.76x), rotated L=3 (2.53x), repetition L=3 (1.91x).
-- dem_compile: stim faster in 9 of 24 circuits (sdim / stim from 0.466 at rotated L=13 to 2.14 at repetition L=5); sdim faster at rotated L=13 (2.15x), rotated L=11 (2.12x), rotated L=15 (2.12x), unrotated L=13 (2.1x), unrotated L=11 (2.08x), rotated L=17 (2.08x), rotated L=21 (2.08x), unrotated L=15 (2.06x), unrotated L=9 (2.05x), unrotated L=17 (2.03x), rotated L=9 (1.97x), unrotated L=7 (1.92x), rotated L=7 (1.84x), unrotated L=5 (1.74x), rotated L=5 (1.4x).
-- dem_sample (stim in its faster output form): stim faster in 0 of 24 circuits (sdim / stim from 0.0557 at unrotated L=5 to 0.139 at rotated L=7); sdim faster at unrotated L=5 (18x), repetition L=9 (12.7x), rotated L=5 (12.7x), repetition L=101 (10.3x), repetition L=65 (9.82x), repetition L=17 (9.55x), repetition L=33 (9.27x), unrotated L=13 (9.08x), unrotated L=17 (8.98x), unrotated L=15 (8.76x), repetition L=5 (8.74x), rotated L=21 (8.59x), rotated L=15 (8.56x), unrotated L=11 (8.45x), unrotated L=9 (8.33x), rotated L=17 (8.23x), unrotated L=7 (8.22x), rotated L=11 (8.19x), repetition L=3 (8.02x), rotated L=9 (7.91x), rotated L=13 (7.88x), rotated L=3 (7.28x), unrotated L=3 (7.27x), rotated L=7 (7.18x).
-- decoder_compile: stim faster in 2 of 24 circuits (sdim / stim from 0.155 at unrotated L=11 to 1.62 at repetition L=3); sdim faster at unrotated L=11 (6.46x), unrotated L=9 (6.35x), unrotated L=13 (6.32x), rotated L=13 (6.31x), rotated L=11 (6.19x), rotated L=15 (6.18x), rotated L=17 (6.17x), unrotated L=15 (6.17x), unrotated L=7 (6.09x), rotated L=9 (6.05x), rotated L=21 (5.54x), unrotated L=5 (5.54x), rotated L=7 (5.51x), unrotated L=17 (5.31x), rotated L=5 (5.06x), unrotated L=3 (3.66x), rotated L=3 (2.73x), repetition L=33 (1.94x), repetition L=65 (1.9x), repetition L=17 (1.79x), repetition L=101 (1.59x), repetition L=9 (1.41x).
-- decode: stim faster in 5 of 24 circuits (sdim / stim from 0.475 at repetition L=101 to 1.29 at unrotated L=3); sdim faster at repetition L=101 (2.11x), repetition L=65 (2.09x), repetition L=33 (1.56x), unrotated L=9 (1.54x), rotated L=11 (1.47x), rotated L=13 (1.45x), unrotated L=11 (1.44x), rotated L=9 (1.41x), rotated L=15 (1.38x), unrotated L=7 (1.34x), unrotated L=13 (1.31x), rotated L=7 (1.3x), rotated L=17 (1.27x), unrotated L=5 (1.18x), unrotated L=15 (1.12x), unrotated L=17 (1.08x), repetition L=17 (1.06x), rotated L=21 (1.06x), rotated L=5 (1.04x).
+- build: stim faster in 0 of 24 circuits (sdim / stim from 0.454 at unrotated L=11 to 0.923 at repetition L=3); sdim faster at unrotated L=11 (2.2x), rotated L=11 (2.17x), rotated L=13 (2.17x), unrotated L=13 (2.17x), unrotated L=9 (2.14x), unrotated L=15 (2.12x), rotated L=15 (2.11x), rotated L=7 (2.09x), unrotated L=7 (2.09x), rotated L=21 (2.07x), unrotated L=5 (2.06x), rotated L=17 (2.06x), rotated L=9 (2.05x), unrotated L=17 (2.05x), rotated L=5 (1.86x), unrotated L=3 (1.64x), repetition L=101 (1.61x), repetition L=65 (1.59x), repetition L=33 (1.55x), rotated L=3 (1.54x), repetition L=17 (1.47x), repetition L=9 (1.41x), repetition L=5 (1.26x), repetition L=3 (1.08x).
+- dem: stim faster in 1 of 24 circuits (sdim / stim from 0.133 at unrotated L=7 to 1.32 at repetition L=3); sdim faster at unrotated L=7 (7.53x), rotated L=9 (7.33x), rotated L=11 (6.91x), unrotated L=9 (6.88x), rotated L=7 (6.84x), rotated L=13 (6.62x), unrotated L=11 (6.28x), unrotated L=5 (6.27x), rotated L=15 (6.26x), rotated L=21 (6.13x), unrotated L=15 (6.08x), rotated L=17 (6.01x), unrotated L=13 (5.97x), unrotated L=17 (5.82x), rotated L=5 (5.17x), repetition L=65 (4.76x), repetition L=33 (4.54x), repetition L=101 (4.31x), unrotated L=3 (3.76x), repetition L=17 (3.63x), rotated L=3 (2.81x), repetition L=9 (2.62x), repetition L=5 (1.49x).
+- frame_compile: stim faster in 24 of 24 circuits (sdim / stim from 16.2 at repetition L=65 to 33.2 at unrotated L=17).
+- frame_sample (stim in its faster output form): stim faster in 0 of 24 circuits (sdim / stim from 0.0723 at unrotated L=5 to 0.526 at repetition L=3); sdim faster at unrotated L=5 (13.8x), repetition L=17 (9.99x), rotated L=5 (9.52x), repetition L=33 (9.44x), repetition L=9 (9.37x), repetition L=101 (9.31x), repetition L=65 (9.19x), rotated L=11 (6.41x), rotated L=15 (6.27x), rotated L=7 (6.13x), unrotated L=7 (6.05x), unrotated L=11 (6.01x), unrotated L=17 (6.01x), rotated L=9 (5.99x), rotated L=13 (5.92x), rotated L=21 (5.91x), unrotated L=15 (5.87x), unrotated L=9 (5.86x), unrotated L=13 (5.84x), rotated L=17 (5.65x), unrotated L=3 (4.5x), repetition L=5 (2.77x), rotated L=3 (2.51x), repetition L=3 (1.9x).
+- dem_compile: stim faster in 10 of 24 circuits (sdim / stim from 0.72 at rotated L=11 to 3.54 at repetition L=9); sdim faster at rotated L=11 (1.39x), unrotated L=9 (1.39x), rotated L=13 (1.37x), rotated L=15 (1.36x), unrotated L=11 (1.36x), rotated L=17 (1.34x), unrotated L=13 (1.34x), rotated L=9 (1.31x), unrotated L=7 (1.28x), unrotated L=15 (1.22x), rotated L=7 (1.16x), unrotated L=5 (1.08x), rotated L=21 (1.03x), unrotated L=17 (1.01x).
+- dem_sample (stim in its faster output form): stim faster in 0 of 24 circuits (sdim / stim from 0.0556 at unrotated L=5 to 0.139 at rotated L=7); sdim faster at unrotated L=5 (18x), rotated L=5 (12.7x), repetition L=9 (12.5x), repetition L=101 (10.3x), repetition L=65 (9.87x), repetition L=33 (9.4x), repetition L=17 (9.24x), unrotated L=13 (9.04x), unrotated L=15 (8.81x), unrotated L=17 (8.81x), repetition L=5 (8.68x), rotated L=21 (8.56x), rotated L=15 (8.55x), unrotated L=9 (8.45x), unrotated L=11 (8.4x), rotated L=17 (8.26x), unrotated L=7 (8.14x), rotated L=13 (7.97x), rotated L=11 (7.93x), rotated L=9 (7.93x), repetition L=3 (7.74x), unrotated L=3 (7.26x), rotated L=3 (7.22x), rotated L=7 (7.17x).
+- decoder_compile: stim faster in 2 of 24 circuits (sdim / stim from 0.189 at unrotated L=9 to 2.17 at repetition L=3); sdim faster at unrotated L=9 (5.3x), rotated L=13 (5.3x), unrotated L=11 (5.24x), rotated L=15 (5.22x), unrotated L=13 (5.2x), rotated L=17 (5.15x), rotated L=11 (5.12x), rotated L=9 (5.12x), unrotated L=7 (5.12x), unrotated L=15 (5.04x), rotated L=7 (4.5x), unrotated L=5 (4.45x), unrotated L=17 (4.35x), rotated L=21 (4.06x), rotated L=5 (3.79x), unrotated L=3 (2.53x), rotated L=3 (2.18x), repetition L=33 (1.52x), repetition L=65 (1.5x), repetition L=17 (1.38x), repetition L=101 (1.29x), repetition L=9 (1.04x).
+- decode: stim faster in 3 of 24 circuits (sdim / stim from 0.373 at repetition L=65 to 1.21 at repetition L=3); sdim faster at repetition L=65 (2.68x), repetition L=101 (2.54x), repetition L=33 (2.5x), repetition L=9 (2.44x), unrotated L=5 (2.44x), repetition L=17 (2.38x), rotated L=7 (2.32x), rotated L=5 (2.3x), rotated L=9 (2.23x), unrotated L=7 (2.21x), rotated L=11 (2.18x), unrotated L=9 (2.13x), rotated L=13 (2.07x), unrotated L=11 (1.94x), rotated L=15 (1.81x), unrotated L=13 (1.7x), rotated L=17 (1.63x), unrotated L=15 (1.46x), unrotated L=3 (1.32x), unrotated L=17 (1.29x), rotated L=21 (1.29x).
 
 #### build
 
 | circuit | sdim | stim | sdim / stim | stim parse only |
 |---|---|---|---|---|
-| rotated L=3 | 175 us (164 us - 178 us) | 256 us (251 us - 282 us) | 0.681 | 16.9 us (16.8 us - 17.2 us) |
-| rotated L=5 | 488 us (477 us - 689 us) | 916 us (910 us - 1.33 ms) | 0.533 | 58 us (58 us - 58.3 us) |
-| rotated L=7 | 1.13 ms (1.13 ms - 1.14 ms) | 2.38 ms (2.35 ms - 2.42 ms) | 0.474 | 142 us (142 us - 143 us) |
-| rotated L=9 | 2.33 ms (2.32 ms - 2.33 ms) | 4.93 ms (4.93 ms - 5.15 ms) | 0.472 | 297 us (297 us - 298 us) |
-| rotated L=11 | 4.14 ms (4.14 ms - 4.16 ms) | 8.87 ms (8.85 ms - 8.92 ms) | 0.467 | 538 us (537 us - 544 us) |
-| rotated L=13 | 6.96 ms (6.91 ms - 24.2 ms) | 15.1 ms (15.1 ms - 15.2 ms) | 0.459 | 884 us (882 us - 887 us) |
-| rotated L=15 | 10.9 ms (10.5 ms - 11 ms) | 22.7 ms (22.7 ms - 22.8 ms) | 0.479 | 1.38 ms (1.34 ms - 1.53 ms) |
-| rotated L=17 | 16.4 ms (16.2 ms - 16.5 ms) | 33.2 ms (33.1 ms - 44.3 ms) | 0.492 | 1.96 ms (1.95 ms - 1.96 ms) |
-| rotated L=21 | 30.3 ms (30 ms - 45.5 ms) | 62.2 ms (62.1 ms - 62.5 ms) | 0.488 | 3.69 ms (3.68 ms - 3.69 ms) |
-| unrotated L=3 | 205 us (202 us - 211 us) | 343 us (336 us - 358 us) | 0.599 | 22.3 us (22.2 us - 22.6 us) |
-| unrotated L=5 | 709 us (703 us - 729 us) | 1.5 ms (1.5 ms - 1.53 ms) | 0.472 | 89.9 us (89.8 us - 90.9 us) |
-| unrotated L=7 | 1.96 ms (1.95 ms - 1.97 ms) | 4.08 ms (4.06 ms - 4.1 ms) | 0.481 | 249 us (248 us - 250 us) |
-| unrotated L=9 | 4.1 ms (4.07 ms - 4.17 ms) | 8.79 ms (8.71 ms - 8.86 ms) | 0.466 | 539 us (532 us - 573 us) |
-| unrotated L=11 | 7.55 ms (7.5 ms - 23.4 ms) | 16.6 ms (16.5 ms - 16.6 ms) | 0.454 | 993 us (986 us - 1.02 ms) |
-| unrotated L=13 | 13.3 ms (13.1 ms - 13.3 ms) | 28 ms (27.9 ms - 28.1 ms) | 0.474 | 1.87 ms (1.87 ms - 1.88 ms) |
-| unrotated L=15 | 20.7 ms (20.5 ms - 35.1 ms) | 43 ms (42.9 ms - 53.9 ms) | 0.482 | 2.54 ms (2.53 ms - 2.56 ms) |
-| unrotated L=17 | 30.4 ms (30.2 ms - 46.1 ms) | 63.1 ms (62.8 ms - 63.4 ms) | 0.482 | 3.73 ms (3.72 ms - 3.77 ms) |
-| repetition L=3 | 89.9 us (87.3 us - 98.7 us) | 99.1 us (96.6 us - 110 us) | 0.908 | 7.3 us (7.17 us - 7.45 us) |
-| repetition L=5 | 163 us (160 us - 171 us) | 204 us (201 us - 210 us) | 0.797 | 13.5 us (13.4 us - 13.8 us) |
-| repetition L=9 | 380 us (362 us - 589 us) | 530 us (526 us - 736 us) | 0.717 | 32.8 us (32.5 us - 33.7 us) |
-| repetition L=17 | 1.1 ms (1.09 ms - 1.33 ms) | 1.62 ms (1.61 ms - 1.64 ms) | 0.68 | 96.2 us (96 us - 96.4 us) |
-| repetition L=33 | 3.51 ms (3.5 ms - 3.63 ms) | 5.67 ms (5.66 ms - 5.86 ms) | 0.62 | 322 us (320 us - 323 us) |
-| repetition L=65 | 13.5 ms (13.4 ms - 13.6 ms) | 21.4 ms (21.4 ms - 32.5 ms) | 0.63 | 1.19 ms (1.18 ms - 1.19 ms) |
-| repetition L=101 | 32.2 ms (32 ms - 48.3 ms) | 51.7 ms (51.4 ms - 51.9 ms) | 0.623 | 3.27 ms (3.26 ms - 3.27 ms) |
+| rotated L=3 | 170 us (165 us - 179 us) | 261 us (255 us - 272 us) | 0.65 | 17 us (16.8 us - 17.9 us) |
+| rotated L=5 | 496 us (488 us - 574 us) | 924 us (909 us - 1.32 ms) | 0.536 | 57.8 us (57.5 us - 57.9 us) |
+| rotated L=7 | 1.14 ms (1.13 ms - 1.15 ms) | 2.39 ms (2.37 ms - 2.43 ms) | 0.478 | 165 us (164 us - 170 us) |
+| rotated L=9 | 2.4 ms (2.39 ms - 2.58 ms) | 4.93 ms (4.91 ms - 4.94 ms) | 0.487 | 298 us (297 us - 303 us) |
+| rotated L=11 | 4.16 ms (4.15 ms - 4.17 ms) | 9.03 ms (9.02 ms - 9.09 ms) | 0.46 | 537 us (537 us - 538 us) |
+| rotated L=13 | 6.9 ms (6.84 ms - 22.4 ms) | 15 ms (14.9 ms - 15 ms) | 0.461 | 882 us (881 us - 887 us) |
+| rotated L=15 | 10.7 ms (10.5 ms - 11 ms) | 22.6 ms (22.5 ms - 22.7 ms) | 0.474 | 1.34 ms (1.34 ms - 1.35 ms) |
+| rotated L=17 | 16.2 ms (16.1 ms - 16.3 ms) | 33.3 ms (33.1 ms - 43.9 ms) | 0.485 | 1.96 ms (1.95 ms - 1.99 ms) |
+| rotated L=21 | 30.3 ms (30.2 ms - 45.7 ms) | 62.8 ms (62.7 ms - 63.4 ms) | 0.483 | 3.68 ms (3.68 ms - 3.68 ms) |
+| unrotated L=3 | 207 us (201 us - 212 us) | 338 us (335 us - 341 us) | 0.612 | 22.3 us (22.2 us - 23.2 us) |
+| unrotated L=5 | 707 us (704 us - 776 us) | 1.46 ms (1.45 ms - 2.03 ms) | 0.485 | 90.8 us (90.7 us - 90.9 us) |
+| unrotated L=7 | 1.95 ms (1.95 ms - 1.96 ms) | 4.08 ms (4.06 ms - 4.11 ms) | 0.478 | 248 us (248 us - 249 us) |
+| unrotated L=9 | 4.08 ms (4.05 ms - 4.38 ms) | 8.74 ms (8.73 ms - 8.8 ms) | 0.467 | 534 us (534 us - 541 us) |
+| unrotated L=11 | 7.49 ms (7.47 ms - 23.4 ms) | 16.5 ms (16.5 ms - 16.6 ms) | 0.454 | 984 us (982 us - 993 us) |
+| unrotated L=13 | 12.8 ms (12.7 ms - 12.9 ms) | 27.7 ms (27.6 ms - 27.8 ms) | 0.461 | 1.64 ms (1.64 ms - 1.65 ms) |
+| unrotated L=15 | 20.5 ms (20.3 ms - 34.7 ms) | 43.4 ms (43.2 ms - 55.2 ms) | 0.471 | 2.53 ms (2.53 ms - 2.55 ms) |
+| unrotated L=17 | 30.6 ms (30 ms - 46.3 ms) | 62.7 ms (62.7 ms - 63.3 ms) | 0.488 | 3.73 ms (3.73 ms - 3.74 ms) |
+| repetition L=3 | 90.5 us (87.5 us - 95.5 us) | 98.1 us (96.3 us - 102 us) | 0.923 | 7.28 us (7.17 us - 8.05 us) |
+| repetition L=5 | 164 us (161 us - 175 us) | 207 us (201 us - 209 us) | 0.794 | 13.4 us (13.4 us - 13.5 us) |
+| repetition L=9 | 373 us (370 us - 380 us) | 527 us (521 us - 741 us) | 0.709 | 32.7 us (32.4 us - 33.3 us) |
+| repetition L=17 | 1.1 ms (1.1 ms - 1.11 ms) | 1.63 ms (1.61 ms - 1.68 ms) | 0.679 | 97 us (96.2 us - 97.4 us) |
+| repetition L=33 | 3.63 ms (3.63 ms - 3.76 ms) | 5.62 ms (5.61 ms - 5.76 ms) | 0.647 | 322 us (320 us - 324 us) |
+| repetition L=65 | 13.4 ms (13.3 ms - 13.7 ms) | 21.4 ms (21.3 ms - 32.1 ms) | 0.628 | 1.18 ms (1.18 ms - 1.19 ms) |
+| repetition L=101 | 32.1 ms (32 ms - 48.2 ms) | 51.6 ms (51.4 ms - 52.1 ms) | 0.623 | 3.28 ms (3.27 ms - 3.28 ms) |
 
 #### dem
 
 | circuit | sdim | stim | sdim / stim | stim with decompose_errors=True |
 |---|---|---|---|---|
-| rotated L=3 | 104 us (98.5 us - 123 us) | 524 us (514 us - 551 us) | 0.199 | 810 us (805 us - 820 us) |
-| rotated L=5 | 481 us (474 us - 491 us) | 4.07 ms (4.06 ms - 4.1 ms) | 0.118 | 5.97 ms (5.96 ms - 6.08 ms) |
-| rotated L=7 | 1.43 ms (1.42 ms - 1.87 ms) | 14.2 ms (14.2 ms - 14.2 ms) | 0.101 | 19.6 ms (19.5 ms - 19.7 ms) |
-| rotated L=9 | 2.93 ms (2.93 ms - 3.69 ms) | 34 ms (34 ms - 34.5 ms) | 0.0862 | 45.7 ms (45.7 ms - 46 ms) |
-| rotated L=11 | 6.5 ms (6.46 ms - 8.19 ms) | 66.5 ms (66.3 ms - 66.7 ms) | 0.0976 | 89.2 ms (89.1 ms - 89.5 ms) |
-| rotated L=13 | 12.3 ms (12.2 ms - 13.8 ms) | 117 ms (117 ms - 120 ms) | 0.105 | 156 ms (156 ms - 157 ms) |
-| rotated L=15 | 21.9 ms (21.8 ms - 23.7 ms) | 186 ms (185 ms - 189 ms) | 0.118 | 244 ms (243 ms - 244 ms) |
-| rotated L=17 | 32.9 ms (32.8 ms - 35.1 ms) | 281 ms (279 ms - 282 ms) | 0.117 | 372 ms (371 ms - 372 ms) |
-| rotated L=21 | 65.5 ms (65.3 ms - 69.5 ms) | 564 ms (563 ms - 564 ms) | 0.116 | 758 ms (756 ms - 758 ms) |
-| unrotated L=3 | 156 us (152 us - 167 us) | 999 us (994 us - 1.01 ms) | 0.156 | 1.52 ms (1.51 ms - 1.52 ms) |
-| unrotated L=5 | 821 us (815 us - 923 us) | 8.14 ms (8.14 ms - 8.24 ms) | 0.101 | 11.2 ms (11.2 ms - 11.5 ms) |
-| unrotated L=7 | 2.46 ms (2.45 ms - 2.7 ms) | 27.9 ms (27.8 ms - 28 ms) | 0.0884 | 38 ms (37.7 ms - 38.2 ms) |
-| unrotated L=9 | 6.53 ms (6.5 ms - 7.85 ms) | 66.6 ms (66.4 ms - 66.7 ms) | 0.0981 | 89.2 ms (89 ms - 89.5 ms) |
-| unrotated L=11 | 14.5 ms (14.4 ms - 16.2 ms) | 130 ms (130 ms - 130 ms) | 0.112 | 172 ms (171 ms - 173 ms) |
-| unrotated L=13 | 26.5 ms (26.3 ms - 28.6 ms) | 229 ms (226 ms - 229 ms) | 0.116 | 306 ms (306 ms - 309 ms) |
-| unrotated L=15 | 43.4 ms (43.3 ms - 46.9 ms) | 376 ms (375 ms - 377 ms) | 0.115 | 496 ms (495 ms - 496 ms) |
-| unrotated L=17 | 66.7 ms (66 ms - 70.5 ms) | 559 ms (558 ms - 559 ms) | 0.119 | 765 ms (763 ms - 767 ms) |
-| repetition L=3 | 27.7 us (25.4 us - 35.5 us) | 48.6 us (47.8 us - 51.5 us) | 0.569 | 55.3 us (54.4 us - 56.9 us) |
-| repetition L=5 | 62.8 us (59 us - 72.7 us) | 188 us (186 us - 192 us) | 0.334 | 202 us (199 us - 205 us) |
-| repetition L=9 | 191 us (186 us - 207 us) | 873 us (868 us - 995 us) | 0.218 | 910 us (907 us - 943 us) |
-| repetition L=17 | 706 us (702 us - 751 us) | 3.89 ms (3.87 ms - 3.92 ms) | 0.181 | 4.01 ms (4 ms - 4.04 ms) |
-| repetition L=33 | 2.53 ms (2.51 ms - 3.14 ms) | 18.1 ms (18.1 ms - 18.3 ms) | 0.14 | 18.4 ms (18.4 ms - 18.4 ms) |
-| repetition L=65 | 12.6 ms (12.5 ms - 14.4 ms) | 81.6 ms (81.4 ms - 81.9 ms) | 0.154 | 82.6 ms (82.3 ms - 82.7 ms) |
-| repetition L=101 | 34.2 ms (33.8 ms - 60.5 ms) | 212 ms (210 ms - 213 ms) | 0.161 | 214 ms (214 ms - 215 ms) |
+| rotated L=3 | 187 us (184 us - 195 us) | 527 us (517 us - 808 us) | 0.356 | 813 us (810 us - 821 us) |
+| rotated L=5 | 784 us (775 us - 806 us) | 4.05 ms (4.05 ms - 4.06 ms) | 0.193 | 5.96 ms (5.96 ms - 6.06 ms) |
+| rotated L=7 | 2.09 ms (2.08 ms - 2.1 ms) | 14.3 ms (14.3 ms - 14.3 ms) | 0.146 | 19.7 ms (19.6 ms - 20 ms) |
+| rotated L=9 | 4.67 ms (4.62 ms - 4.88 ms) | 34.3 ms (34.1 ms - 35 ms) | 0.136 | 45.8 ms (45.7 ms - 45.9 ms) |
+| rotated L=11 | 9.63 ms (9.58 ms - 10.4 ms) | 66.5 ms (66.4 ms - 66.8 ms) | 0.145 | 89.4 ms (89.3 ms - 89.7 ms) |
+| rotated L=13 | 17.6 ms (17.5 ms - 18 ms) | 117 ms (116 ms - 117 ms) | 0.151 | 156 ms (156 ms - 157 ms) |
+| rotated L=15 | 29.7 ms (29.2 ms - 30.9 ms) | 186 ms (185 ms - 186 ms) | 0.16 | 244 ms (244 ms - 244 ms) |
+| rotated L=17 | 46.5 ms (46.3 ms - 47 ms) | 279 ms (278 ms - 280 ms) | 0.166 | 371 ms (371 ms - 372 ms) |
+| rotated L=21 | 92.2 ms (91.5 ms - 92.9 ms) | 565 ms (563 ms - 566 ms) | 0.163 | 759 ms (757 ms - 760 ms) |
+| unrotated L=3 | 269 us (262 us - 277 us) | 1.01 ms (1e+03 us - 1.13 ms) | 0.266 | 1.53 ms (1.52 ms - 1.54 ms) |
+| unrotated L=5 | 1.3 ms (1.29 ms - 1.33 ms) | 8.15 ms (8.12 ms - 8.17 ms) | 0.16 | 11.4 ms (11.4 ms - 11.4 ms) |
+| unrotated L=7 | 3.67 ms (3.65 ms - 3.82 ms) | 27.6 ms (27.6 ms - 27.8 ms) | 0.133 | 37.6 ms (37.6 ms - 38.1 ms) |
+| unrotated L=9 | 9.75 ms (9.65 ms - 10.2 ms) | 67.1 ms (66.2 ms - 67.3 ms) | 0.145 | 89.3 ms (89.1 ms - 89.8 ms) |
+| unrotated L=11 | 20.7 ms (20.6 ms - 21 ms) | 130 ms (129 ms - 130 ms) | 0.159 | 173 ms (173 ms - 174 ms) |
+| unrotated L=13 | 37.9 ms (37.5 ms - 38.4 ms) | 226 ms (226 ms - 227 ms) | 0.168 | 306 ms (306 ms - 307 ms) |
+| unrotated L=15 | 61.6 ms (61.2 ms - 61.7 ms) | 375 ms (373 ms - 375 ms) | 0.164 | 495 ms (493 ms - 496 ms) |
+| unrotated L=17 | 95.4 ms (93.3 ms - 96.4 ms) | 555 ms (555 ms - 557 ms) | 0.172 | 768 ms (767 ms - 769 ms) |
+| repetition L=3 | 65.5 us (63.2 us - 72.8 us) | 49.5 us (48.2 us - 52.2 us) | 1.32 | 55.5 us (55.1 us - 57.4 us) |
+| repetition L=5 | 126 us (123 us - 135 us) | 187 us (183 us - 192 us) | 0.673 | 201 us (200 us - 208 us) |
+| repetition L=9 | 333 us (326 us - 341 us) | 872 us (867 us - 922 us) | 0.382 | 907 us (905 us - 910 us) |
+| repetition L=17 | 1.06 ms (1.06 ms - 1.07 ms) | 3.85 ms (3.85 ms - 3.89 ms) | 0.276 | 3.96 ms (3.96 ms - 3.96 ms) |
+| repetition L=33 | 4.01 ms (4 ms - 4.02 ms) | 18.2 ms (18.1 ms - 18.3 ms) | 0.22 | 18.5 ms (18.4 ms - 18.5 ms) |
+| repetition L=65 | 17.1 ms (16.9 ms - 17.9 ms) | 81.4 ms (81.3 ms - 81.8 ms) | 0.21 | 82.5 ms (82.5 ms - 83 ms) |
+| repetition L=101 | 49.2 ms (48.3 ms - 49.8 ms) | 212 ms (211 ms - 212 ms) | 0.232 | 214 ms (214 ms - 215 ms) |
 
 #### frame_compile
 
 | circuit | sdim | stim | sdim / stim |
 |---|---|---|---|
-| rotated L=3 | 131 us (122 us - 175 us) | 14.2 us (13.2 us - 21.6 us) | 9.2 |
-| rotated L=5 | 177 us (165 us - 220 us) | 24.8 us (23.6 us - 29.6 us) | 7.14 |
-| rotated L=7 | 280 us (267 us - 341 us) | 45.7 us (44.4 us - 48.6 us) | 6.13 |
-| rotated L=9 | 432 us (418 us - 493 us) | 83.2 us (82.2 us - 90.9 us) | 5.19 |
-| rotated L=11 | 696 us (677 us - 1.05 ms) | 143 us (137 us - 266 us) | 4.85 |
-| rotated L=13 | 1.03 ms (1.01 ms - 1.1 ms) | 220 us (217 us - 229 us) | 4.67 |
-| rotated L=15 | 1.53 ms (1.5 ms - 1.63 ms) | 339 us (326 us - 493 us) | 4.53 |
-| rotated L=17 | 2.19 ms (2.15 ms - 2.55 ms) | 466 us (465 us - 656 us) | 4.71 |
-| rotated L=21 | 5.8 ms (5.71 ms - 6.9 ms) | 885 us (850 us - 1.11 ms) | 6.55 |
-| unrotated L=3 | 139 us (129 us - 188 us) | 15.6 us (15.2 us - 17.9 us) | 8.92 |
-| unrotated L=5 | 215 us (208 us - 265 us) | 32.2 us (31.5 us - 35.7 us) | 6.68 |
-| unrotated L=7 | 405 us (392 us - 505 us) | 70.9 us (69 us - 74 us) | 5.71 |
-| unrotated L=9 | 722 us (716 us - 774 us) | 142 us (136 us - 145 us) | 5.1 |
-| unrotated L=11 | 1.22 ms (1.21 ms - 1.33 ms) | 244 us (243 us - 258 us) | 4.99 |
-| unrotated L=13 | 4.34 ms (4.17 ms - 4.41 ms) | 416 us (415 us - 419 us) | 10.4 |
-| unrotated L=15 | 4.87 ms (4.85 ms - 5.53 ms) | 628 us (608 us - 631 us) | 7.75 |
-| unrotated L=17 | 6.49 ms (6.45 ms - 7.16 ms) | 905 us (879 us - 1.08 ms) | 7.18 |
-| repetition L=3 | 102 us (94.8 us - 146 us) | 11.5 us (10.5 us - 13.5 us) | 8.87 |
-| repetition L=5 | 113 us (105 us - 158 us) | 13.6 us (12.7 us - 16.5 us) | 8.33 |
-| repetition L=9 | 123 us (115 us - 184 us) | 20.2 us (19 us - 26.3 us) | 6.11 |
-| repetition L=17 | 168 us (162 us - 215 us) | 36.9 us (36.2 us - 40.6 us) | 4.56 |
-| repetition L=33 | 375 us (338 us - 406 us) | 103 us (102 us - 109 us) | 3.65 |
-| repetition L=65 | 987 us (980 us - 1.09 ms) | 346 us (346 us - 358 us) | 2.86 |
-| repetition L=101 | 2.19 ms (2.17 ms - 2.3 ms) | 783 us (772 us - 824 us) | 2.79 |
+| rotated L=3 | 259 us (239 us - 277 us) | 14.1 us (13.7 us - 17.4 us) | 18.4 |
+| rotated L=5 | 431 us (421 us - 442 us) | 24.8 us (23.6 us - 28.5 us) | 17.4 |
+| rotated L=7 | 1.45 ms (1.42 ms - 1.58 ms) | 48.4 us (45.6 us - 154 us) | 29.9 |
+| rotated L=9 | 2.12 ms (2.12 ms - 2.34 ms) | 82.8 us (81.8 us - 88 us) | 25.6 |
+| rotated L=11 | 3.23 ms (3.23 ms - 3.3 ms) | 138 us (138 us - 146 us) | 23.4 |
+| rotated L=13 | 6.21 ms (5.99 ms - 6.94 ms) | 229 us (225 us - 362 us) | 27.1 |
+| rotated L=15 | 8.53 ms (8.3 ms - 9.17 ms) | 338 us (331 us - 341 us) | 25.2 |
+| rotated L=17 | 10.5 ms (10.2 ms - 47.7 ms) | 484 us (474 us - 667 us) | 21.7 |
+| rotated L=21 | 22.9 ms (22.7 ms - 26.9 ms) | 897 us (864 us - 1.05 ms) | 25.5 |
+| unrotated L=3 | 280 us (264 us - 297 us) | 15.6 us (15 us - 18.2 us) | 17.9 |
+| unrotated L=5 | 640 us (631 us - 651 us) | 32.8 us (32.2 us - 36.5 us) | 19.5 |
+| unrotated L=7 | 1.97 ms (1.95 ms - 1.99 ms) | 70.6 us (69.7 us - 75.7 us) | 27.9 |
+| unrotated L=9 | 3.34 ms (3.32 ms - 3.36 ms) | 137 us (136 us - 142 us) | 24.5 |
+| unrotated L=11 | 7.13 ms (6.97 ms - 7.7 ms) | 251 us (243 us - 390 us) | 28.4 |
+| unrotated L=13 | 8.95 ms (8.88 ms - 11.5 ms) | 414 us (394 us - 450 us) | 21.6 |
+| unrotated L=15 | 15.1 ms (15 ms - 16.2 ms) | 622 us (609 us - 637 us) | 24.3 |
+| unrotated L=17 | 29.8 ms (29.7 ms - 30.2 ms) | 899 us (879 us - 1.03 ms) | 33.2 |
+| repetition L=3 | 193 us (183 us - 207 us) | 11.7 us (10.6 us - 14.2 us) | 16.6 |
+| repetition L=5 | 241 us (228 us - 256 us) | 13.6 us (12.8 us - 16.4 us) | 17.8 |
+| repetition L=9 | 334 us (315 us - 338 us) | 20 us (18.2 us - 24 us) | 16.7 |
+| repetition L=17 | 974 us (962 us - 976 us) | 37 us (36.3 us - 41.1 us) | 26.3 |
+| repetition L=33 | 2.06 ms (2.04 ms - 2.38 ms) | 102 us (101 us - 106 us) | 20.2 |
+| repetition L=65 | 5.62 ms (5.57 ms - 6.12 ms) | 347 us (346 us - 359 us) | 16.2 |
+| repetition L=101 | 13.7 ms (13.2 ms - 17.2 ms) | 812 us (801 us - 935 us) | 16.8 |
 
 #### frame_sample
 
 | circuit | sdim | stim | sdim / stim | stim unpacked | sdim / stim (faster form) |
 |---|---|---|---|---|---|
-| rotated L=3 | 29.7 ns (29.6 ns - 31.7 ns) | 268 ns (268 ns - 270 ns) | 0.111 | 75 ns (74.4 ns - 76.8 ns) | 0.396 |
-| rotated L=5 | 70.3 ns (70.2 ns - 70.6 ns) | 2.02 us (2.01 us - 2.02 us) | 0.0348 | 671 ns (671 ns - 672 ns) | 0.105 |
-| rotated L=7 | 153 ns (153 ns - 154 ns) | 936 ns (935 ns - 937 ns) | 0.164 | 2.14 us (2.14 us - 2.14 us) | 0.164 |
-| rotated L=9 | 332 ns (331 ns - 334 ns) | 2 us (2 us - 2.01 us) | 0.166 | 2.98 us (2.96 us - 3 us) | 0.166 |
-| rotated L=11 | 580 ns (579 ns - 582 ns) | 3.69 us (3.67 us - 3.69 us) | 0.157 | 4.49 us (4.47 us - 4.51 us) | 0.157 |
-| rotated L=13 | 1.02 us (1.02 us - 1.02 us) | 6 us (5.99 us - 6.02 us) | 0.17 | 7.17 us (7.16 us - 7.19 us) | 0.17 |
-| rotated L=15 | 1.53 us (1.52 us - 1.53 us) | 9.62 us (9.61 us - 9.76 us) | 0.159 | 11.1 us (11 us - 11.1 us) | 0.159 |
-| rotated L=17 | 2.42 us (2.41 us - 2.42 us) | 13.5 us (13.5 us - 13.6 us) | 0.179 | 16.1 us (16 us - 16.1 us) | 0.179 |
-| rotated L=21 | 4.54 us (4.52 us - 4.61 us) | 26.3 us (26.3 us - 26.4 us) | 0.172 | 30.6 us (30.5 us - 31.1 us) | 0.172 |
-| unrotated L=3 | 25.6 ns (25.6 ns - 26 ns) | 539 ns (535 ns - 546 ns) | 0.0476 | 116 ns (116 ns - 116 ns) | 0.221 |
-| unrotated L=5 | 99.8 ns (99.7 ns - 100 ns) | 3.76 us (3.76 us - 3.76 us) | 0.0265 | 1.37 us (1.37 us - 1.37 us) | 0.073 |
-| unrotated L=7 | 270 ns (270 ns - 272 ns) | 1.64 us (1.64 us - 1.65 us) | 0.165 | 3.06 us (3.05 us - 3.08 us) | 0.165 |
-| unrotated L=9 | 621 ns (619 ns - 622 ns) | 3.62 us (3.61 us - 3.62 us) | 0.172 | 4.39 us (4.37 us - 4.4 us) | 0.172 |
-| unrotated L=11 | 1.12 us (1.11 us - 1.12 us) | 6.7 us (6.7 us - 6.71 us) | 0.166 | 8.03 us (8.02 us - 8.04 us) | 0.166 |
-| unrotated L=13 | 2.02 us (2.01 us - 2.03 us) | 11.8 us (11.7 us - 11.8 us) | 0.172 | 13.5 us (13.5 us - 13.5 us) | 0.172 |
-| unrotated L=15 | 3.07 us (3.07 us - 3.11 us) | 17.6 us (17.6 us - 17.7 us) | 0.174 | 20.8 us (20.8 us - 21.2 us) | 0.174 |
-| unrotated L=17 | 4.41 us (4.4 us - 4.42 us) | 26.2 us (26.2 us - 26.3 us) | 0.168 | 30.7 us (30.6 us - 31.4 us) | 0.168 |
-| repetition L=3 | 14.7 ns (14.7 ns - 15.9 ns) | 36.1 ns (35.9 ns - 36.5 ns) | 0.408 | 28.1 ns (27.8 ns - 28.2 ns) | 0.524 |
-| repetition L=5 | 26 ns (25.8 ns - 27.8 ns) | 307 ns (306 ns - 309 ns) | 0.0845 | 71.6 ns (70.5 ns - 73.8 ns) | 0.363 |
-| repetition L=9 | 35.8 ns (35.8 ns - 36.2 ns) | 1.32 us (1.32 us - 1.33 us) | 0.0271 | 337 ns (336 ns - 341 ns) | 0.106 |
-| repetition L=17 | 77.9 ns (77.7 ns - 78.2 ns) | 778 ns (778 ns - 814 ns) | 0.1 | 1.88 us (1.88 us - 1.88 us) | 0.1 |
-| repetition L=33 | 304 ns (303 ns - 305 ns) | 2.83 us (2.83 us - 2.84 us) | 0.107 | 3.73 us (3.71 us - 3.74 us) | 0.107 |
-| repetition L=65 | 1.19 us (1.19 us - 1.2 us) | 11 us (11 us - 11.1 us) | 0.108 | 13.5 us (13.5 us - 13.6 us) | 0.108 |
-| repetition L=101 | 2.97 us (2.96 us - 2.98 us) | 27.5 us (27.4 us - 27.5 us) | 0.108 | 32.2 us (32.1 us - 32.2 us) | 0.108 |
+| rotated L=3 | 29.9 ns (29.8 ns - 32.3 ns) | 333 ns (332 ns - 334 ns) | 0.09 | 75.3 ns (74.7 ns - 77.9 ns) | 0.398 |
+| rotated L=5 | 70.7 ns (70.6 ns - 70.9 ns) | 2.01 us (2.01 us - 2.01 us) | 0.0352 | 673 ns (673 ns - 675 ns) | 0.105 |
+| rotated L=7 | 153 ns (153 ns - 154 ns) | 936 ns (936 ns - 938 ns) | 0.163 | 2.14 us (2.14 us - 2.15 us) | 0.163 |
+| rotated L=9 | 333 ns (332 ns - 333 ns) | 2 us (2 us - 2.01 us) | 0.167 | 3.06 us (3.05 us - 3.08 us) | 0.167 |
+| rotated L=11 | 572 ns (570 ns - 574 ns) | 3.67 us (3.67 us - 3.67 us) | 0.156 | 4.49 us (4.47 us - 4.52 us) | 0.156 |
+| rotated L=13 | 1.01 us (1.01 us - 1.01 us) | 5.99 us (5.97 us - 5.99 us) | 0.169 | 7.22 us (7.21 us - 7.23 us) | 0.169 |
+| rotated L=15 | 1.53 us (1.52 us - 1.54 us) | 9.57 us (9.54 us - 9.58 us) | 0.159 | 11.1 us (11.1 us - 11.1 us) | 0.159 |
+| rotated L=17 | 2.4 us (2.39 us - 2.42 us) | 13.5 us (13.5 us - 13.6 us) | 0.177 | 16.1 us (16.1 us - 16.2 us) | 0.177 |
+| rotated L=21 | 4.44 us (4.43 us - 4.45 us) | 26.2 us (26.2 us - 26.4 us) | 0.169 | 30.4 us (30.3 us - 30.4 us) | 0.169 |
+| unrotated L=3 | 25.6 ns (25.6 ns - 26.1 ns) | 433 ns (431 ns - 434 ns) | 0.0592 | 115 ns (115 ns - 116 ns) | 0.222 |
+| unrotated L=5 | 99.8 ns (99.7 ns - 99.9 ns) | 3.46 us (3.45 us - 3.46 us) | 0.0288 | 1.38 us (1.38 us - 1.38 us) | 0.0723 |
+| unrotated L=7 | 272 ns (271 ns - 273 ns) | 1.64 us (1.64 us - 1.65 us) | 0.165 | 3.01 us (2.98 us - 3.05 us) | 0.165 |
+| unrotated L=9 | 613 ns (613 ns - 631 ns) | 3.59 us (3.58 us - 3.6 us) | 0.171 | 4.37 us (4.34 us - 4.41 us) | 0.171 |
+| unrotated L=11 | 1.11 us (1.11 us - 1.12 us) | 6.68 us (6.67 us - 6.69 us) | 0.166 | 7.96 us (7.96 us - 7.99 us) | 0.166 |
+| unrotated L=13 | 2 us (2 us - 2.03 us) | 11.7 us (11.7 us - 11.7 us) | 0.171 | 13.4 us (13.4 us - 13.4 us) | 0.171 |
+| unrotated L=15 | 3.01 us (3 us - 3.01 us) | 17.6 us (17.6 us - 17.7 us) | 0.17 | 20.9 us (20.8 us - 21 us) | 0.17 |
+| unrotated L=17 | 4.35 us (4.33 us - 4.37 us) | 26.1 us (26.1 us - 26.3 us) | 0.166 | 30.6 us (30.6 us - 30.6 us) | 0.166 |
+| repetition L=3 | 14.7 ns (14.6 ns - 16 ns) | 45.4 ns (44.5 ns - 45.8 ns) | 0.323 | 27.9 ns (27.9 ns - 28.9 ns) | 0.526 |
+| repetition L=5 | 25.9 ns (25.8 ns - 28.6 ns) | 264 ns (262 ns - 267 ns) | 0.0983 | 71.8 ns (70.9 ns - 73.7 ns) | 0.361 |
+| repetition L=9 | 35.7 ns (35.6 ns - 36.4 ns) | 1.35 us (1.35 us - 1.36 us) | 0.0263 | 334 ns (333 ns - 335 ns) | 0.107 |
+| repetition L=17 | 77 ns (76.8 ns - 77.5 ns) | 770 ns (769 ns - 773 ns) | 0.1 | 1.87 us (1.87 us - 1.87 us) | 0.1 |
+| repetition L=33 | 301 ns (301 ns - 302 ns) | 2.84 us (2.83 us - 2.85 us) | 0.106 | 3.74 us (3.73 us - 3.74 us) | 0.106 |
+| repetition L=65 | 1.2 us (1.2 us - 1.23 us) | 11 us (11 us - 11.1 us) | 0.109 | 13.6 us (13.6 us - 13.6 us) | 0.109 |
+| repetition L=101 | 2.95 us (2.94 us - 2.96 us) | 27.5 us (27.4 us - 27.5 us) | 0.107 | 32 us (32 us - 32 us) | 0.107 |
 
 #### dem_compile
 
 | circuit | sdim | stim | sdim / stim |
 |---|---|---|---|
-| rotated L=3 | 37.7 us (36.2 us - 42.6 us) | 28.3 us (27.7 us - 32 us) | 1.33 |
-| rotated L=5 | 126 us (120 us - 403 us) | 176 us (175 us - 184 us) | 0.714 |
-| rotated L=7 | 308 us (303 us - 478 us) | 566 us (565 us - 572 us) | 0.544 |
-| rotated L=9 | 666 us (662 us - 671 us) | 1.31 ms (1.31 ms - 1.32 ms) | 0.507 |
-| rotated L=11 | 1.19 ms (1.18 ms - 1.38 ms) | 2.52 ms (2.52 ms - 2.53 ms) | 0.471 |
-| rotated L=13 | 2.01 ms (2 ms - 2.01 ms) | 4.31 ms (4.3 ms - 4.32 ms) | 0.466 |
-| rotated L=15 | 3.23 ms (3.2 ms - 3.28 ms) | 6.85 ms (6.8 ms - 6.87 ms) | 0.472 |
-| rotated L=17 | 4.92 ms (4.87 ms - 5.01 ms) | 10.2 ms (10.2 ms - 10.4 ms) | 0.48 |
-| rotated L=21 | 9.87 ms (9.85 ms - 9.96 ms) | 20.5 ms (20.5 ms - 20.8 ms) | 0.481 |
-| unrotated L=3 | 53.3 us (50.9 us - 61.9 us) | 51.7 us (49.9 us - 192 us) | 1.03 |
-| unrotated L=5 | 193 us (191 us - 199 us) | 336 us (334 us - 339 us) | 0.575 |
-| unrotated L=7 | 570 us (567 us - 576 us) | 1.09 ms (1.09 ms - 1.23 ms) | 0.52 |
-| unrotated L=9 | 1.25 ms (1.25 ms - 1.26 ms) | 2.55 ms (2.55 ms - 2.56 ms) | 0.489 |
-| unrotated L=11 | 2.37 ms (2.36 ms - 2.45 ms) | 4.93 ms (4.92 ms - 4.93 ms) | 0.48 |
-| unrotated L=13 | 4.07 ms (4.05 ms - 4.11 ms) | 8.54 ms (8.48 ms - 8.55 ms) | 0.477 |
-| unrotated L=15 | 6.78 ms (6.67 ms - 6.94 ms) | 13.9 ms (13.9 ms - 14.1 ms) | 0.487 |
-| unrotated L=17 | 10.3 ms (10.3 ms - 10.3 ms) | 20.9 ms (20.8 ms - 21.1 ms) | 0.494 |
-| repetition L=3 | 20.7 us (19.1 us - 24.1 us) | 9.81 us (9.4 us - 10.3 us) | 2.11 |
-| repetition L=5 | 29.2 us (28 us - 33.2 us) | 13.6 us (13.5 us - 14.5 us) | 2.14 |
-| repetition L=9 | 59 us (57.1 us - 63 us) | 27.7 us (27.1 us - 28.4 us) | 2.13 |
-| repetition L=17 | 156 us (154 us - 159 us) | 84.4 us (83 us - 87.3 us) | 1.85 |
-| repetition L=33 | 557 us (553 us - 851 us) | 303 us (301 us - 311 us) | 1.84 |
-| repetition L=65 | 2.17 ms (2.16 ms - 2.17 ms) | 1.17 ms (1.17 ms - 1.23 ms) | 1.85 |
-| repetition L=101 | 5.16 ms (5.15 ms - 5.19 ms) | 2.82 ms (2.81 ms - 2.89 ms) | 1.83 |
+| rotated L=3 | 50.5 us (49.7 us - 54.2 us) | 28.1 us (27.7 us - 33.1 us) | 1.8 |
+| rotated L=5 | 200 us (200 us - 204 us) | 179 us (177 us - 372 us) | 1.12 |
+| rotated L=7 | 489 us (485 us - 737 us) | 567 us (566 us - 577 us) | 0.862 |
+| rotated L=9 | 1.01 ms (987 us - 1.03 ms) | 1.32 ms (1.31 ms - 1.36 ms) | 0.765 |
+| rotated L=11 | 1.82 ms (1.8 ms - 1.84 ms) | 2.53 ms (2.52 ms - 2.55 ms) | 0.72 |
+| rotated L=13 | 3.13 ms (3.06 ms - 3.16 ms) | 4.29 ms (4.29 ms - 4.31 ms) | 0.729 |
+| rotated L=15 | 4.99 ms (4.87 ms - 5.02 ms) | 6.79 ms (6.78 ms - 6.82 ms) | 0.736 |
+| rotated L=17 | 7.63 ms (7.56 ms - 7.69 ms) | 10.2 ms (10.2 ms - 10.3 ms) | 0.747 |
+| rotated L=21 | 20 ms (19.4 ms - 20.5 ms) | 20.5 ms (20.5 ms - 20.8 ms) | 0.974 |
+| unrotated L=3 | 88.4 us (85 us - 92.8 us) | 51.3 us (49.5 us - 194 us) | 1.72 |
+| unrotated L=5 | 312 us (308 us - 653 us) | 338 us (335 us - 481 us) | 0.924 |
+| unrotated L=7 | 851 us (841 us - 899 us) | 1.09 ms (1.09 ms - 1.1 ms) | 0.778 |
+| unrotated L=9 | 1.83 ms (1.8 ms - 1.84 ms) | 2.54 ms (2.54 ms - 2.56 ms) | 0.721 |
+| unrotated L=11 | 3.63 ms (3.56 ms - 3.66 ms) | 4.92 ms (4.92 ms - 4.94 ms) | 0.737 |
+| unrotated L=13 | 6.38 ms (6.26 ms - 6.53 ms) | 8.54 ms (8.49 ms - 8.57 ms) | 0.747 |
+| unrotated L=15 | 11.4 ms (11.2 ms - 11.5 ms) | 13.9 ms (13.8 ms - 14 ms) | 0.82 |
+| unrotated L=17 | 20.7 ms (20.1 ms - 20.9 ms) | 20.9 ms (20.9 ms - 21.1 ms) | 0.989 |
+| repetition L=3 | 28.6 us (27.8 us - 30 us) | 10.8 us (9.94 us - 13.8 us) | 2.65 |
+| repetition L=5 | 40.8 us (39.5 us - 45.8 us) | 13.8 us (13.7 us - 14.4 us) | 2.96 |
+| repetition L=9 | 98.7 us (94.7 us - 101 us) | 27.9 us (27.7 us - 28.8 us) | 3.54 |
+| repetition L=17 | 260 us (253 us - 468 us) | 84 us (83.7 us - 88.2 us) | 3.09 |
+| repetition L=33 | 874 us (862 us - 881 us) | 301 us (299 us - 445 us) | 2.9 |
+| repetition L=65 | 3.3 ms (3.29 ms - 4.75 ms) | 1.17 ms (1.16 ms - 1.17 ms) | 2.82 |
+| repetition L=101 | 8.57 ms (8.52 ms - 8.74 ms) | 2.83 ms (2.82 ms - 2.83 ms) | 3.03 |
 
 #### dem_sample
 
 | circuit | sdim | stim | sdim / stim | stim unpacked | sdim / stim (faster form) |
 |---|---|---|---|---|---|
-| rotated L=3 | 9.5 ns (9.46 ns - 9.54 ns) | 249 ns (248 ns - 250 ns) | 0.0382 | 69.2 ns (68.9 ns - 69.5 ns) | 0.137 |
-| rotated L=5 | 53.1 ns (52.7 ns - 53.5 ns) | 2.1 us (2.1 us - 2.11 us) | 0.0253 | 673 ns (670 ns - 675 ns) | 0.079 |
-| rotated L=7 | 133 ns (132 ns - 134 ns) | 953 ns (952 ns - 955 ns) | 0.139 | 2.16 us (2.16 us - 2.17 us) | 0.139 |
-| rotated L=9 | 260 ns (260 ns - 261 ns) | 2.06 us (2.06 us - 2.06 us) | 0.126 | 3.14 us (3.13 us - 3.29 us) | 0.126 |
-| rotated L=11 | 486 ns (484 ns - 492 ns) | 3.98 us (3.79 us - 3.99 us) | 0.122 | 4.55 us (4.53 us - 4.59 us) | 0.122 |
-| rotated L=13 | 797 ns (796 ns - 811 ns) | 6.28 us (6.27 us - 6.28 us) | 0.127 | 7.51 us (7.5 us - 7.54 us) | 0.127 |
-| rotated L=15 | 1.2 us (1.18 us - 1.21 us) | 10.3 us (10.2 us - 10.3 us) | 0.117 | 11.6 us (11.6 us - 11.6 us) | 0.117 |
-| rotated L=17 | 1.75 us (1.75 us - 1.76 us) | 14.4 us (14.4 us - 14.4 us) | 0.122 | 16.9 us (16.9 us - 17.1 us) | 0.122 |
-| rotated L=21 | 3.27 us (3.25 us - 3.33 us) | 28.1 us (28 us - 28.2 us) | 0.116 | 32.1 us (32.1 us - 33 us) | 0.116 |
-| unrotated L=3 | 15.2 ns (15.1 ns - 15.2 ns) | 514 ns (511 ns - 515 ns) | 0.0295 | 110 ns (110 ns - 111 ns) | 0.137 |
-| unrotated L=5 | 76.1 ns (76.1 ns - 76.2 ns) | 3.58 us (3.57 us - 3.59 us) | 0.0212 | 1.37 us (1.36 us - 1.37 us) | 0.0557 |
-| unrotated L=7 | 205 ns (205 ns - 206 ns) | 1.69 us (1.68 us - 1.69 us) | 0.122 | 2.92 us (2.91 us - 2.95 us) | 0.122 |
-| unrotated L=9 | 451 ns (451 ns - 463 ns) | 3.76 us (3.75 us - 3.77 us) | 0.12 | 4.6 us (4.59 us - 4.6 us) | 0.12 |
-| unrotated L=11 | 832 ns (830 ns - 845 ns) | 7.03 us (7.03 us - 7.04 us) | 0.118 | 8.33 us (8.31 us - 8.51 us) | 0.118 |
-| unrotated L=13 | 1.37 us (1.37 us - 1.37 us) | 12.4 us (12.4 us - 12.4 us) | 0.11 | 14.1 us (14.1 us - 14.2 us) | 0.11 |
-| unrotated L=15 | 2.15 us (2.14 us - 2.15 us) | 18.8 us (18.8 us - 18.9 us) | 0.114 | 22 us (21.9 us - 22.5 us) | 0.114 |
-| unrotated L=17 | 3.15 us (3.13 us - 3.21 us) | 28.3 us (28.2 us - 28.3 us) | 0.111 | 32.5 us (32.5 us - 32.6 us) | 0.111 |
-| repetition L=3 | 3.04 ns (3.03 ns - 3.06 ns) | 30.4 ns (30.2 ns - 30.8 ns) | 0.0999 | 24.4 ns (23.8 ns - 24.9 ns) | 0.125 |
-| repetition L=5 | 7.43 ns (7.41 ns - 7.5 ns) | 114 ns (114 ns - 114 ns) | 0.0653 | 64.9 ns (64.2 ns - 65.2 ns) | 0.114 |
-| repetition L=9 | 25.4 ns (25.3 ns - 25.4 ns) | 1.08 us (1.08 us - 1.08 us) | 0.0235 | 322 ns (320 ns - 323 ns) | 0.079 |
-| repetition L=17 | 78.6 ns (78.4 ns - 78.8 ns) | 750 ns (748 ns - 752 ns) | 0.105 | 1.83 us (1.83 us - 1.83 us) | 0.105 |
-| repetition L=33 | 291 ns (291 ns - 294 ns) | 2.7 us (2.7 us - 2.7 us) | 0.108 | 3.72 us (3.7 us - 3.76 us) | 0.108 |
-| repetition L=65 | 1.07 us (1.07 us - 1.08 us) | 10.5 us (10.5 us - 10.6 us) | 0.102 | 13.1 us (13 us - 13.1 us) | 0.102 |
-| repetition L=101 | 2.57 us (2.53 us - 2.6 us) | 26.4 us (26.4 us - 26.4 us) | 0.0973 | 31 us (31 us - 31 us) | 0.0973 |
+| rotated L=3 | 9.48 ns (9.47 ns - 9.59 ns) | 250 ns (249 ns - 252 ns) | 0.038 | 68.4 ns (68.2 ns - 69.1 ns) | 0.139 |
+| rotated L=5 | 52.7 ns (52.7 ns - 53 ns) | 2.1 us (2.1 us - 2.1 us) | 0.0251 | 668 ns (667 ns - 668 ns) | 0.079 |
+| rotated L=7 | 133 ns (133 ns - 134 ns) | 953 ns (952 ns - 954 ns) | 0.139 | 2.15 us (2.15 us - 2.15 us) | 0.139 |
+| rotated L=9 | 260 ns (260 ns - 261 ns) | 2.06 us (2.06 us - 2.07 us) | 0.126 | 3.33 us (3.29 us - 3.35 us) | 0.126 |
+| rotated L=11 | 480 ns (479 ns - 484 ns) | 3.8 us (3.8 us - 3.81 us) | 0.126 | 4.59 us (4.58 us - 4.61 us) | 0.126 |
+| rotated L=13 | 787 ns (784 ns - 791 ns) | 6.27 us (6.27 us - 6.28 us) | 0.125 | 7.49 us (7.48 us - 7.52 us) | 0.125 |
+| rotated L=15 | 1.19 us (1.19 us - 1.2 us) | 10.2 us (10.2 us - 10.2 us) | 0.117 | 11.6 us (11.5 us - 11.6 us) | 0.117 |
+| rotated L=17 | 1.73 us (1.73 us - 1.75 us) | 14.3 us (14.3 us - 14.4 us) | 0.121 | 16.9 us (16.9 us - 16.9 us) | 0.121 |
+| rotated L=21 | 3.28 us (3.27 us - 3.32 us) | 28.1 us (28 us - 28.1 us) | 0.117 | 32.4 us (32.4 us - 32.5 us) | 0.117 |
+| unrotated L=3 | 15.2 ns (15.2 ns - 15.3 ns) | 517 ns (514 ns - 518 ns) | 0.0295 | 111 ns (110 ns - 111 ns) | 0.138 |
+| unrotated L=5 | 76.1 ns (76 ns - 76.3 ns) | 3.47 us (3.46 us - 3.48 us) | 0.0219 | 1.37 us (1.37 us - 1.37 us) | 0.0556 |
+| unrotated L=7 | 207 ns (206 ns - 207 ns) | 1.68 us (1.68 us - 1.69 us) | 0.123 | 3.13 us (3.09 us - 3.14 us) | 0.123 |
+| unrotated L=9 | 448 ns (447 ns - 453 ns) | 3.78 us (3.78 us - 3.79 us) | 0.118 | 4.55 us (4.53 us - 4.58 us) | 0.118 |
+| unrotated L=11 | 834 ns (831 ns - 836 ns) | 7.01 us (7.01 us - 7.01 us) | 0.119 | 8.36 us (8.33 us - 8.49 us) | 0.119 |
+| unrotated L=13 | 1.37 us (1.37 us - 1.38 us) | 12.4 us (12.4 us - 12.4 us) | 0.111 | 14.1 us (14.1 us - 14.5 us) | 0.111 |
+| unrotated L=15 | 2.14 us (2.13 us - 2.16 us) | 18.8 us (18.8 us - 18.9 us) | 0.114 | 22 us (22 us - 22.1 us) | 0.114 |
+| unrotated L=17 | 3.2 us (3.15 us - 3.28 us) | 28.2 us (28.1 us - 28.3 us) | 0.114 | 32.5 us (32.4 us - 32.6 us) | 0.114 |
+| repetition L=3 | 3.05 ns (3.04 ns - 3.06 ns) | 29.7 ns (29.6 ns - 30.1 ns) | 0.103 | 23.6 ns (23.5 ns - 24.4 ns) | 0.129 |
+| repetition L=5 | 7.45 ns (7.44 ns - 7.56 ns) | 113 ns (112 ns - 113 ns) | 0.0662 | 64.6 ns (64.5 ns - 65.3 ns) | 0.115 |
+| repetition L=9 | 25.4 ns (25.4 ns - 25.8 ns) | 1.09 us (1.09 us - 1.09 us) | 0.0233 | 318 ns (318 ns - 319 ns) | 0.0798 |
+| repetition L=17 | 78.7 ns (78.5 ns - 78.9 ns) | 727 ns (726 ns - 728 ns) | 0.108 | 1.83 us (1.83 us - 1.83 us) | 0.108 |
+| repetition L=33 | 287 ns (287 ns - 287 ns) | 2.7 us (2.69 us - 2.7 us) | 0.106 | 3.58 us (3.58 us - 3.61 us) | 0.106 |
+| repetition L=65 | 1.07 us (1.06 us - 1.07 us) | 10.5 us (10.5 us - 10.5 us) | 0.101 | 12.9 us (12.8 us - 12.9 us) | 0.101 |
+| repetition L=101 | 2.57 us (2.53 us - 2.59 us) | 26.4 us (26.4 us - 26.5 us) | 0.0971 | 30.9 us (30.8 us - 30.9 us) | 0.0971 |
 
 #### decoder_compile
 
+**Different matching graphs.** Shepherd decomposes hyperedges inside its decoder build; Stim's graph is already decomposed. Predictions can differ on identical syndromes. See the same-decoder logical error rates above.
+
 | circuit | sdim | sdim fast | stim | sdim / stim |
 |---|---|---|---|---|
-| rotated L=3 | 102 us (93.9 us - 112 us) | 101 us (94.7 us - 112 us) | 278 us (269 us - 406 us) | 0.366 |
-| rotated L=5 | 356 us (355 us - 374 us) | 358 us (353 us - 381 us) | 1.8 ms (1.79 ms - 1.81 ms) | 0.198 |
-| rotated L=7 | 999 us (989 us - 1.01 ms) | 1.01 ms (991 us - 1.02 ms) | 5.5 ms (5.49 ms - 5.53 ms) | 0.182 |
-| rotated L=9 | 2.04 ms (2.04 ms - 2.05 ms) | 2.1 ms (2.08 ms - 2.13 ms) | 12.3 ms (12.3 ms - 12.4 ms) | 0.165 |
-| rotated L=11 | 3.77 ms (3.72 ms - 3.83 ms) | 4.57 ms (4.52 ms - 4.6 ms) | 23.4 ms (23.3 ms - 23.6 ms) | 0.162 |
-| rotated L=13 | 6.27 ms (6.2 ms - 6.76 ms) | 7.66 ms (7.49 ms - 7.72 ms) | 39.6 ms (39.4 ms - 39.8 ms) | 0.159 |
-| rotated L=15 | 10 ms (9.87 ms - 10.5 ms) | 13.3 ms (10.5 ms - 13.6 ms) | 61.8 ms (61.8 ms - 61.9 ms) | 0.162 |
-| rotated L=17 | 14.8 ms (14.7 ms - 14.9 ms) | 18 ms (17.8 ms - 18.9 ms) | 91.4 ms (91.2 ms - 91.6 ms) | 0.162 |
-| rotated L=21 | 31.9 ms (30.6 ms - 37.1 ms) | 35 ms (34.5 ms - 36.1 ms) | 177 ms (176 ms - 177 ms) | 0.18 |
-| unrotated L=3 | 144 us (132 us - 155 us) | 140 us (130 us - 150 us) | 525 us (519 us - 535 us) | 0.273 |
-| unrotated L=5 | 609 us (602 us - 622 us) | 611 us (598 us - 643 us) | 3.37 ms (3.37 ms - 3.38 ms) | 0.181 |
-| unrotated L=7 | 1.72 ms (1.72 ms - 1.74 ms) | 1.79 ms (1.78 ms - 1.81 ms) | 10.5 ms (10.5 ms - 10.5 ms) | 0.164 |
-| unrotated L=9 | 3.78 ms (3.71 ms - 3.86 ms) | 4.7 ms (4.66 ms - 4.72 ms) | 24 ms (23.8 ms - 24.2 ms) | 0.157 |
-| unrotated L=11 | 7.04 ms (7.01 ms - 7.26 ms) | 8.97 ms (8.77 ms - 9.11 ms) | 45.5 ms (45.5 ms - 45.8 ms) | 0.155 |
-| unrotated L=13 | 12.2 ms (12.2 ms - 12.4 ms) | 15.2 ms (12.3 ms - 16.1 ms) | 77.2 ms (77 ms - 77.5 ms) | 0.158 |
-| unrotated L=15 | 19.7 ms (19.5 ms - 21.6 ms) | 20.9 ms (19.2 ms - 25 ms) | 121 ms (121 ms - 121 ms) | 0.162 |
-| unrotated L=17 | 34 ms (30.3 ms - 36 ms) | 33.6 ms (33.4 ms - 34.6 ms) | 181 ms (181 ms - 182 ms) | 0.188 |
-| repetition L=3 | 46 us (42.9 us - 50 us) | 52.3 us (47 us - 108 us) | 28.5 us (27.3 us - 31 us) | 1.62 |
-| repetition L=5 | 71.2 us (69.1 us - 79.5 us) | 72.2 us (68.3 us - 73.3 us) | 66.1 us (65.7 us - 69.4 us) | 1.08 |
-| repetition L=9 | 136 us (129 us - 149 us) | 133 us (128 us - 155 us) | 191 us (187 us - 193 us) | 0.71 |
-| repetition L=17 | 365 us (360 us - 381 us) | 372 us (359 us - 383 us) | 654 us (653 us - 659 us) | 0.559 |
-| repetition L=33 | 1.26 ms (1.25 ms - 1.28 ms) | 1.29 ms (1.29 ms - 1.32 ms) | 2.45 ms (2.4 ms - 2.48 ms) | 0.516 |
-| repetition L=65 | 4.97 ms (4.95 ms - 5.08 ms) | 5.7 ms (5.67 ms - 5.75 ms) | 9.43 ms (9.38 ms - 9.49 ms) | 0.527 |
-| repetition L=101 | 14.1 ms (14.1 ms - 14.5 ms) | 14.4 ms (14.3 ms - 14.4 ms) | 22.5 ms (22.4 ms - 22.5 ms) | 0.628 |
+| rotated L=3 | 129 us (125 us - 138 us) | 125 us (123 us - 136 us) | 282 us (271 us - 413 us) | 0.459 |
+| rotated L=5 | 475 us (473 us - 481 us) | 473 us (469 us - 671 us) | 1.8 ms (1.79 ms - 1.81 ms) | 0.264 |
+| rotated L=7 | 1.22 ms (1.2 ms - 1.37 ms) | 1.19 ms (1.16 ms - 1.47 ms) | 5.49 ms (5.47 ms - 5.5 ms) | 0.222 |
+| rotated L=9 | 2.41 ms (2.4 ms - 2.42 ms) | 2.51 ms (2.43 ms - 20.5 ms) | 12.3 ms (12.3 ms - 12.5 ms) | 0.195 |
+| rotated L=11 | 4.6 ms (4.54 ms - 4.7 ms) | 4.9 ms (4.7 ms - 24.1 ms) | 23.5 ms (23.5 ms - 23.7 ms) | 0.195 |
+| rotated L=13 | 7.51 ms (7.47 ms - 7.58 ms) | 8.5 ms (8.45 ms - 8.59 ms) | 39.7 ms (39.7 ms - 40 ms) | 0.189 |
+| rotated L=15 | 11.8 ms (11.7 ms - 12 ms) | 15 ms (14.5 ms - 15.1 ms) | 61.5 ms (61.3 ms - 61.8 ms) | 0.191 |
+| rotated L=17 | 17.7 ms (17.6 ms - 18.8 ms) | 21.6 ms (21.2 ms - 22 ms) | 91.4 ms (91.2 ms - 91.8 ms) | 0.194 |
+| rotated L=21 | 43.6 ms (43 ms - 47.9 ms) | 41.3 ms (40.9 ms - 42.3 ms) | 177 ms (176 ms - 178 ms) | 0.246 |
+| unrotated L=3 | 204 us (191 us - 22.6 ms) | 188 us (181 us - 193 us) | 517 us (513 us - 530 us) | 0.396 |
+| unrotated L=5 | 765 us (763 us - 772 us) | 744 us (736 us - 955 us) | 3.41 ms (3.4 ms - 3.43 ms) | 0.225 |
+| unrotated L=7 | 2.05 ms (2.03 ms - 3.17 ms) | 2.09 ms (2.04 ms - 2.17 ms) | 10.5 ms (10.5 ms - 10.5 ms) | 0.195 |
+| unrotated L=9 | 4.49 ms (4.41 ms - 4.62 ms) | 4.94 ms (4.89 ms - 5.13 ms) | 23.8 ms (23.8 ms - 23.9 ms) | 0.189 |
+| unrotated L=11 | 8.62 ms (8.6 ms - 8.76 ms) | 9.88 ms (9.74 ms - 10.3 ms) | 45.2 ms (45.1 ms - 45.8 ms) | 0.191 |
+| unrotated L=13 | 14.8 ms (14.7 ms - 15 ms) | 17.4 ms (17.1 ms - 19.3 ms) | 77.1 ms (77 ms - 77.5 ms) | 0.192 |
+| unrotated L=15 | 24.2 ms (24 ms - 24.7 ms) | 23.9 ms (23.7 ms - 24.5 ms) | 122 ms (122 ms - 123 ms) | 0.198 |
+| unrotated L=17 | 41.5 ms (40.9 ms - 44 ms) | 40.2 ms (39.2 ms - 40.9 ms) | 180 ms (180 ms - 181 ms) | 0.23 |
+| repetition L=3 | 61.4 us (58.2 us - 63 us) | 63.8 us (60.9 us - 67.1 us) | 28.4 us (27.2 us - 31.1 us) | 2.17 |
+| repetition L=5 | 86 us (82.9 us - 89.3 us) | 83.2 us (82.1 us - 88.3 us) | 65.4 us (64.8 us - 67.8 us) | 1.31 |
+| repetition L=9 | 180 us (176 us - 189 us) | 170 us (168 us - 365 us) | 189 us (187 us - 192 us) | 0.957 |
+| repetition L=17 | 481 us (474 us - 588 us) | 464 us (461 us - 753 us) | 663 us (658 us - 811 us) | 0.726 |
+| repetition L=33 | 1.6 ms (1.56 ms - 1.75 ms) | 1.61 ms (1.56 ms - 1.7 ms) | 2.43 ms (2.38 ms - 2.44 ms) | 0.66 |
+| repetition L=65 | 6.31 ms (6.23 ms - 6.44 ms) | 6.79 ms (6.35 ms - 6.83 ms) | 9.44 ms (9.4 ms - 9.47 ms) | 0.669 |
+| repetition L=101 | 17.5 ms (17.3 ms - 17.7 ms) | 17.2 ms (17.1 ms - 17.6 ms) | 22.6 ms (22.5 ms - 22.6 ms) | 0.775 |
 
 #### decode
 
+**Different matching graphs.** Shepherd decomposes hyperedges inside its decoder build; Stim's graph is already decomposed. Predictions can differ on identical syndromes. See the same-decoder logical error rates above.
+
 | circuit | sdim | sdim fast | stim | sdim / stim |
 |---|---|---|---|---|
-| rotated L=3 | 69.8 ns (69.4 ns - 133 ns) | 53 ns (52.9 ns - 54.8 ns) | 60.2 ns (60 ns - 60.7 ns) | 1.16 |
-| rotated L=5 | 348 ns (344 ns - 372 ns) | 353 ns (352 ns - 355 ns) | 362 ns (361 ns - 363 ns) | 0.963 |
-| rotated L=7 | 876 ns (875 ns - 878 ns) | 1.11 us (1.11 us - 1.12 us) | 1.13 us (1.13 us - 1.13 us) | 0.772 |
-| rotated L=9 | 1.84 us (1.83 us - 1.84 us) | 2.63 us (2.63 us - 2.64 us) | 2.6 us (2.59 us - 2.6 us) | 0.707 |
-| rotated L=11 | 3.42 us (3.41 us - 3.42 us) | 5.07 us (5.06 us - 5.08 us) | 5.02 us (5.01 us - 5.03 us) | 0.681 |
-| rotated L=13 | 6.06 us (6.05 us - 6.08 us) | 9.21 us (9.2 us - 9.22 us) | 8.77 us (8.75 us - 8.78 us) | 0.691 |
-| rotated L=15 | 10 us (10 us - 10.1 us) | 13.7 us (13.7 us - 13.7 us) | 13.8 us (13.8 us - 13.9 us) | 0.725 |
-| rotated L=17 | 16.2 us (16.2 us - 16.2 us) | 20.4 us (20.4 us - 20.4 us) | 20.6 us (20.6 us - 20.6 us) | 0.788 |
-| rotated L=21 | 37.5 us (37.5 us - 37.5 us) | 39.8 us (39.8 us - 39.9 us) | 39.7 us (39.7 us - 39.8 us) | 0.945 |
-| unrotated L=3 | 125 ns (125 ns - 191 ns) | 95.7 ns (95.4 ns - 97.2 ns) | 97 ns (96.6 ns - 97.2 ns) | 1.29 |
-| unrotated L=5 | 578 ns (578 ns - 579 ns) | 688 ns (687 ns - 695 ns) | 684 ns (683 ns - 687 ns) | 0.846 |
-| unrotated L=7 | 1.65 us (1.65 us - 1.65 us) | 2.21 us (2.21 us - 2.22 us) | 2.21 us (2.21 us - 2.22 us) | 0.744 |
-| unrotated L=9 | 3.41 us (3.4 us - 3.42 us) | 5.27 us (5.27 us - 5.29 us) | 5.27 us (5.26 us - 5.27 us) | 0.648 |
-| unrotated L=11 | 7.12 us (7.12 us - 7.13 us) | 10.2 us (10.2 us - 10.2 us) | 10.2 us (10.2 us - 10.2 us) | 0.695 |
-| unrotated L=13 | 13.3 us (13.3 us - 13.3 us) | 17.5 us (17.5 us - 17.8 us) | 17.4 us (17.4 us - 17.5 us) | 0.762 |
-| unrotated L=15 | 23.5 us (23.5 us - 23.5 us) | 28.1 us (28 us - 28.1 us) | 26.4 us (26.3 us - 26.5 us) | 0.889 |
-| unrotated L=17 | 39 us (39 us - 39 us) | 40.3 us (40.3 us - 40.3 us) | 42.2 us (42 us - 42.3 us) | 0.924 |
-| repetition L=3 | 27.9 ns (27.9 ns - 28.1 ns) | 20.5 ns (20.4 ns - 22.5 ns) | 23.2 ns (23.1 ns - 23.6 ns) | 1.2 |
-| repetition L=5 | 48.3 ns (48 ns - 112 ns) | 40.1 ns (39.9 ns - 41.9 ns) | 43.5 ns (43.3 ns - 43.7 ns) | 1.11 |
-| repetition L=9 | 135 ns (134 ns - 135 ns) | 117 ns (116 ns - 119 ns) | 122 ns (122 ns - 123 ns) | 1.1 |
-| repetition L=17 | 381 ns (375 ns - 391 ns) | 390 ns (390 ns - 393 ns) | 404 ns (402 ns - 407 ns) | 0.942 |
-| repetition L=33 | 967 ns (966 ns - 973 ns) | 1.5 us (1.5 us - 1.51 us) | 1.5 us (1.5 us - 1.51 us) | 0.643 |
-| repetition L=65 | 3.13 us (3.12 us - 3.13 us) | 6.27 us (6.27 us - 6.29 us) | 6.52 us (6.51 us - 6.54 us) | 0.479 |
-| repetition L=101 | 7.6 us (7.59 us - 13.9 us) | 16 us (16 us - 16.1 us) | 16 us (15.9 us - 16 us) | 0.475 |
+| rotated L=3 | 65.4 ns (24.7 ns - 123 ns) | 52.9 ns (52.8 ns - 55.4 ns) | 58.6 ns (58.5 ns - 59.1 ns) | 1.12 |
+| rotated L=5 | 158 ns (148 ns - 214 ns) | 351 ns (350 ns - 353 ns) | 363 ns (362 ns - 364 ns) | 0.435 |
+| rotated L=7 | 489 ns (488 ns - 495 ns) | 1.12 us (1.11 us - 1.12 us) | 1.13 us (1.13 us - 1.13 us) | 0.431 |
+| rotated L=9 | 1.17 us (1.16 us - 1.17 us) | 2.59 us (2.59 us - 2.6 us) | 2.6 us (2.6 us - 2.61 us) | 0.448 |
+| rotated L=11 | 2.35 us (2.35 us - 2.35 us) | 5 us (4.99 us - 5.01 us) | 5.11 us (5.1 us - 5.11 us) | 0.459 |
+| rotated L=13 | 4.38 us (4.38 us - 4.39 us) | 8.72 us (8.71 us - 8.73 us) | 9.06 us (9.02 us - 9.08 us) | 0.484 |
+| rotated L=15 | 7.64 us (7.64 us - 7.65 us) | 13.8 us (13.8 us - 13.8 us) | 13.8 us (13.8 us - 13.8 us) | 0.553 |
+| rotated L=17 | 12.6 us (12.6 us - 12.6 us) | 20.6 us (20.6 us - 20.6 us) | 20.6 us (20.5 us - 20.6 us) | 0.612 |
+| rotated L=21 | 30.6 us (30.6 us - 30.7 us) | 40.4 us (40.4 us - 40.5 us) | 39.5 us (39.3 us - 39.8 us) | 0.775 |
+| unrotated L=3 | 73.1 ns (47.3 ns - 132 ns) | 95.9 ns (95.7 ns - 98 ns) | 96.4 ns (96.1 ns - 96.4 ns) | 0.758 |
+| unrotated L=5 | 281 ns (281 ns - 281 ns) | 685 ns (684 ns - 688 ns) | 685 ns (684 ns - 686 ns) | 0.41 |
+| unrotated L=7 | 994 ns (992 ns - 995 ns) | 2.21 us (2.2 us - 2.21 us) | 2.2 us (2.2 us - 2.2 us) | 0.452 |
+| unrotated L=9 | 2.45 us (2.45 us - 2.45 us) | 5.21 us (5.2 us - 5.22 us) | 5.23 us (5.22 us - 5.24 us) | 0.469 |
+| unrotated L=11 | 5.35 us (5.34 us - 5.35 us) | 10.2 us (10.1 us - 10.2 us) | 10.4 us (10.4 us - 10.4 us) | 0.515 |
+| unrotated L=13 | 10.4 us (10.4 us - 10.4 us) | 17.4 us (17.4 us - 17.5 us) | 17.6 us (17.6 us - 17.6 us) | 0.589 |
+| unrotated L=15 | 18.8 us (18.8 us - 18.9 us) | 27.3 us (27.3 us - 27.4 us) | 27.5 us (27.3 us - 27.5 us) | 0.686 |
+| unrotated L=17 | 32.1 us (32.1 us - 32.2 us) | 40.7 us (40.7 us - 40.8 us) | 41.5 us (41.5 us - 41.7 us) | 0.772 |
+| repetition L=3 | 28.1 ns (28 ns - 28.1 ns) | 21.2 ns (21.1 ns - 23.6 ns) | 23.2 ns (23.2 ns - 23.3 ns) | 1.21 |
+| repetition L=5 | 48.9 ns (17.8 ns - 117 ns) | 39.8 ns (39.7 ns - 41.6 ns) | 43.5 ns (43.4 ns - 43.6 ns) | 1.12 |
+| repetition L=9 | 50.1 ns (49.9 ns - 52.2 ns) | 116 ns (116 ns - 118 ns) | 122 ns (122 ns - 123 ns) | 0.41 |
+| repetition L=17 | 168 ns (168 ns - 170 ns) | 392 ns (390 ns - 393 ns) | 401 ns (400 ns - 403 ns) | 0.42 |
+| repetition L=33 | 605 ns (603 ns - 607 ns) | 1.5 us (1.5 us - 1.51 us) | 1.51 us (1.51 us - 1.52 us) | 0.399 |
+| repetition L=65 | 2.48 us (2.48 us - 2.48 us) | 6.26 us (6.24 us - 6.3 us) | 6.66 us (6.64 us - 6.68 us) | 0.373 |
+| repetition L=101 | 6.31 us (6.29 us - 15.8 us) | 15.8 us (15.8 us - 15.8 us) | 16 us (16 us - 16.1 us) | 0.394 |
 
-#### First call (compile or JIT included)
+#### First call in a warm process (compile or JIT included)
 
 Per-call steps: the first call alone. Per-shot steps: the first call of 16 shots, which holds any JIT compilation.
 
 | circuit | tool | build | dem | frame_compile | frame_sample | dem_compile | dem_sample | decoder_compile | decode |
 |---|---|---|---|---|---|---|---|---|---|
-| rotated L=3 | sdim | 1.3 ms | 519 us | 34.5 ms | 10.8 ms | 220 us | 14 us | 7.49 ms | 168 us |
-| rotated L=3 | sdim fast | not run | not run | not run | not run | not run | not run | 6.89 ms | 163 us |
-| rotated L=3 | stim | 314 us | 632 us | 197 us | 15.5 us | 66.6 us | 24.2 us | 372 us | 276 us |
-| rotated L=5 | sdim | 1.68 ms | 1.73 ms | 36.2 ms | 11.8 ms | 350 us | 15.9 us | 8.26 ms | 523 us |
-| rotated L=5 | sdim fast | not run | not run | not run | not run | not run | not run | 7.26 ms | 436 us |
-| rotated L=5 | stim | 1.06 ms | 4.49 ms | 322 us | 31.9 us | 242 us | 128 us | 1.91 ms | 424 us |
-| rotated L=7 | sdim | 2.72 ms | 4.65 ms | 37.5 ms | 305 us | 579 us | 18.2 us | 8.55 ms | 1.09 ms |
-| rotated L=7 | sdim fast | not run | not run | not run | not run | not run | not run | 8.06 ms | 785 us |
-| rotated L=7 | stim | 2.77 ms | 14.7 ms | 240 us | 53.8 us | 796 us | 409 us | 5.79 ms | 758 us |
-| rotated L=9 | sdim | 4.42 ms | 9.62 ms | 59.5 ms | 496 us | 1.13 ms | 23.2 us | 9.62 ms | 2.18 ms |
-| rotated L=9 | sdim fast | not run | not run | not run | not run | not run | not run | 10.1 ms | 1.69 ms |
-| rotated L=9 | stim | 5.26 ms | 35.1 ms | 299 us | 85.2 us | 1.61 ms | 931 us | 12.9 ms | 1.41 ms |
-| rotated L=11 | sdim | 5.98 ms | 17.3 ms | 42.8 ms | 807 us | 2 ms | 26.9 us | 11.3 ms | 3.8 ms |
-| rotated L=11 | sdim fast | not run | not run | not run | not run | not run | not run | 11.9 ms | 3.01 ms |
-| rotated L=11 | stim | 9.38 ms | 68.6 ms | 380 us | 143 us | 3.38 ms | 1.79 ms | 23.9 ms | 2.48 ms |
-| rotated L=13 | sdim | 9.3 ms | 29.1 ms | 48.5 ms | 1.13 ms | 3.66 ms | 38.1 us | 14.2 ms | 6.45 ms |
-| rotated L=13 | sdim fast | not run | not run | not run | not run | not run | not run | 15.7 ms | 5.57 ms |
-| rotated L=13 | stim | 15.6 ms | 121 ms | 506 us | 228 us | 4.85 ms | 3.15 ms | 40.5 ms | 4.49 ms |
-| rotated L=15 | sdim | 13.5 ms | 44.5 ms | 58.4 ms | 1.67 ms | 5.65 ms | 48.7 us | 20.4 ms | 12.4 ms |
-| rotated L=15 | sdim fast | not run | not run | not run | not run | not run | not run | 20.5 ms | 7.39 ms |
-| rotated L=15 | stim | 23.7 ms | 191 ms | 687 us | 339 us | 7.69 ms | 4.95 ms | 62.3 ms | 6.42 ms |
-| rotated L=17 | sdim | 35 ms | 64.7 ms | 68.2 ms | 2.72 ms | 10.1 ms | 67.3 us | 22.7 ms | 14.5 ms |
-| rotated L=17 | sdim fast | not run | not run | not run | not run | not run | not run | 26.3 ms | 10.5 ms |
-| rotated L=17 | stim | 34.7 ms | 288 ms | 836 us | 486 us | 11.3 ms | 7.18 ms | 92.4 ms | 9.38 ms |
-| rotated L=21 | sdim | 34 ms | 124 ms | 93.7 ms | 6.31 ms | 14 ms | 109 us | 40.9 ms | 34.9 ms |
-| rotated L=21 | sdim fast | not run | not run | not run | not run | not run | not run | 41.6 ms | 23.5 ms |
-| rotated L=21 | stim | 64.5 ms | 579 ms | 1.28 ms | 976 us | 21.5 ms | 13.9 ms | 176 ms | 17.9 ms |
-| unrotated L=3 | sdim | 1.37 ms | 700 us | 35 ms | 10.9 ms | 269 us | 14.5 us | 7.64 ms | 262 us |
-| unrotated L=3 | sdim fast | not run | not run | not run | not run | not run | not run | 7.22 ms | 233 us |
-| unrotated L=3 | stim | 409 us | 1.41 ms | 195 us | 21.9 us | 102 us | 39.4 us | 752 us | 286 us |
-| unrotated L=5 | sdim | 1.96 ms | 2.97 ms | 37.3 ms | 12.8 ms | 441 us | 16.9 us | 8.26 ms | 728 us |
-| unrotated L=5 | sdim fast | not run | not run | not run | not run | not run | not run | 7.63 ms | 551 us |
-| unrotated L=5 | stim | 2.24 ms | 8.61 ms | 229 us | 40.1 us | 420 us | 247 us | 3.72 ms | 564 us |
-| unrotated L=7 | sdim | 3.98 ms | 8.27 ms | 59 ms | 623 us | 1.12 ms | 20.2 us | 9.26 ms | 2.04 ms |
-| unrotated L=7 | sdim fast | not run | not run | not run | not run | not run | not run | 9.07 ms | 1.48 ms |
-| unrotated L=7 | stim | 4.6 ms | 28.7 ms | 272 us | 73.2 us | 1.24 ms | 775 us | 11 ms | 1.29 ms |
-| unrotated L=9 | sdim | 5.94 ms | 17.9 ms | 45.1 ms | 776 us | 2.29 ms | 26.3 us | 12 ms | 3.99 ms |
-| unrotated L=9 | sdim fast | not run | not run | not run | not run | not run | not run | 11.7 ms | 3.04 ms |
-| unrotated L=9 | stim | 9.27 ms | 68.5 ms | 367 us | 142 us | 2.85 ms | 1.91 ms | 24.3 ms | 2.68 ms |
-| unrotated L=11 | sdim | 9.91 ms | 32.9 ms | 53.7 ms | 1.4 ms | 4.34 ms | 40.4 us | 15 ms | 8.18 ms |
-| unrotated L=11 | sdim fast | not run | not run | not run | not run | not run | not run | 16 ms | 5.4 ms |
-| unrotated L=11 | stim | 17.1 ms | 134 ms | 533 us | 251 us | 5.5 ms | 3.58 ms | 47.2 ms | 4.84 ms |
-| unrotated L=13 | sdim | 32.4 ms | 55.3 ms | 65.5 ms | 4.67 ms | 7.1 ms | 55.8 us | 21.3 ms | 12.6 ms |
-| unrotated L=13 | sdim fast | not run | not run | not run | not run | not run | not run | 23.5 ms | 9.01 ms |
-| unrotated L=13 | stim | 29.5 ms | 234 ms | 950 us | 495 us | 9.33 ms | 6.05 ms | 77.5 ms | 8.69 ms |
-| unrotated L=15 | sdim | 39.5 ms | 84.1 ms | 78.6 ms | 5.41 ms | 11 ms | 79.7 us | 67 ms | 19.7 ms |
-| unrotated L=15 | sdim fast | not run | not run | not run | not run | not run | not run | 33.1 ms | 13 ms |
-| unrotated L=15 | stim | 44.5 ms | 380 ms | 998 us | 622 us | 14.5 ms | 9.48 ms | 122 ms | 12 ms |
-| unrotated L=17 | sdim | 34.3 ms | 124 ms | 99.7 ms | 7.08 ms | 14.5 ms | 105 us | 94.9 ms | 34.5 ms |
-| unrotated L=17 | sdim fast | not run | not run | not run | not run | not run | not run | 44.8 ms | 20.9 ms |
-| unrotated L=17 | stim | 65.3 ms | 571 ms | 1.29 ms | 905 us | 21.7 ms | 14.1 ms | 180 ms | 19.3 ms |
-| repetition L=3 | sdim | 1.13 ms | 275 us | 34.2 ms | 9.52 ms | 153 us | 13.1 us | 7.21 ms | 94.2 us |
-| repetition L=3 | sdim fast | not run | not run | not run | not run | not run | not run | 6.93 ms | 94.1 us |
-| repetition L=3 | stim | 146 us | 88 us | 203 us | 12.2 us | 38.8 us | 10.5 us | 116 us | 245 us |
-| repetition L=5 | sdim | 1.29 ms | 437 us | 35.1 ms | 9.74 ms | 196 us | 14.6 us | 7.76 ms | 158 us |
-| repetition L=5 | sdim fast | not run | not run | not run | not run | not run | not run | 7.01 ms | 145 us |
-| repetition L=5 | stim | 261 us | 248 us | 219 us | 15.1 us | 47.2 us | 14.8 us | 153 us | 260 us |
-| repetition L=9 | sdim | 1.56 ms | 739 us | 35.2 ms | 9.79 ms | 295 us | 15.1 us | 7.77 ms | 352 us |
-| repetition L=9 | sdim fast | not run | not run | not run | not run | not run | not run | 7.04 ms | 301 us |
-| repetition L=9 | stim | 646 us | 947 us | 207 us | 25.2 us | 73.5 us | 26.9 us | 279 us | 309 us |
-| repetition L=17 | sdim | 2.37 ms | 2.31 ms | 36.1 ms | 208 us | 379 us | 16.3 us | 7.89 ms | 697 us |
-| repetition L=17 | sdim fast | not run | not run | not run | not run | not run | not run | 7.3 ms | 579 us |
-| repetition L=17 | stim | 2.04 ms | 4.17 ms | 235 us | 45.7 us | 151 us | 75.5 us | 962 us | 501 us |
-| repetition L=33 | sdim | 5.34 ms | 7.83 ms | 39 ms | 422 us | 1 ms | 21.7 us | 8.74 ms | 2.05 ms |
-| repetition L=33 | sdim fast | not run | not run | not run | not run | not run | not run | 8.48 ms | 1.96 ms |
-| repetition L=33 | stim | 6.16 ms | 18.3 ms | 395 us | 112 us | 388 us | 265 us | 2.68 ms | 1.26 ms |
-| repetition L=65 | sdim | 32.3 ms | 29.2 ms | 50.8 ms | 1.18 ms | 3.61 ms | 37.5 us | 12.5 ms | 7.52 ms |
-| repetition L=65 | sdim fast | not run | not run | not run | not run | not run | not run | 13.7 ms | 6.78 ms |
-| repetition L=65 | stim | 22.7 ms | 82.3 ms | 593 us | 377 us | 1.57 ms | 1.02 ms | 9.77 ms | 4.98 ms |
-| repetition L=101 | sdim | 36.9 ms | 68.8 ms | 61.9 ms | 2.82 ms | 8.38 ms | 86.5 us | 22.8 ms | 28 ms |
-| repetition L=101 | sdim fast | not run | not run | not run | not run | not run | not run | 23.1 ms | 17.1 ms |
-| repetition L=101 | stim | 53.9 ms | 212 ms | 1.53 ms | 897 us | 3.4 ms | 2.44 ms | 22.8 ms | 11.6 ms |
+| rotated L=3 | sdim | 1.35 ms | 533 us | 13.9 ms | 24.1 ms | 1.09 ms | 14.9 us | 7.35 ms | 172 us |
+| rotated L=3 | sdim fast | not run | not run | not run | not run | not run | not run | 6.9 ms | 159 us |
+| rotated L=3 | stim | 318 us | 632 us | 202 us | 15.7 us | 67.3 us | 24.3 us | 367 us | 270 us |
+| rotated L=5 | sdim | 1.7 ms | 1.73 ms | 15.3 ms | 24.2 ms | 375 us | 15.7 us | 26.6 ms | 529 us |
+| rotated L=5 | sdim fast | not run | not run | not run | not run | not run | not run | 7.31 ms | 435 us |
+| rotated L=5 | stim | 1.07 ms | 4.48 ms | 319 us | 30.9 us | 244 us | 129 us | 1.93 ms | 425 us |
+| rotated L=7 | sdim | 2.77 ms | 4.66 ms | 16.4 ms | 1.76 ms | 630 us | 18.9 us | 8.45 ms | 1.12 ms |
+| rotated L=7 | sdim fast | not run | not run | not run | not run | not run | not run | 8.06 ms | 952 us |
+| rotated L=7 | stim | 2.79 ms | 14.7 ms | 241 us | 53.7 us | 807 us | 503 us | 5.86 ms | 750 us |
+| rotated L=9 | sdim | 4.31 ms | 9.62 ms | 19.7 ms | 3.07 ms | 1.12 ms | 24.3 us | 9.44 ms | 2.12 ms |
+| rotated L=9 | sdim fast | not run | not run | not run | not run | not run | not run | 9.97 ms | 1.62 ms |
+| rotated L=9 | stim | 5.44 ms | 35.2 ms | 302 us | 85.6 us | 1.49 ms | 942 us | 12.7 ms | 1.46 ms |
+| rotated L=11 | sdim | 6.04 ms | 17.4 ms | 21.4 ms | 4.7 ms | 1.94 ms | 30.2 us | 11.4 ms | 3.87 ms |
+| rotated L=11 | sdim fast | not run | not run | not run | not run | not run | not run | 12 ms | 2.95 ms |
+| rotated L=11 | stim | 9.54 ms | 68.3 ms | 380 us | 144 us | 3.36 ms | 1.89 ms | 24 ms | 2.51 ms |
+| rotated L=13 | sdim | 9.26 ms | 29.2 ms | 26.7 ms | 7.33 ms | 3.38 ms | 41.4 us | 14.4 ms | 6.34 ms |
+| rotated L=13 | sdim fast | not run | not run | not run | not run | not run | not run | 37.3 ms | 4.76 ms |
+| rotated L=13 | stim | 15.4 ms | 121 ms | 504 us | 227 us | 4.83 ms | 3.14 ms | 40 ms | 4.46 ms |
+| rotated L=15 | sdim | 13.6 ms | 43.9 ms | 31.9 ms | 12.5 ms | 5.13 ms | 59.6 us | 20.5 ms | 9.87 ms |
+| rotated L=15 | sdim fast | not run | not run | not run | not run | not run | not run | 21.7 ms | 7.27 ms |
+| rotated L=15 | stim | 23.6 ms | 191 ms | 667 us | 338 us | 7.58 ms | 4.92 ms | 62.2 ms | 6.44 ms |
+| rotated L=17 | sdim | 34.6 ms | 65.5 ms | 38.7 ms | 16.9 ms | 7.5 ms | 83.5 us | 25.1 ms | 14.3 ms |
+| rotated L=17 | sdim fast | not run | not run | not run | not run | not run | not run | 28.1 ms | 10.9 ms |
+| rotated L=17 | stim | 34.4 ms | 288 ms | 832 us | 491 us | 11.3 ms | 7.16 ms | 92 ms | 9.44 ms |
+| rotated L=21 | sdim | 34.3 ms | 121 ms | 105 ms | 32.2 ms | 16.8 ms | 116 us | 52.1 ms | 36.2 ms |
+| rotated L=21 | sdim fast | not run | not run | not run | not run | not run | not run | 49.1 ms | 19.4 ms |
+| rotated L=21 | stim | 64.9 ms | 580 ms | 1.29 ms | 978 us | 21.4 ms | 13.9 ms | 177 ms | 17.9 ms |
+| unrotated L=3 | sdim | 1.41 ms | 709 us | 14.1 ms | 24.2 ms | 1.09 ms | 15.7 us | 7.55 ms | 280 us |
+| unrotated L=3 | sdim fast | not run | not run | not run | not run | not run | not run | 7.11 ms | 241 us |
+| unrotated L=3 | stim | 404 us | 1.14 ms | 201 us | 17.8 us | 96.3 us | 40 us | 757 us | 294 us |
+| unrotated L=5 | sdim | 2.01 ms | 2.96 ms | 16.6 ms | 25.3 ms | 647 us | 17.6 us | 8 ms | 744 us |
+| unrotated L=5 | sdim fast | not run | not run | not run | not run | not run | not run | 7.57 ms | 531 us |
+| unrotated L=5 | stim | 2.05 ms | 8.52 ms | 224 us | 40.5 us | 420 us | 241 us | 3.74 ms | 559 us |
+| unrotated L=7 | sdim | 4.03 ms | 8.25 ms | 19.4 ms | 2.64 ms | 973 us | 22 us | 9.09 ms | 1.97 ms |
+| unrotated L=7 | sdim fast | not run | not run | not run | not run | not run | not run | 9.26 ms | 1.36 ms |
+| unrotated L=7 | stim | 4.38 ms | 28.4 ms | 293 us | 74.5 us | 1.24 ms | 776 us | 10.9 ms | 1.3 ms |
+| unrotated L=9 | sdim | 5.92 ms | 18 ms | 22.7 ms | 4.86 ms | 1.98 ms | 29 us | 11.3 ms | 3.97 ms |
+| unrotated L=9 | sdim fast | not run | not run | not run | not run | not run | not run | 12 ms | 3.05 ms |
+| unrotated L=9 | stim | 9.58 ms | 68.8 ms | 384 us | 143 us | 2.81 ms | 1.9 ms | 24.9 ms | 2.7 ms |
+| unrotated L=11 | sdim | 9.98 ms | 33.2 ms | 30 ms | 8.45 ms | 3.85 ms | 45.6 us | 15.6 ms | 7.28 ms |
+| unrotated L=11 | sdim fast | not run | not run | not run | not run | not run | not run | 16.8 ms | 5.29 ms |
+| unrotated L=11 | stim | 17 ms | 134 ms | 535 us | 268 us | 5.5 ms | 3.58 ms | 46.2 ms | 4.6 ms |
+| unrotated L=13 | sdim | 32 ms | 55 ms | 36 ms | 16.1 ms | 6.27 ms | 68.8 us | 22 ms | 12.5 ms |
+| unrotated L=13 | sdim fast | not run | not run | not run | not run | not run | not run | 27 ms | 9.67 ms |
+| unrotated L=13 | stim | 29 ms | 236 ms | 747 us | 420 us | 9.25 ms | 6.16 ms | 78.2 ms | 7.85 ms |
+| unrotated L=15 | sdim | 40.5 ms | 84.3 ms | 48.1 ms | 24.6 ms | 10.6 ms | 87.4 us | 32 ms | 19.8 ms |
+| unrotated L=15 | sdim fast | not run | not run | not run | not run | not run | not run | 35.7 ms | 12.9 ms |
+| unrotated L=15 | stim | 45.2 ms | 379 ms | 1.19 ms | 620 us | 14.5 ms | 9.58 ms | 122 ms | 12.7 ms |
+| unrotated L=17 | sdim | 34.7 ms | 125 ms | 118 ms | 34.7 ms | 17.8 ms | 116 us | 53.2 ms | 34.4 ms |
+| unrotated L=17 | sdim fast | not run | not run | not run | not run | not run | not run | 50.3 ms | 19.5 ms |
+| unrotated L=17 | stim | 65.3 ms | 570 ms | 1.3 ms | 990 us | 21.7 ms | 14.1 ms | 181 ms | 17.9 ms |
+| repetition L=3 | sdim | 1.16 ms | 267 us | 13.3 ms | 23.5 ms | 142 us | 13.4 us | 7.18 ms | 84.9 us |
+| repetition L=3 | sdim fast | not run | not run | not run | not run | not run | not run | 6.79 ms | 99.4 us |
+| repetition L=3 | stim | 146 us | 93.4 us | 205 us | 12.2 us | 41.8 us | 10.5 us | 116 us | 240 us |
+| repetition L=5 | sdim | 1.31 ms | 397 us | 13.7 ms | 24.1 ms | 172 us | 14.6 us | 8.11 ms | 187 us |
+| repetition L=5 | sdim fast | not run | not run | not run | not run | not run | not run | 6.93 ms | 155 us |
+| repetition L=5 | stim | 260 us | 246 us | 206 us | 15.6 us | 45.2 us | 14.4 us | 151 us | 260 us |
+| repetition L=9 | sdim | 1.59 ms | 741 us | 14.4 ms | 25.2 ms | 414 us | 15.6 us | 7.54 ms | 362 us |
+| repetition L=9 | sdim fast | not run | not run | not run | not run | not run | not run | 6.96 ms | 306 us |
+| repetition L=9 | stim | 641 us | 950 us | 208 us | 20.8 us | 68.7 us | 26.8 us | 280 us | 308 us |
+| repetition L=17 | sdim | 2.42 ms | 2.27 ms | 15.1 ms | 1.19 ms | 391 us | 17.5 us | 7.66 ms | 679 us |
+| repetition L=17 | sdim fast | not run | not run | not run | not run | not run | not run | 7.25 ms | 570 us |
+| repetition L=17 | stim | 1.82 ms | 4.13 ms | 231 us | 46.9 us | 143 us | 76.3 us | 749 us | 508 us |
+| repetition L=33 | sdim | 5.34 ms | 7.93 ms | 17.2 ms | 2.93 ms | 991 us | 22.2 us | 8.54 ms | 2.02 ms |
+| repetition L=33 | sdim fast | not run | not run | not run | not run | not run | not run | 8.56 ms | 1.74 ms |
+| repetition L=33 | stim | 6.26 ms | 18.3 ms | 349 us | 111 us | 411 us | 264 us | 2.5 ms | 1.3 ms |
+| repetition L=65 | sdim | 32.7 ms | 28.9 ms | 25.9 ms | 9.76 ms | 3.62 ms | 42.1 us | 13.1 ms | 7.6 ms |
+| repetition L=65 | sdim fast | not run | not run | not run | not run | not run | not run | 14 ms | 7.35 ms |
+| repetition L=65 | stim | 22.5 ms | 82.3 ms | 605 us | 378 us | 1.47 ms | 1.16 ms | 9.78 ms | 4.46 ms |
+| repetition L=101 | sdim | 37.2 ms | 68.2 ms | 40.2 ms | 20.2 ms | 8.77 ms | 88.7 us | 27.3 ms | 28.2 ms |
+| repetition L=101 | sdim fast | not run | not run | not run | not run | not run | not run | 25.6 ms | 16.6 ms |
+| repetition L=101 | stim | 53.9 ms | 213 ms | 1.41 ms | 878 us | 3.49 ms | 2.53 ms | 23 ms | 11.2 ms |
 
 #### Fitted exponents
 
@@ -848,30 +1000,30 @@ Least-squares slope b of log(time) against log(L), over the circuits of one code
 
 | circuits | step | sdim: b in t ~ L^b | stim: b in t ~ L^b |
 |---|---|---|---|
-| family=surface, rotated=True, d=2, noise=dep | build | 2.70 (9 pts) | 2.85 (9 pts) |
-| family=surface, rotated=True, d=2, noise=dep | dem | 3.36 (9 pts) | 3.56 (9 pts) |
-| family=surface, rotated=True, d=2, noise=dep | frame_compile | 1.90 (9 pts) | 2.19 (9 pts) |
-| family=surface, rotated=True, d=2, noise=dep | frame_sample | 2.66 (9 pts) | 2.16 (9 pts) |
-| family=surface, rotated=True, d=2, noise=dep | dem_compile | 2.88 (9 pts) | 3.37 (9 pts) |
-| family=surface, rotated=True, d=2, noise=dep | dem_sample | 2.96 (9 pts) | 2.23 (9 pts) |
-| family=surface, rotated=True, d=2, noise=dep | decoder_compile | 2.96 (9 pts) | 3.29 (9 pts) |
-| family=surface, rotated=True, d=2, noise=dep | decode | 3.17 (9 pts) | 3.33 (9 pts) |
-| family=surface, rotated=False, d=2, noise=dep | build | 2.92 (8 pts) | 3.02 (8 pts) |
-| family=surface, rotated=False, d=2, noise=dep | dem | 3.54 (8 pts) | 3.61 (8 pts) |
-| family=surface, rotated=False, d=2, noise=dep | frame_compile | 2.40 (8 pts) | 2.42 (8 pts) |
-| family=surface, rotated=False, d=2, noise=dep | frame_sample | 3.01 (8 pts) | 2.03 (8 pts) |
-| family=surface, rotated=False, d=2, noise=dep | dem_compile | 3.07 (8 pts) | 3.44 (8 pts) |
+| family=surface, rotated=True, d=2, noise=dep | build | 2.71 (9 pts) | 2.85 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | dem | 3.23 (9 pts) | 3.55 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | frame_compile | 2.36 (9 pts) | 2.20 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | frame_sample | 2.65 (9 pts) | 2.08 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | dem_compile | 3.00 (9 pts) | 3.37 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | dem_sample | 2.96 (9 pts) | 2.22 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | decoder_compile | 2.94 (9 pts) | 3.29 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | decode | 3.25 (9 pts) | 3.35 (9 pts) |
+| family=surface, rotated=False, d=2, noise=dep | build | 2.91 (8 pts) | 3.03 (8 pts) |
+| family=surface, rotated=False, d=2, noise=dep | dem | 3.43 (8 pts) | 3.60 (8 pts) |
+| family=surface, rotated=False, d=2, noise=dep | frame_compile | 2.66 (8 pts) | 2.41 (8 pts) |
+| family=surface, rotated=False, d=2, noise=dep | frame_sample | 3.00 (8 pts) | 2.14 (8 pts) |
+| family=surface, rotated=False, d=2, noise=dep | dem_compile | 3.12 (8 pts) | 3.45 (8 pts) |
 | family=surface, rotated=False, d=2, noise=dep | dem_sample | 3.07 (8 pts) | 2.11 (8 pts) |
-| family=surface, rotated=False, d=2, noise=dep | decoder_compile | 3.12 (8 pts) | 3.35 (8 pts) |
-| family=surface, rotated=False, d=2, noise=dep | decode | 3.29 (8 pts) | 3.46 (8 pts) |
+| family=surface, rotated=False, d=2, noise=dep | decoder_compile | 3.05 (8 pts) | 3.35 (8 pts) |
+| family=surface, rotated=False, d=2, noise=dep | decode | 3.56 (8 pts) | 3.48 (8 pts) |
 | family=repetition, rotated=True, d=2, noise=dep | build | 1.69 (7 pts) | 1.79 (7 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | dem | 2.04 (7 pts) | 2.37 (7 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | frame_compile | 0.86 (7 pts) | 1.23 (7 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | frame_sample | 1.52 (7 pts) | 1.63 (7 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | dem_compile | 1.62 (7 pts) | 1.67 (7 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | dem_sample | 1.92 (7 pts) | 1.77 (7 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | decoder_compile | 1.65 (7 pts) | 1.91 (7 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | decode | 1.60 (7 pts) | 1.90 (7 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | dem | 1.90 (7 pts) | 2.37 (7 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | frame_compile | 1.23 (7 pts) | 1.23 (7 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | frame_sample | 1.52 (7 pts) | 1.60 (7 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | dem_compile | 1.66 (7 pts) | 1.65 (7 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | dem_sample | 1.92 (7 pts) | 1.78 (7 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | decoder_compile | 1.64 (7 pts) | 1.92 (7 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | decode | 1.57 (7 pts) | 1.90 (7 pts) |
 
 #### Plots
 
@@ -892,14 +1044,141 @@ stim simulates qubits only. At d > 2 its adapter reports the circuit itself (`bu
 | rotated L=3 d=5 | build | not supported | stim simulates qubits only; this circuit has d = 5 |
 | rotated L=3 d=65537 | build | not supported | stim simulates qubits only; this circuit has d = 65537 |
 | rotated L=3 d=2147483629 | build | not supported | stim simulates qubits only; this circuit has d = 2147483629 |
+
+### sdim setup by input lifetime
+
+| circuit | step | cold input (first call in warm process) | fresh object (headline) | warm-cached (same object) |
+|---|---|---|---|---|
+| rotated-L3-r3-d2-dep-p0.001 | dem | 533 us | 187 us (184 us - 195 us) | 103 us (99.7 us - 112 us) |
+| rotated-L3-r3-d2-dep-p0.001 | frame_compile | 13.9 ms | 259 us (239 us - 277 us) | 139 us (122 us - 177 us) |
+| rotated-L3-r3-d2-dep-p0.001 | dem_compile | 1.09 ms | 50.5 us (49.7 us - 54.2 us) | 39.8 us (37.5 us - 48 us) |
+| rotated-L3-r3-d2-dep-p0.001 | decoder_compile | 7.35 ms | 129 us (125 us - 138 us) | 97.1 us (93.2 us - 100 us) |
+| rotated-L3-r3-d2-dep-p0.001 | decoder_compile fast | 6.9 ms | 125 us (123 us - 136 us) | 95.3 us (92.6 us - 111 us) |
+| rotated-L5-r5-d2-dep-p0.001 | dem | 1.73 ms | 784 us (775 us - 806 us) | 489 us (484 us - 583 us) |
+| rotated-L5-r5-d2-dep-p0.001 | frame_compile | 15.3 ms | 431 us (421 us - 442 us) | 162 us (144 us - 185 us) |
+| rotated-L5-r5-d2-dep-p0.001 | dem_compile | 375 us | 200 us (200 us - 204 us) | 133 us (131 us - 164 us) |
+| rotated-L5-r5-d2-dep-p0.001 | decoder_compile | 26.6 ms | 475 us (473 us - 481 us) | 366 us (359 us - 399 us) |
+| rotated-L5-r5-d2-dep-p0.001 | decoder_compile fast | 7.31 ms | 473 us (469 us - 671 us) | 367 us (358 us - 379 us) |
+| rotated-L7-r7-d2-dep-p0.001 | dem | 4.66 ms | 2.09 ms (2.08 ms - 2.1 ms) | 1.38 ms (1.38 ms - 1.4 ms) |
+| rotated-L7-r7-d2-dep-p0.001 | frame_compile | 16.4 ms | 1.45 ms (1.42 ms - 1.58 ms) | 196 us (186 us - 285 us) |
+| rotated-L7-r7-d2-dep-p0.001 | dem_compile | 630 us | 489 us (485 us - 737 us) | 328 us (325 us - 330 us) |
+| rotated-L7-r7-d2-dep-p0.001 | decoder_compile | 8.45 ms | 1.22 ms (1.2 ms - 1.37 ms) | 1.02 ms (1 ms - 1.06 ms) |
+| rotated-L7-r7-d2-dep-p0.001 | decoder_compile fast | 8.06 ms | 1.19 ms (1.16 ms - 1.47 ms) | 1 ms (996 us - 1.01 ms) |
+| rotated-L9-r9-d2-dep-p0.001 | dem | 9.62 ms | 4.67 ms (4.62 ms - 4.88 ms) | 3.04 ms (3.02 ms - 20.6 ms) |
+| rotated-L9-r9-d2-dep-p0.001 | frame_compile | 19.7 ms | 2.12 ms (2.12 ms - 2.34 ms) | 259 us (239 us - 285 us) |
+| rotated-L9-r9-d2-dep-p0.001 | dem_compile | 1.12 ms | 1.01 ms (987 us - 1.03 ms) | 660 us (659 us - 666 us) |
+| rotated-L9-r9-d2-dep-p0.001 | decoder_compile | 9.44 ms | 2.41 ms (2.4 ms - 2.42 ms) | 2.09 ms (2.07 ms - 2.11 ms) |
+| rotated-L9-r9-d2-dep-p0.001 | decoder_compile fast | 9.97 ms | 2.51 ms (2.43 ms - 20.5 ms) | 2.11 ms (2.1 ms - 2.12 ms) |
+| rotated-L11-r11-d2-dep-p0.001 | dem | 17.4 ms | 9.63 ms (9.58 ms - 10.4 ms) | 5.87 ms (5.6 ms - 6.37 ms) |
+| rotated-L11-r11-d2-dep-p0.001 | frame_compile | 21.4 ms | 3.23 ms (3.23 ms - 3.3 ms) | 312 us (298 us - 346 us) |
+| rotated-L11-r11-d2-dep-p0.001 | dem_compile | 1.94 ms | 1.82 ms (1.8 ms - 1.84 ms) | 1.23 ms (1.23 ms - 1.24 ms) |
+| rotated-L11-r11-d2-dep-p0.001 | decoder_compile | 11.4 ms | 4.6 ms (4.54 ms - 4.7 ms) | 3.88 ms (3.85 ms - 3.92 ms) |
+| rotated-L11-r11-d2-dep-p0.001 | decoder_compile fast | 12 ms | 4.9 ms (4.7 ms - 24.1 ms) | 4.59 ms (4.58 ms - 4.61 ms) |
+| rotated-L13-r13-d2-dep-p0.001 | dem | 29.2 ms | 17.6 ms (17.5 ms - 18 ms) | 11.3 ms (11 ms - 13 ms) |
+| rotated-L13-r13-d2-dep-p0.001 | frame_compile | 26.7 ms | 6.21 ms (5.99 ms - 6.94 ms) | 406 us (395 us - 450 us) |
+| rotated-L13-r13-d2-dep-p0.001 | dem_compile | 3.38 ms | 3.13 ms (3.06 ms - 3.16 ms) | 2.08 ms (2.07 ms - 2.09 ms) |
+| rotated-L13-r13-d2-dep-p0.001 | decoder_compile | 14.4 ms | 7.51 ms (7.47 ms - 7.58 ms) | 6.44 ms (6.42 ms - 6.56 ms) |
+| rotated-L13-r13-d2-dep-p0.001 | decoder_compile fast | 37.3 ms | 8.5 ms (8.45 ms - 8.59 ms) | 7.6 ms (7.54 ms - 7.64 ms) |
+| rotated-L15-r15-d2-dep-p0.001 | dem | 43.9 ms | 29.7 ms (29.2 ms - 30.9 ms) | 19.1 ms (19 ms - 21.3 ms) |
+| rotated-L15-r15-d2-dep-p0.001 | frame_compile | 31.9 ms | 8.53 ms (8.3 ms - 9.17 ms) | 520 us (514 us - 576 us) |
+| rotated-L15-r15-d2-dep-p0.001 | dem_compile | 5.13 ms | 4.99 ms (4.87 ms - 5.02 ms) | 3.33 ms (3.32 ms - 3.34 ms) |
+| rotated-L15-r15-d2-dep-p0.001 | decoder_compile | 20.5 ms | 11.8 ms (11.7 ms - 12 ms) | 10.2 ms (10.1 ms - 10.6 ms) |
+| rotated-L15-r15-d2-dep-p0.001 | decoder_compile fast | 21.7 ms | 15 ms (14.5 ms - 15.1 ms) | 13.3 ms (13.2 ms - 13.6 ms) |
+| rotated-L17-r17-d2-dep-p0.001 | dem | 65.5 ms | 46.5 ms (46.3 ms - 47 ms) | 32.3 ms (32.1 ms - 35.1 ms) |
+| rotated-L17-r17-d2-dep-p0.001 | frame_compile | 38.7 ms | 10.5 ms (10.2 ms - 47.7 ms) | 703 us (679 us - 750 us) |
+| rotated-L17-r17-d2-dep-p0.001 | dem_compile | 7.5 ms | 7.63 ms (7.56 ms - 7.69 ms) | 5.26 ms (5.21 ms - 5.29 ms) |
+| rotated-L17-r17-d2-dep-p0.001 | decoder_compile | 25.1 ms | 17.7 ms (17.6 ms - 18.8 ms) | 16.1 ms (15.7 ms - 16.3 ms) |
+| rotated-L17-r17-d2-dep-p0.001 | decoder_compile fast | 28.1 ms | 21.6 ms (21.2 ms - 22 ms) | 19.3 ms (18.8 ms - 19.4 ms) |
+| rotated-L21-r21-d2-dep-p0.001 | dem | 121 ms | 92.2 ms (91.5 ms - 92.9 ms) | 66.7 ms (66.4 ms - 71.2 ms) |
+| rotated-L21-r21-d2-dep-p0.001 | frame_compile | 105 ms | 22.9 ms (22.7 ms - 26.9 ms) | 1.15 ms (1.13 ms - 1.3 ms) |
+| rotated-L21-r21-d2-dep-p0.001 | dem_compile | 16.8 ms | 20 ms (19.4 ms - 20.5 ms) | 12.1 ms (12.1 ms - 12.2 ms) |
+| rotated-L21-r21-d2-dep-p0.001 | decoder_compile | 52.1 ms | 43.6 ms (43 ms - 47.9 ms) | 37.2 ms (36.3 ms - 38.4 ms) |
+| rotated-L21-r21-d2-dep-p0.001 | decoder_compile fast | 49.1 ms | 41.3 ms (40.9 ms - 42.3 ms) | 36 ms (35.7 ms - 37.9 ms) |
+| unrotated-L3-r3-d2-dep-p0.001 | dem | 709 us | 269 us (262 us - 277 us) | 161 us (153 us - 217 us) |
+| unrotated-L3-r3-d2-dep-p0.001 | frame_compile | 14.1 ms | 280 us (264 us - 297 us) | 134 us (129 us - 170 us) |
+| unrotated-L3-r3-d2-dep-p0.001 | dem_compile | 1.09 ms | 88.4 us (85 us - 92.8 us) | 54.5 us (52.5 us - 62.6 us) |
+| unrotated-L3-r3-d2-dep-p0.001 | decoder_compile | 7.55 ms | 204 us (191 us - 22.6 ms) | 134 us (132 us - 143 us) |
+| unrotated-L3-r3-d2-dep-p0.001 | decoder_compile fast | 7.11 ms | 188 us (181 us - 193 us) | 131 us (129 us - 139 us) |
+| unrotated-L5-r5-d2-dep-p0.001 | dem | 2.96 ms | 1.3 ms (1.29 ms - 1.33 ms) | 844 us (840 us - 985 us) |
+| unrotated-L5-r5-d2-dep-p0.001 | frame_compile | 16.6 ms | 640 us (631 us - 651 us) | 175 us (163 us - 197 us) |
+| unrotated-L5-r5-d2-dep-p0.001 | dem_compile | 647 us | 312 us (308 us - 653 us) | 205 us (204 us - 207 us) |
+| unrotated-L5-r5-d2-dep-p0.001 | decoder_compile | 8 ms | 765 us (763 us - 772 us) | 631 us (626 us - 651 us) |
+| unrotated-L5-r5-d2-dep-p0.001 | decoder_compile fast | 7.57 ms | 744 us (736 us - 955 us) | 613 us (605 us - 633 us) |
+| unrotated-L7-r7-d2-dep-p0.001 | dem | 8.25 ms | 3.67 ms (3.65 ms - 3.82 ms) | 2.49 ms (2.48 ms - 2.93 ms) |
+| unrotated-L7-r7-d2-dep-p0.001 | frame_compile | 19.4 ms | 1.97 ms (1.95 ms - 1.99 ms) | 234 us (222 us - 260 us) |
+| unrotated-L7-r7-d2-dep-p0.001 | dem_compile | 973 us | 851 us (841 us - 899 us) | 569 us (567 us - 575 us) |
+| unrotated-L7-r7-d2-dep-p0.001 | decoder_compile | 9.09 ms | 2.05 ms (2.03 ms - 3.17 ms) | 1.79 ms (1.78 ms - 1.8 ms) |
+| unrotated-L7-r7-d2-dep-p0.001 | decoder_compile fast | 9.26 ms | 2.09 ms (2.04 ms - 2.17 ms) | 1.79 ms (1.79 ms - 1.82 ms) |
+| unrotated-L9-r9-d2-dep-p0.001 | dem | 18 ms | 9.75 ms (9.65 ms - 10.2 ms) | 5.91 ms (5.67 ms - 6.45 ms) |
+| unrotated-L9-r9-d2-dep-p0.001 | frame_compile | 22.7 ms | 3.34 ms (3.32 ms - 3.36 ms) | 311 us (293 us - 343 us) |
+| unrotated-L9-r9-d2-dep-p0.001 | dem_compile | 1.98 ms | 1.83 ms (1.8 ms - 1.84 ms) | 1.25 ms (1.24 ms - 1.26 ms) |
+| unrotated-L9-r9-d2-dep-p0.001 | decoder_compile | 11.3 ms | 4.49 ms (4.41 ms - 4.62 ms) | 3.85 ms (3.82 ms - 3.86 ms) |
+| unrotated-L9-r9-d2-dep-p0.001 | decoder_compile fast | 12 ms | 4.94 ms (4.89 ms - 5.13 ms) | 4.31 ms (4.29 ms - 4.32 ms) |
+| unrotated-L11-r11-d2-dep-p0.001 | dem | 33.2 ms | 20.7 ms (20.6 ms - 21 ms) | 13.3 ms (13.3 ms - 15.2 ms) |
+| unrotated-L11-r11-d2-dep-p0.001 | frame_compile | 30 ms | 7.13 ms (6.97 ms - 7.7 ms) | 433 us (419 us - 482 us) |
+| unrotated-L11-r11-d2-dep-p0.001 | dem_compile | 3.85 ms | 3.63 ms (3.56 ms - 3.66 ms) | 2.4 ms (2.39 ms - 2.4 ms) |
+| unrotated-L11-r11-d2-dep-p0.001 | decoder_compile | 15.6 ms | 8.62 ms (8.6 ms - 8.76 ms) | 7.3 ms (7.25 ms - 7.32 ms) |
+| unrotated-L11-r11-d2-dep-p0.001 | decoder_compile fast | 16.8 ms | 9.88 ms (9.74 ms - 10.3 ms) | 9.11 ms (8.47 ms - 9.15 ms) |
+| unrotated-L13-r13-d2-dep-p0.001 | dem | 55 ms | 37.9 ms (37.5 ms - 38.4 ms) | 25.8 ms (25.8 ms - 28 ms) |
+| unrotated-L13-r13-d2-dep-p0.001 | frame_compile | 36 ms | 8.95 ms (8.88 ms - 11.5 ms) | 610 us (590 us - 657 us) |
+| unrotated-L13-r13-d2-dep-p0.001 | dem_compile | 6.27 ms | 6.38 ms (6.26 ms - 6.53 ms) | 4.26 ms (4.24 ms - 4.3 ms) |
+| unrotated-L13-r13-d2-dep-p0.001 | decoder_compile | 22 ms | 14.8 ms (14.7 ms - 15 ms) | 13.3 ms (13.2 ms - 14.6 ms) |
+| unrotated-L13-r13-d2-dep-p0.001 | decoder_compile fast | 27 ms | 17.4 ms (17.1 ms - 19.3 ms) | 17.3 ms (17.2 ms - 17.6 ms) |
+| unrotated-L15-r15-d2-dep-p0.001 | dem | 84.3 ms | 61.6 ms (61.2 ms - 61.7 ms) | 43.3 ms (43.1 ms - 46.1 ms) |
+| unrotated-L15-r15-d2-dep-p0.001 | frame_compile | 48.1 ms | 15.1 ms (15 ms - 16.2 ms) | 846 us (835 us - 891 us) |
+| unrotated-L15-r15-d2-dep-p0.001 | dem_compile | 10.6 ms | 11.4 ms (11.2 ms - 11.5 ms) | 7.6 ms (7.33 ms - 7.94 ms) |
+| unrotated-L15-r15-d2-dep-p0.001 | decoder_compile | 32 ms | 24.2 ms (24 ms - 24.7 ms) | 22 ms (21.7 ms - 22.3 ms) |
+| unrotated-L15-r15-d2-dep-p0.001 | decoder_compile fast | 35.7 ms | 23.9 ms (23.7 ms - 24.5 ms) | 21 ms (20.7 ms - 21.9 ms) |
+| unrotated-L17-r17-d2-dep-p0.001 | dem | 125 ms | 95.4 ms (93.3 ms - 96.4 ms) | 70 ms (69.8 ms - 75.9 ms) |
+| unrotated-L17-r17-d2-dep-p0.001 | frame_compile | 118 ms | 29.8 ms (29.7 ms - 30.2 ms) | 1.15 ms (1.13 ms - 1.29 ms) |
+| unrotated-L17-r17-d2-dep-p0.001 | dem_compile | 17.8 ms | 20.7 ms (20.1 ms - 20.9 ms) | 12.3 ms (12.2 ms - 12.3 ms) |
+| unrotated-L17-r17-d2-dep-p0.001 | decoder_compile | 53.2 ms | 41.5 ms (40.9 ms - 44 ms) | 38.1 ms (37.3 ms - 39.5 ms) |
+| unrotated-L17-r17-d2-dep-p0.001 | decoder_compile fast | 50.3 ms | 40.2 ms (39.2 ms - 40.9 ms) | 37.7 ms (37.2 ms - 37.9 ms) |
+| repetition-L3-r3-d2-dep-p0.001 | dem | 267 us | 65.5 us (63.2 us - 72.8 us) | 27.2 us (24.1 us - 34 us) |
+| repetition-L3-r3-d2-dep-p0.001 | frame_compile | 13.3 ms | 193 us (183 us - 207 us) | 86.3 us (79.6 us - 117 us) |
+| repetition-L3-r3-d2-dep-p0.001 | dem_compile | 142 us | 28.6 us (27.8 us - 30 us) | 19.2 us (18.3 us - 20.3 us) |
+| repetition-L3-r3-d2-dep-p0.001 | decoder_compile | 7.18 ms | 61.4 us (58.2 us - 63 us) | 44.6 us (43.5 us - 53.2 us) |
+| repetition-L3-r3-d2-dep-p0.001 | decoder_compile fast | 6.79 ms | 63.8 us (60.9 us - 67.1 us) | 45 us (43.4 us - 47.7 us) |
+| repetition-L5-r5-d2-dep-p0.001 | dem | 397 us | 126 us (123 us - 135 us) | 62.3 us (59.2 us - 70.9 us) |
+| repetition-L5-r5-d2-dep-p0.001 | frame_compile | 13.7 ms | 241 us (228 us - 256 us) | 88.5 us (80.4 us - 118 us) |
+| repetition-L5-r5-d2-dep-p0.001 | dem_compile | 172 us | 40.8 us (39.5 us - 45.8 us) | 29.3 us (27.6 us - 30.2 us) |
+| repetition-L5-r5-d2-dep-p0.001 | decoder_compile | 8.11 ms | 86 us (82.9 us - 89.3 us) | 68.3 us (66.4 us - 70.8 us) |
+| repetition-L5-r5-d2-dep-p0.001 | decoder_compile fast | 6.93 ms | 83.2 us (82.1 us - 88.3 us) | 66.8 us (64.2 us - 68.5 us) |
+| repetition-L9-r9-d2-dep-p0.001 | dem | 741 us | 333 us (326 us - 341 us) | 191 us (186 us - 199 us) |
+| repetition-L9-r9-d2-dep-p0.001 | frame_compile | 14.4 ms | 334 us (315 us - 338 us) | 97.6 us (92.5 us - 132 us) |
+| repetition-L9-r9-d2-dep-p0.001 | dem_compile | 414 us | 98.7 us (94.7 us - 101 us) | 60.1 us (58.6 us - 61.2 us) |
+| repetition-L9-r9-d2-dep-p0.001 | decoder_compile | 7.54 ms | 180 us (176 us - 189 us) | 136 us (131 us - 143 us) |
+| repetition-L9-r9-d2-dep-p0.001 | decoder_compile fast | 6.96 ms | 170 us (168 us - 365 us) | 128 us (126 us - 133 us) |
+| repetition-L17-r17-d2-dep-p0.001 | dem | 2.27 ms | 1.06 ms (1.06 ms - 1.07 ms) | 676 us (669 us - 693 us) |
+| repetition-L17-r17-d2-dep-p0.001 | frame_compile | 15.1 ms | 974 us (962 us - 976 us) | 123 us (116 us - 156 us) |
+| repetition-L17-r17-d2-dep-p0.001 | dem_compile | 391 us | 260 us (253 us - 468 us) | 161 us (161 us - 162 us) |
+| repetition-L17-r17-d2-dep-p0.001 | decoder_compile | 7.66 ms | 481 us (474 us - 588 us) | 378 us (367 us - 390 us) |
+| repetition-L17-r17-d2-dep-p0.001 | decoder_compile fast | 7.25 ms | 464 us (461 us - 753 us) | 365 us (363 us - 370 us) |
+| repetition-L33-r33-d2-dep-p0.001 | dem | 7.93 ms | 4.01 ms (4 ms - 4.02 ms) | 2.74 ms (2.72 ms - 3.09 ms) |
+| repetition-L33-r33-d2-dep-p0.001 | frame_compile | 17.2 ms | 2.06 ms (2.04 ms - 2.38 ms) | 186 us (179 us - 223 us) |
+| repetition-L33-r33-d2-dep-p0.001 | dem_compile | 991 us | 874 us (862 us - 881 us) | 577 us (574 us - 589 us) |
+| repetition-L33-r33-d2-dep-p0.001 | decoder_compile | 8.54 ms | 1.6 ms (1.56 ms - 1.75 ms) | 1.28 ms (1.27 ms - 1.29 ms) |
+| repetition-L33-r33-d2-dep-p0.001 | decoder_compile fast | 8.56 ms | 1.61 ms (1.56 ms - 1.7 ms) | 1.3 ms (1.29 ms - 1.33 ms) |
+| repetition-L65-r65-d2-dep-p0.001 | dem | 28.9 ms | 17.1 ms (16.9 ms - 17.9 ms) | 10.5 ms (10.5 ms - 12.3 ms) |
+| repetition-L65-r65-d2-dep-p0.001 | frame_compile | 25.9 ms | 5.62 ms (5.57 ms - 6.12 ms) | 423 us (417 us - 465 us) |
+| repetition-L65-r65-d2-dep-p0.001 | dem_compile | 3.62 ms | 3.3 ms (3.29 ms - 4.75 ms) | 2.16 ms (2.16 ms - 2.17 ms) |
+| repetition-L65-r65-d2-dep-p0.001 | decoder_compile | 13.1 ms | 6.31 ms (6.23 ms - 6.44 ms) | 5.01 ms (5 ms - 5.02 ms) |
+| repetition-L65-r65-d2-dep-p0.001 | decoder_compile fast | 14 ms | 6.79 ms (6.35 ms - 6.83 ms) | 5.55 ms (5.54 ms - 5.6 ms) |
+| repetition-L101-r101-d2-dep-p0.001 | dem | 68.2 ms | 49.2 ms (48.3 ms - 49.8 ms) | 34.1 ms (34 ms - 37.3 ms) |
+| repetition-L101-r101-d2-dep-p0.001 | frame_compile | 40.2 ms | 13.7 ms (13.2 ms - 17.2 ms) | 851 us (833 us - 919 us) |
+| repetition-L101-r101-d2-dep-p0.001 | dem_compile | 8.77 ms | 8.57 ms (8.52 ms - 8.74 ms) | 5.4 ms (5.34 ms - 5.44 ms) |
+| repetition-L101-r101-d2-dep-p0.001 | decoder_compile | 27.3 ms | 17.5 ms (17.3 ms - 17.7 ms) | 13.2 ms (13.1 ms - 13.2 ms) |
+| repetition-L101-r101-d2-dep-p0.001 | decoder_compile fast | 25.6 ms | 17.2 ms (17.1 ms - 17.6 ms) | 14.9 ms (14.9 ms - 15 ms) |
 <!-- END suite:stim -->
 
 ## xtim at d = 2: per-Pauli and biased channels, DEM lines, speed
 
 <!-- BEGIN suite:xtim -->
-Run 2026-12-15T02:15:22 to 2026-12-15T02:18:57: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.0/1.2/15.6 at the start and 1.1/1.1/12.6 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. Code (sdim and this harness) from commit b7c4433ebb08.
-- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit b7c4433ebb081e34a98482fafdc9fab459c1c7f0
+Run 2026-12-15T05:44:28 to 2026-12-15T05:48:32: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.0/1.0/1.0 at the start and 1.0/1.0/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. Code (sdim and this harness) from commit 9e221039a226.
+- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 9e221039a22694b96e86b458f6b8f1c6e0004927
 - xtim: engine xtim-engine-19, numpy 2.5.5, xtim 4.4.0, xtim_commit 112136dcacde
+
+**Setup comparisons use fresh sdim inputs.** The first call of a step is in a warm adapter process, not a fresh interpreter. Reused inputs are shown separately below.
 
 Correctness at p = 0.01. Two-proportion z-tests of the detector and observable statistics of two samplers: every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every non-zero value of every column, and for d > 2 the joint values: the rate of D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are zero on both sides are not tested. At d = 2 only the rates and joint rates apply. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 when the two agree (lower when many tests are on rates near 0 or 1). `resolution` is the standard error of the difference of two rates at the median rate of the tested columns, and `detectable` = (threshold + 1.96) x resolution is the difference of a rate near that median that its own test detects with probability about 97.5% (a rate further from 1/2 has a smaller standard error). `xtim twirl` is xtim's twirl record sampler, which draws each noise channel as one mechanism with its disjoint alternatives; `sdim frame` is sdim's circuit sampler (`Program.sample_detectors`); `DEM` is each tool's DEM sampler. `dep` is stim-style circuit noise (DEPOLARIZE1(p) on the data at the start of each round and after every H, DEPOLARIZE2(p) after every CX, X_ERROR(p) after every reset and before every measurement). `biased10` is the same with every DEPOLARIZE1(p) replaced by PAULI_CHANNEL_1(p / 22, p / 22, 10 p / 11), a Z bias of 10; sdim gets that channel as N1 with per-class probabilities, which its DEM splits exactly into subgroup mechanisms.
 
@@ -997,12 +1276,12 @@ xtim's decomposed DEM (`decompose_errors=True`, the form a matching decoder read
 
 Speed at p = 0.001, 1 thread per tool. Each cell is the median of the timed runs after a warm-up, with the minimum and maximum. `sdim / xtim` is the ratio of the medians: above 1 xtim is faster, below 1 sdim is faster. xtim's samplers return bit-packed bytes (stim's b8 order); sdim's return one byte per value. `xtim + unpack` adds the time of `numpy.unpackbits` to one byte per value. xtim's `build` is `xtim.Circuit(to_stim_text(ir))` (writing the text and parsing it); sdim's builds an `sdim.Circuit` from the IR. `dem` is xtim's `detector_error_model_text()` (the stim-format text) and sdim's `DetectorErrorModel.from_circuit`. xtim's frame sampler is its twirl record sampler (self-check off), sdim's its compiled `Program`; xtim's DEM sampler is `XdemSampler` with `status=False, compute_cspace=False`, sdim's `DetectorErrorModel.compile_sampler`. The compile steps include one sampled shot.
 
-- `build`: xtim faster on 0 of 38 circuits, sdim on 38; sdim / xtim from 0.575 to 0.97.
-- `dem`: xtim faster on 0 of 38 circuits, sdim on 38; sdim / xtim from 0.224 to 0.727.
-- `frame_compile`: xtim faster on 0 of 38 circuits, sdim on 38; sdim / xtim from 0.0127 to 0.701.
-- `frame_sample`: xtim faster on 36 of 38 circuits, sdim on 2; sdim / xtim from 0.942 to 5.65.
-- `dem_compile`: xtim faster on 3 of 38 circuits, sdim on 35; sdim / xtim from 0.194 to 1.4.
-- `dem_sample`: xtim faster on 36 of 38 circuits, sdim on 2; sdim / xtim from 0.505 to 5.66.
+- `build`: xtim faster on 0 of 38 circuits, sdim on 38; sdim / xtim from 0.568 to 0.944.
+- `dem`: xtim faster on 19 of 38 circuits, sdim on 19; sdim / xtim from 0.331 to 9.08.
+- `frame_compile`: xtim faster on 4 of 38 circuits, sdim on 34; sdim / xtim from 0.0653 to 4.06.
+- `frame_sample`: xtim faster on 37 of 38 circuits, sdim on 1; sdim / xtim from 0.95 to 5.61.
+- `dem_compile`: xtim faster on 9 of 38 circuits, sdim on 29; sdim / xtim from 0.299 to 2.44.
+- `dem_sample`: xtim faster on 36 of 38 circuits, sdim on 2; sdim / xtim from 0.506 to 5.62.
 
 
 #### build
@@ -1010,266 +1289,266 @@ Speed at p = 0.001, 1 thread per tool. Each cell is the median of the timed runs
 
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
-| biased | repetition L=3 | 111 us (106 us - 131 us) | 114 us (111 us - 119 us) | 0.97 |
-| biased | repetition L=9 | 432 us (413 us - 452 us) | 545 us (539 us - 1.03 ms) | 0.792 |
-| biased | repetition L=27 | 2.62 ms (2.61 ms - 2.7 ms) | 3.43 ms (3.38 ms - 3.48 ms) | 0.763 |
-| biased | repetition L=81 | 21.3 ms (21 ms - 34.5 ms) | 27.2 ms (27.1 ms - 27.4 ms) | 0.783 |
-| biased | rotated L=3 | 212 us (206 us - 221 us) | 285 us (276 us - 349 us) | 0.742 |
-| biased | rotated L=5 | 543 us (536 us - 557 us) | 857 us (847 us - 873 us) | 0.633 |
-| biased | rotated L=7 | 1.28 ms (1.27 ms - 1.29 ms) | 2.08 ms (2.07 ms - 2.12 ms) | 0.616 |
-| biased | rotated L=9 | 2.55 ms (2.48 ms - 2.86 ms) | 4.25 ms (4.21 ms - 4.33 ms) | 0.602 |
-| biased | rotated L=11 | 4.29 ms (4.28 ms - 4.3 ms) | 7.24 ms (7.23 ms - 7.26 ms) | 0.592 |
-| biased | rotated L=13 | 7.03 ms (6.96 ms - 21.8 ms) | 11.8 ms (11.7 ms - 11.9 ms) | 0.594 |
-| biased | rotated L=15 | 10.7 ms (10.5 ms - 11 ms) | 18.1 ms (18.1 ms - 21.4 ms) | 0.592 |
-| biased | rotated L=17 | 16 ms (15.6 ms - 16.1 ms) | 26.4 ms (26.1 ms - 30.2 ms) | 0.608 |
-| biased | rotated L=19 | 22 ms (21.8 ms - 35.7 ms) | 36.7 ms (36.5 ms - 36.8 ms) | 0.599 |
-| biased | unrotated L=3 | 247 us (241 us - 259 us) | 350 us (341 us - 361 us) | 0.706 |
-| biased | unrotated L=5 | 766 us (762 us - 782 us) | 1.28 ms (1.27 ms - 1.3 ms) | 0.597 |
-| biased | unrotated L=7 | 2.02 ms (2.01 ms - 2.03 ms) | 3.4 ms (3.38 ms - 3.43 ms) | 0.596 |
-| biased | unrotated L=9 | 4.14 ms (4.13 ms - 4.16 ms) | 7.2 ms (7.18 ms - 7.24 ms) | 0.575 |
-| biased | unrotated L=11 | 7.61 ms (7.59 ms - 23.6 ms) | 13.2 ms (13.1 ms - 13.2 ms) | 0.578 |
-| biased | unrotated L=13 | 13.2 ms (13.1 ms - 13.4 ms) | 21.7 ms (21.7 ms - 25.5 ms) | 0.606 |
-| dep | repetition L=3 | 91.1 us (86.2 us - 99.4 us) | 94.8 us (92.7 us - 100 us) | 0.961 |
-| dep | repetition L=9 | 370 us (368 us - 376 us) | 472 us (458 us - 1.15 ms) | 0.783 |
-| dep | repetition L=27 | 2.5 ms (2.48 ms - 2.55 ms) | 3.23 ms (3.21 ms - 3.25 ms) | 0.774 |
-| dep | repetition L=81 | 20.9 ms (20.5 ms - 34.1 ms) | 26.8 ms (26.7 ms - 26.8 ms) | 0.779 |
-| dep | rotated L=3 | 168 us (166 us - 181 us) | 231 us (223 us - 298 us) | 0.727 |
-| dep | rotated L=5 | 489 us (485 us - 499 us) | 779 us (773 us - 972 us) | 0.628 |
-| dep | rotated L=7 | 1.12 ms (1.11 ms - 1.13 ms) | 1.92 ms (1.91 ms - 1.95 ms) | 0.584 |
-| dep | rotated L=9 | 2.36 ms (2.35 ms - 2.39 ms) | 4.05 ms (4.03 ms - 4.1 ms) | 0.583 |
-| dep | rotated L=11 | 4.14 ms (4.12 ms - 4.15 ms) | 7.1 ms (7.09 ms - 7.12 ms) | 0.583 |
-| dep | rotated L=13 | 6.99 ms (6.82 ms - 22.7 ms) | 11.7 ms (11.7 ms - 11.8 ms) | 0.595 |
-| dep | rotated L=15 | 10.7 ms (10.4 ms - 11 ms) | 17.9 ms (17.7 ms - 21.2 ms) | 0.596 |
-| dep | rotated L=17 | 16.3 ms (16.1 ms - 16.4 ms) | 25.6 ms (25.6 ms - 29.6 ms) | 0.635 |
-| dep | rotated L=19 | 22.4 ms (22.2 ms - 35.9 ms) | 36.2 ms (35.9 ms - 36.5 ms) | 0.619 |
-| dep | unrotated L=3 | 206 us (203 us - 212 us) | 297 us (292 us - 306 us) | 0.695 |
-| dep | unrotated L=5 | 715 us (712 us - 729 us) | 1.24 ms (1.23 ms - 1.25 ms) | 0.577 |
-| dep | unrotated L=7 | 1.94 ms (1.93 ms - 1.95 ms) | 3.29 ms (3.27 ms - 3.35 ms) | 0.588 |
-| dep | unrotated L=9 | 4.09 ms (4.08 ms - 4.17 ms) | 7.02 ms (6.99 ms - 7.12 ms) | 0.583 |
-| dep | unrotated L=11 | 7.51 ms (7.47 ms - 23.3 ms) | 13 ms (12.9 ms - 13.2 ms) | 0.577 |
-| dep | unrotated L=13 | 13.3 ms (13.2 ms - 13.3 ms) | 21.5 ms (21.5 ms - 25 ms) | 0.619 |
+| biased | repetition L=3 | 107 us (106 us - 117 us) | 116 us (112 us - 122 us) | 0.924 |
+| biased | repetition L=9 | 429 us (414 us - 621 us) | 537 us (534 us - 1.01 ms) | 0.799 |
+| biased | repetition L=27 | 2.64 ms (2.62 ms - 2.69 ms) | 3.45 ms (3.41 ms - 3.49 ms) | 0.765 |
+| biased | repetition L=81 | 21.5 ms (21.2 ms - 34.6 ms) | 27.1 ms (27.1 ms - 27.2 ms) | 0.795 |
+| biased | rotated L=3 | 213 us (207 us - 225 us) | 290 us (282 us - 341 us) | 0.733 |
+| biased | rotated L=5 | 563 us (549 us - 783 us) | 867 us (851 us - 1.05 ms) | 0.649 |
+| biased | rotated L=7 | 1.22 ms (1.22 ms - 1.24 ms) | 2.03 ms (2.03 ms - 2.06 ms) | 0.602 |
+| biased | rotated L=9 | 2.46 ms (2.46 ms - 2.49 ms) | 4.18 ms (4.13 ms - 4.27 ms) | 0.589 |
+| biased | rotated L=11 | 4.25 ms (4.24 ms - 4.26 ms) | 7.27 ms (7.26 ms - 7.31 ms) | 0.585 |
+| biased | rotated L=13 | 7.06 ms (7.02 ms - 22.5 ms) | 11.9 ms (11.8 ms - 12 ms) | 0.593 |
+| biased | rotated L=15 | 10.8 ms (10.6 ms - 11.1 ms) | 18.2 ms (18 ms - 21.4 ms) | 0.596 |
+| biased | rotated L=17 | 16 ms (15.7 ms - 16.1 ms) | 26 ms (25.9 ms - 29.8 ms) | 0.617 |
+| biased | rotated L=19 | 22 ms (21.9 ms - 36.4 ms) | 37.2 ms (37.1 ms - 37.5 ms) | 0.591 |
+| biased | unrotated L=3 | 246 us (241 us - 260 us) | 345 us (339 us - 356 us) | 0.715 |
+| biased | unrotated L=5 | 790 us (771 us - 997 us) | 1.3 ms (1.28 ms - 1.32 ms) | 0.607 |
+| biased | unrotated L=7 | 2.04 ms (2.03 ms - 2.22 ms) | 3.42 ms (3.4 ms - 3.45 ms) | 0.596 |
+| biased | unrotated L=9 | 4.15 ms (4.14 ms - 4.15 ms) | 7.21 ms (7.17 ms - 7.22 ms) | 0.575 |
+| biased | unrotated L=11 | 7.65 ms (7.59 ms - 24.4 ms) | 13.3 ms (13.2 ms - 13.3 ms) | 0.576 |
+| biased | unrotated L=13 | 13 ms (12.9 ms - 13 ms) | 21.7 ms (21.6 ms - 25.3 ms) | 0.598 |
+| dep | repetition L=3 | 89 us (85.2 us - 94.3 us) | 94.3 us (89.7 us - 98.6 us) | 0.944 |
+| dep | repetition L=9 | 370 us (364 us - 593 us) | 474 us (468 us - 961 us) | 0.782 |
+| dep | repetition L=27 | 2.52 ms (2.51 ms - 2.6 ms) | 3.22 ms (3.21 ms - 3.26 ms) | 0.784 |
+| dep | repetition L=81 | 20.9 ms (20.8 ms - 34.6 ms) | 26.5 ms (26.4 ms - 26.7 ms) | 0.792 |
+| dep | rotated L=3 | 170 us (166 us - 184 us) | 239 us (226 us - 286 us) | 0.711 |
+| dep | rotated L=5 | 495 us (490 us - 700 us) | 780 us (774 us - 782 us) | 0.634 |
+| dep | rotated L=7 | 1.11 ms (1.11 ms - 1.33 ms) | 1.93 ms (1.91 ms - 1.95 ms) | 0.576 |
+| dep | rotated L=9 | 2.37 ms (2.36 ms - 2.44 ms) | 4.02 ms (4.01 ms - 4.05 ms) | 0.59 |
+| dep | rotated L=11 | 4.61 ms (4.12 ms - 4.72 ms) | 7.12 ms (7.11 ms - 7.22 ms) | 0.647 |
+| dep | rotated L=13 | 6.94 ms (6.88 ms - 24.1 ms) | 12.1 ms (12.1 ms - 12.2 ms) | 0.574 |
+| dep | rotated L=15 | 10.6 ms (10.4 ms - 10.9 ms) | 17.8 ms (17.6 ms - 21 ms) | 0.593 |
+| dep | rotated L=17 | 16.1 ms (16 ms - 16.3 ms) | 26.1 ms (25.9 ms - 29.8 ms) | 0.619 |
+| dep | rotated L=19 | 22 ms (22 ms - 35.9 ms) | 36.2 ms (36 ms - 36.5 ms) | 0.608 |
+| dep | unrotated L=3 | 208 us (205 us - 412 us) | 299 us (294 us - 302 us) | 0.694 |
+| dep | unrotated L=5 | 703 us (699 us - 727 us) | 1.2 ms (1.19 ms - 1.22 ms) | 0.585 |
+| dep | unrotated L=7 | 1.96 ms (1.94 ms - 1.96 ms) | 3.39 ms (3.35 ms - 3.41 ms) | 0.579 |
+| dep | unrotated L=9 | 4.14 ms (4.13 ms - 4.19 ms) | 7.01 ms (6.99 ms - 7.04 ms) | 0.59 |
+| dep | unrotated L=11 | 7.49 ms (7.46 ms - 25.3 ms) | 13.2 ms (13.2 ms - 13.3 ms) | 0.568 |
+| dep | unrotated L=13 | 12.9 ms (12.8 ms - 13.5 ms) | 21.6 ms (21.4 ms - 24.9 ms) | 0.595 |
 
 #### dem
 
 
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
-| biased | repetition L=3 | 75.2 us (70.1 us - 97.6 us) | 111 us (102 us - 122 us) | 0.679 |
-| biased | repetition L=9 | 346 us (342 us - 373 us) | 503 us (473 us - 607 us) | 0.687 |
-| biased | repetition L=27 | 2.38 ms (2.38 ms - 2.68 ms) | 4.21 ms (4.17 ms - 4.23 ms) | 0.566 |
-| biased | repetition L=81 | 20.1 ms (19.9 ms - 22.5 ms) | 35 ms (34.5 ms - 36.6 ms) | 0.572 |
-| biased | rotated L=3 | 257 us (250 us - 281 us) | 359 us (346 us - 611 us) | 0.714 |
-| biased | rotated L=5 | 1.01 ms (1 ms - 1.04 ms) | 1.58 ms (1.57 ms - 1.65 ms) | 0.639 |
-| biased | rotated L=7 | 2.81 ms (2.78 ms - 2.83 ms) | 3.97 ms (3.85 ms - 4.02 ms) | 0.708 |
-| biased | rotated L=9 | 5.85 ms (5.81 ms - 6.75 ms) | 9.79 ms (8.98 ms - 9.82 ms) | 0.597 |
-| biased | rotated L=11 | 10.9 ms (10.8 ms - 13.3 ms) | 18.3 ms (17 ms - 19 ms) | 0.596 |
-| biased | rotated L=13 | 18.5 ms (18.4 ms - 20.9 ms) | 29.7 ms (29.2 ms - 29.9 ms) | 0.625 |
-| biased | rotated L=15 | 30.3 ms (30.2 ms - 33.8 ms) | 47.8 ms (46.7 ms - 50 ms) | 0.634 |
-| biased | rotated L=17 | 48 ms (47.8 ms - 52.3 ms) | 66.1 ms (64.1 ms - 67.1 ms) | 0.727 |
-| biased | rotated L=19 | 71.4 ms (71.3 ms - 77.4 ms) | 100 ms (97.8 ms - 101 ms) | 0.714 |
-| biased | unrotated L=3 | 350 us (343 us - 377 us) | 493 us (475 us - 521 us) | 0.71 |
-| biased | unrotated L=5 | 1.65 ms (1.63 ms - 1.69 ms) | 2.74 ms (2.67 ms - 2.88 ms) | 0.601 |
-| biased | unrotated L=7 | 4.76 ms (4.74 ms - 5.57 ms) | 7.85 ms (7.5 ms - 8.11 ms) | 0.607 |
-| biased | unrotated L=9 | 10.8 ms (10.7 ms - 11.9 ms) | 17.7 ms (16.8 ms - 18.5 ms) | 0.607 |
-| biased | unrotated L=11 | 21.1 ms (21 ms - 23.7 ms) | 31.8 ms (31.1 ms - 32.1 ms) | 0.663 |
-| biased | unrotated L=13 | 37.3 ms (36.8 ms - 40.9 ms) | 56.9 ms (56.3 ms - 58.2 ms) | 0.656 |
-| dep | repetition L=3 | 27.1 us (24 us - 35.7 us) | 112 us (109 us - 125 us) | 0.242 |
-| dep | repetition L=9 | 190 us (183 us - 205 us) | 501 us (491 us - 543 us) | 0.38 |
-| dep | repetition L=27 | 1.69 ms (1.67 ms - 1.86 ms) | 4.36 ms (4.26 ms - 4.37 ms) | 0.387 |
-| dep | repetition L=81 | 21.1 ms (20.7 ms - 23.5 ms) | 36.1 ms (34.4 ms - 37.1 ms) | 0.584 |
-| dep | rotated L=3 | 102 us (97 us - 113 us) | 416 us (404 us - 653 us) | 0.245 |
-| dep | rotated L=5 | 486 us (479 us - 492 us) | 2.11 ms (2.09 ms - 2.15 ms) | 0.231 |
-| dep | rotated L=7 | 1.37 ms (1.35 ms - 1.39 ms) | 5.85 ms (5.79 ms - 5.94 ms) | 0.234 |
-| dep | rotated L=9 | 2.99 ms (2.95 ms - 3.61 ms) | 12.7 ms (11.8 ms - 13.1 ms) | 0.236 |
-| dep | rotated L=11 | 6.52 ms (6.43 ms - 8.41 ms) | 25.4 ms (24.9 ms - 25.7 ms) | 0.257 |
-| dep | rotated L=13 | 12.4 ms (12.1 ms - 13.7 ms) | 40.6 ms (40 ms - 41.8 ms) | 0.306 |
-| dep | rotated L=15 | 21.3 ms (21.3 ms - 23.2 ms) | 63.8 ms (61.4 ms - 65.3 ms) | 0.334 |
-| dep | rotated L=17 | 32.4 ms (32.1 ms - 34.6 ms) | 95 ms (93.5 ms - 95.7 ms) | 0.341 |
-| dep | rotated L=19 | 47.4 ms (47.3 ms - 51.4 ms) | 139 ms (136 ms - 139 ms) | 0.341 |
-| dep | unrotated L=3 | 155 us (153 us - 165 us) | 586 us (569 us - 590 us) | 0.264 |
-| dep | unrotated L=5 | 821 us (812 us - 917 us) | 3.49 ms (3.34 ms - 3.75 ms) | 0.235 |
-| dep | unrotated L=7 | 2.43 ms (2.42 ms - 2.72 ms) | 10.9 ms (10.8 ms - 10.9 ms) | 0.224 |
-| dep | unrotated L=9 | 6.69 ms (6.57 ms - 7.92 ms) | 25.3 ms (25.1 ms - 25.6 ms) | 0.265 |
-| dep | unrotated L=11 | 14.6 ms (14.6 ms - 16.1 ms) | 45.7 ms (45.6 ms - 46.8 ms) | 0.32 |
-| dep | unrotated L=13 | 26.8 ms (26.7 ms - 29.3 ms) | 82.2 ms (81.5 ms - 84 ms) | 0.326 |
+| biased | repetition L=3 | 978 us (963 us - 1.05 ms) | 108 us (106 us - 122 us) | 9.08 |
+| biased | repetition L=9 | 3.05 ms (3.02 ms - 3.05 ms) | 483 us (477 us - 631 us) | 6.3 |
+| biased | repetition L=27 | 16.4 ms (16.4 ms - 16.5 ms) | 4.35 ms (4.17 ms - 4.43 ms) | 3.78 |
+| biased | repetition L=81 | 130 ms (127 ms - 131 ms) | 36.1 ms (34.6 ms - 36.1 ms) | 3.6 |
+| biased | rotated L=3 | 2.15 ms (2.13 ms - 2.21 ms) | 355 us (350 us - 375 us) | 6.04 |
+| biased | rotated L=5 | 5.58 ms (5.55 ms - 5.64 ms) | 1.74 ms (1.72 ms - 1.79 ms) | 3.21 |
+| biased | rotated L=7 | 12.6 ms (12.5 ms - 12.9 ms) | 4.12 ms (3.84 ms - 4.29 ms) | 3.05 |
+| biased | rotated L=9 | 24.9 ms (24.3 ms - 25.3 ms) | 9.07 ms (8.59 ms - 9.63 ms) | 2.74 |
+| biased | rotated L=11 | 44.4 ms (43.6 ms - 44.5 ms) | 18.5 ms (16.3 ms - 19.2 ms) | 2.4 |
+| biased | rotated L=13 | 76.5 ms (75.1 ms - 78 ms) | 28.5 ms (27.6 ms - 29.5 ms) | 2.68 |
+| biased | rotated L=15 | 117 ms (116 ms - 119 ms) | 47.4 ms (46.7 ms - 47.7 ms) | 2.46 |
+| biased | rotated L=17 | 179 ms (176 ms - 181 ms) | 65.9 ms (64.2 ms - 67 ms) | 2.71 |
+| biased | rotated L=19 | 254 ms (249 ms - 262 ms) | 99.3 ms (98.7 ms - 101 ms) | 2.55 |
+| biased | unrotated L=3 | 2.48 ms (2.46 ms - 2.52 ms) | 494 us (476 us - 537 us) | 5.03 |
+| biased | unrotated L=5 | 8.05 ms (8.05 ms - 8.09 ms) | 2.79 ms (2.64 ms - 2.86 ms) | 2.89 |
+| biased | unrotated L=7 | 20.2 ms (20.1 ms - 20.5 ms) | 7.67 ms (7.66 ms - 7.99 ms) | 2.63 |
+| biased | unrotated L=9 | 43.3 ms (42.9 ms - 44.6 ms) | 16.9 ms (16.6 ms - 18.5 ms) | 2.56 |
+| biased | unrotated L=11 | 84 ms (82.1 ms - 84.7 ms) | 32 ms (30.9 ms - 32.9 ms) | 2.62 |
+| biased | unrotated L=13 | 145 ms (141 ms - 147 ms) | 56.7 ms (56.4 ms - 57.1 ms) | 2.55 |
+| dep | repetition L=3 | 65.5 us (63.5 us - 76.5 us) | 115 us (107 us - 380 us) | 0.569 |
+| dep | repetition L=9 | 332 us (329 us - 338 us) | 494 us (486 us - 519 us) | 0.672 |
+| dep | repetition L=27 | 2.62 ms (2.6 ms - 2.75 ms) | 4.32 ms (4.23 ms - 4.46 ms) | 0.606 |
+| dep | repetition L=81 | 29.2 ms (29 ms - 30.1 ms) | 37.1 ms (35.9 ms - 37.3 ms) | 0.786 |
+| dep | rotated L=3 | 190 us (182 us - 196 us) | 428 us (407 us - 681 us) | 0.444 |
+| dep | rotated L=5 | 773 us (761 us - 786 us) | 2.1 ms (2.09 ms - 2.14 ms) | 0.368 |
+| dep | rotated L=7 | 2.08 ms (2.07 ms - 2.08 ms) | 5.67 ms (5.64 ms - 5.7 ms) | 0.366 |
+| dep | rotated L=9 | 4.65 ms (4.61 ms - 4.86 ms) | 12.9 ms (12.2 ms - 13 ms) | 0.362 |
+| dep | rotated L=11 | 9.99 ms (9.75 ms - 10.3 ms) | 25.4 ms (24.4 ms - 25.7 ms) | 0.394 |
+| dep | rotated L=13 | 17.6 ms (17.3 ms - 17.8 ms) | 42.5 ms (42 ms - 43.5 ms) | 0.415 |
+| dep | rotated L=15 | 29.8 ms (29.2 ms - 30.5 ms) | 65.5 ms (62.2 ms - 66.6 ms) | 0.455 |
+| dep | rotated L=17 | 45.8 ms (45.5 ms - 46.1 ms) | 95.6 ms (90.9 ms - 96 ms) | 0.479 |
+| dep | rotated L=19 | 66.2 ms (65.7 ms - 66.6 ms) | 139 ms (135 ms - 140 ms) | 0.477 |
+| dep | unrotated L=3 | 269 us (261 us - 330 us) | 592 us (570 us - 852 us) | 0.454 |
+| dep | unrotated L=5 | 1.28 ms (1.27 ms - 1.32 ms) | 3.87 ms (3.37 ms - 3.89 ms) | 0.331 |
+| dep | unrotated L=7 | 3.72 ms (3.69 ms - 3.83 ms) | 10.7 ms (10.4 ms - 10.9 ms) | 0.348 |
+| dep | unrotated L=9 | 9.73 ms (9.68 ms - 10.2 ms) | 25.4 ms (25.1 ms - 25.7 ms) | 0.383 |
+| dep | unrotated L=11 | 19.8 ms (19.8 ms - 20.2 ms) | 46.4 ms (45.7 ms - 46.5 ms) | 0.427 |
+| dep | unrotated L=13 | 37.9 ms (37.5 ms - 38.6 ms) | 82.8 ms (81.8 ms - 83.2 ms) | 0.457 |
 
 #### frame_compile
 
 
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
-| biased | repetition L=3 | 144 us (136 us - 185 us) | 205 us (189 us - 479 us) | 0.701 |
-| biased | repetition L=9 | 253 us (243 us - 295 us) | 811 us (766 us - 842 us) | 0.312 |
-| biased | repetition L=27 | 635 us (624 us - 683 us) | 6.07 ms (6.02 ms - 6.1 ms) | 0.105 |
-| biased | repetition L=81 | 2.82 ms (2.8 ms - 3.1 ms) | 64.3 ms (64.2 ms - 64.5 ms) | 0.0438 |
-| biased | rotated L=3 | 225 us (216 us - 275 us) | 564 us (555 us - 617 us) | 0.399 |
-| biased | rotated L=5 | 340 us (326 us - 384 us) | 2.05 ms (2.04 ms - 2.15 ms) | 0.166 |
-| biased | rotated L=7 | 529 us (513 us - 571 us) | 5.58 ms (5.39 ms - 5.88 ms) | 0.0948 |
-| biased | rotated L=9 | 773 us (766 us - 842 us) | 11.9 ms (11.8 ms - 11.9 ms) | 0.065 |
-| biased | rotated L=11 | 1.13 ms (1.12 ms - 1.19 ms) | 23.4 ms (23 ms - 24.2 ms) | 0.0483 |
-| biased | rotated L=13 | 1.64 ms (1.62 ms - 1.69 ms) | 38 ms (37.8 ms - 38.1 ms) | 0.0431 |
-| biased | rotated L=15 | 2.31 ms (2.3 ms - 2.45 ms) | 63.4 ms (62.6 ms - 64.7 ms) | 0.0365 |
-| biased | rotated L=17 | 3.21 ms (3.14 ms - 3.55 ms) | 101 ms (101 ms - 101 ms) | 0.0319 |
-| biased | rotated L=19 | 4.49 ms (4.42 ms - 7.56 ms) | 153 ms (153 ms - 154 ms) | 0.0294 |
-| biased | unrotated L=3 | 233 us (226 us - 282 us) | 800 us (768 us - 829 us) | 0.291 |
-| biased | unrotated L=5 | 384 us (379 us - 428 us) | 3.67 ms (3.48 ms - 3.79 ms) | 0.104 |
-| biased | unrotated L=7 | 683 us (660 us - 721 us) | 10.1 ms (9.63 ms - 10.8 ms) | 0.0676 |
-| biased | unrotated L=9 | 1.16 ms (1.14 ms - 1.21 ms) | 23 ms (22.7 ms - 23 ms) | 0.0506 |
-| biased | unrotated L=11 | 1.79 ms (1.78 ms - 1.92 ms) | 44.1 ms (43.7 ms - 45.9 ms) | 0.0405 |
-| biased | unrotated L=13 | 2.86 ms (2.85 ms - 3.44 ms) | 81.9 ms (81.5 ms - 82.1 ms) | 0.035 |
-| dep | repetition L=3 | 102 us (91.7 us - 144 us) | 227 us (212 us - 505 us) | 0.447 |
-| dep | repetition L=9 | 122 us (114 us - 167 us) | 1.1 ms (1.07 ms - 1.12 ms) | 0.111 |
-| dep | repetition L=27 | 263 us (252 us - 310 us) | 8.76 ms (8.74 ms - 9.38 ms) | 0.03 |
-| dep | repetition L=81 | 1.46 ms (1.45 ms - 1.64 ms) | 105 ms (104 ms - 105 ms) | 0.0139 |
-| dep | rotated L=3 | 143 us (125 us - 177 us) | 730 us (726 us - 738 us) | 0.196 |
-| dep | rotated L=5 | 174 us (163 us - 223 us) | 3.09 ms (2.97 ms - 3.35 ms) | 0.0563 |
-| dep | rotated L=7 | 284 us (271 us - 335 us) | 7.81 ms (7.76 ms - 7.87 ms) | 0.0363 |
-| dep | rotated L=9 | 465 us (433 us - 492 us) | 17.2 ms (17.1 ms - 17.2 ms) | 0.0271 |
-| dep | rotated L=11 | 681 us (672 us - 845 us) | 36.3 ms (36.3 ms - 36.5 ms) | 0.0188 |
-| dep | rotated L=13 | 1.04 ms (1.03 ms - 1.11 ms) | 59.4 ms (58.8 ms - 62.6 ms) | 0.0176 |
-| dep | rotated L=15 | 1.57 ms (1.52 ms - 1.63 ms) | 97.8 ms (97.6 ms - 98.7 ms) | 0.0161 |
-| dep | rotated L=17 | 2.17 ms (2.15 ms - 2.59 ms) | 160 ms (159 ms - 160 ms) | 0.0136 |
-| dep | rotated L=19 | 3.05 ms (3.04 ms - 3.96 ms) | 240 ms (239 ms - 242 ms) | 0.0127 |
-| dep | unrotated L=3 | 141 us (132 us - 187 us) | 1.04 ms (1.04 ms - 1.12 ms) | 0.135 |
-| dep | unrotated L=5 | 217 us (211 us - 263 us) | 4.85 ms (4.82 ms - 5.03 ms) | 0.0448 |
-| dep | unrotated L=7 | 417 us (397 us - 465 us) | 14.5 ms (14.2 ms - 16.4 ms) | 0.0288 |
-| dep | unrotated L=9 | 717 us (703 us - 791 us) | 36 ms (35.9 ms - 36.3 ms) | 0.0199 |
-| dep | unrotated L=11 | 1.22 ms (1.21 ms - 1.31 ms) | 67.2 ms (66.9 ms - 70.8 ms) | 0.0182 |
-| dep | unrotated L=13 | 4.34 ms (4.15 ms - 4.4 ms) | 131 ms (129 ms - 137 ms) | 0.0332 |
+| biased | repetition L=3 | 824 us (777 us - 908 us) | 203 us (191 us - 219 us) | 4.06 |
+| biased | repetition L=9 | 1.47 ms (1.45 ms - 1.49 ms) | 812 us (771 us - 869 us) | 1.81 |
+| biased | repetition L=27 | 3.71 ms (3.27 ms - 3.98 ms) | 6 ms (5.98 ms - 6.02 ms) | 0.618 |
+| biased | repetition L=81 | 25.3 ms (24.5 ms - 26.3 ms) | 64.3 ms (64.1 ms - 65.9 ms) | 0.394 |
+| biased | rotated L=3 | 1.11 ms (1.02 ms - 1.5 ms) | 578 us (560 us - 622 us) | 1.92 |
+| biased | rotated L=5 | 1.95 ms (1.92 ms - 1.98 ms) | 2.03 ms (2.02 ms - 2.05 ms) | 0.959 |
+| biased | rotated L=7 | 2.97 ms (2.72 ms - 3.21 ms) | 5.38 ms (5.35 ms - 5.55 ms) | 0.553 |
+| biased | rotated L=9 | 4.8 ms (4.26 ms - 5.73 ms) | 11.9 ms (11.9 ms - 12.4 ms) | 0.403 |
+| biased | rotated L=11 | 9.13 ms (7.73 ms - 9.41 ms) | 23 ms (23 ms - 25.2 ms) | 0.396 |
+| biased | rotated L=13 | 14.9 ms (13.9 ms - 15.4 ms) | 37.9 ms (37.9 ms - 38.2 ms) | 0.392 |
+| biased | rotated L=15 | 15.7 ms (14.2 ms - 26.2 ms) | 62.7 ms (62.3 ms - 64.7 ms) | 0.25 |
+| biased | rotated L=17 | 31.7 ms (26.2 ms - 33.6 ms) | 101 ms (100 ms - 101 ms) | 0.314 |
+| biased | rotated L=19 | 43.6 ms (32.9 ms - 48 ms) | 154 ms (154 ms - 155 ms) | 0.283 |
+| biased | unrotated L=3 | 1.19 ms (1.11 ms - 1.6 ms) | 778 us (774 us - 863 us) | 1.54 |
+| biased | unrotated L=5 | 2.59 ms (2.41 ms - 3 ms) | 3.62 ms (3.58 ms - 3.88 ms) | 0.714 |
+| biased | unrotated L=7 | 4.97 ms (3.92 ms - 5.14 ms) | 9.71 ms (9.63 ms - 9.75 ms) | 0.512 |
+| biased | unrotated L=9 | 9.79 ms (8.39 ms - 11.3 ms) | 22.8 ms (22.7 ms - 23 ms) | 0.43 |
+| biased | unrotated L=11 | 19 ms (17.1 ms - 20.2 ms) | 43.7 ms (43.5 ms - 43.8 ms) | 0.435 |
+| biased | unrotated L=13 | 28.9 ms (27.7 ms - 32.5 ms) | 81.8 ms (81.5 ms - 82 ms) | 0.353 |
+| dep | repetition L=3 | 194 us (181 us - 205 us) | 218 us (211 us - 246 us) | 0.889 |
+| dep | repetition L=9 | 327 us (318 us - 357 us) | 1.11 ms (1.05 ms - 1.13 ms) | 0.295 |
+| dep | repetition L=27 | 1.56 ms (1.54 ms - 1.59 ms) | 8.69 ms (8.64 ms - 9.15 ms) | 0.18 |
+| dep | repetition L=81 | 8.8 ms (8.39 ms - 9.5 ms) | 106 ms (105 ms - 106 ms) | 0.0833 |
+| dep | rotated L=3 | 267 us (242 us - 269 us) | 751 us (740 us - 778 us) | 0.355 |
+| dep | rotated L=5 | 435 us (416 us - 444 us) | 2.93 ms (2.87 ms - 2.96 ms) | 0.148 |
+| dep | rotated L=7 | 1.43 ms (1.41 ms - 1.58 ms) | 7.83 ms (7.78 ms - 7.92 ms) | 0.182 |
+| dep | rotated L=9 | 2.15 ms (2.14 ms - 2.4 ms) | 18.1 ms (17.9 ms - 19.5 ms) | 0.119 |
+| dep | rotated L=11 | 3.26 ms (3.25 ms - 3.29 ms) | 36.6 ms (36.5 ms - 36.7 ms) | 0.0891 |
+| dep | rotated L=13 | 6.13 ms (6.07 ms - 6.87 ms) | 59.5 ms (58.1 ms - 63.2 ms) | 0.103 |
+| dep | rotated L=15 | 8.48 ms (8.26 ms - 9.07 ms) | 98.2 ms (98.1 ms - 98.9 ms) | 0.0863 |
+| dep | rotated L=17 | 10.4 ms (10.3 ms - 45.2 ms) | 160 ms (159 ms - 160 ms) | 0.0653 |
+| dep | rotated L=19 | 18.1 ms (17.7 ms - 19.6 ms) | 241 ms (241 ms - 242 ms) | 0.0752 |
+| dep | unrotated L=3 | 285 us (265 us - 293 us) | 1.04 ms (1.03 ms - 1.14 ms) | 0.274 |
+| dep | unrotated L=5 | 643 us (629 us - 648 us) | 4.86 ms (4.85 ms - 5.08 ms) | 0.132 |
+| dep | unrotated L=7 | 1.97 ms (1.95 ms - 2.02 ms) | 14.3 ms (14.1 ms - 15.4 ms) | 0.137 |
+| dep | unrotated L=9 | 3.38 ms (3.36 ms - 3.4 ms) | 36.1 ms (36.1 ms - 36.5 ms) | 0.0935 |
+| dep | unrotated L=11 | 7.11 ms (7.08 ms - 7.41 ms) | 67.4 ms (66.7 ms - 72.2 ms) | 0.106 |
+| dep | unrotated L=13 | 9.14 ms (9.01 ms - 11.7 ms) | 130 ms (130 ms - 130 ms) | 0.0703 |
 
 #### frame_sample
 
 
 | noise | circuit | sdim | xtim | xtim + unpack | sdim / xtim |
 |---|---|---|---|---|---|
-| biased | repetition L=3 | 15.1 ns (15 ns - 16.4 ns) | 15.1 ns (15.1 ns - 15.2 ns) | 24.3 ns | 0.999 |
-| biased | repetition L=9 | 39.6 ns (39.3 ns - 39.8 ns) | 20.5 ns (20.5 ns - 21.7 ns) | 33.1 ns | 1.93 |
-| biased | repetition L=27 | 236 ns (236 ns - 237 ns) | 63.4 ns (63.3 ns - 68.3 ns) | 165 ns | 3.73 |
-| biased | repetition L=81 | 2.37 us (2.36 us - 2.39 us) | 420 ns (418 ns - 492 ns) | 1.29 us | 5.65 |
-| biased | rotated L=3 | 32.6 ns (32.4 ns - 34.8 ns) | 21.1 ns (21.1 ns - 22.3 ns) | 31.4 ns | 1.54 |
-| biased | rotated L=5 | 85 ns (84.6 ns - 85.3 ns) | 51.8 ns (51.7 ns - 53.4 ns) | 66.5 ns | 1.64 |
-| biased | rotated L=7 | 197 ns (196 ns - 197 ns) | 124 ns (124 ns - 128 ns) | 150 ns | 1.58 |
-| biased | rotated L=9 | 420 ns (418 ns - 422 ns) | 256 ns (256 ns - 263 ns) | 365 ns | 1.64 |
-| biased | rotated L=11 | 778 ns (776 ns - 779 ns) | 472 ns (470 ns - 481 ns) | 661 ns | 1.65 |
-| biased | rotated L=13 | 1.34 us (1.33 us - 1.35 us) | 774 ns (772 ns - 793 ns) | 1.08 us | 1.73 |
-| biased | rotated L=15 | 2.03 us (2.02 us - 2.05 us) | 1.22 us (1.22 us - 1.25 us) | 1.67 us | 1.66 |
-| biased | rotated L=17 | 3.27 us (3.27 us - 3.29 us) | 1.77 us (1.76 us - 1.8 us) | 2.42 us | 1.85 |
-| biased | rotated L=19 | 4.62 us (4.61 us - 4.63 us) | 2.62 us (2.61 us - 2.67 us) | 3.53 us | 1.76 |
-| biased | unrotated L=3 | 29.7 ns (29.6 ns - 30.1 ns) | 25.6 ns (25.6 ns - 27 ns) | 37.6 ns | 1.16 |
-| biased | unrotated L=5 | 121 ns (121 ns - 122 ns) | 78.8 ns (78.3 ns - 80.6 ns) | 97.7 ns | 1.54 |
-| biased | unrotated L=7 | 346 ns (345 ns - 346 ns) | 214 ns (214 ns - 218 ns) | 306 ns | 1.61 |
-| biased | unrotated L=9 | 805 ns (803 ns - 806 ns) | 467 ns (465 ns - 477 ns) | 655 ns | 1.72 |
-| biased | unrotated L=11 | 1.49 us (1.48 us - 1.5 us) | 872 ns (870 ns - 894 ns) | 1.2 us | 1.7 |
-| biased | unrotated L=13 | 2.68 us (2.68 us - 2.71 us) | 1.48 us (1.47 us - 1.51 us) | 2.02 us | 1.81 |
-| dep | repetition L=3 | 14.7 ns (14.7 ns - 16.3 ns) | 15.6 ns (15.6 ns - 15.7 ns) | 25.8 ns | 0.942 |
-| dep | repetition L=9 | 35.6 ns (35.6 ns - 35.7 ns) | 25 ns (24.9 ns - 26.7 ns) | 37.5 ns | 1.43 |
-| dep | repetition L=27 | 195 ns (195 ns - 195 ns) | 98.9 ns (98.7 ns - 107 ns) | 199 ns | 1.97 |
-| dep | repetition L=81 | 1.86 us (1.86 us - 1.88 us) | 785 ns (783 ns - 847 ns) | 1.65 us | 2.37 |
-| dep | rotated L=3 | 29.7 ns (29.7 ns - 31.6 ns) | 19 ns (18.9 ns - 20.1 ns) | 28.8 ns | 1.56 |
-| dep | rotated L=5 | 70.4 ns (70.3 ns - 70.5 ns) | 40.7 ns (40.7 ns - 42.4 ns) | 55.5 ns | 1.73 |
-| dep | rotated L=7 | 154 ns (154 ns - 154 ns) | 90.7 ns (90.5 ns - 93.9 ns) | 116 ns | 1.7 |
-| dep | rotated L=9 | 332 ns (332 ns - 333 ns) | 186 ns (186 ns - 193 ns) | 294 ns | 1.78 |
-| dep | rotated L=11 | 583 ns (582 ns - 586 ns) | 350 ns (350 ns - 362 ns) | 539 ns | 1.66 |
-| dep | rotated L=13 | 1.02 us (1.02 us - 1.02 us) | 568 ns (567 ns - 588 ns) | 870 ns | 1.79 |
-| dep | rotated L=15 | 1.52 us (1.52 us - 1.53 us) | 893 ns (892 ns - 926 ns) | 1.35 us | 1.71 |
-| dep | rotated L=17 | 2.41 us (2.4 us - 2.42 us) | 1.28 us (1.27 us - 1.34 us) | 1.94 us | 1.89 |
-| dep | rotated L=19 | 3.28 us (3.26 us - 3.31 us) | 1.9 us (1.88 us - 2.01 us) | 2.79 us | 1.73 |
-| dep | unrotated L=3 | 25.6 ns (25.5 ns - 25.9 ns) | 21.4 ns (21.3 ns - 22 ns) | 33.4 ns | 1.2 |
-| dep | unrotated L=5 | 100 ns (100 ns - 101 ns) | 58.7 ns (58.7 ns - 61 ns) | 77.8 ns | 1.71 |
-| dep | unrotated L=7 | 271 ns (271 ns - 273 ns) | 159 ns (159 ns - 165 ns) | 251 ns | 1.7 |
-| dep | unrotated L=9 | 622 ns (618 ns - 623 ns) | 351 ns (349 ns - 361 ns) | 538 ns | 1.77 |
-| dep | unrotated L=11 | 1.12 us (1.12 us - 1.12 us) | 636 ns (635 ns - 665 ns) | 964 ns | 1.76 |
-| dep | unrotated L=13 | 2.03 us (2.02 us - 2.03 us) | 1.07 us (1.07 us - 1.12 us) | 1.61 us | 1.89 |
+| biased | repetition L=3 | 15.1 ns (15.1 ns - 16.6 ns) | 15.1 ns (15.1 ns - 15.2 ns) | 24.3 ns | 1 |
+| biased | repetition L=9 | 39.7 ns (39.6 ns - 39.8 ns) | 20.5 ns (20.5 ns - 21.9 ns) | 33 ns | 1.94 |
+| biased | repetition L=27 | 235 ns (234 ns - 235 ns) | 62.9 ns (62.8 ns - 68.1 ns) | 164 ns | 3.73 |
+| biased | repetition L=81 | 2.38 us (2.38 us - 2.39 us) | 424 ns (423 ns - 487 ns) | 1.29 us | 5.61 |
+| biased | rotated L=3 | 32.5 ns (32.4 ns - 35 ns) | 21.1 ns (21.1 ns - 22.3 ns) | 30.9 ns | 1.54 |
+| biased | rotated L=5 | 84.9 ns (84.7 ns - 85.5 ns) | 51.9 ns (51.7 ns - 53.6 ns) | 67 ns | 1.63 |
+| biased | rotated L=7 | 196 ns (196 ns - 197 ns) | 123 ns (122 ns - 126 ns) | 149 ns | 1.6 |
+| biased | rotated L=9 | 419 ns (418 ns - 420 ns) | 256 ns (255 ns - 260 ns) | 352 ns | 1.64 |
+| biased | rotated L=11 | 771 ns (770 ns - 778 ns) | 469 ns (468 ns - 479 ns) | 657 ns | 1.64 |
+| biased | rotated L=13 | 1.33 us (1.33 us - 1.34 us) | 772 ns (770 ns - 793 ns) | 1.07 us | 1.73 |
+| biased | rotated L=15 | 2.01 us (2.01 us - 2.02 us) | 1.22 us (1.22 us - 1.26 us) | 1.68 us | 1.64 |
+| biased | rotated L=17 | 3.27 us (3.24 us - 3.28 us) | 1.78 us (1.78 us - 1.83 us) | 2.43 us | 1.84 |
+| biased | rotated L=19 | 4.57 us (4.53 us - 4.58 us) | 2.62 us (2.61 us - 2.69 us) | 3.53 us | 1.74 |
+| biased | unrotated L=3 | 29.8 ns (29.7 ns - 30 ns) | 25.5 ns (25.5 ns - 27.3 ns) | 37.5 ns | 1.17 |
+| biased | unrotated L=5 | 122 ns (121 ns - 122 ns) | 77.7 ns (77.6 ns - 80.3 ns) | 96.6 ns | 1.57 |
+| biased | unrotated L=7 | 347 ns (346 ns - 348 ns) | 215 ns (214 ns - 219 ns) | 308 ns | 1.61 |
+| biased | unrotated L=9 | 806 ns (804 ns - 810 ns) | 469 ns (467 ns - 476 ns) | 644 ns | 1.72 |
+| biased | unrotated L=11 | 1.48 us (1.48 us - 1.49 us) | 868 ns (868 ns - 892 ns) | 1.21 us | 1.71 |
+| biased | unrotated L=13 | 2.65 us (2.65 us - 2.66 us) | 1.47 us (1.46 us - 1.49 us) | 2.01 us | 1.81 |
+| dep | repetition L=3 | 14.8 ns (14.7 ns - 16 ns) | 15.6 ns (15.5 ns - 15.8 ns) | 24.8 ns | 0.95 |
+| dep | repetition L=9 | 35.6 ns (35.6 ns - 35.9 ns) | 24.7 ns (24.7 ns - 26.6 ns) | 37.3 ns | 1.44 |
+| dep | repetition L=27 | 194 ns (194 ns - 195 ns) | 99.1 ns (99.1 ns - 106 ns) | 199 ns | 1.96 |
+| dep | repetition L=81 | 1.87 us (1.86 us - 1.9 us) | 784 ns (780 ns - 848 ns) | 1.65 us | 2.38 |
+| dep | rotated L=3 | 29.7 ns (29.7 ns - 32.3 ns) | 18.9 ns (18.9 ns - 20.2 ns) | 28.8 ns | 1.57 |
+| dep | rotated L=5 | 70.7 ns (70.5 ns - 71.6 ns) | 40.5 ns (40.4 ns - 42.2 ns) | 55.2 ns | 1.75 |
+| dep | rotated L=7 | 153 ns (152 ns - 153 ns) | 90.2 ns (90 ns - 93.8 ns) | 116 ns | 1.69 |
+| dep | rotated L=9 | 331 ns (330 ns - 333 ns) | 187 ns (186 ns - 193 ns) | 283 ns | 1.77 |
+| dep | rotated L=11 | 589 ns (589 ns - 593 ns) | 349 ns (348 ns - 362 ns) | 538 ns | 1.69 |
+| dep | rotated L=13 | 1.01 us (1.01 us - 1.03 us) | 574 ns (573 ns - 598 ns) | 876 ns | 1.76 |
+| dep | rotated L=15 | 1.52 us (1.52 us - 1.54 us) | 887 ns (885 ns - 917 ns) | 1.34 us | 1.72 |
+| dep | rotated L=17 | 2.39 us (2.38 us - 2.42 us) | 1.31 us (1.3 us - 1.38 us) | 1.96 us | 1.82 |
+| dep | rotated L=19 | 3.25 us (3.24 us - 3.28 us) | 1.88 us (1.87 us - 2 us) | 2.77 us | 1.73 |
+| dep | unrotated L=3 | 25.7 ns (25.6 ns - 26 ns) | 21.5 ns (21.4 ns - 22.8 ns) | 33.5 ns | 1.2 |
+| dep | unrotated L=5 | 99.7 ns (99.6 ns - 100 ns) | 58.3 ns (58.3 ns - 60.5 ns) | 77.2 ns | 1.71 |
+| dep | unrotated L=7 | 271 ns (270 ns - 272 ns) | 158 ns (158 ns - 164 ns) | 254 ns | 1.72 |
+| dep | unrotated L=9 | 616 ns (614 ns - 617 ns) | 354 ns (351 ns - 363 ns) | 542 ns | 1.74 |
+| dep | unrotated L=11 | 1.11 us (1.11 us - 1.11 us) | 641 ns (639 ns - 669 ns) | 980 ns | 1.74 |
+| dep | unrotated L=13 | 1.99 us (1.98 us - 2.02 us) | 1.07 us (1.07 us - 1.11 us) | 1.62 us | 1.86 |
 
 #### dem_compile
 
 
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
-| biased | repetition L=3 | 18.7 us (16.9 us - 22.5 us) | 14.3 us (13.1 us - 17.8 us) | 1.31 |
-| biased | repetition L=9 | 43.3 us (42.3 us - 47.4 us) | 52.1 us (50.8 us - 59.9 us) | 0.831 |
-| biased | repetition L=27 | 249 us (248 us - 253 us) | 429 us (425 us - 443 us) | 0.581 |
-| biased | repetition L=81 | 2.12 ms (2.12 ms - 2.13 ms) | 3.91 ms (3.9 ms - 3.93 ms) | 0.542 |
-| biased | rotated L=3 | 38.1 us (36.4 us - 42.9 us) | 61 us (58.1 us - 67.8 us) | 0.625 |
-| biased | rotated L=5 | 148 us (147 us - 152 us) | 304 us (302 us - 316 us) | 0.486 |
-| biased | rotated L=7 | 426 us (422 us - 428 us) | 885 us (875 us - 1.04 ms) | 0.481 |
-| biased | rotated L=9 | 925 us (922 us - 931 us) | 1.99 ms (1.97 ms - 2 ms) | 0.466 |
-| biased | rotated L=11 | 1.76 ms (1.75 ms - 1.77 ms) | 3.57 ms (3.57 ms - 3.67 ms) | 0.494 |
-| biased | rotated L=13 | 3.08 ms (3.07 ms - 3.12 ms) | 6.07 ms (6.06 ms - 6.09 ms) | 0.508 |
-| biased | rotated L=15 | 4.74 ms (4.74 ms - 4.8 ms) | 9.13 ms (9.12 ms - 9.33 ms) | 0.519 |
-| biased | rotated L=17 | 7.01 ms (6.94 ms - 7.12 ms) | 13.5 ms (13.5 ms - 13.5 ms) | 0.518 |
-| biased | rotated L=19 | 10.1 ms (10 ms - 10.2 ms) | 20.4 ms (20.4 ms - 20.5 ms) | 0.493 |
-| biased | unrotated L=3 | 56.3 us (53.9 us - 62.5 us) | 86.4 us (80.1 us - 95.6 us) | 0.651 |
-| biased | unrotated L=5 | 277 us (272 us - 459 us) | 509 us (498 us - 667 us) | 0.544 |
-| biased | unrotated L=7 | 778 us (775 us - 968 us) | 1.57 ms (1.56 ms - 1.58 ms) | 0.495 |
-| biased | unrotated L=9 | 1.77 ms (1.76 ms - 1.8 ms) | 3.5 ms (3.49 ms - 3.51 ms) | 0.506 |
-| biased | unrotated L=11 | 3.39 ms (3.37 ms - 3.4 ms) | 6.68 ms (6.65 ms - 6.74 ms) | 0.507 |
-| biased | unrotated L=13 | 5.73 ms (5.69 ms - 5.81 ms) | 11.2 ms (11.2 ms - 11.2 ms) | 0.513 |
-| dep | repetition L=3 | 20 us (19.1 us - 23.8 us) | 14.3 us (13.3 us - 18.9 us) | 1.4 |
-| dep | repetition L=9 | 58.7 us (57.3 us - 62.6 us) | 54.3 us (51.8 us - 58.2 us) | 1.08 |
-| dep | repetition L=27 | 377 us (374 us - 660 us) | 454 us (425 us - 641 us) | 0.832 |
-| dep | repetition L=81 | 3.35 ms (3.35 ms - 3.4 ms) | 3.87 ms (3.87 ms - 3.89 ms) | 0.866 |
-| dep | rotated L=3 | 37.3 us (35.2 us - 42.7 us) | 79.6 us (75.3 us - 94.2 us) | 0.469 |
-| dep | rotated L=5 | 121 us (118 us - 124 us) | 470 us (462 us - 496 us) | 0.257 |
-| dep | rotated L=7 | 304 us (300 us - 309 us) | 1.44 ms (1.44 ms - 1.45 ms) | 0.211 |
-| dep | rotated L=9 | 655 us (652 us - 664 us) | 3.23 ms (3.2 ms - 3.27 ms) | 0.203 |
-| dep | rotated L=11 | 1.17 ms (1.17 ms - 1.18 ms) | 6.05 ms (6.04 ms - 6.4 ms) | 0.194 |
-| dep | rotated L=13 | 2.02 ms (2.01 ms - 2.18 ms) | 10.4 ms (10.4 ms - 10.4 ms) | 0.195 |
-| dep | rotated L=15 | 3.23 ms (3.22 ms - 3.35 ms) | 16 ms (16 ms - 16.1 ms) | 0.202 |
-| dep | rotated L=17 | 5.33 ms (5.29 ms - 5.46 ms) | 24.1 ms (24 ms - 24.2 ms) | 0.221 |
-| dep | rotated L=19 | 7.25 ms (7.14 ms - 7.49 ms) | 37 ms (37 ms - 37.1 ms) | 0.196 |
-| dep | unrotated L=3 | 50.6 us (48.8 us - 56.4 us) | 145 us (139 us - 255 us) | 0.349 |
-| dep | unrotated L=5 | 199 us (197 us - 204 us) | 875 us (863 us - 883 us) | 0.227 |
-| dep | unrotated L=7 | 539 us (534 us - 718 us) | 2.67 ms (2.66 ms - 2.7 ms) | 0.201 |
-| dep | unrotated L=9 | 1.26 ms (1.25 ms - 1.27 ms) | 6.1 ms (6.1 ms - 6.14 ms) | 0.206 |
-| dep | unrotated L=11 | 2.27 ms (2.26 ms - 2.28 ms) | 11.7 ms (11.6 ms - 11.8 ms) | 0.194 |
-| dep | unrotated L=13 | 4.07 ms (4.03 ms - 4.13 ms) | 19.9 ms (19.9 ms - 19.9 ms) | 0.205 |
+| biased | repetition L=3 | 34.9 us (33.8 us - 108 us) | 14.3 us (13.4 us - 18 us) | 2.44 |
+| biased | repetition L=9 | 91.2 us (90.7 us - 92.6 us) | 52.6 us (49.9 us - 58.1 us) | 1.74 |
+| biased | repetition L=27 | 428 us (422 us - 640 us) | 408 us (402 us - 424 us) | 1.05 |
+| biased | repetition L=81 | 3.64 ms (3.54 ms - 3.7 ms) | 3.9 ms (3.89 ms - 3.92 ms) | 0.933 |
+| biased | rotated L=3 | 76.4 us (76 us - 77.6 us) | 63.7 us (54.7 us - 69.4 us) | 1.2 |
+| biased | rotated L=5 | 256 us (255 us - 259 us) | 317 us (309 us - 446 us) | 0.807 |
+| biased | rotated L=7 | 685 us (668 us - 691 us) | 875 us (872 us - 888 us) | 0.783 |
+| biased | rotated L=9 | 1.42 ms (1.4 ms - 1.44 ms) | 1.91 ms (1.9 ms - 1.92 ms) | 0.742 |
+| biased | rotated L=11 | 2.71 ms (2.61 ms - 2.77 ms) | 3.55 ms (3.54 ms - 3.57 ms) | 0.764 |
+| biased | rotated L=13 | 4.51 ms (4.47 ms - 4.6 ms) | 5.96 ms (5.94 ms - 5.97 ms) | 0.757 |
+| biased | rotated L=15 | 7.69 ms (7.43 ms - 7.73 ms) | 9.15 ms (9.14 ms - 9.17 ms) | 0.841 |
+| biased | rotated L=17 | 11.5 ms (11.3 ms - 12 ms) | 13.5 ms (13.5 ms - 13.7 ms) | 0.854 |
+| biased | rotated L=19 | 17.3 ms (17.1 ms - 17.4 ms) | 20.6 ms (20.5 ms - 20.9 ms) | 0.838 |
+| biased | unrotated L=3 | 101 us (100 us - 102 us) | 90.8 us (83.9 us - 211 us) | 1.11 |
+| biased | unrotated L=5 | 436 us (433 us - 930 us) | 539 us (528 us - 680 us) | 0.808 |
+| biased | unrotated L=7 | 1.17 ms (1.15 ms - 1.19 ms) | 1.59 ms (1.57 ms - 1.88 ms) | 0.735 |
+| biased | unrotated L=9 | 2.59 ms (2.56 ms - 2.64 ms) | 3.51 ms (3.5 ms - 3.52 ms) | 0.738 |
+| biased | unrotated L=11 | 5.09 ms (5.07 ms - 5.12 ms) | 6.73 ms (6.72 ms - 6.74 ms) | 0.757 |
+| biased | unrotated L=13 | 9.25 ms (9.11 ms - 81.5 ms) | 11.8 ms (11.2 ms - 12.3 ms) | 0.785 |
+| dep | repetition L=3 | 29.3 us (27.8 us - 30.6 us) | 14.7 us (13.9 us - 18.5 us) | 1.99 |
+| dep | repetition L=9 | 93.9 us (91.1 us - 94.5 us) | 52.3 us (49.7 us - 57.6 us) | 1.8 |
+| dep | repetition L=27 | 603 us (597 us - 613 us) | 446 us (434 us - 634 us) | 1.35 |
+| dep | repetition L=81 | 5.26 ms (5.23 ms - 5.37 ms) | 3.84 ms (3.81 ms - 3.87 ms) | 1.37 |
+| dep | rotated L=3 | 49.7 us (48.1 us - 54.3 us) | 85.3 us (77.1 us - 94 us) | 0.583 |
+| dep | rotated L=5 | 203 us (200 us - 216 us) | 463 us (461 us - 488 us) | 0.439 |
+| dep | rotated L=7 | 492 us (489 us - 741 us) | 1.43 ms (1.42 ms - 1.45 ms) | 0.344 |
+| dep | rotated L=9 | 999 us (990 us - 1 ms) | 3.21 ms (3.2 ms - 3.29 ms) | 0.311 |
+| dep | rotated L=11 | 1.9 ms (1.85 ms - 2.21 ms) | 6.11 ms (6.1 ms - 6.11 ms) | 0.311 |
+| dep | rotated L=13 | 3.15 ms (3.11 ms - 3.23 ms) | 10.2 ms (10.2 ms - 10.3 ms) | 0.308 |
+| dep | rotated L=15 | 4.88 ms (4.85 ms - 4.98 ms) | 16.1 ms (16 ms - 16.3 ms) | 0.304 |
+| dep | rotated L=17 | 7.75 ms (7.64 ms - 7.78 ms) | 24.1 ms (23.9 ms - 24.3 ms) | 0.321 |
+| dep | rotated L=19 | 12.4 ms (12.1 ms - 12.7 ms) | 37.3 ms (37.2 ms - 37.4 ms) | 0.331 |
+| dep | unrotated L=3 | 88.4 us (86.9 us - 95.2 us) | 140 us (132 us - 254 us) | 0.632 |
+| dep | unrotated L=5 | 316 us (311 us - 655 us) | 844 us (835 us - 855 us) | 0.374 |
+| dep | unrotated L=7 | 844 us (836 us - 850 us) | 2.83 ms (2.81 ms - 2.87 ms) | 0.299 |
+| dep | unrotated L=9 | 1.94 ms (1.89 ms - 1.96 ms) | 6.07 ms (6.07 ms - 6.13 ms) | 0.32 |
+| dep | unrotated L=11 | 3.54 ms (3.48 ms - 3.6 ms) | 11.7 ms (11.7 ms - 11.7 ms) | 0.304 |
+| dep | unrotated L=13 | 6.3 ms (6.28 ms - 6.38 ms) | 20 ms (19.9 ms - 20 ms) | 0.315 |
 
 #### dem_sample
 
 
 | noise | circuit | sdim | xtim | xtim + unpack | sdim / xtim |
 |---|---|---|---|---|---|
-| biased | repetition L=3 | 2.59 ns (2.58 ns - 2.74 ns) | 5.12 ns (5.11 ns - 5.67 ns) | 14.3 ns | 0.505 |
-| biased | repetition L=9 | 16.9 ns (16.8 ns - 17.1 ns) | 6.56 ns (6.55 ns - 6.64 ns) | 19.1 ns | 2.58 |
-| biased | repetition L=27 | 158 ns (157 ns - 158 ns) | 31.6 ns (31.5 ns - 31.7 ns) | 132 ns | 4.99 |
-| biased | repetition L=81 | 1.24 us (1.23 us - 1.25 us) | 295 ns (291 ns - 305 ns) | 1.16 us | 4.21 |
-| biased | rotated L=3 | 24 ns (23.9 ns - 24 ns) | 6.85 ns (6.84 ns - 7.04 ns) | 16.7 ns | 3.5 |
-| biased | rotated L=5 | 102 ns (102 ns - 102 ns) | 20.5 ns (20.4 ns - 20.5 ns) | 35.1 ns | 4.98 |
-| biased | rotated L=7 | 282 ns (281 ns - 283 ns) | 53.1 ns (53.1 ns - 53.6 ns) | 78.6 ns | 5.31 |
-| biased | rotated L=9 | 597 ns (597 ns - 598 ns) | 111 ns (111 ns - 113 ns) | 220 ns | 5.37 |
-| biased | rotated L=11 | 1.02 us (1.02 us - 1.02 us) | 208 ns (207 ns - 208 ns) | 397 ns | 4.93 |
-| biased | rotated L=13 | 1.7 us (1.7 us - 1.71 us) | 358 ns (356 ns - 359 ns) | 660 ns | 4.76 |
-| biased | rotated L=15 | 2.33 us (2.32 us - 2.33 us) | 576 ns (576 ns - 577 ns) | 1.03 us | 4.04 |
-| biased | rotated L=17 | 2.97 us (2.96 us - 2.99 us) | 853 ns (851 ns - 857 ns) | 1.5 us | 3.48 |
-| biased | rotated L=19 | 3.91 us (3.88 us - 3.97 us) | 1.21 us (1.21 us - 1.21 us) | 2.12 us | 3.23 |
-| biased | unrotated L=3 | 39.6 ns (39.3 ns - 39.7 ns) | 8.46 ns (8.45 ns - 8.49 ns) | 20.5 ns | 4.68 |
-| biased | unrotated L=5 | 182 ns (181 ns - 182 ns) | 33.6 ns (33.6 ns - 33.7 ns) | 52.5 ns | 5.41 |
-| biased | unrotated L=7 | 517 ns (517 ns - 519 ns) | 91.4 ns (91.2 ns - 92.4 ns) | 184 ns | 5.66 |
-| biased | unrotated L=9 | 1.15 us (1.15 us - 1.15 us) | 208 ns (207 ns - 209 ns) | 396 ns | 5.54 |
-| biased | unrotated L=11 | 1.89 us (1.88 us - 1.9 us) | 407 ns (406 ns - 407 ns) | 734 ns | 4.64 |
-| biased | unrotated L=13 | 2.6 us (2.6 us - 2.6 us) | 692 ns (692 ns - 697 ns) | 1.23 us | 3.76 |
-| dep | repetition L=3 | 3.05 ns (3.04 ns - 3.05 ns) | 5.34 ns (5.33 ns - 5.36 ns) | 14.5 ns | 0.571 |
-| dep | repetition L=9 | 25.4 ns (25.3 ns - 25.5 ns) | 8.43 ns (8.42 ns - 8.46 ns) | 21 ns | 3.01 |
-| dep | repetition L=27 | 191 ns (191 ns - 192 ns) | 49.3 ns (49.3 ns - 49.5 ns) | 150 ns | 3.88 |
-| dep | repetition L=81 | 1.64 us (1.64 us - 1.65 us) | 457 ns (455 ns - 483 ns) | 1.32 us | 3.59 |
-| dep | rotated L=3 | 9.46 ns (9.41 ns - 9.51 ns) | 6.69 ns (6.69 ns - 6.7 ns) | 16.5 ns | 1.41 |
-| dep | rotated L=5 | 52.6 ns (52.6 ns - 52.6 ns) | 17.6 ns (17.5 ns - 17.6 ns) | 32.2 ns | 3 |
-| dep | rotated L=7 | 134 ns (134 ns - 134 ns) | 42.9 ns (42.8 ns - 43 ns) | 68.7 ns | 3.12 |
-| dep | rotated L=9 | 260 ns (260 ns - 262 ns) | 94 ns (93.9 ns - 94.2 ns) | 203 ns | 2.77 |
-| dep | rotated L=11 | 484 ns (483 ns - 490 ns) | 180 ns (180 ns - 181 ns) | 368 ns | 2.68 |
-| dep | rotated L=13 | 795 ns (793 ns - 808 ns) | 303 ns (303 ns - 304 ns) | 605 ns | 2.62 |
-| dep | rotated L=15 | 1.19 us (1.19 us - 1.2 us) | 485 ns (485 ns - 488 ns) | 936 ns | 2.45 |
-| dep | rotated L=17 | 1.74 us (1.73 us - 1.74 us) | 705 ns (703 ns - 710 ns) | 1.37 us | 2.46 |
-| dep | rotated L=19 | 2.42 us (2.4 us - 2.43 us) | 1.01 us (1.01 us - 1.01 us) | 1.91 us | 2.4 |
-| dep | unrotated L=3 | 15.2 ns (15.2 ns - 15.4 ns) | 8.15 ns (8.14 ns - 8.23 ns) | 20.2 ns | 1.86 |
-| dep | unrotated L=5 | 76.2 ns (76.1 ns - 76.4 ns) | 28.4 ns (28.3 ns - 28.4 ns) | 47.4 ns | 2.69 |
-| dep | unrotated L=7 | 206 ns (205 ns - 209 ns) | 77.2 ns (77 ns - 77.3 ns) | 170 ns | 2.67 |
-| dep | unrotated L=9 | 450 ns (447 ns - 456 ns) | 178 ns (177 ns - 179 ns) | 365 ns | 2.53 |
-| dep | unrotated L=11 | 839 ns (837 ns - 855 ns) | 343 ns (342 ns - 351 ns) | 670 ns | 2.45 |
-| dep | unrotated L=13 | 1.37 us (1.36 us - 1.38 us) | 584 ns (583 ns - 587 ns) | 1.12 us | 2.35 |
+| biased | repetition L=3 | 2.59 ns (2.58 ns - 2.73 ns) | 5.12 ns (5.11 ns - 5.13 ns) | 14.4 ns | 0.506 |
+| biased | repetition L=9 | 16.9 ns (16.9 ns - 16.9 ns) | 6.52 ns (6.51 ns - 6.59 ns) | 19 ns | 2.59 |
+| biased | repetition L=27 | 156 ns (155 ns - 156 ns) | 31.9 ns (31.7 ns - 32 ns) | 133 ns | 4.87 |
+| biased | repetition L=81 | 1.24 us (1.23 us - 1.25 us) | 292 ns (290 ns - 300 ns) | 1.15 us | 4.25 |
+| biased | rotated L=3 | 24.3 ns (24.2 ns - 24.4 ns) | 6.88 ns (6.86 ns - 6.88 ns) | 16.7 ns | 3.53 |
+| biased | rotated L=5 | 103 ns (103 ns - 103 ns) | 20.3 ns (20.3 ns - 20.3 ns) | 35.4 ns | 5.06 |
+| biased | rotated L=7 | 279 ns (279 ns - 279 ns) | 53.5 ns (53.4 ns - 53.7 ns) | 79.2 ns | 5.22 |
+| biased | rotated L=9 | 595 ns (594 ns - 598 ns) | 112 ns (112 ns - 113 ns) | 208 ns | 5.31 |
+| biased | rotated L=11 | 1.02 us (1.02 us - 1.02 us) | 206 ns (206 ns - 208 ns) | 394 ns | 4.95 |
+| biased | rotated L=13 | 1.71 us (1.7 us - 1.71 us) | 356 ns (355 ns - 359 ns) | 658 ns | 4.79 |
+| biased | rotated L=15 | 2.27 us (2.26 us - 2.28 us) | 570 ns (570 ns - 571 ns) | 1.02 us | 3.97 |
+| biased | rotated L=17 | 2.97 us (2.96 us - 2.99 us) | 870 ns (867 ns - 873 ns) | 1.52 us | 3.41 |
+| biased | rotated L=19 | 3.92 us (3.88 us - 3.93 us) | 1.21 us (1.2 us - 1.21 us) | 2.12 us | 3.25 |
+| biased | unrotated L=3 | 39.6 ns (39.6 ns - 40.2 ns) | 8.49 ns (8.47 ns - 8.54 ns) | 20.5 ns | 4.67 |
+| biased | unrotated L=5 | 181 ns (181 ns - 182 ns) | 33.5 ns (33.5 ns - 33.6 ns) | 52.4 ns | 5.41 |
+| biased | unrotated L=7 | 517 ns (516 ns - 520 ns) | 92 ns (91.8 ns - 92.1 ns) | 184 ns | 5.62 |
+| biased | unrotated L=9 | 1.15 us (1.14 us - 1.15 us) | 205 ns (204 ns - 206 ns) | 380 ns | 5.59 |
+| biased | unrotated L=11 | 1.9 us (1.9 us - 1.91 us) | 399 ns (399 ns - 401 ns) | 738 ns | 4.75 |
+| biased | unrotated L=13 | 2.6 us (2.59 us - 2.6 us) | 710 ns (708 ns - 712 ns) | 1.25 us | 3.66 |
+| dep | repetition L=3 | 3.06 ns (3.06 ns - 3.08 ns) | 5.34 ns (5.33 ns - 5.34 ns) | 14.6 ns | 0.573 |
+| dep | repetition L=9 | 25.4 ns (25.3 ns - 25.7 ns) | 8.39 ns (8.39 ns - 8.4 ns) | 20.9 ns | 3.02 |
+| dep | repetition L=27 | 190 ns (189 ns - 191 ns) | 49.5 ns (49.3 ns - 49.6 ns) | 150 ns | 3.84 |
+| dep | repetition L=81 | 1.64 us (1.62 us - 1.65 us) | 470 ns (462 ns - 493 ns) | 1.33 us | 3.48 |
+| dep | rotated L=3 | 9.49 ns (9.45 ns - 9.53 ns) | 6.73 ns (6.72 ns - 6.93 ns) | 16.6 ns | 1.41 |
+| dep | rotated L=5 | 52.9 ns (52.8 ns - 53 ns) | 17.4 ns (17.4 ns - 17.7 ns) | 32 ns | 3.04 |
+| dep | rotated L=7 | 133 ns (132 ns - 133 ns) | 42.4 ns (42.4 ns - 42.5 ns) | 68.2 ns | 3.13 |
+| dep | rotated L=9 | 259 ns (259 ns - 262 ns) | 94.6 ns (94.5 ns - 94.9 ns) | 191 ns | 2.74 |
+| dep | rotated L=11 | 483 ns (481 ns - 488 ns) | 180 ns (180 ns - 181 ns) | 367 ns | 2.69 |
+| dep | rotated L=13 | 789 ns (785 ns - 790 ns) | 307 ns (306 ns - 310 ns) | 608 ns | 2.57 |
+| dep | rotated L=15 | 1.19 us (1.18 us - 1.2 us) | 483 ns (483 ns - 487 ns) | 932 ns | 2.46 |
+| dep | rotated L=17 | 1.75 us (1.75 us - 1.76 us) | 704 ns (703 ns - 707 ns) | 1.35 us | 2.49 |
+| dep | rotated L=19 | 2.43 us (2.42 us - 2.45 us) | 994 ns (993 ns - 1 us) | 1.88 us | 2.45 |
+| dep | unrotated L=3 | 15.2 ns (15.1 ns - 15.2 ns) | 8.06 ns (8.06 ns - 8.08 ns) | 20 ns | 1.88 |
+| dep | unrotated L=5 | 76.1 ns (75.9 ns - 76.1 ns) | 27.6 ns (27.6 ns - 27.7 ns) | 46.7 ns | 2.75 |
+| dep | unrotated L=7 | 206 ns (205 ns - 206 ns) | 78.3 ns (78.1 ns - 78.4 ns) | 171 ns | 2.63 |
+| dep | unrotated L=9 | 449 ns (447 ns - 457 ns) | 178 ns (178 ns - 179 ns) | 366 ns | 2.52 |
+| dep | unrotated L=11 | 831 ns (831 ns - 833 ns) | 342 ns (340 ns - 354 ns) | 680 ns | 2.43 |
+| dep | unrotated L=13 | 1.36 us (1.36 us - 1.37 us) | 581 ns (579 ns - 584 ns) | 1.13 us | 2.35 |
 
-#### First calls
+#### First calls in a warm process
 
 The first call of each set-up step, which holds sdim's JIT compilation (numba, cached on disk after the first process) and xtim's first parse.
 
@@ -1279,87 +1558,87 @@ frame_compile, first call:
 
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
-| biased | repetition L=3 | 74.5 ms | 2.59 ms | 28.8 |
-| biased | repetition L=9 | 75.6 ms | 3.34 ms | 22.6 |
-| biased | repetition L=27 | 60.2 ms | 10.6 ms | 5.69 |
-| biased | repetition L=81 | 122 ms | 79.3 ms | 1.54 |
-| biased | rotated L=3 | 74.4 ms | 3.1 ms | 24 |
-| biased | rotated L=5 | 75.9 ms | 4.82 ms | 15.8 |
-| biased | rotated L=7 | 80.3 ms | 8.9 ms | 9.03 |
-| biased | rotated L=9 | 84.4 ms | 17.7 ms | 4.76 |
-| biased | rotated L=11 | 67.8 ms | 30.9 ms | 2.19 |
-| biased | rotated L=13 | 78.1 ms | 48.7 ms | 1.61 |
-| biased | rotated L=15 | 93.3 ms | 73.1 ms | 1.28 |
-| biased | rotated L=17 | 104 ms | 110 ms | 0.95 |
-| biased | rotated L=19 | 126 ms | 167 ms | 0.753 |
-| biased | unrotated L=3 | 74.6 ms | 4.08 ms | 18.3 |
-| biased | unrotated L=5 | 78.2 ms | 6.64 ms | 11.8 |
-| biased | unrotated L=7 | 82.5 ms | 14.1 ms | 5.87 |
-| biased | unrotated L=9 | 67.1 ms | 29.4 ms | 2.28 |
-| biased | unrotated L=11 | 83.5 ms | 51.3 ms | 1.63 |
-| biased | unrotated L=13 | 140 ms | 93.2 ms | 1.51 |
-| dep | repetition L=3 | 34.3 ms | 2.63 ms | 13 |
-| dep | repetition L=9 | 34.9 ms | 3.65 ms | 9.55 |
-| dep | repetition L=27 | 37.2 ms | 14.1 ms | 2.64 |
-| dep | repetition L=81 | 54.1 ms | 128 ms | 0.424 |
-| dep | rotated L=3 | 34.5 ms | 3.32 ms | 10.4 |
-| dep | rotated L=5 | 36.2 ms | 6.14 ms | 5.9 |
-| dep | rotated L=7 | 37.7 ms | 12.9 ms | 2.91 |
-| dep | rotated L=9 | 59.6 ms | 25.7 ms | 2.32 |
-| dep | rotated L=11 | 42.7 ms | 48.2 ms | 0.885 |
-| dep | rotated L=13 | 48.3 ms | 74.9 ms | 0.644 |
-| dep | rotated L=15 | 59.6 ms | 118 ms | 0.504 |
-| dep | rotated L=17 | 67.8 ms | 187 ms | 0.363 |
-| dep | rotated L=19 | 69.3 ms | 266 ms | 0.26 |
-| dep | unrotated L=3 | 34.8 ms | 4.22 ms | 8.23 |
-| dep | unrotated L=5 | 37.7 ms | 8.86 ms | 4.25 |
-| dep | unrotated L=7 | 58.9 ms | 21.9 ms | 2.69 |
-| dep | unrotated L=9 | 45.5 ms | 48.2 ms | 0.945 |
-| dep | unrotated L=11 | 53.9 ms | 85.2 ms | 0.633 |
-| dep | unrotated L=13 | 65.6 ms | 151 ms | 0.434 |
+| biased | repetition L=3 | 74.8 ms | 2.56 ms | 29.2 |
+| biased | repetition L=9 | 74.6 ms | 3.38 ms | 22.1 |
+| biased | repetition L=27 | 58.7 ms | 10.7 ms | 5.46 |
+| biased | repetition L=81 | 79 ms | 80.3 ms | 0.985 |
+| biased | rotated L=3 | 73.5 ms | 3.11 ms | 23.6 |
+| biased | rotated L=5 | 75.6 ms | 5.01 ms | 15.1 |
+| biased | rotated L=7 | 78.7 ms | 8.96 ms | 8.78 |
+| biased | rotated L=9 | 62.1 ms | 17.8 ms | 3.48 |
+| biased | rotated L=11 | 64 ms | 31.3 ms | 2.05 |
+| biased | rotated L=13 | 75.1 ms | 46 ms | 1.63 |
+| biased | rotated L=15 | 79 ms | 73.3 ms | 1.08 |
+| biased | rotated L=17 | 89.8 ms | 113 ms | 0.798 |
+| biased | rotated L=19 | 101 ms | 167 ms | 0.607 |
+| biased | unrotated L=3 | 74.4 ms | 4.08 ms | 18.2 |
+| biased | unrotated L=5 | 79.9 ms | 6.61 ms | 12.1 |
+| biased | unrotated L=7 | 61.3 ms | 13.9 ms | 4.4 |
+| biased | unrotated L=9 | 69.4 ms | 30 ms | 2.31 |
+| biased | unrotated L=11 | 75.1 ms | 53.1 ms | 1.41 |
+| biased | unrotated L=13 | 140 ms | 92 ms | 1.52 |
+| dep | repetition L=3 | 13.4 ms | 2.63 ms | 5.08 |
+| dep | repetition L=9 | 14 ms | 3.71 ms | 3.77 |
+| dep | repetition L=27 | 16.4 ms | 14.1 ms | 1.16 |
+| dep | repetition L=81 | 31.2 ms | 128 ms | 0.244 |
+| dep | rotated L=3 | 13.9 ms | 3.33 ms | 4.17 |
+| dep | rotated L=5 | 15.3 ms | 6.11 ms | 2.51 |
+| dep | rotated L=7 | 16 ms | 12.8 ms | 1.25 |
+| dep | rotated L=9 | 19.6 ms | 25.1 ms | 0.78 |
+| dep | rotated L=11 | 21.3 ms | 46.1 ms | 0.463 |
+| dep | rotated L=13 | 26.9 ms | 74.5 ms | 0.36 |
+| dep | rotated L=15 | 31.7 ms | 114 ms | 0.277 |
+| dep | rotated L=17 | 38.5 ms | 185 ms | 0.208 |
+| dep | rotated L=19 | 47 ms | 264 ms | 0.178 |
+| dep | unrotated L=3 | 14 ms | 4.26 ms | 3.3 |
+| dep | unrotated L=5 | 16.5 ms | 9.1 ms | 1.81 |
+| dep | unrotated L=7 | 19 ms | 21.3 ms | 0.894 |
+| dep | unrotated L=9 | 22.8 ms | 47.1 ms | 0.484 |
+| dep | unrotated L=11 | 30 ms | 86.1 ms | 0.348 |
+| dep | unrotated L=13 | 36.4 ms | 152 ms | 0.24 |
 
 dem_compile, first call:
 
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
-| biased | repetition L=3 | 144 us | 122 us | 1.18 |
-| biased | repetition L=9 | 249 us | 169 us | 1.47 |
-| biased | repetition L=27 | 499 us | 795 us | 0.628 |
-| biased | repetition L=81 | 3.49 ms | 4.52 ms | 0.773 |
-| biased | rotated L=3 | 241 us | 178 us | 1.35 |
-| biased | rotated L=5 | 420 us | 447 us | 0.941 |
-| biased | rotated L=7 | 787 us | 1.06 ms | 0.739 |
-| biased | rotated L=9 | 1.82 ms | 2.22 ms | 0.819 |
-| biased | rotated L=11 | 3.24 ms | 4.12 ms | 0.788 |
-| biased | rotated L=13 | 5.29 ms | 6.64 ms | 0.797 |
-| biased | rotated L=15 | 7.99 ms | 9.83 ms | 0.813 |
-| biased | rotated L=17 | 11.2 ms | 14.4 ms | 0.779 |
-| biased | rotated L=19 | 15.5 ms | 21.5 ms | 0.721 |
-| biased | unrotated L=3 | 300 us | 212 us | 1.41 |
-| biased | unrotated L=5 | 604 us | 668 us | 0.904 |
-| biased | unrotated L=7 | 1.4 ms | 1.8 ms | 0.777 |
-| biased | unrotated L=9 | 3.22 ms | 4 ms | 0.804 |
-| biased | unrotated L=11 | 5.85 ms | 7.25 ms | 0.807 |
-| biased | unrotated L=13 | 9.51 ms | 12 ms | 0.789 |
-| dep | repetition L=3 | 159 us | 120 us | 1.32 |
-| dep | repetition L=9 | 276 us | 167 us | 1.65 |
-| dep | repetition L=27 | 643 us | 625 us | 1.03 |
-| dep | repetition L=81 | 5.56 ms | 4.47 ms | 1.24 |
-| dep | rotated L=3 | 213 us | 206 us | 1.03 |
-| dep | rotated L=5 | 348 us | 619 us | 0.562 |
-| dep | rotated L=7 | 827 us | 1.93 ms | 0.429 |
-| dep | rotated L=9 | 1.64 ms | 3.83 ms | 0.428 |
-| dep | rotated L=11 | 1.99 ms | 6.74 ms | 0.295 |
-| dep | rotated L=13 | 3.55 ms | 11 ms | 0.322 |
-| dep | rotated L=15 | 5.63 ms | 17.1 ms | 0.329 |
-| dep | rotated L=17 | 8.72 ms | 25.2 ms | 0.347 |
-| dep | rotated L=19 | 10.9 ms | 37.9 ms | 0.288 |
-| dep | unrotated L=3 | 269 us | 263 us | 1.03 |
-| dep | unrotated L=5 | 443 us | 1.21 ms | 0.367 |
-| dep | unrotated L=7 | 901 us | 3.3 ms | 0.273 |
-| dep | unrotated L=9 | 2.31 ms | 6.67 ms | 0.347 |
-| dep | unrotated L=11 | 4.18 ms | 12.5 ms | 0.333 |
-| dep | unrotated L=13 | 7.12 ms | 21.1 ms | 0.338 |
+| biased | repetition L=3 | 130 us | 122 us | 1.07 |
+| biased | repetition L=9 | 990 us | 166 us | 5.96 |
+| biased | repetition L=27 | 544 us | 607 us | 0.897 |
+| biased | repetition L=81 | 3.77 ms | 4.49 ms | 0.84 |
+| biased | rotated L=3 | 233 us | 183 us | 1.28 |
+| biased | rotated L=5 | 547 us | 449 us | 1.22 |
+| biased | rotated L=7 | 832 us | 1.22 ms | 0.682 |
+| biased | rotated L=9 | 1.58 ms | 2.35 ms | 0.671 |
+| biased | rotated L=11 | 2.85 ms | 4.12 ms | 0.691 |
+| biased | rotated L=13 | 4.8 ms | 6.51 ms | 0.737 |
+| biased | rotated L=15 | 7.9 ms | 9.9 ms | 0.797 |
+| biased | rotated L=17 | 11.7 ms | 14.5 ms | 0.807 |
+| biased | rotated L=19 | 16.9 ms | 21.4 ms | 0.787 |
+| biased | unrotated L=3 | 307 us | 208 us | 1.48 |
+| biased | unrotated L=5 | 637 us | 684 us | 0.931 |
+| biased | unrotated L=7 | 1.34 ms | 1.99 ms | 0.675 |
+| biased | unrotated L=9 | 2.72 ms | 4 ms | 0.679 |
+| biased | unrotated L=11 | 5.32 ms | 7.4 ms | 0.719 |
+| biased | unrotated L=13 | 9.5 ms | 12 ms | 0.794 |
+| dep | repetition L=3 | 142 us | 121 us | 1.17 |
+| dep | repetition L=9 | 390 us | 170 us | 2.3 |
+| dep | repetition L=27 | 727 us | 627 us | 1.16 |
+| dep | repetition L=81 | 5.41 ms | 4.48 ms | 1.21 |
+| dep | rotated L=3 | 922 us | 205 us | 4.51 |
+| dep | rotated L=5 | 427 us | 610 us | 0.699 |
+| dep | rotated L=7 | 637 us | 1.64 ms | 0.389 |
+| dep | rotated L=9 | 1.13 ms | 3.79 ms | 0.298 |
+| dep | rotated L=11 | 2.06 ms | 6.81 ms | 0.303 |
+| dep | rotated L=13 | 3.43 ms | 11 ms | 0.311 |
+| dep | rotated L=15 | 5.11 ms | 17 ms | 0.3 |
+| dep | rotated L=17 | 7.68 ms | 25.2 ms | 0.305 |
+| dep | rotated L=19 | 11.4 ms | 38.3 ms | 0.297 |
+| dep | unrotated L=3 | 1.12 ms | 262 us | 4.27 |
+| dep | unrotated L=5 | 639 us | 1.19 ms | 0.538 |
+| dep | unrotated L=7 | 977 us | 3.11 ms | 0.314 |
+| dep | unrotated L=9 | 2.02 ms | 6.83 ms | 0.295 |
+| dep | unrotated L=11 | 3.71 ms | 12.4 ms | 0.3 |
+| dep | unrotated L=13 | 6.28 ms | 21 ms | 0.3 |
 
 #### Fitted exponents
 
@@ -1368,41 +1647,41 @@ b in time ~ L^b, a least-squares fit over the distances of each family.
 
 | circuits | step | sdim: b in t ~ L^b | xtim: b in t ~ L^b |
 |---|---|---|---|
-| family=surface, rotated=True, d=2, noise=biased | build | 2.57 (9 pts) | 2.67 (9 pts) |
-| family=surface, rotated=True, d=2, noise=biased | dem | 3.05 (9 pts) | 3.06 (9 pts) |
-| family=surface, rotated=True, d=2, noise=biased | frame_compile | 1.64 (9 pts) | 3.05 (9 pts) |
+| family=surface, rotated=True, d=2, noise=biased | build | 2.57 (9 pts) | 2.66 (9 pts) |
+| family=surface, rotated=True, d=2, noise=biased | dem | 2.64 (9 pts) | 3.04 (9 pts) |
+| family=surface, rotated=True, d=2, noise=biased | frame_compile | 2.01 (9 pts) | 3.05 (9 pts) |
 | family=surface, rotated=True, d=2, noise=biased | frame_sample | 2.75 (9 pts) | 2.68 (9 pts) |
-| family=surface, rotated=True, d=2, noise=biased | dem_compile | 3.06 (9 pts) | 3.12 (9 pts) |
-| family=surface, rotated=True, d=2, noise=biased | dem_sample | 2.79 (9 pts) | 2.87 (9 pts) |
-| family=surface, rotated=False, d=2, noise=biased | build | 2.72 (6 pts) | 2.83 (6 pts) |
-| family=surface, rotated=False, d=2, noise=biased | dem | 3.18 (6 pts) | 3.22 (6 pts) |
-| family=surface, rotated=False, d=2, noise=biased | frame_compile | 1.71 (6 pts) | 3.14 (6 pts) |
-| family=surface, rotated=False, d=2, noise=biased | frame_sample | 3.08 (6 pts) | 2.80 (6 pts) |
-| family=surface, rotated=False, d=2, noise=biased | dem_compile | 3.16 (6 pts) | 3.32 (6 pts) |
+| family=surface, rotated=True, d=2, noise=biased | dem_compile | 2.97 (9 pts) | 3.10 (9 pts) |
+| family=surface, rotated=True, d=2, noise=biased | dem_sample | 2.78 (9 pts) | 2.87 (9 pts) |
+| family=surface, rotated=False, d=2, noise=biased | build | 2.71 (6 pts) | 2.84 (6 pts) |
+| family=surface, rotated=False, d=2, noise=biased | dem | 2.78 (6 pts) | 3.20 (6 pts) |
+| family=surface, rotated=False, d=2, noise=biased | frame_compile | 2.20 (6 pts) | 3.15 (6 pts) |
+| family=surface, rotated=False, d=2, noise=biased | frame_sample | 3.07 (6 pts) | 2.80 (6 pts) |
+| family=surface, rotated=False, d=2, noise=biased | dem_compile | 3.06 (6 pts) | 3.30 (6 pts) |
 | family=surface, rotated=False, d=2, noise=biased | dem_sample | 2.92 (6 pts) | 3.02 (6 pts) |
-| family=repetition, rotated=True, d=2, noise=biased | build | 1.60 (4 pts) | 1.66 (4 pts) |
-| family=repetition, rotated=True, d=2, noise=biased | dem | 1.70 (4 pts) | 1.77 (4 pts) |
-| family=repetition, rotated=True, d=2, noise=biased | frame_compile | 0.90 (4 pts) | 1.75 (4 pts) |
+| family=repetition, rotated=True, d=2, noise=biased | build | 1.61 (4 pts) | 1.66 (4 pts) |
+| family=repetition, rotated=True, d=2, noise=biased | dem | 1.49 (4 pts) | 1.79 (4 pts) |
+| family=repetition, rotated=True, d=2, noise=biased | frame_compile | 1.02 (4 pts) | 1.75 (4 pts) |
 | family=repetition, rotated=True, d=2, noise=biased | frame_sample | 1.54 (4 pts) | 1.01 (4 pts) |
-| family=repetition, rotated=True, d=2, noise=biased | dem_compile | 1.45 (4 pts) | 1.72 (4 pts) |
+| family=repetition, rotated=True, d=2, noise=biased | dem_compile | 1.41 (4 pts) | 1.72 (4 pts) |
 | family=repetition, rotated=True, d=2, noise=biased | dem_sample | 1.89 (4 pts) | 1.25 (4 pts) |
-| family=surface, rotated=True, d=2, noise=dep | build | 2.70 (9 pts) | 2.77 (9 pts) |
-| family=surface, rotated=True, d=2, noise=dep | dem | 3.37 (9 pts) | 3.13 (9 pts) |
-| family=surface, rotated=True, d=2, noise=dep | frame_compile | 1.74 (9 pts) | 3.15 (9 pts) |
-| family=surface, rotated=True, d=2, noise=dep | frame_sample | 2.64 (9 pts) | 2.58 (9 pts) |
-| family=surface, rotated=True, d=2, noise=dep | dem_compile | 2.90 (9 pts) | 3.28 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | build | 2.69 (9 pts) | 2.76 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | dem | 3.22 (9 pts) | 3.14 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | frame_compile | 2.33 (9 pts) | 3.15 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | frame_sample | 2.63 (9 pts) | 2.59 (9 pts) |
+| family=surface, rotated=True, d=2, noise=dep | dem_compile | 2.95 (9 pts) | 3.26 (9 pts) |
 | family=surface, rotated=True, d=2, noise=dep | dem_sample | 2.96 (9 pts) | 2.81 (9 pts) |
-| family=surface, rotated=False, d=2, noise=dep | build | 2.85 (6 pts) | 2.93 (6 pts) |
-| family=surface, rotated=False, d=2, noise=dep | dem | 3.53 (6 pts) | 3.36 (6 pts) |
-| family=surface, rotated=False, d=2, noise=dep | frame_compile | 2.14 (6 pts) | 3.29 (6 pts) |
-| family=surface, rotated=False, d=2, noise=dep | frame_sample | 2.98 (6 pts) | 2.72 (6 pts) |
-| family=surface, rotated=False, d=2, noise=dep | dem_compile | 3.00 (6 pts) | 3.35 (6 pts) |
-| family=surface, rotated=False, d=2, noise=dep | dem_sample | 3.07 (6 pts) | 2.94 (6 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | build | 1.66 (4 pts) | 1.72 (4 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | dem | 2.02 (4 pts) | 1.77 (4 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | frame_compile | 0.80 (4 pts) | 1.86 (4 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | frame_sample | 1.48 (4 pts) | 1.19 (4 pts) |
-| family=repetition, rotated=True, d=2, noise=dep | dem_compile | 1.57 (4 pts) | 1.72 (4 pts) |
+| family=surface, rotated=False, d=2, noise=dep | build | 2.83 (6 pts) | 2.93 (6 pts) |
+| family=surface, rotated=False, d=2, noise=dep | dem | 3.37 (6 pts) | 3.33 (6 pts) |
+| family=surface, rotated=False, d=2, noise=dep | frame_compile | 2.48 (6 pts) | 3.29 (6 pts) |
+| family=surface, rotated=False, d=2, noise=dep | frame_sample | 2.97 (6 pts) | 2.72 (6 pts) |
+| family=surface, rotated=False, d=2, noise=dep | dem_compile | 2.92 (6 pts) | 3.38 (6 pts) |
+| family=surface, rotated=False, d=2, noise=dep | dem_sample | 3.06 (6 pts) | 2.95 (6 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | build | 1.67 (4 pts) | 1.71 (4 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | dem | 1.85 (4 pts) | 1.77 (4 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | frame_compile | 1.18 (4 pts) | 1.88 (4 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | frame_sample | 1.48 (4 pts) | 1.20 (4 pts) |
+| family=repetition, rotated=True, d=2, noise=dep | dem_compile | 1.59 (4 pts) | 1.71 (4 pts) |
 | family=repetition, rotated=True, d=2, noise=dep | dem_sample | 1.90 (4 pts) | 1.38 (4 pts) |
 
 ![rotated biased](compare/results/xtim_rotated_biased.png)
@@ -1471,14 +1750,135 @@ objects:
 Cost per shot: xtim's DEM sampler composes the fired lines in file order; sdim's adds up the
 fired rows and then draws one coin per gauge column of the rotated axes, in O(sum over rotated
 axes of (|kappa_g| + |img_g|)), with nothing that depends on d (`MAGIC.md` section 11).
+
+### sdim setup by input lifetime
+
+| circuit | step | cold input (first call in warm process) | fresh object (headline) | warm-cached (same object) |
+|---|---|---|---|---|
+| rotated-L3-r3-d2-biased10-p0.001 | dem | 3.32 ms | 2.15 ms (2.13 ms - 2.21 ms) | 262 us (255 us - 332 us) |
+| rotated-L3-r3-d2-biased10-p0.001 | frame_compile | 73.5 ms | 1.11 ms (1.02 ms - 1.5 ms) | 230 us (214 us - 275 us) |
+| rotated-L3-r3-d2-biased10-p0.001 | dem_compile | 233 us | 76.4 us (76 us - 77.6 us) | 37.5 us (35.4 us - 39.7 us) |
+| rotated-L5-r5-d2-biased10-p0.001 | dem | 8.2 ms | 5.58 ms (5.55 ms - 5.64 ms) | 1.06 ms (1.05 ms - 1.09 ms) |
+| rotated-L5-r5-d2-biased10-p0.001 | frame_compile | 75.6 ms | 1.95 ms (1.92 ms - 1.98 ms) | 314 us (300 us - 343 us) |
+| rotated-L5-r5-d2-biased10-p0.001 | dem_compile | 547 us | 256 us (255 us - 259 us) | 151 us (150 us - 163 us) |
+| rotated-L7-r7-d2-biased10-p0.001 | dem | 17.3 ms | 12.6 ms (12.5 ms - 12.9 ms) | 2.75 ms (2.73 ms - 2.78 ms) |
+| rotated-L7-r7-d2-biased10-p0.001 | frame_compile | 78.7 ms | 2.97 ms (2.72 ms - 3.21 ms) | 405 us (394 us - 444 us) |
+| rotated-L7-r7-d2-biased10-p0.001 | dem_compile | 832 us | 685 us (668 us - 691 us) | 428 us (426 us - 434 us) |
+| rotated-L9-r9-d2-biased10-p0.001 | dem | 33.2 ms | 24.9 ms (24.3 ms - 25.3 ms) | 5.84 ms (5.82 ms - 6.26 ms) |
+| rotated-L9-r9-d2-biased10-p0.001 | frame_compile | 62.1 ms | 4.8 ms (4.26 ms - 5.73 ms) | 519 us (502 us - 547 us) |
+| rotated-L9-r9-d2-biased10-p0.001 | dem_compile | 1.58 ms | 1.42 ms (1.4 ms - 1.44 ms) | 912 us (909 us - 919 us) |
+| rotated-L11-r11-d2-biased10-p0.001 | dem | 58.5 ms | 44.4 ms (43.6 ms - 44.5 ms) | 10.8 ms (10.7 ms - 11.7 ms) |
+| rotated-L11-r11-d2-biased10-p0.001 | frame_compile | 64 ms | 9.13 ms (7.73 ms - 9.41 ms) | 644 us (622 us - 682 us) |
+| rotated-L11-r11-d2-biased10-p0.001 | dem_compile | 2.85 ms | 2.71 ms (2.61 ms - 2.77 ms) | 1.71 ms (1.71 ms - 1.72 ms) |
+| rotated-L13-r13-d2-biased10-p0.001 | dem | 97.8 ms | 76.5 ms (75.1 ms - 78 ms) | 19.5 ms (19.4 ms - 21.8 ms) |
+| rotated-L13-r13-d2-biased10-p0.001 | frame_compile | 75.1 ms | 14.9 ms (13.9 ms - 15.4 ms) | 820 us (803 us - 884 us) |
+| rotated-L13-r13-d2-biased10-p0.001 | dem_compile | 4.8 ms | 4.51 ms (4.47 ms - 4.6 ms) | 2.83 ms (2.83 ms - 2.84 ms) |
+| rotated-L15-r15-d2-biased10-p0.001 | dem | 149 ms | 117 ms (116 ms - 119 ms) | 30.6 ms (30.3 ms - 33.8 ms) |
+| rotated-L15-r15-d2-biased10-p0.001 | frame_compile | 79 ms | 15.7 ms (14.2 ms - 26.2 ms) | 1.01 ms (1 ms - 1.08 ms) |
+| rotated-L15-r15-d2-biased10-p0.001 | dem_compile | 7.9 ms | 7.69 ms (7.43 ms - 7.73 ms) | 4.54 ms (4.53 ms - 4.58 ms) |
+| rotated-L17-r17-d2-biased10-p0.001 | dem | 219 ms | 179 ms (176 ms - 181 ms) | 47.6 ms (47.3 ms - 52.6 ms) |
+| rotated-L17-r17-d2-biased10-p0.001 | frame_compile | 89.8 ms | 31.7 ms (26.2 ms - 33.6 ms) | 1.26 ms (1.24 ms - 1.45 ms) |
+| rotated-L17-r17-d2-biased10-p0.001 | dem_compile | 11.7 ms | 11.5 ms (11.3 ms - 12 ms) | 6.83 ms (6.8 ms - 6.99 ms) |
+| rotated-L19-r19-d2-biased10-p0.001 | dem | 306 ms | 254 ms (249 ms - 262 ms) | 71.3 ms (70.9 ms - 77 ms) |
+| rotated-L19-r19-d2-biased10-p0.001 | frame_compile | 101 ms | 43.6 ms (32.9 ms - 48 ms) | 1.56 ms (1.54 ms - 1.67 ms) |
+| rotated-L19-r19-d2-biased10-p0.001 | dem_compile | 16.9 ms | 17.3 ms (17.1 ms - 17.4 ms) | 9.93 ms (9.82 ms - 9.95 ms) |
+| unrotated-L3-r3-d2-biased10-p0.001 | dem | 3.92 ms | 2.48 ms (2.46 ms - 2.52 ms) | 353 us (349 us - 377 us) |
+| unrotated-L3-r3-d2-biased10-p0.001 | frame_compile | 74.4 ms | 1.19 ms (1.11 ms - 1.6 ms) | 229 us (222 us - 262 us) |
+| unrotated-L3-r3-d2-biased10-p0.001 | dem_compile | 307 us | 101 us (100 us - 102 us) | 53.8 us (52.5 us - 56.1 us) |
+| unrotated-L5-r5-d2-biased10-p0.001 | dem | 12.1 ms | 8.05 ms (8.05 ms - 8.09 ms) | 1.69 ms (1.68 ms - 1.71 ms) |
+| unrotated-L5-r5-d2-biased10-p0.001 | frame_compile | 79.9 ms | 2.59 ms (2.41 ms - 3 ms) | 332 us (315 us - 354 us) |
+| unrotated-L5-r5-d2-biased10-p0.001 | dem_compile | 637 us | 436 us (433 us - 930 us) | 283 us (282 us - 293 us) |
+| unrotated-L7-r7-d2-biased10-p0.001 | dem | 28 ms | 20.2 ms (20.1 ms - 20.5 ms) | 4.83 ms (4.81 ms - 5.21 ms) |
+| unrotated-L7-r7-d2-biased10-p0.001 | frame_compile | 61.3 ms | 4.97 ms (3.92 ms - 5.14 ms) | 437 us (426 us - 473 us) |
+| unrotated-L7-r7-d2-biased10-p0.001 | dem_compile | 1.34 ms | 1.17 ms (1.15 ms - 1.19 ms) | 753 us (751 us - 766 us) |
+| unrotated-L9-r9-d2-biased10-p0.001 | dem | 57.9 ms | 43.3 ms (42.9 ms - 44.6 ms) | 10.7 ms (10.6 ms - 11.5 ms) |
+| unrotated-L9-r9-d2-biased10-p0.001 | frame_compile | 69.4 ms | 9.79 ms (8.39 ms - 11.3 ms) | 599 us (574 us - 624 us) |
+| unrotated-L9-r9-d2-biased10-p0.001 | dem_compile | 2.72 ms | 2.59 ms (2.56 ms - 2.64 ms) | 1.68 ms (1.67 ms - 1.68 ms) |
+| unrotated-L11-r11-d2-biased10-p0.001 | dem | 109 ms | 84 ms (82.1 ms - 84.7 ms) | 20.5 ms (20.2 ms - 23.2 ms) |
+| unrotated-L11-r11-d2-biased10-p0.001 | frame_compile | 75.1 ms | 19 ms (17.1 ms - 20.2 ms) | 827 us (784 us - 869 us) |
+| unrotated-L11-r11-d2-biased10-p0.001 | dem_compile | 5.32 ms | 5.09 ms (5.07 ms - 5.12 ms) | 3.16 ms (3.15 ms - 3.16 ms) |
+| unrotated-L13-r13-d2-biased10-p0.001 | dem | 185 ms | 145 ms (141 ms - 147 ms) | 38.2 ms (37.9 ms - 41.9 ms) |
+| unrotated-L13-r13-d2-biased10-p0.001 | frame_compile | 140 ms | 28.9 ms (27.7 ms - 32.5 ms) | 1.08 ms (1.06 ms - 1.23 ms) |
+| unrotated-L13-r13-d2-biased10-p0.001 | dem_compile | 9.5 ms | 9.25 ms (9.11 ms - 81.5 ms) | 5.59 ms (5.58 ms - 5.6 ms) |
+| repetition-L3-r3-d2-biased10-p0.001 | dem | 1.73 ms | 978 us (963 us - 1.05 ms) | 74.4 us (70.1 us - 138 us) |
+| repetition-L3-r3-d2-biased10-p0.001 | frame_compile | 74.8 ms | 824 us (777 us - 908 us) | 129 us (121 us - 165 us) |
+| repetition-L3-r3-d2-biased10-p0.001 | dem_compile | 130 us | 34.9 us (33.8 us - 108 us) | 17.9 us (16.9 us - 19.3 us) |
+| repetition-L9-r9-d2-biased10-p0.001 | dem | 4.36 ms | 3.05 ms (3.02 ms - 3.05 ms) | 345 us (339 us - 396 us) |
+| repetition-L9-r9-d2-biased10-p0.001 | frame_compile | 74.6 ms | 1.47 ms (1.45 ms - 1.49 ms) | 212 us (203 us - 247 us) |
+| repetition-L9-r9-d2-biased10-p0.001 | dem_compile | 990 us | 91.2 us (90.7 us - 92.6 us) | 45.4 us (44.1 us - 47.8 us) |
+| repetition-L27-r27-d2-biased10-p0.001 | dem | 21.6 ms | 16.4 ms (16.4 ms - 16.5 ms) | 2.41 ms (2.41 ms - 2.7 ms) |
+| repetition-L27-r27-d2-biased10-p0.001 | frame_compile | 58.7 ms | 3.71 ms (3.27 ms - 3.98 ms) | 488 us (480 us - 525 us) |
+| repetition-L27-r27-d2-biased10-p0.001 | dem_compile | 544 us | 428 us (422 us - 640 us) | 263 us (260 us - 284 us) |
+| repetition-L81-r81-d2-biased10-p0.001 | dem | 161 ms | 130 ms (127 ms - 131 ms) | 20.3 ms (20.2 ms - 23.6 ms) |
+| repetition-L81-r81-d2-biased10-p0.001 | frame_compile | 79 ms | 25.3 ms (24.5 ms - 26.3 ms) | 1.67 ms (1.66 ms - 1.78 ms) |
+| repetition-L81-r81-d2-biased10-p0.001 | dem_compile | 3.77 ms | 3.64 ms (3.54 ms - 3.7 ms) | 2.12 ms (2.11 ms - 2.15 ms) |
+| rotated-L3-r3-d2-dep-p0.001 | dem | 526 us | 190 us (182 us - 196 us) | 108 us (99.3 us - 114 us) |
+| rotated-L3-r3-d2-dep-p0.001 | frame_compile | 13.9 ms | 267 us (242 us - 269 us) | 139 us (122 us - 176 us) |
+| rotated-L3-r3-d2-dep-p0.001 | dem_compile | 922 us | 49.7 us (48.1 us - 54.3 us) | 38.3 us (36.7 us - 39.9 us) |
+| rotated-L5-r5-d2-dep-p0.001 | dem | 1.77 ms | 773 us (761 us - 786 us) | 486 us (478 us - 569 us) |
+| rotated-L5-r5-d2-dep-p0.001 | frame_compile | 15.3 ms | 435 us (416 us - 444 us) | 158 us (149 us - 188 us) |
+| rotated-L5-r5-d2-dep-p0.001 | dem_compile | 427 us | 203 us (200 us - 216 us) | 128 us (127 us - 130 us) |
+| rotated-L7-r7-d2-dep-p0.001 | dem | 4.58 ms | 2.08 ms (2.07 ms - 2.08 ms) | 1.39 ms (1.37 ms - 1.39 ms) |
+| rotated-L7-r7-d2-dep-p0.001 | frame_compile | 16 ms | 1.43 ms (1.41 ms - 1.58 ms) | 194 us (182 us - 234 us) |
+| rotated-L7-r7-d2-dep-p0.001 | dem_compile | 637 us | 492 us (489 us - 741 us) | 327 us (323 us - 335 us) |
+| rotated-L9-r9-d2-dep-p0.001 | dem | 9.74 ms | 4.65 ms (4.61 ms - 4.86 ms) | 3.01 ms (2.98 ms - 23.7 ms) |
+| rotated-L9-r9-d2-dep-p0.001 | frame_compile | 19.6 ms | 2.15 ms (2.14 ms - 2.4 ms) | 276 us (241 us - 280 us) |
+| rotated-L9-r9-d2-dep-p0.001 | dem_compile | 1.13 ms | 999 us (990 us - 1 ms) | 669 us (668 us - 679 us) |
+| rotated-L11-r11-d2-dep-p0.001 | dem | 17.6 ms | 9.99 ms (9.75 ms - 10.3 ms) | 6.09 ms (5.84 ms - 6.59 ms) |
+| rotated-L11-r11-d2-dep-p0.001 | frame_compile | 21.3 ms | 3.26 ms (3.25 ms - 3.29 ms) | 310 us (293 us - 347 us) |
+| rotated-L11-r11-d2-dep-p0.001 | dem_compile | 2.06 ms | 1.9 ms (1.85 ms - 2.21 ms) | 1.3 ms (1.29 ms - 1.3 ms) |
+| rotated-L13-r13-d2-dep-p0.001 | dem | 29.2 ms | 17.6 ms (17.3 ms - 17.8 ms) | 10.9 ms (10.8 ms - 13.1 ms) |
+| rotated-L13-r13-d2-dep-p0.001 | frame_compile | 26.9 ms | 6.13 ms (6.07 ms - 6.87 ms) | 405 us (395 us - 452 us) |
+| rotated-L13-r13-d2-dep-p0.001 | dem_compile | 3.43 ms | 3.15 ms (3.11 ms - 3.23 ms) | 2.12 ms (2.12 ms - 2.14 ms) |
+| rotated-L15-r15-d2-dep-p0.001 | dem | 43.8 ms | 29.8 ms (29.2 ms - 30.5 ms) | 19.1 ms (18.9 ms - 21.1 ms) |
+| rotated-L15-r15-d2-dep-p0.001 | frame_compile | 31.7 ms | 8.48 ms (8.26 ms - 9.07 ms) | 528 us (521 us - 589 us) |
+| rotated-L15-r15-d2-dep-p0.001 | dem_compile | 5.11 ms | 4.88 ms (4.85 ms - 4.98 ms) | 3.23 ms (3.22 ms - 3.25 ms) |
+| rotated-L17-r17-d2-dep-p0.001 | dem | 65.2 ms | 45.8 ms (45.5 ms - 46.1 ms) | 31.5 ms (31.3 ms - 33.9 ms) |
+| rotated-L17-r17-d2-dep-p0.001 | frame_compile | 38.5 ms | 10.4 ms (10.3 ms - 45.2 ms) | 690 us (680 us - 736 us) |
+| rotated-L17-r17-d2-dep-p0.001 | dem_compile | 7.68 ms | 7.75 ms (7.64 ms - 7.78 ms) | 5.36 ms (5.33 ms - 5.42 ms) |
+| rotated-L19-r19-d2-dep-p0.001 | dem | 89.3 ms | 66.2 ms (65.7 ms - 66.6 ms) | 47.4 ms (47.1 ms - 50 ms) |
+| rotated-L19-r19-d2-dep-p0.001 | frame_compile | 47 ms | 18.1 ms (17.7 ms - 19.6 ms) | 913 us (871 us - 968 us) |
+| rotated-L19-r19-d2-dep-p0.001 | dem_compile | 11.4 ms | 12.4 ms (12.1 ms - 12.7 ms) | 8.35 ms (8.33 ms - 8.41 ms) |
+| unrotated-L3-r3-d2-dep-p0.001 | dem | 696 us | 269 us (261 us - 330 us) | 155 us (151 us - 164 us) |
+| unrotated-L3-r3-d2-dep-p0.001 | frame_compile | 14 ms | 285 us (265 us - 293 us) | 135 us (129 us - 167 us) |
+| unrotated-L3-r3-d2-dep-p0.001 | dem_compile | 1.12 ms | 88.4 us (86.9 us - 95.2 us) | 53.8 us (51.1 us - 55 us) |
+| unrotated-L5-r5-d2-dep-p0.001 | dem | 2.98 ms | 1.28 ms (1.27 ms - 1.32 ms) | 834 us (829 us - 974 us) |
+| unrotated-L5-r5-d2-dep-p0.001 | frame_compile | 16.5 ms | 643 us (629 us - 648 us) | 173 us (164 us - 196 us) |
+| unrotated-L5-r5-d2-dep-p0.001 | dem_compile | 639 us | 316 us (311 us - 655 us) | 204 us (203 us - 208 us) |
+| unrotated-L7-r7-d2-dep-p0.001 | dem | 8.32 ms | 3.72 ms (3.69 ms - 3.83 ms) | 2.52 ms (2.5 ms - 2.87 ms) |
+| unrotated-L7-r7-d2-dep-p0.001 | frame_compile | 19 ms | 1.97 ms (1.95 ms - 2.02 ms) | 231 us (219 us - 279 us) |
+| unrotated-L7-r7-d2-dep-p0.001 | dem_compile | 977 us | 844 us (836 us - 850 us) | 564 us (562 us - 570 us) |
+| unrotated-L9-r9-d2-dep-p0.001 | dem | 17.9 ms | 9.73 ms (9.68 ms - 10.2 ms) | 6.03 ms (5.74 ms - 6.43 ms) |
+| unrotated-L9-r9-d2-dep-p0.001 | frame_compile | 22.8 ms | 3.38 ms (3.36 ms - 3.4 ms) | 315 us (295 us - 349 us) |
+| unrotated-L9-r9-d2-dep-p0.001 | dem_compile | 2.02 ms | 1.94 ms (1.89 ms - 1.96 ms) | 1.28 ms (1.28 ms - 1.29 ms) |
+| unrotated-L11-r11-d2-dep-p0.001 | dem | 32.7 ms | 19.8 ms (19.8 ms - 20.2 ms) | 12.5 ms (12.5 ms - 14.6 ms) |
+| unrotated-L11-r11-d2-dep-p0.001 | frame_compile | 30 ms | 7.11 ms (7.08 ms - 7.41 ms) | 453 us (424 us - 488 us) |
+| unrotated-L11-r11-d2-dep-p0.001 | dem_compile | 3.71 ms | 3.54 ms (3.48 ms - 3.6 ms) | 2.4 ms (2.39 ms - 2.4 ms) |
+| unrotated-L13-r13-d2-dep-p0.001 | dem | 55.1 ms | 37.9 ms (37.5 ms - 38.6 ms) | 25.8 ms (25.7 ms - 28 ms) |
+| unrotated-L13-r13-d2-dep-p0.001 | frame_compile | 36.4 ms | 9.14 ms (9.01 ms - 11.7 ms) | 621 us (595 us - 660 us) |
+| unrotated-L13-r13-d2-dep-p0.001 | dem_compile | 6.28 ms | 6.3 ms (6.28 ms - 6.38 ms) | 4.29 ms (4.24 ms - 4.85 ms) |
+| repetition-L3-r3-d2-dep-p0.001 | dem | 274 us | 65.5 us (63.5 us - 76.5 us) | 27.1 us (24.8 us - 33.9 us) |
+| repetition-L3-r3-d2-dep-p0.001 | frame_compile | 13.4 ms | 194 us (181 us - 205 us) | 85.6 us (80.7 us - 118 us) |
+| repetition-L3-r3-d2-dep-p0.001 | dem_compile | 142 us | 29.3 us (27.8 us - 30.6 us) | 20.9 us (19.7 us - 23.9 us) |
+| repetition-L9-r9-d2-dep-p0.001 | dem | 810 us | 332 us (329 us - 338 us) | 192 us (189 us - 200 us) |
+| repetition-L9-r9-d2-dep-p0.001 | frame_compile | 14 ms | 327 us (318 us - 357 us) | 95.8 us (89.6 us - 131 us) |
+| repetition-L9-r9-d2-dep-p0.001 | dem_compile | 390 us | 93.9 us (91.1 us - 94.5 us) | 58 us (56.3 us - 59 us) |
+| repetition-L27-r27-d2-dep-p0.001 | dem | 5.33 ms | 2.62 ms (2.6 ms - 2.75 ms) | 1.72 ms (1.71 ms - 1.92 ms) |
+| repetition-L27-r27-d2-dep-p0.001 | frame_compile | 16.4 ms | 1.56 ms (1.54 ms - 1.59 ms) | 160 us (151 us - 195 us) |
+| repetition-L27-r27-d2-dep-p0.001 | dem_compile | 727 us | 603 us (597 us - 613 us) | 382 us (381 us - 390 us) |
+| repetition-L81-r81-d2-dep-p0.001 | dem | 44.2 ms | 29.2 ms (29 ms - 30.1 ms) | 18.9 ms (18.8 ms - 21.2 ms) |
+| repetition-L81-r81-d2-dep-p0.001 | frame_compile | 31.2 ms | 8.8 ms (8.39 ms - 9.5 ms) | 581 us (573 us - 629 us) |
+| repetition-L81-r81-d2-dep-p0.001 | dem_compile | 5.41 ms | 5.26 ms (5.23 ms - 5.37 ms) | 3.35 ms (3.34 ms - 3.41 ms) |
 <!-- END suite:xtim -->
 
 ## sdim against QuickQudits at prime d
 
 <!-- BEGIN suite:quickqudits -->
-Run 2026-12-15T02:18:59 to 2026-12-15T02:56:10: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.1/1.1/12.6 at the start and 1.0/1.0/2.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. Code (sdim and this harness) from commit b7c4433ebb08.
+Run 2026-12-15T05:48:34 to 2026-12-15T06:25:28: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.0/1.0/1.0 at the start and 1.0/1.0/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. Code (sdim and this harness) from commit 9e221039a226.
 - quickqudits: llvmlite 0.50.0, matplotlib 3.11.2, numba 0.68.1, numpy 2.5.5, quickqudits 1.0.1, quickqudits_commit 20094b0bb533
-- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit b7c4433ebb081e34a98482fafdc9fab459c1c7f0
+- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 9e221039a22694b96e86b458f6b8f1c6e0004927
+
+**Setup comparisons use fresh sdim inputs.** The first call of a step is in a warm adapter process, not a fresh interpreter. Reused inputs are shown separately below.
 
 Modelling differences, all forced by what QuickQudits 1.0.1 supports:
 
@@ -1663,168 +2063,168 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 175 us (171 us - 182 us) | 519 us (515 us - 528 us) | 2.96 |
-| rotated L=5 d=3 dep1 p=0.001 | 496 us (489 us - 718 us) | 2.07 ms (2.05 ms - 2.09 ms) | 4.17 |
-| rotated L=7 d=3 dep1 p=0.001 | 1.15 ms (1.14 ms - 1.16 ms) | 6.27 ms (6.16 ms - 6.33 ms) | 5.46 |
-| rotated L=9 d=3 dep1 p=0.001 | 2.36 ms (2.35 ms - 2.37 ms) | 13.5 ms (13.4 ms - 27.8 ms) | 5.69 |
-| rotated L=11 d=3 dep1 p=0.001 | 4.18 ms (4.17 ms - 4.22 ms) | 38.6 ms (25.1 ms - 39.7 ms) | 9.22 |
-| rotated L=13 d=3 dep1 p=0.001 | 6.9 ms (6.83 ms - 22.2 ms) | 56.7 ms (42.6 ms - 57.4 ms) | 8.21 |
-| repetition L=3 d=3 dep1 p=0.001 | 88 us (84.7 us - 95.6 us) | 194 us (193 us - 206 us) | 2.21 |
-| repetition L=5 d=3 dep1 p=0.001 | 165 us (156 us - 170 us) | 359 us (355 us - 367 us) | 2.17 |
-| repetition L=9 d=3 dep1 p=0.001 | 365 us (362 us - 371 us) | 897 us (892 us - 913 us) | 2.46 |
-| repetition L=13 d=3 dep1 p=0.001 | 650 us (647 us - 855 us) | 2.26 ms (2.24 ms - 2.32 ms) | 3.48 |
-| repetition L=17 d=3 dep1 p=0.001 | 1.09 ms (1.08 ms - 1.11 ms) | 3.09 ms (3.06 ms - 3.2 ms) | 2.83 |
-| repetition L=25 d=3 dep1 p=0.001 | 2.12 ms (2.11 ms - 2.14 ms) | 6.8 ms (6.64 ms - 6.83 ms) | 3.21 |
-| unrotated L=3 d=3 dep1 p=0.001 | 209 us (205 us - 217 us) | 736 us (727 us - 754 us) | 3.53 |
-| unrotated L=5 d=3 dep1 p=0.001 | 728 us (726 us - 931 us) | 3.73 ms (3.73 ms - 3.74 ms) | 5.12 |
-| unrotated L=7 d=3 dep1 p=0.001 | 1.97 ms (1.96 ms - 1.97 ms) | 11.3 ms (11 ms - 24.7 ms) | 5.7 |
+| rotated L=3 d=3 dep1 p=0.001 | 175 us (171 us - 184 us) | 527 us (522 us - 540 us) | 3.02 |
+| rotated L=5 d=3 dep1 p=0.001 | 494 us (490 us - 695 us) | 2.11 ms (2.1 ms - 2.11 ms) | 4.26 |
+| rotated L=7 d=3 dep1 p=0.001 | 1.16 ms (1.15 ms - 1.18 ms) | 6.21 ms (6.12 ms - 6.28 ms) | 5.36 |
+| rotated L=9 d=3 dep1 p=0.001 | 2.36 ms (2.35 ms - 2.37 ms) | 13.5 ms (13.5 ms - 27.3 ms) | 5.73 |
+| rotated L=11 d=3 dep1 p=0.001 | 4.15 ms (4.14 ms - 4.48 ms) | 38.5 ms (25 ms - 39.3 ms) | 9.26 |
+| rotated L=13 d=3 dep1 p=0.001 | 6.99 ms (6.92 ms - 24.6 ms) | 56.6 ms (42.8 ms - 57.8 ms) | 8.1 |
+| repetition L=3 d=3 dep1 p=0.001 | 89.1 us (86.6 us - 94.3 us) | 199 us (194 us - 223 us) | 2.23 |
+| repetition L=5 d=3 dep1 p=0.001 | 165 us (160 us - 173 us) | 356 us (350 us - 367 us) | 2.15 |
+| repetition L=9 d=3 dep1 p=0.001 | 369 us (366 us - 374 us) | 907 us (899 us - 912 us) | 2.46 |
+| repetition L=13 d=3 dep1 p=0.001 | 670 us (647 us - 689 us) | 1.76 ms (1.75 ms - 1.78 ms) | 2.64 |
+| repetition L=17 d=3 dep1 p=0.001 | 1.09 ms (1.09 ms - 1.11 ms) | 3.1 ms (3.07 ms - 3.19 ms) | 2.83 |
+| repetition L=25 d=3 dep1 p=0.001 | 2.14 ms (2.12 ms - 2.15 ms) | 7.01 ms (6.83 ms - 7.04 ms) | 3.28 |
+| unrotated L=3 d=3 dep1 p=0.001 | 210 us (210 us - 225 us) | 748 us (739 us - 752 us) | 3.55 |
+| unrotated L=5 d=3 dep1 p=0.001 | 724 us (717 us - 819 us) | 3.78 ms (3.77 ms - 3.81 ms) | 5.22 |
+| unrotated L=7 d=3 dep1 p=0.001 | 1.99 ms (1.97 ms - 2.01 ms) | 11.4 ms (11.2 ms - 24.9 ms) | 5.71 |
 
 **tableau_run** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 136 us (129 us - 151 us) | 4.49 ms (4.47 ms - 4.52 ms) | 33 |
-| rotated L=5 d=3 dep1 p=0.001 | 613 us (606 us - 627 us) | 24.1 ms (24 ms - 24.4 ms) | 39.3 |
-| rotated L=7 d=3 dep1 p=0.001 | 5.83 ms (5.82 ms - 5.84 ms) | 84.4 ms (84.2 ms - 84.9 ms) | 14.5 |
-| rotated L=9 d=3 dep1 p=0.001 | 22.8 ms (22.8 ms - 23 ms) | 248 ms (247 ms - 250 ms) | 10.9 |
-| rotated L=11 d=3 dep1 p=0.001 | 71.8 ms (71.3 ms - 72.3 ms) | 628 ms (626 ms - 630 ms) | 8.74 |
-| rotated L=13 d=3 dep1 p=0.001 | 208 ms (207 ms - 210 ms) | 1.49 s (1.49 s - 1.5 s) | 7.19 |
-| repetition L=3 d=3 dep1 p=0.001 | 80.9 us (74.8 us - 92.9 us) | 864 us (860 us - 878 us) | 10.7 |
-| repetition L=5 d=3 dep1 p=0.001 | 95.1 us (86.6 us - 108 us) | 2.58 ms (2.58 ms - 2.78 ms) | 27.2 |
-| repetition L=9 d=3 dep1 p=0.001 | 169 us (162 us - 186 us) | 9.04 ms (9.01 ms - 9.05 ms) | 53.4 |
-| repetition L=13 d=3 dep1 p=0.001 | 373 us (366 us - 401 us) | 21.1 ms (20.8 ms - 21.2 ms) | 56.6 |
-| repetition L=17 d=3 dep1 p=0.001 | 862 us (856 us - 1.05 ms) | 37.9 ms (37.9 ms - 38.1 ms) | 43.9 |
-| repetition L=25 d=3 dep1 p=0.001 | 5.84 ms (5.81 ms - 5.85 ms) | 103 ms (103 ms - 103 ms) | 17.7 |
-| unrotated L=3 d=3 dep1 p=0.001 | 179 us (176 us - 200 us) | 7.22 ms (7.22 ms - 7.28 ms) | 40.2 |
-| unrotated L=5 d=3 dep1 p=0.001 | 1.41 ms (1.4 ms - 1.44 ms) | 48.2 ms (48.2 ms - 48.4 ms) | 34.3 |
-| unrotated L=7 d=3 dep1 p=0.001 | 17.3 ms (17.3 ms - 17.7 ms) | 201 ms (200 ms - 201 ms) | 11.6 |
+| rotated L=3 d=3 dep1 p=0.001 | 64 us (58.4 us - 73.3 us) | 4.49 ms (4.46 ms - 4.59 ms) | 70.2 |
+| rotated L=5 d=3 dep1 p=0.001 | 459 us (453 us - 469 us) | 24.8 ms (24.8 ms - 24.9 ms) | 54.1 |
+| rotated L=7 d=3 dep1 p=0.001 | 2.77 ms (2.76 ms - 2.83 ms) | 82.6 ms (82.1 ms - 82.9 ms) | 29.9 |
+| rotated L=9 d=3 dep1 p=0.001 | 11.9 ms (11.8 ms - 31 ms) | 245 ms (244 ms - 245 ms) | 20.6 |
+| rotated L=11 d=3 dep1 p=0.001 | 62.5 ms (62.2 ms - 62.7 ms) | 632 ms (631 ms - 633 ms) | 10.1 |
+| rotated L=13 d=3 dep1 p=0.001 | 182 ms (181 ms - 182 ms) | 1.49 s (1.49 s - 1.5 s) | 8.2 |
+| repetition L=3 d=3 dep1 p=0.001 | 33.8 us (30.4 us - 42.7 us) | 865 us (860 us - 870 us) | 25.6 |
+| repetition L=5 d=3 dep1 p=0.001 | 41.5 us (37.3 us - 51.3 us) | 2.58 ms (2.57 ms - 2.61 ms) | 62.1 |
+| repetition L=9 d=3 dep1 p=0.001 | 96.3 us (91.8 us - 106 us) | 8.97 ms (8.95 ms - 9 ms) | 93.1 |
+| repetition L=13 d=3 dep1 p=0.001 | 261 us (247 us - 275 us) | 20.1 ms (20.1 ms - 20.2 ms) | 77.1 |
+| repetition L=17 d=3 dep1 p=0.001 | 608 us (603 us - 937 us) | 38.8 ms (38.6 ms - 38.8 ms) | 63.7 |
+| repetition L=25 d=3 dep1 p=0.001 | 2.35 ms (2.34 ms - 19.7 ms) | 104 ms (104 ms - 104 ms) | 44.2 |
+| unrotated L=3 d=3 dep1 p=0.001 | 91.7 us (88.1 us - 102 us) | 7.44 ms (7.39 ms - 7.5 ms) | 81.2 |
+| unrotated L=5 d=3 dep1 p=0.001 | 1.13 ms (1.12 ms - 1.14 ms) | 48.2 ms (48.1 ms - 49 ms) | 42.5 |
+| unrotated L=7 d=3 dep1 p=0.001 | 8.42 ms (8.32 ms - 26.6 ms) | 199 ms (198 ms - 200 ms) | 23.6 |
 
 **frame_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 152 us (142 us - 197 us) | 14.6 ms (14.6 ms - 14.7 ms) | 96.2 |
-| rotated L=5 d=3 dep1 p=0.001 | 233 us (224 us - 279 us) | 74.5 ms (74.2 ms - 74.7 ms) | 319 |
-| rotated L=7 d=3 dep1 p=0.001 | 478 us (467 us - 548 us) | 238 ms (238 ms - 241 ms) | 498 |
-| rotated L=9 d=3 dep1 p=0.001 | 1.28 ms (1.23 ms - 2.59 ms) | 594 ms (593 ms - 595 ms) | 464 |
-| rotated L=11 d=3 dep1 p=0.001 | 6.35 ms (6.27 ms - 7.95 ms) | 1.32 s (1.32 s - 1.34 s) | 208 |
-| rotated L=13 d=3 dep1 p=0.001 | 14.8 ms (14.7 ms - 15.1 ms) | 2.79 s (2.61 s - 2.86 s) | 189 |
-| repetition L=3 d=3 dep1 p=0.001 | 112 us (105 us - 159 us) | 2.9 ms (2.88 ms - 3.05 ms) | 25.8 |
-| repetition L=5 d=3 dep1 p=0.001 | 121 us (111 us - 159 us) | 8.38 ms (8.38 ms - 8.4 ms) | 69.1 |
-| repetition L=9 d=3 dep1 p=0.001 | 139 us (137 us - 183 us) | 28.6 ms (28.6 ms - 29 ms) | 206 |
-| repetition L=13 d=3 dep1 p=0.001 | 211 us (197 us - 283 us) | 63.3 ms (63.1 ms - 63.7 ms) | 300 |
-| repetition L=17 d=3 dep1 p=0.001 | 306 us (296 us - 390 us) | 113 ms (113 ms - 114 ms) | 371 |
-| repetition L=25 d=3 dep1 p=0.001 | 742 us (728 us - 1.46 ms) | 272 ms (271 ms - 299 ms) | 366 |
-| unrotated L=3 d=3 dep1 p=0.001 | 155 us (142 us - 233 us) | 22.9 ms (22.8 ms - 22.9 ms) | 148 |
-| unrotated L=5 d=3 dep1 p=0.001 | 314 us (306 us - 363 us) | 138 ms (137 ms - 139 ms) | 440 |
-| unrotated L=7 d=3 dep1 p=0.001 | 956 us (934 us - 1.88 ms) | 490 ms (489 ms - 491 ms) | 512 |
+| rotated L=3 d=3 dep1 p=0.001 | 539 us (527 us - 562 us) | 14.4 ms (14.4 ms - 14.4 ms) | 26.7 |
+| rotated L=5 d=3 dep1 p=0.001 | 996 us (988 us - 1.29 ms) | 76.1 ms (76 ms - 76.7 ms) | 76.5 |
+| rotated L=7 d=3 dep1 p=0.001 | 5.12 ms (5.11 ms - 5.42 ms) | 235 ms (234 ms - 235 ms) | 45.8 |
+| rotated L=9 d=3 dep1 p=0.001 | 20.3 ms (20.3 ms - 21.1 ms) | 591 ms (589 ms - 592 ms) | 29.1 |
+| rotated L=11 d=3 dep1 p=0.001 | 77.3 ms (77.1 ms - 78.7 ms) | 1.32 s (1.31 s - 1.32 s) | 17 |
+| rotated L=13 d=3 dep1 p=0.001 | 212 ms (211 ms - 212 ms) | 2.86 s (2.63 s - 2.87 s) | 13.5 |
+| repetition L=3 d=3 dep1 p=0.001 | 399 us (375 us - 409 us) | 2.89 ms (2.88 ms - 3.01 ms) | 7.23 |
+| repetition L=5 d=3 dep1 p=0.001 | 447 us (435 us - 466 us) | 8.37 ms (8.32 ms - 8.39 ms) | 18.7 |
+| repetition L=9 d=3 dep1 p=0.001 | 418 us (409 us - 432 us) | 28.3 ms (28.3 ms - 28.5 ms) | 67.7 |
+| repetition L=13 d=3 dep1 p=0.001 | 855 us (846 us - 877 us) | 61.7 ms (61.6 ms - 61.8 ms) | 72.2 |
+| repetition L=17 d=3 dep1 p=0.001 | 2.03 ms (2.02 ms - 2.08 ms) | 114 ms (114 ms - 115 ms) | 56.3 |
+| repetition L=25 d=3 dep1 p=0.001 | 6.16 ms (6.15 ms - 6.21 ms) | 271 ms (270 ms - 298 ms) | 44 |
+| unrotated L=3 d=3 dep1 p=0.001 | 635 us (619 us - 651 us) | 23.2 ms (23.1 ms - 23.5 ms) | 36.5 |
+| unrotated L=5 d=3 dep1 p=0.001 | 2.16 ms (2.14 ms - 2.25 ms) | 139 ms (138 ms - 139 ms) | 64.2 |
+| unrotated L=7 d=3 dep1 p=0.001 | 13.5 ms (13.4 ms - 15.4 ms) | 487 ms (487 ms - 491 ms) | 36.1 |
 
 **frame_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 39.9 ns (39.9 ns - 42.2 ns) | 10.7 us (10.7 us - 10.7 us) | 268 |
-| rotated L=5 d=3 dep1 p=0.001 | 176 ns (175 ns - 176 ns) | 45.3 us (45 us - 45.5 us) | 258 |
-| rotated L=7 d=3 dep1 p=0.001 | 487 ns (486 ns - 488 ns) | 141 us (141 us - 144 us) | 290 |
-| rotated L=9 d=3 dep1 p=0.001 | 1.07 us (1.07 us - 1.07 us) | 413 us (412 us - 414 us) | 385 |
-| rotated L=11 d=3 dep1 p=0.001 | 1.97 us (1.97 us - 1.98 us) | 863 us (862 us - 902 us) | 439 |
-| rotated L=13 d=3 dep1 p=0.001 | 3.34 us (3.34 us - 3.34 us) | 1.64 ms (1.58 ms - 1.64 ms) | 490 |
-| repetition L=3 d=3 dep1 p=0.001 | 7.52 ns (7.46 ns - 8.7 ns) | 1.96 us (1.96 us - 1.96 us) | 260 |
-| repetition L=5 d=3 dep1 p=0.001 | 11.1 ns (11 ns - 13 ns) | 6.4 us (6.39 us - 6.42 us) | 579 |
-| repetition L=9 d=3 dep1 p=0.001 | 36.3 ns (36.2 ns - 36.4 ns) | 18.5 us (18.5 us - 18.5 us) | 510 |
-| repetition L=13 d=3 dep1 p=0.001 | 71.5 ns (71.5 ns - 71.9 ns) | 35.7 us (35.3 us - 35.8 us) | 499 |
-| repetition L=17 d=3 dep1 p=0.001 | 119 ns (119 ns - 119 ns) | 62.1 us (61.9 us - 62.3 us) | 523 |
-| repetition L=25 d=3 dep1 p=0.001 | 271 ns (271 ns - 273 ns) | 167 us (167 us - 168 us) | 617 |
-| unrotated L=3 d=3 dep1 p=0.001 | 59.7 ns (59.4 ns - 60.2 ns) | 16 us (16 us - 16.1 us) | 269 |
-| unrotated L=5 d=3 dep1 p=0.001 | 294 ns (294 ns - 295 ns) | 85.7 us (85.6 us - 86 us) | 291 |
-| unrotated L=7 d=3 dep1 p=0.001 | 888 ns (887 ns - 889 ns) | 343 us (341 us - 345 us) | 387 |
+| rotated L=3 d=3 dep1 p=0.001 | 39.8 ns (39.8 ns - 42.8 ns) | 10.7 us (10.6 us - 10.7 us) | 268 |
+| rotated L=5 d=3 dep1 p=0.001 | 176 ns (176 ns - 177 ns) | 44.9 us (44.8 us - 45.3 us) | 255 |
+| rotated L=7 d=3 dep1 p=0.001 | 484 ns (483 ns - 485 ns) | 142 us (141 us - 144 us) | 293 |
+| rotated L=9 d=3 dep1 p=0.001 | 1.06 us (1.06 us - 1.06 us) | 414 us (414 us - 415 us) | 391 |
+| rotated L=11 d=3 dep1 p=0.001 | 1.98 us (1.97 us - 1.98 us) | 859 us (858 us - 863 us) | 435 |
+| rotated L=13 d=3 dep1 p=0.001 | 3.27 us (3.27 us - 3.28 us) | 1.64 ms (1.61 ms - 1.69 ms) | 501 |
+| repetition L=3 d=3 dep1 p=0.001 | 7.45 ns (7.43 ns - 8.73 ns) | 1.95 us (1.94 us - 1.95 us) | 262 |
+| repetition L=5 d=3 dep1 p=0.001 | 11 ns (11 ns - 13.6 ns) | 6.4 us (6.39 us - 6.43 us) | 579 |
+| repetition L=9 d=3 dep1 p=0.001 | 36.2 ns (36.1 ns - 36.2 ns) | 18.4 us (18.4 us - 18.4 us) | 509 |
+| repetition L=13 d=3 dep1 p=0.001 | 71.5 ns (71.5 ns - 71.6 ns) | 35.2 us (35 us - 35.6 us) | 492 |
+| repetition L=17 d=3 dep1 p=0.001 | 120 ns (120 ns - 120 ns) | 62.1 us (62 us - 62.2 us) | 517 |
+| repetition L=25 d=3 dep1 p=0.001 | 267 ns (267 ns - 268 ns) | 168 us (166 us - 172 us) | 628 |
+| unrotated L=3 d=3 dep1 p=0.001 | 59.8 ns (59.4 ns - 60 ns) | 16 us (16 us - 16 us) | 268 |
+| unrotated L=5 d=3 dep1 p=0.001 | 294 ns (293 ns - 295 ns) | 84.7 us (84.6 us - 85 us) | 289 |
+| unrotated L=7 d=3 dep1 p=0.001 | 883 ns (882 ns - 886 ns) | 337 us (337 us - 338 us) | 382 |
 
 **measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 181 ns (180 ns - 181 ns) | 10.1 us (10.1 us - 10.2 us) | 55.9 |
-| rotated L=5 d=3 dep1 p=0.001 | 785 ns (785 ns - 785 ns) | 45.7 us (45.6 us - 45.8 us) | 58.3 |
-| rotated L=7 d=3 dep1 p=0.001 | 2.19 us (2.19 us - 2.2 us) | 142 us (142 us - 142 us) | 64.7 |
-| rotated L=9 d=3 dep1 p=0.001 | 4.92 us (4.91 us - 4.92 us) | 421 us (421 us - 422 us) | 85.7 |
-| rotated L=11 d=3 dep1 p=0.001 | 9.09 us (9.09 us - 9.1 us) | 847 us (843 us - 849 us) | 93.2 |
-| rotated L=13 d=3 dep1 p=0.001 | 15.1 us (15.1 us - 15.1 us) | 1.61 ms (1.59 ms - 1.61 ms) | 106 |
-| repetition L=3 d=3 dep1 p=0.001 | 35.5 ns (35.5 ns - 37.5 ns) | 1.93 us (1.93 us - 1.94 us) | 54.4 |
-| repetition L=5 d=3 dep1 p=0.001 | 94.5 ns (94.3 ns - 94.6 ns) | 6.01 us (6.01 us - 6.03 us) | 63.6 |
-| repetition L=9 d=3 dep1 p=0.001 | 320 ns (320 ns - 321 ns) | 17.8 us (17.8 us - 17.9 us) | 55.8 |
-| repetition L=13 d=3 dep1 p=0.001 | 670 ns (668 ns - 673 ns) | 34.1 us (33.9 us - 34.4 us) | 50.8 |
-| repetition L=17 d=3 dep1 p=0.001 | 1.15 us (1.15 us - 1.15 us) | 59.1 us (58.9 us - 59.6 us) | 51.5 |
-| repetition L=25 d=3 dep1 p=0.001 | 2.51 us (2.51 us - 2.51 us) | 157 us (157 us - 158 us) | 62.5 |
-| unrotated L=3 d=3 dep1 p=0.001 | 261 ns (261 ns - 262 ns) | 15.8 us (15.8 us - 16 us) | 60.8 |
-| unrotated L=5 d=3 dep1 p=0.001 | 1.31 us (1.31 us - 1.32 us) | 84.6 us (84.2 us - 84.8 us) | 64.4 |
-| unrotated L=7 d=3 dep1 p=0.001 | 4.11 us (4.11 us - 4.12 us) | 352 us (351 us - 352 us) | 85.5 |
+| rotated L=3 d=3 dep1 p=0.001 | 181 ns (180 ns - 182 ns) | 10.1 us (10 us - 10.1 us) | 55.7 |
+| rotated L=5 d=3 dep1 p=0.001 | 794 ns (793 ns - 795 ns) | 45.5 us (45.3 us - 45.6 us) | 57.3 |
+| rotated L=7 d=3 dep1 p=0.001 | 2.19 us (2.19 us - 2.19 us) | 142 us (142 us - 143 us) | 64.9 |
+| rotated L=9 d=3 dep1 p=0.001 | 4.86 us (4.86 us - 4.87 us) | 422 us (420 us - 425 us) | 86.7 |
+| rotated L=11 d=3 dep1 p=0.001 | 8.82 us (8.82 us - 8.82 us) | 844 us (842 us - 848 us) | 95.7 |
+| rotated L=13 d=3 dep1 p=0.001 | 14.5 us (14.5 us - 14.5 us) | 1.61 ms (1.61 ms - 1.61 ms) | 111 |
+| repetition L=3 d=3 dep1 p=0.001 | 35.8 ns (35.5 ns - 38 ns) | 1.91 us (1.91 us - 1.92 us) | 53.4 |
+| repetition L=5 d=3 dep1 p=0.001 | 95 ns (94.7 ns - 96.1 ns) | 6.01 us (5.99 us - 6.02 us) | 63.3 |
+| repetition L=9 d=3 dep1 p=0.001 | 320 ns (320 ns - 322 ns) | 17.8 us (17.8 us - 17.8 us) | 55.6 |
+| repetition L=13 d=3 dep1 p=0.001 | 671 ns (671 ns - 672 ns) | 34.1 us (34 us - 34.2 us) | 50.8 |
+| repetition L=17 d=3 dep1 p=0.001 | 1.17 us (1.17 us - 1.17 us) | 59.1 us (59 us - 59.3 us) | 50.6 |
+| repetition L=25 d=3 dep1 p=0.001 | 2.51 us (2.51 us - 2.52 us) | 156 us (156 us - 156 us) | 62.1 |
+| unrotated L=3 d=3 dep1 p=0.001 | 260 ns (260 ns - 261 ns) | 15.8 us (15.8 us - 15.8 us) | 60.8 |
+| unrotated L=5 d=3 dep1 p=0.001 | 1.33 us (1.33 us - 1.33 us) | 83.7 us (83.4 us - 84.7 us) | 62.8 |
+| unrotated L=7 d=3 dep1 p=0.001 | 4.07 us (4.07 us - 4.08 us) | 347 us (347 us - 347 us) | 85.2 |
 
 **dem** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 115 us (112 us - 128 us) | not supported | - |
-| rotated L=5 d=3 dep1 p=0.001 | 583 us (568 us - 665 us) | not supported | - |
-| rotated L=7 d=3 dep1 p=0.001 | 1.62 ms (1.61 ms - 1.63 ms) | not supported | - |
-| rotated L=9 d=3 dep1 p=0.001 | 3.56 ms (3.54 ms - 3.96 ms) | not supported | - |
-| rotated L=11 d=3 dep1 p=0.001 | 7.67 ms (7.65 ms - 9.49 ms) | not supported | - |
-| rotated L=13 d=3 dep1 p=0.001 | 14.7 ms (14.6 ms - 16.5 ms) | not supported | - |
-| repetition L=3 d=3 dep1 p=0.001 | 26.9 us (24.9 us - 35 us) | not supported | - |
-| repetition L=5 d=3 dep1 p=0.001 | 66.4 us (62.3 us - 75.4 us) | not supported | - |
-| repetition L=9 d=3 dep1 p=0.001 | 201 us (198 us - 211 us) | not supported | - |
-| repetition L=13 d=3 dep1 p=0.001 | 414 us (408 us - 437 us) | not supported | - |
-| repetition L=17 d=3 dep1 p=0.001 | 715 us (707 us - 1.37 ms) | not supported | - |
-| repetition L=25 d=3 dep1 p=0.001 | 1.56 ms (1.55 ms - 1.73 ms) | not supported | - |
-| unrotated L=3 d=3 dep1 p=0.001 | 190 us (179 us - 356 us) | not supported | - |
-| unrotated L=5 d=3 dep1 p=0.001 | 997 us (981 us - 1.01 ms) | not supported | - |
-| unrotated L=7 d=3 dep1 p=0.001 | 2.98 ms (2.97 ms - 3.48 ms) | not supported | - |
+| rotated L=3 d=3 dep1 p=0.001 | 213 us (202 us - 225 us) | not supported | - |
+| rotated L=5 d=3 dep1 p=0.001 | 911 us (901 us - 919 us) | not supported | - |
+| rotated L=7 d=3 dep1 p=0.001 | 2.57 ms (2.56 ms - 2.58 ms) | not supported | - |
+| rotated L=9 d=3 dep1 p=0.001 | 5.74 ms (5.42 ms - 5.83 ms) | not supported | - |
+| rotated L=11 d=3 dep1 p=0.001 | 11.2 ms (11.2 ms - 11.7 ms) | not supported | - |
+| rotated L=13 d=3 dep1 p=0.001 | 19.9 ms (19.7 ms - 20.2 ms) | not supported | - |
+| repetition L=3 d=3 dep1 p=0.001 | 67.6 us (66 us - 74.6 us) | not supported | - |
+| repetition L=5 d=3 dep1 p=0.001 | 136 us (131 us - 146 us) | not supported | - |
+| repetition L=9 d=3 dep1 p=0.001 | 356 us (348 us - 377 us) | not supported | - |
+| repetition L=13 d=3 dep1 p=0.001 | 705 us (694 us - 724 us) | not supported | - |
+| repetition L=17 d=3 dep1 p=0.001 | 1.18 ms (1.18 ms - 1.18 ms) | not supported | - |
+| repetition L=25 d=3 dep1 p=0.001 | 2.48 ms (2.48 ms - 2.5 ms) | not supported | - |
+| unrotated L=3 d=3 dep1 p=0.001 | 304 us (298 us - 322 us) | not supported | - |
+| unrotated L=5 d=3 dep1 p=0.001 | 1.51 ms (1.5 ms - 1.53 ms) | not supported | - |
+| unrotated L=7 d=3 dep1 p=0.001 | 4.44 ms (4.42 ms - 4.53 ms) | not supported | - |
 
 **dem_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 42 us (39 us - 45.6 us) | not supported | - |
-| rotated L=5 d=3 dep1 p=0.001 | 132 us (130 us - 134 us) | not supported | - |
-| rotated L=7 d=3 dep1 p=0.001 | 352 us (351 us - 359 us) | not supported | - |
-| rotated L=9 d=3 dep1 p=0.001 | 764 us (759 us - 885 us) | not supported | - |
-| rotated L=11 d=3 dep1 p=0.001 | 1.42 ms (1.41 ms - 1.56 ms) | not supported | - |
-| rotated L=13 d=3 dep1 p=0.001 | 2.46 ms (2.46 ms - 2.48 ms) | not supported | - |
-| repetition L=3 d=3 dep1 p=0.001 | 18.8 us (17.2 us - 22.2 us) | not supported | - |
-| repetition L=5 d=3 dep1 p=0.001 | 24.6 us (22.8 us - 28.7 us) | not supported | - |
-| repetition L=9 d=3 dep1 p=0.001 | 44.3 us (42.6 us - 48.2 us) | not supported | - |
-| repetition L=13 d=3 dep1 p=0.001 | 74.2 us (71 us - 171 us) | not supported | - |
-| repetition L=17 d=3 dep1 p=0.001 | 110 us (109 us - 115 us) | not supported | - |
-| repetition L=25 d=3 dep1 p=0.001 | 219 us (214 us - 329 us) | not supported | - |
-| unrotated L=3 d=3 dep1 p=0.001 | 55.1 us (53.6 us - 59.9 us) | not supported | - |
-| unrotated L=5 d=3 dep1 p=0.001 | 218 us (218 us - 223 us) | not supported | - |
-| unrotated L=7 d=3 dep1 p=0.001 | 633 us (631 us - 637 us) | not supported | - |
+| rotated L=3 d=3 dep1 p=0.001 | 48.5 us (46.1 us - 52.7 us) | not supported | - |
+| rotated L=5 d=3 dep1 p=0.001 | 205 us (202 us - 566 us) | not supported | - |
+| rotated L=7 d=3 dep1 p=0.001 | 551 us (548 us - 555 us) | not supported | - |
+| rotated L=9 d=3 dep1 p=0.001 | 1.22 ms (1.21 ms - 1.28 ms) | not supported | - |
+| rotated L=11 d=3 dep1 p=0.001 | 2.23 ms (2.22 ms - 2.24 ms) | not supported | - |
+| rotated L=13 d=3 dep1 p=0.001 | 3.97 ms (3.81 ms - 4.04 ms) | not supported | - |
+| repetition L=3 d=3 dep1 p=0.001 | 27.7 us (26.3 us - 29.3 us) | not supported | - |
+| repetition L=5 d=3 dep1 p=0.001 | 34.3 us (33.3 us - 36 us) | not supported | - |
+| repetition L=9 d=3 dep1 p=0.001 | 70.4 us (68.9 us - 72.4 us) | not supported | - |
+| repetition L=13 d=3 dep1 p=0.001 | 115 us (115 us - 117 us) | not supported | - |
+| repetition L=17 d=3 dep1 p=0.001 | 179 us (175 us - 179 us) | not supported | - |
+| repetition L=25 d=3 dep1 p=0.001 | 352 us (349 us - 362 us) | not supported | - |
+| unrotated L=3 d=3 dep1 p=0.001 | 82.5 us (79.7 us - 84.3 us) | not supported | - |
+| unrotated L=5 d=3 dep1 p=0.001 | 345 us (341 us - 777 us) | not supported | - |
+| unrotated L=7 d=3 dep1 p=0.001 | 989 us (978 us - 1.04 ms) | not supported | - |
 
 **dem_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 21.5 ns (21.4 ns - 22.2 ns) | not supported | - |
-| rotated L=5 d=3 dep1 p=0.001 | 104 ns (104 ns - 104 ns) | not supported | - |
+| rotated L=3 d=3 dep1 p=0.001 | 21.4 ns (21.4 ns - 22.2 ns) | not supported | - |
+| rotated L=5 d=3 dep1 p=0.001 | 104 ns (103 ns - 105 ns) | not supported | - |
 | rotated L=7 d=3 dep1 p=0.001 | 260 ns (259 ns - 260 ns) | not supported | - |
-| rotated L=9 d=3 dep1 p=0.001 | 531 ns (531 ns - 532 ns) | not supported | - |
-| rotated L=11 d=3 dep1 p=0.001 | 1.15 us (1.14 us - 1.15 us) | not supported | - |
-| rotated L=13 d=3 dep1 p=0.001 | 1.84 us (1.84 us - 1.84 us) | not supported | - |
-| repetition L=3 d=3 dep1 p=0.001 | 5.41 ns (5.38 ns - 5.46 ns) | not supported | - |
-| repetition L=5 d=3 dep1 p=0.001 | 10.6 ns (10.6 ns - 11.9 ns) | not supported | - |
-| repetition L=9 d=3 dep1 p=0.001 | 40 ns (39.8 ns - 40.1 ns) | not supported | - |
-| repetition L=13 d=3 dep1 p=0.001 | 79 ns (78.9 ns - 79.2 ns) | not supported | - |
-| repetition L=17 d=3 dep1 p=0.001 | 146 ns (145 ns - 146 ns) | not supported | - |
-| repetition L=25 d=3 dep1 p=0.001 | 285 ns (285 ns - 286 ns) | not supported | - |
-| unrotated L=3 d=3 dep1 p=0.001 | 30.8 ns (30.8 ns - 30.9 ns) | not supported | - |
-| unrotated L=5 d=3 dep1 p=0.001 | 164 ns (164 ns - 164 ns) | not supported | - |
-| unrotated L=7 d=3 dep1 p=0.001 | 466 ns (466 ns - 467 ns) | not supported | - |
+| rotated L=9 d=3 dep1 p=0.001 | 532 ns (531 ns - 533 ns) | not supported | - |
+| rotated L=11 d=3 dep1 p=0.001 | 1.15 us (1.15 us - 1.15 us) | not supported | - |
+| rotated L=13 d=3 dep1 p=0.001 | 1.86 us (1.85 us - 1.86 us) | not supported | - |
+| repetition L=3 d=3 dep1 p=0.001 | 5.42 ns (5.4 ns - 5.46 ns) | not supported | - |
+| repetition L=5 d=3 dep1 p=0.001 | 10.7 ns (10.6 ns - 10.9 ns) | not supported | - |
+| repetition L=9 d=3 dep1 p=0.001 | 40.1 ns (39.9 ns - 40.2 ns) | not supported | - |
+| repetition L=13 d=3 dep1 p=0.001 | 79.8 ns (79.5 ns - 80.4 ns) | not supported | - |
+| repetition L=17 d=3 dep1 p=0.001 | 144 ns (144 ns - 145 ns) | not supported | - |
+| repetition L=25 d=3 dep1 p=0.001 | 289 ns (286 ns - 290 ns) | not supported | - |
+| unrotated L=3 d=3 dep1 p=0.001 | 30.9 ns (30.9 ns - 31 ns) | not supported | - |
+| unrotated L=5 d=3 dep1 p=0.001 | 164 ns (164 ns - 165 ns) | not supported | - |
+| unrotated L=7 d=3 dep1 p=0.001 | 446 ns (445 ns - 450 ns) | not supported | - |
 
 
 ### Speed against q (rotated surface code, L = 5, noise dep1, p = 0.001)
@@ -1834,144 +2234,144 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=5 d=3 dep1 p=0.001 | 496 us (489 us - 718 us) | 2.07 ms (2.05 ms - 2.09 ms) | 4.17 |
-| rotated L=5 d=5 dep1 p=0.001 | 498 us (494 us - 508 us) | 2.08 ms (2.06 ms - 2.1 ms) | 4.17 |
-| rotated L=5 d=7 dep1 p=0.001 | 500 us (495 us - 599 us) | 2.09 ms (2.07 ms - 2.12 ms) | 4.18 |
-| rotated L=5 d=11 dep1 p=0.001 | 489 us (486 us - 525 us) | 2.08 ms (2.07 ms - 2.09 ms) | 4.25 |
-| rotated L=5 d=13 dep1 p=0.001 | 501 us (493 us - 591 us) | 2.09 ms (2.08 ms - 2.1 ms) | 4.17 |
-| rotated L=5 d=31 dep1 p=0.001 | 500 us (491 us - 588 us) | 2.23 ms (2.22 ms - 2.24 ms) | 4.46 |
-| rotated L=5 d=127 dep1 p=0.001 | 491 us (487 us - 498 us) | 3.98 ms (3.97 ms - 3.99 ms) | 8.1 |
-| rotated L=5 d=257 dep1 p=0.001 | 494 us (491 us - 520 us) | 11.3 ms (11.2 ms - 11.4 ms) | 22.9 |
-| rotated L=5 d=1031 dep1 p=0.001 | 511 us (508 us - 525 us) | 161 ms (159 ms - 164 ms) | 314 |
-| rotated L=5 d=65537 dep1 p=0.001 | 519 us (509 us - 623 us) | memory | - |
-| rotated L=5 d=1000003 dep1 p=0.001 | 503 us (502 us - 512 us) | memory | - |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 536 us (525 us - 623 us) | memory | - |
+| rotated L=5 d=3 dep1 p=0.001 | 494 us (490 us - 695 us) | 2.11 ms (2.1 ms - 2.11 ms) | 4.26 |
+| rotated L=5 d=5 dep1 p=0.001 | 498 us (493 us - 607 us) | 2.07 ms (2.07 ms - 2.1 ms) | 4.17 |
+| rotated L=5 d=7 dep1 p=0.001 | 510 us (504 us - 706 us) | 2.06 ms (2.05 ms - 2.1 ms) | 4.05 |
+| rotated L=5 d=11 dep1 p=0.001 | 520 us (512 us - 708 us) | 2.08 ms (2.06 ms - 2.15 ms) | 4.01 |
+| rotated L=5 d=13 dep1 p=0.001 | 506 us (483 us - 528 us) | 2.1 ms (2.09 ms - 2.11 ms) | 4.15 |
+| rotated L=5 d=31 dep1 p=0.001 | 503 us (488 us - 704 us) | 2.19 ms (2.19 ms - 2.22 ms) | 4.36 |
+| rotated L=5 d=127 dep1 p=0.001 | 504 us (503 us - 708 us) | 3.96 ms (3.95 ms - 4.27 ms) | 7.85 |
+| rotated L=5 d=257 dep1 p=0.001 | 496 us (493 us - 716 us) | 11.3 ms (11.3 ms - 11.7 ms) | 22.7 |
+| rotated L=5 d=1031 dep1 p=0.001 | 499 us (495 us - 526 us) | 163 ms (161 ms - 165 ms) | 326 |
+| rotated L=5 d=65537 dep1 p=0.001 | 511 us (507 us - 520 us) | memory | - |
+| rotated L=5 d=1000003 dep1 p=0.001 | 515 us (506 us - 714 us) | memory | - |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 526 us (522 us - 532 us) | memory | - |
 
 **tableau_run** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=5 d=3 dep1 p=0.001 | 613 us (606 us - 627 us) | 24.1 ms (24 ms - 24.4 ms) | 39.3 |
-| rotated L=5 d=5 dep1 p=0.001 | 615 us (611 us - 632 us) | 25.6 ms (25.6 ms - 25.9 ms) | 41.6 |
-| rotated L=5 d=7 dep1 p=0.001 | 610 us (602 us - 628 us) | 26.8 ms (26.7 ms - 26.8 ms) | 43.9 |
-| rotated L=5 d=11 dep1 p=0.001 | 614 us (608 us - 626 us) | 28.3 ms (28.2 ms - 28.3 ms) | 46.1 |
-| rotated L=5 d=13 dep1 p=0.001 | 613 us (603 us - 625 us) | 28.6 ms (28.5 ms - 28.7 ms) | 46.7 |
-| rotated L=5 d=31 dep1 p=0.001 | 616 us (609 us - 629 us) | 32.3 ms (32.2 ms - 32.7 ms) | 52.4 |
-| rotated L=5 d=127 dep1 p=0.001 | 627 us (610 us - 653 us) | 37.3 ms (37.2 ms - 37.6 ms) | 59.5 |
-| rotated L=5 d=257 dep1 p=0.001 | 642 us (628 us - 647 us) | 33.6 ms (33.5 ms - 33.6 ms) | 52.3 |
-| rotated L=5 d=1031 dep1 p=0.001 | 644 us (634 us - 658 us) | 39.7 ms (39.6 ms - 39.9 ms) | 61.6 |
-| rotated L=5 d=65537 dep1 p=0.001 | 671 us (662 us - 707 us) | 35 ms (34.9 ms - 35 ms) | 52.1 |
-| rotated L=5 d=1000003 dep1 p=0.001 | 661 us (652 us - 674 us) | 45.6 ms (45.5 ms - 45.7 ms) | 69 |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 824 us (817 us - 835 us) | 78.4 ms (78.2 ms - 78.5 ms) | 95.1 |
+| rotated L=5 d=3 dep1 p=0.001 | 459 us (453 us - 469 us) | 24.8 ms (24.8 ms - 24.9 ms) | 54.1 |
+| rotated L=5 d=5 dep1 p=0.001 | 450 us (444 us - 459 us) | 25.8 ms (25.8 ms - 25.9 ms) | 57.4 |
+| rotated L=5 d=7 dep1 p=0.001 | 448 us (442 us - 455 us) | 27.2 ms (27.1 ms - 27.2 ms) | 60.6 |
+| rotated L=5 d=11 dep1 p=0.001 | 451 us (447 us - 459 us) | 28.6 ms (28.6 ms - 28.7 ms) | 63.6 |
+| rotated L=5 d=13 dep1 p=0.001 | 451 us (445 us - 458 us) | 28.8 ms (28.7 ms - 28.8 ms) | 63.8 |
+| rotated L=5 d=31 dep1 p=0.001 | 453 us (446 us - 512 us) | 32.6 ms (32.5 ms - 32.7 ms) | 71.9 |
+| rotated L=5 d=127 dep1 p=0.001 | 455 us (454 us - 481 us) | 37.7 ms (37.7 ms - 37.8 ms) | 83 |
+| rotated L=5 d=257 dep1 p=0.001 | 464 us (459 us - 475 us) | 34 ms (34 ms - 34.1 ms) | 73.2 |
+| rotated L=5 d=1031 dep1 p=0.001 | 464 us (458 us - 475 us) | 38.7 ms (38.6 ms - 39.4 ms) | 83.3 |
+| rotated L=5 d=65537 dep1 p=0.001 | 487 us (478 us - 495 us) | 35 ms (35 ms - 35.2 ms) | 71.8 |
+| rotated L=5 d=1000003 dep1 p=0.001 | 478 us (476 us - 487 us) | 45.5 ms (45.5 ms - 45.8 ms) | 95.3 |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 586 us (581 us - 597 us) | 79.6 ms (79.4 ms - 79.8 ms) | 136 |
 
 **frame_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=5 d=3 dep1 p=0.001 | 233 us (224 us - 279 us) | 74.5 ms (74.2 ms - 74.7 ms) | 319 |
-| rotated L=5 d=5 dep1 p=0.001 | 227 us (216 us - 276 us) | 77.5 ms (77 ms - 77.8 ms) | 342 |
-| rotated L=5 d=7 dep1 p=0.001 | 201 us (193 us - 241 us) | 78 ms (77.7 ms - 78.4 ms) | 388 |
-| rotated L=5 d=11 dep1 p=0.001 | 205 us (196 us - 245 us) | 81.3 ms (81 ms - 81.6 ms) | 396 |
-| rotated L=5 d=13 dep1 p=0.001 | 202 us (192 us - 243 us) | 83 ms (82.1 ms - 83.4 ms) | 411 |
-| rotated L=5 d=31 dep1 p=0.001 | 210 us (200 us - 250 us) | 94.5 ms (94.2 ms - 95.1 ms) | 451 |
-| rotated L=5 d=127 dep1 p=0.001 | 206 us (200 us - 248 us) | 251 ms (251 ms - 252 ms) | 1.22e+03 |
-| rotated L=5 d=257 dep1 p=0.001 | 241 us (229 us - 297 us) | 742 ms (742 ms - 743 ms) | 3.08e+03 |
-| rotated L=5 d=1031 dep1 p=0.001 | 228 us (217 us - 280 us) | 10.5 s (10.5 s - 10.5 s) | 4.61e+04 |
-| rotated L=5 d=65537 dep1 p=0.001 | 259 us (247 us - 320 us) | memory | - |
-| rotated L=5 d=1000003 dep1 p=0.001 | 220 us (208 us - 257 us) | memory | - |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 275 us (262 us - 315 us) | memory | - |
+| rotated L=5 d=3 dep1 p=0.001 | 996 us (988 us - 1.29 ms) | 76.1 ms (76 ms - 76.7 ms) | 76.5 |
+| rotated L=5 d=5 dep1 p=0.001 | 997 us (986 us - 1.04 ms) | 77.8 ms (77.6 ms - 78 ms) | 78 |
+| rotated L=5 d=7 dep1 p=0.001 | 943 us (931 us - 979 us) | 77.8 ms (77.3 ms - 78 ms) | 82.5 |
+| rotated L=5 d=11 dep1 p=0.001 | 937 us (928 us - 970 us) | 82 ms (81.6 ms - 82.5 ms) | 87.5 |
+| rotated L=5 d=13 dep1 p=0.001 | 943 us (933 us - 984 us) | 81.2 ms (81.2 ms - 81.3 ms) | 86.2 |
+| rotated L=5 d=31 dep1 p=0.001 | 941 us (926 us - 947 us) | 94 ms (93.8 ms - 94.1 ms) | 99.9 |
+| rotated L=5 d=127 dep1 p=0.001 | 948 us (941 us - 962 us) | 252 ms (251 ms - 253 ms) | 265 |
+| rotated L=5 d=257 dep1 p=0.001 | 1.03 ms (1.01 ms - 1.04 ms) | 741 ms (741 ms - 742 ms) | 721 |
+| rotated L=5 d=1031 dep1 p=0.001 | 954 us (944 us - 967 us) | 10.5 s (10.5 s - 10.5 s) | 1.1e+04 |
+| rotated L=5 d=65537 dep1 p=0.001 | 1.05 ms (1.04 ms - 1.09 ms) | memory | - |
+| rotated L=5 d=1000003 dep1 p=0.001 | 993 us (983 us - 1.01 ms) | memory | - |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 1.08 ms (1.08 ms - 1.09 ms) | memory | - |
 
 **frame_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=5 d=3 dep1 p=0.001 | 176 ns (175 ns - 176 ns) | 45.3 us (45 us - 45.5 us) | 258 |
-| rotated L=5 d=5 dep1 p=0.001 | 176 ns (176 ns - 177 ns) | 43.3 us (43.2 us - 43.6 us) | 246 |
-| rotated L=5 d=7 dep1 p=0.001 | 176 ns (176 ns - 177 ns) | 43.4 us (43.3 us - 43.4 us) | 246 |
-| rotated L=5 d=11 dep1 p=0.001 | 176 ns (176 ns - 177 ns) | 42.6 us (42.5 us - 42.9 us) | 242 |
-| rotated L=5 d=13 dep1 p=0.001 | 176 ns (175 ns - 176 ns) | 43.2 us (43.1 us - 43.4 us) | 246 |
-| rotated L=5 d=31 dep1 p=0.001 | 177 ns (177 ns - 178 ns) | 50.1 us (50.1 us - 50.2 us) | 284 |
-| rotated L=5 d=127 dep1 p=0.001 | 177 ns (176 ns - 177 ns) | 57.1 us (57 us - 57.2 us) | 323 |
-| rotated L=5 d=257 dep1 p=0.001 | 186 ns (186 ns - 187 ns) | 138 us (137 us - 138 us) | 740 |
-| rotated L=5 d=1031 dep1 p=0.001 | 185 ns (185 ns - 185 ns) | 2.62 ms (2.62 ms - 2.62 ms) | 1.42e+04 |
-| rotated L=5 d=65537 dep1 p=0.001 | 210 ns (209 ns - 210 ns) | memory | - |
-| rotated L=5 d=1000003 dep1 p=0.001 | 216 ns (216 ns - 217 ns) | memory | - |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 211 ns (210 ns - 211 ns) | memory | - |
+| rotated L=5 d=3 dep1 p=0.001 | 176 ns (176 ns - 177 ns) | 44.9 us (44.8 us - 45.3 us) | 255 |
+| rotated L=5 d=5 dep1 p=0.001 | 175 ns (175 ns - 176 ns) | 43.3 us (43 us - 43.7 us) | 247 |
+| rotated L=5 d=7 dep1 p=0.001 | 176 ns (176 ns - 180 ns) | 42.7 us (42.7 us - 42.9 us) | 243 |
+| rotated L=5 d=11 dep1 p=0.001 | 177 ns (177 ns - 177 ns) | 43.1 us (42.8 us - 43.2 us) | 244 |
+| rotated L=5 d=13 dep1 p=0.001 | 176 ns (176 ns - 176 ns) | 43.4 us (43.4 us - 43.9 us) | 247 |
+| rotated L=5 d=31 dep1 p=0.001 | 177 ns (177 ns - 178 ns) | 49.9 us (49.8 us - 50 us) | 281 |
+| rotated L=5 d=127 dep1 p=0.001 | 176 ns (175 ns - 176 ns) | 56.9 us (56.8 us - 57.1 us) | 324 |
+| rotated L=5 d=257 dep1 p=0.001 | 185 ns (185 ns - 186 ns) | 137 us (137 us - 138 us) | 742 |
+| rotated L=5 d=1031 dep1 p=0.001 | 185 ns (184 ns - 185 ns) | 2.62 ms (2.62 ms - 2.64 ms) | 1.42e+04 |
+| rotated L=5 d=65537 dep1 p=0.001 | 209 ns (209 ns - 211 ns) | memory | - |
+| rotated L=5 d=1000003 dep1 p=0.001 | 216 ns (215 ns - 216 ns) | memory | - |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 209 ns (209 ns - 209 ns) | memory | - |
 
 **measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=5 d=3 dep1 p=0.001 | 785 ns (785 ns - 785 ns) | 45.7 us (45.6 us - 45.8 us) | 58.3 |
-| rotated L=5 d=5 dep1 p=0.001 | 1.28 us (1.28 us - 1.28 us) | 43.7 us (43.6 us - 43.9 us) | 34.2 |
-| rotated L=5 d=7 dep1 p=0.001 | 1.28 us (1.28 us - 1.28 us) | 43.8 us (43.5 us - 44.2 us) | 34.2 |
-| rotated L=5 d=11 dep1 p=0.001 | 1.31 us (1.29 us - 1.35 us) | 43.1 us (42.9 us - 43.3 us) | 32.8 |
-| rotated L=5 d=13 dep1 p=0.001 | 1.27 us (1.27 us - 1.28 us) | 43.8 us (43.7 us - 44.1 us) | 34.4 |
-| rotated L=5 d=31 dep1 p=0.001 | 1.27 us (1.27 us - 1.27 us) | 49.1 us (49.1 us - 49.2 us) | 38.7 |
-| rotated L=5 d=127 dep1 p=0.001 | 1.25 us (1.25 us - 1.26 us) | 55.9 us (55.7 us - 56 us) | 44.5 |
-| rotated L=5 d=257 dep1 p=0.001 | 1.29 us (1.29 us - 1.3 us) | 138 us (137 us - 138 us) | 106 |
-| rotated L=5 d=1031 dep1 p=0.001 | 1.31 us (1.31 us - 1.32 us) | 2.62 ms (2.62 ms - 2.62 ms) | 2e+03 |
-| rotated L=5 d=65537 dep1 p=0.001 | 1.38 us (1.36 us - 1.44 us) | memory | - |
-| rotated L=5 d=1000003 dep1 p=0.001 | 1.31 us (1.31 us - 1.31 us) | memory | - |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 1.34 us (1.33 us - 1.34 us) | memory | - |
+| rotated L=5 d=3 dep1 p=0.001 | 794 ns (793 ns - 795 ns) | 45.5 us (45.3 us - 45.6 us) | 57.3 |
+| rotated L=5 d=5 dep1 p=0.001 | 1.28 us (1.28 us - 1.31 us) | 44 us (43.5 us - 44.3 us) | 34.4 |
+| rotated L=5 d=7 dep1 p=0.001 | 1.27 us (1.27 us - 1.27 us) | 43.7 us (43.7 us - 43.8 us) | 34.4 |
+| rotated L=5 d=11 dep1 p=0.001 | 1.27 us (1.27 us - 1.27 us) | 43.3 us (43.3 us - 43.4 us) | 34.2 |
+| rotated L=5 d=13 dep1 p=0.001 | 1.27 us (1.27 us - 1.27 us) | 44.1 us (43.9 us - 44.1 us) | 34.7 |
+| rotated L=5 d=31 dep1 p=0.001 | 1.27 us (1.27 us - 1.27 us) | 49 us (49 us - 49.2 us) | 38.5 |
+| rotated L=5 d=127 dep1 p=0.001 | 1.31 us (1.29 us - 1.31 us) | 55.6 us (55.5 us - 55.8 us) | 42.4 |
+| rotated L=5 d=257 dep1 p=0.001 | 1.27 us (1.27 us - 1.31 us) | 137 us (137 us - 137 us) | 108 |
+| rotated L=5 d=1031 dep1 p=0.001 | 1.31 us (1.31 us - 1.32 us) | 2.62 ms (2.62 ms - 2.62 ms) | 1.99e+03 |
+| rotated L=5 d=65537 dep1 p=0.001 | 1.34 us (1.34 us - 1.37 us) | memory | - |
+| rotated L=5 d=1000003 dep1 p=0.001 | 1.35 us (1.35 us - 1.36 us) | memory | - |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 1.36 us (1.35 us - 1.36 us) | memory | - |
 
 **dem** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=5 d=3 dep1 p=0.001 | 583 us (568 us - 665 us) | not supported | - |
-| rotated L=5 d=5 dep1 p=0.001 | 820 us (808 us - 830 us) | not supported | - |
-| rotated L=5 d=7 dep1 p=0.001 | 585 us (570 us - 814 us) | not supported | - |
-| rotated L=5 d=11 dep1 p=0.001 | 563 us (558 us - 634 us) | not supported | - |
-| rotated L=5 d=13 dep1 p=0.001 | 575 us (567 us - 642 us) | not supported | - |
-| rotated L=5 d=31 dep1 p=0.001 | 574 us (561 us - 665 us) | not supported | - |
-| rotated L=5 d=127 dep1 p=0.001 | 578 us (569 us - 652 us) | not supported | - |
-| rotated L=5 d=257 dep1 p=0.001 | 828 us (818 us - 833 us) | not supported | - |
-| rotated L=5 d=1031 dep1 p=0.001 | 612 us (603 us - 850 us) | not supported | - |
-| rotated L=5 d=65537 dep1 p=0.001 | 874 us (866 us - 885 us) | not supported | - |
-| rotated L=5 d=1000003 dep1 p=0.001 | 605 us (598 us - 692 us) | not supported | - |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 668 us (660 us - 748 us) | not supported | - |
+| rotated L=5 d=3 dep1 p=0.001 | 911 us (901 us - 919 us) | not supported | - |
+| rotated L=5 d=5 dep1 p=0.001 | 1.17 ms (1.16 ms - 1.18 ms) | not supported | - |
+| rotated L=5 d=7 dep1 p=0.001 | 894 us (883 us - 912 us) | not supported | - |
+| rotated L=5 d=11 dep1 p=0.001 | 888 us (877 us - 903 us) | not supported | - |
+| rotated L=5 d=13 dep1 p=0.001 | 893 us (885 us - 906 us) | not supported | - |
+| rotated L=5 d=31 dep1 p=0.001 | 899 us (894 us - 914 us) | not supported | - |
+| rotated L=5 d=127 dep1 p=0.001 | 894 us (891 us - 901 us) | not supported | - |
+| rotated L=5 d=257 dep1 p=0.001 | 1.18 ms (1.17 ms - 1.2 ms) | not supported | - |
+| rotated L=5 d=1031 dep1 p=0.001 | 925 us (921 us - 927 us) | not supported | - |
+| rotated L=5 d=65537 dep1 p=0.001 | 1.22 ms (1.21 ms - 1.24 ms) | not supported | - |
+| rotated L=5 d=1000003 dep1 p=0.001 | 960 us (955 us - 972 us) | not supported | - |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 1.02 ms (997 us - 1.03 ms) | not supported | - |
 
 **dem_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=5 d=3 dep1 p=0.001 | 132 us (130 us - 134 us) | not supported | - |
-| rotated L=5 d=5 dep1 p=0.001 | 151 us (149 us - 154 us) | not supported | - |
-| rotated L=5 d=7 dep1 p=0.001 | 135 us (131 us - 233 us) | not supported | - |
-| rotated L=5 d=11 dep1 p=0.001 | 131 us (130 us - 135 us) | not supported | - |
-| rotated L=5 d=13 dep1 p=0.001 | 132 us (130 us - 135 us) | not supported | - |
-| rotated L=5 d=31 dep1 p=0.001 | 165 us (151 us - 302 us) | not supported | - |
-| rotated L=5 d=127 dep1 p=0.001 | 132 us (130 us - 135 us) | not supported | - |
-| rotated L=5 d=257 dep1 p=0.001 | 151 us (149 us - 154 us) | not supported | - |
-| rotated L=5 d=1031 dep1 p=0.001 | 134 us (131 us - 148 us) | not supported | - |
-| rotated L=5 d=65537 dep1 p=0.001 | 155 us (152 us - 160 us) | not supported | - |
-| rotated L=5 d=1000003 dep1 p=0.001 | 133 us (131 us - 137 us) | not supported | - |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 138 us (136 us - 144 us) | not supported | - |
+| rotated L=5 d=3 dep1 p=0.001 | 205 us (202 us - 566 us) | not supported | - |
+| rotated L=5 d=5 dep1 p=0.001 | 261 us (260 us - 481 us) | not supported | - |
+| rotated L=5 d=7 dep1 p=0.001 | 220 us (219 us - 223 us) | not supported | - |
+| rotated L=5 d=11 dep1 p=0.001 | 222 us (220 us - 229 us) | not supported | - |
+| rotated L=5 d=13 dep1 p=0.001 | 222 us (220 us - 227 us) | not supported | - |
+| rotated L=5 d=31 dep1 p=0.001 | 222 us (221 us - 223 us) | not supported | - |
+| rotated L=5 d=127 dep1 p=0.001 | 220 us (218 us - 221 us) | not supported | - |
+| rotated L=5 d=257 dep1 p=0.001 | 267 us (259 us - 477 us) | not supported | - |
+| rotated L=5 d=1031 dep1 p=0.001 | 224 us (220 us - 228 us) | not supported | - |
+| rotated L=5 d=65537 dep1 p=0.001 | 263 us (260 us - 470 us) | not supported | - |
+| rotated L=5 d=1000003 dep1 p=0.001 | 222 us (221 us - 229 us) | not supported | - |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 228 us (225 us - 229 us) | not supported | - |
 
 **dem_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=5 d=3 dep1 p=0.001 | 104 ns (104 ns - 104 ns) | not supported | - |
-| rotated L=5 d=5 dep1 p=0.001 | 90 ns (89.8 ns - 90.3 ns) | not supported | - |
-| rotated L=5 d=7 dep1 p=0.001 | 88.8 ns (88.7 ns - 89.2 ns) | not supported | - |
-| rotated L=5 d=11 dep1 p=0.001 | 88.1 ns (88 ns - 88.7 ns) | not supported | - |
-| rotated L=5 d=13 dep1 p=0.001 | 88.3 ns (88.1 ns - 88.4 ns) | not supported | - |
-| rotated L=5 d=31 dep1 p=0.001 | 88.7 ns (88.6 ns - 88.8 ns) | not supported | - |
-| rotated L=5 d=127 dep1 p=0.001 | 88.4 ns (88.3 ns - 88.6 ns) | not supported | - |
-| rotated L=5 d=257 dep1 p=0.001 | 99.4 ns (99.2 ns - 99.8 ns) | not supported | - |
-| rotated L=5 d=1031 dep1 p=0.001 | 99.7 ns (99.5 ns - 100 ns) | not supported | - |
-| rotated L=5 d=65537 dep1 p=0.001 | 124 ns (124 ns - 124 ns) | not supported | - |
+| rotated L=5 d=3 dep1 p=0.001 | 104 ns (103 ns - 105 ns) | not supported | - |
+| rotated L=5 d=5 dep1 p=0.001 | 90.7 ns (90.3 ns - 90.9 ns) | not supported | - |
+| rotated L=5 d=7 dep1 p=0.001 | 88.9 ns (88.9 ns - 89.2 ns) | not supported | - |
+| rotated L=5 d=11 dep1 p=0.001 | 88.4 ns (88.2 ns - 88.4 ns) | not supported | - |
+| rotated L=5 d=13 dep1 p=0.001 | 88.4 ns (88.2 ns - 88.7 ns) | not supported | - |
+| rotated L=5 d=31 dep1 p=0.001 | 88.5 ns (88.2 ns - 88.6 ns) | not supported | - |
+| rotated L=5 d=127 dep1 p=0.001 | 88.4 ns (88.4 ns - 88.6 ns) | not supported | - |
+| rotated L=5 d=257 dep1 p=0.001 | 99.5 ns (99.4 ns - 100 ns) | not supported | - |
+| rotated L=5 d=1031 dep1 p=0.001 | 99.6 ns (99.5 ns - 99.9 ns) | not supported | - |
+| rotated L=5 d=65537 dep1 p=0.001 | 123 ns (123 ns - 124 ns) | not supported | - |
 | rotated L=5 d=1000003 dep1 p=0.001 | 124 ns (124 ns - 124 ns) | not supported | - |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 124 ns (124 ns - 125 ns) | not supported | - |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 124 ns (124 ns - 124 ns) | not supported | - |
 
 
 ### Sampling against q without noise (rotated, L = 5)
@@ -1981,25 +2381,25 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=5 d=3 none | 112 ns (111 ns - 112 ns) | 15.1 us (15.1 us - 15.2 us) | 136 |
-| rotated L=5 d=257 none | 125 ns (124 ns - 125 ns) | 14.5 us (14.5 us - 14.6 us) | 116 |
-| rotated L=5 d=65537 none | 150 ns (149 ns - 150 ns) | 14.5 us (14.5 us - 14.5 us) | 96.9 |
-| rotated L=5 d=1000003 none | 156 ns (156 ns - 156 ns) | 14.6 us (14.6 us - 14.7 us) | 93.7 |
-| rotated L=5 d=2147483629 none | 150 ns (149 ns - 150 ns) | 15.6 us (15.6 us - 15.8 us) | 104 |
+| rotated L=5 d=3 none | 112 ns (112 ns - 113 ns) | 15.1 us (15.1 us - 15.1 us) | 135 |
+| rotated L=5 d=257 none | 125 ns (124 ns - 125 ns) | 14.5 us (14.4 us - 14.5 us) | 116 |
+| rotated L=5 d=65537 none | 150 ns (149 ns - 150 ns) | 14.4 us (14.3 us - 14.4 us) | 96.1 |
+| rotated L=5 d=1000003 none | 155 ns (155 ns - 155 ns) | 14.6 us (14.5 us - 14.6 us) | 94 |
+| rotated L=5 d=2147483629 none | 150 ns (150 ns - 151 ns) | 15.7 us (15.7 us - 15.8 us) | 105 |
 
 **measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
-| rotated L=5 d=3 none | 681 ns (681 ns - 682 ns) | 13.7 us (13.7 us - 13.7 us) | 20.2 |
-| rotated L=5 d=257 none | 1.04 us (1.04 us - 1.04 us) | 13.3 us (13.3 us - 13.3 us) | 12.8 |
-| rotated L=5 d=65537 none | 1.08 us (1.08 us - 1.08 us) | 13.3 us (13.2 us - 13.3 us) | 12.2 |
-| rotated L=5 d=1000003 none | 1.09 us (1.09 us - 1.09 us) | 13.3 us (13.3 us - 13.3 us) | 12.2 |
-| rotated L=5 d=2147483629 none | 1.09 us (1.09 us - 1.09 us) | 14.4 us (14.3 us - 14.4 us) | 13.2 |
+| rotated L=5 d=3 none | 689 ns (689 ns - 690 ns) | 13.6 us (13.6 us - 13.7 us) | 19.8 |
+| rotated L=5 d=257 none | 1.04 us (1.04 us - 1.04 us) | 13.2 us (13.2 us - 13.2 us) | 12.7 |
+| rotated L=5 d=65537 none | 1.08 us (1.08 us - 1.08 us) | 13.2 us (13.2 us - 13.3 us) | 12.3 |
+| rotated L=5 d=1000003 none | 1.08 us (1.08 us - 1.08 us) | 13.2 us (13.2 us - 13.2 us) | 12.2 |
+| rotated L=5 d=2147483629 none | 1.09 us (1.09 us - 1.09 us) | 14.4 us (14.3 us - 14.4 us) | 13.1 |
 
 
-### First calls
+### First calls in a warm process
 
 The first call of each step, timed alone: it holds Numba compilation (or loading Numba's on-disk cache), lazy imports (QuickQudits imports Matplotlib in its first `add_noise_channel`) and first-touch allocation.
 
@@ -2008,349 +2408,349 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 1.33 ms | 112 ms |
-| rotated L=5 d=3 dep1 p=0.001 | 1.7 ms | 112 ms |
-| rotated L=7 d=3 dep1 p=0.001 | 2.5 ms | 115 ms |
-| rotated L=9 d=3 dep1 p=0.001 | 4.35 ms | 126 ms |
-| rotated L=11 d=3 dep1 p=0.001 | 6 ms | 137 ms |
-| rotated L=13 d=3 dep1 p=0.001 | 9.21 ms | 153 ms |
-| repetition L=3 d=3 dep1 p=0.001 | 1.1 ms | 97.1 ms |
-| repetition L=5 d=3 dep1 p=0.001 | 1.27 ms | 114 ms |
-| repetition L=9 d=3 dep1 p=0.001 | 1.56 ms | 110 ms |
-| repetition L=13 d=3 dep1 p=0.001 | 1.86 ms | 115 ms |
-| repetition L=17 d=3 dep1 p=0.001 | 2.52 ms | 128 ms |
-| repetition L=25 d=3 dep1 p=0.001 | 4.16 ms | 117 ms |
-| unrotated L=3 d=3 dep1 p=0.001 | 1.38 ms | 111 ms |
-| unrotated L=5 d=3 dep1 p=0.001 | 1.97 ms | 115 ms |
-| unrotated L=7 d=3 dep1 p=0.001 | 4.02 ms | 121 ms |
+| rotated L=3 d=3 dep1 p=0.001 | 1.36 ms | 110 ms |
+| rotated L=5 d=3 dep1 p=0.001 | 1.74 ms | 115 ms |
+| rotated L=7 d=3 dep1 p=0.001 | 2.78 ms | 114 ms |
+| rotated L=9 d=3 dep1 p=0.001 | 4.47 ms | 125 ms |
+| rotated L=11 d=3 dep1 p=0.001 | 6.04 ms | 135 ms |
+| rotated L=13 d=3 dep1 p=0.001 | 9.38 ms | 153 ms |
+| repetition L=3 d=3 dep1 p=0.001 | 1.16 ms | 91.6 ms |
+| repetition L=5 d=3 dep1 p=0.001 | 1.31 ms | 110 ms |
+| repetition L=9 d=3 dep1 p=0.001 | 1.57 ms | 112 ms |
+| repetition L=13 d=3 dep1 p=0.001 | 1.91 ms | 114 ms |
+| repetition L=17 d=3 dep1 p=0.001 | 2.36 ms | 112 ms |
+| repetition L=25 d=3 dep1 p=0.001 | 4.18 ms | 127 ms |
+| unrotated L=3 d=3 dep1 p=0.001 | 1.41 ms | 110 ms |
+| unrotated L=5 d=3 dep1 p=0.001 | 2.02 ms | 114 ms |
+| unrotated L=7 d=3 dep1 p=0.001 | 4.09 ms | 122 ms |
 
 **tableau_run**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 49.3 ms | 157 ms |
-| rotated L=5 d=3 dep1 p=0.001 | 50.5 ms | 176 ms |
-| rotated L=7 d=3 dep1 p=0.001 | 74.2 ms | 257 ms |
-| rotated L=9 d=3 dep1 p=0.001 | 92 ms | 417 ms |
-| rotated L=11 d=3 dep1 p=0.001 | 126 ms | 782 ms |
-| rotated L=13 d=3 dep1 p=0.001 | 261 ms | 1.64 s |
-| repetition L=3 d=3 dep1 p=0.001 | 49.4 ms | 153 ms |
-| repetition L=5 d=3 dep1 p=0.001 | 49.1 ms | 155 ms |
-| repetition L=9 d=3 dep1 p=0.001 | 49.6 ms | 160 ms |
-| repetition L=13 d=3 dep1 p=0.001 | 49.5 ms | 175 ms |
-| repetition L=17 d=3 dep1 p=0.001 | 69 ms | 189 ms |
-| repetition L=25 d=3 dep1 p=0.001 | 74.2 ms | 275 ms |
-| unrotated L=3 d=3 dep1 p=0.001 | 49.1 ms | 159 ms |
-| unrotated L=5 d=3 dep1 p=0.001 | 51.8 ms | 223 ms |
-| unrotated L=7 d=3 dep1 p=0.001 | 86.1 ms | 374 ms |
+| rotated L=3 d=3 dep1 p=0.001 | 3.04 ms | 156 ms |
+| rotated L=5 d=3 dep1 p=0.001 | 3.99 ms | 176 ms |
+| rotated L=7 d=3 dep1 p=0.001 | 6.55 ms | 253 ms |
+| rotated L=9 d=3 dep1 p=0.001 | 17.5 ms | 411 ms |
+| rotated L=11 d=3 dep1 p=0.001 | 66.6 ms | 786 ms |
+| rotated L=13 d=3 dep1 p=0.001 | 187 ms | 1.62 s |
+| repetition L=3 d=3 dep1 p=0.001 | 2.9 ms | 153 ms |
+| repetition L=5 d=3 dep1 p=0.001 | 2.91 ms | 154 ms |
+| repetition L=9 d=3 dep1 p=0.001 | 3.34 ms | 160 ms |
+| repetition L=13 d=3 dep1 p=0.001 | 3.64 ms | 172 ms |
+| repetition L=17 d=3 dep1 p=0.001 | 4.81 ms | 190 ms |
+| repetition L=25 d=3 dep1 p=0.001 | 7.34 ms | 274 ms |
+| unrotated L=3 d=3 dep1 p=0.001 | 3 ms | 160 ms |
+| unrotated L=5 d=3 dep1 p=0.001 | 5 ms | 223 ms |
+| unrotated L=7 d=3 dep1 p=0.001 | 13.9 ms | 375 ms |
 
 **frame_compile**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 21.9 ms | 14.8 ms |
-| rotated L=5 d=3 dep1 p=0.001 | 16.6 ms | 74.8 ms |
-| rotated L=7 d=3 dep1 p=0.001 | 20.5 ms | 242 ms |
-| rotated L=9 d=3 dep1 p=0.001 | 42.7 ms | 609 ms |
-| rotated L=11 d=3 dep1 p=0.001 | 100 ms | 1.35 s |
-| rotated L=13 d=3 dep1 p=0.001 | 240 ms | 2.76 s |
-| repetition L=3 d=3 dep1 p=0.001 | 39.7 ms | 3.3 ms |
-| repetition L=5 d=3 dep1 p=0.001 | 21.4 ms | 8.75 ms |
-| repetition L=9 d=3 dep1 p=0.001 | 15.1 ms | 29 ms |
-| repetition L=13 d=3 dep1 p=0.001 | 15.4 ms | 63.7 ms |
-| repetition L=17 d=3 dep1 p=0.001 | 16.7 ms | 115 ms |
-| repetition L=25 d=3 dep1 p=0.001 | 25.6 ms | 277 ms |
-| unrotated L=3 d=3 dep1 p=0.001 | 22.4 ms | 23 ms |
-| unrotated L=5 d=3 dep1 p=0.001 | 18 ms | 140 ms |
-| unrotated L=7 d=3 dep1 p=0.001 | 32.2 ms | 528 ms |
+| rotated L=3 d=3 dep1 p=0.001 | 33.1 ms | 14.6 ms |
+| rotated L=5 d=3 dep1 p=0.001 | 73.7 ms | 77.1 ms |
+| rotated L=7 d=3 dep1 p=0.001 | 61.3 ms | 239 ms |
+| rotated L=9 d=3 dep1 p=0.001 | 82.5 ms | 605 ms |
+| rotated L=11 d=3 dep1 p=0.001 | 154 ms | 1.35 s |
+| rotated L=13 d=3 dep1 p=0.001 | 274 ms | 2.83 s |
+| repetition L=3 d=3 dep1 p=0.001 | 32.5 ms | 3.18 ms |
+| repetition L=5 d=3 dep1 p=0.001 | 32.6 ms | 8.59 ms |
+| repetition L=9 d=3 dep1 p=0.001 | 72 ms | 28.6 ms |
+| repetition L=13 d=3 dep1 p=0.001 | 74.6 ms | 62.1 ms |
+| repetition L=17 d=3 dep1 p=0.001 | 56.8 ms | 116 ms |
+| repetition L=25 d=3 dep1 p=0.001 | 64.8 ms | 277 ms |
+| unrotated L=3 d=3 dep1 p=0.001 | 33.2 ms | 23.3 ms |
+| unrotated L=5 d=3 dep1 p=0.001 | 75.3 ms | 140 ms |
+| unrotated L=7 d=3 dep1 p=0.001 | 73.9 ms | 523 ms |
 
 **frame_sample**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 151 us | 14.9 ms |
-| rotated L=5 d=3 dep1 p=0.001 | 9.72 ms | 75 ms |
-| rotated L=7 d=3 dep1 p=0.001 | 10.1 ms | 240 ms |
-| rotated L=9 d=3 dep1 p=0.001 | 12.5 ms | 608 ms |
-| rotated L=11 d=3 dep1 p=0.001 | 6.81 ms | 1.33 s |
-| rotated L=13 d=3 dep1 p=0.001 | 14.7 ms | 2.87 s |
-| repetition L=3 d=3 dep1 p=0.001 | 117 us | 3.04 ms |
-| repetition L=5 d=3 dep1 p=0.001 | 185 us | 8.57 ms |
-| repetition L=9 d=3 dep1 p=0.001 | 9.17 ms | 29 ms |
-| repetition L=13 d=3 dep1 p=0.001 | 9.31 ms | 63.2 ms |
-| repetition L=17 d=3 dep1 p=0.001 | 9.6 ms | 114 ms |
-| repetition L=25 d=3 dep1 p=0.001 | 10.8 ms | 274 ms |
-| unrotated L=3 d=3 dep1 p=0.001 | 155 us | 23 ms |
-| unrotated L=5 d=3 dep1 p=0.001 | 10 ms | 139 ms |
-| unrotated L=7 d=3 dep1 p=0.001 | 11.8 ms | 494 ms |
+| rotated L=3 d=3 dep1 p=0.001 | 750 us | 14.6 ms |
+| rotated L=5 d=3 dep1 p=0.001 | 3.55 ms | 76.7 ms |
+| rotated L=7 d=3 dep1 p=0.001 | 7.99 ms | 236 ms |
+| rotated L=9 d=3 dep1 p=0.001 | 25.9 ms | 596 ms |
+| rotated L=11 d=3 dep1 p=0.001 | 76 ms | 1.33 s |
+| rotated L=13 d=3 dep1 p=0.001 | 212 ms | 2.89 s |
+| repetition L=3 d=3 dep1 p=0.001 | 407 us | 2.89 ms |
+| repetition L=5 d=3 dep1 p=0.001 | 623 us | 8.56 ms |
+| repetition L=9 d=3 dep1 p=0.001 | 6.13 ms | 28.6 ms |
+| repetition L=13 d=3 dep1 p=0.001 | 3.22 ms | 61.8 ms |
+| repetition L=17 d=3 dep1 p=0.001 | 4.48 ms | 115 ms |
+| repetition L=25 d=3 dep1 p=0.001 | 8.66 ms | 274 ms |
+| unrotated L=3 d=3 dep1 p=0.001 | 872 us | 23.3 ms |
+| unrotated L=5 d=3 dep1 p=0.001 | 4.89 ms | 139 ms |
+| unrotated L=7 d=3 dep1 p=0.001 | 16.9 ms | 491 ms |
 
 **measure_sample**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 7.82 ms | 14.6 ms |
-| rotated L=5 d=3 dep1 p=0.001 | 6.93 ms | 74 ms |
-| rotated L=7 d=3 dep1 p=0.001 | 14 ms | 238 ms |
-| rotated L=9 d=3 dep1 p=0.001 | 43.3 ms | 594 ms |
-| rotated L=11 d=3 dep1 p=0.001 | 146 ms | 1.32 s |
-| rotated L=13 d=3 dep1 p=0.001 | 381 ms | 2.87 s |
-| repetition L=3 d=3 dep1 p=0.001 | 2 ms | 3.2 ms |
-| repetition L=5 d=3 dep1 p=0.001 | 2.38 ms | 8.55 ms |
-| repetition L=9 d=3 dep1 p=0.001 | 270 us | 28.3 ms |
-| repetition L=13 d=3 dep1 p=0.001 | 371 us | 62 ms |
-| repetition L=17 d=3 dep1 p=0.001 | 513 us | 111 ms |
-| repetition L=25 d=3 dep1 p=0.001 | 1.4 ms | 269 ms |
-| unrotated L=3 d=3 dep1 p=0.001 | 8.07 ms | 22.8 ms |
-| unrotated L=5 d=3 dep1 p=0.001 | 9.39 ms | 137 ms |
-| unrotated L=7 d=3 dep1 p=0.001 | 35 ms | 490 ms |
+| rotated L=3 d=3 dep1 p=0.001 | 47.2 ms | 14.5 ms |
+| rotated L=5 d=3 dep1 p=0.001 | 7.69 ms | 76 ms |
+| rotated L=7 d=3 dep1 p=0.001 | 10.6 ms | 233 ms |
+| rotated L=9 d=3 dep1 p=0.001 | 24 ms | 589 ms |
+| rotated L=11 d=3 dep1 p=0.001 | 68.7 ms | 1.31 s |
+| rotated L=13 d=3 dep1 p=0.001 | 197 ms | 2.86 s |
+| repetition L=3 d=3 dep1 p=0.001 | 40.7 ms | 2.91 ms |
+| repetition L=5 d=3 dep1 p=0.001 | 41 ms | 8.46 ms |
+| repetition L=9 d=3 dep1 p=0.001 | 302 us | 28 ms |
+| repetition L=13 d=3 dep1 p=0.001 | 345 us | 60.7 ms |
+| repetition L=17 d=3 dep1 p=0.001 | 398 us | 113 ms |
+| repetition L=25 d=3 dep1 p=0.001 | 508 us | 267 ms |
+| unrotated L=3 d=3 dep1 p=0.001 | 48.7 ms | 23 ms |
+| unrotated L=5 d=3 dep1 p=0.001 | 9.23 ms | 137 ms |
+| unrotated L=7 d=3 dep1 p=0.001 | 22.7 ms | 490 ms |
 
 **dem**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 586 us | not supported |
+| rotated L=3 d=3 dep1 p=0.001 | 588 us | not supported |
 | rotated L=5 d=3 dep1 p=0.001 | 1.95 ms | not supported |
-| rotated L=7 d=3 dep1 p=0.001 | 4.45 ms | not supported |
-| rotated L=9 d=3 dep1 p=0.001 | 8.93 ms | not supported |
-| rotated L=11 d=3 dep1 p=0.001 | 16.1 ms | not supported |
-| rotated L=13 d=3 dep1 p=0.001 | 29.8 ms | not supported |
-| repetition L=3 d=3 dep1 p=0.001 | 266 us | not supported |
-| repetition L=5 d=3 dep1 p=0.001 | 426 us | not supported |
-| repetition L=9 d=3 dep1 p=0.001 | 919 us | not supported |
-| repetition L=13 d=3 dep1 p=0.001 | 1.28 ms | not supported |
-| repetition L=17 d=3 dep1 p=0.001 | 2.26 ms | not supported |
-| repetition L=25 d=3 dep1 p=0.001 | 3.91 ms | not supported |
-| unrotated L=3 d=3 dep1 p=0.001 | 787 us | not supported |
-| unrotated L=5 d=3 dep1 p=0.001 | 2.85 ms | not supported |
-| unrotated L=7 d=3 dep1 p=0.001 | 7.88 ms | not supported |
+| rotated L=7 d=3 dep1 p=0.001 | 4.59 ms | not supported |
+| rotated L=9 d=3 dep1 p=0.001 | 8.82 ms | not supported |
+| rotated L=11 d=3 dep1 p=0.001 | 15.6 ms | not supported |
+| rotated L=13 d=3 dep1 p=0.001 | 26.9 ms | not supported |
+| repetition L=3 d=3 dep1 p=0.001 | 277 us | not supported |
+| repetition L=5 d=3 dep1 p=0.001 | 425 us | not supported |
+| repetition L=9 d=3 dep1 p=0.001 | 777 us | not supported |
+| repetition L=13 d=3 dep1 p=0.001 | 1.3 ms | not supported |
+| repetition L=17 d=3 dep1 p=0.001 | 2.11 ms | not supported |
+| repetition L=25 d=3 dep1 p=0.001 | 3.87 ms | not supported |
+| unrotated L=3 d=3 dep1 p=0.001 | 766 us | not supported |
+| unrotated L=5 d=3 dep1 p=0.001 | 2.87 ms | not supported |
+| unrotated L=7 d=3 dep1 p=0.001 | 7.85 ms | not supported |
 
 **dem_compile**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 202 us | not supported |
-| rotated L=5 d=3 dep1 p=0.001 | 285 us | not supported |
-| rotated L=7 d=3 dep1 p=0.001 | 632 us | not supported |
-| rotated L=9 d=3 dep1 p=0.001 | 945 us | not supported |
-| rotated L=11 d=3 dep1 p=0.001 | 1.59 ms | not supported |
-| rotated L=13 d=3 dep1 p=0.001 | 4.3 ms | not supported |
-| repetition L=3 d=3 dep1 p=0.001 | 142 us | not supported |
-| repetition L=5 d=3 dep1 p=0.001 | 174 us | not supported |
-| repetition L=9 d=3 dep1 p=0.001 | 200 us | not supported |
-| repetition L=13 d=3 dep1 p=0.001 | 233 us | not supported |
-| repetition L=17 d=3 dep1 p=0.001 | 258 us | not supported |
-| repetition L=25 d=3 dep1 p=0.001 | 370 us | not supported |
-| unrotated L=3 d=3 dep1 p=0.001 | 211 us | not supported |
-| unrotated L=5 d=3 dep1 p=0.001 | 474 us | not supported |
-| unrotated L=7 d=3 dep1 p=0.001 | 920 us | not supported |
+| rotated L=3 d=3 dep1 p=0.001 | 203 us | not supported |
+| rotated L=5 d=3 dep1 p=0.001 | 332 us | not supported |
+| rotated L=7 d=3 dep1 p=0.001 | 662 us | not supported |
+| rotated L=9 d=3 dep1 p=0.001 | 2.16 ms | not supported |
+| rotated L=11 d=3 dep1 p=0.001 | 2.34 ms | not supported |
+| rotated L=13 d=3 dep1 p=0.001 | 3.93 ms | not supported |
+| repetition L=3 d=3 dep1 p=0.001 | 348 us | not supported |
+| repetition L=5 d=3 dep1 p=0.001 | 167 us | not supported |
+| repetition L=9 d=3 dep1 p=0.001 | 199 us | not supported |
+| repetition L=13 d=3 dep1 p=0.001 | 246 us | not supported |
+| repetition L=17 d=3 dep1 p=0.001 | 293 us | not supported |
+| repetition L=25 d=3 dep1 p=0.001 | 873 us | not supported |
+| unrotated L=3 d=3 dep1 p=0.001 | 209 us | not supported |
+| unrotated L=5 d=3 dep1 p=0.001 | 458 us | not supported |
+| unrotated L=7 d=3 dep1 p=0.001 | 1.81 ms | not supported |
 
 **dem_sample**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=3 d=3 dep1 p=0.001 | 15.3 us | not supported |
+| rotated L=3 d=3 dep1 p=0.001 | 15.2 us | not supported |
 | rotated L=5 d=3 dep1 p=0.001 | 16.9 us | not supported |
-| rotated L=7 d=3 dep1 p=0.001 | 21.6 us | not supported |
-| rotated L=9 d=3 dep1 p=0.001 | 28.7 us | not supported |
-| rotated L=11 d=3 dep1 p=0.001 | 38.5 us | not supported |
-| rotated L=13 d=3 dep1 p=0.001 | 48.6 us | not supported |
-| repetition L=3 d=3 dep1 p=0.001 | 13.5 us | not supported |
-| repetition L=5 d=3 dep1 p=0.001 | 14.3 us | not supported |
-| repetition L=9 d=3 dep1 p=0.001 | 14.8 us | not supported |
-| repetition L=13 d=3 dep1 p=0.001 | 16.6 us | not supported |
-| repetition L=17 d=3 dep1 p=0.001 | 17.4 us | not supported |
-| repetition L=25 d=3 dep1 p=0.001 | 21.6 us | not supported |
-| unrotated L=3 d=3 dep1 p=0.001 | 15.5 us | not supported |
-| unrotated L=5 d=3 dep1 p=0.001 | 18.2 us | not supported |
-| unrotated L=7 d=3 dep1 p=0.001 | 24.7 us | not supported |
+| rotated L=7 d=3 dep1 p=0.001 | 20.8 us | not supported |
+| rotated L=9 d=3 dep1 p=0.001 | 26.5 us | not supported |
+| rotated L=11 d=3 dep1 p=0.001 | 38.1 us | not supported |
+| rotated L=13 d=3 dep1 p=0.001 | 56.6 us | not supported |
+| repetition L=3 d=3 dep1 p=0.001 | 14.2 us | not supported |
+| repetition L=5 d=3 dep1 p=0.001 | 15.1 us | not supported |
+| repetition L=9 d=3 dep1 p=0.001 | 15.7 us | not supported |
+| repetition L=13 d=3 dep1 p=0.001 | 16.5 us | not supported |
+| repetition L=17 d=3 dep1 p=0.001 | 17.9 us | not supported |
+| repetition L=25 d=3 dep1 p=0.001 | 21.7 us | not supported |
+| unrotated L=3 d=3 dep1 p=0.001 | 15.2 us | not supported |
+| unrotated L=5 d=3 dep1 p=0.001 | 17.8 us | not supported |
+| unrotated L=7 d=3 dep1 p=0.001 | 25.3 us | not supported |
 
 **build**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=5 d=5 dep1 p=0.001 | 1.69 ms | 111 ms |
-| rotated L=5 d=7 dep1 p=0.001 | 1.69 ms | 114 ms |
-| rotated L=5 d=11 dep1 p=0.001 | 1.68 ms | 113 ms |
-| rotated L=5 d=13 dep1 p=0.001 | 1.7 ms | 117 ms |
-| rotated L=5 d=31 dep1 p=0.001 | 1.7 ms | 136 ms |
-| rotated L=5 d=127 dep1 p=0.001 | 1.68 ms | 139 ms |
-| rotated L=5 d=257 dep1 p=0.001 | 1.68 ms | 153 ms |
-| rotated L=5 d=1031 dep1 p=0.001 | 1.71 ms | 284 ms |
-| rotated L=5 d=65537 dep1 p=0.001 | 1.68 ms | memory |
-| rotated L=5 d=1000003 dep1 p=0.001 | 1.69 ms | memory |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 1.73 ms | memory |
+| rotated L=5 d=5 dep1 p=0.001 | 1.74 ms | 112 ms |
+| rotated L=5 d=7 dep1 p=0.001 | 1.74 ms | 115 ms |
+| rotated L=5 d=11 dep1 p=0.001 | 1.74 ms | 111 ms |
+| rotated L=5 d=13 dep1 p=0.001 | 1.7 ms | 113 ms |
+| rotated L=5 d=31 dep1 p=0.001 | 1.72 ms | 110 ms |
+| rotated L=5 d=127 dep1 p=0.001 | 1.73 ms | 115 ms |
+| rotated L=5 d=257 dep1 p=0.001 | 1.72 ms | 122 ms |
+| rotated L=5 d=1031 dep1 p=0.001 | 1.74 ms | 287 ms |
+| rotated L=5 d=65537 dep1 p=0.001 | 1.74 ms | memory |
+| rotated L=5 d=1000003 dep1 p=0.001 | 1.77 ms | memory |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 1.75 ms | memory |
 
 **tableau_run**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=5 d=5 dep1 p=0.001 | 50.5 ms | 176 ms |
-| rotated L=5 d=7 dep1 p=0.001 | 50.4 ms | 179 ms |
-| rotated L=5 d=11 dep1 p=0.001 | 50.2 ms | 5.63 s |
-| rotated L=5 d=13 dep1 p=0.001 | 50.3 ms | 180 ms |
-| rotated L=5 d=31 dep1 p=0.001 | 51 ms | 184 ms |
-| rotated L=5 d=127 dep1 p=0.001 | 50 ms | 187 ms |
-| rotated L=5 d=257 dep1 p=0.001 | 50.9 ms | 5.57 s |
-| rotated L=5 d=1031 dep1 p=0.001 | 50.6 ms | 187 ms |
-| rotated L=5 d=65537 dep1 p=0.001 | 50.8 ms | 190 ms |
-| rotated L=5 d=1000003 dep1 p=0.001 | 50.2 ms | 200 ms |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 51.1 ms | 236 ms |
+| rotated L=5 d=5 dep1 p=0.001 | 4.07 ms | 178 ms |
+| rotated L=5 d=7 dep1 p=0.001 | 4.11 ms | 179 ms |
+| rotated L=5 d=11 dep1 p=0.001 | 4.05 ms | 180 ms |
+| rotated L=5 d=13 dep1 p=0.001 | 4.02 ms | 181 ms |
+| rotated L=5 d=31 dep1 p=0.001 | 4.03 ms | 185 ms |
+| rotated L=5 d=127 dep1 p=0.001 | 4.06 ms | 190 ms |
+| rotated L=5 d=257 dep1 p=0.001 | 4.07 ms | 182 ms |
+| rotated L=5 d=1031 dep1 p=0.001 | 4.09 ms | 187 ms |
+| rotated L=5 d=65537 dep1 p=0.001 | 4.09 ms | 191 ms |
+| rotated L=5 d=1000003 dep1 p=0.001 | 4.33 ms | 204 ms |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 4.22 ms | 235 ms |
 
 **frame_compile**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=5 d=5 dep1 p=0.001 | 533 ms | 77.7 ms |
-| rotated L=5 d=7 dep1 p=0.001 | 16.7 ms | 77.9 ms |
-| rotated L=5 d=11 dep1 p=0.001 | 17 ms | 81.5 ms |
-| rotated L=5 d=13 dep1 p=0.001 | 16.8 ms | 83.7 ms |
-| rotated L=5 d=31 dep1 p=0.001 | 16.9 ms | 95.5 ms |
-| rotated L=5 d=127 dep1 p=0.001 | 17 ms | 252 ms |
-| rotated L=5 d=257 dep1 p=0.001 | 536 ms | 746 ms |
-| rotated L=5 d=1031 dep1 p=0.001 | 17.1 ms | 10.5 s |
-| rotated L=5 d=65537 dep1 p=0.001 | 534 ms | memory |
-| rotated L=5 d=1000003 dep1 p=0.001 | 17 ms | memory |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 17.2 ms | memory |
+| rotated L=5 d=5 dep1 p=0.001 | 591 ms | 78.2 ms |
+| rotated L=5 d=7 dep1 p=0.001 | 35.6 ms | 78.3 ms |
+| rotated L=5 d=11 dep1 p=0.001 | 35.7 ms | 82.8 ms |
+| rotated L=5 d=13 dep1 p=0.001 | 35.8 ms | 82.6 ms |
+| rotated L=5 d=31 dep1 p=0.001 | 36.1 ms | 95.5 ms |
+| rotated L=5 d=127 dep1 p=0.001 | 36 ms | 254 ms |
+| rotated L=5 d=257 dep1 p=0.001 | 589 ms | 742 ms |
+| rotated L=5 d=1031 dep1 p=0.001 | 36.2 ms | 10.5 s |
+| rotated L=5 d=65537 dep1 p=0.001 | 588 ms | memory |
+| rotated L=5 d=1000003 dep1 p=0.001 | 36.1 ms | memory |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 35.8 ms | memory |
 
 **frame_sample**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=5 d=5 dep1 p=0.001 | 12 ms | 77.8 ms |
-| rotated L=5 d=7 dep1 p=0.001 | 9.49 ms | 77.9 ms |
-| rotated L=5 d=11 dep1 p=0.001 | 9.82 ms | 82 ms |
-| rotated L=5 d=13 dep1 p=0.001 | 9.52 ms | 83.1 ms |
-| rotated L=5 d=31 dep1 p=0.001 | 9.86 ms | 95.9 ms |
-| rotated L=5 d=127 dep1 p=0.001 | 9.62 ms | 252 ms |
-| rotated L=5 d=257 dep1 p=0.001 | 11.8 ms | 743 ms |
-| rotated L=5 d=1031 dep1 p=0.001 | 9.93 ms | 10.5 s |
-| rotated L=5 d=65537 dep1 p=0.001 | 11.6 ms | memory |
-| rotated L=5 d=1000003 dep1 p=0.001 | 9.66 ms | memory |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 9.7 ms | memory |
+| rotated L=5 d=5 dep1 p=0.001 | 3.33 ms | 77.9 ms |
+| rotated L=5 d=7 dep1 p=0.001 | 3.42 ms | 78.4 ms |
+| rotated L=5 d=11 dep1 p=0.001 | 3.28 ms | 82.3 ms |
+| rotated L=5 d=13 dep1 p=0.001 | 3.44 ms | 81.9 ms |
+| rotated L=5 d=31 dep1 p=0.001 | 3.4 ms | 94.7 ms |
+| rotated L=5 d=127 dep1 p=0.001 | 3.25 ms | 253 ms |
+| rotated L=5 d=257 dep1 p=0.001 | 3.23 ms | 743 ms |
+| rotated L=5 d=1031 dep1 p=0.001 | 3.33 ms | 10.5 s |
+| rotated L=5 d=65537 dep1 p=0.001 | 3.41 ms | memory |
+| rotated L=5 d=1000003 dep1 p=0.001 | 3.5 ms | memory |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 3.46 ms | memory |
 
 **measure_sample**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=5 d=5 dep1 p=0.001 | 6.87 ms | 76.7 ms |
-| rotated L=5 d=7 dep1 p=0.001 | 6.15 ms | 76.8 ms |
-| rotated L=5 d=11 dep1 p=0.001 | 6.07 ms | 81.3 ms |
-| rotated L=5 d=13 dep1 p=0.001 | 6.06 ms | 81.7 ms |
-| rotated L=5 d=31 dep1 p=0.001 | 6.25 ms | 94.1 ms |
-| rotated L=5 d=127 dep1 p=0.001 | 6.12 ms | 251 ms |
-| rotated L=5 d=257 dep1 p=0.001 | 6.8 ms | 743 ms |
-| rotated L=5 d=1031 dep1 p=0.001 | 6.14 ms | 10.5 s |
-| rotated L=5 d=65537 dep1 p=0.001 | 6.85 ms | memory |
-| rotated L=5 d=1000003 dep1 p=0.001 | 6.18 ms | memory |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 7.09 ms | memory |
+| rotated L=5 d=5 dep1 p=0.001 | 8.03 ms | 76.7 ms |
+| rotated L=5 d=7 dep1 p=0.001 | 7.24 ms | 77.5 ms |
+| rotated L=5 d=11 dep1 p=0.001 | 7.25 ms | 81.9 ms |
+| rotated L=5 d=13 dep1 p=0.001 | 7.32 ms | 81 ms |
+| rotated L=5 d=31 dep1 p=0.001 | 7.32 ms | 93.3 ms |
+| rotated L=5 d=127 dep1 p=0.001 | 7.16 ms | 251 ms |
+| rotated L=5 d=257 dep1 p=0.001 | 7.77 ms | 741 ms |
+| rotated L=5 d=1031 dep1 p=0.001 | 7.07 ms | 10.5 s |
+| rotated L=5 d=65537 dep1 p=0.001 | 7.85 ms | memory |
+| rotated L=5 d=1000003 dep1 p=0.001 | 7.11 ms | memory |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 7.19 ms | memory |
 
 **dem**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=5 d=5 dep1 p=0.001 | 2.11 ms | not supported |
-| rotated L=5 d=7 dep1 p=0.001 | 1.75 ms | not supported |
-| rotated L=5 d=11 dep1 p=0.001 | 1.77 ms | not supported |
-| rotated L=5 d=13 dep1 p=0.001 | 1.91 ms | not supported |
-| rotated L=5 d=31 dep1 p=0.001 | 1.78 ms | not supported |
-| rotated L=5 d=127 dep1 p=0.001 | 2.01 ms | not supported |
-| rotated L=5 d=257 dep1 p=0.001 | 2.46 ms | not supported |
-| rotated L=5 d=1031 dep1 p=0.001 | 1.83 ms | not supported |
-| rotated L=5 d=65537 dep1 p=0.001 | 2.23 ms | not supported |
-| rotated L=5 d=1000003 dep1 p=0.001 | 1.86 ms | not supported |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 2.44 ms | not supported |
+| rotated L=5 d=5 dep1 p=0.001 | 1.94 ms | not supported |
+| rotated L=5 d=7 dep1 p=0.001 | 1.81 ms | not supported |
+| rotated L=5 d=11 dep1 p=0.001 | 2.01 ms | not supported |
+| rotated L=5 d=13 dep1 p=0.001 | 1.74 ms | not supported |
+| rotated L=5 d=31 dep1 p=0.001 | 1.92 ms | not supported |
+| rotated L=5 d=127 dep1 p=0.001 | 1.95 ms | not supported |
+| rotated L=5 d=257 dep1 p=0.001 | 2.02 ms | not supported |
+| rotated L=5 d=1031 dep1 p=0.001 | 1.8 ms | not supported |
+| rotated L=5 d=65537 dep1 p=0.001 | 2.18 ms | not supported |
+| rotated L=5 d=1000003 dep1 p=0.001 | 1.85 ms | not supported |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 2.18 ms | not supported |
 
 **dem_compile**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=5 d=5 dep1 p=0.001 | 353 us | not supported |
-| rotated L=5 d=7 dep1 p=0.001 | 291 us | not supported |
-| rotated L=5 d=11 dep1 p=0.001 | 288 us | not supported |
-| rotated L=5 d=13 dep1 p=0.001 | 282 us | not supported |
-| rotated L=5 d=31 dep1 p=0.001 | 303 us | not supported |
-| rotated L=5 d=127 dep1 p=0.001 | 292 us | not supported |
-| rotated L=5 d=257 dep1 p=0.001 | 339 us | not supported |
-| rotated L=5 d=1031 dep1 p=0.001 | 292 us | not supported |
-| rotated L=5 d=65537 dep1 p=0.001 | 356 us | not supported |
-| rotated L=5 d=1000003 dep1 p=0.001 | 292 us | not supported |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 292 us | not supported |
+| rotated L=5 d=5 dep1 p=0.001 | 400 us | not supported |
+| rotated L=5 d=7 dep1 p=0.001 | 21.7 ms | not supported |
+| rotated L=5 d=11 dep1 p=0.001 | 22 ms | not supported |
+| rotated L=5 d=13 dep1 p=0.001 | 19.5 ms | not supported |
+| rotated L=5 d=31 dep1 p=0.001 | 22.3 ms | not supported |
+| rotated L=5 d=127 dep1 p=0.001 | 21.9 ms | not supported |
+| rotated L=5 d=257 dep1 p=0.001 | 557 us | not supported |
+| rotated L=5 d=1031 dep1 p=0.001 | 19.3 ms | not supported |
+| rotated L=5 d=65537 dep1 p=0.001 | 390 us | not supported |
+| rotated L=5 d=1000003 dep1 p=0.001 | 21 ms | not supported |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 20.5 ms | not supported |
 
 **dem_sample**, first call (1 thread(s) per tool)
 
 
 | circuit | sdim | quickqudits |
 |---|---|---|
-| rotated L=5 d=5 dep1 p=0.001 | 17.7 us | not supported |
-| rotated L=5 d=7 dep1 p=0.001 | 17.3 us | not supported |
-| rotated L=5 d=11 dep1 p=0.001 | 16.4 us | not supported |
-| rotated L=5 d=13 dep1 p=0.001 | 16.6 us | not supported |
-| rotated L=5 d=31 dep1 p=0.001 | 23.8 us | not supported |
-| rotated L=5 d=127 dep1 p=0.001 | 16.2 us | not supported |
-| rotated L=5 d=257 dep1 p=0.001 | 17 us | not supported |
-| rotated L=5 d=1031 dep1 p=0.001 | 16.9 us | not supported |
-| rotated L=5 d=65537 dep1 p=0.001 | 18 us | not supported |
-| rotated L=5 d=1000003 dep1 p=0.001 | 16.5 us | not supported |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 16.9 us | not supported |
+| rotated L=5 d=5 dep1 p=0.001 | 18.3 us | not supported |
+| rotated L=5 d=7 dep1 p=0.001 | 16.9 us | not supported |
+| rotated L=5 d=11 dep1 p=0.001 | 17.2 us | not supported |
+| rotated L=5 d=13 dep1 p=0.001 | 17.3 us | not supported |
+| rotated L=5 d=31 dep1 p=0.001 | 16.6 us | not supported |
+| rotated L=5 d=127 dep1 p=0.001 | 16.6 us | not supported |
+| rotated L=5 d=257 dep1 p=0.001 | 18 us | not supported |
+| rotated L=5 d=1031 dep1 p=0.001 | 17.1 us | not supported |
+| rotated L=5 d=65537 dep1 p=0.001 | 17.9 us | not supported |
+| rotated L=5 d=1000003 dep1 p=0.001 | 17.1 us | not supported |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 17.3 us | not supported |
 
 
 ### Tableau run in detail
 
 | circuit | qudits | QuickQudits tableau dtype | QuickQudits apply_circuit | QuickQudits measure_all | sdim with the R ops kept |
 |---|---|---|---|---|---|
-| rotated L=3 d=3 none | 33 | int8 | 138 us | 3.7 ms | 324 us |
-| rotated L=3 d=65537 none | 33 | int64 | 147 us | 6.01 ms | 373 us |
-| rotated L=3 d=1000003 none | 33 | int64 | 145 us | 7.66 ms | 367 us |
-| rotated L=3 d=2147483629 none | 33 | int64 | 149 us | 14.6 ms | 528 us |
-| repetition L=3 d=65537 none | 9 | int64 | 28.9 us | 1.13 ms | 277 us |
-| unrotated L=3 d=65537 none | 49 | int64 | 257 us | 9.94 ms | 472 us |
-| repetition L=3 d=1000003 none | 9 | int64 | 29.2 us | 1.53 ms | 260 us |
-| unrotated L=3 d=1000003 none | 49 | int64 | 260 us | 13.2 ms | 457 us |
-| repetition L=3 d=2147483629 none | 9 | int64 | 29.7 us | 3.69 ms | 422 us |
-| unrotated L=3 d=2147483629 none | 49 | int64 | 258 us | 24.2 ms | 621 us |
-| rotated L=7 d=65537 none | 385 | int64 | 13.1 ms | 108 ms | 6.95 ms |
-| rotated L=7 d=1000003 none | 385 | int64 | 13.1 ms | 140 ms | 6.98 ms |
-| rotated L=7 d=2147483629 none | 385 | int64 | 13.1 ms | 244 ms | 7.1 ms |
-| rotated L=3 d=3 dep1 p=0.001 | 33 | int8 | 157 us | 4.31 ms | 324 us |
-| rotated L=5 d=3 dep1 p=0.001 | 145 | int8 | 1.55 ms | 22.4 ms | 19.2 ms |
-| rotated L=7 d=3 dep1 p=0.001 | 385 | int8 | 10.5 ms | 73.9 ms | 6.92 ms |
-| rotated L=9 d=3 dep1 p=0.001 | 801 | int8 | 51.8 ms | 196 ms | 25.6 ms |
-| rotated L=11 d=3 dep1 p=0.001 | 1,441 | int8 | 184 ms | 444 ms | 75.5 ms |
-| rotated L=13 d=3 dep1 p=0.001 | 2,353 | int8 | 574 ms | 916 ms | 239 ms |
-| repetition L=3 d=3 dep1 p=0.001 | 9 | int8 | 32.6 us | 827 us | 228 us |
-| repetition L=5 d=3 dep1 p=0.001 | 25 | int8 | 72.3 us | 2.5 ms | 255 us |
-| repetition L=9 d=3 dep1 p=0.001 | 81 | int8 | 305 us | 8.76 ms | 891 us |
-| repetition L=13 d=3 dep1 p=0.001 | 169 | int8 | 1.08 ms | 19.7 ms | 1.24 ms |
-| repetition L=17 d=3 dep1 p=0.001 | 289 | int8 | 2.63 ms | 35.3 ms | 2.46 ms |
-| repetition L=25 d=3 dep1 p=0.001 | 625 | int8 | 12.9 ms | 90.1 ms | 7.62 ms |
-| unrotated L=3 d=3 dep1 p=0.001 | 49 | int8 | 265 us | 6.95 ms | 416 us |
-| unrotated L=5 d=3 dep1 p=0.001 | 241 | int8 | 4.1 ms | 43.9 ms | 3.09 ms |
-| unrotated L=7 d=3 dep1 p=0.001 | 673 | int8 | 33.4 ms | 167 ms | 18.7 ms |
-| rotated L=5 d=5 dep1 p=0.001 | 145 | int8 | 1.56 ms | 24.1 ms | 19.1 ms |
-| rotated L=5 d=7 dep1 p=0.001 | 145 | int8 | 1.56 ms | 25.2 ms | 19.2 ms |
-| rotated L=5 d=11 dep1 p=0.001 | 145 | int16 | 1.58 ms | 26.7 ms | 19.2 ms |
-| rotated L=5 d=13 dep1 p=0.001 | 145 | int16 | 1.53 ms | 27.1 ms | 19.2 ms |
-| rotated L=5 d=31 dep1 p=0.001 | 145 | int16 | 1.55 ms | 30.7 ms | 19.2 ms |
-| rotated L=5 d=127 dep1 p=0.001 | 145 | int16 | 1.55 ms | 35.8 ms | 19.4 ms |
-| rotated L=5 d=257 dep1 p=0.001 | 145 | int32 | 1.61 ms | 32 ms | 19.1 ms |
-| rotated L=5 d=1031 dep1 p=0.001 | 145 | int32 | 1.6 ms | 38.1 ms | 19.6 ms |
-| rotated L=5 d=65537 dep1 p=0.001 | 145 | int64 | 1.61 ms | 33.5 ms | 19.2 ms |
-| rotated L=5 d=1000003 dep1 p=0.001 | 145 | int64 | 1.61 ms | 44.2 ms | 19.3 ms |
-| rotated L=5 d=2147483629 dep1 p=0.001 | 145 | int64 | 1.62 ms | 76.4 ms | 22.1 ms |
+| rotated L=3 d=3 none | 33 | int8 | 137 us | 3.64 ms | 221 us |
+| rotated L=3 d=65537 none | 33 | int64 | 146 us | 5.92 ms | 254 us |
+| rotated L=3 d=1000003 none | 33 | int64 | 145 us | 7.8 ms | 247 us |
+| rotated L=3 d=2147483629 none | 33 | int64 | 145 us | 14.4 ms | 370 us |
+| repetition L=3 d=65537 none | 9 | int64 | 28.7 us | 1.15 ms | 181 us |
+| unrotated L=3 d=65537 none | 49 | int64 | 257 us | 10 ms | 345 us |
+| repetition L=3 d=1000003 none | 9 | int64 | 30.1 us | 1.53 ms | 172 us |
+| unrotated L=3 d=1000003 none | 49 | int64 | 254 us | 13.4 ms | 326 us |
+| repetition L=3 d=2147483629 none | 9 | int64 | 30.2 us | 3.7 ms | 279 us |
+| unrotated L=3 d=2147483629 none | 49 | int64 | 263 us | 24.6 ms | 437 us |
+| rotated L=7 d=65537 none | 385 | int64 | 13.1 ms | 110 ms | 5.13 ms |
+| rotated L=7 d=1000003 none | 385 | int64 | 13.2 ms | 141 ms | 4.9 ms |
+| rotated L=7 d=2147483629 none | 385 | int64 | 13.1 ms | 243 ms | 5 ms |
+| rotated L=3 d=3 dep1 p=0.001 | 33 | int8 | 154 us | 4.31 ms | 203 us |
+| rotated L=5 d=3 dep1 p=0.001 | 145 | int8 | 1.57 ms | 23.2 ms | 1.07 ms |
+| rotated L=7 d=3 dep1 p=0.001 | 385 | int8 | 10.1 ms | 72 ms | 4.96 ms |
+| rotated L=9 d=3 dep1 p=0.001 | 801 | int8 | 51.3 ms | 193 ms | 16 ms |
+| rotated L=11 d=3 dep1 p=0.001 | 1,441 | int8 | 183 ms | 447 ms | 66 ms |
+| rotated L=13 d=3 dep1 p=0.001 | 2,353 | int8 | 570 ms | 920 ms | 189 ms |
+| repetition L=3 d=3 dep1 p=0.001 | 9 | int8 | 31.8 us | 830 us | 145 us |
+| repetition L=5 d=3 dep1 p=0.001 | 25 | int8 | 71 us | 2.49 ms | 172 us |
+| repetition L=9 d=3 dep1 p=0.001 | 81 | int8 | 311 us | 8.66 ms | 429 us |
+| repetition L=13 d=3 dep1 p=0.001 | 169 | int8 | 1 ms | 19.1 ms | 1.01 ms |
+| repetition L=17 d=3 dep1 p=0.001 | 289 | int8 | 2.62 ms | 36.1 ms | 2.24 ms |
+| repetition L=25 d=3 dep1 p=0.001 | 625 | int8 | 13.2 ms | 90.4 ms | 5.31 ms |
+| unrotated L=3 d=3 dep1 p=0.001 | 49 | int8 | 267 us | 7.09 ms | 258 us |
+| unrotated L=5 d=3 dep1 p=0.001 | 241 | int8 | 4.18 ms | 43.6 ms | 2.4 ms |
+| unrotated L=7 d=3 dep1 p=0.001 | 673 | int8 | 34.6 ms | 165 ms | 11.7 ms |
+| rotated L=5 d=5 dep1 p=0.001 | 145 | int8 | 1.56 ms | 24.2 ms | 1.08 ms |
+| rotated L=5 d=7 dep1 p=0.001 | 145 | int8 | 1.58 ms | 25.5 ms | 1.09 ms |
+| rotated L=5 d=11 dep1 p=0.001 | 145 | int16 | 1.54 ms | 27.2 ms | 1.09 ms |
+| rotated L=5 d=13 dep1 p=0.001 | 145 | int16 | 1.54 ms | 27.4 ms | 1.1 ms |
+| rotated L=5 d=31 dep1 p=0.001 | 145 | int16 | 1.54 ms | 31 ms | 1.09 ms |
+| rotated L=5 d=127 dep1 p=0.001 | 145 | int16 | 1.55 ms | 36.2 ms | 1.1 ms |
+| rotated L=5 d=257 dep1 p=0.001 | 145 | int32 | 1.58 ms | 32.5 ms | 1.11 ms |
+| rotated L=5 d=1031 dep1 p=0.001 | 145 | int32 | 1.58 ms | 37.1 ms | 1.11 ms |
+| rotated L=5 d=65537 dep1 p=0.001 | 145 | int64 | 1.6 ms | 33.8 ms | 1.11 ms |
+| rotated L=5 d=1000003 dep1 p=0.001 | 145 | int64 | 1.65 ms | 44.3 ms | 1.14 ms |
+| rotated L=5 d=2147483629 dep1 p=0.001 | 145 | int64 | 1.62 ms | 78 ms | 1.21 ms |
 
 ### Fitted exponents
 
@@ -2359,30 +2759,30 @@ Least-squares b in median time ~ x^b over the sizes that ran.
 
 | circuits | step | sdim: b in t ~ L^b | quickqudits: b in t ~ L^b |
 |---|---|---|---|
-| family=surface, rotated=True, d=3, noise=dep1 | build | 2.52 (6 pts) | 3.27 (6 pts) |
-| family=surface, rotated=True, d=3, noise=dep1 | tableau_run | 5.14 (6 pts) | 3.94 (6 pts) |
-| family=surface, rotated=True, d=3, noise=dep1 | frame_compile | 3.13 (6 pts) | 3.56 (6 pts) |
-| family=surface, rotated=True, d=3, noise=dep1 | frame_sample | 3.02 (6 pts) | 3.47 (6 pts) |
-| family=surface, rotated=True, d=3, noise=dep1 | measure_sample | 3.04 (6 pts) | 3.50 (6 pts) |
-| family=surface, rotated=True, d=3, noise=dep1 | dem | 3.26 (6 pts) | - |
-| family=surface, rotated=True, d=3, noise=dep1 | dem_compile | 2.80 (6 pts) | - |
-| family=surface, rotated=True, d=3, noise=dep1 | dem_sample | 3.02 (6 pts) | - |
-| family=repetition, rotated=True, d=3, noise=dep1 | build | 1.50 (6 pts) | 1.71 (6 pts) |
-| family=repetition, rotated=True, d=3, noise=dep1 | tableau_run | 1.87 (6 pts) | 2.23 (6 pts) |
-| family=repetition, rotated=True, d=3, noise=dep1 | frame_compile | 0.81 (6 pts) | 2.13 (6 pts) |
-| family=repetition, rotated=True, d=3, noise=dep1 | frame_sample | 1.74 (6 pts) | 2.02 (6 pts) |
+| family=surface, rotated=True, d=3, noise=dep1 | build | 2.53 (6 pts) | 3.25 (6 pts) |
+| family=surface, rotated=True, d=3, noise=dep1 | tableau_run | 5.47 (6 pts) | 3.93 (6 pts) |
+| family=surface, rotated=True, d=3, noise=dep1 | frame_compile | 4.22 (6 pts) | 3.57 (6 pts) |
+| family=surface, rotated=True, d=3, noise=dep1 | frame_sample | 3.02 (6 pts) | 3.48 (6 pts) |
+| family=surface, rotated=True, d=3, noise=dep1 | measure_sample | 3.01 (6 pts) | 3.50 (6 pts) |
+| family=surface, rotated=True, d=3, noise=dep1 | dem | 3.09 (6 pts) | - |
+| family=surface, rotated=True, d=3, noise=dep1 | dem_compile | 3.00 (6 pts) | - |
+| family=surface, rotated=True, d=3, noise=dep1 | dem_sample | 3.03 (6 pts) | - |
+| family=repetition, rotated=True, d=3, noise=dep1 | build | 1.50 (6 pts) | 1.68 (6 pts) |
+| family=repetition, rotated=True, d=3, noise=dep1 | tableau_run | 1.99 (6 pts) | 2.24 (6 pts) |
+| family=repetition, rotated=True, d=3, noise=dep1 | frame_compile | 1.20 (6 pts) | 2.13 (6 pts) |
+| family=repetition, rotated=True, d=3, noise=dep1 | frame_sample | 1.74 (6 pts) | 2.03 (6 pts) |
 | family=repetition, rotated=True, d=3, noise=dep1 | measure_sample | 2.02 (6 pts) | 2.01 (6 pts) |
-| family=repetition, rotated=True, d=3, noise=dep1 | dem | 1.92 (6 pts) | - |
-| family=repetition, rotated=True, d=3, noise=dep1 | dem_compile | 1.16 (6 pts) | - |
+| family=repetition, rotated=True, d=3, noise=dep1 | dem | 1.71 (6 pts) | - |
+| family=repetition, rotated=True, d=3, noise=dep1 | dem_compile | 1.22 (6 pts) | - |
 | family=repetition, rotated=True, d=3, noise=dep1 | dem_sample | 1.93 (6 pts) | - |
 | family=surface, rotated=False, d=3, noise=dep1 | build | 2.63 (3 pts) | 3.21 (3 pts) |
-| family=surface, rotated=False, d=3, noise=dep1 | tableau_run | 5.28 (3 pts) | 3.91 (3 pts) |
-| family=surface, rotated=False, d=3, noise=dep1 | frame_compile | 2.09 (3 pts) | 3.61 (3 pts) |
-| family=surface, rotated=False, d=3, noise=dep1 | frame_sample | 3.18 (3 pts) | 3.59 (3 pts) |
-| family=surface, rotated=False, d=3, noise=dep1 | measure_sample | 3.25 (3 pts) | 3.63 (3 pts) |
-| family=surface, rotated=False, d=3, noise=dep1 | dem | 3.25 (3 pts) | - |
-| family=surface, rotated=False, d=3, noise=dep1 | dem_compile | 2.87 (3 pts) | - |
-| family=surface, rotated=False, d=3, noise=dep1 | dem_sample | 3.21 (3 pts) | - |
+| family=surface, rotated=False, d=3, noise=dep1 | tableau_run | 5.30 (3 pts) | 3.86 (3 pts) |
+| family=surface, rotated=False, d=3, noise=dep1 | frame_compile | 3.51 (3 pts) | 3.59 (3 pts) |
+| family=surface, rotated=False, d=3, noise=dep1 | frame_sample | 3.17 (3 pts) | 3.57 (3 pts) |
+| family=surface, rotated=False, d=3, noise=dep1 | measure_sample | 3.24 (3 pts) | 3.61 (3 pts) |
+| family=surface, rotated=False, d=3, noise=dep1 | dem | 3.16 (3 pts) | - |
+| family=surface, rotated=False, d=3, noise=dep1 | dem_compile | 2.92 (3 pts) | - |
+| family=surface, rotated=False, d=3, noise=dep1 | dem_sample | 3.16 (3 pts) | - |
 
 
 | circuits | step | sdim: b in t ~ d^b | quickqudits: b in t ~ d^b |
@@ -2413,4 +2813,87 @@ QuickQudits' noisy fits against q leave out q >= 65537, where its noise tables d
 - quickqudits, memory (frame_sample, measure_sample): MemoryError('not attempted: QuickQudits keeps every noise channel as a dense table of d^2 = 4.3e+09 Weyl probabilities; 2 noise models need about 551 GB, over 75% of the 2048 MB limit')
 - quickqudits, memory (build, frame_compile, frame_sample, measure_sample): MemoryError('not attempted: QuickQudits keeps every noise channel as a dense table of d^2 = 1e+12 Weyl probabilities; 2 noise models need about 1.28e+05 GB, over 75% of the 2048 MB limit')
 - quickqudits, memory (build, frame_compile, frame_sample, measure_sample): MemoryError('not attempted: QuickQudits keeps every noise channel as a dense table of d^2 = 4.61e+18 Weyl probabilities; 2 noise models need about 5.9e+11 GB, over 75% of the 2048 MB limit')
+
+### sdim setup by input lifetime
+
+| circuit | step | cold input (first call in warm process) | fresh object (headline) | warm-cached (same object) |
+|---|---|---|---|---|
+| rotated-L3-r3-d3-dep1-p0.001-fresh | frame_compile | 33.1 ms | 539 us (527 us - 562 us) | 139 us (131 us - 185 us) |
+| rotated-L3-r3-d3-dep1-p0.001-fresh | dem | 588 us | 213 us (202 us - 225 us) | 114 us (112 us - 123 us) |
+| rotated-L3-r3-d3-dep1-p0.001-fresh | dem_compile | 203 us | 48.5 us (46.1 us - 52.7 us) | 37.7 us (36.6 us - 39.3 us) |
+| rotated-L5-r5-d3-dep1-p0.001-fresh | frame_compile | 73.7 ms | 996 us (988 us - 1.29 ms) | 174 us (166 us - 211 us) |
+| rotated-L5-r5-d3-dep1-p0.001-fresh | dem | 1.95 ms | 911 us (901 us - 919 us) | 576 us (573 us - 590 us) |
+| rotated-L5-r5-d3-dep1-p0.001-fresh | dem_compile | 332 us | 205 us (202 us - 566 us) | 149 us (146 us - 149 us) |
+| rotated-L7-r7-d3-dep1-p0.001-fresh | frame_compile | 61.3 ms | 5.12 ms (5.11 ms - 5.42 ms) | 241 us (225 us - 282 us) |
+| rotated-L7-r7-d3-dep1-p0.001-fresh | dem | 4.59 ms | 2.57 ms (2.56 ms - 2.58 ms) | 1.73 ms (1.72 ms - 1.74 ms) |
+| rotated-L7-r7-d3-dep1-p0.001-fresh | dem_compile | 662 us | 551 us (548 us - 555 us) | 352 us (352 us - 354 us) |
+| rotated-L9-r9-d3-dep1-p0.001-fresh | frame_compile | 82.5 ms | 20.3 ms (20.3 ms - 21.1 ms) | 341 us (327 us - 397 us) |
+| rotated-L9-r9-d3-dep1-p0.001-fresh | dem | 8.82 ms | 5.74 ms (5.42 ms - 5.83 ms) | 3.62 ms (3.6 ms - 3.92 ms) |
+| rotated-L9-r9-d3-dep1-p0.001-fresh | dem_compile | 2.16 ms | 1.22 ms (1.21 ms - 1.28 ms) | 803 us (796 us - 812 us) |
+| rotated-L11-r11-d3-dep1-p0.001-fresh | frame_compile | 154 ms | 77.3 ms (77.1 ms - 78.7 ms) | 492 us (483 us - 548 us) |
+| rotated-L11-r11-d3-dep1-p0.001-fresh | dem | 15.6 ms | 11.2 ms (11.2 ms - 11.7 ms) | 6.72 ms (6.7 ms - 7.49 ms) |
+| rotated-L11-r11-d3-dep1-p0.001-fresh | dem_compile | 2.34 ms | 2.23 ms (2.22 ms - 2.24 ms) | 1.47 ms (1.47 ms - 1.48 ms) |
+| rotated-L13-r13-d3-dep1-p0.001-fresh | frame_compile | 274 ms | 212 ms (211 ms - 212 ms) | 736 us (705 us - 815 us) |
+| rotated-L13-r13-d3-dep1-p0.001-fresh | dem | 26.9 ms | 19.9 ms (19.7 ms - 20.2 ms) | 12.4 ms (12.3 ms - 14.2 ms) |
+| rotated-L13-r13-d3-dep1-p0.001-fresh | dem_compile | 3.93 ms | 3.97 ms (3.81 ms - 4.04 ms) | 2.5 ms (2.49 ms - 2.51 ms) |
+| repetition-L3-r3-d3-dep1-p0.001-fresh | frame_compile | 32.5 ms | 399 us (375 us - 409 us) | 101 us (91.6 us - 138 us) |
+| repetition-L3-r3-d3-dep1-p0.001-fresh | dem | 277 us | 67.6 us (66 us - 74.6 us) | 27.2 us (25.2 us - 32.9 us) |
+| repetition-L3-r3-d3-dep1-p0.001-fresh | dem_compile | 348 us | 27.7 us (26.3 us - 29.3 us) | 18.3 us (17.6 us - 19.8 us) |
+| repetition-L5-r5-d3-dep1-p0.001-fresh | frame_compile | 32.6 ms | 447 us (435 us - 466 us) | 103 us (97.1 us - 135 us) |
+| repetition-L5-r5-d3-dep1-p0.001-fresh | dem | 425 us | 136 us (131 us - 146 us) | 66.8 us (63.7 us - 77.4 us) |
+| repetition-L5-r5-d3-dep1-p0.001-fresh | dem_compile | 167 us | 34.3 us (33.3 us - 36 us) | 26.9 us (23.7 us - 149 us) |
+| repetition-L9-r9-d3-dep1-p0.001-fresh | frame_compile | 72 ms | 418 us (409 us - 432 us) | 150 us (127 us - 185 us) |
+| repetition-L9-r9-d3-dep1-p0.001-fresh | dem | 777 us | 356 us (348 us - 377 us) | 209 us (200 us - 861 us) |
+| repetition-L9-r9-d3-dep1-p0.001-fresh | dem_compile | 199 us | 70.4 us (68.9 us - 72.4 us) | 42.8 us (41.6 us - 44.2 us) |
+| repetition-L13-r13-d3-dep1-p0.001-fresh | frame_compile | 74.6 ms | 855 us (846 us - 877 us) | 130 us (125 us - 164 us) |
+| repetition-L13-r13-d3-dep1-p0.001-fresh | dem | 1.3 ms | 705 us (694 us - 724 us) | 422 us (418 us - 530 us) |
+| repetition-L13-r13-d3-dep1-p0.001-fresh | dem_compile | 246 us | 115 us (115 us - 117 us) | 71.9 us (71.1 us - 72.7 us) |
+| repetition-L17-r17-d3-dep1-p0.001-fresh | frame_compile | 56.8 ms | 2.03 ms (2.02 ms - 2.08 ms) | 154 us (148 us - 194 us) |
+| repetition-L17-r17-d3-dep1-p0.001-fresh | dem | 2.11 ms | 1.18 ms (1.18 ms - 1.18 ms) | 728 us (726 us - 770 us) |
+| repetition-L17-r17-d3-dep1-p0.001-fresh | dem_compile | 293 us | 179 us (175 us - 179 us) | 112 us (111 us - 115 us) |
+| repetition-L25-r25-d3-dep1-p0.001-fresh | frame_compile | 64.8 ms | 6.16 ms (6.15 ms - 6.21 ms) | 199 us (194 us - 236 us) |
+| repetition-L25-r25-d3-dep1-p0.001-fresh | dem | 3.87 ms | 2.48 ms (2.48 ms - 2.5 ms) | 1.58 ms (1.57 ms - 1.79 ms) |
+| repetition-L25-r25-d3-dep1-p0.001-fresh | dem_compile | 873 us | 352 us (349 us - 362 us) | 221 us (220 us - 222 us) |
+| unrotated-L3-r3-d3-dep1-p0.001-fresh | frame_compile | 33.2 ms | 635 us (619 us - 651 us) | 148 us (141 us - 184 us) |
+| unrotated-L3-r3-d3-dep1-p0.001-fresh | dem | 766 us | 304 us (298 us - 322 us) | 177 us (176 us - 187 us) |
+| unrotated-L3-r3-d3-dep1-p0.001-fresh | dem_compile | 209 us | 82.5 us (79.7 us - 84.3 us) | 52.9 us (51.3 us - 53.3 us) |
+| unrotated-L5-r5-d3-dep1-p0.001-fresh | frame_compile | 75.3 ms | 2.16 ms (2.14 ms - 2.25 ms) | 206 us (197 us - 237 us) |
+| unrotated-L5-r5-d3-dep1-p0.001-fresh | dem | 2.87 ms | 1.51 ms (1.5 ms - 1.53 ms) | 1 ms (995 us - 1.14 ms) |
+| unrotated-L5-r5-d3-dep1-p0.001-fresh | dem_compile | 458 us | 345 us (341 us - 777 us) | 220 us (218 us - 249 us) |
+| unrotated-L7-r7-d3-dep1-p0.001-fresh | frame_compile | 73.9 ms | 13.5 ms (13.4 ms - 15.4 ms) | 304 us (297 us - 346 us) |
+| unrotated-L7-r7-d3-dep1-p0.001-fresh | dem | 7.85 ms | 4.44 ms (4.42 ms - 4.53 ms) | 3.02 ms (3.01 ms - 3.27 ms) |
+| unrotated-L7-r7-d3-dep1-p0.001-fresh | dem_compile | 1.81 ms | 989 us (978 us - 1.04 ms) | 652 us (648 us - 665 us) |
+| rotated-L5-r5-d5-dep1-p0.001-fresh | frame_compile | 591 ms | 997 us (986 us - 1.04 ms) | 178 us (164 us - 194 us) |
+| rotated-L5-r5-d5-dep1-p0.001-fresh | dem | 1.94 ms | 1.17 ms (1.16 ms - 1.18 ms) | 813 us (810 us - 904 us) |
+| rotated-L5-r5-d5-dep1-p0.001-fresh | dem_compile | 400 us | 261 us (260 us - 481 us) | 169 us (168 us - 170 us) |
+| rotated-L5-r5-d7-dep1-p0.001-fresh | frame_compile | 35.6 ms | 943 us (931 us - 979 us) | 146 us (140 us - 180 us) |
+| rotated-L5-r5-d7-dep1-p0.001-fresh | dem | 1.81 ms | 894 us (883 us - 912 us) | 574 us (571 us - 687 us) |
+| rotated-L5-r5-d7-dep1-p0.001-fresh | dem_compile | 21.7 ms | 220 us (219 us - 223 us) | 142 us (141 us - 143 us) |
+| rotated-L5-r5-d11-dep1-p0.001-fresh | frame_compile | 35.7 ms | 937 us (928 us - 970 us) | 149 us (142 us - 174 us) |
+| rotated-L5-r5-d11-dep1-p0.001-fresh | dem | 2.01 ms | 888 us (877 us - 903 us) | 566 us (564 us - 680 us) |
+| rotated-L5-r5-d11-dep1-p0.001-fresh | dem_compile | 22 ms | 222 us (220 us - 229 us) | 144 us (142 us - 149 us) |
+| rotated-L5-r5-d13-dep1-p0.001-fresh | frame_compile | 35.8 ms | 943 us (933 us - 984 us) | 151 us (143 us - 177 us) |
+| rotated-L5-r5-d13-dep1-p0.001-fresh | dem | 1.74 ms | 893 us (885 us - 906 us) | 576 us (569 us - 688 us) |
+| rotated-L5-r5-d13-dep1-p0.001-fresh | dem_compile | 19.5 ms | 222 us (220 us - 227 us) | 143 us (141 us - 144 us) |
+| rotated-L5-r5-d31-dep1-p0.001-fresh | frame_compile | 36.1 ms | 941 us (926 us - 947 us) | 138 us (130 us - 163 us) |
+| rotated-L5-r5-d31-dep1-p0.001-fresh | dem | 1.92 ms | 899 us (894 us - 914 us) | 574 us (571 us - 689 us) |
+| rotated-L5-r5-d31-dep1-p0.001-fresh | dem_compile | 22.3 ms | 222 us (221 us - 223 us) | 143 us (141 us - 150 us) |
+| rotated-L5-r5-d127-dep1-p0.001-fresh | frame_compile | 36 ms | 948 us (941 us - 962 us) | 146 us (135 us - 169 us) |
+| rotated-L5-r5-d127-dep1-p0.001-fresh | dem | 1.95 ms | 894 us (891 us - 901 us) | 591 us (586 us - 715 us) |
+| rotated-L5-r5-d127-dep1-p0.001-fresh | dem_compile | 21.9 ms | 220 us (218 us - 221 us) | 141 us (139 us - 142 us) |
+| rotated-L5-r5-d257-dep1-p0.001-fresh | frame_compile | 589 ms | 1.03 ms (1.01 ms - 1.04 ms) | 189 us (176 us - 211 us) |
+| rotated-L5-r5-d257-dep1-p0.001-fresh | dem | 2.02 ms | 1.18 ms (1.17 ms - 1.2 ms) | 823 us (819 us - 912 us) |
+| rotated-L5-r5-d257-dep1-p0.001-fresh | dem_compile | 557 us | 267 us (259 us - 477 us) | 170 us (168 us - 170 us) |
+| rotated-L5-r5-d1031-dep1-p0.001-fresh | frame_compile | 36.2 ms | 954 us (944 us - 967 us) | 170 us (154 us - 184 us) |
+| rotated-L5-r5-d1031-dep1-p0.001-fresh | dem | 1.8 ms | 925 us (921 us - 927 us) | 605 us (602 us - 715 us) |
+| rotated-L5-r5-d1031-dep1-p0.001-fresh | dem_compile | 19.3 ms | 224 us (220 us - 228 us) | 146 us (144 us - 165 us) |
+| rotated-L5-r5-d65537-dep1-p0.001-fresh | frame_compile | 588 ms | 1.05 ms (1.04 ms - 1.09 ms) | 201 us (187 us - 223 us) |
+| rotated-L5-r5-d65537-dep1-p0.001-fresh | dem | 2.18 ms | 1.22 ms (1.21 ms - 1.24 ms) | 872 us (867 us - 978 us) |
+| rotated-L5-r5-d65537-dep1-p0.001-fresh | dem_compile | 390 us | 263 us (260 us - 470 us) | 170 us (167 us - 171 us) |
+| rotated-L5-r5-d1000003-dep1-p0.001-fresh | frame_compile | 36.1 ms | 993 us (983 us - 1.01 ms) | 165 us (151 us - 187 us) |
+| rotated-L5-r5-d1000003-dep1-p0.001-fresh | dem | 1.85 ms | 960 us (955 us - 972 us) | 641 us (632 us - 752 us) |
+| rotated-L5-r5-d1000003-dep1-p0.001-fresh | dem_compile | 21 ms | 222 us (221 us - 229 us) | 142 us (140 us - 142 us) |
+| rotated-L5-r5-d2147483629-dep1-p0.001-fresh | frame_compile | 35.8 ms | 1.08 ms (1.08 ms - 1.09 ms) | 204 us (198 us - 237 us) |
+| rotated-L5-r5-d2147483629-dep1-p0.001-fresh | dem | 2.18 ms | 1.02 ms (997 us - 1.03 ms) | 668 us (666 us - 787 us) |
+| rotated-L5-r5-d2147483629-dep1-p0.001-fresh | dem_compile | 20.5 ms | 228 us (225 us - 229 us) | 148 us (146 us - 149 us) |
 <!-- END suite:quickqudits -->
