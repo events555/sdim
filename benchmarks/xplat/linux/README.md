@@ -37,6 +37,7 @@ else to node-local `$XBASE` (default `/tmp/sdim-xlinux`, about 2 GB per containe
 | `pinned_sweep.sh <name> <id>` | The validation sweep's pytest jobs for one wheel: a venv with the sweep's pins (`requirements-val.txt`, stim included), one process per file of `tests/` and `shepherd/tests/`, run as the sweep's `tools/worker.sh` runs them (`MODE` native or numba, `P` jobs at once). |
 | `compare_sweep.py <log dir> <sweep results dir> [mode]` | Compares those per-file results with the sweep's: files whose counts differ, totals. |
 | `zipdiff.py <a.whl> <b.whl>` | Compares two wheels member by member (contents, timestamps, modes, order). |
+| `cc_peak_rss.sh <out> [seconds] [interval]` | Samples the peak RSS (VmHWM) of every `cc1plus` of the user, per compiler and source file, and per compiler the largest sum at one time; run it next to a build with `CMAKE_BUILD_PARALLEL_LEVEL=6` (ninja's default on the 4-vCPU runner) to compare with the runner's 16 GB. Stops when `<out>.stop` exists. |
 | `ovf_probe.py`, `ovf_probe2.py` | Reproduce the order dependence of `test_shot_counts_beyond_int64_raise_as_without_the_extension` (report, defect D1). |
 
 ## Running it
