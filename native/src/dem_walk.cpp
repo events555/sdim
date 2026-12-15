@@ -28,6 +28,9 @@
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 #define SDIM_WALK_X86 1
 #endif
 
@@ -1473,7 +1476,7 @@ void lane_apply(const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, 
 
 #if SDIM_WALK_X86
 SDIM_WALK_TARGET("sse4.1")
-inline double floor_sse41(double x) { return _mm_cvtsd_f64(_mm_floor_sd(_mm_setzero_pd(), _mm_set_sd(x))); }
+inline double floor_sse41(double x) { return _mm_cvtsd_f64(_mm_round_sd(_mm_setzero_pd(), _mm_set_sd(x), _MM_FROUND_TO_NEG_INF)); }
 #endif
 
 template <bool Simd>
