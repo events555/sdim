@@ -296,6 +296,47 @@ def test_a_loaded_circuit_pickles_as_at_bc3bd5d(protocol):
     assert pickle.dumps(program, protocol=protocol).count(b"dimension") == 1
 
 
+@pytest.mark.parametrize("where", ["class", "table"])
+@pytest.mark.parametrize("which", ["get_gate_id", "get_gate_name"])
+def test_a_replaced_gate_lookup_is_asked_for_every_instruction(where, which, monkeypatch):
+    """bc3bd5d's CircuitInstruction.__post_init__ asked gate_data.get_gate_id and get_gate_name for
+    every instruction, so a replaced lookup (on GateData or on the table) that answers each call in
+    its own way made each instruction of add_gate("X", [0, 1, 2]) from its own answer.  add_gate's
+    full path asked once per call and gave all three the first answer (audit b17, gate_hooks.py)."""
+    from sdim.gatedata import GateData
+    original = getattr(GateData, which)
+    with monkeypatch.context() as m:
+        circuit = Circuit(3, 3)
+        table = circuit.gate_data
+        calls = []
+
+        def answer(gate_data, value):
+            calls.append(value)
+            if which == "get_gate_id":
+                return original(gate_data, "XZ"[len(calls) % 2] if value == "X" else value)
+            return f"{original(gate_data, value)}#{len(calls)}"
+
+        if where == "class":
+            m.setattr(GateData, which, answer)
+        else:
+            m.setattr(table, which, lambda value: answer(table, value), raising=False)
+        circuit.add_gate("X", [0, 1, 2])
+        circuit.add_gate("CNOT", [0, 1], [1, 2])
+        names = [op.name for op in circuit.operations]
+        if which == "get_gate_id":
+            assert calls == ["X", "X", "X", "CNOT", "CNOT"]
+            assert names == ["Z", "X", "Z", "CNOT", "CNOT"]
+        else:
+            x, cnot = table.get_gate_id("X"), table.get_gate_id("CNOT")
+            assert calls[:5] == [x, x, x, cnot, cnot]
+            assert names == ["X#1", "X#2", "X#3", "CNOT#4", "CNOT#5"]
+    # Nothing of those calls is kept for the stock lookups.
+    circuit = Circuit(3, 3)
+    circuit.add_gate("X", [0, 1, 2])
+    circuit.add_gate("CNOT", [0, 1], [1, 2])
+    assert [op.name for op in circuit.operations] == ["X", "X", "X", "CNOT", "CNOT"]
+
+
 def test_a_program_too_large_for_its_tableau_fails_in_program_as_at_bc3bd5d():
     """bc3bd5d's Program() made the default tableau, so a size whose blocks cannot be allocated raised
     there at once.  With the tableau pending, Program(Circuit(2**40, 2)) returned, and its first shot

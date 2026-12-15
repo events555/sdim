@@ -2,7 +2,9 @@
 # Host side: isa_digest.py under several emulated aarch64 CPU models (SVE2-128 neoverse-n2, no-SVE neoverse-n1 and
 # max,sve=off,sme=off, ARMv8.0 cortex-a57, SVE-256 neoverse-v1, SVE-512 a64fx) x {native neon, native scalar, numba}, each
 # CPU in its own venv copies (numba caches by CPU), then compare_digests.py against the x86_64 scalar reference.
-#   [CPUS="..."] [CAPF=<file>] run_digests.sh <native venv> <pure venv> <outdir> <reference.json> [--quick]
+#   [CPUS="..."] [MODES="neon scalar numba"] [CAPF=<file>] run_digests.sh <native venv> <pure venv> <outdir> <reference.json> [--quick]
+# MODES picks the runs per CPU (e.g. MODES="neon scalar" when only the native module changed); the pure venv is then
+# not copied.
 # The venv copies are named after the venvs (vd-<venv>-<cpu>), so candidates do not share them. With CAPF (a file
 # holding a number, read each time) each run starts only while this user's emulated processes on the node are fewer.
 set -u
@@ -10,6 +12,7 @@ VN=$1; VP=$2; O=$3; REF=$4; QUICK=${5:-}
 T=$(cd "$(dirname "$0")" && pwd)
 # Not max,sve=off alone: it leaves SME without SVE, where SciPy's bundled OpenBLAS dies with SIGILL on import.
 CPUS=${CPUS:-"neoverse-n2 neoverse-n1 max,sve=off,sme=off cortex-a57 neoverse-v1 a64fx"}
+MODES=${MODES:-"neon scalar numba"}
 mkdir -p $O
 capv() { local c=; [ -n "${CAPF:-}" ] && c=$(cat $CAPF 2>/dev/null); echo ${c:-1000}; }
 one() {  # cpu, mode, venv
@@ -23,8 +26,13 @@ one() {  # cpu, mode, venv
 }
 for c in $CPUS; do
   t=${c//[,=]/_}; dn=/tmp/sdim-arm64/vd-$(basename $VN)-$t; dp=/tmp/sdim-arm64/vd-$(basename $VP)-$t
-  ( [ -d $dn ] || cp -a $VN $dn; [ -d $dp ] || cp -a $VP $dp
-    one $c neon $dn & sleep 10; one $c scalar $dn & sleep 10; one $c numba $dp & wait ) &
+  ( for m in $MODES; do
+      case $m in
+        numba) [ -d $dp ] || cp -a $VP $dp; one $c numba $dp & ;;
+        *) [ -d $dn ] || cp -a $VN $dn; one $c $m $dn & ;;
+      esac
+      sleep 10
+    done; wait ) &
   sleep 10
 done
 wait
