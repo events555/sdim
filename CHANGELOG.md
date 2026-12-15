@@ -736,7 +736,7 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     15.4); repetition d = 33: 834 / 781 (305, 600).
   - dem_sample, ns per shot, default rows (xtim bit-packed / xtim unpacked beside it): rotated d = 7,
     biased: 249 / 215 (54 / 80); unrotated d = 7, biased: 431 / 370 (93 / 186). The depolarizing cells
-    are 1–2 % faster, bit-packed rows within 2 %.
+    are 0–2 % faster, bit-packed rows within 2 %.
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
