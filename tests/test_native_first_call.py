@@ -857,6 +857,33 @@ def test_fused_reference_draws_with_getrandbits_as_with_draw(q, lazy, monkeypatc
     assert drew > 10 and sum(seen) > 4 and all(seen)
 
 
+def test_stock_getrandbits_reads_this_threads_generator():
+    import threading
+    from sdim.tableau._draws import measurement_outcome, private_draws, stock_getrandbits
+
+    class Odd(random.Random):
+        def getrandbits(self, k):
+            return 0
+
+    def bits():
+        made = stock_getrandbits(measurement_outcome)
+        return None if made is None else made.__self__
+
+    private, odd, other = random.Random(1), Odd(2), []
+    assert bits() is random.choice.__self__
+    with private_draws(private):
+        assert bits() is private
+        thread = threading.Thread(target=lambda: other.append(bits()))
+        thread.start()
+        thread.join()
+        with private_draws(odd):
+            assert bits() is None
+        assert bits() is private
+    assert other == [random.choice.__self__]
+    assert bits() is random.choice.__self__
+    assert stock_getrandbits(lambda d: 0) is None
+
+
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", [2, 3])
 def test_fused_detector_entries_are_made_when_read(q, monkeypatch):

@@ -428,7 +428,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `stock_getrandbits` allows it (stock `measurement_outcome` and a stock generator); any other
     draw function is still called. Evidence: a test runs uncached calls at q = 2 (lazy and
     materialised identity tableau) and q = 3 with and without the fast draw and compares outputs,
-    records, final tableau and generator state.
+    records, final tableau and generator state. `stock_getrandbits` reads the thread's generator
+    from the thread-local's own dict instead of `getattr` with a default, which raised and caught
+    an AttributeError on every call without a private generator: the check had made the
+    fresh-object rep-3 call about 5 µs slower than b12a (0.196 to 0.202 ms on the bench node) and
+    now costs about as much as before it (+0.3 µs median, login node, interleaved). A test checks
+    the generator it reads in this thread, inside `private_draws`, in another thread, and for a
+    generator whose `getrandbits` is not stock.
   - `packed_frame_setup` makes its slot count, shot capacity and rate checks before it builds
     the plan's targets and layout, so a call that must first ask Python for the exact rate (as
     every uncached unrotated d = 17 call does) no longer builds them twice. The replies and the
