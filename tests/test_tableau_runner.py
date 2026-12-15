@@ -545,6 +545,23 @@ def test_packed_projection_with_multiple_words_matches_gate_loop():
     assert _simulate(circuit, 271, True) == _simulate(circuit, 271, False)
 
 
+def test_repeated_z_readout_after_projections_and_basis_changes():
+    circuit = Circuit(4, 2)
+    circuit.add_gate("H", [0, 2])
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", [0, 2, 1])
+    circuit.add_gate("P", 0)
+    circuit.add_gate("CNOT", 0, 3)
+    circuit.add_gate("RESET", [0, 3, 0])
+    circuit.add_gate("X", 0)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("M_X", 1)
+    circuit.add_gate("SWAP", 2, 3)
+    circuit.add_gate("M", [1, 0, 2, 3])
+    for seed in range(6):
+        assert _simulate(circuit, seed, True) == _simulate(circuit, seed, False)
+
+
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
 def test_small_circuits_give_the_gate_loops_shot(d):
     # The small circuits that now take the compiled (native) shot: the same results, tableau,

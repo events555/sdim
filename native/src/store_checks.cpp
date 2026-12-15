@@ -5,7 +5,10 @@
 #include <Python.h>
 #include <nanobind/ndarray.h>
 
+#include <algorithm>
+#include <charconv>
 #include <cstdint>
+#include <string_view>
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -14,6 +17,31 @@ namespace sdim_native {
 namespace {
 
 using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+// _records_needed for arithmetic on rec[-k] with positive decimal k. Leave other
+// spellings, oversized integers and non-ASCII word boundaries to the Python regexes.
+int64_t relative_records_needed(nb::handle source) {
+    if (!PyUnicode_CheckExact(source.ptr()) || !PyUnicode_IS_ASCII(source.ptr())) return -1;
+    Py_ssize_t size;
+    const char* data = PyUnicode_AsUTF8AndSize(source.ptr(), &size);
+    if (!data) throw nb::python_error();
+    std::string_view text(data, static_cast<size_t>(size));
+    int64_t needed = 0;
+    while (!text.empty()) {
+        const size_t pos = text.find_first_not_of(" +-()*0123456789");
+        if (pos == std::string_view::npos) break;
+        if (pos && text[pos - 1] >= '0' && text[pos - 1] <= '9') return -1;
+        text.remove_prefix(pos);
+        if (!text.starts_with("rec[-") || text.size() < 7 || text[5] < '1' || text[5] > '9') return -1;
+        const char* end = text.data() + text.size();
+        int64_t k;
+        const auto parsed = std::from_chars(text.data() + 5, end, k);
+        if (parsed.ec != std::errc{} || parsed.ptr == end || *parsed.ptr != ']') return -1;
+        needed = std::max(needed, k);
+        text.remove_prefix(static_cast<size_t>(parsed.ptr + 1 - text.data()));
+    }
+    return needed;
+}
 
 // The 'expr' of the params of each DETECTOR and LOGICAL_OBSERVABLE block with operations, in block
 // order, or None when one of them is not a dict with a str 'expr' (as store_detector_records).
@@ -87,6 +115,7 @@ bool list_records_in_range(nb::list operations, nb::handle instruction, nb::dict
 }  // namespace
 
 void bind_store_checks(nb::module_& m) {
+    m.def("relative_records_needed", &relative_records_needed);
     m.def("list_records_in_range", &list_records_in_range);
     m.def("store_detector_exprs", &store_detector_exprs, "ends"_a.noconvert(), "block_gid"_a.noconvert(),
           "params"_a, "The 'expr' of each detector block of a store, or None.");

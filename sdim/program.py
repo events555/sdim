@@ -1628,6 +1628,11 @@ def _records_needed(source: str) -> int | None:
     references to be in range (rec[k] needs k + 1 for k >= 0, and -k for k < 0), or None when
     it indexes rec with something other than an integer literal.
     """
+    native = _backend._native()
+    if native is not None:
+        needed = native.relative_records_needed(source)
+        if needed >= 0:
+            return needed
     needed = 0
     for match in _REC_INDEXING.finditer(source):
         reference = _RECORD_REFERENCE.match(source, match.start())
@@ -4568,7 +4573,9 @@ class Program:
 
     def _keep_records(self, runner, num_qudits: int, arrays, count: int) -> np.ndarray:
         """Keeps the first `count` records of `arrays` as the shot's measurement_results; returns the outcomes."""
-        ops, values, deterministic = (array[:count] for array in arrays)
+        ops, values, deterministic = arrays
+        if count != len(ops):
+            ops, values, deterministic = ops[:count], values[:count], deterministic[:count]
         self.__dict__["_reference_records"] = _ReferenceRecords(num_qudits, runner._measured, runner._qs[ops], ops,
                                                                 values, deterministic)
         return values
@@ -5322,7 +5329,7 @@ class Program:
         # does not print, so it only runs without verbose, show_gate and record_tableau.
         runner = None
         if not (options.verbose or options.show_gate or options.record_tableau):
-            from .tableau.tableau_runner import TableauRunner
+            TableauRunner = _sdim_module("tableau.tableau_runner").TableauRunner
             runner = TableauRunner.compile(self.circuits, self._shot_initial(), self._qudit_positions,
                                            self._tableau_noise_enabled, options.shots)
 
@@ -5344,7 +5351,8 @@ class Program:
                     return values
                 return self._run_bits_shot(runner, lazy, results, options)
         compile_operations = _backend.compile_operations
-        length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
+        if options.show_gate:
+            length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
 
         # Iterate over each shot.
         for shot in range(options.shots):
@@ -5356,7 +5364,6 @@ class Program:
             else:
                 self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
             tableau = self._stabilizer_tableau
-            measurement_counts = [0] * num_qudits  
             if records and runner is not None and options.shots == 1 and not options.show_measurement \
                     and runner.accepts(tableau):
                 ops, values, deterministic = runner.run_records(tableau, self.apply_gate,
@@ -5393,6 +5400,7 @@ class Program:
                     return None if records else flat
                 if array:
                     return self._record_chunks(runner, tableau, num_qudits, arrays)
+            measurement_counts = [0] * num_qudits
             if runner is not None and runner.accepts(tableau):
                 for _, measurement_result in runner.run(tableau, self.apply_gate, self._tableau_noise_enabled):
                     qudit_index = measurement_result.qudit_index

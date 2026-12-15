@@ -576,11 +576,10 @@ class TableauRunner:
                     arrays[0], arrays[1], arrays[2], arrays[5], arrays[6], n, d, _ONE_QUDIT_TABLE,
                     _TWO_QUDIT_TABLE, _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE, _SKIP)
         if program is not None:
-            # Views of the rows, so what the loop below sets is in the program too.
-            codes, qs, ts, args_a, args_b = program.T
             fields = (None, arrays[5])
             common = True
         else:
+            cache_key = None
             # The fields in one pass through sdim._native, as int64 with None masks; else as lists.
             fields = _circuit_fields(parts) if count else None
             common = fields is not None
@@ -590,26 +589,26 @@ class TableauRunner:
             targets = [instruction.target_index for instruction in operations]
             common = bool(count and set(map(type, qudits)) <= _PLAIN and set(map(type, targets)) <= _PLAIN
                           and set(map(type, gate_ids)) <= {int})
-        coded = None
         if common and fields is not None and program is None:
             native = _backend._native()
             if native is not None:
                 # The loop of the masks below, in one pass.
                 gid, q, t, q_none, no_target = fields
-                coded = native.runner_codes(
+                program = native.runner_codes(
                     np.ascontiguousarray(gid, dtype=np.int64), np.ascontiguousarray(q, dtype=np.int64),
                     np.ascontiguousarray(t, dtype=np.int64), np.ascontiguousarray(q_none, dtype=np.bool_),
                     np.ascontiguousarray(no_target, dtype=np.bool_), n, d, _ONE_QUDIT_TABLE, _TWO_QUDIT_TABLE,
                     _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE, _SKIP)
-        if coded is not None:
-            codes, qs, ts, args_a, args_b = coded
-        elif program is None:
+        if program is not None:
+            # Views of the rows, so what the loop below sets is in the program too.
+            codes, qs, ts, args_a, args_b = program.T
+        else:
             codes = np.full(count, -1, dtype=np.int64)
             qs = np.zeros(count, dtype=np.int64)
             ts = np.zeros(count, dtype=np.int64)
             args_a = np.zeros(count, dtype=np.int64)
             args_b = np.zeros(count, dtype=np.int64)
-        if coded is None and common and program is None:
+        if common and program is None:
             # The common case, at once: gates without parameters on plain int indices in range,
             # which Program.apply_gate passes to the gate as they are.  Without the extension None
             # becomes NaN, and an int beyond 2**53 is out of range either way.

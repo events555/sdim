@@ -352,6 +352,9 @@ struct Bits {
     I64 n, nw, planes;
     std::vector<U64> x, z, dx, dz, p0, p1, dp0, dp1, c;
     std::vector<U64> smask, dmask, sdot, ddot;
+    // A known Z eigenvalue survives operations on other qubits, including
+    // projections. Only assume a valid stabilizer state for our own identity.
+    std::vector<int8_t> known_z;
     mutable std::vector<U64> x_present;
     mutable std::vector<unsigned char> dirty;
     mutable std::vector<I64> word_scratch;  // det_phase's list of words
@@ -380,6 +383,7 @@ struct Bits {
     // destabilizes it, all phases 0 and no X in any stabilizer.
     explicit Bits(I64 n_)
         : n(n_), nw(n_ > 0 ? (n_ + 63) / 64 : 1), planes(std::max<I64>(std::bit_width(static_cast<U64>(n_)), 1)) {
+        known_z.assign(n, 0);
         for (auto* v : {&x, &z, &dx, &dz}) v->assign(n * nw, 0);
         for (auto* v : {&p0, &p1, &dp0, &dp1, &smask, &dmask, &sdot, &ddot}) v->assign(nw, 0);
         word_scratch.assign(nw, 0);
@@ -468,6 +472,7 @@ struct Bits {
     // The gates read nw and the rows into locals first: a store through a U64 may alias the I64
     // members, so the compiler would reload them at every word.
     void h(I64 q) {
+        if (!known_z.empty()) known_z[q] = -1;
         const I64 W = nw;
         U64 *xq = &x[q * W], *zq = &z[q * W], *dxq = &dx[q * W], *dzq = &dz[q * W];
         U64 *P1 = p1.data(), *DP1 = dp1.data();
@@ -503,6 +508,7 @@ struct Bits {
         }
     }
     void cnot(I64 a, I64 b) {
+        if (!known_z.empty()) known_z[b] = -1;
         const I64 W = nw;
         U64 *za = &z[a * W], *dxb = &dx[b * W], *dza = &dz[a * W];
         const U64 *zb = &z[b * W], *dxa = &dx[a * W], *dzb = &dz[b * W];
@@ -523,6 +529,7 @@ struct Bits {
         }
     }
     void pauli(I64 q, I64 a, I64 b) {
+        if (a && !known_z.empty()) known_z[q] = -1;
         const I64 W = nw;
         const U64 ma = a ? ~U64{0} : 0, mb = b ? ~U64{0} : 0;
         const U64 *xq = &x[q * W], *zq = &z[q * W], *dxq = &dx[q * W], *dzq = &dz[q * W];
@@ -796,24 +803,24 @@ void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, const Draw& draw,
             t.cnot(q, op[2]);
         } else if (code == k.measure || code == k.reset || code == k.measure_x) {
             if (code == k.measure_x) t.h(q);
-            if (!t.row_nonzero(t.x, q)) {
-                I64 phase = t.det_phase(q);
-                I64 value = floor_mod(floor_div(-phase, 2), 2);
-                record(i, value, true);
-                if (code == k.reset && value != 0) t.pauli(q, 1, 0);
-                else if (code == k.measure_x) t.h(q);
-                continue;
+            I64 outcome = t.known_z.empty() ? -1 : t.known_z[q];
+            if (outcome >= 0 || !t.row_nonzero(t.x, q)) {
+                if (outcome < 0) outcome = floor_mod(floor_div(-t.det_phase(q), 2), 2);
+                record(i, outcome, true);
+            } else {
+                const I64 f = t.collapse(q);
+                outcome = draw(2);
+                record(i, outcome, false);
+                t.set_outcome(f, outcome);
             }
-            const I64 f = t.collapse(q);
-            const I64 outcome = draw(2);
-            record(i, outcome, false);
-            // tableau_bits._after_random
-            t.set_outcome(f, outcome);
             if (code == k.reset) {
                 if (outcome & 1) t.pauli(q, 1, 0);
+                outcome = 0;
             } else if (code == k.measure_x) {
                 t.h(q);
+                continue;
             }
+            if (!t.known_z.empty()) t.known_z[q] = static_cast<int8_t>(outcome & 1);
         } else if (code == k.pauli) {
             t.pauli(q, op[3], op[4]);
         } else if (code == k.h || code == k.h_inv) {

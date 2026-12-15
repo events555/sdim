@@ -497,8 +497,9 @@ def test_prepare_frame_matches_the_python_path_on_random_ir(d, monkeypatch):
     assert 30 < errors < 270
 
 
+@pytest.mark.parametrize("expose", [False, True])
 @pytest.mark.parametrize("d", [2, 3, 5, 65537])
-def test_tableau_runner_compiles_like_the_python_path(d, monkeypatch):
+def test_tableau_runner_compiles_like_the_python_path(d, expose, monkeypatch):
     """runner_codes gives the codes, rows and measured indices of the mask path, unusual operations included."""
     from sdim.tableau.tableau_prime import ExtendedTableau
     rng = random.Random(d + 1)
@@ -523,6 +524,8 @@ def test_tableau_runner_compiles_like_the_python_path(d, monkeypatch):
         if trial % 4 == 0:
             c.add_gate("M", n - 1)
             c.add_gate("DETECTOR", expr="rec[-1]")
+        if expose:
+            _ = c.operations
         tableau = ExtendedTableau(n, d)
         program = Program(c)
         compiled = TableauRunner.compile([c], tableau, program._qudit_positions, False, 4)
