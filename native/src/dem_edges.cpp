@@ -123,7 +123,7 @@ uint64_t line_hash(const int64_t* tgt, const int64_t* val, int64_t n) {
 struct Mechanisms {
     std::vector<int64_t> gen_ptr{0};   // generators of mechanism i: gen_ptr[i] .. gen_ptr[i + 1]
     std::vector<int64_t> ent_ptr{0};   // entries of generator g: ent_ptr[g] .. ent_ptr[g + 1]
-    std::vector<int64_t> tgt, val;     // val reduced mod d into [0, d)
+    std::vector<int64_t> tgt, val;     // val reduced mod q into [0, q)
     std::vector<double> prob;          // the probability of each mechanism
     std::vector<double> line_prob;     // the line probability of each mechanism (on "lines" only)
 };
@@ -184,7 +184,7 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
         const Py_ssize_t k = PyList_GET_SIZE(gens.ptr());
         // A mechanism without generators: _subgroup_line_probabilities would still ask for its line probability.
         if (k == 0) return false;
-        // (d**k - 1) / (d - 1) lines, checked against max_lines without overflow.
+        // (q**k - 1) / (q - 1) lines, checked against max_lines without overflow.
         int64_t lines = 0, power = 1;
         for (Py_ssize_t j = 0; !over && j < k; ++j) {
             lines += power;
@@ -266,10 +266,10 @@ struct Lines {
 
 enum Status { kOk, kRefuse };
 
-// Residues mod d: the inverses (a table for small d) and reductions without a 64-bit division for d = 2.
+// Residues mod q: the inverses (a table for small q) and reductions without a 64-bit division for q = 2.
 struct Field {
     int64_t d;
-    std::vector<int64_t> inv;   // inv[a] for 0 < a < d when d is small, else empty
+    std::vector<int64_t> inv;   // inv[a] for 0 < a < q when q is small, else empty
     explicit Field(int64_t d_) : d(d_) {
         if (d <= 4096) {
             inv.assign(static_cast<std::size_t>(d), 0);
@@ -281,7 +281,7 @@ struct Field {
 };
 
 // sdim.dem._expand_lines, _line_groups and _merge_line_groups. Every residue is computed as the
-// numba kernel computes it, up to when it is reduced mod d, which does not change it.
+// numba kernel computes it, up to when it is reduced mod q, which does not change it.
 Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
     const auto n_mech = static_cast<int64_t>(mm.gen_ptr.size()) - 1;
     const Field field(d);
@@ -924,7 +924,7 @@ bool batch_edges(const int64_t* cu, const int64_t* v, const int64_t* cv, const d
 }
 
 // What shepherd's CompiledMatchingDecoder._build derives from its edges before it loads the
-// PyMatching graph: whether `_batch_applies` (for d = 2, `binary`), the arrays of
+// PyMatching graph: whether `_batch_applies` (for q = 2, `binary`), the arrays of
 // `_check_columns` with the observables as fault ids when it does, and the detectors with an
 // edge. None wherever that path might differ: a node outside [0, nd) (v = -1 is the boundary),
 // a self-loop, a weight above `max_weight` in absolute value or not a number, observables that

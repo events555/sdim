@@ -1,9 +1,9 @@
 """
 Sparse reference code for sdim/tableau/MAGIC.md. Test support, not part of the sdim package.
 
-This is the formulation of the note that scales: no stabilizer tableau, no d x d matrix, no loop
-over residues. Everything is a Python integer mod d (mod 9 for one sum at d = 3), so it runs
-unchanged at d = 2147483629. The objects are those of section 5 of the note:
+This is the formulation of the note that scales: no stabilizer tableau, no q x q matrix, no loop
+over residues. Everything is a Python integer mod q (mod 9 for one sum at q = 3), so it runs
+unchanged at q = 2147483629. The objects are those of section 5 of the note:
 
 - every detector, observable and T axis is a sparse Pauli that is propagated backward through the
   circuit, in Weyl form, with its phase;
@@ -12,7 +12,7 @@ unchanged at d = 2147483629. The objects are those of section 5 of the note:
   column basis;
 - a fault lists its linear response f and the shifts tau of the axes of the later T gates only.
 
-Circuits use the op list of tests/_magic_reference.py plus ("RESET", q), which discards the qudit
+Circuits use the op list of tests/_magic_reference.py plus `("RESET", q)`, which discards the qudit
 and prepares |0>. As in sdim, a RESET is not a measurement record.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "X": "X_INV",
 
 
 def lam(d: int) -> int:
-    """6 times the cubic coefficient of T: 2 at d = 3 and 1 for d >= 5."""
+    """6 times the cubic coefficient of T: 2 at q = 3 and 1 for q >= 5."""
     return 2 if d == 3 else 1
 
 
@@ -117,7 +117,7 @@ class SparsePauli:
 
 
 def dict_add(target: dict, source: dict, scale: int, d: int):
-    """target += scale * source over F_d, dropping zeros."""
+    """target += scale * source over F_q, dropping zeros."""
     for k, v in source.items():
         t = (target.get(k, 0) + scale * v) % d
         if t:
@@ -161,7 +161,7 @@ def analyze(d: int, n: int, ops: list, detectors: list, compress: bool = True) -
     component is kept. With `compress` the gauge rows are then restricted to a column basis
     (section 5.5 of the note).
 
-    This reference has no cost in d, but it is quadratic in the circuit size by design: every gate
+    This reference has no cost in q, but it is quadratic in the circuit size by design: every gate
     loops over all detectors and all live axes, and `det_at` and `axis_at` store every component
     at every position. A product implementation keeps per-qudit operator lists, as
     `_backward_kernel` in sdim/dem.py does, and reads each row once at its noise gate.
@@ -360,7 +360,7 @@ def composite(an: SparseAnalysis, faults):
 
 
 def row_reduce(rows: list, d: int) -> list:
-    """Reduced row echelon basis of sparse rows over F_d, by elimination with modular inverses."""
+    """Reduced row echelon basis of sparse rows over F_q, by elimination with modular inverses."""
     basis = {}                                         # pivot column -> row with a 1 there
     for row in rows:
         row = dict(row)
@@ -447,7 +447,7 @@ def law_ordered(an: SparseAnalysis, faults):
 
 def sample_shift(an: SparseAnalysis, faults, u) -> dict:
     """
-    One sample of the outcome shifts, given a gauge value u(k) in Z_d for each gauge column:
+    One sample of the outcome shifts, given a gauge value u(k) in Z_q for each gauge column:
     F + lam sum_g sigma_g T_g (T_g / 2 + b_g + kappa_g . u) img_g. With u uniform this samples the law.
     """
     d = an.d
@@ -468,8 +468,8 @@ def determinism(an: SparseAnalysis, j: int):
     With s_g = -img_gj over the axes g that the detector does not commute with:
         (D1)  sum_g sigma_g s_g kappa_g kappa_g^T = 0,
         (D2)  zeta_j = lam sum_g sigma_g s_g (b_g + s_g / 2) kappa_g.
-    The value is c_j + sum_g sigma_g (s_g^3 / 12 - s_g b_g^2 / 2) for d >= 5, and
-    c_j - sum_g sigma_g s_g (1 + b_g^2) - (sum_g sigma_g s_g^3 mod 9) / 3 at d = 3.
+    The value is c_j + sum_g sigma_g (s_g^3 / 12 - s_g b_g^2 / 2) for q >= 5, and
+    c_j - sum_g sigma_g s_g (1 + b_g^2) - (sum_g sigma_g s_g^3 mod 9) / 3 at q = 3.
     """
     d = an.d
     L, inv2 = lam(d), (d + 1) // 2

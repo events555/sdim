@@ -1,8 +1,8 @@
 # sdim compared with stim, xtim and QuickQudits
 
 This report runs the same circuits through sdim and three other simulators and compares the
-results. stim and xtim are qubit simulators, so they are compared at d = 2. QuickQudits handles
-prime d, so it is compared at prime d up to 2147483629. For each tool, the report checks that
+results. stim and xtim are qubit simulators, so they are compared at q = 2. QuickQudits handles
+prime q, so it is compared at prime q up to 2147483629. For each tool, the report checks that
 it agrees with sdim statistically and times every step under the same rules.
 
 On 2026-12-15 UTC we ran the full comparison on an exclusive Perlmutter CPU node.
@@ -28,18 +28,19 @@ rest of this file (summary, method, deviations) is written by hand. `--report-on
 --update-report` rebuilds the tables from the summaries in `compare/results/` without running
 anything. See
 [`compare/README.md`](compare/README.md) for the harness, its options and how each tool's
-environment is installed.
+environment is installed. The generated sections and the suite titles keep the harness's names, d
+for the qudit dimension and L for the code distance; the hand-written parts write q and d.
 
 ## Summary
 
 **Correctness.** Every comparison agrees:
 
-- sdim agrees with stim and with xtim at d = 2 on detector and observable statistics and on its
+- sdim agrees with stim and with xtim at q = 2 on detector and observable statistics and on its
   detector error models, mechanism by mechanism. It also agrees with stim on logical error rates
   with the same decoder (xtim has no decoder).
-- sdim agrees with QuickQudits at d = 3, 5, 7, 257 and 1031 on detector and measurement
+- sdim agrees with QuickQudits at q = 3, 5, 7, 257 and 1031 on detector and measurement
   statistics.
-- Both sdim and QuickQudits give deterministic noiseless circuits up to d = 2147483629.
+- Both sdim and QuickQudits give deterministic noiseless circuits up to q = 2147483629.
 
 The table under "Correctness at a glance" gives the error bars.
 
@@ -91,41 +92,41 @@ five in microseconds, from `tableau_run` and its raw `extra.array_values_s`.
 
 | Fresh ancillas, dep1 sweep (noise removed) | Dimension | Default | Array | QuickQudits |
 |---|---:|---:|---:|---:|
-| rotated L=3 | 3 | 136.27 | 125.27 | 4491.5 |
-| rotated L=5 | 3 | 612.91 | 547.06 | 24098 |
-| rotated L=7 | 3 | 5827.7 | 5626.3 | 84361 |
-| rotated L=9 | 3 | 22820 | 19212 | 2.4824e+05 |
-| rotated L=11 | 3 | 71841 | 70847 | 6.2779e+05 |
-| rotated L=13 | 3 | 2.0768e+05 | 2.065e+05 | 1.4931e+06 |
-| repetition L=3 | 3 | 80.927 | 80.074 | 864.19 |
-| repetition L=5 | 3 | 95.084 | 84.804 | 2584 |
-| repetition L=9 | 3 | 169.35 | 134.11 | 9036.3 |
-| repetition L=13 | 3 | 373.11 | 299.21 | 21111 |
-| repetition L=17 | 3 | 862.46 | 1529.6 | 37899 |
-| repetition L=25 | 3 | 5836.1 | 5287 | 1.0323e+05 |
-| unrotated L=3 | 3 | 179.45 | 165.62 | 7218.1 |
-| unrotated L=5 | 3 | 1408.1 | 1306.8 | 48229 |
-| unrotated L=7 | 3 | 17313 | 15475 | 2.0106e+05 |
-| rotated L=5 | 5 | 615.28 | 551.88 | 25596 |
-| rotated L=5 | 7 | 609.99 | 550.94 | 26784 |
-| rotated L=5 | 11 | 613.61 | 548.37 | 28291 |
-| rotated L=5 | 13 | 613.01 | 547.3 | 28620 |
-| rotated L=5 | 31 | 616.04 | 649.52 | 32277 |
-| rotated L=5 | 127 | 626.61 | 556.92 | 37254 |
-| rotated L=5 | 257 | 641.84 | 574.49 | 33568 |
-| rotated L=5 | 1031 | 644.36 | 580.45 | 39683 |
-| rotated L=5 | 65537 | 671.34 | 598.1 | 34979 |
-| rotated L=5 | 1000003 | 660.51 | 590.55 | 45585 |
-| rotated L=5 | 2147483629 | 823.65 | 750.07 | 78352 |
+| rotated d=3 | 3 | 136.27 | 125.27 | 4491.5 |
+| rotated d=5 | 3 | 612.91 | 547.06 | 24098 |
+| rotated d=7 | 3 | 5827.7 | 5626.3 | 84361 |
+| rotated d=9 | 3 | 22820 | 19212 | 2.4824e+05 |
+| rotated d=11 | 3 | 71841 | 70847 | 6.2779e+05 |
+| rotated d=13 | 3 | 2.0768e+05 | 2.065e+05 | 1.4931e+06 |
+| repetition d=3 | 3 | 80.927 | 80.074 | 864.19 |
+| repetition d=5 | 3 | 95.084 | 84.804 | 2584 |
+| repetition d=9 | 3 | 169.35 | 134.11 | 9036.3 |
+| repetition d=13 | 3 | 373.11 | 299.21 | 21111 |
+| repetition d=17 | 3 | 862.46 | 1529.6 | 37899 |
+| repetition d=25 | 3 | 5836.1 | 5287 | 1.0323e+05 |
+| unrotated d=3 | 3 | 179.45 | 165.62 | 7218.1 |
+| unrotated d=5 | 3 | 1408.1 | 1306.8 | 48229 |
+| unrotated d=7 | 3 | 17313 | 15475 | 2.0106e+05 |
+| rotated d=5 | 5 | 615.28 | 551.88 | 25596 |
+| rotated d=5 | 7 | 609.99 | 550.94 | 26784 |
+| rotated d=5 | 11 | 613.61 | 548.37 | 28291 |
+| rotated d=5 | 13 | 613.01 | 547.3 | 28620 |
+| rotated d=5 | 31 | 616.04 | 649.52 | 32277 |
+| rotated d=5 | 127 | 626.61 | 556.92 | 37254 |
+| rotated d=5 | 257 | 641.84 | 574.49 | 33568 |
+| rotated d=5 | 1031 | 644.36 | 580.45 | 39683 |
+| rotated d=5 | 65537 | 671.34 | 598.1 | 34979 |
+| rotated d=5 | 1000003 | 660.51 | 590.55 | 45585 |
+| rotated d=5 | 2147483629 | 823.65 | 750.07 | 78352 |
 
 ## Correctness at a glance
 
 The statistics checks are two-proportion z-tests of sdim against the other tool on:
 - every detector's and observable's non-zero rate,
 - every pair's joint non-zero rate,
-- at 2 < d <= 16, every non-zero value of every detector,
-- at d > 2, the joint values of every pair: the rate of D_i + c D_j != 0 (mod d), for every c in
-  1..d-1 at d <= 16 and for c = 1, -1 and 2 at larger d. These catch a sign or joint-value error
+- at 2 < q <= 16, every non-zero value of every detector,
+- at q > 2, the joint values of every pair: the rate of D_i + c D_j != 0 (mod q), for every c in
+  1..q-1 at q <= 16 and for c = 1, -1 and 2 at larger q. These catch a sign or joint-value error
   that leaves every rate and every joint non-zero rate unchanged, such as negating every other
   detector (`compare/test_compare.py` checks that this case fails).
 
@@ -139,35 +140,35 @@ threshold at a family-wise level of 1e-3 over all its tests. The columns are:
 
 | Check | Circuits | Verdict | Shots each side | Error bars |
 |---|---|---|---|---|
-| sdim circuit sampler vs sdim DEM sampler (suite `sdim`) | 54 circuits: repetition, rotated, unrotated at L = 3; d = 2, 3, 5, 7, 65537, 2147483629; noise dep, biased, dep1; p = 0.01 | 54 of 54 agree over 75,978 tests; largest \|z\| / threshold 0.87 (see below) | 10^6 | resolution 2.9e-4 to 5.9e-4 (detectable 1.8e-3 to 4.1e-3) |
-| The same, rerun of the closest circuit (repetition L = 3, d = 2, biased) with 11 seeds | 1 circuit | 11 of 11 agree; largest \|z\| / threshold 0.75 | 4 x 10^6 | resolution 1.4e-4 (detectable 8.9e-4) |
-| sdim vs stim, statistics (3 pairs: frame/frame, DEM/DEM, sdim DEM/stim frame) | 18 circuits: 3 codes x 3 noises at L = 3 and 5, p = 0.01 | 54 of 54 agree; largest \|z\| 4.74 over 261,720 tests (global threshold 5.89) | 10^7 at L = 3, 10^6 at L = 5 | L = 3: resolution 0.9e-4 to 1.6e-4 (detectable 5.6e-4 to 1.1e-3); L = 5: 3.0e-4 to 5.5e-4 (detectable 2.0e-3 to 4.0e-3) |
+| sdim circuit sampler vs sdim DEM sampler (suite `sdim`) | 54 circuits: repetition, rotated, unrotated at d = 3; q = 2, 3, 5, 7, 65537, 2147483629; noise dep, biased, dep1; p = 0.01 | 54 of 54 agree over 75,978 tests; largest \|z\| / threshold 0.87 (see below) | 10^6 | resolution 2.9e-4 to 5.9e-4 (detectable 1.8e-3 to 4.1e-3) |
+| The same, rerun of the closest circuit (repetition d = 3, q = 2, biased) with 11 seeds | 1 circuit | 11 of 11 agree; largest \|z\| / threshold 0.75 | 4 x 10^6 | resolution 1.4e-4 (detectable 8.9e-4) |
+| sdim vs stim, statistics (3 pairs: frame/frame, DEM/DEM, sdim DEM/stim frame) | 18 circuits: 3 codes x 3 noises at d = 3 and 5, p = 0.01 | 54 of 54 agree; largest \|z\| 4.74 over 261,720 tests (global threshold 5.89) | 10^7 at d = 3, 10^6 at d = 5 | d = 3: resolution 0.9e-4 to 1.6e-4 (detectable 5.6e-4 to 1.1e-3); d = 5: 3.0e-4 to 5.5e-4 (detectable 2.0e-3 to 4.0e-3) |
 | sdim DEM vs stim DEM, mechanism by mechanism | the same 18 circuits | 18 of 18 identical symptom sets | - | probabilities differ by at most 4.5e-16 absolute, 6.7e-14 relative |
-| Logical error rate, both tools' shots decoded by PyMatching 2.4.0 on stim's decomposed DEM | 6 circuits (3 codes at L = 3 and 5) | 6 of 6 agree (\|z\| <= 2.62, threshold 3.76) | 10^6 | Wilson 95% half-widths 0.7e-4 to 3.0e-4 on rates 0.0014 to 0.024 |
-| sdim vs xtim, statistics (4 pairs: xtim twirl vs sdim frame, xtim twirl vs sdim DEM, DEM vs DEM, xtim twirl vs xtim DEM) | 12 circuits: 3 codes x noise dep and biased at L = 3 and 5, p = 0.01 | 48 of 48 agree; largest \|z\| 4.79 over 232,640 tests (global threshold 5.87) | 10^6 | resolution 2.9e-4 to 4.9e-4 (detectable 1.8e-3 to 3.6e-3) |
+| Logical error rate, both tools' shots decoded by PyMatching 2.4.0 on stim's decomposed DEM | 6 circuits (3 codes at d = 3 and 5) | 6 of 6 agree (\|z\| <= 2.62, threshold 3.76) | 10^6 | Wilson 95% half-widths 0.7e-4 to 3.0e-4 on rates 0.0014 to 0.024 |
+| sdim vs xtim, statistics (4 pairs: xtim twirl vs sdim frame, xtim twirl vs sdim DEM, DEM vs DEM, xtim twirl vs xtim DEM) | 12 circuits: 3 codes x noise dep and biased at d = 3 and 5, p = 0.01 | 48 of 48 agree; largest \|z\| 4.79 over 232,640 tests (global threshold 5.87) | 10^6 | resolution 2.9e-4 to 4.9e-4 (detectable 1.8e-3 to 3.6e-3) |
 | sdim DEM vs xtim DEM, mechanism by mechanism | the same 12 circuits | 12 of 12 identical symptom sets | - | at most 1.2e-16 absolute, 1.3e-15 relative |
-| sdim vs QuickQudits, detector and measurement statistics | repetition, rotated, unrotated at L = 3 and 5; d = 3, 5, 7, 257 and 1031; noise dep1 and biased | 52 of 52 noisy comparisons agree over 592,512 tests; largest \|z\| / threshold 0.86 | 3 x 10^5 at d = 3 (10^5 at L = 5); 10^5 otherwise | resolution 1.4e-4 to 2.1e-3 (detectable 1.0e-3 to 1.6e-2) |
-| Noiseless determinism, sdim and QuickQudits | every noiseless tableau run of the suite (3 codes, L = 3 to 25, d = 3 to 2147483629) and frame-sampler batches at d = 3, 65537, 1000003, 2147483629 | 104 of 104 all zero, 52 per tool (and the 26 noiseless statistics comparisons agree) | 1 shot per tableau run, 2 x 10^4 frame shots | exact |
+| sdim vs QuickQudits, detector and measurement statistics | repetition, rotated, unrotated at d = 3 and 5; q = 3, 5, 7, 257 and 1031; noise dep1 and biased | 52 of 52 noisy comparisons agree over 592,512 tests; largest \|z\| / threshold 0.86 | 3 x 10^5 at q = 3 (10^5 at d = 5); 10^5 otherwise | resolution 1.4e-4 to 2.1e-3 (detectable 1.0e-3 to 1.6e-2) |
+| Noiseless determinism, sdim and QuickQudits | every noiseless tableau run of the suite (3 codes, d = 3 to 25, q = 3 to 2147483629) and frame-sampler batches at q = 3, 65537, 1000003, 2147483629 | 104 of 104 all zero, 52 per tool (and the 26 noiseless statistics comparisons agree) | 1 shot per tableau run, 2 x 10^4 frame shots | exact |
 | Translation of the circuit into QuickQudits, op by op | 49 builds | 49 of 49 equal (gates, qudits, noise tables) | - | exact |
 
 **Self-check.** The suite also reruns the closest case from the original study
-(repetition L = 3, d = 2, biased) with eleven seeds. All eleven passed; this is
+(repetition d = 3, q = 2, biased) with eleven seeds. All eleven passed; this is
 not a selection based on this run's statistics.
 
 **Where fewer than 10^7 shots were used.** The target was 10^7 shots per tool for the stim
-marginals and correlations. This was reached at L = 3 for all 9 stim circuits. At L = 5, and for
+marginals and correlations. This was reached at d = 3 for all 9 stim circuits. At d = 5, and for
 xtim and QuickQudits, the shots were cut to what fits in minutes on this machine. At 10^6 shots
 the resolution is about 3e-4 to 5.5e-4, so one test detects a difference in a detector rate of
 about 2e-3 to 4e-3 with probability about 97.5%.
 
 **What the stim logical error rate check found.** The verdict decodes both tools' shots with
-PyMatching on stim's decomposed DEM. All six agree, and the closest is rotated L = 3 with
+PyMatching on stim's decomposed DEM. All six agree, and the closest is rotated d = 3 with
 z = +2.62 against a threshold of 3.76. sdim's shots are also decoded by shepherd's decoder, which
 decomposes sdim's hyperedges itself; against stim this gives z from -1.94 to +3.14. On the same
 sdim shots, McNemar's test of the two decoders shows that shepherd's decoder fails less often on
-the unrotated and repetition codes at L = 3 (z = -10.9 and -12.7; 693 against 1164 and 151
+the unrotated and repetition codes at d = 3 (z = -10.9 and -12.7; 693 against 1164 and 151
 against 467 shots where only one decoder fails), and a little more often on the rotated code
-(z = +1.6 at L = 3, +2.6 at L = 5). These differences come from the decoders' matching graphs,
+(z = +1.6 at d = 3, +2.6 at d = 5). These differences come from the decoders' matching graphs,
 not from the samplers.
 
 ## Method
@@ -179,10 +180,10 @@ tool's circuit is written from it, so all tools run the same gates in the same o
 are:
 
 - **Repetition code** memory, checks Z_i Z_{i+1}^-1.
-- **Rotated surface code** memory, Z basis: L x L data qudits, L x L - 1 checks.
-- **Unrotated surface code** memory, Z basis: L x L + (L - 1) x (L - 1) data qudits.
+- **Rotated surface code** memory, Z basis: d x d data qudits, d x d - 1 checks.
+- **Unrotated surface code** memory, Z basis: d x d + (d - 1) x (d - 1) data qudits.
 
-The surface codes' CX orders keep the circuit distance at L. Each memory runs L rounds, and each
+The surface codes' CX orders keep the circuit distance at d. Each memory runs d rounds, and each
 round measures every check into an ancilla (SUM gates, and H / H_INV around the X checks). The
 detectors are:
 - the Z checks of round 0,
@@ -191,16 +192,16 @@ detectors are:
 
 The one observable is the logical Z.
 
-At d > 2 the X checks carry coefficients +1 and -1, arranged so that every overlap with a Z check
-sums to 0 mod d, so the checks commute at every d. At d = 2 these are the usual circuits. The
+At q > 2 the X checks carry coefficients +1 and -1, arranged so that every overlap with a Z check
+sums to 0 mod q, so the checks commute at every q. At q = 2 these are the usual circuits. The
 tests in `compare/test_compare.py` need no external tool. They check:
-- that the checks and the logical Z commute at d = 2, 3, 5, 7 and 65537 (L = 2 to 5),
+- that the checks and the logical Z commute at q = 2, 3, 5, 7 and 65537 (d = 2 to 5),
 - the detector counts and records,
-- noiseless determinism in sdim at d = 2, 3, 5 and 65537,
+- noiseless determinism in sdim at q = 2, 3, 5 and 65537,
 - the sdim writer op by op, and the stim text.
 
 When the harness was written, two more properties were checked once with stim: the circuit
-distance is L at d = 2 (`shortest_graphlike_error`, L = 2 to 5), and the qubit and detector
+distance is d at q = 2 (`shortest_graphlike_error`, d = 2 to 5), and the qubit and detector
 counts equal those of `stim.Circuit.generated`.
 
 The noise models are:
@@ -209,7 +210,7 @@ The noise models are:
 |---|---|
 | `dep` | stim's generated-circuit noise: DEP1(p) on the data at the start of each round and after every H, DEP2(p) after every CX, X error p after every reset and before every measurement |
 | `dep1` | the same with DEP1(p) on each qudit of a two-qudit gate instead of DEP2 (QuickQudits has no two-qudit noise) |
-| `biased` | `dep` (or `dep1`) with every DEP1(p) replaced by a Pauli channel with p_Z = p eta / (1 + eta), p_X = p_Y = p / (2 (1 + eta)), eta = 10. At d > 2, p_X is spread over the X^a, p_Y over the X^a Z^b with a, b non-zero, and p_Z over the Z^b |
+| `biased` | `dep` (or `dep1`) with every DEP1(p) replaced by a Pauli channel with p_Z = p eta / (1 + eta), p_X = p_Y = p / (2 (1 + eta)), eta = 10. At q > 2, p_X is spread over the X^a, p_Y over the X^a Z^b with a, b non-zero, and p_Z over the Z^b |
 
 `fresh_ancillas=True` gives every round its own ancillas, each reset right before its first use.
 The QuickQudits comparison needs this form, because QuickQudits has no reset. See its section
@@ -259,13 +260,13 @@ Each suite section says which call of each tool implements each step.
   - `refused`: the tool raised for one of its documented limits.
   - `memory`: the adapter went past the memory limit, or the cell was not attempted because a
     pre-check estimated more memory than the machine has (QuickQudits' noisy cells at
-    d >= 65537: over 550 GB).
+    q >= 65537: over 550 GB).
   - `error`, `timeout`, `crashed`.
   - `blocked`: an earlier step it needs failed.
   - `unavailable`: the tool's environment is missing.
-- **Sweeps.** The suites sweep in L, and in d where a tool accepts d > 2, including d = 65537,
+- **Sweeps.** The suites sweep in d, and in q where a tool accepts q > 2, including q = 65537,
   1000003 and 2147483629.
-- **Fitted exponents.** These are least-squares slopes of log time against log L (or log d) over
+- **Fitted exponents.** These are least-squares slopes of log time against log d (or log q) over
   the sizes that ran.
 
 ### Machine
@@ -307,12 +308,12 @@ or record was edited. No cell errored or timed out.
   individual observations, not five-call medians. JIT and filesystem caches can persist
   between processes.
 
-- **Fewer than 10^7 shots** outside stim at L = 3. See "Correctness at a glance" for the
+- **Fewer than 10^7 shots** outside stim at d = 3. See "Correctness at a glance" for the
   resolution reached.
 - **The QuickQudits circuits differ from the stim and xtim ones.** QuickQudits has no reset and no
   two-qudit noise, so its comparison runs the `fresh_ancillas=True` circuits with noise `dep1`,
-  `biased` and none. Its noisy cells at d >= 65537 have the status `memory`. They are not
-  attempted: a pre-check estimates its dense d^2 noise tables at 550 GB or more, and the reason
+  `biased` and none. Its noisy cells at q >= 65537 have the status `memory`. They are not
+  attempted: a pre-check estimates its dense q^2 noise tables at 550 GB or more, and the reason
   gives the size. It has no DEM, detectors or decoder, so its detector values are computed from
   its records with NumPy inside the timed call.
 - **No op-by-op check for xtim.** xtim does not expose its parsed instructions, so its translation
@@ -332,7 +333,7 @@ or record was edited. No cell errored or timed out.
 - **Output formats differ.** stim's and xtim's samplers return bit-packed bytes, and sdim's return
   one byte per value. The stim tables also time stim's unpacked form and compare sdim with the
   faster of the two. The xtim tables add `numpy.unpackbits` in their own column.
-- **T gates are not timed.** xtim runs T gates on qubits and sdim runs them at odd prime d, so no
+- **T gates are not timed.** xtim runs T gates on qubits and sdim runs them at odd prime q, so no
   circuit runs in both. The xtim section compares what each supports and how each builds its
   extended DEM, from their documentation and code.
 
@@ -358,7 +359,7 @@ summaries alone.
 ## sdim: circuit sampler against DEM sampler
 
 Every other comparison relies on sdim's two samplers agreeing, so this suite checks them against
-each other on the same statistics, at d = 2 to 2147483629.
+each other on the same statistics, at q = 2 to 2147483629.
 
 <!-- BEGIN suite:sdim -->
 Run 2026-12-15T01:52:16 to 2026-12-15T01:55:29: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.0/16.8/65.8 at the start and 1.0/9.4/53.8 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. Code (sdim and this harness) from commit b7c4433ebb08.

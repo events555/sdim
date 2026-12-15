@@ -19,7 +19,7 @@ _IDS = [f"{name}{params.get('noise_channel', '')}-{where}" for name, params, whe
 
 
 def _circuit(name, params, where, index, dense_n2=False):
-    """Three qudits at d = 5: `name` on qudit `index` (the control or target of a two-qudit gate), then noise,
+    """Three qudits at q = 5: `name` on qudit `index` (the control or target of a two-qudit gate), then noise,
     measurements and a detector."""
     c = Circuit(3, 5)
     c.add_gate("RESET", [0, 1, 2])

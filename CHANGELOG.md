@@ -183,6 +183,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Documentation notation: q is now the qudit dimension and d the code distance
+  (previously d and L). Parameter names, CLI options, error messages, benchmark and
+  fingerprint keys, generated tables and earlier changelog entries are unchanged.
+  Python docstrings and comments use the same notation.
 - `sample_measurements(method="tableau")` now copies a custom initial tableau once per shot,
   just like `simulate()`, even when the compiled runner declines the tableau. A copy hook no
   longer consumes extra randomness or raises one shot early.

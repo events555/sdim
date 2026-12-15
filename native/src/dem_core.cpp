@@ -1,7 +1,7 @@
 // The array passes of sdim.dem._compile after Program._build_ir: the frame checks and MUL factors
 // (dem_prep), the record rows of the detectors and observables (dem_incidence), and the unit-fault
 // probes with their responses from the backward sweep of sdim.dem._backward_kernel (dem_responses).
-// Integer arithmetic only, mod d < 2**31, so every product fits in int64 as in the numba kernel.
+// Integer arithmetic only, mod q < 2**31, so every product fits in int64 as in the numba kernel.
 // An error is returned as a tuple that sdim.dem turns into the message it always raised, and
 // anything these passes do not cover returns None, so the Python code does the work (and raises).
 #include "compile.hpp"
@@ -33,7 +33,7 @@ nb::object to_numpy(std::vector<int64_t>&& values) {
 bool frame_gate(int64_t g) { return (g >= 5 && g <= 16) || g == kMul; }
 bool two_qudit_gate(int64_t g) { return g >= 9 && g <= 13; }
 
-// a^-1 mod d for 0 <= a < d, or -1 when gcd(a, d) != 1.
+// a^-1 mod q for 0 <= a < q, or -1 when gcd(a, q) != 1.
 int64_t inverse_mod(int64_t a, int64_t d) {
     int64_t r0 = d, r1 = a, s0 = 0, s1 = 1;
     while (r1 != 0) {
@@ -138,7 +138,7 @@ nb::object dem_prep(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Vector 
 namespace {
 
 // The record rows (rptr, rtgt, rcoef) of _compile from the coefficient dicts of the detectors and
-// then the observables, or None for anything but int records in [0, n_recs) and values in [0, d).
+// then the observables, or None for anything but int records in [0, n_recs) and values in [0, q).
 nb::object dem_incidence(nb::handle targets, int64_t n_recs, int64_t d) {
     PyObject* list = targets.ptr();
     if (!PyList_CheckExact(list) || n_recs < 0 || d < 2 || d >= (int64_t(1) << 31)) return nb::none();

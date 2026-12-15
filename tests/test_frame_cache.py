@@ -487,7 +487,7 @@ needs_stores = pytest.mark.skipif(_native() is None, reason="Programs keep circu
 
 
 def _store_memory(d):
-    """_memory(d), held as a store (its instructions not made), with a prob_dist list at small d."""
+    """_memory(d), held as a store (its instructions not made), with a prob_dist list at small q."""
     c = _memory(d)
     dist = None
     if d <= 5:
@@ -737,7 +737,7 @@ def test_same_tableau_native_equals_python():
 @pytest.mark.parametrize("d", (2, 3, 5, 7, 65537, 1000003, 2147483629))
 def test_choice_draws_equal_random_choice(d):
     """The cached calls' draws of the reference shot: the values and the generator's final state of
-    random.choice(range(d)) called once per draw, for the module's generator and for others."""
+    random.choice(range(q)) called once per draw, for the module's generator and for others."""
     for seed in range(4):
         for count in (0, 1, 31, 32, 33, 544, 2000):
             rng, want = random.Random(seed * 7919 + count), random.Random(seed * 7919 + count)

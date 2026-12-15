@@ -16,7 +16,7 @@ The genie sets `needs_fired = True`, so the worker draws the fired lists for its
 replays to the detector values of its row and raises a ValueError otherwise, so a list that
 belongs to another shot cannot go unnoticed. Its cost per shot is the replay: the generator
 entries of the fired mechanisms plus one row of detector and observable values. Nothing in it
-depends on d.
+depends on q.
 
 A task with T gates is sampled by `sdim.magic`, which reports no fired mechanisms, so `collect`
 refuses the genie for it (the class also sets `needs_fired = True`, which `collect` reads).

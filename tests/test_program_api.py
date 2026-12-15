@@ -130,7 +130,7 @@ def test_frame_sampler_still_runs_for_computational_basis_states(monkeypatch):
     assert _values(Program(c).simulate(shots=5)[0]) == [[0] * 5, [0] * 5]
     assert len(calls) == 2
 
-    # For even d the blocks are kept mod 2d, and x = d is the generator -Z, which stabilizes |d/2>.
+    # For even q the blocks are kept mod 2q, and x = q is the generator -Z, which stabilizes |q/2>.
     d = 4
     t = WeylTableau(1, d)
     t.x_block[0, 0] = d

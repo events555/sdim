@@ -2,7 +2,7 @@
 A compiled gate loop for the tableau shots of `Program`, on the prime-dimension `ExtendedTableau`.
 
 `Program._simulate_tableau` used to apply one gate at a time from Python and reduce the whole
-tableau mod d every 64 gates.  On a surface code memory circuit with n qudits and G gates that
+tableau mod q every 64 gates.  On a surface code memory circuit with n qudits and G gates that
 reduction costs about G * n**2 / 64, and it dominated the reference shot of the frame sampler:
 4.5 s of 5.4 s at distance 21 (n = 1261, G = 150468).  The numba gate kernels in
 `tableau_optimized` already leave every entry they touch reduced, so after one reduction at the
@@ -33,11 +33,11 @@ every residue mod the phase order, and writes it back at the end.  All arithmeti
 narrower, so a gate moves 2 to 8 times fewer bytes.  Noise gates go through `Program.apply_gate`,
 which needs the tableau's own int64 arrays, so with noise on the loop works on those.
 
-Cost per shot, for n qudits, G gates, M measurements and a dimension d below 2**31: O(n**2) to copy
+Cost per shot, for n qudits, G gates, M measurements and a dimension q below 2**31: O(n**2) to copy
 and reduce the tableau and to count the X powers, O(n) per gate, O(n) per deterministic measurement
 whose stabilizers have no X power, and O(n * k) per other measurement, where k is the number of
-stabilizers involved.  Nothing depends on d except the width of the copy (1 byte per entry below
-d = 127, 2 below 32767, 4 above).  Memory is the tableau's 4 n**2 + 2 n entries, the narrow copy,
+stabilizers involved.  Nothing depends on q except the width of the copy (1 byte per entry below
+q = 127, 2 below 32767, 4 above).  Memory is the tableau's 4 n**2 + 2 n entries, the narrow copy,
 and O(G) for the compiled operations.
 """
 
@@ -88,7 +88,7 @@ _DONE = 0
 _RANDOM = 1        # a random measurement at the returned position, rotated into the Z basis
 _NOISE_GATE = 2    # a noise gate at the returned position, while noise is on
 
-# Whether shots at d = 2 without noise run on bit-packed rows (tableau_bits), which give the same
+# Whether shots at q = 2 without noise run on bit-packed rows (tableau_bits), which give the same
 # results as the int64 loop faster; False keeps the int64 loop.
 _BIT_ROWS = True
 # The codes in the order `tableau_bits._run_bits` reads them.
@@ -203,9 +203,9 @@ def _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, inverse):
 @_kernel
 def _hadamard_qubit_rows(xr, zr, ph, xcount):
     """
-    H on rows of a reduced tableau at d = 2, where H and H^-1 agree: (x, z) -> (z, x), and the
+    H on rows of a reduced tableau at q = 2, where H and H^-1 agree: (x, z) -> (z, x), and the
     phase (mod 4) gains 2 x z, a flip of its bit 1.  This is what `_hadamard_rows` computes from
-    reduced rows at d = 2 (d - v is v for v in {0, 1}), without its reduction passes, which change
+    reduced rows at q = 2 (q - v is v for v in {0, 1}), without its reduction passes, which change
     nothing on a reduced tableau.  xcount (empty for the destabilizers) follows the new X row.
     """
     count = xcount.shape[0] != 0
@@ -259,7 +259,7 @@ def _cnot_counted(x, z, ph, dx, dz, dph, xcount, c, t, d, order, inverse):
     zc = z[c]
     zt = z[t]
     if d == 2:
-        # At d = 2 CNOT and its inverse agree, and each update is an XOR of reduced rows.
+        # At q = 2 CNOT and its inverse agree, and each update is an XOR of reduced rows.
         if _any_nonzero(xc):
             for i in range(xt.shape[0]):
                 old = xt[i]
@@ -296,10 +296,10 @@ def _cnot_counted(x, z, ph, dx, dz, dph, xcount, c, t, d, order, inverse):
     if _any_nonzero(zt):
         if inverse:
             for i in range(zc.shape[0]):
-                zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (d - 1) z_t
+                zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (q - 1) z_t
         else:
             for i in range(zc.shape[0]):
-                zc[i] = _submod(zc[i], zt[i], d)    # z_c += (d - 1) z_t
+                zc[i] = _submod(zc[i], zt[i], d)    # z_c += (q - 1) z_t
     dxc = dx[c]
     dxt = dx[t]
     dzc = dz[c]
@@ -436,11 +436,11 @@ class TableauRunner:
 
     A shot costs O(G n) time for G operations on n qudits, because a gate on the dense tableau
     touches the n entries of each row it changes, plus O(n**2) to set up the shot.  The time does
-    not depend on d.  The reference shot of the Pauli frame sampler is one such shot, run once per
+    not depend on q.  The reference shot of the Pauli frame sampler is one such shot, run once per
     call to `Program.simulate`, whatever the number of shots.
 
     Attributes:
-        dimension (int): The prime qudit dimension d.
+        dimension (int): The prime qudit dimension q.
         num_qudits (int): The number of qudits n.
     """
 
@@ -461,7 +461,7 @@ class TableauRunner:
         self._stretches = None
         self._measured_table = None
         self._has_noise = bool((codes == _NOISE).any())
-        # Every stored value is a residue mod the phase order (d, or 4 for d = 2).
+        # Every stored value is a residue mod the phase order (q, or 4 for q = 2).
         order = 4 if dimension == 2 else dimension
         self._narrow_dtype = np.int8 if order <= 128 else np.int16 if order <= 32768 else np.int32
 
@@ -857,7 +857,7 @@ class TableauRunner:
                   tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector)
         noise_on = bool(noise_on) and self._has_noise
         if self.dimension == 2 and not noise_on and _BIT_ROWS:
-            # At d = 2 without noise, the loop runs on bit-packed rows (see tableau_bits), which
+            # At q = 2 without noise, the loop runs on bit-packed rows (see tableau_bits), which
             # give the same results and tableau.  The arrays get the reduced values back at the end.
             tableau.modulo()
             yield from self._run_bits(arrays)
@@ -918,7 +918,7 @@ class TableauRunner:
 
     def _run_bits(self, arrays):
         """
-        The loop of `_chunks` at d = 2 without noise, on the bit-packed tableau of `tableau_bits`: the
+        The loop of `_chunks` at q = 2 without noise, on the bit-packed tableau of `tableau_bits`: the
         same kernel stops, the same random measurement draws in the same order, and the six
         arrays written back at the end, also when the caller stops early or something raises.
         """
@@ -1206,8 +1206,8 @@ def _is_index(value) -> bool:
 
 def _multiplication_scalar(params, d: int):
     """
-    The scalar of a MUL gate reduced mod d, as `apply_multiplication` and `ExtendedTableau.multiply`
-    read it, or None where those raise (no scalar, or one that is not invertible mod d).
+    The scalar of a MUL gate reduced mod q, as `apply_multiplication` and `ExtendedTableau.multiply`
+    read it, or None where those raise (no scalar, or one that is not invertible mod q).
     """
     if params is None:
         return None

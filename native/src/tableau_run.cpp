@@ -1,14 +1,14 @@
 // The reference shot of the frame samplers: `sdim.tableau.tableau_runner.TableauRunner.run_records`
 // with the noise off, in one call.
 //
-// The loop is that of `_run_kernel` (any prime d below 2**31, on the tableau's int64 arrays in
-// place) and of `tableau_bits._run_bits` (d = 2, on bit-packed rows), kernel for kernel, with every
+// The loop is that of `_run_kernel` (any prime q below 2**31, on the tableau's int64 arrays in
+// place) and of `tableau_bits._run_bits` (q = 2, on bit-packed rows), kernel for kernel, with every
 // random measurement completed here as `TableauRunner._random_outcome` and `_run_bits` complete it.
 // Its outcome is drawn by calling the Python function `draw(d)` (`measurement_outcome`), in the same
 // order as the Python loops, so Python's `random` module is read exactly as before. The tableau and
 // the outcomes are then exactly those of the numba loops (tests/test_native_compile.py).
 //
-// Every value is reduced (X and Z powers mod d, phases mod the phase order) and every product is of
+// Every value is reduced (X and Z powers mod q, phases mod the phase order) and every product is of
 // two reduced values below 2**31, so it is below 2**62 and fits int64; sums of two reduced values
 // are below 2**32.
 #include "compile.hpp"
@@ -91,7 +91,7 @@ I64 inverse_mod(I64 a, I64 m) {
 }
 
 // ------------------------------------------------------------------------------------------------
-// Any prime d: `_run_kernel` and `_random_outcome` of tableau_runner on the reduced int64 arrays.
+// Any prime q: `_run_kernel` and `_random_outcome` of tableau_runner on the reduced int64 arrays.
 // x[r * n + i] is the X power of stabilizer i on qudit r.
 struct Dense {
     I64 *x, *z, *ph, *dx, *dz, *dph;
@@ -348,7 +348,7 @@ struct Dense {
 };
 
 // ------------------------------------------------------------------------------------------------
-// d = 2: `tableau_bits` on bit-packed rows (see that module's docstring for the encoding).
+// q = 2: `tableau_bits` on bit-packed rows (see that module's docstring for the encoding).
 struct Bits {
     I64 n, nw, planes;
     std::vector<U64> x, z, dx, dz, p0, p1, dp0, dp1, c;
@@ -933,7 +933,7 @@ I64 tableau_run(Program program, ConstVector codes, Matrix x, Matrix z, Vector p
 nb::object reference_records(Program& program, std::vector<I64>&& ops, std::vector<I64>&& values, const bool* det,
                              I64 count, ConstVector& qudits, ConstVector& record_qudit, I64 d);
 
-// One shot of `Program.simulate(shots=1)` at d = 2 without noise: `run_bits` on a tableau packed
+// One shot of `Program.simulate(shots=1)` at q = 2 without noise: `run_bits` on a tableau packed
 // from the initial arrays (or the |0...0> tableau, without reading any), which keeps the packed
 // final tableau until `store` writes it out, so a program whose tableau is never read never makes
 // the int64 arrays.  `count` is the number of measurements recorded so far, also after a raise.
@@ -1225,7 +1225,7 @@ void reduce_entries(I64* a, size_t size, I64 m) {
 // The reference shot of Program._fused_reference on a tableau whose arrays _fast_params accepts:
 // tableau.modulo(), tableau_run with room for `cap` measurements, tableau.modulo() again (the
 // second one only when the run returns).  Returns (ops, values, deterministic, the program's qudit
-// of each measurement, qudits[op] of each, the values mod d when the program's qudits are
+// of each measurement, qudits[op] of each, the values mod q when the program's qudits are
 // record_qudit, else None).
 nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, Matrix z, Vector ph, Matrix dx,
                                  Matrix dz, Vector dph, I64 d, I64 order, I64 po, bool bits, I64 cap,
@@ -1258,7 +1258,7 @@ nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, M
 }
 
 // The records of a reference run as tableau_run_reference returns them: (ops, values,
-// deterministic, the program's qudit of each measurement, qudits[op] of each, the values mod d
+// deterministic, the program's qudit of each measurement, qudits[op] of each, the values mod q
 // when the program's qudits are record_qudit, else None).
 nb::object reference_records(Program& program, std::vector<I64>&& ops, std::vector<I64>&& values, const bool* det,
                              I64 count, ConstVector& qudits, ConstVector& record_qudit, I64 d) {

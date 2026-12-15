@@ -82,7 +82,7 @@ except Interrupted:
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
 def test_signal_during_to_lines_kernel_raises_cleanly():
     """A handler that raises while the line expansion kernel of to_lines runs: the call raises the handler's
-    exception (it used to crash the process with a segmentation fault, at d = 65537)."""
+    exception (it used to crash the process with a segmentation fault, at q = 65537)."""
     import sdim
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)), env.get("PYTHONPATH", "")])

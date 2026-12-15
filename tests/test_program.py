@@ -204,7 +204,7 @@ def test_two_qudit_tableau_noise_with_prob():
     values = [(m0.measurement_value, m1.measurement_value) for m0, m1 in zip(result[0][0], result[1][0])]
 
     assert len(values) == 10
-    # Each shot has x1 = x2 = 0 with probability (d**2 - 1) / (d**4 - 1) = 0.1.
+    # Each shot has x1 = x2 = 0 with probability (q**2 - 1) / (q**4 - 1) = 0.1.
     assert any(v != (0, 0) for v in values)
 
 def test_two_qudit_tableau_noise_with_zero_prob_is_identity():

@@ -579,7 +579,7 @@ public:
     }
 
 private:
-    // The Pauli of a firing gate at d = 2 (_draw_pauli).
+    // The Pauli of a firing gate at q = 2 (_draw_pauli).
     SDIM_FE_INLINE void draw_pauli(PStream& rs, int64_t k, int64_t& x1, int64_t& z1, int64_t& x2, int64_t& z2) {
         const int64_t kind = kinds_[k];
         x1 = z1 = x2 = z2 = 0;

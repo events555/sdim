@@ -68,16 +68,16 @@ def _is_odd_prime(n: int) -> bool:
 
 def _check_t_dimension(dimension: int, name: str = "T") -> None:
     """
-    Raises unless T and T_INV are defined at this dimension: an odd prime d >= 3.
+    Raises unless T and T_INV are defined at this dimension: an odd prime q >= 3.
 
-    The test costs O(log(d)**3) bit operations the first time for each d, then a cache lookup.
+    The test costs O(log(q)**3) bit operations the first time for each q, then a cache lookup.
 
     Args:
-        dimension (int): The qudit dimension d.
+        dimension (int): The qudit dimension q.
         name (str): The gate to name in the message. Defaults to "T".
 
     Raises:
-        ValueError: If d is 2 or not prime.  The message names the gate and the dimension.
+        ValueError: If q is 2 or not prime.  The message names the gate and the dimension.
     """
     if not _is_odd_prime(operator.index(dimension)):
         raise ValueError(f"{name} is defined only for an odd prime dimension (d = 3, 5, 7, ...), not d = {dimension}. "
@@ -86,7 +86,7 @@ def _check_t_dimension(dimension: int, name: str = "T") -> None:
 
 def t_phase_order(d: int) -> int:
     """
-    The order m of the roots of unity in the qudit T gate: 9 at d = 3, d for every prime d >= 5.
+    The order m of the roots of unity in the qudit T gate: 9 at q = 3, q for every prime q >= 5.
 
     See t_phase_exponent for the convention.
 
@@ -97,7 +97,7 @@ def t_phase_order(d: int) -> int:
         int: 9 if d == 3, else d.
 
     Raises:
-        ValueError: If d is 2 or not prime.
+        ValueError: If q is 2 or not prime.
         TypeError: If d is not an integer (NumPy integers are fine).
     """
     d = operator.index(d)
@@ -111,40 +111,40 @@ def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
 
     This is the definition of sdim's T gate.  T is diagonal in the computational basis, and its
     phases are roots of unity of order m = t_phase_order(d):
-        - d >= 5 prime: m = d and e = k^3 * 6^-1 mod d, so T = diag(w^(k^3 / 6)) with
-          w = exp(2 pi i / d) and 1/6 taken mod d.
-        - d = 3: 6 has no inverse mod 3, so m = 9 and e = k^3 mod 9, which is (0, 1, 8) for
+        - q >= 5 prime: m = q and e = k^3 * 6^-1 mod q, so T = diag(w^(k^3 / 6)) with
+          w = exp(2 pi i / q) and 1/6 taken mod q.
+        - q = 3: 6 has no inverse mod 3, so m = 9 and e = k^3 mod 9, which is (0, 1, 8) for
           k = (0, 1, 2): T = diag(1, xi, xi^-1) with xi = exp(2 pi i / 9).  k^3 mod 9 depends only
           on k mod 3, since (k + 3)^3 = k^3 mod 9.
     T_INV is the inverse of T, with exponent -e mod m.
 
     With sdim's X|k> = |k + 1>, Z = diag(w^k) and P = diag(w^(k (k - 1) / 2)):
-        - d >= 5: T^d = I, and T X T^dag = w^(1/6) X P Z.
-        - d = 3: T^3 = Z and T^9 = I, and T X T^dag = xi X diag(1, w^-1, 1) = xi X (P Z)^-1.
-          diag(1, w^-1, 1) = w^(k^2 + k) is Clifford.  Note the inverse of P Z here, where d >= 5
+        - q >= 5: T^q = I, and T X T^dag = w^(1/6) X P Z.
+        - q = 3: T^3 = Z and T^9 = I, and T X T^dag = xi X diag(1, w^-1, 1) = xi X (P Z)^-1.
+          diag(1, w^-1, 1) = w^(k^2 + k) is Clifford.  Note the inverse of P Z here, where q >= 5
           has P Z itself.
         - T Z T^dag = Z.  So T maps every Pauli to a Clifford gate: T is in the third level of
           the Clifford hierarchy, and it is not Clifford.
 
     Other qudit T gates in the literature, up to a global phase:
         - Howard and Vala, "Qudit versions of the qubit pi-over-eight gate" (arXiv:1206.1598): for
-          d >= 5, T is their U_v(z', gamma', eps') of Eq. (24) with z' = 2^-1, gamma' = 1 and
-          eps' = -12^-1 mod d.  At d = 3, T is their Eq. (29), U_v = diag(1, zeta, zeta^8) with
+          q >= 5, T is their U_v(z', gamma', eps') of Eq. (24) with z' = 2^-1, gamma' = 1 and
+          eps' = -12^-1 mod q.  At q = 3, T is their Eq. (29), U_v = diag(1, zeta, zeta^8) with
           (z', gamma', eps') = (1, 2, 0).
         - Campbell, Anwar and Browne, "Magic state distillation in all prime dimensions using
           quantum Reed-Muller codes" (arXiv:1205.3104): their canonical M_d gate (Eqs. 6 and 7,
-          with m = 1 for d >= 5 and m = 2 for d = 3) is T P^-1 Z^(-1/2) for d >= 5 and
-          T^-1 P^-1 at d = 3.
+          with m = 1 for q >= 5 and m = 2 for q = 3) is T P^-1 Z^(-1/2) for q >= 5 and
+          T^-1 P^-1 at q = 3.
         - Watson, Campbell, Anwar and Browne, "Qudit color codes and gauge color codes in all
           spatial dimensions" (arXiv:1503.08800): their T = diag(w^(k^3)) (Eq. 6) is T^6 for
-          d >= 5, and their qutrit gate diag(gamma^(k^3)) with gamma = exp(2 pi i / 9) (Eq. 7) is
-          T at d = 3.
-    tests/test_t_gates.py checks each of these relations numerically at small d.
+          q >= 5, and their qutrit gate diag(gamma^(k^3)) with gamma = exp(2 pi i / 9) (Eq. 7) is
+          T at q = 3.
+    tests/test_t_gates.py checks each of these relations numerically at small q.
 
-    It costs O(log d) multiplications mod d (one modular inverse), with no table over residues.
+    It costs O(log q) multiplications mod q (one modular inverse), with no table over residues.
 
     Args:
-        k (int): The basis state, any integer, NumPy integers included (only k mod d matters).
+        k (int): The basis state, any integer, NumPy integers included (only k mod q matters).
         d (int): The qudit dimension, an odd prime, NumPy integers included.
         inverse (bool): Give the phase of T_INV instead. Defaults to False.
 
@@ -152,7 +152,7 @@ def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
         int: The exponent e, a Python int in [0, t_phase_order(d)).
 
     Raises:
-        ValueError: If d is 2 or not prime.
+        ValueError: If q is 2 or not prime.
         TypeError: If k or d is not an integer.
     """
     d = operator.index(d)
@@ -278,8 +278,8 @@ class GateData:
         self.add_gate("N2", 2)
         self.add_gate_alias("N2", ["NOISE2"])
         # N2 defaults to two-qudit depolarizing with probability prob.  A full prob_dist
-        # over all d**4 Paulis can still be passed, but it is not built by default since
-        # it gets too big quickly (10**24 floats at d = 1000003).
+        # over all q**4 Paulis can still be passed, but it is not built by default since
+        # it gets too big quickly (10**24 floats at q = 1000003).
         self.gateMap["N2"].defaults = {"prob": 0.01}
 
     def add_gate_detectors(self, d):
@@ -304,8 +304,8 @@ class GateData:
         """
         Registers the non-Clifford phase gates T (id 23) and T_INV (id 24, alias T_DAG).
 
-        They are registered for every dimension so that gate ids do not depend on d, and no matrix
-        is built.  `Circuit.add_gate` accepts them only for odd prime d (see t_phase_exponent for
+        They are registered for every dimension so that gate ids do not depend on q, and no matrix
+        is built.  `Circuit.add_gate` accepts them only for odd prime q (see t_phase_exponent for
         the definition), and the stabilizer simulators and `sdim.dem` refuse them.
         """
         self.add_gate("T", 1)

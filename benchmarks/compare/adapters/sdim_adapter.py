@@ -384,7 +384,7 @@ def step_dem_lines(ctx):
         dets = sorted([t, int(v)] for t, v in gen.items() if t < nd)
         obs = sorted([t - nd, int(v)] for t, v in gen.items() if t >= nd)
         # A line fires with `probability` and then adds a uniform multiple of its vector, zero
-        # included, so it moves with probability * (d - 1) / d.
+        # included, so it moves with probability * (q - 1) / q.
         out.append([mech.probability * (d - 1) / d, dets, obs])
     return {"unit": "lines", "values": [], "extra": {"lines": out, "mechanisms": len(dem.mechanisms)}}
 
