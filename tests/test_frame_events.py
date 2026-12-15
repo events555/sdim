@@ -366,3 +366,110 @@ def test_qudit_random_circuits_fall_back(seed, monkeypatch):
     built = _spy(monkeypatch)
     _check(_random_circuit(3, 6, seed), monkeypatch, seed=seed, shots=1000)
     assert built == [None]
+
+
+# --------------------------------------------------------------------------
+# The native runners' checks of arguments that sdim itself always passes in range
+
+def _event_source(circuit, shots, monkeypatch):
+    """The shot source (EventFrameShots or EventFrameShotsQ) of a sample_detectors call."""
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 0)
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD_Q", 0)
+    monkeypatch.setattr(program_module, "_EVENT_FRAME", True)
+    built = _spy(monkeypatch)
+    random.seed(1)
+    np.random.seed(1)
+    Program(circuit).sample_detectors(shots)
+    assert built[-1] is not None
+    return built[-1][0]
+
+
+@pytest.mark.skipif(not (_native_runner() and _native_runner_q()), reason="needs the C++ extension")
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("below", [1, 1 << 40])
+def test_native_runners_refuse_a_next_hit_before_the_first_shot(q, below, monkeypatch):
+    """A geometric gate's next hit before `first` (a stale stream) is refused, not taken as row h - first < 0."""
+    circuit = _memory(3, 5, 0.01) if q == 2 else _memory_q(3, 3, 5, seed=1)
+    source = _event_source(circuit, 3 * 4096, monkeypatch)
+    stream, model = source.stream, source.model
+    block, shots = stream.block, 3 * stream.block
+    modes = np.asarray(stream.modes[:source.num_gates])
+    assert (modes == 2).any()
+    first = 2 * block
+    det = np.zeros((shots - first, model.n_det), dtype=np.uint8)
+    obs = np.zeros((shots - first, model.n_obs), dtype=np.uint8)
+    next_hit = np.where(modes == 2, first - below, shots).astype(np.int64)
+    with pytest.raises(ValueError, match="next hit is before"):
+        if q == 2:
+            source._layout.native().run(first, shots, shots, stream.rng.copy(), next_hit, model.polys(block),
+                                        det, obs, False)
+        else:
+            source.runner.run(first, shots, shots, stream.rng.copy(), next_hit, det, obs)
+    assert not det.any() and not obs.any()
+
+
+def _q2_runner(source, gate, **changes):
+    """sdim._native.EventRunner on the arrays of the source's layout, with `gate` and `changes`."""
+    from sdim import _backend
+    from sdim import _geometric as geo
+    from sdim.dem_fast import _INV_C, _LN2, _LN_C
+    layout, model, block = source._layout, source.model, source.stream.block
+    names = ("cdf_offset", "cdf_data", "cdf_len", "table_offset", "table_size", "table_cdf", "table_exponents")
+    arrays = dict(zip(names, layout._stream_arrays))
+    arrays.update(changes)
+    return _backend._native().EventRunner(
+        gate, np.ascontiguousarray(model.comp_cols, dtype=np.int32), np.ascontiguousarray(layout.every, dtype=np.int64),
+        np.ascontiguousarray(arrays["cdf_offset"], dtype=np.int64),
+        np.ascontiguousarray(arrays["cdf_data"], dtype=np.float64), int(arrays["cdf_len"]),
+        np.ascontiguousarray(arrays["table_offset"], dtype=np.int64),
+        np.ascontiguousarray(arrays["table_size"], dtype=np.int64),
+        np.ascontiguousarray(arrays["table_cdf"], dtype=np.float64),
+        np.ascontiguousarray(np.asarray(arrays["table_exponents"], dtype=np.int64).reshape(-1, 4)),
+        model.polys(block), model.consts, model.n_det, model.n_obs, block,
+        np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
+        np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2), float(geo._LN2_LO),
+        "scalar")
+
+
+@pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
+def test_native_runner_checks_every_end_of_a_column_list(monkeypatch):
+    """Gate 0 made an always-firing X flip with its own column list: ends that fall, or a start that wraps
+    the list's end around 2**64, are refused; a list that ends at the end of the column list is taken."""
+    source = _event_source(_memory(3, 5, 0.01), 4096, monkeypatch)
+    n_list = int(np.asarray(source.model.comp_cols).shape[0])
+    gate = source._layout.gate.copy()
+    gate[0, 2] = 1 | (1 << 8) | ((int(gate[0, 2]) >> 16) << 16)
+    eights = 8 | (8 << 16) | (8 << 32) | (8 << 48)
+    for ends, start in ((0xFFFF, 0), (eights, -8)):
+        gate[0, 3], gate[0, 4] = ends, start
+        with pytest.raises(ValueError):
+            _q2_runner(source, gate)
+    gate[0, 3], gate[0, 4] = eights, n_list - 8
+    _q2_runner(source, gate)
+
+
+@pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
+@pytest.mark.parametrize("which", ["table", "distribution"])
+def test_native_runner_range_checks_do_not_overflow(which, monkeypatch):
+    """A table or distribution offset near 2**63, whose end overflows int64, is refused."""
+    source = _event_source(_memory(3, 5, 0.01), 4096, monkeypatch)
+    gate = source._layout.gate.copy()
+    g = gate.shape[0]
+    gate[:, 2] &= ~0xFF00                                   # no gate fires but gate 0
+    runs = (int(gate[0, 2]) >> 16) << 16
+    arrays = dict(cdf_offset=np.zeros(g, dtype=np.int64), cdf_data=np.linspace(0.5, 1.0, 16), cdf_len=16,
+                  table_offset=np.full(g, -1, dtype=np.int64), table_size=np.zeros(g, dtype=np.int64),
+                  table_cdf=np.array([1.0]), table_exponents=np.array([[1, 0, 0, 0]]))
+    if which == "table":
+        gate[0, 2] = 5 | (1 << 8) | runs                    # a Pauli table, always
+        arrays["table_offset"][0], arrays["table_size"][0] = 2 ** 63 - 1, 1
+    else:
+        gate[0, 2] = 0 | (3 << 8) | runs                    # a depolarizing gate, per shot
+        arrays["cdf_offset"][0] = 2 ** 63 - 9
+    with pytest.raises(ValueError):
+        _q2_runner(source, gate, **arrays)
+    if which == "table":
+        arrays["table_offset"][0] = 0
+    else:
+        arrays["cdf_offset"][0] = 0
+    _q2_runner(source, gate, **arrays)
