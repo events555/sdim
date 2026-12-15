@@ -203,6 +203,20 @@ def test_make_instructions_reads_the_lists_once_when_setattr_changes_them():
     assert [(op.qudit_index, op.target_index) for op in made] == [(1, 4), (2, 5), (3, 6)]
 
 
+def test_gate_table_copy_refuses_a_type_without_tp_new():
+    _require_native()
+    from sdim import _native
+
+    class GateData:
+        pass
+
+    gate_data = GateData()
+    gate_data.gateMap, gate_data.aliasMap = {}, {}
+    with pytest.raises(TypeError, match="cannot create"):
+        _native.gate_table_copy(gate_data, type(iter([])), (("FOO", 0, 999, None),), {}, 1)
+    assert gate_data.gateMap == {}
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 @pytest.mark.parametrize("shift", [1, -1, 3, -8])
 def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):
