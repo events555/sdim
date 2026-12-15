@@ -7,14 +7,15 @@
 # usage: compile_tus.sh <repo-root> <outdir>
 # env:   TARGETS  zig targets, each optionally @<python minor> (default: the wheels' targets at 3.13
 #                 and linux-gcc); JOBS parallel compiles (default 8); SDIM_MAC as for setup.sh;
-#                 LINUX_PY_INC  CPython include dir for linux-gcc (default: that of python3).
+#                 LINUX_PY_INC  CPython include dir for linux-gcc (default: that of setup.sh's
+#                 venv, whose Python is >= 3.10 as nanobind needs; a bare python3 may be older).
 set -u
 ROOT=$(readlink -f "$1"); OUT=$2; mkdir -p "$OUT"; OUT=$(readlink -f "$OUT")
 M=${SDIM_MAC:-/tmp/sdim-mac}
 export ZIG_GLOBAL_CACHE_DIR=$M/zig-cache ZIG_LOCAL_CACHE_DIR=$M/zig-cache
 NB=$("$M/venv/bin/python" -c 'import nanobind, os; print(os.path.dirname(nanobind.__file__))')
 ZIG="$M/venv/bin/python -m ziglang"
-LINUX_PY_INC=${LINUX_PY_INC:-$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["include"])')}
+LINUX_PY_INC=${LINUX_PY_INC:-$("$M/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')}
 SRC=$ROOT/native/src
 # The per-source list of native/CMakeLists.txt that gets -ffp-contract=off.
 FPOFF=$(sed -n 's/.*set_source_files_properties(\(.*\) PROPERTIES COMPILE_OPTIONS "-ffp-contract=off").*/\1/p' "$ROOT/native/CMakeLists.txt" | tr ' ' '\n' | sed 's#src/##')
