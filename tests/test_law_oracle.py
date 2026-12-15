@@ -20,6 +20,7 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism
 from sdim.program import Program
 
 from . import _law as law
+from ._timing import time_budget
 
 TOLERANCE = 1e-12
 
@@ -560,7 +561,7 @@ def test_refuses_large_channels_before_building_them():
     assert law.alternative_count(c.operations[0], 17) == 17 ** 4 - 1
     with pytest.raises(ValueError, match="alternatives, above the limit"):
         law.channel_alternatives(c.operations[0], 17)
-    assert time.perf_counter() - start < 0.5
+    assert time.perf_counter() - start < time_budget(0.5)
 
     # The largest channels the default limit accepts.
     assert len(law.channel_alternatives(single_qudit(256, "d", 0.1).operations[1], 256)) == 256 ** 2 - 1
@@ -575,7 +576,7 @@ def test_refuses_a_long_repetition_code_quickly():
     start = time.perf_counter()
     with pytest.raises(ValueError, match="outcomes, above the limit"):
         law.circuit_law(circuit)
-    assert time.perf_counter() - start < 0.5
+    assert time.perf_counter() - start < time_budget(0.5)
 
 
 def test_expression_cost_does_not_grow_with_the_record_count():
@@ -588,7 +589,7 @@ def test_expression_cost_does_not_grow_with_the_record_count():
     c.add_gate("LOGICAL_OBSERVABLE", expr="rec[0] + 2 * rec[4999] - rec[-2]")
     start = time.perf_counter()
     assert law.propagate_fault(c, 1, {0: (1, 0)}) == (1,) * 5000 + (2,)
-    assert time.perf_counter() - start < 1.0
+    assert time.perf_counter() - start < time_budget(1.0)
 
 
 def test_refuses_a_long_noise_chain_before_propagating():
@@ -604,7 +605,7 @@ def test_refuses_a_long_noise_chain_before_propagating():
         law.circuit_law(c)
     with pytest.raises(ValueError, match="steps, above the limit of 10000000.*max_steps"):
         law.circuit_fault_table(c)
-    assert time.perf_counter() - start < 0.5
+    assert time.perf_counter() - start < time_budget(0.5)
 
     # Noise at the end of a circuit walks nothing, but every fault is still charged, so the
     # table cannot grow without bound: 1000 N1 'd' gates at d = 256 are 65 million faults.
@@ -616,7 +617,7 @@ def test_refuses_a_long_noise_chain_before_propagating():
         law.circuit_fault_table(late)
     with pytest.raises(ValueError, match="steps, above the limit"):
         law.circuit_law(late)
-    assert time.perf_counter() - start < 0.5
+    assert time.perf_counter() - start < time_budget(0.5)
 
     # A shorter chain is under the limit, and a lower limit refuses it.
     short = Circuit(1, 3, c.operations[:201] + c.operations[-2:])
@@ -641,7 +642,7 @@ def test_refuses_convolutions_that_cost_too_much():
     start = time.perf_counter()
     with pytest.raises(ValueError, match="above the limit of 100000000"):
         law.dem_law(many)
-    assert time.perf_counter() - start < 0.5
+    assert time.perf_counter() - start < time_budget(0.5)
 
 
 def test_refuses_a_detector_that_is_not_deterministic():

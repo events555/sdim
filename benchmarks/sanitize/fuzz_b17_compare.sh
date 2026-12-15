@@ -9,7 +9,7 @@ if [ "${CATCHUP:-0}" = 1 ]; then
   for f in "$D"/*/*-*.txt; do b=$(basename "$f"); [ -e "$D/pure/$b" ] || echo "${b%.txt}"; done | sort -u |
     xargs -r -P "${P:-4}" -I{} bash -c 'm=${1%-*}; s=${1##*-}; modes=(dem decode hostile reent); cases=(12 6 3 6);
       n=0; [ "$m" = bounds ] || n=${cases[$((s % 4))]}
-      (cd /tmp && SDIM_NO_NATIVE=1 OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1 NUMBA_CACHE_DIR=$SAN_DIR/numbacache-pure \
+      (cd /tmp && ulimit -v 6291456 && SDIM_NO_NATIVE=1 OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1 NUMBA_CACHE_DIR=$SAN_DIR/numbacache-pure \
         nice -n 19 $SAN_DIR/pure/bin/python -P '"$here"'/fuzz_b17.py $m $n $s) > '"$D"'/pure/$1.txt 2>&1' _ {}
 fi
 printf 'config\tfiles\tfinished\tcompared\tdiffering\treports\n'
