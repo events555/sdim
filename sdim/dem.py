@@ -756,8 +756,9 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
     integer arithmetic only). Each step is then the same on every platform and
     every Python version, while the `pow`, `log1p` and `expm1` of a C library
     are not correctly rounded and differ between libraries. Where glibc's
-    log1p and expm1 round correctly, which is almost everywhere, the result is
-    the one glibc gave.
+    log1p and expm1 round correctly the result is the one glibc gave, but they
+    misround often enough that on Linux about 8% of results differ from
+    glibc's in the last bit or two.
 
     Args:
         pi (float): Probability of the rank-k mechanism.
@@ -828,17 +829,23 @@ def merge_subgroup_probabilities(*pis: float) -> float:
     Raises:
         ValueError: If a probability is not in [0, 1] (NaN included).
     """
-    if len(pis) == 2:
+    if len(pis) == 2 and isinstance(pis[0], float) and isinstance(pis[1], float):
         return _merge_pair(*pis)
     for pi in pis:
         if not 0.0 <= pi <= 1.0:
             raise ValueError(f"cannot merge a mechanism with probability {pi}: it is not in [0, 1]")
-    # Each pi is n / 2**e exactly, so 1 - prod(1 - pi) is (2**E - prod(2**e - n)) / 2**E, E = sum(e),
-    # and the division of two Python ints is correctly rounded.
-    ratios = [pi.as_integer_ratio() for pi in pis]
+    # Each pi is n / m exactly, so 1 - prod(1 - pi) is (M - prod(m - n)) / M, M = prod(m), and the
+    # division of two Python ints is correctly rounded. For a float, m is a power of 2.
+    ratios = [_ratio(pi) for pi in pis]
     keep = _product([den - num for num, den in ratios])
-    den = 1 << sum(den.bit_length() - 1 for _, den in ratios)
+    den = _product([den for _, den in ratios])
     return (den - keep) / den
+
+
+def _ratio(pi) -> tuple:
+    """pi as (numerator, denominator); NumPy integers and 0-d arrays, which lack as_integer_ratio, through float."""
+    as_ratio = getattr(pi, "as_integer_ratio", None)
+    return as_ratio() if as_ratio is not None else float(pi).as_integer_ratio()
 
 
 def _product(values: list) -> int:
@@ -1328,7 +1335,11 @@ class DetectorErrorModel:
                     continue
                 prev = merged.get(key)
                 if prev is not None:
-                    prev.probability = _merge_pair(prev.probability, mech.probability)
+                    try:
+                        prev.probability = _merge_pair(prev.probability, mech.probability)
+                    except (TypeError, AttributeError):
+                        # A probability that is not a float, such as a NumPy integer or 0-d array.
+                        prev.probability = merge_subgroup_probabilities(prev.probability, mech.probability)
                     parts = sources.get(key)
                     if parts is None:
                         sources[key] = [prev.source, mech.source]
@@ -8039,7 +8050,7 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     if layout is not None:
         # The arrays below in one pass; the cost is summed here as below.
         gen_ptr, ent_ptr, work, live, always, order, block_off, info, always_off, bin_ptr, bin_pmax = layout
-        cost = float(work[always].sum()) + float((mech_prob[live] * work[live]).sum())
+        cost = float(work[always].sum()) + _pairwise_sum(mech_prob[live] * work[live])
         pack = np.empty(int(block_off[-1]), dtype=pack_dtype)
         if not _fill_sample_pack(order, n_gens, sizes, ent_tgt, ent_val, gen_ptr, ent_ptr, block_off, mech_table,
                                  pack):
@@ -8056,7 +8067,7 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     work = n_gens + mech_ent
     live = np.flatnonzero((mech_ent > 0) & (mech_prob > 0.0) & (mech_prob < 1.0))
     always = np.flatnonzero((mech_ent > 0) & (mech_prob >= 1.0))
-    cost = float(work[always].sum()) + float((mech_prob[live] * work[live]).sum())
+    cost = float(work[always].sum()) + _pairwise_sum(mech_prob[live] * work[live])
     # For positive doubles the bit pattern grows with the value; a stable sort keeps index order in a bin.
     keys = mech_prob[live].view(np.int64) >> 49
     by_key = np.argsort(keys, kind="stable")
@@ -8082,6 +8093,23 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     bin_log_keep = np.array([_cached_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
     return (pack, info, always_off, bin_ptr, np.ascontiguousarray(bin_pmax, dtype=np.float64), bin_log_keep, cost,
             order)
+
+
+def _pairwise_sum(x: np.ndarray) -> float:
+    """float(x.sum()) of a contiguous 1-d float64 array as one pairwise sum over all of x.
+
+    That is how NumPy 2.3 and later reduce it, and what sdim._native's numpy_sum repeats for the
+    sampler cost. NumPy before 2.3 sums each buffer of np.getbufsize() items (8192 by default)
+    pairwise and adds the buffer sums in turn, which can differ in the last bits once x is longer
+    than a buffer. Halving x at the split points of the pairwise sum until the parts fit in a
+    buffer gives the one-sum result on every NumPy.
+    """
+    n = len(x)
+    if n <= 128 or n <= np.getbufsize():
+        return float(x.sum())
+    n2 = n // 2
+    n2 -= n2 % 8
+    return _pairwise_sum(x[:n2]) + _pairwise_sum(x[n2:])
 
 
 # _log_keep of the bin maxima of _sample_plan, which are positive (so 0.0 and -0.0 never share a key):

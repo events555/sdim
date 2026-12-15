@@ -87,6 +87,34 @@ python benchmarks/bench_compile_latency.py --python sdim=.venv/bin/python \
     --python stim=/path/to/stim/venv/bin/python --python xtim=/path/to/xtim/venv/bin/python --json latency.json
 ```
 
+`bench_decoder_setup.py` times the decoder build of one comparison cell in a fresh process: the
+first build, builds on fresh models and builds on the one model that the comparison's
+decoder_compile row reuses (interleaved), and the first two decodes of 16 shots. Run it once per
+tool, cell and process, pinned to one idle core, and take medians over processes:
+
+```sh
+python benchmarks/bench_decoder_setup.py sdim unrotated 17 7
+/path/to/stim/venv/bin/python benchmarks/bench_decoder_setup.py stim unrotated 17 7
+```
+
+sdim's fresh-model builds include one gen-0 garbage collection of the model's objects, which
+`DetectorErrorModel.from_circuit` leaves pending (it builds with the collector paused) and which the
+reused-model row never pays; `DECSETUP_GC=trace` shows it.
+
+## Native decoder kernels
+
+`compat/decode_tables_native.py` runs sdim's C++ decoder kernels (`sdim._native.decode_tables`,
+`decode_coboundary`, `decode_certify`, `decode_inverses` and `decode_presolve`) and shepherd's
+numba kernels, which stay their fallback, on the same inputs and requires equal outputs, bit for
+bit: the comparison's and the fingerprints' decoders at q = 2, degenerate and random graphs,
+other dtypes and strided arrays, the exceptions for invalid input, and 342,000 `presolve` shots
+fed the native tables. Run it with the installed wheel. The full run takes about 2 minutes on a
+Perlmutter login node; `--quick` uses fewer seeds and shapes.
+
+```sh
+python benchmarks/compat/decode_tables_native.py [--quick] [--stages shapes,random,inverses,errors,presolve]
+```
+
 ## Which decoder at large q
 
 The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how well a

@@ -386,20 +386,27 @@ def test_compile_time_is_linear_in_rounds():
         times = []
         for _ in range(3):
             # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = cpu_clock()
-            dem_module._compile(c).mechanisms(True)
-            times.append(cpu_clock() - t)
+            # With the cyclic collector paused, as from_circuit and compile_unit_responses run this
+            # work: on CPython 3.11 its full collections take about half the time from 1200 rounds on,
+            # a step in the time per round between 600 and 1200 rounds that is not the compile's work.
+            with dem_module._gc_paused():
+                t = cpu_clock()
+                dem_module._compile(c).mechanisms(True)
+                times.append(cpu_clock() - t)
         return min(times)
 
     best(20)
     # A busy machine can stall either size, so measure up to three times before failing.
     for _ in range(3):
-        small, large = best(150), best(1200)
-        if large / small < 35:
+        small, large = best(600), best(2400)
+        if large / small < 9:
             break
-    # Linear work gives a ratio near 8; quadratic gave about 40 here. Recent CI runners measured
-    # ratios of 25 to 30, so leave margin for those platforms while still rejecting quadratic work.
-    assert large / small < 35, (small, large)
+    # Both sizes lie past the step in the time per round between 300 and 600 rounds (seen in every
+    # version), so the ratio does not depend on where a platform puts that step: 4.3 to 4.8 for linear
+    # work (bc3bd5d, native and pure). Work quadratic in the rounds, x * r / 150 times the linear work, gives
+    # 4 * (1 + 16x) / (1 + 4x): over 9 from x = 0.18, and 14 for the quadratic version (x about 4/3, which
+    # gave a ratio of about 40 from 150 to 1200 rounds). A bound of 35 from 150 to 1200 only rejects x > 0.93.
+    assert large / small < 9, (small, large)
 
 
 def test_compile_time_is_linear_in_rounds_with_spanning_observables():

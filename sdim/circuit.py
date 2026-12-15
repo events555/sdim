@@ -1,4 +1,4 @@
-from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension, _GET_GATE_NAME
+from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME
 from .pauli_channel import _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
@@ -6,9 +6,10 @@ from contextlib import contextmanager
 from itertools import compress, repeat
 from array import array
 from bisect import bisect_right
-from _thread import RLock
+from _thread import RLock, allocate_lock
 import math
 import os
+import sys
 import numpy as np
 import operator
 
@@ -128,7 +129,7 @@ def _first_append_known(*args):
         try:
             from . import _native
             _native.circuit_append_configure(_KNOWN_CALLS, GateData, Circuit, _OperationStore, globals(),
-                                             _GET_GATE_NAME)
+                                             _GET_GATE_NAME, _GET_GATE_ID)
             found = _native.append_known
         except (ImportError, AttributeError):
             pass
@@ -156,8 +157,10 @@ def _known_call(gate_data, key, kwargs, dimension):
     kwargs then unchanged.
 
     An entry holds when the gate table still resolves the name to the same gate (alias, id, arg
-    count and name), and, for N1 and N2, whose checks read the parameter values, when a call with
-    equal values (of the types in _KNOWN_VALUE_TYPES) has passed.  _check_gate looks at nothing
+    count and name) with sdim.gatedata's get_gate_id (a get_gate_id replaced on GateData or on the
+    table is asked by the full path, for every call), and, for N1 and N2, whose checks read the
+    parameter values, when a call with equal values (of the types in _KNOWN_VALUE_TYPES) has
+    passed.  _check_gate looks at nothing
     else: the other gates' checks read only the names of the parameters, and the key holds those.
     An N1 or N2 call with pauli_probs alone (_PAULI_PROBS in place of the values) stores what
     _reuse_or_canonical makes of a dict given there at the circuit's dimension, as _check_gate
@@ -167,7 +170,8 @@ def _known_call(gate_data, key, kwargs, dimension):
     gate of the table with the id).
     """
     entry = _KNOWN_CALLS.get(key)
-    if entry is None or type(gate_data) is not GateData:
+    if (entry is None or type(gate_data) is not GateData or GateData.get_gate_id is not _GET_GATE_ID
+            or "get_gate_id" in gate_data.__dict__):
         return None
     upper, primary, gate_id, name, arg_count, values = entry
     gate_map = gate_data.gateMap
@@ -683,7 +687,30 @@ def operations_of(circuit):
     The operations of a circuit as they are held: the list of `Circuit.operations`, or an
     _OperationStore when that list has not been made yet (reading it would make it).
     """
-    return circuit.__dict__["operations"]
+    return circuit.__dict__.get("operations")
+
+
+_RUN_LOCK_MADE = allocate_lock()
+
+
+def _run_lock_of(circuit):
+    """
+    circuit._run_lock, made here once for a Circuit that has none: one made without __post_init__
+    or __setstate__ (with object.__new__, or by a subclass whose __init__ does not call Circuit's),
+    which bc3bd5d ran as any other.  As __post_init__ makes it: the store's lock, else a new one.
+    """
+    try:
+        return circuit._run_lock
+    except AttributeError:
+        pass
+    with _RUN_LOCK_MADE:
+        try:
+            return circuit._run_lock
+        except AttributeError:
+            operations = circuit.__dict__.get("operations")
+            lock = operations.lock if type(operations) is _OperationStore else RLock()
+            object.__setattr__(circuit, "_run_lock", lock)
+            return lock
 
 
 @dataclass
@@ -744,7 +771,9 @@ class Circuit:
         return self.__dict__
 
     def __setstate__(self, state):
-        self.__dict__.update(state)
+        # Interned names, as pickle sets them without a __setstate__ (a loaded circuit pickles again
+        # to the bytes it did at bc3bd5d, whose Circuit had none).
+        self.__dict__.update((sys.intern(k) if type(k) is str else k, v) for k, v in state.items())
         self._run_lock = RLock()
     
     def add_gate(self, gate_name: str, control: Union[int, List[int], None] = None, target: Union[int, List[int], None] = None, **kwargs):
@@ -872,7 +901,7 @@ class Circuit:
             # A subclass may answer get_gate_id and get_gate_name in its own way, every time, and
             # the instructions made before one of them raises stay in the circuit.
             for c, t in zip(control, repeat(None) if target is None else target):
-                with self._run_lock:
+                with _run_lock_of(self):
                     self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
             return
         if not control:
@@ -899,10 +928,10 @@ class Circuit:
             instruction.gate_id = gate_id
             instruction.name = name
             instruction.params = kwargs
-            with self._run_lock:
+            with _run_lock_of(self):
                 self.operations.append(instruction)
         else:
-            with self._run_lock:
+            with _run_lock_of(self):
                 self.operations.extend(_make_instructions(head, gate_name_upper, control, target, kwargs))
 
     def _check_gate(self, gate_name, has_control: bool, has_target: bool, kwargs: dict):
@@ -1154,7 +1183,7 @@ class Circuit:
         if controls[0] is not None and targets is None:
             targets = [None] * len(controls)
         # The fields in add_gate's order, so the pickles are those of the instructions it makes.
-        with self._run_lock:
+        with _run_lock_of(self):
             self.operations.extend(_make_instructions(head, gate_name_upper, controls, targets, params))
 
     def __mul__(self, repetitions:int):
@@ -1242,7 +1271,7 @@ class Circuit:
         Returns:
             str: A string representation of all operations in the circuit.
         """
-        operations = self.__dict__["operations"]
+        operations = self.__dict__.get("operations")
         if type(operations) is _OperationStore:
             return str(operations)
         return "\n".join(str(op) for op in operations)
@@ -1305,7 +1334,10 @@ def _set_operations(self, operations) -> None:
 # _OperationStore, and the list is made from it when it is first read: from then on the list is
 # the circuit's, and changes to it are the circuit's changes, as for any list.
 def _del_operations(self) -> None:
-    del self.__dict__["operations"]
+    try:
+        del self.__dict__["operations"]
+    except KeyError:
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute 'operations'") from None
 
 
 Circuit.operations = property(_get_operations, _set_operations, _del_operations, doc=Circuit.__doc__ and
