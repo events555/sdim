@@ -513,17 +513,20 @@ def test_first_call_cache_limit(monkeypatch):
         assert program._frame_cache is not None
 
 
-@pytest.mark.parametrize("replay_calls", [0, 1024])
+@pytest.mark.parametrize("replay_calls", [0, 10 ** 9])
 @pytest.mark.parametrize("d", (2, 3, 65537))
-def test_first_call_cache_leaves_the_random_checks_to_its_first_use(d, replay_calls, monkeypatch):
-    """A cache made at the first call checks the reference shot's draws by replaying them, with the
-    calls themselves up to _REPLAY_CALLS draws, and leaves _choice_draws' and _mt_reader's checks of
-    the standard library to the call that uses it: the calls equal those of fresh programs."""
+def test_first_call_cache_leaves_the_random_checks_to_its_uses(d, replay_calls, monkeypatch):
+    """A cache made at the first call checks the reference shot's draws by replaying them.
+    _choice_draws makes its draws with the calls themselves until they would pass _REPLAY_CALLS in
+    all, and only then checks its fast path.  _mt_reader's check waits for a cache's second use,
+    the first comparing random.getstate().  Every call equals a fresh program's either way."""
     monkeypatch.setattr(sdim_program, "_SHARE_FRAME_CACHES", False)
     monkeypatch.setattr(sdim_program, "_FAST_CHOICE", None)
+    monkeypatch.setattr(sdim_program, "_SLOW_DRAWS", 0)
     monkeypatch.setattr(sdim_program, "_MT_READER", None)
     monkeypatch.setattr(sdim_program, "_REPLAY_CALLS", replay_calls)
     c = _memory(d)
+    c.add_gates("M", [0, 1])            # after M_X, so the reference shot draws
     random.seed(d)
     np.random.seed(d % 2 ** 32)
     program = Program(c)
@@ -532,12 +535,18 @@ def test_first_call_cache_leaves_the_random_checks_to_its_first_use(d, replay_ca
     assert cache is not None and cache.draws > 0 and cache.state_key is False
     assert sdim_program._MT_READER is None
     assert (sdim_program._FAST_CHOICE is None) == (replay_calls > 0)
+    keys = []
     for k, method in enumerate(["sample_detectors", "sample_measurements", "sample_detectors"]):
         if k == 1:
-            random.seed(d + 1)
+            random.seed(d + 1)          # another state: the outcomes come from the affine model
         _check_against_fresh(program, method, 20, lambda: Program(c))
         assert program._frame_cache is cache
-    assert cache.state_key is not False and sdim_program._FAST_CHOICE is not None
+        keys.append(cache.state_key)
+    assert keys[0] is True and keys[1] is not True and keys[1] is not False and keys[2] is keys[1]
+    assert sdim_program._MT_READER is not None
+    assert (sdim_program._FAST_CHOICE is None) == (replay_calls > 0)
+    if replay_calls:
+        assert sdim_program._SLOW_DRAWS >= 4 * cache.draws
 
 
 def test_first_call_keeps_no_cache_that_copies_the_tableau(monkeypatch):
@@ -1070,9 +1079,10 @@ def test_same_tableau_native_equals_python():
 
 
 @pytest.mark.parametrize("d", (2, 3, 5, 7, 65537, 1000003, 2147483629))
-def test_choice_draws_equal_random_choice(d):
+def test_choice_draws_equal_random_choice(d, monkeypatch):
     """The cached calls' draws of the reference shot: the values and the generator's final state of
     random.choice(range(d)) called once per draw, for the module's generator and for others."""
+    monkeypatch.setattr(sdim_program, "_REPLAY_CALLS", 0)     # the fast path from the first draw
     for seed in range(4):
         for count in (0, 1, 31, 32, 33, 544, 2000):
             rng, want = random.Random(seed * 7919 + count), random.Random(seed * 7919 + count)

@@ -3687,8 +3687,8 @@ class _FrameCache:
         self.plan = plan
         self.draws = draws                # random.choice(range(q)) calls of the reference shot
         self.state_before = state_before  # random.getstate() before the reference shot it ran
-        # Its _random_state_key, made at the first call that uses the cache (it may check
-        # _mt_reader, which a cache made and never used should not pay for); False until then.
+        # Its _random_state_key, made when the cache is used (see Program._cached_frame_shots):
+        # False until then, True after a first use that left _mt_reader unchecked.
         self.state_key = False
         self.reference = reference        # its outcome of each record mod q
         self.detector_program = None      # the _DetectorProgram of the cached detectors
@@ -3913,12 +3913,15 @@ def _fast_choice_draws(rng, d: int, count: int) -> np.ndarray:
     return np.concatenate(parts).astype(np.int64) if parts else np.zeros(0, dtype=np.int64)
 
 
-# Whether _fast_choice_draws gives what random.choice does, checked on first use: None until then.
+# Whether _fast_choice_draws gives what random.choice does: None until checked.
 _FAST_CHOICE = None
 
-# Program._new_frame_cache replays up to this many draws with the calls themselves (about 1 us
-# each) rather than check _FAST_CHOICE first (about 2 ms).
-_REPLAY_CALLS = 1024
+# _choice_draws makes its draws with the calls themselves (about 1 us each) while _FAST_CHOICE is
+# unchecked, until they would pass _REPLAY_CALLS in all; then it checks (about 2 ms, some 2000
+# calls' worth).  So a process that draws little never pays for the check, and one that draws
+# much pays at most about twice what the better choice would cost it.
+_REPLAY_CALLS = 2048
+_SLOW_DRAWS = 0
 
 
 def _choice_draws(rng, d: int, count: int) -> np.ndarray:
@@ -3926,7 +3929,7 @@ def _choice_draws(rng, d: int, count: int) -> np.ndarray:
     The draws [rng.choice(range(d)) for _ in range(count)] of a reference shot as an int64 array,
     with rng (a random.Random, or the `random` module) left as those calls leave it.
     """
-    global _FAST_CHOICE
+    global _FAST_CHOICE, _SLOW_DRAWS
     if rng is random:
         inst = getattr(random, "_inst", None)
         # The module's functions, unless replaced, are its generator's methods.
@@ -3934,6 +3937,9 @@ def _choice_draws(rng, d: int, count: int) -> np.ndarray:
             return _slow_choice_draws(random, d, count)
         rng = inst
     if type(rng) is not random.Random or type(d) is not int or not 2 <= d < 2 ** 32:
+        return _slow_choice_draws(rng, d, count)
+    if _FAST_CHOICE is None and _SLOW_DRAWS + count <= _REPLAY_CALLS:
+        _SLOW_DRAWS += count            # racing threads may miscount: it only moves the check
         return _slow_choice_draws(rng, d, count)
     if _FAST_CHOICE is None:
         same = True
@@ -5473,12 +5479,7 @@ class Program:
         # os.urandom first (about 15 us) for setstate to overwrite.
         replay = random.Random.__new__(random.Random)
         replay.setstate(state_before)
-        # The calls themselves where _choice_draws has yet to check its fast path and there are
-        # few: a cache made and never used should not pay for that check.
-        if _FAST_CHOICE is None and draws <= _REPLAY_CALLS:
-            _slow_choice_draws(replay, d, draws)
-        else:
-            _choice_draws(replay, d, draws)
+        _choice_draws(replay, d, draws)
         if replay.getstate() != state_after:
             return None
         try:
@@ -5515,7 +5516,12 @@ class Program:
         shot; where there is no model, the shot runs as in _frame_shots.
         """
         key = cache.state_key
-        if key is False:
+        if key is False and _MT_READER is None:
+            # The cache's first use compares random.getstate() and leaves _mt_reader's check
+            # (about 2 ms, once per process) to a cache used again.
+            cache.state_key = True
+            key = None
+        elif key is False or key is True:
             # Every thread that gets here makes the same key, so racing assignments agree.
             key = cache.state_key = _random_state_key(cache.state_before)
         same = _random_matches(key)
