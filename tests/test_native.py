@@ -337,6 +337,68 @@ def test_native_sources_keep_gnu_extensions_to_gnu_branches():
     assert not bad, "GNU extensions outside a GCC/clang branch:\n" + "\n".join(bad)
 
 
+def test_native_sources_include_the_standard_headers_they_use():
+    """
+    libstdc++'s <stdexcept> includes <string>, and MSVC's STL pulls it in too, but libc++ 23 (llvm-mingw,
+    newer Xcode) dropped such transitive includes, so decode_tables.cpp failed there with
+    "implicit instantiation of undefined template std::basic_string". Each native/src file that names one
+    of these standard entities must include its header, itself or through a native/src header it includes.
+    benchmarks/xplat/windows/strict_includes.py checks a whole libc++ build.
+    """
+    import re
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src")
+    if not os.path.isdir(src):
+        pytest.skip("needs the native/ sources")
+    names = {
+        "string": r"std::(?:string|to_string|stoi|stol|stoul|stoll|stoull)\b",
+        "string_view": r"std::string_view\b",
+        "vector": r"std::vector\b",
+        "memory": r"std::(?:unique_ptr|shared_ptr|make_unique|make_shared)\b",
+        "functional": r"std::function\b",
+        "optional": r"std::(?:optional|nullopt)\b",
+        "array": r"std::array\b",
+        "mutex": r"std::(?:mutex|lock_guard|unique_lock|scoped_lock)\b",
+        "atomic": r"std::atomic\b",
+        "stdexcept": r"std::(?:invalid_argument|runtime_error|out_of_range|overflow_error|logic_error"
+                     r"|range_error|domain_error|length_error)\b",
+        "span": r"std::span\b",
+        "unordered_map": r"std::unordered_map\b",
+        "map": r"std::map\b",
+        "tuple": r"std::(?:tuple|make_tuple|tie)\b",
+        "bit": r"std::(?:popcount|countr_zero|countl_zero|bit_width|bit_cast|has_single_bit)\b",
+        "limits": r"std::numeric_limits\b",
+        "thread": r"std::thread\b",
+    }
+
+    def read(name):
+        with open(os.path.join(src, name), encoding="utf-8") as f:
+            return f.read()
+
+    def included(name, seen):
+        if name in seen:
+            return set()
+        seen.add(name)
+        text = read(name)
+        headers = set(re.findall(r"^\s*#\s*include\s*<(\w+)>", text, flags=re.M))
+        for local in re.findall(r'^\s*#\s*include\s*"([\w.]+)"', text, flags=re.M):
+            if os.path.exists(os.path.join(src, local)):
+                headers |= included(local, seen)
+        return headers
+
+    bad = []
+    for name in sorted(os.listdir(src)):
+        if not name.endswith((".cpp", ".hpp", ".h")):
+            continue
+        code = re.sub(r"/\*.*?\*/", " ", read(name), flags=re.S)
+        code = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', re.sub(r"//[^\n]*", "", code))
+        headers = included(name, set())
+        for header, pattern in names.items():
+            use = re.search(pattern, code)
+            if use and header not in headers:
+                bad.append(f"native/src/{name}: {use.group(0)} without #include <{header}>")
+    assert not bad, "standard headers used but not included:\n" + "\n".join(bad)
+
+
 def test_sdim_native_isa_selects_and_refuses():
     _require_native()
     code = "from sdim import _backend; print(_backend.native_isa())"
