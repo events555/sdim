@@ -1,0 +1,39 @@
+jobs: A 298, B 302; only in A 0, only in B 4
+  new job: ('pkg', 'pkg:sdist:3.14') 0 RESULT sdist on 3.14: compiler warnings=0 pytest rc=0
+  new job: ('pkg', 'pkg:twine:all') 0 RESULT twine check rc=0: 4 passed, 0 warnings, 0 failed
+  new job: ('py314-old', 't:native:tests/test_native_dem_args.py') 0 34 passed in 8.80s
+  new job: ('py314-old', 't:numba:tests/test_native_dem_args.py') 0 34 skipped in 0.19s
+rc changes: 1
+   (('py314-old', 't:numba:tests/test_dem_robustness.py'), '0', '1', '1 failed, 36 passed in 6.81s')
+count changes (test jobs): 29
+   shepherd/tests/test_pymatching_batch.py [native] {'passed': 22} in 1 cells: py314-old
+   shepherd/tests/test_pymatching_batch.py [numba] {'passed': 2, 'skipped': 20} in 1 cells: py314-old
+   shepherd/tests/test_pymatching_lift.py [native] {'passed': 1} in 1 cells: py314-old
+   shepherd/tests/test_pymatching_lift.py [numba] {'passed': 1} in 1 cells: py314-old
+   shepherd/tests/test_union_find.py [native] {'passed': 2} in 1 cells: py314-old
+   shepherd/tests/test_union_find.py [numba] {'passed': 2} in 1 cells: py314-old
+   tests/test_audit_restored.py [native] {'passed': 15} in 1 cells: py314-old
+   tests/test_audit_restored.py [numba] {'passed': 15} in 1 cells: py314-old
+   tests/test_circuit_bulk.py [native] {'passed': 6} in 1 cells: py314-old
+   tests/test_circuit_bulk.py [numba] {'passed': 6} in 1 cells: py314-old
+   tests/test_circuit_io.py [native] {'passed': 1} in 1 cells: py314-old
+   tests/test_circuit_io.py [numba] {'passed': 1} in 1 cells: py314-old
+   tests/test_dem_robustness.py [numba] {'failed': 1, 'passed': -1} in 1 cells: py314-old
+   tests/test_exact_merge.py [native] {'passed': 1} in 1 cells: py314-old
+   tests/test_exact_merge.py [numba] {'passed': 1} in 1 cells: py314-old
+   tests/test_frame_cache.py [native] {'passed': 4} in 1 cells: py314-old
+   tests/test_frame_cache.py [numba] {'passed': 4} in 1 cells: py314-old
+   tests/test_frame_events.py [native] {'passed': 8} in 1 cells: py314-old
+   tests/test_frame_events.py [numba] {'skipped': 8} in 1 cells: py314-old
+   tests/test_frame_packed.py [native] {'passed': 5} in 1 cells: py314-old
+   tests/test_frame_packed.py [numba] {'passed': 2, 'skipped': 3} in 1 cells: py314-old
+   tests/test_native.py [native] {'passed': 17, 'skipped': 36} in 1 cells: py314-old
+   tests/test_native.py [numba] {'passed': 1, 'skipped': 52} in 1 cells: py314-old
+   tests/test_native_compile.py [native] {'passed': 2} in 1 cells: py314-old
+   tests/test_native_compile.py [numba] {'skipped': 2} in 1 cells: py314-old
+   tests/test_native_first_call.py [native] {'passed': 7} in 1 cells: py314-old
+   tests/test_native_first_call.py [numba] {'passed': 1, 'skipped': 6} in 1 cells: py314-old
+   tests/test_tableau_runner.py [native] {'passed': 12} in 1 cells: py314-old
+   tests/test_tableau_runner.py [numba] {'passed': 12} in 1 cells: py314-old
+duration outliers (B >= 60 s and > 2.0x A): 0
+job-seconds: A 8158, B 6267 (ratio 0.77)

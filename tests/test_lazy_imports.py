@@ -250,7 +250,9 @@ from sdim import _backend
 from sdim.dem import DetectorErrorModel
 from shepherd.decoder import Decoder
 import shepherd.decoders, shepherd.decoders._certify, shepherd.decoders.union_find
-import shepherd.decoders.pymatching_keppens, shepherd.decoders.pymatching_binarized_qudit_syndromes
+# These two raise ImportError without PyMatching, an optional extra the test jobs of tests.yml do not install.
+if importlib.util.find_spec('pymatching'):
+    import shepherd.decoders.pymatching_keppens, shepherd.decoders.pymatching_binarized_qudit_syndromes
 assert not {'numba', 'sdim._jit'} & sys.modules.keys()
 
 def decode(d):
