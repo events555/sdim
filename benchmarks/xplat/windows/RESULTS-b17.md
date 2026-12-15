@@ -20,9 +20,9 @@ build uses GNU-mode Clang and Wine's UCRT implementation, not Microsoft's UCRT.
   validation with cl.exe and a real Windows CPU/UCRT. The AVX-512 walk and
   frame-event log probes are disabled by their non-GNU fallback under cl.exe.
 - The separate MSVC review reports UBSan-reproduced signed overflow in a
-  decoder ball-allocation size for an extreme direct native argument. That
-  finding is under investigation there and has not been independently
-  reproduced by this Windows run.
+  decoder ball-allocation size for an extreme direct native argument. Its
+  reported fix is `c7aced3` on that review's branch; this finding has not
+  been independently reproduced by this Windows run.
 
 ## Wine validation
 
@@ -42,9 +42,12 @@ Both sdim runs also contain the no-test `test_dem_sampler` shard (rc=5);
 specific to CPython 3.11 and two requiring `mprotect`; pure skips include
 native-only tests. The full skip list is in the coordinator report.
 
-Plain native-mode fingerprints match the b17 Linux baseline: avx2 and
-numba 1726/1726 keys, scalar and sse2 994/994 keys, with no changed,
-missing or new keys. The pure package with UCRT perturbation matches
-1726/1726 keys. The perturbed all-mode check and a plain pure rerun are
-in progress; the first plain pure run was stopped to relieve shared-node
-memory pressure. Fingerprints are checked per key without `--dump` files.
+Plain and UCRT-perturbed all-mode fingerprints match the b17 Linux baseline:
+avx2 and numba 1726/1726 keys, scalar and sse2 994/994 keys, with no changed,
+missing or new keys. The pure package also matches 1726/1726 keys, both plain
+and perturbed. All completed checks returned rc=0.
+
+The first plain pure run was stopped to relieve shared-node memory pressure,
+so its role-B runner returned rc=1; a separate rerun passed. Fingerprints
+were checked per key without `--dump` files. Wine's UCRT and MinGW do not
+establish real-MSVC or Microsoft UCRT equivalence.
