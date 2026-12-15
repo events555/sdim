@@ -842,12 +842,13 @@ def k_cirq(rng, steps):
     new_circuit(rng, steps, "c0", n, d, nops, magic=d > 2)
     steps.append(["show", f"_cirq_circ(sdim.circuit_to_cirq_circuit(c0, measurement={rng.random() < 0.5}, ignore_noise={rng.random() < 0.8}))"])
     # cirq_statevector_from_circuit runs an unseeded cirq.Simulator(): with M, RESET or noise its result is random
-    # in OLD as well (seen: two statevectors from one OLD script), so only call it on unitary circuits.
+    # in OLD as well (seen: two statevectors from one OLD script), so only call it on unitary circuits.  Even
+    # unitary statevectors differ in the last bits between OLD runs (4b4317fbe6), hence _sv rounds them.
     random_ops = {"M", "M_X", "RESET", "N1", "N2"}
     names = {ALIASES.get(str(s[4][0]).upper(), str(s[4][0]).upper()) for s in steps
              if s[0] == "call" and s[2] == "c0" and s[3] in ("add_gate", "add_gates") and s[4]}
     if rng.random() < 0.6 and not (names & random_ops):
-        steps.append(["show", f"_capture(lambda: sdim.cirq_statevector_from_circuit(c0, ignore_noise={rng.random() < 0.8}))"])
+        steps.append(["show", f"_sv(_capture(lambda: sdim.cirq_statevector_from_circuit(c0, ignore_noise={rng.random() < 0.8})))"])
 
 
 GEN = {"sample": k_sample, "simulate": k_simulate, "build": k_build, "text": k_text, "invalid": k_invalid,

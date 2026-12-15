@@ -2,7 +2,7 @@
 fuzz-core driver: randomized differential fuzzing of sdim, OLD (bc3bd5d) against NEW in two modes.
 
     python driver.py run --env old=/v-old/bin/python --env native=/v-new/bin/python:SDIM_REQUIRE_NATIVE=1 \
-        --env pure=/v-new/bin/python:SDIM_NO_NATIVE=1 --first 0 --cases 100000 --lanes 4 --out OUT [--minutes M]
+        --env pure=/v-new/bin/python:SDIM_NO_NATIVE=1 --first 0 --cases 100000 --lanes 2 --out OUT [--minutes M]
     python driver.py smoke ...           # same, capped at 120 s of fuzzing and 165 s in all (shrinking stops at the deadline)
     python driver.py repro --out OUT ID  # print the reproducer of one finding
     python driver.py recheck --out OUT --tag T --env native=... --env pure=...
@@ -669,7 +669,7 @@ def main():
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--first", type=int, default=0)
     ap.add_argument("--cases", type=int, default=1000)
-    ap.add_argument("--lanes", type=int, default=4)
+    ap.add_argument("--lanes", type=int, default=2)
     ap.add_argument("--minutes", type=float, default=0)
     ap.add_argument("--shrink-budget", type=int, default=150)
     ap.add_argument("--no-wait-shrink", action="store_true")

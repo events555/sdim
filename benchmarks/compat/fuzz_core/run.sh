@@ -9,7 +9,8 @@
 #   a repo.tar.gz (a native wheel is built from it with SDIM_REQUIRE_NATIVE=1)
 # Modes compared: old (bc3bd5d pure wheel), native (candidate wheel, SDIM_REQUIRE_NATIVE=1),
 # pure (the same wheel with SDIM_NO_NATIVE=1).  Work dir: $FZC_WORK (default /tmp/fuzz-core-run),
-# node-local; at most 4 lanes x 3 workers + 3 shrink workers + the driver (16 processes), nice 19.
+# node-local; FZC_LANES (default 2) lanes x 3 workers + 3 shrink workers + the driver = 10 processes
+# (3L+4; keep it within the per-node cap of 12), nice 19.
 # Results: WORK/out-TAG/{findings.jsonl,coverage.json,progress.log,cases.log,repro/}.  The harness
 # (driver.py gen.py interp.py) is taken from this script's directory (FZC_HARNESS overrides); it is
 # also at benchmarks/compat/fuzz_core on branch wp7-fuzz-core.
@@ -100,5 +101,5 @@ nice -n 19 "$OLDV/bin/python" -P "$HARNESS/driver.py" "${ARGS[@]}" \
   --env "old=$OLDV/bin/python" \
   --env "native=$NEWV/bin/python:SDIM_REQUIRE_NATIVE=1" \
   --env "pure=$NEWV/bin/python:SDIM_NO_NATIVE=1" \
-  --lanes 4 --out "$OUT" "${EXTRA[@]}"
+  --lanes "${FZC_LANES:-2}" --out "$OUT" "${EXTRA[@]}"
 echo "results: $OUT/findings.jsonl  $OUT/coverage.json  $OUT/repro/"

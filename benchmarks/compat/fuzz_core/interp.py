@@ -108,6 +108,11 @@ def _capture(fn):
         value = fn()
     return value, buf.getvalue()
 
+def _sv(r):
+    # cirq statevectors differ in the last bits between runs of the same OLD script; compare rounded
+    v, out = r
+    return (None if v is None else np.round(np.asarray(v), 4) + 0.0), out
+
 def _try(fn):
     try:
         return ["ok", fn()]
