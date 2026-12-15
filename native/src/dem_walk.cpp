@@ -31,8 +31,13 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #define SDIM_WALK_TARGET(x) __attribute__((target(x)))
+#define SDIM_WALK_PREFETCH(p) __builtin_prefetch(p)
+#elif defined(SDIM_WALK_X86)
+#define SDIM_WALK_TARGET(x)
+#define SDIM_WALK_PREFETCH(p) _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0)
 #else
 #define SDIM_WALK_TARGET(x)
+#define SDIM_WALK_PREFETCH(p) ((void)(p))
 #endif
 
 #include <nanobind/nanobind.h>
@@ -879,7 +884,7 @@ struct Walker {
             }
         };
         for (int64_t e = e0; e < e1; ++e) {
-            if (e + kPrefetch < ne) __builtin_prefetch(rec + kFixMax * static_cast<int64_t>(ev[e + kPrefetch].k));
+            if (e + kPrefetch < ne) SDIM_WALK_PREFETCH(rec + kFixMax * static_cast<int64_t>(ev[e + kPrefetch].k));
             const uint32_t k = ev[e].k;
             const uint32_t* a = coefs.data() + ev[e].val + 1;
             if (static_cast<int64_t>(k) < n_mech) [[likely]] {
@@ -922,11 +927,11 @@ struct Walker {
                 // Every listed target of the mechanism, each flipped by its generator's bit of the
                 // mask: no branch on the coefficients, which are as likely 0 as 1.
                 for (int64_t e = ptr[s]; e < ptr[s + 1]; ++e) {
-                    if (e + 2 * kPrefetch < ne) __builtin_prefetch(m.foff + ev[e + 2 * kPrefetch].k);
+                    if (e + 2 * kPrefetch < ne) SDIM_WALK_PREFETCH(m.foff + ev[e + 2 * kPrefetch].k);
                     if (e + kPrefetch < ne) {
                         const uint32_t* ahead = m.flip + m.foff[ev[e + kPrefetch].k];
-                        __builtin_prefetch(ahead);
-                        __builtin_prefetch(ahead + 16);
+                        SDIM_WALK_PREFETCH(ahead);
+                        SDIM_WALK_PREFETCH(ahead + 16);
                     }
                     const uint32_t* fl = m.flip + m.foff[ev[e].k];
                     const uint32_t mask = ev[e].val;
@@ -948,11 +953,11 @@ struct Walker {
                 }
             }
             for (int64_t e = ptr[s]; e < ptr[s + 1]; ++e) {
-                if (e + 2 * kPrefetch < ne) __builtin_prefetch(m.off + ev[e + 2 * kPrefetch].k);
+                if (e + 2 * kPrefetch < ne) SDIM_WALK_PREFETCH(m.off + ev[e + 2 * kPrefetch].k);
                 if (e + kPrefetch < ne) {
                     const P* ahead = pack + m.off[ev[e + kPrefetch].k];
-                    __builtin_prefetch(ahead);
-                    __builtin_prefetch(ahead + 64 / sizeof(P));
+                    SDIM_WALK_PREFETCH(ahead);
+                    SDIM_WALK_PREFETCH(ahead + 64 / sizeof(P));
                 }
                 int64_t kk = static_cast<int64_t>(m.off[ev[e].k]) + 1;
                 {
@@ -1101,10 +1106,11 @@ bool lane_bins(const Plan& plan, const int64_t* bin_ptr, const double* bin_pmax,
         if (B.n_b < 1 || 2 * B.n_b * chunk >= (int64_t{1} << 31)) return false;
         // Granlund and Montgomery: with 2**(l-1) < n_b <= 2**l and magic = ceil(2**(31+l) / n_b) <= 2**32,
         // floor(pos * magic / 2**(31+l)) = floor(pos / n_b) for every pos < 2**31.
+        // n_b < 2**30 (above), so l <= 30 and 2**(31+l) + n_b fits in 64 bits.
         int l = 0;
         while ((int64_t{1} << l) < B.n_b) ++l;
-        const unsigned __int128 num = static_cast<unsigned __int128>(1) << (31 + l);
-        B.magic = static_cast<uint64_t>((num + static_cast<unsigned __int128>(B.n_b) - 1) / B.n_b);
+        const uint64_t num = uint64_t{1} << (31 + l);
+        B.magic = (num + static_cast<uint64_t>(B.n_b) - 1) / static_cast<uint64_t>(B.n_b);
         B.shift = 31 + l;
         B.lk = bin_log_keep[b];
         B.inv = 1.0 / B.lk;
@@ -1179,8 +1185,8 @@ struct LaneWordSink : LaneBitsSink {
         const uint64_t* r = words + kStride * k;
         // Every line of the record: one of more than 8 words can span three.
 #pragma GCC unroll 4
-        for (int64_t o = 0; o < kStride; o += 8) __builtin_prefetch(r + o);
-        if constexpr (kStride % 8 != 1) __builtin_prefetch(r + kStride - 1);
+        for (int64_t o = 0; o < kStride; o += 8) SDIM_WALK_PREFETCH(r + o);
+        if constexpr (kStride % 8 != 1) SDIM_WALK_PREFETCH(r + kStride - 1);
     }
     [[gnu::always_inline]] static inline void xor_window(uint8_t* p, uint64_t v) {
         // One read-modify-write instruction: a load before the store would map the zero page on
@@ -1225,8 +1231,8 @@ struct LaneByteSink : LaneBitsSink {
     const uint32_t* bytes;
     [[gnu::always_inline]] inline void prefetch(uint32_t k) const {
         const uint32_t* r = bytes + kStride * k;
-        __builtin_prefetch(r);
-        __builtin_prefetch(r + kStride - 1);
+        SDIM_WALK_PREFETCH(r);
+        SDIM_WALK_PREFETCH(r + kStride - 1);
     }
     // Byte gi of the result is 0xff when bit gi of the mask is set (gi < 8).
     [[gnu::always_inline]] static inline uint64_t spread(uint32_t mask) {
@@ -1293,7 +1299,7 @@ struct LaneModSink {
     uint64_t nprime;
     const uint64_t* rec;
     T* row;
-    [[gnu::always_inline]] inline void prefetch(uint32_t k) const { __builtin_prefetch(rec + kFixMax * k); }
+    [[gnu::always_inline]] inline void prefetch(uint32_t k) const { SDIM_WALK_PREFETCH(rec + kFixMax * k); }
     // Mechanism k fired with coefficients a: a loop of fixed length, without a branch.
     [[gnu::always_inline]] inline void fire(uint32_t k, const uint32_t* a) const {
         const uint64_t* r = rec + kFixMax * k;
@@ -1344,7 +1350,7 @@ template <typename Sink>
     if constexpr (FiresWords<Sink>) {
         sink.prefetch(k);
     } else {
-        __builtin_prefetch(fx + kFixMax * k);
+        SDIM_WALK_PREFETCH(fx + kFixMax * k);
     }
 }
 
@@ -1372,11 +1378,11 @@ void lane_apply(const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, 
         return;
     }
     for (int64_t e = 0; e < ne; ++e) {
-        if (e + 2 * kPrefetch < ne) __builtin_prefetch(foff + ev[e + 2 * kPrefetch].k);
+        if (e + 2 * kPrefetch < ne) SDIM_WALK_PREFETCH(foff + ev[e + 2 * kPrefetch].k);
         if (e + kPrefetch < ne) {
             const uint32_t* ahead = flip + foff[ev[e + kPrefetch].k];
-            __builtin_prefetch(ahead);
-            __builtin_prefetch(ahead + 16);
+            SDIM_WALK_PREFETCH(ahead);
+            SDIM_WALK_PREFETCH(ahead + 16);
         }
         const uint32_t* fl = flip + foff[ev[e].k];
         const uint32_t mask = ev[e].mask;
@@ -1688,11 +1694,11 @@ template <typename Sink>
         return;
     }
     for (int64_t e = 0; e < ne; ++e) {
-        if (e + 2 * kPrefetch < ne) __builtin_prefetch(foff + static_cast<uint32_t>(ev[e + 2 * kPrefetch]));
+        if (e + 2 * kPrefetch < ne) SDIM_WALK_PREFETCH(foff + static_cast<uint32_t>(ev[e + 2 * kPrefetch]));
         if (e + kPrefetch < ne) {
             const uint32_t* ahead = flip + foff[static_cast<uint32_t>(ev[e + kPrefetch])];
-            __builtin_prefetch(ahead);
-            __builtin_prefetch(ahead + 16);
+            SDIM_WALK_PREFETCH(ahead);
+            SDIM_WALK_PREFETCH(ahead + 16);
         }
         const uint64_t w = ev[e];
         const uint32_t* fl = flip + foff[static_cast<uint32_t>(w)];

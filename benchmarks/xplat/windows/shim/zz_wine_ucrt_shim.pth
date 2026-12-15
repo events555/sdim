@@ -1,0 +1,1 @@
+import os; os.environ.get("SDIM_WINE_UCRT_SHIM") == "1" and __import__("_wine_ucrt_shim")
