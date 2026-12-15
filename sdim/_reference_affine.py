@@ -53,19 +53,20 @@ _MAX_ENTRIES = 6 * 10 ** 7
 
 
 @_kernel
-def _solve_bits(rec, rows, m, mw, out):
+def _solve_bits(rec, rows, m, mw, aug, out):
     """
     From the noiseless shots of rec (record i's shot s at bit s % 64 of rec[i, s // 64]), the
     matrix M (mw * 64, mw words) by shot of _model_bits: column j < k of M is the combination c_j
     of shots whose entries on the records rows sum to the unit vector e_j, column k + t a
     combination whose entries there sum to zero (and so must be zero on every record), for
-    k = len(rows); False where the shots' entries on the rows do not span GF(2)**k.
+    k = len(rows); False where the shots' entries on the rows do not span GF(2)**k.  aug is
+    zeros (m, ceil(k / 64) + mw), the scratch of the elimination (no array is made here, so that
+    loading the cached kernel does not import numba's array support).
     """
     k = rows.shape[0]
     kw = (k + 63) >> 6
     width = kw + mw
     # Row s: the entries of shot s on the rows (kw words), then the unit vector of s (mw words).
-    aug = np.zeros((m, width), dtype=np.uint64)
     for j in range(k):
         r = rows[j]
         bit = np.uint64(1) << np.uint64(j & 63)
@@ -130,16 +131,16 @@ def _bit_index(low):
 
 
 @_kernel
-def _model_bits(rec, n, mw, matrix, k, out):
+def _model_bits(rec, n, mw, matrix, k, tables, acc, out):
     """
     out[i] = the first k bits of record i's row of rec times `matrix` (_solve_bits) over GF(2), by
     eight shots at a time from tables of their 256 combinations; False if any of its other bits
-    (the shots' combinations of zero sum on the random records) is not zero.
+    (the shots' combinations of zero sum on the random records) is not zero.  tables, zeros
+    (mw * 8, 256, mw), and acc (mw) are scratch (see _solve_bits).
     """
     ow = matrix.shape[1]
     kw = out.shape[1]
     groups = mw * 8
-    tables = np.zeros((groups, 256, ow), dtype=np.uint64)
     for g in range(groups):
         for b in range(8):
             row = g * 8 + b
@@ -147,7 +148,6 @@ def _model_bits(rec, n, mw, matrix, k, out):
             for c in range(step, 2 * step):
                 for t in range(ow):
                     tables[g, c, t] = tables[g, c - step, t] ^ matrix[row, t]
-    acc = np.zeros(ow, dtype=np.uint64)
     last = np.uint64(0) if (k & 63) == 0 else ~((np.uint64(1) << np.uint64(k & 63)) - np.uint64(1))
     for i in range(n):
         for t in range(ow):
@@ -175,10 +175,12 @@ def _model_bits(rec, n, mw, matrix, k, out):
 
 
 @_kernel
-def _apply_rows(rows, base, draws, out):
-    """out[i] = base[i] + (row i of A) . draws mod 2, A by record (_model_bits)."""
+def _apply_rows(rows, base, draws, packed, out):
+    """
+    out[i] = base[i] + (row i of A) . draws mod 2, A by record (_model_bits); packed is zeros
+    (A's words per row), scratch (see _solve_bits).
+    """
     kw = rows.shape[1]
-    packed = np.zeros(kw, dtype=np.uint64)
     for j in range(draws.shape[0]):
         if draws[j] & 1:
             packed[j >> 6] |= np.uint64(1) << np.uint64(j & 63)
@@ -274,7 +276,7 @@ class AffineReference:
         r = np.asarray(draws, dtype=np.int64)
         out = np.empty(self.num_records, dtype=np.int64)
         if self.q == 2:
-            _apply_rows(self.columns, self.base, r, out)
+            _apply_rows(self.columns, self.base, r, np.zeros(self.columns.shape[1], dtype=np.uint64), out)
         else:
             _apply_mod(self.columns, self.base, r, np.int64(self.q), out)
         return out
@@ -380,14 +382,15 @@ def _build_bits(plan, noise, rows: np.ndarray, ref0: np.ndarray) -> AffineRefere
     for attempt in range(_MAX_TRIES):
         rec = _noiseless_shifts_packed(plan, noise, m, _SEED + attempt)
         matrix = np.empty((mw * 64, mw), dtype=np.uint64)
-        if not _solve_bits(rec, rows, m, mw, matrix):
+        if not _solve_bits(rec, rows, m, mw, np.zeros((m, kw + mw), dtype=np.uint64), matrix):
             continue
         # The kernel's words past shot m are not shots: no combination uses them.
         columns = np.empty((n, kw), dtype=np.uint64)
-        if not _model_bits(rec, n, mw, matrix, k, columns):
+        if not _model_bits(rec, n, mw, matrix, k, np.zeros((mw * 8, 256, mw), dtype=np.uint64),
+                           np.empty(mw, dtype=np.uint64), columns):
             return None
         # b = o(r0) - A r0 = o(r0) + A r0 over GF(2).
         base = np.empty(n, dtype=np.int64)
-        _apply_rows(columns, ref0, ref0[rows], base)
+        _apply_rows(columns, ref0, ref0[rows], np.zeros(kw, dtype=np.uint64), base)
         return AffineReference(2, n, columns, base)
     return None

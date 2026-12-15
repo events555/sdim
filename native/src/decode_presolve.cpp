@@ -27,6 +27,7 @@ namespace {
 // The constants of _certify.py.
 constexpr int64_t kInf = int64_t(1) << 50;
 constexpr int64_t kMaxPresolved = 256;
+static_assert(kMaxPresolved <= 256, "event slots are bytes");
 constexpr int kExactCluster = 8;
 constexpr int kBfPasses = 24;
 constexpr int kRetries = 1;
@@ -51,6 +52,26 @@ inline bool has_bit(const uint64_t* row, int64_t x) {
     return ((row[x >> 6] >> (x & 63)) & 1u) != 0;
 }
 
+inline void prefetch(const void* p) {
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(p);
+#else
+    (void)p;
+#endif
+}
+
+// std::popcount is a libgcc call on x86-64 without POPCNT (the wheels' baseline).
+inline int64_t popcount64(uint64_t x) {
+#if defined(__x86_64__) && !defined(__POPCNT__)
+    x = x - ((x >> 1) & 0x5555555555555555ULL);
+    x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+    x = (x + (x >> 4)) & 0x0f0f0f0f0f0f0f0fULL;
+    return static_cast<int64_t>((x * 0x0101010101010101ULL) >> 56);
+#else
+    return std::popcount(x);
+#endif
+}
+
 // The tables of `_certify.tables` that the solver reads, and its scratch arrays (`presolve`'s
 // `small`, `near`, `dp`, `cost` and `edges`), allocated once per call.
 struct Solver {
@@ -68,6 +89,12 @@ struct Solver {
     std::vector<int64_t> nb_ptr, parent, partner, lhead, lnext, sgn, base, var, pair_d, z, pi, mark, m1, reach, full;
     std::vector<int64_t> nb_j, nb_d, rev;
     std::vector<int64_t> best, choice;
+    std::vector<uint32_t> stamp;
+    uint32_t stamp_gen = 0;
+    uint32_t adj[kExactCluster];
+    const int64_t* local_m1 = nullptr;
+    const int64_t* local_ev = nullptr;
+    std::vector<int64_t> bf_pred, bf_walk;
     int64_t cost[kExactCluster][kExactCluster];
     std::vector<int64_t> e0, e1, e2;
     std::vector<int64_t> order;
@@ -76,14 +103,63 @@ struct Solver {
         for (auto* v : {&nb_ptr, &parent, &partner, &lhead, &lnext, &sgn, &base, &var, &pair_d, &z, &pi, &mark, &m1,
                         &reach, &full})
             v->assign(static_cast<std::size_t>(cap + 1), 0);
-        for (auto* v : {&nb_j, &nb_d, &rev}) v->assign(static_cast<std::size_t>(cap * size), 0);
+        for (auto* v : {&nb_j, &nb_d, &rev}) v->assign(static_cast<std::size_t>(cap * size + size), 0);
         best.assign(std::size_t(1) << kExactCluster, 0);
         choice.assign(std::size_t(1) << kExactCluster, 0);
+        stamp.assign(std::size_t(1) << kExactCluster, 0u);
+        stamp_gen = 0;
+        bf_pred.assign(static_cast<std::size_t>(2 * cap + 2), -1);
+        bf_walk.assign(static_cast<std::size_t>(2 * cap + 2), -1);
         const std::size_t ne = static_cast<std::size_t>(2 * cap * size + cap);
         e0.assign(ne, 0);
         e1.assign(ne, 0);
         e2.assign(ne, 0);
         order.assign(ne, 0);
+    }
+
+    // The exact matching of a cluster of at most kExactCluster events: `_try_shot`'s dynamic
+    // program, best[sub] = min(m1[a] + best[sub - a], min over b of cost[a][b] + best[sub - a - b])
+    // for the lowest a of sub and its neighbours b in increasing order, the first minimum kept.
+    // numba fills it for every subset in increasing order; this fills it for the subsets that the
+    // whole cluster reaches (every one that the traceback can read) with the same values and
+    // choices, as each depends only on smaller subsets.
+    int64_t dp(int64_t sub) {
+        if (stamp[sub] == stamp_gen) return best[sub];
+        const int64_t a = std::countr_zero(static_cast<uint64_t>(sub));
+        const int64_t rest = sub ^ (int64_t(1) << a);
+        int64_t top = local_m1[local_ev[a]] + dp(rest);
+        int64_t pick = -1;
+        for (uint32_t bits = static_cast<uint32_t>(rest) & adj[a]; bits != 0; bits &= bits - 1) {
+            const int64_t b = std::countr_zero(bits);
+            const int64_t v = cost[a][b] + dp(rest ^ (int64_t(1) << b));
+            if (v < top) {
+                top = v;
+                pick = b;
+            }
+        }
+        best[sub] = top;
+        choice[sub] = pick;
+        stamp[sub] = stamp_gen;
+        return top;
+    }
+
+    // Whether the predecessor graph of Bellman-Ford holds a cycle; any such cycle has negative
+    // weight (each pred edge (u, v) has pi[v] >= pi[u] + w since it was set, with strict
+    // decrease where the cycle was closed), in exact arithmetic.
+    bool pred_cycle(int64_t nodes) {
+        int64_t* walk = bf_walk.data();
+        const int64_t* pr = bf_pred.data();
+        for (int64_t v = 0; v < nodes; ++v) walk[v] = -1;
+        for (int64_t v = 0; v < nodes; ++v) {
+            if (walk[v] != -1) continue;
+            int64_t u = v;
+            while (u >= 0 && walk[u] == -1) {
+                walk[u] = v;
+                u = pr[u];
+            }
+            if (u >= 0 && walk[u] == v) return true;
+        }
+        return false;
     }
 
     int64_t root(int64_t i) {
@@ -102,19 +178,27 @@ struct Solver {
     }
 
     // `_try_shot`.
-    Outcome try_shot(int64_t k, const int64_t* ev, const int64_t* slot, const uint64_t* row, uint64_t& out) {
+    Outcome try_shot(int64_t k, const int64_t* ev, const uint8_t* slot, const uint64_t* row, uint64_t& out) {
         const int64_t low_bits = (int64_t(1) << shift) - 1;
-        for (int64_t i = 0; i < k; ++i) parent[i] = i;
+        // Each event's m1 first (any return here or below leaves the shot unsolved, as numba's
+        // first one does), so that the lists read m1[j] and not the row of node y again.
+        for (int64_t i = 0; i < k; ++i) {
+            const int64_t* wx = wide + ev[i] * cols;
+            prefetch(wx + 8);
+            prefetch(wx + cols - 1);
+            const int64_t mi = wx[0];
+            if (mi >= kSolveLimit) return kUnsolved;
+            m1[i] = mi;
+            parent[i] = i;
+            partner[i] = -1;
+            lhead[i] = -1;
+            mark[i] = -1;
+        }
         int64_t t = 0;
         for (int64_t i = 0; i < k; ++i) {
             const int64_t x = ev[i];
             const int64_t* wx = wide + x * cols;
-            const int64_t mi = wx[0];
-            if (mi >= kSolveLimit) return kUnsolved;
-            m1[i] = mi;
-            partner[i] = -1;
-            lhead[i] = -1;
-            mark[i] = -1;
+            const int64_t mi = m1[i];
             nb_ptr[i] = t;
             if (full[i]) {
                 reach[i] = radius[x];
@@ -127,25 +211,48 @@ struct Solver {
                         nb_j[t] = j;
                         nb_d[t] = d;
                         ++t;
-                        if (d < mi + wide[y * cols]) join(i, j);
+                        if (d < mi + m1[j]) join(i, j);
                     }
                 }
                 continue;
             }
             reach[i] = wx[2];
+            // The listed nodes that are events: a mask of them first (independent loads, the
+            // first -1 ending the row as numba's break does), then each in order.
+            if (cols > 67) {
+                for (int64_t q = 3; q < cols; ++q) {
+                    const int64_t v = wx[q];
+                    if (v < 0) break;
+                    const int64_t y = v & low_bits;
+                    if (has_bit(row, y)) {
+                        const int64_t d = v >> shift;
+                        if (d >= kSolveLimit) return kUnsolved;
+                        const int64_t j = slot[y];
+                        nb_j[t] = j;
+                        nb_d[t] = d;
+                        ++t;
+                        if (d < mi + m1[j]) join(i, j);
+                    }
+                }
+                continue;
+            }
+            uint64_t hits = 0;
+            bool alive = true;
             for (int64_t q = 3; q < cols; ++q) {
                 const int64_t v = wx[q];
-                if (v < 0) break;
-                const int64_t y = v & low_bits;
-                if (has_bit(row, y)) {
-                    const int64_t d = v >> shift;
-                    if (d >= kSolveLimit) return kUnsolved;
-                    const int64_t j = slot[y];
-                    nb_j[t] = j;
-                    nb_d[t] = d;
-                    ++t;
-                    if (d < mi + wide[y * cols]) join(i, j);
-                }
+                alive = alive && v >= 0;
+                const int64_t y = alive ? (v & low_bits) : 0;
+                hits |= static_cast<uint64_t>(alive & ((row[y >> 6] >> (y & 63)) & 1u)) << (q - 3);
+            }
+            for (; hits != 0; hits &= hits - 1) {
+                const int64_t v = wx[3 + std::countr_zero(hits)];
+                const int64_t d = v >> shift;
+                if (d >= kSolveLimit) return kUnsolved;
+                const int64_t j = slot[v & low_bits];
+                nb_j[t] = j;
+                nb_d[t] = d;
+                ++t;
+                if (d < mi + m1[j]) join(i, j);
             }
         }
         nb_ptr[k] = t;
@@ -174,42 +281,44 @@ struct Solver {
             int64_t c = 0;
             for (int64_t e = i; e >= 0; e = lnext[e]) mark[e] = c++;
             if (c <= kExactCluster) {
+                // cost[a][b] is read only where adj has bit b (numba's cost[a][b] >= 0, the
+                // last distance written for the pair), so it is not reset to -1 first.
                 int64_t* local = e0.data();
                 int64_t e = i;
                 for (int64_t a = 0; a < c; ++a) {
                     local[a] = e;
                     e = lnext[e];
-                    for (int64_t b = 0; b < c; ++b) cost[a][b] = -1;
+                    adj[a] = 0;
                 }
                 for (int64_t a = 0; a < c; ++a) {
                     e = local[a];
                     for (int64_t q = nb_ptr[e]; q < nb_ptr[e + 1]; ++q) {
                         j = nb_j[q];
-                        if (nb_d[q] < m1[e] + m1[j]) {
+                        const int64_t d = nb_d[q];
+                        if (d < m1[e] + m1[j]) {
                             const int64_t b = mark[j];
-                            cost[a][b] = nb_d[q];
-                            cost[b][a] = nb_d[q];
-                        }
-                    }
-                }
-                best[0] = 0;
-                for (int64_t sub = 1; sub < (int64_t(1) << c); ++sub) {
-                    const int64_t a = std::countr_zero(static_cast<uint64_t>(sub));
-                    const int64_t rest = sub ^ (int64_t(1) << a);
-                    int64_t top = m1[local[a]] + best[rest];
-                    int64_t pick = -1;
-                    for (int64_t b = a + 1; b < c; ++b) {
-                        if (((rest >> b) & 1) && cost[a][b] >= 0) {
-                            const int64_t v = cost[a][b] + best[rest ^ (int64_t(1) << b)];
-                            if (v < top) {
-                                top = v;
-                                pick = b;
+                            cost[a][b] = d;
+                            cost[b][a] = d;
+                            if (d >= 0) {
+                                adj[a] |= uint32_t(1) << b;
+                                adj[b] |= uint32_t(1) << a;
+                            } else {
+                                adj[a] &= ~(uint32_t(1) << b);
+                                adj[b] &= ~(uint32_t(1) << a);
                             }
                         }
                     }
-                    best[sub] = top;
-                    choice[sub] = pick;
                 }
+                for (int64_t a = 0; a < c; ++a) adj[a] &= ~((uint32_t(2) << a) - 1);
+                local_m1 = m1.data();
+                local_ev = local;
+                if (++stamp_gen == 0) {
+                    std::fill(stamp.begin(), stamp.end(), 0u);
+                    stamp_gen = 1;
+                }
+                stamp[0] = stamp_gen;
+                best[0] = 0;
+                dp((int64_t(1) << c) - 1);
                 int64_t sub = (int64_t(1) << c) - 1;
                 while (sub) {
                     const int64_t a = std::countr_zero(static_cast<uint64_t>(sub));
@@ -339,6 +448,12 @@ struct Solver {
                 }
             }
             for (int64_t v = 0; v < 2 * pairs; ++v) pi[v] = 0;
+            for (int64_t v = 0; v < 2 * pairs; ++v) bf_pred[v] = -1;
+            // A cycle in the predecessor graph is a cycle of negative weight, after which no pass
+            // can be free of changes, so the 24 passes would end in `changed`: the shot is
+            // left as numba leaves it, without the remaining passes. This holds when no sum
+            // wraps in 24 passes (each pi is a walk of at most 24 * ne edges), else all run.
+            int safe = -1;
             bool changed = true;
             for (int pass = 0; pass < kBfPasses; ++pass) {
                 changed = false;
@@ -346,10 +461,22 @@ struct Solver {
                     const int64_t v = wrap_add(pi[e0[e]], e2[e]);
                     if (v < pi[e1[e]]) {
                         pi[e1[e]] = v;
+                        bf_pred[e1[e]] = e0[e];
                         changed = true;
                     }
                 }
                 if (!changed) break;
+                if (pass == 2 || pass == 5 || pass == 9 || pass == 15) {
+                    if (safe < 0) {
+                        uint64_t maxw = 0;
+                        for (int64_t e = 0; e < ne; ++e) {
+                            const uint64_t w = e2[e] < 0 ? 0 - static_cast<uint64_t>(e2[e]) : static_cast<uint64_t>(e2[e]);
+                            maxw = std::max(maxw, w);
+                        }
+                        safe = maxw < (uint64_t(1) << 62) / (uint64_t(kBfPasses) * static_cast<uint64_t>(ne + 1)) ? 1 : 0;
+                    }
+                    if (safe == 1 && pred_cycle(2 * pairs)) return kUnsolved;
+                }
             }
             if (changed) return kUnsolved;
             // The shares z, in units of 1 / (2 K): split + (pi[+] - pi[-]) for the first event
@@ -447,7 +574,7 @@ struct Solver {
     }
 
     // `_solve_shot`.
-    bool solve_shot(int64_t k, const int64_t* ev, const int64_t* slot, const uint64_t* row, uint64_t& mask) {
+    bool solve_shot(int64_t k, const int64_t* ev, const uint8_t* slot, const uint64_t* row, uint64_t& mask) {
         for (int64_t i = 0; i < k; ++i) full[i] = 0;
         for (int attempt = 0; attempt < kRetries + 1; ++attempt) {
             const Outcome o = try_shot(k, ev, slot, row, mask);
@@ -502,9 +629,14 @@ int64_t presolve(U64In2 src, U64In1 keep, U64Out2 packed, I64In2 wide, int64_t s
     S.coboundary = cycle >= kInf;
     int64_t size = 1;
     for (int64_t x = 0; x < n; ++x) size = std::max(size, S.ball_ptr[x + 1] - S.ball_ptr[x]);
+    // At least a row of `wide` per event as well, whatever the tables (numba's arrays assume
+    // that each row lists nodes of the ball).
+    size = std::max(size, cols);
     const int64_t cap = kMaxPresolved;
     S.allocate(cap, size);
-    std::vector<int64_t> slot(static_cast<std::size_t>(std::max<int64_t>(n, 1)), -1);
+    // The index of each event of the shot at its node, a byte (k <= 256) so that it stays in L1;
+    // it is read only at nodes whose bit is set in the shot's row, so it is not cleared.
+    std::vector<uint8_t> slot(static_cast<std::size_t>(std::max<int64_t>(n, 1)), 0);
     std::vector<int64_t> ev(static_cast<std::size_t>(cap));
 
     const uint64_t* sp = src.data();
@@ -534,7 +666,7 @@ int64_t presolve(U64In2 src, U64In1 keep, U64Out2 packed, I64In2 wide, int64_t s
             }
             rowbuf[j] = acc;
             prow[j * p1] = acc;
-            k += std::popcount(acc);
+            k += popcount64(acc);
         }
         const uint64_t* row = rowbuf.data();
         bool solved = k <= cap;
@@ -561,13 +693,12 @@ int64_t presolve(U64In2 src, U64In1 keep, U64Out2 packed, I64In2 wide, int64_t s
                 uint64_t word = row[j];
                 while (word != 0) {
                     ev[i] = 64 * j + std::countr_zero(word);
-                    slot[ev[i]] = i;
+                    slot[ev[i]] = static_cast<uint8_t>(i);
                     word &= word - 1;
                     ++i;
                 }
             }
             solved = S.solve_shot(k, ev.data(), slot.data(), row, mask);
-            for (int64_t q = 0; q < k; ++q) slot[ev[q]] = -1;
             if (solved && k > 2) stat(bucket, 1) += 1;
         }
         if (solved) {
