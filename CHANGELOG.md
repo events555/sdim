@@ -202,6 +202,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Native tableau compilation writes exposed instruction lists directly into program rows.
   Ordinary instructions and their measured indices are prepared in one pass without
   caching mutable instructions. Unusual rows still use the general compiler.
+  Repeated runs on an unexposed circuit check the cached Clifford and record results
+  together, still re-reading detector expressions and invalidating both on append.
   The up-front detector check handles simple relative record indices without a regex pass,
   keeping the full Python parser for other expressions.
 - Packed shots starting from the default qubit state reuse a known Z measurement until a

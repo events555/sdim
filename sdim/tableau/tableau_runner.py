@@ -1043,13 +1043,12 @@ class LazyTableau:
         """A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, d)."""
         if copyreg.dispatch_table.get(ExtendedTableau) is not None:
             return None
-        items = _fresh_items(initial.num_qudits, initial.dimension)
-        if items is None:
+        if _fresh_keys() is None:
             return None
         lazy = object.__new__(cls)
         n = lazy.num_qudits = initial.num_qudits
         lazy.dimension = initial.dimension
-        lazy.items = items
+        lazy.items = None
         lazy.shot = native.BitsShot(n) if initial.dimension == 2 else native.DenseShot(n, initial.dimension)
         return lazy
 
@@ -1061,7 +1060,11 @@ class LazyTableau:
                                             np.empty((n, n), dtype=np.int64), np.empty(n, dtype=np.int64))))
         self.shot.store(*arrays.values())
         tableau = object.__new__(ExtendedTableau)
-        tableau.__dict__.update({key: arrays[key] if key in arrays else value for key, value in self.items})
+        if self.items is None:
+            arrays.update(num_qudits=n, dimension=self.dimension)
+            tableau.__dict__.update({key: arrays[key] for key in _fresh_keys()})
+        else:
+            tableau.__dict__.update({key: arrays[key] if key in arrays else value for key, value in self.items})
         # The shot's run and its reduction checked these arrays (see TableauRunner.accepts).
         tableau._fast_params()
         return tableau
@@ -1082,8 +1085,8 @@ def _one_native_shot(parts, shots) -> bool:
 _FRESH_KEYS = None
 
 
-def _fresh_items(num_qudits, dimension):
-    """The entries of ExtendedTableau(num_qudits, dimension).__dict__ in order, the arrays as None."""
+def _fresh_keys():
+    """The keys of a default ExtendedTableau in insertion order, if sizes and arrays suffice."""
     global _FRESH_KEYS
     kept = _FRESH_KEYS
     if kept is None:
@@ -1092,10 +1095,7 @@ def _fresh_items(num_qudits, dimension):
         kept = _FRESH_KEYS = (keys, all(key in ("num_qudits", "dimension") or key in _TABLEAU_ARRAYS
                                         for key in keys))
     keys, fits = kept
-    if not fits:
-        return None
-    return [(key, num_qudits if key == "num_qudits" else dimension if key == "dimension" else None)
-            for key in keys]
+    return keys if fits else None
 
 
 class _Chain:
