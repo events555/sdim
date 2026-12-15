@@ -633,6 +633,27 @@ def test_native_objects_need_classes_that_object_new_makes():
     assert type(new(ctx)) is m.CompiledDemSampler
 
 
+def test_store_ir_reads_its_params_again_after_probability_mode_runs():
+    # probability_mode is Python code: one that empties params must leave store_ir to the Python build.
+    _require_native()
+    from sdim import _native
+
+    ends, ids, kinds, zeros = (np.array(v, dtype=np.int64) for v in ([1, 2], [17, 17], [1, 1], [0, 0]))
+
+    def ir(clear):
+        params = [{"prob": float("0.125")}, {"prob": float("0.25")}]
+
+        def mode(p):
+            if clear:
+                params.clear()
+            return (0, 0.0)
+
+        return _native.store_ir(ends, ids, kinds, params, zeros, zeros, 1, 3, mode)
+
+    assert ir(True) is None
+    assert ir(False)[0].tolist() == [[17, 0, -1, -1], [17, 0, -1, -1]]
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):
