@@ -219,7 +219,7 @@ Notes on the table:
   - LOW. Error type and message only; no wrong result, no RNG change, no memory error.
   - It is reachable only with shot counts ≥ 2**63, which cannot be sampled anyway.
   - It is a b11 regression against b10 and the fallback.
-- **Integration:** take `9bc8cda`, not `f5c1d7c` alone. `9bc8cda` supersedes `f5c1d7c`'s behaviour and replaces its tests.
+- **Integration:** superseded. Take `99fe553` (B4-3, below), which contains `9bc8cda`; neither `f5c1d7c` nor `9bc8cda` alone.
 - **Residual, measured 21:20 PST:** `9bc8cda` matches the *warm* fallback, not a fresh process's.
   - Setup: a fresh process per call on the fixed FORTIFY build; 4 APIs × {2**63, 2**64}, native against `SDIM_NO_NATIVE=1`.
   - Native always raises `OverflowError: int too big to convert`.
@@ -232,6 +232,14 @@ Notes on the table:
   - b12a carries `ba75759`, so it has `f5c1d7c`'s test, which fails when run alone. `9bc8cda`'s tests do not.
   - The coordinator has proposed a fix that also removes the cold-state difference: Program routes shot counts ≥ 2**63 through the fallback in the calling thread, and native `init_sampled_noise` declines them.
   - It was not yet reviewed or landed when this report was written.
+- **Final fix, `99fe553` (B4-3, in b12), supersedes the "Fix" and "Tests" items above:**
+  - Until the extension has seeded noise once in the process (`_native_seeded_int64` in `sdim/program.py`), `Program._array_sampler` runs a count ≥ 2**63 in the calling thread only (`_backend._without_native()`, also for lazily taken chunks) as without the extension. So a fresh process raises the cold fallback's error, the type and message depending on the API.
+  - After the first native seed, native `init_sampled_noise` raises the warm kernel's `OverflowError: int too big to convert` itself. The same call history gives the same exception, and the same generator states, with and without the extension.
+  - Tests: every cold case (4 APIs × {2**63, 2**64}) runs in fresh processes, native against `SDIM_NO_NATIVE=1`, with each first line pinned. Warm and mixed histories run in fresh processes: all `OverflowError` and one digest. Later calls are unchanged, and the override is per thread.
+  - On b12a + `99fe553` (`2b320b5`), each holding for native and `SDIM_NO_NATIVE=1`:
+    - `-k beyond_int64` alone: 14 passed;
+    - each of the 14 node ids alone: 14 passed;
+    - the whole file forward, reversed, and with these tests first or last: 143 passed, 2 skipped each time.
 
 ### H5: "4-thread" sanitizer jobs ran single-threaded
 
@@ -352,7 +360,9 @@ The round-2 scratch directory `/tmp/sdim-sanitize-b11` on login29 is kept for th
 - `wp7-sanitize` `ee0999c`: merge of wp7-merge-b11 c05a317 (the round-2 target).
 - `wp7-sanitize` `f5c1d7c`: first B1 fix, declining huge shots. Superseded by `9bc8cda`.
 - `wp7-sanitize` `ba75759`: `fuzz_b11.py` (b11 differential fuzz) and the new-surface TSan jobs.
-- `wp7-sanitize` `9bc8cda`: **B1 fix**. Native `init_sampled_noise` raises the compiled kernel's `OverflowError` for shots outside int64; regression tests in `test_frame_packed.py`.
+- `wp7-sanitize` `9bc8cda`: **B1 fix**. Native `init_sampled_noise` raises the compiled kernel's `OverflowError` for shots outside int64; regression tests in `test_frame_packed.py`. Superseded by `99fe553`.
 - `wp7-sanitize` `7bf85cb`: fuzz harness fixes (threads mode, invalid-mode warm-up, `np.uint64` huge values), `fuzz_b11.sh`, and `suite.sh` `FILES`/`LOG_TAG`.
 - `wp7-sanitize` `d36269d`: H5 fix (`SAN_NUMBA_THREADS`), `tsan_jobs.sh` `ONLY`/`LOG_TAG`, README.
 - `wp7-sanitize` `7e5f0ca`: stack-protector A/B tools (`protect_stack_build.sh`, `protect_stack_ab.sh`/`.py`) and README; results in the PROTECT_STACK section.
+- `wp7-sanitize` `99fe553`: B7/B4-3, shot counts ≥ 2**63 as without the extension until it seeded; order-independent fresh-process tests.
+- `wp7-sanitize` `2b320b5`: merge of `wp7-merge-b12a` (`9e22103`); no code change to B4-3.
