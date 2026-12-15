@@ -179,7 +179,8 @@ def shortest_nonzero_closed_walk(n, edges, weights, masks) -> int:
     """By Dijkstra over (node, XOR of the observables so far), from every node back to itself."""
     import heapq
     adj = [[] for _ in range(n)]
-    for (u, v), w, m in zip(edges, weights, masks):
+    # Python ints: under NumPy 1.x, `0 ^ np.uint64(m)` promotes to float64 and raises TypeError.
+    for (u, v), w, m in zip(edges, weights.tolist(), masks.tolist()):
         adj[u].append((v, w, m))
         adj[v].append((u, w, m))
     best = _INF

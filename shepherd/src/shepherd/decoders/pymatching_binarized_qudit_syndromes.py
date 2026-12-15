@@ -1659,6 +1659,9 @@ class MatchingDecoder(Decoder, name="pymatching"):
     # them with rows decoded on generators.
     version = 2
 
+    # The default for instances pickled before `fast` existed (they have no such attribute).
+    fast = False
+
     # Compiled decoders have decode_shots_with_lines, for correction="exact".
     names_lines = True
 

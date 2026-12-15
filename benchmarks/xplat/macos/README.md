@@ -17,6 +17,7 @@ fingerprint gate on `macos-15` and `macos-15-intel` still needs a real Mac or th
 | `link_check.sh <native/CMakeLists.txt> <out>/<target>...` | Links each target's objects into a bundle. Lists every undefined CPython symbol that neither nanobind's `-U` list nor `SDIM_DARWIN_UNDEFINED` covers; Apple's ld would reject such a symbol. `NM` must name an `llvm-nm` that reads Mach-O. |
 | `ci_diff.py <dump A> <dump B> <keys>` | Compares two `fingerprints.py --dump` directories key by key. Float arrays and the floats of DEM lines are compared in ulps. Other values are compared line by line. Prints a summary per operation. |
 | `edge_weights.py <out> [q ...]` | Writes the matching edge weights `log((1 - s) / s)` of every fingerprint circuit and decoder as hex. These weights are the last libm call on a fingerprinted result path. Diffing a run under a libm that rounds differently (an `LD_PRELOAD` shim, or a Mac) against a plain run shows whether that libm reaches them. |
+| `libcxx_linux.sh <repo> <out> <python>` | Builds `sdim._native` for x86_64 Linux with zig c++ (clang + libc++, as on macOS) instead of g++ + libstdc++, with the same flags, and installs it into `<out>/site`, a copy of the sdim installed in `<python>`. Running the fingerprints and tests with `PYTHONPATH=<out>/site` checks libc++'s algorithms and containers and clang's code generation on Linux. The `.so` needs no libm: zig links its compiler_rt's `log` (a port of musl's), `floor` and `ceilf` into it, so the edge-weight `log` is not glibc's either. |
 
 Example:
 
