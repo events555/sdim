@@ -10,11 +10,14 @@
 #                 libcxx_linux.sh uses) takes LINUX_PY_INC's headers and no availability markup;
 #                 JOBS parallel compiles (default 8); SDIM_MAC as for setup.sh;
 #                 LINUX_PY_INC  CPython include dir for linux-gcc (default: that of setup.sh's
-#                 venv, whose Python is >= 3.10 as nanobind needs; a bare python3 may be older).
+#                 venv, whose Python is >= 3.10 as nanobind needs; a bare python3 may be older);
+#                 ZIG_CACHE  zig's cache (default $SDIM_MAC/zig-cache).  zig prints no warnings
+#                 for a unit it takes from its cache, so count warnings only with a fresh one.
 set -u
 ROOT=$(readlink -f "$1"); OUT=$2; mkdir -p "$OUT"; OUT=$(readlink -f "$OUT")
 M=${SDIM_MAC:-/tmp/sdim-mac}
-export ZIG_GLOBAL_CACHE_DIR=$M/zig-cache ZIG_LOCAL_CACHE_DIR=$M/zig-cache
+ZC=${ZIG_CACHE:-$M/zig-cache}
+export ZIG_GLOBAL_CACHE_DIR=$ZC ZIG_LOCAL_CACHE_DIR=$ZC
 NB=$("$M/venv/bin/python" -c 'import nanobind, os; print(os.path.dirname(nanobind.__file__))')
 ZIG="$M/venv/bin/python -m ziglang"
 LINUX_PY_INC=${LINUX_PY_INC:-$("$M/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')}
