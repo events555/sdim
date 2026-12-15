@@ -119,6 +119,14 @@ if(SKBUILD_STATE STREQUAL "editable")
 endif()
 
 # NOMINSIZE: optimize the kernels for speed, not for size (nanobind's default is -Os).
+# MSVC: the C and C++ runtimes are linked statically (/MT), so the extension imports neither
+# MSVCP140.dll, which python.org's Python does not ship, nor VCRUNTIME140*.dll. Set before
+# nanobind_add_module, which creates nanobind's static library too: both must use the same
+# runtime, or the link fails (LNK2038). nanobind keeps the internals of a /MT module apart from
+# those of /MD modules (NB_BUILD_ABI in nanobind/nb_platform.h).
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 nanobind_add_module(_native NB_STATIC NOMINSIZE ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
 # On macOS the extension does not link libpython: ld accepts an undefined CPython symbol only when a
