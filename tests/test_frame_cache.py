@@ -10,6 +10,7 @@ changes to the circuits, their instructions and params, and the initial tableau 
 
 import contextlib
 import copy
+import copyreg
 import pickle
 import random
 
@@ -509,6 +510,45 @@ def test_shared_cache_makes_the_model_from_the_cached_shot(d, monkeypatch):
         assert _values(program.measurement_results) == _values(fresh.measurement_results)
         assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
     assert sdim_program._shared_frame_cache([c]) is cache and cache.affine
+
+
+@pytest.mark.parametrize("d", (2, 3))
+def test_copy_hook_registered_after_the_cache_is_made(d, monkeypatch):
+    """A copyreg entry for ExtendedTableau registered after a Program's cache was made while its default
+    tableau was pending: the next cached call makes the tableau through the hook, as matching the cache
+    did before the default tableau was left pending, and every call equals a fresh Program under the hook."""
+    from sdim.tableau.tableau_prime import ExtendedTableau, PendingIdentity
+    c = _memory(d)
+    random.seed(40 + d)
+    np.random.seed(40 + d)
+    program = Program(c)
+    for _ in range(2):
+        _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
+    cache = program._frame_cache
+    assert cache is not None and cache.pending_size is not None
+    assert type(program.__dict__["initial_tableau"]) is PendingIdentity
+    calls = []
+
+    def reduce(tableau):
+        calls.append(tableau)
+        return tableau.__reduce_ex__(4)
+
+    monkeypatch.setitem(copyreg.dispatch_table, ExtendedTableau, reduce)
+    for call in range(2):
+        start = _state()
+        got = _call(program, "sample_detectors", 30)
+        # Once made, the tableau is compared and not copied by a cached call, hook or not.
+        assert bool(calls) == (call == 0)
+        assert type(program.__dict__["initial_tableau"]) is ExtendedTableau
+        after = _state()
+        _set(start)
+        with _unshared():
+            fresh = Program(c)
+            want = _call(fresh, "sample_detectors", 30)
+        assert _same_arrays(got, want) and random.getstate() == after[0]
+        assert _values(program.measurement_results) == _values(fresh.measurement_results)
+        calls.clear()
+        _set(after)
 
 
 @needs_stores

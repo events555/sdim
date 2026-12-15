@@ -309,7 +309,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     arrays, so loading them from numba's cache does not import numba's array support (about 20 ms).
   - A lazily created identity initial tableau is no longer materialised or compared on each
     call. Reference-shot `random.choice` draws are taken in batches from the same Mersenne
-    Twister words, so the values are the same.
+    Twister words, so the values are the same. If a `copyreg` entry for `ExtendedTableau` is
+    registered after the cache was made, the next call still makes the tableau through that
+    entry, as before.
   - The packed q = 2 writer transposes 256 shots per column tile. The packed super-block and its
     event cap are larger: 4 MB of frame, and 2^18 events. Scratch memory per sampler is now up
     to about 8 MB. Outputs do not depend on either size.

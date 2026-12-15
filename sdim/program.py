@@ -3613,7 +3613,11 @@ class _FrameCache:
             return False
         initial = program.__dict__.get("initial_tableau")
         if (type(initial) is PendingIdentity and self.pending_size is not None
+                and copyreg.dispatch_table.get(ExtendedTableau) is None
                 and (initial.num_qudits, initial.dimension) == self.pending_size):
+            # The default tableau of (n, d) is made the same every time (see Program._make_identity), so
+            # it is left pending rather than made and compared.  Under a copyreg entry registered since,
+            # it is made (through the entry, as an uncached call copies it) and compared.
             return True
         return _same_tableau(_tableau_arrays(program.initial_tableau), self.initial[1])
 
