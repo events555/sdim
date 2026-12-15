@@ -395,33 +395,44 @@ void write2(const uint64_t* lo, int64_t ncols, int64_t lo_words, const int64_t* 
             int64_t row_bytes, bool bit_packed, bool wide) {
     alignas(64) uint64_t tile[64];
     const int64_t nwords = (shots + 63) >> 6;
-    for (int64_t w = 0; w < nwords; ++w) {
-        const int64_t s0 = 64 * w;
-        const int ns = static_cast<int>(std::min<int64_t>(64, shots - s0));
+    // Words in groups of 4 (256 shots): each tile of columns reads the group's words of its rows,
+    // which share their cache lines, while the rows written stay few (measured fastest).
+    for (int64_t w0 = 0; w0 < nwords; w0 += 4) {
+        const int64_t w1 = std::min<int64_t>(w0 + 4, nwords);
         for (int64_t c0 = 0; c0 < ncols; c0 += 64) {
             const int nc = static_cast<int>(std::min<int64_t>(64, ncols - c0));
-            for (int i = 0; i < nc; ++i) {
-                tile[i] = lo[(c0 + i) * lo_words + w] ^ (flip[c0 + i] ? ~uint64_t{0} : 0);
-            }
-            for (int i = nc; i < 64; ++i) tile[i] = 0;
-            transpose64(tile);
-            if (bit_packed) {
-                const int64_t b0 = c0 >> 3;
-                const int nb = static_cast<int>(std::min<int64_t>(8, row_bytes - b0));
-                for (int s = 0; s < ns; ++s) {
-                    uint8_t* row = out + (s0 + s) * row_bytes + b0;
-                    const uint64_t v = tile[s];
-                    for (int k = 0; k < nb; ++k) row[k] = static_cast<uint8_t>(v >> (8 * k));
+            for (int64_t w = w0; w < w1; ++w) {
+                const int64_t s0 = 64 * w;
+                const int ns = static_cast<int>(std::min<int64_t>(64, shots - s0));
+                for (int i = 0; i < nc; ++i) {
+                    tile[i] = lo[(c0 + i) * lo_words + w] ^ (flip[c0 + i] ? ~uint64_t{0} : 0);
                 }
-                continue;
-            }
-#if SDIM_FE_X86
-            if (wide) {
-                for (int s = 0; s < ns; ++s) spread_avx512(tile[s], out + (s0 + s) * row_bytes + c0, nc);
-                continue;
-            }
+                for (int i = nc; i < 64; ++i) tile[i] = 0;
+                transpose64(tile);
+                if (bit_packed) {
+                    const int64_t b0 = c0 >> 3;
+                    const int nb = static_cast<int>(std::min<int64_t>(8, row_bytes - b0));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                    if (nb == 8) {
+                        for (int s = 0; s < ns; ++s) std::memcpy(out + (s0 + s) * row_bytes + b0, &tile[s], 8);
+                        continue;
+                    }
 #endif
-            for (int s = 0; s < ns; ++s) spread_scalar(tile[s], out + (s0 + s) * row_bytes + c0, nc);
+                    for (int s = 0; s < ns; ++s) {
+                        uint8_t* row = out + (s0 + s) * row_bytes + b0;
+                        const uint64_t v = tile[s];
+                        for (int k = 0; k < nb; ++k) row[k] = static_cast<uint8_t>(v >> (8 * k));
+                    }
+                    continue;
+                }
+#if SDIM_FE_X86
+                if (wide) {
+                    for (int s = 0; s < ns; ++s) spread_avx512(tile[s], out + (s0 + s) * row_bytes + c0, nc);
+                    continue;
+                }
+#endif
+                for (int s = 0; s < ns; ++s) spread_scalar(tile[s], out + (s0 + s) * row_bytes + c0, nc);
+            }
         }
     }
 }

@@ -3483,6 +3483,10 @@ class _FrameCache:
         # see sdim._reference_affine): made whole, then set by one assignment.
         self.random_rows = None
         self.affine = None
+        # (num_qudits, dimension) of the PendingIdentity the initial tableau was when the cache was
+        # made, else None: a program whose initial tableau is still a PendingIdentity of that size
+        # starts from the same tableau, which is not made to be compared (see matches).
+        self.pending_size = None
 
     @staticmethod
     def snapshot(circuits) -> tuple:
@@ -3516,8 +3520,13 @@ class _FrameCache:
 
     def matches(self, program) -> bool:
         """Whether nothing the cached build read has changed since (see the class docstring)."""
-        return (program._tableau_size() == self.size and self.same_circuits(program.circuits)
-                and _same_tableau(_tableau_arrays(program.initial_tableau), self.initial[1]))
+        if program._tableau_size() != self.size or not self.same_circuits(program.circuits):
+            return False
+        initial = program.__dict__.get("initial_tableau")
+        if (type(initial) is PendingIdentity and self.pending_size is not None
+                and (initial.num_qudits, initial.dimension) == self.pending_size):
+            return True
+        return _same_tableau(_tableau_arrays(program.initial_tableau), self.initial[1])
 
     def same_circuits(self, circuits) -> bool:
         """Whether `circuits` are the snapshot's circuits, with the same instructions and params."""
@@ -3601,10 +3610,68 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
     rng = random.Random()
     rng.setstate(state)
     d = int(cache.size[1])
-    draws = [rng.choice(range(d)) for _ in range(cache.draws)]
+    draws = _choice_draws(rng, d, cache.draws)
     if not np.array_equal(model.outcomes(draws), np.asarray(reference, dtype=np.int64) % d):
         return False
     return model
+
+
+def _slow_choice_draws(rng, d: int, count: int) -> np.ndarray:
+    """[rng.choice(range(d)) for _ in range(count)], as an int64 array."""
+    choice = rng.choice
+    return np.array([choice(range(d)) for _ in range(count)], dtype=np.int64)
+
+
+def _fast_choice_draws(rng, d: int, count: int) -> np.ndarray:
+    """
+    What _slow_choice_draws returns, with the generator left in the same state, for a plain
+    random.Random and 2 <= d < 2**32.  rng.choice(range(d)) is _randbelow(d): getrandbits(k) with
+    k = d.bit_length(), drawn again while it is d or more, and getrandbits(k) for k <= 32 is the
+    top k bits of one 32-bit word of the Mersenne Twister.  getrandbits(32 m) is the next m words,
+    the first one the least significant.  So the draws are the words below d (shifted) in order,
+    and drawing m words, m the draws still to make, never takes a word past the last draw's.
+    """
+    shift = 32 - d.bit_length()
+    getrandbits = rng.getrandbits
+    parts = []
+    need = count
+    while need:
+        words = np.frombuffer(getrandbits(32 * need).to_bytes(4 * need, "little"), dtype="<u4") >> shift
+        kept = words[words < d]
+        parts.append(kept)
+        need -= kept.shape[0]
+    return np.concatenate(parts).astype(np.int64) if parts else np.zeros(0, dtype=np.int64)
+
+
+# Whether _fast_choice_draws gives what random.choice does, checked on first use: None until then.
+_FAST_CHOICE = None
+
+
+def _choice_draws(rng, d: int, count: int) -> np.ndarray:
+    """
+    The draws [rng.choice(range(d)) for _ in range(count)] of a reference shot as an int64 array,
+    with rng (a random.Random, or the `random` module) left as those calls leave it.
+    """
+    global _FAST_CHOICE
+    if rng is random:
+        inst = getattr(random, "_inst", None)
+        # The module's functions, unless replaced, are its generator's methods.
+        if inst is None or random.choice != inst.choice or random.getrandbits != inst.getrandbits:
+            return _slow_choice_draws(random, d, count)
+        rng = inst
+    if type(rng) is not random.Random or type(d) is not int or not 2 <= d < 2 ** 32:
+        return _slow_choice_draws(rng, d, count)
+    if _FAST_CHOICE is None:
+        same = True
+        for seed, q, n in ((0, 2, 700), (1, 3, 333), (2, 5, 64), (3, 65537, 100), (4, 2147483629, 257),
+                           (5, 2 ** 32 - 1, 50), (6, 2, 0), (7, 2, 1)):
+            a, b = random.Random(seed), random.Random(seed)
+            same &= (np.array_equal(_fast_choice_draws(a, q, n), _slow_choice_draws(b, q, n))
+                     and a.getstate() == b.getstate())
+        _FAST_CHOICE = same
+    if not _FAST_CHOICE:
+        return _slow_choice_draws(rng, d, count)
+    return _fast_choice_draws(rng, d, count)
 
 
 # How the cached frame sampler calls compare the state of `random` with the cached one without
@@ -3954,7 +4021,7 @@ class Program:
         for name in ("stabilizer_tableau", "measurement_results"):
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
-        for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache"):
+        for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_first_reference"):
             state.pop(name, None)
         return state
 
@@ -4697,18 +4764,20 @@ class Program:
     def _frame_shots(self, shots: int) -> tuple:
         """Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler)."""
         size = self._tableau_size()
-        # Whether this call keeps a cache (see below), which alone needs the states of `random`.
+        # Whether this call keeps a cache (see below).
         compile_operations = _backend.compile_operations
         signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
         store_circuit = (len(self.circuits) == 1 and _SHARE_FRAME_CACHES
                          and _open_store(self.circuits[0]) is not None)
         keeps = signature == self._frame_signature or (
             store_circuit and _seen_before(_LAST_FRAME_STORE, self.circuits[0], signature[1][0]))
-        state_before = random.getstate() if keeps else None
-        fused = None if keeps else self._fused_reference(shots)
+        # The first call's state of `random`, for the model of the reference shot (see below).
+        state_before = random.getstate()
+        fused = self._fused_reference(shots)
         if fused is not None:
             records, ir_array, detector_info, noise_model, plan, noise, reference = fused
             dimension = plan.dimension
+            state_after = random.getstate() if keeps else None
         else:
             noise = None
             self._tableau_noise_enabled = False
@@ -4746,13 +4815,24 @@ class Program:
         if store_circuit:
             share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
         # `keeps` was false (no states of `random` taken) only if another thread used the slot meanwhile.
+        first = self.__dict__.pop("_first_reference", None)
         if (signature == self._frame_signature or share) and keeps:
-            self._frame_cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
-                                                      noise_model, plan, reference)
-            if self._frame_cache is not None:
-                self._frame_cache.stream_noise = stream.noise
-                if share:
-                    _SHARED_FRAME_CACHE[0] = self._frame_cache
+            cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
+                                          noise_model, plan, reference)
+            if cache is not None:
+                cache.stream_noise = stream.noise
+                # The model of the reference shot (see sdim._reference_affine), checked against the
+                # first call's shot when it ran on these circuits from another state of `random`:
+                # else the first call from another state makes it (see _cached_frame_shots).
+                if (first is not None and first[0] == signature and first[1] != state_before
+                        and np.array_equal(first[3], plan.record_qudit) and np.array_equal(first[4], plan.record_round)):
+                    cache.affine = _affine_reference(cache, first[1], first[2]) or None
+            self._frame_cache = cache
+            if cache is not None and share:
+                _SHARED_FRAME_CACHE[0] = cache
+        elif not keeps:
+            self.__dict__["_first_reference"] = (signature, state_before, reference, plan.record_qudit,
+                                                 plan.record_round)
         self._frame_signature = signature
         return _FrameShots(stream, reference), detector_info
 
@@ -4771,7 +4851,11 @@ class Program:
         _native, compile_operations, is_store = _backend._native, _backend.compile_operations, _backend.is_store
         runner = _sdim_module("tableau.tableau_runner")
         native = _native()
-        initial = self.initial_tableau
+        # A PendingIdentity stays one (see _shot_initial), so that later calls compare it by its size
+        # (see _FrameCache.matches); the shot starts from the tableau it stands for, made new.
+        initial = self._shot_initial()
+        if type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is not None:
+            initial = self.initial_tableau
         if native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial):
             return None
         circuit = self.circuits[0]
@@ -4825,9 +4909,13 @@ class Program:
                 return None
             k = measuring.shape[0]
             z_used = None
-        tableau = _fresh_tableau(initial)
-        if tableau is None:
-            tableau = copy.deepcopy(initial)
+        if type(initial) is PendingIdentity:
+            tableau = _default_tableau(initial.num_qudits, initial.dimension)
+        else:
+            tableau = _fresh_tableau(initial)
+        if tableau is None or type(initial) is PendingIdentity:
+            if tableau is None:
+                tableau = copy.deepcopy(initial)
             if not (type(tableau.dimension) is int and tableau._fast_params() is not None
                     and tableau._writeable()):
                 return None
@@ -4867,8 +4955,11 @@ class Program:
         current tableau of another size than the initial one, or draws that are not
         random.choice(range(q)) once per random measurement, q being the dimension.
         """
-        initial = self.initial_tableau
-        if type(initial) is not ExtendedTableau or (initial.num_qudits, initial.dimension) != size:
+        initial = self._shot_initial()
+        pending = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+        if not pending:
+            initial = self.initial_tableau
+        if type(initial) is not ExtendedTableau and not pending or (initial.num_qudits, initial.dimension) != size:
             return None
         d = int(size[1])
         records = self.__dict__.get("_reference_records")
@@ -4879,18 +4970,21 @@ class Program:
                         if not result.deterministic)
         replay = random.Random()
         replay.setstate(state_before)
-        for _ in range(draws):
-            replay.choice(range(d))
+        _choice_draws(replay, d, draws)
         if replay.getstate() != state_after:
             return None
         try:
             entries, fields, params, copies = _FrameCache.snapshot(self.circuits)
-            initial_copy = copy.deepcopy(initial)
+            # The tableau a PendingIdentity stands for, as _make_identity makes it, else a deep copy.
+            initial_copy = (_default_tableau(initial.num_qudits, initial.dimension) if pending
+                            else copy.deepcopy(initial))
         except Exception:
             return None                 # params that cannot be copied
         cache = _FrameCache(entries, fields, params, copies, (initial_copy, _compact_tableau(_tableau_arrays(initial_copy))), size,
                             ir_array, detector_info, noise_model, plan, draws, state_before, reference)
         cache.state_key = _random_state_key(state_before)
+        if pending:
+            cache.pending_size = (initial.num_qudits, initial.dimension)
         if records is not None and np.array_equal(records.slots, plan.record_qudit):
             cache.random_rows = np.flatnonzero(~records.deterministic.astype(bool))
         elif records is None:
@@ -4918,9 +5012,7 @@ class Program:
         else:
             state = random.getstate()
         if detectors or same:
-            d = int(cache.size[1])
-            for _ in range(cache.draws):
-                random.choice(range(d))
+            _choice_draws(random, int(cache.size[1]), cache.draws)
             self._pending_reference = _PendingReference(cache, state, True, True)
             # The earlier shot's results and tableau are no longer the program's: free them.
             self._measurement_results = self._stabilizer_tableau = None
@@ -4928,8 +5020,7 @@ class Program:
         elif cache.affine:
             # The outcomes of the shot's draws from its model (see sdim._reference_affine): the
             # same draws as above, and the shot itself left pending.
-            d = int(cache.size[1])
-            draws = [random.choice(range(d)) for _ in range(cache.draws)]
+            draws = _choice_draws(random, int(cache.size[1]), cache.draws)
             self._pending_reference = _PendingReference(cache, state, True, True)
             self._measurement_results = self._stabilizer_tableau = None
             reference = cache.affine.outcomes(draws)

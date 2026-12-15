@@ -274,6 +274,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     ahead of xtim, e.g. unrotated d = 17 packed 3.19 against 5.47 and unpacked 5.01 against 6.37.
   - The call that builds the model costs about 0.14 s once at unrotated d = 17 (stim's calls take
     about 0.03 s).
+- Cheaper first calls and faster packed measurement sampling; seeded outputs are unchanged.
+  - The q = 2 affine model is built record-major: A is found by elimination over packed bit
+    words, using a Four-Russians table. The build takes about 0.02 s at unrotated d = 17 once numba's
+    kernels are loaded. The model is built on the call that creates the frame cache.
+  - A lazily created identity initial tableau is no longer materialised or compared on each
+    call. Reference-shot `random.choice` draws are taken in batches from the same Mersenne
+    Twister words, so the values are the same.
+  - The packed q = 2 writer transposes 256 shots per column tile. The packed super-block and its
+    event cap are larger: 4 MB of frame, and 2^18 events. Scratch memory per sampler is now up
+    to about 8 MB. Outputs do not depend on either size.
+  - Evidence:
+    - Randomized tests check that the affine model equals the tableau reference shot over random
+      circuits at q = 2, 3 and 5.
+    - A test checks that a model which mispredicts falls back to the tableau.
+    - 1296 randomized calls are identical under avx512, avx2, sse2, scalar and
+      `SDIM_NO_NATIVE=1`. 1080 calls are identical with the model on and off. 1512 packed cases
+      are equal at caps 0 and 3000.
+  - Fresh processes, us per shot after / stim (xtim for detectors):
+    - unrotated d = 17 measurements: packed 18.4 / 28.0, unpacked 25.1 / 47.6
+    - rotated d = 17 measurements: packed 8.82 / 15.6, unpacked 11.5 / 25.5
+    - unrotated d = 17 detectors: packed 2.97 / 3.65, unpacked 4.62 / 5.67
+  - First calls at unrotated d = 17, 1000 packed shots, seconds, sdim / stim:
+    - compile: 0.21 / 0.048
+    - first call: 0.16 / 0.030
+    - first call from a new random state (builds the model): 0.17 / 0.029
+    - later calls: 0.022 / 0.028
+
+    Most of the compile gap is importing numba (about 0.17 s).
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
