@@ -527,6 +527,27 @@ public:
             }
             if (!draw_fill_[e]) ++noise_entries_;
             else max_fill_arg_ = std::max(max_fill_arg_, k);
+            if (!draw_fill_[e] && modes_[k] == kGeometric) geometric_.push_back(k);
+        }
+        // The table or distribution of each gate a noise entry draws, as EventRunner checks them
+        // (each test keeps its operands in range): run reads a per-shot gate's cdf_len entries at
+        // cdf_offset, and draw_pauli the table of a firing table gate.
+        for (size_t e = 0; e < draw_arg_.size(); ++e) {
+            if (draw_fill_[e]) continue;
+            const int64_t k = draw_arg_[e], kind = kinds_[k], mode = modes_[k];
+            if (mode == kNever) continue;
+            if (mode == kPerShot) {
+                if (cdf_len_ < 1 || cdf_offset_[k] < 0 ||
+                    cdf_offset_[k] > static_cast<int64_t>(cdf_data_.size()) - cdf_len_) {
+                    throw nb::value_error("PackedDraw2: a gate's distribution is out of range");
+                }
+            } else if (kind == kPauliTable || kind == kPauliClass) {
+                const int64_t off = table_offset_[k], size = table_size_[k];
+                if (off < 0 || size < 1 || off > static_cast<int64_t>(table_cdf_.size()) - size ||
+                    off > static_cast<int64_t>(r.n_table_exp) - size) {
+                    throw nb::value_error("PackedDraw2: a gate's table is out of range");
+                }
+            }
         }
     }
 
@@ -536,12 +557,15 @@ public:
                                                I64W events) {
         if (rng.shape(0) != 4 || next_hit.shape(0) != kinds_.size() || block < 64 || (block & 63) ||
             end - col0 > static_cast<int64_t>(fill_lo.shape(1)) * 64 ||
-            col0 < 0 || end < col0 || e_start < 0 ||
+            col0 < 0 || end < col0 || e_start < 0 || cap < 0 ||
+            // An event keeps its shot in 16 bits.
+            end - col0 > 65536 ||
             // A noise entry draws at most one event per shot, and a pass stops once it reaches cap.
-            static_cast<int64_t>(events.shape(0)) < std::min(cap + block, noise_entries_ * (end - col0))) {
+            !events_fit(static_cast<int64_t>(events.shape(0)), cap, block, end - col0)) {
             throw nb::value_error("PackedDraw2.draw: inconsistent arguments");
         }
         if (!fills_below(fill_lo.shape(0))) throw nb::value_error("PackedDraw2.draw: a fill slot is out of range");
+        if (!hits_from(next_hit.data(), col0)) throw nb::value_error("PackedDraw2.draw: a gate's next hit is before col0");
         nb::gil_scoped_release release;
         return draw_raw(block, col0, end, e_start, cap, shots, next_hit.data(), rng.data(), fill_lo.data(),
                         static_cast<int64_t>(fill_lo.shape(1)), events.data());
@@ -566,6 +590,18 @@ public:
     int64_t noise_entries() const { return noise_entries_; }
     // Whether every fill entry's slot is below `rows` (the check of draw).
     bool fills_below(size_t rows) const { return max_fill_arg_ < static_cast<int64_t>(rows); }
+    // Whether `events` entries hold a pass over `width` shots that stops at cap (cap >= 0, block >= 64):
+    // at least min(cap + block, noise entries * width), without forming cap + block.
+    bool events_fit(int64_t events, int64_t cap, int64_t block, int64_t width) const {
+        return events >= noise_entries_ * width || cap <= events - block;
+    }
+    // Whether the next hit of every geometric gate a noise entry draws is col0 or later (the check
+    // of draw: each pass leaves them at its end or past it, and a hit before col0 has no row).
+    bool hits_from(const int64_t* hits, int64_t col0) const {
+        for (int64_t k : geometric_)
+            if (hits[k] < col0) return false;
+        return true;
+    }
     // packed_run2's ops of the last plan and layout it ran (see ApplyOps), or null.  The drawer can
     // be shared between threads (a stream's memo), so these hold a lock; the GIL is held, so the
     // one a replacement drops goes (its references with it) after the lock, with the GIL.
@@ -717,6 +753,7 @@ private:
     int64_t cdf_len_ = 0;
     int64_t noise_entries_ = 0;
     int64_t max_fill_arg_ = -1;   // the largest fill entry's slot, -1 without one
+    std::vector<int64_t> geometric_;   // the gate of each noise entry of a geometric gate
     mutable std::mutex apply_mu_;
     std::shared_ptr<const ApplyOps> apply_ops_;
     std::vector<uint8_t> draw_fill_;
@@ -1347,9 +1384,10 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
     if (bv[1].n(0) != bv[0].n(0) || bv[1].n(1) != bv[0].n(1) || bv[4].n() < bv[3].n() || n_starts < 1 ||
         rng.n() != 4 || hits.n() != drawer->num_kinds() || n_starts != drawer->num_kinds() + 1 ||
         !drawer->fills_below(static_cast<size_t>(fill_rows)) || block < 64 || (block & 63) || super_block < 1 ||
-        first < 0 || (first & 63) || last < first || last > shots || (last - first) > rw * 64 ||
+        first < 0 || (first & 63) || last < first || last > shots || (last - first) > rw * 64 || cap < 0 ||
         xw * 64 < std::min(std::max(super_block, block), last - first) ||
-        fw * 64 < std::min(std::max(super_block, block), last - first) || super_block > 65536)
+        fw * 64 < std::min(std::max(super_block, block), last - first) || super_block > 65536 ||
+        !drawer->hits_from(hits.p<int64_t>(), first))
         return nb::none();
     const int64_t* op = pv[0].p<int64_t>();
     const int64_t *qa = pv[1].p<int64_t>(), *qb = pv[2].p<int64_t>(), *pa = pv[3].p<int64_t>();
@@ -1406,10 +1444,8 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
     }
     const int64_t events_cap = static_cast<int64_t>(bv[3].n());
     // PackedDraw2.draw's bound on the events of one pass.
-    const int64_t noise_entries = drawer->noise_entries();
     for (int64_t c = first; c < last; c += super_block)
-        if (events_cap < std::min(cap + block, noise_entries * (std::min(c + super_block, last) - c)))
-            return nb::none();
+        if (!drawer->events_fit(events_cap, cap, block, std::min(c + super_block, last) - c)) return nb::none();
     const int64_t* draw_op = lv[3].p<int64_t>();
     const int64_t n_entries = static_cast<int64_t>(fill.n());
     uint64_t *xl = bv[0].w<uint64_t>(), *zl = bv[1].w<uint64_t>(), *fill_lo = bv[2].w<uint64_t>();

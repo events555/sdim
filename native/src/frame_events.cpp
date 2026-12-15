@@ -409,7 +409,9 @@ public:
                 r.n_inline = kList;
                 uint64_t start = static_cast<uint64_t>(row[4]);
                 uint64_t e = static_cast<uint64_t>(ends);
-                if (start + ((e >> 48) & 0xFFFF) > list_.size()) {
+                // toggle walks component i from end(i - 1) to end(i) of the list at start.
+                const uint64_t e0 = e & 0xFFFF, e1 = (e >> 16) & 0xFFFF, e2 = (e >> 32) & 0xFFFF, e3 = e >> 48;
+                if (e0 > e1 || e1 > e2 || e2 > e3 || start > list_.size() || e3 > list_.size() - start) {
                     throw nb::value_error("EventRunner: a gate's columns are out of range");
                 }
                 std::memcpy(&r.cols[0], &start, 8);
@@ -422,14 +424,14 @@ public:
                 }
                 int64_t off = table_offset.data()[k], size = table_size.data()[k];
                 if (off < 0 || size < 1 ||
-                    off + size > static_cast<int64_t>(table_cdf.shape(0)) ||
-                    off + size > static_cast<int64_t>(table_exponents.shape(0))) {
+                    off > static_cast<int64_t>(table_cdf.shape(0)) - size ||
+                    off > static_cast<int64_t>(table_exponents.shape(0)) - size) {
                     throw nb::value_error("EventRunner: a gate's table is out of range");
                 }
             }
             if (r.mode == kPerShot) {
                 if (k >= static_cast<int64_t>(cdf_offset.shape(0)) || cdf_len < 1 || cdf_offset.data()[k] < 0 ||
-                    cdf_offset.data()[k] + cdf_len > static_cast<int64_t>(cdf_data.shape(0))) {
+                    cdf_offset.data()[k] > static_cast<int64_t>(cdf_data.shape(0)) - cdf_len) {
                     throw nb::value_error("EventRunner: a gate's distribution is out of range");
                 }
             }
@@ -480,6 +482,12 @@ public:
         }
         uint64_t* state = rng_arr.data();
         int64_t* next = next_arr.data();
+        // A geometric gate's next hit is a row of this call or later (each call leaves it at last or past it).
+        for (int64_t k = 0; k < num_gates_; ++k) {
+            if (recs_[k].mode == kGeometric && next[k] < first) {
+                throw nb::value_error("EventRunner.run: a gate's next hit is before `first`");
+            }
+        }
         const uint64_t* pl = polys_last.data();
         std::unique_ptr<Scratch> sc = take();
         {
