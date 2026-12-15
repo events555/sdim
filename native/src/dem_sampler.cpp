@@ -100,15 +100,16 @@ std::vector<T> pack_values(const std::vector<int64_t>& order, const std::vector<
                            const std::vector<int64_t>& n_gens, const std::vector<int64_t>& gen_ptr,
                            const std::vector<int64_t>& sizes, const std::vector<int64_t>& ent_ptr,
                            const std::vector<int64_t>& tgt, const std::vector<int64_t>& val) {
-    std::vector<T> pack(static_cast<size_t>(block_off.back()));
-    size_t pos = 0;
+    // Every item is written once, in order: reserved rather than zeroed first.
+    std::vector<T> pack;
+    pack.reserve(static_cast<size_t>(block_off.back()));
     for (const int64_t m : order) {
-        pack[pos++] = static_cast<T>(n_gens[m]);
+        pack.push_back(static_cast<T>(n_gens[m]));
         for (int64_t g = gen_ptr[m]; g < gen_ptr[m + 1]; ++g) {
-            pack[pos++] = static_cast<T>(sizes[g]);
+            pack.push_back(static_cast<T>(sizes[g]));
             for (int64_t e = ent_ptr[g]; e < ent_ptr[g + 1]; ++e) {
-                pack[pos++] = static_cast<T>(tgt[e]);
-                pack[pos++] = static_cast<T>(val[e]);
+                pack.push_back(static_cast<T>(tgt[e]));
+                pack.push_back(static_cast<T>(val[e]));
             }
         }
     }
@@ -190,8 +191,10 @@ bool build_parts(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, in
             while (PyDict_Next(gen, &pos, &key, &value)) {
                 int64_t t, v;
                 if (!exact_int(key, t) || !exact_int(value, v) || t < 0 || t >= n_targets) return false;
-                v %= d;
-                if (v < 0) v += d;
+                if (v < 0 || v >= d) {
+                    v %= d;
+                    if (v < 0) v += d;
+                }
                 if (odd) v = (v << 32) % d;
                 tgt.push_back(t);
                 val.push_back(v);
