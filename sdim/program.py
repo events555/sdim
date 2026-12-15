@@ -4110,7 +4110,7 @@ class Program:
         for name in ("stabilizer_tableau", "measurement_results"):
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
-        for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_first_reference"):
+        for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache"):
             state.pop(name, None)
         return state
 
@@ -5031,15 +5031,14 @@ class Program:
     def _frame_shots(self, shots: int) -> tuple:
         """Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler)."""
         size = self._tableau_size()
-        # Whether this call keeps a cache (see below).
+        # Whether this call keeps a cache (see below), which alone needs the states of `random`.
         compile_operations = _backend.compile_operations
         signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
         store_circuit = (len(self.circuits) == 1 and _SHARE_FRAME_CACHES
                          and _open_store(self.circuits[0]) is not None)
         keeps = signature == self._frame_signature or (
             store_circuit and _seen_before(_LAST_FRAME_STORE, self.circuits[0], signature[1][0]))
-        # The first call's state of `random`, for the model of the reference shot (see below).
-        state_before = random.getstate()
+        state_before = random.getstate() if keeps else None
         fused = self._fused_reference(shots)
         if fused is not None:
             records, ir_array, detector_info, noise_model, plan, noise, reference = fused
@@ -5082,24 +5081,14 @@ class Program:
         if store_circuit:
             share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
         # `keeps` was false (no states of `random` taken) only if another thread used the slot meanwhile.
-        first = self.__dict__.pop("_first_reference", None)
         if (signature == self._frame_signature or share) and keeps:
             cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
                                           noise_model, plan, reference)
             if cache is not None:
                 cache.stream_noise = stream.noise
-                # The model of the reference shot (see sdim._reference_affine), checked against the
-                # first call's shot when it ran on these circuits from another state of `random`:
-                # else the first call from another state makes it (see _cached_frame_shots).
-                if (first is not None and first[0] == signature and first[1] != state_before
-                        and np.array_equal(first[3], plan.record_qudit) and np.array_equal(first[4], plan.record_round)):
-                    cache.affine = _affine_reference(cache, first[1], first[2]) or None
             self._frame_cache = cache
             if cache is not None and share:
                 _SHARED_FRAME_CACHE[0] = cache
-        elif not keeps:
-            self.__dict__["_first_reference"] = (signature, state_before, reference, plan.record_qudit,
-                                                 plan.record_round)
         self._frame_signature = signature
         return _FrameShots(stream, reference), detector_info
 
@@ -5277,9 +5266,11 @@ class Program:
     def _cached_frame_shots(self, cache: _FrameCache, shots: int, detectors: bool) -> tuple:
         """
         What _frame_shots returns, from a cache that matches the program: the reference shot's
-        draws are replayed and the shot itself is left pending (see _FrameCache), unless
-        measurements are sampled from a state of `random` other than the cached shot's, whose
-        outcomes they need.  Then the shot runs as in _frame_shots.
+        draws are replayed and the shot itself is left pending (see _FrameCache).  Measurements
+        sampled from a state of `random` other than the cached shot's need that shot's outcomes:
+        they come from the model of the outcomes as a function of the draws (see
+        sdim._reference_affine), which the first such call makes and checks against the cached
+        shot; where there is no model, the shot runs as in _frame_shots.
         """
         same = _random_matches(cache.state_key)
         if same is None:
@@ -5289,6 +5280,8 @@ class Program:
             state = cache.state_before
         else:
             state = random.getstate()
+        if not (detectors or same) and cache.affine is None:
+            cache.affine = _affine_reference(cache, cache.state_before, cache.reference)
         if detectors or same:
             _choice_draws(random, int(cache.size[1]), cache.draws)
             self._pending_reference = _PendingReference(cache, state, True, True)
@@ -5317,8 +5310,6 @@ class Program:
                     [self._measurement_results[q][m][0].measurement_value % dimension
                      for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                     dtype=np.int64)
-            if cache.affine is None:
-                cache.affine = _affine_reference(cache, state, reference)
         # dataclasses.replace(cache.plan, shots=shots), without its __init__ call.
         plan = object.__new__(_FramePlan)
         plan.__dict__.update(cache.plan.__dict__)

@@ -194,8 +194,7 @@ def test_affine_reference_equals_the_reference_shot_on_random_circuits(d):
 @pytest.mark.parametrize("d", (2, 3))
 def test_model_that_mispredicts_falls_back_to_the_reference_shot(d, monkeypatch):
     """A model that does not predict the checked reference shot is not used: calls run the reference shot
-    again and equal fresh programs, the model is retried once after a failed check made with the cache,
-    then given up."""
+    again and equal fresh programs, and the model is given up after its check against the cached shot."""
     from sdim import _reference_affine
 
     real = _reference_affine.build
@@ -479,6 +478,37 @@ def test_shared_cache_and_another_initial_tableau():
 
     f = _check_against_fresh(program, "sample_detectors", 30, fresh)
     assert _values(program.measurement_results) == _values(f.measurement_results)
+
+
+@needs_stores
+@pytest.mark.parametrize("d", (2, 3, 65537))
+def test_shared_cache_makes_the_model_from_the_cached_shot(d, monkeypatch):
+    """A new Program per call, sampling measurements from states of `random` other than the cached
+    shot's: the first such call makes the affine model from the cached shot, so no call after the
+    cache is made runs the reference shot again, and every call equals an unshared fresh Program."""
+    c, _ = _store_memory(d)
+    random.seed(17 + d)
+    np.random.seed(17 + d)
+    for _ in range(2):
+        _check_against_fresh(Program(c), "sample_measurements", 30, lambda: Program(c))
+    cache = sdim_program._shared_frame_cache([c])
+    assert cache is not None and cache.affine is None
+    shots = []
+    real = Program._simulate_tableau
+
+    def spy(self, *args, **kwargs):
+        shots.append(self)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Program, "_simulate_tableau", spy)
+    for k in range(3):
+        random.seed(1000 * d + k)
+        program = Program(c)
+        fresh = _check_against_fresh(program, "sample_measurements", 40 + k, lambda: Program(c))
+        assert not any(p is program for p in shots)
+        assert _values(program.measurement_results) == _values(fresh.measurement_results)
+        assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
+    assert sdim_program._shared_frame_cache([c]) is cache and cache.affine
 
 
 @needs_stores
