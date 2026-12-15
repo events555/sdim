@@ -5,6 +5,11 @@
 # Jobs: t:<native|numba>:<tests/x.py | shepherd/tests/x.py>, stress:<mode>:<seed>, sstress:<mode>:<seed>,
 # race:<mode>:x. native = SDIM_REQUIRE_NATIVE=1 in the native venv; numba = SDIM_NO_NATIVE=1 in the pure venv.
 # A job is claimed with an atomic mkdir in <queue>/claims; its result line goes to <queue>/results/<name>.
+# With CAP (or CAPF, a file holding the cap, read each time) one spawner starts single-job workers, at most <nproc> at
+# once and only while this user's emulated processes on this host (any run, any candidate) number fewer than the cap.
+# SKIP (a bash regex) leaves matching jobs to the other hosts' workers, e.g. SKIP='^(stress|race):' on the shared
+# login nodes: those jobs run 8 threads at a 1e-6 s GIL switch interval, which proot's ptrace layer slows by orders
+# of magnitude (probe/gil_switch.py; see README).
 set -u
 Q=$1; N=$2; SRC=${3:-/tmp/sdim-arm64/work/b11}; VN=${4:-/tmp/sdim-arm64/v11n}; VP=${5:-/tmp/sdim-arm64/v11p}
 T=$(cd "$(dirname "$0")" && pwd)   # logical path: the rootfs binds $HOME by its own path
@@ -40,16 +45,32 @@ run_job() {
   [ -z "$last" ] && [ $rc = 0 ] && rc=99
   echo "rc=$rc host=$host secs=$(( $(date +%s) - s )) job=$job :: $last" > $Q/results/$name
 }
-worker() {
+worker() {  # [max jobs]
+  local max=${1:-0} k=0
   while read -r job; do
     [ -z "$job" ] && continue
     local name=${job//\//_}; name=${name//:/__}
     [ -e $Q/STOP ] && break
+    [ -n "${SKIP:-}" ] && [[ $job =~ $SKIP ]] && continue
     mkdir $Q/claims/$name 2>/dev/null || continue
     echo "$host" > $Q/claims/$name/host
     run_job "$job"
+    k=$((k + 1)); [ $max -gt 0 ] && [ $k -ge $max ] && break
   done < $Q/jobs.txt
 }
-for i in $(seq 1 $N); do worker & sleep 1; done
+cap() { local c=; [ -n "${CAPF:-}" ] && c=$(cat $CAPF 2>/dev/null); echo ${c:-${CAP:-$N}}; }
+if [ -n "${CAP:-}${CAPF:-}" ]; then
+  total=$(grep -c . $Q/jobs.txt)
+  while [ ! -e $Q/STOP ] && [ $(ls $Q/claims | wc -l) -lt $total ]; do
+    if [ $(jobs -rp | wc -l) -lt $N ] && [ $(pgrep -u $USER -fc "^/tmp/sdim-arm64/bin/qemu-aarch64") -lt $(cap) ]; then
+      worker 1 &
+      sleep 5   # until its emulated process shows up in the count
+    else
+      sleep 20
+    fi
+  done
+else
+  for i in $(seq 1 $N); do worker & sleep 1; done
+fi
 wait
 echo "$host done $(date)" >> $Q/hosts-done.txt
