@@ -181,7 +181,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix `pip install sdim` failing on Python 3.15, and package metadata that named only the first author and listed contradictory GPL classifiers
 - Fix the documentation workflow
 
-## Unreleased
+[1.4.0]: https://pypi.org/project/sdim/1.4.0/
+
+## [1.5.0] - 2026-12-14
 
 - `sample_measurements(method="tableau")` now copies a custom initial tableau once per shot,
   just like `simulate()`, even when the compiled runner declines the tableau. A copy hook no
@@ -672,4 +674,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - shepherd: the sparse elimination of the `union_find` decoder compares its fill with the dense size after every column, not only after a pivot column, so the entries of R that free columns add after the last pivot also trigger the dense fallback. Predictions do not change. The memory bound in the docstrings now says that it counts live entries, and that the arrays holding them take up to about twice that, three times while one is copied into its doubled replacement
 - On NumPy before 2.3 the cost estimate of a DEM sampler with more than 8192 live mechanisms could differ in its last bits between the C++ set-up and the Python steps, because those NumPy releases sum a long array buffer by buffer. Both now sum it as one pairwise sum on every NumPy. The cost only chooses how many threads draw the blocks, which does not change the samples.
 
-[1.4.0]: https://pypi.org/project/sdim/1.4.0/
+[1.5.0]: https://pypi.org/project/sdim/1.5.0/
