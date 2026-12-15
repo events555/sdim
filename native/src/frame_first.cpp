@@ -170,7 +170,11 @@ nb::object basis_state(nb::handle x, nb::handle d) {
 // the copies in `state`'s order and its _fast_key set, as that code makes it.
 nb::object fresh_tableau(nb::handle state, nb::handle cls, nb::tuple keys, nb::handle atomic) {
     PyObject* s = state.ptr();
-    if (!PyDict_CheckExact(s) || keys.size() != 6 || !PyType_Check(cls.ptr())) return nb::none();
+    // object.__new__ called from C below skips the check that refuses a class with another C base (a dict
+    // made so has no keys table): cls's own tp_new must be object.__new__, as ExtendedTableau's is.
+    if (!PyDict_CheckExact(s) || keys.size() != 6 || !PyType_Check(cls.ptr())
+        || reinterpret_cast<PyTypeObject*>(cls.ptr())->tp_new != PyBaseObject_Type.tp_new)
+        return nb::none();
     // A key's __eq__ in the lookups and comparisons below, cls's attribute lookup and the __eq__ of `keys`
     // are Python code, which can change `state`: what is read from it is held.
     nb::object held_n = nb::borrow(PyDict_GetItemString(s, "num_qudits"));

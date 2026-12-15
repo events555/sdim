@@ -593,6 +593,46 @@ def test_fresh_tableau_holds_what_it_reads_from_the_state_while_a_key_eq_runs():
     assert type(made) is Tableau and made._fast_key[6:8] == (1000003, 2)
 
 
+def test_native_objects_need_classes_that_object_new_makes():
+    # object.__new__ called from C would make a dict subclass without its keys table.
+    _require_native()
+    import threading
+
+    import sdim
+    from sdim import _native
+    from sdim import dem as m
+
+    class Plain:
+        pass
+
+    class Mapping(dict):
+        pass
+
+    keys = ("x", "z", "ph", "dx", "dz", "dph")
+    state = {"num_qudits": 2, "dimension": 3}
+    for k in keys:
+        state[k] = np.zeros(2 if k in ("ph", "dph") else (2, 2), dtype=np.int64)
+    assert _native.fresh_tableau(dict(state), Mapping, keys, (int,)) is None
+    assert type(_native.fresh_tableau(dict(state), Plain, keys, (int,))) is Plain
+
+    c = sdim.Circuit(1, 3)
+    c.add_gate("N1", 0, prob=0.1)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", 0, params={"expr": "rec[-1]"})
+    model = m.DetectorErrorModel.from_circuit(c)
+    d = model.dimension
+    ctx = (m.CompiledDemSampler, m._BlockStream, (0, m._NO_STATES), m.ErrorMechanism, m._LOG_KEEP_CACHE, m._log_keep,
+           m._SAMPLE_CHUNK, m._NO_TABLES, m._NO_LOOSE, threading.Lock, m._SAMPLER_FIELDS, ("_key", "_ahead", "_kept"), 64)
+
+    def new(ctx):
+        return _native.dem_sampler_new(ctx, model.mechanisms, d, model.num_detectors, model.num_observables, True,
+                                       m._MONTGOMERY.get(d) or m._montgomery(d), 1, m._sample_dtype(np.uint8, d))
+
+    assert new((Mapping,) + ctx[1:]) is None
+    assert new(ctx[:1] + (Mapping,) + ctx[2:]) is None
+    assert type(new(ctx)) is m.CompiledDemSampler
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):
