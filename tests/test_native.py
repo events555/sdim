@@ -341,6 +341,17 @@ def test_fill_results_checks_results_again_after_its_flat_list_allocation(offset
         gc.set_threshold(*threshold)
 
 
+@pytest.mark.skipif(not os.path.exists("/proc/cpuinfo"), reason="reads the CPU flags of Linux")
+def test_avx512_is_offered_only_with_every_subset_its_kernels_use():
+    # The avx512 kernels use AVX-512 F, CD, BW, DQ and VL (x86-64-v4); a Xeon Phi has F and CD only.
+    _require_native()
+    if "avx512" not in _backend.native_supported_isas():
+        return
+    with open("/proc/cpuinfo") as f:
+        flags = next((line.split(":", 1)[1].split() for line in f if line.startswith("flags")), [])
+    assert {"avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl"} <= set(flags)
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 @pytest.mark.parametrize("shift", [1, -1, 3, -8])
 def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):
