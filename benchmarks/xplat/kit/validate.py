@@ -388,6 +388,43 @@ def join_tokens(tokens):
     return " ".join(t if re.match(r"^[^\s'\"\\]+$", t) else shlex.quote(t) for t in tokens)
 
 
+def env_get(env, key, default=None):
+    """Case-insensitive lookup: Windows environment names are case-insensitive."""
+    for k, v in env.items():
+        if k.upper() == key.upper():
+            return v
+    return default
+
+
+def parse_vcvars(text):
+    """The environment printed after vcvars64.bat: the VCVARS-JSON line, else the output of `set`."""
+    lines = text.splitlines()
+    for line in lines:
+        if line.startswith("VCVARS-JSON"):
+            try:
+                return json.loads(line[len("VCVARS-JSON"):])
+            except ValueError:
+                return {}
+    env = {}
+    for line in lines:
+        k, sep, v = line.partition("=")
+        if sep and k:
+            env[k] = v
+    return env
+
+
+def compiler_hint(plat, first):
+    """What to do about a failing `c++ --version`, chosen from the first line it printed."""
+    if plat.os != "darwin":
+        return " Install g++ or clang++, or set CXX."
+    if "Bad CPU type" in first:
+        return " Rosetta is missing: softwareupdate --install-rosetta --agree-to-license"
+    if "license" in first.lower():
+        return (" Accept the Xcode license (sudo xcodebuild -license accept), or use the command line tools: "
+                "DEVELOPER_DIR=/Library/Developer/CommandLineTools python3 benchmarks/xplat/kit/validate.py ... --resume")
+    return " Run: xcode-select --install"
+
+
 def classify(cmd):
     if "b.report()" in cmd:
         return "report"
@@ -497,7 +534,7 @@ _LINK_PATTERNS = [
     re.compile(r"^(?P<msg>Undefined symbols for architecture .*)$"),
     re.compile(r"^\s*(?P<msg>\"_[^\"]+\", referenced from:.*)$"),
     re.compile(r"^\s*(?P<msg>ld: .*)$"),
-    re.compile(r"^(?P<msg>clang(\+\+)?: error: linker command failed.*)$"),
+    re.compile(r"^(?P<msg>(?:\S*/)?(?:clang(?:\+\+)?|c\+\+|cc): error: linker command failed.*)$"),
     re.compile(r"^(?P<msg>collect2: error: .*)$"),
     re.compile(r"(?P<msg>sdim: SDIM_REQUIRE_NATIVE is set, but sdim._native cannot be built.*)$"),
     re.compile(r"^(?P<msg>CMake Error.*)$"),
@@ -895,9 +932,13 @@ class Kit:
         if self.plat.os == "windows" and self.vcvars_env:
             for k, v in self.vcvars_env.items():
                 if k.upper() == "PATH":
+                    for old in [x for x in env if x.upper() == "PATH"]:
+                        del env[old]
                     env["PATH"] = v
                 elif k.upper() not in ("TEMP", "TMP"):
                     env[k] = v
+        if self.plat.os == "windows":
+            env["VSLANG"] = "1033"  # English cl, link and MSBuild messages, which group_errors parses
         return env
 
     def test_env(self, ident, venv_py):
@@ -930,20 +971,23 @@ class Kit:
             if not vs:
                 return False, ("Visual Studio C++ build tools not found (vswhere). Install them (README, Windows step 2): "
                                "winget install Microsoft.VisualStudio.2022.BuildTools --override "
-                               "\"--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive\"")
+                               "\"--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended\". "
+                               "If an installation is still running, wait for it to finish, then rerun with --resume")
             vcvars = ntpath.join(vs, "VC", "Auxiliary", "Build", "vcvars64.bat")
             if self.generator == "ninja":
-                res = self.runner.probe('cmd.exe /d /s /c ""%s" >nul && set"' % vcvars, timeout=300)
+                # Python prints the environment as ASCII JSON: `set` would print the console code page.
+                dump = "import json,os;print('VCVARS-JSON'+json.dumps(dict(os.environ)))"
+                res = self.runner.probe('cmd.exe /d /s /c ""%s" >nul && "%s" -c "%s""' % (vcvars, sys.executable, dump),
+                                        timeout=300)
                 if self.plat.fake:
                     self.vcvars_env = {"PATH": "<vcvars64 PATH>", "INCLUDE": "<vcvars64 INCLUDE>",
-                                       "LIB": "<vcvars64 LIB>", "VCToolsVersion": "<vcvars64>"}
-                elif res and res.rc == 0:
-                    env = {}
-                    for line in res.text.splitlines():
-                        k, sep, v = line.partition("=")
-                        if sep and k:
-                            env[k] = v
-                    self.vcvars_env = env if "INCLUDE" in env else None
+                                       "LIB": "<vcvars64 LIB>", "VCTOOLSVERSION": "<vcvars64>"}
+                else:
+                    env = parse_vcvars(res.text) if res and res.rc == 0 else {}
+                    if not env_get(env, "INCLUDE"):
+                        res = self.runner.probe('cmd.exe /d /s /c ""%s" >nul && set"' % vcvars, timeout=300)
+                        env = parse_vcvars(res.text) if res and res.rc == 0 else {}
+                    self.vcvars_env = env if env_get(env, "INCLUDE") else None
                 if not self.vcvars_env:
                     info["vcvars"] = "vcvars64.bat failed (%s); using the Visual Studio generator" % vcvars
                     self.generator = "vs"
@@ -951,13 +995,16 @@ class Kit:
                 self.runner.probe(["cl.exe"])
                 info["compiler"] = "<cl.exe banner>"
             elif self.vcvars_env:
-                env = dict(os.environ)
+                # CreateProcess looks a bare "cl.exe" up in the kit's own PATH, not in env's.
+                exe = shutil.which("cl.exe", path=env_get(self.vcvars_env, "PATH"))
+                env = {k: v for k, v in os.environ.items() if k.upper() != "PATH"}
                 env.update(self.vcvars_env)
-                cl = self.runner.probe(["cl.exe"], env=env)
+                env["VSLANG"] = "1033"
+                cl = self.runner.probe([exe], env=env) if exe else None
                 lines = [l for l in (cl.text.splitlines() if cl else []) if "Compiler Version" in l]
                 info["compiler"] = lines[0].strip() if lines else "cl.exe (version in the CMake log)"
-                info["vctools"] = self.vcvars_env.get("VCToolsVersion", "?")
-                info["winsdk"] = self.vcvars_env.get("WindowsSDKVersion", "?").strip("\\")
+                info["vctools"] = env_get(self.vcvars_env, "VCToolsVersion", "?")
+                info["winsdk"] = env_get(self.vcvars_env, "WindowsSDKVersion", "?").strip("\\")
             else:
                 info["compiler"] = "MSVC from %s (version in the CMake log)" % vs
             info["generator"] = self.generator
@@ -969,7 +1016,8 @@ class Kit:
         if self.plat.fake:
             info["compiler"] = "<%s --version>" % cxx
         elif not res or res.rc != 0:
-            return False, "no C++ compiler (%s).%s" % (cxx, " Run: xcode-select --install" if self.plat.os == "darwin" else "")
+            first = (res.text.strip().splitlines() or [""])[0][:200] if res else ""
+            return False, "no usable C++ compiler (%s): %s.%s" % (cxx, first or "not found", compiler_hint(self.plat, first))
         else:
             info["compiler"] = res.text.strip().splitlines()[0]
         if self.plat.os == "darwin":
@@ -1106,7 +1154,10 @@ class Kit:
             return PASS, "%d files (no git: copied the tree)%s" % (n, self.note_tree_change()), {}
         os.makedirs(self.src)
         n = 0
-        work_rel = os.path.relpath(self.work, self.project).replace(os.sep, "/") + "/"
+        try:
+            work_rel = os.path.relpath(self.work, self.project).replace(os.sep, "/") + "/"
+        except ValueError:  # Windows: another drive, so the work dir is outside the checkout
+            work_rel = "../"
         for f in files:
             if not work_rel.startswith("..") and f.startswith(work_rel):
                 continue
@@ -1277,7 +1328,10 @@ class Kit:
             r = self.runner.run(["lipo", "-archs", native_path], env, self.work, log)
             info["archs"] = r.text.strip()
             r = self.runner.run(["nm", "-m", native_path], env, self.work, log)
-            info["cpu_model_symbols"] = [" ".join(l.split()[1:]) for l in r.text.splitlines() if "cpu_model" in l][:4]
+            lines = [l.strip() for l in r.text.splitlines() if "cpu_model" in l]
+            info["cpu_model_symbols"] = [re.sub(r"^[0-9a-fA-F]{8,16} ", "", l) for l in lines][:4]
+            if any("(undefined)" in l for l in lines):
+                problems.append("___cpu_model is undefined in _native, so the import will fail: %s" % "; ".join(lines[:2]))
             if info["archs"] != self.plat.arch:
                 problems.append("lipo -archs: %r (expected %s)" % (info["archs"], self.plat.arch))
             if info["minos"] != self.plat.deployment_target(self.cfg_env):
@@ -1478,8 +1532,8 @@ class Kit:
         if not self.dry and not a.resume:
             for d in (self.logs, self.wheels_dir, os.path.join(self.work, "inspect")):
                 rmtree(d)
-            os.makedirs(self.logs)
-            os.makedirs(self.wheels_dir)
+            os.makedirs(self.logs, exist_ok=True)
+            os.makedirs(self.wheels_dir, exist_ok=True)
         self.invocation = len(self.state["invocations"]) + 1
         self.state["invocations"].append({"n": self.invocation, "started": now_iso(), "level": a.level,
                                           "argv": [self.redact(x) for x in (sys.argv[1:] if not self.plat.fake else [])],
@@ -1500,7 +1554,8 @@ class Kit:
             env = self.phase("env", self.ph_env)
             if env["status"] == FAIL and not a.wheel:
                 return self.finish()
-            self.phase("snapshot", self.ph_snapshot)
+            if self.phase("snapshot", self.ph_snapshot)["status"] == FAIL:
+                return self.finish()
             for ver in vers:
                 self.run_python(ver)
             if a.level == "release" and not self.dry:
@@ -1671,6 +1726,9 @@ class Kit:
                     out.append("  ... %d more errors in report.md and %s" % (len(err["errors"]) - budget, p.get("log")))
                 for l in err["link"][:5]:
                     out.append("  link/cmake: " + l[:150])
+                if any("___cpu_model" in l for l in err["link"]):
+                    out.append("!! ld64 cannot resolve ___cpu_model. Run: git apply benchmarks/xplat/macos/apple-cpu-model.patch, "
+                               "then the same command with --resume (README troubleshooting 6), and paste both summaries.")
                 out.append("  full log: " + str(p.get("log")))
         invs = sorted({phases[n].get("invocation") for n in names})
         if len(invs) > 1:

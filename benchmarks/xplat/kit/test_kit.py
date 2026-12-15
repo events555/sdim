@@ -165,6 +165,38 @@ class OptionsTest(unittest.TestCase):
         self.assertEqual(v.fake_platform("win-amd64").expected_wheel_platform(env), "win_amd64")
 
 
+class ToolchainTest(unittest.TestCase):
+    def test_parse_vcvars_json_and_set(self):
+        js = 'noise\nVCVARS-JSON{"PATH": "C:\\\\VC\\\\bin;C:\\\\x", "INCLUDE": "C:\\\\inc", "USERPROFILE": "C:\\\\Users\\\\Jos\\u00e9"}\n'
+        env = v.parse_vcvars(js)
+        self.assertEqual(env["USERPROFILE"], "C:\\Users\\Jos\u00e9")
+        self.assertEqual(v.env_get(env, "Path"), "C:\\VC\\bin;C:\\x")
+        env = v.parse_vcvars("Path=C:\\VC\\bin\nINCLUDE=C:\\inc\nVCToolsVersion=14.44.35207\n=C:=C:\\sx\n")
+        self.assertEqual(v.env_get(env, "PATH"), "C:\\VC\\bin")
+        self.assertEqual(v.env_get(env, "vctoolsversion"), "14.44.35207")
+        self.assertIsNone(v.env_get(env, "LIB"))
+
+    def test_windows_build_env(self):
+        k = v.Kit(v.parse_args(["--fake-platform", "win-amd64"]))
+        k.generator = "ninja"
+        k.vcvars_env = {"Path": "C:\\VC\\bin", "INCLUDE": "C:\\inc", "TEMP": "C:\\Users\\x\\Temp"}
+        k.runner.base_env = {"PATH": "C:\\Windows", "TEMP": "C:\\Users\\x\\Temp"}
+        env = k.build_env("cp313-win_amd64")
+        self.assertEqual([x for x in env if x.upper() == "PATH"], ["PATH"])
+        self.assertEqual(env["PATH"], "C:\\VC\\bin")
+        self.assertEqual(env["TEMP"], "C:\\sx\\t")
+        self.assertEqual(env["VSLANG"], "1033")
+        self.assertEqual(env["SDIM_REQUIRE_NATIVE"], "1")
+
+    def test_compiler_hints(self):
+        mac, lin = v.fake_platform("darwin-x86_64"), v.fake_platform("linux-x86_64")
+        self.assertIn("install-rosetta", v.compiler_hint(mac, "arch: posix_spawnp: c++: Bad CPU type in executable"))
+        self.assertIn("xcodebuild -license", v.compiler_hint(
+            mac, "You have not agreed to the Xcode license agreements. You must agree to both license agreements"))
+        self.assertIn("xcode-select --install", v.compiler_hint(mac, "xcrun: error: invalid active developer path"))
+        self.assertNotIn("xcode", v.compiler_hint(lin, ""))
+
+
 class PlanTest(unittest.TestCase):
     """The commands of each level come from pyproject.toml, not from the script."""
 
@@ -301,6 +333,35 @@ class BinaryTest(unittest.TestCase):
         self.assertEqual(status, v.WARN)
         self.assertTrue(detail.startswith("FLAGGED VCRUNTIME140.dll"), detail)
 
+    def inspect_mac(self, nm_line):
+        plat = v.Plat("darwin", "x86_64")
+        whl = os.path.join(self.tmp, "sdim-1.4.0-cp313-cp313-macosx_10_15_x86_64.whl")
+        with zipfile.ZipFile(whl, "w") as z:
+            z.writestr("sdim/_native.cpython-313-darwin.so", b"\xcf\xfa\xed\xfe")
+            z.writestr("sdim-1.4.0.dist-info/WHEEL", "Wheel-Version: 1.0\nTag: cp313-cp313-macosx_10_15_x86_64\n")
+        k = v.Kit(v.parse_args(["--work-dir", os.path.join(self.tmp, "w"), "--wheel", whl]))
+        k.plat = plat
+        k.cfg_env = v.cibw_options(PYPROJECT, plat, plat.ident("3.13"))["environment"]
+        canned = {"otool -L": "x.so:\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0)\n"
+                              "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n",
+                  "otool -l": "      cmd LC_BUILD_VERSION\n    minos 10.15\n", "lipo -archs": "x86_64\n",
+                  "nm -m": nm_line + "\n"}
+        k.runner.run = lambda argv, env, cwd, log: v.Result(0, canned[" ".join(argv[:2])], 0.0)
+        return k.ph_inspect("3.13", "cp313", whl)
+
+    def test_cpu_model_defined(self):
+        status, _, extra = self.inspect_mac(
+            "0000000000123456 (__DATA,__common) non-external (was a private external) ___cpu_model")
+        self.assertEqual(status, v.PASS)
+        self.assertEqual(extra["inspect"]["cpu_model_symbols"],
+                         ["(__DATA,__common) non-external (was a private external) ___cpu_model"])
+
+    def test_cpu_model_undefined_fails(self):
+        status, detail, extra = self.inspect_mac("                 (undefined) external ___cpu_model (from libSystem)")
+        self.assertEqual(status, v.FAIL)
+        self.assertIn("___cpu_model is undefined in _native", detail)
+        self.assertEqual(extra["inspect"]["cpu_model_symbols"], ["(undefined) external ___cpu_model (from libSystem)"])
+
 
 class LogTest(unittest.TestCase):
     def test_group_errors_gcc_ninja(self):
@@ -337,11 +398,22 @@ class LogTest(unittest.TestCase):
             "      sdim_native::f() in dem_walk.cpp.o",
             "ld: symbol(s) not found for architecture x86_64",
             "clang++: error: linker command failed with exit code 1 (use -v to see invocation)",
+            "/Library/Developer/CommandLineTools/usr/bin/c++: error: linker command failed with exit code 1",
+            "c++: error: linker command failed with exit code 1 (use -v to see invocation)",
         ])
         g = v.group_errors(log)
         self.assertEqual(g["errors"], [])
-        self.assertEqual(len(g["link"]), 4)
+        self.assertEqual(len(g["link"]), 6)
         self.assertIn('"___cpu_model", referenced from:', g["link"])
+
+    def test_cpu_model_hint_in_summary(self):
+        log = 'Undefined symbols for architecture x86_64:\n  "___cpu_model", referenced from:\n'
+        k = v.Kit(v.parse_args(["--fake-platform", "darwin-x86_64"]))
+        k.state["phases"]["cp313:build"] = {"status": v.FAIL, "seconds": 1.0, "detail": "build failed",
+                                            "errors": v.group_errors(log), "log": "logs/cp313-build.log", "invocation": 1}
+        out = k.summary(["cp313:build"], False)
+        self.assertTrue(any(l.startswith("!! ld64 cannot resolve ___cpu_model. Run: git apply "
+                                         "benchmarks/xplat/macos/apple-cpu-model.patch") for l in out), out)
 
     def test_parse_pytest(self):
         p = v.parse_pytest("FAILED tests/test_a.py::test_x - AssertionError\n"

@@ -44,8 +44,11 @@ it needs it) and run:
 ```powershell
 winget install Python.Python.3.13
 winget install Git.Git
-winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
+
+`--wait` makes winget return only when the Build Tools are fully installed; without it the
+installer keeps running in the background after winget says it is done.
 
 You can also install Python from <https://www.python.org/downloads/windows/> (the 64-bit
 installer, with the "py launcher" option ticked), and the Build Tools from
@@ -71,7 +74,9 @@ For Python 3.13 you have two options:
 - the macOS installer from <https://www.python.org/downloads/macos/> ("universal2"; it provides
   `python3.13`), or
 - `uv`: install it with `curl -LsSf https://astral.sh/uv/install.sh | sh`, then run
-  `uv python install 3.13`.
+  `uv python install 3.13`. On Apple silicon, for the x86_64 run also run
+  `uv python install cpython-3.13-macos-x86_64` (uv installs only the native arch by default).
+  The python.org installer covers both arches at once.
 
 The stock `/usr/bin/python3` (3.9) is enough to *run* the kit, but the kit needs a Python 3.11+
 to build and test with. It finds `python3.13` from python.org, Homebrew or `uv` by itself.
@@ -155,7 +160,8 @@ python3 benchmarks/xplat/kit/validate.py --level compile --resume
 ```
 
 Phases that already passed are skipped, and the report shows which run did which phase. Without
-`--resume`, the kit starts over.
+`--resume`, the kit starts over. If you changed files in the checkout since the earlier run (for
+example with `git apply`), `--resume` notices it and builds and tests again.
 
 After a passing run, the venvs and build trees are deleted. The wheels, logs and reports are
 kept (add `--keep` to keep everything). To free all of the space, delete the work directory.
@@ -172,15 +178,21 @@ kept (add `--keep` to keep everything). To free all of the space, delete the wor
    - Windows: check that `py -0` lists 3.13. If it does not, reinstall Python with the py
      launcher option ticked.
    - macOS: check `python3.13 --version`. Without python.org's or Homebrew's 3.13, run
-     `uv python install 3.13`, or add `--install-pythons` (uv then downloads a Python into the
-     work directory).
+     `uv python install 3.13` (for `--arch x86_64`: `uv python install cpython-3.13-macos-x86_64`),
+     or add `--install-pythons` (uv then downloads a Python into the work directory).
 3. **pip cannot download** (proxy, firewall, captive portal). The build and install phases need
    access to `pypi.org` and `files.pythonhosted.org`. Fix the network, then run again with
    `--resume`. Your normal `PIP_INDEX_URL` and proxy settings are respected.
-4. **macOS: "xcrun: error: invalid active developer path"** or `c++` not found. Run
-   `xcode-select --install`, then run the kit again with `--resume`. For the x86_64 run,
-   "Bad CPU type in executable" means Rosetta is missing: run
-   `softwareupdate --install-rosetta --agree-to-license`.
+4. **macOS: "no usable C++ compiler"**. The kit prints the compiler's first error line and the
+   fix:
+   - "xcrun: error: invalid active developer path": run `xcode-select --install`.
+   - "You have not agreed to the Xcode license agreements": run `sudo xcodebuild -license accept`,
+     or, without sudo, put `DEVELOPER_DIR=/Library/Developer/CommandLineTools` in front of the
+     kit's command.
+   - On the x86_64 run, "Bad CPU type in executable" means Rosetta is missing: run
+     `softwareupdate --install-rosetta --agree-to-license`.
+
+   Then run the kit again with `--resume`.
 5. **Windows: "path too long" / `WinError 206` / "file name too long".** Use a shorter work
    directory, for example `--work-dir C:\s`. The kit already builds in `C:\sx` with TEMP and TMP
    redirected there, because pip's isolated builds otherwise exceed the 260-character limit.
