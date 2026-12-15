@@ -41,12 +41,12 @@ wheel's): scalar = sse2 = avx2 = numba = b12 x86 scalar (0 of 4872 differ).
 
 | CPU (`qemu -cpu`) | vector length | native neon | native scalar | numba |
 | --- | --- | --- | --- | --- |
-| neoverse-n2 (SVE2) | 128 | 0 of 4872 differ (101 s) | 0 of 4872 differ (90 s) | running (from 04:11) |
-| neoverse-n1 (no SVE) | - | 0 of 4872 differ (370 s) | 0 of 4872 differ (361 s) | running (from 04:11) |
+| neoverse-n2 (SVE2) | 128 | 0 of 4872 differ (101 s) | 0 of 4872 differ (90 s) | 0 of 4872 differ (141 s) |
+| neoverse-n1 (no SVE) | - | 0 of 4872 differ (370 s) | 0 of 4872 differ (361 s) | 0 of 4872 differ (1176 s) |
 | a64fx (SVE) | 512 | 0 of 4872 differ (520 s) | 0 of 4872 differ (511 s) | not run (b18: 0 differ) |
 
-Each row is compared with x86_64 t26 native scalar; the processes ran in parallel from 03:58:16, so the times include
-contention.
+Each row is compared with x86_64 t26 native scalar; the native runs ran in parallel from 03:58:16 and the numba ones
+from 04:11 (after the pure venv's precompile), so the times include contention. All 8 runs: 0 of 4872 differ.
 
 ## Fingerprints (`fingerprints.py --check fingerprints.json`, one process per q)
 

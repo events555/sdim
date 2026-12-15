@@ -19,7 +19,8 @@ Large files live under `$XPLAT` (default `/pscratch/sd/s/sohan100/sdim-xplat`):
 Each node gets its own copy under `/tmp/sdim-arm64`.
 
 Results per candidate: [RESULTS-b11.md](RESULTS-b11.md), [RESULTS-b12a.md](RESULTS-b12a.md), [RESULTS-b12.md](RESULTS-b12.md),
-[RESULTS-b13.md](RESULTS-b13.md), [RESULTS-b16.md](RESULTS-b16.md).
+[RESULTS-b13.md](RESULTS-b13.md), [RESULTS-b16.md](RESULTS-b16.md), [RESULTS-b18.md](RESULTS-b18.md) (b17-b19),
+[RESULTS-t26.md](RESULTS-t26.md) (t26 = b21), [RESULTS-t27.md](RESULTS-t27.md) (t27 = b22's wheels).
 
 | script | runs on | does |
 | --- | --- | --- |
@@ -45,6 +46,7 @@ Results per candidate: [RESULTS-b11.md](RESULTS-b11.md), [RESULTS-b12a.md](RESUL
 | `compare_digests.py <ref.json> <other.json>...` | host | How many cases differ per file and the first that differs; exit 1 on any difference. |
 | `scan_wheel.sh <cand> <build out> [x86 pure wheel dir]` | host | Archives the candidate's wheels in `$XPLAT/<cand>-aarch64` with `SHA256SUMS`, disassembles the native module with the rootfs `objdump` and counts contracted FP instructions (`fmadd`/`fmsub`/`fnmadd`/`fnmsub`/`fmla`/`fmls`; there must be none), lists its libm imports, and compares the pure wheel file by file with the x86_64 one. |
 | `fp_seq.py <a dis.txt> <b dis.txt>` | host | Compares the floating-point instructions (arithmetic, conversions, compares, with their registers) of two candidates' `scan_wheel.sh` disassemblies: counts, opcode and (opcode + registers) multisets, and the blocks that differ in address order. Equal multisets with only moved blocks mean the new native code neither adds nor changes an FP instruction. |
+| `fn_diff.py <a dis.txt> <b dis.txt> [name] [lines]` | host | Every other instruction: splits two disassemblies at their dynamic symbols and compares each region's mnemonic sequence, then mnemonics + operands with addresses normalized, printing each differing region's common prefix/suffix and (for `name`) the differing middle. t26 -> t27: 289 of 290 regions identical; the other is decode_tables' new reserve bound (RESULTS-t27.md). |
 | `probe/run_probe.sh <out>` | host | Timing reproducer. Runs `FILES` (from `SUB`) with `probe/perfprobe.py` on x86_64 natively, on the same x86_64 venv under `qemu-x86_64` (twice, so numba's cache is warm for the second run), and on aarch64 under `qemu-aarch64`. It records every `perf_counter`/`process_time` interval the tests measure. A `python-qemu` wrapper set as argv[0] keeps subprocesses emulated too. |
 | `probe/probe8.py [loaded]` | guest | Minimal reproducer of shepherd's `test_small_first_calls_do_not_make_the_certified_tables` as it runs inside its file (`_LOADED` set): prints `_decode_batch`'s cumulative time against `_AMORTIZE` times the table-build estimate after each call. |
 | `probe/probe9.py <checkout> [limit]` | guest | Measured version of shepherd's `test_parent_stops_a_slow_stage`: runs its two `bench_sampling.py` commands and the stage again with `--time-limit 300`, printing every cell and wall time; `limit` replaces the test's 2 s. |
