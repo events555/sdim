@@ -691,7 +691,13 @@ nb::object dem_sampler_new(nb::handle ctx, nb::handle mechanisms, int64_t d, int
     auto item = [&](Py_ssize_t k) { return nb::handle(PyTuple_GET_ITEM(c, k)); };
     PyObject* names_s = item(10).ptr();
     PyObject* names_b = item(11).ptr();
-    if (!PyType_Check(item(0).ptr()) || !PyType_Check(item(1).ptr()) || !PyTuple_CheckExact(names_s)
+    // object.__new__ called from C below skips the check that refuses a class with another C base (a dict
+    // made so has no keys table): each class's own tp_new must be object.__new__, as sdim's are.
+    auto plain = [](nb::handle type) {
+        return PyType_Check(type.ptr())
+               && reinterpret_cast<PyTypeObject*>(type.ptr())->tp_new == PyBaseObject_Type.tp_new;
+    };
+    if (!plain(item(0)) || !plain(item(1)) || !PyTuple_CheckExact(names_s)
         || PyTuple_GET_SIZE(names_s) != 20 || !PyTuple_CheckExact(names_b) || PyTuple_GET_SIZE(names_b) != 3
         || !PyLong_CheckExact(item(6).ptr()) || !PyLong_CheckExact(seed.ptr()))
         return nb::none();

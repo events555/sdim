@@ -616,13 +616,18 @@ nb::object store_detector_records(ConstInt64Vector ends, ConstInt64Vector block_
         if (g[b] == kM || g[b] == kMX) {
             measured += count;
         } else if ((g[b] == 19 || g[b] == 20) && count > 0) {
-            PyObject* p = PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(b));
-            if (!PyDict_CheckExact(p)) return nb::none();
-            PyObject* expr = PyDict_GetItemWithError(p, expr_key.ptr());
-            if (expr == nullptr) {
+            // The lookup can run a key's __eq__ (Python code), which can change the list and free the
+            // dict: the list's length is checked again for each block, and the dict and expression held.
+            if (PyList_GET_SIZE(params.ptr()) != static_cast<Py_ssize_t>(n_blocks)) return nb::none();
+            nb::object p = nb::borrow(PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(b)));
+            if (!PyDict_CheckExact(p.ptr())) return nb::none();
+            PyObject* found = PyDict_GetItemWithError(p.ptr(), expr_key.ptr());
+            if (found == nullptr) {
                 if (PyErr_Occurred()) PyErr_Clear();
                 return nb::none();
             }
+            nb::object expr_held = nb::borrow(found);
+            PyObject* expr = expr_held.ptr();
             if (!PyUnicode_CheckExact(expr)) return nb::none();
             const int known = PyDict_Contains(seen_expressions.ptr(), expr);
             if (known < 0) throw nb::python_error();

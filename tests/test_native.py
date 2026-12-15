@@ -187,6 +187,488 @@ def test_the_extension_module_checks_its_own_arguments():
     _native.axpy_mod(buf, buf, 1, 7)                     # the same array is fine
 
 
+def test_make_instructions_reads_the_lists_once_when_setattr_changes_them():
+    _require_native()
+    from sdim import _native
+
+    controls, targets = [1, 2, 3], [4, 5, 6]
+
+    class Emptying:
+        def __setattr__(self, key, value):
+            controls.clear()
+            targets.clear()
+            object.__setattr__(self, key, value)
+
+    made = _native.make_instructions(Emptying, 0, "CNOT", controls, targets, 5, "CNOT", {})
+    assert [(op.qudit_index, op.target_index) for op in made] == [(1, 4), (2, 5), (3, 6)]
+
+
+@pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
+@pytest.mark.parametrize("offset", range(9))
+def test_make_instructions_copies_the_lists_safely_when_the_gc_runs(offset):
+    # A garbage cycle's finalizer empties both lists at the GC allocation `offset` after the threshold
+    # is set, possibly inside the copies of the lists (30 items: GC allocations).  The result is None
+    # (the lists changed while they were read) or the instructions of the lists as they were.
+    _require_native()
+    import gc
+
+    from sdim import _native
+
+    controls, targets = list(range(30)), list(range(30, 60))
+    keep = []
+
+    class Bomb:
+        def __init__(self):
+            self.me = self
+
+        def __del__(self):
+            controls.clear()
+            targets.clear()
+
+    class Op:
+        pass
+
+    threshold = gc.get_threshold()
+    gc.collect()
+    try:
+        keep.extend([] for _ in range(200))      # empties the list free list
+        Bomb()
+        gc.set_threshold(gc.get_count()[0] + offset)
+        made = _native.make_instructions(Op, 0, "CNOT", controls, targets, 5, "CNOT", {})
+    finally:
+        gc.set_threshold(*threshold)
+    # [] when the finalizer ran before the call read the lists
+    pairs = None if made is None else [(op.qudit_index, op.target_index) for op in made]
+    assert pairs in (None, [], [(k, 30 + k) for k in range(30)])
+
+
+def test_gate_table_copy_refuses_a_type_without_tp_new():
+    _require_native()
+    from sdim import _native
+
+    class GateData:
+        pass
+
+    gate_data = GateData()
+    gate_data.gateMap, gate_data.aliasMap = {}, {}
+    with pytest.raises(TypeError, match="cannot create"):
+        _native.gate_table_copy(gate_data, type(iter([])), (("FOO", 0, 999, None),), {}, 1)
+    assert gate_data.gateMap == {}
+
+
+def test_store_checks_hold_what_a_key_eq_can_free():
+    _require_native()
+    from sdim import _native
+
+    class Op:
+        pass
+
+    params = []
+
+    class Emptying:
+        def __hash__(self):
+            return hash("expr")
+
+        def __eq__(self, other):
+            params.clear()
+            return False
+
+    first = {Emptying(): 1, "expr": "rec[-1]"}
+    params.extend([first, {"expr": "rec[-2]"}])
+    ones = np.ones(2, dtype=np.int64)
+    assert _native.store_detector_exprs(np.cumsum(ones), 19 * ones, params) is None
+
+    measure, detector = Op(), Op()
+    measure.gate_id, detector.gate_id = 14, 19
+    detector.params = {"expr": "".join(["rec[-", "1]"])}
+    expected = "".join(["rec[-", "1]"])
+    seen, junk = [], []
+
+    class Deleting:
+        def __hash__(self):
+            return hash(expected)
+
+        def __eq__(self, other):
+            detector.params.pop("expr", None)  # a lookup can compare the same key twice
+            return False
+
+    def needed(source):
+        junk.extend("".join(["x" * 4, str(i)]) for i in range(64))     # reuses freed memory
+        seen.append(source)
+        return 1
+
+    assert _native.list_checks([measure, detector], Op, np.zeros(64, dtype=np.bool_), {Deleting(): 0}, needed)
+    assert seen == [expected]
+
+
+def test_tableau_runs_check_each_row_where_draw_can_change_it():
+    _require_native()
+    from sdim import _native
+    from sdim.tableau.tableau_runner import _BIT_CODES, _H, _MEASURE
+
+    def program():
+        return np.array([[_H, 0, 0, 0, 0], [_MEASURE, 0, 0, 0, 0], [_H, 1, 0, 0, 0]], dtype=np.int64)
+
+    def changing(prog):
+        def draw(d):
+            prog[2, 1] = 1 << 40
+            return 0
+        return draw
+
+    def zeros(*shape, dtype=np.int64):
+        return np.zeros(shape, dtype=dtype)
+
+    def out():
+        return zeros(4), zeros(4), zeros(4, dtype=np.bool_)
+
+    eye = np.eye(2, dtype=np.int64)
+    prog = program()
+    with pytest.raises(ValueError, match="qudit out of range"):
+        _native.tableau_run(prog, _BIT_CODES, zeros(2, 2), eye.copy(), zeros(2), eye.copy(), zeros(2, 2), zeros(2),
+                            3, 3, 1, False, *out(), zeros(2), changing(prog))
+    for shot in (_native.BitsShot(2), _native.DenseShot(2, 3)):
+        prog = program()
+        with pytest.raises(ValueError, match="qudit out of range"):
+            shot.run(prog, _BIT_CODES, *out(), changing(prog))
+        prog, results = program(), [[], []]
+        with pytest.raises(ValueError, match="qudit out of range"):
+            shot.run_results(prog, _BIT_CODES, changing(prog), None, lambda *a: a, False, {1: 0}, None, results, 4)
+        assert results == [[[(0, False, 0)]], []]
+
+
+@pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
+@pytest.mark.parametrize("offset", range(9))
+def test_fill_results_checks_results_again_after_its_flat_list_allocation(offset):
+    # The finalizer of a garbage cycle runs at the GC allocation `offset` after the second result;
+    # at one offset that is the flat list's, after `results` was counted and before it is read.
+    _require_native()
+    import gc
+
+    from sdim import _native
+
+    results, keep = [[], []], []
+
+    class Bomb:
+        def __init__(self):
+            self.me = self
+
+        def __del__(self):
+            if results[0]:
+                results[0][0] = []
+
+    calls = []
+
+    def make(q, det, v):
+        calls.append(q)
+        if len(calls) == 2:
+            keep.extend([] for _ in range(200))      # empties the list free list
+            Bomb()
+            gc.set_threshold(gc.get_count()[0] + offset)
+        return (q, det, v)
+
+    ops = np.array([0, 1], dtype=np.int64)
+    values = np.zeros(2, dtype=np.int64)
+    det = np.zeros(2, dtype=np.bool_)
+    threshold = gc.get_threshold()
+    gc.collect()
+    try:
+        flat = _native.fill_results(make, False, {0: 0, 1: 1}, ops, values, det, 2, results)
+        assert flat == [(0, False, 0), (1, False, 0)]
+    except IndexError:                               # emptied before the flat list: as Python reads it
+        assert results[0] == [[]]
+    finally:
+        gc.set_threshold(*threshold)
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/cpuinfo"), reason="reads the CPU flags of Linux")
+def test_avx512_is_offered_only_with_every_subset_its_kernels_use():
+    # The avx512 kernels use AVX-512 F, CD, BW, DQ and VL (x86-64-v4); a Xeon Phi has F and CD only.
+    _require_native()
+    if "avx512" not in _backend.native_supported_isas():
+        return
+    with open("/proc/cpuinfo") as f:
+        flags = next((line.split(":", 1)[1].split() for line in f if line.startswith("flags")), [])
+    assert {"avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl"} <= set(flags)
+
+
+@pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
+@pytest.mark.parametrize("offset", range(9))
+def test_store_params_snapshot_checks_the_blocks_again_after_its_list_allocation(offset):
+    # A garbage cycle's finalizer runs at the GC allocation `offset` after the threshold is set; at
+    # one offset that is the snapshot list's, between the two passes over the blocks.
+    _require_native()
+    import gc
+
+    from sdim import _native
+
+    blocks = [(0, 0, 0, 0, {"expr": "rec[-1]", "p": 1}), (0, 0, 0, 0, {"q": 2.0})]
+    keep = []
+
+    class Bomb:
+        def __init__(self):
+            self.me = self
+
+        def __del__(self):
+            blocks[0] = None
+
+    threshold = gc.get_threshold()
+    gc.collect()
+    try:
+        keep.extend([] for _ in range(200))      # empties the list free list
+        Bomb()
+        gc.set_threshold(gc.get_count()[0] + offset)
+        out = _native.store_params_snapshot(blocks, 2)
+    finally:
+        gc.set_threshold(*threshold)
+    assert out in (None, [2, "expr", "rec[-1]", "p", 1, 1, "q", 2.0])
+
+
+def test_fast_results_need_a_class_that_object_new_makes():
+    # object.__new__ called from C would make a dict subclass without its keys table.
+    _require_native()
+    from sdim import _native
+
+    class Results(dict):
+        def __init__(self, *args):
+            pass
+
+    ops, values, det = np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.bool_)
+    with pytest.raises(TypeError, match="object.__new__"):
+        _native.fill_results(Results, True, {0: 0}, ops, values, det, 1, [[]])
+    assert _native.fill_results(Results, False, {0: 0}, ops, values, det, 1, [[]]) == [{}]
+
+
+def test_params_expressions_holds_its_params_while_a_key_eq_runs():
+    # Looking up "expr" runs the __eq__ of a key with the same hash; one that clears the list must
+    # not make the next item read through the list's freed array.
+    _require_native()
+    from sdim import _native
+
+    params = []
+
+    class Key:
+        armed = False
+
+        def __hash__(self):
+            return hash("expr")
+
+        def __eq__(self, other):
+            if Key.armed:
+                Key.armed = False
+                params.clear()
+            return False
+
+    params += [{Key(): 0, "expr": "a"}, {"expr": "b"}, {"expr": "c", "label": "L"}]
+    keep = list(params)
+    Key.armed = True
+    out = np.zeros(3, dtype=np.int64)
+    assert _native.params_expressions(params, out, True) == (["a", "b", "c"], ["", "", "L"])
+    assert out.tolist() == [0, 1, 2] and len(keep) == 3
+
+
+def test_store_detector_records_holds_its_params_while_a_key_eq_runs():
+    _require_native()
+    from sdim import _native
+
+    params = []
+
+    class Emptying:
+        def __hash__(self):
+            return hash("expr")
+
+        def __eq__(self, other):
+            params.clear()
+            return False
+
+    first = {Emptying(): 1, "expr": "rec[-1]"}
+    params.extend([first, {"expr": "rec[-2]"}, {"expr": "rec[-3]"}])
+    ends = np.array([1, 2, 3], dtype=np.int64)
+    gid = np.array([19, 19, 19], dtype=np.int64)
+    assert _native.store_detector_records(ends, gid, params) is None       # the list changed: Python's path
+    params.extend([{"expr": "rec[-1]"}, {"expr": "rec[-2]"}, {"expr": "rec[-1]"}])
+    assert _native.store_detector_records(ends, gid, params) == (["rec[-1]", "rec[-2]"], [0, 0], 3, 0, 0)
+
+
+def test_store_terms_holds_its_params_while_resolve_runs():
+    _require_native()
+    from sdim import _native
+
+    params = []
+
+    def emptying(expr):
+        params.clear()
+        return (0, False, (), ())
+
+    ends, gid = np.array([1, 2], dtype=np.int64), np.array([19, 19], dtype=np.int64)
+    at, seen = np.array([0, 1], dtype=np.int64), np.array([5, 5], dtype=np.int64)
+    params.extend([{"expr": "rec[-1]" + "x" * 40, "label": "a"}, {"expr": "rec[-2]" + "y" * 40}])
+    assert _native.store_terms(ends, gid, params, at, seen, emptying) is None       # the list changed: Python's path
+    params.extend([{"expr": "rec[-1]", "label": "a"}, {"expr": "rec[-2]"}])
+    out = _native.store_terms(ends, gid, params, at, seen, lambda expr: (0, False, (), ()))
+    assert out[:4] == (2, 0, ["a", ""], []) and out[7] is None
+
+
+def test_store_frame_detectors_holds_its_params_while_a_key_eq_runs():
+    _require_native()
+    from sdim import _native
+
+    params = []
+
+    class Emptying:
+        def __hash__(self):
+            return hash("expr")
+
+        def __eq__(self, other):
+            params.clear()
+            return False
+
+    ends, gid = np.array([1, 2], dtype=np.int64), np.array([19, 19], dtype=np.int64)
+    at, seen = np.array([0, 1], dtype=np.int64), np.array([5, 5], dtype=np.int64)
+    templates, compiled = {"rec[-1]": ("src", (0,), 1, False)}, {("src", 3): lambda *a: 0}
+    rows = np.zeros(5, dtype=np.int64)
+
+    def call():
+        return _native.store_frame_detectors(ends, gid, params, at, seen, templates, compiled, 3, 3, rows,
+                                             lambda s, d: (0, {}))
+
+    params.extend([{Emptying(): 1, "expr": "rec[-1]"}, {"expr": "rec[-1]"}])
+    assert call() is None       # the list changed: Python's path
+    params.extend([{"expr": "rec[-1]"}, {"expr": "rec[-1]"}])
+    out = call()
+    assert out[0] == [(0, "", [0], False), (1, "", [0], False)] and out[2:] == (2, 0, None)
+
+
+def test_store_block_arrays_holds_its_blocks_while_len_runs():
+    _require_native()
+    from sdim import _native
+
+    blocks = []
+
+    class Emptying:
+        def __len__(self):
+            blocks.clear()
+            return 1
+
+        def __iter__(self):
+            return iter([0])
+
+    blocks.extend([(Emptying(), (), 5, 1, {}), ((1,), (), 5, 1, {}), ((2,), (), 5, 1, {})])
+    with pytest.raises(ValueError, match="count out of range"):
+        _native.store_block_arrays(blocks, 3)
+    blocks.extend([((0,), (), 5, 1, {}), ((1,), (), 5, 1, {}), ((2,), (), 5, 1, {})])
+    out = _native.store_block_arrays(blocks, 3)
+    assert out[0].tolist() == [1, 2, 3] and out[5].tolist() == [0, 1, 2] and out[7] == [1, 2, 3]
+
+
+def test_fresh_tableau_holds_what_it_reads_from_the_state_while_a_key_eq_runs():
+    _require_native()
+    from sdim import _native
+
+    keys = ("x", "z", "ph", "dx", "dz", "dph")
+    state = {}
+
+    class Emptying:
+        def __hash__(self):
+            return 12345        # no lookup compares it: only the loop over the state's keys does
+
+        def __eq__(self, other):
+            state.clear()
+            return False
+
+    class Tableau:
+        pass
+
+    def fill():
+        state["num_qudits"] = 2
+        state["dimension"] = int("1000003")         # a heap int that only the state holds
+        for k in keys:
+            state[k] = np.zeros(2 if k in ("ph", "dph") else (2, 2), dtype=np.int64)
+
+    state[Emptying()] = 0
+    fill()
+    assert _native.fresh_tableau(state, Tableau, keys, (int,)) is None     # the state changed: Python's path
+    state["extra"] = 0
+    fill()
+    made = _native.fresh_tableau(state, Tableau, keys, (int,))
+    assert type(made) is Tableau and made._fast_key[6:8] == (1000003, 2)
+
+
+def test_native_objects_need_classes_that_object_new_makes():
+    # object.__new__ called from C would make a dict subclass without its keys table.
+    _require_native()
+    import threading
+
+    import sdim
+    from sdim import _native
+    from sdim import dem as m
+
+    class Plain:
+        pass
+
+    class Mapping(dict):
+        pass
+
+    keys = ("x", "z", "ph", "dx", "dz", "dph")
+    state = {"num_qudits": 2, "dimension": 3}
+    for k in keys:
+        state[k] = np.zeros(2 if k in ("ph", "dph") else (2, 2), dtype=np.int64)
+    assert _native.fresh_tableau(dict(state), Mapping, keys, (int,)) is None
+    assert type(_native.fresh_tableau(dict(state), Plain, keys, (int,))) is Plain
+
+    c = sdim.Circuit(1, 3)
+    c.add_gate("N1", 0, prob=0.1)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", 0, params={"expr": "rec[-1]"})
+    model = m.DetectorErrorModel.from_circuit(c)
+    d = model.dimension
+    ctx = (m.CompiledDemSampler, m._BlockStream, (0, m._NO_STATES), m.ErrorMechanism, m._LOG_KEEP_CACHE, m._log_keep,
+           m._SAMPLE_CHUNK, m._NO_TABLES, m._NO_LOOSE, threading.Lock, m._SAMPLER_FIELDS, ("_key", "_ahead", "_kept"), 64)
+
+    def new(ctx):
+        return _native.dem_sampler_new(ctx, model.mechanisms, d, model.num_detectors, model.num_observables, True,
+                                       m._MONTGOMERY.get(d) or m._montgomery(d), 1, m._sample_dtype(np.uint8, d))
+
+    assert new((Mapping,) + ctx[1:]) is None
+    assert new(ctx[:1] + (Mapping,) + ctx[2:]) is None
+    assert type(new(ctx)) is m.CompiledDemSampler
+
+
+@pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
+@pytest.mark.parametrize("offset", range(9))
+def test_detector_entries_holds_its_labels_across_its_allocations(offset):
+    # A garbage cycle's finalizer runs at the GC allocation `offset` after the threshold is set: in the
+    # copy of the labels or inside the loop over the rows.  Clearing the labels there must not matter.
+    _require_native()
+    import gc
+
+    from sdim import _native
+
+    table = np.arange(90, dtype=np.int64).reshape(30, 3)   # 30 labels: their tuple is a GC allocation
+    labels = [f"D{k}" for k in range(30)]
+    keep = []
+
+    class Bomb:
+        def __init__(self):
+            self.me = self
+
+        def __del__(self):
+            labels.clear()
+
+    threshold = gc.get_threshold()
+    gc.collect()
+    try:
+        keep.extend([] for _ in range(200))      # empties the list free list
+        Bomb()
+        gc.set_threshold(gc.get_count()[0] + offset)
+        try:
+            out = _native.detector_entries(table, None, labels, np.zeros(30, dtype=np.bool_), 10)
+        except ValueError:
+            out = None                            # the labels changed before they were read
+    finally:
+        gc.set_threshold(*threshold)
+    assert out in (None, [(10 + k, f"D{k}", [3 * k, 3 * k + 1, 3 * k + 2], False) for k in range(30)])
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 @pytest.mark.parametrize("shift", [1, -1, 3, -8])
 def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):
