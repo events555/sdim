@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from circuits import MemoryCircuit, record_expression, to_stim_text  # noqa: E402
 from harness import (NotSupported, Settings, Step, StatsAccumulator, decomposed_dem_path, serve,  # noqa: E402
-                     time_call, time_per_shot, wilson)
+                     summarize, time_call, time_per_shot, wilson)
 
 # The sdim gate of each IR operation. R is sdim's RESET (sdim's "R" is an alias of H).
 GATE_NAMES = {"R": "RESET", "M": "M", "H": "H", "H_INV": "H_INV", "CX": "CNOT", "CX_INV": "CNOT_INV"}
@@ -190,23 +190,35 @@ def step_build(ctx):
     return time_call(lambda: to_sdim(ctx.ir), ctx.settings)
 
 
+def _compile_times(ctx, compile_one, *, model=False):
+    from sdim.dem import DetectorErrorModel
+
+    def prepare():
+        circuit = to_sdim(ctx.ir)
+        return DetectorErrorModel.from_circuit(circuit) if model else circuit
+
+    out = time_call(compile_one, ctx.settings, prepare=prepare)
+    shared = prepare()
+    cached = time_call(compile_one, ctx.settings, prepare=lambda: shared)
+    out["extra"] = {"fresh_object": True, "warm_cached": summarize(cached["values"])}
+    return out
+
+
 def step_dem(ctx):
     from sdim.dem import DetectorErrorModel
-    c = _circuit(ctx)
-    out = time_call(lambda: DetectorErrorModel.from_circuit(c), ctx.settings)
+    out = _compile_times(ctx, DetectorErrorModel.from_circuit)
     dem = _dem(ctx)
-    out["extra"] = {"mechanisms": len(dem.mechanisms), "detectors": dem.num_detectors}
+    out["extra"].update(mechanisms=len(dem.mechanisms), detectors=dem.num_detectors)
     return out
 
 
 def step_frame_compile(ctx):
     from sdim import Program
-    c = _circuit(ctx)
     method = _sampler_settings(ctx).get("frame_method", "frame")
     _seed(ctx.settings)
-    out = time_call(lambda: Program(c).sample_detectors(1, dtype="auto", method=method), ctx.settings)
+    out = _compile_times(ctx, lambda c: Program(c).sample_detectors(1, dtype="auto", method=method))
     if _sampler_settings(ctx):
-        out["extra"] = _sampler_extra(ctx, "frame_compile")
+        out["extra"].update(_sampler_extra(ctx, "frame_compile"))
     return out
 
 
@@ -228,11 +240,11 @@ def step_measure_sample(ctx):
 
 
 def step_dem_compile(ctx):
-    dem = _dem(ctx)
     fast = bool(_sampler_settings(ctx).get("dem_fast"))
-    out = time_call(lambda: dem.compile_sampler(ctx.settings.seed, dtype="auto", fast=fast).sample(1), ctx.settings)
+    out = _compile_times(ctx, lambda dem: dem.compile_sampler(ctx.settings.seed, dtype="auto", fast=fast).sample(1),
+                         model=True)
     if _sampler_settings(ctx):
-        out["extra"] = _sampler_extra(ctx, "dem_compile")
+        out["extra"].update(_sampler_extra(ctx, "dem_compile"))
     return out
 
 
@@ -251,11 +263,10 @@ def step_dem_sample(ctx):
 
 def step_decoder_compile(ctx):
     from shepherd.decoder import Decoder
-    dem = _dem(ctx)
     name = ctx.settings.options.get("decoder", "pymatching")
     settings = _decoder_settings(ctx)
-    out = time_call(lambda: Decoder.create(name, **settings).compile_decoder_for_dem(dem), ctx.settings)
-    out["extra"] = _decoder_extra(ctx)
+    out = _compile_times(ctx, lambda dem: Decoder.create(name, **settings).compile_decoder_for_dem(dem), model=True)
+    out["extra"].update(_decoder_extra(ctx))
     return out
 
 

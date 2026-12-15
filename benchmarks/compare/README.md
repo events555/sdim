@@ -26,6 +26,20 @@ export COMPARE_PYTHON_QUICKQUDITS=/root/venv-qq/bin/python
 A tool with no Python given, or whose Python is missing, gets `unavailable` cells, and the
 reason says how to set it.
 
+### Separate packed and tableau runs
+
+After the full run, `python benchmarks/compare/supplement.py` uses the same environments,
+thread settings and adapters for each Stim and xtim speed circuit. It needs both competitors.
+It runs each step in its own fresh process, matching sdim's packed batch to the packed
+competitor's shot count. It separately times `sample_detectors(method="dem", bit_packed=True)`
+against the circuit sampler; this opt-in stream is not the default frame sampler. Stim's
+`tableau_run` is compared with both sdim APIs. The script writes `results/supplement.json`
+only after all jobs succeed. Times are seconds per shot for warm samplers, seconds per call
+for tableau and first calls. Neither this file nor the raw QuickQudits `array_values_s`
+changes the default tables. For installed-wheel checks, move the **extracted copy** of
+`sdim/` out of the runner's checkout before setting `PYTHONPATH`; verify `sdim.__file__`
+is under the environment's site-packages.
+
 Useful options:
 
 - `--suites stim,quickqudits`: run only some suites.
@@ -63,6 +77,15 @@ A full run also refreshes the marked sections of `benchmarks/COMPARISON.md`, and
 `test_compare.py` checks that those sections are what the summaries give. With `--quick`, the
 output goes to `results/quick/`, which git ignores. Adapter stderr goes to `results/logs/` (also
 ignored), or to `results/quick/logs/` with `--quick`.
+
+Run `python benchmarks/compare/review/recount.py` after a full run to refresh the
+`BEGIN headline` table from the saved summaries; tests check the table verbatim.
+Run `python benchmarks/compare/supplement.py` separately on the same idle machine
+with the same environments and affinity. It writes `results/supplement.json`:
+matched packed batches for the two qubit suites and separate default/array
+tableau calls against Stim. The competitor sets the per-step batch size using
+the ordinary harness growth rule; the sdim jobs use that batch for all repeats.
+These supplemental jobs do not replace any default comparison.
 
 ## Files
 
@@ -109,8 +132,11 @@ Every adapter reports every step it is asked to run. `harness.STEP_INFO` lists t
 - `dem_lines`
 
 A timing cell shows the median of `repeats` (5) timed runs after a warm-up, with the minimum and
-maximum in parentheses. The first call is reported separately, because it includes any compile or
-JIT time. Per-shot steps grow the batch until one call takes `target` seconds (default 1 s) and
+maximum in parentheses. For `dem`, `frame_compile`, `dem_compile` and `decoder_compile`,
+sdim prepares a fresh circuit or DEM **outside** each timed interval. The separate
+`extra.warm_cached` timing reuses a single input; it never determines the headline.
+The first call is reported separately in a warm process: steps in a job share an
+interpreter, and startup imports are not timed. Per-shot steps grow the batch until one call takes `target` seconds (default 1 s) and
 holds at least `min_batch` shots (default 4096). A batch stops growing at `max_shots` (default
 2^20), which is lowered to `max_values` (default 2^28) over the circuit's widest record
 (measurements, or detectors plus observables) but not below `min_batch`. The cap is the same for
