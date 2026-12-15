@@ -4,6 +4,7 @@
 #include "compile.hpp"
 #include "numpy_out.hpp"
 #include "dem_parts.hpp"
+#include "scratch_lease.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -22,6 +23,40 @@ nb::object n_det_obj(int64_t v) { return nb::int_(v); }
 nb::object to_numpy(std::vector<int64_t>&& values) {
     return numpy_array<int64_t>(std::move(values));
 }
+
+// The working vectors of dem_compile_store (see scratch_lease.hpp); the passes' results that hold
+// Python objects stay in the call, and borrow only their vectors from here.
+struct FusedScratch {
+    std::vector<int64_t> gid, noise_gid, noise_q, noise_t, block_of, op_gid, op_qa, op_qb, op_scalar, order, rptr,
+        rtgt, rcoef, gate_op, recs, tgts, coefs;
+    std::unique_ptr<bool[]> none;
+    size_t none_size = 0;
+    std::vector<char> drop;
+    NoiseSplit split;
+    NoiseRowInts row_ints;
+    StoreIr ir;
+    DemPrep prep;
+
+    void trim() {
+        trim_vectors(kScratchBound, gid, noise_gid, noise_q, noise_t, block_of, op_gid, op_qa, op_qb, op_scalar,
+                     order, rptr, rtgt, rcoef, gate_op, recs, tgts, coefs, split.noise_at, split.ir_index,
+                     split.kept_before, row_ints.codes, row_ints.q0, row_ints.q1, ir.ir, ir.noise_kind,
+                     ir.noise_mode, ir.detector_at, ir.detector_seen, ir.noise_log_q, prep.qb, prep.mul_a,
+                     prep.mul_inv, prep.rec_of_op, drop);
+        if (none_size > kScratchBound) {
+            none.reset();
+            none_size = 0;
+        }
+    }
+};
+
+// Lends `a`'s vectors to `b` until it goes, which swaps them back.
+struct Borrow {
+    std::vector<int64_t>& a;
+    std::vector<int64_t>& b;
+    Borrow(std::vector<int64_t>& a_, std::vector<int64_t>& b_) : a(a_), b(b_) { a.swap(b); }
+    ~Borrow() { a.swap(b); }
+};
 
 // The unit-fault responses of `_compile` (its arguments of _Compiled after the dimension) for the
 // store's block arrays, or None where `_compile` would take another path or raise: nothing here
@@ -46,8 +81,16 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
         last = ends.data()[b];
     }
     if (static_cast<size_t>(last) != count) return nb::none();
-    std::vector<int64_t> gid(count);
-    std::unique_ptr<bool[]> none(new bool[2 * count + 1]);
+    ScratchLease<FusedScratch> lease;
+    FusedScratch& sc = *lease;
+    std::vector<int64_t>& gid = sc.gid;
+    gid.resize(count);
+    // The qudit and target None flags, one after the other.
+    if (sc.none_size < 2 * count + 1) {
+        sc.none.reset(new bool[2 * count + 1]);
+        sc.none_size = 2 * count + 1;
+    }
+    bool* none = sc.none.get();
     size_t start = 0;
     for (size_t b = 0; b < blocks; ++b) {
         const size_t end = static_cast<size_t>(ends.data()[b]);
@@ -59,14 +102,21 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
         start = end;
     }
     // _store_split.
-    NoiseSplit split;
-    if (split_noise_core(gid.data(), qudits.data(), targets.data(), none.get(), none.get() + count, count, n_qudits,
+    NoiseSplit& split = sc.split;
+    if (split_noise_core(gid.data(), qudits.data(), targets.data(), none, none + count, count, n_qudits,
                          split, nullptr) != 0)
         return nb::none();
     const std::vector<int64_t>& noise_at = split.noise_at;
     const std::vector<int64_t>& ir_index = split.ir_index;
     const size_t n_noise = noise_at.size();
-    std::vector<int64_t> noise_gid(n_noise), noise_q(n_noise), noise_t(n_noise), block_of(n_noise);
+    std::vector<int64_t>& noise_gid = sc.noise_gid;
+    std::vector<int64_t>& noise_q = sc.noise_q;
+    std::vector<int64_t>& noise_t = sc.noise_t;
+    std::vector<int64_t>& block_of = sc.block_of;
+    noise_gid.resize(n_noise);
+    noise_q.resize(n_noise);
+    noise_t.resize(n_noise);
+    block_of.resize(n_noise);
     for (size_t k = 0; k < n_noise; ++k) {
         const int64_t at = noise_at[k];
         noise_gid[k] = gid[static_cast<size_t>(at)];
@@ -74,16 +124,17 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
         noise_t[k] = targets.data()[at];
         block_of[k] = std::upper_bound(ends.data(), ends.data() + blocks, at) - ends.data();
     }
-    NoiseRowInts row_ints;
+    NoiseRowInts& row_ints = sc.row_ints;
     nb::object rows = noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), params.ptr(),
                                       span(ir_index), n1_id, n_qudits, den1, den2, den4, &row_ints);
     if (rows.is_none() || row_ints.codes.size() != n_noise) return nb::none();
     // The DEM reads no noise modes, so none are computed.
-    StoreIr ir;
+    StoreIr& ir = sc.ir;
     if (!store_ir_core(span(ends), span(gate_ids), span(kinds), params.ptr(), span(qudits), span(targets), n_qudits,
                        dimension, nb::none(), ir))
         return nb::none();
     StoreTerms terms;
+    Borrow borrow_recs(sc.recs, terms.recs), borrow_tgts(sc.tgts, terms.tgts), borrow_coefs(sc.coefs, terms.coefs);
     if (!store_terms_core(span(ends), span(gate_ids), params.ptr(), span(ir.detector_at), span(ir.detector_seen),
                           resolve, terms) ||
         !terms.error.is_none())
@@ -91,13 +142,21 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
 
     // The IR rows of the gates other than noise gates.
     const size_t n_rows = ir.ir.size() / 4;
-    std::vector<char> drop(n_rows, 0);
+    std::vector<char>& drop = sc.drop;
+    drop.assign(n_rows, 0);
     for (size_t k = 0; k < n_noise; ++k) {
         const int64_t r = ir_index[k];
         if (r < 0 || static_cast<size_t>(r) >= n_rows) return nb::none();
         drop[static_cast<size_t>(r)] = 1;
     }
-    std::vector<int64_t> op_gid, op_qa, op_qb, op_scalar;
+    std::vector<int64_t>& op_gid = sc.op_gid;
+    std::vector<int64_t>& op_qa = sc.op_qa;
+    std::vector<int64_t>& op_qb = sc.op_qb;
+    std::vector<int64_t>& op_scalar = sc.op_scalar;
+    op_gid.clear();
+    op_qa.clear();
+    op_qb.clear();
+    op_scalar.clear();
     const size_t n_ops = n_rows - static_cast<size_t>(std::count(drop.begin(), drop.end(), 1));
     op_gid.reserve(n_ops);
     op_qa.reserve(n_ops);
@@ -111,7 +170,7 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
         op_qb.push_back(row[2]);
         op_scalar.push_back(row[3]);
     }
-    DemPrep prep;
+    DemPrep& prep = sc.prep;
     if (!dem_prep_core(span(op_gid), span(op_qa), span(op_qb), span(op_scalar), n_qudits, d, prep) || prep.error != 0)
         return nb::none();
     const int64_t n_recs = prep.n_recs;
@@ -124,13 +183,19 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
     if (inc_tgt.size() != n_inc || inc_coef.size() != n_inc) return nb::none();
     for (size_t k = 0; k < n_inc; ++k)
         if (inc_rec[k] < 0 || inc_rec[k] >= n_recs) return nb::none();
-    std::vector<int64_t> order(n_inc);
+    std::vector<int64_t>& order = sc.order;
+    order.resize(n_inc);
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) {
         const int64_t ra = inc_rec[a], rb = inc_rec[b];
         return ra != rb ? ra < rb : inc_tgt[a] < inc_tgt[b];
     });
-    std::vector<int64_t> rptr(static_cast<size_t>(n_recs) + 1, 0), rtgt(n_inc), rcoef(n_inc);
+    std::vector<int64_t>& rptr = sc.rptr;
+    std::vector<int64_t>& rtgt = sc.rtgt;
+    std::vector<int64_t>& rcoef = sc.rcoef;
+    rptr.assign(static_cast<size_t>(n_recs) + 1, 0);
+    rtgt.resize(n_inc);
+    rcoef.resize(n_inc);
     for (size_t k = 0; k < n_inc; ++k) {
         ++rptr[static_cast<size_t>(inc_rec[k]) + 1];
         rtgt[k] = inc_tgt[order[k]];
@@ -139,7 +204,8 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
     for (size_t r = 0; r < static_cast<size_t>(n_recs); ++r) rptr[r + 1] += rptr[r];
 
     // The noise gates, each probed after the gate before it.
-    std::vector<int64_t> gate_op(n_noise);
+    std::vector<int64_t>& gate_op = sc.gate_op;
+    gate_op.resize(n_noise);
     for (size_t k = 0; k < n_noise; ++k) gate_op[k] = split.kept_before[k] - 1;
     DemResponses out;
     if (dem_responses_core(span(op_gid), span(op_qa), span(prep.qb), span(prep.mul_a), span(prep.mul_inv),

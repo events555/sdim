@@ -5,6 +5,7 @@
 #include "compile.hpp"
 #include "numpy_out.hpp"
 #include "frame_parts.hpp"
+#include "scratch_lease.hpp"
 
 #include <nanobind/ndarray.h>
 
@@ -53,6 +54,13 @@ int64_t inverse_mod(int64_t a, int64_t d) {
     if (r0 != 1) return -1;
     return ((s0 % d) + d) % d;
 }
+
+// prepare_frame's working vectors that it does not return.
+struct PrepScratch {
+    std::vector<int64_t> scalars, rounds;
+    std::vector<uint8_t> two;
+    void trim() { trim_vectors(kScratchBound, scalars, rounds, two); }
+};
 
 constexpr int64_t kZA = 1, kZB = 2;  // sdim.program._Z_A, _Z_B
 
@@ -108,7 +116,16 @@ nb::object prepare_frame(ConstInt64Vector gate_ids, ConstInt64Vector qudit, Cons
     for (size_t i = 0; i < count; ++i)
         if (in_table(magic_table.data(), magic_table.shape(0), g[i]))
             return nb::make_tuple("magic", static_cast<int64_t>(i), g[i]);
-    std::vector<int64_t> op, qa, qb, scalars;
+    size_t m = 0;
+    for (size_t i = 0; i < count; ++i) m += in_table(frame_table.data(), frame_table.shape(0), g[i]);
+    ScratchLease<PrepScratch> lease;
+    std::vector<int64_t>& scalars = lease->scalars;
+    scalars.clear();
+    scalars.reserve(m);
+    std::vector<int64_t> op, qa, qb;
+    op.reserve(m);
+    qa.reserve(m);
+    qb.reserve(m);
     for (size_t i = 0; i < count; ++i) {
         if (!in_table(frame_table.data(), frame_table.shape(0), g[i])) continue;
         op.push_back(g[i]);
@@ -116,8 +133,8 @@ nb::object prepare_frame(ConstInt64Vector gate_ids, ConstInt64Vector qudit, Cons
         qb.push_back(target.data()[i]);
         scalars.push_back(scalar.data()[i]);
     }
-    const size_t m = op.size();
-    std::vector<uint8_t> two(m);
+    std::vector<uint8_t>& two = lease->two;
+    two.assign(m, 0);
     for (size_t k = 0; k < m; ++k) two[k] = in_table(two_qudit_table.data(), two_qudit_table.shape(0), op[k]);
     for (size_t k = 0; k < m; ++k)
         if (qa[k] < -n || qa[k] >= n) return nb::make_tuple("qudit", op[k], qa[k]);
@@ -134,7 +151,19 @@ nb::object prepare_frame(ConstInt64Vector gate_ids, ConstInt64Vector qudit, Cons
     }
     std::vector<int64_t> pa(m, 0), pb(m, 0);
     std::vector<int64_t> record_ops, record_qudit, record_round, measurement_rows, noise_ops;
-    std::vector<int64_t> rounds(static_cast<size_t>(n), 0);
+    std::vector<int64_t>& rounds = lease->rounds;
+    rounds.assign(static_cast<size_t>(n), 0);
+    size_t n_records = 0, n_measured = 0, n_noise = 0;
+    for (size_t k = 0; k < m; ++k) {
+        n_records += op[k] == 14 || op[k] == 15 || op[k] == 16;
+        n_measured += op[k] == 14 || op[k] == 15;
+        n_noise += op[k] == 17 || op[k] == 18;
+    }
+    record_ops.reserve(n_records);
+    record_qudit.reserve(n_records);
+    record_round.reserve(n_records);
+    measurement_rows.reserve(n_measured);
+    noise_ops.reserve(n_noise);
     for (size_t k = 0; k < m; ++k) {
         const int64_t o = op[k];
         if (o == 14 || o == 15 || o == 16) {

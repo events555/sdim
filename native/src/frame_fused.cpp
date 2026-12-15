@@ -4,6 +4,7 @@
 #include "compile.hpp"
 #include "numpy_out.hpp"
 #include "frame_parts.hpp"
+#include "scratch_lease.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -14,6 +15,12 @@ using namespace nb::literals;
 
 namespace sdim_native {
 namespace {
+
+// Columns 1-3 of the store IR, which frame_reference_prep passes on and does not return.
+struct IrColumns {
+    std::vector<int64_t> c1, c2, c3;
+    void trim() { trim_vectors(kScratchBound, c1, c2, c3); }
+};
 
 using Int64Matrix = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using OutInt64 = nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>;
@@ -64,13 +71,16 @@ nb::object frame_reference_prep(PartsInt64 ends, PartsInt64 gate_ids, PartsInt64
     Int64Matrix ir = nb::cast<Int64Matrix>(nb::borrow<nb::tuple>(fast)[0]);
     const size_t m = ir.shape(0);
     if (ir.shape(1) != 4) throw nb::value_error("store_ir rows must have 4 columns");
-    std::vector<int64_t> columns[4];
-    for (auto& column : columns) column.resize(m);
+    // Column 0 is returned; the others are kept per thread between calls.
+    ScratchLease<IrColumns> lease;
+    std::vector<int64_t> first(m);
+    std::vector<int64_t>* columns[4] = {&first, &lease->c1, &lease->c2, &lease->c3};
+    for (size_t c = 1; c < 4; ++c) columns[c]->resize(m);
     for (size_t i = 0; i < m; ++i)
-        for (size_t c = 0; c < 4; ++c) columns[c][i] = ir.data()[4 * i + c];
+        for (size_t c = 0; c < 4; ++c) (*columns[c])[i] = ir.data()[4 * i + c];
     const size_t shape[1] = {m};
-    nb::object out = prepare_frame(PartsInt64(columns[0].data(), 1, shape), PartsInt64(columns[1].data(), 1, shape),
-                                   PartsInt64(columns[2].data(), 1, shape), PartsInt64(columns[3].data(), 1, shape),
+    nb::object out = prepare_frame(PartsInt64(columns[0]->data(), 1, shape), PartsInt64(columns[1]->data(), 1, shape),
+                                   PartsInt64(columns[2]->data(), 1, shape), PartsInt64(columns[3]->data(), 1, shape),
                                    frame_table, non_clifford, two_qudit_frame_table, max_rounds, n, d);
     if (out.is_none() || PyUnicode_Check(nb::borrow<nb::tuple>(out)[0].ptr())) return nb::none();
     // Whether the plan's frame kernel uses Z (_FrameStream's block size): zf.any() or z_live0.any().
@@ -80,7 +90,7 @@ nb::object frame_reference_prep(PartsInt64 ends, PartsInt64 gate_ids, PartsInt64
     bool z_used = false;
     for (size_t i = 0; i < zf.shape(0) && !z_used; ++i) z_used = zf.data()[i] != 0;
     for (size_t i = 0; i < z_live0.shape(0) && !z_used; ++i) z_used = z_live0.data()[i];
-    return nb::make_tuple(program, measuring, fast, ints(std::move(columns[0])), out, z_used);
+    return nb::make_tuple(program, measuring, fast, ints(std::move(first)), out, z_used);
 }
 
 }  // namespace
