@@ -542,6 +542,51 @@ def test_first_call_cache_floor(monkeypatch):
         assert program._frame_cache is not None
 
 
+def test_first_call_below_the_plan_bound_takes_no_random_state(monkeypatch):
+    """A first call whose _frame_plan_bound is below _FIRST_CALL_CACHE_MIN_PLAN_BYTES keeps no cache, so
+    it takes no random.getstate() around its reference shot; the second call takes both and keeps the
+    cache.  The bound is at least the plan's bytes, and the results and states equal those of any floor."""
+    c = _memory(3)
+    monkeypatch.setattr(sdim_program, "_SHARE_FRAME_CACHES", False)
+    sizing = Program(c)
+    sizing.sample_detectors(1)
+    plan_bytes = sdim_program._frame_plan_bytes(sizing._frame_cache.plan)
+    counts = [len(sdim_program._backend.compile_operations(c))]
+    bound = sdim_program._frame_plan_bound(counts, sizing._tableau_size()[0])
+    assert 0 < plan_bytes <= bound
+    getstate = random.getstate
+    taken = []
+
+    def spy():
+        taken.append(1)
+        return getstate()
+
+    runs = []
+    for floor, first_taken in ((0, 2), (bound, 2), (bound + 1, 0)):
+        monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_MIN_PLAN_BYTES", floor)
+        program = Program(c)
+        run = []
+        for call, (method, shots) in enumerate((("sample_detectors", 20), ("sample_measurements", 5),
+                                                ("sample_detectors", 3))):
+            random.seed(7 + call)
+            np.random.seed(7 + call)
+            taken.clear()
+            monkeypatch.setattr(random, "getstate", spy)
+            array = getattr(program, method)(shots)
+            arrays = array if isinstance(array, tuple) else (array,)
+            monkeypatch.setattr(random, "getstate", getstate)
+            if call == 0:
+                assert len(taken) == first_taken
+                assert (program._frame_cache is not None) == (floor == 0)
+            elif call == 1 and floor > 0:
+                assert len(taken) == 2       # the states around the second call's reference shot
+            assert program._frame_cache is not None or call == 0
+            run.append(([np.asarray(a).tobytes() for a in arrays], random.getstate(),
+                        np.random.get_state()[1].tobytes()))
+        runs.append(run)
+    assert runs[0] == runs[1] == runs[2]
+
+
 @pytest.mark.parametrize("replay_calls", [0, 10 ** 9])
 @pytest.mark.parametrize("d", (2, 3, 65537))
 def test_first_call_cache_leaves_the_random_checks_to_its_uses(d, replay_calls, monkeypatch):

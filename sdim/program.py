@@ -3579,6 +3579,21 @@ def _seen_again(slot, circuit, size) -> bool:
     return last is not None and last[0]() is circuit and last[1] == size
 
 
+def _seen_last(slot, circuit, size) -> bool:
+    """Whether `slot` holds (circuit, size), as _seen_again tells, without changing it."""
+    last = slot[0]
+    return last is not None and last[0]() is circuit and last[1] == size
+
+
+def _frame_plan_bound(counts, num_qudits) -> int:
+    """
+    An upper bound of _frame_plan_bytes for circuits of `counts` instructions on `num_qudits`
+    qudits, known before the IR is built: the IR has at most one row per instruction, and each of
+    the plan's arrays has at most one entry of at most 8 bytes per row, or per qudit (z_live0).
+    """
+    return 8 * (12 * sum(counts) + int(num_qudits))
+
+
 def _shared_frame_cache(circuits):
     """The shared _FrameCache of `circuits` (a program's list), or None.  The caller checks that it matches."""
     cache = _SHARED_FRAME_CACHE[0]
@@ -5336,13 +5351,20 @@ class Program:
             # than when this call's cache replaces it below: the call then reuses its memory instead
             # of growing the process by a second cache.  No cache changes a result.
             _SHARED_FRAME_CACHE[0] = None
-        # The states of `random` around the reference shot, which a cache keeps (see below).
-        state_before = random.getstate()
+        # The states of `random` around the reference shot, which a cache keeps (see below): taken
+        # only where this call may keep one, since random.getstate() copies 625 ints (about 10 us,
+        # a share of a small call's cost).  A first call keeps one only where its plan takes at
+        # least _FIRST_CALL_CACHE_MIN_PLAN_BYTES, which _frame_plan_bound bounds from above.
+        keep_states = (signature == self._frame_signature
+                       or store_circuit and _seen_last(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
+                       or _FIRST_CALL_CACHE_BYTES > 0
+                       and _frame_plan_bound(signature[1], size[0]) >= _FIRST_CALL_CACHE_MIN_PLAN_BYTES)
+        state_before = random.getstate() if keep_states else None
         fused = self._fused_reference(shots)
         if fused is not None:
             records, ir_array, detector_info, noise_model, plan, noise, reference = fused
             dimension = plan.dimension
-            state_after = random.getstate()
+            state_after = random.getstate() if keep_states else None
         else:
             noise = None
             self._tableau_noise_enabled = False
@@ -5350,7 +5372,7 @@ class Program:
                 records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
             finally:
                 self._tableau_noise_enabled = True
-            state_after = random.getstate()
+            state_after = random.getstate() if keep_states else None
             if records is None:
                 reference_array = self._results_to_array(self.measurement_results)
                 max_rounds = reference_array.shape[1] if reference_array.ndim > 1 else 0
@@ -5383,7 +5405,7 @@ class Program:
         if store_circuit:
             share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
         again = signature == self._frame_signature or share
-        if again or _FIRST_CALL_CACHE_BYTES > 0:
+        if keep_states and (again or _FIRST_CALL_CACHE_BYTES > 0):
             cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
                                           noise_model, plan, reference,
                                           limit=None if again else _FIRST_CALL_CACHE_BYTES)
