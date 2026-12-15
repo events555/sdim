@@ -1288,13 +1288,15 @@ void gate_columns(I64 off, Cols32 comp_cols, bool inline_ok, Gates gate) {
     const int64_t n_cols = static_cast<int64_t>(comp_cols.shape(0));
     for (size_t i = 0; i < g; ++i) {
         const int64_t start = off(4 * i);
-        const int64_t e0 = off(4 * i + 1) - start;
-        const int64_t e1 = off(4 * i + 2) - start;
-        const int64_t e2 = off(4 * i + 3) - start;
-        const int64_t e3 = off(4 * i + 4) - start;
+        // The ends relative to start as uint64 differences: offsets that are far apart wrap there
+        // instead of overflowing int64 (undefined), and the check below forms no sum.
+        auto end_of = [&](size_t j) {
+            return static_cast<int64_t>(static_cast<uint64_t>(off(4 * i + j)) - static_cast<uint64_t>(start));
+        };
+        const int64_t e0 = end_of(1), e1 = end_of(2), e2 = end_of(3), e3 = end_of(4);
         int64_t* row = gate.data() + 8 * i;
         if (inline_ok && e3 <= 8) {
-            if (e3 > 0 && (start < 0 || start + e3 > n_cols))
+            if (e3 > 0 && (start < 0 || e3 > n_cols - start))
                 throw nb::value_error("frame_events_gate_columns: columns out of range");
             uint64_t code = uint64_t{1} << 63;
             for (int64_t t = 0; t < 8; ++t) {
