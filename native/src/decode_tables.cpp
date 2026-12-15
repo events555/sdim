@@ -289,8 +289,12 @@ void balls(const Graph& g, int64_t size, std::vector<int64_t>& ptr, std::vector<
     ptr.assign(static_cast<size_t>(n + 1), 0);
     node.clear();
     dists.clear();
-    node.reserve(static_cast<size_t>(n * size));
-    dists.reserve(static_cast<size_t>(n * size));
+    const size_t per_node = static_cast<size_t>(std::min(n, size));
+    if (per_node && static_cast<size_t>(n) > node.max_size() / per_node)
+        throw std::length_error("decode_tables: ball allocation too large");
+    const size_t capacity = static_cast<size_t>(n) * per_node;
+    node.reserve(capacity);
+    dists.reserve(capacity);
     radius.assign(static_cast<size_t>(n), kInf);
     std::vector<int64_t> best(static_cast<size_t>(n), kInf), stamp(static_cast<size_t>(n), -1),
         done(static_cast<size_t>(n), -1);
