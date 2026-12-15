@@ -398,6 +398,39 @@ def test_nonlinear_detectors(d):
         _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
 
 
+@pytest.mark.parametrize("d", (2, 3))
+def test_pending_default_tableau_is_made_when_needed(d):
+    """A cache made while the default tableau was pending makes it only when needed: not on cached calls
+    of a program whose tableau is still pending, but when the reference shot runs (results read) or the
+    program's own tableau, made since, is compared; every call equals a fresh Program."""
+    from sdim.tableau.tableau_prime import PendingIdentity
+    c = _memory(d)
+    random.seed(60 + d)
+    np.random.seed(60 + d)
+    program = Program(c)
+    for _ in range(3):
+        _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
+    cache = program._frame_cache
+    assert cache is not None and cache.pending_size is not None and cache._initial is None
+    # The cached call leaves its reference shot pending; reading the results runs it.
+    fresh = _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
+    assert cache._initial is None
+    assert _values(program.measurement_results) == _values(fresh.measurement_results)
+    assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
+    assert cache._initial is not None
+    c = _memory(d)  # a new circuit object: no shared cache
+    program = Program(c)
+    for _ in range(2):
+        _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
+    cache = program._frame_cache
+    assert cache is not None and cache._initial is None
+    assert type(program.initial_tableau) is not PendingIdentity
+    for method in ("sample_detectors", "sample_measurements"):
+        fresh = _check_against_fresh(program, method, 30, lambda: Program(c))
+        assert program._frame_cache is cache and cache._initial is not None
+        assert _values(program.measurement_results) == _values(fresh.measurement_results)
+
+
 def test_pickle_state_uses_the_public_names():
     """A pickled Program holds stabilizer_tableau and measurement_results under their own names, and no cache."""
     program = Program(_memory(3))

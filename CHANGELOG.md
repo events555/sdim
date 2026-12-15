@@ -311,7 +311,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     call. Reference-shot `random.choice` draws are taken in batches from the same Mersenne
     Twister words, so the values are the same. If a `copyreg` entry for `ExtendedTableau` is
     registered after the cache was made, the next call still makes the tableau through that
-    entry, as before.
+    entry, as before. Such a cache makes the identity tableau itself only when a reference shot
+    or a comparison needs it, and checks for plain params dicts more cheaply.
   - The packed q = 2 writer transposes 256 shots per column tile. The packed super-block and its
     event cap are larger: 4 MB of frame, and 2^18 events. Scratch memory per sampler is now up
     to about 8 MB. Outputs do not depend on either size.
