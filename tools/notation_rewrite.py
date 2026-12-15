@@ -24,7 +24,8 @@ of comment lines) gets one decision from the symbols it contains, outside code:
 
 In Python, a zone is also kept for a symbol whose name is an identifier in scope (a parameter,
 variable, attribute or keyword of the enclosing functions and classes, or of the function that a
-comment block directly precedes): there the text most likely names the variable, and renaming it
+comment block directly precedes, or the argnames of a pytest parametrize for the comments on and
+in the module-level table it takes): there the text most likely names the variable, and renaming it
 in prose only would desynchronise the two. L -> d is likewise skipped where d is an identifier.
 
 The reviewed exceptions are the RULES table at the end of this file: per file, a rule selects zones
@@ -294,6 +295,32 @@ def python_scopes(tree: ast.Module, lines: list[str]) -> tuple[list[Scope], froz
             while j >= 1 and lines[j - 1].lstrip().startswith("#"):
                 j -= 1
             scopes.append(Scope(j + 1, node.end_lineno, frozenset(_names(node))))
+    # A module-level table passed to pytest's parametrize: its comments describe the entries, whose
+    # fields have the argnames as names.
+    tables = {}
+    for stmt in tree.body:
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] if isinstance(
+            stmt, ast.AnnAssign) else []
+        for t in targets:
+            if isinstance(t, ast.Name):
+                tables[t.id] = stmt
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "parametrize" and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Name) and node.args[1].id in tables):
+            continue
+        spec = node.args[0]
+        if isinstance(spec, ast.Constant) and isinstance(spec.value, str):
+            argnames = spec.value.split(",")
+        elif isinstance(spec, (ast.Tuple, ast.List)):
+            argnames = [e.value for e in spec.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+        else:
+            continue
+        stmt = tables[node.args[1].id]
+        j = stmt.lineno - 1
+        while j >= 1 and lines[j - 1].lstrip().startswith("#"):
+            j -= 1
+        scopes.append(Scope(j + 1, stmt.end_lineno, frozenset(a.strip() for a in argnames if a.strip())))
     top = set()
     for stmt in tree.body:
         if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -429,6 +456,10 @@ def find_symbols(zone: Zone, extra_code: tuple = ()) -> list[tuple[int, str]]:
         for m in rx.finditer(zone.text):
             if not inside(m.start(1), prot):
                 out.add((m.start(1), m.group(1)))
+        # In a listed code span, a symbol next to the backticks counts too.
+        for a, b, ca, cb in zone.code_spans:
+            if (a, b) in wrapped:
+                out.update((ca + m.start(1), m.group(1)) for m in rx.finditer(zone.text[ca:cb]))
     return sorted(out)
 
 
@@ -568,6 +599,10 @@ def process_file(root: str, path: str, problems: list) -> tuple[str, str, list[Z
             for s in z.rule.protect:
                 if s not in z.text:
                     problems.append(f"{z.path}:{z.line}: protected text {s!r} matches nothing")
+            spans = {z.text[ca:cb] for _, _, ca, cb in z.code_spans}
+            for s in z.rule.code:
+                if s not in spans:
+                    problems.append(f"{z.path}:{z.line}: code span {s!r} matches nothing")
             for old, rep in z.rule.post:
                 if old not in new:
                     problems.append(f"{z.path}:{z.line}: post-substitution {old!r} matches nothing")
@@ -782,8 +817,8 @@ CHANGELOG_ENTRY = f"""\
 """
 CHANGELOG_PY = f"""\
   {PY_MARKER}, except where they name a variable,
-  parameter or option `d` or `L` of the code, and in the benchmark scripts whose options, printed
-  output or keys use the old names.
+  parameter or option `d` or `L` of the code, where q names a qudit or a probability next to the
+  dimension d, and in the benchmark scripts whose options, printed output or keys use the old names.
 """
 
 
@@ -944,8 +979,11 @@ RULES.update({
              action=OLD),
     ],
     "sdim/dem.py": [
-        Rule("q is a probability; it becomes r", contains="Compact detector error models (DEMs)",
-             rename=(("q", "r"),), action=OLD),
+        Rule("q is a probability; it becomes r; the formulas in code spans use the dimension",
+             contains="Compact detector error models (DEMs)", rename=(("q", "r"),), action=OLD,
+             code=("d**2 - 1", "d**4 - 1", "pi = p / (1 - 1/d)", "pi = p * d**(2n) / (d**(2n) - 1)",
+                   "(d**(2n) - 1) / (d - 1)", "pi_line = 1 - (1 - pi) ** (d ** (1 - 2n))", "d**(2n-1)",
+                   "1 - 1/d", "1 - 1/d**2", "1 - 1/d**4")),
         Rule("q is a probability; it becomes r (d is a local of to_lines)",
              contains="Expands the model into independent", rename=(("q", "r"),), action=OLD),
         Rule("q is a probability; it becomes t, as r is the rank (d is a local of "
@@ -953,6 +991,8 @@ RULES.update({
              contains="Replaces every mechanism by one", rename=(("q", "t"),), action=OLD),
     ],
     "sdim/magic.py": [
+        Rule("reviewed: d is the dimension; pow(a, -1, d) is the modular inverse",
+             contains="Analysis of qudit Clifford+T circuits:", code=("pow(a, -1, d)",)),
         Rule("q is a probability; it becomes t, as r counts rows (d is a local of "
              "to_generator_lines)",
              contains="The first-order decoder model: one", rename=(("q", "t"),), action=OLD),
@@ -986,7 +1026,7 @@ RULES.update({
     ],
     "tests/_law.py": [
         Rule("d is the dimension; the one q is the dimension already",
-             contains="Exact joint laws of detectors", action=OLD),
+             contains="Exact joint laws of detectors", action=OLD, code=("(d,) * n",)),
     ],
     "tests/test_dem_sampler_dtype.py": [
         Rule("d is the dimension; the one q is the dimension already",
@@ -1008,7 +1048,7 @@ _ack("benchmarks/COMPARISON.md", "| Noise | Where it")
 _ack("benchmarks/README.md", "Measured on a 4-core machine with", "Where rotating rows are read")
 _ack("benchmarks/compare/README.md", "| Status | Meaning |")
 _ack("sdim/dem.py", "Probability of each line mechanism")
-_ack("sdim/magic.py", "Analysis of qudit Clifford+T circuits:", "The law of a fault set from its totals (section",
+_ack("sdim/magic.py", "The law of a fault set from its totals (section",
      "Builds the extended detector error", "Draws batches of detector and")
 _ack("sdim/pauli_channel.py", "The sampling form of one")
 _ack("sdim/program.py", "Per-noise-gate parameters for sampling noise")
