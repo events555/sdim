@@ -55,6 +55,8 @@ $S/run_job.sh source repo.tar.gz b12a-source
 $S/run_job.sh no-compiler repo.tar.gz b12a-nocc
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) JOBS=5 $S/build_all.sh b12a-r1 repo.tar.gz   # reproducibility:
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) JOBS=5 $S/build_all.sh b12a-r2 repo.tar.gz   # two fresh containers
+for v in 311 312 313 314; do python3 $S/zipdiff.py $XBASE/c/b12a-r1/rootfs/output/*cp$v-*.whl $XBASE/c/b12a-r2/rootfs/output/*cp$v-*.whl; done
+$XBASE/hostvenv-cibw/bin/python $S/cibw_options_check.py <checkout>   # the options against cibuildwheel's own
 $S/compare_dumps.sh $HOST_DUMP $XBASE/c/b12a-ci/rootfs/project/fingerprint-dump*
 P=12 $S/pinned_sweep.sh b12a-ci cp312-manylinux_x86_64
 python3 $S/compare_sweep.py $XBASE/c/b12a-ci/log/pinned-cp312-native ~/sdim-wp7-val/val/b12a/results native
@@ -64,6 +66,15 @@ On a compute node the same commands work: set `XBASE` to node-local storage (`/t
 pscratch, and run `setup_rootfs.sh`/`setup_runner.sh` once per node. The login-node rules of WP7
 (nice 19, at most 16 processes, one thread per process) are built in: `JOBS`, `P` and `CHUNKS` set the
 process counts.
+
+Memory: on Perlmutter `/tmp` is a tmpfs, and its pages count (as shmem) against the user's cgroup
+(`memory.max` 30 GiB on a login node, `/sys/fs/cgroup/user.slice/user-$(id -u).slice`). A container
+is 1.1-2 GB fresh and up to 11 GB with test venvs and sweep results; with about 25 GB of containers in
+`/tmp`, `cc1plus` was OOM-killed (`g++: fatal error: Killed signal terminated program cc1plus`, rc 1 in
+`summary.txt`). Keep at most a few containers, copy `log/` and `rootfs/output` of finished ones to
+pscratch and delete them, and check `memory.current` and `oom_kill` in `memory.events` of that cgroup
+before a build. A killed build is an environment failure; re-run that identifier with
+`cibw.sh <name> build <id>` in the same container.
 
 Differences from GitHub's runner, all listed in the report: proot instead of docker (no network
 sandbox, the real user instead of root), the host's kernel and CPU, ninja capped by
