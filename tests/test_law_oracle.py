@@ -159,7 +159,7 @@ def hadamards_after_noise(d):
 
 
 def mixed_gates_with_mul(d):
-    """`mixed_gates` with MUL gates and a scaled observable, for odd prime d."""
+    """`mixed_gates` with MUL gates and a scaled observable, for odd prime q."""
     c = Circuit(2, d)
     c.add_gate("RESET", [0, 1])
     c.add_gate("H", 0)
@@ -535,7 +535,7 @@ def test_refuses_laws_that_are_too_large():
 
 
 def test_refuses_large_channels_before_building_them():
-    """The count of a channel comes from arithmetic on d, so the refusal costs nothing at any d."""
+    """The count of a channel comes from arithmetic on q, so the refusal costs nothing at any q."""
     start = time.perf_counter()
     for d, targets in ((4093, 1), (1000003, 0), (2147483629, 1)):
         for channel in ("d", "f", "p"):
@@ -552,7 +552,7 @@ def test_refuses_large_channels_before_building_them():
                     law.channel_alternatives(noise, d)
                 with pytest.raises(ValueError, match="alternatives, above the limit"):
                     law.circuit_fault_table(c)
-                # With a detector the outcome count d**1 is refused first.
+                # With a detector the outcome count q**1 is refused first.
                 with pytest.raises(ValueError, match="above the limit"):
                     law.circuit_law(c)
     c = Circuit(2, 17)

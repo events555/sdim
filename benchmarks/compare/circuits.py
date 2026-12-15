@@ -8,12 +8,12 @@ own format. This module needs only the Python standard library (and NumPy for
 
 Circuits
 --------
-`Spec` names a circuit: a Z-basis memory experiment of a CSS code at qudit dimension `d`.
+`Spec` names a circuit: a Z-basis memory experiment of a CSS code at qudit dimension q and distance d (`Spec.d` and `Spec.L`).
 
-* ``family="repetition"``: the distance-L repetition code (bit-flip code), checks Z_i Z_{i+1}^-1.
-* ``family="surface"``, ``rotated=True``: the rotated surface code, L*L data qudits, L*L - 1 checks.
-* ``family="surface"``, ``rotated=False``: the unrotated (planar) surface code, L*L + (L-1)*(L-1)
-  data qudits, 2 L (L - 1) checks.
+* ``family="repetition"``: the distance-d repetition code (bit-flip code), checks Z_i Z_{i+1}^-1.
+* ``family="surface"``, ``rotated=True``: the rotated surface code, d*d data qudits, d*d - 1 checks.
+* ``family="surface"``, ``rotated=False``: the unrotated (planar) surface code, d*d + (d-1)*(d-1)
+  data qudits, 2 d (d - 1) checks.
 
 The data starts in |0...0>. Each of `rounds` rounds measures every check into an ancilla: a Z
 check with SUM gates from the data to the ancilla (CX, or CX_INV for a coefficient -1), an X
@@ -23,11 +23,11 @@ detectors are the Z checks of round 0, the change of every check between consecu
 the Z checks recomputed from the final data against their last outcome. The one observable is
 the logical Z.
 
-At d > 2 the checks need signs so that X and Z checks commute: Z checks have coefficient +1 on
+At q > 2 the checks need signs so that X and Z checks commute: Z checks have coefficient +1 on
 every qudit, and X checks have +1 and -1 arranged so that every overlap with a Z check sums to 0
-mod d (see `_rotated_layout`, `_unrotated_layout`). At d = 2 the signs vanish and these are the
+mod q (see `_rotated_layout`, `_unrotated_layout`). At q = 2 the signs vanish and these are the
 usual circuits. The four CX layers of a surface-code round follow orders that keep the circuit
-distance at L (see `ROTATED_X_ORDER`).
+distance at d (see `ROTATED_X_ORDER`).
 
 ``fresh_ancillas=True`` gives every round its own ancillas instead of resetting them, and starts
 each qudit in |0> with an R right before its first use. No qudit is touched after its measurement
@@ -55,17 +55,17 @@ R                   qudits              Reset to |0>.
 M                   qudits              Z-basis measurement; appends one record per target.
 H, H_INV            qudits              Fourier gate X -> Z, Z -> X^-1, and its inverse.
 CX, CX_INV          c0, t0, c1, t1 ...  SUM |c, t> -> |c, t + c> and |c, t - c>, on the pairs.
-DEP1(p)             qudits              With probability p one of the d^2 - 1 non-identity Paulis.
-DEP2(p)             qudit pairs         With probability p one of the d^4 - 1 non-identity Paulis.
-XERR(p)             qudits              With probability p, X^a with a uniform in 1 .. d - 1.
+DEP1(p)             qudits              With probability p one of the q^2 - 1 non-identity Paulis.
+DEP2(p)             qudit pairs         With probability p one of the q^4 - 1 non-identity Paulis.
+XERR(p)             qudits              With probability p, X^a with a uniform in 1 .. q - 1.
 PAULI1(px, py, pz)  qudits              X^a (a != 0) with total px, X^a Z^b (a, b != 0) with total
                                         py, Z^b (b != 0) with total pz, uniform in each class.
 TICK                                    Layer boundary.
-DETECTOR            terms               Sum of coefficient * record mod d.
+DETECTOR            terms               Sum of coefficient * record mod q.
 OBSERVABLE          terms, index        The same, for logical observable `index`.
 ==================  ==================  ========================================================
 
-At d = 2, DEP1, DEP2, XERR and PAULI1 are stim's DEPOLARIZE1, DEPOLARIZE2, X_ERROR and
+At q = 2, DEP1, DEP2, XERR and PAULI1 are stim's DEPOLARIZE1, DEPOLARIZE2, X_ERROR and
 PAULI_CHANNEL_1 (X*Z* is Y up to a phase), and CX_INV and H_INV equal CX and H.
 """
 
@@ -96,7 +96,7 @@ class Op:
             other: (c0, t0, c1, t1, ...).
         args (tuple[float, ...]): (p,) for DEP1, DEP2 and XERR, (px, py, pz) for PAULI1, () else.
         terms (tuple[tuple[int, int], ...]): For DETECTOR and OBSERVABLE, the (absolute record
-            index, signed coefficient) pairs whose sum mod d is the value. Records count the M
+            index, signed coefficient) pairs whose sum mod q is the value. Records count the M
             targets only, in circuit order, from 0.
         index (int): The observable index of an OBSERVABLE, 0 for every other operation.
     """
@@ -272,7 +272,7 @@ class _Layout:
 # layers 1 and 2 spreads to the last two data qudits, the "hook". These orders put the hook across
 # the logical X, so it does not shorten the circuit distance, and touch every shared pair of an X
 # and a Z check X-first on both or Z-first on both, so the checks are measured as commuting
-# operators at every d.
+# operators at every q.
 ROTATED_X_ORDER = ("SE", "SW", "NE", "NW")
 ROTATED_Z_ORDER = ("SE", "NE", "SW", "NW")
 UNROTATED_X_ORDER = ("S", "E", "W", "N")
@@ -287,10 +287,10 @@ def _repetition_layout(L: int) -> _Layout:
 
 def _rotated_layout(L: int) -> _Layout:
     """
-    Data at (r, c), 0 <= r, c < L. Face (r, c) has the corners NW (r, c), NE (r, c + 1),
-    SW (r + 1, c) and SE (r + 1, c + 1). The bulk faces are 0 <= r, c <= L - 2, X-type when r + c is
-    even. The weight-two faces sit on the top and bottom rows of faces (r = -1, L - 1) for X and on
-    the left and right columns (c = -1, L - 1) for Z, wherever the parity gives them that type.
+    Data at (r, c), 0 <= r, c < d. Face (r, c) has the corners NW (r, c), NE (r, c + 1),
+    SW (r + 1, c) and SE (r + 1, c + 1). The bulk faces are 0 <= r, c <= d - 2, X-type when r + c is
+    even. The weight-two faces sit on the top and bottom rows of faces (r = -1, d - 1) for X and on
+    the left and right columns (c = -1, d - 1) for Z, wherever the parity gives them that type.
 
     Z checks have +1 everywhere. X checks have NW = SE = +1 and NE = SW = -1, so every edge they
     share with a Z check sums to 0. The logical Z is Z on the top row, coefficient +1, which meets
@@ -322,7 +322,7 @@ def _rotated_layout(L: int) -> _Layout:
 
 def _unrotated_layout(L: int) -> _Layout:
     """
-    Grid (i, j), 0 <= i, j <= 2 L - 2. Data where i + j is even, Z checks at (even i, odd j), X
+    Grid (i, j), 0 <= i, j <= 2 d - 2. Data where i + j is even, Z checks at (even i, odd j), X
     checks at (odd i, even j), each on its neighbours N (i - 1, j), S (i + 1, j), W (i, j - 1) and
     E (i, j + 1).
 
@@ -516,7 +516,7 @@ def build(spec: Spec) -> MemoryCircuit:
 
 
 def signed(c: int, d: int) -> int:
-    """The representative of c mod d in (-d/2, d/2]."""
+    """The representative of c mod q in (-q/2, q/2]."""
     c %= d
     return c - d if c > d // 2 else c
 
@@ -528,7 +528,7 @@ def record_expression(terms, num_records: int, d: int) -> str:
     Args:
         terms: (absolute record index, coefficient) pairs.
         num_records (int): Records before the annotation.
-        d (int): The dimension; coefficients are reduced mod d to their signed representative.
+        d (int): The dimension; coefficients are reduced mod q to their signed representative.
 
     Returns:
         str: The expression, "0" for no non-zero terms.
@@ -557,7 +557,7 @@ _STIM_NAMES = {
 
 def stim_instructions(circuit: MemoryCircuit) -> list[tuple[str, tuple[int, ...], tuple[float, ...], tuple[int, ...]]]:
     """
-    The stim instructions of a d = 2 circuit, one per `Op`, as (name, qubit targets, args,
+    The stim instructions of a q = 2 circuit, one per `Op`, as (name, qubit targets, args,
     lookbacks).
 
     Lookbacks are the negative record offsets of a DETECTOR or OBSERVABLE_INCLUDE, in the order
@@ -565,7 +565,7 @@ def stim_instructions(circuit: MemoryCircuit) -> list[tuple[str, tuple[int, ...]
     hold its index. An adapter compares this list with what the tool parsed from `to_stim_text`.
 
     Raises:
-        ValueError: If d is not 2.
+        ValueError: If q is not 2.
     """
     if circuit.d != 2:
         raise ValueError(f"stim circuits are qubit circuits; this one has d = {circuit.d}")
@@ -590,10 +590,10 @@ def _number(x: float) -> str:
 
 def to_stim_text(circuit: MemoryCircuit) -> str:
     """
-    The circuit in stim's text format, which stim and xtim read. Only for d = 2.
+    The circuit in stim's text format, which stim and xtim read. Only for q = 2.
 
     Raises:
-        ValueError: If d is not 2.
+        ValueError: If q is not 2.
     """
     lines = []
     for name, targets, args, looks in stim_instructions(circuit):
@@ -614,13 +614,13 @@ def to_stim_text(circuit: MemoryCircuit) -> str:
 
 def detector_values(circuit: MemoryCircuit, records, dtype=None):
     """
-    Detector and observable values from measurement records, mod d.
+    Detector and observable values from measurement records, mod q.
 
     For a tool that returns measurement outcomes only: records[:, k] is record k of each shot.
 
     Args:
         circuit (MemoryCircuit): The circuit the records come from.
-        records (numpy.ndarray): Shape (shots, num_records), integer values in [0, d).
+        records (numpy.ndarray): Shape (shots, num_records), integer values in [0, q).
         dtype: Output dtype, int64 when None.
 
     Returns:
@@ -637,7 +637,7 @@ def detector_values(circuit: MemoryCircuit, records, dtype=None):
         for k, terms in enumerate(groups):
             acc = np.zeros(shots, dtype=np.int64)
             for rec, c in terms:
-                # |signed c| <= d / 2 and records < 2**31, so each product fits in int64 before %.
+                # |signed c| <= q / 2 and records < 2**31, so each product fits in int64 before %.
                 acc = (acc + signed(c, d) * records[:, rec].astype(np.int64)) % d
             values[:, k] = acc
         out.append(values if dtype is None else values.astype(dtype))

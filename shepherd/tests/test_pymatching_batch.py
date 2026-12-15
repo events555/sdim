@@ -232,7 +232,7 @@ _CIRCUIT_DECODERS: dict = {}
 
 
 def circuit_decoder(family: str, rotated: bool, L: int, q: int) -> CompiledMatchingDecoder:
-    """The default decoder of a memory circuit of benchmarks/compare (dep noise, L rounds)."""
+    """The default decoder of a memory circuit of benchmarks/compare (dep noise, d rounds)."""
     key = family, rotated, L, q
     if key not in _CIRCUIT_DECODERS:
         if not os.path.isdir(_COMPARE):

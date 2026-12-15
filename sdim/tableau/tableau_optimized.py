@@ -256,7 +256,7 @@ def _reduce_matrix(a, m):
 
 @_kernel
 def _reduce_kernel(x, z, ph, dx, dz, dph, d, order):
-    """The full reduction of ExtendedTableau.modulo: blocks mod d, phases mod the order."""
+    """The full reduction of ExtendedTableau.modulo: blocks mod q, phases mod the order."""
     _reduce_matrix(x, d)
     _reduce_matrix(z, d)
     _reduce_vector(ph, order)
@@ -285,7 +285,7 @@ def _hadamard_rows(xr, zr, ph, d, order, po, inverse, dinv):
             # H: (x, z) -> (-z, x)
             nx = d - zv if zv != 0 else 0
             nz = xv
-        # The phase gains po * nx * nz, and po * (nx * nz mod d) is that mod po * d, the order.
+        # The phase gains po * nx * nz, and po * (nx * nz mod q) is that mod po * q, the order.
         p = ph[i] + po * _mulmod(nx, nz, d, dinv)
         if p >= order:
             p -= order
@@ -315,9 +315,9 @@ def _phase_rows(xr, zr, ph, d, order, po, inverse, oinv):
     for i in range(ph.shape[0]):
         xv = xr[i]
         if po == 2:
-            t = _mulmod(xv, xv, order, oinv)        # even d: the phase gains x**2
+            t = _mulmod(xv, xv, order, oinv)        # even q: the phase gains x**2
         else:
-            t = _triangular_mod(xv, order, oinv)    # odd d: the phase gains x * (x - 1) / 2
+            t = _triangular_mod(xv, order, oinv)    # odd q: the phase gains x * (x - 1) / 2
         if inverse:
             ph[i] = _submod(ph[i], t, order)
             zr[i] = _submod(zr[i], xv, d)
@@ -352,11 +352,11 @@ def _cnot_rows(x, z, c, t, d, inverse):
     if inverse:
         for i in range(x.shape[1]):
             xt[i] = _submod(xt[i], xc[i], d)    # x_t -= x_c
-            zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (d - 1) z_t
+            zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (q - 1) z_t
     else:
         for i in range(x.shape[1]):
             xt[i] = _addmod(xt[i], xc[i], d)    # x_t += x_c
-            zc[i] = _submod(zc[i], zt[i], d)    # z_c += (d - 1) z_t
+            zc[i] = _submod(zc[i], zt[i], d)    # z_c += (q - 1) z_t
 
 
 @_kernel
@@ -433,7 +433,7 @@ def _first_x_kernel(x, q, d):
 @_kernel
 def _exponentiate_kernel(x, z, ph, col, e, d, order, po):
     """
-    Raises stabilizer `col` to the power e (1 <= e < d), leaving it reduced:
+    Raises stabilizer `col` to the power e (1 <= e < q), leaving it reduced:
     (X^a Z^b)^e = omega^(ab * e(e-1)/2) X^(ea) Z^(eb).
 
     Same result as ExtendedTableau.exponentiate followed by the full reduction in measure.

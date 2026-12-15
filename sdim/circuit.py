@@ -703,7 +703,7 @@ class Circuit:
         if self.dimension >= 2 ** 31:
             # Products of two values mod q must fit in int64 throughout the simulators.
             raise ValueError("Dimension must be less than 2**31")
-        # Store Python ints: a NumPy dimension breaks pow(a, -1, q) and overflows in products.
+        # Store Python ints: a NumPy dimension breaks pow(a, -1, d) and overflows in products.
         if type(self.num_qudits) is not int or type(self.dimension) is not int:
             # Floats have no __index__; bools have one, but are not sizes either.
             for name in ("num_qudits", "dimension"):

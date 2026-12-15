@@ -121,7 +121,7 @@ def reference_decode(self: CompiledMatchingDecoder, detections: np.ndarray, pass
 def with_unbounded_component(dem: DetectorErrorModel) -> DetectorErrorModel:
     """
     `dem` plus three detectors A - B - C joined by two lines and no boundary edge. When their
-    binarized parity is odd (A = B = C = 1 at d = 3, or a single value injected on one of them),
+    binarized parity is odd (A = B = C = 1 at q = 3, or a single value injected on one of them),
     PyMatching raises ValueError for the shot.
     """
     nd, d = dem.num_detectors, dem.dimension
@@ -157,7 +157,7 @@ def injected_faults(dem: DetectorErrorModel, shots: int, seed: int) -> np.ndarra
     """
     Syndromes of 1 to 6 lines of `dem.to_lines()` (hyperedges included), each at a random
     non-zero power. One shot in 20 also gets a random non-zero value on one of the last three
-    detectors, which no fault makes on its own, so that matching raises ValueError at every d.
+    detectors, which no fault makes on its own, so that matching raises ValueError at every q.
     """
     rng = np.random.default_rng(seed)
     d, nd = dem.dimension, dem.num_detectors
@@ -191,7 +191,7 @@ def test_kernel_lift_matches_the_python_lift(code, d, source):
         detections = injected_faults(dem, SHOTS, seed)
     predictions, residual_after, counts = reference_decode(compiled, detections, PASSES)
 
-    # The cases reach what the kernel has to get right: second and third passes (only for d > 2:
+    # The cases reach what the kernel has to get right: second and third passes (only for q > 2:
     # over Z_2 one pass always explains the syndrome) and ValueError in the first pass and, for
     # injected values, in the second. Measured counts per 100,000 shots: 7,800 to 86,000 second
     # passes, 270 to 36,000 third, 1,900 to 5,100 first-pass and 66 to 261 second-pass ValueErrors.
@@ -222,7 +222,7 @@ def test_kernel_lift_matches_the_python_lift(code, d, source):
 @pytest.mark.parametrize("d", [3, 5])
 def test_every_integer_dtype_decodes_as_its_residues(d):
     """
-    decode_shots skips the mod when the values are in [0, d) already. Values of any integer dtype,
+    decode_shots skips the mod when the values are in [0, q) already. Values of any integer dtype,
     in that range or not, decode as their residues do, and the worker hands the decoder the
     sampler's narrow array as it is.
     """
@@ -251,7 +251,7 @@ def hand_built(code: str, d: int, seed: int, fast: bool = False) -> CompiledMatc
     """
     A decoder on the matching graph of a repetition code (a line of checks) or a surface code (a
     grid of checks), repeated over rounds, with random non-zero coefficients. It is built from
-    edge arrays, without a DEM, because `dem.to_lines()` does not reach large d.
+    edge arrays, without a DEM, because `dem.to_lines()` does not reach large q.
 
     Checks next to each other in space or in time share an edge, the first and last column have
     boundary edges, and the left boundary edges carry observable 0. Observable 1 sits on a random
@@ -429,7 +429,7 @@ def test_decode_batch_at_d2_matches_the_per_shot_path(code, monkeypatch):
 
 def test_decode_batch_needs_d2_and_positive_weights():
     """
-    The batch path is taken only at d = 2 and only when no edge weight rounds to zero in
+    The batch path is taken only at q = 2 and only when no edge weight rounds to zero in
     PyMatching. Elsewhere decode_shots matches shot by shot as before.
     """
     for d in (3, 65537, 2147483629):
@@ -601,7 +601,7 @@ def test_fast_differs_only_between_paths_of_equal_weight(code):
 
 def test_fast_decodes_as_the_default_where_it_does_not_apply():
     """
-    `fast` changes no prediction at d > 2, with more than 64 observables, or in
+    `fast` changes no prediction at q > 2, with more than 64 observables, or in
     decode_shots_with_lines, and compile_decoder_for_dem passes it on.
     """
     for d in (3, 65537):

@@ -258,7 +258,7 @@ def test_lines_of_a_tie_fall_back_to_the_exact_python_merge():
 
 
 def _formula_with_correct_rounding(pi: float, d: int, k: int) -> float:
-    """-expm1(w * log1p(-pi)), w = d ** (1 - k), each of w, log1p, the product and expm1 rounded once."""
+    """-expm1(w * log1p(-pi)), w = q ** (1 - k), each of w, log1p, the product and expm1 rounded once."""
     one = decimal.Decimal(1)
 
     def digits(x):      # 1 - x keeps about 80 significant digits of x

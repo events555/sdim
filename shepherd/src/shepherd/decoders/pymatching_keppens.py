@@ -93,10 +93,10 @@ _BLOCK_ENTRIES = 1 << 22
 
 class CompiledKeppensMatchingDecoder(CompiledDecoder):
     """
-    A PyMatching graph whose eigenvalue node (detector k, value a) is node k * (d - 1) + a - 1.
+    A PyMatching graph whose eigenvalue node (detector k, value a) is node k * (q - 1) + a - 1.
 
     Edge j carries fault id j, so decoding a batch gives, for each shot, which edges were matched;
-    the prediction is that selection times the edges' observable shifts, mod d.
+    the prediction is that selection times the edges' observable shifts, mod q.
 
     `approximate_tables` is True when the DEM had a table mechanism, whose edges come from
     first-order lines (see decoders/edges.py).
@@ -112,7 +112,7 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         self.num_detectors = num_detectors
         self.num_observables = num_observables
         self.edge_a, self.edge_b = edge_a, edge_b      # node ids; edge_b = -1 for the boundary
-        self.edge_obs = edge_obs                       # (edges, num_observables) mod d
+        self.edge_obs = edge_obs                       # (edges, num_observables) mod q
         self.edge_weight = edge_weight
         self.num_dropped_hyperedges = num_dropped_hyperedges   # for inspection only
         self._build()
@@ -147,7 +147,7 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
 
     def fired_nodes(self, detections: np.ndarray) -> np.ndarray:
         """
-        (shots, num_detectors) values mod d -> (shots, matching nodes) uint8: for each detector
+        (shots, num_detectors) values mod q -> (shots, matching nodes) uint8: for each detector
         reading s != 0, its eigenvalue node (k, s) is 1.
         """
         d = self.dimension
@@ -168,10 +168,10 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
 
         Args:
             detections: (shots, num_detectors) array of detector values, of any integer dtype.
-                Values are taken mod d.
+                Values are taken mod q.
 
         Returns:
-            (shots, num_observables) int64 array of predicted observable shifts mod d. A shot
+            (shots, num_observables) int64 array of predicted observable shifts mod q. A shot
             that cannot be matched (odd parity in a component without a boundary) predicts 0.
 
         Raises:
@@ -188,7 +188,7 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
             try:
                 chosen = self._matching.decode_batch(syndromes)
             except ValueError:
-                # Some shot has odd parity in a component without a boundary (common for d >= 5,
+                # Some shot has odd parity in a component without a boundary (common for q >= 5,
                 # where the graph splits into components). Decode one at a time, leaving those at 0.
                 chosen = np.zeros((len(syndromes), len(self.edge_a)), dtype=np.uint8)
                 for s in range(len(syndromes)):
@@ -197,7 +197,7 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
                             chosen[s] = self._matching.decode(syndromes[s])
                         except ValueError:
                             pass
-            # The same sums as (chosen @ edge_obs) % d, without an int64 copy of `chosen`, which
+            # The same sums as (chosen @ edge_obs) % q, without an int64 copy of `chosen`, which
             # has one column per edge (PyMatching gives one column per fault id).
             out[start:start + step] = _observable_shifts(chosen, self._obs, self.dimension)
         return out
@@ -214,7 +214,7 @@ def _observable_shifts(chosen, edge_obs, d):
         d: The dimension.
 
     Returns:
-        (shots, num_observables) int64 array: (chosen @ edge_obs) % d, accumulated in int64
+        (shots, num_observables) int64 array: (chosen @ edge_obs) % q, accumulated in int64
         like the matrix product.
     """
     shots, edges = chosen.shape

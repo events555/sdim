@@ -420,7 +420,7 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
 
     Raises:
         NotImplementedError: For a noise gate (N1, N2) when ignore_noise=False.
-        ValueError: For T or T_INV when d is not an odd prime (add_gate refuses those already).
+        ValueError: For T or T_INV when the dimension is not an odd prime (add_gate refuses those already).
     """
     import cirq
     from .unitary import (GeneralizedCNOTGate, GeneralizedCNOTGateInverse, GeneralizedCZGate,
@@ -481,7 +481,7 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
         if op.name in gate_map:
             gate = gate_map[op.name]
         elif op.name in ("T", "T_INV"):
-            # Built on first use: the T gates exist only for odd prime d (the constructors check).
+            # Built on first use: the T gates exist only for odd prime q (the constructors check).
             gate = gate_map[op.name] = (GeneralizedTGate if op.name == "T" else GeneralizedTGateInverse)(d)
         elif op.name == "MUL":
             if op.params is None:
@@ -489,7 +489,7 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
             scalar = op.params.get("a", op.params.get("scalar"))
             if scalar is None:
                 raise ValueError("Multiplication gate requires an 'a' parameter.")
-            # Only a mod d matters (the simulators reduce it too).
+            # Only a mod q matters (the simulators reduce it too).
             gate = GeneralizedMultiplicationGate(d, int(scalar) % d)
         else:
             raise NotImplementedError(f"Gate {op.name} not implemented")

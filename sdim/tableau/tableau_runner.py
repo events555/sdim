@@ -258,7 +258,7 @@ def _cnot_counted(x, z, ph, dx, dz, dph, xcount, c, t, d, order, inverse):
     zc = z[c]
     zt = z[t]
     if d == 2:
-        # At d = 2 CNOT and its inverse agree, and each update is an XOR of reduced rows.
+        # At q = 2 CNOT and its inverse agree, and each update is an XOR of reduced rows.
         if _any_nonzero(xc):
             for i in range(xt.shape[0]):
                 old = xt[i]
@@ -295,10 +295,10 @@ def _cnot_counted(x, z, ph, dx, dz, dph, xcount, c, t, d, order, inverse):
     if _any_nonzero(zt):
         if inverse:
             for i in range(zc.shape[0]):
-                zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (d - 1) z_t
+                zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (q - 1) z_t
         else:
             for i in range(zc.shape[0]):
-                zc[i] = _submod(zc[i], zt[i], d)    # z_c += (d - 1) z_t
+                zc[i] = _submod(zc[i], zt[i], d)    # z_c += (q - 1) z_t
     dxc = dx[c]
     dxt = dx[t]
     dzc = dz[c]
@@ -435,11 +435,11 @@ class TableauRunner:
 
     A shot costs O(G n) time for G operations on n qudits, because a gate on the dense tableau
     touches the n entries of each row it changes, plus O(n**2) to set up the shot.  The time does
-    not depend on d.  The reference shot of the Pauli frame sampler is one such shot, run once per
+    not depend on q.  The reference shot of the Pauli frame sampler is one such shot, run once per
     call to `Program.simulate`, whatever the number of shots.
 
     Attributes:
-        dimension (int): The prime qudit dimension d.
+        dimension (int): The prime qudit dimension q.
         num_qudits (int): The number of qudits n.
     """
 
@@ -461,7 +461,7 @@ class TableauRunner:
         self._stretches = None
         self._measured_table = None
         self._has_noise = bool(np.any(codes == _NOISE))
-        # Every stored value is a residue mod the phase order (d, or 4 for d = 2).
+        # Every stored value is a residue mod the phase order (q, or 4 for q = 2).
         order = 4 if dimension == 2 else dimension
         self._narrow_dtype = next(t for t in (np.int8, np.int16, np.int32) if order - 1 <= np.iinfo(t).max)
 
@@ -771,7 +771,7 @@ class TableauRunner:
 
     def bits_shot(self, initial, noise_on):
         """
-        Starts the one shot that `run` would run on `copy.deepcopy(initial)` at d = 2 without noise,
+        Starts the one shot that `run` would run on `copy.deepcopy(initial)` at q = 2 without noise,
         in sdim._native's BitsShot, which keeps the final tableau bit-packed: a LazyTableau, which
         makes that deep copy's final state when it is first read, or None (nothing started) where
         `run` would not run on bit-packed rows, without the extension, or where LazyTableau cannot
@@ -838,7 +838,7 @@ class TableauRunner:
                   tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector)
         noise_on = bool(noise_on) and self._has_noise
         if self.dimension == 2 and not noise_on and _BIT_ROWS:
-            # At d = 2 without noise, the loop runs on bit-packed rows (see tableau_bits), which
+            # At q = 2 without noise, the loop runs on bit-packed rows (see tableau_bits), which
             # give the same results and tableau.  The arrays get the reduced values back at the end.
             tableau.modulo()
             yield from self._run_bits(arrays)
@@ -899,7 +899,7 @@ class TableauRunner:
 
     def _run_bits(self, arrays):
         """
-        The loop of `_chunks` at d = 2 without noise, on the bit-packed tableau of `tableau_bits`: the
+        The loop of `_chunks` at q = 2 without noise, on the bit-packed tableau of `tableau_bits`: the
         same kernel stops, the same random measurement draws in the same order, and the six
         arrays written back at the end, also when the caller stops early or something raises.
         """
@@ -1015,7 +1015,7 @@ class LazyTableau:
 
     @classmethod
     def identity(cls, initial, native):
-        """A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, q)."""
+        """A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, d)."""
         if copyreg.dispatch_table.get(ExtendedTableau) is not None:
             return None
         items = _fresh_items(initial.num_qudits, initial.dimension)
@@ -1185,8 +1185,8 @@ def _is_index(value) -> bool:
 
 def _multiplication_scalar(params, d: int):
     """
-    The scalar of a MUL gate reduced mod d, as `apply_multiplication` and `ExtendedTableau.multiply`
-    read it, or None where those raise (no scalar, or one that is not invertible mod d).
+    The scalar of a MUL gate reduced mod q, as `apply_multiplication` and `ExtendedTableau.multiply`
+    read it, or None where those raise (no scalar, or one that is not invertible mod q).
     """
     if params is None:
         return None

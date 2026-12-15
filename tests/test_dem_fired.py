@@ -163,7 +163,7 @@ def test_replay_reproduces_the_sampled_rows(d, kind):
     assert np.array_equal(det[:300], slow_det) and np.array_equal(obs[:300], slow_obs)
     counts = np.bincount(fired.mechanism_index, minlength=len(dem.mechanisms))
     assert (counts > 0).sum() >= 30, "the model's mechanisms take part"
-    # A drawn coefficient of 0 is common at small d. test_apply_fired_takes_any_list_of_the_model lists zeros at large d.
+    # A drawn coefficient of 0 is common at small q. test_apply_fired_takes_any_list_of_the_model lists zeros at large q.
     assert (d > 5 or (fired.coefficients == 0).any()) and (det != 0).any() and (obs != 0).any()
 
 
@@ -435,7 +435,7 @@ def test_sampler_replay_of_one_shot_is_fast_after_the_first_call():
 # The default call is what it was
 
 
-# sha256 of the rows of sample(1), sample(7), ..., sample(2000) (SPLITS) for model_of(q, kind), recorded
+# sha256 of the rows of sample(1), sample(7), ..., sample(2000) (SPLITS) for model_of(d, kind), recorded
 # from calls without fired lists. Keys are q/kind/seed/dtype.
 RECORDED = {
     '2/mixed/0/auto': 'a4faab4a1c1fd0e2',
@@ -640,8 +640,8 @@ def test_each_mechanism_fires_and_draws_with_its_exact_law(d):
             rows = np.bincount(coefs[first], minlength=mech.table.num_alternatives)
             assert chi2_p(rows, n * mech.table.probabilities / mech.table.probability) > 1e-6, m
             continue
-        # Every coefficient is uniform on Z_d and the coefficients of one firing are independent:
-        # the joint cells of (a_1, ..., a_r), each a_j cut into equal parts of Z_d, are equally likely.
+        # Every coefficient is uniform on Z_q and the coefficients of one firing are independent:
+        # the joint cells of (a_1, ..., a_r), each a_j cut into equal parts of Z_q, are equally likely.
         parts = d if d <= cells else cells
         cell = np.zeros(n, dtype=np.int64)
         for j in range(len(mech.generators)):
@@ -776,7 +776,7 @@ def test_fault_count_blocks_place_every_table_mechanism():
 
 
 def test_size_of_the_lists_follows_what_fired_and_not_d_or_the_detectors():
-    """The same mechanisms on 16 or 60,000 detectors fire the same lists, and a large d adds nothing."""
+    """The same mechanisms on 16 or 60,000 detectors fire the same lists, and a large q adds nothing."""
     sizes = {}
     for d in (3, 2147483629):
         rng = np.random.default_rng(3)

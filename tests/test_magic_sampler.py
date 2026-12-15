@@ -175,7 +175,7 @@ def noisy_law(circuit) -> np.ndarray:
 # ------------------------------------------------------------------------------ the walk of sdim.dem
 @pytest.mark.parametrize("d", SMALL + LARGE)
 def test_t_free_circuits_give_the_rows_of_sdim_dem(d):
-    """Without T gates the sampler draws the rows of the compiled DEM sampler, for the same seed, at every d."""
+    """Without T gates the sampler draws the rows of the compiled DEM sampler, for the same seed, at every q."""
     count = 0
     for seed in range(120):
         rng = np.random.default_rng(9000 + seed)
@@ -342,7 +342,7 @@ def chi_square_circuits(d):
     """
     Small accepted circuits with three or four noise gates at random places, at rates up to 0.2,
     so that sets of several faults occur: a table channel, an X channel, a Z channel and (below
-    d = 7, where the branches of the oracle stay few) a depolarizing channel.
+    q = 7, where the branches of the oracle stay few) a depolarizing channel.
     """
     rng = np.random.default_rng(77 + d)
     kinds = ["t1", "f", "p"] + (["d"] if d < 7 else [])
@@ -394,7 +394,7 @@ def test_samples_of_noisy_circuits_pass_a_chi_square_test(d):
     assert tested >= 3 and rotating >= 2
 
 
-# ------------------------------------------------------------------------------ large d
+# ------------------------------------------------------------------------------ large q
 def single_rotation_circuit(d, length=4, rounds=4, gates=((1, 1), (2, 2))):
     """
     The repetition memory with a T layer and a table channel that applies X on data qudit q with
@@ -414,7 +414,7 @@ def single_rotation_circuit(d, length=4, rounds=4, gates=((1, 1), (2, 2))):
 @pytest.mark.parametrize("d", LARGE)
 def test_large_d_fault_laws_equal_the_model_law(d):
     """
-    At large d, without enumeration: the law of the per-shot code (affine in the coins) equals
+    At large q, without enumeration: the law of the per-shot code (affine in the coins) equals
     `MagicModel.law` for single faults of every mechanism with random coefficients, and for
     random sets of faults.
     """
@@ -449,8 +449,8 @@ def test_large_d_fault_laws_equal_the_model_law(d):
 def test_large_d_samples_lie_in_the_coset_and_the_coins_are_uniform(d):
     """
     Two faults that fire in every shot, each with a coin: every sampled shot lies in the coset of
-    `MagicModel.law`, and the coordinate of each pivot of the coin space is uniform on Z_d
-    (chi-square over 16 bins). Nothing enumerates Z_d.
+    `MagicModel.law`, and the coordinate of each pivot of the coin space is uniform on Z_q
+    (chi-square over 16 bins). Nothing enumerates Z_q.
     """
     circuit = single_rotation_circuit(d)
     model = magic.model(circuit)
@@ -475,9 +475,9 @@ def test_large_d_samples_lie_in_the_coset_and_the_coins_are_uniform(d):
 @pytest.mark.parametrize("d", LARGE)
 def test_large_d_sampling_has_no_cost_in_d(d):
     """
-    The packed sampler of a noisy memory with a T layer has the same sizes at d = 3 and at a
-    large prime, and a large-d run finishes in seconds. The time bound is loose and catches only
-    a cost that grows with d.
+    The packed sampler of a noisy memory with a T layer has the same sizes at q = 3 and at a
+    large prime, and a large-q run finishes in seconds. The time bound is loose and catches only
+    a cost that grows with q.
     """
     magic.compile_sampler(noisy_memory(3, 3, 2), seed=0).sample(10)
     sizes = {}
@@ -513,7 +513,7 @@ def test_the_rows_do_not_depend_on_threads_or_calls(monkeypatch, d, threads):
 
 @pytest.mark.parametrize("d", (3, 257, 65537))
 def test_dtypes_give_the_same_residues(d):
-    """Every dtype that holds d - 1 gives the same values, and one that does not is refused as in sdim.dem."""
+    """Every dtype that holds q - 1 gives the same values, and one that does not is refused as in sdim.dem."""
     circuit = noisy_memory(d, 3, 4)
     expect = magic.compile_sampler(circuit, seed=4).sample(2000)
     for dtype in ("auto", np.uint32, np.int32, "int64") + ((np.uint8,) if d < 256 else ()):

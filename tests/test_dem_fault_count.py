@@ -232,7 +232,7 @@ def _set_law(dem, k):
 
 
 def _fired_distribution(dem, mech):
-    """The law of what one fired mechanism adds, over all its coefficients, as a (d,) * n array."""
+    """The law of what one fired mechanism adds, over all its coefficients, as a (q,) * n array."""
     d, n = dem.dimension, dem.num_detectors + dem.num_observables
     out = np.zeros((d,) * n)
     for coeffs in itertools.product(range(d), repeat=len(mech.generators)):
@@ -677,8 +677,8 @@ def _reference_rows(dem, offsets, index, states, shots):
     """Fires a fired list in plain Python integers: the rows `sample_with_fault_count` must return.
 
     Block c of 256 shots draws from states[c]. Each generator of each listed mechanism takes one
-    coefficient, the top 32 bits of a draw times d shifted down by 32, after rejecting draws whose
-    low half falls below 2**32 mod d (Lemire's method). The products are exact Python integers.
+    coefficient, the top 32 bits of a draw times q shifted down by 32, after rejecting draws whose
+    low half falls below 2**32 mod q (Lemire's method). The products are exact Python integers.
     """
     d = dem.dimension
     width = dem.num_detectors + dem.num_observables
@@ -702,7 +702,7 @@ def _reference_rows(dem, offsets, index, states, shots):
 
 
 def _large_model(d):
-    """60 mechanisms of ranks 1 to 3 with coefficients up to d - 1, in a few probability groups."""
+    """60 mechanisms of ranks 1 to 3 with coefficients up to q - 1, in a few probability groups."""
     mechs = []
     for i in range(60):
         gens = [{(3 * i + 5 * j + 7 * t) % 22: (d - 1 - 977 * i - 31 * j - t) % d or 1 for t in range(1 + (i + j) % 4)}
@@ -746,7 +746,7 @@ def test_large_dimension_law_of_a_single_mechanism(d):
     a = [int(x) * pow(gen[0], -1, d) % d for x in rows[:, 0].tolist()]
     assert rows[:, 1].tolist() == [x * gen[1] % d for x in a]
     assert rows[:, 3].tolist() == [x * gen[3] % d for x in a]
-    # a is uniform on Z_d: sixteen equal ranges get equal shares.
+    # a is uniform on Z_q: sixteen equal ranges get equal shares.
     counts = np.bincount(np.array(a) * 16 // d, minlength=16)
     assert stats.chisquare(counts).pvalue > 1e-4
     # Two generators on separate targets get independent uniform coefficients.
@@ -773,7 +773,7 @@ def test_large_dimension_rows_keep_to_the_fired_mechanisms(monkeypatch, d, branc
     fired[np.repeat(np.arange(shots), k), index] = True
     assert fired.sum() == shots * k  # k different mechanisms in every shot
     assert det.min() >= 0 and det.max() < d and not det[~fired].any()
-    # A coefficient is 0 with probability 1/d, so at most a handful of the 36000 fired entries are 0.
+    # A coefficient is 0 with probability 1/q, so at most a handful of the 36000 fired entries are 0.
     assert shots * k - np.count_nonzero(det) <= 5 + 10 * shots * k // d
     # Mechanisms of probability 0.05 are chosen about five times as often as those of 0.01.
     per_class = [fired[:, c::3].sum() for c in range(3)]

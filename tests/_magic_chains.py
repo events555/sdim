@@ -123,7 +123,7 @@ class ChainForm:
                         self.run_of[h] = len(self.runs)
                     self.runs.append((c, start, i))
                     start = i
-        # Prefix sums of the signs along each chain, and the runs with a net sign that is not 0 mod d.
+        # Prefix sums of the signs along each chain, and the runs with a net sign that is not 0 mod q.
         self.sign_sum = []
         for chain in self.chains:
             acc, out = 0, [0]

@@ -533,7 +533,7 @@ def test_faults_that_a_measurement_cannot_see_are_left_out(d):
         assert model.fault_kind.tolist() == [0 if seen == "f" else 1] * 2
 
 
-# ------------------------------------------------------------------------------ large d
+# ------------------------------------------------------------------------------ large q
 def reference_rows(circ, place, model, gate, pauli):
     """(f, tau) of a Pauli right after a noise gate from the sparse reference code."""
     d = circ.d
@@ -548,7 +548,7 @@ def reference_rows(circ, place, model, gate, pauli):
 @pytest.mark.parametrize("d", LARGE + (5,))
 def test_rows_and_laws_agree_with_the_sparse_reference(d):
     """
-    At large d, on the circuits of the oracle tests: every stored row equals the row of the
+    At large q, on the circuits of the oracle tests: every stored row equals the row of the
     reference code, and the law of every unit fault, of faults with random coefficients and of
     random fault sets equals the reference law. A fault that the model left out has the trivial
     law in the reference.
@@ -667,8 +667,8 @@ def noisy_memory(d, length, rounds, magic_layer=True):
 @pytest.mark.parametrize("d", LARGE)
 def test_large_d_model_runs_in_seconds(d):
     """
-    No cost in d: the model of a distance 15 memory at a large prime has the sizes it has at d = 3.
-    The one time bound is loose and catches only a cost that grows with d.
+    No cost in q: the model of a distance 15 memory at a large prime has the sizes it has at q = 3.
+    The one time bound is loose and catches only a cost that grows with q.
     """
     magic.model(noisy_memory(3, 3, 2))          # compile the kernel
     sizes = {}

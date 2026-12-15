@@ -456,7 +456,7 @@ def _target_name(j: int, n_det: int) -> str:
 
 def _check_dimension(d: int) -> None:
     """
-    Raises unless d is an odd prime below 2**31.
+    Raises unless q is an odd prime below 2**31.
 
     Raises:
         MagicCircuitError: `UNSUPPORTED_DIMENSION`.
@@ -644,7 +644,7 @@ class _Sweep:
         Returns:
             tuple: (ptr, tgt, val, phase, rep). Probe k has the entries ptr[k]:ptr[k + 1] of tgt
                 (targets in increasing order, axes after the detectors and observables) and val
-                (values in [1, d)). phase[t] is the Weyl phase of target t at the start of the
+                (values in [1, q)). phase[t] is the Weyl phase of target t at the start of the
                 circuit. rep is as `_magic_kernel` returns it.
         """
         if probe_dedupe is None:
@@ -667,9 +667,9 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     """
     One backward sweep over a Clifford+T circuit: the responses of the probes and the phases.
 
-    This is `sdim.dem._backward_kernel` with the changes of section 5.1 of `MAGIC.md`. Map 2q
-    (2q + 1) is the response of every target to a unit X (Z) fault on qudit q at the current
-    point: for a target whose backward propagated Pauli has the component (x, z) on q, the X map
+    This is `sdim.dem._backward_kernel` with the changes of section 5.1 of `MAGIC.md`. Map 2u
+    (2u + 1) is the response of every target to a unit X (Z) fault on qudit u at the current
+    point: for a target whose backward propagated Pauli has the component (x, z) on u, the X map
     holds z and the Z map holds -x. The maps before an op are, in terms of the maps after it:
 
         H        X <- Z,       Z <- -X
@@ -704,7 +704,7 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
 
     Returns:
         tuple: (ptr, tgt, val, phase, rep). Probe k's response is the entries ptr[k]:ptr[k + 1]
-            of tgt (targets, in increasing order) and val (non-zero values mod d). phase[t] is
+            of tgt (targets, in increasing order) and val (non-zero values mod q). phase[t] is
             the phase of target t at the start of the circuit. rep[k] is -1 for a probe without
             probe_dedupe or with an empty response, k for a stored one, and otherwise the probe
             whose response this one is a multiple of; the response of such a probe is not stored
@@ -974,10 +974,10 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
 
 def _column_basis(cptr, ctgt, cval, d: int) -> np.ndarray:
     """
-    Picks a column basis of a sparse matrix over F_d (section 5.5 of `MAGIC.md`).
+    Picks a column basis of a sparse matrix over F_q (section 5.5 of `MAGIC.md`).
 
     Column i has the entries cptr[i]:cptr[i + 1] of ctgt (rows, increasing) and cval (values in
-    [1, d)), and no column is empty. Columns that equal an earlier column up to a scalar are
+    [1, q)), and no column is empty. Columns that equal an earlier column up to a scalar are
     dropped first: each column is scaled so that its first value is 1 and hashed once. The
     columns that are left are kept when they are independent of the ones kept before, by
     elimination with modular inverses. The elimination keeps an echelon basis keyed by the first
@@ -1393,7 +1393,7 @@ def _net_run_kappas(d, ch: _Chains, kap_ptr, kap_col, kap_val, n_cols) -> tuple:
     """
     kappa_g in the coordinates of section 5.5 for the first axis of every run in `ch.net_runs`, as CSR rows.
 
-    The determinism test reads these rows only (section 15.4): a run with net sign 0 mod d adds
+    The determinism test reads these rows only (section 15.4): a run with net sign 0 mod q adds
     nothing to (D1) or (D2). Each chain is walked once, adding its chain rows kappa~, so the time
     is the entries of kappa~ plus the entries written.
     """
@@ -1435,7 +1435,7 @@ def _determinism(d, lam, n_real, n_cols, axis_sign, b, c, img_ptr, img_tgt, img_
         (D2)  zeta_j = lam sum_g sigma_g s_g (b_g + s_g / 2) kappa_g.
 
     The axes of a run have equal rows, so the sums run over the runs with their net signs W in
-    place of sigma_g (section 15.2), and a run with W = 0 mod d drops out. `net_kappa` holds
+    place of sigma_g (section 15.2), and a run with W = 0 mod q drops out. `net_kappa` holds
     kappa_g of the first axis of each run of `chains.net_runs`. Both sides are expanded as flat
     lists of (target, column[, column], value) terms, sorted, and summed per key. (D2) costs the
     sum of len(kappa_g) over the non-zero entries of img of those runs, and (D1) the sum of
@@ -1539,7 +1539,7 @@ def _determinism(d, lam, n_real, n_cols, axis_sign, b, c, img_ptr, img_tgt, img_
             square = es * eb % d * eb % d * inv2 % d
             term = sig * ((cubic - square) % d) % d
             total_j = np.zeros(n_real, dtype=np.int64)
-            # Sorted by target: sum each run, with every term below d < 2**31.
+            # Sorted by target: sum each run, with every term below q < 2**31.
             starts = np.flatnonzero(np.concatenate(([True], ej[1:] != ej[:-1])))
             total_j[ej[starts]] = np.add.reduceat(term, starts) % d
             reference = (reference + total_j) % d
@@ -1759,7 +1759,7 @@ class CosetLaw(NamedTuple):
 
 
 def _add_row(target: dict, source: dict, scale: int, d: int) -> None:
-    """target += scale * source over F_d, in place, keeping only non-zero entries."""
+    """target += scale * source over F_q, in place, keeping only non-zero entries."""
     scale %= d
     if not scale:
         return
@@ -1773,7 +1773,7 @@ def _add_row(target: dict, source: dict, scale: int, d: int) -> None:
 
 def _row_reduce(rows, d: int) -> list:
     """
-    The reduced row echelon form of sparse rows over F_d, by elimination with modular inverses.
+    The reduced row echelon form of sparse rows over F_q, by elimination with modular inverses.
 
     Args:
         rows: Dicts {column: value}.
@@ -2186,7 +2186,7 @@ class _FaultTable:
             MagicSampler: The sampler.
 
         Raises:
-            ValueError: If dtype is not valid or cannot hold d - 1, or a mechanism probability
+            ValueError: If dtype is not valid or cannot hold q - 1, or a mechanism probability
                 is NaN.
         """
         return MagicSampler(self, seed, dtype)
@@ -2206,13 +2206,13 @@ class _FaultTable:
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors) and
-                observable values with shape (shots, num_observables), as residues mod d, shifts
+                observable values with shape (shots, num_observables), as residues mod q, shifts
                 from the noiseless values. With `postselect`, the kept shots only, and a third
                 item: the number of discarded shots, an int.
 
         Raises:
             TypeError: If shots is not an integer.
-            ValueError: If shots is negative, dtype is not valid or cannot hold d - 1, a
+            ValueError: If shots is negative, dtype is not valid or cannot hold q - 1, a
                 mechanism probability is NaN, or `postselect` is not valid (see
                 `MagicSampler.sample`).
         """
@@ -2421,8 +2421,8 @@ def _chain_support_generators(rows, d: int, axes, parts=None) -> list:
     The sums are computed in chain form (section 15.3): the sum over g of sigma_g times a
     function that is constant on the pieces of tau_i (or of tau_i tau_i') is the sum over its
     terms (run, W, A) of W A times the run's rows. kappa is read in the coordinates of section
-    15.4, which changes the vectors w_ik but not their span over k. For d >= 3 the monomials c_i
-    and c_i c_i' are linearly independent functions on F_d^r, so the span of these vectors is the
+    15.4, which changes the vectors w_ik but not their span over k. For q >= 3 the monomials c_i
+    and c_i c_i' are linearly independent functions on F_q^r, so the span of these vectors is the
     span of all outcomes of all faults (section 6.6 of the note). The zero vectors are left out.
 
     Args:
@@ -2571,12 +2571,12 @@ def _rotating_table_lines(table, rows, d: int, axes):
     groups the shifts of a table (`DetectorErrorModel.to_lines`), in order of first appearance. A
     line gets
 
-        pi = min(1, q d / (d - 1) + s),
+        pi = min(1, t q / (q - 1) + s),
 
-    q the total of the rows whose shift or offset lies on it and s the total of the rows that
+    t the total of the rows whose shift or offset lies on it and s the total of the rows that
     have it as a line of their coin space. A line mechanism with probability pi is non-zero with
-    probability pi (1 - 1/d): that is q for a shift, which is non-zero whenever its row fires, and
-    p_k (1 - 1/d) for a coin line, which is non-zero unless its coin is 0. Zero vectors give no
+    probability pi (1 - 1/q): that is t for a shift, which is non-zero whenever its row fires, and
+    p_k (1 - 1/q) for a coin line, which is non-zero unless its coin is 0. Zero vectors give no
     line, and a row with p_k = 0 that rotates gives none either.
 
     Args:
@@ -2643,18 +2643,18 @@ class MagicModel(_FaultTable):
       it on its chain. `tau(r)` returns tau_g per axis. On a qudit with many T gates in a row of
       checks the chain row has one entry where tau has one per later gate.
 
-    Both are CSR arrays of int64 with indices in increasing order and values in [1, d). The
+    Both are CSR arrays of int64 with indices in increasing order and values in [1, q). The
     quadratic Pauli term of a fault is not stored. It is M_g = lam sigma_g T_g**2 / 2 of the
     totals T_g = sum of tau over all fired faults (section 4 of `MAGIC.md`), so it has cross
     terms between the faults of one shot and is only defined per shot. `law` and `MagicAnalysis.law`
     compute it from the totals, by the terms of section 15.3: one per stretch of a chain whose
-    total is constant and whose signs do not add up to 0 mod d.
+    total is constant and whose signs do not add up to 0 mod q.
 
     The mechanisms. Mechanism m fires with probability probability[m], independently of the
     others, and has the rows generator_ptr[m]:generator_ptr[m + 1] as its generators.
 
     - A subgroup mechanism (table_index[m] = -1) adds a_1 row_1 + a_2 row_2 + ... to the totals
-      (F, T), with each a_j uniform on Z_d. Its generators are its non-empty rows.
+      (F, T), with each a_j uniform on Z_q. Its generators are its non-empty rows.
     - A table mechanism (a gate with `pauli_probs` or `prob_dist`) has one row per coordinate of
       its table tables[table_index[m]], X then Z on each qudit, empty or not. With probability
       table.probabilities[k] it adds sum_j table.coefficients[k, j] row_j.
@@ -2724,7 +2724,7 @@ class MagicModel(_FaultTable):
 
     @property
     def dimension(self) -> int:
-        """The qudit dimension d."""
+        """The qudit dimension q."""
         return self.analysis.dimension
 
     def source(self, m: int) -> str:
@@ -2763,7 +2763,7 @@ class MagicModel(_FaultTable):
         values, the noise gates). Its `law`, `sample` and `compile_sampler` give what this model
         gives, and its text form reads back to an equal object. The arrays are shared with this
         model where they are int64 already, so the time and the memory are linear in the number
-        of mechanisms (one name each) and do not depend on d.
+        of mechanisms (one name each) and do not depend on q.
 
         Returns:
             MagicDetectorErrorModel: The exported model.
@@ -2992,7 +2992,7 @@ def _check_rows(name: str, ptr: np.ndarray, index: np.ndarray, value: np.ndarray
                 d: int, what: str) -> None:
     """
     Checks the CSR rows (ptr, index, value): `rows` rows over `columns` columns, indices in
-    increasing order within a row and values in [1, d).
+    increasing order within a row and values in [1, q).
 
     Raises:
         ValueError: Naming the array and the first fault.
@@ -3045,7 +3045,7 @@ class MagicDetectorErrorModel(_FaultTable):
 
     The mechanisms are those of `MagicModel`: mechanism m fires with probability probability[m]
     and has the rows generator_ptr[m]:generator_ptr[m + 1]. A subgroup mechanism (table_index[m]
-    = -1) adds a_1 row_1 + a_2 row_2 + ... to the totals (F, T) with each a_j uniform on Z_d. A
+    = -1) adds a_1 row_1 + a_2 row_2 + ... to the totals (F, T) with each a_j uniform on Z_q. A
     table mechanism has one row per coordinate of tables[table_index[m]], and with probability
     table.probabilities[k] it adds sum_j table.coefficients[k, j] row_j. A row is a shift f of the
     targets and a shift tau of the axes. Targets 0 to num_detectors - 1 are the detectors and
@@ -3083,16 +3083,16 @@ class MagicDetectorErrorModel(_FaultTable):
     its probability. Its rows are separated by `|`. A row lists its entries `D<j>=v` and
     `L<k>=v` of f and `A<g>=v` of tau, and an empty row is written `0`, for both kinds of
     mechanism (a mechanism with no row has nothing after the probability). Probabilities are
-    written by `repr` and values as residues in [1, d). The source after `#` is optional. A value
-    is read mod d, and repeated entries of one row add up.
+    written by `repr` and values as residues in [1, q). The source after `#` is optional. A value
+    is read mod q, and repeated entries of one row add up.
 
     Attributes:
-        dimension (int): The qudit dimension d, an odd prime below 2**31.
+        dimension (int): The qudit dimension q, an odd prime below 2**31.
         num_detectors (int): Number of detectors.
         num_observables (int): Number of logical observables.
         num_gauge_columns (int): Number of gauge columns, the columns of the rows kappa.
         axis_sign (np.ndarray): sigma_g of each axis: +1 for `T` and -1 for `T_INV`.
-        axis_phase (np.ndarray): b_g of each axis, a residue in [0, d).
+        axis_phase (np.ndarray): b_g of each axis, a residue in [0, q).
         img_ptr, img_target, img_value (np.ndarray): img_g of each axis as CSR rows over the
             targets.
         kappa_ptr, kappa_column, kappa_value (np.ndarray): The stored gauge row of each axis as
@@ -3112,12 +3112,12 @@ class MagicDetectorErrorModel(_FaultTable):
             gives every axis no parent.
 
     Raises:
-        MagicCircuitError: `UNSUPPORTED_DIMENSION`, if d is not an odd prime below 2**31.
+        MagicCircuitError: `UNSUPPORTED_DIMENSION`, if q is not an odd prime below 2**31.
         TypeError: If an array does not hold integers (probability: numbers), or a table is not
             a `PauliTable`.
         ValueError: If a count is negative, an array has the wrong length, a pointer array is not
             non-decreasing from 0 to the number of entries, an index is out of range or not
-            increasing within its row, a value is not a residue in [1, d) (b_g in [0, d)), a sign
+            increasing within its row, a value is not a residue in [1, q) (b_g in [0, q)), a sign
             is not +1 or -1, a parent is not -1 or an earlier axis or is the parent of two axes, a
             probability is NaN or outside [0, 1], a table fails `PauliTable.check`, a table
             mechanism does not have one row per coordinate of its table or a probability other than
@@ -3247,7 +3247,7 @@ class MagicDetectorErrorModel(_FaultTable):
 
     @property
     def lam(self) -> int:
-        """6 times the cubic coefficient of T: 2 at d = 3 and 1 for d >= 5."""
+        """6 times the cubic coefficient of T: 2 at q = 3 and 1 for q >= 5."""
         return 2 if self.dimension == 3 else 1
 
     @property
@@ -3480,7 +3480,7 @@ class MagicDetectorErrorModel(_FaultTable):
         limits: dict = {}
 
         def parse(number, items, allowed):
-            """{(kind, index): value mod d} of the entries `items`, kinds from `allowed`."""
+            """{(kind, index): value mod q} of the entries `items`, kinds from `allowed`."""
             out: dict = {}
             for item in items:
                 name, eq, value = item.partition("=")
@@ -3829,7 +3829,7 @@ def _sampler_arrays(model) -> _SamplerArrays:
 
     The runs carry b, img and kappa' (section 15.4 of `MAGIC.md`), and lam, the signs and the
     prefix sums of the signs give the weights of the terms. Every value is a residue below
-    d < 2**31.
+    q < 2**31.
 
     Raises:
         ValueError: If a mechanism probability is NaN or a table cannot be packed.
@@ -4234,7 +4234,7 @@ class ExactCorrector:
     2. Given x_D = s, the observables are uniform on l + K_L0, K_L0 the observable part of the
        coin vectors that vanish on every detector. If s - o_D is not the detector part of a
        coin vector, s has probability 0 under the hypothesis: the shot is `outside`.
-    3. Every point of l + K_L0 has the largest conditional probability, d**-dim K_L0. When
+    3. Every point of l + K_L0 has the largest conditional probability, q**-dim K_L0. When
        K_L0 = 0 the readout is determined and the point is unique. Otherwise it is `lossy`, and
        the point whose difference from the reference prediction p0 is lexicographically least,
        observable 0 first, is returned (the rule of xtim's `docs/xdem.md`, section 4). It is p0
@@ -4267,9 +4267,9 @@ class ExactCorrector:
     O(R_a C_a rho_a) summed over the components, for R_a coin rows on C_a targets of rank rho_a,
     then O(nnz) for the syndrome, after one compiled pass over each dense row to find
     its non-zero entries. `read_lines` costs the coefficients of the fired lines and a sort. Nothing
-    depends on d: every number is a residue below d < 2**31, products of two residues are
+    depends on q: every number is a residue below q < 2**31, products of two residues are
     reduced at once, an inverse is extended Euclid, and there is no table indexed by a residue.
-    At d = 3 the law is mod 3 with lam = 2. The phases mod 9 enter only the noiseless values.
+    At q = 3 the law is mod 3 with lam = 2. The phases mod 9 enter only the noiseless values.
 
     Args:
         model (MagicModel or MagicDetectorErrorModel): The exact model, for example `to_dem(circuit)`.
@@ -4278,7 +4278,7 @@ class ExactCorrector:
             again. It is not compared with the model line by line: only its sizes are checked.
 
     Attributes:
-        dimension (int): d.
+        dimension (int): q.
         num_detectors (int): Number of detectors.
         num_observables (int): Number of observables.
         num_rows (int): Number of rows of the fault table, the range of `Hypothesis.row`.
@@ -4337,7 +4337,7 @@ class ExactCorrector:
             line (int): A mechanism of `lines`.
 
         Returns:
-            dict: {row: coefficient in [1, d)}, by increasing row. Empty when the line reads as no
+            dict: {row: coefficient in [1, q)}, by increasing row. Empty when the line reads as no
                 row: every A_i of its mechanism that the line needs is 0 or dependent.
 
         Raises:
@@ -4409,7 +4409,7 @@ class ExactCorrector:
             shot_ptr: Integer array of length shots + 1, CSR offsets into `line` and `power`.
             line: Integer array, the index in `lines` of each fired line. A line may repeat.
             power: Integer array, the power of each line on the vector of `lines` (any integer,
-                read mod d).
+                read mod q).
 
         Returns:
             Hypothesis: Per shot the distinct rows with a non-zero total coefficient, by increasing
@@ -4465,10 +4465,10 @@ class ExactCorrector:
 
         Args:
             syndromes: (shots, num_detectors) integer array, the detector values (shifts from
-                the noiseless values, as sdim samples them). Read mod d.
+                the noiseless values, as sdim samples them). Read mod q.
             hypothesis (Hypothesis): Rows and coefficients per shot, for the same shots.
             first_order: Optional (shots, num_observables) integer array, the reference
-                prediction p0 (the decoder's). Read mod d. Defaults to the observable part of the
+                prediction p0 (the decoder's). Read mod q. Defaults to the observable part of the
                 hypothesis's total F.
 
         Returns:
@@ -4530,7 +4530,7 @@ def _check_csr(ptr, idx, val, idx_name: str, val_name: str) -> None:
 
 def _insert_tracked(basis: dict, vector: dict, coords: dict, d: int) -> None:
     """
-    Adds a vector to an echelon basis {pivot: (vector, coords)} over F_d, if it is independent.
+    Adds a vector to an echelon basis {pivot: (vector, coords)} over F_q, if it is independent.
 
     `coords` are the coordinates of `vector` on the A_i (an empty dict for a B or w vector). The
     vector is reduced at its smallest target by the basis vector with that pivot until it is 0 or
@@ -4567,7 +4567,7 @@ def _read_tracked(basis: dict, vector: dict, d: int):
 
 @njit(inline="always")
 def _add_entry(values, seen, items, n, t, inc, d, stamp):
-    """values[t] += inc mod d, recording t in items[:n] the first time in this shot. Returns the new n."""
+    """values[t] += inc mod q, recording t in items[:n] the first time in this shot. Returns the new n."""
     if seen[t] != stamp:
         seen[t] = stamp
         items[n] = t
@@ -4580,7 +4580,7 @@ def _add_entry(values, seen, items, n, t, inc, d, stamp):
 @njit(inline="always")
 def _row_echelon(mat, nrow, ncol, d, piv):
     """
-    Reduced row echelon form of the dense nrow x ncol matrix mat (row-major, entries in [0, d)), in place.
+    Reduced row echelon form of the dense nrow x ncol matrix mat (row-major, entries in [0, q)), in place.
 
     Returns the rank. piv[i] is the pivot column of row i, increasing, and every pivot is 1 with
     zeros above and below it. Every product of two residues is below 2**62 and reduced at once.
@@ -4618,7 +4618,7 @@ def _row_echelon(mat, nrow, ncol, d, piv):
 
 @_kernel
 def _count_syndromes(det, d, ptr):
-    """ptr[1 + shot] = the running count of the entries of det that are not 0 mod d, row by row."""
+    """ptr[1 + shot] = the running count of the entries of det that are not 0 mod q, row by row."""
     for shot in range(det.shape[0]):
         n = 0
         for j in range(det.shape[1]):
@@ -4630,7 +4630,7 @@ def _count_syndromes(det, d, ptr):
 
 @_kernel
 def _fill_syndromes(det, d, ptr, det_idx, det_val):
-    """The entries of det that are not 0 mod d, in the CSR layout of ptr: their columns and residues."""
+    """The entries of det that are not 0 mod q, in the CSR layout of ptr: their columns and residues."""
     for shot in range(det.shape[0]):
         k = ptr[shot]
         for j in range(det.shape[1]):

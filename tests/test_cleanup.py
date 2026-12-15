@@ -97,7 +97,7 @@ def _canonical_line_reference(gen, d):
 @pytest.mark.parametrize("d", [2, 3, 4, 6, 9, 251, 2 ** 61 - 1])
 def test_one_pass_line_scaling_matches_reducing_first(d):
     """merge_lines scales a line whose first entry is a unit in one pass; zeros, negative and unreduced values,
-    unsorted targets and non-unit leads (composite d) give what reducing, sorting and scaling in turn gives."""
+    unsorted targets and non-unit leads (composite q) give what reducing, sorting and scaling in turn gives."""
     rng = random.Random(d)
     for _ in range(2000):
         targets = rng.sample(range(12), rng.randint(0, 5))
@@ -211,7 +211,7 @@ def test_add_gate_stores_python_int_indices():
 @pytest.mark.parametrize("d", [3, 4])
 def test_narrow_numpy_index_on_many_qudits(d):
     """Under NumPy 2 an int8 index overflowed when the simulators counted -50 back from 200 qudits, and a uint8
-    one gave outcome 0 at d = 4."""
+    one gave outcome 0 at q = 4."""
     results = []
     for index in (150, np.int8(-50), np.uint8(150)):
         c = Circuit(200, d)

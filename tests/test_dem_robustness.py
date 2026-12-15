@@ -171,7 +171,7 @@ def _detector_circuit(d, n, expr):
     (3, 10, "*".join(f"rec[{i}]**2" for i in range(10))),
 ])
 def test_products_of_many_records_are_not_linear(d, n, expr):
-    """The numeric probes catch a product of a few records, but the AND of 10 records at d = 2 is non-zero on
+    """The numeric probes catch a product of a few records, but the AND of 10 records at q = 2 is non-zero on
     only 1 input in 1024: from_circuit returned an empty model, while the frame sampler sees the detector fire."""
     with pytest.raises(ValueError, match=re.escape("detector D0 is not linear in its records")):
         DetectorErrorModel.from_circuit(_detector_circuit(d, n, expr))
@@ -187,7 +187,7 @@ def test_products_of_many_records_are_not_linear(d, n, expr):
     (5, "(rec[0]*rec[1] - rec[1]*rec[0] + rec[1])**1", "rec[1]"),
 ])
 def test_polynomials_that_are_affine_on_z_d(d, expr, same_as):
-    """x ** d = x on Z_d, so these are linear detectors."""
+    """x ** q = x on Z_q, so these are linear detectors."""
     dem = DetectorErrorModel.from_circuit(_detector_circuit(d, 2, expr))
     assert str(dem) == str(DetectorErrorModel.from_circuit(_detector_circuit(d, 2, same_as)))
 
@@ -222,8 +222,8 @@ def _random_polynomial(rng, n, depth):
 
 @pytest.mark.parametrize("d", [2, 3, 5])
 def test_symbolic_verdicts_match_every_input(d):
-    """For prime d the symbolic call decides exactly: its coefficients, or its error, are those of the function
-    evaluated on all of Z_d^n."""
+    """For prime q the symbolic call decides exactly: its coefficients, or its error, are those of the function
+    evaluated on all of Z_q^n."""
     rng = random.Random(d)
     decided = 0
     for _ in range(400):
@@ -246,7 +246,7 @@ def test_symbolic_verdicts_match_every_input(d):
             assert affine and form == (k, *coeffs), src
             decided += 1
         else:
-            # Outside the symbolic fragment: % by a number that is not a multiple of d.
+            # Outside the symbolic fragment: % by a number that is not a multiple of q.
             assert any(int(m) % d for m in re.findall(r"% (-?\d+)", src)), src
     assert decided > 250
 

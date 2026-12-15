@@ -229,7 +229,7 @@ def _reference(circuit, calls_ops):
 
 
 def _random_calls(rng, d, n_calls, num_qudits=8):
-    """Random add_gate calls (name, args, kwargs) of every gate kind add_gate takes at d."""
+    """Random add_gate calls (name, args, kwargs) of every gate kind add_gate takes at q."""
     one = ["I", "X", "X_INV", "Z", "Z_INV", "H", "h", "R", "H_INV", "P", "S_INV", "M", "MZ", "M_X", "RESET", "MR"]
     two = ["CNOT", "CX", "SUM", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
     calls = []

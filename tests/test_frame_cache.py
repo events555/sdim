@@ -338,7 +338,7 @@ needs_stores = pytest.mark.skipif(_native() is None, reason="Programs keep circu
 
 
 def _store_memory(d):
-    """_memory(d), held as a store (its instructions not made), with a prob_dist list at small d."""
+    """_memory(d), held as a store (its instructions not made), with a prob_dist list at small q."""
     c = _memory(d)
     dist = None
     if d <= 5:

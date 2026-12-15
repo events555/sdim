@@ -579,9 +579,9 @@ def apply_pauli_table_noise(tableau: Tableau, qudit_index: int, target_index: Op
     exponents.  N1 draws u from Python's random module and N2 from NumPy's global generator, the
     generators the other channels of N1 and N2 use on the tableau.  For a table of class keys
     (sampler.uniform), u picks a class, and each starred exponent is then drawn uniformly from
-    1 .. d - 1 from the same generator (random.randrange or np.random.randint, both exact at any
-    d).  Beyond the tableau update, the cost is a binary search over the table's entries and does
-    not depend on d.
+    1 .. q - 1 from the same generator (random.randrange or np.random.randint, both exact at any
+    q).  Beyond the tableau update, the cost is a binary search over the table's entries and does
+    not depend on q.
 
     Args:
         tableau (Tableau): The quantum tableau.

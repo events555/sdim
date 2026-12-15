@@ -111,7 +111,7 @@ def test_probes_see_a_product_of_a_few_records(degree):
 
 @pytest.mark.parametrize("d", [2, 3, 5, 4, 6])
 def test_exhaustive_verdicts_match_the_symbolic_ones(d):
-    """Where the symbolic call decides, evaluating on all of Z_d^n gives the same coefficients or error."""
+    """Where the symbolic call decides, evaluating on all of Z_q^n gives the same coefficients or error."""
     rng = random.Random(100 + d)
     decided = 0
     for _ in range(300):

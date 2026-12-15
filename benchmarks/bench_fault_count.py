@@ -1,8 +1,8 @@
 """
 Distance and dimension sweep of fault-count sampling.
 
-For a surface code memory experiment of each distance L and dimension q
-(circuit-level noise, L rounds) this prints the size of the model, the time
+For a surface code memory experiment of each distance d and dimension q
+(circuit-level noise, d rounds) this prints the size of the model, the time
 and peak memory of `fault_count_distribution` on a window of six standard
 deviations around the mean of K, and of `sample_with_fault_count` at k near
 the mean: the first call, which builds the tables for that k, and the time
@@ -13,7 +13,7 @@ and the time of a call for a single shot.
     python benchmarks/bench_fault_count.py --distances 7 --q 3 65537 1000003 2147483629
 
 Needs shepherd (`pip install -e ./shepherd`) for the circuits. Building the
-circuit dominates the run time at large L and is not part of what is
+circuit dominates the run time at large d and is not part of what is
 measured.
 """
 

@@ -43,7 +43,7 @@ def _convolve(dist_a, dist_b):
 @pytest.mark.parametrize("d,k", [(2, 2), (2, 4), (3, 2), (3, 4), (5, 2), (5, 4), (7, 2)])
 def test_line_decomposition_reproduces_depolarizing(d, k):
     """Independent line mechanisms with the generalized Gidney probability
-    convolve to exactly the depolarizing distribution on Z_d^k."""
+    convolve to exactly the depolarizing distribution on Z_q^k."""
     p = 0.137
     pi = depolarizing_subgroup_probability(p, d, k // 2)
     pl = line_probability(pi, d, k)
@@ -64,10 +64,10 @@ def test_line_decomposition_reproduces_depolarizing(d, k):
 
 def test_merge_rule_is_xor_for_qubits_and_exact_for_qudits():
     p1, p2 = 0.03, 0.11
-    # d = 2: a line fired with probability pi applies P with probability pi / 2.
+    # q = 2: a line fired with probability pi applies P with probability pi / 2.
     merged = merge_subgroup_probabilities(2 * p1, 2 * p2) / 2
     assert math.isclose(merged, p1 * (1 - p2) + (1 - p1) * p2)
-    # d = 5: compare against direct convolution on Z_5.
+    # q = 5: compare against direct convolution on Z_5.
     d = 5
     pis = (0.2, 0.35)
     dist = np.zeros(d)
@@ -226,7 +226,7 @@ def test_unit_responses_with_mul_match_frame_simulator(d, a):
 
 def test_large_dimension_circuit_and_frame_sampling():
     d = 1000003
-    c = _small_css_circuit(d, 0.05)  # must not allocate d**4 tables
+    c = _small_css_circuit(d, 0.05)  # must not allocate q**4 tables
     det, obs = _sdim_frame(c, 200)
     assert det.shape[1] == 200
 
@@ -596,7 +596,7 @@ def test_sample_rejects_targets_outside_the_model(target):
 
 
 def test_sample_reduces_large_coefficients_mod_d():
-    """Coefficients of any size (they used to overflow int64) are reduced mod d."""
+    """Coefficients of any size (they used to overflow int64) are reduced mod q."""
     d = 7
     big = [2 ** 70 + 3, -(2 ** 80) - 1, 10 ** 30, np.int64(-9), np.uint64(2 ** 63 + 5), True]
     gen = {0: 1}
@@ -710,7 +710,7 @@ def test_large_prime_dimensions_are_checked_quickly(tmp_path):
 
 
 def test_to_lines_is_exact_for_dimensions_above_int32():
-    """At d above 2**31 the numba expansion multiplied residues in int64 and overflowed."""
+    """At q above 2**31 the numba expansion multiplied residues in int64 and overflowed."""
     def expand(d, first):
         dem = DetectorErrorModel(d, 2, 0, [ErrorMechanism(0.2, [{0: first, 1: d - 2}], "b")])
         (line,) = dem.to_lines(max_lines_per_mechanism=10).mechanisms

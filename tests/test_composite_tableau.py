@@ -194,8 +194,8 @@ def _random_circuit(d, n, depth, rng, mid_measurements=3):
 @pytest.mark.parametrize("d", [4, 6, 8])
 def test_periodic_modulo_keeps_even_dimension_signs(d):
     """
-    H; P_INV leaves an X entry of 2d - 1.  Program reduces the tableau every 64 gates, and reducing
-    that entry mod d flipped the generator's sign, so the final M gave d/2 instead of 0.
+    H; P_INV leaves an X entry of 2q - 1.  Program reduces the tableau every 64 gates, and reducing
+    that entry mod q flipped the generator's sign, so the final M gave q/2 instead of 0.
     """
     c = Circuit(1, d)
     c.add_gate("H", 0)
@@ -243,7 +243,7 @@ def test_weyl_modulo_reduces_blocks_mod_order():
     assert t.x_block[0, 0] == 11    # 2q - 1, not q - 1
 
 
-# 2. measure_z gave zero-probability outcomes for some representatives mod 2d
+# 2. measure_z gave zero-probability outcomes for some representatives mod 2q
 
 # A circuit found by the review: the outcome support of qudit 0 is {0, 2, 4}.  With MUL 5 and MUL 1
 # the old measurement shifted the X entry of a generator by q and corrected its phase by q / 2, which
@@ -285,8 +285,8 @@ def test_measurement_does_not_depend_on_representative(first, second):
 
 def test_measurement_with_even_z_entry_on_the_measured_qudit():
     """
-    Before M, generator 0 has X entry 4 and Z entry 0 on qudit 0 (d = 6, entries mod 12).  The old
-    code moved the X entry to 10 and added d / 2 to the phase, but W(z, x + d e_0) = (-1)^(z_0) W(z, x)
+    Before M, generator 0 has X entry 4 and Z entry 0 on qudit 0 (q = 6, entries mod 12).  The old
+    code moved the X entry to 10 and added q / 2 to the phase, but W(z, x + q e_0) = (-1)^(z_0) W(z, x)
     is unchanged for even z_0, so it returned 1, 3 or 5 where the support is {0, 2, 4}.
     """
     d = 6
@@ -323,8 +323,8 @@ def _single_measurement(d, q):
 @pytest.mark.parametrize("d", [4, 6, 8, 9])
 def test_mul_representatives_give_the_same_tableau(d):
     """
-    MUL a and MUL a + k d are the same gate, and now produce the same tableau.  The inverse of a
-    must be taken mod the order (2d for even d): mod d alone gives wrong tableaus at d = 8.
+    MUL a and MUL a + k q are the same gate, and now produce the same tableau.  The inverse of a
+    must be taken mod the order (2q for even q): mod q alone gives wrong tableaus at q = 8.
     """
     rng = random.Random(d)
     for _ in range(5):
@@ -381,8 +381,8 @@ def test_partially_random_outcomes_are_uniform(d):
     """An outcome with s possible values is uniform over them."""
     shots = 1200
     for s in [m for m in range(2, d) if d % m == 0]:
-        # Qudit 1 is H|0> = sum_j |j>; d / s CNOTs onto qudit 0 give sum_j |(d / s) j>|j>, and X
-        # shifts it, so M on qudit 0 is uniform over the s values 1 + (d / s) j.
+        # Qudit 1 is H|0> = sum_j |j>; q / s CNOTs onto qudit 0 give sum_j |(q / s) j>|j>, and X
+        # shifts it, so M on qudit 0 is uniform over the s values 1 + (q / s) j.
         c = Circuit(2, d)
         c.add_gate("H", 1)
         c.add_gate("CNOT", 1, 0)
@@ -425,7 +425,7 @@ def test_measurement_does_not_build_coprime_sets():
 
 @pytest.mark.parametrize("d", [2147483646, 2147483644])
 def test_multiplication_does_not_overflow_at_large_dimension(d):
-    """MUL multiplied entries mod 2d (close to 2**32) by scalars of the same size in int64."""
+    """MUL multiplied entries mod 2q (close to 2**32) by scalars of the same size in int64."""
     rng = random.Random(d)
     t = WeylTableau(2, d)
     reference = WeylTableau(2, d)
@@ -518,7 +518,7 @@ def test_numpy1_any_emulation():
 
 @pytest.mark.parametrize("d", [2147483646, 1073741824])
 def test_large_composite_dimension_measures_with_numpy1_any(d, numpy1_any):
-    """The minimal failing case: any measurement at this d takes the Python-integer path."""
+    """The minimal failing case: any measurement at this q takes the Python-integer path."""
     assert WeylTableau(2, d)._work_dtype() is object
     c = Circuit(2, d)
     c.add_gate("CNOT", 0, 1)
@@ -534,7 +534,7 @@ def test_large_composite_dimension_measures_with_numpy1_any(d, numpy1_any):
 
 @pytest.mark.parametrize("d", [4, 6, 8, 9, 10, 12])
 def test_python_integer_path_matches_statevector(d, numpy1_any, monkeypatch):
-    """Forces the Python-integer path at small d, where the exact statevector is available."""
+    """Forces the Python-integer path at small q, where the exact statevector is available."""
     monkeypatch.setattr(WeylTableau, "_work_dtype", lambda self: object)
     rng = random.Random(300 + d)
     random_outcomes = 0

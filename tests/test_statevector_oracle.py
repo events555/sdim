@@ -332,7 +332,7 @@ def test_noisy_law_matches_the_dem_and_the_frame_sampler(d, seed):
 
 def _unit_response(location, d, n_targets, paulis):
     """
-    sum of x * response(X) + z * response(Z) over the qudits of a noise location, mod d.  Its unit
+    sum of x * response(X) + z * response(Z) over the qudits of a noise location, mod q.  Its unit
     faults are X then Z on each qudit, only X for channel 'f' and only Z for 'p'.
     """
     if location.channel == "f":
@@ -437,7 +437,7 @@ def test_oracle_refuses_what_it_cannot_do():
 
 @pytest.mark.parametrize("d", (65537, 1000003, 2147483629))
 def test_oracle_is_a_small_d_tool(d):
-    """At large d the oracle refuses by name at once, before it allocates anything of size d."""
+    """At large q the oracle refuses by name at once, before it allocates anything of size q."""
     small_d = r"^the statevector oracle is a small-d test tool: "
     c = Circuit(2, d)
     c.add_gate("T", 0)

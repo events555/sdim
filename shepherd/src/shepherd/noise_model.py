@@ -516,7 +516,7 @@ def _biased_class_weights(d: int, p: float, bias: float, num_qudits: int, axis: 
     but sdim splits the rounded floats, and within a few units in the last place of a fully mixing
     limit the floats can cross it. So the weights also go through sdim.dem's split of class
     tables, the step that DetectorErrorModel.from_circuit runs, and a refusal there is refused
-    here. The cost is at most 256 terms for N2, whatever d is.
+    here. The cost is at most 256 terms for N2, whatever q is.
 
     Args:
         d: The qudit dimension.
@@ -529,7 +529,7 @@ def _biased_class_weights(d: int, p: float, bias: float, num_qudits: int, axis: 
         A dict from class keys ("Z*", "X*,Z*", ...) to float weights, with zero weights left out.
 
     Raises:
-        NoiseModelError: If d is not an integer of at least 2, if the depolarizing part or the
+        NoiseModelError: If q is not an integer of at least 2, if the depolarizing part or the
             biased part is fully mixing or beyond, or if sdim refuses to split the rounded
             weights (then the message is sdim's).
     """

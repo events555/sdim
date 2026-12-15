@@ -48,8 +48,8 @@ def base_model(d, t, with_rank_two=True):
     Three detectors and one observable (target 3), every probability proportional to t.
 
     Mechanism A is a one-qudit table whose Z fault is invisible: X and XZ have equal shifts, Z
-    shifts nothing, and (d > 2) X**2 is on the line of X. Mechanism B is a two-qudit table with
-    rows on four lines, one invisible row, and (d > 2) twice the shift of another row. A
+    shifts nothing, and (q > 2) X**2 is on the line of X. Mechanism B is a two-qudit table with
+    rows on four lines, one invisible row, and (q > 2) twice the shift of another row. A
     subgroup line on the line of X, and optionally a rank-2 subgroup mechanism, are added too.
     """
     a_rows = [((1, 0), 1.0), ((1, 1), 0.5), ((0, 1), 0.8)]
@@ -69,7 +69,7 @@ def base_model(d, t, with_rank_two=True):
 
 
 def projective_classes(d, n):
-    """For each outcome of Z_d**n in C order, a class number: 0 for zero, else one per line through zero."""
+    """For each outcome of Z_q**n in C order, a class number: 0 for zero, else one per line through zero."""
     keys = {(): 0}
     classes = []
     for x in itertools.product(range(d), repeat=n):
@@ -169,7 +169,7 @@ def test_first_order_agreement_with_the_exact_law(d):
     """
     With every probability proportional to t, the law of the line model agrees with the exact law
     to order t**2 on what a line keeps: which line (or zero) the outcome is on, and whether each
-    detector and the observable change. At d = 2 every line has one non-zero point, so the whole
+    detector and the observable change. At q = 2 every line has one non-zero point, so the whole
     law agrees to order t**2.
     """
     classes = projective_classes(d, 4)
@@ -185,7 +185,7 @@ def test_first_order_agreement_with_the_exact_law(d):
         marginal_error.append(max(abs(changed(p, target) - changed(q, target)) for target in range(4)))
         full_tv.append(total_variation(p, q))
     # The rows of the base model add up to about 6, so second-order terms are up to about 18 t**2.
-    # Measured: class distance / t**2 is 1.9, 3.7 and 5.4 at d = 2, 3 and 5, flat in t.
+    # Measured: class distance / t**2 is 1.9, 3.7 and 5.4 at q = 2, 3 and 5, flat in t.
     for t, tv, error in zip(SCALES, class_tv, marginal_error):
         assert tv <= 10.0 * t * t, (t, tv)
         assert error <= 10.0 * t * t, (t, error)
@@ -214,7 +214,7 @@ def test_to_generator_lines_has_the_law_of_to_lines_without_rank_two_mechanisms(
 
 
 def test_one_row_at_d_five_is_off_by_three_quarters_of_t():
-    """X with probability t at d = 5: the line puts t/4 on each of 1, 2, 3 and 4, so the distance is 3t/4."""
+    """X with probability t at q = 5: the line puts t/4 on each of 1, 2, 3 and 4, so the distance is 3t/4."""
     for t in SCALES:
         exact = DetectorErrorModel(5, 1, 0, [table_mechanism([((1, 0), t)], [{0: 1}, {}])])
         p, q = law.dem_law(exact), law.dem_law(exact.to_lines(approximate=True))
@@ -226,7 +226,7 @@ def test_one_row_at_d_five_is_off_by_three_quarters_of_t():
 
 @pytest.mark.parametrize("d", [2, 3, 5])
 def test_a_table_uniform_on_one_line_is_copied_exactly(d):
-    """Rows a * s for every unit a, each with t / (d - 1), plus an invisible row: the line has the same law."""
+    """Rows a * s for every unit a, each with t / (q - 1), plus an invisible row: the line has the same law."""
     for t in SCALES:
         rows = [((a, 0, 0, 0), t / (d - 1)) for a in range(1, d)] + [((0, 1, 0, 0), t / 3)]
         exact = DetectorErrorModel(d, 2, 1, [table_mechanism(rows, [{0: 1, 1: d - 1, 2: 1}, {}, {}, {1: 1}]),
@@ -241,7 +241,7 @@ def test_a_table_uniform_on_one_line_is_copied_exactly(d):
 
 
 def large_model(d, mechanisms=1):
-    """Tables at large d: s and a * s for a large unit a, a row that shifts nothing, and two other lines."""
+    """Tables at large q: s and a * s for a large unit a, a row that shifts nothing, and two other lines."""
     a = 123456789 % d or 2
     rows = [((1, 0, 0, 0), 1e-3), ((a, 0, 0, 0), 2e-3), ((0, 1, 0, 0), 3e-3),
             ((0, 0, 1, 0), 4e-3), ((d - 1, 0, d - 1, 0), 5e-3), ((0, 0, 0, 7), 6e-3)]
@@ -276,7 +276,7 @@ def test_large_dimension_lines(d):
 
 @pytest.mark.parametrize("d", LARGE_PRIMES)
 def test_large_dimension_costs_the_rows_and_not_d(d):
-    """Two thousand table mechanisms of six rows: at most one line per row, in well under a second at every d."""
+    """Two thousand table mechanisms of six rows: at most one line per row, in well under a second at every q."""
     dem = large_model(d, mechanisms=2000)
     start = time.perf_counter()
     lines = dem.to_lines(approximate=True)

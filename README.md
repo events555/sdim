@@ -4,6 +4,8 @@
 
 Despite the growing research interest in qudits as an alternative way to scale certain quantum architectures, no publicly available stabilizer circuit simulators for **qudits** (multi-level quantum systems) are available. The two most prominent ones are [Cirq](https://quantumai.google/cirq/build/qudits) which is a statevector simulation and [True-Q™](https://trueq.quantumbenchmark.com/index.html) which is a licensed program.
 
+Here q is the qudit dimension and d is the code distance. Parameter names and examples follow the API.
+
 The following are relevant details for the project:
 - Simulates Clifford circuits, and samples noisy Clifford+T circuits exactly at odd prime dimensions when their T gates commute and their detectors are deterministic (see [Non-Clifford circuits](#non-clifford-circuits-qudit-t-gates)).
 - Works in any dimension below 2**31. Prime dimensions use an extended tableau; composite dimensions use a Weyl tableau whose measurements are computed exactly, see the [notes on composite dimensions](https://github.com/events555/sdim/blob/main/sdim/tableau/COMPOSITE.md).

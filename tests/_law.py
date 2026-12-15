@@ -670,7 +670,7 @@ def _propagate(walk: _Walk, start: int, fault: dict) -> tuple:
             each qudit it acts on.
 
     Returns:
-        tuple[int, ...]: Change of each detector, then of each observable, mod d.
+        tuple[int, ...]: Change of each detector, then of each observable, mod q.
     """
     d = walk.dimension
     x = [0] * walk.num_qudits
@@ -761,11 +761,11 @@ def channel_alternatives(instruction, dimension: int) -> list:
     and the pre-sampled path of `Program._build_ir`):
 
         N1 'd', prob p: a uniformly random non-identity X^x Z^z, so each of
-            the d**2 - 1 pairs (x, z) has probability p / (d**2 - 1).
-        N1 'f', prob p: X^x with x uniform on 1 .. d - 1, each p / (d - 1).
-        N1 'p', prob p: Z^z with z uniform on 1 .. d - 1, each p / (d - 1).
+            the q**2 - 1 pairs (x, z) has probability p / (q**2 - 1).
+        N1 'f', prob p: X^x with x uniform on 1 .. q - 1, each p / (q - 1).
+        N1 'p', prob p: Z^z with z uniform on 1 .. q - 1, each p / (q - 1).
         N2, prob p: a uniformly random non-identity two-qudit Pauli, each of
-            the d**4 - 1 tuples with probability p / (d**4 - 1).
+            the q**4 - 1 tuples with probability p / (q**4 - 1).
         N2, prob_dist: entry i is the probability of the i-th tuple
             (x1, z1, x2, z2) in lexicographic order, z2 fastest. Entry 0 is
             the identity and is left out.
@@ -773,8 +773,8 @@ def channel_alternatives(instruction, dimension: int) -> list:
             (x1, z1, x2, z2), with its own probability.
         N1 or N2, pauli_probs of class keys: an entry ("*", 0) (X*) or
             (0, "*", 0, "*") (Z*,Z*) of probability p stands for the
-            (d - 1)**k Paulis with a non-zero exponent on each of its k
-            starred coordinates and 0 elsewhere, each with p / (d - 1)**k.
+            (q - 1)**k Paulis with a non-zero exponent on each of its k
+            starred coordinates and 0 elsewhere, each with p / (q - 1)**k.
 
     The lists come in the order `Program.simulate(building_error_mechanism=True)`
     enumerates them: (x, z) with z fastest for N1 'd', and (x1, z1, x2, z2)
@@ -783,7 +783,7 @@ def channel_alternatives(instruction, dimension: int) -> list:
 
     Args:
         instruction: A noise `CircuitInstruction` (N1 or N2).
-        dimension (int): Qudit dimension d.
+        dimension (int): Qudit dimension q.
 
     Returns:
         list[tuple[float, tuple[int, ...]]]: (probability, exponents) pairs.
@@ -806,7 +806,7 @@ def channel_alternatives(instruction, dimension: int) -> list:
     # circuit stores, without the product's parse_pauli_key, so that the
     # oracle stays independent of it. A class entry, a tuple of 0 and "*",
     # expands here into the Paulis of its class, each with an equal share of
-    # its probability. This happens at small d only: alternative_count gives
+    # its probability. This happens at small q only: alternative_count gives
     # the expanded count, so the refusal comes before any list is built.
     table = params.get("pauli_probs")
     if table is not None:
@@ -883,19 +883,19 @@ def alternative_count(instruction, dimension: int) -> int:
     """
     The number of non-identity Paulis one noise gate can apply.
 
-    The count comes from arithmetic on d, or from the entries the user wrote
+    The count comes from arithmetic on q, or from the entries the user wrote
     down for a prob_dist. No list of Paulis is built, so the cost does not
-    grow with d.
+    grow with q.
 
     Args:
         instruction: A noise `CircuitInstruction` (N1 or N2).
-        dimension (int): Qudit dimension d.
+        dimension (int): Qudit dimension q.
 
     Returns:
-        int: d**2 - 1 for N1 'd', d - 1 for N1 'f' and 'p', d**4 - 1 for N2
+        int: q**2 - 1 for N1 'd', q - 1 for N1 'f' and 'p', q**4 - 1 for N2
             with prob, the number of positive non-identity entries for N2
             with prob_dist, and the number of entries for pauli_probs, where
-            a class entry with k starred coordinates counts (d - 1)**k.
+            a class entry with k starred coordinates counts (q - 1)**k.
 
     Raises:
         ValueError: If the instruction is not N1 or N2, or its parameters are
@@ -905,7 +905,7 @@ def alternative_count(instruction, dimension: int) -> int:
     params = instruction.params or {}
     d = int(dimension)
     # Table support: a gate with params["pauli_probs"] counts its listed
-    # entries, and a class entry the (d - 1)**k Paulis of its k starred
+    # entries, and a class entry the (q - 1)**k Paulis of its k starred
     # coordinates, with Python ints, so nothing is listed.
     if name in ("N1", "N2") and params.get("pauli_probs") is not None:
         return sum((d - 1) ** sum(1 for e in key if isinstance(e, str) and e == "*")

@@ -507,8 +507,8 @@ def test_small_circuits_give_the_gate_loops_shot(d):
 
 
 # The default tableau of a Program is made when it is first read (see Program.initial_tableau):
-# everything must be as when Program made ExtendedTableau(n, q) and its copy at once, which
-# Program(circuit, ExtendedTableau(n, q)) still does.
+# everything must be as when Program made ExtendedTableau(n, d) and its copy at once, which
+# Program(circuit, ExtendedTableau(n, d)) still does.
 
 def _eager(circuit):
     from sdim.tableau.tableau_prime import ExtendedTableau

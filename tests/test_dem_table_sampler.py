@@ -318,7 +318,7 @@ PAIRS = ["".join(p) for p in itertools.product("IXYZ", repeat=2)][1:]
 
 
 def qubit_circuits(one, two):
-    """The same d = 2 circuit for sdim and stim, with PAULI_CHANNEL_1 `one` and PAULI_CHANNEL_2 `two`."""
+    """The same q = 2 circuit for sdim and stim, with PAULI_CHANNEL_1 `one` and PAULI_CHANNEL_2 `two`."""
     c = Circuit(4, 2)
     lines = []
 
@@ -575,7 +575,7 @@ def test_large_dimension_circuit_samples_in_seconds_and_fires_at_the_listed_rate
                           if any(c and g for c, g in zip(row, m.generators)))
         quiet *= 1 - moved
     # Rows of one mechanism never cancel here unless all their seen coordinates are zero, and two mechanisms
-    # cancel with probability of order 1/d, so P(all targets zero) is the product above up to 1e-4.
+    # cancel with probability of order 1/q, so P(all targets zero) is the product above up to 1e-4.
     zero = int((~np.hstack([det, obs]).any(axis=1)).sum())
     assert abs(zero - shots * quiet) < 5 * math.sqrt(shots * quiet * (1 - quiet)) + 1e-4 * shots
 

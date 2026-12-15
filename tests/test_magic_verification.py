@@ -166,7 +166,7 @@ def test_postselect_refuses_a_bad_mask(mask, message):
 ])
 def test_acceptance_and_output_law_match_the_statevector(d, rounds, channels):
     """
-    Every N1 place enumerated exactly by the statevector oracle, at d = 3 and d = 5.
+    Every N1 place enumerated exactly by the statevector oracle, at q = 3 and q = 5.
 
     The acceptance is P(every detector = 0), the output error is P(observable != 0 | accepted).
     The sampler draws 10**6 attempted shots with post-selection on every detector. The acceptance,

@@ -66,7 +66,7 @@ def _check_dimension_and_arity(d, num_qudits) -> int:
 
 
 def _exponent(text: str, letter: str, d: int, key) -> int:
-    """The exponent written after a letter of a word, which must be 1 to d - 1 in plain decimal."""
+    """The exponent written after a letter of a word, which must be 1 to q - 1 in plain decimal."""
     if text.strip("0") == "":
         raise ValueError(f"Pauli key {key!r} gives {letter} the exponent {text}. Exponents run from 1 to "
                          f"d - 1 = {d - 1}, and a letter with exponent 0 is left out.")
@@ -107,7 +107,7 @@ def _parse_word(word: str, d: int, key) -> tuple:
     match = _WORD.fullmatch(word)
     if match is not None and word:
         x, a, z, b = match.groups()
-        # A digit string longer than d - 1 is too large, and int() refuses more than 4300 digits.
+        # A digit string longer than q - 1 is too large, and int() refuses more than 4300 digits.
         width = len(str(d - 1))
         if (a is None or len(a) <= width) and (b is None or len(b) <= width):
             a = (int(a) if a else 1) if x else 0
@@ -235,16 +235,16 @@ def parse_pauli_key(key, d, num_qudits) -> tuple:
     The key is a string or a tuple of exponents, as the module docstring describes.  For one qudit
     the result is (a, b), the Pauli X^a Z^b.  For two qudits it is (a1, b1, a2, b2), the Pauli
     X^a1 Z^b1 on the first qudit times X^a2 Z^b2 on the second.  Every entry is a Python int in
-    0 to d - 1, and at least one entry is non-zero.  For a class key (`X*`, `Z*,Z*`, ...) every
+    0 to q - 1, and at least one entry is non-zero.  For a class key (`X*`, `Z*,Z*`, ...) every
     entry is the string '*' (STAR) on a starred coordinate and the int 0 elsewhere, and at least
     one entry is '*'.
 
     The function refuses a key rather than guess what it means.  It raises for:
 
-    1. A string exponent of 0 (leave the letter out instead) or of at least d, and an exponent
-       written with a leading zero.  Exponents are never reduced mod d.
+    1. A string exponent of 0 (leave the letter out instead) or of at least q, and an exponent
+       written with a leading zero.  Exponents are never reduced mod q.
     2. A tuple of the wrong length, and a tuple entry that is not an integer (bools included) or
-       lies outside 0 to d - 1.
+       lies outside 0 to q - 1.
     3. The identity, written `I`, `I,I`, (0, 0) or (0, 0, 0, 0).
     4. A word with Z before X (`ZX`), a repeated letter (`XX`), a letter other than X, Z and I
        (`Y`, lower case), I combined with a letter (`IX`), a caret without an exponent, and an
@@ -256,7 +256,7 @@ def parse_pauli_key(key, d, num_qudits) -> tuple:
 
     Args:
         key (str or tuple): The Pauli key.
-        d (int): The qudit dimension, at least 2.  Any d is accepted, prime or not.
+        d (int): The qudit dimension, at least 2.  Any q is accepted, prime or not.
         num_qudits (int): 1 for an N1 key, 2 for an N2 key.
 
     Returns:
@@ -264,8 +264,8 @@ def parse_pauli_key(key, d, num_qudits) -> tuple:
             starred exponents of a class key.
 
     Raises:
-        ValueError: If the key is not a valid key for this d and qudit count (see the list above),
-            if it is neither a string nor a tuple, if d is not an integer of at least 2, or if
+        ValueError: If the key is not a valid key for this q and qudit count (see the list above),
+            if it is neither a string nor a tuple, if q is not an integer of at least 2, or if
             num_qudits is not 1 or 2.
     """
     return _parse_key(key, _check_dimension_and_arity(d, num_qudits), num_qudits)
@@ -357,7 +357,7 @@ def is_class_table(pauli_probs) -> bool:
 def _is_stored_form(pauli_probs, d: int, num_qudits: int) -> bool:
     """
     Whether pauli_probs is already a dict in the form that canonical_pauli_probs returns: exponent
-    tuples of Python ints in 0 to d - 1, not all zero, in increasing order, each with a Python float
+    tuples of Python ints in 0 to q - 1, not all zero, in increasing order, each with a Python float
     in (0, 1], and an exact sum of at most 1.  A table of class keys has tuples of 0 and '*' with at
     least one '*' instead, in the order of their support patterns (see _order).  The cost is
     linear in the number of entries.
@@ -465,11 +465,11 @@ def _reuse_or_canonical(pauli_probs, d: int, num_qudits: int, name: str) -> dict
     holds at most 64 tables and at most 2**16 entries in all, besides the newest table.
 
     A non-empty dict whose keys are all str and whose probabilities are all float, of at most 64
-    entries, equal item for item (in order) to such a dict checked before at the same d and
+    entries, equal item for item (in order) to such a dict checked before at the same q and
     num_qudits, passes the same checks.  Its table is then made from the earlier result: a new dict with new
     exponent tuples, equal to what canonical_pauli_probs returns for it, and listed as returned.
     So a channel written out again for every gate, such as {"X*": px, "X*Z*": py, "Z*": pz}, is
-    checked once.  The cost is linear in its number of entries and does not grow with d.
+    checked once.  The cost is linear in its number of entries and does not grow with q.
 
     The native known-call path of Circuit.add_gate answers these two cases in C++ (while
     sdim.circuit._reuse_or_canonical is this function), reading and changing _VALIDATED,
@@ -519,7 +519,7 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
     subgroup mechanisms (see `sdim.dem`).  List every Pauli instead, which compiles to an exact
     table mechanism.
 
-    The cost is linear in the number of entries and does not depend on d: nothing loops over the
+    The cost is linear in the number of entries and does not depend on q: nothing loops over the
     residues or lists the Paulis that the mapping leaves out, not even the Paulis of a class.  A
     mapping that is already in the returned form is returned as it is, without a copy, so the
     gates that are given one table share it.
@@ -701,7 +701,7 @@ def pauli_table_sampler(pauli_probs, d, num_qudits, name: str = "pauli_probs") -
     so the caller can still change it afterwards.  The check is therefore repeated here, with
     `canonical_pauli_probs`: a table that is no longer valid is refused, and one that left the
     stored form but is still a valid mapping is read as `add_gate` would read it.  The cost is
-    linear in the number of entries and does not depend on d.
+    linear in the number of entries and does not depend on q.
 
     Args:
         pauli_probs (Mapping): The table, normally params["pauli_probs"] of an N1 or N2 gate.
@@ -713,7 +713,7 @@ def pauli_table_sampler(pauli_probs, d, num_qudits, name: str = "pauli_probs") -
         PauliTableSampler: The entries with their cumulative probabilities.
 
     Raises:
-        ValueError: If the table is not valid for this d and qudit count (see
+        ValueError: If the table is not valid for this q and qudit count (see
             `canonical_pauli_probs`), in particular if its exact sum exceeds 1.
     """
     table = canonical_pauli_probs(pauli_probs, d, num_qudits, name)

@@ -190,7 +190,7 @@ def test_initial_state_that_is_not_a_basis_state_matches_simulate(d, seed):
 
 
 def test_largest_dimension_matches_simulate():
-    """At d = 2**31 - 1, reference value plus shift reaches 2**32 - 4 and must not wrap in int32."""
+    """At q = 2**31 - 1, reference value plus shift reaches 2**32 - 4 and must not wrap in int32."""
     d = 2 ** 31 - 1
     c = Circuit(2, d)
     c.add_gate("X_INV", [0, 1])
@@ -275,7 +275,7 @@ def test_noiseless_outcomes_are_the_prepared_values(d):
 
 @pytest.mark.parametrize("dtype", [np.int32, np.int64])
 def test_record_kernel_without_the_jit_matches_the_formula(dtype):
-    """The kernel's Python body, which NUMBA_DISABLE_JIT=1 runs, against (reference + shift) % d."""
+    """The kernel's Python body, which NUMBA_DISABLE_JIT=1 runs, against (reference + shift) % q."""
     rng = np.random.default_rng(0)
     for d in (2, 3, 6, 2 ** 31 - 1):
         shifts = rng.integers(0, d, size=(5, 150)).astype(dtype)
@@ -645,7 +645,7 @@ def test_linear_and_non_linear_detectors_match_simulate(d):
 
 @pytest.mark.parametrize("d", [65537, 1000003, 2147483629])
 def test_large_dimensions_match_simulate_through_the_chunked_path(d):
-    """Fixed-seed agreement with simulate at large prime d, with auto dtype (uint32) and several chunks."""
+    """Fixed-seed agreement with simulate at large prime q, with auto dtype (uint32) and several chunks."""
     c = Circuit(4, d)
     c.add_gate("RESET", [0, 1, 2, 3])
     c.add_gate("N1", [0, 1], noise_channel="f", prob=0.3)

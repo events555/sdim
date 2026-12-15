@@ -63,7 +63,7 @@ def _reference_merge_lines(dem):
             continue
         items = sorted((t, v % d) for t, v in mech.generators[0].items() if v % d)
         if not items or math.gcd(items[0][1], d) != 1:
-            # No unit leading coefficient (composite d, or a zero vector): never merged.
+            # No unit leading coefficient (composite q, or a zero vector): never merged.
             key = object()
             merged[key] = ErrorMechanism(mech.probability, [dict(items)], mech.source)
             parts[key] = [mech.source]
@@ -216,7 +216,7 @@ def test_to_lines_rejects_composite_dimensions():
 
 
 def test_merge_lines_composite_dimension_keeps_non_unit_lines():
-    """At composite d a line whose first coefficient is not a unit is left unmerged instead of crashing."""
+    """At composite q a line whose first coefficient is not a unit is left unmerged instead of crashing."""
     d = 4
     mechs = [ErrorMechanism(0.1, [{1: 1, 0: 2}], "a"), ErrorMechanism(0.2, [{0: 3, 1: 2}], "b"),
              ErrorMechanism(0.3, [{0: 2, 1: 1}], "c"), ErrorMechanism(0.4, [{0: 1, 1: 2}], "d"),
@@ -235,7 +235,7 @@ def test_merge_lines_composite_dimension_keeps_non_unit_lines():
 
 @pytest.mark.parametrize("d", [4, 6, 9])
 def test_from_circuit_composite_dimension_does_not_crash(d):
-    """check_dimension_prime=False on a composite d used to crash in the merge (non-unit leading coefficient)."""
+    """check_dimension_prime=False on a composite q used to crash in the merge (non-unit leading coefficient)."""
     c = Circuit(3, d)
     c.add_gate("RESET", [0, 1, 2])
     c.add_gate("N1", 0, noise_channel="f", prob=0.1)
@@ -445,8 +445,8 @@ def _random_expression(rng, n, depth):
 
 @pytest.mark.parametrize("d", [2, 3, 4, 6, 7, 9, 1000003])
 def test_symbolic_forms_match_evaluation_on_random_expressions(d):
-    """The in-place sparse forms give the expression itself mod d, for nested sums and differences, scalings
-    (by non-units too, at composite d), a record used twice, and a sum that cancels."""
+    """The in-place sparse forms give the expression itself mod q, for nested sums and differences, scalings
+    (by non-units too, at composite q), a record used twice, and a sum that cancels."""
     rng = random.Random(d)
     checked = 0
     for k in range(500):
@@ -779,9 +779,9 @@ def test_sampler_rejects_bad_models():
 
 @pytest.mark.parametrize("d", [2, 4, 9, 1000003, 2147483647])
 def test_sampler_multiplication_is_exact(d):
-    """Target 0 reads the random coefficient a itself, so every other target must be a * v mod d.
+    """Target 0 reads the random coefficient a itself, so every other target must be a * v mod q.
 
-    Odd d uses Montgomery multiplication and even d uses %; d = 2**31 - 1 is the largest allowed.
+    Odd q uses Montgomery multiplication and even q uses %; q = 2**31 - 1 is the largest allowed.
     """
     vs = sorted({v % d for v in [1, 2, 3, d - 1, d - 2, d // 2, d // 3 + 1, 12345678, 2 ** 30 + 3]} - {0})
     gen = {0: 1}

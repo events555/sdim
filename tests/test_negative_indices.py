@@ -24,7 +24,7 @@ TWO_QUDIT = ["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
 
 
 def _tableau(n, d):
-    """|0...0> in the tableau class Program picks for d."""
+    """|0...0> in the tableau class Program picks for q."""
     return ExtendedTableau(n, d) if isprime(d) else WeylTableau(n, d)
 
 
@@ -115,7 +115,7 @@ def _every_mode(make_program, seed):
 
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_measuring_a_negative_index_measures_that_qudit(d):
-    """For composite d, M on qudit -2 measured qudit 2 in the X basis: random outcomes instead of 0."""
+    """For composite q, M on qudit -2 measured qudit 2 in the X basis: random outcomes instead of 0."""
     c = Circuit(4, d)
     c.add_gate("H_INV", 0)
     c.add_gate("M", -2)

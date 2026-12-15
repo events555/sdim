@@ -92,7 +92,7 @@ def failed_shots(task: Task, shots: int, seed: int | Sequence[int], limit: int |
     dtype, so the shots depend only on the seed, `shots` and `fault_count`.
 
     The cost is that of sampling and decoding the batch with fired lists, plus, per listed shot,
-    its fired mechanisms and non-zero detectors. Nothing depends on d.
+    its fired mechanisms and non-zero detectors. Nothing depends on q.
 
     Args:
         task: The task. Its decoder is looked up in `custom_decoders`, then in the registry.

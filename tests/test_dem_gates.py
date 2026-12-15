@@ -215,7 +215,7 @@ def _reference_results(circuit):
 
 
 def _sdim_frame(circuit, shots, noise=None, seed=0):
-    """Detection events and observable shifts from sdim's own frame simulator, mod d."""
+    """Detection events and observable shifts from sdim's own frame simulator, mod q."""
     np.random.seed(seed)
     ref = _reference_results(circuit)
     prog = Program(circuit)
@@ -347,7 +347,7 @@ def test_unit_responses_match_frame_simulator_random_gates(d, seed):
 
 @pytest.mark.parametrize("d", [3, 1000003])
 def test_unit_responses_scale_linearly(d):
-    """A fault of power a has a times the unit response, mod d (checked in the frame simulator)."""
+    """A fault of power a has a times the unit response, mod q (checked in the frame simulator)."""
     c = random_circuit(d, 101)
     assert_deterministic(c)
     compiled = compile_unit_responses(c)
@@ -376,7 +376,7 @@ def test_unit_responses_scale_linearly(d):
 @pytest.mark.parametrize("d,seed", [(3, 7), (3, 19), (1000003, 8), (1000003, 29)])
 def test_dem_sampler_matches_frame_sampler_random_gates(d, seed):
     """`DetectorErrorModel.sample` and frame sampling agree on firing rates,
-    pairwise co-firing rates and, at small d, joint values of target pairs."""
+    pairwise co-firing rates and, at small q, joint values of target pairs."""
     p = 0.01
     c = random_circuit(d, seed, p=p, num_qudits=4, num_gates=20)
     assert_deterministic(c)
@@ -405,7 +405,7 @@ def test_dem_sampler_matches_frame_sampler_random_gates(d, seed):
         for j in range(i + 1, a.shape[1]):
             assert close(ca[i, j], cb[i, j]), (i, j, ca[i, j], cb[i, j])
     if d <= 7:
-        # Small d: the joint distribution of the values of every pair of
+        # Small q: the joint distribution of the values of every pair of
         # targets. A mechanism adds a uniform multiple of each generator, so
         # one target's distribution is symmetric under v -> -v. Pairs are
         # where relative signs and coefficients show up.
@@ -469,7 +469,7 @@ def _to_stim(circuit):
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_matches_stim_at_qubit_dimension_random_gates(seed):
-    """At d = 2, the line expansion of the DEM equals stim's detector error
+    """At q = 2, the line expansion of the DEM equals stim's detector error
     model: same symptom sets, same probabilities. No gate is left out."""
     stim = pytest.importorskip("stim")
     c = random_circuit(2, seed, p=0.01)

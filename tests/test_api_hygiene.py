@@ -168,7 +168,7 @@ def test_mul_scalar_is_checked_when_the_gate_is_added(params, match):
 
 @pytest.mark.parametrize("d", [2, 3, 4, 5, 6, 9])
 def test_mul_accepts_exactly_the_scalars_the_simulators_accept(d):
-    """Negative scalars and scalars of at least d are reduced mod d, as the simulators do."""
+    """Negative scalars and scalars of at least q are reduced mod q, as the simulators do."""
     scalars = list(range(-2 * d, 2 * d + 1)) + [10 ** 19 + 1, -(10 ** 19) - 1, 2 ** 70 + 3]
     scalars += [float(d + 1), str(d - 1), np.int64(d + 1)]
     for a in scalars:

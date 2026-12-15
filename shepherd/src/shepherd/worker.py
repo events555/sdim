@@ -315,7 +315,7 @@ def decode_fired(decoder: Any, detections: np.ndarray, fired: Any, sampler: Any,
 
 
 def _wrong(predictions: np.ndarray, observables: np.ndarray, d: int) -> np.ndarray:
-    """One bool per shot: whether any predicted observable differs from the sampled one mod d."""
+    """One bool per shot: whether any predicted observable differs from the sampled one mod q."""
     # In int64: with unsigned observables, predictions - observables would wrap around.
     return ((predictions - observables.astype(np.int64)) % d != 0).any(axis=1)
 
