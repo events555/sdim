@@ -14,6 +14,7 @@ cover both.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import pickle
 import sys
@@ -27,8 +28,9 @@ from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
     _CHECK_MATRIX_MIN_EDGES, CompiledMatchingDecoder, MatchingDecoder, _batch_applies, _graph_edge_by_edge,
     _graph_from_check_matrix, _graph_from_columns, _distinct_events, _edges_call, _event_hashes, _fired_mod2, _fired_rows, _first_equal, _residuals)
 
+from shepherd.decoders import _certify
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as _decoders
-from shepherd.decoders._certify import _BUCKET, _INF, _MAX_PRESOLVED, _odd_cycle, presolve
+from shepherd.decoders._certify import _BUCKET, _INF, _MAX_PRESOLVED, _odd_cycle, certify, coboundary, presolve, tables
 
 from test_pymatching_lift import (PASSES, decoder_for, hand_built, hand_built_faults, injected_faults,
                                   reference_decode)
@@ -492,8 +494,9 @@ def test_native_presolve_gives_numba_presolve_bit_for_bit(case):
 @pytest.mark.parametrize("code", ["repetition", "surface"])
 def test_predictions_with_and_without_the_native_presolve_are_the_default_ones(q, code, monkeypatch):
     """
-    `decode_shots` with sdim's native presolve, with numba's, and one shot at a time, on the
-    hand-built graphs at every q (only q = 2 presolves).
+    `decode_shots` with sdim's native kernels (presolve, the tables, certify and the inverses),
+    with numba's, and one shot at a time, on the hand-built graphs at every q (only q = 2
+    presolves).
     """
     compiled = hand_built(code, q, seed=q % 101)
     detections = with_repeats(hand_built_faults(compiled, 2000, seed=q % 103), seed=q % 107)
@@ -501,10 +504,257 @@ def test_predictions_with_and_without_the_native_presolve_are_the_default_ones(q
     expected = per_shot(compiled).decode_shots(detections)
     numba_only = pickle.loads(pickle.dumps(compiled))
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
-    with monkeypatch.context() as patch:
-        patch.setattr(_decoders, "_native_presolve", lambda: None)
+    with numba_kernels():
         assert numba_only.decode_shots(detections).tobytes() == expected.tobytes()
     assert bool(compiled._certified) == bool(numba_only._certified) == (q == 2)
+
+
+# -- sdim's native tables, certificates and inverses against numba's ------------------------------
+# benchmarks/compat/decode_tables_native.py runs the same comparisons on many more graphs and shots.
+
+@contextlib.contextmanager
+def numba_kernels():
+    """`_certify` and the decoder with numba's kernels alone, as without sdim's native module."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_certify, "_native", lambda name: None)
+        for name in ("_native_presolve", "_native_certify", "_native_inverses"):
+            patch.setattr(_decoders, name, lambda: None)
+        yield
+
+
+def native_kernels() -> dict:
+    """sdim's native decoder kernels by name, or a skip when the installed sdim lacks one."""
+    native = _decoders._sdim_native()
+    names = ("decode_tables", "decode_coboundary", "decode_certify", "decode_inverses")
+    kernels = {name: getattr(native, name, None) for name in names}
+    if None in kernels.values():
+        pytest.skip("sdim._native has no native decoder tables")
+    return kernels
+
+
+def assert_identical(a, b, where: str = "") -> None:
+    """a and b of the same types and values, tuples element by element and arrays of the same
+    dtype, shape, layout and bytes (NaN equals NaN)."""
+    assert type(a) is type(b), (where, type(a), type(b))
+    if isinstance(a, tuple):
+        assert len(a) == len(b), where
+        for i, (x, y) in enumerate(zip(a, b)):
+            assert_identical(x, y, f"{where}[{i}]")
+    elif isinstance(a, np.ndarray):
+        assert (a.dtype, a.shape, a.flags.c_contiguous) == (b.dtype, b.shape, b.flags.c_contiguous), where
+        assert a.tobytes() == b.tobytes(), where
+    else:
+        assert a == b or (a != a and b != b), (where, a, b)
+
+
+# The degenerate graphs of `random_graph`, besides plain random ones.
+GRAPH_KINDS = ("random", "coboundary", "empty", "single", "single-boundary", "boundary-only", "isolated",
+               "disconnected", "parallel", "self-loops", "zero-weights", "fractional", "negative", "nan-weights",
+               "huge", "beyond-inf", "no-boundary", "no-observables", "64-observables", "65-observables")
+
+
+def random_graph(kind: str, seed: int) -> tuple:
+    """
+    The arguments of `_certify.tables` for a random graph of the given kind, its adjacency made
+    as `_build_lift` makes it. The observables are a coboundary of G for "coboundary" and for
+    about half of the other kinds; the weights are small integers unless the kind says otherwise
+    ("huge" ones wrap the int64 sums around, "beyond-inf" ones make distances above _INF).
+    """
+    rng = np.random.default_rng(seed)
+    n = {"empty": 0, "single": 1, "single-boundary": 1}.get(kind, int(rng.integers(2, 60)))
+    no = {"no-observables": 0, "64-observables": 64, "65-observables": 65}.get(kind, int(rng.integers(1, 5)))
+    pairs = []
+    if n >= 2 and kind != "boundary-only":
+        group = rng.integers(0, int(rng.integers(2, 5)), size=n) if kind == "disconnected" else np.zeros(n, int)
+        nodes = np.flatnonzero(rng.random(n) < 0.6) if kind == "isolated" else np.arange(n)
+        for _ in range(int(rng.integers(0, 3 * n + 1))):
+            if len(nodes) < 2:
+                break
+            u, v = (int(x) for x in rng.choice(nodes, size=2))
+            if (u != v or kind == "self-loops") and group[u] == group[v]:
+                pairs.append((u, v))
+        if kind == "parallel" and pairs:
+            pairs += [pairs[int(i)] for i in rng.integers(0, len(pairs), size=len(pairs))]
+        if kind == "self-loops":
+            pairs += [(int(x), int(x)) for x in rng.integers(0, n, size=3)]
+    boundary = []
+    if n and kind != "no-boundary":
+        count = int(rng.integers(1 if kind in ("single-boundary", "boundary-only") else 0, 2 * n + 1))
+        boundary = [(int(x), -1) for x in rng.integers(0, n, size=count)]
+        if kind == "parallel" and boundary:
+            boundary += boundary[:len(boundary) // 2]
+    ends = pairs + boundary
+    rng.shuffle(ends)
+    m = len(ends)
+    edge_u = np.array([u for u, _ in ends], dtype=np.int64)
+    edge_v = np.array([v for _, v in ends], dtype=np.int64)
+    weight = rng.integers(0, 10, size=m).astype(np.float64)
+    if kind == "zero-weights":
+        weight[rng.random(m) < 0.5] = 0.0
+    elif kind == "fractional":
+        weight = rng.random(m) * 7
+    elif kind == "negative":
+        weight -= 3
+    elif kind == "nan-weights" and m:
+        weight[rng.integers(0, m, size=2)] = (np.nan, np.inf)
+    elif kind == "huge":
+        weight = rng.integers(1 << 58, 1 << 61, size=m).astype(np.float64)
+    elif kind == "beyond-inf":
+        weight = rng.integers(1 << 46, 1 << 48, size=m).astype(np.float64)
+    if kind == "coboundary" or rng.random() < 0.5:
+        potential = rng.integers(0, 1 << min(no, 62), size=max(n, 1), dtype=np.int64).astype(np.uint64)
+        masks = [potential[u] ^ (potential[v] if v >= 0 else np.uint64(rng.integers(0, 1 << min(no, 62))))
+                 for u, v in ends]
+    else:
+        masks = [np.uint64(rng.integers(0, 1 << min(no, 62)) if rng.random() < 0.3 else 0) for _ in ends]
+    bits = np.array([[(int(x) >> o) & 1 for o in range(no)] for x in masks], dtype=np.int64).reshape(m, no)
+    if no > 62:
+        bits[:, 62:] = rng.integers(0, 2, size=(m, no - 62))
+    edge_obs = bits + 2 * rng.integers(-2, 3, size=bits.shape)          # read mod 2
+    inner = np.flatnonzero(edge_v >= 0)
+    order = np.argsort(np.concatenate([edge_u, edge_v[inner]]), kind="stable")
+    adj_start = np.zeros(n + 1, dtype=np.int64)
+    np.cumsum(np.bincount(np.concatenate([edge_u, edge_v[inner]]), minlength=n), out=adj_start[1:])
+    adj_other = np.concatenate([edge_v, edge_u[inner]])[order]
+    adj_edge = np.concatenate([np.arange(m, dtype=np.int64), inner])[order]
+    return n, edge_u, edge_v, weight, edge_obs, no, adj_start, adj_other, adj_edge
+
+
+def native_and_numba_tables(graph: tuple) -> tuple:
+    """`tables` and `coboundary` of a graph with sdim's native kernels and with numba's: both
+    (tables, coboundary or None past 64 observables)."""
+    with np.errstate(all="ignore"):
+        native = tables(*graph), coboundary(*graph[:3], *graph[4:]) if graph[5] <= 64 else None
+        with numba_kernels():
+            numba = tables(*graph), coboundary(*graph[:3], *graph[4:]) if graph[5] <= 64 else None
+    return native, numba
+
+
+def synthetic_certify_shots(found: tuple, shots: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """
+    `certify`'s words and weights for random shots on the tables `found`: from no event to every
+    node (more than _MAX_EVENTS where there are enough nodes), with weights about those of
+    matching every event to the boundary, some off PyMatching's integers by up to half an integer,
+    some at exactly half, and some NaN, infinite, huge or negative.
+    """
+    n, scale, head, ties = found[0], found[1], found[2], found[12]
+    rng = np.random.default_rng(seed)
+    bits = np.zeros((shots, 64 * len(ties)), dtype=np.uint8)
+    sizes = [0, 1, 2, 3, 4, 6, 10, 30, n] + ([1100] if n > 1100 else [])
+    for s in range(shots):
+        k = min(n, int(rng.choice(sizes)))
+        if k:
+            bits[s, rng.choice(n, size=k, replace=False)] = 1
+    words = np.packbits(bits, axis=1, bitorder="little").view(np.uint64)
+    m1 = np.minimum(head[:, 0], 1 << 40) if n else np.zeros(0, dtype=np.int64)
+    total = bits[:, :n].astype(np.int64) @ np.maximum(m1, 0)
+    total = np.round(total * rng.choice([0.5, 1, 1, 1, 1.5, 2], size=shots)).astype(np.int64)
+    total += rng.integers(-3, 4, size=shots)
+    weights = total / scale
+    draw = rng.random(shots)
+    weights[draw < 0.05] += rng.random(int((draw < 0.05).sum())) * 0.5 / scale
+    weights[(0.05 <= draw) & (draw < 0.08)] += 0.5 / scale
+    for i, value in enumerate((np.nan, np.inf, -np.inf, 1e300, -5.0, 2.0 ** 63 / scale)):
+        weights[(0.08 + 0.01 * i <= draw) & (draw < 0.09 + 0.01 * i)] = value
+    return words, weights
+
+
+def certify_both(found: tuple, words: np.ndarray, weights: np.ndarray, native, tied: bool = False) -> tuple:
+    """`certify`'s flags for the same shots, with numba and with sdim's native kernel; with
+    `tied`, every node counts as a tie, so that every shot with an event takes the ascent."""
+    n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, _, _, ties = found
+    if tied:
+        ties = np.full_like(ties, np.iinfo(np.uint64).max)
+    with np.errstate(all="ignore"):
+        ok = certify(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle,
+                     ties)
+    return ok, native(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius,
+                      int(cycle), ties)
+
+
+def pymatching_certify_shots(compiled, detections: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """`certify`'s words and weights as `_decode_certified` makes them for `detections`: the
+    shots `presolve` leaves, bit-packed, and the weights of PyMatching's matchings of them."""
+    masks, found, _, stats, keep = _decoders._masks_and_tables(compiled)
+    width = keep.shape[0]
+    packed = np.zeros((len(detections), (width + 7) // 8), dtype=np.uint64)
+    left = presolve(_presolve_rows(detections, width, pad=0), keep, packed, *found[2:12],
+                    np.zeros((len(detections), compiled.num_observables), dtype=np.int64),
+                    np.empty(len(detections), dtype=np.int64), stats.copy())
+    matched = packed[:left].view(np.uint8)[:, :width]
+    _, weights = masks.decode_batch(matched, return_weights=True, bit_packed_shots=True)
+    return packed[:left], weights
+
+
+@pytest.mark.parametrize("kind", GRAPH_KINDS)
+def test_native_tables_give_numba_tables_bit_for_bit(kind):
+    """
+    `sdim._native.decode_tables` and `decode_coboundary` (through `_certify.tables` and
+    `coboundary`) against numba's kernels on random graphs, degenerate ones included, and
+    `decode_certify` against `certify` on random shots of them: every array, scalar and type of
+    the results must be equal.
+    """
+    kernels = native_kernels()
+    for seed in range(4):
+        graph = random_graph(kind, seed)
+        native, numba = native_and_numba_tables(graph)
+        assert_identical(native, numba, f"{kind} seed {seed}")
+        if kind == "65-observables":
+            assert native[0] is None
+        elif kind not in ("negative", "nan-weights"):        # None when not a coboundary
+            assert native[0] is not None
+        if native[0] is not None:
+            words, weights = synthetic_certify_shots(native[0], 200, seed)
+            for tied in (False, True):
+                ok, again = certify_both(native[0], words, weights, kernels["decode_certify"], tied)
+                assert_identical(ok, again, f"{kind} seed {seed} certify tied={tied}")
+
+
+@pytest.mark.parametrize("case", ["repetition-3", "repetition-7", "rotated-5", "rotated-5-dep1", "rotated-3-biased",
+                                  "unrotated-5", "hand-repetition", "hand-surface"])
+def test_native_certify_gives_numba_certify_bit_for_bit(case):
+    """
+    The native tables of the comparison's decoders and the hand-built graphs against numba's, and
+    `decode_certify` against `certify` on the shots `_decode_certified` hands it (with
+    PyMatching's weights) and on random ones, also with every node a tie so that the ascent
+    runs where the observables are a coboundary without ties. Both outcomes must occur.
+    """
+    kernels = native_kernels()
+    if case.startswith("hand"):
+        compiled = hand_built(case.split("-")[1], 2, seed=4)
+        detections = hand_built_faults(compiled, 3000, seed=4) % 2
+        detections = detections[detections[:, -3:].sum(axis=1) % 2 == 0]
+    else:
+        name, L, *noise = case.split("-")
+        family = "repetition" if name == "repetition" else "surface"
+        compiled, dem = compare_decoder(family, name != "unrotated", int(L), 2, (noise or ["dep"])[0], 0.01)
+        detections = np.asarray(dem.sample(3000, seed=4)[0])
+    compiled._build_lift()
+    graph = (compiled._num_nodes, compiled._edge_u, compiled._edge_v, compiled.edge_weight, compiled.edge_obs,
+             compiled.num_observables, compiled._adj_start, compiled._adj_other, compiled._adj_edge)
+    native, numba = native_and_numba_tables(graph)
+    assert_identical(native, numba, case)
+    found = native[0]
+    flags = []
+    for words, weights in (pymatching_certify_shots(compiled, detections.astype(np.uint8)),
+                           synthetic_certify_shots(found, 1000, 5)):
+        for tied in (False, True):
+            ok, again = certify_both(found, words, weights, kernels["decode_certify"], tied)
+            assert_identical(ok, again, f"{case} tied={tied}")
+            flags.append(ok)
+    assert 0 < np.concatenate(flags).mean() < 1, "every shot was certified, or none"
+
+
+@pytest.mark.parametrize("d", [1, 2, 3, 4, 6, 9, 12, 65537, 2147483629, 2 ** 61 - 1, 2 ** 62 + 6, 2 ** 63 - 1])
+def test_native_inverses_give_numba_inverses(d):
+    """`sdim._native.decode_inverses` against `_inverses`: residues mod d and any other int64."""
+    kernels = native_kernels()
+    rng = np.random.default_rng(d % 1009)
+    values = np.concatenate([np.arange(min(d, 64)), rng.integers(0, d, size=500),
+                             rng.integers(-2 ** 63, 2 ** 63 - 1, size=500, endpoint=True),
+                             [-1, -d + 1, 2 ** 63 - 1, -2 ** 63]]).astype(np.int64)
+    assert_identical(kernels["decode_inverses"](values, d), _decoders._inverses(values, d), str(d))
+    assert_identical(_decoders._inverses_of(values, d), _decoders._inverses(values, d), str(d))
 
 
 @pytest.mark.parametrize("coboundary", [True, False])

@@ -87,6 +87,20 @@ python benchmarks/bench_compile_latency.py --python sdim=.venv/bin/python \
     --python stim=/path/to/stim/venv/bin/python --python xtim=/path/to/xtim/venv/bin/python --json latency.json
 ```
 
+## Native decoder kernels
+
+`compat/decode_tables_native.py` runs sdim's C++ decoder kernels (`sdim._native.decode_tables`,
+`decode_coboundary`, `decode_certify`, `decode_inverses` and `decode_presolve`) and shepherd's
+numba kernels, which stay their fallback, on the same inputs and requires equal outputs, bit for
+bit: the comparison's and the fingerprints' decoders at q = 2, degenerate and random graphs,
+other dtypes and strided arrays, the exceptions for invalid input, and 342,000 `presolve` shots
+fed the native tables. Run it with the installed wheel. The full run takes about 2 minutes on a
+Perlmutter login node; `--quick` uses fewer seeds and shapes.
+
+```sh
+python benchmarks/compat/decode_tables_native.py [--quick] [--stages shapes,random,inverses,errors,presolve]
+```
+
 ## Which decoder at large q
 
 The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how well a
