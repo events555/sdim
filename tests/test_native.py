@@ -633,6 +633,80 @@ def test_native_objects_need_classes_that_object_new_makes():
     assert type(new(ctx)) is m.CompiledDemSampler
 
 
+def test_store_ir_reads_its_params_again_after_probability_mode_runs():
+    # probability_mode is Python code: one that empties params must leave store_ir to the Python build.
+    _require_native()
+    from sdim import _native
+
+    ends, ids, kinds, zeros = (np.array(v, dtype=np.int64) for v in ([1, 2], [17, 17], [1, 1], [0, 0]))
+
+    def ir(clear):
+        params = [{"prob": float("0.125")}, {"prob": float("0.25")}]
+
+        def mode(p):
+            if clear:
+                params.clear()
+            return (0, 0.0)
+
+        return _native.store_ir(ends, ids, kinds, params, zeros, zeros, 1, 3, mode)
+
+    assert ir(True) is None
+    assert ir(False)[0].tolist() == [[17, 0, -1, -1], [17, 0, -1, -1]]
+
+
+def test_dem_sampler_plan_reads_its_mechanisms_again_after_a_field_runs_python():
+    # The mechanisms' type is the caller's: a property that empties the list must not leave the plan
+    # reading it.
+    _require_native()
+    from sdim import _native
+
+    mechs = []
+
+    class Mech:
+        table = None
+        generators = [{0: 1}]
+        clear = True
+
+        @property
+        def probability(self):
+            if Mech.clear:
+                mechs.clear()
+            return 0.125
+
+    mechs.extend(Mech() for _ in range(3))
+    assert _native.dem_sampler_plan(mechs, Mech, 3, 1, True) is None
+    Mech.clear = False
+    mechs.extend(Mech() for _ in range(3))
+    assert _native.dem_sampler_plan(mechs, Mech, 3, 1, True)[0].tolist() == [0.125] * 3
+
+
+def test_dem_mechanisms_holds_what_it_reads_of_its_lists_while_cls_new_runs():
+    # cls.__new__ is Python code: emptying the lists there must not change the mechanisms made.
+    _require_native()
+    from sdim import _native
+
+    arrays = [np.array(v, dtype=np.int64) for v in ([0, 1, 2], [0, 1, 2], [0, 0], [1, 1])]
+
+    def made(merge, clear):
+        lists = [[0, 0], ["", ""], [0, 1], [0, 0], [0, 0], [float("0.125"), float("0.25")],
+                 [float("0.125"), float("0.25")]]
+        names = ["X"]
+
+        class Mech:
+            def __new__(cls):
+                if clear:
+                    for items in lists + [names]:
+                        items.clear()
+                return object.__new__(cls)
+
+        out = _native.dem_mechanisms(Mech, names, 3, merge, *lists, *arrays)
+        return [(m.probability, m.generators, m.source, m.table) for m in out]
+
+    for merge in (False, True):
+        assert made(merge, True) == made(merge, False)
+    assert made(False, False) == [(0.125, [{0: 1}], "N1[X]@0:q0", None), (0.25, [{0: 1}], "N1[X]@1:q0", None)]
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):

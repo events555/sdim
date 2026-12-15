@@ -463,6 +463,18 @@ class LogTest(unittest.TestCase):
         self.assertEqual(p["summary"], "1 failed, 80 passed, 1 skipped in 3.10s")
         self.assertEqual(p["failed"], ["FAILED tests/test_a.py::test_x"])
 
+    def test_parse_pytest_ids_relative_to_the_project(self):
+        import ntpath
+        import posixpath
+        text = ("FAILED ..\\..\\src\\tests\\test_law_oracle.py::test_quick[a-1] - assert 1.2 < 0.5\n"
+                "ERROR ..\\..\\src\\tests\\test_b.py\n"
+                "FAILED D:\\other\\test_c.py::test_y\n")
+        p = v.parse_pytest(text, "C:\\sx\\t\\cwd", "C:\\sx\\src", ntpath)
+        self.assertEqual(p["failed"], ["FAILED tests/test_law_oracle.py::test_quick[a-1]",
+                                       "ERROR tests/test_b.py", "FAILED D:\\other\\test_c.py::test_y"])
+        p = v.parse_pytest("FAILED ../../src/tests/test_a.py::test_x\n", "/w/t/cwd", "/w/src", posixpath)
+        self.assertEqual(p["failed"], ["FAILED tests/test_a.py::test_x"])
+
     def test_parse_fingerprints(self):
         f = v.parse_fingerprints("--- default, q = 0.001\ncheck against fp.json: 10 equal, 1 changed, 0 missing, 0 new\n"
                                  "CHANGED dem/x\n--- numba, q = 0.001\n"

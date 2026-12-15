@@ -246,7 +246,8 @@ struct IrKeys {
 // measurements.  `probability_mode` is program._event_probability_mode.  None wherever the Python
 // build takes another path or raises: an index equal to _NO_QUDIT, a pauli_probs or prob_dist
 // noise gate, params other than an exact dict, a probability other than an exact float or int, an
-// invalid noise channel or MUL scalar, or a dimension outside int64.  It raises nothing of its own,
+// invalid noise channel or MUL scalar, or a dimension outside int64, and when params changes while it
+// is read (probability_mode is Python code).  It raises nothing of its own,
 // so the Python build then raises its errors in its order.
 }  // namespace
 
@@ -309,7 +310,11 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
         if (end < start || end > count) return false;
         const int64_t g = gate_ids.p[b];
         const int64_t kind = kinds.p[b];
+        // probability_mode and the lookups below (a key's __eq__) run Python code, which can change
+        // params and its dicts: read it again each block and hold the dict while it is read.
+        if (PyList_GET_SIZE(params) != static_cast<Py_ssize_t>(blocks)) return false;
         PyObject* block_params = PyList_GET_ITEM(params, b);
+        nb::object hold_params = nb::borrow(block_params);
         int64_t scalar = -1, row_kind = 0, row_mode = 0;
         double row_log_q = 0.0;
         if (g == 17 || g == 18 || g == 22) {
