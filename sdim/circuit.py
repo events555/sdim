@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from itertools import compress, repeat
 from array import array
 from bisect import bisect_right
-from _thread import allocate_lock
+from _thread import RLock
 import math
 import os
 import numpy as np
@@ -393,19 +393,36 @@ class _OperationStore:
     The compile passes read the blocks as arrays (see block_arrays, made when first asked and
     kept until the next append), and read an instruction only where they need one (__getitem__).
     """
-    __slots__ = ("blocks", "lock", "closed", "made", "taken", "_cache", "_derived")
+    __slots__ = ("blocks", "lock", "readers", "closed", "made", "taken", "_cache", "_derived")
 
     def __init__(self, blocks=None):
         self.blocks = [] if blocks is None else blocks
         # Held while the list is made (see materialize): an append that sees `closed` set waits
         # for it, then adds itself to the list if the list was made without it (see late).
-        self.lock = allocate_lock()
+        self.lock = RLock()
+        self.readers = 0
         self.closed = False
         self.made = None
         self.taken = 0
         self._cache = None
         # What instructions_at and subset made from the arrays in _cache, kept as long as they are.
         self._derived = {}
+
+    def __enter__(self):
+        # Only a racing native append needs to come back through Python for the lock.
+        self.lock.acquire()
+        self.readers += 1
+
+    def __exit__(self, *exc_info):
+        self.readers -= 1
+        self.lock.release()
+
+    def append(self, block) -> None:
+        # A Program holds the same lock from its first read through cache publication.
+        with self.lock:
+            self.blocks.append(block)
+            if self.closed:
+                self.late()
 
     def late(self) -> None:
         # The list has been made, or is being made: the blocks it was made without go to it, in
@@ -687,6 +704,9 @@ class Circuit:
         ValueError: If num_qudits is less than 1, or dimension is less than 2 or at least 2**31.
         TypeError: If num_qudits or dimension is not an integer (floats and bools are not).
     """
+    # Keep synchronization out of vars(), as well as out of pickles and copies.
+    __slots__ = ("_run_lock", "__dict__", "__weakref__")
+
     num_qudits: int
     dimension: int = 2
     operations: list = None
@@ -714,12 +734,18 @@ class Circuit:
         fields = self.__dict__
         if not fields["operations"]:
             fields["operations"] = _OperationStore()
+        operations = fields["operations"]
+        self._run_lock = operations.lock if type(operations) is _OperationStore else RLock()
         self.gate_data = self.gate_data or GateData(self.dimension)
 
     def __getstate__(self):
         # The pickle holds the list of instructions, as it always has.
         self.operations
         return self.__dict__
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._run_lock = RLock()
     
     def add_gate(self, gate_name: str, control: Union[int, List[int], None] = None, target: Union[int, List[int], None] = None, **kwargs):
         """
@@ -814,10 +840,8 @@ class Circuit:
                     if any(map(operator.eq, control, target)):
                         raise ValueError(f"{name} needs two different qudits.")
                 if control:
-                    operations.blocks.append((control, target, gate_id, (control[0] is not None) | (target is not None) << 1,
-                                              kwargs, gate_data, gate_name_upper, name))
-                    if operations.closed:
-                        operations.late()
+                    operations.append((control, target, gate_id, (control[0] is not None) | (target is not None) << 1,
+                                       kwargs, gate_data, gate_name_upper, name))
                 return
             before = tuple(kwargs.items())
         else:
@@ -848,7 +872,8 @@ class Circuit:
             # A subclass may answer get_gate_id and get_gate_name in its own way, every time, and
             # the instructions made before one of them raises stay in the circuit.
             for c, t in zip(control, repeat(None) if target is None else target):
-                self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
+                with self._run_lock:
+                    self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
             return
         if not control:
             return
@@ -860,10 +885,8 @@ class Circuit:
         if key is not None:
             _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name, gate_id, head[2])
         if type(operations) is _OperationStore and _make_instructions is _new_instructions:
-            operations.blocks.append((control, target, gate_id, (control[0] is not None) | (target is not None) << 1,
-                                      kwargs, gate_data, gate_name_upper, head[2]))
-            if operations.closed:
-                operations.late()
+            operations.append((control, target, gate_id, (control[0] is not None) | (target is not None) << 1,
+                               kwargs, gate_data, gate_name_upper, head[2]))
             return
         if len(control) == 1:
             # One instruction (DETECTOR, TICK, M on one qudit, ...): no list to make.
@@ -876,9 +899,11 @@ class Circuit:
             instruction.gate_id = gate_id
             instruction.name = name
             instruction.params = kwargs
-            self.operations.append(instruction)
+            with self._run_lock:
+                self.operations.append(instruction)
         else:
-            self.operations.extend(_make_instructions(head, gate_name_upper, control, target, kwargs))
+            with self._run_lock:
+                self.operations.extend(_make_instructions(head, gate_name_upper, control, target, kwargs))
 
     def _check_gate(self, gate_name, has_control: bool, has_target: bool, kwargs: dict):
         """
@@ -1072,10 +1097,8 @@ class Circuit:
                         raise ValueError("Invalid combination of control and target qubits")
                     if any(map(operator.eq, controls, targets)):
                         raise ValueError(f"{name} needs two different qudits.")
-                operations.blocks.append((controls, targets, gate_id, (controls[0] is not None) | (targets is not None) << 1,
-                                          kwargs, gate_data, gate_name_upper, name))
-                if operations.closed:
-                    operations.late()
+                operations.append((controls, targets, gate_id, (controls[0] is not None) | (targets is not None) << 1,
+                                   kwargs, gate_data, gate_name_upper, name))
                 return
             before = tuple(kwargs.items())
 
@@ -1125,15 +1148,14 @@ class Circuit:
                 raise ValueError(f"{head[2]} needs two different qudits.")
 
         if type(operations) is _OperationStore and _make_instructions is _new_instructions:
-            operations.blocks.append((controls, targets, head[1], (controls[0] is not None) | (targets is not None) << 1,
-                                      params, head[0], gate_name_upper, head[2]))
-            if operations.closed:
-                operations.late()
+            operations.append((controls, targets, head[1], (controls[0] is not None) | (targets is not None) << 1,
+                               params, head[0], gate_name_upper, head[2]))
             return
         if controls[0] is not None and targets is None:
             targets = [None] * len(controls)
         # The fields in add_gate's order, so the pickles are those of the instructions it makes.
-        self.operations.extend(_make_instructions(head, gate_name_upper, controls, targets, params))
+        with self._run_lock:
+            self.operations.extend(_make_instructions(head, gate_name_upper, controls, targets, params))
 
     def __mul__(self, repetitions:int):
         """
