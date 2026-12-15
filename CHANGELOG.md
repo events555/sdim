@@ -406,6 +406,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     checks and follows the arrays themselves, as for any arrays without the form. Evidence: the
     compact-ops test now also runs each case twice: the first run of equal copies marks them (or
     makes the form, past one super-block), the second makes it, and both equal the Python loop.
+  - The reference shot of the fused native path (`frame_reference_prep`, then the native
+    tableau reference run) draws its random measurement outcomes with the stock generator's
+    `getrandbits` from C++, as `random.Random` does (`getrandbits(d.bit_length())` until below
+    `d`), instead of calling `measurement_outcome` once per outcome. It does so only where
+    `stock_getrandbits` allows it (stock `measurement_outcome` and a stock generator); any other
+    draw function is still called. Evidence: a test runs uncached calls at q = 2 (lazy and
+    materialised identity tableau) and q = 3 with and without the fast draw and compares outputs,
+    records, final tableau and generator state.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now

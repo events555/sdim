@@ -8,6 +8,7 @@ and 2147483629.
 
 import copy
 import copyreg
+import functools
 import random
 from types import SimpleNamespace
 
@@ -720,6 +721,50 @@ def test_native_packed_run_keeps_compact_ops_only_for_the_same_arrays(monkeypatc
                     assert done is None
                     assert native == (bytes(len(native[0])), state[0].tobytes(), state[1].tobytes())
     assert len(seen) > 8 and permuted > 4 and marked > 4
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q, lazy", [(2, True), (2, False), (3, False)])
+def test_fused_reference_draws_with_getrandbits_as_with_draw(q, lazy, monkeypatch):
+    # The reference shot of an uncached call reads the stock generator's getrandbits in the native
+    # code: the same results, records, tableau and generator state as with draw(d).
+    import sdim.program as program_module
+    import sdim.tableau.tableau_runner as runner
+    stock, inside, seen = runner.stock_getrandbits, [False], []
+    fused = program_module.Program._fused_reference
+
+    def spy(self, shots):
+        inside[0] = True
+        try:
+            return fused(self, shots)
+        finally:
+            inside[0] = False
+
+    def stock_spy(draw):
+        bits = stock(draw)
+        if inside[0]:
+            seen.append(bits is not None)
+        return bits
+
+    monkeypatch.setattr(program_module.Program, "_fused_reference", spy)
+    monkeypatch.setattr(runner, "stock_getrandbits", stock_spy)
+    monkeypatch.setattr(program_module, "_LAZY_REFERENCE", lazy)
+    monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
+    rng = random.Random(53 * q + lazy)
+    drew = 0
+    for seed in range(20):
+        make = _detector_circuit if seed % 2 else functools.partial(_ir_circuit, plain=True)
+        circuit = make(q, 6000 * q + seed)
+        shots = rng.choice([1, 9, 300])
+        random.seed(seed)
+        start = random.getstate()
+        fast = _frame_run(circuit, seed, shots)
+        with monkeypatch.context() as m:
+            m.setattr(runner, "stock_getrandbits", lambda draw: None)
+            slow = _frame_run(circuit, seed, shots)
+        assert fast == slow
+        drew += fast[1] != start
+    assert drew > 10 and sum(seen) > 4 and all(seen)
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
