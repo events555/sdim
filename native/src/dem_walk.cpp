@@ -2602,12 +2602,28 @@ bool row_ok(const Rows& a, int64_t shots, int64_t width) {
     return true;
 }
 
-// Out of line: inlined into run, the one-block walk's loop compiles to about 4% more instructions.
 template <typename P, bool Masked, typename Out>
-[[gnu::noinline]] void run_walk(const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states,
-                                int64_t c_lo, int64_t c_hi, int level) {
+void run_walk_body(const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states, int64_t c_lo,
+                   int64_t c_hi, int level) {
     nb::gil_scoped_release release;
     walk<P, Masked>(g_tables, m, out, shots, chunk, states, c_lo, c_hi, level);
+}
+
+// Out of line: inlined into run, the bit-packed one-block walk's loop compiles to about 4% more
+// instructions. The walks of unpacked rows are faster inlined (1-2% fewer cycles).
+template <typename P, bool Masked>
+[[gnu::noinline]] void run_walk_bits(const Model<P>& m, BitsOut& out, int64_t shots, int64_t chunk,
+                                     const uint64_t* states, int64_t c_lo, int64_t c_hi, int level) {
+    run_walk_body<P, Masked>(m, out, shots, chunk, states, c_lo, c_hi, level);
+}
+
+template <typename P, bool Masked, typename Out>
+void run_walk(const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states, int64_t c_lo,
+              int64_t c_hi, int level) {
+    if constexpr (std::is_same_v<Out, BitsOut>)
+        run_walk_bits<P, Masked>(m, out, shots, chunk, states, c_lo, c_hi, level);
+    else
+        run_walk_body<P, Masked>(m, out, shots, chunk, states, c_lo, c_hi, level);
 }
 
 // Whether the table arrays go with the plan: tab_info its rows, tab_keep, tab_alias and tab_coef as
