@@ -1,0 +1,165 @@
+"""
+Direct calls of the DEM entry points of sdim._native with arguments their Python callers never pass.
+
+`_sampler_arrays`, `dem_prep` and `dem_incidence` make arguments these entry points can trust; a
+direct caller can pass others. The entry points must refuse those (False or None), not read or write
+outside the arrays they were given. The calls that crashed run in a child process.
+"""
+
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+import sdim.dem as D
+from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
+
+SHOTS = 256
+
+
+def _missing():
+    if os.environ.get("SDIM_REQUIRE_NATIVE") == "1":
+        pytest.fail("SDIM_REQUIRE_NATIVE=1, but the C++ extension sdim._native is not available")
+    pytest.skip("the C++ extension sdim._native is not built")
+
+
+def _walk():
+    native = D._native_walk()
+    if native is None:
+        _missing()
+    return native
+
+
+def _model(d=2):
+    # Mechanisms on detectors 0 and 9 and observable 0.
+    return DetectorErrorModel(d, 10, 1, [ErrorMechanism(0.3, [{0: 1, 9: 1, 10: 1}], "m")] * 3)
+
+
+def _args(native, d=2):
+    _, args = D._sampler_arrays(_model(d))
+    (bin_ptr, bin_pmax, bin_log_keep, info, _, always_off, pack, d, thresh, nprime,
+     tab_info, tab_keep, tab_alias, tab_coef) = args
+    plan = native.dem_walk_plan(info, pack, tab_info, always_off, bin_ptr, int(d))
+    assert plan is not None
+    return dict(plan=plan, states=D._BlockStream(5).states(0, 1), bin_ptr=bin_ptr, bin_pmax=bin_pmax,
+                bin_log_keep=bin_log_keep, always_off=always_off, pack=pack, d=int(d), thresh=int(thresh),
+                nprime=int(nprime), tab_info=tab_info, tab_keep=tab_keep, tab_alias=tab_alias, tab_coef=tab_coef)
+
+
+def _rows(det_cols, obs_cols, guard=1 << 12):
+    """det and obs as views into one zeroed buffer, with guard bytes around each."""
+    n_det, n_obs = SHOTS * det_cols, SHOTS * obs_cols
+    buf = np.zeros(3 * guard + n_det + n_obs, dtype=np.uint8)
+    det = buf[guard:guard + n_det].reshape(SHOTS, det_cols)
+    obs = buf[2 * guard + n_det:2 * guard + n_det + n_obs].reshape(SHOTS, obs_cols)
+    return buf, det, obs
+
+
+def _outside(buf, det, obs):
+    rest = buf.copy()
+    for view in (det, obs):
+        lo = view.__array_interface__["data"][0] - buf.__array_interface__["data"][0]
+        rest[lo:lo + view.size] = 0
+    return int(np.count_nonzero(rest))
+
+
+def _call(native, a, det, obs, bits=-1):
+    return native.dem_walk(a["plan"], 0, 1, det, obs, 256, a["states"], a["bin_ptr"], a["bin_pmax"],
+                           a["bin_log_keep"], a["always_off"], a["pack"], a["d"], a["thresh"], a["nprime"],
+                           a["tab_info"], a["tab_keep"], a["tab_alias"], a["tab_coef"], bits, "avx2")
+
+
+@pytest.mark.parametrize("det_cols, obs_cols, bits", [(3, 1, -1), (10, 0, -1), (2, 0, 10)],
+                         ids=["det_narrower_than_the_targets", "obs_without_columns", "bits_obs_without_columns"])
+def test_dem_walk_refuses_rows_narrower_than_the_targets(det_cols, obs_cols, bits):
+    native = _walk()
+    buf, det, obs = _rows(det_cols, obs_cols)
+    assert _call(native, _args(native), det, obs, bits) is False
+    assert _outside(buf, det, obs) == 0
+
+
+def test_dem_sampler_core_refuses_rows_narrower_than_the_targets():
+    _walk()
+    core = _model().compile_sampler(5)._core
+    if core is None:
+        pytest.skip("no native sampler core")
+    buf, det, obs = _rows(10, 0)
+    assert core.draw(det, obs, D._BlockStream(5).states(0, 1), 1, -1, "avx2") is False
+    assert _outside(buf, det, obs) == 0
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_dem_walk_refuses_a_pack_other_than_the_plans(d):
+    native = _walk()
+    a = _args(native, d)
+    # The same size, a target far past the rows.
+    pack = a["pack"].copy()
+    pack[pack == 9] = 1 << 20
+    a["pack"] = pack
+    buf, det, obs = _rows(10, 1)
+    assert _call(native, a, det, obs) is False
+    assert _outside(buf, det, obs) == 0
+
+
+@pytest.mark.parametrize("log_keep", [0.0, 1.0, float("nan")])
+def test_dem_walk_refuses_bins_sampler_arrays_does_not_make(log_keep):
+    native = _walk()
+    a = _args(native)
+    a["bin_log_keep"] = np.full_like(a["bin_log_keep"], log_keep)
+    _, det, obs = _rows(10, 1)
+    assert _call(native, a, det, obs) is False
+
+
+def test_dem_walk_takes_what_sampler_arrays_makes(monkeypatch):
+    """The checks above refuse nothing the sampler passes: tables, a table no mechanism uses (one of
+    no rows), bits and dense rows, d = 2 and d > 2."""
+    native = _walk()
+    took = []
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+        def dem_walk(self, *args):
+            took.append(native.dem_walk(*args))
+            return took[-1]
+
+    monkeypatch.setattr(D, "_native_walk", lambda: Counted())
+    table = PauliTable(2, [[1, 0], [0, 1], [1, 1]], [0.2, 0.3, 0.1])
+    empty = ErrorMechanism(0.0, [{0: 1}, {}], table=PauliTable(2, [], []))
+    for d in (2, 3, 5):
+        rest = [ErrorMechanism(0.3, [{0: 1}, {1: d - 1}]), ErrorMechanism(0.6, [{0: 1}, {2: 1}], table=table),
+                ErrorMechanism(1.0, [{1: 1, 2: 1}])]
+        for mechs in (rest, rest + [empty], [empty] + rest):
+            dem = DetectorErrorModel(d, 2, 1, mechs)
+            for shots in (1, 300):
+                dem.sample(shots, seed=1)
+                dem.compile_sampler(seed=1).sample(shots)
+                if d == 2:
+                    dem.sample(shots, seed=1, bit_packed=True)
+    assert took and all(took), took
+
+
+def _child(code):
+    return subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, timeout=300)
+
+
+def test_dem_walk_plan_refuses_a_block_past_the_pack():
+    _walk()
+    if not sys.platform.startswith("linux"):
+        pytest.skip("needs mprotect")
+    # The pack is the last 8 bytes of a page whose next page has no access: a block of 2**26
+    # entries at offset 0 reads into it.
+    r = _child(
+        "import ctypes, mmap, struct, numpy as np; from sdim import dem as D; n = D._native_walk(); "
+        "mm = mmap.mmap(-1, 2 * mmap.PAGESIZE); buf = (ctypes.c_char * (2 * mmap.PAGESIZE)).from_buffer(mm); "
+        "libc = ctypes.CDLL(None); libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]; "
+        "assert libc.mprotect(ctypes.addressof(buf) + mmap.PAGESIZE, mmap.PAGESIZE, 0) == 0; "
+        "pack = np.ndarray((2,), np.int32, buffer=buf, offset=mmap.PAGESIZE - 8); pack[:] = [1, 1 << 26]; "
+        "info = np.array([[0, struct.unpack('<q', struct.pack('<d', 0.3))[0]]], dtype=np.int64); "
+        "print('plan', n.dem_walk_plan(info, pack, np.zeros((0, 5), np.int64), np.zeros(0, np.int64), "
+        "np.array([0, 1], np.int64), 2))")
+    assert r.returncode == 0, r.stderr[-500:]
+    assert r.stdout.strip() == "plan None"
