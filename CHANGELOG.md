@@ -307,6 +307,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     builds it from the cache's own reference shot, also for Programs sharing a cache, so no second
     tableau shot runs and calls that only sample detectors never build it. Its kernels make no
     arrays, so loading them from numba's cache does not import numba's array support (about 20 ms).
+    A record whose bits equal an earlier record's (a stabilizer measured again; 817 distinct among
+    9521 at unrotated d = 17) takes that record's row of A instead of computing it again.
   - A lazily created identity initial tableau is no longer materialised or compared on each
     call. Reference-shot `random.choice` draws are taken in batches from the same Mersenne
     Twister words, so the values are the same. If a `copyreg` entry for `ExtendedTableau` is
