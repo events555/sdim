@@ -539,6 +539,22 @@ class LogTest(unittest.TestCase):
 
 
 class SummaryTest(unittest.TestCase):
+    def test_finish_ends_with_one_paste_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            k = v.Kit(v.parse_args(["--work-dir", tmp, "--keep"]))
+            os.makedirs(k.logs)
+            os.makedirs(k.wheels_dir)
+            k.order = ["env"]
+            k.state["phases"]["env"] = {"status": v.PASS, "seconds": 0, "detail": "", "invocation": 1}
+            k.state["invocations"] = [{"n": 1, "started": "now", "level": "compile", "argv": []}]
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(k.finish(), 0)
+            text = output.getvalue()
+            self.assertEqual(text.count("COPY FROM HERE"), 1)
+            self.assertEqual(text.count("COPY UNTIL HERE"), 1)
+            self.assertIn("COPY UNTIL HERE", text.splitlines()[-1])
+
     def test_failed_build_block(self):
         k = v.Kit(v.parse_args(["--fake-platform", "win-amd64"]))
         ph, names = k.state["phases"], ["env", "snapshot", "cp313:venv", "cp313:build"]

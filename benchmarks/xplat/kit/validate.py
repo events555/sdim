@@ -1810,12 +1810,12 @@ class Kit:
             f.write(self.redact(json.dumps(rep, indent=1, sort_keys=True, default=str)))
         zpath, (n_zip, n_dumps) = self.make_zip()
         lines = self.paste_block(names, ok, summary, zpath, n_zip, n_dumps)
+        self.say("Full report: %s" % os.path.join(self.work, "report.md"))
         self.say("")
         self.say("=" * 24 + " COPY FROM HERE " + "=" * 24)
         for l in lines:
             self.say(l)
         self.say("=" * 24 + " COPY UNTIL HERE " + "=" * 23)
-        self.say("Full report: %s" % os.path.join(self.work, "report.md"))
         if ok and not self.args.keep:
             for tag in {n.split(":")[0] for n in names if ":" in n}:
                 rmtree(self.venv_python(tag)[0])
