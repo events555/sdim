@@ -137,35 +137,95 @@ def test_a_kernel_resolving_while_another_thread_makes_its_first_njit_does_not_d
 def test_concurrent_first_import_and_first_kernel():
     _run("""
 import sys
+import traceback
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, BrokenBarrierError
 
 barrier = Barrier(8, timeout=120)
 
 def first(i):
-    barrier.wait()
-    import sdim
-    if i % 3 == 0:
-        from sdim import Program
-    elif i % 3 == 1:
-        import sdim.dem
-    else:
-        import sdim.tableau.tableau_prime
-    from sdim import _backend
-    import numpy as np
-    names = (sdim.Circuit, sdim.Program, sdim.ExtendedTableau, sdim.dem.DetectorErrorModel)
-    pending = _backend._axpy_mod_numba
-    assert 'numba' not in sys.modules and 'sdim._jit' not in sys.modules
-    barrier.wait()
-    y = np.array([1, 2], dtype=np.int64)
-    _backend.axpy_mod(y, y, 1, 3, backend='numba')
-    assert y.tolist() == [2, 1]
-    assert 'numba' in sys.modules
-    assert pending.resolve() is _backend._axpy_mod_numba
-    return names, _backend._axpy_mod_numba
+    try:
+        barrier.wait()
+        import sdim
+        if i % 3 == 0:
+            from sdim import Program
+        elif i % 3 == 1:
+            import sdim.dem
+        else:
+            import sdim.tableau.tableau_prime
+        from sdim import _backend
+        import numpy as np
+        names = (sdim.Circuit, sdim.Program, sdim.ExtendedTableau, sdim.dem.DetectorErrorModel)
+        pending = _backend._axpy_mod_numba
+        assert 'numba' not in sys.modules and 'sdim._jit' not in sys.modules
+        barrier.wait()
+        y = np.array([1, 2], dtype=np.int64)
+        _backend.axpy_mod(y, y, 1, 3, backend='numba')
+        assert y.tolist() == [2, 1]
+        assert 'numba' in sys.modules
+        assert pending.resolve() is _backend._axpy_mod_numba
+        return names, _backend._axpy_mod_numba
+    except BaseException:
+        barrier.abort()  # the other threads fail now, not when the barrier times out
+        raise
 
 with ThreadPoolExecutor(8) as pool:
-    assert len(set(pool.map(first, range(8)))) == 1
+    futures = [pool.submit(first, i) for i in range(8)]
+    errors = [future.exception() for future in futures]
+# Report the thread that failed, not the BrokenBarrierError it gives the others.
+failed = [e for e in errors if e is not None and not isinstance(e, BrokenBarrierError)] or [e for e in errors if e]
+assert not failed, "".join("".join(traceback.format_exception(e)) for e in failed)
+assert len({future.result() for future in futures}) == 1
+""")
+
+
+def test_first_imports_of_two_submodules_in_two_threads_do_not_deadlock():
+    # A package that imports its own submodules while another thread imports one of them first takes
+    # the import locks in opposite orders: sdim.tableau imported tableau_composite and dataclasses, and
+    # sdim.gatedata imports sdim.tableau.dataclasses, so one thread failed with a _DeadlockError. Here
+    # the thread that imports the package stops after it took the package's lock, before the package is
+    # in sys.modules, so that the other thread takes the lock of the submodule and waits for the package.
+    _run("""
+import importlib._bootstrap as bootstrap
+import threading
+import time
+import traceback
+
+import numpy
+import sdim
+
+stalled = threading.Event()
+create = bootstrap.module_from_spec
+
+def module_from_spec(spec):
+    if spec.name == 'sdim.tableau' and not stalled.is_set():
+        stalled.set()
+        time.sleep(1)
+    return create(spec)
+
+bootstrap.module_from_spec = module_from_spec
+errors = []
+
+def run(import_it):
+    try:
+        import_it()
+    except BaseException as error:
+        errors.append("".join(traceback.format_exception(error)))
+
+def package_first():
+    import sdim.tableau.tableau_prime
+
+def submodule_first():
+    assert stalled.wait(60)
+    import sdim.tableau.dataclasses
+
+threads = [threading.Thread(target=run, args=(f,)) for f in (package_first, submodule_first)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join(120)
+assert not any(thread.is_alive() for thread in threads), "an import is stuck"
+assert not errors, "\\n".join(errors)
 """)
 
 
@@ -222,6 +282,23 @@ def test_star_imports_and_dir_give_every_name_as_before():
     assert star_tableau == _TABLEAU_STAR_NAMES
     assert set(_SDIM_STAR_NAMES) <= set(dir_sdim)
     assert set(_TABLEAU_STAR_NAMES) <= set(dir_tableau)
+
+
+def test_tableau_reload_reexports_current_class_definitions():
+    _run("""
+import importlib
+import pickle
+import sdim.tableau as pkg
+
+old = (pkg.Tableau, pkg.MeasurementResult, pkg.WeylTableau)
+importlib.reload(pkg.dataclasses)
+importlib.reload(pkg.tableau_composite)
+importlib.reload(pkg)
+current = (pkg.Tableau, pkg.MeasurementResult, pkg.WeylTableau)
+assert current == (pkg.dataclasses.Tableau, pkg.dataclasses.MeasurementResult, pkg.tableau_composite.WeylTableau)
+assert all(a is not b for a, b in zip(old, current))
+assert pickle.loads(pickle.dumps(current)) == current
+""")
 
 
 def test_missing_names_raise_attribute_error_as_before():
