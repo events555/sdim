@@ -203,6 +203,45 @@ def test_make_instructions_reads_the_lists_once_when_setattr_changes_them():
     assert [(op.qudit_index, op.target_index) for op in made] == [(1, 4), (2, 5), (3, 6)]
 
 
+@pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
+@pytest.mark.parametrize("offset", range(9))
+def test_make_instructions_copies_the_lists_safely_when_the_gc_runs(offset):
+    # A garbage cycle's finalizer empties both lists at the GC allocation `offset` after the threshold
+    # is set, possibly inside the copies of the lists (30 items: GC allocations).  The result is None
+    # (the lists changed while they were read) or the instructions of the lists as they were.
+    _require_native()
+    import gc
+
+    from sdim import _native
+
+    controls, targets = list(range(30)), list(range(30, 60))
+    keep = []
+
+    class Bomb:
+        def __init__(self):
+            self.me = self
+
+        def __del__(self):
+            controls.clear()
+            targets.clear()
+
+    class Op:
+        pass
+
+    threshold = gc.get_threshold()
+    gc.collect()
+    try:
+        keep.extend([] for _ in range(200))      # empties the list free list
+        Bomb()
+        gc.set_threshold(gc.get_count()[0] + offset)
+        made = _native.make_instructions(Op, 0, "CNOT", controls, targets, 5, "CNOT", {})
+    finally:
+        gc.set_threshold(*threshold)
+    # [] when the finalizer ran before the call read the lists
+    pairs = None if made is None else [(op.qudit_index, op.target_index) for op in made]
+    assert pairs in (None, [], [(k, 30 + k) for k in range(30)])
+
+
 def test_gate_table_copy_refuses_a_type_without_tp_new():
     _require_native()
     from sdim import _native
@@ -430,15 +469,15 @@ def test_params_expressions_holds_its_params_while_a_key_eq_runs():
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):
-    # A garbage cycle's finalizer runs at the GC allocation `offset` after the threshold is set, inside
-    # the loop over the rows at some offsets; clearing the labels there must not matter.
+    # A garbage cycle's finalizer runs at the GC allocation `offset` after the threshold is set: in the
+    # copy of the labels or inside the loop over the rows.  Clearing the labels there must not matter.
     _require_native()
     import gc
 
     from sdim import _native
 
-    table = np.arange(12, dtype=np.int64).reshape(4, 3)
-    labels = [f"D{k}" for k in range(4)]
+    table = np.arange(90, dtype=np.int64).reshape(30, 3)   # 30 labels: their tuple is a GC allocation
+    labels = [f"D{k}" for k in range(30)]
     keep = []
 
     class Bomb:
@@ -454,10 +493,13 @@ def test_detector_entries_holds_its_labels_across_its_allocations(offset):
         keep.extend([] for _ in range(200))      # empties the list free list
         Bomb()
         gc.set_threshold(gc.get_count()[0] + offset)
-        out = _native.detector_entries(table, None, labels, np.zeros(4, dtype=np.bool_), 10)
+        try:
+            out = _native.detector_entries(table, None, labels, np.zeros(30, dtype=np.bool_), 10)
+        except ValueError:
+            out = None                            # the labels changed before they were read
     finally:
         gc.set_threshold(*threshold)
-    assert out == [(10 + k, f"D{k}", [3 * k, 3 * k + 1, 3 * k + 2], False) for k in range(4)]
+    assert out in (None, [(10 + k, f"D{k}", [3 * k, 3 * k + 1, 3 * k + 2], False) for k in range(30)])
 
 
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])

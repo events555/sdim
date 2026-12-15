@@ -224,10 +224,13 @@ nb::object make_instructions(nb::handle cls, nb::handle gate_data, nb::handle ga
         return nb::none();
     // Tuples of the qudits as given: cls.__setattr__ (Python code) runs below and may change the
     // lists, whose items must stay alive and in range meanwhile.
-    nb::object c_items = nb::steal(PySequence_Tuple(controls.ptr()));
-    if (!c_items.is_valid()) throw nb::python_error();
-    nb::object t_items = has_targets ? nb::steal(PySequence_Tuple(targets.ptr())) : nb::none();
-    if (!t_items.is_valid()) throw nb::python_error();
+    nb::object c_items =
+        PyList_CheckExact(controls.ptr()) ? sdim_native::list_items(controls) : nb::borrow(controls);
+    if (c_items.is_none()) return nb::none();
+    nb::object t_items = !has_targets                       ? nb::none()
+                         : PyList_CheckExact(targets.ptr()) ? sdim_native::list_items(targets)
+                                                            : nb::borrow(targets);
+    if (has_targets && t_items.is_none()) return nb::none();
     PyObject* c = c_items.ptr();
     PyObject* t = t_items.ptr();
     const Py_ssize_t count = PyTuple_GET_SIZE(c);

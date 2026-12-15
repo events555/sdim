@@ -45,8 +45,8 @@ nb::object detector_expressions(nb::handle operations, ConstInt64Vector position
 nb::object params_expressions(nb::list params, Int64Vector expression_of, bool labels) {
     // The dict lookups below can run a key's __eq__ (Python code), which could change the list: a
     // tuple of its items keeps them and their number.
-    nb::object items = nb::steal(PySequence_Tuple(params.ptr()));
-    if (!items.is_valid()) throw nb::python_error();
+    nb::object items = list_items(params);
+    if (items.is_none()) return nb::none();
     const std::size_t count = static_cast<std::size_t>(PyTuple_GET_SIZE(items.ptr()));
     if (expression_of.shape(0) != count) return nb::none();
     nb::str expr_key("expr"), label_key("label");
@@ -93,9 +93,9 @@ nb::list detector_entries(ConstInt64Matrix table, nb::object lengths_obj, nb::li
     const std::size_t count = table.shape(0), width = table.shape(1);
     // On Python 3.11 the allocations below can run the cyclic GC, whose finalizers could change the
     // list: a tuple of the labels keeps them and their number.
-    nb::object label_items = nb::steal(PySequence_Tuple(labels.ptr()));
-    if (!label_items.is_valid()) throw nb::python_error();
-    if (static_cast<std::size_t>(PyTuple_GET_SIZE(label_items.ptr())) != count || logical.shape(0) != count)
+    nb::object label_items = list_items(labels);
+    if (label_items.is_none() || static_cast<std::size_t>(PyTuple_GET_SIZE(label_items.ptr())) != count ||
+        logical.shape(0) != count)
         throw nb::value_error("detector_entries: the rows, labels and flags must have the same length");
     const int64_t* lengths = nullptr;
     ConstInt64Vector lengths_array;
@@ -166,6 +166,23 @@ int64_t first_gate_in(nb::handle operations, ConstBoolVector table) {
 }
 
 }  // namespace
+
+// A tuple of the items of `list`, or None when the list changed while the tuple was allocated (on
+// Python 3.11 that allocation can run the cyclic GC, whose finalizers are Python code).  Not
+// PySequence_Tuple: it reads the list's item array before it allocates.  The copy allocates
+// nothing, so the list cannot change during it.
+nb::object list_items(nb::handle list) {
+    const Py_ssize_t n = PyList_GET_SIZE(list.ptr());
+    nb::object items = nb::steal(PyTuple_New(n));
+    if (!items.is_valid()) throw nb::python_error();
+    if (PyList_GET_SIZE(list.ptr()) != n) return nb::none();
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject* item = PyList_GET_ITEM(list.ptr(), i);
+        Py_INCREF(item);
+        PyTuple_SET_ITEM(items.ptr(), i, item);
+    }
+    return items;
+}
 
 void bind_compile(nb::module_& m) {
     m.def("attribute_ids", &attribute_ids, "operations"_a, "positions"_a.noconvert(), "name"_a,
