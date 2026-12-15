@@ -9,7 +9,8 @@ changed twice). It touches:
 - Markdown prose (*.md), outside fenced code, inline code, links, URLs, HTML and the sections that
   a generator rewrites (between ``<!-- BEGIN ...-->`` and ``<!-- END ...-->``);
 - Python docstrings (the first-statement string of a module, class or function) and comments,
-  outside fenced code, doctest lines and inline code;
+  outside fenced code and inline code. Skip doctest docstrings and documentation used as
+  runtime input in the same file, including argparse descriptions;
 - native C++ // comments, using the same restricted lexer as the checker.
 
 It never touches identifiers, other string literals, test data or generated files.
@@ -100,7 +101,8 @@ class Rule:
     titles of the enclosing Markdown headings; neither: every zone of the file. action: KEEP (no
     change), OLD (d -> q, L -> d), QL (L -> d only) or AUTO (the automatic decision, reviewed).
     subs: exact (old, new) replacements of zone text, applied before the symbol rewrite, each of
-    which must match. code: inline code spans (exact text, backticks excluded) whose content is
+    which must match. optional: the selected passage exists only on some stream heads.
+    code: inline code spans (exact text, backticks excluded) whose content is
     mathematics and is rewritten as prose. protect: exact substrings of the zone that are left as
     they are (quoted messages, names). rename: (symbol, letter) pairs; every standalone symbol of
     the prose is renamed to the letter after subs and before the symbol rewrite (a probability q
@@ -118,6 +120,7 @@ class Rule:
     rename: tuple = ()
     post: tuple = ()
     many: bool = False
+    optional: bool = False
     hits: int = 0
 
 
@@ -516,7 +519,7 @@ def process_file(root: str, path: str, problems: list) -> tuple[str, str, list[Z
         zones = python_zones(path, text)
     rules = RULES.get(path, [])
     for s in LITERALS.get(path, ()):
-        if not any(s in z.text for z in zones):
+        if s not in text:
             problems.append(f"{path}: stale protected reference {s!r}")
     pieces, last = [], 0
     for z in zones:
@@ -682,7 +685,7 @@ def main(argv=None) -> int:
         if path not in files:
             continue
         for r in rules:
-            if r.hits == 0:
+            if r.hits == 0 and not r.optional:
                 problems.append(f"stale rule in {path}: {r.why!r} selects nothing")
             elif r.hits > 1 and r.contains is not None and not r.many:
                 problems.append(f"rule in {path} selects {r.hits} zones: {r.why!r}")
@@ -795,7 +798,7 @@ LITERALS = {
     "sdim/program.py": ("ExtendedTableau(n, d)", "default_extended_tableau(n, d)", "_default_tableau(n, d)",
                         "pow(a, -1, d)", "(a, b, c, d)"),
     "sdim/tableau/tableau_prime.py": ("(d, order, phase_order", "ExtendedTableau(n, d)", "n >= 0 and d:"),
-    "sdim/tableau/tableau_runner.py": ("ExtendedTableau(n, d)", "n, d and the tables", "(d, order, po)"),
+    "sdim/tableau/tableau_runner.py": ("ExtendedTableau(n, d)", "(d, order, po)"),
     "shepherd/src/shepherd/noise_model.py": ("num_qudits, d",),
     "tests/test_dem_fired.py": ("model_of(d,",),
     "tests/test_dem_sampler_dtype.py": ("str and an int d",),
@@ -881,9 +884,9 @@ RULES.update({
                     "the harness's names, d\nfor the qudit dimension and L for the code distance; "
                     "the hand-written parts write q and d."),)),
         Rule("d is the dimension and L the distance; q is the dimension already",
-             contains="- **stim (d = 2)", action=OLD),
+             contains="- **stim (d = 2)", action=OLD, optional=True),
         Rule("d is the dimension and L the distance; q is the dimension already",
-             contains="- **One run on one", action=OLD),
+             contains="- **The QuickQudits circuits differ from the stim and xtim ones.", action=OLD),
         Rule("1..d-1 runs over the non-zero residues",
              contains="The statistics checks are two-proportion",
              subs=(("1..d-1", "1..q-1"),), action=OLD),
@@ -936,11 +939,17 @@ RULES.update({
         Rule("q is the probability", contains="A graph on which PyMatching", rename=(("q", "r"),)),
     ],
     "shepherd/benchmarks/bench_union_find.py": [Rule("d is rounds already", action=QL)],
-    "shepherd/benchmarks/union_find_edges_table.py": [Rule("d is rounds already", action=QL)],
     "shepherd/src/shepherd/decoders/union_find.py": [
         Rule("L is distance, d already means distance or edge size", action=QL),
     ],
     # Python docstrings and comments
+    "sdim/frame_packed.py": [
+        Rule("unrotated code distances", contains="shots at unrotated d", action=KEEP, optional=True),
+        Rule("surface code distances", contains="d = 17 to 25 at p = 0.001", action=KEEP, optional=True),
+    ],
+    "sdim/tableau/tableau_runner.py": [
+        Rule("cache inputs on older heads", contains="n, d and the tables", action=KEEP, optional=True),
+    ],
     "sdim/unitary.py": [
         Rule("avoid carrying a trailing space onto the changed line", contains="Generates the phase shift matrix",
              subs=(("An important distinction is \n", "An important distinction is\n"),)),
@@ -1121,7 +1130,6 @@ _ack("tests/test_magic_chains.py", "Tests of the chain form")
 _ack("tests/test_magic_verification.py", "Post-selection in the exact magic")
 _ack("tests/test_pauli_classes.py", "The float 2/3 is below")
 _ack("tests/test_tableau_bits.py", "Tests of the bit-packed tableau")
-_ack("benchmarks/bench_magic_rounds.py", "Cost of `sdim.magic` against the number of rounds")
 _ack("benchmarks/compare/adapters/quickqudits_adapter.py", "The QuickQudits adapter: runs")
 _ack("benchmarks/compare/circuits.py", "# The CX orders of a surface-code check")
 _ack("sdim/dem.py", "Samples detector and observable values. Mechanisms are grouped",

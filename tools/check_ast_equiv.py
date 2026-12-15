@@ -8,6 +8,7 @@ Every .py file common to BASE and the compared tree is checked three ways:
    be identical.
 2. String literals: every string literal that is not a docstring must be unchanged token for token,
    spelling included (prefix, quotes and escapes), and in the same order. f-string parts count.
+   Docstrings consumed by local code (including argparse) or containing doctests are protected too.
 3. Tokens: outside comment and docstring tokens the source must be identical, including whitespace.
    A change in the length of a comment or docstring can move later tokens.
 
@@ -16,7 +17,8 @@ length, every changed character a letter changed into a letter); edits that are 
 listed with ``--verbose`` as information, not as failures.
 
 A .py file that was added or deleted fails unless ``--allow-path`` matches it. Changed native
-sources must be identical outside // comments. Other changes are expected when the suffix is given with
+sources must be identical outside // comments. CMake and TOML may only edit full-line # comments.
+Other changes are expected when the suffix is given with
 ``--allow-suffix`` (default: .md) or ``--allow-path`` matches them, and fail otherwise.
 
 Usage::
@@ -53,9 +55,34 @@ def git(root: str, *args: str) -> str:
     return out.stdout.decode("utf-8")
 
 
+def doc_consumers(tree: ast.AST) -> set[str]:
+    """Names whose documentation is data in this file. The empty name denotes the module."""
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "__doc__":
+            names.add("")
+        target = None
+        if isinstance(node, ast.Attribute) and node.attr == "__doc__":
+            target = node.value
+        elif isinstance(node, ast.Call) and node.args:
+            fn = node.func
+            name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ""
+            if name in ("help", "getdoc", "render_doc") or (
+                name == "getattr" and len(node.args) > 1 and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value == "__doc__"
+            ):
+                target = node.args[0]
+        if isinstance(target, ast.Name):
+            names.add(target.id)
+        elif isinstance(target, ast.Attribute):
+            names.add(target.attr)
+    return names
+
+
 def docstring_parts(tree: ast.AST, source: str, tokens: list[tokenize.TokenInfo]) -> dict:
-    """Map each constituent STRING start to the start of its owning docstring constant."""
+    """Map editable STRING starts to their docstring; runtime inputs remain ordinary tokens."""
     lines = source.split("\n")
+    consumed = doc_consumers(tree)
 
     def position(row, byte_col):
         # AST columns count UTF-8 bytes; tokenize counts Unicode characters.
@@ -68,6 +95,8 @@ def docstring_parts(tree: ast.AST, source: str, tokens: list[tokenize.TokenInfo]
             if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
                     and isinstance(first.value.value, str)):
                 c = first.value
+                if getattr(node, "name", "") in consumed or ">>>" in c.value or "doctest:" in c.value:
+                    continue
                 spans.append((position(c.lineno, c.col_offset), position(c.end_lineno, c.end_col_offset)))
     spans.sort(reverse=True)
     found = {}
@@ -106,6 +135,20 @@ def native_code(source: str) -> str:
         pieces.append(source[last:comment.start() + 2])
         last = comment.end()
     return "".join(pieces) + source[last:]
+
+
+def config_code(path: str, source: str) -> str:
+    """Only mask standalone comments. Never guess whether a # is inside a multiline value."""
+    if path.endswith(".toml"):
+        if '"""' in source or "'''" in source:
+            raise ValueError("cannot verify multiline TOML values")
+    else:
+        if re.search(r"\[=*\[|\\\r?\n", source):
+            raise ValueError("cannot verify CMake bracket arguments or line continuations")
+        for line in source.splitlines():
+            if not re.fullmatch(r'(?:[^"\\#]|\\.|"(?:[^"\\]|\\.)*")*(?:#.*)?', line):
+                raise ValueError("cannot verify multiline CMake quotes")
+    return re.sub(r"(?m)^([ \t]*#)[^\r\n]*", r"\1", source)
 
 
 class _StripDocstrings(ast.NodeTransformer):
@@ -169,6 +212,14 @@ def letter_substitution(old: str, new: str) -> bool:
     return len(old) == len(new) and all(a == b or (a.isalpha() and b.isalpha()) for a, b in zip(old, new))
 
 
+def fenced_examples(tokens: Tokens) -> list[str]:
+    """Protect code and its output. Standalone plaintext displays also contain math prose."""
+    fences = re.compile(r"(?ims)^(?P<output>[ \t]*(?:expected )?output:\s*\n)?"
+                        r"[ \t]*(?P<fence>```|~~~)(?P<lang>[^\n]*)\n.*?^[ \t]*(?P=fence)[ \t]*$")
+    return [m.group() for _, doc in tokens.docstrings for m in fences.finditer(doc)
+            if m["output"] or m["lang"].strip().lower() != "plaintext"]
+
+
 @dataclass
 class FileResult:
     path: str
@@ -199,6 +250,8 @@ def compare_python(path: str, old: str, new: str) -> FileResult:
         return res
     if dump_old != dump_new:
         res.problems.append("executable AST differs (docstrings removed)")
+    if fenced_examples(tok_old) != fenced_examples(tok_new):
+        res.problems.append("fenced docstring example or expected output changed")
     if diff := first_difference(tok_old.strings, tok_new.strings, "string literal"):
         res.problems.append(diff)
     if diff := first_difference(tok_old.code, tok_new.code, "token outside docstrings/comments"):
@@ -260,10 +313,11 @@ def main(argv=None) -> int:
     base_py = {p for p in git(root, "ls-tree", "-rz", "--name-only", args.base).split("\0") if p.endswith(".py")}
 
     results, other_ok, other_fail = [], [], []
-    native = []
+    native, config = [], []
     for path in sorted(base_py | changed.keys()):
         status = changed.get(path, "")
-        if not path.endswith((".py", *NATIVE_SUFFIXES)):
+        is_config = path.endswith((".cmake", ".toml")) or os.path.basename(path) == "CMakeLists.txt"
+        if not is_config and not path.endswith((".py", *NATIVE_SUFFIXES)):
             (other_ok if path.endswith(suffixes) or allowed_path(path) else other_fail).append((status, path))
             continue
         if status in ("A", "D"):
@@ -281,7 +335,12 @@ def main(argv=None) -> int:
             results.append(compare_python(path, old, new))
         else:
             try:
-                if native_code(old) == native_code(new):
+                if is_config:
+                    if config_code(path, old) == config_code(path, new):
+                        config.append(path)
+                    else:
+                        other_fail.append(("outside full-line # comments", path))
+                elif native_code(old) == native_code(new):
                     native.append(path)
                 else:
                     other_fail.append(("outside // comments", path))
@@ -307,6 +366,7 @@ def main(argv=None) -> int:
             for kind, row in r.non_substitution:
                 print(f"       {kind} at line {row} is not a pure letter substitution")
     print(f"native files with only // comment changes: {len(native)}")
+    print(f"CMake/TOML files with only # comment changes: {len(config)}")
     print(f"other files changed as expected (suffix {', '.join(suffixes)} or --allow-path): {len(other_ok)}")
     for status, path in other_ok:
         print(f"  {status} {path}")
