@@ -30,6 +30,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -440,6 +442,8 @@ void write2(const uint64_t* lo, int64_t ncols, int64_t lo_words, const int64_t* 
     }
 }
 
+struct ApplyOps;
+
 class PackedDraw2 {
 public:
     using I64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -522,6 +526,7 @@ public:
                 throw nb::value_error("PackedDraw2: a draw entry is out of range");
             }
             if (!draw_fill_[e]) ++noise_entries_;
+            else max_fill_arg_ = std::max(max_fill_arg_, k);
         }
     }
 
@@ -536,11 +541,7 @@ public:
             static_cast<int64_t>(events.shape(0)) < std::min(cap + block, noise_entries_ * (end - col0))) {
             throw nb::value_error("PackedDraw2.draw: inconsistent arguments");
         }
-        for (size_t e = 0; e < draw_arg_.size(); ++e) {
-            if (draw_fill_[e] && draw_arg_[e] >= static_cast<int64_t>(fill_lo.shape(0))) {
-                throw nb::value_error("PackedDraw2.draw: a fill slot is out of range");
-            }
-        }
+        if (!fills_below(fill_lo.shape(0))) throw nb::value_error("PackedDraw2.draw: a fill slot is out of range");
         nb::gil_scoped_release release;
         return draw_raw(block, col0, end, e_start, cap, shots, next_hit.data(), rng.data(), fill_lo.data(),
                         static_cast<int64_t>(fill_lo.shape(1)), events.data());
@@ -564,10 +565,17 @@ public:
     size_t num_entries() const { return draw_arg_.size(); }
     int64_t noise_entries() const { return noise_entries_; }
     // Whether every fill entry's slot is below `rows` (the check of draw).
-    bool fills_below(size_t rows) const {
-        for (size_t e = 0; e < draw_arg_.size(); ++e)
-            if (draw_fill_[e] && draw_arg_[e] >= static_cast<int64_t>(rows)) return false;
-        return true;
+    bool fills_below(size_t rows) const { return max_fill_arg_ < static_cast<int64_t>(rows); }
+    // packed_run2's ops of the last plan and layout it ran (see ApplyOps), or null.  The drawer can
+    // be shared between threads (a stream's memo), so these hold a lock; the GIL is held, so the
+    // one a replacement drops goes (its references with it) after the lock, with the GIL.
+    std::shared_ptr<const ApplyOps> apply_ops() const {
+        std::lock_guard<std::mutex> hold(apply_mu_);
+        return apply_ops_;
+    }
+    void set_apply_ops(std::shared_ptr<const ApplyOps> ops) {
+        std::lock_guard<std::mutex> hold(apply_mu_);
+        apply_ops_.swap(ops);
     }
 
 private:
@@ -708,6 +716,9 @@ private:
     int fill_kind_ = kFillScalar;
     int64_t cdf_len_ = 0;
     int64_t noise_entries_ = 0;
+    int64_t max_fill_arg_ = -1;   // the largest fill entry's slot, -1 without one
+    mutable std::mutex apply_mu_;
+    std::shared_ptr<const ApplyOps> apply_ops_;
     std::vector<uint8_t> draw_fill_;
     std::vector<int64_t> draw_arg_, kinds_, modes_, cdf_offset_, table_offset_, table_size_, table_exp_;
     std::vector<double> lk_, inv_, cdf_data_, table_cdf_;
@@ -890,14 +901,10 @@ bool exact_int(PyObject* o, int64_t& out) {
 }
 
 // sdim.frame_packed._packed_apply at q = 2 (its counting sort, then _packed_apply2) on checked arguments.
-void packed_apply2(const int64_t* op, const int64_t* qa, const int64_t* qb, const int64_t* pa, const int64_t* zf,
-                   const int64_t* fill_slot, const int64_t* live_qudits, const int64_t* live_slots, size_t n_live,
-                   size_t n_qudits, int64_t nw, uint64_t* xl, uint64_t* zl, int64_t xw, const uint64_t* fill_lo,
-                   int64_t fw, const int64_t* events, int64_t* order, int64_t* starts, size_t n_starts, int64_t n,
-                   uint64_t* rec_lo, int64_t rw, int64_t r0, int64_t i0, int64_t i1) {
-    // order: the events by gate, in draw order within a gate (a stable sort; starts is scratch).
-    // The draw pass makes a block's events gate by gate, so a pass of one block has them in that
-    // order already, and its sort is a copy rather than a count over every noise gate.
+// order: the events by gate, in draw order within a gate (a stable sort; starts is scratch).
+// The draw pass makes a block's events gate by gate, so a pass of one block has them in that
+// order already, and its sort is a copy rather than a count over every noise gate.
+void order_events(const int64_t* events, int64_t* order, int64_t* starts, size_t n_starts, int64_t n) {
     bool sorted = true;
     for (int64_t e = 1; e < n; ++e) {
         if ((events[e] >> 24) < (events[e - 1] >> 24)) {
@@ -922,6 +929,14 @@ void packed_apply2(const int64_t* op, const int64_t* qa, const int64_t* qb, cons
             starts[k] += 1;
         }
     }
+}
+
+void packed_apply2(const int64_t* op, const int64_t* qa, const int64_t* qb, const int64_t* pa, const int64_t* zf,
+                   const int64_t* fill_slot, const int64_t* live_qudits, const int64_t* live_slots, size_t n_live,
+                   size_t n_qudits, int64_t nw, uint64_t* xl, uint64_t* zl, int64_t xw, const uint64_t* fill_lo,
+                   int64_t fw, const int64_t* events, int64_t* order, int64_t* starts, size_t n_starts, int64_t n,
+                   uint64_t* rec_lo, int64_t rw, int64_t r0, int64_t i0, int64_t i1) {
+    order_events(events, order, starts, n_starts, n);
     if (i1 <= i0) return;
     auto X = [&](int64_t a) { return xl + a * xw; };
     auto Z = [&](int64_t a) { return zl + a * xw; };
@@ -1006,6 +1021,272 @@ void packed_apply2(const int64_t* op, const int64_t* qa, const int64_t* qb, cons
     }
 }
 
+// The ops of a plan and layout that packed_apply2 follows, in a compact form, with the checks of
+// packed_run2 reduced to three bounds: made once per plan and layout and kept by the drawer.  It
+// holds the nine ndarrays it was made from (plan op, qa, qb, pa, zf; layout fill_slot, live_qudits,
+// live_slots, draw_op) and serves the same objects at the same data and lengths: sdim makes them
+// once and never writes them afterwards, as PackedDraw2 already keeps its own copy of the layout's
+// draw_fill and draw_arg.  Made only when every index fits 32 bits and the noise gates' kinds rise
+// strictly with the op (the plans sdim makes); otherwise `usable` is false and packed_run2 checks
+// and follows the arrays themselves, as before.
+struct ApplyOps {
+    static constexpr int kArrays = 9;
+    struct Op {
+        uint32_t a, b, p;   // b: the second qudit, or the fill slot of a measurement (14 to 16)
+        uint8_t g, f;       // f: zf & 3
+    };
+    struct Noise {
+        int64_t i = -1;     // the op of this noise kind, -1 for none
+        uint32_t pos = 0;   // the number of compact ops before it
+        uint32_t a = 0, b = 0, f = 0;   // b: UINT32_MAX for none (qb < 0)
+    };
+    nb::object keep[kArrays];
+    const void* data[kArrays] = {};
+    size_t len[kArrays] = {};
+    bool usable = false;
+    std::vector<Op> ops;        // the ops 5 to 16 that change a row, in op order
+    std::vector<uint32_t> at;   // the op index of ops[j]
+    std::vector<Noise> noise;   // by kind
+    // One past the largest qudit (qa and qb of every op 5 to 18 that packed_run2 checks, and
+    // live_qudits), record (pa of 14 to 16) and fill slot (fill_slot where read, and live_slots).
+    uint64_t q_need = 0, rec_need = 0, fill_need = 0;
+
+    bool same(const nb::object* objects, const HeldView* const* views) const {
+        for (int i = 0; i < kArrays; ++i)
+            if (keep[i].ptr() != objects[i].ptr() || data[i] != views[i]->data || len[i] != views[i]->n())
+                return false;
+        return true;
+    }
+
+    // Null where an array is not an exact ndarray (not kept), else the ops, usable or not.
+    static std::shared_ptr<const ApplyOps> make(const nb::object* objects, const HeldView* const* v,
+                                                size_t n_kinds) {
+        if (!fast_layout()) return nullptr;
+        PyTypeObject* array_type = numpy_out_detail::numpy().array_type;
+        for (int i = 0; i < kArrays; ++i)
+            if (Py_TYPE(objects[i].ptr()) != array_type) return nullptr;
+        auto made = std::make_shared<ApplyOps>();
+        for (int i = 0; i < kArrays; ++i) {
+            made->keep[i] = objects[i];
+            made->data[i] = v[i]->data;
+            made->len[i] = v[i]->n();
+        }
+        if (made->fill(v, n_kinds)) {
+            made->usable = true;
+        } else {
+            made->ops = {};
+            made->at = {};
+            made->noise = {};
+        }
+        return made;
+    }
+
+private:
+    bool fill(const HeldView* const* v, size_t n_kinds) {
+        constexpr uint64_t kMax = UINT32_MAX;   // indices stay below it (UINT32_MAX marks no qudit)
+        const size_t n_ops = v[0]->n();
+        if (n_ops >= kMax || v[5]->n() != n_ops) return false;
+        const int64_t *op = v[0]->p<int64_t>(), *qa = v[1]->p<int64_t>(), *qb = v[2]->p<int64_t>();
+        const int64_t *pa = v[3]->p<int64_t>(), *zf = v[4]->p<int64_t>(), *fill_slot = v[5]->p<int64_t>();
+        bool ok = true;
+        auto need = [&ok](uint64_t x, uint64_t& bound) {
+            if (x >= kMax) ok = false;
+            else if (x + 1 > bound) bound = x + 1;
+        };
+        noise.assign(n_kinds, Noise{});
+        ops.reserve(n_ops);
+        at.reserve(n_ops);
+        int64_t last_kind = -1;
+        for (size_t i = 0; i < n_ops; ++i) {
+            const int64_t g = op[i];
+            if (static_cast<uint64_t>(g) - 5 > 13) continue;   // the gates the apply pass leaves alone
+            const uint64_t a = static_cast<uint64_t>(qa[i]), b = static_cast<uint64_t>(qb[i]);
+            const uint64_t p = static_cast<uint64_t>(pa[i]);
+            const uint8_t f = static_cast<uint8_t>(zf[i] & 3);
+            need(a, q_need);
+            bool keep_op = true;
+            uint64_t second = 0;
+            switch (g) {
+            case 9: case 10:
+                need(b, q_need);
+                second = b;
+                break;
+            case 11: case 12:
+                need(b, q_need);
+                second = b;
+                keep_op = f != 0;
+                break;
+            case 13:
+                need(b, q_need);
+                second = b;
+                keep_op = a != b;
+                break;
+            case 7: case 8:
+                keep_op = (f & 1) != 0;
+                break;
+            case 14: case 15: case 16:
+                need(p, rec_need);
+                if (g == 15 || (f & 1)) {
+                    second = static_cast<uint64_t>(fill_slot[i]);
+                    need(second, fill_need);
+                }
+                break;
+            case 17: case 18: {
+                if (p >= n_kinds || static_cast<int64_t>(p) <= last_kind) return false;
+                last_kind = static_cast<int64_t>(p);
+                uint64_t bb = kMax;
+                if (g == 18 || qb[i] >= 0) {
+                    need(b, q_need);
+                    bb = b;
+                }
+                if (!ok) return false;
+                Noise& z = noise[p];
+                z.i = static_cast<int64_t>(i);
+                z.pos = static_cast<uint32_t>(ops.size());
+                z.a = static_cast<uint32_t>(a);
+                z.b = static_cast<uint32_t>(bb);
+                z.f = f;
+                keep_op = false;
+                break;
+            }
+            default:   // 5, 6
+                break;
+            }
+            if (!ok) return false;
+            if (keep_op) {
+                ops.push_back(Op{static_cast<uint32_t>(a), static_cast<uint32_t>(second), static_cast<uint32_t>(p),
+                                 static_cast<uint8_t>(g), f});
+                at.push_back(static_cast<uint32_t>(i));
+            }
+        }
+        const int64_t *live_q = v[6]->p<int64_t>(), *live_s = v[7]->p<int64_t>();
+        if (v[6]->n() != v[7]->n()) return false;
+        for (size_t j = 0; j < v[6]->n(); ++j) {
+            need(static_cast<uint64_t>(live_q[j]), q_need);
+            need(static_cast<uint64_t>(live_s[j]), fill_need);
+        }
+        const int64_t* draw_op = v[8]->p<int64_t>();
+        for (size_t e = 0; e < v[8]->n(); ++e)
+            if (draw_op[e] < 0 || draw_op[e] > static_cast<int64_t>(n_ops)) return false;
+        return ok;
+    }
+};
+
+// packed_apply2's apply on the compact ops `c` (after order_events): the same rows and records.
+// The noise gates' kinds rise with the op, so the gates of the sorted events come in op order:
+// the ops up to the next one with events run, then its events, until an event's gate is not in
+// [i0, i1) (there, as in packed_apply2, no later event applies).  NW: the words per row, 0 for nw.
+template <int NW>
+void apply_compact(const ApplyOps& c, const int64_t* live_qudits, const int64_t* live_slots, size_t n_live,
+                   size_t n_qudits, int64_t nw_, uint64_t* xl, uint64_t* zl, int64_t xw, const uint64_t* fill_lo,
+                   int64_t fw, const int64_t* order, int64_t n, uint64_t* rec_lo, int64_t rw, int64_t r0,
+                   int64_t i0, int64_t i1) {
+    if (i1 <= i0) return;
+    const int64_t nw = NW ? NW : nw_;
+    auto X = [&](int64_t a) { return xl + a * xw; };
+    auto Z = [&](int64_t a) { return zl + a * xw; };
+    auto F = [&](int64_t s) { return fill_lo + s * fw; };
+    auto xor_into = [nw](uint64_t* dst, const uint64_t* src) {
+        for (int64_t w = 0; w < nw; ++w) dst[w] ^= src[w];
+    };
+    auto copy_into = [nw](uint64_t* dst, const uint64_t* src) {
+        for (int64_t w = 0; w < nw; ++w) dst[w] = src[w];
+    };
+    auto swap_rows = [nw](uint64_t* a, uint64_t* b) {
+        for (int64_t w = 0; w < nw; ++w) {
+            const uint64_t t = a[w];
+            a[w] = b[w];
+            b[w] = t;
+        }
+    };
+    if (i0 == 0) {
+        for (size_t qu = 0; qu < n_qudits; ++qu) {
+            uint64_t* xr = X(static_cast<int64_t>(qu));
+            for (int64_t w = 0; w < nw; ++w) xr[w] = 0;
+        }
+        for (size_t j = 0; j < n_live; ++j) copy_into(Z(live_qudits[j]), F(live_slots[j]));
+    }
+    const ApplyOps::Op* ops = c.ops.data();
+    auto run = [&](size_t j0, size_t j1) {
+        for (size_t j = j0; j < j1; ++j) {
+            const ApplyOps::Op& o = ops[j];
+            uint64_t* xa = X(o.a);
+            uint64_t* za = Z(o.a);
+            switch (o.g) {
+            case 9: case 10:
+                xor_into(X(o.b), xa);
+                if (o.f & 1) xor_into(za, Z(o.b));
+                break;
+            case 15: {
+                uint64_t* rec = rec_lo + static_cast<int64_t>(o.p) * rw + r0;
+                copy_into(rec, za);
+                copy_into(xa, F(o.b));
+                break;
+            }
+            case 14: case 16: {
+                uint64_t* rec = rec_lo + static_cast<int64_t>(o.p) * rw + r0;
+                copy_into(rec, xa);
+                if (o.g == 16)
+                    for (int64_t w = 0; w < nw; ++w) xa[w] = 0;
+                if (o.f & 1) copy_into(za, F(o.b));
+                break;
+            }
+            case 5: case 6:
+                if (o.f & 1)
+                    swap_rows(xa, za);
+                else
+                    copy_into(xa, za);
+                break;
+            case 7: case 8:
+                xor_into(za, xa);
+                break;
+            case 11: case 12:
+                if (o.f & 2) xor_into(Z(o.b), xa);
+                if (o.f & 1) xor_into(za, X(o.b));
+                break;
+            default:   // 13, a != b
+                swap_rows(xa, X(o.b));
+                swap_rows(za, Z(o.b));
+                break;
+            }
+        }
+    };
+    const uint32_t* at = c.at.data();
+    const size_t n_compact = c.ops.size();
+    size_t j = i0 == 0 ? 0 : static_cast<size_t>(std::lower_bound(at, at + n_compact, static_cast<uint64_t>(i0)) - at);
+    const size_t j_end = static_cast<size_t>(std::lower_bound(at, at + n_compact, static_cast<uint64_t>(i1)) - at);
+    const uint64_t n_kinds = c.noise.size();
+    int64_t cursor = 0;
+    while (cursor < n) {
+        const int64_t k = order[cursor] >> 24;
+        if (static_cast<uint64_t>(k) >= n_kinds) break;
+        const ApplyOps::Noise& z = c.noise[static_cast<size_t>(k)];
+        if (z.i < i0 || z.i >= i1) break;
+        run(j, z.pos);
+        j = z.pos;
+        uint64_t* xa = X(z.a);
+        uint64_t* za = Z(z.a);
+        const bool two = z.b != UINT32_MAX;
+        uint64_t* xb = two ? X(z.b) : nullptr;
+        uint64_t* zb = two ? Z(z.b) : nullptr;
+        const uint64_t za_on = z.f & 1, zb_on = (z.f >> 1) & 1;
+        while (cursor < n && (order[cursor] >> 24) == k) {
+            const int64_t e = order[cursor];
+            const int64_t s = (e >> 8) & 0xFFFF;
+            const int64_t w = s >> 6;
+            const unsigned sh = static_cast<unsigned>(s & 63);
+            xa[w] ^= static_cast<uint64_t>(e & 1) << sh;
+            za[w] ^= (static_cast<uint64_t>((e >> 2) & 1) & za_on) << sh;
+            if ((e & 0xF0) && two) {
+                xb[w] ^= static_cast<uint64_t>((e >> 4) & 1) << sh;
+                zb[w] ^= (static_cast<uint64_t>((e >> 6) & 1) & zb_on) << sh;
+            }
+            ++cursor;
+        }
+    }
+    run(j, j_end);
+}
+
 // sdim.frame_packed.PackedFrameShots._run_native(drawer, first, last, rec_lo, rec_hi) of `packed`
 // (its draw passes and apply passes) in one call: True when done, None (nothing changed) where
 // an argument is not as that code makes it, which then runs instead.
@@ -1021,13 +1302,14 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
     static const char* packed_names[4] = {"fill_slot", "live_qudits", "live_slots", "draw_op"};
     static const char* buffer_names[6] = {"xl", "zl", "fill_lo", "events", "order", "starts"};
     HeldView pv[5], lv[4], bv[6], hits, rng, rec, fill;
+    nb::object arrays[ApplyOps::kArrays];
     for (int i = 0; i < 5; ++i) {
-        nb::object a = attr_of(plan.ptr(), plan_names[i]);
-        if (!a.is_valid() || !pv[i].take(a.ptr(), 'q', 1)) return nb::none();
+        arrays[i] = attr_of(plan.ptr(), plan_names[i]);
+        if (!arrays[i].is_valid() || !pv[i].take(arrays[i].ptr(), 'q', 1)) return nb::none();
     }
     for (int i = 0; i < 4; ++i) {
-        nb::object a = attr_of(po, packed_names[i]);
-        if (!a.is_valid() || !lv[i].take(a.ptr(), 'q', 1)) return nb::none();
+        arrays[5 + i] = attr_of(po, packed_names[i]);
+        if (!arrays[5 + i].is_valid() || !lv[i].take(arrays[5 + i].ptr(), 'q', 1)) return nb::none();
     }
     for (int i = 0; i < 6; ++i) {
         nb::object a = attr_of(po, buffer_names[i]);
@@ -1066,36 +1348,52 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
     const int64_t* op = pv[0].p<int64_t>();
     const int64_t *qa = pv[1].p<int64_t>(), *qb = pv[2].p<int64_t>(), *pa = pv[3].p<int64_t>();
     const int64_t *zf = pv[4].p<int64_t>(), *fill_slot = lv[0].p<int64_t>();
-    for (size_t j = 0; j < lv[1].n(); ++j)
-        if (lv[1].p<int64_t>()[j] < 0 || lv[1].p<int64_t>()[j] >= n_qudits || lv[2].p<int64_t>()[j] < 0 ||
-            lv[2].p<int64_t>()[j] >= fill_rows)
+    // The compact ops of this plan and layout, kept by the drawer: the per-op checks below then
+    // are three bounds, and the apply pass reads 16 bytes per op that changes a row.
+    const HeldView* views[ApplyOps::kArrays] = {&pv[0], &pv[1], &pv[2], &pv[3], &pv[4],
+                                                &lv[0], &lv[1], &lv[2], &lv[3]};
+    std::shared_ptr<const ApplyOps> compact = drawer->apply_ops();
+    if (!compact || !compact->same(arrays, views)) {
+        compact = ApplyOps::make(arrays, views, drawer->num_kinds());
+        if (compact) drawer->set_apply_ops(compact);
+    }
+    const bool fast = compact && compact->usable;
+    if (fast) {
+        if (compact->q_need > static_cast<uint64_t>(n_qudits) || compact->rec_need > static_cast<uint64_t>(n_records) ||
+            compact->fill_need > static_cast<uint64_t>(fill_rows))
             return nb::none();
-    for (size_t e = 0; e < lv[3].n(); ++e)
-        if (lv[3].p<int64_t>()[e] < 0 || lv[3].p<int64_t>()[e] > static_cast<int64_t>(n_ops)) return nb::none();
-    const int64_t n_kinds = static_cast<int64_t>(drawer->num_kinds());
-    {
-        // The checks of the ops the apply pass follows (5 <= g <= 18), as flags per gate and
-        // without a branch per check.  Negative indices become large unsigned ones.
-        constexpr uint8_t kTwo = 1, kTwoOrNone = 2, kRec = 4, kFill = 8, kFillZ = 16, kKind = 32;
-        static constexpr uint8_t kChecks[14] = {0,    0,    0,    0,    kTwo,          kTwo,          kTwo,
-                                                kTwo, kTwo, kRec | kFillZ, kRec | kFill, kRec | kFillZ,
-                                                kTwoOrNone | kKind, kTwo | kKind};
-        const uint64_t nq = static_cast<uint64_t>(n_qudits), nr = static_cast<uint64_t>(n_records);
-        const uint64_t nf = static_cast<uint64_t>(fill_rows), nk = static_cast<uint64_t>(n_kinds);
-        uint64_t bad = 0;
-        for (size_t i = 0; i < n_ops; ++i) {
-            const uint64_t gi = static_cast<uint64_t>(op[i]) - 5;
-            if (gi > 13) continue;   // the gates the apply pass leaves alone
-            const unsigned c = kChecks[gi];
-            const uint64_t b = static_cast<uint64_t>(qb[i]), p = static_cast<uint64_t>(pa[i]);
-            const uint64_t fs = static_cast<uint64_t>(fill_slot[i]);
-            // A gate 17 on one qudit has qb < 0.
-            const uint64_t two = ((c & kTwo) != 0) | (((c & kTwoOrNone) != 0) & (qb[i] >= 0));
-            const uint64_t fill = ((c & kFill) != 0) | (((c & kFillZ) != 0) & static_cast<uint64_t>(zf[i] & 1));
-            bad |= static_cast<uint64_t>(static_cast<uint64_t>(qa[i]) >= nq) | (two & (b >= nq)) |
-                   (((c & kRec) != 0) & (p >= nr)) | (fill & (fs >= nf)) | (((c & kKind) != 0) & (p >= nk));
+    } else {
+        for (size_t j = 0; j < lv[1].n(); ++j)
+            if (lv[1].p<int64_t>()[j] < 0 || lv[1].p<int64_t>()[j] >= n_qudits || lv[2].p<int64_t>()[j] < 0 ||
+                lv[2].p<int64_t>()[j] >= fill_rows)
+                return nb::none();
+        for (size_t e = 0; e < lv[3].n(); ++e)
+            if (lv[3].p<int64_t>()[e] < 0 || lv[3].p<int64_t>()[e] > static_cast<int64_t>(n_ops)) return nb::none();
+        const int64_t n_kinds = static_cast<int64_t>(drawer->num_kinds());
+        {
+            // The checks of the ops the apply pass follows (5 <= g <= 18), as flags per gate and
+            // without a branch per check.  Negative indices become large unsigned ones.
+            constexpr uint8_t kTwo = 1, kTwoOrNone = 2, kRec = 4, kFill = 8, kFillZ = 16, kKind = 32;
+            static constexpr uint8_t kChecks[14] = {0,    0,    0,    0,    kTwo,          kTwo,          kTwo,
+                                                    kTwo, kTwo, kRec | kFillZ, kRec | kFill, kRec | kFillZ,
+                                                    kTwoOrNone | kKind, kTwo | kKind};
+            const uint64_t nq = static_cast<uint64_t>(n_qudits), nr = static_cast<uint64_t>(n_records);
+            const uint64_t nf = static_cast<uint64_t>(fill_rows), nk = static_cast<uint64_t>(n_kinds);
+            uint64_t bad = 0;
+            for (size_t i = 0; i < n_ops; ++i) {
+                const uint64_t gi = static_cast<uint64_t>(op[i]) - 5;
+                if (gi > 13) continue;   // the gates the apply pass leaves alone
+                const unsigned c = kChecks[gi];
+                const uint64_t b = static_cast<uint64_t>(qb[i]), p = static_cast<uint64_t>(pa[i]);
+                const uint64_t fs = static_cast<uint64_t>(fill_slot[i]);
+                // A gate 17 on one qudit has qb < 0.
+                const uint64_t two = ((c & kTwo) != 0) | (((c & kTwoOrNone) != 0) & (qb[i] >= 0));
+                const uint64_t fill = ((c & kFill) != 0) | (((c & kFillZ) != 0) & static_cast<uint64_t>(zf[i] & 1));
+                bad |= static_cast<uint64_t>(static_cast<uint64_t>(qa[i]) >= nq) | (two & (b >= nq)) |
+                       (((c & kRec) != 0) & (p >= nr)) | (fill & (fs >= nf)) | (((c & kKind) != 0) & (p >= nk));
+            }
+            if (bad) return nb::none();
         }
-        if (bad) return nb::none();
     }
     const int64_t events_cap = static_cast<int64_t>(bv[3].n());
     // PackedDraw2.draw's bound on the events of one pass.
@@ -1124,9 +1422,21 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
                 i1 = static_cast<int64_t>(n_ops);
             }
             const int64_t nw = (stop - col0 + 63) >> 6, r0 = (col0 - first) >> 6;
-            packed_apply2(op, qa, qb, pa, zf, fill_slot, lv[1].p<int64_t>(), lv[2].p<int64_t>(), lv[1].n(),
-                          static_cast<size_t>(n_qudits), nw, xl, zl, xw, fill_lo, fw, events, order, starts, n_starts,
-                          n, records, rw, r0, i0, i1);
+            if (fast) {
+                order_events(events, order, starts, n_starts, n);
+                if (nw == 1)
+                    apply_compact<1>(*compact, lv[1].p<int64_t>(), lv[2].p<int64_t>(), lv[1].n(),
+                                     static_cast<size_t>(n_qudits), nw, xl, zl, xw, fill_lo, fw, order, n, records,
+                                     rw, r0, i0, i1);
+                else
+                    apply_compact<0>(*compact, lv[1].p<int64_t>(), lv[2].p<int64_t>(), lv[1].n(),
+                                     static_cast<size_t>(n_qudits), nw, xl, zl, xw, fill_lo, fw, order, n, records,
+                                     rw, r0, i0, i1);
+            } else {
+                packed_apply2(op, qa, qb, pa, zf, fill_slot, lv[1].p<int64_t>(), lv[2].p<int64_t>(), lv[1].n(),
+                              static_cast<size_t>(n_qudits), nw, xl, zl, xw, fill_lo, fw, events, order, starts,
+                              n_starts, n, records, rw, r0, i0, i1);
+            }
             if (e_next > 0) {
                 e0 = e_next;
                 i0 = i1;
@@ -1316,7 +1626,16 @@ void bind_frame_packed(nb::module_& m) {
         .def("draw", &PackedDraw2::draw, "block"_a, "col0"_a, "end"_a, "e_start"_a, "cap"_a, "shots"_a,
              "next_hit"_a.noconvert(), "rng"_a.noconvert(), "fill_lo"_a.noconvert(), "events"_a.noconvert(),
              "sdim.frame_packed._packed_draw at q = 2: returns (number of events, stop, e_next), advancing rng "
-             "and next_hit in place.");
+             "and next_hit in place.")
+        .def(
+            "_apply_ops_size",
+            [](const PackedDraw2& d) -> nb::object {
+                auto ops = d.apply_ops();
+                if (!ops || !ops->usable) return nb::none();
+                return nb::int_(ops->ops.size());
+            },
+            "For the tests: the number of compact ops packed_run2 keeps for its last plan and layout, or None "
+            "where it follows the arrays themselves.");
 }
 
 }  // namespace sdim_native
