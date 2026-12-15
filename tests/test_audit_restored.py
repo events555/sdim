@@ -296,6 +296,24 @@ def test_a_loaded_circuit_pickles_as_at_bc3bd5d(protocol):
     assert pickle.dumps(program, protocol=protocol).count(b"dimension") == 1
 
 
+@pytest.mark.parametrize("bad", ["0.2", [0.2]], ids=["str", "list"])
+@pytest.mark.parametrize("bad_first", [False, True])
+def test_merge_lines_with_a_probability_that_cannot_be_ordered_raises_bc3bd5ds_message(bad, bad_first):
+    """
+    bc3bd5d's merge_lines compared 0.0 < a < 1.0 and 0.0 < b < 1.0 first, so a probability set
+    after construction that cannot be compared with a float failed with "'<' not supported ...".
+    b17 compared it with <= first and said "'<=' not supported ...".
+    """
+    from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+    dem = DetectorErrorModel(3, 2, 1, [ErrorMechanism(0.1, [{0: 1, 1: 2}], "a")])
+    dem.mechanisms.append(ErrorMechanism(0.2, [{0: 2, 1: 1}], "b"))
+    dem.mechanisms.append(ErrorMechanism(0.05, [{1: 1, 2: 1}], "c"))
+    dem.mechanisms[0 if bad_first else 1].probability = bad
+    with pytest.raises(TypeError, match=f"^'<' not supported between instances of 'float' and '{type(bad).__name__}'$"):
+        dem.merge_lines()
+
+
 @pytest.mark.parametrize("where", ["class", "table"])
 @pytest.mark.parametrize("which", ["get_gate_id", "get_gate_name"])
 def test_a_replaced_gate_lookup_is_asked_for_every_instruction(where, which, monkeypatch):

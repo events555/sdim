@@ -874,6 +874,17 @@ def _merge_pair(a: float, b: float) -> float:
     return (den - (da - na) * (db - nb)) / den
 
 
+def _merge_other(a, b) -> float:
+    """
+    `merge_lines`' merge of two probabilities that `_merge_pair` declines (not floats, or not
+    hashable). They are compared as bc3bd5d's `_merge_pair` compared them first, so that one that
+    cannot be compared with a float fails with the same TypeError ("'<' not supported ...").
+    """
+    if 0.0 < a < 1.0 and 0.0 < b < 1.0:
+        pass
+    return merge_subgroup_probabilities(a, b)
+
+
 @dataclass(frozen=True, eq=False)
 class PauliTable:
     """
@@ -1339,7 +1350,7 @@ class DetectorErrorModel:
                         prev.probability = _merge_pair(prev.probability, mech.probability)
                     except (TypeError, AttributeError):
                         # A probability that is not a float, such as a NumPy integer or 0-d array.
-                        prev.probability = merge_subgroup_probabilities(prev.probability, mech.probability)
+                        prev.probability = _merge_other(prev.probability, mech.probability)
                     parts = sources.get(key)
                     if parts is None:
                         sources[key] = [prev.source, mech.source]
