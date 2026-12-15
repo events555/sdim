@@ -37,5 +37,6 @@ void bind_cache_checks(nanobind::module_& m);  // cache_checks.cpp
 void bind_store_checks(nanobind::module_& m);  // store_checks.cpp
 void bind_dem_edges(nanobind::module_& m);  // dem_edges.cpp
 void bind_frame_first(nanobind::module_& m);  // frame_first.cpp
+void bind_decode_presolve(nanobind::module_& m);  // decode_presolve.cpp
 
 }  // namespace sdim_native

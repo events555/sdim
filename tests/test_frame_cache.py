@@ -10,6 +10,7 @@ changes to the circuits, their instructions and params, and the initial tableau 
 
 import contextlib
 import copy
+import copyreg
 import pickle
 import random
 
@@ -147,6 +148,121 @@ def test_new_random_states_use_the_affine_reference(d):
             assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
     cache = program._frame_cache
     assert cache is not None and cache.affine
+
+
+def _random_circuit(rng, d):
+    """A random Clifford circuit with noise, resets and Z/X measurements, so the reference shot has random
+    outcomes that later gates feed back on."""
+    n = rng.randint(2, 6)
+    c = Circuit(n, d)
+    for _ in range(rng.randint(4, 30)):
+        kind = rng.random()
+        if kind < 0.35:
+            c.add_gate(rng.choice(["H", "H_INV", "P", "X", "Z"]), rng.randrange(n))
+        elif kind < 0.6:
+            a, b = rng.sample(range(n), 2)
+            c.add_gate(rng.choice(["CNOT", "CZ", "SWAP", "CNOT_INV"]), a, b)
+        elif kind < 0.7:
+            c.add_gate("N1", rng.randrange(n), prob=0.05)
+        elif kind < 0.75:
+            c.add_gate("N2", *rng.sample(range(n), 2), prob=0.05)
+        elif kind < 0.82:
+            c.add_gate("RESET", rng.randrange(n))
+        else:
+            c.add_gate(rng.choice(["M", "M_X"]), rng.randrange(n))
+    c.add_gates("M", list(range(n)))
+    return c
+
+
+@pytest.mark.parametrize("d", (2, 3, 5))
+def test_affine_reference_equals_the_reference_shot_on_random_circuits(d):
+    """Over random circuits and random states, sample_measurements of a cached program, whose reference
+    outcomes come from the affine model, equals a fresh program that runs the reference shot."""
+    rng = random.Random(d)
+    models = 0
+    for case in range(12):
+        c = _random_circuit(rng, d)
+        program = Program(c)
+        for k in range(6):
+            random.seed(rng.getrandbits(64))
+            np.random.seed(rng.getrandbits(32))
+            _check_against_fresh(program, "sample_measurements", rng.choice([1, 7, 64, 65, 130]), lambda: Program(c))
+        cache = program._frame_cache
+        models += bool(cache is not None and cache.affine)
+    assert models >= 6
+
+
+@pytest.mark.parametrize("d", (2, 3))
+def test_model_that_mispredicts_falls_back_to_the_reference_shot(d, monkeypatch):
+    """A model that does not predict the checked reference shot is not used: calls run the reference shot
+    again and equal fresh programs, and the model is given up after its check against the cached shot."""
+    from sdim import _reference_affine
+
+    real = _reference_affine.build
+    built = []
+
+    class Wrong:
+        def __init__(self, model):
+            self.model = model
+
+        def outcomes(self, draws):
+            out = np.array(self.model.outcomes(draws), copy=True)
+            out[-1] = (out[-1] + 1) % d
+            return out
+
+    def wrong(*args):
+        model = real(*args)
+        built.append(model)
+        return None if model is None else Wrong(model)
+
+    monkeypatch.setattr(_reference_affine, "build", wrong)
+    c = _memory(d, rounds=4)
+    program = Program(c)
+    for k in range(6):
+        random.seed(500 * d + k)
+        np.random.seed(k)
+        fresh = _check_against_fresh(program, "sample_measurements", 20 + 9 * k, lambda: Program(c))
+        assert _values(program.measurement_results) == _values(fresh.measurement_results)
+    cache = program._frame_cache
+    assert cache is not None and cache.affine is False
+    assert built and all(m is not None for m in built)
+
+
+def test_copy_hook_added_after_the_cache_is_made_runs_on_the_next_call():
+    """A cache made while the initial tableau was the pending default one leaves it pending, but only while
+    ExtendedTableau has no copyreg entry: one added later makes the next call make and compare the tableau,
+    as an uncached call does, so the entry runs, and the call still equals a fresh program's."""
+    import copyreg
+    from sdim.tableau.tableau_prime import ExtendedTableau, PendingIdentity
+
+    c = _memory(2)
+    program = Program(c)
+    random.seed(17)
+    np.random.seed(17)
+    for _ in range(3):
+        _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
+    cache = program._frame_cache
+    assert cache is not None and cache.pending_size is not None
+    assert type(program.__dict__["initial_tableau"]) is PendingIdentity
+    seen = []
+
+    def reduce(tableau):
+        seen.append(type(tableau))
+        return tableau.__reduce_ex__(4)
+
+    copyreg.pickle(ExtendedTableau, reduce)
+    try:
+        start = _state()
+        got = _call(program, "sample_detectors", 30)
+        assert seen
+        after = _state()
+        _set(start)
+        with _unshared():
+            want = _call(Program(c), "sample_detectors", 30)
+        assert _same_arrays(got, want)
+        assert random.getstate() == after[0]
+    finally:
+        copyreg.dispatch_table.pop(ExtendedTableau, None)
 
 
 @pytest.mark.parametrize("change", ["add_gate", "params_in_place", "params_replaced", "instruction_in_place",
@@ -319,6 +435,39 @@ def test_nonlinear_detectors(d):
         _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
 
 
+@pytest.mark.parametrize("d", (2, 3))
+def test_pending_default_tableau_is_made_when_needed(d):
+    """A cache made while the default tableau was pending makes it only when needed: not on cached calls
+    of a program whose tableau is still pending, but when the reference shot runs (results read) or the
+    program's own tableau, made since, is compared; every call equals a fresh Program."""
+    from sdim.tableau.tableau_prime import PendingIdentity
+    c = _memory(d)
+    random.seed(60 + d)
+    np.random.seed(60 + d)
+    program = Program(c)
+    for _ in range(3):
+        _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
+    cache = program._frame_cache
+    assert cache is not None and cache.pending_size is not None and cache._initial is None
+    # The cached call leaves its reference shot pending; reading the results runs it.
+    fresh = _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
+    assert cache._initial is None
+    assert _values(program.measurement_results) == _values(fresh.measurement_results)
+    assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
+    assert cache._initial is not None
+    c = _memory(d)  # a new circuit object: no shared cache
+    program = Program(c)
+    for _ in range(2):
+        _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
+    cache = program._frame_cache
+    assert cache is not None and cache._initial is None
+    assert type(program.initial_tableau) is not PendingIdentity
+    for method in ("sample_detectors", "sample_measurements"):
+        fresh = _check_against_fresh(program, method, 30, lambda: Program(c))
+        assert program._frame_cache is cache and cache._initial is not None
+        assert _values(program.measurement_results) == _values(fresh.measurement_results)
+
+
 def test_pickle_state_uses_the_public_names():
     """A pickled Program holds stabilizer_tableau and measurement_results under their own names, and no cache."""
     program = Program(_memory(3))
@@ -400,6 +549,76 @@ def test_shared_cache_and_another_initial_tableau():
 
     f = _check_against_fresh(program, "sample_detectors", 30, fresh)
     assert _values(program.measurement_results) == _values(f.measurement_results)
+
+
+@needs_stores
+@pytest.mark.parametrize("d", (2, 3, 65537))
+def test_shared_cache_makes_the_model_from_the_cached_shot(d, monkeypatch):
+    """A new Program per call, sampling measurements from states of `random` other than the cached
+    shot's: the first such call makes the affine model from the cached shot, so no call after the
+    cache is made runs the reference shot again, and every call equals an unshared fresh Program."""
+    c, _ = _store_memory(d)
+    random.seed(17 + d)
+    np.random.seed(17 + d)
+    for _ in range(2):
+        _check_against_fresh(Program(c), "sample_measurements", 30, lambda: Program(c))
+    cache = sdim_program._shared_frame_cache([c])
+    assert cache is not None and cache.affine is None
+    shots = []
+    real = Program._simulate_tableau
+
+    def spy(self, *args, **kwargs):
+        shots.append(self)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Program, "_simulate_tableau", spy)
+    for k in range(3):
+        random.seed(1000 * d + k)
+        program = Program(c)
+        fresh = _check_against_fresh(program, "sample_measurements", 40 + k, lambda: Program(c))
+        assert not any(p is program for p in shots)
+        assert _values(program.measurement_results) == _values(fresh.measurement_results)
+        assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
+    assert sdim_program._shared_frame_cache([c]) is cache and cache.affine
+
+
+@pytest.mark.parametrize("d", (2, 3))
+def test_copy_hook_registered_after_the_cache_is_made(d, monkeypatch):
+    """A copyreg entry for ExtendedTableau registered after a Program's cache was made while its default
+    tableau was pending: the next cached call makes the tableau through the hook, as matching the cache
+    did before the default tableau was left pending, and every call equals a fresh Program under the hook."""
+    from sdim.tableau.tableau_prime import ExtendedTableau, PendingIdentity
+    c = _memory(d)
+    random.seed(40 + d)
+    np.random.seed(40 + d)
+    program = Program(c)
+    for _ in range(2):
+        _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
+    cache = program._frame_cache
+    assert cache is not None and cache.pending_size is not None
+    assert type(program.__dict__["initial_tableau"]) is PendingIdentity
+    calls = []
+
+    def reduce(tableau):
+        calls.append(tableau)
+        return tableau.__reduce_ex__(4)
+
+    monkeypatch.setitem(copyreg.dispatch_table, ExtendedTableau, reduce)
+    for call in range(2):
+        start = _state()
+        got = _call(program, "sample_detectors", 30)
+        # Once made, the tableau is compared and not copied by a cached call, hook or not.
+        assert bool(calls) == (call == 0)
+        assert type(program.__dict__["initial_tableau"]) is ExtendedTableau
+        after = _state()
+        _set(start)
+        with _unshared():
+            fresh = Program(c)
+            want = _call(fresh, "sample_detectors", 30)
+        assert _same_arrays(got, want) and random.getstate() == after[0]
+        assert _values(program.measurement_results) == _values(fresh.measurement_results)
+        calls.clear()
+        _set(after)
 
 
 @needs_stores
@@ -513,3 +732,22 @@ def test_same_tableau_native_equals_python():
         got = native.same_small_int_arrays(np.ndarray, a, b, 1 << 16)
         assert got == -1 or bool(got) == expected
         assert sdim_program._same_tableau((1, 2, 3, a), (1, 2, 3, b)) == expected
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 7, 65537, 1000003, 2147483629))
+def test_choice_draws_equal_random_choice(d):
+    """The cached calls' draws of the reference shot: the values and the generator's final state of
+    random.choice(range(d)) called once per draw, for the module's generator and for others."""
+    for seed in range(4):
+        for count in (0, 1, 31, 32, 33, 544, 2000):
+            rng, want = random.Random(seed * 7919 + count), random.Random(seed * 7919 + count)
+            got = sdim_program._choice_draws(rng, d, count)
+            assert got.dtype == np.int64
+            assert got.tolist() == [want.choice(range(d)) for _ in range(count)]
+            assert rng.getstate() == want.getstate()
+    random.seed(d)
+    got = sdim_program._choice_draws(random, d, 100)
+    after = random.getstate()
+    random.seed(d)
+    assert got.tolist() == [random.choice(range(d)) for _ in range(100)]
+    assert random.getstate() == after
