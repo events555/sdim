@@ -4,6 +4,7 @@ NO ISSUES (provisional, 03:28 PST: nothing re-timed yet; see Status)
 none so far. The re-timing is queued behind the bench session on `/tmp/sdim-bench.lock` of nid004963 (their b12m gate/profiling, then the b17 run hold it).
 
 ## Status
+- 04:40 PST: still no timing slot; the b17 run (flock pid 703199) held the lock since 03:25, my queued batch has not started. Plan: if it starts by ~05:00 run the shortened batch, otherwise the final report states the timed reproduction as NOT DONE (cannot time without breaking lock rules).
 - 03:28 PST: the bench session's b17 full run (`/tmp/bench/81ec04d`) took the lock at about 03:25 and will hold it for roughly an hour; my 61-cell batch then runs (two copies queued, so each cell gets two fresh-process runs). If it has not started by 04:45 I will cut the batch, not the lock rules.
 - 02:57 PST. Branch `wp7-bench-review` merged with `origin/wp7-bench-wp76` and b17 (81ec04d), pushed.
 - Own driver written (`benchmarks/compare/review/r5_driver.py`, `r5_cells.py`, `r5_cells2.py`, `r5_run.sh`, `r5_analyze.py`): one fresh process per cell and step, `taskset -c 0`, all thread variables 1, setup inputs built outside the timer, median of 9. 61 + 59 commands queued under the outer flock (b12m wheel, then b17).
