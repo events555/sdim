@@ -217,6 +217,51 @@ def test_gate_table_copy_refuses_a_type_without_tp_new():
     assert gate_data.gateMap == {}
 
 
+def test_store_checks_hold_what_a_key_eq_can_free():
+    _require_native()
+    from sdim import _native
+
+    class Op:
+        pass
+
+    params = []
+
+    class Emptying:
+        def __hash__(self):
+            return hash("expr")
+
+        def __eq__(self, other):
+            params.clear()
+            return False
+
+    first = {Emptying(): 1, "expr": "rec[-1]"}
+    params.extend([first, {"expr": "rec[-2]"}])
+    ones = np.ones(2, dtype=np.int64)
+    assert _native.store_detector_exprs(np.cumsum(ones), 19 * ones, params) is None
+
+    measure, detector = Op(), Op()
+    measure.gate_id, detector.gate_id = 14, 19
+    detector.params = {"expr": "".join(["rec[-", "1]"])}
+    expected = "".join(["rec[-", "1]"])
+    seen, junk = [], []
+
+    class Deleting:
+        def __hash__(self):
+            return hash(expected)
+
+        def __eq__(self, other):
+            del detector.params["expr"]
+            return False
+
+    def needed(source):
+        junk.extend("".join(["x" * 4, str(i)]) for i in range(64))     # reuses freed memory
+        seen.append(source)
+        return 1
+
+    assert _native.list_records_in_range([measure, detector], Op, {Deleting(): 0}, needed)
+    assert seen == [expected]
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 @pytest.mark.parametrize("shift", [1, -1, 3, -8])
 def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):

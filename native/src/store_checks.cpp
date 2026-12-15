@@ -55,10 +55,14 @@ nb::object store_detector_exprs(ConstInt64Vector ends, ConstInt64Vector block_gi
     nb::list out;
     int64_t start = 0;
     for (size_t b = 0; b < n_blocks; ++b) {
-        const int64_t count = e[b] - start;
-        start = e[b];
-        if ((g[b] != 19 && g[b] != 20) || count <= 0) continue;
-        PyObject* p = PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(b));
+        const int64_t end = e[b];
+        const bool has_operations = end > start;
+        start = end;
+        if ((g[b] != 19 && g[b] != 20) || !has_operations) continue;
+        // The dict lookup below can run Python code (a key's __eq__) that changes params.
+        if (static_cast<size_t>(PyList_GET_SIZE(params.ptr())) != n_blocks) return nb::none();
+        nb::object hold = nb::borrow(PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(b)));
+        PyObject* p = hold.ptr();
         if (!PyDict_CheckExact(p)) return nb::none();
         PyObject* expr = PyDict_GetItemWithError(p, expr_key);
         if (expr == nullptr) {
@@ -97,6 +101,8 @@ bool list_records_in_range(nb::list operations, nb::handle instruction, nb::dict
             PyObject* source = PyDict_GetItemWithError(p.ptr(), expr);
             if (PyErr_Occurred()) throw nb::python_error();
             if (!source || !PyUnicode_CheckExact(source)) return false;
+            // Held: the cache lookup below can run Python code (a key's __eq__) that changes p.
+            nb::object hold_source = nb::borrow(source);
             PyObject* required = PyDict_GetItemWithError(cache.ptr(), source);
             if (PyErr_Occurred()) throw nb::python_error();
             nb::object computed;
