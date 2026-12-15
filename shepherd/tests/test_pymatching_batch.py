@@ -405,6 +405,25 @@ def test_presolve_reads_byte_arrays_in_place_and_its_gating_changes_no_predictio
     assert stats[:, 2].sum() > 0, "the gating skipped no shot"
 
 
+@pytest.mark.parametrize("rotated, L, p, share", [(True, 17, 0.001, 0.5), (True, 11, 0.004, 0.1),
+                                                  (False, 11, 0.002, 0.3), (False, 17, 0.001, 0.5)])
+def test_presolve_on_large_codes_gives_the_default_predictions(rotated, L, p, share):
+    """
+    At d = 11 and 17 shots have tens of events: `presolve` matches clusters of them exactly or
+    greedily, solves the shares' constraints, and widens an event's list to its whole ball when
+    a pair beyond it breaks the proof. At least `share` of the shots it tries must be presolved
+    (most at p = 0.001), each with the prediction of the decoder without certification.
+    """
+    compiled, dem = compare_decoder("surface", rotated, L, 2, "dep", p)
+    plain, _ = compare_decoder("surface", rotated, L, 2, "dep", p)
+    plain._certified = False
+    sampled, _ = dem.sample(400, seed=L)
+    detections = with_repeats(np.asarray(sampled, dtype=np.uint8), seed=L)
+    assert compiled.decode_shots(detections).tobytes() == plain.decode_shots(detections).tobytes()
+    stats = compiled._certified[3]
+    assert stats[:, 1].sum() > share * stats[:, 0].sum(), "presolve proved too few of the shots it tried"
+
+
 @pytest.mark.parametrize("coboundary", [True, False])
 @pytest.mark.parametrize("code, seed", [("repetition", 1), ("surface", 3)])
 def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, seed, coboundary):

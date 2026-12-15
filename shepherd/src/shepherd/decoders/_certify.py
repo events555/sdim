@@ -87,6 +87,17 @@ _WIDE = 16
 # The most detection events a shot that `presolve` predicts has.
 _MAX_PRESOLVED = 256
 
+# `_try_shot` matches clusters of up to this many events exactly, runs at most `_BF_PASSES`
+# passes of Bellman-Ford, and leaves to PyMatching a shot with an m1 or a distance in a ball of
+# `_SOLVE_LIMIT` or more (which keeps its sums far from overflowing); `_solve_shot` tries a
+# shot again with wider lists at most `_RETRIES` times. `_SMALL_ROWS`: rows of the per-event
+# scratch array.
+_EXACT_CLUSTER = 8
+_BF_PASSES = 24
+_RETRIES = 1
+_SOLVE_LIMIT = np.int64(1) << np.int64(40)
+_SMALL_ROWS = 15
+
 # `presolve` counts its tries by number of events in buckets of this many, tries a bucket while
 # at least one try in `_WORTH` succeeds (or it has had fewer than `_PROBE` tries), else one shot
 # in `_PROBE`, and halves a bucket's counts at `_FORGET` tries.
@@ -672,6 +683,429 @@ def _has_bit(row, x):
     return (row[x >> 6] >> np.uint64(x & 63)) & np.uint64(1) != 0
 
 
+@njit(inline="always")
+def _root(parent, i):
+    """The representative of i's set, halving the paths on the way."""
+    while parent[i] != i:
+        parent[i] = parent[parent[i]]
+        i = parent[i]
+    return i
+
+
+@_kernel
+def _try_shot(k, ev, slot, row, wide, shift, ball_ptr, ball_node, ball_dist, radius, coboundary, p,
+              to_boundary, small, near, dp, cost, edges):
+    """
+    One try of `_solve_shot` at a shot of k events: a matching M and shares that prove it the
+    only one of least weight (see `presolve`), and its prediction.
+
+    Two events can be matched together in a matching of least weight only when their distance
+    is below m1(x) + m1(y) (else both to the boundary weighs no more). Such pairs among each
+    event's nearest nodes (its row of `wide`) join the events into clusters, and M matches each
+    cluster on its own: exactly, by dynamic programming over its subsets, up to
+    `_EXACT_CLUSTER` events, and greedily, by gain over the boundary, above. The shares split
+    each pair's distance evenly, unless that breaks a constraint between two listed events;
+    they then come from M's dual constraints over the listed pairs, a system of inequalities of
+    two variables with unit coefficients (one variable per pair of M, its split), which the
+    shortest paths of its constraint graph solve (Bellman-Ford from a virtual source, after
+    which a split is half the difference of its two literals' distances). Strict inequalities
+    become integer ones in units of 1 / K, K above the number of literals on any cycle.
+    Whatever these steps find, the shares are then checked against every two events, as
+    `presolve` describes: exactly for the listed pairs, and for the others against the
+    distance that every unlisted node is at least away, or failing that, against the event's
+    whole ball and its radius. A pair of that ball that fails flags the event, whose whole ball
+    is then listed when `_solve_shot` tries again.
+
+    Args:
+        k, ev, slot, row: The events (ev[:k], by increasing node, slot[ev[i]] = i) and the
+            bit-packed syndrome.
+        wide, shift, ball_ptr, ball_node, ball_dist, radius, p, to_boundary: From `tables`.
+        coboundary: Whether the observables are a coboundary (else M may match no pair).
+        small, near, dp, cost, edges: Scratch arrays (see `presolve`); small[14] flags the
+            events whose whole ball is listed rather than their row of `wide`.
+
+    Returns:
+        tuple: (solved, mask, again): the prediction as a mask when solved; again when the
+            proof failed only at events whose ball holds an unlisted pair (now flagged).
+    """
+    nothing = np.uint64(0)
+    nb_ptr = small[0]
+    parent = small[1]
+    partner = small[2]
+    lhead = small[3]
+    lnext = small[4]
+    sgn = small[5]
+    base = small[6]
+    var = small[7]
+    pair_d = small[8]
+    z = small[9]
+    pi = small[10]
+    mark = small[11]
+    m1 = small[12]
+    reach = small[13]
+    full = small[14]
+    nb_j = near[0]
+    nb_d = near[1]
+    low_bits = (np.int64(1) << shift) - 1
+    cols = wide.shape[1]
+    # Every event's events among its nearest nodes, with their exact distances, and the
+    # distance reach[i] that every other node is at least away; the clusters.
+    for i in range(k):
+        parent[i] = i
+    t = 0
+    for i in range(k):
+        x = ev[i]
+        mi = wide[x, 0]
+        if mi >= _SOLVE_LIMIT:
+            return False, nothing, False
+        m1[i] = mi
+        partner[i] = -1
+        lhead[i] = -1
+        mark[i] = -1
+        nb_ptr[i] = t
+        if full[i]:
+            reach[i] = radius[x]
+            for e in range(ball_ptr[x], ball_ptr[x + 1]):
+                y = ball_node[e]
+                if y != x and _has_bit(row, y):
+                    d = ball_dist[e]
+                    if d >= _SOLVE_LIMIT:
+                        return False, nothing, False
+                    j = slot[y]
+                    nb_j[t] = j
+                    nb_d[t] = d
+                    t += 1
+                    if d < mi + wide[y, 0]:
+                        a = _root(parent, i)
+                        b = _root(parent, j)
+                        if a != b:
+                            parent[a] = b
+            continue
+        reach[i] = wide[x, 2]
+        for q in range(3, cols):
+            v = wide[x, q]
+            if v < 0:
+                break
+            y = v & low_bits
+            if _has_bit(row, y):
+                d = v >> shift
+                if d >= _SOLVE_LIMIT:
+                    return False, nothing, False
+                j = slot[y]
+                nb_j[t] = j
+                nb_d[t] = d
+                t += 1
+                if d < mi + wide[y, 0]:
+                    a = _root(parent, i)
+                    b = _root(parent, j)
+                    if a != b:
+                        parent[a] = b
+    nb_ptr[k] = t
+    for i in range(k):
+        r = _root(parent, i)
+        lnext[i] = lhead[r]
+        lhead[r] = i
+    best = dp[0]
+    choice = dp[1]
+    for r in range(k):
+        i = lhead[r]
+        if i < 0 or lnext[i] < 0:
+            continue
+        j = lnext[i]
+        if lnext[j] < 0:
+            # Two events: a pair.
+            d = -1
+            for q in range(nb_ptr[i], nb_ptr[i + 1]):
+                if nb_j[q] == j:
+                    d = nb_d[q]
+            for q in range(nb_ptr[j], nb_ptr[j + 1]):
+                if nb_j[q] == i:
+                    d = nb_d[q]
+            partner[i] = j
+            partner[j] = i
+            pair_d[i] = d
+            pair_d[j] = d
+            continue
+        c = 0
+        e = i
+        while e >= 0:
+            mark[e] = c
+            c += 1
+            e = lnext[e]
+        if c <= _EXACT_CLUSTER:
+            local = edges[0]
+            e = i
+            for a in range(c):
+                local[a] = e
+                e = lnext[e]
+                for b in range(c):
+                    cost[a, b] = -1
+            for a in range(c):
+                e = local[a]
+                for q in range(nb_ptr[e], nb_ptr[e + 1]):
+                    j = nb_j[q]
+                    if nb_d[q] < m1[e] + m1[j]:
+                        b = mark[j]
+                        cost[a, b] = nb_d[q]
+                        cost[b, a] = nb_d[q]
+            best[0] = 0
+            for sub in range(1, 1 << c):
+                a = 0
+                while (sub >> a) & 1 == 0:
+                    a += 1
+                rest = sub ^ (1 << a)
+                top = m1[local[a]] + best[rest]
+                pick = -1
+                for b in range(a + 1, c):
+                    if (rest >> b) & 1 and cost[a, b] >= 0:
+                        v = cost[a, b] + best[rest ^ (1 << b)]
+                        if v < top:
+                            top = v
+                            pick = b
+                best[sub] = top
+                choice[sub] = pick
+            sub = (1 << c) - 1
+            while sub:
+                a = 0
+                while (sub >> a) & 1 == 0:
+                    a += 1
+                b = choice[sub]
+                sub ^= 1 << a
+                if b >= 0:
+                    sub ^= 1 << b
+                    e = local[a]
+                    j = local[b]
+                    partner[e] = j
+                    partner[j] = e
+                    pair_d[e] = cost[a, b]
+                    pair_d[j] = cost[a, b]
+        else:
+            # Greedily, the pairs of largest gain m1(x) + m1(y) - dist(x, y) first.
+            m = 0
+            e = i
+            while e >= 0:
+                for q in range(nb_ptr[e], nb_ptr[e + 1]):
+                    j = nb_j[q]
+                    if nb_d[q] < m1[e] + m1[j]:
+                        edges[0, m] = nb_d[q] - m1[e] - m1[j]
+                        edges[1, m] = e
+                        edges[2, m] = j
+                        m += 1
+                e = lnext[e]
+            order = np.argsort(edges[0, :m], kind="mergesort")
+            for q in order:
+                e = edges[1, q]
+                j = edges[2, q]
+                if partner[e] < 0 and partner[j] < 0:
+                    partner[e] = j
+                    partner[j] = e
+                    d = edges[0, q] + m1[e] + m1[j]
+                    pair_d[e] = d
+                    pair_d[j] = d
+        e = i
+        while e >= 0:
+            mark[e] = -1
+            e = lnext[e]
+    # M's prediction, when every event that it matches to the boundary has one class, and the
+    # even split of each pair, in units of 1 / K of the doubled shares of `presolve`.
+    K = np.int64(k + 2)
+    mask = np.uint64(0)
+    pairs = 0
+    for i in range(k):
+        x = ev[i]
+        j = partner[i]
+        if j < 0:
+            if m1[i] >= wide[x, 1]:
+                return False, nothing, False
+            mask ^= to_boundary[x]
+            var[i] = -1
+            base[i] = 2 * K * m1[i]
+        elif not coboundary:
+            return False, nothing, False
+        elif j > i:
+            mask ^= p[x] ^ p[ev[j]]
+            var[i] = pairs
+            var[j] = pairs
+            sgn[i] = 0
+            sgn[j] = 1
+            base[i] = K * pair_d[i]
+            base[j] = K * pair_d[i]
+            pairs += 1
+    unit = 4 * K
+    split = True
+    for i in range(k):
+        z[i] = 2 * base[i]
+    for i in range(k):
+        j = partner[i]
+        if j >= 0 and z[i] >= unit * m1[i]:
+            split = False
+            break
+        for q in range(nb_ptr[i], nb_ptr[i + 1]):
+            if nb_j[q] != j and z[i] + z[nb_j[q]] >= unit * nb_d[q]:
+                split = False
+                break
+        if not split:
+            break
+    if not split:
+        ne = 0
+        for i in range(k):
+            for q in range(nb_ptr[i], nb_ptr[i + 1]):
+                j = nb_j[q]
+                if j == partner[i]:
+                    continue
+                c = 2 * K * nb_d[q] - 1 - base[i] - base[j]
+                if var[i] < 0 and var[j] < 0:
+                    if c < 0:
+                        return False, nothing, False
+                    continue
+                if var[i] < 0 or var[j] < 0:
+                    lit = 2 * var[j] + sgn[j] if var[i] < 0 else 2 * var[i] + sgn[i]
+                    edges[0, ne] = lit ^ 1
+                    edges[1, ne] = lit
+                    edges[2, ne] = 2 * c
+                    ne += 1
+                else:
+                    li = 2 * var[i] + sgn[i]
+                    lj = 2 * var[j] + sgn[j]
+                    edges[0, ne] = lj ^ 1
+                    edges[1, ne] = li
+                    edges[2, ne] = c
+                    edges[0, ne + 1] = li ^ 1
+                    edges[1, ne + 1] = lj
+                    edges[2, ne + 1] = c
+                    ne += 2
+            if var[i] >= 0:
+                lit = 2 * var[i] + sgn[i]
+                edges[0, ne] = lit ^ 1
+                edges[1, ne] = lit
+                edges[2, ne] = 2 * (2 * K * m1[i] - 1 - base[i])
+                ne += 1
+        for v in range(2 * pairs):
+            pi[v] = 0
+        changed = True
+        for _ in range(_BF_PASSES):
+            changed = False
+            for e in range(ne):
+                v = pi[edges[0, e]] + edges[2, e]
+                if v < pi[edges[1, e]]:
+                    pi[edges[1, e]] = v
+                    changed = True
+            if not changed:
+                break
+        if changed:
+            return False, nothing, False
+        # The shares z, in units of 1 / (2 K): split + (pi[+] - pi[-]) for the first event
+        # of a pair, split - (...) for the second.
+        for i in range(k):
+            if var[i] >= 0:
+                diff = pi[2 * var[i]] - pi[2 * var[i] + 1]
+                z[i] = 2 * base[i] + (diff if sgn[i] == 0 else -diff)
+    # The proof, from scratch: z(x) = 4 K m1(x) at the events matched to the boundary, below it
+    # at the others, the two shares of each pair add up to 4 K times its distance, and every
+    # other two events have z(x) + z(y) < 4 K dist(x, y).
+    top1 = -_INF
+    top2 = -_INF
+    for i in range(k):
+        if z[i] > top1:
+            top2 = top1
+            top1 = z[i]
+        elif z[i] > top2:
+            top2 = z[i]
+    far = False
+    for i in range(k):
+        j = partner[i]
+        if j < 0:
+            if z[i] != unit * m1[i]:
+                return False, nothing, False
+        elif z[i] >= unit * m1[i] or z[i] + z[j] != unit * pair_d[i]:
+            return False, nothing, False
+        for q in range(nb_ptr[i], nb_ptr[i + 1]):
+            if nb_j[q] != j and z[i] + z[nb_j[q]] >= unit * nb_d[q]:
+                return False, nothing, False
+        # Two events that are not listed together: the one with the larger share checks the
+        # pair, against the distance that every unlisted node is at least away.
+        top = top2 if z[i] == top1 else top1
+        if z[i] + min(z[i], top) >= unit * min(reach[i], _SOLVE_LIMIT << 1):
+            far = True
+            mark[i] = 0
+    if not far:
+        return True, mask, False
+    # The events that list each event (lhead, lnext now hold them).
+    rev_ptr = lhead
+    rev = near[2]
+    for i in range(k + 1):
+        rev_ptr[i] = 0
+    for q in range(t):
+        rev_ptr[nb_j[q] + 1] += 1
+    for i in range(k):
+        rev_ptr[i + 1] += rev_ptr[i]
+        lnext[i] = rev_ptr[i]
+    for i in range(k):
+        for q in range(nb_ptr[i], nb_ptr[i + 1]):
+            rev[lnext[nb_j[q]]] = i
+            lnext[nb_j[q]] += 1
+    seen = parent
+    for i in range(k):
+        seen[i] = -1
+    again = False
+    for i in range(k):
+        if mark[i] != 0:
+            continue
+        mark[i] = -1
+        x = ev[i]
+        j = partner[i]
+        # Every event of i's whole ball, exactly, then the others against its radius. A pair
+        # in the ball that breaks the proof joins i's list, and the shot is solved again.
+        bad = False
+        for e in range(ball_ptr[x], ball_ptr[x + 1]):
+            y = ball_node[e]
+            if y != x and _has_bit(row, y):
+                o = slot[y]
+                seen[o] = i
+                if o != j and z[i] + z[o] >= unit * ball_dist[e]:
+                    if full[i]:
+                        return False, nothing, False
+                    bad = True
+                    break
+        if bad:
+            full[i] = 1
+            again = True
+            continue
+        far_i = radius[x]
+        top = top2 if z[i] == top1 else top1
+        if z[i] + min(z[i], top) < unit * min(far_i, _SOLVE_LIMIT << 1):
+            continue
+        for q in range(rev_ptr[i], rev_ptr[i + 1]):
+            seen[rev[q]] = i
+        for o in range(k):
+            if o == i or o == j or seen[o] == i or z[o] > z[i]:
+                continue
+            if z[i] + z[o] >= unit * min(max(far_i, reach[o]), _SOLVE_LIMIT << 1):
+                return False, nothing, False
+    if again:
+        return False, nothing, True
+    return True, mask, False
+
+
+@_kernel
+def _solve_shot(k, ev, slot, row, wide, shift, ball_ptr, ball_node, ball_dist, radius, coboundary, p,
+                to_boundary, small, near, dp, cost, edges):
+    """
+    `_try_shot`, again with the whole balls of the events whose rows of `wide` listed too few
+    nodes, up to `_RETRIES` times: (solved, mask).
+    """
+    full = small[14]
+    for i in range(k):
+        full[i] = 0
+    nothing = np.uint64(0)
+    for _ in range(_RETRIES + 1):
+        solved, mask, again = _try_shot(k, ev, slot, row, wide, shift, ball_ptr, ball_node, ball_dist,
+                                        radius, coboundary, p, to_boundary, small, near, dp, cost, edges)
+        if not again:
+            return solved, mask
+    return False, nothing
+
+
 @_kernel
 def presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p,
              to_boundary, out, rest, stats):
@@ -681,20 +1115,19 @@ def presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dis
 
     PyMatching's matching has the least weight in its integers, and the default decoder XORs
     the observables of shortest paths between the matched events (see the module docstring).
-    For a shot of at most `_MAX_PRESOLVED` events this proposes a matching M: two events that
-    are each other's nearest event, at a distance below m1(x) + m1(y), are a pair, and every
-    other event goes to the boundary. It then sets a share y(x) for each event, in halves of
-    PyMatching's integers: 2 m1(x) for an event matched to the boundary, and for a pair two
-    shares below 2 m1 that add up to twice its distance. M has the weight sum(y) / 2, and every
-    matching weighs at least that whenever y(x) + y(z) <= 2 dist(x, z) and y(x) <= 2 m1(x)
-    (it is a dual solution). When moreover every pair of events that M does not match together
-    has y(x) + y(z) < 2 dist(x, z) (read off x's rows of `head` and `wide`, then its ball, which list nodes
-    by distance, up to the distance where no share is large enough, or bounded below by their
-    radii), M is the only
+    For a shot of at most `_MAX_PRESOLVED` events, `_solve_shot` finds a matching M and sets a
+    share y(x) for each event, in halves of PyMatching's integers: 2 m1(x) for an event matched
+    to the boundary, and for a pair two shares below 2 m1 that add up to twice its distance. M
+    has the weight sum(y) / 2, and every matching weighs at least that whenever
+    y(x) + y(z) <= 2 dist(x, z) and y(x) <= 2 m1(x) (it is a dual solution). When moreover
+    every pair of events that M does not match together has y(x) + y(z) < 2 dist(x, z)
+    (checked exactly for the events listed in each other's row of `wide` or ball, and for the
+    others against the distance that every unlisted node is at least away), M is the only
     matching of least weight: any other one would have to use only the pairs and boundary edges
-    where these bounds are equalities, which are those of M. Its
-    prediction is then p(x) ^ p(y) for every pair, whatever the path, and to_boundary[x] for
-    every event matched to the boundary when m1(x) < m2(x), and so the default prediction.
+    where these bounds are equalities, which are those of M. Its prediction is then
+    p(x) ^ p(y) for every pair, whatever the path, and to_boundary[x] for every event matched
+    to the boundary when m1(x) < m2(x), and so the default prediction. How M and y are found
+    changes only which shots succeed: each is checked from scratch.
     Any other shot is left to PyMatching: one it refuses (an event without a boundary in its
     component) is among those.
 
@@ -726,14 +1159,17 @@ def presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dis
     shots = src.shape[0]
     no = out.shape[1]
     n = wide.shape[0]
-    width = wide.shape[1]
-    low_bits = (np.int64(1) << shift) - 1
     cap = _MAX_PRESOLVED
     slot = np.full(n, -1, dtype=np.int64)
     ev = np.empty(cap, dtype=np.int64)
-    near = np.empty(cap, dtype=np.int64)
-    gap = np.empty(cap, dtype=np.int64)
-    share = np.empty(cap, dtype=np.int64)
+    size = 1
+    for x in range(n):
+        size = max(size, ball_ptr[x + 1] - ball_ptr[x])
+    small = np.empty((_SMALL_ROWS, cap + 1), dtype=np.int64)
+    near = np.empty((3, cap * size), dtype=np.int64)
+    dp = np.empty((2, 1 << _EXACT_CLUSTER), dtype=np.int64)
+    cost = np.empty((_EXACT_CLUSTER, _EXACT_CLUSTER), dtype=np.int64)
+    edges = np.empty((3, 2 * cap * size + cap), dtype=np.int64)
     left = 0
     nwords = keep.shape[0]
     pw = (nwords + 7) // 8
@@ -772,107 +1208,8 @@ def presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dis
                     slot[ev[i]] = i
                     word &= word - np.uint64(1)
                     i += 1
-            # Each event's nearest event, from its row of `wide`, then from the rest of its ball
-            # (both list nodes by distance).
-            for i in range(k):
-                near[i] = -1
-                x = ev[i]
-                for q in range(3, width):
-                    v = head[x, q] if q < _HEAD else wide[x, q]
-                    if v < 0:
-                        break
-                    if _has_bit(row, v & low_bits):
-                        near[i] = slot[v & low_bits]
-                        gap[i] = v >> shift
-                        break
-                if near[i] < 0:
-                    for e in range(ball_ptr[x] + width - 2, ball_ptr[x + 1]):
-                        if _has_bit(row, ball_node[e]):
-                            near[i] = slot[ball_node[e]]
-                            gap[i] = ball_dist[e]
-                            break
-            for i in range(k):
-                x = ev[i]
-                j = near[i]
-                if j >= 0 and near[j] == i and gap[i] < head[x, 0] + head[ev[j], 0]:
-                    if cycle < _INF:
-                        solved = False
-                        break
-                    if j < i:
-                        # Two shares below 2 m1 that add up to 2 dist (dist < m1(x) + m1(y)).
-                        w = gap[i]
-                        y = ev[j]
-                        a = min(w, 2 * head[x, 0] - 1)
-                        b = 2 * w - a
-                        if b > 2 * head[y, 0] - 1:
-                            b = 2 * head[y, 0] - 1
-                            a = 2 * w - b
-                        share[i] = a
-                        share[j] = b
-                        mask ^= p[x] ^ p[y]
-                else:
-                    near[i] = -1
-                    if head[x, 0] < head[x, 1]:
-                        share[i] = 2 * head[x, 0]
-                        mask ^= to_boundary[x]
-                    else:
-                        solved = False
-                        break
-            # Every two events not paired: share(x) + share(z) < 2 dist(x, z). x's nodes are read
-            # up to the distance (share(x) + min(share(x), top)) / 2, top the largest share of
-            # the other events (or to a radius), past which every z with share(z) <= share(x)
-            # satisfies it; z's own nodes cover the others.
-            top1 = np.int64(-_INF)
-            top2 = np.int64(-_INF)
-            for i in range(k if solved else 0):
-                if share[i] > top1:
-                    top2 = top1
-                    top1 = share[i]
-                elif share[i] > top2:
-                    top2 = share[i]
-            # First the events whose whole ball is within reach and whose radius bound fails.
-            for i in range(k if solved else 0):
-                x = ev[i]
-                top = top2 if share[i] == top1 else top1
-                reach = share[i] + min(share[i], top)
-                if 2 * radius[x] <= reach and 2 * ball_dist[ball_ptr[x + 1] - 1] <= reach:
-                    solved = False
-                    break
-            i = 0
-            while solved and i < k:
-                x = ev[i]
-                top = top2 if share[i] == top1 else top1
-                reach = share[i] + min(share[i], top)
-                checked = False
-                for q in range(3, width):
-                    v = head[x, q] if q < _HEAD else wide[x, q]
-                    if v < 0:
-                        break
-                    d = v >> shift
-                    if 2 * d > reach:
-                        checked = True
-                        break
-                    if _has_bit(row, v & low_bits):
-                        j = slot[v & low_bits]
-                        if j != near[i] and share[i] + share[j] >= 2 * d:
-                            solved = False
-                            break
-                if solved and not checked and 2 * wide[x, 2] > reach:
-                    checked = True
-                if solved and not checked:
-                    for e in range(ball_ptr[x] + width - 2, ball_ptr[x + 1]):
-                        d = ball_dist[e]
-                        if 2 * d > reach:
-                            checked = True
-                            break
-                        if _has_bit(row, ball_node[e]):
-                            j = slot[ball_node[e]]
-                            if j != near[i] and share[i] + share[j] >= 2 * d:
-                                solved = False
-                                break
-                    if solved and not checked and 2 * radius[x] <= reach:
-                        solved = False
-                i += 1
+            solved, mask = _solve_shot(k, ev, slot, row, wide, shift, ball_ptr, ball_node, ball_dist,
+                                       radius, cycle >= _INF, p, to_boundary, small, near, dp, cost, edges)
             for i in range(k):
                 slot[ev[i]] = -1
             if solved and k > 2:
