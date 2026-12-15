@@ -9,16 +9,16 @@
 - [x] DETECTOR
 
 ### Helper
-- [x] Write `MeasurementResults` as a NumPy array
+- [x] Write `MeasurementResult` values as a NumPy array
 - [ ] Qudit labeling
 
 ## Unit Tests
 
 ### Circuits
-- [ ] Measure-reset
+- [x] Measure-reset
 - [ ] Measurement error
 - [ ] Reset error
-- [ ] Multiplying circuits (use repeat)
+- [x] Multiplying circuits by a repetition count
 - [x] Detector error
 - [x] Two-qubit depolarizing
 

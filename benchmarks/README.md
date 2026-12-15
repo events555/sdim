@@ -243,10 +243,10 @@ cells with a value. When some cells have none, it shows how many it used, such a
 | `dem_sparse_postselect` | DEM sampler, sample_sparse, every detector post-selected (dtype="auto") | us/shot | `sampler.sample_sparse(shots, postselect=mask)` with every detector in the mask, per attempted shot. A shot is dropped at its first listed detector. |
 | `dense_bytes` | DEM sampler output, dense int64, bytes per shot | bytes/shot | 8 bytes per detector and observable. |
 | `dense_auto_bytes` | DEM sampler output, dense dtype="auto", bytes per shot | bytes/shot | One entry of the narrowest dtype that holds d - 1 per detector and observable. |
-| `sparse_bytes` | DEM sampler output, sample_sparse (dtype="auto"), bytes per shot | bytes/shot | The CSR arrays and the dense observables of 1024 shots, per shot: 8 bytes per shot plus 8 bytes and one value per non-zero detector. |
+| `sparse_bytes` | DEM sampler output, sample_sparse (dtype="auto"), bytes per shot | bytes/shot | The CSR arrays and the dense observables of 1024 shots, per shot: 8 bytes per shot plus one final 8-byte offset per batch, 8 bytes and one value per non-zero detector, and one value per observable per shot. |
 | `dem_sampler_fired` | DEM sampler with fired lists, sample(return_fired=True) (int64) | us/shot | `sampler.sample(shots, return_fired=True)`: the same rows, plus the list of the mechanisms that fired in each shot and the coefficients they drew, sorted by mechanism index within a shot. |
 | `fired_per_shot` | fired mechanisms per shot | per shot | Mean length of a shot's fired list, on one batch of at most 1024 shots. |
-| `fired_bytes` | fired lists, bytes per shot | bytes/shot | Bytes of the four int64 arrays of that batch's `FiredMechanisms`, per shot: 8 per shot, 16 per fired mechanism and 8 per drawn coefficient. |
+| `fired_bytes` | fired lists, bytes per shot | bytes/shot | Bytes of the four int64 arrays of that batch's `FiredMechanisms`, per shot: 8 per shot, 16 per fired mechanism and 8 per drawn coefficient, plus two final 8-byte offsets per batch. |
 | `fired_replay` | replay of fired lists, dem.apply_fired | us/shot | `dem.apply_fired(fired)` on that batch, per shot. Each call reads the model once, and that pass is spread over the batch's shots. |
 | `table_mechanisms` | table DEM mechanisms (pauli_probs on every noise gate) | count | Table mechanisms of the DEM of the same circuit with every `N1` and `N2` gate replaced by a general Pauli channel (`pauli_probs`) of the same total probability: four listed Paulis on `N1` (three at q = 2) and six on `N2`, the same number of rows at every q. The circuit and its DEM are built once per point, outside the timed rows. |
 | `table_compile` | table DEM, compile_sampler | s | `dem.compile_sampler(seed=1)` on that DEM: the check and packing of the mechanisms and of the two tables with their alias tables. |
@@ -410,7 +410,7 @@ generator edges and the faster circuit construction:
 | Step | Earlier | This run |
 |---|---|---|
 | DEM sampler, int64 | 0.67 us/shot at L = 7, 17 at L = 21 | 5.30 at L = 7, 143 at L = 21, on a machine where int64 output is slow (see above) |
-| DEM sampler, narrow dtype | 2.2x to 3.9x faster than int64 | 3.6x to 20x over the distance sweep. 20x to 24x at q up to 257 (uint8), 1.8x to 1.9x from q = 65537 (uint32) |
+| DEM sampler, narrow dtype | 2.2x to 3.9x faster than int64 | 3.6x to 20x over the distance sweep. 20x to 24x at q up to 257 (uint8 through 17, uint16 at 257), 1.8x to 1.9x from q = 65537 (uint32) |
 | frame simulator | 165 us/shot at L = 7 | 168 at L = 7 |
 | tableau shot | 0.6 s at L = 15, 5.2 s at L = 21, about L^6.5 | 0.11 s at L = 15, 0.40 s at L = 21, 1.6 s at L = 31, exponent 3.5 over L = 5 to 31 |
 | circuit construction | 1.3 s at L = 21 | 0.18 s at L = 21, 0.60 s at L = 31 |
@@ -429,9 +429,11 @@ budget holds far more shots. The reference tableau shot stays the fixed cost of 
 A row is one function that takes a `Case` and returns a number or a `Measured(value, shots)`,
 registered with the `@row` decorator. The tables print the rows in the order the script defines
 them, so put the function where its line belongs. No other row changes. For example, a row for the
-uncompiled `DetectorErrorModel.sample`:
+uncompiled `DetectorErrorModel.sample`. Run it from `benchmarks/` (omit the import when adding the row to `bench_sampling.py`):
 
 ```python
+from bench_sampling import Case, Measured, row, shots_in_budget, time_per_shot
+
 @row("dem_sample", "DEM sampler, DetectorErrorModel.sample", "us/shot")
 def dem_sample(case: Case) -> Measured:
     width = case.dem.num_detectors + case.dem.num_observables
