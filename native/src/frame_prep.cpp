@@ -203,8 +203,8 @@ nb::object prepare_frame(ConstInt64Vector gate_ids, ConstInt64Vector qudit, Cons
 
 namespace {
 
-// The all-at-once part of TableauRunner.compile on instruction fields: (codes, qs, ts, args_a,
-// args_b), with code -1 where the operation goes one at a time.  pauli_a / pauli_b hold each
+// The all-at-once part of TableauRunner.compile on instruction fields: rows of (code, q, t, a,
+// b), with code -1 where the operation goes one at a time.  pauli_a / pauli_b hold each
 // Pauli's powers by gate id (zero elsewhere), reduced here mod d as Python's % does.
 nb::object runner_codes(ConstInt64Vector gid, ConstInt64Vector q, ConstInt64Vector t, ConstBoolVector q_none,
                         ConstBoolVector no_target, int64_t n, int64_t d, ConstInt64Vector one_table,
@@ -216,8 +216,10 @@ nb::object runner_codes(ConstInt64Vector gid, ConstInt64Vector q, ConstInt64Vect
         no_target.shape(0) != count || two_table.shape(0) != size || annotation_table.shape(0) != size ||
         pauli_table.shape(0) != size || pauli_a.shape(0) != size || pauli_b.shape(0) != size)
         return nb::none();
-    std::vector<int64_t> codes(count, -1), qs(count, 0), ts(count, 0), args_a(count, 0), args_b(count, 0);
+    std::vector<int64_t> program(count * 5, 0);
     for (size_t i = 0; i < count; ++i) {
+        int64_t* row = program.data() + 5 * i;
+        row[0] = -1;
         const int64_t g = gid.data()[i];
         if (g < 0 || static_cast<uint64_t>(g) >= size) continue;
         const int64_t qi = q.data()[i], ti = t.data()[i];
@@ -225,22 +227,21 @@ nb::object runner_codes(ConstInt64Vector gid, ConstInt64Vector q, ConstInt64Vect
         const bool q_in = !qn && qi >= 0 && qi < n;
         const bool t_in = !tn && ti >= 0 && ti < n;
         if (one_table.data()[g] >= 0 && q_in && tn) {
-            codes[i] = one_table.data()[g];
-            qs[i] = qi;
+            row[0] = one_table.data()[g];
+            row[1] = qi;
             if (pauli_table.data()[g]) {
-                args_a[i] = ((pauli_a.data()[g] % d) + d) % d;
-                args_b[i] = ((pauli_b.data()[g] % d) + d) % d;
+                row[3] = ((pauli_a.data()[g] % d) + d) % d;
+                row[4] = ((pauli_b.data()[g] % d) + d) % d;
             }
         } else if (two_table.data()[g] >= 0 && q_in && t_in && qi != ti) {
-            codes[i] = two_table.data()[g];
-            qs[i] = qi;
-            ts[i] = ti;
+            row[0] = two_table.data()[g];
+            row[1] = qi;
+            row[2] = ti;
         } else if (annotation_table.data()[g] && qn && tn) {
-            codes[i] = skip_code;
+            row[0] = skip_code;
         }
     }
-    return nb::make_tuple(ints(std::move(codes)), ints(std::move(qs)), ints(std::move(ts)), ints(std::move(args_a)),
-                          ints(std::move(args_b)));
+    return numpy_array<int64_t>(std::move(program), count, 5);
 }
 
 // The arrays of _sample_plan before the pack is filled, for mechanism probabilities (no NaN), their
