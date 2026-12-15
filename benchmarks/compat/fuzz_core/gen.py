@@ -11,6 +11,7 @@ Step forms:
     ["do", src]                                  <src>                (statement, result None)
     ["call", var, obj, method, args, kwargs, post]
                                                  _ = obj.method(*args, **kwargs); post-process
+                                                 post=["threads", n] races n identical calls
     ["show", src]                                _ = <src>            (result recorded)
 Arguments use tagged values (see interp.lit): ["$np", dtype, v], ["$dtype", s], ["$type", s],
 ["$arr", dtype, data, mods], ["$sub", kind, v], ["$tuple", [...]], ["$var", name], ["$f", "nan"].
@@ -913,9 +914,52 @@ def k_newapi(rng, steps):
     return True
 
 
+def k_threads(rng, steps):
+    """Race unseeded calls on one Program, with a separate serial Program as a control."""
+    n, d = rng.randint(2, 5), rng.choice((2, 3, 5, 7))
+    steps.append(["let", "c0", f"Circuit({n}, {d})"])
+    gates = CircuitGen(rng, "c0", n, d, magic=False)
+    for _ in range(rng.randint(1, 5)):
+        gates.gate(rng.choice(("X", "X_INV", "P", "Z")), gates.q())
+        gates.gate(rng.choice(TWO_Q), *rng.sample(range(n), 2))
+    # Basis-state references leave only the frame seed order to the scheduler. Include
+    # random references on warmed detector calls, which replay their Python draws.
+    random_ref = rng.random() < 0.3
+    if random_ref:
+        gates.gate("H", 0)
+    gates.gate("N1", 0, kwargs={"prob": rng.choice((0.01, 0.15, 0.5))})
+    gates.gate("N2", 0, 1, {"prob": 0.1})
+    gates.gate("M", list(range(n)), method="add_gates")
+    gates.gate("DETECTOR", kwargs={"expr": "rec[-1]"})
+    gates.gate("LOGICAL_OBSERVABLE", kwargs={"expr": "rec[-2]"})
+    steps.extend(gates.steps)
+    steps.extend([["let", "p0", "Program(c0)"], ["let", "p1", "Program(copy.deepcopy(c0))"]])
+    if random_ref or rng.random() < 0.5:
+        for program in ("p0", "p1"):
+            for _ in range(2):
+                steps.append(["call", None, program, "sample_detectors", [3], {}, None])
+    for _ in range(2):
+        count = rng.randint(2, 4)
+        method = rng.choice(("sample_", "iter_")) + ("detectors" if random_ref else rng.choice(("measurements", "detectors")))
+        shots = rng.choice((0, 1, 7, 63, 64, 65, 129, 257))
+        kw = {"chunk_size": rng.choice((7, 32, 64, 129)), "dtype": rng.choice(("auto", "int64", "uint8"))}
+        seed = rng.randrange(2 ** 32)
+        steps.append(["seed", seed])
+        for i in range(count):
+            steps.append(["call", f"r{i}", "p1", method, [shots], kw, "list" if method.startswith("iter") else None])
+        rows = ", ".join(f"r{i}" for i in range(count))
+        steps.append(["show", f"sorted([{rows}], key=pickle.dumps)"])
+        steps.append(["show", "(p1.measurement_results, p1.stabilizer_tableau, str(p1.circuits[0]))"])
+        steps.append(["seed", seed])
+        steps.append(["call", None, "p0", method, [shots], kw, ["threads", count]])
+        steps.append(["show", "(p0.measurement_results, p0.stabilizer_tableau, str(c0))"])
+    steps.append(["seed", rng.randrange(2 ** 32)])
+    steps.append(["call", None, "p0", "sample_measurements", [17], {}, None])
+
+
 GEN = {"sample": k_sample, "simulate": k_simulate, "build": k_build, "text": k_text, "invalid": k_invalid,
        "mutate": k_mutate, "tableau": k_tableau, "misc": k_misc, "cirq": k_cirq, "copy": k_copy,
-       "newapi": k_newapi}
+       "newapi": k_newapi, "threads": k_threads}
 
 
 def make_case(seed: int, kind: str | None = None) -> dict:
