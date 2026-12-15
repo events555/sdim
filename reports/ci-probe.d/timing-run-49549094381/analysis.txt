@@ -1,0 +1,40 @@
+== windows-msvc: 22 rounds, 404.9 s, round seconds median 18.035 max 20.44
+  N=3: runs of the whole test (4 cases) that fail: 0/22 (rounds []); warm trials that fail: 1/44; per case {'expo_d2147483629_plain': 0, 'expo_d2147483629_tables': 0, 'expo_d3_plain': 0, 'expo_d3_tables': 0}
+  N=7: runs of the whole test (4 cases) that fail: 0/22 (rounds []); warm trials that fail: 0/44; per case {'expo_d2147483629_plain': 0, 'expo_d2147483629_tables': 0, 'expo_d3_plain': 0, 'expo_d3_tables': 0}
+  expo_d2147483629_plain: tsmall median 0.000961 max 0.001008; tlarge median 0.009209 max 0.012790
+  expo_d2147483629_tables: tsmall median 0.037487 max 0.045016; tlarge median 0.299431 max 0.343475
+  expo_d3_plain: tsmall median 0.000827 max 0.001105; tlarge median 0.008393 max 0.009944
+  expo_d3_tables: tsmall median 0.037100 max 0.047512; tlarge median 0.296771 max 0.326594
+  law: cold median 0.1850 max 0.2119; warm median 0.1730 max 0.2152; correct True
+== macos-intel: 11 rounds, 392.2 s, round seconds median 35.31 max 40.25
+  N=3: runs of the whole test (4 cases) that fail: 0/11 (rounds []); warm trials that fail: 1/22; per case {'expo_d2147483629_plain': 0, 'expo_d2147483629_tables': 0, 'expo_d3_plain': 0, 'expo_d3_tables': 0}
+  N=7: runs of the whole test (4 cases) that fail: 0/11 (rounds []); warm trials that fail: 0/22; per case {'expo_d2147483629_plain': 0, 'expo_d2147483629_tables': 0, 'expo_d3_plain': 0, 'expo_d3_tables': 0}
+  expo_d2147483629_plain: tsmall median 0.001932 max 0.003273; tlarge median 0.017771 max 0.025044
+  expo_d2147483629_tables: tsmall median 0.066199 max 0.083974; tlarge median 0.555181 max 0.738956
+  expo_d3_plain: tsmall median 0.001649 max 0.002103; tlarge median 0.017824 max 0.027390
+  expo_d3_tables: tsmall median 0.072500 max 0.090555; tlarge median 0.545354 max 1.032472
+  law: cold median 0.3108 max 0.3642; warm median 0.3012 max 0.4786; correct True
+== linux-x86_64: 30 rounds, 241.9 s, round seconds median 8.065000000000001 max 8.38
+  N=3: runs of the whole test (4 cases) that fail: 0/30 (rounds []); warm trials that fail: 0/60; per case {'expo_d2147483629_plain': 0, 'expo_d2147483629_tables': 0, 'expo_d3_plain': 0, 'expo_d3_tables': 0}
+  N=7: runs of the whole test (4 cases) that fail: 0/30 (rounds []); warm trials that fail: 0/60; per case {'expo_d2147483629_plain': 0, 'expo_d2147483629_tables': 0, 'expo_d3_plain': 0, 'expo_d3_tables': 0}
+  expo_d2147483629_plain: tsmall median 0.000604 max 0.000974; tlarge median 0.006544 max 0.007458
+  expo_d2147483629_tables: tsmall median 0.015273 max 0.016813; tlarge median 0.126356 max 0.131937
+  expo_d3_plain: tsmall median 0.000528 max 0.000574; tlarge median 0.005769 max 0.006361
+  expo_d3_tables: tsmall median 0.015105 max 0.023200; tlarge median 0.125274 max 0.130814
+  law: cold median 0.0820 max 0.0868; warm median 0.0765 max 0.0821; correct True
+== macos-arm64: 30 rounds, 345.1 s, round seconds median 10.905000000000001 max 19.7
+  N=3: runs of the whole test (4 cases) that fail: 6/30 (rounds [4, 13, 17, 21, 22, 29]); warm trials that fail: 6/60; per case {'expo_d2147483629_plain': 3, 'expo_d2147483629_tables': 0, 'expo_d3_plain': 4, 'expo_d3_tables': 0}
+  N=7: runs of the whole test (4 cases) that fail: 1/30 (rounds [25]); warm trials that fail: 1/60; per case {'expo_d2147483629_plain': 0, 'expo_d2147483629_tables': 0, 'expo_d3_plain': 1, 'expo_d3_tables': 0}
+  expo_d2147483629_plain: tsmall median 0.000778 max 0.002466; tlarge median 0.007495 max 0.015142
+  expo_d2147483629_tables: tsmall median 0.018215 max 0.030799; tlarge median 0.161216 max 0.227845
+  expo_d3_plain: tsmall median 0.000650 max 0.001807; tlarge median 0.007020 max 0.015346
+  expo_d3_tables: tsmall median 0.017282 max 0.036549; tlarge median 0.147803 max 0.233397
+  law: cold median 0.0994 max 0.2693; warm median 0.0950 max 0.2392; correct True
+== linux-aarch64: 30 rounds, 356.1 s, round seconds median 11.86 max 11.97
+  N=3: runs of the whole test (4 cases) that fail: 0/30 (rounds []); warm trials that fail: 0/60; per case {'expo_d2147483629_plain': 0, 'expo_d2147483629_tables': 0, 'expo_d3_plain': 0, 'expo_d3_tables': 0}
+  N=7: runs of the whole test (4 cases) that fail: 0/30 (rounds []); warm trials that fail: 0/60; per case {'expo_d2147483629_plain': 0, 'expo_d2147483629_tables': 0, 'expo_d3_plain': 0, 'expo_d3_tables': 0}
+  expo_d2147483629_plain: tsmall median 0.001081 max 0.001117; tlarge median 0.009115 max 0.009820
+  expo_d2147483629_tables: tsmall median 0.024165 max 0.024491; tlarge median 0.190705 max 0.192889
+  expo_d3_plain: tsmall median 0.000955 max 0.000975; tlarge median 0.008378 max 0.008729
+  expo_d3_tables: tsmall median 0.023930 max 0.024351; tlarge median 0.189076 max 0.191474
+  law: cold median 0.1230 max 0.1253; warm median 0.1136 max 0.1166; correct True
