@@ -637,6 +637,14 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     - repetition d = 33, depolarizing: 293 / 263; packed 176 / 146 (xtim 73)
   - dem_compile, us per compile and one shot (Stim beside it): rotated d = 7, depolarizing: 316 / 285
     (Stim 571); repetition d = 33: 545 / 495 (Stim 302); repetition d = 3: 20.3 / 14.6 (Stim 9.9).
+- The DEM sampler's lane walk (models with few probability classes) refills its draws when fewer than
+  2 are left instead of 34, with at least 16 new draws instead of 64; seeded outputs are unchanged. A
+  lane step reads at most 2 draws past its position; 34 is what the one-block walk needs, which keeps
+  it. A small block (rotated d = 3: about 98 draws) no longer takes a second refill. Same evidence as
+  above (9232 grid keys byte-identical to the b11 wheel on every path; fingerprints equal in every
+  mode). Same node and method, build with the change above / with this one too, ns per shot
+  (bit-packed with xtim's time beside it): rotated d = 3, depolarizing: 8.6 / 7.7; packed 8.2 / 7.3
+  (xtim 6.9); repetition d = 3: 2.7 / 2.3; packed 3.3 / 2.9 (xtim 5.5); the larger cells by 0-2%.
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
