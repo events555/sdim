@@ -72,6 +72,16 @@ tableau_sim | rotated-L9-r9-d3-dep1 | - | 0.01276 | - | - | - | - | 0.052 [0.244
 ### Correctness, t31 wheel (400k shots, same circuit text, per-detector max |z|)
 All OK, same pattern as b17: sdim vs Stim frame max|z| 3.10 (rot5), 1.87, 2.56, 2.27; DEM 2.76, 2.64, 3.62 (threshold 3.9), 1.92; observables all < 1.5; xtim vs Stim all < 2.9 (observables 2.66 and 2.62, threshold 3.3); sdim vs QuickQudits d=3 2.11 and 2.33. The native DEM compile changes nothing statistically visible.
 
+### Batch 2 on t31 (p = 0.01 and content-keyed-cache checks; same method, 1 run per cell)
+| cell | my number | verdict / note |
+|---|---|---|
+| default frame sampling vs xtim at p=0.01 | rep L33 0.98x, rot L9 0.93x (packed 0.88x, 0.87x) | Flips from a 1.4x loss at p=0.001 to near-parity or a small win. Published suites use only p=0.001, so the headline "loses to xtim" is specific to that noise level. Report a second noise level. |
+| default DEM sampling vs xtim at p=0.01 | rep L33 2.62x, rot L9 2.23x | loss stays |
+| default decode vs Stim at p=0.01 | rot L9 1.02x | tie/loss; the "24/24 decode wins" holds only at p=0.001 (0.45x) |
+| default frame sampling vs Stim at p=0.01 | 0.21x, 0.33x | win stays |
+| `--vary` vs equal content (frame_setup, dem, dem_setup, decoder_setup) | equal within 1-3% except dem_setup rot L3 (49 vs 84 us, a 35 us cost for a fresh noise value) | no hidden cache effect in setup rows; dem_setup at tiny sizes pays a real per-content cost |
+| tableau rot L15 | 3.6x loss vs Stim; reused Circuit 2.2x faster than fresh (2.16 vs 4.70 ms) | confirms finding 1 |
+
 ### Not yet done
 The bench session's t31 matrix is not published yet (due about 06:45); the side-by-side column with their numbers follows. The remaining cells of the earlier plan were not run on t31.
 

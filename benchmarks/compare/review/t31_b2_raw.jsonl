@@ -1,0 +1,118 @@
+LOAD 0.08 0.13 0.24
+{"tool": "sdim", "step": "frame_setup", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.007124072988517582, "median": 0.0015963009936967865, "min": 0.0015784259885549545, "max": 0.0016742799925850704, "n": 9}, "build_ir_s": 0.3440311270096572}
+LOAD 0.08 0.13 0.24
+{"tool": "sdim", "step": "frame_setup", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.006935090001206845, "median": 0.001620437004021369, "min": 0.001599285998963751, "max": 0.001716501996270381, "n": 9}, "build_ir_s": 0.5376969150092918}
+LOAD 0.08 0.13 0.24
+{"tool": "stim", "step": "frame_setup", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.10860204299387988, "median": 9.281799430027604e-05, "min": 9.096499707084149e-05, "max": 0.00010058299812953919, "n": 9}, "build_ir_s": 0.15210718799789902}
+LOAD 0.08 0.13 0.24
+{"tool": "stim", "step": "frame_setup", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.12537880400486756, "median": 0.00010050300625152886, "min": 9.763799607753754e-05, "max": 0.0001215939992107451, "n": 9}, "build_ir_s": 0.2663981649966445}
+LOAD 0.08 0.13 0.24
+{"tool": "sdim", "step": "dem", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.010165473009692505, "median": 0.004459338000742719, "min": 0.004440521996002644, "max": 0.0048954270023386925, "n": 9}, "build_ir_s": 0.3068141769908834}
+LOAD 0.08 0.13 0.24
+{"tool": "sdim", "step": "dem", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.009705959004350007, "median": 0.0044951660092920065, "min": 0.004482652992010117, "max": 0.004910566000035033, "n": 9}, "build_ir_s": 0.3975178520049667}
+LOAD 0.08 0.13 0.24
+{"tool": "stim", "step": "dem", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.035392339996178634, "median": 0.034218221000628546, "min": 0.033945495990337804, "max": 0.034384139988105744, "n": 9}, "build_ir_s": 0.44785551000677515}
+LOAD 0.08 0.13 0.24
+{"tool": "stim", "step": "dem", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.034882617997936904, "median": 0.034131103006075136, "min": 0.034061558995745145, "max": 0.03455362599925138, "n": 9}, "build_ir_s": 0.5477341240039095}
+LOAD 0.16 0.14 0.24
+{"tool": "sdim", "step": "dem_setup", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.0007208770111901686, "median": 0.0005831419985042885, "min": 0.0005815390031784773, "max": 0.0005866790015716106, "n": 9}, "build_ir_s": 0.3447234390041558}
+LOAD 0.16 0.14 0.24
+{"tool": "sdim", "step": "dem_setup", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.0007407349912682548, "median": 0.0006321059918263927, "min": 0.0006284889968810603, "max": 0.0006507220095954835, "n": 9}, "build_ir_s": 0.37807540300127584}
+LOAD 0.16 0.14 0.24
+{"tool": "sdim", "step": "decoder_setup", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.9538292049983284, "median": 0.0022836120042484254, "min": 0.0022196190111571923, "max": 0.002362896004342474, "n": 9}, "build_ir_s": 1.4523982359969523}
+LOAD 0.16 0.14 0.24
+{"tool": "sdim", "step": "decoder_setup", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.8884604229970137, "median": 0.0022782229934819043, "min": 0.0022638140071649104, "max": 0.002339440005016513, "n": 9}, "build_ir_s": 1.4055751679989044}
+LOAD 0.22 0.16 0.24
+{"tool": "sdim", "step": "frame_setup", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.006473903005826287, "median": 0.0016442619962617755, "min": 0.0016170699964277446, "max": 0.0016794900002423674, "n": 9}, "build_ir_s": 0.27539538200653624}
+LOAD 0.22 0.16 0.24
+{"tool": "sdim", "step": "frame_setup", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.005789456001366489, "median": 0.0016341029986506328, "min": 0.0015841880085645244, "max": 0.001729226001771167, "n": 9}, "build_ir_s": 0.3189995370048564}
+LOAD 0.22 0.16 0.24
+{"tool": "stim", "step": "frame_setup", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.07807924000371713, "median": 0.00011482000991236418, "min": 0.00011216600250918418, "max": 0.00012222499935887754, "n": 9}, "build_ir_s": 0.12316912399546709}
+LOAD 0.22 0.16 0.24
+{"tool": "stim", "step": "frame_setup", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.08602836100908462, "median": 0.00011967000318691134, "min": 0.00011831799929495901, "max": 0.0001753980031935498, "n": 9}, "build_ir_s": 0.250902567000594}
+LOAD 0.22 0.16 0.24
+{"tool": "sdim", "step": "dem", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.008296287996927276, "median": 0.0038928080030018464, "min": 0.003875636000884697, "max": 0.003913857988663949, "n": 9}, "build_ir_s": 0.31760354099969845}
+LOAD 0.22 0.16 0.24
+{"tool": "sdim", "step": "dem", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.007712054997682571, "median": 0.0039205819921335205, "min": 0.0038978179945843294, "max": 0.003990366007201374, "n": 9}, "build_ir_s": 0.354025210996042}
+LOAD 0.22 0.16 0.24
+{"tool": "stim", "step": "dem", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.01840766800160054, "median": 0.018137399005354382, "min": 0.018061813010717742, "max": 0.018205740008852445, "n": 9}, "build_ir_s": 0.2577328769984888}
+LOAD 0.22 0.16 0.24
+{"tool": "stim", "step": "dem", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.01844359798997175, "median": 0.01815028399869334, "min": 0.01812414199230261, "max": 0.018395263992715627, "n": 9}, "build_ir_s": 0.3725877669930924}
+LOAD 0.22 0.16 0.24
+{"tool": "sdim", "step": "dem_setup", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.0006057149876141921, "median": 0.000491074999445118, "min": 0.0004808450030395761, "max": 0.0004970959998900071, "n": 9}, "build_ir_s": 0.32436941599007696}
+LOAD 0.22 0.16 0.24
+{"tool": "sdim", "step": "dem_setup", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.0006316750077530742, "median": 0.0005577029951382428, "min": 0.0005448190058814362, "max": 0.0005700960027752444, "n": 9}, "build_ir_s": 0.3581959739967715}
+LOAD 0.22 0.16 0.24
+{"tool": "sdim", "step": "decoder_setup", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.9968042700056685, "median": 0.0014731339906575158, "min": 0.0014482560072792694, "max": 0.0015368559979833663, "n": 9}, "build_ir_s": 1.4915236859960714}
+LOAD 0.29 0.17 0.25
+{"tool": "sdim", "step": "decoder_setup", "key": "repetition-L33-r33-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.9565895440027816, "median": 0.0015589190006721765, "min": 0.0015218979970086366, "max": 0.0016866849910002202, "n": 9}, "build_ir_s": 1.444466328000999}
+LOAD 0.29 0.17 0.25
+{"tool": "sdim", "step": "frame_setup", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.0037843499885639176, "median": 0.00026780499320011586, "min": 0.00026609199994709343, "max": 0.00028064000071026385, "n": 9}, "build_ir_s": 0.22590461300569586}
+LOAD 0.29 0.17 0.25
+{"tool": "sdim", "step": "frame_setup", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.0036189520033076406, "median": 0.00028831500094383955, "min": 0.0002832850004779175, "max": 0.00029611999343615025, "n": 9}, "build_ir_s": 0.2243317569955252}
+LOAD 0.29 0.17 0.25
+{"tool": "stim", "step": "frame_setup", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.09340240599703975, "median": 2.1832005586475134e-05, "min": 2.060900442302227e-05, "max": 2.413599577266723e-05, "n": 9}, "build_ir_s": 0.12335334900126327}
+LOAD 0.29 0.17 0.25
+{"tool": "stim", "step": "frame_setup", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.0814021429978311, "median": 2.7393005439080298e-05, "min": 2.609999501146376e-05, "max": 2.798400237224996e-05, "n": 9}, "build_ir_s": 0.11780216998886317}
+LOAD 0.29 0.17 0.25
+{"tool": "sdim", "step": "dem", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.0006572940037585795, "median": 0.00021062500309199095, "min": 0.00020758899336215109, "max": 0.00021567499788943678, "n": 9}, "build_ir_s": 0.24706091900588945}
+LOAD 0.34 0.19 0.25
+{"tool": "sdim", "step": "dem", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.0006484370096586645, "median": 0.0002178290014853701, "min": 0.0002154139947379008, "max": 0.00022411100508179516, "n": 9}, "build_ir_s": 0.21164150699041784}
+LOAD 0.34 0.19 0.25
+{"tool": "stim", "step": "dem", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.0007287210028152913, "median": 0.0005543059960473329, "min": 0.0005514910008059815, "max": 0.0005611800006590784, "n": 9}, "build_ir_s": 0.0288860040018335}
+LOAD 0.34 0.19 0.25
+{"tool": "stim", "step": "dem", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.0007025020022410899, "median": 0.0005677620065398514, "min": 0.0005657180008711293, "max": 0.0005749760020989925, "n": 9}, "build_ir_s": 0.035394274003920145}
+LOAD 0.34 0.19 0.25
+{"tool": "sdim", "step": "dem_setup", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.00020453300385270268, "median": 4.928499402012676e-05, "min": 4.7762005124241114e-05, "max": 5.104798765387386e-05, "n": 9}, "build_ir_s": 0.20872114000667352}
+LOAD 0.34 0.19 0.25
+{"tool": "sdim", "step": "dem_setup", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.00020276999566704035, "median": 8.413199975620955e-05, "min": 8.258799789473414e-05, "max": 0.00010025298979599029, "n": 9}, "build_ir_s": 0.2163482909963932}
+LOAD 0.34 0.19 0.25
+{"tool": "sdim", "step": "decoder_setup", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.9099674030003371, "median": 0.00019827199866995215, "min": 0.0001905370008898899, "max": 0.000205414995434694, "n": 9}, "build_ir_s": 1.2231988350104075}
+LOAD 0.34 0.19 0.25
+{"tool": "sdim", "step": "decoder_setup", "key": "rotated-L3-r3-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.8926449120044708, "median": 0.00019194898777641356, "min": 0.00019007601076737046, "max": 0.00020395198953337967, "n": 9}, "build_ir_s": 1.2432497330009937}
+LOAD 0.34 0.19 0.25
+{"tool": "xtim", "step": "frame_setup", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.03756626100221183, "median": 0.018898672991781496, "min": 0.018546595994848758, "max": 0.020866327002295293, "n": 9}, "build_ir_s": 0.48186443900340237}
+LOAD 0.40 0.20 0.26
+{"tool": "xtim", "step": "frame_setup", "key": "rotated-L9-r9-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": true, "result": {"unit": "s", "first": 0.03578517500136513, "median": 0.018080570007441565, "min": 0.01793096099572722, "max": 0.01831688400125131, "n": 9}, "build_ir_s": 0.567989495000802}
+LOAD 0.40 0.20 0.26
+{"tool": "sdim", "step": "frame_sample", "key": "rotated-L9-r9-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.007696304004639387, "median": 1.4508637452150505e-06, "min": 1.4493025558219873e-06, "max": 1.4524054832991487e-06, "batch": 408404, "n": 9}, "build_ir_s": 7.1571789139998145}
+LOAD 0.45 0.22 0.26
+{"tool": "sdim", "step": "frame_sample", "key": "rotated-L9-r9-d2-dep-p0.01", "packed": true, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.007665044991881587, "median": 1.357005322954998e-06, "min": 1.3556598539952903e-06, "max": 1.372787322673763e-06, "batch": 435660, "n": 9}, "build_ir_s": 7.132202000007965}
+LOAD 0.53 0.24 0.27
+{"tool": "stim", "step": "frame_sample", "key": "rotated-L9-r9-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.12341338300029747, "median": 4.340108291533973e-06, "min": 4.329571197558835e-06, "max": 4.364135673506908e-06, "batch": 131072, "n": 9}, "build_ir_s": 6.757975040003657}
+LOAD 0.57 0.25 0.28
+{"tool": "stim", "step": "frame_sample", "key": "rotated-L9-r9-d2-dep-p0.01", "packed": true, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.07343883501016535, "median": 4.690819686903325e-06, "min": 4.677596618707369e-06, "max": 4.710208313163378e-06, "batch": 65536, "n": 9}, "build_ir_s": 3.521081928003696}
+LOAD 0.60 0.27 0.28
+{"tool": "xtim", "step": "frame_sample", "key": "rotated-L9-r9-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.004612523000105284, "median": 1.5542324149477627e-06, "min": 1.5527502875971501e-06, "max": 1.559126321618967e-06, "batch": 382484, "n": 9}, "build_ir_s": 7.203451252004015}
+LOAD 0.64 0.28 0.28
+{"tool": "sdim", "step": "dem_sample", "key": "rotated-L9-r9-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 8.541399438399822e-05, "median": 1.6594313643787546e-06, "min": 1.655396545852902e-06, "max": 1.66688700131865e-06, "batch": 357482, "n": 9}, "build_ir_s": 7.203816455003107}
+LOAD 0.69 0.30 0.29
+{"tool": "stim", "step": "dem_sample", "key": "rotated-L9-r9-d2-dep-p0.01", "packed": true, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.07998744100041222, "median": 4.305352096500847e-06, "min": 4.189433166490453e-06, "max": 4.341247871408882e-06, "batch": 131072, "n": 9}, "build_ir_s": 6.641208401008043}
+LOAD 0.72 0.32 0.29
+{"tool": "xtim", "step": "dem_sample", "key": "rotated-L9-r9-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.0005830410082126036, "median": 7.436124049623994e-07, "min": 7.427327430420908e-07, "max": 7.441715693375551e-07, "batch": 797794, "n": 9}, "build_ir_s": 7.189204567999695}
+LOAD 0.76 0.34 0.30
+{"tool": "sdim", "step": "frame_sample", "key": "repetition-L33-r33-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.006398166995495558, "median": 1.0924587479625683e-06, "min": 1.0892440061454883e-06, "max": 1.095896347653916e-06, "batch": 539052, "n": 9}, "build_ir_s": 7.090612108004279}
+LOAD 0.78 0.35 0.31
+{"tool": "sdim", "step": "frame_sample", "key": "repetition-L33-r33-d2-dep-p0.01", "packed": true, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.006327431998215616, "median": 9.819055415443844e-07, "min": 9.811428040777748e-07, "max": 9.839301227217301e-07, "batch": 584024, "n": 9}, "build_ir_s": 6.8963616940018255}
+LOAD 0.80 0.36 0.31
+{"tool": "stim", "step": "frame_sample", "key": "repetition-L33-r33-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.1028024890110828, "median": 5.209201858934294e-06, "min": 5.194973260960646e-06, "max": 5.219428021375639e-06, "batch": 55836, "n": 9}, "build_ir_s": 3.3781651230092393}
+LOAD 0.81 0.37 0.31
+{"tool": "stim", "step": "frame_sample", "key": "repetition-L33-r33-d2-dep-p0.01", "packed": true, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.09070485799747985, "median": 4.694785130451276e-06, "min": 4.68789778803624e-06, "max": 4.707511126920871e-06, "batch": 118900, "n": 9}, "build_ir_s": 6.610281319997739}
+LOAD 0.84 0.39 0.32
+{"tool": "xtim", "step": "frame_sample", "key": "repetition-L33-r33-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.0038087060092948377, "median": 1.1198583205074103e-06, "min": 1.1184180801512438e-06, "max": 1.1221809895445325e-06, "batch": 526710, "n": 9}, "build_ir_s": 7.137837917005527}
+LOAD 0.86 0.40 0.33
+{"tool": "sdim", "step": "dem_sample", "key": "repetition-L33-r33-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 9.766800212673843e-05, "median": 1.6740732105234103e-06, "min": 1.6686503197529048e-06, "max": 1.6882959746241405e-06, "batch": 353706, "n": 9}, "build_ir_s": 7.165956615994219}
+LOAD 0.88 0.42 0.33
+{"tool": "stim", "step": "dem_sample", "key": "repetition-L33-r33-d2-dep-p0.01", "packed": true, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.09646567000891082, "median": 4.614039352590638e-06, "min": 4.603143753056926e-06, "max": 4.6244204865431016e-06, "batch": 65536, "n": 9}, "build_ir_s": 3.5086056359868962}
+LOAD 0.88 0.42 0.33
+{"tool": "xtim", "step": "dem_sample", "key": "repetition-L33-r33-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.0005202299944357947, "median": 6.389198750115977e-07, "min": 6.383679589386413e-07, "max": 6.39559149155193e-07, "batch": 917866, "n": 9}, "build_ir_s": 7.032467169003212}
+LOAD 0.90 0.44 0.34
+{"tool": "sdim", "step": "decode", "key": "rotated-L9-r9-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.0033490219939267263, "median": 5.347134887578875e-05, "min": 5.3326436400880084e-05, "max": 5.3691089233254274e-05, "batch": 8192, "n": 9}, "build_ir_s": 6.953734338996583}
+LOAD 0.91 0.45 0.35
+{"tool": "stim", "step": "decode", "key": "rotated-L9-r9-d2-dep-p0.01", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s/shot", "first16": 0.002538984001148492, "median": 5.253521594106303e-05, "min": 5.243829968293312e-05, "max": 5.268629272414671e-05, "batch": 8192, "n": 9}, "build_ir_s": 6.534169864011346}
+LOAD 0.91 0.46 0.35
+{"tool": "sdim", "step": "tableau_sim", "key": "rotated-L15-r15-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.006248741003219038, "median": 0.004695783005445264, "min": 0.00456906900217291, "max": 0.004738925999845378, "n": 9}, "build_ir_s": 0.4042737839918118}
+LOAD 0.92 0.47 0.35
+{"tool": "sdim", "step": "tableau_sim", "key": "rotated-L15-r15-d2-dep-p0.001", "packed": false, "same": true, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.006266343989409506, "median": 0.002157631010049954, "min": 0.00213663000613451, "max": 0.0022171150048961863, "n": 9}, "build_ir_s": 0.28782947300351225}
+LOAD 0.92 0.47 0.35
+{"tool": "stim", "step": "tableau", "key": "rotated-L15-r15-d2-dep-p0.001", "packed": false, "same": false, "fast": false, "vary": false, "result": {"unit": "s", "first": 0.0013126550038577989, "median": 0.0013014230062253773, "min": 0.0012982469925191253, "max": 0.0013091879955027252, "n": 9}, "build_ir_s": 0.16875191700819414}

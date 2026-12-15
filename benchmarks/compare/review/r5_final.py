@@ -6,14 +6,14 @@ for l in open(sys.argv[1]):
     r = json.loads(l); res = r["result"]
     if "median" not in res: continue
     fl = ("P" if r.get("packed") else "") + ("S" if r.get("same") else "") + ("V" if r.get("vary") else "")
-    D[(r["step"], r["key"], fl, r["tool"], r["venv"])].append(res["median"])
+    D[(r["step"], r["key"], fl, r["tool"], r.get("venv") or ("t31" if r["tool"] == "sdim" else "comp"))].append(res["median"])
 def m(step, key, fl, tool, venv):
     v = D.get((step, key, fl, tool, venv)); return (S.median(v), len(v)) if v else None
 alias = {"tableau_sim": "tableau", "tableau_array": "tableau"}
 print("step | key | flags | sdim t31 | b17 ctl | t31/b17 | vs stim | vs xtim | vs qq   (ratio >1 = sdim slower; competitor value in brackets)")
 for c in sorted({k[:3] for k in D if k[3] == "sdim"}):
     t = m(*c, "sdim", "t31"); b = m(*c, "sdim", "b17")
-    out = [f"{c[0]} | {c[1].split('-p')[0]} | {c[2] or '-'} | {t[0]:.4g}", f"{b[0]:.4g}" if b else "-", f"{t[0]/b[0]:.3f}" if b else "-"]
+    out = [f"{c[0]} | {c[1].replace('-d2-dep','').replace('-p0.001','')} | {c[2] or '-'} | {t[0]:.4g}", f"{b[0]:.4g}" if b else "-", f"{t[0]/b[0]:.3f}" if b else "-"]
     for tool in ("stim", "xtim", "qq"):
         fl = c[2] if tool == "stim" else c[2].replace("P", "")
         x = m(alias.get(c[0], c[0]), c[1], fl, tool, "comp") or (m(alias.get(c[0], c[0]), c[1], c[2], tool, "comp"))
