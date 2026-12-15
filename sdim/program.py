@@ -3505,6 +3505,9 @@ def _open_store(circuit):
 _SHARED_FRAME_CACHE = [None]
 # False keeps every program to its own cache (the tests' oracle of a fresh program).
 _SHARE_FRAME_CACHES = True
+# A program's first call of an array sampler keeps its _FrameCache (see Program._frame_shots) where
+# _frame_cache_bytes estimates it at most this size; 0 keeps caches from the second call on only.
+_FIRST_CALL_CACHE_BYTES = 64 << 20
 # Whether _frame_shots may run its first-call setup in one pass (see Program._fused_reference).
 _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
@@ -3534,18 +3537,28 @@ def _seen_again(slot, circuit, size) -> bool:
     return last is not None and last[0]() is circuit and last[1] == size
 
 
-def _seen_before(slot, circuit, size) -> bool:
-    """What _seen_again(slot, circuit, size) returns, without changing the slot."""
-    last = slot[0]
-    return last is not None and last[0]() is circuit and last[1] == size
-
-
 def _shared_frame_cache(circuits):
     """The shared _FrameCache of `circuits` (a program's list), or None.  The caller checks that it matches."""
     cache = _SHARED_FRAME_CACHE[0]
     if _SHARE_FRAME_CACHES and cache is not None and len(circuits) == 1 and cache.circuits[0][0] is circuits[0]:
         return cache
     return None
+
+
+def _frame_cache_bytes(plan, circuits) -> int:
+    """
+    An upper estimate of the memory a _FrameCache of `plan` holds for a pending default tableau,
+    native buffers included (see its memory paragraph): 4 times the plan's arrays (with the IR,
+    noise tables, detectors and packed layout made from the same operations), about 300 bytes per
+    instruction listed or block of a store (the snapshot), and 128 KiB.  The default tableau of n
+    qudits is made only if asked (see _FrameCache.initial); its 4 n**2 + 2 n int64 are not counted,
+    nor is the affine model, which has its own bound (see sdim._reference_affine).
+    """
+    total = 4 * sum(value.nbytes for value in vars(plan).values() if type(value) is np.ndarray) + (128 << 10)
+    for circuit in circuits:
+        store = _open_store(circuit)
+        total += 300 * (len(store.blocks) if store is not None else len(circuit.operations))
+    return total
 
 
 class _FrameCache:
@@ -3571,17 +3584,26 @@ class _FrameCache:
     * the number of qudits and the dimension of the current tableau, which size the IR.
 
     A later call uses the cache only when all of these are unchanged, and then builds nothing.
+    The cache is made at a program's first call where the initial tableau is still the pending
+    default one (no copy of it is made) and _frame_cache_bytes estimates it at most
+    _FIRST_CALL_CACHE_BYTES (64 MiB); otherwise at the second call on the same circuits, as before.
     The last cache made for a program of one circuit held as a store is also kept for every
     program (see _shared_frame_cache): a new Program of that circuit uses it under the same check,
-    so `Program(circuit).sample_detectors(...)` in a loop builds once.
+    so `Program(circuit).sample_detectors(...)` in a loop builds once.  That one slot holds the
+    cache and its circuit until a call on another such circuit replaces it.
 
-    Memory: a tuple of fields and a params id per operation, the IR and frame plan (a few int64
-    per operation), the detectors, and a copy of the initial tableau (4 n**2 + 2 n int64 for n
-    qudits; for a pending default tableau, made only when needed).  On the rotated surface code
-    at q = 2, distance 21 (146,414 operations, 881 qudits), that is about 62 MB, 24 MB of it the
-    tableau.  A reused call frees the results and tableau of the shot before it until they are
-    read, so a program that holds the cache holds about 34 MB more than one without it (86
-    against 52 MB), and about 5 MB more at distance 11.
+    Memory: a tuple of fields and a params id per operation (none for a store), the IR, frame
+    plan, noise tables and packed layout (some of them native buffers, outside tracemalloc), the
+    detectors, and a copy of the initial tableau (4 n**2 + 2 n int64 for n qudits; for a pending
+    default tableau, made only when needed).  Measured as RSS after the calls of every sampler on
+    a store at d = 17 and 21, a cache holds 2.4 to 3.3 times the plan's arrays at q = 2 and 1.5
+    to 2.2 times at q = 3: 50 to 56 MB on the unrotated d = 21 surface code at q = 2 (282,414
+    instructions, 17 MB of plan arrays) and 23 to 27 MB at d = 17; a circuit of listed
+    instructions adds 155 to 170 bytes per instruction.  _frame_cache_bytes is 1.3 to 2.9 times
+    those, so no first-call cache is above the cap.  The affine model of the reference shot, which
+    a measurement call adds (see _affine_reference), is bounded by sdim._reference_affine's
+    _MAX_ENTRIES.  A reused call frees the results and tableau of the shot before it until they
+    are read.
 
     The reference shot draws `random.choice(range(q))` once per random measurement (q the
     dimension), and how many measurements are random does not depend on the outcomes.  The cache
@@ -5005,11 +5027,14 @@ class Program:
                   and source.dimension in _PACKED_DIMENSIONS
                   and (program is None or not (program.other[False] or program.other[True])))
         native_packed = None
-        if packed and _NATIVE_PACKED_SETUP and self._frame_cache is None:
+        cache = self._frame_cache
+        if packed and _NATIVE_PACKED_SETUP and (cache is None or cache.packed_layout is None):
             frame_packed = _sdim_module("frame_packed")
             native_packed = frame_packed.native_setup(source.stream, source.reference, program, widths)
             if native_packed is False:
                 packed = False
+            elif native_packed and cache is not None:
+                native_packed = self._keep_packed_setup(cache, source, program, *native_packed)
         if packed and native_packed is None:
             packed = _packing_pays(source.stream)
         if events is not None:
@@ -5044,6 +5069,22 @@ class Program:
         sampler = _ArraySampler(source, compute, widths, dtype, piece)
         sampler.chunk_size = chunk_size
         return sampler
+
+    @staticmethod
+    def _keep_packed_setup(cache, source: _FrameShots, program, packed, targets) -> tuple:
+        """
+        Keeps in `cache` what native_setup made of its plan that does not depend on the number of
+        shots, as _packed_frame keeps what it makes (native_setup makes the same objects), and
+        returns (packed, targets) for this call.
+        """
+        if source.stream.plan.op is not cache.plan.op:
+            return packed, targets
+        if cache.packed_layout is None:
+            cache.packed_layout = packed.layout
+        if targets is not None and cache.packed_targets is None and cache.detector_program is program:
+            cache.packed_targets = targets
+            targets = tuple(target.fresh() for target in targets)
+        return packed, targets
 
     @staticmethod
     def _packed_frame(source: _FrameShots, program, widths, bit_packed: bool, cache=None) -> tuple:
@@ -5135,21 +5176,25 @@ class Program:
         return packed, compute
 
     def _frame_shots(self, shots: int) -> tuple:
-        """Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler)."""
+        """
+        Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler).
+        Keeps what it built as the program's _FrameCache: at the program's first call where its
+        initial tableau is the pending default one and the cache is estimated at most
+        _FIRST_CALL_CACHE_BYTES, else at a call on the circuits of the call before it.  Results
+        and random draws are those of a call that keeps nothing.
+        """
         size = self._tableau_size()
-        # Whether this call keeps a cache (see below), which alone needs the states of `random`.
         compile_operations = _backend.compile_operations
         signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
         store_circuit = (len(self.circuits) == 1 and _SHARE_FRAME_CACHES
                          and _open_store(self.circuits[0]) is not None)
-        keeps = signature == self._frame_signature or (
-            store_circuit and _seen_before(_LAST_FRAME_STORE, self.circuits[0], signature[1][0]))
-        state_before = random.getstate() if keeps else None
+        # The states of `random` around the reference shot, which a cache keeps (see below).
+        state_before = random.getstate()
         fused = self._fused_reference(shots)
         if fused is not None:
             records, ir_array, detector_info, noise_model, plan, noise, reference = fused
             dimension = plan.dimension
-            state_after = random.getstate() if keeps else None
+            state_after = random.getstate()
         else:
             noise = None
             self._tableau_noise_enabled = False
@@ -5157,7 +5202,7 @@ class Program:
                 records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
             finally:
                 self._tableau_noise_enabled = True
-            state_after = random.getstate() if keeps else None
+            state_after = random.getstate()
             if records is None:
                 reference_array = self._results_to_array(self.measurement_results)
                 max_rounds = reference_array.shape[1] if reference_array.ndim > 1 else 0
@@ -5178,22 +5223,25 @@ class Program:
                 [results[q][m][0].measurement_value % dimension
                  for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                 dtype=np.int64)
-        # A call on the circuits of the call before it, by identity and number of instructions, keeps
-        # what it built for the calls after it (see _FrameCache).  A first call, or one after the
-        # circuits grew, does not, so it costs what it always did.  So does a call of any program
-        # on a single circuit held as a store, unchanged in size since the last such call, and that
-        # one keeps it for every program of the circuit (see _shared_frame_cache).
+        # The call keeps what it built for the calls after it (see _FrameCache): a first call where the
+        # cache is estimated at most _FIRST_CALL_CACHE_BYTES (see _frame_cache_bytes), and any call
+        # on the circuits of the call before it, by identity and number of instructions.  A larger
+        # first call, or one after the circuits grew, keeps nothing, so it costs what it always did.
+        # The cache of a program of one circuit held as a store is also kept for every program of
+        # the circuit (see _shared_frame_cache); so is a larger one at a call of any program on that
+        # circuit, unchanged in size since the last such call.
         share = False
         if store_circuit:
             share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
-        # `keeps` was false (no states of `random` taken) only if another thread used the slot meanwhile.
-        if (signature == self._frame_signature or share) and keeps:
+        again = signature == self._frame_signature or share
+        if again or _FIRST_CALL_CACHE_BYTES > 0:
             cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
-                                          noise_model, plan, reference)
+                                          noise_model, plan, reference,
+                                          limit=None if again else _FIRST_CALL_CACHE_BYTES)
             if cache is not None:
                 cache.stream_noise = stream.noise
             self._frame_cache = cache
-            if cache is not None and share:
+            if cache is not None and store_circuit:
                 _SHARED_FRAME_CACHE[0] = cache
         self._frame_signature = signature
         return _FrameShots(stream, reference), detector_info
@@ -5321,15 +5369,21 @@ class Program:
         return records, ir_array, detector_info, noise_model, plan, noise, reference
 
     def _new_frame_cache(self, size, state_before, state_after, ir_array, detector_info, noise_model, plan,
-                         reference):
+                         reference, limit=None):
         """
         A _FrameCache of what _frame_shots built, or None where its model of the reference shot's
         draws does not hold: a tableau other than the int64-free prime-dimension ExtendedTableau, a
         current tableau of another size than the initial one, or draws that are not
-        random.choice(range(q)) once per random measurement, q being the dimension.
+        random.choice(range(q)) once per random measurement, q being the dimension.  Also None
+        where `limit` is given (a first call) and the initial tableau is not the pending default
+        one, whose copy the cache would make, or _frame_cache_bytes estimates the cache above it.
         """
         initial = self._shot_initial()
         pending = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+        # A first call that keeps nothing leaves the program as the uncached call does: it checks
+        # before self.initial_tableau, which would make a pending tableau that a copy hook then copies.
+        if limit is not None and (not pending or _frame_cache_bytes(plan, self.circuits) > limit):
+            return None
         if not pending:
             initial = self.initial_tableau
         if type(initial) is not ExtendedTableau and not pending or (initial.num_qudits, initial.dimension) != size:

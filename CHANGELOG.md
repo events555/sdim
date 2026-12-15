@@ -353,6 +353,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The jumps of the event sampler's generator no longer find its characteristic polynomial at
     first use: the polynomial is kept as a constant, and a test checks it against Berlekamp-Massey.
     All jump polynomials come from one kernel call that makes no arrays.
+  - A Program's first frame call keeps its cache, which before was kept from the second call on,
+    so its second call skips the reference shot and the build. This applies only when the
+    initial tableau is still the lazily created identity (no `copyreg` entry for
+    `ExtendedTableau`) and the cache is estimated at most 64 MiB (`_FIRST_CALL_CACHE_BYTES`).
+    Otherwise caching starts at the second call, as before. The estimate (4 times the frame
+    plan's arrays, plus 300 bytes per instruction or store block, plus 128 KiB) is 1.3 to 2.9
+    times the RSS measured for caches at d = 17 and 21, q = 2 and 3, after every kind of call.
+    The cache of a single-circuit store is also published to the one shared slot, which then
+    keeps it and its circuit until a call on another such circuit replaces it; the old rule
+    published it from the second call. A first call that keeps nothing leaves the Program as
+    before, and results and random draws are the same on every call.
   - Evidence:
     - Randomized tests check that the affine model equals the tableau reference shot over random
       circuits at q = 2, 3 and 5.

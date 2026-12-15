@@ -80,12 +80,16 @@ def _same_arrays(a, b):
 
 @contextlib.contextmanager
 def _unshared():
-    """Programs that keep to their own caches, as a fresh program did before caches were shared."""
+    """Programs that keep to their own caches and make none at their first call, as a fresh program
+    did before caches were shared or made at first calls: a fresh program's call builds everything."""
+    first_call_bytes, share = sdim_program._FIRST_CALL_CACHE_BYTES, sdim_program._SHARE_FRAME_CACHES
     sdim_program._SHARE_FRAME_CACHES = False
+    sdim_program._FIRST_CALL_CACHE_BYTES = 0
     try:
         yield
     finally:
-        sdim_program._SHARE_FRAME_CACHES = True
+        sdim_program._SHARE_FRAME_CACHES = share
+        sdim_program._FIRST_CALL_CACHE_BYTES = first_call_bytes
 
 
 def _check_against_fresh(program, method, shots, make_fresh):
@@ -307,15 +311,18 @@ def test_copy_hook_added_after_the_cache_is_made_runs_on_the_next_call():
         copyreg.dispatch_table.pop(ExtendedTableau, None)
 
 
+@pytest.mark.parametrize("calls", [1, 3])
 @pytest.mark.parametrize("change", ["add_gate", "params_in_place", "params_replaced", "instruction_in_place",
-                                    "initial_tableau", "append_circuit", "dimension_of_params"])
-def test_changes_between_calls(change):
+                                    "initial_tableau", "append_circuit", "dimension_of_params",
+                                    "operations_swapped"])
+def test_changes_between_calls(change, calls):
+    """A change after `calls` calls, the cache made at the first: every later call equals a fresh program."""
     d = 3
     c = _memory(d)
     random.seed(1)
     np.random.seed(1)
     program = Program(c)
-    for _ in range(3):
+    for _ in range(calls):
         _call(program, "sample_detectors", 30)
     assert program._frame_cache is not None
     if change == "add_gate":
@@ -342,6 +349,12 @@ def test_changes_between_calls(change):
     elif change == "dimension_of_params":
         det = next(op for op in c.operations if op.name == "DETECTOR")
         det.params["expr"] = "2 * " + det.params["expr"]
+    elif change == "operations_swapped":
+        # The same number of instructions, two of them exchanged in the list.
+        ops = c.operations
+        i = next(k for k, op in enumerate(ops) if op.name == "N1")
+        j = next(k for k, op in enumerate(ops) if op.name == "CZ")
+        ops[i], ops[j] = ops[j], ops[i]
     snapshot_initial = copy.deepcopy(program.initial_tableau)
     circuits = list(program.circuits)
 
@@ -355,6 +368,109 @@ def test_changes_between_calls(change):
     for _ in range(3):
         f = _check_against_fresh(program, "sample_detectors", 30, fresh)
         assert _values(program.measurement_results) == _values(f.measurement_results)
+
+
+def _first_call_run(d, seed, first_call_bytes):
+    """Five calls of random samplers on one Program, an append before the fourth, under a first-call limit:
+    the arrays, both generators' states, and (at random) the reference results and tableau after each."""
+    rng = random.Random(seed)
+    detectors = seed % 2 == 1
+    c = _memory(d, rounds=rng.randint(1, 3), n=rng.randint(2, 4)) if detectors else _random_circuit(rng, d)
+    methods = ["sample_measurements", "iter_measurements"] + (["sample_detectors", "iter_detectors"] * detectors)
+    first = sdim_program._FIRST_CALL_CACHE_BYTES
+    sdim_program._FIRST_CALL_CACHE_BYTES = first_call_bytes
+    try:
+        random.seed(seed)
+        np.random.seed(seed % 2 ** 32)
+        program = Program(c)
+        out, cached = [], []
+        for k in range(5):
+            if rng.random() < 0.5:
+                random.seed(rng.getrandbits(64))
+            if k == 3:
+                c.add_gate("N1", 0, prob=0.2)
+                c.add_gate("M", 0)
+            arrays = _call(program, rng.choice(methods), rng.choice([1, 30, 65, 130]))
+            cached.append(program._frame_cache is not None)
+            out.append(([(a.dtype, a.shape, a.tobytes()) for a in arrays], random.getstate(),
+                        np.random.get_state()[1].tobytes()))
+            if rng.random() < 0.5:
+                out.append((_values(program.measurement_results), [a.tobytes() for a in _tableau(program)]))
+        return out, cached
+    finally:
+        sdim_program._FIRST_CALL_CACHE_BYTES = first
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 7, 65537, 1000003, 2147483629))
+def test_first_call_cache_equals_caches_from_the_second_call(d):
+    """A cache made at the first call (and again at the call after an append) changes no result: the
+    calls equal the same calls with caches from the second call on only, as before first-call caches."""
+    for seed in range(6):
+        got, cached = _first_call_run(d, 100 * d + seed, sdim_program._FIRST_CALL_CACHE_BYTES)
+        want, cached_before = _first_call_run(d, 100 * d + seed, 0)
+        assert got == want
+        assert cached == [True] * 5
+        assert cached_before[0] is False and cached_before[3] is False
+
+
+def test_first_call_cache_limit(monkeypatch):
+    """The first call keeps its cache where _frame_cache_bytes estimates it at most _FIRST_CALL_CACHE_BYTES;
+    above that, the second call makes it, as before first-call caches."""
+    c = _memory(3)
+    estimates = []
+    estimate = sdim_program._frame_cache_bytes
+
+    def spy(plan, circuits):
+        estimates.append(estimate(plan, circuits))
+        return estimates[-1]
+
+    monkeypatch.setattr(sdim_program, "_SHARE_FRAME_CACHES", False)
+    monkeypatch.setattr(sdim_program, "_frame_cache_bytes", spy)
+    random.seed(4)
+    np.random.seed(4)
+    _check_against_fresh(Program(c), "sample_detectors", 20, lambda: Program(c))
+    size = estimates[-1]
+    for limit, kept in ((size, True), (size - 1, False)):
+        monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_BYTES", limit)
+        program = Program(c)
+        _check_against_fresh(program, "sample_detectors", 20, lambda: Program(c))
+        assert (program._frame_cache is not None) == kept
+        _check_against_fresh(program, "sample_detectors", 20, lambda: Program(c))
+        assert program._frame_cache is not None
+
+
+def test_first_call_keeps_no_cache_that_copies_the_tableau(monkeypatch):
+    """The first call keeps a cache only for the pending default tableau, which it does not copy: an initial
+    tableau made or given, or one under a copyreg entry, is copied from the second call on only, as
+    before, so a first call runs a copy hook exactly as often as without first-call caches."""
+    from sdim.tableau.tableau_prime import ExtendedTableau
+    c = _memory(3)
+    monkeypatch.setattr(sdim_program, "_SHARE_FRAME_CACHES", False)
+    random.seed(6)
+    np.random.seed(6)
+    program = Program(c)
+    program.initial_tableau.phase_vector[0] = 0     # made
+    _check_against_fresh(program, "sample_detectors", 10, lambda: Program(c))
+    assert program._frame_cache is None
+    _check_against_fresh(program, "sample_detectors", 10, lambda: Program(c))
+    assert program._frame_cache is not None
+    calls = []
+
+    def reduce(tableau):
+        calls.append(1)
+        return tableau.__reduce_ex__(4)
+
+    monkeypatch.setitem(copyreg.dispatch_table, ExtendedTableau, reduce)
+    counts = []
+    for first_call_bytes in (sdim_program._FIRST_CALL_CACHE_BYTES, 0):
+        with monkeypatch.context() as m:
+            m.setattr(sdim_program, "_FIRST_CALL_CACHE_BYTES", first_call_bytes)
+            program = Program(c)
+            calls.clear()
+            _check_against_fresh(program, "sample_detectors", 10, lambda: Program(c))
+            counts.append(len(calls))
+            assert program._frame_cache is None
+    assert counts[0] == counts[1]
 
 
 def test_pending_reference_after_the_circuit_changes():
@@ -594,15 +710,19 @@ def test_shared_cache_and_another_initial_tableau():
 
 
 @needs_stores
+@pytest.mark.parametrize("first_call", [True, False])
 @pytest.mark.parametrize("d", (2, 3, 65537))
-def test_shared_cache_makes_the_model_from_the_cached_shot(d, monkeypatch):
+def test_shared_cache_makes_the_model_from_the_cached_shot(d, first_call, monkeypatch):
     """A new Program per call, sampling measurements from states of `random` other than the cached
     shot's: the first such call makes the affine model from the cached shot, so no call after the
-    cache is made runs the reference shot again, and every call equals an unshared fresh Program."""
+    cache is made runs the reference shot again, and every call equals an unshared fresh Program.
+    The cache is made at the first call, or (with first-call caches off) at the second."""
+    if not first_call:
+        monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_BYTES", 0)
     c, _ = _store_memory(d)
     random.seed(17 + d)
     np.random.seed(17 + d)
-    for _ in range(2):
+    for _ in range(1 if first_call else 2):
         _check_against_fresh(Program(c), "sample_measurements", 30, lambda: Program(c))
     cache = sdim_program._shared_frame_cache([c])
     assert cache is not None and cache.affine is None

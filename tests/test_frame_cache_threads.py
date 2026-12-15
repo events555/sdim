@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program
+from sdim import program as sdim_program
 
 
 def _memory(d, rounds=8, n=12):
@@ -85,14 +86,19 @@ def test_read_during_reference_replay(monkeypatch):
     assert program.stabilizer_tableau is not None
 
 
+@pytest.mark.parametrize("first_call", [True, False])
 @pytest.mark.parametrize("listed", [False, True])
-def test_append_during_cache_publication(monkeypatch, listed):
+def test_append_during_cache_publication(monkeypatch, listed, first_call):
+    """An append in another thread while a call publishes its cache: the first call's, or (with
+    first-call caches off) the second call's.  The next call sees the appended gate."""
     circuit = Circuit(1)
     circuit.add_gate("M", 0)
     if listed:
         circuit.operations
     program = Program(circuit)
-    program.sample_measurements(3)
+    if not first_call:
+        monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_BYTES", 0)
+        program.sample_measurements(3)
     started, finished = Event(), Event()
     build = Program._new_frame_cache
 
@@ -101,12 +107,12 @@ def test_append_during_cache_publication(monkeypatch, listed):
         circuit.add_gate("M", 0)
         finished.set()
 
-    def publish(self, *args):
+    def publish(self, *args, **kwargs):
         nonlocal writer
         writer = worker.submit(append)
         assert started.wait(10)
         finished.wait(0.1)
-        return build(self, *args)
+        return build(self, *args, **kwargs)
 
     writer = None
     with ThreadPoolExecutor(max_workers=1) as worker, monkeypatch.context() as patch:
@@ -141,3 +147,45 @@ def test_shared_calls_equal_serial_calls(method):
         return sorted(rows), random.getstate(), pickle.dumps(np.random.get_state()), pickle.dumps(program)
 
     assert run(False) == run(True)
+
+
+@pytest.mark.parametrize("method", ["sample_measurements", "sample_detectors"])
+def test_first_calls_of_new_programs_of_one_circuit(method, monkeypatch):
+    """A new Program of one circuit per call, called in threads: the first call makes the cache and, for
+    a circuit held as a store, publishes it whole for the programs after it.  The calls equal serial
+    calls, with as many caches made."""
+    made = []
+    build = Program._new_frame_cache
+
+    def count(self, *args, **kwargs):
+        cache = build(self, *args, **kwargs)
+        made.append(cache is not None)
+        return cache
+
+    monkeypatch.setattr(Program, "_new_frame_cache", count)
+
+    def sample(circuit):
+        out = getattr(Program(circuit), method)(7)
+        return b"".join(a.tobytes() for a in (out if isinstance(out, tuple) else (out,)))
+
+    def run(threaded):
+        circuit = _memory(3, rounds=3, n=5)
+        made.clear()
+        random.seed(7)
+        np.random.seed(8)
+        if threaded:
+            ready = Barrier(4)
+
+            def call(_):
+                ready.wait(timeout=60)
+                return sample(circuit)
+
+            with ThreadPoolExecutor(max_workers=4) as workers:
+                rows = list(workers.map(call, range(8)))
+        else:
+            rows = [sample(circuit) for _ in range(8)]
+        return sorted(rows), random.getstate(), pickle.dumps(np.random.get_state()), sum(made)
+
+    serial = run(False)
+    assert serial[3] >= 1
+    assert run(True) == serial
