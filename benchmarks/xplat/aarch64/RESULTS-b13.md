@@ -32,11 +32,13 @@ Expected and found: `failed: none` in every mode. Keys: q=2 262, every other q 2
 | native neon | 2 3 5 7 65537 1000003 2147483629 | all equal / 0 / 0 / 0 | none |
 | native scalar | 2 3 65537 2147483629 (`--isa-q`) | all equal / 0 / 0 / 0 | none |
 | numba (`SDIM_NO_NATIVE=1`, pure wheel) | 2 3 5 7 65537 1000003 2147483629 | all equal / 0 / 0 / 0 | none |
-| libm perturbation XLIBM 1 and 2 (`xlibm_after.sh`) | native neon and numba, 2 3 5 65537 1000003 2147483629 (q=7 running) | all equal / 0 / 0 / 0 (24 of 28 runs) | none |
+| libm perturbation XLIBM 1 and 2 (`xlibm_after.sh`) | native neon and numba, all 7 q each (28 runs) | all equal / 0 / 0 / 0 | none |
 
 Walls: q=2 514-525 s, q=3/5/1000003/2147483629 815-914 s, q=65537 scalar 2743 s, neon 2757 s, numba 2840 s, q=7 neon
 2966 s, numba 3017 s. XLIBM runs (x1 / x2): q=2 136-144 s, q=3/1000003/2147483629 105-119 s, q=5 256-266 s,
-q=65537 neon 2419 / 2402 s, numba 2473 / 2462 s.
+q=65537 neon 2419 / 2402 s, numba 2473 / 2462 s, q=7 neon 2557 / 2557 s, numba 2583 / 2620 s; numba's cache held the
+same number of files before and after each x1 run (248-596), so nothing compiled under the shim. Wall of the whole
+fingerprint step (clean and XLIBM, 00:44:58-02:19:21): 5663 s.
 
 ## ISA digests (`isa_digest.py`, `run_digests.sh`)
 
