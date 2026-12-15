@@ -38,7 +38,7 @@ else to node-local `$XBASE` (default `/tmp/sdim-xlinux`, about 2 GB per containe
 | `compare_sweep.py <log dir> <sweep results dir> [mode]` | Compares those per-file results with the sweep's: files whose counts differ, totals. |
 | `zipdiff.py <a.whl> <b.whl>` | Compares two wheels member by member (contents, timestamps, modes, order). |
 | `cc_peak_rss.sh <out> [seconds] [interval]` | Samples the peak RSS (VmHWM) of every `cc1plus` of the user, per compiler and source file, and per compiler the largest sum at one time; run it next to a build with `CMAKE_BUILD_PARALLEL_LEVEL=6` (ninja's default on the 4-vCPU runner) to compare with the runner's 16 GB. Stops when `<out>.stop` exists. |
-| `ovf_probe.py`, `ovf_probe2.py` | Reproduce the order dependence of `test_shot_counts_beyond_int64_raise_as_without_the_extension` (report, defect D1). |
+| `ovf_probe.py`, `ovf_probe2.py` | Reproduce the order dependence of `test_shot_counts_beyond_int64_raise_as_without_the_extension` (report, defect D1; b12a only: b12 replaced that test with fresh-process tests). |
 
 ## Running it
 
@@ -65,6 +65,10 @@ P=12 $S/pinned_sweep.sh b12a-ci cp312-manylinux_x86_64
 python3 $S/compare_sweep.py $XBASE/c/b12a-ci/log/pinned-cp312-native ~/sdim-wp7-val/val/b12a/results native
 # or all of it for one snapshot (b12: 23:00-, about 2 h on login15):
 $S/run_all.sh b12 ~/sdim-wp7-val/dist/b12
+# a later cut that changes nothing a Linux build compiles (b12m = b12 + an MSVC/GNU-asm guard): build it,
+# then compare member by member; the same contents and a byte-identical .so carry the earlier results over
+$S/build_all.sh b12m-ci ~/sdim-wp7-val/dist/b12m/repo.tar.gz
+for v in 311 312 313 314; do python3 $S/zipdiff.py $EVID/b12/b12-ci/output/*cp$v-*.whl $XBASE/c/b12m-ci/rootfs/output/*cp$v-*.whl; done
 ```
 
 On a compute node the same commands work: set `XBASE` to node-local storage (`/tmp`), keep `XDL` on
