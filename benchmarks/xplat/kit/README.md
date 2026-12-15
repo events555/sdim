@@ -22,7 +22,7 @@ What the kit does and does not do:
 > **Do not push anything to GitHub from these machines.** Every push to the repository triggers
 > the `wheels.yml` workflow, and a push to `main` or `dev` **publishes to PyPI or TestPyPI**.
 > If you ever do have to push a commit, its subject line must contain `[skip ci]`. The kit itself
-> never runs git commands that write anything.
+> never changes the checkout; Git writes the candidate archive only inside the work directory.
 
 ## Levels and how long they take
 
@@ -61,6 +61,16 @@ installer, with the "py launcher" option ticked), and the Build Tools from
 The Build Tools download is about 2 to 3 GB and takes 10 to 20 min. **Close and reopen
 PowerShell afterwards** so that `py` and `git` are found.
 
+Check the installation in the new PowerShell:
+
+```powershell
+py -3.13 --version
+git --version
+```
+
+Expect `Python 3.13...` and `git version ...`. If either command is not found, reopen
+PowerShell; if it still fails, reinstall that prerequisite before continuing.
+
 You do *not* need a "Developer PowerShell": the kit finds Visual Studio with `vswhere.exe` and
 loads the compiler environment by itself.
 
@@ -86,37 +96,79 @@ For Python 3.13 you have two options:
 
 The stock `/usr/bin/python3` (3.9) is enough to *run* the kit, but the kit needs a Python 3.11+
 to build and test with. It finds `python3.13` from python.org, Homebrew or `uv` by itself.
+After the tools and Python are installed, check:
+
+```bash
+xcode-select -p
+python3 --version
+git --version
+```
+
+Expect a developer-tools path, Python 3.8 or newer, and `git version ...`. If a command fails,
+complete the installation above and reopen Terminal; the kit will report if it cannot find
+Python 3.13 for the build.
 
 ## 2. Get the kit and candidate
 
-The coordinator supplies a **full 40-character candidate SHA**, called `<CAND_SHA>` below.
-The SHA in these examples is b17; replace it if the coordinator gives you another one. The kit
-branch supplies the driver; `--candidate` makes it build and test the exact candidate rather
-than the kit branch. Fetch the candidate before running; the driver itself does not fetch.
+Wait for the coordinator to provide a **candidate branch or SHA** and the corresponding full
+**40-character candidate SHA**. Do not guess or use an earlier candidate. The candidate must
+include this version of the kit; if it does not, stop and tell the coordinator.
+If you receive only the full SHA, paste it at both prompts.
+
+The commands prompt you to paste those values. They check out the candidate without creating a
+local branch, print its commit, and compare it with the supplied SHA. `--candidate` below also
+snapshots that exact commit; the driver itself does not fetch.
 
 Windows PowerShell, from the folder where you want the checkout:
 
 ```powershell
-git clone --branch wp7-xplat-kit https://github.com/events555/sdim.git
-cd sdim
-$CandidateSha = '81ec04deff9f5cb77f0ba8800cd375749be96ca3'
-git fetch origin $CandidateSha
+git clone https://github.com/events555/sdim.git
+if ($LASTEXITCODE -ne 0) { throw 'STOP: clone failed; check the network and try again.' }
+Set-Location sdim
+$CandidateRef = Read-Host 'Paste the candidate branch name or SHA'
+$CandidateSha = Read-Host 'Paste the full 40-character candidate SHA'
+git fetch origin $CandidateRef
+if ($LASTEXITCODE -ne 0) { throw 'STOP: fetch failed; check the candidate and network.' }
+git checkout --detach FETCH_HEAD
+if ($LASTEXITCODE -ne 0) { throw 'STOP: checkout failed; send the output back.' }
+$ActualSha = (git rev-parse HEAD).Trim()
+Write-Host "Checked out: $ActualSha"
+if ($ActualSha -ne $CandidateSha) { throw 'STOP: SHA mismatch; contact the coordinator.' }
+Write-Host 'PASS: candidate SHA matches'
 ```
 
 macOS Terminal:
 
 ```bash
-git clone --branch wp7-xplat-kit https://github.com/events555/sdim.git
-cd sdim
-CAND_SHA=81ec04deff9f5cb77f0ba8800cd375749be96ca3
-git fetch origin "$CAND_SHA"
+if git clone https://github.com/events555/sdim.git && cd sdim; then
+    read -r -p "Paste the candidate branch name or SHA: " CAND_REF
+    read -r -p "Paste the full 40-character candidate SHA: " CAND_SHA
+    if git fetch origin "$CAND_REF" && git checkout --detach FETCH_HEAD; then
+        ACTUAL_SHA=$(git rev-parse HEAD)
+        printf 'Checked out: %s\n' "$ACTUAL_SHA"
+        if [ "$ACTUAL_SHA" = "$CAND_SHA" ]; then
+            echo 'PASS: candidate SHA matches'
+        else
+            echo 'STOP: SHA mismatch; contact the coordinator.'
+        fi
+    else
+        echo 'STOP: fetch or checkout failed; send the output back.'
+    fi
+else
+    echo 'STOP: clone failed; check the network and try a new folder.'
+fi
 ```
+
+Expect `Checked out: ...` to show the supplied 40-character SHA, followed by
+`PASS: candidate SHA matches`. If you see `STOP`, do not run the kit; send the output back.
+If the checkout says the kit file does not exist or rejects `--candidate`, the candidate does
+not include this version of the kit: stop and tell the coordinator.
 
 ## 3. Run it
 
 From the same terminal and checkout folder (`sdim`), after the commands above:
 
-**Windows** (PowerShell or cmd):
+**Windows** (PowerShell):
 
 ```powershell
 py -3.13 benchmarks\xplat\kit\validate.py --candidate $CandidateSha --level compile
@@ -151,12 +203,16 @@ architecture gets its own work directory: `~/sdim-xplat-work-arm64` and
 The console shows one line per phase, with the elapsed time. Long phases print a heartbeat every
 5 minutes. All compiler and test output goes to log files in the work directory, which is
 `C:\sx` on Windows (or `%LOCALAPPDATA%\sx` if `C:\sx` cannot be created).
+Expect `commit ... candidate (clean)` and `checkout HEAD ... (matches candidate)` in the final
+block; their leading characters must match the SHA supplied above. If the checkout differs, stop
+and send the block to the coordinator. A `FAIL` line is useful evidence: send the block even if
+the run fails.
 
 For the other levels, replace `compile` with `quick`, `standard` or `release`.
 
-To update the kit, run `git pull` in the checkout, then fetch the requested candidate again.
-If you open a new terminal, set `$CandidateSha` (PowerShell) or `CAND_SHA` (Terminal) again as
-shown above. If a run fails because of the kit itself (a
+For a new candidate, repeat section 2 in a new folder; do not run `git pull` on this detached
+checkout. If you open a new terminal, return to the `sdim` folder and set `$CandidateSha`
+(PowerShell) or `CAND_SHA` (Terminal) to the supplied SHA again. If a run fails because of the kit itself (a
 Python traceback from `validate.py`, not a `FAIL` line), paste the whole console output.
 
 ## 4. What to paste back
@@ -198,10 +254,11 @@ run the same command again with `--resume` added:
 python3 benchmarks/xplat/kit/validate.py --candidate "$CAND_SHA" --level compile --resume
 ```
 
-On Windows, append `--resume` to the PowerShell command in section 3 instead.
+On Windows, append `--resume` to the PowerShell command in section 3 instead. For Rosetta,
+also keep `--arch x86_64`.
 Phases that already passed are skipped, and the report shows which run did which phase. Without
-`--resume`, the kit starts over. If you changed files in the checkout since the earlier run (for
-example with `git apply`), `--resume` notices it and builds and tests again.
+`--resume`, the kit starts over. Changing the candidate, level, wheel or build settings starts a
+new validation. Local checkout edits do not change a `--candidate` run.
 
 After a passing run, the venvs, build trees and fingerprint dumps (about 1 GB per Python) are
 deleted. The wheels, logs, reports and the zip are kept (add `--keep` to keep everything). To
@@ -210,11 +267,10 @@ free all of the space, delete the work directory.
 ## 6. Troubleshooting (top 6)
 
 1. **Windows: "Visual Studio C++ build tools not found"** or "vcvars64.bat failed". The
-   "Desktop development with C++" workload is missing. Rerun the `winget install
-   Microsoft.VisualStudio.2022.BuildTools ...` line above. Alternatively, open the "Visual Studio
+   "Desktop development with C++" workload is missing. Rerun the third `winget` command in
+   section 1. Alternatively, open the "Visual Studio
    Installer", choose *Modify*, tick the workload, and run the kit again with `--resume`. If the
-   message says the Ninja generator is not usable, run the kit from the
-   **"x64 Native Tools Command Prompt for VS 2022"** (Start menu) or add `--generator vs`.
+   message says the Ninja generator is not usable, add `--generator vs` to the PowerShell command.
 2. **"no usable Python 3.13"**:
    - Windows: check that `py -0` lists 3.13. If it does not, reinstall Python with the py
      launcher option ticked.
@@ -227,9 +283,9 @@ free all of the space, delete the work directory.
 4. **macOS: "no usable C++ compiler"**. The kit prints the compiler's first error line and the
    fix:
    - "xcrun: error: invalid active developer path": run `xcode-select --install`.
-   - "You have not agreed to the Xcode license agreements": run `sudo xcodebuild -license accept`,
-     or, without sudo, put `DEVELOPER_DIR=/Library/Developer/CommandLineTools` in front of the
-     kit's command.
+   - "You have not agreed to the Xcode license agreements": run `sudo xcodebuild -license` on
+     your Mac, review the licence yourself and accept it if you agree. Alternatively, without
+     sudo, put `DEVELOPER_DIR=/Library/Developer/CommandLineTools` before the kit command.
    - On the x86_64 run, "Bad CPU type in executable" means Rosetta is missing: run
      `softwareupdate --install-rosetta --agree-to-license`.
 

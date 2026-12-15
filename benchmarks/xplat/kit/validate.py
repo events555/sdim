@@ -940,9 +940,29 @@ class Kit:
             json.dump(self.state, f, indent=1, sort_keys=True)
         os.replace(tmp, self.state_path)
 
+    def reconcile_resume(self):
+        a = self.args
+        wheel = os.path.abspath(a.wheel) if a.wheel and not self.plat.fake else a.wheel
+        config = {"candidate": a.candidate, "level": a.level, "python": a.python, "pythons": a.pythons,
+                  "wheel": wheel, "wheel_sha256": sha256_file(wheel) if wheel and os.path.isfile(wheel) else None,
+                  "repair": a.repair, "generator": a.generator, "arch": self.plat.arch, "jobs": a.jobs}
+        if a.resume and self.state["invocations"] and self.state.get("run_config") != config:
+            self.say("The requested validation changed since the earlier run: starting over.")
+            self.state["phases"] = {}
+        self.state["run_config"] = config
+
     def done(self, name):
         p = self.state["phases"].get(name)
         return bool(p and p["status"] in (PASS, WARN))
+
+    def invalidate_missing_venv(self, tag, cmds):
+        if self.args.resume and not self.dry and not os.path.exists(self.venv_python(tag)[1]):
+            pending = any(not self.done("%s:%d-%s" % (tag, n, kind))
+                          for n, (kind, _) in enumerate(cmds, 1))
+            if pending and any(n.startswith(tag + ":") for n in self.state["phases"]):
+                self.say("%s: the previous venv was removed; rerunning its phases." % tag)
+                self.state["phases"] = {n: p for n, p in self.state["phases"].items()
+                                        if not n.startswith(tag + ":")}
 
     def record(self, name, status, seconds, detail="", **extra):
         entry = {"status": status, "seconds": round(seconds, 1), "invocation": self.invocation,
@@ -1231,6 +1251,17 @@ class Kit:
         ok, detail = self.detect_compiler()
         if self.args.candidate:
             info["git"] = {"commit": self.args.candidate, "clean": True, "branch": "candidate"}
+            if self.plat.fake:
+                info["checkout_commit"] = "<checkout-commit>"
+            else:
+                head = self.runner.probe(["git", "-C", self.project, "rev-parse", "HEAD"])
+                lines = head.text.strip().splitlines() if head and head.rc == 0 else []
+                if not lines or not re.fullmatch(r"[0-9a-fA-F]{40}", lines[-1]):
+                    return FAIL, "cannot determine checkout HEAD; check the Git checkout", {}
+                info["checkout_commit"] = lines[-1].lower()
+            self.say("checkout HEAD %s (%s)" % (
+                info["checkout_commit"], "matches candidate" if info["checkout_commit"] == self.args.candidate
+                else "differs; candidate snapshot is tested"))
         elif self.plat.fake:
             info["git"] = {"commit": "<commit>", "clean": True}
         else:
@@ -1701,6 +1732,7 @@ class Kit:
             for d in (self.work, self.logs, self.tmp, self.wheels_dir):
                 os.makedirs(d, exist_ok=True)
         self.load_state()
+        self.reconcile_resume()
         if not self.dry and not a.resume:
             for d in (self.logs, self.wheels_dir, os.path.join(self.work, "inspect")):
                 rmtree(d)
@@ -1753,6 +1785,7 @@ class Kit:
                                       "--install-pythons fetches them with uv)" % ver)
             return
         cmds, requires = self.commands_for(a.level, ver)
+        self.invalidate_missing_venv(tag, cmds)
         v = self.phase(tag + ":venv", self.ph_venv, ver, tag)
         if v["status"] == FAIL:
             return
@@ -1848,6 +1881,11 @@ class Kit:
                                                          "ALL PASSED" if ok else "FAILED")]
         out.append("commit %s %s(%s)" % (git.get("commit", "?")[:12], git.get("branch", "") + " ",
                                           "clean" if git.get("clean") else ("DIRTY: " if git.get("clean") is False else "") + ", ".join(git.get("dirty", [])[:4])))
+        if self.args.candidate:
+            checkout = info.get("checkout_commit", "?")
+            out.append("checkout HEAD %s (%s)" % (
+                checkout[:12], "matches candidate" if checkout == self.args.candidate else
+                "differs; candidate snapshot is tested"))
         out.append("os %s | cpu %s | %s cores | %s GB RAM | driver Python %s" % (
             info.get("os"), info.get("cpu"), info.get("cores"), info.get("ram_gb"), info.get("driver_python")))
         comp = [info.get("compiler", "?"), "generator " + info.get("generator", "?")]

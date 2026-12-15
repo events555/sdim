@@ -615,6 +615,37 @@ class SummaryTest(unittest.TestCase):
 
 
 class ResumeTest(unittest.TestCase):
+    def test_resume_invalidates_changed_level_or_wheel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wheel = os.path.join(tmp, "wheel.whl")
+            with open(wheel, "wb") as f:
+                f.write(b"first")
+            k = v.Kit(v.parse_args(["--work-dir", tmp, "--wheel", wheel, "--resume"]))
+            k.reconcile_resume()
+            k.state["invocations"].append({"n": 1})
+            k.state["phases"]["cp313:2-pytest"] = {"status": v.PASS}
+            k.reconcile_resume()
+            self.assertIn("cp313:2-pytest", k.state["phases"])
+            k.args.level = "quick"
+            k.reconcile_resume()
+            self.assertFalse(k.state["phases"])
+            k.state["phases"]["cp313:2-pytest"] = {"status": v.PASS}
+            with open(wheel, "wb") as f:
+                f.write(b"second")
+            k.reconcile_resume()
+            self.assertFalse(k.state["phases"])
+
+    def test_resume_recreates_a_removed_venv_for_pending_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            k = v.Kit(v.parse_args(["--work-dir", tmp, "--resume"]))
+            k.state["phases"] = {"cp313:venv": {"status": v.PASS},
+                                 "cp313:1-report": {"status": v.PASS},
+                                 "cp313:2-pytest": {"status": v.SKIP},
+                                 "env": {"status": v.PASS}}
+            cmds = [("report", "report"), ("pytest", "pytest")]
+            k.invalidate_missing_venv("cp313", cmds)
+            self.assertEqual(list(k.state["phases"]), ["env"])
+
     @unittest.skipUnless(shutil.which("git"), "git is required for candidate snapshots")
     def test_candidate_uses_committed_tree_not_current_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -637,11 +668,19 @@ class ResumeTest(unittest.TestCase):
             git("commit", "-q", "-m", "candidate")
             sha = git("rev-parse", "HEAD")
             with open(os.path.join(repo, "marker"), "w") as f:
-                f.write("uncommitted")
+                f.write("newer checkout")
+            git("add", "marker")
+            git("commit", "-q", "-m", "newer checkout")
+            checkout = git("rev-parse", "HEAD")
             with open(os.path.join(repo, "pyproject.toml"), "w") as f:
                 f.write("not valid toml")
             k = v.Kit(v.parse_args(["--candidate", sha, "--project", repo, "--work-dir", os.path.join(tmp, "work")]))
             os.makedirs(k.logs)
+            k.detect_compiler = lambda: (True, "test compiler")
+            status, _, _ = k.ph_env()
+            self.assertEqual(status, v.PASS)
+            self.assertEqual(k.state["info"]["checkout_commit"], checkout)
+            self.assertIn("differs; candidate snapshot is tested", "\n".join(k.summary([], True)))
             status, _, _ = k.ph_snapshot()
             self.assertEqual(status, v.PASS)
             with open(os.path.join(k.src, "marker")) as f:
