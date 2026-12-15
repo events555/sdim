@@ -129,7 +129,7 @@ def counting_runs():
         method = getattr(TableauRunner, name)
 
         def call(self, *args, **kwargs):
-            shot = name in ("run_bits_shot", "run_bits_results")
+            shot = name in ("run_lazy_shot", "run_lazy_results")
             count[0] += shot
             try:
                 out = method(self, *args, **kwargs)
@@ -140,7 +140,7 @@ def counting_runs():
             return out
         return method, call
 
-    natives = {name: counted(name) for name in ("_native_records", "run_bits_shot", "run_bits_results")}
+    natives = {name: counted(name) for name in ("_native_records", "run_lazy_shot", "run_lazy_results")}
     TableauRunner.run = run
     for name, (_, call) in natives.items():
         setattr(TableauRunner, name, call)
@@ -484,6 +484,84 @@ def test_one_native_shot_compiles_small_circuits():
     assert TableauRunner.compile([circuit, circuit], *args[1:]) is None
 
 
+@pytest.mark.parametrize("d", [2, 3])
+def test_one_shot_after_reading_operations_follows_edits(d):
+    from sdim._backend import native_available
+
+    circuit = Circuit(2, d)
+    circuit.add_gate("X", 0)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-2]")
+    program = Program(circuit)
+    assert [m.measurement_value for m in program.simulate()] == [1, 0]
+    ops = circuit.operations
+    with counting_runs() as runs:
+        assert [m.measurement_value for m in program.simulate()] == [1, 0]
+        assert program.sample_measurements(1, method="tableau").tolist() == [[1, 0]]
+    assert runs[0] == (2 if native_available() else 0)
+    ops[0].qudit_index = 1
+    assert [m.measurement_value for m in program.simulate()] == [0, 1]
+    ops[1], ops[2] = ops[2], ops[1]
+    assert program.sample_measurements(1, method="tableau").tolist() == [[1, 0]]
+    ops[-1].params["expr"] = "rec[-3]"
+    with pytest.raises(ValueError, match=r"DETECTOR 0 refers to rec\[-3\]"):
+        program.simulate()
+    ops[-1].params["expr"] = "rec[-1]"
+    ops[0] = CircuitInstruction(circuit.gate_data, "I", 0)
+    circuit.add_gate("M", 0)
+    assert program.sample_measurements(1, method="tableau").tolist() == [[0, 0, 0]]
+    ops[-1].gate_id = circuit.gate_data.get_gate_id("T")
+    with pytest.raises(ValueError, match="Clifford"):
+        program.simulate()
+
+
+def test_flat_results_share_objects_but_not_grouping():
+    circuit = Circuit(3, 2)
+    circuit.add_gate("M", [2, 0, 2])
+    program = Program(circuit)
+    flat = program.simulate()
+    assert type(flat) is list
+    first, second, third = flat
+    second.qudit_index = 1
+    second.measurement_value = 7
+    flat.clear()
+    nested = program.measurement_results
+    assert nested == [[[first]], [], [[second], [third]]]
+    assert nested[2][0][0] is second
+    assert program.measurement_results is nested
+    assert pickle.loads(pickle.dumps(program)).measurement_results == nested
+
+
+def test_packed_projection_with_multiple_words_matches_gate_loop():
+    circuit = Circuit(131, 2)
+    for i in range(3):
+        circuit.add_gate("H", [0, 64, 130])
+        circuit.add_gate("P", 64)
+        for q in (0, 64, 130):
+            circuit.add_gate("CNOT", q, 3 + i)
+        circuit.add_gate("M", [3 + i, 64, 64])
+        circuit.add_gate("RESET", [130, 0])
+    circuit.add_gate("M", list(range(131)))
+    assert _simulate(circuit, 271, True) == _simulate(circuit, 271, False)
+
+
+def test_repeated_z_readout_after_projections_and_basis_changes():
+    circuit = Circuit(4, 2)
+    circuit.add_gate("H", [0, 2])
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", [0, 2, 1])
+    circuit.add_gate("P", 0)
+    circuit.add_gate("CNOT", 0, 3)
+    circuit.add_gate("RESET", [0, 3, 0])
+    circuit.add_gate("X", 0)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("M_X", 1)
+    circuit.add_gate("SWAP", 2, 3)
+    circuit.add_gate("M", [1, 0, 2, 3])
+    for seed in range(6):
+        assert _simulate(circuit, seed, True) == _simulate(circuit, seed, False)
+
+
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
 def test_small_circuits_give_the_gate_loops_shot(d):
     # The small circuits that now take the compiled (native) shot: the same results, tableau,
@@ -724,6 +802,69 @@ def test_tableau_sample_measurements_match_simulate(monkeypatch, d, noise, path)
             packed = Program(circuit).sample_measurements(3, method="tableau", bit_packed=True)
             assert packed.tolist() == np.packbits(np.array(rows, dtype=np.uint8), axis=1,
                                                   bitorder="little").tolist()
+
+
+@pytest.mark.parametrize("mode", ["default", "custom", "declined"])
+@pytest.mark.parametrize("shots", [1, 2, 3])
+def test_tableau_array_copies_once_per_shot(monkeypatch, mode, shots):
+    from sdim.tableau.tableau_prime import ExtendedTableau
+
+    calls = []
+    deepcopy = ExtendedTableau.__deepcopy__
+
+    class Custom(ExtendedTableau):
+        def __deepcopy__(self, memo):
+            calls.append((random.random(), np.random.random()))
+            if shots == 3 and len(calls) == 2:
+                raise RuntimeError("copy of shot two")
+            return deepcopy(self, memo)
+
+    circuit = Circuit(1, 2)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", 0)
+    if mode == "declined":
+        # Compile for an ordinary initial tableau, but decline its copy.
+        monkeypatch.setattr(tableau_runner, "_MIN_PER_SHOT", 0)
+        monkeypatch.setattr(tableau_runner, "_MIN_WORK", 0)
+        monkeypatch.setattr(tableau_runner, "_BIT_ROWS", False)
+        monkeypatch.setattr(ExtendedTableau, "__deepcopy__", lambda self, memo: Custom(1, 2).__deepcopy__(memo))
+
+    def run(array):
+        initial = None if mode == "default" else Custom(1, 2) if mode == "custom" else ExtendedTableau(1, 2)
+        program = Program(circuit, initial)
+        calls.clear()
+        random.seed(3)
+        np.random.seed(3)
+        try:
+            if array:
+                rows = program.sample_measurements(shots, method="tableau").tolist()
+            else:
+                rows = [[program.simulate()[0].measurement_value] for _ in range(shots)]
+            outcome = rows
+        except RuntimeError as exc:
+            outcome = type(exc), str(exc)
+        return (outcome, calls.copy(), random.getstate(), pickle.dumps(np.random.get_state()),
+                program.measurement_results)
+
+    expected = run(False)
+    assert run(True) == expected
+    if mode != "default":
+        assert len(expected[1]) == min(shots, 2)
+        if shots == 3:
+            assert expected[0] == (RuntimeError, "copy of shot two")
+
+
+def test_tableau_qubit_residues_do_not_overwrite_raw_draws(monkeypatch):
+    circuit = Circuit(1)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", 0)
+    monkeypatch.setattr(random, "choice", lambda seq: -3)
+    for kwargs in ({"dtype": np.int16}, {"bit_packed": True}):
+        program = Program(circuit)
+        row = program.sample_measurements(1, method="tableau", **kwargs)
+        assert row.tolist() == [[1]]
+        row.fill(0)
+        assert program.measurement_results[0][0][0].measurement_value == -3
 
 
 def test_tableau_sample_measurements_checks_its_arguments():
