@@ -878,10 +878,13 @@ def _masks_and_tables(decoder: CompiledMatchingDecoder):
     only fault ids, `certify`'s tables, the fraction of shots the last block decoded again,
     `presolve`'s counts, the uint64 words of bytes that are 1 at the matchable nodes], or
     False when it cannot certify anything (more than 64 observables, observables that are not
-    a coboundary with a negative weight, or numba's JIT switched off, which would make `certify`
-    slower than decoding).
+    a coboundary with a negative weight, an edge heavier than _MAX_EDGE_WEIGHT, which PyMatching
+    leaves out of its graph, or numba's JIT switched off, which would make `certify` slower than
+    decoding).
     """
     if numba.config.DISABLE_JIT or decoder.num_observables > 64:
+        return False
+    if not bool(np.all(np.abs(decoder.edge_weight) <= _MAX_EDGE_WEIGHT)):
         return False
     found = tables(decoder._num_nodes, decoder._edge_u, decoder._edge_v, decoder.edge_weight,
                    decoder.edge_obs, decoder.num_observables, decoder._adj_start, decoder._adj_other,

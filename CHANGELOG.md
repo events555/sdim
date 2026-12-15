@@ -268,7 +268,8 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
   stock: `random.Random` (or a subclass that keeps its `choice`, `_randbelow` and `getrandbits`),
   as the module's or `private_draws`'s generator. It calls the generator's own `getrandbits` as
   `random.Random._randbelow` does, so the outcomes and the generator state are unchanged; any other
-  generator or a patched `random.choice` is still called per draw. The shot makes its
+  generator or a patched `random.choice` is still called per draw, in the gate loop as before, which
+  keeps each outcome as the draw returns it (a float, a NumPy integer, an int past int64). The shot makes its
   `MeasurementResult` objects in the same native call (no record arrays), with an operation-to-qudit
   table and a presized flat list. Types, attributes, pickles and the results kept before a draw
   that raises are as before. `tableau_run` step of `benchmarks/compare`, ms, before / after:
@@ -380,7 +381,8 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     call. Reference-shot `random.choice` draws are taken in batches from the same Mersenne
     Twister words, so the values are the same. If a `copyreg` entry for `ExtendedTableau` is
     registered after the cache was made, the next call still makes the tableau through that
-    entry, as before. Such a cache makes the identity tableau itself only when a reference shot
+    entry, as before, and so for a copy hook set on the class (`__deepcopy__`, `__setstate__`,
+    `__reduce_ex__`), which every shot's copy runs as before. Such a cache makes the identity tableau itself only when a reference shot
     or a comparison needs it, and checks for plain params dicts more cheaply. When every params
     dict of the circuits holds only plain values, the cache checks them once, in C, and copies them
     with `dict.copy`: making the cache's snapshot went from 7.9 to 3.0 ms at unrotated d = 17 (9660
@@ -491,7 +493,9 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     `getrandbits` from C++, as `random.Random` does (`getrandbits(d.bit_length())` until below
     `d`), instead of calling `measurement_outcome` once per outcome. It does so only where
     `stock_getrandbits` allows it (stock `measurement_outcome` and a stock generator); any other
-    draw function is still called. Evidence: a test runs uncached calls at q = 2 (lazy and
+    draw function is still called, with the reference shot run in the gate loop as before
+    (`_fused_reference` returns None), which keeps each outcome as the draw returns it (a float
+    used to raise `RuntimeError: std::bad_cast` from `sample_detectors`). Evidence: a test runs uncached calls at q = 2 (lazy and
     materialised identity tableau) and q = 3 with and without the fast draw and compares outputs,
     records, final tableau and generator state. `stock_getrandbits` reads the thread's generator
     from the thread-local's own dict instead of `getattr` with a default, which raised and caught
@@ -781,6 +785,7 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
 - Add `python -m sdim.precompile` (and `sdim.precompile.precompile(dimensions, processes)`), which compiles every numba kernel of the frame sampler, the tableau gate loop, the detector error model and its sampler, and of shepherd's decoders when shepherd is installed, into numba's on-disk cache, one process per tableau width (int8, int16 and int32). After it, the first call of each step loads its kernels instead of compiling them for 20 to 30 seconds. A read-only install keeps the cache in numba's user-wide cache directory, which a new test checks. With numba's JIT switched off, or with no writable cache directory (a read-only install with a read-only home directory and NUMBA_CACHE_DIR unset), it stops at once with an error that says so, since the kernels it compiled would be lost.
 - Add `benchmarks/bench_first_call.py`, which runs the speed jobs of the stim, xtim and QuickQudits suites of `benchmarks/compare` through each tool's adapter, one fresh process per run, and reports each tool's import, the first call of every step (the comparison's first-call cells, timed the same way) and the time from process start to the last step. numba's cache is warm (filled by one untimed run, as in the comparison) or cold (empty, as after installing). `--sdim-root` measures the sdim of another checkout, so two commits can be compared in one session
 - Add `benchmarks/bench_decoder_setup.py`, which times, in one fresh process per tool and cell of `benchmarks/compare`, the first decoder build, builds on fresh models against builds on the one model that the comparison's decoder_compile row reuses, and the first two decodes of 16 shots, for shepherd's default `pymatching` decoder and for stim + PyMatching. Measured on one idle core of an AMD EPYC 7763 (median of 5 processes, q = 2, p = 0.001), a build on a fresh model takes 1.13 to 1.32 times the reused-model time for sdim and 0.98 to 1.04 for stim (unrotated L = 17: sdim 41.6 against 31.6 ms, stim 181 ms). The difference is one gen-0 garbage collection of the model's objects, which `DetectorErrorModel.from_circuit` leaves pending because it builds with the collector paused, and which the next Python code that allocates runs; `DECSETUP_GC=trace` reports the collector's time inside each build
+- shepherd: the `pymatching` decoder decodes large q = 2 `decode_shots` blocks of integer syndromes through a certified path (`decoders/_certify.py`, `CompiledMatchingDecoder._decode_certified`) once timing says that its tables pay for themselves (`_certifies`, `_worth_building`): `presolve` predicts the shots whose matching of least weight it proves unique, `certify` keeps PyMatching's 64-bit observable masks where it proves them equal to the decoding with 65 fault ids, and the other shots are decoded as before. Predictions are unchanged, and a decoder with an edge heavier than PyMatching's largest weight (2**24 - 1, which PyMatching leaves out of its graph) decodes as before. Importing the module builds a two-detector decoder 10 times when `sdim._native` is loaded, so that the first real build does not pay for the caches made once per process.
 
 ### Changed
 - `DetectorErrorModel.sample` and `CompiledDemSampler.sample` are faster with the C++ extension, and their rows are byte for byte the same for every seed. A C++ walk (`native/src/dem_walk.cpp`) runs each block of 256 shots in two passes. The first pass draws the same random numbers in the same order as the numba kernel and uses the same libm-free geometric skips, and it lists the mechanisms that fire. The second pass adds their generators to the rows, or flips their bits at q = 2. Arrays the walk does not take, and magic models, still go to the numba kernels, and so do processes that run without the extension. Measured with `benchmarks/bench_dem_sampling.py` (q = 2, p = 0.01, one fresh process per cell, µs per shot, before -> after, unpacked / bit-packed rows):

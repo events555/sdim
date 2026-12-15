@@ -27,7 +27,6 @@ import numpy as np
 import ast
 import contextlib
 import copy
-import copyreg
 import dataclasses
 import functools
 import gc
@@ -3177,7 +3176,7 @@ def _fresh_default_tableau(n: int, d: int):
     tableau's arrays: nothing else holds that tableau, so its own arrays are those of a copy.
     None where _fresh_tableau would not take it this way (the caller then does both).
     """
-    if (not _tableau_prime.JIT_ENABLED or copyreg.dispatch_table.get(ExtendedTableau) is not None
+    if (not _tableau_prime.JIT_ENABLED or not _tableau_prime.plain_copies()
             or type(n) is not int or type(d) is not int or not 2 <= d < 2 ** 31 or (d % 2 == 0 and d != 2)):
         return None
     native = _backend._native()
@@ -3196,13 +3195,13 @@ def _fresh_default_tableau(n: int, d: int):
 def _fresh_tableau(initial):
     """
     copy.deepcopy(initial), with the answer of its _fast_params cached, when that answer is the
-    kernels' parameters: the kernels on, an ExtendedTableau without a copyreg entry, an int dimension that they take,
+    kernels' parameters: the kernels on, an ExtendedTableau whose copies run no hook (plain_copies), an int dimension that they take,
     an int number of qudits n, and a state of its six arrays, distinct, C-contiguous, int64 and of
     _fast_params' shapes, besides values that deepcopy keeps as they are.  The copies are then
     distinct, writeable and aligned too.  Else None, and the caller deep-copies.
     """
     if (not _tableau_prime.JIT_ENABLED or type(initial) is not ExtendedTableau
-            or copyreg.dispatch_table.get(ExtendedTableau) is not None):
+            or not _tableau_prime.plain_copies()):
         return None
     state = initial.__getstate__()
     native = _backend._native()
@@ -3957,11 +3956,11 @@ class _FrameCache:
             return False
         initial = program.__dict__.get("initial_tableau")
         if (type(initial) is PendingIdentity and self.pending_size is not None
-                and copyreg.dispatch_table.get(ExtendedTableau) is None
+                and _tableau_prime.plain_copies()
                 and (initial.num_qudits, initial.dimension) == self.pending_size):
             # The default tableau of (n, d) is made the same every time (see Program._make_identity), so
-            # it is left pending rather than made and compared.  Under a copyreg entry registered since,
-            # it is made (through the entry, as an uncached call copies it) and compared.
+            # it is left pending rather than made and compared.  Under a copyreg entry or a copy hook on
+            # the class set since, it is made (through them, as an uncached call copies it) and compared.
             return True
         return _same_tableau(_tableau_arrays(program.initial_tableau), self.initial[1])
 
@@ -4377,7 +4376,7 @@ class Program:
             self.initial_tableau = pending
         else:
             tableau = self._stabilizer_tableau
-            if type(tableau) is ExtendedTableau and copyreg.dispatch_table.get(ExtendedTableau) is None:
+            if type(tableau) is ExtendedTableau and _tableau_prime.plain_copies():
                 # What copy.copy makes through ExtendedTableau.__copy__, without the calls.
                 initial = object.__new__(ExtendedTableau)
                 state = initial.__dict__
@@ -5544,7 +5543,10 @@ class Program:
         native = _native()
         # A pending default tableau stays pending: the shot starts from a tableau made like it.
         initial = self._shot_initial()
-        if native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial):
+        # A generator that is not stock runs the reference shot in the gate loop, as _native_records
+        # does: the native loop keeps each draw as an int64.
+        if (native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial)
+                or runner.stock_getrandbits(runner.measurement_outcome) is None):
             return None
         circuit = self.circuits[0]
         operations = compile_operations(circuit)
@@ -5670,7 +5672,7 @@ class Program:
         if limit is not None and _frame_cache_items(self.circuits) < _FIRST_CALL_CACHE_MIN_ITEMS:
             return None
         initial = self._shot_initial()
-        pending = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+        pending = type(initial) is PendingIdentity and _tableau_prime.plain_copies()
         # A first call that keeps nothing leaves the program as the uncached call does: it checks
         # before self.initial_tableau, which would make a pending tableau that a copy hook then copies.
         if limit is not None and (not pending or _frame_cache_bytes(plan, self.circuits) > limit):
@@ -5926,7 +5928,7 @@ class Program:
         # Iterate over each shot.
         for shot in range(options.shots):
             initial = self._shot_initial()
-            fresh = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+            fresh = type(initial) is PendingIdentity and _tableau_prime.plain_copies()
             if fresh:
                 # What the deep copy of the tableau it stands for is.
                 self.stabilizer_tableau = initial.make()
