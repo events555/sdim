@@ -250,7 +250,7 @@ def test_store_checks_hold_what_a_key_eq_can_free():
             return hash(expected)
 
         def __eq__(self, other):
-            del detector.params["expr"]
+            detector.params.pop("expr", None)  # a lookup can compare the same key twice
             return False
 
     def needed(source):
