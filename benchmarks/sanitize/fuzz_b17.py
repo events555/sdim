@@ -217,11 +217,17 @@ def mutate_bytes(rng, data):
     return bytes(b)
 
 
-def hostile_value(rng, v, sizes=True):
-    """A hostile replacement for state value v. sizes=False leaves out 2**31 and 2**32, which a
-    decoder takes as valid sizes and allocates (tens of GB in either backend)."""
-    choices = [-1, 0] + ([2 ** 31, 2 ** 32] if sizes else []) + [2 ** 61 + 1, 2 ** 63 - 1, 2 ** 63, None, "x", 1.5, (), [], {},
-               np.zeros(0, dtype=np.int64), np.full(3, 2 ** 40, dtype=np.int64)]
+def hostile_value(rng, v, sizes=True, big=True):
+    """
+    A hostile replacement for state value v. sizes=False leaves out 2**31 and 2**32, which a
+    decoder takes as valid sizes and allocates (tens of GB in either backend). big=False leaves out
+    every large integer: union_find's __setstate__ rebuilds in Python and allocates or loops over
+    any size it is given, in the fallback as much as with the native module.
+    """
+    large = ([2 ** 31, 2 ** 32] if sizes else []) + [2 ** 61 + 1, 2 ** 63 - 1, 2 ** 63]
+    choices = [-1, 0] + (large if big else []) + [None, "x", 1.5, (), [], {}, np.zeros(0, dtype=np.int64)]
+    if big:
+        choices.append(np.full(3, 2 ** 40, dtype=np.int64))
     if isinstance(v, np.ndarray):
         choices += [v[:-1] if v.size else v, v.astype(np.int32) if v.dtype.kind in "iu" else v,
                     v.astype(np.float64), np.ascontiguousarray(v[::-1]), v.reshape(-1)[::2]]
@@ -230,7 +236,7 @@ def hostile_value(rng, v, sizes=True):
     if isinstance(v, tuple):
         choices += [v[:-1], v + v]
     if isinstance(v, int) and not isinstance(v, bool):
-        choices += [v + 1, v - 1, -v, v * 2 ** 32]
+        choices += [v + 1, v - 1, -v] + ([v * 2 ** 32] if big else [])
     return rng.choice(choices)
 
 
@@ -276,7 +282,8 @@ def run_hostile(cases, seed0):
                     if label == "pymatching" and rng.random() < 0.5:
                         key = rng.choice(("num_observables", "num_detectors", "dimension", "edge_obs",
                                           "edge_u", "edge_v", "edge_cu", "edge_cv", "edge_weight"))
-                    st[key] = hostile_value(rng, st.get(key), sizes=label in ("circuit", "program"))
+                    st[key] = hostile_value(rng, st.get(key), sizes=label in ("circuit", "program"),
+                                            big=label != "union_find")
                     desc = f"{key}"
                 elif isinstance(state, tuple) and state:
                     lst = list(state)
