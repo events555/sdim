@@ -72,6 +72,21 @@ def env_vars(extra, tmp):
 # Workers
 
 
+RECYCLE_MB = int(os.environ.get("FUZZ_DEM_RECYCLE_MB", "1000"))
+
+
+def _rss_mb(pid) -> float:
+    """Resident set of a process in MB (0 when it is gone)."""
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+    return 0.0
+
+
 class Worker:
     """One long-lived worker process (or, with fresh=True, one process per case)."""
 
@@ -472,6 +487,11 @@ def run(args):
                 if w.fresh:
                     proc.wait()
                 w.busy = None
+                if not w.fresh and _rss_mb(proc.pid) > RECYCLE_MB:
+                    # A long-lived worker's heap only grows; near FUZZ_DEM_MEM_GB every big
+                    # allocation of the next cases would fail one-sided (RESOURCE).
+                    book.s["recycled"] = book.s.get("recycled", 0) + 1
+                    w.restart()
         for seed in [s for s, d in partial.items() if len(d) == len(names)]:
             by_env = partial.pop(seed)
             case = gen.make_case(seed)
