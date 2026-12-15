@@ -171,8 +171,12 @@ nb::object basis_state(nb::handle x, nb::handle d) {
 nb::object fresh_tableau(nb::handle state, nb::handle cls, nb::tuple keys, nb::handle atomic) {
     PyObject* s = state.ptr();
     if (!PyDict_CheckExact(s) || keys.size() != 6 || !PyType_Check(cls.ptr())) return nb::none();
-    PyObject* n = PyDict_GetItemString(s, "num_qudits");
-    PyObject* d = PyDict_GetItemString(s, "dimension");
+    // A key's __eq__ in the lookups and comparisons below, cls's attribute lookup and the __eq__ of `keys`
+    // are Python code, which can change `state`: what is read from it is held.
+    nb::object held_n = nb::borrow(PyDict_GetItemString(s, "num_qudits"));
+    nb::object held_d = nb::borrow(PyDict_GetItemString(s, "dimension"));
+    PyObject* n = held_n.ptr();
+    PyObject* d = held_d.ptr();
     if (n == nullptr || d == nullptr || !PyLong_CheckExact(n) || !PyLong_CheckExact(d)) return nb::bool_(false);
     int overflow = 0;
     const long long dv = PyLong_AsLongLongAndOverflow(d, &overflow);
@@ -183,6 +187,7 @@ nb::object fresh_tableau(nb::handle state, nb::handle cls, nb::tuple keys, nb::h
     const long long nv = PyLong_AsLongLongAndOverflow(n, &overflow);
     if (overflow) return nb::none();
     if (nv == -1 && PyErr_Occurred()) throw nb::python_error();
+    nb::object held_arrays[6];
     PyObject* arrays[6];
     for (int i = 0; i < 6; ++i) {
         PyObject* a = PyDict_GetItemWithError(s, PyTuple_GET_ITEM(keys.ptr(), i));
@@ -190,21 +195,26 @@ nb::object fresh_tableau(nb::handle state, nb::handle cls, nb::tuple keys, nb::h
             if (PyErr_Occurred()) throw nb::python_error();
             return nb::none();
         }
+        held_arrays[i] = nb::borrow(a);
         arrays[i] = a;
     }
     // keys are (x, z, ph, dx, dz, dph), as tableau_copies takes them.
     nb::object copies = tableau_copies(arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], arrays[5], nv);
     if (copies.is_none()) return nb::none();
     if (PyDict_GET_SIZE(s) != 8) {
+        const Py_ssize_t size = PyDict_GET_SIZE(s);
         Py_ssize_t pos = 0;
         PyObject *key, *value;
         while (PyDict_Next(s, &pos, &key, &value)) {
+            nb::object held_key = nb::borrow(key), held_value = nb::borrow(value);
             bool array_key = false;
             for (int i = 0; i < 6 && !array_key; ++i) {
                 const int same = PyObject_RichCompareBool(key, PyTuple_GET_ITEM(keys.ptr(), i), Py_EQ);
                 if (same < 0) throw nb::python_error();
                 array_key = same;
             }
+            // A comparison changed state (Python's loop over it would raise): the Python code takes it.
+            if (PyDict_GET_SIZE(s) != size) return nb::none();
             if (array_key) continue;
             const int known = PySequence_Contains(atomic.ptr(), reinterpret_cast<PyObject*>(Py_TYPE(value)));
             if (known < 0) throw nb::python_error();

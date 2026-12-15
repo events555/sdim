@@ -560,6 +560,39 @@ def test_store_block_arrays_holds_its_blocks_while_len_runs():
     assert out[0].tolist() == [1, 2, 3] and out[5].tolist() == [0, 1, 2] and out[7] == [1, 2, 3]
 
 
+def test_fresh_tableau_holds_what_it_reads_from_the_state_while_a_key_eq_runs():
+    _require_native()
+    from sdim import _native
+
+    keys = ("x", "z", "ph", "dx", "dz", "dph")
+    state = {}
+
+    class Emptying:
+        def __hash__(self):
+            return 12345        # no lookup compares it: only the loop over the state's keys does
+
+        def __eq__(self, other):
+            state.clear()
+            return False
+
+    class Tableau:
+        pass
+
+    def fill():
+        state["num_qudits"] = 2
+        state["dimension"] = int("1000003")         # a heap int that only the state holds
+        for k in keys:
+            state[k] = np.zeros(2 if k in ("ph", "dph") else (2, 2), dtype=np.int64)
+
+    state[Emptying()] = 0
+    fill()
+    assert _native.fresh_tableau(state, Tableau, keys, (int,)) is None     # the state changed: Python's path
+    state["extra"] = 0
+    fill()
+    made = _native.fresh_tableau(state, Tableau, keys, (int,))
+    assert type(made) is Tableau and made._fast_key[6:8] == (1000003, 2)
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):
