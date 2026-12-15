@@ -102,11 +102,11 @@ These supplemental jobs do not replace any default comparison.
 ## The circuits
 
 The circuits are Z-basis memory experiments of the repetition code, the rotated surface code and
-the unrotated surface code. They run for L rounds at distance L, at any prime d. At d = 2 they
+the unrotated surface code. They run for d rounds at distance d, at any prime q. At q = 2 they
 match stim's generated `repetition_code:memory` and `surface_code:{rotated,unrotated}_memory_z`
-circuits: same qubit counts, same detector counts, and a circuit distance of L. The
+circuits: same qubit counts, same detector counts, and a circuit distance of d. The
 `circuits.py` docstring gives the details, including the signs that make the checks commute at
-d > 2, the CX orders, and the four noise models:
+q > 2, the CX orders, and the four noise models:
 
 - `dep`: stim's standard circuit noise.
 - `dep1`: the same, with the two-qudit depolarizing channel replaced by one-qudit depolarizing on
@@ -146,7 +146,7 @@ A cell that is not a number shows its status instead:
 
 | Status | Meaning |
 |---|---|
-| `not supported` | The tool has no equivalent of this step, or cannot express this circuit (for example its noise channel, or a large d). The reason is listed under the table. |
+| `not supported` | The tool has no equivalent of this step, or cannot express this circuit (for example its noise channel, or a large q). The reason is listed under the table. |
 | `refused` | The tool raised an error for one of its own documented limits. |
 | `error` | The step raised an exception. The reason is in the JSON. |
 | `timeout` | The step ran past `--timeout`. The runner killed it and continued with the next step in a new process. |
@@ -172,7 +172,7 @@ version, its install commands and a check command.
 
 ## stim
 
-stim is a qubit-only stabilizer simulator, so it is compared with sdim at d = 2 only
+stim is a qubit-only stabilizer simulator, so it is compared with sdim at q = 2 only
 (`suite_stim.py`, adapter `adapters/stim_adapter.py`). The runner starts it with
 `COMPARE_PYTHON_STIM`, here `/root/venv-stim/bin/python`.
 
@@ -233,7 +233,7 @@ nice -n 10 python benchmarks/compare/run.py --suites stim
 ## QuickQudits
 
 [QuickQudits](https://github.com/QUICK-JKU/QuickQudits) (Apache-2.0) is a stabilizer tableau and
-Pauli frame simulator for prime d. The suite `quickqudits` (`suite_quickqudits.py`, adapter
+Pauli frame simulator for prime q. The suite `quickqudits` (`suite_quickqudits.py`, adapter
 `adapters/quickqudits_adapter.py`) compares it with sdim on the `fresh_ancillas=True` circuits with
 noise `dep1`, `biased` and `none`. QuickQudits has no reset, no two-qudit noise, no detectors and no
 detector error model.
@@ -265,7 +265,7 @@ nice -n 10 python benchmarks/compare/run.py --quick --suites quickqudits
 The full suite is `nice -n 10 python benchmarks/compare/run.py --suites quickqudits` (about 25 minutes
 of CPU). Its slowest cells, QuickQudits' samplers at q = 1031, take a few minutes each, so on a busy
 machine add `--timeout 600`. QuickQudits
-stores each noise channel as a dense table of d^2 probabilities, so its noisy circuits at
+stores each noise channel as a dense table of q^2 probabilities, so its noisy circuits at
 q >= 65537 are marked `memory` before they run (the reason gives the size). Like every suite, its
 timing tables say "Provisional timings: measured on a shared machine" unless the run was made
 with `--quiet-machine`.
@@ -310,8 +310,8 @@ The suite `suite_xtim.py`, with the adapter `adapters/xtim_adapter.py`, compares
 - The DEM lines, mechanism by mechanism after merging by symptom: sdim's
   `DetectorErrorModel.to_lines()` against xtim's `detector_error_model_text()`, and xtim's
   decomposed DEM against its plain one.
-- Speed of the same steps against L.
-- xtim's refusals: d > 2, raw measurement records, and decoding.
+- Speed of the same steps against d.
+- xtim's refusals: q > 2, raw measurement records, and decoding.
 - A section on T gates. It covers what each tool supports and the structure of each extended DEM,
   without timings.
 

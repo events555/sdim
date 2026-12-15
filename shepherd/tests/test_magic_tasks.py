@@ -13,7 +13,7 @@ The checks:
     was before tasks could have T gates,
   * a batch of the worker counts exactly the discards and errors of the magic sampler's rows
     for the same seed, filtered by the post-selected detectors,
-  * `collect` runs such tasks at small and large d, with "none" and "union_find",
+  * `collect` runs such tasks at small and large q, with "none" and "union_find",
   * the first-order decoder model is built once per model, in the collecting process, and not at
     all for "none" or for settings that read no model,
   * a Study whose experiment has T gates runs through the same tasks,

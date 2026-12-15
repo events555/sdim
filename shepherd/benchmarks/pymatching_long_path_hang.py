@@ -15,9 +15,9 @@ Measured with PyMatching 2.4.0 (each case in its own process):
 - weight 5.700443573390687, n = 400: it returns for k = 1, 10 and 50, and hangs for k = 100 and
   169. n does not matter as long as k < n.
 
-The "pymatching_keppens" decoder met this on a DEM with d = 3, 400 detectors, one boundary line
+The "pymatching_keppens" decoder met this on a DEM with q = 3, 400 detectors, one boundary line
 {0: 1, observable: 1} and lines {t: 1, t + 1: 2}: its graph is two such chains of 400 nodes with
-weight log((1 - q) / q) at q = 0.01 / 3, and a shot with one defect at detector 169 (value 2)
+weight log((1 - r) / r) at r = 0.01 / 3, and a shot with one defect at detector 169 (value 2)
 needs a path of 170 edges to the boundary. Each case runs in a subprocess with a timeout, so
 this script never hangs itself. It is not part of the test suite.
 """

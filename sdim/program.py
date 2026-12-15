@@ -67,7 +67,7 @@ GATE_FUNCTIONS: dict[int, Callable] = {
     15: apply_measure_x, # Measure gate in X basis
     16: apply_reset, # Reset gate
     17: apply_single_qudit_noise, # Single qudit Pauli noise gate ('d', 'f', 'p' or a 'pauli_probs' table), skipped in the noiseless reference tableau shot of the frame sampler
-    18: apply_two_qudit_noise, # 2 qudit Pauli noise gate, uniform non-identity with probability 'prob', an explicit 'prob_dist' over the d**4 Paulis, or a 'pauli_probs' table; skipped in the noiseless reference shot
+    18: apply_two_qudit_noise, # 2 qudit Pauli noise gate, uniform non-identity with probability 'prob', an explicit 'prob_dist' over the q**4 Paulis, or a 'pauli_probs' table; skipped in the noiseless reference shot
     19: apply_I, # Generic detectors
     20: apply_I, # Logical operator detectors
     21: apply_I, # TICK, do nothing.
@@ -193,13 +193,13 @@ class NoiseModel:
         table_offset[j]: start of this gate's table in table_cdf and table_exponents (kinds 5 and 6
             only, else -1).
         table_size[j]: the number of entries of this gate's table (kinds 5 and 6 only, else 0).
-    cdf_data holds the normalized cumulative distributions over the d**4 two-qudit Paulis, each
+    cdf_data holds the normalized cumulative distributions over the q**4 two-qudit Paulis, each
     computed exactly as np.random.choice computes it.
     table_cdf holds, for each distinct pauli_probs table, the cumulative distribution of its entry
     given that the gate fires, ending in 1.0, and table_exponents (shape (entries, 4)) holds the
     exponents (x1, z1, x2, z2) of each entry, with x2 = z2 = 0 for N1.  For a table of class keys
     (kind 6) a row holds the class's support pattern instead, 1 on a starred coordinate and 0
-    elsewhere, and the kernel draws each starred exponent uniformly from 1 .. d - 1.  Gates whose
+    elsewhere, and the kernel draws each starred exponent uniformly from 1 .. q - 1.  Gates whose
     tables have equal content share one copy.  The table fields may be left out (None) when no
     gate has kind 5 or 6.
     """
@@ -292,7 +292,7 @@ def _prob_dist_cdf(distribution, dimension: int) -> np.ndarray:
     """
     Validates an N2 prob_dist exactly as the sampled path does and returns its cumulative distribution.
 
-    The checks run in the same order as before: the length, then the d**4 size limit, then
+    The checks run in the same order as before: the length, then the q**4 size limit, then
     np.random.choice's own checks (1-D, non-negative, no NaN, sums to 1).  The returned array is
     the normalized cumulative sum np.random.choice draws from, so searching it with a uniform
     draw gives the same distribution.
@@ -445,8 +445,8 @@ def _rng_next_hit(state, log_q, s, limit):
 # --------------------------------------------------------------------------
 # Frame kernel
 #
-# Frame values are kept reduced to [0, d) after every gate, so no intermediate value exceeds
-# 2 * d (or d**2 for MUL) and nothing can overflow int64 for d < 2**31.
+# Frame values are kept reduced to [0, q) after every gate, so no intermediate value exceeds
+# 2 * q (or q**2 for MUL) and nothing can overflow int64 for q < 2**31.
 #
 # Z-frame liveness: the Z part of the frame only matters where it can still flow into the X part
 # (through H, H_INV or M_X) before M or RESET overwrites it with a random value.  M_X records the
@@ -559,13 +559,13 @@ def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng, table_st
 
     A pauli_probs gate (kind 5) picks its entry with one draw and a binary search of its
     conditional cumulative distribution, table_cdf[table_start:table_start + table_len], so the
-    cost is logarithmic in the number of entries and does not depend on d.  A table of class keys
-    (kind 6) picks its class the same way, and then draws an exponent uniformly from 1 .. d - 1
-    for each starred coordinate (each 1 of the row), with _rng_below, which is exact for every d
+    cost is logarithmic in the number of entries and does not depend on q.  A table of class keys
+    (kind 6) picks its class the same way, and then draws an exponent uniformly from 1 .. q - 1
+    for each starred coordinate (each 1 of the row), with _rng_below, which is exact for every q
     below 2**63.  It draws one number per starred coordinate whether or not the Z part is live.
     """
     if kind == _NOISE_N1_D:
-        r = 1 + _rng_below(rng, d * d - 1)  # uniform non-identity (a, b), r = a + d * b
+        r = 1 + _rng_below(rng, d * d - 1)  # uniform non-identity (a, b), r = a + q * b
         _add_one(x[a], s, r % d, d)
         if za_live:
             _add_one(z[a], s, r // d, d)
@@ -591,7 +591,7 @@ def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng, table_st
         z2 = table_exponents[lo, 3]
         if kind == _NOISE_PAULI_CLASS:
             # The row is the class's support pattern: each starred coordinate gets an exponent
-            # uniform on 1 .. d - 1.
+            # uniform on 1 .. q - 1.
             if x1 != 0:
                 x1 = 1 + _rng_below(rng, d - 1)
             if z1 != 0:
@@ -725,7 +725,7 @@ def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, reco
     Applies frame ops start..end-1 to the shots first..last-1 of the `shots` shots.
 
     pa/pb carry per-op data: the record row for M/M_X/RESET, the noise gate index for N1/N2, and
-    (a mod d, a^-1 mod d) for MUL; zf holds the Z-liveness flags.  Frame entries stay in [0, d).
+    (a mod q, a^-1 mod q) for MUL; zf holds the Z-liveness flags.  Frame entries stay in [0, q).
     Measurement-like ops write the outcome shift of shot s into records[row, s - first].
 
     With lazy=True (sampled noise), the shots run in blocks of `block` shots, and x and z are
@@ -885,7 +885,7 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
     Every gate of kind 5 or 6 that can fire must have a table inside table_cdf whose slice is a
     cumulative distribution: finite, non-decreasing and ending at exactly 1.0.  The rows of a
     gate of kind 6 are support patterns, with entries 0 and 1 only.  The checks cost one pass over
-    the gates and one over the table entries, and nothing in d.
+    the gates and one over the table entries, and nothing in q.
 
     Args:
         noise_model (NoiseModel): The noise model, with the table fields set or all None.
@@ -902,7 +902,7 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
         ValueError: If a gate of kind 5 or 6 has mode 3 (a prob_dist draw), a gate of kind 5 or 6
             that can fire has no table, a table reaches outside table_cdf, a used slice of
             table_cdf is not finite, non-decreasing and ending at 1.0, table_exponents is not of
-            shape (len(table_cdf), 4), an exponent is outside 0 .. d - 1, or a row used by a gate
+            shape (len(table_cdf), 4), an exponent is outside 0 .. q - 1, or a row used by a gate
             of kind 6 holds an entry other than 0 and 1.
     """
     num = kinds.shape[0]
@@ -972,7 +972,7 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
 @dataclass
 class _FrameRun:
     """Raw output of the frame simulation, before it is turned into result objects."""
-    records: np.ndarray            # (num_records, shots) int32: x mod d at each M / M_X / RESET, in circuit order
+    records: np.ndarray            # (num_records, shots) int32: x mod q at each M / M_X / RESET, in circuit order
     record_qudit: np.ndarray       # qudit of each record
     record_round: np.ndarray       # measurement round of each record on its qudit
     detector_results: DetectorResults
@@ -988,8 +988,8 @@ class _FramePlan:
     op: np.ndarray                 # the frame ops (instructions that change the frame), in circuit order
     qa: np.ndarray
     qb: np.ndarray
-    pa: np.ndarray                 # record row (M / M_X / RESET), noise gate index (N1 / N2), or a mod d (MUL)
-    pb: np.ndarray                 # a^-1 mod d (MUL)
+    pa: np.ndarray                 # record row (M / M_X / RESET), noise gate index (N1 / N2), or a mod q (MUL)
+    pb: np.ndarray                 # a^-1 mod q (MUL)
     zf: np.ndarray                 # Z-liveness flags of each op
     z_live0: np.ndarray            # which qudits' initial random Z can reach the X frame
     record_ops: np.ndarray         # the op index of each record
@@ -1085,7 +1085,7 @@ def _prepare_frame(ir_array: np.ndarray, max_rounds: int, n_qudits: int, dimensi
     # Shift rows seen by detectors: the M and M_X records, in order.
     measurement_rows = pa[record_ops[op[record_ops] != 16]]
 
-    # MUL multiplies X by a and Z by a^-1 mod d.
+    # MUL multiplies X by a and Z by a^-1 mod q.
     for i in np.flatnonzero(op == 22).tolist():
         scalar = int(scalars[i]) % d
         pa[i] = scalar
@@ -1188,7 +1188,7 @@ class _FrameStream:
             raise ValueError(f"Cannot run the frame from shot {first} to shot {last} of {plan.shots} "
                              f"in blocks of {self.block}.")
         if records is None:
-            # Records hold values in [0, d) with d < 2**31, so int32 is exact and halves their memory.
+            # Records hold values in [0, q) with q < 2**31, so int32 is exact and halves their memory.
             records = np.empty((plan.num_records, last - first), dtype=np.int32)
         if last > first:
             if self.x is None:
@@ -1223,7 +1223,7 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
     if noise_array is None:
         records = _FrameStream(plan, noise_model).run(shots)
     else:
-        # Records hold values in [0, d) with d < 2**31, so int32 is exact and halves their memory.
+        # Records hold values in [0, q) with q < 2**31, so int32 is exact and halves their memory.
         records = np.empty((plan.num_records, shots), dtype=np.int32)
         # Injected noise: same random draws, in the same order, as the previous sampler.
         if num_noise:
@@ -1270,10 +1270,10 @@ _FLOAT_EXACT_BOUND = 1 << 52
 @_kernel
 def _floor_mod_int64(values, d, out):
     """
-    out[i] = values[i] % d with Python's sign rule, for d >= 1, without a hardware division.
+    out[i] = values[i] % q with Python's sign rule, for q >= 1, without a hardware division.
 
-    For |v| < 2**52, v and v * (1 / d) are within one rounding of exact, so the float quotient is
-    off by at most one and the remainder needs at most one correction by d.  Larger values use
+    For |v| < 2**52, v and v * (1 / q) are within one rounding of exact, so the float quotient is
+    off by at most one and the remainder needs at most one correction by q.  Larger values use
     the integer remainder.
     """
     inv = 1.0 / d
@@ -1295,8 +1295,8 @@ _INT64 = np.dtype(np.int64)
 
 def _detector_mod(value, d: int):
     """
-    Returns value % d, the last step of every compiled detector expression.  In the frame sampler,
-    ring expressions are evaluated exactly mod d; other expressions are evaluated with NumPy int64
+    Returns value % q, the last step of every compiled detector expression.  In the frame sampler,
+    ring expressions are evaluated exactly mod q; other expressions are evaluated with NumPy int64
     arithmetic as before, which is exact as long as their intermediate values stay within int64.
 
     NumPy's int64 remainder costs a hardware division per entry, which dominates detector
@@ -1317,7 +1317,7 @@ def _detector_mod(value, d: int):
 
 
 def _pow_mod(base, exponent: int, d: int):
-    """base ** exponent mod d for |base| < d and exponent >= 1, reducing every product mod d."""
+    """base ** exponent mod q for |base| < q and exponent >= 1, reducing every product mod q."""
     result = None
     while True:
         if exponent & 1:
@@ -2192,12 +2192,12 @@ def _check_record_references(circuits: list, *, check_gates: bool = False) -> No
 # --------------------------------------------------------------------------
 # Ring expressions in the frame sampler
 #
-# The frame sampler evaluates detector expressions on int64 rows of record values in [0, d).  A sum
-# of a few products already leaves int64 for d near 2**31, as do literals of 2**63 or more and
-# powers of records at any d.  Ring expressions are built from integer literals, rec[j], +, -,
-# unary + and -, *, ** by a non-negative literal and % by a literal that d divides, so they need
-# their operands only mod d.  The frame sampler evaluates one that could leave int64 by calling its
-# compiled function on _RingRows, which reduce operands mod d where needed (see _detector_values).
+# The frame sampler evaluates detector expressions on int64 rows of record values in [0, q).  A sum
+# of a few products already leaves int64 for q near 2**31, as do literals of 2**63 or more and
+# powers of records at any q.  Ring expressions are built from integer literals, rec[j], +, -,
+# unary + and -, *, ** by a non-negative literal and % by a literal that q divides, so they need
+# their operands only mod q.  The frame sampler evaluates one that could leave int64 by calling its
+# compiled function on _RingRows, which reduce operands mod q where needed (see _detector_values).
 
 _INT64_MAX = 2 ** 63 - 1
 
@@ -2228,10 +2228,10 @@ class _NotRing(Exception):
 
 class _RingEvaluation:
     """
-    One call of a compiled detector function on _RingRows, for a dimension d below 2**31.
+    One call of a compiled detector function on _RingRows, for a dimension q below 2**31.
 
-    `reduced` says whether an operand was reduced mod d, after which the rows hold values only mod
-    d.  `other` says whether a % that is not a ring operation ran, which the rows follow in int64
+    `reduced` says whether an operand was reduced mod q, after which the rows hold values only mod
+    q.  `other` says whether a % that is not a ring operation ran, which the rows follow in int64
     as the compiled function would.  A call that needs both raises _NotRing, as does an operand
     that is neither an int nor a _RingRow, or a power by anything but an int k >= 0.
     """
@@ -2256,7 +2256,7 @@ class _RingEvaluation:
         return (x, abs(x)) if abs(x) <= _INT64_MAX else self.reduce((x, abs(x)))
 
     def reduce(self, term):
-        """The term mod d: as it is if its magnitude is below d, an int's residue of least magnitude, or the row mod d."""
+        """The term mod q: as it is if its magnitude is below q, an int's residue of least magnitude, or the row mod q."""
         value, bound = term
         if bound < self.d:
             return term
@@ -2273,7 +2273,7 @@ class _RingEvaluation:
         a, b = self.term(a), self.term(b)
         combine = operator.mul if op is operator.mul else operator.add
         # The right operand first: long sums nest to the left, so this reduces their terms rather
-        # than the running sum.  Two reduced operands never leave int64, as (d - 1)**2 < 2**62.
+        # than the running sum.  Two reduced operands never leave int64, as (q - 1)**2 < 2**62.
         if combine(a[1], b[1]) > _INT64_MAX:
             b = self.reduce(b)
             if combine(a[1], b[1]) > _INT64_MAX:
@@ -2297,11 +2297,11 @@ class _RingEvaluation:
         return _RingRow(term[0] ** k, bound, self)
 
     def modulo(self, a, b):
-        """a % b, where a or b is a _RingRow.  % by a nonzero int multiple of d is a ring operation."""
+        """a % b, where a or b is a _RingRow.  % by a nonzero int multiple of q is a ring operation."""
         if type(b) is int and b and b % self.d == 0:
             if abs(b) > _INT64_MAX:
                 self.mark_reduced()
-                return a  # a % b is a mod d
+                return a  # a % b is a mod q
             return _RingRow(_detector_mod(a.row, b), abs(b) - 1, self)
         if self.reduced:
             raise _NotRing
@@ -2341,9 +2341,9 @@ def _ring_operator(op, reflected: bool):
 class _RingRow:
     """
     The values of part of a detector expression, one int64 entry per shot, with a bound on their
-    magnitude over all record rows in [0, d).  Its operators reduce operands mod d only where a
+    magnitude over all record rows in [0, q).  Its operators reduce operands mod q only where a
     value could leave int64, so the row holds the part's int64 values until an operand is reduced,
-    and its values mod d after.
+    and its values mod q after.
     """
     __slots__ = ('row', 'bound', 'evaluation')
 
@@ -2398,7 +2398,7 @@ _RING_NODES = frozenset([ast.Expression, ast.Constant, ast.Subscript, ast.Name, 
 def _ring_tree(source: str, d: int):
     """
     The syntax tree of a source made of _RING_TOKENS if it is a ring expression, else None: no
-    call or tuple, every % by an integer literal that d divides and every ** by a non-negative one.
+    call or tuple, every % by an integer literal that q divides and every ** by a non-negative one.
     _RingRows see only the values of these operands, which may come from arithmetic on literals
     instead.
     """
@@ -2442,13 +2442,13 @@ _NONZERO_NUMBER = re.compile(r"[1-9][0-9]*+")
 def _could_leave_int64(source: str, d: int) -> bool:
     """
     Whether `source` is made of _RING_TOKENS and its compiled function could leave int64 on records
-    in [0, d), as far as cheap bounds tell; _RingRows decide the rest exactly.
+    in [0, q), as far as cheap bounds tell; _RingRows decide the rest exactly.
 
     Most detectors are short sums of records with small coefficients (see _SMALL_LINEAR).  Every
     value of another sum of terms c * rec[j], c * c', rec[j] and c is at most the sum over its
-    terms of |c| * max(d - 1, 1), |c * c'|, max(d - 1, 1) and |c|.  In any other source of rec[j],
+    terms of |c| * max(q - 1, 1), |c * c'|, max(q - 1, 1) and |c|.  In any other source of rec[j],
     decimal literals, + - * % and parentheses, as |a % b| < |b|, every value is at most the sum of
-    max(d - 1, 1) per record and of its numbers other than 0 (literals, and record indices, which
+    max(q - 1, 1) per record and of its numbers other than 0 (literals, and record indices, which
     only make the bound larger) if it has no *, and else their product times 2 for each + or -.
     Literals are only read from sources of at most 4000 characters, which cannot hold one too long
     for int().
@@ -2492,9 +2492,9 @@ _RING_TREE_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: 
 
 def _ring_tree_values(tree, rows, d: int):
     """
-    The value mod d of a ring expression's syntax tree (see _ring_tree) on _RingRows of the int64
+    The value mod q of a ring expression's syntax tree (see _ring_tree) on _RingRows of the int64
     shift rows, as a row.  Unlike its compiled function, this takes the large powers of constants
-    mod d.  The tree is walked with a stack, as sources can nest deeply.
+    mod q.  The tree is walked with a stack, as sources can nest deeply.
     """
     evaluation = _RingEvaluation(d)
     rec = [_RingRow(row, d - 1, evaluation) for row in rows]
@@ -2535,7 +2535,7 @@ def _ring_tree_values(tree, rows, d: int):
 
 def _detector_values(function, compiled_from, rows):
     """
-    The values of a function from _compile_detector on int64 shift rows: exact mod d for a ring
+    The values of a function from _compile_detector on int64 shift rows: exact mod q for a ring
     expression, and the function's own int64 values for any other.  The first call for each
     (source, dimension) finds out which, and records it in _RING_SOURCES; a call that fails for
     another reason, such as rows that do not fit the expression, records nothing.
@@ -2625,7 +2625,7 @@ def _compile_detector(source: str, dimension: int):
     is complete when the first lambda compiles, so it is compiled once.
 
     Only a function of the first kind keeps (source, dimension), as `compiled_from`, for the frame
-    sampler: ring expressions are evaluated exactly mod d (see _RingRow); other expressions are
+    sampler: ring expressions are evaluated exactly mod q (see _RingRow); other expressions are
     evaluated with NumPy int64 arithmetic as before, which is exact as long as their intermediate
     values stay within int64.
     """
@@ -2659,11 +2659,11 @@ def _evaluate_detectors(gate_ids: np.ndarray, records: np.ndarray, measurement_r
     """
     Evaluates the detector and observable functions, in circuit order, on the measurement shifts.
 
-    Each function gets the list of shift rows (x mod d at each measurement it reads, one int64
+    Each function gets the list of shift rows (x mod q at each measurement it reads, one int64
     entry per shot) that the frame loop used to hand it.  Shift rows never change once written,
     so evaluating after the frame loop gives the same values as evaluating in place.
 
-    Ring expressions are evaluated exactly mod d: a function from _compile_detector whose ring
+    Ring expressions are evaluated exactly mod q: a function from _compile_detector whose ring
     expression could leave int64 is called on _RingRows (see _detector_values).  Other expressions
     are evaluated with NumPy int64 arithmetic as before, which is exact as long as their
     intermediate values stay within int64.
@@ -2701,10 +2701,10 @@ def simulate_frame(ir_array: np.ndarray, reference_results: np.ndarray,
     """
     Simulates quantum circuit using Pauli frame simulation.
 
-    The frame update loop runs in a compiled kernel and keeps every frame entry reduced mod d,
+    The frame update loop runs in a compiled kernel and keeps every frame entry reduced mod q,
     so it cannot overflow for any dimension below 2**31.  Detector and observable expressions
     are evaluated on the measurement shifts: ring expressions (see _RingRow) are evaluated
-    exactly mod d; other expressions are evaluated with NumPy int64 arithmetic as before, which
+    exactly mod q; other expressions are evaluated with NumPy int64 arithmetic as before, which
     is exact as long as their intermediate values stay within int64.
     
     Args:
@@ -2827,13 +2827,13 @@ def _cached_linear_form(source: str, d: int):
 
 def _linear_form(source: str, d: int):
     """
-    The detector expression `source` as (constant, {j: coefficient}) mod d, when it is a ring
+    The detector expression `source` as (constant, {j: coefficient}) mod q, when it is a ring
     expression (see _ring_tree) that is linear in its records rec[j], else None.
 
-    The frame sampler evaluates ring expressions exactly mod d, so for these sources
-    (constant + sum of coefficient * rec[j]) mod d is the value the compiled function gives.
-    Literals and coefficients of any size are reduced mod d.  % by a nonzero multiple of d (the
-    only % in a ring expression) keeps the value mod d.  A power of a constant is taken mod d, and
+    The frame sampler evaluates ring expressions exactly mod q, so for these sources
+    (constant + sum of coefficient * rec[j]) mod q is the value the compiled function gives.
+    Literals and coefficients of any size are reduced mod q.  % by a nonzero multiple of q (the
+    only % in a ring expression) keeps the value mod q.  A power of a constant is taken mod q, and
     a power of a record expression is linear only for the exponents 0 and 1.  The tree is walked
     with a stack, as sources can nest deeply.
 
@@ -2906,11 +2906,11 @@ _DETECTOR_TILE = 64
 @_kernel
 def _linear_targets(records, offsets, rows, coefs, consts, cols, d, acc, out):
     """
-    out[s, cols[t]] = (consts[t] + sum of coefs[k] * records[rows[k], s]) mod d, with k from
+    out[s, cols[t]] = (consts[t] + sum of coefs[k] * records[rows[k], s]) mod q, with k from
     offsets[t] to offsets[t + 1] - 1, for every target t and shot s.
 
-    Records and coefficients are in [0, d) with d < 2**31, so a product is below 2**62.
-    Coefficients 1 and d - 1 add or subtract with one correction instead of a division.  The
+    Records and coefficients are in [0, q) with q < 2**31, so a product is below 2**62.
+    Coefficients 1 and q - 1 add or subtract with one correction instead of a division.  The
     shots go in tiles of _DETECTOR_TILE, and acc (one entry per shot of a tile) holds the target's
     values while its terms are added.
     """
@@ -2951,9 +2951,9 @@ _RECORD_TILE = 64
 @_kernel
 def _records_by_shot(shifts, reference, d, out):
     """
-    out[s, r] = (reference[r] + shifts[r, s]) mod d, for entries of both inputs in [0, d).
+    out[s, r] = (reference[r] + shifts[r, s]) mod q, for entries of both inputs in [0, q).
 
-    The sum is below 2 * d, so one conditional subtraction reduces it.  Shots go in tiles of
+    The sum is below 2 * q, so one conditional subtraction reduces it.  Shots go in tiles of
     _RECORD_TILE, so a tile's rows of out stay in cache while every record is written into them.
     """
     num_records = shifts.shape[0]
@@ -3301,7 +3301,7 @@ class _ReferenceRecords:
 
     def reference(self, record_qudit: np.ndarray, dimension: int) -> np.ndarray | None:
         """
-        The outcomes mod d in the order of records on the qudits `record_qudit`, when that is the
+        The outcomes mod q in the order of records on the qudits `record_qudit`, when that is the
         order of the measurements here (it is for records of the same circuits), else None.
         """
         if not np.array_equal(self.slots, record_qudit):
@@ -3361,7 +3361,7 @@ class _TableauShots:
         self.position = 0
 
     def next(self, count: int) -> np.ndarray:
-        """The shifts (value - reference value) mod d of the next `count` shots, (num_records, count) int64."""
+        """The shifts (value - reference value) mod q of the next `count` shots, (num_records, count) int64."""
         values = np.zeros((self.num_records, 0), dtype=np.int64)
         if count:
             program = self.program
@@ -3687,7 +3687,7 @@ _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
 # native call each, with the steps between them here).
 _NATIVE_FUSED_PREP = True
-# Whether _fused_reference runs the reference shot of a pending default tableau at d = 2 on a
+# Whether _fused_reference runs the reference shot of a pending default tableau at q = 2 on a
 # LazyTableau (False: on the int64 arrays of a fresh default tableau, the same results and tableau).
 _LAZY_REFERENCE = True
 # Whether _fused_reference has sdim._native build the detectors and their linear rows (see _store_detectors).
@@ -3985,7 +3985,7 @@ class _FrameCache:
         if (type(initial) is PendingIdentity and self.pending_size is not None
                 and _tableau_prime.plain_copies()
                 and (initial.num_qudits, initial.dimension) == self.pending_size):
-            # The default tableau of (n, d) is made the same every time (see Program._make_identity), so
+            # The default tableau of (n, q) is made the same every time (see Program._make_identity), so
             # it is left pending rather than made and compared.  Under a copyreg entry or a copy hook on
             # the class set since, it is made (through them, as an uncached call copies it) and compared.
             return True
@@ -4095,7 +4095,7 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
 
 
 def _slow_choice_draws(rng, d: int, count: int) -> np.ndarray:
-    """[rng.choice(range(d)) for _ in range(count)], as an int64 array."""
+    """[rng.choice(range(q)) for _ in range(count)], as an int64 array."""
     choice = rng.choice
     return np.array([choice(range(d)) for _ in range(count)], dtype=np.int64)
 
@@ -4103,10 +4103,10 @@ def _slow_choice_draws(rng, d: int, count: int) -> np.ndarray:
 def _fast_choice_draws(rng, d: int, count: int) -> np.ndarray:
     """
     What _slow_choice_draws returns, with the generator left in the same state, for a plain
-    random.Random and 2 <= d < 2**32.  rng.choice(range(d)) is _randbelow(d): getrandbits(k) with
-    k = d.bit_length(), drawn again while it is d or more, and getrandbits(k) for k <= 32 is the
+    random.Random and 2 <= q < 2**32.  rng.choice(range(q)) is _randbelow(q): getrandbits(k) with
+    k = q.bit_length(), drawn again while it is q or more, and getrandbits(k) for k <= 32 is the
     top k bits of one 32-bit word of the Mersenne Twister.  getrandbits(32 m) is the next m words,
-    the first one the least significant.  So the draws are the words below d (shifted) in order,
+    the first one the least significant.  So the draws are the words below q (shifted) in order,
     and drawing m words, m the draws still to make, never takes a word past the last draw's.
     """
     shift = 32 - d.bit_length()
@@ -4134,7 +4134,7 @@ _SLOW_DRAWS = 0
 
 def _choice_draws(rng, d: int, count: int) -> np.ndarray:
     """
-    The draws [rng.choice(range(d)) for _ in range(count)] of a reference shot as an int64 array,
+    The draws [rng.choice(range(q)) for _ in range(count)] of a reference shot as an int64 array,
     with rng (a random.Random, or the `random` module) left as those calls leave it.
     """
     global _FAST_CHOICE, _SLOW_DRAWS
@@ -4649,7 +4649,7 @@ class Program:
         The Pauli frame sampler needs a program that starts in a computational basis state, such as the default |0...0>.
         If the initial `tableau` is not one, the shots after the reference shot run on the tableau instead, which is as
         slow as `force_tableau=True`, and the results take the frame sampler's form described below.  Detectors are then
-        evaluated on each shot's outcome shifts from the reference shot, (value - reference value) mod d, as for frame shots.
+        evaluated on each shot's outcome shifts from the reference shot, (value - reference value) mod q, as for frame shots.
 
         Random measurement outcomes are drawn from Python's `random` module, and noise (on the tableau and in the frame
         sampler) from NumPy's global generator (`np.random`), so seed both (`random.seed` and `np.random.seed`) to
@@ -4782,8 +4782,8 @@ class Program:
         holds simulate's values.  The values do not depend on chunk_size or dtype.
 
         Detectors and observables that are linear in their records (sums of integer multiples
-        of rec[k] and integers, with % only by multiples of d and ** only of constants or by 0
-        and 1) are evaluated mod d in a compiled loop, at a cost per shot that follows their
+        of rec[k] and integers, with % only by multiples of q and ** only of constants or by 0
+        and 1) are evaluated mod q in a compiled loop, at a cost per shot that follows their
         number of terms.  Any other expression is evaluated by its compiled function, as in
         `simulate`.
 
@@ -4800,7 +4800,7 @@ class Program:
         A program whose initial tableau is not a computational basis state cannot use the frame
         simulator.  As in `simulate`, its shots then run on the tableau, which is as slow as
         `force_tableau=True`, and detectors are evaluated on each outcome's shift from the
-        reference shot, (value - reference value) mod d.
+        reference shot, (value - reference value) mod q.
 
         Afterwards `measurement_results` holds the reference shot alone, and
         `stabilizer_tableau` the reference shot's final state.
@@ -4846,7 +4846,7 @@ class Program:
                 time, in whole blocks of 256 shots.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
-                holds d - 1.  Any other integer dtype must hold d - 1.
+                holds q - 1.  Any other integer dtype must hold q - 1.
             bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
                 `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
                 column c in bit c % 8 (least significant first) of byte c // 8 and the bits
@@ -4858,14 +4858,14 @@ class Program:
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors)
                 and observable values with shape (shots, num_observables), as C-contiguous
-                residues mod d of the given dtype.  Columns follow the order of the DETECTOR
+                residues mod q of the given dtype.  Columns follow the order of the DETECTOR
                 and LOGICAL_OBSERVABLE gates in the circuits.  With bit_packed=True, uint8 arrays
                 with shapes (shots, ceil(num_detectors / 8)) and (shots, ceil(num_observables / 8)).
 
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
+                integer dtype that holds q - 1, bit_packed is true for a dimension other than 2,
                 method is not "frame" or "dem", or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.  With method="dem",
@@ -4914,7 +4914,7 @@ class Program:
                 the blocks hold 256 shots.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
-                holds d - 1.  Any other integer dtype must hold d - 1.
+                holds q - 1.  Any other integer dtype must hold q - 1.
             bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
                 `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
                 column c in bit c % 8 (least significant first) of byte c // 8 and the bits
@@ -4932,7 +4932,7 @@ class Program:
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
+                integer dtype that holds q - 1, bit_packed is true for a dimension other than 2,
                 method is not "frame" or "dem", or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.  With method="dem",
@@ -4950,13 +4950,13 @@ class Program:
 
         The method runs the noiseless reference shot on the tableau and then `shots` noisy
         shots in the frame simulator, and builds no `MeasurementResult` objects.  Each
-        outcome is (reference value + frame shift) mod d, as in `simulate`.
+        outcome is (reference value + frame shift) mod q, as in `simulate`.
 
         Column r is the r-th M, M_X or RESET of the program in circuit order, over the
         program's circuits in the order they were added.  A RESET has a column because it is
         applied as a measurement followed by a correction, as in `simulate`.  The detector
         record rec[k] counts only M and M_X, so in a program with RESET the column of rec[k]
-        is not k.  If column r measures qudit q, and m earlier columns measure q, then
+        is not k.  If column r measures qudit index q, and m earlier columns measure q, then
 
             sample_measurements(shots)[s, r] == measurements[q][m][s + 1].measurement_value
 
@@ -4988,7 +4988,7 @@ class Program:
         A program whose initial tableau is not a computational basis state cannot use the frame
         simulator.  As in `simulate`, its shots then run on the tableau, which is as slow as
         `force_tableau=True`, and detectors are evaluated on each outcome's shift from the
-        reference shot, (value - reference value) mod d.
+        reference shot, (value - reference value) mod q.
 
         Afterwards `measurement_results` holds the reference shot alone, and
         `stabilizer_tableau` the reference shot's final state.
@@ -5023,7 +5023,7 @@ class Program:
                 fewer shots there.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
-                holds d - 1.  Any other integer dtype must hold d - 1.
+                holds q - 1.  Any other integer dtype must hold q - 1.
             bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
                 `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
                 column c in bit c % 8 (least significant first) of byte c // 8 and the bits
@@ -5035,13 +5035,13 @@ class Program:
 
         Returns:
             np.ndarray: The outcomes with shape (shots, number of M, M_X and RESET gates), as
-                C-contiguous residues mod d of the given dtype.  With bit_packed=True, a uint8
+                C-contiguous residues mod q of the given dtype.  With bit_packed=True, a uint8
                 array with shape (shots, ceil(number of those gates / 8)).
 
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
+                integer dtype that holds q - 1, bit_packed is true for a dimension other than 2,
                 method is not "frame" or "tableau", or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.  With
@@ -5150,7 +5150,7 @@ class Program:
                 and keeps the rows of at most one block for the next chunk.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
-                holds d - 1.  Any other integer dtype must hold d - 1.
+                holds q - 1.  Any other integer dtype must hold q - 1.
             bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
                 `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
                 column c in bit c % 8 (least significant first) of byte c // 8 and the bits
@@ -5165,7 +5165,7 @@ class Program:
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
+                integer dtype that holds q - 1, bit_packed is true for a dimension other than 2,
                 or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
@@ -5299,7 +5299,7 @@ class Program:
         # The cached call checked them on the same circuits.
         if cache is None:
             _check_record_references(self.circuits)
-        # The dtype rule of every sampler of residues mod d.  sdim.dem imports this module, so the
+        # The dtype rule of every sampler of residues mod q.  sdim.dem imports this module, so the
         # helper is imported here.
         _dem = _sdim_module("dem")
         _check_bit_packed, _sample_dtype = _dem._check_bit_packed, _dem._sample_dtype
@@ -6125,7 +6125,7 @@ class Program:
         Whether the initial state is a computational basis state, which the Pauli frame sampler
         assumes: it gives every qudit a uniformly random Z frame at the start, and only basis
         states are unchanged by that.  A stabilizer state is one exactly when no generator has an
-        X part mod d.
+        X part mod q.
         """
         if type(self.__dict__.get("initial_tableau")) is PendingIdentity:
             return True
@@ -6135,7 +6135,7 @@ class Program:
         found = None if native is None else native.basis_state(x_block, initial.dimension)
         if found is not None:
             return found
-        # The default tableau has no nonzero entry at all, which is much quicker to see than x mod d.
+        # The default tableau has no nonzero entry at all, which is much quicker to see than x mod q.
         return not x_block.any() or not (x_block % initial.dimension != 0).any()
 
     def _sample_with_tableau(self, options: SimulationOptions, building_error_mechanism: bool = False) -> tuple:
@@ -6144,7 +6144,7 @@ class Program:
 
         The noiseless reference shot and the shots after it all run on the tableau, and the results
         take the frame sampler's form: the reference shot comes first, and detectors are evaluated
-        on the shift of each M / M_X outcome from the reference shot, (value - reference) mod d.
+        on the shift of each M / M_X outcome from the reference shot, (value - reference) mod q.
         """
         if building_error_mechanism:
             raise ValueError("Error mechanisms can only be built for a program that starts in a computational basis state.")
@@ -6379,7 +6379,7 @@ class Program:
 
         Gives the same result as `_combine_results` on simulate_frame's structured array: every
         shot of a (qudit, round) slot has the slot's qudit index and the reference shot's
-        deterministic flag, and its value is (reference value + frame shift) mod d.
+        deterministic flag, and its value is (reference value + frame shift) mod q.
         """
         shots = frame_run.records.shape[1]
         values = np.empty(shots, dtype=np.int64)
@@ -6483,7 +6483,7 @@ class Program:
         detector_data = []
         # Per expression: its record template (see _record_template), and per resolved source its
         # compiled function, so a detector repeated over the rounds is parsed and compiled once.
-        # Both depend on the expression alone (and the function on d), so they are kept between
+        # Both depend on the expression alone (and the function on q), so they are kept between
         # builds (see _detector_caches).
         record_templates, compiled_detectors = _detector_caches()
         # While every detector goes in by _detector_batch: per group of detectors with the same
@@ -6539,7 +6539,7 @@ class Program:
         # its sampling form, kept with the object (which keeps its id unique while the build runs)
         # and with its place in the NoiseModel's table arrays.  The arrays hold each distinct table
         # content once, found by the content key of the sampling form.  Everything here costs time
-        # and memory in the number of listed entries, never in d.
+        # and memory in the number of listed entries, never in q.
         table_samplers = {}
         table_offsets_by_content = {}
         table_cdf_parts = []
@@ -6605,7 +6605,7 @@ class Program:
                 rows = sampler.exponents[index[fired]]
                 if sampler.uniform:
                     # Each starred coordinate of a fired class gets an exponent uniform on
-                    # 1 .. d - 1, column by column (NumPy's randint is exact).
+                    # 1 .. q - 1, column by column (NumPy's randint is exact).
                     for column in range(width):
                         starred = np.flatnonzero(rows[:, column])
                         rows[starred, column] = _randint(1, dimension, size=starred.shape[0])
@@ -6613,7 +6613,7 @@ class Program:
             elif sampler.uniform:
                 # One shot for each Pauli of each class, in the table's order, and within a class
                 # with the last starred exponent fastest.  A class of k starred coordinates has
-                # (d - 1)**k Paulis, and the count is checked against the shots before anything
+                # (q - 1)**k Paulis, and the count is checked against the shots before anything
                 # is built, so the cost is at most the number of shots.
                 sizes = [(dimension - 1) ** int(pattern.sum()) for pattern in sampler.exponents]
                 if error_skip_offset + sum(sizes) > extra_shots:
@@ -6639,7 +6639,7 @@ class Program:
                 noise_array[noise_counter, error_skip_offset:error_skip_offset + count, :width] = sampler.exponents
                 error_skip_offset += count
 
-        # Common arrays used and re-used during computation.  The list of all d**4
+        # Common arrays used and re-used during computation.  The list of all q**4
         # two-qudit Pauli powers is only built when something needs it: building
         # error mechanisms for the legacy DEM.
         two_qudit_event_pauli_powers = None
@@ -6647,7 +6647,7 @@ class Program:
         two_qudit_trivial_event = np.zeros(4, dtype=np.int64)
 
         def _check_two_qudit_powers():
-            # Refuse to work with the d**4 two-qudit Paulis when listing them would be huge.
+            # Refuse to work with the q**4 two-qudit Paulis when listing them would be huge.
             if dimension ** 4 > 10 ** 7:
                 raise ValueError(
                     f"Listing all {dimension}**4 two-qudit Pauli operators would take too much memory. "
@@ -6655,7 +6655,7 @@ class Program:
                 )
 
         def _two_qudit_powers():
-            # Build the d**4 list on first use, and refuse when it would be huge.
+            # Build the q**4 list on first use, and refuse when it would be huge.
             nonlocal two_qudit_event_pauli_powers
             if two_qudit_event_pauli_powers is None:
                 _check_two_qudit_powers()
@@ -6673,7 +6673,7 @@ class Program:
             scalar = instruction.params.get('a', instruction.params.get('scalar'))
             if scalar is None:
                 raise ValueError("Multiplication gate requires an 'a' parameter.")
-            # Only a mod d matters, and reducing it here keeps any integer a (even one
+            # Only a mod q matters, and reducing it here keeps any integer a (even one
             # beyond int64) in the int64 IR field.  Same check as the tableau's multiply.
             scalar = int(scalar) % dimension
             if math.gcd(scalar, dimension) != 1:
@@ -6914,7 +6914,7 @@ class Program:
                         elif len(distribution) == (dimension ** 4):
                             _check_two_qudit_powers()
                             noise_indices = np.random.choice(a=dimension ** 4, size=extra_shots, p=distribution)
-                            # Index i is the i-th tuple (x1, z1, x2, z2) of np.ndindex((d,) * 4), z2 fastest.
+                            # Index i is the i-th tuple (x1, z1, x2, z2) of np.ndindex((q,) * 4), z2 fastest.
                             noise = noise_array[noise_counter]
                             for column in (3, 2, 1, 0):
                                 noise[:, column] = noise_indices % dimension

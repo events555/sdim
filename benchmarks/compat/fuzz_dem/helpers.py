@@ -56,9 +56,9 @@ def _is_prime(n):
 def _exact(dem):
     """
     Exact P(value == 0) of each detector and observable of `dem`, from its mechanisms (independent;
-    a subgroup mechanism that fires adds a uniform element of its subgroup, so at prime d it makes
+    a subgroup mechanism that fires adds a uniform element of its subgroup, so at prime q it makes
     every target it touches uniform; a table mechanism adds row k with probability probabilities[k]).
-    None when the law is not computable here (composite d, invalid probabilities or targets).
+    None when the law is not computable here (composite q, invalid probabilities or targets).
     """
     try:
         d = int(dem.dimension)

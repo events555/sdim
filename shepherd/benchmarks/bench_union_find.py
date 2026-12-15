@@ -5,11 +5,11 @@ kernel's time per shot grows with the code distance and with q.
     python benchmarks/bench_union_find.py            # all three parts
     python benchmarks/bench_union_find.py speedup    # or: distance, q, clusters
 
-speedup   q = 2, 3, 5 on the L = 7 surface code, circuit-level noise p = 0.003 with
+speedup   q = 2, 3, 5 on the d = 7 surface code, circuit-level noise p = 0.003 with
           two_qudit="N2", rounds = d, 20,000 sampled shots. Kernel and reference are timed
           after a warm-up call, so the one-time JIT compilation is reported apart.
-distance  q = 3, the same noise, L = 3 to 21. Fits time per shot = c * L**k. The detector
-          count grows as L**3 and the defects per shot with it, so k = 3 is linear in the
+distance  q = 3, the same noise, d = 3 to 21. Fits time per shot = c * d**k. The detector
+          count grows as d**3 and the defects per shot with it, so k = 3 is linear in the
           circuit size. Timed for the dense entry point and for the sparse one.
 q         A fixed 40 x 40 grid of detectors with a hand-built edge list (`dem.to_lines()`
           cannot list the edges at large q) and the same fault positions at every q from 3
@@ -17,7 +17,7 @@ q         A fixed 40 x 40 grid of detectors with a hand-built edge list (`dem.to
 clusters  Above threshold, where one cluster spans the model and takes the sparse elimination.
           This mode moved to the rows union_find_above and union_find_above_fill of
           benchmarks/bench_sampling.py, which run with its --above-threshold option. It runs
-          them at q = 3, p = 0.02 and 0.05, L = 11, 15 and 21, then at L = 11 and p = 0.05 for
+          them at q = 3, p = 0.02 and 0.05, d = 11, 15 and 21, then at d = 11 and p = 0.05 for
           q from 3 to 2147483629: time per shot with the default `max_cluster_cells`, the live
           bytes of the largest sparse elimination, and the fitted exponents. The tests hold
           the sparse elimination to the dense one and to the reference.
@@ -111,7 +111,7 @@ def distance() -> None:
               f"compile {compile_time:.2f} s, {defects[-1]:6.2f} defects/shot, "
               f"dense {dense_time * 1e6:8.2f} us/shot, sparse {sparse_time * 1e6:8.2f} us/shot",
               flush=True)
-    tail = slice(2, None)                      # L >= 7
+    tail = slice(2, None)                      # d >= 7
     print(f"  fitted exponent of time per shot against L, L >= 7: dense "
           f"{_exponent(sizes[tail], dense_times[tail]):.2f}, sparse "
           f"{_exponent(sizes[tail], sparse_times[tail]):.2f}, defects per shot "

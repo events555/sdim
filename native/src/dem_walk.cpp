@@ -13,14 +13,14 @@
 // kernel's order, and lists the mechanisms that fire, with the coefficients they drew. The random
 // numbers come from a buffer that also holds, for each, the fast logarithm of the geometric skip
 // it would give (computed for a whole buffer at once, eight at a time with AVX-512), so that the
-// chain from one candidate to the next is short. At d = 2 a candidate is handled without a branch:
+// chain from one candidate to the next is short. At q = 2 a candidate is handled without a branch:
 // its coefficients are the low kSkipFree bits of its own skip draw, which the skip does not read.
 // Where a code's bins allow it, the walk instead follows several blocks at once in lanes (see
 // walk_lanes_body and walk_vlanes_avx512), which take the same numbers of each block in the same
 // order and so give the same rows. The second pass adds the generators of the listed mechanisms
 // to the rows, one shot at a time, with the mechanisms' blocks of `pack` fetched ahead, and
-// writes each row out in order: bit-packed rows directly, dense rows at d = 2 from a bit row
-// (expanded eight or 64 columns at a time), and other dense rows from a scratch row. Sums mod d
+// writes each row out in order: bit-packed rows directly, dense rows at q = 2 from a bit row
+// (expanded eight or 64 columns at a time), and other dense rows from a scratch row. Sums mod q
 // do not depend on the order of their terms, so the rows are those of the kernel.
 #include "dem_walk.hpp"
 
@@ -437,7 +437,7 @@ void expand_any(const uint64_t* words, T* out, int64_t n) {
 constexpr uint32_t kMetaSlow = 63;
 constexpr int kMetaShift = 6;
 // The low bits of a draw that open_unit drops. The skip past a candidate reads only the top 53
-// bits of its draw, so at d = 2 these are the first coefficients of the candidate when it fires
+// bits of its draw, so at q = 2 these are the first coefficients of the candidate when it fires
 // (sdim.dem._SKIP_FREE_BITS). A mechanism with more generators takes the slow path (kMetaSlow).
 constexpr int64_t kSkipFree = 11;
 // The longest lists Plan::fix takes.
@@ -482,7 +482,7 @@ struct Plan {
     // detector entries, byte << 8 | bit << 5 | generator, padded with generator 31 on the bytes of
     // its entries in turn.
     mutable std::vector<uint32_t> bytes;
-    // At d > 2, for the lanes (walk_lanes_body with a LaneModSink), when no binned mechanism is a
+    // At q > 2, for the lanes (walk_lanes_body with a LaneModSink), when no binned mechanism is a
     // table, has more than 4 generators or more than kFixMax entries, and every target is below
     // 2**27: mechanism k's record at qfix[qfix_at + kFixMax k ..], one 64-byte line, is its entries
     // value << 32 | generator << 27 | target (the value as in `pack`), padded with entries of value
@@ -491,7 +491,7 @@ struct Plan {
     size_t qfix_at = 0;
     std::vector<uint32_t> off;
     std::vector<double> pmv;
-    // d = 2 and no mechanism has more than 32 generators: a fired mechanism's coefficients fit in a
+    // q = 2 and no mechanism has more than 32 generators: a fired mechanism's coefficients fit in a
     // 32-bit mask.
     bool masked = false;
     int64_t d = 0;
@@ -628,10 +628,10 @@ struct Model {
     const uint32_t* foff;
     const uint32_t* off;  // n_mech binned ones, then the always-on ones
     const double* pmv;
-    const uint64_t* qrec = nullptr;  // Plan::qfix of the binned mechanisms at d > 2, if it has them
+    const uint64_t* qrec = nullptr;  // Plan::qfix of the binned mechanisms at q > 2, if it has them
 };
 
-// Bit-packed rows at d = 2 (stim's bit_packed=True layout), written in place.
+// Bit-packed rows at q = 2 (stim's bit_packed=True layout), written in place.
 struct BitsOut {
     uint8_t* det;
     uint8_t* obs;
@@ -655,7 +655,7 @@ struct BitsOut {
     void end() {}
 };
 
-// Dense rows at d = 2: a bit row (the detectors, then the observables from a word boundary),
+// Dense rows at q = 2: a bit row (the detectors, then the observables from a word boundary),
 // expanded into the row of the output.
 template <typename T>
 struct DenseBitsOut {
@@ -708,7 +708,7 @@ struct DenseBitsOut {
     }
 };
 
-// Dense rows at d != 2: a scratch row of the detectors and observables, copied into the output.
+// Dense rows at q != 2: a scratch row of the detectors and observables, copied into the output.
 template <typename T>
 struct DenseOut {
     T* det;
@@ -969,7 +969,7 @@ struct Walker {
 
     // The events e0 .. e1 - 1 of a shot added to a dense row from the fixed 64-byte records of
     // Model::qrec (one line a mechanism, indexed by k, without a branch on the coefficients); an
-    // always-on mechanism reads its generators from the pack. Addition mod d is order-free, so the
+    // always-on mechanism reads its generators from the pack. Addition mod q is order-free, so the
     // row is the one the pack's loop gives.
     template <bool Mont, typename T>
     [[gnu::always_inline]] inline void apply_qfix(int64_t e0, int64_t e1, T* row) const {
@@ -1106,7 +1106,7 @@ struct Walker {
 
 
 
-// ---- Several blocks at once (d = 2, every bin small, no always-on mechanism) ----
+// ---- Several blocks at once (q = 2, every bin small, no always-on mechanism) ----
 //
 // The first pass of a block is one chain: where the next candidate is depends on the skip of the
 // last, and where that skip's random number sits depends on how many numbers the last candidate
@@ -1143,7 +1143,7 @@ struct LaneEvent {
     uint32_t shot;
 };
 
-// An event at d > 2: the coefficients of the mechanism's generators (Plan::qfix: at most 4).
+// An event at q > 2: the coefficients of the mechanism's generators (Plan::qfix: at most 4).
 struct QLaneEvent {
     uint32_t k;
     uint32_t shot;
@@ -1397,7 +1397,7 @@ struct LaneDenseSink {
     inline Row at(int64_t row) const { return {det + row * ds, obs + row * os, nd}; }
 };
 
-// Dense rows at d > 2 from Plan::qfix, for the lanes: Mont when d is odd (the values in `pack` are
+// Dense rows at q > 2 from Plan::qfix, for the lanes: Mont when q is odd (the values in `pack` are
 // in Montgomery form, as `Walker::apply` reads them). A lane's events are in shot order; each shot
 // is summed in a scratch row of the detectors then the observables (DenseOut's), which stays in
 // the L1 cache, and copied out whole.
@@ -1526,7 +1526,7 @@ template <int Level, typename Sink>
                                                    const uint8_t* meta8, const uint32_t* flip, const uint32_t* foff, const uint32_t* fx,
                                                    const Sink& sink, int64_t shots, int64_t chunk,
                                                    const uint64_t* states, int64_t c_lo, int64_t c_hi) {
-    // d > 2: a candidate that fires draws its coefficients after its skip, as Walker::fire does.
+    // q > 2: a candidate that fires draws its coefficients after its skip, as Walker::fire does.
     constexpr bool Q = FiresCoefs<Sink>;
     using Ev = std::conditional_t<Q, QLaneEvent, LaneEvent>;
     Lane lanes[kLanes];
@@ -1662,7 +1662,7 @@ template <int Level, typename Sink>
             if constexpr (Q) {
                 if (fires) {
                     // Walker::fire's next_coef: the high then the low half of each number, a value
-                    // x * d >> 32 kept when the low 32 bits of x * d are at least thresh.
+                    // x * q >> 32 kept when the low 32 bits of x * q are at least thresh.
                     Ev& E = lev[l][nev];
                     E.k = static_cast<uint32_t>(k);
                     E.shot = static_cast<uint32_t>(s);
@@ -2281,7 +2281,7 @@ void fill_qfix(Plan& plan, const P* pack) {
 
 // Whether every mechanism's block in `pack` (n_gen, then per generator n_ent and n_ent (target,
 // coefficient) pairs; a table's n_gen when negative) lies inside it with targets >= 0 and
-// coefficients in [0, d), and every row of tab_info is one the walk can read; records the largest
+// coefficients in [0, q), and every row of tab_info is one the walk can read; records the largest
 // target, tab_info, the tables the blocks use and the table sizes their rows read.
 template <typename P>
 bool check_blocks(Plan& plan, const P* pack, ConstI64_2 tab_info) {
@@ -2622,7 +2622,7 @@ bool run_dense(const Model<P>& m, const Plan& plan, const LaneBin* lb, AnyRows d
     T* op = static_cast<T*>(obs.data());
     const int64_t ds = static_cast<int64_t>(det.stride(0)), os = static_cast<int64_t>(obs.stride(0));
     const bool masked = plan.masked;
-    // At d > 2 the lanes win while the scratch row of a shot is small (measured: rotated d=5..9 and
+    // At q > 2 the lanes win while the scratch row of a shot is small (measured: rotated d=5..9 and
     // unrotated d=5..7 at q=3 gain 4-22%; repetition d=25 (624 detectors) is even and rotated d=11
     // (1320) loses ~3%); past that the Walker's path below is used. Both give the same output.
     if (lb != nullptr && m.d != 2 && (nd + no) * static_cast<int64_t>(sizeof(T)) <= 1024) {

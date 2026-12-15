@@ -114,7 +114,7 @@ def test_dem_walk_refuses_bins_sampler_arrays_does_not_make(log_keep):
 
 def test_dem_walk_takes_what_sampler_arrays_makes(monkeypatch):
     """The checks above refuse nothing the sampler passes: tables, a table no mechanism uses (one of
-    no rows), bits and dense rows, d = 2 and d > 2."""
+    no rows), bits and dense rows, q = 2 and q > 2."""
     native = _walk()
     took = []
 

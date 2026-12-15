@@ -681,7 +681,7 @@ def test_the_default_tableau_samples_detectors_as_before():
         assert outs[0] == outs[1]
 
 
-# The one native shot at d = 2 draws in sdim._native (with the generator's getrandbits, as
+# The one native shot at q = 2 draws in sdim._native (with the generator's getrandbits, as
 # random.Random._randbelow does) and makes the results there: whatever the generator, the same
 # results, draws and generator state as the gate-by-gate loop.
 

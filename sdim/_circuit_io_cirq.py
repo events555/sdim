@@ -13,7 +13,7 @@ from .unitary import IdentityGate, generate_t_inv_matrix, generate_t_matrix
 
 
 class GeneralizedSwapGate(cirq.Gate):
-    """Swaps two qudits of dimension d: |i, j> -> |j, i>."""
+    """Swaps two qudits of dimension q: |i, j> -> |j, i>."""
 
     __module__ = "sdim.circuit_io"
 
@@ -43,10 +43,10 @@ class GeneralizedSwapGate(cirq.Gate):
 
 class GeneralizedTGate(cirq.Gate):
     """
-    The qudit T gate (see sdim.gatedata.t_phase_exponent), for an odd prime dimension d.
+    The qudit T gate (see sdim.gatedata.t_phase_exponent), for an odd prime dimension q.
 
     It lives here rather than in sdim.unitary, whose gates exist at every dimension: the
-    constructor refuses d = 2 and composite d with a ValueError.  Its matrix is
+    constructor refuses q = 2 and composite q with a ValueError.  Its matrix is
     sdim.unitary.generate_t_matrix.
     """
 
@@ -80,7 +80,7 @@ class GeneralizedTGate(cirq.Gate):
 
 
 class GeneralizedTGateInverse(cirq.Gate):
-    """T_INV, the inverse of the qudit T gate, for an odd prime dimension d."""
+    """T_INV, the inverse of the qudit T gate, for an odd prime dimension q."""
 
     __module__ = "sdim.circuit_io"
 

@@ -732,8 +732,8 @@ nb::object certify(U64Rows words, int64_t n, F64Vec weights, double scale, I64In
     return sdim_native::numpy_bools(std::move(ok));
 }
 
-// `_mod_inverse` as `_inverses` takes it, for d >= 1: x ** -1 mod d by extended Euclid, 0 where
-// gcd(x, d) != 1.
+// `_mod_inverse` as `_inverses` takes it, for q >= 1: x ** -1 mod q by extended Euclid, 0 where
+// gcd(x, q) != 1.
 int64_t inverse_or_zero(int64_t x, int64_t d) {
     int64_t t = 0, new_t = 1, r = d, new_r = floormod(x, d);
     while (new_r != 0) {
@@ -748,8 +748,8 @@ int64_t inverse_or_zero(int64_t x, int64_t d) {
     return r != 1 ? 0 : std::max<int64_t>(floormod(t, d), 0);
 }
 
-// `_inverses` for d >= 1: values[i] ** -1 mod d by `_mod_inverse`'s extended Euclid, 0 where
-// gcd(values[i], d) != 1.
+// `_inverses` for q >= 1: values[i] ** -1 mod q by `_mod_inverse`'s extended Euclid, 0 where
+// gcd(values[i], q) != 1.
 nb::object inverses(I64In1 values, int64_t d) {
     if (d < 1) throw std::invalid_argument("decode_inverses: d must be at least 1");
     const int64_t count = len(values);
@@ -759,13 +759,13 @@ nb::object inverses(I64In1 values, int64_t d) {
     return sdim_native::numpy_array<int64_t>(std::move(out));
 }
 
-// Python's x % d for d >= 1, without a division when x is already a residue.
+// Python's x % q for q >= 1, without a division when x is already a residue.
 inline int64_t residue(int64_t x, int64_t d) {
     return static_cast<uint64_t>(x) < static_cast<uint64_t>(d) ? x : floormod(x, d);
 }
 
 // The arrays CompiledMatchingDecoder._build_lift makes from its int64 edge_u and edge_v (one entry
-// per edge, edge_v < 0 for the boundary) and its int64 coefficients and observables, for d >= 1:
+// per edge, edge_v < 0 for the boundary) and its int64 coefficients and observables, for q >= 1:
 // None when an edge has an end out of range (edge_u outside 0 .. num_detectors - 1 or edge_v at
 // num_detectors or above, where its NumPy steps raise), else (adj_start, adj_other, adj_edge,
 // coef_u, coef_v, inv_u, inv_v, obs) with the same values, obs flat (the caller gives it its
@@ -807,7 +807,7 @@ nb::object lift(int64_t num_detectors, int64_t d, I64In1 edge_u, I64In1 edge_v, 
         edge[k] = i;
     }
 
-    // Coefficients mod d and their inverses, remembered per residue when d is small.
+    // Coefficients mod q and their inverses, remembered per residue when q is small.
     const size_t n = static_cast<size_t>(m);
     sdim_native::RawArray<int64_t> coef_u(n), coef_v(n), inv_u(n), inv_v(n);
     std::vector<int64_t> known(d <= 1024 ? static_cast<size_t>(d) : 0, -1);

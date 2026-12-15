@@ -235,7 +235,7 @@ _CIRCUIT_DECODERS: dict = {}
 
 
 def circuit_decoder(family: str, rotated: bool, L: int, q: int) -> CompiledMatchingDecoder:
-    """The default decoder of a memory circuit of benchmarks/compare (dep noise, L rounds)."""
+    """The default decoder of a memory circuit of benchmarks/compare (dep noise, d rounds)."""
     key = family, rotated, L, q
     if key not in _CIRCUIT_DECODERS:
         if not os.path.isdir(_COMPARE):
@@ -747,7 +747,7 @@ def test_native_certify_gives_numba_certify_bit_for_bit(case):
 
 @pytest.mark.parametrize("d", [1, 2, 3, 4, 6, 9, 12, 65537, 2147483629, 2 ** 61 - 1, 2 ** 62 + 6, 2 ** 63 - 1])
 def test_native_inverses_give_numba_inverses(d):
-    """`sdim._native.decode_inverses` against `_inverses`: residues mod d and any other int64."""
+    """`sdim._native.decode_inverses` against `_inverses`: residues mod q and any other int64."""
     kernels = native_kernels()
     rng = np.random.default_rng(d % 1009)
     values = np.concatenate([np.arange(min(d, 64)), rng.integers(0, d, size=500),
@@ -797,7 +797,7 @@ LIFT_KINDS = ("random", "empty", "no-edges", "single", "boundary-only", "far-bou
 
 
 def random_lift(kind: str, d: int, seed: int):
-    """An unbuilt decoder of the given kind for `lift_outcomes`, its residues below d."""
+    """An unbuilt decoder of the given kind for `lift_outcomes`, its residues below q."""
     rng = np.random.default_rng(seed)
     nd = {"empty": 0, "single": 1}.get(kind, int(rng.integers(2, 40)))
     m = 0 if kind in ("empty", "no-edges") else int(rng.integers(1, 120))
