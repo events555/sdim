@@ -550,7 +550,7 @@ struct Stream {
         std::memmove(ln, ln + i, sizeof(double) * m);
         int64_t f = fill;
         fill = std::min(2 * fill, kCap);
-        if (expect > 0) f = std::min(kCap, std::max(m + 64, expect - used + expect / 32 + 48));
+        if (expect > 0) f = std::min(kCap, std::max(m + 64, expect - used + expect / 32 + 16));
         for (int64_t j = m; j < f; ++j) buf[j] = rng.next();
 #if SDIM_WALK_X86
         if (level == kLevelAvx512) {
