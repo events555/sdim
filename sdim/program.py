@@ -3673,6 +3673,10 @@ _SHARE_FRAME_CACHES = True
 # bounds; _FIRST_CALL_CACHE_CAP is the cap the first-call cache is tested and documented with.
 _FIRST_CALL_CACHE_CAP = 64 << 20
 _FIRST_CALL_CACHE_BYTES = 0
+# A first call keeps its cache only where its circuits list at least this many instructions or
+# blocks of a store (see _frame_cache_items): a smaller call takes about 1 ms or less, and the
+# cache's fixed cost would be a larger share of it than the second call it saves is worth.
+_FIRST_CALL_CACHE_MIN_ITEMS = 400
 # Whether _frame_shots may run its first-call setup in one pass (see Program._fused_reference).
 _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
@@ -3720,9 +3724,15 @@ def _frame_cache_bytes(plan, circuits) -> int:
     nor is the affine model, which has its own bound (see sdim._reference_affine).
     """
     total = 4 * sum(value.nbytes for value in vars(plan).values() if type(value) is np.ndarray) + (128 << 10)
+    return total + 300 * _frame_cache_items(circuits)
+
+
+def _frame_cache_items(circuits) -> int:
+    """The instructions listed, or blocks of a store, in `circuits`: what a _FrameCache snapshots."""
+    total = 0
     for circuit in circuits:
         store = _open_store(circuit)
-        total += 300 * (len(store.blocks) if store is not None else len(circuit.operations))
+        total += len(store.blocks) if store is not None else len(circuit.operations)
     return total
 
 
@@ -3753,7 +3763,8 @@ class _FrameCache:
 
     A later call uses the cache only when all of these are unchanged, and then builds nothing.
     The cache is made at a program's first call where the initial tableau is still the pending
-    default one (no copy of it is made) and _frame_cache_bytes estimates it at most
+    default one (no copy of it is made), the circuits list at least _FIRST_CALL_CACHE_MIN_ITEMS
+    (400) instructions or store blocks, and _frame_cache_bytes estimates it at most
     _FIRST_CALL_CACHE_BYTES (0, so never, as shipped; _FIRST_CALL_CACHE_CAP, 64 MiB, when turned
     on); otherwise at the second call on the same circuits, as before.
     The last cache made for a program of one circuit held as a store is also kept for every
@@ -3764,7 +3775,8 @@ class _FrameCache:
     Memory: a tuple of fields and a params id per operation (none for a store), a copy of each
     params dict (for a store of plain params, one list of their sizes, keys and values), the IR, frame
     plan, noise tables and packed layout (some of them native buffers, outside tracemalloc), the
-    detectors, and a copy of the initial tableau (4 n**2 + 2 n int64 for n qudits; for a pending
+    detectors, the states of `random` before and after the reference shot (about 25 KB each), and a
+    copy of the initial tableau (4 n**2 + 2 n int64 for n qudits; for a pending
     default tableau, made only when needed).  Measured as RSS after the calls of every sampler on
     a store at d = 17 and 21, a cache holds 2.4 to 3.3 times the plan's arrays at q = 2 and 1.5
     to 2.2 times at q = 3: 50 to 56 MB on the unrotated d = 21 surface code at q = 2 (282,414
@@ -3777,14 +3789,16 @@ class _FrameCache:
 
     The reference shot draws `random.choice(range(q))` once per random measurement (q the
     dimension), and how many measurements are random does not depend on the outcomes.  The cache
-    checks that model once, when it is made: the draws, replayed on a copy of the state the
-    reference shot started from, end in the state it left.  A later call then replays the same draws, so the `random` module ends
-    in the state the reference shot would leave.  Detectors and observables are computed from the
-    frame's shifts, which the reference outcomes do not enter, so their values are those of a call
-    that ran the reference shot.  The reference outcomes themselves (`measurement_results`, the
-    final `stabilizer_tableau`, and the records of `sample_measurements`) are computed when they are
-    read (see Program._settle_reference), from the snapshot and the state of `random` before the
-    call, so they are exactly the outcomes the call would have computed.
+    checks that model once, at its first use (see draws_hold), so a call that is never followed
+    does not pay for it: the draws, replayed on a copy of the state the reference shot started
+    from, end in the state it left; a cache that fails is not used.  A call using it then replays
+    the same draws, so the `random` module ends in the state the reference shot would leave.
+    Detectors and observables are computed from the frame's shifts, which the reference outcomes
+    do not enter, so their values are those of a call that ran the reference shot.  The reference
+    outcomes themselves (`measurement_results`, the final `stabilizer_tableau`, and the records of
+    `sample_measurements`) are computed when they are read (see Program._settle_reference), from
+    the snapshot and the state of `random` before the call, so they are exactly the outcomes the
+    call would have computed.
     """
 
     def __init__(self, circuits, fields, params, param_copies, initial, size, ir_array, detector_info,
@@ -3818,6 +3832,10 @@ class _FrameCache:
         self.plan = plan
         self.draws = draws                # random.choice(range(q)) calls of the reference shot
         self.state_before = state_before  # random.getstate() before the reference shot it ran
+        # random.getstate() after it, and whether replaying the draws on state_before ends there:
+        # None until the cache's first use checks it (see draws_hold).
+        self.state_after = None
+        self.draws_held = None
         # Its _random_state_key, made when the cache is used (see Program._cached_frame_shots):
         # False until then, True after a first use that left _mt_reader unchecked.
         self.state_key = False
@@ -3831,8 +3849,11 @@ class _FrameCache:
         # The records of the reference shot's random measurements, in the order of its draws (None
         # where unknown), and the model of its outcomes as a function of the draws, made at the
         # first call that needs other outcomes (an AffineReference, False where there is none;
-        # see sdim._reference_affine): made whole, then set by one assignment.
+        # see sdim._reference_affine): made whole, then set by one assignment.  The rows come from
+        # record_flags, the (slots, deterministic) arrays of the shot's _ReferenceRecords, when the
+        # model is made (see model_rows).
         self.random_rows = None
+        self.record_flags = None
         self.affine = None
         # (num_qudits, dimension) of the PendingIdentity the initial tableau was when the cache was
         # made, else None: a program whose initial tableau is still a PendingIdentity of that size
@@ -3900,6 +3921,35 @@ class _FrameCache:
         else:
             copies = [p.copy() if _plain_params(p) else copy.deepcopy(p) for p in params]
         return entries, fields, params, copies, plain, (store_params if any(store_params) else ())
+
+    def draws_hold(self) -> bool:
+        """
+        Whether the reference shot drew `draws` times random.choice(range(q)) and nothing else: the
+        draws, replayed on a generator set to state_before, end in state_after.  Checked at the
+        cache's first use rather than when it is made, so a call that is never followed pays
+        nothing for it; a cache that fails is not used.  Every thread gets the same answer.
+        """
+        held = self.draws_held
+        if held is None:
+            # A generator set to state_before: made without __init__, which would seed it from
+            # os.urandom first (about 15 us) for setstate to overwrite.
+            replay = random.Random.__new__(random.Random)
+            replay.setstate(self.state_before)
+            _choice_draws(replay, int(self.size[1]), self.draws)
+            held = self.draws_held = replay.getstate() == self.state_after
+        return held
+
+    def model_rows(self):
+        """random_rows, made from record_flags where it is not set yet (see __init__)."""
+        rows = self.random_rows
+        if rows is None and self.record_flags is not None:
+            slots, deterministic = self.record_flags
+            if np.array_equal(slots, self.plan.record_qudit):
+                rows = np.flatnonzero(~deterministic.astype(bool))
+                if rows.shape[0] != self.draws:
+                    rows = None
+            self.random_rows = rows
+        return rows
 
     def matches(self, program) -> bool:
         """Whether nothing the cached build read has changed since (see the class docstring)."""
@@ -3995,7 +4045,8 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
     `reference`, the outcomes the shot computed from the state `state` of `random`; else False.
     """
     model = None
-    if cache.random_rows is not None and cache.reference is not None:
+    rows = cache.model_rows()
+    if rows is not None and cache.reference is not None:
         noise = cache.stream_noise
         if noise is None:
             stream = object.__new__(_FrameStream)
@@ -4003,7 +4054,7 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
             noise = stream.noise
         from ._reference_affine import build
         try:
-            model = build(cache.plan, noise, cache.random_rows, cache.reference)
+            model = build(cache.plan, noise, rows, cache.reference)
         except Exception:
             model = None
     if model is None:
@@ -5204,11 +5255,12 @@ class Program:
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
         # A cache from an earlier call, when nothing it was built from has changed (see _FrameCache):
-        # the program's own, or the one kept for its circuit.
+        # the program's own, or the one kept for its circuit.  Its first use checks the reference
+        # shot's draws (see _FrameCache.draws_hold).
         cache = self._frame_cache
         if cache is None:
             cache = _shared_frame_cache(self.circuits)
-        if cache is not None and not cache.matches(self):
+        if cache is not None and not (cache.matches(self) and cache.draws_hold()):
             cache = None
         self._frame_cache = cache
         # Every mode checks the detector record references up front, before simulating anything.
@@ -5401,7 +5453,8 @@ class Program:
         """
         Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler).
         Keeps what it built as the program's _FrameCache: at the program's first call where its
-        initial tableau is the pending default one and the cache is estimated at most
+        initial tableau is the pending default one, its circuits list at least
+        _FIRST_CALL_CACHE_MIN_ITEMS instructions or store blocks, and the cache is estimated at most
         _FIRST_CALL_CACHE_BYTES, else at a call on the circuits of the call before it.  Results
         and random draws are those of a call that keeps nothing.
         """
@@ -5450,10 +5503,11 @@ class Program:
                 [results[q][m][0].measurement_value % dimension
                  for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                 dtype=np.int64)
-        # The call keeps what it built for the calls after it (see _FrameCache): a first call where the
-        # cache is estimated at most _FIRST_CALL_CACHE_BYTES (see _frame_cache_bytes), and any call
-        # on the circuits of the call before it, by identity and number of instructions.  A larger
-        # first call, or one after the circuits grew, keeps nothing, so it costs what it always did.
+        # The call keeps what it built for the calls after it (see _FrameCache): a first call on at
+        # least _FIRST_CALL_CACHE_MIN_ITEMS instructions where the cache is estimated at most
+        # _FIRST_CALL_CACHE_BYTES (see _frame_cache_bytes), and any call on the circuits of the call
+        # before it, by identity and number of instructions.  A smaller or larger first call, or
+        # one after the circuits grew, keeps nothing, so it costs what it always did.
         # The cache of a program of one circuit held as a store is also kept for every program of
         # the circuit (see _shared_frame_cache); so is a larger one at a call of any program on that
         # circuit, unchanged in size since the last such call.
@@ -5605,12 +5659,16 @@ class Program:
                          reference, limit=None):
         """
         A _FrameCache of what _frame_shots built, or None where its model of the reference shot's
-        draws does not hold: a tableau other than the int64-free prime-dimension ExtendedTableau, a
-        current tableau of another size than the initial one, or draws that are not
-        random.choice(range(q)) once per random measurement, q being the dimension.  Also None
-        where `limit` is given (a first call) and the initial tableau is not the pending default
-        one, whose copy the cache would make, or _frame_cache_bytes estimates the cache above it.
+        draws does not hold: a tableau other than the int64-free prime-dimension ExtendedTableau, or
+        a current tableau of another size than the initial one.  Whether the draws are
+        random.choice(range(q)) once per random measurement, q being the dimension, is checked at
+        the cache's first use (see _FrameCache.draws_hold).  Also None where `limit` is given (a
+        first call) and the circuits list fewer than _FIRST_CALL_CACHE_MIN_ITEMS instructions or
+        store blocks, the initial tableau is not the pending default one, whose copy the cache
+        would make, or _frame_cache_bytes estimates the cache above it.
         """
+        if limit is not None and _frame_cache_items(self.circuits) < _FIRST_CALL_CACHE_MIN_ITEMS:
+            return None
         initial = self._shot_initial()
         pending = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
         # A first call that keeps nothing leaves the program as the uncached call does: it checks
@@ -5621,20 +5679,12 @@ class Program:
             initial = self.initial_tableau
         if type(initial) is not ExtendedTableau and not pending or (initial.num_qudits, initial.dimension) != size:
             return None
-        d = int(size[1])
         records = self.__dict__.get("_reference_records")
         if records is not None:
             draws = records.draws()
         else:
             draws = sum(1 for rounds in self._measurement_results for shots in rounds for result in shots
                         if not result.deterministic)
-        # A generator set to state_before: made without __init__, which would seed it from
-        # os.urandom first (about 15 us) for setstate to overwrite.
-        replay = random.Random.__new__(random.Random)
-        replay.setstate(state_before)
-        _choice_draws(replay, d, draws)
-        if replay.getstate() != state_after:
-            return None
         try:
             entries, fields, params, copies, plain, store_params = _FrameCache.snapshot_and_kind(self.circuits, True)
             # A deep copy of the initial tableau; the tableau a PendingIdentity stands for is made
@@ -5646,17 +5696,17 @@ class Program:
                             None if pending else (initial_copy, _compact_tableau(_tableau_arrays(initial_copy))),
                             size, ir_array, detector_info, noise_model, plan, draws, state_before, reference, plain)
         cache.store_params = store_params
+        cache.state_after = state_after
         if pending:
             cache.pending_size = (initial.num_qudits, initial.dimension)
-        if records is not None and np.array_equal(records.slots, plan.record_qudit):
-            cache.random_rows = np.flatnonzero(~records.deterministic.astype(bool))
-        elif records is None:
+        if records is not None:
+            cache.record_flags = (records.slots, records.deterministic)
+        else:
             results = self._measurement_results
-            cache.random_rows = np.flatnonzero(np.array(
+            rows = np.flatnonzero(np.array(
                 [not results[q][m][0].deterministic
                  for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())], dtype=bool))
-        if cache.random_rows is not None and cache.random_rows.shape[0] != draws:
-            cache.random_rows = None
+            cache.random_rows = rows if rows.shape[0] == draws else None
         return cache
 
     def _cached_frame_shots(self, cache: _FrameCache, shots: int, detectors: bool) -> tuple:
