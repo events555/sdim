@@ -4,6 +4,7 @@ from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions, _run_lock_of
+from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
@@ -103,6 +104,7 @@ def _padded_entries(make, padded, expression_of, offsets, lengths, labels, logic
 
 
 _PENDING_ENTRIES_LOCK = RLock()
+_FORK_MODULE_LOCKS.append(_PENDING_ENTRIES_LOCK)
 
 
 class _DetectorEntries:
@@ -4317,6 +4319,38 @@ def _multiple_circuit_locks(circuits):
 
 def _circuit_locks(circuits):
     return _circuit_lock(circuits[0]) if len(circuits) == 1 else _multiple_circuit_locks(circuits)
+
+
+def _fork_program_locks(value, found: list) -> None:
+    # A Program's lock and its circuits' (see sdim.circuit._before_fork): its frames may hold the
+    # circuits' locks through contexts they entered (_multiple_circuit_locks).
+    if issubclass(type(value), Program):
+        try:
+            found.append((Program.__dict__["_lock"].__get__(value), _after_fork_settle, value))
+        except AttributeError:
+            pass
+        for circuit in object.__getattribute__(value, "__dict__").get("circuits") or ():
+            _fork_locks_of(circuit, found, True)
+            operations = getattr(circuit, "__dict__", {}).get("operations")   # circuit-like objects too
+            if type(operations) is _OperationStore:
+                found.append(operations.lock)
+
+
+def _after_fork_settle(program) -> None:
+    # In a forked child, a Program whose lock another thread held: that thread's call does not
+    # finish there, and may have left its tableau and results unset (a run sets them at its end)
+    # or its run-time switches set.  As between calls: those switches as __init__ sets them, and a
+    # tableau and results with nothing to make them from are the initial ones.
+    state = program.__dict__
+    state["_tableau_noise_enabled"] = True
+    state["_pauli_samplers"] = None
+    if state.get("_pending_reference") is None:
+        if state.get("_stabilizer_tableau") is None and "_lazy_tableau" not in state:
+            initial = state.get("initial_tableau")
+            state["_stabilizer_tableau"] = initial if type(initial) is PendingIdentity else copy.copy(initial)
+        if state.get("_measurement_results") is None and state.get("_reference_records") is None:
+            state["_measurement_results"] = []
+
 
 
 def _serialized(method):

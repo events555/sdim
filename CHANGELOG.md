@@ -716,6 +716,27 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
   mode). Same node and method, build with the change above / with this one too, ns per shot
   (bit-packed with xtim's time beside it): rotated d = 3, depolarizing: 8.6 / 7.7; packed 8.2 / 7.3
   (xtim 6.9); repetition d = 3: 2.7 / 2.3; packed 3.3 / 2.9 (xtim 5.5); the larger cells by 0-2%.
+- Compiling a DEM sampler is 6–12 % faster, and the default (unpacked) rows of models with many
+  probability classes (biased noise) are written 13 % faster; seeded outputs and random-number
+  consumption are unchanged. The C++ sampler core gathers the model into growable buffers in one pass,
+  writes the walk's flip lists in one pass, compares the q = 2 probability classes 8 at a time, and
+  hands the walk plain spans instead of creating ten nanobind array views per compile. At q = 2 the
+  one-block walk now flips the bytes of the zeroed default rows in place, as the lane walk already
+  did, instead of building a bit row per shot and expanding all of it. The lane walks start on a
+  64-byte boundary under GCC and Clang (same machine code; a start at 32 mod 64 cost 1–2 % per shot on
+  Zen 3). Evidence: 9982 grid keys (seeds 0, 1, 12345 and 2^63 + 5; shot counts 0 to 1000 including
+  1 and odd counts; split calls, q, `bit_packed`) are byte-identical to the previous build under the
+  scalar, SSE2 and AVX2 paths and with `SDIM_NO_NATIVE=1`, and so are 540 keys over every integer
+  dtype under the scalar and AVX2 paths; all fingerprints are equal in every mode and with
+  `XLIBM_MODE=1` and `2`. `benchmarks/compare` cells (distance d, d rounds), one thread on an
+  exclusive Zen 3 node, fresh interleaved processes, medians of 5, previous build / this one:
+  - dem_compile, us per compile and one shot (Stim, xtim beside it): rotated d = 3: 41.6 / 36.7 (28.5,
+    85.0); rotated d = 7, depolarizing: 473 / 424 (581, 1456); rotated d = 7, biased: 686 / 620 (347,
+    896); unrotated d = 7, biased: 1195 / 1067 (658, 1697); repetition d = 3: 24.0 / 20.9 (10.0,
+    15.4); repetition d = 33: 834 / 781 (305, 600).
+  - dem_sample, ns per shot, default rows (xtim bit-packed / xtim unpacked beside it): rotated d = 7,
+    biased: 249 / 215 (54 / 80); unrotated d = 7, biased: 431 / 370 (93 / 186). The depolarizing cells
+    are 0–2 % faster, bit-packed rows within 2 %.
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
