@@ -208,6 +208,16 @@ def _check_kernels_load_from_the_user_cache(root, cache):
     c = _dem_circuit(7)
     Program(c).sample_detectors(5, dtype="auto")
     Program(c).sample_measurements(5, dtype="auto")
+    # One noisy shot of 601 operations, which runs the compiled tableau loop on int64 arrays, ending
+    # with a random M_X.
+    long = Circuit(5, 7)
+    for _ in range(100):
+        long.add_gate("H", 0)
+        long.add_gate("CNOT", 0, 1)
+        long.add_gate("N1", [0, 1], noise_channel="d", prob=0.01)
+        long.add_gate("M", [1, 2])
+    long.add_gate("M_X", 2)
+    Program(long).simulate()
     dem = DetectorErrorModel.from_circuit(c)
     dem.compile_sampler(0, dtype="auto").sample(5)
     used = [(name, kernel) for name, kernel in _package_kernels() if kernel.signatures]
