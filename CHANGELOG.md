@@ -212,6 +212,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gate can change it. RESET still records the pre-correction value and applies the correction.
   During runs of qubit projections, the native engine skips groups of rows with no
   support in the pivot column and rebuilds its index after entangling gates.
+- The native one-shot path sets the four fields of stock `MeasurementResult` objects
+  directly, as b9 did, instead of calling the dataclass's `__init__` per result. With no
+  Python call per result, CPython 3.12 runs fewer collections during a call: at rotated
+  d = 31 (59,521 results) the previous build ran a generation-2 collection on 14 of 24
+  calls, b9 and this build on none. A replaced class, initializer or initializer body is
+  still called, also when it was replaced before `sdim.program` was first imported. A
+  runner cached on a circuit no longer keeps that circuit's later `operations` list alive.
 
 - `Program.sample_measurements(shots, method="tableau")` runs each shot on the stabilizer tableau,
   noise included, as `simulate(shots=1)` does, and returns the outcomes as an array (one column per
