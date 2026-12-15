@@ -68,3 +68,7 @@ Differences from GitHub's runner, all listed in the report: proot instead of doc
 sandbox, the real user instead of root), the host's kernel and CPU, ninja capped by
 `CMAKE_BUILD_PARALLEL_LEVEL`, `NUMBA_NUM_THREADS=1`, and builds and tests scheduled in parallel
 instead of one identifier after the other.
+
+File modes matter for the wheel's bytes (zip entries carry them): every command runs with umask 022
+(docker's and the runner's), the image layers are applied with their own modes (`tar -p`), and the
+project gets the modes of a git checkout (`chmod -R go-w`: 644 and 755; `git archive` writes 664/775).

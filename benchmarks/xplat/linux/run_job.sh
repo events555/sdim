@@ -11,6 +11,7 @@
 # Per step: rc and wall time in $XBASE/c/<name>/job/steps.log, output in step-NN.log.
 #   run_job.sh <job> <repo.tar.gz> <name>
 set -uo pipefail
+umask 022  # the runner's and docker's
 JOB=$1; SRC=$(readlink -f "$2"); NAME=$3
 XBASE=${XBASE:-/tmp/sdim-xlinux}
 S=$(dirname "$(readlink -f "$0")")
@@ -25,6 +26,8 @@ rm -rf "$C"; mkdir -p "$J"
 cp -a "$IMG" "$R"; cp "$IMG.env" "$R.env"
 mkdir -p "$R$WS" "$R$JHOME" "$R/tmp/runner-temp"
 tar xzf "$SRC" -C "$R$WS"
+# actions/checkout gives the modes git stores (644, 755); git archive writes 664/775
+chmod -R go-w "$R$WS"
 "$HOSTPY" "$S/gha_steps.py" "$R$WS/.github/workflows/wheels.yml" "$JOB" "$J" > /dev/null
 : > "$J/summary.md"; : > "$J/steps.log"
 ENVS="CI=true GITHUB_ACTIONS=true GITHUB_WORKSPACE=$WS GITHUB_STEP_SUMMARY=/gha/summary.md RUNNER_TEMP=/tmp/runner-temp HOME=$JHOME"
