@@ -1366,6 +1366,10 @@ PyObject* gate_table_copy(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     }
     for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(templates); ++i) {
         PyObject* t = PyTuple_GET_ITEM(templates, i);
+        if (type->tp_new == nullptr) {
+            PyErr_Format(PyExc_TypeError, "cannot create '%s' instances", type->tp_name);
+            return nullptr;
+        }
         nb::object gate = nb::steal(type->tp_new(type, empty_tuple, nullptr));
         if (!gate.is_valid()) return nullptr;
         PyObject* fields[4] = {s_name, s_arg_count, s_gate_id, s_defaults};

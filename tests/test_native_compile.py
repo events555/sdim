@@ -6,9 +6,14 @@ and 2147483629 with every gate the parser takes, resets, measurements and noise.
 """
 
 import copy
+import gc
 import math
+import os
 import pickle
 import random
+import subprocess
+import sys
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -75,6 +80,20 @@ def _measurement_heavy(d, n, depth, seed):
         else:
             c.add_gate(rng.choice(["M", "M_X", "RESET"]), a)
     return c
+
+
+def test_projection_batches_cross_row_groups_and_rebuild_after_cnot(monkeypatch):
+    circuit = Circuit(259, 2)
+    rng = random.Random(412)
+    for _ in range(2):
+        circuit.add_gate("H", list(range(0, 259, 2)))
+        for _ in range(370):
+            a, b = rng.sample(range(259), 2)
+            circuit.add_gate("CNOT", a, b)
+        for q in rng.sample(range(259), 180):
+            circuit.add_gate(rng.choice(["H", "P", "Z"]), q)
+            circuit.add_gate(rng.choice(["M", "M_X", "RESET"]), q)
+    _assert_same_shot(circuit, 19, monkeypatch)
 
 
 @pytest.mark.parametrize("d", DIMENSIONS)
@@ -270,6 +289,158 @@ def test_simulate_one_shot_calls_a_replaced_result_class(d, monkeypatch):
     assert [vars(r) for r in flat] == [vars(r) for r in oracle]
 
 
+def _marking_init(self, qudit_index, deterministic, measurement_value, stabilizer_tableau=None):
+    self.qudit_index = qudit_index
+    self.deterministic = deterministic
+    self.measurement_value = measurement_value
+    self.stabilizer_tableau = stabilizer_tableau
+    self.marked = True
+
+
+def test_simulate_one_shot_runs_a_replaced_initializer_body(monkeypatch):
+    """Code swapped into the dataclass's own __init__ still runs for every result."""
+    from sdim.tableau.dataclasses import MeasurementResult
+
+    circuit = _measurement_heavy(2, 9, 200, 9)
+    monkeypatch.setattr(MeasurementResult.__init__, "__code__", _marking_init.__code__)
+    flat = _simulate_once(circuit, 4, True, monkeypatch)[1]
+    assert flat and all(vars(r).pop("marked") for r in flat)
+    monkeypatch.undo()
+    oracle = _simulate_once(circuit, 4, False, monkeypatch)[1]
+    assert [vars(r) for r in flat] == [vars(r) for r in oracle]
+
+
+_REPLACED_BEFORE_PROGRAM = """
+import random, sys
+import sdim.tableau.dataclasses as dataclasses_module
+assert "sdim.program" not in sys.modules
+stock = dataclasses_module.MeasurementResult.__init__
+
+def marking(self, *args, **kwargs):
+    stock(self, *args, **kwargs)
+    self.marked = True
+
+dataclasses_module.MeasurementResult.__init__ = marking
+from sdim import Circuit, Program
+rng = random.Random(9)
+c = Circuit(9, 2)
+for _ in range(200):
+    a, b = rng.sample(range(9), 2)
+    r = rng.random()
+    c.add_gate("CNOT", a, b) if r < 0.3 else c.add_gate("H", a) if r < 0.6 else c.add_gate("M", a)
+random.seed(4)
+flat = Program(c).simulate(shots=1)
+marked = [vars(r).pop("marked", False) for r in flat]
+dataclasses_module.MeasurementResult.__init__ = stock
+random.seed(4)
+print(len(flat), sum(marked), [vars(r) for r in flat] == [vars(r) for r in Program(c).simulate(shots=1)])
+"""
+
+
+def test_simulate_one_shot_runs_an_initializer_replaced_before_program_is_imported():
+    """sdim.program is imported lazily, so it must not take a replaced __init__ for the stock one."""
+    import sdim
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+    out = subprocess.run([sys.executable, "-c", _REPLACED_BEFORE_PROGRAM], env=env, capture_output=True,
+                         text=True, timeout=600, cwd=os.path.dirname(root))
+    assert out.returncode == 0, out.stderr
+    count, marked, same = out.stdout.split()
+    assert int(count) > 0 and marked == count and same == "True"
+
+
+_FIRST_RESULTS = """
+import gc, random, sys
+from sdim import Circuit, Program
+from sdim.tableau.dataclasses import MeasurementResult
+rng = random.Random(9)
+c = Circuit(9, 2)
+for _ in range(400):
+    a, b = rng.sample(range(9), 2)
+    r = rng.random()
+    c.add_gate("CNOT", a, b) if r < 0.3 else c.add_gate("H", a) if r < 0.6 else c.add_gate("M", a)
+random.seed(4)
+flat = [MeasurementResult(0, True, 0)] if sys.argv[1] == "constructed" else Program(c).simulate(shots=1)
+print(len(flat), sorted({type(o).__name__ for r in flat for o in gc.get_referents(r)}))
+"""
+
+
+def test_the_first_results_of_a_process_hold_their_fields_like_a_constructed_one():
+    """Results made before any other in the process must not use up the class's shared attribute
+    keys, after which every instance (any later one too) would hold a dict of its own."""
+    import sdim
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+    seen = {}
+    for how in ("constructed", "simulated"):
+        out = subprocess.run([sys.executable, "-c", _FIRST_RESULTS, how], env=env, capture_output=True,
+                             text=True, timeout=600, cwd=os.path.dirname(root))
+        assert out.returncode == 0, out.stderr
+        count, kinds = out.stdout.split(" ", 1)
+        seen[how] = kinds.strip()
+    assert int(count) > 64
+    assert seen["simulated"] == seen["constructed"]
+
+
+@pytest.mark.parametrize("array", [False, True])
+@pytest.mark.parametrize("replaced", ["subclass", "class property"])
+def test_one_shot_calls_replaced_result_and_tableau_setters(array, replaced, monkeypatch):
+    """A Program subclass, or a property replaced on Program, sees the shot set its results and tableau."""
+    circuit = _measurement_heavy(2, 9, 200, 11)
+    monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", True)
+    calls = []
+
+    def recording(name, prop):
+        def setter(self, value):
+            # The results container is filled by the shot; record what was set.
+            calls.append((name, [list(group) for group in value] if name == "results" and value else value))
+            prop.fset(self, value)
+        return property(prop.fget, setter)
+
+    def run(cls):
+        program = cls(circuit)
+        del calls[:]
+        random.seed(5)
+        out = program.sample_measurements(1, method="tableau") if array else program.simulate(shots=1)
+        assert "_lazy_tableau" in vars(program)
+        return out, pickle.dumps(program) if cls is Program else None, random.getstate()
+
+    expected = run(Program)
+    results = recording("results", Program.measurement_results)
+    tableau = recording("tableau", Program.stabilizer_tableau)
+    if replaced == "subclass":
+        cls = type("Sub", (Program,), {"measurement_results": results, "stabilizer_tableau": tableau})
+    else:
+        cls = Program
+        monkeypatch.setattr(Program, "measurement_results", results)
+        monkeypatch.setattr(Program, "stabilizer_tableau", tableau)
+    out = run(cls)
+    assert calls == [("results", [[]] * 9), ("tableau", None)]
+    if array:
+        np.testing.assert_array_equal(out[0], expected[0])
+    else:
+        assert [vars(r) for r in out[0]] == [vars(r) for r in expected[0]]
+    assert out[2] == expected[2]
+    if replaced != "subclass":
+        assert out[1] == expected[1]
+
+
+def test_simulate_builds_a_replaced_options_class_by_keyword(monkeypatch):
+    import dataclasses
+    import sdim.program as program_module
+
+    stock = program_module.SimulationOptions
+    fields = [(f.name, f.type, dataclasses.field(default=f.default)) for f in dataclasses.fields(stock)]
+    keyword_only = dataclasses.make_dataclass("KeywordOptions", fields, kw_only=True)
+    circuit = _measurement_heavy(2, 9, 200, 11)
+    random.seed(5)
+    expected = Program(circuit).simulate(shots=1)
+    monkeypatch.setattr(program_module, "SimulationOptions", keyword_only)
+    random.seed(5)
+    flat = Program(circuit).simulate(shots=1)
+    assert [vars(r) for r in flat] == [vars(r) for r in expected]
+
+
 def test_fill_results_without_the_extension_matches(monkeypatch):
     import sdim._backend
     import sdim.program as program_module
@@ -451,6 +622,59 @@ def test_ir_and_plan_match_the_python_path(d, monkeypatch):
                 assert a == b, field.name
 
 
+def _expressions_reference(items, labels):
+    """What params_expressions gives on the params objects `items`, in Python: (out, expression_of) or None."""
+    if any(type(p) is not dict for p in items):
+        return None
+    ids = {}
+    of = []
+    for p in items:
+        expr = p.get("expr")
+        if type(expr) is not str:
+            return None
+        of.append(ids.setdefault(expr, len(ids)))
+    return (list(ids), [p.get("label", "") for p in items] if labels else None), of
+
+
+def test_params_expressions_at_reads_the_blocks_params():
+    """
+    params_expressions_at(params, blocks, ...) is params_expressions on [params[b] for b in blocks]
+    without that list (the same expressions, labels and indices, equal strings sharing an index),
+    and None for a block outside params or params that is not a list.
+    """
+    native = _native()
+    rng = random.Random(17)
+    odd = [None, [], {"expr": 5}, {"label": "x"}, {"expr": b"rec[-1]"}]
+    seen_none = seen_value = 0
+    for _ in range(300):
+        params = []
+        for _ in range(rng.randint(1, 10)):
+            if rng.random() < 0.03:
+                params.append(rng.choice(odd))
+                continue
+            p = {"expr": "".join(["rec[-", str(rng.randint(1, 4)), "]"])}    # equal strings, new objects
+            if rng.random() < 0.4:
+                p["label"] = rng.choice(["", "x", 5])
+            params.append(p)
+        blocks = np.array([rng.randrange(len(params)) for _ in range(rng.randint(1, 25))], dtype=np.int64)
+        items = [params[b] for b in blocks.tolist()]
+        for labels in (False, True):
+            want = _expressions_reference(items, labels)
+            for call in (lambda of: native.params_expressions_at(params, blocks, of, labels),
+                         lambda of: native.params_expressions(items, of, labels)):
+                of = np.full(blocks.shape[0], -7, dtype=np.int64)
+                assert call(of) == (None if want is None else want[0])
+                if want is not None:
+                    assert of.tolist() == want[1]
+            seen_none += want is None
+            seen_value += want is not None
+    assert seen_none > 10 and seen_value > 100
+    one = [{"expr": "rec[-1]"}]
+    for blocks, params in (([1], one), ([-1], one), ([0], tuple(one))):
+        assert native.params_expressions_at(params, np.array(blocks, dtype=np.int64),
+                                            np.empty(1, dtype=np.int64), True) is None
+
+
 def test_detector_errors_match_the_python_path(monkeypatch):
     """A reference out of range, and a params object that is not a plain dict, among many detectors."""
     circuit = _detector_circuit(3, 24, 14, 7)
@@ -525,6 +749,23 @@ def test_prepare_frame_matches_the_python_path_on_random_ir(d, monkeypatch):
         assert native == python
         errors += type(native) is tuple
     assert 30 < errors < 270
+
+
+def test_cached_runner_does_not_retain_a_later_operations_list():
+    c = Circuit(2, 2)
+    c.add_gate("X", 1)
+    c.add_gate("M", [0, 1])
+    program = Program(c)
+    args = (program.circuits, program.initial_tableau, program._qudit_positions)
+    runner = TableauRunner.compile(*args)
+    assert runner is not None and TableauRunner.compile(*args) is runner
+    exposed = weakref.ref(c.operations[0])
+    del args, program, c
+    gc.collect()
+    assert exposed() is None
+    other = Program(Circuit(2, 2))
+    shot = runner.run(other.initial_tableau, other.apply_gate, False)
+    assert [(op.qudit_index, result.measurement_value) for op, result in shot] == [(0, 0), (1, 1)]
 
 
 def test_direct_list_program_preserves_indices_and_declines_unusual_rows():

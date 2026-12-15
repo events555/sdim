@@ -405,7 +405,21 @@ def sdim_commit() -> dict:
 
 def suite_markdown(suite, data: dict, out: Path) -> str:
     """A suite's section: its title, the run's header and the suite's tables of `data`."""
+    from report import cell, markdown_table
+
     body = suite.report(data, out) if hasattr(suite, "report") else ""
+    rows = []
+    for r in data["records"]:
+        cached = r.get("extra", {}).get("warm_cached")
+        if cached and r["group"].startswith("speed"):
+            variant = " fast" if r["group"] == "speed_fast_decode" else ""
+            rows.append([r["key"], r["step"] + variant, cell(r, first=True), cell(r), cell({**r, **cached})])
+    if rows:
+        body = ("**Setup comparisons use fresh sdim inputs.** The first call of a step is in a warm "
+                "adapter process, not a fresh interpreter. Reused inputs are shown separately below.\n\n"
+                + body + "\n\n### sdim setup by input lifetime\n\n"
+                + markdown_table(["circuit", "step", "cold input (first call in warm process)",
+                                  "fresh object (headline)", "warm-cached (same object)"], rows))
     return f"## {data.get('title', data.get('suite'))}\n\n{header(data)}\n\n{body}\n"
 
 

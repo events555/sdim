@@ -1754,6 +1754,10 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
         best: dict[tuple, tuple[float, tuple, np.ndarray]] = {}
         invisible = ambiguous = 0
         for mech in edge_model(dem, resolved).mechanisms:
+            for t in mech.generators[0]:
+                if t < 0:      # DetectorErrorModel accepts it; as a detector it crashes the decode kernel
+                    raise ValueError(f"a generator refers to target {t!r}, but the model has {nd} detectors "
+                                     f"and {no} observables (targets 0 to {int(nd) + int(no) - 1})")
             g = {t: v % q for t, v in mech.generators[0].items() if v % q}
             dets = sorted((t, v) for t, v in g.items() if t < nd)
             if not dets:

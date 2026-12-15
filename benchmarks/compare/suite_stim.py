@@ -477,8 +477,12 @@ def report(data, out_dir) -> str:
         note = loaded(data)
         parts.append(f"{note}Who is faster, by step:\n\n" + _who_is_faster(records))
         for step in SPEED_STEPS:
-            parts.append(f"#### {step}\n\n{note}" + _step_section(records, step))
-        parts.append(f"#### First call (compile or JIT included)\n\n{note}"
+            caveat = ("**Different matching graphs.** Shepherd decomposes hyperedges inside its decoder "
+                      "build; Stim's graph is already decomposed. Predictions can differ on identical "
+                      "syndromes. See the same-decoder logical error rates above.\n\n"
+                      if step in ("decoder_compile", "decode") else "")
+            parts.append(f"#### {step}\n\n{note}{caveat}" + _step_section(records, step))
+        parts.append(f"#### First call in a warm process (compile or JIT included)\n\n{note}"
                      "Per-call steps: the first call alone. Per-shot steps: the first call of "
                      f"{16} shots, which holds any JIT compilation.\n\n" + _first_section(records))
         parts.append(f"#### Fitted exponents\n\n{note}Least-squares slope b of log(time) "
