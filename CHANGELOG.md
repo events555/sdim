@@ -429,7 +429,12 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     that runs a reference shot on such a circuit, which now lets go of it before its reference
     shot, so a process that samples many circuits holds one cache at a time. A first call that
     keeps nothing leaves the Program as before, and results and random draws are the same on
-    every call, on or off.
+    every call, on or off. A first call whose plan cannot reach the floor (bounded from above
+    before the reference shot by 8 bytes per array entry, at most one entry per instruction and
+    per qudit) no longer takes the two copies of `random`'s state that a cache keeps (about
+    10 µs each). Single use, measured as below (9 fresh processes per arm), ms per call before and
+    after: repetition d = 3 0.238 to 0.203, rotated d = 3 0.298 to 0.261, rotated d = 5 0.510 to
+    0.473, unrotated d = 5 0.728 to 0.691 (detectors; measurements 5 to 13% faster as well).
   - A cache no longer replays the reference shot's draws when it is made: that check runs once,
     at the cache's first use, on a private generator, and a cache that fails it is not used. The
     affine model's random rows are made with the model. A cache made at a first call and never
