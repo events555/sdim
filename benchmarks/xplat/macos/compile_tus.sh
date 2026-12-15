@@ -1,9 +1,9 @@
 #!/bin/bash
 # Cross-compiles every native/src translation unit for macOS with zig c++ (clang + libc++), with
 # the flags that CMake and nanobind_add_module(NB_STATIC NOMINSIZE) give AppleClang in a Release
-# build (the -ffp-contract=off list of native/CMakeLists.txt included), and the same units with the
-# host's g++ and the same warning flags, for comparison.  nanobind's own sources are compiled for
-# the macOS targets too, so that link_check.sh can link a whole bundle.
+# build (the per-source options of native/CMakeLists.txt included: -ffp-contract=off, -fwrapv),
+# and the same units with the host's g++ and the same warning flags, for comparison.  nanobind's
+# own sources are compiled for the macOS targets too, so that link_check.sh can link a whole bundle.
 # usage: compile_tus.sh <repo-root> <outdir>
 # env:   TARGETS  zig targets, each optionally @<python minor> (default: the wheels' targets at 3.13
 #                 and linux-gcc); a zig *-linux-* target (clang + libc++ for Linux, as
@@ -19,8 +19,11 @@ NB=$("$M/venv/bin/python" -c 'import nanobind, os; print(os.path.dirname(nanobin
 ZIG="$M/venv/bin/python -m ziglang"
 LINUX_PY_INC=${LINUX_PY_INC:-$("$M/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')}
 SRC=$ROOT/native/src
-# The per-source list of native/CMakeLists.txt that gets -ffp-contract=off.
-FPOFF=$(sed -n 's/.*set_source_files_properties(\(.*\) PROPERTIES COMPILE_OPTIONS "-ffp-contract=off").*/\1/p' "$ROOT/native/CMakeLists.txt" | tr ' ' '\n' | sed 's#src/##')
+# The per-source options of native/CMakeLists.txt for GCC and Clang (-ffp-contract=off, -fwrapv,
+# ...), as "<source> <option>" lines; MSVC's /options are left out.
+PEROPT=$(sed -n 's/.*set_source_files_properties(\(.*\) PROPERTIES COMPILE_OPTIONS "\(-[^"]*\)").*/\2 \1/p' "$ROOT/native/CMakeLists.txt" |
+  while read -r opt files; do for f in $files; do echo "${f#src/} $opt"; done; done)
+FPOFF=$(echo "$PEROPT" | awk '$2 == "-ffp-contract=off" {print $1}')
 SOURCES=$(sed -n '/^set(SDIM_SOURCES/,/)/p' "$ROOT/native/CMakeLists.txt" | grep -o 'src/[a-z_0-9]*\.cpp' | sed 's#src/##')
 WARN="-Wall -Wextra"
 # CMAKE_BUILD_TYPE=Release (scikit-build-core's default), CXX_EXTENSIONS OFF -> -std=c++20, MODULE
@@ -36,7 +39,7 @@ AVAIL="-U_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS -D_LIBCPP_HAS_VENDOR_AVAILA
 # AppleClang raises an arm64 deployment target below 11.0 to 11.0; x86_64 keeps 10.15
 # ([tool.cibuildwheel.macos] of pyproject.toml).
 TARGETS=${TARGETS:-"aarch64-macos.11.0 x86_64-macos.10.15 linux-gcc"}
-echo "$SOURCES" > "$OUT/sources.txt"; echo "$FPOFF" > "$OUT/fpoff.txt"
+echo "$SOURCES" > "$OUT/sources.txt"; echo "$FPOFF" > "$OUT/fpoff.txt"; echo "$PEROPT" > "$OUT/per_source_options.txt"
 
 jobs=()
 for spec in $TARGETS; do
@@ -44,8 +47,8 @@ for spec in $TARGETS; do
   tgt_dir="$OUT/$spec"; inc=$M/pyinc-$ver-${tgt%%-*}/python/include/python$ver
   mkdir -p "$tgt_dir"
   for s in $SOURCES; do
-    b=${s%.cpp}; extra=""
-    if echo "$FPOFF" | grep -qx "$s"; then extra="-ffp-contract=off"; fi
+    b=${s%.cpp}
+    extra=$(echo "$PEROPT" | awk -v s="$s" '$1 == s {printf "%s ", $2}')
     case $tgt in
       linux-gcc) cmd="g++ $MOD $extra $WARN -I$LINUX_PY_INC -c $SRC/$s -o $tgt_dir/$b.o";;
       *-linux-*) cmd="$ZIG c++ -target $tgt $MOD $extra $WARN -I$LINUX_PY_INC -c $SRC/$s -o $tgt_dir/$b.o";;
