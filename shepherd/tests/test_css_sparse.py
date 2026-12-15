@@ -322,7 +322,7 @@ def test_one_sparse_check_matrix_over_another_field():
 
 @pytest.mark.parametrize("q", (3,) + LARGE)
 def test_large_distance_in_seconds(q):
-    """d = 61 has 7321 qudits. The dense route needed minutes and two 200 MB arrays."""
+    """L = 61 has 7321 qudits. The dense route needed minutes and two 200 MB arrays."""
     L = 61
     start = time.perf_counter()
     code = surface_code(L, q)

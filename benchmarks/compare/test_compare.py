@@ -242,7 +242,7 @@ def test_d2_tests_each_rate_once():
 
 
 def test_negated_columns_are_caught():
-    """Negating every other column of sdim's q = 3 samples keeps every rate, joint rate and value
+    """Negating every other column of sdim's d = 3 samples keeps every rate, joint rate and value
     histogram (the noise is symmetric) but not the joint values."""
     from sdim import Program
     spec = Spec("repetition", 3, d=3, noise="dep1", p=0.01)
@@ -262,6 +262,34 @@ def test_negated_columns_are_caught():
     assert caught["verdict"] == "differ" and "*" in caught["where"]
     blind = [{k: v for k, v in s.items() if k not in ("coeffs", "linear")} for s in stats]
     assert compare_stats(*blind)["verdict"] == "agree"
+
+
+@pytest.mark.parametrize("model", [False, True])
+def test_compile_times_exclude_setup_and_separate_cache_hits(monkeypatch, model):
+    from adapters import sdim_adapter
+    from sdim.dem import DetectorErrorModel
+
+    clock = 0
+    seen = []
+
+    def build_input(ir):
+        nonlocal clock
+        clock += 20
+        return object()
+
+    def run(obj):
+        nonlocal clock
+        clock += 1 if obj in seen else 3
+        seen.append(obj)
+
+    ctx = harness.Context(Spec("repetition", 3), Settings(repeats=3))
+    monkeypatch.setattr(sdim_adapter, "to_sdim", build_input)
+    monkeypatch.setattr(DetectorErrorModel, "from_circuit", staticmethod(build_input))
+    monkeypatch.setattr(harness.time, "perf_counter", lambda: clock)
+    row = sdim_adapter._compile_times(ctx, run, model=model)
+    assert row["first"] == 3 and row["values"] == [3, 3, 3]
+    assert row["extra"]["warm_cached"]["median"] == 1
+    assert len(set(seen[:5])) == 5 and len(set(seen[5:])) == 1
 
 
 def test_time_per_shot_batches():
@@ -364,3 +392,11 @@ def test_report_from_the_summaries(monkeypatch):
         assert relink(section, results, REPORT.parent).strip() == kept, name
         checked.append(name)
     assert checked
+
+
+def test_headline_matches_independent_recount():
+    from review.recount import headline
+    from run import REPORT
+
+    text = REPORT.read_text()
+    assert text.split("<!-- BEGIN headline -->\n")[1].split("\n<!-- END headline -->")[0] == headline()

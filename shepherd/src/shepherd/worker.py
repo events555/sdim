@@ -90,7 +90,7 @@ def sampler_dtype(compiled_decoder: Any) -> Any:
     """
     The dtype the worker samples a task in, for its compiled decoder.
 
-    "auto" (the narrowest unsigned dtype that holds q - 1, uint8 up to q = 256) when the decoder
+    "auto" (the narrowest unsigned dtype that holds d - 1, uint8 up to d = 256) when the decoder
     takes narrow detections, or deduplicates syndromes so that only the distinct rows are
     converted to int64 (see `decode_batch`). Narrow arrays make sampling, postselection and
     finding the distinct syndromes faster. Any other decoder gets every row as int64, so the
@@ -166,7 +166,7 @@ def decode_batch(decoder: Any, detections: np.ndarray, num_observables: int,
     """
     Runs the decoder, decoding each distinct syndrome once when the decoder allows it.
 
-    `detections` may have any integer dtype (the sampler's, uint8 for q <= 256). The decoder gets
+    `detections` may have any integer dtype (the sampler's, uint8 for d <= 256). The decoder gets
     them as int64, as `CompiledDecoder.decode_shots` promises, unless it sets
     `takes_narrow_detections`. With deduplication the distinct syndromes are found in the given
     dtype, which is faster for a narrow one, and only those are converted. With a `corrector`
@@ -195,7 +195,7 @@ def decode_exact(decoder: Any, corrector: Any, detections: np.ndarray) -> np.nda
         detections: (shots, num_detectors) integer array, as the decoder takes it.
 
     Returns:
-        (shots, num_observables) int64 array of predictions in [0, q).
+        (shots, num_observables) int64 array of predictions in [0, d).
     """
     first_order, shot_ptr, line, power = decoder.decode_shots_with_lines(detections)
     first_order = np.asarray(first_order)
@@ -315,7 +315,7 @@ def decode_fired(decoder: Any, detections: np.ndarray, fired: Any, sampler: Any,
 
 
 def _wrong(predictions: np.ndarray, observables: np.ndarray, d: int) -> np.ndarray:
-    """One bool per shot: whether any predicted observable differs from the sampled one mod q."""
+    """One bool per shot: whether any predicted observable differs from the sampled one mod d."""
     # In int64: with unsigned observables, predictions - observables would wrap around.
     return ((predictions - observables.astype(np.int64)) % d != 0).any(axis=1)
 
@@ -356,7 +356,7 @@ def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]]
     Cost. `sample_with_fault_count` is dense per shot: it fills a row of num_detectors +
     num_observables values for every shot, which dominates for a big circuit, plus the k
     firings and their generator entries. Decoding then costs what it costs in `run_batch`, after
-    one pass over each dense row for a sparse decoder. Nothing depends on q.
+    one pass over each dense row for a sparse decoder. Nothing depends on d.
 
     Returns:
         The strong id, the totals of the batch, and (k, shots, errors, discards) per stratum.

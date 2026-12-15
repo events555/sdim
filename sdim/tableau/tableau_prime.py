@@ -59,7 +59,7 @@ class ExtendedTableau(Tableau):
         return state
 
     def __copy__(self):
-        if type(self) is not ExtendedTableau or copyreg.dispatch_table.get(ExtendedTableau) is not None:
+        if type(self) is not ExtendedTableau or not plain_copies():
             return _reduced_copy(self, None)
         # What copy.copy makes through __reduce_ex__ and __getstate__, without them.
         new = object.__new__(ExtendedTableau)
@@ -67,7 +67,7 @@ class ExtendedTableau(Tableau):
         return new
 
     def __deepcopy__(self, memo):
-        if type(self) is not ExtendedTableau or copyreg.dispatch_table.get(ExtendedTableau) is not None:
+        if type(self) is not ExtendedTableau or not plain_copies():
             return _reduced_copy(self, memo)
         # What copy.deepcopy makes through __reduce_ex__ and __getstate__, without them: the same
         # memo entries for the tableau and for each value, and the values copied in order.
@@ -86,7 +86,7 @@ class ExtendedTableau(Tableau):
         Returns (d, order, phase_order) when the numba kernels in tableau_optimized apply, else None.
 
         The kernels need six distinct, C-contiguous, writeable int64 arrays of the tableau's shapes,
-        and an odd dimension or q = 2, below 2**31, so the order is below 2**31 as well.  Everything
+        and an odd dimension or d = 2, below 2**31, so the order is below 2**31 as well.  Everything
         else, such as dtype=object arrays of Python integers, goes through the exact reference code.
 
         The answer is cached on the identity of the arrays, the dimension and the number of qudits.
@@ -188,7 +188,7 @@ class ExtendedTableau(Tableau):
         to every phase, where (x, z) are the powers on the qudit.  That is exactly the effect of the
         H/P/multiplication sequences in tableau_gates.  Returns False, having done nothing, when the
         reference sequence has to run instead (including when it would raise, for an exponent that
-        is not invertible mod a composite q).
+        is not invertible mod a composite d).
         """
         fast = self._fast(qudit_index)
         if fast is None:
@@ -290,8 +290,8 @@ class ExtendedTableau(Tableau):
         Reduces the given qudit rows mod the dimension and both phase vectors mod the order.
 
         The gate kernels don't reduce, and the full `modulo()` only runs every 64 gates.  Without this,
-        a few chained CNOTs at large q overflow int64, since CNOT adds z * (q - 1).  Reducing after
-        every gate keeps all intermediate values below about q**2.
+        a few chained CNOTs at large d overflow int64, since CNOT adds z * (d - 1).  Reducing after
+        every gate keeps all intermediate values below about d**2.
         """
         for row in rows:
             self.x_block[row] %= self.dimension
@@ -314,9 +314,9 @@ class ExtendedTableau(Tableau):
 
         The phase transformation is given by:
         
-        $$ H\cdot X\cdot Z\ket{\psi} = Z\cdot X^{-1}\ket{\psi} = \omega^{q-1} XZ\ket{\psi} $$
+        $$ H\cdot X\cdot Z\ket{\psi} = Z\cdot X^{-1}\ket{\psi} = \omega^{d-1} XZ\ket{\psi} $$
 
-        where $\omega = e^{2\pi i / q}$ and $q$ is the qudit dimension.
+        where $\omega = e^{2\pi i / d}$ and $d$ is the qudit dimension.
 
         Args:
             qudit_index (int): The index of the qudit to apply the Hadamard gate to.
@@ -389,7 +389,7 @@ class ExtendedTableau(Tableau):
         | $X$             | $\omega^{1/2} XZ$    |
         | $Z$             | $Z$                  |
 
-        Where $\omega = e^{2\pi i / q}$ and $q$ is the qudit dimension.
+        Where $\omega = e^{2\pi i / d}$ and $d$ is the qudit dimension.
 
         The phase accumulation for even dimensions is given by:
 
@@ -627,7 +627,7 @@ class ExtendedTableau(Tableau):
         Dot product of two integer vectors mod the order, without int64 overflow.
 
         Phases only matter mod the order, and reducing every term first keeps each product below
-        order**2.  A plain np.dot can overflow at large q, where the entries are up to about q**2.
+        order**2.  A plain np.dot can overflow at large d, where the entries are up to about d**2.
         """
         return int(np.sum((a % self.order) * (b % self.order) % self.order)) % self.order
 
@@ -635,7 +635,7 @@ class ExtendedTableau(Tableau):
         """
         Phase term ab * n(n-1)/2 * phase_order (mod order) from raising X^a Z^b to the power n.
 
-        Computed with exact Python integers so it cannot overflow at large q.
+        Computed with exact Python integers so it cannot overflow at large d.
         """
         n = int(exponent)
         return (self._mod_dot(x_col, z_col) * ((n * (n - 1) // 2) % self.order) % self.order) * self.phase_order
@@ -703,7 +703,7 @@ class ExtendedTableau(Tableau):
                 commute_phase = self._mod_dot(ancilla_z, factor * self.x_block[:, i]) # phase factor from commuting
                 commute_phase += self._power_phase(self.x_block[:, i], self.z_block[:, i], factor) # phase factor from exponentiation
                 # Reduce as we go (mod the order, which keeps every phase below the same) so the
-                # running sums can't overflow at large q.
+                # running sums can't overflow at large d.
                 ancilla_x = (ancilla_x + self.x_block[:, i] * factor) % self.order
                 ancilla_z = (ancilla_z + self.z_block[:, i] * factor) % self.order
                 ancilla_phase = (ancilla_phase + int(factor) * int(self.phase_vector[i]) + self.phase_order * commute_phase) % self.order
@@ -749,6 +749,24 @@ def default_extended_tableau(n: int, d: int):
         x_block=np.zeros((n, n), dtype=np.int64), destab_phase_vector=np.zeros(n, dtype=np.int64),
         destab_z_block=np.zeros((n, n), dtype=np.int64), destab_x_block=_identity_rows(n))
     return tableau
+
+
+_OWN_COPY = ExtendedTableau.__copy__
+_OWN_DEEPCOPY = ExtendedTableau.__deepcopy__
+_OWN_GETSTATE = ExtendedTableau.__getstate__
+
+
+def plain_copies() -> bool:
+    """
+    Whether copy.copy and copy.deepcopy of an ExtendedTableau run no hook: no copyreg entry, the
+    class's own __copy__, __deepcopy__ and __getstate__, object's reduce protocol and no
+    __setstate__. Only then may a copy be made without them, or left out (a PendingIdentity).
+    """
+    cls = ExtendedTableau
+    return (copyreg.dispatch_table.get(cls) is None and cls.__copy__ is _OWN_COPY
+            and cls.__deepcopy__ is _OWN_DEEPCOPY and cls.__getstate__ is _OWN_GETSTATE
+            and cls.__reduce_ex__ is object.__reduce_ex__ and cls.__reduce__ is object.__reduce__
+            and getattr(cls, "__setstate__", None) is None)
 
 
 class PendingIdentity:

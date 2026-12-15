@@ -184,7 +184,7 @@ def test_single_shot_tableau_pauli_distribution(gate):
 @pytest.mark.parametrize("d", [4, 6])
 @pytest.mark.parametrize("gate", ["N1", "N2"])
 def test_composite_dimension(d, gate):
-    """At a composite q the tableau is a WeylTableau, and every path still follows the table."""
+    """At a composite d the tableau is a WeylTableau, and every path still follows the table."""
     width = 2 if gate == "N1" else 4
     table = _table(d, gate)
     circuit = _bell_readout(d, gate, table)

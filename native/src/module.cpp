@@ -75,20 +75,6 @@ sdim_native::Isa resolve_isa(const std::string& name) {
     return isa;
 }
 
-// Reads a Python int that fits in int64 into out. False for any other object (bool, a subclass
-// of int, None, an int beyond int64): the caller then takes its Python path.
-bool exact_int64(PyObject* value, int64_t& out) {
-    if (!PyLong_CheckExact(value)) return false;
-    int overflow = 0;
-    const long long v = PyLong_AsLongLongAndOverflow(value, &overflow);
-    if (overflow || (v == -1 && PyErr_Occurred())) {
-        PyErr_Clear();
-        return false;
-    }
-    out = static_cast<int64_t>(v);
-    return true;
-}
-
 // See instruction_fields below.
 bool read_instruction_fields(nb::handle operations, int64_t* gid, int64_t* qudit, int64_t* target,
                              bool* qudit_none, bool* target_none, std::size_t count) {
@@ -113,12 +99,12 @@ bool read_instruction_fields(nb::handle operations, int64_t* gid, int64_t* qudit
             }
             int64_t v = 0;
             if (f == 0) {
-                ok = exact_int64(value, gid[i]);
+                ok = sdim_native::instruction_int64(value, gid[i]);
             } else if (value == Py_None) {
                 (f == 1 ? qudit_none : target_none)[i] = true;
                 (f == 1 ? qudit : target)[i] = 0;
             } else {
-                ok = exact_int64(value, v);
+                ok = sdim_native::instruction_int64(value, v);
                 (f == 1 ? qudit_none : target_none)[i] = false;
                 (f == 1 ? qudit : target)[i] = v;
             }
@@ -154,7 +140,7 @@ bool fill_sample_pack(ConstInt64Vector order, ConstInt64Vector n_gens, ConstInt6
         uint64_t pos = static_cast<uint64_t>(off);
         if (pos >= n_pack) return false;
         const int64_t t = table ? table[m] : -1;
-        out[pos++] = static_cast<T>(t >= 0 ? -(t + 1) : n_gens.data()[m]);
+        out[pos++] = static_cast<T>(t >= 0 ? -1 - t : n_gens.data()[m]);
         for (int64_t g = g0; g < g1; ++g) {
             const int64_t e0 = ent_ptr.data()[g], e1 = ent_ptr.data()[g + 1];
             if (e0 < 0 || e1 < e0 || static_cast<uint64_t>(e1) > n_ent || e1 - e0 != sizes.data()[g]) return false;
@@ -188,8 +174,11 @@ int64_t line_groups(ConstInt64Vector cptr, ConstInt64Vector ctgt, ConstInt64Vect
     // Each slot holds -1 or the first line of a group; its group is group[that line].
     std::vector<int64_t> slot(size, -1);
     int64_t n_groups = 0;
+    // Without the GIL other threads may change the arrays, and out may share memory with them:
+    // every offset is checked again where it is read.
     for (std::size_t i = 0; i < n; ++i) {
         const int64_t a = ptr[i], b = ptr[i + 1];
+        if (a < 0 || a > b || b > entries) return -1;
         uint64_t h = static_cast<uint64_t>(b - a) * 0xD6E8FEB86659FD93ULL;
         for (int64_t e = a; e < b; ++e) {
             uint64_t x = static_cast<uint64_t>(tgt[e]) * 0x9E3779B97F4A7C15ULL;
@@ -207,7 +196,9 @@ int64_t line_groups(ConstInt64Vector cptr, ConstInt64Vector ctgt, ConstInt64Vect
                 group[i] = n_groups++;
                 break;
             }
-            const int64_t c = ptr[j], len = ptr[j + 1] - c;
+            const int64_t c = ptr[j], d = ptr[j + 1];
+            if (c < 0 || c > d || d > entries) return -1;
+            const int64_t len = d - c;
             bool same = len == b - a;
             for (int64_t e = 0; same && e < len; ++e)
                 same = tgt[c + e] == tgt[a + e] && val[c + e] == val[a + e];
@@ -227,13 +218,23 @@ nb::object make_instructions(nb::handle cls, nb::handle gate_data, nb::handle ga
                              nb::handle targets, nb::handle gate_id, nb::handle name, nb::handle params) {
     if (!PyType_Check(cls.ptr())) return nb::none();
     auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
-    PyObject* c = controls.ptr();
-    PyObject* t = targets.ptr();
-    if (!PyList_CheckExact(c) && !PyTuple_CheckExact(c)) return nb::none();
-    const Py_ssize_t count = PySequence_Fast_GET_SIZE(c);
-    const bool has_targets = t != Py_None;
-    if (has_targets && ((!PyList_CheckExact(t) && !PyTuple_CheckExact(t)) || PySequence_Fast_GET_SIZE(t) != count))
+    const bool has_targets = targets.ptr() != Py_None;
+    if ((!PyList_CheckExact(controls.ptr()) && !PyTuple_CheckExact(controls.ptr()))
+        || (has_targets && !PyList_CheckExact(targets.ptr()) && !PyTuple_CheckExact(targets.ptr())))
         return nb::none();
+    // Tuples of the qudits as given: cls.__setattr__ (Python code) runs below and may change the
+    // lists, whose items must stay alive and in range meanwhile.
+    nb::object c_items =
+        PyList_CheckExact(controls.ptr()) ? sdim_native::list_items(controls) : nb::borrow(controls);
+    if (c_items.is_none()) return nb::none();
+    nb::object t_items = !has_targets                       ? nb::none()
+                         : PyList_CheckExact(targets.ptr()) ? sdim_native::list_items(targets)
+                                                            : nb::borrow(targets);
+    if (has_targets && t_items.is_none()) return nb::none();
+    PyObject* c = c_items.ptr();
+    PyObject* t = t_items.ptr();
+    const Py_ssize_t count = PyTuple_GET_SIZE(c);
+    if (has_targets && PyTuple_GET_SIZE(t) != count) return nb::none();
     if (type->tp_new == nullptr) return nb::none();
     static PyObject* names[7] = {nullptr};
     if (names[0] == nullptr) {
@@ -253,8 +254,8 @@ nb::object make_instructions(nb::handle cls, nb::handle gate_data, nb::handle ga
         PyObject* obj = type->tp_new(type, empty.ptr(), nullptr);
         if (obj == nullptr) throw nb::python_error();
         PyList_SET_ITEM(out.ptr(), i, obj);
-        PyObject* values[7] = {gate_data.ptr(), gate_name.ptr(), PySequence_Fast_GET_ITEM(c, i),
-                               has_targets ? PySequence_Fast_GET_ITEM(t, i) : Py_None, gate_id.ptr(), name.ptr(),
+        PyObject* values[7] = {gate_data.ptr(), gate_name.ptr(), PyTuple_GET_ITEM(c, i),
+                               has_targets ? PyTuple_GET_ITEM(t, i) : Py_None, gate_id.ptr(), name.ptr(),
                                params.ptr()};
         for (int f = 0; f < 7; ++f) {
             if (PyObject_SetAttr(obj, names[f], values[f]) < 0) throw nb::python_error();
@@ -327,7 +328,8 @@ nb::object flat_generators(nb::handle mechanisms) {
             Py_ssize_t pos = 0;
             PyObject *key, *value;
             while (PyDict_Next(gen, &pos, &key, &value)) {
-                if (ei >= n_entries || !exact_int64(key, tgt[ei]) || !exact_int64(value, val[ei])) {
+                if (ei >= n_entries || !sdim_native::instruction_int64(key, tgt[ei]) ||
+                    !sdim_native::instruction_int64(value, val[ei])) {
                     ok = false;
                     break;
                 }
@@ -366,6 +368,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_dem_edges(m);
     sdim_native::bind_frame_first(m);
     sdim_native::bind_decode_presolve(m);
+    sdim_native::bind_decode_tables(m);
 
     sdim_native::bind_frame_events(m);
 

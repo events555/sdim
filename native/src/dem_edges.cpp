@@ -123,7 +123,7 @@ uint64_t line_hash(const int64_t* tgt, const int64_t* val, int64_t n) {
 struct Mechanisms {
     std::vector<int64_t> gen_ptr{0};   // generators of mechanism i: gen_ptr[i] .. gen_ptr[i + 1]
     std::vector<int64_t> ent_ptr{0};   // entries of generator g: ent_ptr[g] .. ent_ptr[g + 1]
-    std::vector<int64_t> tgt, val;     // val reduced mod q into [0, q)
+    std::vector<int64_t> tgt, val;     // val reduced mod d into [0, d)
     std::vector<double> prob;          // the probability of each mechanism
     std::vector<double> line_prob;     // the line probability of each mechanism (on "lines" only)
 };
@@ -184,7 +184,7 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
         const Py_ssize_t k = PyList_GET_SIZE(gens.ptr());
         // A mechanism without generators: _subgroup_line_probabilities would still ask for its line probability.
         if (k == 0) return false;
-        // (q**k - 1) / (q - 1) lines, checked against max_lines without overflow.
+        // (d**k - 1) / (d - 1) lines, checked against max_lines without overflow.
         int64_t lines = 0, power = 1;
         for (Py_ssize_t j = 0; !over && j < k; ++j) {
             lines += power;
@@ -192,8 +192,8 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
                 if (form == kLinesForm) return false;
                 over = true;
             }
-            power *= d;
-            if (power > max_lines * d) power = max_lines * d;
+            // min(power * d, max_lines * d) without overflow (the entry refuses max_lines > INT64_MAX / (d + 1)).
+            power = power > max_lines ? max_lines * d : power * d;
         }
         for (Py_ssize_t j = 0; j < k; ++j) {
             PyObject* gen = PyList_GET_ITEM(gens.ptr(), j);
@@ -266,10 +266,10 @@ struct Lines {
 
 enum Status { kOk, kRefuse };
 
-// Residues mod q: the inverses (a table for small q) and reductions without a 64-bit division for q = 2.
+// Residues mod d: the inverses (a table for small d) and reductions without a 64-bit division for d = 2.
 struct Field {
     int64_t d;
-    std::vector<int64_t> inv;   // inv[a] for 0 < a < q when q is small, else empty
+    std::vector<int64_t> inv;   // inv[a] for 0 < a < d when d is small, else empty
     explicit Field(int64_t d_) : d(d_) {
         if (d <= 4096) {
             inv.assign(static_cast<std::size_t>(d), 0);
@@ -281,10 +281,12 @@ struct Field {
 };
 
 // sdim.dem._expand_lines, _line_groups and _merge_line_groups. Every residue is computed as the
-// numba kernel computes it, up to when it is reduced mod q, which does not change it.
+// numba kernel computes it, up to when it is reduced mod d, which does not change it.
 Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
     const auto n_mech = static_cast<int64_t>(mm.gen_ptr.size()) - 1;
     const Field field(d);
+    // More lines or entries than memory holds are refused before they overflow the sums or `size`.
+    constexpr int64_t kMostLines = int64_t{1} << 40;
     int64_t capacity = 0, max_k = 0, max_e = 0, entries = 0;
     for (int64_t i = 0; i < n_mech; ++i) {
         const int64_t k = mm.gen_ptr[i + 1] - mm.gen_ptr[i];
@@ -292,17 +294,21 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
         int64_t lines_k = 0, power = 1;
         for (int64_t j = 0; j < k; ++j) {
             lines_k += power;
-            power *= d;
+            if (lines_k > kMostLines) return kRefuse;
+            power = power > kMostLines / d ? kMostLines + 1 : power * d;
         }
         capacity += lines_k;
+        if (capacity > kMostLines || (n_e > 0 && lines_k > (kMostLines - entries) / n_e)) return kRefuse;
         entries += lines_k * n_e;
         max_k = std::max(max_k, k);
         max_e = std::max(max_e, n_e);
     }
-    // A sum of max_k products of residues fits in 64 bits: one reduction per sum.
-    const unsigned __int128 top = static_cast<unsigned __int128>(d - 1) * static_cast<unsigned __int128>(d - 1);
-    const bool one_reduction = top * static_cast<unsigned __int128>(std::max<int64_t>(max_k, 1)) <
-                               (static_cast<unsigned __int128>(1) << 64);
+    // A sum of max_k products of residues fits in 64 bits: one reduction per sum. That is
+    // (d - 1)**2 * max_k < 2**64, checked by division (MSVC has no unsigned __int128).
+    const uint64_t top = static_cast<uint64_t>(d - 1);
+    const uint64_t most = std::numeric_limits<uint64_t>::max();
+    const bool one_reduction =
+        top == 0 || (top <= most / top && top * top <= most / static_cast<uint64_t>(std::max<int64_t>(max_k, 1)));
     std::size_t size = 16;
     while (size < 2 * static_cast<std::size_t>(capacity)) size <<= 1;
     std::vector<int64_t> slot(size, -1);
@@ -869,8 +875,8 @@ nb::object columns_of(const int64_t* pu, const int64_t* pcu, const int64_t* pv, 
 
 nb::object matching_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
                           nb::handle line_probability, int hyper_mode, double min_q, double max_weight) {
-    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || max_lines < 1 || hyper_mode < 0 ||
-        hyper_mode > 2)
+    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
+        max_lines > INT64_MAX / (d + 1) || hyper_mode < 0 || hyper_mode > 2 || !(min_q > 0.0))
         return nb::none();
     Mechanisms mm;
     if (!read_mechanisms(mechanisms.ptr(), d, max_lines, line_probability.ptr(), mm)) return nb::none();
@@ -924,7 +930,7 @@ bool batch_edges(const int64_t* cu, const int64_t* v, const int64_t* cv, const d
 }
 
 // What shepherd's CompiledMatchingDecoder._build derives from its edges before it loads the
-// PyMatching graph: whether `_batch_applies` (for q = 2, `binary`), the arrays of
+// PyMatching graph: whether `_batch_applies` (for d = 2, `binary`), the arrays of
 // `_check_columns` with the observables as fault ids when it does, and the detectors with an
 // edge. None wherever that path might differ: a node outside [0, nd) (v = -1 is the boundary),
 // a self-loop, a weight above `max_weight` in absolute value or not a number, observables that
@@ -1000,8 +1006,9 @@ nb::object columns_of(const int64_t* pu, const int64_t* pcu, const int64_t* pv, 
 nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
                           nb::handle line_probability, int hyper_mode, double min_q, double max_weight,
                           int form) {
-    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || max_lines < 1 || hyper_mode < 0 ||
-        hyper_mode > 2 || !(max_weight >= 0) || form < kLinesForm || form > kGeneratorsForm)
+    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
+        max_lines > INT64_MAX / (d + 1) || hyper_mode < 0 || hyper_mode > 2 || !(min_q > 0.0) ||
+        !(max_weight >= 0) || form < kLinesForm || form > kGeneratorsForm)
         return nb::none();
     Mechanisms mm;
     bool generators = false;
@@ -1054,7 +1061,8 @@ nb::object graph_columns(I64 u, I64 cu, I64 v, I64 cv, F64 w, I64 obs, int64_t n
     if (u.ndim() != 1 || cu.ndim() != 1 || v.ndim() != 1 || cv.ndim() != 1 ||
         static_cast<int64_t>(cu.size()) != m || static_cast<int64_t>(v.size()) != m ||
         static_cast<int64_t>(cv.size()) != m || static_cast<int64_t>(w.size()) != m || obs.ndim() < 1 ||
-        static_cast<int64_t>(obs.shape(0)) != m || static_cast<int64_t>(obs.size()) != m * no)
+        static_cast<int64_t>(obs.shape(0)) != m || no < 0 || (m > 0 && no > INT64_MAX / m) ||
+        static_cast<int64_t>(obs.size()) != m * no)
         return nb::none();
     return columns_of(u.data(), cu.data(), v.data(), cv.data(), w.data(), obs.data(), m, nd, no, binary, max_weight);
 }

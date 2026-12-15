@@ -22,13 +22,14 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 # Each floor passes the tests on Python 3.11; the floors job in .github/workflows/tests.yml
-# installs exactly these. numpy 1.23.2 and numba 0.57 are the first releases with Python 3.11
-# wheels, and sympy releases before 1.9 import distutils, which Python 3.12 removed.
+# installs exactly these. numpy 1.23.2 is the first release with Python 3.11 wheels, numba 0.57
+# and 0.58 take about ten minutes and 1.8 GB to compile the frame sampler's event kernels (0.59:
+# about a minute), and sympy releases before 1.9 import distutils, which Python 3.12 removed.
 dependencies = [
     "numpy>=1.23.2",
     "sympy>=1.9",
     "cirq-core>=1.0",
-    "numba>=0.57",
+    "numba>=0.59",
 ]
 
 [project.urls]
@@ -149,6 +150,16 @@ test-environment = { PIP_ONLY_BINARY = "numba,llvmlite" }
 [tool.cibuildwheel.macos]
 # nanobind's C++17 and C++20 library features need macOS 10.15.
 environment = { SDIM_REQUIRE_NATIVE = "1", MACOSX_DEPLOYMENT_TARGET = "10.15" }
+
+[tool.cibuildwheel.windows]
+# MSVC links the extension against the C++ runtime DLL MSVCP140.dll, which python.org's Python
+# does not ship (it ships VCRUNTIME140.dll and VCRUNTIME140_1.dll). delvewheel copies it into the
+# wheel under a name of its own (sdim.libs/msvcp140-<hash>.dll), so the extension loads without
+# the Visual C++ Redistributable. cibuildwheel's default command does the same, but takes the
+# first msvcp140.dll on the runner's PATH: on 2026-12-11 that was a JDK's 14.40 copy, older than
+# the 14.52 toolset that compiled the extension (delvewheel warned). System32, searched first
+# here, has the Redistributable that comes with the runner's Visual Studio.
+repair-wheel-command = 'delvewheel repair --add-path C:\Windows\System32 -w {dest_dir} -v {wheel}'
 
 [tool.pytest.ini_options]
 # Only sdim's tests. shepherd/ is a separate project with its own tests and pytest settings;

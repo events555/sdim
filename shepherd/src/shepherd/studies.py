@@ -176,7 +176,7 @@ STUDIES: dict[str, Study] = {s.name: s for s in [
         experiment="ler", experiment_params={"rounds": "d"},
         codes=lambda: [surface_code(L, q) for q in (2, 3, 5) for L in (3, 5, 7, 9)],
         noise=_biased(SURFACE_BIASED_BIAS, "X"),
-        # Coarse pass at q = 3 (d = 3, 5, 7; 4000 shots; union-find): crossings near 0.0065 to 0.007,
+        # Coarse pass at q = 3 (L = 3, 5, 7; 4000 shots; union-find): crossings near 0.0065 to 0.007,
         # below circuit_level's at the same p.
         ps=_grid(0.003, 0.012, 7),
         max_shots=30_000, max_errors=300),

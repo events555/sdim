@@ -210,6 +210,18 @@ def test_deterministic_and_picklable(make, rounds, p):
     assert np.array_equal(first, again)
 
 
+@pytest.mark.parametrize("edges", ["generators", "lines"])
+def test_compile_refuses_a_negative_target(edges):
+    """A generator target of -1, which DetectorErrorModel accepts, is refused when the decoder is
+    compiled, with the message of sdim's sampler: it used to become detector -1 of an edge, and
+    decode_shots then crashed in the kernel (segfault, fuzz-dem F1)."""
+    from sdim.dem import ErrorMechanism
+    dem = DetectorErrorModel(dimension=11, num_detectors=12, num_observables=0,
+                             mechanisms=[ErrorMechanism(0.23, [{-1: 10, 10: 1}], "m0")])
+    with pytest.raises(ValueError, match=r"target -1, but the model has 12 detectors and 0 observables"):
+        QuditUnionFindDecoder(edges=edges).compile_decoder_for_dem(dem)
+
+
 # -- logical error rate falls with distance --------------------------------------------------------
 
 @pytest.mark.parametrize("q", QS)

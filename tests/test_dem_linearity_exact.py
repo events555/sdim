@@ -1,4 +1,4 @@
-"""Tests for the linearity check of detector expressions in sdim.dem: exhaustive evaluation over small Z_q^n,
+"""Tests for the linearity check of detector expressions in sdim.dem: exhaustive evaluation over small Z_d^n,
 the error for plain arithmetic too large to check, probes that try more random inputs and do not depend on the
 detector's position, and the cache that decides a repeated expression once."""
 
@@ -102,7 +102,7 @@ def test_probed_verdicts_do_not_depend_on_the_position():
 
 @pytest.mark.parametrize("degree", [4, 5])
 def test_probes_see_a_product_of_a_few_records(degree):
-    """The product of 4 or 5 records is non-zero on 1 input in 16 or 32 at q = 2, which 16 random probes can
+    """The product of 4 or 5 records is non-zero on 1 input in 16 or 32 at d = 2, which 16 random probes can
     miss: they did for both. With 128 they see it."""
     product = "*".join(f"rec[{i}]" for i in range(degree))
     with pytest.raises(ValueError, match="^detector D0 is not linear in its records$"):
@@ -111,7 +111,7 @@ def test_probes_see_a_product_of_a_few_records(degree):
 
 @pytest.mark.parametrize("d", [2, 3, 5, 4, 6])
 def test_exhaustive_verdicts_match_the_symbolic_ones(d):
-    """Where the symbolic call decides, evaluating on all of Z_q^n gives the same coefficients or error."""
+    """Where the symbolic call decides, evaluating on all of Z_d^n gives the same coefficients or error."""
     rng = random.Random(100 + d)
     decided = 0
     for _ in range(300):

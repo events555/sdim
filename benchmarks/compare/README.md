@@ -26,6 +26,20 @@ export COMPARE_PYTHON_QUICKQUDITS=/root/venv-qq/bin/python
 A tool with no Python given, or whose Python is missing, gets `unavailable` cells, and the
 reason says how to set it.
 
+### Separate packed and tableau runs
+
+After the full run, `python benchmarks/compare/supplement.py` uses the same environments,
+thread settings and adapters for each Stim and xtim speed circuit. It needs both competitors.
+It runs each step in its own fresh process, matching sdim's packed batch to the packed
+competitor's shot count. It separately times `sample_detectors(method="dem", bit_packed=True)`
+against the circuit sampler; this opt-in stream is not the default frame sampler. Stim's
+`tableau_run` is compared with both sdim APIs. The script writes `results/supplement.json`
+only after all jobs succeed. Times are seconds per shot for warm samplers, seconds per call
+for tableau and first calls. Neither this file nor the raw QuickQudits `array_values_s`
+changes the default tables. For installed-wheel checks, move the **extracted copy** of
+`sdim/` out of the runner's checkout before setting `PYTHONPATH`; verify `sdim.__file__`
+is under the environment's site-packages.
+
 Useful options:
 
 - `--suites stim,quickqudits`: run only some suites.
@@ -64,6 +78,15 @@ A full run also refreshes the marked sections of `benchmarks/COMPARISON.md`, and
 output goes to `results/quick/`, which git ignores. Adapter stderr goes to `results/logs/` (also
 ignored), or to `results/quick/logs/` with `--quick`.
 
+Run `python benchmarks/compare/review/recount.py` after a full run to refresh the
+`BEGIN headline` table from the saved summaries; tests check the table verbatim.
+Run `python benchmarks/compare/supplement.py` separately on the same idle machine
+with the same environments and affinity. It writes `results/supplement.json`:
+matched packed batches for the two qubit suites and separate default/array
+tableau calls against Stim. The competitor sets the per-step batch size using
+the ordinary harness growth rule; the sdim jobs use that batch for all repeats.
+These supplemental jobs do not replace any default comparison.
+
 ## Files
 
 | File | What it is |
@@ -79,11 +102,11 @@ ignored), or to `results/quick/logs/` with `--quick`.
 ## The circuits
 
 The circuits are Z-basis memory experiments of the repetition code, the rotated surface code and
-the unrotated surface code. They run for d rounds at distance d, at any prime q. At q = 2 they
+the unrotated surface code. They run for L rounds at distance L, at any prime d. At d = 2 they
 match stim's generated `repetition_code:memory` and `surface_code:{rotated,unrotated}_memory_z`
-circuits: same qubit counts, same detector counts, and a circuit distance of d. The
+circuits: same qubit counts, same detector counts, and a circuit distance of L. The
 `circuits.py` docstring gives the details, including the signs that make the checks commute at
-q > 2, the CX orders, and the four noise models:
+d > 2, the CX orders, and the four noise models:
 
 - `dep`: stim's standard circuit noise.
 - `dep1`: the same, with the two-qudit depolarizing channel replaced by one-qudit depolarizing on
@@ -109,8 +132,11 @@ Every adapter reports every step it is asked to run. `harness.STEP_INFO` lists t
 - `dem_lines`
 
 A timing cell shows the median of `repeats` (5) timed runs after a warm-up, with the minimum and
-maximum in parentheses. The first call is reported separately, because it includes any compile or
-JIT time. Per-shot steps grow the batch until one call takes `target` seconds (default 1 s) and
+maximum in parentheses. For `dem`, `frame_compile`, `dem_compile` and `decoder_compile`,
+sdim prepares a fresh circuit or DEM **outside** each timed interval. The separate
+`extra.warm_cached` timing reuses a single input; it never determines the headline.
+The first call is reported separately in a warm process: steps in a job share an
+interpreter, and startup imports are not timed. Per-shot steps grow the batch until one call takes `target` seconds (default 1 s) and
 holds at least `min_batch` shots (default 4096). A batch stops growing at `max_shots` (default
 2^20), which is lowered to `max_values` (default 2^28) over the circuit's widest record
 (measurements, or detectors plus observables) but not below `min_batch`. The cap is the same for
@@ -120,7 +146,7 @@ A cell that is not a number shows its status instead:
 
 | Status | Meaning |
 |---|---|
-| `not supported` | The tool has no equivalent of this step, or cannot express this circuit (for example its noise channel, or a large q). The reason is listed under the table. |
+| `not supported` | The tool has no equivalent of this step, or cannot express this circuit (for example its noise channel, or a large d). The reason is listed under the table. |
 | `refused` | The tool raised an error for one of its own documented limits. |
 | `error` | The step raised an exception. The reason is in the JSON. |
 | `timeout` | The step ran past `--timeout`. The runner killed it and continued with the next step in a new process. |
@@ -146,7 +172,7 @@ version, its install commands and a check command.
 
 ## stim
 
-stim is a qubit-only stabilizer simulator, so it is compared with sdim at q = 2 only
+stim is a qubit-only stabilizer simulator, so it is compared with sdim at d = 2 only
 (`suite_stim.py`, adapter `adapters/stim_adapter.py`). The runner starts it with
 `COMPARE_PYTHON_STIM`, here `/root/venv-stim/bin/python`.
 
@@ -207,7 +233,7 @@ nice -n 10 python benchmarks/compare/run.py --suites stim
 ## QuickQudits
 
 [QuickQudits](https://github.com/QUICK-JKU/QuickQudits) (Apache-2.0) is a stabilizer tableau and
-Pauli frame simulator for prime q. The suite `quickqudits` (`suite_quickqudits.py`, adapter
+Pauli frame simulator for prime d. The suite `quickqudits` (`suite_quickqudits.py`, adapter
 `adapters/quickqudits_adapter.py`) compares it with sdim on the `fresh_ancillas=True` circuits with
 noise `dep1`, `biased` and `none`. QuickQudits has no reset, no two-qudit noise, no detectors and no
 detector error model.
@@ -239,7 +265,7 @@ nice -n 10 python benchmarks/compare/run.py --quick --suites quickqudits
 The full suite is `nice -n 10 python benchmarks/compare/run.py --suites quickqudits` (about 25 minutes
 of CPU). Its slowest cells, QuickQudits' samplers at q = 1031, take a few minutes each, so on a busy
 machine add `--timeout 600`. QuickQudits
-stores each noise channel as a dense table of q^2 probabilities, so its noisy circuits at
+stores each noise channel as a dense table of d^2 probabilities, so its noisy circuits at
 q >= 65537 are marked `memory` before they run (the reason gives the size). Like every suite, its
 timing tables say "Provisional timings: measured on a shared machine" unless the run was made
 with `--quiet-machine`.
@@ -284,8 +310,8 @@ The suite `suite_xtim.py`, with the adapter `adapters/xtim_adapter.py`, compares
 - The DEM lines, mechanism by mechanism after merging by symptom: sdim's
   `DetectorErrorModel.to_lines()` against xtim's `detector_error_model_text()`, and xtim's
   decomposed DEM against its plain one.
-- Speed of the same steps against d.
-- xtim's refusals: q > 2, raw measurement records, and decoding.
+- Speed of the same steps against L.
+- xtim's refusals: d > 2, raw measurement records, and decoding.
 - A section on T gates. It covers what each tool supports and the structure of each extended DEM,
   without timings.
 

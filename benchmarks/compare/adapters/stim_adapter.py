@@ -3,7 +3,7 @@ The stim adapter: runs the comparison's steps with stim, and decodes with PyMatc
 
 Run by run.py with the Python of the stim environment (--python stim=PATH or COMPARE_PYTHON_STIM,
 see the "stim" section of the README); see harness.py for the protocol. stim simulates qubits only, so
-every step of a circuit with q > 2 reports "not supported".
+every step of a circuit with d > 2 reports "not supported".
 
 What each step does, through stim's Python API:
 
@@ -23,7 +23,7 @@ What each step does, through stim's Python API:
   `bit_packed=False` (one bool per detector or measurement, the form sdim returns). These are
   extra step names of this adapter, meant to run after every other step of a job: freeing an
   unpacked batch of about 10**6 shots raises glibc's dynamic mmap threshold, after which
-  bit-packed sampling in the same process ran 3 to 5 times slower (rotated d = 3, stim 1.16.0).
+  bit-packed sampling in the same process ran 3 to 5 times slower (rotated L = 3, stim 1.16.0).
 - decoder_compile: `pymatching.Matching.from_detector_error_model(dem)` on the decomposed model.
 - decode: `matching.decode_batch(dets, bit_packed_shots=True, bit_packed_predictions=True)` on
   bit-packed detection events from the DEM sampler.

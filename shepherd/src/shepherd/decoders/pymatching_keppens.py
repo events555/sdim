@@ -6,7 +6,7 @@ section 4.1 and appendix A.
 
 Their construction, built here from a detector error model instead of a parity-check matrix:
 
-1. Every detector k gets q - 1 eigenvalue nodes, (k, 1) ... (k, q - 1), one per non-zero value
+1. Every detector k gets d - 1 eigenvalue nodes, (k, 1) ... (k, d - 1), one per non-zero value
    it can take (the paper's "q - 1 nodes for every ancilla, representing all q - 1 possible
    measurable eigenvalues"). A shot fires node (k, s) when detector k reads s != 0, so each
    detector fires at most one of its nodes and the value is kept.
@@ -14,14 +14,14 @@ Their construction, built here from a detector error model instead of a parity-c
    a moves detector u by a * v[u] and detector w by a * v[w], so it becomes the edge
    (u, a * v[u]) -- (w, a * v[w]), or an edge to the boundary if v touches one detector. The edge
    carries the observable shift a * v[observables].
-3. A line fires with probability pi and then picks a power uniformly from Z_q, so each power
-   a != 0 has probability pi / q and weight log((1 - r) / r) with r = pi / q. (The paper uses
+3. A line fires with probability pi and then picks a power uniformly from Z_d, so each power
+   a != 0 has probability pi / d and weight log((1 - q) / q) with q = pi / d. (The paper uses
    uniform weights, which is what depolarizing noise gives.) When several (line, power) pairs give
    the same pair of nodes, the most likely one is kept.
 4. Lines touching 3 or more detectors are split into existing edges, as in the "pymatching"
    decoder (the paper leaves them to the matching; a DEM has to say something about them).
 
-The prediction is the sum of the observable shifts of the matched edges, mod q.
+The prediction is the sum of the observable shifts of the matched edges, mod d.
 
 Unlike the binarized decoder, matching sees the syndrome values. D3=2, D5=2 is matched to the
 boundary, because an edge (3, 2) -- (5, 2) would need an error that moves both by the same
@@ -29,13 +29,13 @@ amount, which this circuit's errors do not do.
 
 The cost is that paths are only right mod 2. A path through a node (k, a) that did not fire uses
 two edges at that node, that is two errors that each move detector k by a, which leaves 2a != 0
-for q > 2. So chains of two or more errors through an intermediate detector are not modeled. That
+for d > 2. So chains of two or more errors through an intermediate detector are not modeled. That
 is fine for a distance-3 code decoded one error at a time, the paper's setting, but limits this
 decoder on larger codes and on many rounds.
 
-The graph has num_detectors * (q - 1) nodes and an edge for every non-zero power of every line,
-so it grows linearly with q by design. A mechanism of rank r splits into (q**r - 1) / (q - 1)
-lines with q - 1 powers each, q**r - 1 (line, power) pairs. Compiling costs about 5 us per pair
+The graph has num_detectors * (d - 1) nodes and an edge for every non-zero power of every line,
+so it grows linearly with d by design. A mechanism of rank r splits into (d**r - 1) / (d - 1)
+lines with d - 1 powers each, d**r - 1 (line, power) pairs. Compiling costs about 5 us per pair
 and up to 0.8 kB per edge kept (measured from 1,000,000 to 3,000,000 pairs on chains of rank-1
 lines, where every pair is an edge, and on the q = 3 surface code memory circuit from distance 11
 to 21, which has 4.4 to 5.3 edges per node and 3.7 pairs per edge). A shot costs time in
@@ -44,7 +44,7 @@ node and PyMatching's output an entry per edge: about 1.5 us per thousand nodes 
 
 `compile_decoder_for_dem` therefore refuses, with a ValueError and before it splits the DEM into
 lines, a graph with more than MAX_NODES = 2**20 nodes or more than MAX_EDGES = 2**21 (line, power)
-pairs, the sum over mechanisms of q**rank - 1 (rows * (q - 1) for a table mechanism, which
+pairs, the sum over mechanisms of d**rank - 1 (rows * (d - 1) for a table mechanism, which
 makes at most one line per row). A graph at the pair cap takes about 10 s and at
 most 1.7 GB to compile. On the surface code memory circuit the caps admit q = 3 up to about
 distance 38, primes q up to 43 at distance 7, and up to 7 at distance 21. Use the "pymatching" or
@@ -82,8 +82,8 @@ if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
 
 # The largest graph compile_decoder_for_dem accepts (see the module docstring): matching nodes,
-# num_detectors * (q - 1), and (line, power) pairs, the sum over mechanisms of q**rank - 1
-# (rows * (q - 1) for a table mechanism).
+# num_detectors * (d - 1), and (line, power) pairs, the sum over mechanisms of d**rank - 1
+# (rows * (d - 1) for a table mechanism).
 MAX_NODES = 1 << 20
 MAX_EDGES = 1 << 21
 
@@ -93,10 +93,10 @@ _BLOCK_ENTRIES = 1 << 22
 
 class CompiledKeppensMatchingDecoder(CompiledDecoder):
     """
-    A PyMatching graph whose eigenvalue node (detector k, value a) is node k * (q - 1) + a - 1.
+    A PyMatching graph whose eigenvalue node (detector k, value a) is node k * (d - 1) + a - 1.
 
     Edge j carries fault id j, so decoding a batch gives, for each shot, which edges were matched;
-    the prediction is that selection times the edges' observable shifts, mod q.
+    the prediction is that selection times the edges' observable shifts, mod d.
 
     `approximate_tables` is True when the DEM had a table mechanism, whose edges come from
     first-order lines (see decoders/edges.py).
@@ -112,7 +112,7 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         self.num_detectors = num_detectors
         self.num_observables = num_observables
         self.edge_a, self.edge_b = edge_a, edge_b      # node ids; edge_b = -1 for the boundary
-        self.edge_obs = edge_obs                       # (edges, num_observables) mod q
+        self.edge_obs = edge_obs                       # (edges, num_observables) mod d
         self.edge_weight = edge_weight
         self.num_dropped_hyperedges = num_dropped_hyperedges   # for inspection only
         self._build()
@@ -147,7 +147,7 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
 
     def fired_nodes(self, detections: np.ndarray) -> np.ndarray:
         """
-        (shots, num_detectors) values mod q -> (shots, matching nodes) uint8: for each detector
+        (shots, num_detectors) values mod d -> (shots, matching nodes) uint8: for each detector
         reading s != 0, its eigenvalue node (k, s) is 1.
         """
         d = self.dimension
@@ -168,10 +168,10 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
 
         Args:
             detections: (shots, num_detectors) array of detector values, of any integer dtype.
-                Values are taken mod q.
+                Values are taken mod d.
 
         Returns:
-            (shots, num_observables) int64 array of predicted observable shifts mod q. A shot
+            (shots, num_observables) int64 array of predicted observable shifts mod d. A shot
             that cannot be matched (odd parity in a component without a boundary) predicts 0.
 
         Raises:
@@ -188,7 +188,7 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
             try:
                 chosen = self._matching.decode_batch(syndromes)
             except ValueError:
-                # Some shot has odd parity in a component without a boundary (common for q >= 5,
+                # Some shot has odd parity in a component without a boundary (common for d >= 5,
                 # where the graph splits into components). Decode one at a time, leaving those at 0.
                 chosen = np.zeros((len(syndromes), len(self.edge_a)), dtype=np.uint8)
                 for s in range(len(syndromes)):
@@ -197,7 +197,7 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
                             chosen[s] = self._matching.decode(syndromes[s])
                         except ValueError:
                             pass
-            # The same sums as (chosen @ edge_obs) % q, without an int64 copy of `chosen`, which
+            # The same sums as (chosen @ edge_obs) % d, without an int64 copy of `chosen`, which
             # has one column per edge (PyMatching gives one column per fault id).
             out[start:start + step] = _observable_shifts(chosen, self._obs, self.dimension)
         return out
@@ -214,7 +214,7 @@ def _observable_shifts(chosen, edge_obs, d):
         d: The dimension.
 
     Returns:
-        (shots, num_observables) int64 array: (chosen @ edge_obs) % q, accumulated in int64
+        (shots, num_observables) int64 array: (chosen @ edge_obs) % d, accumulated in int64
         like the matrix product.
     """
     shots, edges = chosen.shape

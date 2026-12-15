@@ -205,7 +205,7 @@ from .test_pauli_simulators import (_bell_readout, _frame_detectors, _presampled
 
 
 def _class_law(d, table, width):
-    """The law of the Bell readout under a class table: p_S / (q - 1)**|S| on each Pauli of class S."""
+    """The law of the Bell readout under a class table: p_S / (d - 1)**|S| on each Pauli of class S."""
     expected = np.zeros((d,) * width)
     for key, p in table.items():
         columns = [j for j in range(width) if key[j] == STAR]
@@ -233,7 +233,7 @@ def _stored(circuit):
     return next(op.params["pauli_probs"] for op in circuit.operations if op.name in ("N1", "N2"))
 
 
-# The tableau path is slower, so it runs at q up to 5 only.
+# The tableau path is slower, so it runs at d up to 5 only.
 @pytest.mark.parametrize("d,path", [(d, path) for d in (2, 3, 5, 7) for path in ("frame", "presampled", "tableau")
                                     if d < 7 or path != "tableau"])
 @pytest.mark.parametrize("gate", ["N1", "N2"])
@@ -384,7 +384,7 @@ def _channel_from_rates(pis, d, width):
     The class channel of independent subgroup mechanisms with the rates pis = {mask: pi_T}, exactly.
 
     F(U) is the product of 1 - pi_T over the T that meet U, and the class probabilities follow by
-    inverting F(U) = sum_S p_S c**|S and U| (c = -1/(q - 1)) one coordinate at a time, in
+    inverting F(U) = sum_S p_S c**|S and U| (c = -1/(d - 1)) one coordinate at a time, in
     fractions. They are not negative, since the channel is a product of channels.
     """
     full = (1 << width) - 1
@@ -480,7 +480,7 @@ def test_seeded_samples_follow_the_circuit_law(d):
     assert law.chi_square_test(np.asarray(det).T, np.asarray(obs).T, exact).passed
 
 
-# At q = 2 a class key names one Pauli: X* = X, Z* = Z, X*Z* = Y (up to phase). stim's
+# At d = 2 a class key names one Pauli: X* = X, Z* = Z, X*Z* = Y (up to phase). stim's
 # PAULI_CHANNEL_2 arguments list IX, IY, ..., ZZ, first letter on the first target.
 _STIM_LETTERS = {"I": (0, 0), "X": (1, 0), "Z": (0, 1), "Y": (1, 1)}
 _STIM_N2_ORDER = ["IX", "IY", "IZ", "XI", "XX", "XY", "XZ", "YI", "YX", "YY", "YZ", "ZI", "ZX", "ZY", "ZZ"]
@@ -488,10 +488,10 @@ _STIM_N2_ORDER = ["IX", "IY", "IZ", "XI", "XX", "XY", "XZ", "YI", "YX", "YY", "Y
 
 def _stim_readout(gate, table):
     """
-    The stim circuit of _bell_readout at q = 2 with the channel as PAULI_CHANNEL_1 or 2.
+    The stim circuit of _bell_readout at d = 2 with the channel as PAULI_CHANNEL_1 or 2.
 
-    Qubit i is in a Bell pair with i + 1. After the noise, an X on i flips the record of i + 1 and a
-    Z flips the record of i, so the detectors read (x, z) of each noisy qubit, the order of
+    Qubit q is in a Bell pair with q + 1. After the noise, an X on q flips the record of q + 1 and a
+    Z flips the record of q, so the detectors read (x, z) of each noisy qubit, the order of
     _bell_readout.
     """
     stim = pytest.importorskip("stim")
@@ -511,7 +511,7 @@ def _stim_readout(gate, table):
 
 
 def _line_probabilities(dem):
-    """{detectors hit: probability of the flip} of a q = 2 model in lines: a line {I, P} flips with pi / 2."""
+    """{detectors hit: probability of the flip} of a d = 2 model in lines: a line {I, P} flips with pi / 2."""
     out = {}
     for m in dem.to_lines().mechanisms:
         (generator,) = m.generators
@@ -574,7 +574,7 @@ def test_d2_channels_outside_the_subgroup_split_are_refused():
 
 
 # --------------------------------------------------------------------------
-# Large q: exact laws of one gate, without enumeration
+# Large d: exact laws of one gate, without enumeration
 
 def _decimal_split(stored, d, width, digits=50):
     """log F(U) and lambda_T of a stored class table, in Decimal arithmetic with `digits` digits."""
@@ -596,7 +596,7 @@ def _decimal_split(stored, d, width, digits=50):
 def _z_biased_depolarizing(d, eta, p=1e-3):
     """
     The N2 channel of total p whose Z-only Paulis (x1 = x2 = 0) each have eta times the rate of
-    every other non-identity Pauli, as class keys: class S has (q - 1)**|S| Paulis of one rate.
+    every other non-identity Pauli, as class keys: class S has (d - 1)**|S| Paulis of one rate.
     """
     n_z = (d - 1) ** 2 + 2 * (d - 1)
     n_other = d ** 4 - 1 - n_z
@@ -693,9 +693,9 @@ BIASED_ETAS = [1, 3, 10, 100, 1000]
 @pytest.mark.parametrize("d", BIASED_DIMENSIONS)
 def test_z_biased_depolarizing_splits_at_every_bias(d):
     """
-    The Z-biased two-qudit depolarizing channel has an exact split at every q and bias of this
+    The Z-biased two-qudit depolarizing channel has an exact split at every d and bias of this
     sweep (none gives a negative rate), and the split reproduces F(U) for every U. Where a law
-    over q**4 outcomes fits, the model's law is the circuit's law.
+    over d**4 outcomes fits, the model's law is the circuit's law.
     """
     for eta in BIASED_ETAS:
         circuit = _bell_readout(d, "N2", _z_biased_depolarizing(d, eta))
@@ -715,7 +715,7 @@ def test_z_biased_depolarizing_splits_at_every_bias(d):
 def test_negative_rates_raise_and_name_the_gate(d):
     """
     A Z-biased single-qudit channel with no Y-like part (X*Z* = 0) needs a negative rate on X*Z*
-    at every q, and an N2 channel with only Z*,I and I,Z* and a strong X*,X* needs one too. The
+    at every d, and an N2 channel with only Z*,I and I,Z* and a strong X*,X* needs one too. The
     refusal names the gate and the class, and gives the weight that the other parts of the
     channel, as independent mechanisms, already put on that class.
     """
@@ -777,14 +777,14 @@ def test_the_implied_weight_is_the_one_that_makes_the_channel_split(d):
 
 @pytest.mark.parametrize("d,p", [(2, 0.5), (3, 0.9), (3, 1.0), (1000003, 1.0)])
 def test_full_mixing_is_refused(d, p):
-    """X* at (q - 1) / q is fully mixing on X (exactly 0.5 at q = 2), and above it the channel is beyond."""
+    """X* at (d - 1) / d is fully mixing on X (exactly 0.5 at d = 2), and above it the channel is beyond."""
     circuit = _bell_readout(d, "N1", {"X*": p})
     with pytest.raises(ValueError, match="N1@2:q0 pauli_probs: .* fully mixing on a subgroup"):
         DetectorErrorModel.from_circuit(circuit)
 
 
 def test_just_below_full_mixing_is_split():
-    """The float 2/3 is below 2/3 by about 3.7e-17, so X* at q = 3 is not quite fully mixing: pi_X rounds to 1."""
+    """The float 2/3 is below 2/3 by about 3.7e-17, so X* at d = 3 is not quite fully mixing: pi_X rounds to 1."""
     assert Fraction(2 / 3) < Fraction(2, 3)
     dem = DetectorErrorModel.from_circuit(_bell_readout(3, "N1", {"X*": 2 / 3}), merge=False)
     assert _split_of(dem, 2) == {1: 1.0}
@@ -832,8 +832,8 @@ def test_class_rows_share_one_split_per_table():
 def test_compile_cost_does_not_depend_on_d_and_is_near_linear():
     """
     The split costs a fixed number of terms per distinct table, and each row is an ordinary
-    subgroup mechanism, so compiling a chain of class gates costs the same at q = 3 and at
-    q = 2147483629, and 16 times the gates costs about 16 times the time.
+    subgroup mechanism, so compiling a chain of class gates costs the same at d = 3 and at
+    d = 2147483629, and 16 times the gates costs about 16 times the time.
     """
     def chain(num_gates, d):
         rates = {1: Fraction(1, 100), 2: Fraction(1, 200), 3: Fraction(1, 1000)}
@@ -895,7 +895,7 @@ def test_rates_near_one_against_the_exact_split(d, width):
     float table. The model is checked against the 50-digit split of that float table: each pi_T
     is within (1 - pi_T) 2**-47 L + 2**-52 of it (a rate keeps the absolute precision of L, the
     largest |log F(U)|), a subgroup is in the model exactly when its 50-digit rate is above the
-    rounding tolerance, and a 50-digit rate below twice the tolerance means a refusal. At q = 3
+    rounding tolerance, and a 50-digit rate below twice the tolerance means a refusal. At d = 3
     the model's law is the circuit's law.
     """
     rng = np.random.default_rng([d % 10007, width])

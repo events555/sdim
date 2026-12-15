@@ -1,17 +1,17 @@
 """
-Suite "stim": sdim against stim at q = 2, for correctness and for speed.
+Suite "stim": sdim against stim at d = 2, for correctness and for speed.
 
 Correctness, on the same circuits in both tools:
 
 (a) Statistics. Detector and observable marginals and pairwise joint rates of stim's circuit
     sampler against sdim's, and of stim's DEM sampler against sdim's, plus sdim's DEM sampler
     against stim's circuit sampler, by `harness.compare_stats` (two-proportion z-tests with a
-    Bonferroni threshold). Rotated, unrotated and repetition codes at d = 3 (10**7 shots) and
-    d = 5 (10**6 shots), noise dep, dep1 and biased, p = 0.01.
+    Bonferroni threshold). Rotated, unrotated and repetition codes at L = 3 (10**7 shots) and
+    L = 5 (10**6 shots), noise dep, dep1 and biased, p = 0.01.
 (b) DEMs mechanism by mechanism. sdim's line mechanisms (`dem_lines`, from `to_lines`) against
     stim's undecomposed model, flattened. Both are grouped by symptom (the detectors and
     observables flipped), the probabilities in a group are combined as independent events
-    (p + r - 2pr), and the groups are matched; the table gives the counts and the largest
+    (p + q - 2pq), and the groups are matched; the table gives the counts and the largest
     absolute and relative difference of matched probabilities.
 (c) Logical error rate with PyMatching (2.4.0 in both environments), 10**6 shots each, compared
     by Wilson intervals and z-scores. stim's circuit sampler is decoded by
@@ -24,9 +24,9 @@ Correctness, on the same circuits in both tools:
     the decoders' difference. The stim job runs first, so that its model is there.
 
 Speed: the steps build, dem, frame_compile, frame_sample, dem_compile, dem_sample,
-decoder_compile and decode of both tools against d, at p = 0.001 with noise dep, one thread
+decoder_compile and decode of both tools against L, at p = 0.001 with noise dep, one thread
 each; stim's jobs end with its samplers' unpacked output (frame_sample_unpacked,
-dem_sample_unpacked). stim simulates qubits only: a few stim jobs at q > 2 record "not supported".
+dem_sample_unpacked). stim simulates qubits only: a few stim jobs at d > 2 record "not supported".
 
 `analyse` keeps its verdicts in the records ("compare" in the extra of sdim's records) and
 drops the raw counts (pair counts, histograms, DEM lines), so that the saved JSON stays small;
@@ -54,7 +54,7 @@ STATS_P = 0.01
 LER_P = {"surface": 0.005, "repetition": 0.01}
 SPEED_P = 0.001
 # Bounded by sdim's per-call steps (dem, frame_compile, decoder_compile), which take seconds
-# each at rotated d = 21 and unrotated d = 17.
+# each at rotated L = 21 and unrotated L = 17.
 SPEED_L = {"rotated": (3, 5, 7, 9, 11, 13, 15, 17, 21),
            "unrotated": (3, 5, 7, 9, 11, 13, 15, 17),
            "repetition": (3, 5, 9, 17, 33, 65, 101)}
@@ -93,7 +93,7 @@ def jobs(quick: bool):
                 out.append(Job(tool, spec, ["ler"],
                                {"shots": 20_000 if quick else 1_000_000, "chunk": 1 << 15,
                                 "options": {"ler_sampler": "frame", option: True}}, group="ler"))
-    # Speed against d.
+    # Speed against L.
     for code, _, _ in CODES:
         for L in ((3, 5) if quick else SPEED_L[code]):
             spec = _spec(code, L, noise="dep", p=SPEED_P)
@@ -104,7 +104,7 @@ def jobs(quick: bool):
             out.append(Job("sdim", spec, ["decoder_compile", "decode"],
                            {**settings, "options": {"decoder_settings": {"fast": True}}},
                            group="speed_fast_decode"))
-    # stim at q > 2.
+    # stim at d > 2.
     for d in ((3,) if quick else QUDIT_D):
         out.append(Job("stim", _spec("rotated", 3, d=d, noise="dep", p=SPEED_P), ["build"], {}, group="qudit"))
     return out
@@ -477,8 +477,12 @@ def report(data, out_dir) -> str:
         note = loaded(data)
         parts.append(f"{note}Who is faster, by step:\n\n" + _who_is_faster(records))
         for step in SPEED_STEPS:
-            parts.append(f"#### {step}\n\n{note}" + _step_section(records, step))
-        parts.append(f"#### First call (compile or JIT included)\n\n{note}"
+            caveat = ("**Different matching graphs.** Shepherd decomposes hyperedges inside its decoder "
+                      "build; Stim's graph is already decomposed. Predictions can differ on identical "
+                      "syndromes. See the same-decoder logical error rates above.\n\n"
+                      if step in ("decoder_compile", "decode") else "")
+            parts.append(f"#### {step}\n\n{note}{caveat}" + _step_section(records, step))
+        parts.append(f"#### First call in a warm process (compile or JIT included)\n\n{note}"
                      "Per-call steps: the first call alone. Per-shot steps: the first call of "
                      f"{16} shots, which holds any JIT compilation.\n\n" + _first_section(records))
         parts.append(f"#### Fitted exponents\n\n{note}Least-squares slope b of log(time) "

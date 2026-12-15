@@ -4,22 +4,22 @@ Stabilizer tableau for qudits of any dimension, in the linearized formalism of d
 Conventions (checked against an exact statevector simulator):
 
 - A generator stored as (p, z, x) is the operator $\omega^{-p} W(z, x)$ with
-  $W(z, x) = \tau^{x \cdot z} X^x Z^z$, $\omega = e^{2\pi i/q}$ and $\tau = e^{i\pi(q^2+1)/q}$,
+  $W(z, x) = \tau^{x \cdot z} X^x Z^z$, $\omega = e^{2\pi i/d}$ and $\tau = e^{i\pi(d^2+1)/d}$,
   so $\tau^2 = \omega$.  The state is the +1 eigenstate of every generator, so $W(z, x)$ has
-  eigenvalue $\omega^p$ on it, and a generator $(m, e_i, 0)$ says that qudit i measures as m.
-- $\tau$ has order D = 2q for even q and D = q for odd q (the `order`), and $W(z, x)$ depends on
-  z and x mod D only.  For even q, $W(z, x + q e_k) = (-1)^{z_k} W(z, x)$, so the z and x blocks
-  are kept mod D and never reduced mod q on their own.  The phase is a power of $\omega$ and is
-  kept mod q.
+  eigenvalue $\omega^p$ on it, and a generator $(m, e_q, 0)$ says that qudit q measures as m.
+- $\tau$ has order D = 2d for even d and D = d for odd d (the `order`), and $W(z, x)$ depends on
+  z and x mod D only.  For even d, $W(z, x + d e_k) = (-1)^{z_k} W(z, x)$, so the z and x blocks
+  are kept mod D and never reduced mod d on their own.  The phase is a power of $\omega$ and is
+  kept mod d.
 - $W(v) W(w) = \tau^{[v, w]} W(v + w)$ with $[v, w] = z_v \cdot x_w - x_v \cdot z_w$, and
-  $W(v)^k = W(k v)$.  Elements of a stabilizer group commute, so $[v, w] = 0 \bmod q$; for even
-  q, $[v, w]/2$ is then an integer and
-  $(\omega^{-p} W(v))^a (\omega^{-r} W(w))^b = \omega^{-(a p + b r - a b [v, w]/2)} W(a v + b w)$.
-  For odd q the correction vanishes, since $\tau^{[v, w]} = 1$.
-- $W(v)$ with $v = 0 \bmod q$ is the identity (for even q, $\tau^{q^2} = 1$).  So whether an
-  element of the group is a power of $Z_i$, or the identity, only depends on its vector mod q.
+  $W(v)^k = W(k v)$.  Elements of a stabilizer group commute, so $[v, w] = 0 \bmod d$; for even
+  d, $[v, w]/2$ is then an integer and
+  $(\omega^{-p} W(v))^a (\omega^{-q} W(w))^b = \omega^{-(a p + b q - a b [v, w]/2)} W(a v + b w)$.
+  For odd d the correction vanishes, since $\tau^{[v, w]} = 1$.
+- $W(v)$ with $v = 0 \bmod d$ is the identity (for even d, $\tau^{d^2} = 1$).  So whether an
+  element of the group is a power of $Z_q$, or the identity, only depends on its vector mod d.
 
-A stabilizer group of n qudits can need up to 2n generators when q is composite, so the number
+A stabilizer group of n qudits can need up to 2n generators when d is composite, so the number
 of columns of the blocks varies between n and 2n.
 """
 import random
@@ -31,7 +31,7 @@ import numpy as np
 
 from sdim.tableau.dataclasses import MeasurementResult, Tableau
 
-# A generator while measuring: (phase as a Python int mod q, vector [z..., x...] mod the order).
+# A generator while measuring: (phase as a Python int mod d, vector [z..., x...] mod the order).
 _Generator = Tuple[int, np.ndarray]
 
 
@@ -39,7 +39,7 @@ def _mulmod(values: np.ndarray, k: int, modulus: int) -> np.ndarray:
     """
     Returns (values * k) % modulus without int64 overflow, for a modulus below 2**32.
 
-    The blocks of a composite tableau are kept mod 2q, which is close to 2**32 for q near 2**31,
+    The blocks of a composite tableau are kept mod 2d, which is close to 2**32 for d near 2**31,
     so a plain product of two entries can reach 2**64.  Splitting k into 16-bit halves keeps every
     intermediate value below 2**49.  Arrays of Python integers (dtype=object) are exact already.
     """
@@ -80,10 +80,10 @@ def _extended_gcd(a: int, b: int) -> Tuple[int, int, int]:
 @dataclass
 class WeylTableau(Tableau):
     """
-    Stabilizer tableau for any qudit dimension (used for composite q).
+    Stabilizer tableau for any qudit dimension (used for composite d).
 
     See the module docstring for the conventions.  The generators are the columns of `z_block`
-    and `x_block` (mod the order), with their phases in `phase_vector` (mod q).
+    and `x_block` (mod the order), with their phases in `phase_vector` (mod d).
 
     Attributes:
         exact (bool): Kept for compatibility with `Program.simulate(exact=True)`.  Measurements
@@ -95,8 +95,8 @@ class WeylTableau(Tableau):
         """
         Reduces the blocks mod the order and the phases mod the dimension.
 
-        Reducing the blocks mod q, as `Tableau.modulo` does for prime dimensions, would flip the
-        sign of generators for even q (W(z, x + q e_k) = (-1)^(z_k) W(z, x)).
+        Reducing the blocks mod d, as `Tableau.modulo` does for prime dimensions, would flip the
+        sign of generators for even d (W(z, x + d e_k) = (-1)^(z_k) W(z, x)).
         """
         self.z_block %= self.order
         self.x_block %= self.order
@@ -257,8 +257,8 @@ class WeylTableau(Tableau):
         """
         int64 when no intermediate value of the measurement arithmetic can overflow, else object.
 
-        Coefficients stay below 2q in absolute value and entries below 2q, so a combination of two
-        vectors stays below 8 q**2 and a symplectic product below 8 n q**2.
+        Coefficients stay below 2d in absolute value and entries below 2d, so a combination of two
+        vectors stays below 8 d**2 and a symplectic product below 8 n d**2.
         """
         d = self.dimension
         if self.z_block.dtype == np.int64 and self.x_block.dtype == np.int64 \
@@ -267,7 +267,7 @@ class WeylTableau(Tableau):
         return object
 
     def _generator_columns(self) -> List[_Generator]:
-        """The generators as (phase mod q, vector [z..., x...] mod the order)."""
+        """The generators as (phase mod d, vector [z..., x...] mod the order)."""
         dtype = self._work_dtype()
         vectors = np.vstack((self.z_block, self.x_block)).astype(dtype) % self.order
         return [(int(self.phase_vector[j]) % self.dimension, vectors[:, j].copy())
@@ -307,7 +307,7 @@ class WeylTableau(Tableau):
 
     def _drop_identities(self, vectors: np.ndarray, phases: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Removes the columns that are the identity: W(v) = I when v = 0 mod q.  Such a column with a
+        Removes the columns that are the identity: W(v) = I when v = 0 mod d.  Such a column with a
         nonzero phase would put a nontrivial multiple of I in the stabilizer group.
         """
         keep = np.any(_nonzero(vectors, self.dimension), axis=0)
@@ -319,16 +319,16 @@ class WeylTableau(Tableau):
 
     def _eliminate_row(self, vectors: np.ndarray, phases: np.ndarray, row: int):
         """
-        Takes out a pivot for `row`: afterwards every remaining column is 0 mod q in `row`.
+        Takes out a pivot for `row`: afterwards every remaining column is 0 mod d in `row`.
 
-        The columns are generators of a group (vectors mod the order, phases mod q).  The pivot is
-        a column whose entry has the smallest gcd with q of the row; if there is none, pairs of
+        The columns are generators of a group (vectors mod the order, phases mod d).  The pivot is
+        a column whose entry has the smallest gcd with d of the row; if there is none, pairs of
         columns are first replaced by (a**x b**y, a**(-b_row/g) b**(a_row/g)) with
         x a_row + y b_row = g, which has determinant 1, so the pair generates the same group.
         Every other column c then becomes c * pivot**f, with f chosen to clear its entry.
 
-        The group generated by the remaining columns and pivot**s, where s = q / gcd(pivot entry, q),
-        is the subgroup of elements that are 0 mod q in `row`; pivot**s is appended for that.
+        The group generated by the remaining columns and pivot**s, where s = d / gcd(pivot entry, d),
+        is the subgroup of elements that are 0 mod d in `row`; pivot**s is appended for that.
 
         Returns:
             (vectors, phases, pivot) with pivot = (phase, vector), or None if the row is already 0.
@@ -401,7 +401,7 @@ class WeylTableau(Tableau):
 
     def _reduce_row(self, target: _Generator, pivot: _Generator, row: int) -> _Generator:
         """
-        Multiplies target by the power of pivot that makes its entry in `row` 0 mod q.
+        Multiplies target by the power of pivot that makes its entry in `row` 0 mod d.
 
         Raises:
             RuntimeError: If no power does, which means target is not in the group.
@@ -421,17 +421,17 @@ class WeylTableau(Tableau):
         r"""
         Perform a Z measurement on a qudit.
 
-        With S the stabilizer group, let s be the smallest power with $Z_i^s \in S$ up to a phase.
+        With S the stabilizer group, let s be the smallest power with $Z_q^s \in S$ up to a phase.
         Eliminating the X row of the qudit first leaves one pivot P that is nonzero there, with
-        s = q / gcd(P_x, q), and the subgroup of S that commutes with Z_i is generated by P**s and
-        the other columns.  An echelon form of that subgroup mod q reduces $Z_i^{-s}$ row by row to
-        an element $\omega^{-c} I$, so $Z_i^s$ has eigenvalue $\omega^c$, and the outcome m is
-        uniform over the solutions of s m = c mod q.  Rows are taken where $Z_i^{-s}$ is still
+        s = d / gcd(P_x, d), and the subgroup of S that commutes with Z_q is generated by P**s and
+        the other columns.  An echelon form of that subgroup mod d reduces $Z_q^{-s}$ row by row to
+        an element $\omega^{-c} I$, so $Z_q^s$ has eigenvalue $\omega^c$, and the outcome m is
+        uniform over the solutions of s m = c mod d.  Rows are taken where $Z_q^{-s}$ is still
         nonzero, so a deterministic measurement stops as soon as it is reduced.  If s > 1, the
-        generators become the pivots of the commuting subgroup plus $\omega^{-m} Z_i$ (at most 2n).
+        generators become the pivots of the commuting subgroup plus $\omega^{-m} Z_q$ (at most 2n).
 
         All arithmetic is exact (int64 where it provably fits, Python integers otherwise), and the
-        result does not depend on which representatives mod 2q the tableau holds.
+        result does not depend on which representatives mod 2d the tableau holds.
 
         Args:
             qudit_index (int): Index of the qudit to measure.  A negative index counts from the
@@ -499,10 +499,10 @@ class WeylTableau(Tableau):
         """
         Apply multiplication gate to qudit at index.
 
-        M_a |j> = |a j mod q> only depends on a mod q, so the scalar is reduced mod q first.  The
-        conjugation M_a W(z, x) M_a^-1 = W(a^-1 z, a x) needs a * a^-1 = 1 mod the order (2q for
-        even q), not just mod q: the factor tau^(x.z) of W changes sign otherwise.  A scalar
-        coprime to an even q is odd, so it is invertible mod 2q as well.
+        M_a |j> = |a j mod d> only depends on a mod d, so the scalar is reduced mod d first.  The
+        conjugation M_a W(z, x) M_a^-1 = W(a^-1 z, a x) needs a * a^-1 = 1 mod the order (2d for
+        even d), not just mod d: the factor tau^(x.z) of W changes sign otherwise.  A scalar
+        coprime to an even d is odd, so it is invertible mod 2d as well.
 
         Args:
             qudit_index (int): Index of the qudit.

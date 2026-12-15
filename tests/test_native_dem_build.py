@@ -1,7 +1,7 @@
 """
 DetectorErrorModel.from_circuit with the native passes of sdim._native (dem_build.cpp: the plain
 noise gates and the error mechanisms) against the Python path they replace: the same mechanisms,
-bit for bit, in the same order, and the same errors, on random circuits at q = 2, 3, 5, 7,
+bit for bit, in the same order, and the same errors, on random circuits at d = 2, 3, 5, 7,
 65537 and 2147483629 with every gate, resets, measurement records, detectors, observables and every
 kind of noise gate (the ones the native passes leave to Python included).
 """

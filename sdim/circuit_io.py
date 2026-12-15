@@ -420,7 +420,7 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
 
     Raises:
         NotImplementedError: For a noise gate (N1, N2) when ignore_noise=False.
-        ValueError: For T or T_INV when the dimension is not an odd prime (add_gate refuses those already).
+        ValueError: For T or T_INV when d is not an odd prime (add_gate refuses those already).
     """
     import cirq
     from .unitary import (GeneralizedCNOTGate, GeneralizedCNOTGateInverse, GeneralizedCZGate,
@@ -481,7 +481,7 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
         if op.name in gate_map:
             gate = gate_map[op.name]
         elif op.name in ("T", "T_INV"):
-            # Built on first use: the T gates exist only for odd prime q (the constructors check).
+            # Built on first use: the T gates exist only for odd prime d (the constructors check).
             gate = gate_map[op.name] = (GeneralizedTGate if op.name == "T" else GeneralizedTGateInverse)(d)
         elif op.name == "MUL":
             if op.params is None:
@@ -489,7 +489,7 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
             scalar = op.params.get("a", op.params.get("scalar"))
             if scalar is None:
                 raise ValueError("Multiplication gate requires an 'a' parameter.")
-            # Only a mod q matters (the simulators reduce it too).
+            # Only a mod d matters (the simulators reduce it too).
             gate = GeneralizedMultiplicationGate(d, int(scalar) % d)
         else:
             raise NotImplementedError(f"Gate {op.name} not implemented")
@@ -523,17 +523,18 @@ def cirq_statevector_from_circuit(circuit, print_circuit=False, ignore_noise=Tru
             a noise gate raises NotImplementedError.
 
     Returns:
-        np.ndarray: The final state vector given by the Cirq simulator.
+        np.ndarray: The final state vector given by the Cirq simulator, as complex64 (the dtype of
+        Cirq's default simulator). Cirq simulates in complex128; the result is rounded once.
     """
     import cirq
     # Start with an initial state. For a quantum computer, this is usually the state |0...0>.
     cirq_circuit = circuit_to_cirq_circuit(circuit, print_circuit=print_circuit, ignore_noise=ignore_noise)
-    # Simulate the Cirq circuit.
-    simulator = cirq.Simulator()
+    # Simulate the Cirq circuit in double precision: Cirq 1.8 stopped renormalizing the final state, and
+    # in complex64 the total probability then drifts by about 1e-5 over a thousand qutrit gates.  The
+    # state is returned in complex64, the dtype of Cirq's default simulator that this returned before.
+    simulator = cirq.Simulator(dtype=np.complex128)
     result = simulator.simulate(cirq_circuit)
-    
-    # Return the final state vector.
-    return result.final_state_vector
+    return result.final_state_vector.astype(np.complex64)
 
 
 # Cirq takes about a second to import, so this module imports it, sdim.unitary (whose gates are

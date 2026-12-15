@@ -46,7 +46,9 @@ def stock_getrandbits(draw):
     """
     if draw is not measurement_outcome:
         return None
-    rng = getattr(_local, "rng", None)
+    # The thread's own attributes, as getattr(_local, "rng", None) reads them, without raising and
+    # catching an AttributeError when no private generator is set.
+    rng = _local.__dict__.get("rng")
     if rng is None:
         choice = random.choice
         rng = getattr(choice, "__self__", None)

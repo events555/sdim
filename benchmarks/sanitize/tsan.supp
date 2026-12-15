@@ -1,0 +1,2 @@
+# ThreadSanitizer suppressions for the sdim sanitizer audit (tools/sanitize/run.sh tsan).
+# Every entry needs a justification; reports with an sdim/_native frame are never suppressed here.

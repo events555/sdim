@@ -2,7 +2,7 @@
 A compiled gate loop for the tableau shots of `Program`, on the prime-dimension `ExtendedTableau`.
 
 `Program._simulate_tableau` used to apply one gate at a time from Python and reduce the whole
-tableau mod q every 64 gates.  On a surface code memory circuit with n qudits and G gates that
+tableau mod d every 64 gates.  On a surface code memory circuit with n qudits and G gates that
 reduction costs about G * n**2 / 64, and it dominated the reference shot of the frame sampler:
 4.5 s of 5.4 s at distance 21 (n = 1261, G = 150468).  The numba gate kernels in
 `tableau_optimized` already leave every entry they touch reduced, so after one reduction at the
@@ -33,16 +33,15 @@ every residue mod the phase order, and writes it back at the end.  All arithmeti
 narrower, so a gate moves 2 to 8 times fewer bytes.  Noise gates go through `Program.apply_gate`,
 which needs the tableau's own int64 arrays, so with noise on the loop works on those.
 
-Cost per shot, for n qudits, G gates, M measurements and a dimension q below 2**31: O(n**2) to copy
+Cost per shot, for n qudits, G gates, M measurements and a dimension d below 2**31: O(n**2) to copy
 and reduce the tableau and to count the X powers, O(n) per gate, O(n) per deterministic measurement
 whose stabilizers have no X power, and O(n * k) per other measurement, where k is the number of
-stabilizers involved.  Nothing depends on q except the width of the copy (1 byte per entry below
-q = 127, 2 below 32767, 4 above).  Memory is the tableau's 4 n**2 + 2 n entries, the narrow copy,
+stabilizers involved.  Nothing depends on d except the width of the copy (1 byte per entry below
+d = 127, 2 below 32767, 4 above).  Memory is the tableau's 4 n**2 + 2 n entries, the narrow copy,
 and O(G) for the compiled operations.
 """
 
 import bisect
-import copyreg
 import itertools
 import math
 import operator
@@ -54,10 +53,10 @@ from .._primes import isprime
 from .._jit import _kernel
 from ._draws import measurement_outcome, stock_getrandbits
 from .dataclasses import MeasurementResult
-from .tableau_prime import ExtendedTableau, PendingIdentity
+from .tableau_prime import ExtendedTableau, PendingIdentity, plain_copies
 from .. import _backend
 from .._backend import compile_operations, instruction_fields, is_store
-from ..circuit import CircuitInstruction
+from ..circuit import CircuitInstruction, _OperationStore
 from .tableau_optimized import (
     JIT_ENABLED, _addmod, _canon, _det_measure_kernel, _exponentiate_kernel, _first_x_kernel,
     _hadamard_kernel, _mulmod, _multiply_kernel, _pauli_kernel, _phase_kernel,
@@ -88,7 +87,7 @@ _DONE = 0
 _RANDOM = 1        # a random measurement at the returned position, rotated into the Z basis
 _NOISE_GATE = 2    # a noise gate at the returned position, while noise is on
 
-# Whether shots at q = 2 without noise run on bit-packed rows (tableau_bits), which give the same
+# Whether shots at d = 2 without noise run on bit-packed rows (tableau_bits), which give the same
 # results as the int64 loop faster; False keeps the int64 loop.
 _BIT_ROWS = True
 # The codes in the order `tableau_bits._run_bits` reads them.
@@ -203,9 +202,9 @@ def _hadamard_counted(x, z, ph, dx, dz, dph, xcount, q, d, order, po, inverse):
 @_kernel
 def _hadamard_qubit_rows(xr, zr, ph, xcount):
     """
-    H on rows of a reduced tableau at q = 2, where H and H^-1 agree: (x, z) -> (z, x), and the
+    H on rows of a reduced tableau at d = 2, where H and H^-1 agree: (x, z) -> (z, x), and the
     phase (mod 4) gains 2 x z, a flip of its bit 1.  This is what `_hadamard_rows` computes from
-    reduced rows at q = 2 (q - v is v for v in {0, 1}), without its reduction passes, which change
+    reduced rows at d = 2 (d - v is v for v in {0, 1}), without its reduction passes, which change
     nothing on a reduced tableau.  xcount (empty for the destabilizers) follows the new X row.
     """
     count = xcount.shape[0] != 0
@@ -259,7 +258,7 @@ def _cnot_counted(x, z, ph, dx, dz, dph, xcount, c, t, d, order, inverse):
     zc = z[c]
     zt = z[t]
     if d == 2:
-        # At q = 2 CNOT and its inverse agree, and each update is an XOR of reduced rows.
+        # At d = 2 CNOT and its inverse agree, and each update is an XOR of reduced rows.
         if _any_nonzero(xc):
             for i in range(xt.shape[0]):
                 old = xt[i]
@@ -296,10 +295,10 @@ def _cnot_counted(x, z, ph, dx, dz, dph, xcount, c, t, d, order, inverse):
     if _any_nonzero(zt):
         if inverse:
             for i in range(zc.shape[0]):
-                zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (q - 1) z_t
+                zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (d - 1) z_t
         else:
             for i in range(zc.shape[0]):
-                zc[i] = _submod(zc[i], zt[i], d)    # z_c += (q - 1) z_t
+                zc[i] = _submod(zc[i], zt[i], d)    # z_c += (d - 1) z_t
     dxc = dx[c]
     dxt = dx[t]
     dzc = dz[c]
@@ -436,16 +435,16 @@ class TableauRunner:
 
     A shot costs O(G n) time for G operations on n qudits, because a gate on the dense tableau
     touches the n entries of each row it changes, plus O(n**2) to set up the shot.  The time does
-    not depend on q.  The reference shot of the Pauli frame sampler is one such shot, run once per
+    not depend on d.  The reference shot of the Pauli frame sampler is one such shot, run once per
     call to `Program.simulate`, whatever the number of shots.
 
     Attributes:
-        dimension (int): The prime qudit dimension q.
+        dimension (int): The prime qudit dimension d.
         num_qudits (int): The number of qudits n.
     """
 
     def __init__(self, instructions, codes, qs, ts, args_a, args_b, measured, dimension, num_qudits,
-                 program=None):
+                 program=None, has_noise=None):
         self._instructions = instructions
         self._codes = codes
         self._qs = qs
@@ -460,8 +459,8 @@ class TableauRunner:
         self.num_qudits = num_qudits
         self._stretches = None
         self._measured_table = None
-        self._has_noise = bool((codes == _NOISE).any())
-        # Every stored value is a residue mod the phase order (q, or 4 for q = 2).
+        self._has_noise = bool((codes == _NOISE).any()) if has_noise is None else has_noise
+        # Every stored value is a residue mod the phase order (d, or 4 for d = 2).
         order = 4 if dimension == 2 else dimension
         self._narrow_dtype = np.int8 if order <= 128 else np.int16 if order <= 32768 else np.int32
 
@@ -531,6 +530,9 @@ class TableauRunner:
         Returns:
             TableauRunner | None: The compiled operations, or None if the gate-by-gate loop runs.
         """
+        # As at bc3bd5d, convert shots first: a NaN or infinite count raises ValueError or
+        # OverflowError whatever the tableau and the circuits are.
+        shot_work = max(int(shots), 1)
         if not cls.supports(tableau):
             return None
         d = tableau.dimension
@@ -539,17 +541,24 @@ class TableauRunner:
         store = parts[0] if len(parts) == 1 and is_store(parts[0]) else None
         arrays = store.block_arrays() if store is not None else None
         per_shot = arrays[4] if arrays is not None else sum(map(len, parts))
-        work = per_shot * max(int(shots), 1)
+        work = per_shot * shot_work
         # Each shot counts the X powers of n**2 entries, which a few operations do not pay back.
         if per_shot * _QUDITS_SQUARED_PER_OPERATION < n ** 2:
             return None
-        if (work < _MIN_WORK or per_shot < _MIN_PER_SHOT) and not _one_native_shot(parts, shots):
-            return None
+        if work < _MIN_WORK or per_shot < _MIN_PER_SHOT:
+            # compile_operations has already checked native availability for a store. A generator
+            # that is not stock runs its one shot in the gate loop (see _native_records).
+            if (int(shots) != 1 or len(parts) != 1 or not _NATIVE_RUN or not per_shot
+                    or stock_getrandbits(measurement_outcome) is None):
+                return None
+            if store is None and (_backend._native() is None or type(parts[0]) is not list
+                                  or not all(type(op) is CircuitInstruction for op in parts[0])):
+                return None
         cache_key = None
         if arrays is not None and per_shot:
             # Only store rows that compiled without consulting a mutable instruction are cached.
             cache_key = ("tableau_runner", cls, n, d)
-            tables = _store_tables()
+            tables = (*_runner_tables(), _QUDIT_INDEX)
             kept = store._derived.get(cache_key)
             if kept is not None and kept[0] is arrays and all(map(operator.is_, kept[1], tables)):
                 runner = kept[2]
@@ -562,6 +571,12 @@ class TableauRunner:
             operations = store
         elif len(parts) == 1 and type(parts[0]) is list:
             operations = parts[0].copy()
+            native = _backend._native()
+            if native is not None and operations:
+                prepared = native.list_runner_program(operations, CircuitInstruction, n, d, *_runner_tables())
+                if prepared is not None:
+                    program, measured, has_noise = prepared
+                    return cls(operations, *program.T, measured, d, n, program, has_noise)
         elif not any(map(is_store, parts)):
             operations = list(itertools.chain.from_iterable(parts))
         else:
@@ -666,7 +681,14 @@ class TableauRunner:
         else:
             # The common case gave these their qudit as it is in the operation, a plain int.
             measured.update(zip(rest, fields[1][rest].tolist()))
-        runner = cls(operations, codes, qs, ts, args_a, args_b, measured, d, n, program)
+        instructions = operations
+        if cache_key is not None:
+            # Keep only the compiled blocks, not a back edge to the store caching this runner
+            # (which would also retain any list later made by Circuit.operations).
+            blocks = len(arrays[0])
+            instructions = _OperationStore(operations.blocks[:blocks])
+            instructions._cache = (blocks, arrays)
+        runner = cls(instructions, codes, qs, ts, args_a, args_b, measured, d, n, program)
         if cache_key is not None and program is not None:
             operations._derived[cache_key] = (arrays, tables, runner)
         return runner
@@ -754,9 +776,12 @@ class TableauRunner:
         The records go into `arrays` (of `record_arrays`) if given, in order: if a draw raises,
         those before it are there. With arrays, also finish the shot's reduction. A fresh
         identity and stock draws need neither reduction: the native loop preserves reduced
-        entries and the generator cannot run user code on the tableau.
+        entries and the generator cannot run user code on the tableau. None too for a generator
+        that is not stock: the native loop keeps each outcome as an int64, and `_chunks` keeps
+        whatever the draw returns.
         """
-        if (bool(noise_on) and self._has_noise) or not _NATIVE_RUN:
+        if ((bool(noise_on) and self._has_noise) or not _NATIVE_RUN
+                or stock_getrandbits(measurement_outcome) is None):
             return None
         native = _backend._native()
         if native is None or not self.accepts(tableau):
@@ -782,10 +807,12 @@ class TableauRunner:
     def lazy_shot(self, initial, noise_on):
         """
         Starts one noiseless shot in private native storage. For qubits the shot runs on
-        bit-packed rows; for odd primes only use a default identity, stock draws and a bounded
-        dense buffer. Returns None where the shot needs the ordinary copy of `initial`.
+        bit-packed rows; for odd primes only use a default identity and a bounded dense buffer.
+        Both need stock draws (see `_native_records`). Returns None where the shot needs the
+        ordinary copy of `initial`.
         """
         if (not _NATIVE_RUN or (bool(noise_on) and self._has_noise)
+                or stock_getrandbits(measurement_outcome) is None
                 or (type(initial) is not ExtendedTableau and type(initial) is not PendingIdentity)
                 or type(initial.dimension) is not int or initial.dimension != self.dimension
                 or initial.num_qudits != self.num_qudits):
@@ -793,8 +820,7 @@ class TableauRunner:
         if self.dimension == 2:
             if not _BIT_ROWS:
                 return None
-        elif (type(initial) is not PendingIdentity or not 1 <= self.num_qudits <= 1024
-              or stock_getrandbits(measurement_outcome) is None):
+        elif type(initial) is not PendingIdentity or not 1 <= self.num_qudits <= 1024:
             return None
         native = _backend._native()
         if native is None:
@@ -830,9 +856,9 @@ class TableauRunner:
         table = self._measured_table
         if table is None:
             table = [None] * self._program.shape[0]
+            # Keys are program row numbers from compile, not user-provided qudit indices.
             for op, qudit in self._measured.items():
-                if type(op) is int and 0 <= op < len(table):
-                    table[op] = qudit
+                table[op] = qudit
             self._measured_table = table
         draw = measurement_outcome
         bits = stock_getrandbits(draw)
@@ -857,7 +883,7 @@ class TableauRunner:
                   tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector)
         noise_on = bool(noise_on) and self._has_noise
         if self.dimension == 2 and not noise_on and _BIT_ROWS:
-            # At q = 2 without noise, the loop runs on bit-packed rows (see tableau_bits), which
+            # At d = 2 without noise, the loop runs on bit-packed rows (see tableau_bits), which
             # give the same results and tableau.  The arrays get the reduced values back at the end.
             tableau.modulo()
             yield from self._run_bits(arrays)
@@ -918,7 +944,7 @@ class TableauRunner:
 
     def _run_bits(self, arrays):
         """
-        The loop of `_chunks` at q = 2 without noise, on the bit-packed tableau of `tableau_bits`: the
+        The loop of `_chunks` at d = 2 without noise, on the bit-packed tableau of `tableau_bits`: the
         same kernel stops, the same random measurement draws in the same order, and the six
         arrays written back at the end, also when the caller stops early or something raises.
         """
@@ -939,7 +965,10 @@ class TableauRunner:
                 q = int(self._qs[position])
                 first = bits.collapse(q)
                 outcome = measurement_outcome(2)
-                _after_random(*state, q, first, outcome, _RESET, _MEASURE_X, int(self._codes[position]))
+                # The phase (-outcome * po) % order of the gate loop (po = 2, order = 4), in Python as
+                # there, whatever the draw returns; the kernel reads only its bit.
+                _after_random(*state, q, first, int((-outcome * 2) % 4) >> 1, _RESET, _MEASURE_X,
+                              int(self._codes[position]))
                 yield position, outcome
                 position += 1
         finally:
@@ -991,10 +1020,10 @@ class TableauRunner:
 _TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
 
 
-def _store_tables():
-    """The module tables a runner compiled from a store's blocks depends on, besides the store."""
+def _runner_tables():
+    """Tables and codes shared by the store and list compilers."""
     return (_ONE_QUDIT_TABLE, _TWO_QUDIT_TABLE, _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE,
-            _SKIP, _MEASURE, _MEASURE_X, _RESET, _NOISE, _QUDIT_INDEX)
+            _SKIP, _MEASURE, _MEASURE_X, _RESET, _NOISE)
 
 
 class LazyTableau:
@@ -1014,7 +1043,7 @@ class LazyTableau:
     @classmethod
     def of(cls, initial, native):
         """A LazyTableau for a qubit shot from `initial` (see TableauRunner.lazy_shot), or None."""
-        if copyreg.dispatch_table.get(ExtendedTableau) is not None:
+        if not plain_copies():
             return None
         items = []
         for key, value in initial.__getstate__().items():
@@ -1035,15 +1064,14 @@ class LazyTableau:
     @classmethod
     def identity(cls, initial, native):
         """A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, d)."""
-        if copyreg.dispatch_table.get(ExtendedTableau) is not None:
+        if not plain_copies():
             return None
-        items = _fresh_items(initial.num_qudits, initial.dimension)
-        if items is None:
+        if _fresh_keys() is None:
             return None
         lazy = object.__new__(cls)
         n = lazy.num_qudits = initial.num_qudits
         lazy.dimension = initial.dimension
-        lazy.items = items
+        lazy.items = None
         lazy.shot = native.BitsShot(n) if initial.dimension == 2 else native.DenseShot(n, initial.dimension)
         return lazy
 
@@ -1055,29 +1083,21 @@ class LazyTableau:
                                             np.empty((n, n), dtype=np.int64), np.empty(n, dtype=np.int64))))
         self.shot.store(*arrays.values())
         tableau = object.__new__(ExtendedTableau)
-        tableau.__dict__.update({key: arrays[key] if key in arrays else value for key, value in self.items})
+        if self.items is None:
+            arrays.update(num_qudits=n, dimension=self.dimension)
+            tableau.__dict__.update({key: arrays[key] for key in _fresh_keys()})
+        else:
+            tableau.__dict__.update({key: arrays[key] if key in arrays else value for key, value in self.items})
         # The shot's run and its reduction checked these arrays (see TableauRunner.accepts).
         tableau._fast_params()
         return tableau
 
 
-def _one_native_shot(parts, shots) -> bool:
-    """
-    A single native shot can pay for compilation even after reading Circuit.operations turned
-    the store into a list. Only stores cache the runner; mutable lists are read anew every time.
-    """
-    if int(shots) != 1 or len(parts) != 1 or not _NATIVE_RUN:
-        return False
-    ops = parts[0]
-    return _backend._native() is not None and (is_store(ops) and bool(ops) or (
-        type(ops) is list and bool(ops) and all(type(op) is CircuitInstruction for op in ops)))
-
-
 _FRESH_KEYS = None
 
 
-def _fresh_items(num_qudits, dimension):
-    """The entries of ExtendedTableau(num_qudits, dimension).__dict__ in order, the arrays as None."""
+def _fresh_keys():
+    """The keys of a default ExtendedTableau in insertion order, if sizes and arrays suffice."""
     global _FRESH_KEYS
     kept = _FRESH_KEYS
     if kept is None:
@@ -1086,10 +1106,7 @@ def _fresh_items(num_qudits, dimension):
         kept = _FRESH_KEYS = (keys, all(key in ("num_qudits", "dimension") or key in _TABLEAU_ARRAYS
                                         for key in keys))
     keys, fits = kept
-    if not fits:
-        return None
-    return [(key, num_qudits if key == "num_qudits" else dimension if key == "dimension" else None)
-            for key in keys]
+    return keys if fits else None
 
 
 class _Chain:
@@ -1206,8 +1223,8 @@ def _is_index(value) -> bool:
 
 def _multiplication_scalar(params, d: int):
     """
-    The scalar of a MUL gate reduced mod q, as `apply_multiplication` and `ExtendedTableau.multiply`
-    read it, or None where those raise (no scalar, or one that is not invertible mod q).
+    The scalar of a MUL gate reduced mod d, as `apply_multiplication` and `ExtendedTableau.multiply`
+    read it, or None where those raise (no scalar, or one that is not invertible mod d).
     """
     if params is None:
         return None

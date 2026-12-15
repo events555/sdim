@@ -30,7 +30,7 @@ def _circuit(k, num_qudits=1):
 
 @pytest.mark.parametrize("k", [10 ** 13 + 7, 2 ** 63 + 5, 10 ** 20 + 1, -(10 ** 19) - 3])
 def test_unreduced_coefficients_at_a_large_dimension(k):
-    """k * rec[-1] left int64 before the reduction mod q: for k = 10**13 + 7, 163 of 2000 frame shots broke
+    """k * rec[-1] left int64 before the reduction mod d: for k = 10**13 + 7, 163 of 2000 frame shots broke
     k * D0 = D1, and the other coefficients raised OverflowError under NumPy 2."""
     c = _circuit(k)
     (mechanism,) = DetectorErrorModel.from_circuit(c).mechanisms

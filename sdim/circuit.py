@@ -1,4 +1,4 @@
-from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension, _GET_GATE_NAME
+from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME
 from .pauli_channel import _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
@@ -6,9 +6,10 @@ from contextlib import contextmanager
 from itertools import compress, repeat
 from array import array
 from bisect import bisect_right
-from _thread import RLock
+from _thread import RLock, allocate_lock
 import math
 import os
+import sys
 import numpy as np
 import operator
 
@@ -128,7 +129,7 @@ def _first_append_known(*args):
         try:
             from . import _native
             _native.circuit_append_configure(_KNOWN_CALLS, GateData, Circuit, _OperationStore, globals(),
-                                             _GET_GATE_NAME)
+                                             _GET_GATE_NAME, _GET_GATE_ID)
             found = _native.append_known
         except (ImportError, AttributeError):
             pass
@@ -156,8 +157,10 @@ def _known_call(gate_data, key, kwargs, dimension):
     kwargs then unchanged.
 
     An entry holds when the gate table still resolves the name to the same gate (alias, id, arg
-    count and name), and, for N1 and N2, whose checks read the parameter values, when a call with
-    equal values (of the types in _KNOWN_VALUE_TYPES) has passed.  _check_gate looks at nothing
+    count and name) with sdim.gatedata's get_gate_id (a get_gate_id replaced on GateData or on the
+    table is asked by the full path, for every call), and, for N1 and N2, whose checks read the
+    parameter values, when a call with equal values (of the types in _KNOWN_VALUE_TYPES) has
+    passed.  _check_gate looks at nothing
     else: the other gates' checks read only the names of the parameters, and the key holds those.
     An N1 or N2 call with pauli_probs alone (_PAULI_PROBS in place of the values) stores what
     _reuse_or_canonical makes of a dict given there at the circuit's dimension, as _check_gate
@@ -167,7 +170,8 @@ def _known_call(gate_data, key, kwargs, dimension):
     gate of the table with the id).
     """
     entry = _KNOWN_CALLS.get(key)
-    if entry is None or type(gate_data) is not GateData:
+    if (entry is None or type(gate_data) is not GateData or GateData.get_gate_id is not _GET_GATE_ID
+            or "get_gate_id" in gate_data.__dict__):
         return None
     upper, primary, gate_id, name, arg_count, values = entry
     gate_map = gate_data.gateMap
@@ -683,7 +687,30 @@ def operations_of(circuit):
     The operations of a circuit as they are held: the list of `Circuit.operations`, or an
     _OperationStore when that list has not been made yet (reading it would make it).
     """
-    return circuit.__dict__["operations"]
+    return circuit.__dict__.get("operations")
+
+
+_RUN_LOCK_MADE = allocate_lock()
+
+
+def _run_lock_of(circuit):
+    """
+    circuit._run_lock, made here once for a Circuit that has none: one made without __post_init__
+    or __setstate__ (with object.__new__, or by a subclass whose __init__ does not call Circuit's),
+    which bc3bd5d ran as any other.  As __post_init__ makes it: the store's lock, else a new one.
+    """
+    try:
+        return circuit._run_lock
+    except AttributeError:
+        pass
+    with _RUN_LOCK_MADE:
+        try:
+            return circuit._run_lock
+        except AttributeError:
+            operations = circuit.__dict__.get("operations")
+            lock = operations.lock if type(operations) is _OperationStore else RLock()
+            object.__setattr__(circuit, "_run_lock", lock)
+            return lock
 
 
 @dataclass
@@ -721,7 +748,7 @@ class Circuit:
         if self.dimension < 2:
             raise ValueError("Dimension must be greater than 1")
         if self.dimension >= 2 ** 31:
-            # Products of two values mod q must fit in int64 throughout the simulators.
+            # Products of two values mod d must fit in int64 throughout the simulators.
             raise ValueError("Dimension must be less than 2**31")
         # Store Python ints: a NumPy dimension breaks pow(a, -1, d) and overflows in products.
         if type(self.num_qudits) is not int or type(self.dimension) is not int:
@@ -744,7 +771,9 @@ class Circuit:
         return self.__dict__
 
     def __setstate__(self, state):
-        self.__dict__.update(state)
+        # Interned names, as pickle sets them without a __setstate__ (a loaded circuit pickles again
+        # to the bytes it did at bc3bd5d, whose Circuit had none).
+        self.__dict__.update((sys.intern(k) if type(k) is str else k, v) for k, v in state.items())
         self._run_lock = RLock()
     
     def add_gate(self, gate_name: str, control: Union[int, List[int], None] = None, target: Union[int, List[int], None] = None, **kwargs):
@@ -752,7 +781,7 @@ class Circuit:
         Adds gate operation(s) to the circuit.
 
         A one-qudit gate takes only control, and a list there adds the gate to each qudit.  The
-        non-Clifford gates T and T_INV (see sdim.gatedata.t_phase_exponent) need an odd prime q;
+        non-Clifford gates T and T_INV (see sdim.gatedata.t_phase_exponent) need an odd prime d;
         the stabilizer simulators and sdim.dem refuse them, and sdim.magic handles them.  A
         two-qudit gate (CNOT, CNOT_INV, CZ, CZ_INV, SWAP, N2) takes both control and target.  When
         one of them is a list, the other qudit is paired with each entry; two lists of the same
@@ -767,9 +796,9 @@ class Circuit:
         Optional parameters:
             noise_channel (str): Channel type for N1.  Valid channels are "f", "p", and "d" for flip errors, phase errors, and depolarizing noise, respectively.  Defaults to "d", except with pauli_probs.  The older key `channel` is still accepted.
             prob (float): Error probability for N1, and for N2 when no prob_dist is given.  For N2 it is two-qudit depolarizing: with probability prob, a uniformly random non-identity two-qudit Pauli is applied.  Defaults to 0.01, except with pauli_probs.
-            prob_dist (List[float]): Probability distribution for a general two-qudit Pauli channel on N2, used instead of prob.  An n-qudit Pauli channel applies powers of Pauli X and Pauli Z to n distinct qudits, which can be written as a tuple of powers (x_1, z_1,   x_2, z_2,   ...,  x_n, z_n).  The j-th entry in the distribution is the probability that the channel applies an n-qudit Pauli corresponding to the j-th tuple in lexicographic order of n-qudit tuples of Pauli powers.  It has q**4 entries, so it is only practical for small q.  sdim.dem.DetectorErrorModel.from_circuit reads one of at most 10**7 entries and keeps its non-zero entries as a table mechanism; pauli_probs gives the same channel at any q.
-            pauli_probs (Mapping): A general Pauli channel for N1 or N2, with one probability per Pauli.  It replaces noise_channel and prob on N1 and prob and prob_dist on N2, which cannot be given with it, and those parameters then get no default.  Each key names one non-identity Pauli, or one class of Paulis (a class key, see below).  For N1 a key is a word X^a Z^b such as "X", "X2", "Z3", "XZ", "X2Z" or "X^2Z" (an omitted exponent is 1), or the tuple of exponents (a, b).  For N2 it is two words joined by a comma, with I for the identity on one qudit, such as "Z,Z", "X2Z,I" or "I,Z3", or the tuple (a1, b1, a2, b2) in the (x1, z1, x2, z2) order of prob_dist.  Exponents run from 1 to q - 1 in words and from 0 to q - 1 in tuples, and are never reduced mod q.  sdim.pauli_channel.parse_pauli_key reads the keys and lists the ones it refuses.  A class key writes * in place of the exponents: "X*", "Z*" and "X*Z*" for N1, and two such words or I for N2, such as "Z*,Z*", "X*,I" or "X*Z*,X*Z*" (a caret is allowed, "X^*").  It names the Paulis whose non-zero exponents sit exactly on its starred letters, and its probability is their total, spread uniformly over them: "X*" with probability p applies X^a with probability p / (q - 1) for each a in 1 .. q - 1, and "X*Z*" gives each of its (q - 1)**2 Paulis p / (q - 1)**2.  Its tuple form holds the string "*" on each starred coordinate and 0 on the others, such as ("*", 0) for "X*" and (0, "*", 0, "*") for "Z*,Z*".  A class key cannot mix * with a fixed exponent ("X*Z", "X*,Z") or put * on I, and one mapping holds class keys only or Pauli keys only, since a mixed channel is not uniform on classes.  Class keys are the form of a biased channel at large q: a class costs one entry whatever q is.  sdim.dem.DetectorErrorModel.from_circuit splits a channel of class keys exactly into independent subgroup mechanisms and raises a ValueError that names the gate when no such split exists (a negative rate).  A table that lists every Pauli compiles to an exact table mechanism instead, at small q.  The entries are disjoint outcomes: the gate applies the Pauli of a key with the probability given for it and the identity otherwise.  The probabilities must be finite and not negative, and their exact sum, the probability that the gate applies a non-identity Pauli, must not exceed 1 (a sum above 1 by even 5e-324 is refused).  Two keys for the same Pauli, such as "X" and (1, 0), are refused.  The gate stores the channel as params["pauli_probs"], a dict that maps each Pauli's exponent tuple (a, b) or (a1, b1, a2, b2), as Python ints, to its probability as a Python float, with the keys in sorted order and the zero entries left out.  The keys of class entries are their tuples of 0 and "*", sorted as their 0 / 1 support patterns (Z*, X*, X*Z* for N1).  params holds no other key, and all the gates of one call share it.  When pauli_probs is already such a dict (the params["pauli_probs"] of another gate, say), the gate stores that dict itself, so gates of several calls share one table, as they share a flat prob_dist.  Such a dict that sdim stored recently is not checked again, so passing it back costs the same whatever its number of entries.  Do not change it afterwards: a table changed in place with its number of entries unchanged is still trusted by later add_gate calls and is not checked again by them.  sdim.dem.DetectorErrorModel.from_circuit still checks every stored table.  Such a change can also leave the keys out of sorted order in params and in the write_circuit text.  Otherwise the gate stores a new dict.  The cost is linear in the number of entries and does not grow with q.  pauli_probs=None is the same as leaving it out.  sdim.dem.DetectorErrorModel.from_circuit compiles a table of Pauli keys into a table mechanism, and a table of class keys into its exact split into at most 3 (N1) or 15 (N2) subgroup mechanisms.  Program.simulate runs them on every path: the gate fires with the sum of the entries and then applies each listed Pauli with its share of that sum.  A class entry is picked the same way, and then each starred exponent is drawn uniformly from 1 .. q - 1, exactly at every q below 2**31, at a cost that does not depend on q.  sdim.dem_legacy does not support them and raises a ValueError for them.
-            a (int): The scalar of MUL, which maps |j> to |a j mod q>.  Required.  It must be an integer coprime to the dimension q; only a mod q matters, so negative values and values of at least q are fine.  scalar is another name for it.
+            prob_dist (List[float]): Probability distribution for a general two-qudit Pauli channel on N2, used instead of prob.  An n-qudit Pauli channel applies powers of Pauli X and Pauli Z to n distinct qudits, which can be written as a tuple of powers (x_1, z_1,   x_2, z_2,   ...,  x_n, z_n).  The j-th entry in the distribution is the probability that the channel applies an n-qudit Pauli corresponding to the j-th tuple in lexicographic order of n-qudit tuples of Pauli powers.  It has d**4 entries, so it is only practical for small d.  sdim.dem.DetectorErrorModel.from_circuit reads one of at most 10**7 entries and keeps its non-zero entries as a table mechanism; pauli_probs gives the same channel at any d.
+            pauli_probs (Mapping): A general Pauli channel for N1 or N2, with one probability per Pauli.  It replaces noise_channel and prob on N1 and prob and prob_dist on N2, which cannot be given with it, and those parameters then get no default.  Each key names one non-identity Pauli, or one class of Paulis (a class key, see below).  For N1 a key is a word X^a Z^b such as "X", "X2", "Z3", "XZ", "X2Z" or "X^2Z" (an omitted exponent is 1), or the tuple of exponents (a, b).  For N2 it is two words joined by a comma, with I for the identity on one qudit, such as "Z,Z", "X2Z,I" or "I,Z3", or the tuple (a1, b1, a2, b2) in the (x1, z1, x2, z2) order of prob_dist.  Exponents run from 1 to d - 1 in words and from 0 to d - 1 in tuples, and are never reduced mod d.  sdim.pauli_channel.parse_pauli_key reads the keys and lists the ones it refuses.  A class key writes * in place of the exponents: "X*", "Z*" and "X*Z*" for N1, and two such words or I for N2, such as "Z*,Z*", "X*,I" or "X*Z*,X*Z*" (a caret is allowed, "X^*").  It names the Paulis whose non-zero exponents sit exactly on its starred letters, and its probability is their total, spread uniformly over them: "X*" with probability p applies X^a with probability p / (d - 1) for each a in 1 .. d - 1, and "X*Z*" gives each of its (d - 1)**2 Paulis p / (d - 1)**2.  Its tuple form holds the string "*" on each starred coordinate and 0 on the others, such as ("*", 0) for "X*" and (0, "*", 0, "*") for "Z*,Z*".  A class key cannot mix * with a fixed exponent ("X*Z", "X*,Z") or put * on I, and one mapping holds class keys only or Pauli keys only, since a mixed channel is not uniform on classes.  Class keys are the form of a biased channel at large d: a class costs one entry whatever d is.  sdim.dem.DetectorErrorModel.from_circuit splits a channel of class keys exactly into independent subgroup mechanisms and raises a ValueError that names the gate when no such split exists (a negative rate).  A table that lists every Pauli compiles to an exact table mechanism instead, at small d.  The entries are disjoint outcomes: the gate applies the Pauli of a key with the probability given for it and the identity otherwise.  The probabilities must be finite and not negative, and their exact sum, the probability that the gate applies a non-identity Pauli, must not exceed 1 (a sum above 1 by even 5e-324 is refused).  Two keys for the same Pauli, such as "X" and (1, 0), are refused.  The gate stores the channel as params["pauli_probs"], a dict that maps each Pauli's exponent tuple (a, b) or (a1, b1, a2, b2), as Python ints, to its probability as a Python float, with the keys in sorted order and the zero entries left out.  The keys of class entries are their tuples of 0 and "*", sorted as their 0 / 1 support patterns (Z*, X*, X*Z* for N1).  params holds no other key, and all the gates of one call share it.  When pauli_probs is already such a dict (the params["pauli_probs"] of another gate, say), the gate stores that dict itself, so gates of several calls share one table, as they share a flat prob_dist.  Such a dict that sdim stored recently is not checked again, so passing it back costs the same whatever its number of entries.  Do not change it afterwards: a table changed in place with its number of entries unchanged is still trusted by later add_gate calls and is not checked again by them.  sdim.dem.DetectorErrorModel.from_circuit still checks every stored table.  Such a change can also leave the keys out of sorted order in params and in the write_circuit text.  Otherwise the gate stores a new dict.  The cost is linear in the number of entries and does not grow with d.  pauli_probs=None is the same as leaving it out.  sdim.dem.DetectorErrorModel.from_circuit compiles a table of Pauli keys into a table mechanism, and a table of class keys into its exact split into at most 3 (N1) or 15 (N2) subgroup mechanisms.  Program.simulate runs them on every path: the gate fires with the sum of the entries and then applies each listed Pauli with its share of that sum.  A class entry is picked the same way, and then each starred exponent is drawn uniformly from 1 .. d - 1, exactly at every d below 2**31, at a cost that does not depend on d.  sdim.dem_legacy does not support them and raises a ValueError for them.
+            a (int): The scalar of MUL, which maps |j> to |a j mod d>.  Required.  It must be an integer coprime to the dimension d; only a mod d matters, so negative values and values of at least d are fine.  scalar is another name for it.
 
         Returns:
             None: The operation(s) are appended to this circuit in place.
@@ -778,9 +807,9 @@ class Circuit:
             ValueError: If the input combination is invalid: a two-qudit gate without both a control
                 and a target, a one-qudit gate without a qudit or with a target, the same qudit
                 twice, None in a list of qudits, an unknown parameter, an invalid parameter value
-                (such as a MUL scalar that is not an integer coprime to q or an invalid pauli_probs),
+                (such as a MUL scalar that is not an integer coprime to d or an invalid pauli_probs),
                 or pauli_probs together with another parameter of the channel.  Also for T or T_INV
-                (alias T_DAG) unless q is an odd prime.
+                (alias T_DAG) unless d is an odd prime.
             TypeError: If a qudit index is not an integer.
         """
         if _append_known(self, gate_name, control, target, kwargs):
@@ -872,7 +901,7 @@ class Circuit:
             # A subclass may answer get_gate_id and get_gate_name in its own way, every time, and
             # the instructions made before one of them raises stay in the circuit.
             for c, t in zip(control, repeat(None) if target is None else target):
-                with self._run_lock:
+                with _run_lock_of(self):
                     self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
             return
         if not control:
@@ -899,10 +928,10 @@ class Circuit:
             instruction.gate_id = gate_id
             instruction.name = name
             instruction.params = kwargs
-            with self._run_lock:
+            with _run_lock_of(self):
                 self.operations.append(instruction)
         else:
-            with self._run_lock:
+            with _run_lock_of(self):
                 self.operations.extend(_make_instructions(head, gate_name_upper, control, target, kwargs))
 
     def _check_gate(self, gate_name, has_control: bool, has_target: bool, kwargs: dict):
@@ -941,7 +970,7 @@ class Circuit:
         elif gate and gate.arg_count == 2 and not (has_control and has_target):
             raise ValueError(f"{primary_name} acts on two qudits: give both a control and a target qudit.")
 
-        # T and T_INV exist only for odd prime q (see sdim.gatedata.t_phase_exponent).
+        # T and T_INV exist only for odd prime d (see sdim.gatedata.t_phase_exponent).
         if primary_name in NON_CLIFFORD_GATES:
             _check_t_dimension(self.dimension, primary_name)
 
@@ -994,7 +1023,7 @@ class Circuit:
             if not 0.0 <= float(kwargs["prob"]) <= 1.0:
                 raise ValueError(f"N2 prob must be between 0 and 1, not {kwargs['prob']}.")
         elif primary_name == "N2":
-            # Same checks (and messages) as the simulators.  A (q, q, q, q) array is accepted and
+            # Same checks (and messages) as the simulators.  A (d, d, d, d) array is accepted and
             # stored flat, in the (x1, z1, x2, z2) lexicographic order the simulators use.
             from .program import _prob_dist_cdf
             dist = np.asarray(kwargs["prob_dist"], dtype=float)
@@ -1003,7 +1032,7 @@ class Circuit:
                 kwargs["prob_dist"] = dist = dist.reshape(-1)
             _prob_dist_cdf(dist, self.dimension)
         elif primary_name == "MUL":
-            # The simulators read the scalar as int(a) % q and need it to be invertible mod q.
+            # The simulators read the scalar as int(a) % d and need it to be invertible mod d.
             scalar = kwargs.get("a", kwargs.get("scalar"))
             if scalar is None:
                 raise ValueError("MUL needs its scalar, as a= (or scalar=).")
@@ -1154,7 +1183,7 @@ class Circuit:
         if controls[0] is not None and targets is None:
             targets = [None] * len(controls)
         # The fields in add_gate's order, so the pickles are those of the instructions it makes.
-        with self._run_lock:
+        with _run_lock_of(self):
             self.operations.extend(_make_instructions(head, gate_name_upper, controls, targets, params))
 
     def __mul__(self, repetitions:int):
@@ -1242,7 +1271,7 @@ class Circuit:
         Returns:
             str: A string representation of all operations in the circuit.
         """
-        operations = self.__dict__["operations"]
+        operations = self.__dict__.get("operations")
         if type(operations) is _OperationStore:
             return str(operations)
         return "\n".join(str(op) for op in operations)
@@ -1305,7 +1334,10 @@ def _set_operations(self, operations) -> None:
 # _OperationStore, and the list is made from it when it is first read: from then on the list is
 # the circuit's, and changes to it are the circuit's changes, as for any list.
 def _del_operations(self) -> None:
-    del self.__dict__["operations"]
+    try:
+        del self.__dict__["operations"]
+    except KeyError:
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute 'operations'") from None
 
 
 Circuit.operations = property(_get_operations, _set_operations, _del_operations, doc=Circuit.__doc__ and

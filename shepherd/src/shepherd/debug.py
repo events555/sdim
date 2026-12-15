@@ -58,9 +58,9 @@ class FailedShot:
 
     Attributes:
         shot: Its index among the kept shots of the batch (post-selected shots are left out).
-        syndrome: The non-zero detectors of the shot, detector index -> value mod q, in order.
-        predicted: The decoder's observable values, mod q.
-        observed: The true observable values, mod q.
+        syndrome: The non-zero detectors of the shot, detector index -> value mod d, in order.
+        predicted: The decoder's observable values, mod d.
+        observed: The true observable values, mod d.
         mechanisms: The mechanisms that fired, in increasing index order.
     """
 
@@ -92,7 +92,7 @@ def failed_shots(task: Task, shots: int, seed: int | Sequence[int], limit: int |
     dtype, so the shots depend only on the seed, `shots` and `fault_count`.
 
     The cost is that of sampling and decoding the batch with fired lists, plus, per listed shot,
-    its fired mechanisms and non-zero detectors. Nothing depends on q.
+    its fired mechanisms and non-zero detectors. Nothing depends on d.
 
     Args:
         task: The task. Its decoder is looked up in `custom_decoders`, then in the registry.

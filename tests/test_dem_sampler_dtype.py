@@ -1,9 +1,9 @@
 """Tests for the `dtype` argument of `DetectorErrorModel.sample`, `compile_sampler` and `CompiledDemSampler`.
 
-The sampler writes residues mod q into arrays of the given integer dtype. For a fixed seed every dtype must
-return the values that the default int64 returns, also at the largest q each dtype holds, where the sums the
-sampler forms before it reduces mod q do not fit the dtype. dtype="auto" picks the narrowest of uint8, uint16 and
-uint32 that holds q - 1. Every other dtype is refused with a ValueError. The tests at q = 65537, 1000003 and
+The sampler writes residues mod d into arrays of the given integer dtype. For a fixed seed every dtype must
+return the values that the default int64 returns, also at the largest d each dtype holds, where the sums the
+sampler forms before it reduces mod d do not fit the dtype. dtype="auto" picks the narrowest of uint8, uint16 and
+uint32 that holds d - 1. Every other dtype is refused with a ValueError. The tests at q = 65537, 1000003 and
 2147483629 compare the narrow dtypes with int64 for fixed seeds, which needs no enumeration over Z_q.
 """
 
@@ -44,11 +44,11 @@ def _digest(dem, dtype):
 
 def _overflowing_model(d):
     """
-    A model whose sums leave every narrow dtype before the sampler reduces them mod q.
+    A model whose sums leave every narrow dtype before the sampler reduces them mod d.
 
     Four mechanisms fire in every shot and two more in about half of them, each adding uniformly random
-    multiples of generators with coefficients near q - 1 to the same targets. A detector thus collects up
-    to seven terms below q per shot, and their sum is q or more in most shots: at q = 256 it would wrap
+    multiples of generators with coefficients near d - 1 to the same targets. A detector thus collects up
+    to seven terms below d per shot, and their sum is d or more in most shots: at d = 256 it would wrap
     around in uint8 if the sampler added in the array's dtype. The mechanisms take both kinds of bins (a
     probability below its bin's maximum is thinned).
     """
@@ -65,7 +65,7 @@ def _overflowing_model(d):
 
 
 # The largest dimension each dtype holds, and one below it, which takes the other arithmetic path of the
-# sampler (Montgomery products for odd q, % for even q).
+# sampler (Montgomery products for odd d, % for even d).
 _WIDEST = [(np.int8, 128), (np.int8, 127), (np.uint8, 256), (np.uint8, 255), (np.int16, 32768), (np.int16, 32767),
            (np.uint16, 65536), (np.uint16, 65535), (np.int32, 2 ** 31 - 1), (np.int32, 2 ** 31 - 2),
            (np.uint32, 2 ** 31 - 1), (np.uint32, 2 ** 31 - 2), (np.uint64, 2 ** 31 - 1), (np.int64, 2 ** 31 - 2)]
@@ -105,9 +105,9 @@ def test_largest_dimension_of_each_dtype(dtype, d):
     dem = _overflowing_model(d)
     shots, seed = 3000, 17
     det, obs = dem.sample(shots, seed=seed)
-    # Detector 0 is uniform on Z_q, so residues close to q - 1 come out.
+    # Detector 0 is uniform on Z_d, so residues close to d - 1 come out.
     assert det[:, 0].max() > 0.99 * (d - 1)
-    # Adding one term to a detector gives q or more in about half the cases, so the values below are only
+    # Adding one term to a detector gives d or more in about half the cases, so the values below are only
     # right if the sampler adds wider than the dtype.
     got = dem.sample(shots, seed=seed, dtype=dtype)
     assert got[0].dtype == dtype and got[1].dtype == dtype
@@ -178,7 +178,7 @@ def test_auto_picks_the_narrowest_unsigned_dtype(d, dtype):
 
 
 def test_auto_rule_for_primes_across_the_range():
-    """For random primes of every size below 2**31, "auto" holds q - 1 and the next narrower dtype does not."""
+    """For random primes of every size below 2**31, "auto" holds d - 1 and the next narrower dtype does not."""
     rng = np.random.default_rng(5)
     widths = [np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32)]
     for bits in range(2, 32):

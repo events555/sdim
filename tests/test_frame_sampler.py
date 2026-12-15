@@ -228,7 +228,7 @@ def _alternating_cnot_circuit(d, rounds, fault, x_basis):
 def test_long_cnot_chain_does_not_overflow(fault, x_basis):
     """
     Back-and-forth CNOTs grow the frame like Fibonacci numbers.  The sampler used to reduce the
-    frame mod q only every 64 gates, which overflowed int64 inside one window at q = 2**31 - 1.
+    frame mod d only every 64 gates, which overflowed int64 inside one window at d = 2**31 - 1.
     """
     d = 2147483647
     rounds = 300
@@ -265,7 +265,7 @@ def test_long_cnot_chain_does_not_overflow(fault, x_basis):
 
 
 def test_large_dimension_chain_with_sampled_noise_stays_in_range():
-    """The sampled-noise path at q = 2**31 - 1 on the same chain: outcomes stay in [0, q) and the fault scales linearly."""
+    """The sampled-noise path at d = 2**31 - 1 on the same chain: outcomes stay in [0, d) and the fault scales linearly."""
     d = 2147483647
     c = _alternating_cnot_circuit(d, 300, "x", False)
     np.random.seed(3)
@@ -275,7 +275,7 @@ def test_large_dimension_chain_with_sampled_noise_stays_in_range():
     for _ in range(300):
         b += a
         a += b
-    # N1 'f' with prob 1 applies X^e with e uniform in 1..q-1, and the chain is linear in e.
+    # N1 'f' with prob 1 applies X^e with e uniform in 1..d-1, and the chain is linear in e.
     values0 = np.array([r.measurement_value for r in measurements[0][0][1:]])
     values1 = np.array([r.measurement_value for r in measurements[1][0][1:]])
     assert ((values0 >= 0) & (values0 < d)).all() and ((values1 >= 0) & (values1 < d)).all()

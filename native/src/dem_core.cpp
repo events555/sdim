@@ -1,7 +1,7 @@
 // The array passes of sdim.dem._compile after Program._build_ir: the frame checks and MUL factors
 // (dem_prep), the record rows of the detectors and observables (dem_incidence), and the unit-fault
 // probes with their responses from the backward sweep of sdim.dem._backward_kernel (dem_responses).
-// Integer arithmetic only, mod q < 2**31, so every product fits in int64 as in the numba kernel.
+// Integer arithmetic only, mod d < 2**31, so every product fits in int64 as in the numba kernel.
 // An error is returned as a tuple that sdim.dem turns into the message it always raised, and
 // anything these passes do not cover returns None, so the Python code does the work (and raises).
 #include "compile.hpp"
@@ -33,7 +33,7 @@ nb::object to_numpy(std::vector<int64_t>&& values) {
 bool frame_gate(int64_t g) { return (g >= 5 && g <= 16) || g == kMul; }
 bool two_qudit_gate(int64_t g) { return g >= 9 && g <= 13; }
 
-// a^-1 mod q for 0 <= a < q, or -1 when gcd(a, q) != 1.
+// a^-1 mod d for 0 <= a < d, or -1 when gcd(a, d) != 1.
 int64_t inverse_mod(int64_t a, int64_t d) {
     int64_t r0 = d, r1 = a, s0 = 0, s1 = 1;
     while (r1 != 0) {
@@ -138,7 +138,7 @@ nb::object dem_prep(ConstInt64Vector gid, ConstInt64Vector qa, ConstInt64Vector 
 namespace {
 
 // The record rows (rptr, rtgt, rcoef) of _compile from the coefficient dicts of the detectors and
-// then the observables, or None for anything but int records in [0, n_recs) and values in [0, q).
+// then the observables, or None for anything but int records in [0, n_recs) and values in [0, d).
 nb::object dem_incidence(nb::handle targets, int64_t n_recs, int64_t d) {
     PyObject* list = targets.ptr();
     if (!PyList_CheckExact(list) || n_recs < 0 || d < 2 || d >= (int64_t(1) << 31)) return nb::none();
@@ -377,6 +377,39 @@ void backward_sweep(const int64_t* gid, const int64_t* qa, const int64_t* qb, co
     }
 }
 
+// What backward_sweep and the probe loop read without a check, as dem_prep and dem_incidence make
+// it: the qudits of the frame gates below n_qudits, a record for each M and M_X, the record rows
+// (rptr increasing from >= 0 to at most len(rtgt), rcoef in [0, d)), the factors of MUL in [0, d),
+// and the probe tables (counts 0 .. 4, kinds 0 or 1).
+bool responses_args_ok(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Span mul_inv, I64Span rec_of_op,
+                       I64Span rptr, I64Span rtgt, I64Span rcoef, I64Span probe_count, I64Span probe_kind_table,
+                       int64_t d, int64_t n_qudits) {
+    for (size_t i = 0; i < gid.n; ++i) {
+        const int64_t g = gid.p[i];
+        const bool a_in = qa.p[i] >= 0 && qa.p[i] < n_qudits;
+        if (two_qudit_gate(g)) {
+            if (qb.p[i] >= 0 && (!a_in || qb.p[i] >= n_qudits)) return false;
+        } else if (frame_gate(g) && g != kM && g != kMX && g != kReset && !a_in) {
+            // (M, M_X and RESET are probes: their qudits are checked below, an error ("index", q).)
+            return false;
+        }
+        if ((g == kM || g == kMX) && rec_of_op.p[i] < 0) return false;
+        if (g == kMul && (mul_a.p[i] < 0 || mul_a.p[i] >= d || mul_inv.p[i] < 0 || mul_inv.p[i] >= d)) return false;
+    }
+    if (rptr.p[0] < 0 || rptr.p[rptr.n - 1] > static_cast<int64_t>(rtgt.n)) return false;
+    for (size_t r = 1; r < rptr.n; ++r)
+        if (rptr.p[r] < rptr.p[r - 1]) return false;
+    for (size_t k = 0; k < rcoef.n; ++k)
+        if (rcoef.p[k] < 0 || rcoef.p[k] >= d) return false;
+    for (size_t c = 0; c < probe_count.n; ++c) {
+        const int64_t n = probe_count.p[c];
+        if (n < 0 || n > 4) return false;
+        for (int64_t k = 0; k < n; ++k)
+            if (probe_kind_table.p[4 * c + k] != 0 && probe_kind_table.p[4 * c + k] != 1) return false;
+    }
+    return true;
+}
+
 // The rest of _compile on the backward path: the noise and determinism probes, their checks and
 // responses.  Returns (probe_start, ptr, tgt, val) of the noise probes, or ("index", qudit),
 // ("twice", gate) or ("random", targets) for the errors _compile raises, or None.
@@ -393,6 +426,9 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
         mul_inv.n != gid.n || rec_of_op.n != gid.n || rptr.n < 1 || rtgt.n != rcoef.n || q0.n != n_gates ||
         q1.n != n_gates || gate_op.n != n_gates || probe_qudit_table.n != 4 * probe_count.n ||
         probe_kind_table.n != 4 * probe_count.n || code_two_qudit.n != probe_count.n)
+        return -1;
+    if (!responses_args_ok(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, probe_count, probe_kind_table, d,
+                           n_qudits))
         return -1;
     const int64_t* g = gid.p;
     const int64_t* c = codes.p;
@@ -580,13 +616,18 @@ nb::object store_detector_records(ConstInt64Vector ends, ConstInt64Vector block_
         if (g[b] == kM || g[b] == kMX) {
             measured += count;
         } else if ((g[b] == 19 || g[b] == 20) && count > 0) {
-            PyObject* p = PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(b));
-            if (!PyDict_CheckExact(p)) return nb::none();
-            PyObject* expr = PyDict_GetItemWithError(p, expr_key.ptr());
-            if (expr == nullptr) {
+            // The lookup can run a key's __eq__ (Python code), which can change the list and free the
+            // dict: the list's length is checked again for each block, and the dict and expression held.
+            if (PyList_GET_SIZE(params.ptr()) != static_cast<Py_ssize_t>(n_blocks)) return nb::none();
+            nb::object p = nb::borrow(PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(b)));
+            if (!PyDict_CheckExact(p.ptr())) return nb::none();
+            PyObject* found = PyDict_GetItemWithError(p.ptr(), expr_key.ptr());
+            if (found == nullptr) {
                 if (PyErr_Occurred()) PyErr_Clear();
                 return nb::none();
             }
+            nb::object expr_held = nb::borrow(found);
+            PyObject* expr = expr_held.ptr();
             if (!PyUnicode_CheckExact(expr)) return nb::none();
             const int known = PyDict_Contains(seen_expressions.ptr(), expr);
             if (known < 0) throw nb::python_error();

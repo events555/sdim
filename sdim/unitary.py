@@ -7,31 +7,31 @@ from .gatedata import t_phase_exponent, t_phase_order
 
 def generate_tau(d):
     """
-    Generates the tau value for dimension q. Given by Beaudrap.
+    Generates the tau value for dimension d. Given by Beaudrap.
     Args:
         d: The dimension of the tau value
     Returns:
-        The tau value for dimension q
+        The tau value for dimension d
     """
     return np.exp(1j * np.pi * (d**2 + 1) / d)
 
 def generate_identity_matrix(d):
     """
-    Generates the identity matrix for dimension q.
+    Generates the identity matrix for dimension d.
     Args:
         d: The dimension of the identity matrix
     Returns:
-        The identity matrix of dimension q
+        The identity matrix of dimension d
     """
     return np.eye(d)
 
 def generate_x_matrix(d):
     """
-    Generates the generalized Pauli-X matrix for dimension q.
+    Generates the generalized Pauli-X matrix for dimension d.
     Args:
         d: The dimension of the X matrix
     Returns:
-        The X matrix of dimension q
+        The X matrix of dimension d
     """
     X = np.zeros((d, d), dtype=np.complex128)
     for i in range(d):
@@ -40,11 +40,11 @@ def generate_x_matrix(d):
 
 def generate_z_matrix(d):
     """
-    Generates the generalized Pauli-Z matrix for dimension q.
+    Generates the generalized Pauli-Z matrix for dimension d.
     Args:
         d: The dimension of the Z matrix
     Returns:
-        The Z matrix of dimension q
+        The Z matrix of dimension d
     """
     Z = np.zeros((d, d), dtype=np.complex128)
     for i in range(d):
@@ -53,11 +53,11 @@ def generate_z_matrix(d):
 
 def generate_h_matrix(d):
     """
-    Generates the generalized Hadamard matrix for dimension q.
+    Generates the generalized Hadamard matrix for dimension d.
     Args:
         d: The dimension of the Hadamard matrix
     Returns:
-        The Hadamard matrix of dimension q
+        The Hadamard matrix of dimension d
     """
     H = np.zeros((d, d), dtype=np.complex128)
     if isprime(d):
@@ -73,12 +73,12 @@ def generate_h_matrix(d):
 
 def generate_m_matrix(d, a):
     """
-    Generates the multiplicative gate based on some integer a coprime to q and the dimension q.
+    Generates the multiplicative gate based on some integer a coprime to d and the dimension d.
     Args:
         d: The dimension of the multiplicative gate
-        a: The integer coprime to q
+        a: The integer coprime to d
     Returns:
-        The multiplicative gate of dimension q and integer a
+        The multiplicative gate of dimension d and integer a
     """
     M = np.zeros((d, d), dtype=np.complex128)
     if np.gcd(a, d) != 1:
@@ -89,21 +89,21 @@ def generate_m_matrix(d, a):
 
 def generate_p_matrix(d):
     """
-    Generates the phase shift matrix for dimension q. An important distinction is
+    Generates the phase shift matrix for dimension d. An important distinction is 
     made between prime and non-prime dimensions. For prime dimensions, the function follows "An Ideal Characterization of the Clifford Operators" (Farinholt).
     For non-prime dimensions, the function follows "A linearized stabilizer formalism for systems of finite dimension" (Beaudrap).
     Args:
         d: The dimension of the phase shift matrix
     Returns:
-        The phase shift matrix of dimension q
+        The phase shift matrix of dimension d
     """
     P = np.eye(d, dtype=np.complex128)
     if isprime(d):
         omega = np.exp(2j * np.pi / d)
         for j in range(d):
-            if d % 2 == 1:  # For odd q
+            if d % 2 == 1:  # For odd d
                 P[j, j] = omega ** (j * (j - 1) / 2)
-            else:  # For even q
+            else:  # For even d
                 P[j, j] = omega ** (j ** 2 / 2)
     else:
         tau = generate_tau(d)
@@ -113,11 +113,11 @@ def generate_p_matrix(d):
 
 def generate_cnot_matrix(d):
     """
-    Geneates the CNOT (SUM) gate for dimension q. Does not contain the phase correction present in the q even case as present in Farinholt.
+    Geneates the CNOT (SUM) gate for dimension d. Does not contain the phase correction present in the d even case as present in Farinholt.
     Args:
         d: The dimension of the CNOT gate
     Returns:
-        The CNOT gate of dimension q
+        The CNOT gate of dimension d
     """
     CNOT = np.zeros((d**2, d**2),dtype=np.complex128)
     for i, j in product(range(d), repeat=2):
@@ -128,7 +128,7 @@ def generate_cnot_matrix(d):
 
 
 def _t_diagonal(d, inverse):
-    """The diagonal of T (or T_INV) at a small odd prime q, from the integer phases of sdim.gatedata."""
+    """The diagonal of T (or T_INV) at a small odd prime d, from the integer phases of sdim.gatedata."""
     order = t_phase_order(d)
     exponents = np.array([t_phase_exponent(k, d, inverse) for k in range(d)], dtype=np.float64)
     return np.exp(2j * np.pi * exponents / order)
@@ -136,20 +136,20 @@ def _t_diagonal(d, inverse):
 
 def generate_t_matrix(d):
     """
-    Generates the qudit T gate, diag(exp(2 pi i e_k / m)), for an odd prime dimension q.
+    Generates the qudit T gate, diag(exp(2 pi i e_k / m)), for an odd prime dimension d.
 
     The definition, with its relation to other qudit T gates in the literature, is
-    sdim.gatedata.t_phase_exponent: T = diag(w^(k^3 / 6)) for q >= 5, and T = diag(1, xi, xi^-1)
-    with xi = exp(2 pi i / 9) at q = 3.  Like the other matrices here, this is a dense q x q array
-    for Cirq, so it is only practical at small q.  The Cirq gates are GeneralizedTGate and
-    GeneralizedTGateInverse in sdim.circuit_io, which exist only at odd prime q.
+    sdim.gatedata.t_phase_exponent: T = diag(w^(k^3 / 6)) for d >= 5, and T = diag(1, xi, xi^-1)
+    with xi = exp(2 pi i / 9) at d = 3.  Like the other matrices here, this is a dense d x d array
+    for Cirq, so it is only practical at small d.  The Cirq gates are GeneralizedTGate and
+    GeneralizedTGateInverse in sdim.circuit_io, which exist only at odd prime d.
 
     Args:
         d: The dimension of the T gate, an odd prime.
     Returns:
-        The T matrix of dimension q
+        The T matrix of dimension d
     Raises:
-        ValueError: If q is 2 or not prime.
+        ValueError: If d is 2 or not prime.
     """
     return np.diag(_t_diagonal(d, inverse=False))
 
@@ -161,9 +161,9 @@ def generate_t_inv_matrix(d):
     Args:
         d: The dimension of the gate, an odd prime.
     Returns:
-        The T_INV matrix of dimension q
+        The T_INV matrix of dimension d
     Raises:
-        ValueError: If q is 2 or not prime.
+        ValueError: If d is 2 or not prime.
     """
     return np.diag(_t_diagonal(d, inverse=True))
 
@@ -283,7 +283,7 @@ class GeneralizedMultiplicationGate(cirq.Gate):
         return (self.d,)
 
     def _has_unitary_(self):
-        # Only an a coprime to q gives a permutation (generate_m_matrix raises otherwise).
+        # Only an a coprime to d gives a permutation (generate_m_matrix raises otherwise).
         return bool(np.gcd(self.a, self.d) == 1)
 
     def _unitary_(self):

@@ -11,6 +11,7 @@
 #include <nanobind/ndarray.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -53,7 +54,7 @@ PyObject** mechanism_fields() {
     return names;
 }
 
-// int64 modular inverse of a mod q (0 < a < q), or 0 when gcd(a, q) != 1.
+// int64 modular inverse of a mod d (0 < a < d), or 0 when gcd(a, d) != 1.
 int64_t inverse_mod(int64_t a, int64_t d) {
     int64_t r0 = d, r1 = a, s0 = 0, s1 = 1;
     while (r1 != 0) {
@@ -76,14 +77,23 @@ int64_t inverse_mod(int64_t a, int64_t d) {
 constexpr int kOffset = 2200;
 constexpr int kLimbs = 36;
 
+// a * b as hi * 2**64 + lo, in 64-bit arithmetic (MSVC has no unsigned __int128).
+void mul_wide(uint64_t a, uint64_t b, uint64_t& lo, uint64_t& hi) {
+    const uint64_t a0 = a & 0xFFFFFFFFu, a1 = a >> 32, b0 = b & 0xFFFFFFFFu, b1 = b >> 32;
+    const uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    const uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFu) + (p10 & 0xFFFFFFFFu);
+    lo = (mid << 32) | (p00 & 0xFFFFFFFFu);
+    hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+}
+
 struct Wide {
     uint64_t limb[kLimbs] = {};
 
-    // Adds (or subtracts, for sign < 0) v * 2**shift, v < 2**128.
-    void add(unsigned __int128 v, int shift, int sign) {
+    // Adds (or subtracts, for sign < 0) (hi * 2**64 + lo) * 2**shift.
+    void add(uint64_t lo, uint64_t hi, int shift, int sign) {
         int k = shift / 64;
         const int r = shift % 64;
-        uint64_t parts[3] = {static_cast<uint64_t>(v), static_cast<uint64_t>(v >> 64), 0};
+        uint64_t parts[3] = {lo, hi, 0};
         if (r) {
             parts[2] = parts[1] >> (64 - r);
             parts[1] = (parts[1] << r) | (parts[0] >> (64 - r));
@@ -94,13 +104,13 @@ struct Wide {
             const uint64_t part = j < 3 ? parts[j] : 0;
             if (j >= 3 && carry == 0) break;
             if (sign > 0) {
-                const unsigned __int128 t = static_cast<unsigned __int128>(limb[k]) + part + carry;
-                limb[k] = static_cast<uint64_t>(t);
-                carry = static_cast<uint64_t>(t >> 64);
+                const uint64_t s = limb[k] + part;
+                const uint64_t t = s + carry;
+                carry = (s < part ? 1 : 0) + (t < carry ? 1 : 0);
+                limb[k] = t;
             } else {
-                const unsigned __int128 t = static_cast<unsigned __int128>(part) + carry;
-                const uint64_t sub = static_cast<uint64_t>(t);
-                const uint64_t high = static_cast<uint64_t>(t >> 64);
+                const uint64_t sub = part + carry;
+                const uint64_t high = sub < carry ? 1 : 0;
                 carry = high + (limb[k] < sub ? 1 : 0);
                 limb[k] -= sub;
             }
@@ -117,7 +127,7 @@ struct Wide {
     }
     int top() const {
         for (int k = kLimbs - 1; k >= 0; --k)
-            if (limb[k]) return 64 * k + 63 - __builtin_clzll(limb[k]);
+            if (limb[k]) return 64 * k + 63 - std::countl_zero(limb[k]);
         return -1;
     }
     uint64_t bits_from(int lsb, int count) const {  // bits lsb .. lsb + count - 1, count <= 53
@@ -152,9 +162,13 @@ double merge_pair_exact(double a, double b) {
     decode(a, ma, ea);
     decode(b, mb, eb);
     Wide n;
-    if (ma) n.add(ma, ea + kOffset, 1);
-    if (mb) n.add(mb, eb + kOffset, 1);
-    if (ma && mb) n.add(static_cast<unsigned __int128>(ma) * mb, ea + eb + kOffset, -1);
+    if (ma) n.add(ma, 0, ea + kOffset, 1);
+    if (mb) n.add(mb, 0, eb + kOffset, 1);
+    if (ma && mb) {
+        uint64_t lo, hi;
+        mul_wide(ma, mb, lo, hi);
+        n.add(lo, hi, ea + eb + kOffset, -1);
+    }
     const int t = n.top();
     if (t < 0) return 0.0;
     // The lowest bit kept: 53 bits from the top, or the bit of 2**-1074 below the normal range.
@@ -227,6 +241,11 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
     std::vector<char>& keep = w.keep;
     for (auto* v : {&code, &ir, &q0, &q1, &rank}) v->assign(static_cast<std::size_t>(n), 0);
     keep.assign(static_cast<std::size_t>(n), 0);
+    // cls.__new__ and __setattr__ are Python code that can change the lists while the mechanisms are
+    // made: what is read of them later (pi and the source texts) is held here, where no Python code
+    // runs, and the lists are not read again.
+    std::vector<nb::object> pi_of(static_cast<std::size_t>(n)), text_of(static_cast<std::size_t>(n));
+    std::vector<char> two_of(static_cast<std::size_t>(n));
     for (Py_ssize_t i = 0; i < n; ++i) {
         if (!exact_int(PyList_GET_ITEM(lists[0], i), code[i]) || !exact_int(PyList_GET_ITEM(lists[2], i), ir[i]) ||
             !exact_int(PyList_GET_ITEM(lists[3], i), q0[i]) || !exact_int(PyList_GET_ITEM(lists[4], i), q1[i]))
@@ -239,6 +258,7 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
             return nb::none();
         PyObject* p = PyList_GET_ITEM(lists[5], i);
         if (!PyFloat_CheckExact(p) || !PyFloat_CheckExact(PyList_GET_ITEM(lists[6], i))) return nb::none();
+        pi_of[static_cast<std::size_t>(i)] = nb::borrow(PyList_GET_ITEM(lists[6], i));
         int64_t r = 0;
         for (int64_t k = start[i]; k < start[i + 1]; ++k) r += ptr[k + 1] > ptr[k];
         rank[i] = r;
@@ -273,11 +293,12 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
         PyObject* text = name != Py_None ? name : code[i] == 3 ? nullptr : PyList_GET_ITEM(lists[1], i);
         Py_ssize_t size = 0;
         if (text != nullptr && (ascii(text, size) == nullptr || size > 64)) return nb::none();
+        two_of[static_cast<std::size_t>(i)] = name != Py_None ? code[i] > 8 : code[i] == 3;
+        text_of[static_cast<std::size_t>(i)] = nb::borrow(text);
     }
     auto source = [&](Py_ssize_t i) -> nb::object {
-        PyObject* name = PyList_GET_ITEM(names, code[i]);
-        const bool two = name != Py_None ? code[i] > 8 : code[i] == 3;
-        PyObject* text = name != Py_None ? name : code[i] == 3 ? nullptr : PyList_GET_ITEM(lists[1], i);
+        const bool two = two_of[static_cast<std::size_t>(i)];
+        PyObject* text = text_of[static_cast<std::size_t>(i)].ptr();
         char buffer[160];
         char* at = buffer;
         put_text(at, two ? "N2" : "N1", 2);
@@ -357,7 +378,7 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
 
     if (merge) {
         // The rank-1 gates: their one non-empty response, scaled so its first value is 1 (left as it
-        // is, and in a line of its own, when that value is not invertible mod q).
+        // is, and in a line of its own, when that value is not invertible mod d).
         std::vector<Py_ssize_t>& ones = w.ones;
         std::vector<int64_t>&lo = w.lo, &hi = w.hi, &scaled = w.scaled;
         std::vector<char>& solo = w.solo;
@@ -414,7 +435,7 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
                 auto [it, fresh] = first_of.try_emplace(j, prob.size());
                 g = it->second;
             }
-            PyObject* pj = PyList_GET_ITEM(lists[6], ones[j]);
+            PyObject* pj = pi_of[static_cast<std::size_t>(ones[j])].ptr();
             if (g == prob.size()) {
                 prob.push_back(nb::borrow(pj));
                 first.push_back(j);
@@ -450,11 +471,11 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
             add(prob[g].ptr(), gens, src);
         }
         for (Py_ssize_t i = 0; i < n; ++i)
-            if (keep[i] && rank[i] > 1) add(PyList_GET_ITEM(lists[6], i), generators(i), source(i));
+            if (keep[i] && rank[i] > 1) add(pi_of[static_cast<std::size_t>(i)].ptr(), generators(i), source(i));
         return out;
     }
     for (Py_ssize_t i = 0; i < n; ++i)
-        if (keep[i]) add(PyList_GET_ITEM(lists[6], i), generators(i), source(i));
+        if (keep[i]) add(pi_of[static_cast<std::size_t>(i)].ptr(), generators(i), source(i));
     return out;
 }
 

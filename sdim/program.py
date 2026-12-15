@@ -3,29 +3,30 @@ from __future__ import annotations
 from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
-from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions
+from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions, _run_lock_of
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau import tableau_prime as _tableau_prime
 from .tableau.tableau_gates import *
 from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
+from .tableau.dataclasses import _MEASUREMENT_RESULT, _MEASUREMENT_RESULT_INIT, _MEASUREMENT_RESULT_CODE
 from .pauli_channel import pauli_table_sampler
 from .tableau._draws import private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
 from ._jit import _kernel
 from ._random import randint as _randint
 from . import _backend
-from itertools import product, repeat
+from itertools import chain, product, repeat
 from ._primes import isprime
 from numba import prange
 from numba.core import types
+from numba.core.dispatcher import Dispatcher
 from numba.typed import Dict
 import numpy as np
 import ast
 import contextlib
 import copy
-import copyreg
 import dataclasses
 import functools
 import gc
@@ -66,7 +67,7 @@ GATE_FUNCTIONS: dict[int, Callable] = {
     15: apply_measure_x, # Measure gate in X basis
     16: apply_reset, # Reset gate
     17: apply_single_qudit_noise, # Single qudit Pauli noise gate ('d', 'f', 'p' or a 'pauli_probs' table), skipped in the noiseless reference tableau shot of the frame sampler
-    18: apply_two_qudit_noise, # 2 qudit Pauli noise gate, uniform non-identity with probability 'prob', an explicit 'prob_dist' over the q**4 Paulis, or a 'pauli_probs' table; skipped in the noiseless reference shot
+    18: apply_two_qudit_noise, # 2 qudit Pauli noise gate, uniform non-identity with probability 'prob', an explicit 'prob_dist' over the d**4 Paulis, or a 'pauli_probs' table; skipped in the noiseless reference shot
     19: apply_I, # Generic detectors
     20: apply_I, # Logical operator detectors
     21: apply_I, # TICK, do nothing.
@@ -83,14 +84,71 @@ MEASUREMENT_DTYPE = np.dtype([
 
 noise_gate_indices = {17, 18}
 
+
+class _PendingEntries(tuple):
+    """
+    (detector_entries, its arguments) of sdim._native for the entries of a batch of detectors
+    (see _detector_batch), which DetectorData.detector_data makes when it is first read.
+    """
+    __slots__ = ()
+
+    def make(self) -> list:
+        return self[0](*self[1:])
+
+
+def _padded_entries(make, padded, expression_of, offsets, lengths, labels, logical, base) -> list:
+    """
+    sdim._native's detector_entries `make` on the arguments of _detector_batch's detectors of
+    several functions: each detector's row of its expression in `padded`, moved by its offset.
+    """
+    return make(padded[expression_of] + offsets[:, None], lengths, labels, np.ascontiguousarray(logical), base)
+
+
+_PENDING_ENTRIES_LOCK = RLock()
+
+
+class _DetectorEntries:
+    """
+    DetectorData.detector_data: the value set, kept in the instance's __dict__ under the field's
+    name.  A _PendingEntries value becomes its list on the first read, kept from then on, so every
+    reader (and ==, repr, copies and pickles, see DetectorData.__getstate__) sees the same list as
+    when it is made with the rest of the DetectorData.
+    """
+
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return None     # the field's default
+        state = obj.__dict__
+        value = state.get("detector_data")
+        if type(value) is _PendingEntries:
+            with _PENDING_ENTRIES_LOCK:
+                value = state["detector_data"]
+                if type(value) is _PendingEntries:
+                    value = state["detector_data"] = value.make()
+        return value
+
+    def __set__(self, obj, value):
+        obj.__dict__["detector_data"] = value
+
+    def __delete__(self, obj):
+        try:
+            del obj.__dict__["detector_data"]
+        except KeyError:
+            raise AttributeError("detector_data") from None
+
+
 # TODO: Clean up typing to expose the now hidden structure of detector_data
 @dataclass
 class DetectorData:
-    detector_data : np.ndarray | None = None # Format is (unique_detector_function_index, label, arguments, is_logical)
+    detector_data : np.ndarray | None = _DetectorEntries() # Format is (unique_detector_function_index, label, arguments, is_logical)
     detector_functions : list = None
     total_measurements : int = 1
     num_detector_events : int = 0
     num_logical_operators : int = 0
+
+    def __getstate__(self):
+        self.detector_data      # pending entries are made first: a copy or pickle holds the list
+        return self.__dict__
 
 @dataclass
 class DetectorResults:
@@ -135,13 +193,13 @@ class NoiseModel:
         table_offset[j]: start of this gate's table in table_cdf and table_exponents (kinds 5 and 6
             only, else -1).
         table_size[j]: the number of entries of this gate's table (kinds 5 and 6 only, else 0).
-    cdf_data holds the normalized cumulative distributions over the q**4 two-qudit Paulis, each
+    cdf_data holds the normalized cumulative distributions over the d**4 two-qudit Paulis, each
     computed exactly as np.random.choice computes it.
     table_cdf holds, for each distinct pauli_probs table, the cumulative distribution of its entry
     given that the gate fires, ending in 1.0, and table_exponents (shape (entries, 4)) holds the
     exponents (x1, z1, x2, z2) of each entry, with x2 = z2 = 0 for N1.  For a table of class keys
     (kind 6) a row holds the class's support pattern instead, 1 on a starred coordinate and 0
-    elsewhere, and the kernel draws each starred exponent uniformly from 1 .. q - 1.  Gates whose
+    elsewhere, and the kernel draws each starred exponent uniformly from 1 .. d - 1.  Gates whose
     tables have equal content share one copy.  The table fields may be left out (None) when no
     gate has kind 5 or 6.
     """
@@ -234,7 +292,7 @@ def _prob_dist_cdf(distribution, dimension: int) -> np.ndarray:
     """
     Validates an N2 prob_dist exactly as the sampled path does and returns its cumulative distribution.
 
-    The checks run in the same order as before: the length, then the q**4 size limit, then
+    The checks run in the same order as before: the length, then the d**4 size limit, then
     np.random.choice's own checks (1-D, non-negative, no NaN, sums to 1).  The returned array is
     the normalized cumulative sum np.random.choice draws from, so searching it with a uniform
     draw gives the same distribution.
@@ -387,8 +445,8 @@ def _rng_next_hit(state, log_q, s, limit):
 # --------------------------------------------------------------------------
 # Frame kernel
 #
-# Frame values are kept reduced to [0, q) after every gate, so no intermediate value exceeds
-# 2 * q (or q**2 for MUL) and nothing can overflow int64 for q < 2**31.
+# Frame values are kept reduced to [0, d) after every gate, so no intermediate value exceeds
+# 2 * d (or d**2 for MUL) and nothing can overflow int64 for d < 2**31.
 #
 # Z-frame liveness: the Z part of the frame only matters where it can still flow into the X part
 # (through H, H_INV or M_X) before M or RESET overwrites it with a random value.  M_X records the
@@ -501,13 +559,13 @@ def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng, table_st
 
     A pauli_probs gate (kind 5) picks its entry with one draw and a binary search of its
     conditional cumulative distribution, table_cdf[table_start:table_start + table_len], so the
-    cost is logarithmic in the number of entries and does not depend on q.  A table of class keys
-    (kind 6) picks its class the same way, and then draws an exponent uniformly from 1 .. q - 1
-    for each starred coordinate (each 1 of the row), with _rng_below, which is exact for every q
+    cost is logarithmic in the number of entries and does not depend on d.  A table of class keys
+    (kind 6) picks its class the same way, and then draws an exponent uniformly from 1 .. d - 1
+    for each starred coordinate (each 1 of the row), with _rng_below, which is exact for every d
     below 2**63.  It draws one number per starred coordinate whether or not the Z part is live.
     """
     if kind == _NOISE_N1_D:
-        r = 1 + _rng_below(rng, d * d - 1)  # uniform non-identity (a, b), r = a + q * b
+        r = 1 + _rng_below(rng, d * d - 1)  # uniform non-identity (a, b), r = a + d * b
         _add_one(x[a], s, r % d, d)
         if za_live:
             _add_one(z[a], s, r // d, d)
@@ -533,7 +591,7 @@ def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng, table_st
         z2 = table_exponents[lo, 3]
         if kind == _NOISE_PAULI_CLASS:
             # The row is the class's support pattern: each starred coordinate gets an exponent
-            # uniform on 1 .. q - 1.
+            # uniform on 1 .. d - 1.
             if x1 != 0:
                 x1 = 1 + _rng_below(rng, d - 1)
             if z1 != 0:
@@ -642,13 +700,21 @@ def _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
             next_hit[k] = _rng_next_hit(rng, log_q[k], before_first, shots)
 
 
+# A successful native seed stands in for the JIT's first int64 specialisation, process-wide.
+# Only counts outside int64 can observe the difference (see Program._array_sampler).
+_native_seeded_int64 = False
+
+
 def _seed_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
     """_init_sampled_noise, by sdim._native's init_sampled_noise where it takes the arrays (the same numbers)."""
+    global _native_seeded_int64
     native = _backend._native()
     init = None if native is None else getattr(native, "init_sampled_noise", None)
     if init is None or init(rng, int(seed), modes, log_q, shots, next_hit,
                             _sdim_module("frame_packed")._draw_constants()) is None:
         _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit)
+    elif not _native_seeded_int64 and isinstance(_init_sampled_noise, Dispatcher):
+        _native_seeded_int64 = True
 
 
 @_kernel
@@ -659,7 +725,7 @@ def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, reco
     Applies frame ops start..end-1 to the shots first..last-1 of the `shots` shots.
 
     pa/pb carry per-op data: the record row for M/M_X/RESET, the noise gate index for N1/N2, and
-    (a mod q, a^-1 mod q) for MUL; zf holds the Z-liveness flags.  Frame entries stay in [0, q).
+    (a mod d, a^-1 mod d) for MUL; zf holds the Z-liveness flags.  Frame entries stay in [0, d).
     Measurement-like ops write the outcome shift of shot s into records[row, s - first].
 
     With lazy=True (sampled noise), the shots run in blocks of `block` shots, and x and z are
@@ -819,7 +885,7 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
     Every gate of kind 5 or 6 that can fire must have a table inside table_cdf whose slice is a
     cumulative distribution: finite, non-decreasing and ending at exactly 1.0.  The rows of a
     gate of kind 6 are support patterns, with entries 0 and 1 only.  The checks cost one pass over
-    the gates and one over the table entries, and nothing in q.
+    the gates and one over the table entries, and nothing in d.
 
     Args:
         noise_model (NoiseModel): The noise model, with the table fields set or all None.
@@ -836,7 +902,7 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
         ValueError: If a gate of kind 5 or 6 has mode 3 (a prob_dist draw), a gate of kind 5 or 6
             that can fire has no table, a table reaches outside table_cdf, a used slice of
             table_cdf is not finite, non-decreasing and ending at 1.0, table_exponents is not of
-            shape (len(table_cdf), 4), an exponent is outside 0 .. q - 1, or a row used by a gate
+            shape (len(table_cdf), 4), an exponent is outside 0 .. d - 1, or a row used by a gate
             of kind 6 holds an entry other than 0 and 1.
     """
     num = kinds.shape[0]
@@ -906,7 +972,7 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
 @dataclass
 class _FrameRun:
     """Raw output of the frame simulation, before it is turned into result objects."""
-    records: np.ndarray            # (num_records, shots) int32: x mod q at each M / M_X / RESET, in circuit order
+    records: np.ndarray            # (num_records, shots) int32: x mod d at each M / M_X / RESET, in circuit order
     record_qudit: np.ndarray       # qudit of each record
     record_round: np.ndarray       # measurement round of each record on its qudit
     detector_results: DetectorResults
@@ -922,8 +988,8 @@ class _FramePlan:
     op: np.ndarray                 # the frame ops (instructions that change the frame), in circuit order
     qa: np.ndarray
     qb: np.ndarray
-    pa: np.ndarray                 # record row (M / M_X / RESET), noise gate index (N1 / N2), or a mod q (MUL)
-    pb: np.ndarray                 # a^-1 mod q (MUL)
+    pa: np.ndarray                 # record row (M / M_X / RESET), noise gate index (N1 / N2), or a mod d (MUL)
+    pb: np.ndarray                 # a^-1 mod d (MUL)
     zf: np.ndarray                 # Z-liveness flags of each op
     z_live0: np.ndarray            # which qudits' initial random Z can reach the X frame
     record_ops: np.ndarray         # the op index of each record
@@ -1019,7 +1085,7 @@ def _prepare_frame(ir_array: np.ndarray, max_rounds: int, n_qudits: int, dimensi
     # Shift rows seen by detectors: the M and M_X records, in order.
     measurement_rows = pa[record_ops[op[record_ops] != 16]]
 
-    # MUL multiplies X by a and Z by a^-1 mod q.
+    # MUL multiplies X by a and Z by a^-1 mod d.
     for i in np.flatnonzero(op == 22).tolist():
         scalar = int(scalars[i]) % d
         pa[i] = scalar
@@ -1122,7 +1188,7 @@ class _FrameStream:
             raise ValueError(f"Cannot run the frame from shot {first} to shot {last} of {plan.shots} "
                              f"in blocks of {self.block}.")
         if records is None:
-            # Records hold values in [0, q) with q < 2**31, so int32 is exact and halves their memory.
+            # Records hold values in [0, d) with d < 2**31, so int32 is exact and halves their memory.
             records = np.empty((plan.num_records, last - first), dtype=np.int32)
         if last > first:
             if self.x is None:
@@ -1157,7 +1223,7 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
     if noise_array is None:
         records = _FrameStream(plan, noise_model).run(shots)
     else:
-        # Records hold values in [0, q) with q < 2**31, so int32 is exact and halves their memory.
+        # Records hold values in [0, d) with d < 2**31, so int32 is exact and halves their memory.
         records = np.empty((plan.num_records, shots), dtype=np.int32)
         # Injected noise: same random draws, in the same order, as the previous sampler.
         if num_noise:
@@ -1204,10 +1270,10 @@ _FLOAT_EXACT_BOUND = 1 << 52
 @_kernel
 def _floor_mod_int64(values, d, out):
     """
-    out[i] = values[i] % q with Python's sign rule, for q >= 1, without a hardware division.
+    out[i] = values[i] % d with Python's sign rule, for d >= 1, without a hardware division.
 
-    For |v| < 2**52, v and v * (1 / q) are within one rounding of exact, so the float quotient is
-    off by at most one and the remainder needs at most one correction by q.  Larger values use
+    For |v| < 2**52, v and v * (1 / d) are within one rounding of exact, so the float quotient is
+    off by at most one and the remainder needs at most one correction by d.  Larger values use
     the integer remainder.
     """
     inv = 1.0 / d
@@ -1229,8 +1295,8 @@ _INT64 = np.dtype(np.int64)
 
 def _detector_mod(value, d: int):
     """
-    Returns value % q, the last step of every compiled detector expression.  In the frame sampler,
-    ring expressions are evaluated exactly mod q; other expressions are evaluated with NumPy int64
+    Returns value % d, the last step of every compiled detector expression.  In the frame sampler,
+    ring expressions are evaluated exactly mod d; other expressions are evaluated with NumPy int64
     arithmetic as before, which is exact as long as their intermediate values stay within int64.
 
     NumPy's int64 remainder costs a hardware division per entry, which dominates detector
@@ -1251,7 +1317,7 @@ def _detector_mod(value, d: int):
 
 
 def _pow_mod(base, exponent: int, d: int):
-    """base ** exponent mod q for |base| < q and exponent >= 1, reducing every product mod q."""
+    """base ** exponent mod d for |base| < d and exponent >= 1, reducing every product mod d."""
     result = None
     while True:
         if exponent & 1:
@@ -1416,12 +1482,14 @@ def _add_detector_entry(instruction, seen_measurements: int, num_detectors: int,
 
 
 def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndarray, dimension: int,
-                     frame=None):
+                     frame=None, lazy: bool = False):
     """
     The DetectorData of Program._build_ir for the detectors and observables at detector_at of a
     store (store_ir's positions, with the measurements before each), in a batch or one by one.
     With `frame`, (dimension, measurement rows) of a frame plan, sdim._native also gives the
     linear rows of _DetectorProgram on them where it takes every detector (else None), last.
+    With `lazy`, the detector data of a native batch may be a _PendingEntries (see
+    _detector_batch), for a DetectorData to make when it is read.
     """
     record_templates, compiled_detectors = _detector_caches()
     if frame is not None and 0 < detector_at.shape[0] < _BATCH_MIN_DETECTORS:
@@ -1444,7 +1512,7 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
     if detector_at.shape[0] >= _BATCH_MIN_DETECTORS:
         ends, gate_ids = operations.block_arrays()[:2]
         batch = _detector_batch(operations, detector_at, np.repeat(gate_ids, np.diff(ends, prepend=0)),
-                                detector_seen, record_templates, compiled_detectors, dimension, 0)
+                                detector_seen, record_templates, compiled_detectors, dimension, 0, lazy)
     if batch is None:
         if detector_at.shape[0]:
             detector_groups = None
@@ -1479,7 +1547,10 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
                 num_logical_operators += 1
     else:
         entries, functions, groups, logical = batch
-        detector_data.extend(entries)
+        if type(entries) is _PendingEntries:
+            detector_data = entries
+        else:
+            detector_data.extend(entries)
         detector_list.extend(functions)
         detector_groups.extend(groups)
         detector_logical.append(logical)
@@ -1490,7 +1561,7 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
 
 
 def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra_shots: int, fast=None,
-                    frame=None, ir=True):
+                    frame=None, ir=True, lazy_entries=False):
     """
     Program._build_ir of one circuit held as a store, with lazy noise or without noise gates (the
     DEM's circuit without its noise gates): sdim._native builds the IR and the noise rows from the
@@ -1498,7 +1569,9 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
     through Python.  None where the Python build takes the circuit.  `frame`, (dimension,
     measurement rows) of the frame plan of the IR, lets sdim._native make the linear rows of
     _DetectorProgram there too (see _store_detectors), which the detector data keeps for it.  With
-    ir false, the IR array (the first item) is None: for a caller that does not read it.
+    ir false, the IR array (the first item) is None: for a caller that does not read it.  With
+    lazy_entries, the entries of the detector data of a native batch are made when first read (see
+    _DetectorEntries): for a caller that may not read them.
     """
     if fast is None:
         fast = _store_ir(circuit, num_qudits, dimension)
@@ -1508,7 +1581,8 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
         return None         # noise to sample here
     ir_rows, noise_kind, noise_mode, noise_log_q, detector_at, detector_seen, seen_measurements, operations = fast
     (detector_data, detector_list, detector_groups, detector_logical, num_detector_events,
-     num_logical_operators, linear) = _store_detectors(operations, detector_at, detector_seen, dimension, frame)
+     num_logical_operators, linear) = _store_detectors(operations, detector_at, detector_seen, dimension, frame,
+                                                       lazy_entries)
     detection_info = DetectorData(
         detector_data=detector_data,
         detector_functions=detector_list,
@@ -1746,7 +1820,12 @@ def _detector_expressions(operations: list, positions: np.ndarray, labels: bool)
         return None
     expression_of = np.empty(positions.shape[0], dtype=np.int64)
     if is_store(operations):
-        out = native.params_expressions(operations.params_at(positions), expression_of, labels)
+        arrays = operations.block_arrays()
+        if arrays is None:
+            out = native.params_expressions(operations.params_at(positions), expression_of, labels)
+        else:
+            blocks = np.ascontiguousarray(np.searchsorted(arrays[0], positions, side="right"), dtype=np.int64)
+            out = native.params_expressions_at(arrays[3], blocks, expression_of, labels)
     else:
         out = native.detector_expressions(operations, np.ascontiguousarray(positions, dtype=np.int64),
                                           expression_of, labels)
@@ -1756,7 +1835,8 @@ def _detector_expressions(operations: list, positions: np.ndarray, labels: bool)
 
 
 def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarray, seen: np.ndarray,
-                    record_templates: dict, compiled_detectors: dict, dimension: int, base: int):
+                    record_templates: dict, compiled_detectors: dict, dimension: int, base: int,
+                    lazy: bool = False):
     """
     The detector_data entries of Program._build_ir for the DETECTOR and LOGICAL_OBSERVABLE
     instructions at `positions` of `operations`, `seen` being the number of records before each,
@@ -1769,6 +1849,7 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
         tuple: The entries (base + k, label, arguments, is_logical), the function of
             each, the groups (function, positions among these detectors, (detectors, arguments)
             int64 array) of the detectors of each function, and whether each is an observable.
+            With `lazy`, the entries sdim._native makes are a _PendingEntries that makes them.
     """
     native = _detector_expressions(operations, positions, True)
     if native is not None:
@@ -1832,10 +1913,12 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
         source_functions.append(function)
     # Each expression's arguments at `needed` records, padded to one width, and each detector's
     # shift from there: rec[-k] moves with the records before the detector, rec[k] does not.
-    width = max(map(len, argument_lists))
+    # The mask holds the first len(arguments) places of each row, in the order of the chain.
+    counts = np.fromiter(map(len, argument_lists), dtype=np.int64, count=len(argument_lists))
+    width = int(counts.max())
     padded = np.zeros((len(argument_lists), width), dtype=np.int64)
-    for row, arguments in zip(padded, argument_lists):
-        row[:len(arguments)] = arguments
+    padded[np.arange(width) < counts[:, None]] = np.fromiter(
+        chain.from_iterable(argument_lists), dtype=np.int64, count=int(counts.sum()))
     offsets = np.array(shifts, dtype=np.int64)[expression_of] * (seen - needed)
     source_of = np.array(source_of, dtype=np.int64)[expression_of]
     groups = []
@@ -1852,14 +1935,22 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
             groups.append((source_functions[source_id], indices,
                            padded[expression_of[indices], :count] + offsets[indices, None]))
         lengths = np.array([count for _, count in sources], dtype=np.int64)[source_of]
-    functions = list(map(source_functions.__getitem__, source_of.tolist()))
+    if len(source_functions) == 1:
+        functions = source_functions * expression_of.shape[0]
+    else:
+        table = np.empty(len(source_functions), dtype=object)
+        for source_id, function in enumerate(source_functions):
+            table[source_id] = function
+        functions = table[source_of].tolist()
     logical = gate_ids[positions] == 20
     if params is None:
         from ._backend import _native
+        make = _native().detector_entries
         if full is None:
-            full = padded[expression_of] + offsets[:, None]
-        entries = _native().detector_entries(np.ascontiguousarray(full), lengths, labels,
-                                             np.ascontiguousarray(logical), base)
+            entries = (_padded_entries, make, padded, expression_of, offsets, lengths, labels, logical, base)
+        else:
+            entries = (make, np.ascontiguousarray(full), lengths, labels, np.ascontiguousarray(logical), base)
+        entries = _PendingEntries(entries) if lazy else entries[0](*entries[1:])
         return entries, functions, groups, logical
     if lengths is None:
         arguments_of = full.tolist()
@@ -1875,6 +1966,10 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
 
 # Who refuses T and T_INV when a Program is built or run.
 _PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulator)"
+# Program() makes a default tableau of this many qudits or more itself, as at bc3bd5d: its n x n
+# blocks (8 TiB each at 2**20) fail to allocate there at once, while a pending one is made only after
+# a shot has built its per-qudit result lists, which take all memory from about 2**31 qudits on.
+_PENDING_MAX_QUDITS = 1 << 20
 _NON_CLIFFORD_ID_SET = frozenset(NON_CLIFFORD_GATE_IDS)
 # Up to this many gate ids, _refuse_non_clifford_gates looks them up in the set above.
 _SMALL_ID_SCAN = 256
@@ -1928,7 +2023,10 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         elif fields is not None:
             found = bool(_member(fields[0], _NON_CLIFFORD_TABLE).any())
         else:
-            first = -2 if native is None else native.first_gate_in(operations, _NON_CLIFFORD_SCAN)
+            # first_gate_in gives -2 for any other kind of sequence, and its binding refuses None (a deleted
+            # Circuit.operations), which must raise TypeError on iterating it, as at bc3bd5d.
+            first = (-2 if native is None or type(operations) is not list
+                     else native.first_gate_in(operations, _NON_CLIFFORD_SCAN))
             if first == -2:
                 found = not _NON_CLIFFORD_ID_SET.isdisjoint(map(_GATE_ID, operations))
             else:
@@ -1967,21 +2065,40 @@ def _references_in_range(operations: list, positions: np.ndarray, seen: np.ndarr
     return not bool((needed > seen).any())
 
 
-def _check_record_references(circuits: list) -> None:
+def _check_simulation(circuits: list) -> None:
+    """Validate the gates and records together on a previously checked single store."""
+    if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
+        store = _open_store(circuits[0])
+        if store is not None and (native := _backend._native()) is not None:
+            arrays = store.block_arrays()  # Refresh _derived after an append before reading either check.
+            kept = store._derived.get("record_excess")
+            if arrays is not None and store._derived.get("non_clifford") is False and kept is not None:
+                expressions, (excess, _, _, _) = kept
+                if excess is not None and excess <= 0:
+                    if not expressions or expressions == native.store_detector_exprs(arrays[0], arrays[1], arrays[3]):
+                        return
+    _check_record_references(circuits, check_gates=True)
+
+
+def _check_record_references(circuits: list, *, check_gates: bool = False) -> None:
     """
     Checks the record references of every DETECTOR and LOGICAL_OBSERVABLE expression, as
     Program._build_ir does, without compiling anything: a ValueError names the first one that
     refers to a measurement that does not exist (yet) or indexes rec with a non-integer.
     The tableau simulation does not evaluate detectors, so it runs this check instead.
     Each distinct expression is parsed once, so repeated detectors cost a dictionary lookup.
+    With check_gates, refuse non-Clifford gates before parsing any detector.
     """
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
-    if len(circuits) == 1 and type(circuits[0]) is Circuit:
+    if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
         operations = circuits[0].__dict__.get("operations")
         if type(operations) is list and (native := _native()) is not None:
-            if native.list_records_in_range(operations, CircuitInstruction, _RECORDS_NEEDED, _records_needed_cached):
+            if native.list_checks(operations, CircuitInstruction, _NON_CLIFFORD_SCAN, _RECORDS_NEEDED,
+                                  _records_needed_cached):
                 return
+    if check_gates:
+        _refuse_non_clifford_gates(circuits, _PROGRAM_REFUSAL)
     seen_measurements = 0
     counts = {19: 0, 20: 0}
     needed_by_source = {}
@@ -2075,12 +2192,12 @@ def _check_record_references(circuits: list) -> None:
 # --------------------------------------------------------------------------
 # Ring expressions in the frame sampler
 #
-# The frame sampler evaluates detector expressions on int64 rows of record values in [0, q).  A sum
-# of a few products already leaves int64 for q near 2**31, as do literals of 2**63 or more and
-# powers of records at any q.  Ring expressions are built from integer literals, rec[j], +, -,
-# unary + and -, *, ** by a non-negative literal and % by a literal that q divides, so they need
-# their operands only mod q.  The frame sampler evaluates one that could leave int64 by calling its
-# compiled function on _RingRows, which reduce operands mod q where needed (see _detector_values).
+# The frame sampler evaluates detector expressions on int64 rows of record values in [0, d).  A sum
+# of a few products already leaves int64 for d near 2**31, as do literals of 2**63 or more and
+# powers of records at any d.  Ring expressions are built from integer literals, rec[j], +, -,
+# unary + and -, *, ** by a non-negative literal and % by a literal that d divides, so they need
+# their operands only mod d.  The frame sampler evaluates one that could leave int64 by calling its
+# compiled function on _RingRows, which reduce operands mod d where needed (see _detector_values).
 
 _INT64_MAX = 2 ** 63 - 1
 
@@ -2111,10 +2228,10 @@ class _NotRing(Exception):
 
 class _RingEvaluation:
     """
-    One call of a compiled detector function on _RingRows, for a dimension q below 2**31.
+    One call of a compiled detector function on _RingRows, for a dimension d below 2**31.
 
-    `reduced` says whether an operand was reduced mod q, after which the rows hold values only mod
-    q.  `other` says whether a % that is not a ring operation ran, which the rows follow in int64
+    `reduced` says whether an operand was reduced mod d, after which the rows hold values only mod
+    d.  `other` says whether a % that is not a ring operation ran, which the rows follow in int64
     as the compiled function would.  A call that needs both raises _NotRing, as does an operand
     that is neither an int nor a _RingRow, or a power by anything but an int k >= 0.
     """
@@ -2139,7 +2256,7 @@ class _RingEvaluation:
         return (x, abs(x)) if abs(x) <= _INT64_MAX else self.reduce((x, abs(x)))
 
     def reduce(self, term):
-        """The term mod q: as it is if its magnitude is below q, an int's residue of least magnitude, or the row mod q."""
+        """The term mod d: as it is if its magnitude is below d, an int's residue of least magnitude, or the row mod d."""
         value, bound = term
         if bound < self.d:
             return term
@@ -2156,7 +2273,7 @@ class _RingEvaluation:
         a, b = self.term(a), self.term(b)
         combine = operator.mul if op is operator.mul else operator.add
         # The right operand first: long sums nest to the left, so this reduces their terms rather
-        # than the running sum.  Two reduced operands never leave int64, as (q - 1)**2 < 2**62.
+        # than the running sum.  Two reduced operands never leave int64, as (d - 1)**2 < 2**62.
         if combine(a[1], b[1]) > _INT64_MAX:
             b = self.reduce(b)
             if combine(a[1], b[1]) > _INT64_MAX:
@@ -2180,11 +2297,11 @@ class _RingEvaluation:
         return _RingRow(term[0] ** k, bound, self)
 
     def modulo(self, a, b):
-        """a % b, where a or b is a _RingRow.  % by a nonzero int multiple of q is a ring operation."""
+        """a % b, where a or b is a _RingRow.  % by a nonzero int multiple of d is a ring operation."""
         if type(b) is int and b and b % self.d == 0:
             if abs(b) > _INT64_MAX:
                 self.mark_reduced()
-                return a  # a % b is a mod q
+                return a  # a % b is a mod d
             return _RingRow(_detector_mod(a.row, b), abs(b) - 1, self)
         if self.reduced:
             raise _NotRing
@@ -2224,9 +2341,9 @@ def _ring_operator(op, reflected: bool):
 class _RingRow:
     """
     The values of part of a detector expression, one int64 entry per shot, with a bound on their
-    magnitude over all record rows in [0, q).  Its operators reduce operands mod q only where a
+    magnitude over all record rows in [0, d).  Its operators reduce operands mod d only where a
     value could leave int64, so the row holds the part's int64 values until an operand is reduced,
-    and its values mod q after.
+    and its values mod d after.
     """
     __slots__ = ('row', 'bound', 'evaluation')
 
@@ -2281,7 +2398,7 @@ _RING_NODES = frozenset([ast.Expression, ast.Constant, ast.Subscript, ast.Name, 
 def _ring_tree(source: str, d: int):
     """
     The syntax tree of a source made of _RING_TOKENS if it is a ring expression, else None: no
-    call or tuple, every % by an integer literal that q divides and every ** by a non-negative one.
+    call or tuple, every % by an integer literal that d divides and every ** by a non-negative one.
     _RingRows see only the values of these operands, which may come from arithmetic on literals
     instead.
     """
@@ -2325,13 +2442,13 @@ _NONZERO_NUMBER = re.compile(r"[1-9][0-9]*+")
 def _could_leave_int64(source: str, d: int) -> bool:
     """
     Whether `source` is made of _RING_TOKENS and its compiled function could leave int64 on records
-    in [0, q), as far as cheap bounds tell; _RingRows decide the rest exactly.
+    in [0, d), as far as cheap bounds tell; _RingRows decide the rest exactly.
 
     Most detectors are short sums of records with small coefficients (see _SMALL_LINEAR).  Every
     value of another sum of terms c * rec[j], c * c', rec[j] and c is at most the sum over its
-    terms of |c| * max(q - 1, 1), |c * c'|, max(q - 1, 1) and |c|.  In any other source of rec[j],
+    terms of |c| * max(d - 1, 1), |c * c'|, max(d - 1, 1) and |c|.  In any other source of rec[j],
     decimal literals, + - * % and parentheses, as |a % b| < |b|, every value is at most the sum of
-    max(q - 1, 1) per record and of its numbers other than 0 (literals, and record indices, which
+    max(d - 1, 1) per record and of its numbers other than 0 (literals, and record indices, which
     only make the bound larger) if it has no *, and else their product times 2 for each + or -.
     Literals are only read from sources of at most 4000 characters, which cannot hold one too long
     for int().
@@ -2375,9 +2492,9 @@ _RING_TREE_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: 
 
 def _ring_tree_values(tree, rows, d: int):
     """
-    The value mod q of a ring expression's syntax tree (see _ring_tree) on _RingRows of the int64
+    The value mod d of a ring expression's syntax tree (see _ring_tree) on _RingRows of the int64
     shift rows, as a row.  Unlike its compiled function, this takes the large powers of constants
-    mod q.  The tree is walked with a stack, as sources can nest deeply.
+    mod d.  The tree is walked with a stack, as sources can nest deeply.
     """
     evaluation = _RingEvaluation(d)
     rec = [_RingRow(row, d - 1, evaluation) for row in rows]
@@ -2418,7 +2535,7 @@ def _ring_tree_values(tree, rows, d: int):
 
 def _detector_values(function, compiled_from, rows):
     """
-    The values of a function from _compile_detector on int64 shift rows: exact mod q for a ring
+    The values of a function from _compile_detector on int64 shift rows: exact mod d for a ring
     expression, and the function's own int64 values for any other.  The first call for each
     (source, dimension) finds out which, and records it in _RING_SOURCES; a call that fails for
     another reason, such as rows that do not fit the expression, records nothing.
@@ -2508,7 +2625,7 @@ def _compile_detector(source: str, dimension: int):
     is complete when the first lambda compiles, so it is compiled once.
 
     Only a function of the first kind keeps (source, dimension), as `compiled_from`, for the frame
-    sampler: ring expressions are evaluated exactly mod q (see _RingRow); other expressions are
+    sampler: ring expressions are evaluated exactly mod d (see _RingRow); other expressions are
     evaluated with NumPy int64 arithmetic as before, which is exact as long as their intermediate
     values stay within int64.
     """
@@ -2542,11 +2659,11 @@ def _evaluate_detectors(gate_ids: np.ndarray, records: np.ndarray, measurement_r
     """
     Evaluates the detector and observable functions, in circuit order, on the measurement shifts.
 
-    Each function gets the list of shift rows (x mod q at each measurement it reads, one int64
+    Each function gets the list of shift rows (x mod d at each measurement it reads, one int64
     entry per shot) that the frame loop used to hand it.  Shift rows never change once written,
     so evaluating after the frame loop gives the same values as evaluating in place.
 
-    Ring expressions are evaluated exactly mod q: a function from _compile_detector whose ring
+    Ring expressions are evaluated exactly mod d: a function from _compile_detector whose ring
     expression could leave int64 is called on _RingRows (see _detector_values).  Other expressions
     are evaluated with NumPy int64 arithmetic as before, which is exact as long as their
     intermediate values stay within int64.
@@ -2584,10 +2701,10 @@ def simulate_frame(ir_array: np.ndarray, reference_results: np.ndarray,
     """
     Simulates quantum circuit using Pauli frame simulation.
 
-    The frame update loop runs in a compiled kernel and keeps every frame entry reduced mod q,
+    The frame update loop runs in a compiled kernel and keeps every frame entry reduced mod d,
     so it cannot overflow for any dimension below 2**31.  Detector and observable expressions
     are evaluated on the measurement shifts: ring expressions (see _RingRow) are evaluated
-    exactly mod q; other expressions are evaluated with NumPy int64 arithmetic as before, which
+    exactly mod d; other expressions are evaluated with NumPy int64 arithmetic as before, which
     is exact as long as their intermediate values stay within int64.
     
     Args:
@@ -2710,13 +2827,13 @@ def _cached_linear_form(source: str, d: int):
 
 def _linear_form(source: str, d: int):
     """
-    The detector expression `source` as (constant, {j: coefficient}) mod q, when it is a ring
+    The detector expression `source` as (constant, {j: coefficient}) mod d, when it is a ring
     expression (see _ring_tree) that is linear in its records rec[j], else None.
 
-    The frame sampler evaluates ring expressions exactly mod q, so for these sources
-    (constant + sum of coefficient * rec[j]) mod q is the value the compiled function gives.
-    Literals and coefficients of any size are reduced mod q.  % by a nonzero multiple of q (the
-    only % in a ring expression) keeps the value mod q.  A power of a constant is taken mod q, and
+    The frame sampler evaluates ring expressions exactly mod d, so for these sources
+    (constant + sum of coefficient * rec[j]) mod d is the value the compiled function gives.
+    Literals and coefficients of any size are reduced mod d.  % by a nonzero multiple of d (the
+    only % in a ring expression) keeps the value mod d.  A power of a constant is taken mod d, and
     a power of a record expression is linear only for the exponents 0 and 1.  The tree is walked
     with a stack, as sources can nest deeply.
 
@@ -2789,11 +2906,11 @@ _DETECTOR_TILE = 64
 @_kernel
 def _linear_targets(records, offsets, rows, coefs, consts, cols, d, acc, out):
     """
-    out[s, cols[t]] = (consts[t] + sum of coefs[k] * records[rows[k], s]) mod q, with k from
+    out[s, cols[t]] = (consts[t] + sum of coefs[k] * records[rows[k], s]) mod d, with k from
     offsets[t] to offsets[t + 1] - 1, for every target t and shot s.
 
-    Records and coefficients are in [0, q) with q < 2**31, so a product is below 2**62.
-    Coefficients 1 and q - 1 add or subtract with one correction instead of a division.  The
+    Records and coefficients are in [0, d) with d < 2**31, so a product is below 2**62.
+    Coefficients 1 and d - 1 add or subtract with one correction instead of a division.  The
     shots go in tiles of _DETECTOR_TILE, and acc (one entry per shot of a tile) holds the target's
     values while its terms are added.
     """
@@ -2834,9 +2951,9 @@ _RECORD_TILE = 64
 @_kernel
 def _records_by_shot(shifts, reference, d, out):
     """
-    out[s, r] = (reference[r] + shifts[r, s]) mod q, for entries of both inputs in [0, q).
+    out[s, r] = (reference[r] + shifts[r, s]) mod d, for entries of both inputs in [0, d).
 
-    The sum is below 2 * q, so one conditional subtraction reduces it.  Shots go in tiles of
+    The sum is below 2 * d, so one conditional subtraction reduces it.  Shots go in tiles of
     _RECORD_TILE, so a tile's rows of out stay in cache while every record is written into them.
     """
     num_records = shifts.shape[0]
@@ -2854,6 +2971,11 @@ def _records_by_shot(shifts, reference, d, out):
 
 
 _FIRST = operator.itemgetter(0)
+
+
+def _detector_columns(logical: np.ndarray) -> np.ndarray:
+    """Each detector's column among the detectors, or among the observables where logical."""
+    return np.where(logical, np.cumsum(logical) - 1, np.cumsum(~logical) - 1)
 
 
 class _DetectorProgram:
@@ -2921,11 +3043,10 @@ class _DetectorProgram:
         the detectors of one expression share its function and linear form, and their arguments
         are the rows of an array, so the rows and coefficients of a group come in one gather.
         """
-        # Each detector's column among the detectors or among the observables.
-        columns = np.where(logical, np.cumsum(logical) - 1, np.cumsum(~logical) - 1)
         self.other = {False: [], True: []}
-        parts = {False: [], True: []}
+        columns = None
         forms = {}
+        linear = []
         for function, indices, table in groups:
             compiled_from = getattr(function, 'compiled_from', None)
             form = None
@@ -2936,24 +3057,40 @@ class _DetectorProgram:
                 form = forms[source]
                 if form is not None and any(j >= table.shape[1] for j in form[1]):
                     form = None  # the function itself raises the error for such a reference
+            if form is not None:
+                terms = list(form[1].items())
+                linear.append((indices, table, np.array([j for j, _ in terms], dtype=np.int64),
+                               np.array([c for _, c in terms], dtype=np.int64), form[0]))
+                continue
+            if columns is None:
+                columns = _detector_columns(logical)
+            for col, is_logical, arguments in zip(columns[indices].tolist(), logical[indices].tolist(),
+                                                  measurement_rows[table].tolist()):
+                self.other[is_logical].append((col, function, arguments))
+        for is_logical in (False, True):
+            self.other[is_logical].sort(key=_FIRST)
+        # The rows in one native pass where it takes them, else gathered by NumPy: the same arrays.
+        native = _backend._native()
+        if (native is not None and type(logical) is np.ndarray and logical.dtype == np.bool_
+                and type(measurement_rows) is np.ndarray and measurement_rows.dtype == np.int64):
+            made = native.linear_groups(logical, linear, measurement_rows)
+            if made is not None:
+                self.linear = {False: made[0], True: made[1]}
+                return
+        if columns is None:
+            columns = _detector_columns(logical)
+        parts = {False: [], True: []}
+        for indices, table, places, coefs, const in linear:
+            rows = measurement_rows[table[:, places]].astype(np.int64, copy=False)
+            const = np.array(const, dtype=np.int64)
             group_logical = logical[indices]
             group_columns = columns[indices]
-            if form is None:
-                for col, is_logical, arguments in zip(group_columns.tolist(), group_logical.tolist(),
-                                                      measurement_rows[table].tolist()):
-                    self.other[is_logical].append((col, function, arguments))
-                continue
-            terms = list(form[1].items())
-            rows = measurement_rows[table[:, [j for j, _ in terms]]].astype(np.int64, copy=False)
-            coefs = np.array([c for _, c in terms], dtype=np.int64)
-            const = np.array(form[0], dtype=np.int64)
             for is_logical in (False, True):
                 mask = group_logical == is_logical
                 if mask.any():
                     parts[is_logical].append((group_columns[mask], rows[mask], coefs, const))
         self.linear = {}
         for is_logical, pieces in parts.items():
-            self.other[is_logical].sort(key=_FIRST)
             if not pieces:
                 self.linear[is_logical] = None
                 continue
@@ -3010,16 +3147,13 @@ def _fill_results(results: list, measured: dict, ops: np.ndarray, values: np.nda
     return [rounds[0] for per_qudit in results for rounds in per_qudit]
 
 
-_MEASUREMENT_RESULT = MeasurementResult
-_MEASUREMENT_RESULT_INIT = MeasurementResult.__init__
-
-
 def _fast_result_class(cls) -> bool:
     """
     Whether sdim._native may make `cls`'s results as the unchanged dataclass's __init__ makes them
     (else it calls the class).
     """
     return (cls is _MEASUREMENT_RESULT and type(cls) is type and cls.__init__ is _MEASUREMENT_RESULT_INIT
+            and cls.__init__.__code__ is _MEASUREMENT_RESULT_CODE
             and cls.__new__ is object.__new__ and cls.__setattr__ is object.__setattr__)
 
 
@@ -3049,7 +3183,7 @@ def _fresh_default_tableau(n: int, d: int):
     tableau's arrays: nothing else holds that tableau, so its own arrays are those of a copy.
     None where _fresh_tableau would not take it this way (the caller then does both).
     """
-    if (not _tableau_prime.JIT_ENABLED or copyreg.dispatch_table.get(ExtendedTableau) is not None
+    if (not _tableau_prime.JIT_ENABLED or not _tableau_prime.plain_copies()
             or type(n) is not int or type(d) is not int or not 2 <= d < 2 ** 31 or (d % 2 == 0 and d != 2)):
         return None
     native = _backend._native()
@@ -3068,13 +3202,13 @@ def _fresh_default_tableau(n: int, d: int):
 def _fresh_tableau(initial):
     """
     copy.deepcopy(initial), with the answer of its _fast_params cached, when that answer is the
-    kernels' parameters: the kernels on, an ExtendedTableau without a copyreg entry, an int dimension that they take,
+    kernels' parameters: the kernels on, an ExtendedTableau whose copies run no hook (plain_copies), an int dimension that they take,
     an int number of qudits n, and a state of its six arrays, distinct, C-contiguous, int64 and of
     _fast_params' shapes, besides values that deepcopy keeps as they are.  The copies are then
     distinct, writeable and aligned too.  Else None, and the caller deep-copies.
     """
     if (not _tableau_prime.JIT_ENABLED or type(initial) is not ExtendedTableau
-            or copyreg.dispatch_table.get(ExtendedTableau) is not None):
+            or not _tableau_prime.plain_copies()):
         return None
     state = initial.__getstate__()
     native = _backend._native()
@@ -3167,7 +3301,7 @@ class _ReferenceRecords:
 
     def reference(self, record_qudit: np.ndarray, dimension: int) -> np.ndarray | None:
         """
-        The outcomes mod q in the order of records on the qudits `record_qudit`, when that is the
+        The outcomes mod d in the order of records on the qudits `record_qudit`, when that is the
         order of the measurements here (it is for records of the same circuits), else None.
         """
         if not np.array_equal(self.slots, record_qudit):
@@ -3227,7 +3361,7 @@ class _TableauShots:
         self.position = 0
 
     def next(self, count: int) -> np.ndarray:
-        """The shifts (value - reference value) mod q of the next `count` shots, (num_records, count) int64."""
+        """The shifts (value - reference value) mod d of the next `count` shots, (num_records, count) int64."""
         values = np.zeros((self.num_records, 0), dtype=np.int64)
         if count:
             program = self.program
@@ -3274,6 +3408,10 @@ def _bit_packed_compute(compute, widths):
             if out.shape[1]:
                 out[...] = np.packbits(part, axis=1, bitorder="little")
     return packed_compute
+
+
+# The first shot count that no int64 holds (see Program._array_sampler).
+_BEYOND_INT64 = 2 ** 63
 
 
 class _ArraySampler:
@@ -3342,6 +3480,13 @@ class _ArraySampler:
             yield outs if len(outs) > 1 else outs[0]
 
 
+class _FallbackArraySampler(_ArraySampler):
+    def take(self, count: int) -> tuple:
+        # Iterators take their first chunk after setup, possibly on another thread.
+        with _backend._without_native():
+            return super().take(count)
+
+
 @dataclass
 class SimulationOptions:
     shots: int = 1
@@ -3353,6 +3498,9 @@ class SimulationOptions:
     exact: bool = False
     raw_detector_output : bool = False
 
+
+_SIMULATION_OPTIONS = SimulationOptions
+_SIMULATION_OPTIONS_INIT = SimulationOptions.__init__
 
 
 def _table_content(table, num_qudits: int):
@@ -3378,11 +3526,37 @@ _INSTRUCTION_FIELDS = operator.attrgetter("gate_name", "qudit_index", "target_in
 _INSTRUCTION_PARAMS = operator.attrgetter("params")
 _PLAIN_PARAM_TYPES = (int, float, str, bool, type(None))
 _PLAIN_TYPE_SET = frozenset(_PLAIN_PARAM_TYPES)
+_DICT_TYPE_SET = frozenset((dict,))
 
 
 def _plain_params(params) -> bool:
     """Whether params is a dict whose values are all of _PLAIN_PARAM_TYPES (copied with dict.copy, compared with ==)."""
     return type(params) is dict and _PLAIN_TYPE_SET.issuperset(map(type, params.values()))
+
+
+def _all_plain(params: list) -> bool:
+    """all(map(_plain_params, params)), checked in C: thousands of params dicts in a fraction of the time."""
+    return (_DICT_TYPE_SET.issuperset(map(type, params))
+            and _PLAIN_TYPE_SET.issuperset(map(type, chain.from_iterable(map(dict.values, params)))))
+
+
+_BLOCK_PARAMS = operator.itemgetter(4)
+
+
+def _store_params_snapshot(store, count: int):
+    """sdim._native's store_params_snapshot of the params of the store's first `count` blocks, or None."""
+    snapshot = getattr(_backend._native(), "store_params_snapshot", None)
+    return None if snapshot is None else snapshot(store.blocks, count)
+
+
+def _listed_params(listed: list) -> list:
+    """The params dicts that a store_params_snapshot lists: per block its size, then its keys and values."""
+    dicts, at = [], 0
+    while at < len(listed):
+        end = at + 1 + 2 * listed[at]
+        dicts.append(dict(zip(listed[at + 1:end:2], listed[at + 2:end:2])))
+        at = end
+    return dicts
 
 
 def _same_value(a, b) -> bool:
@@ -3494,16 +3668,26 @@ def _open_store(circuit):
 
 
 # The last _FrameCache made for a program of one circuit held as a store (see _FrameCache): one
-# slot, so it holds at most one circuit's build besides the programs' own caches.
+# slot, so it holds at most one circuit's build besides the programs' own caches, until the next
+# reference shot on such a circuit lets go of it (see Program._frame_shots).
 _SHARED_FRAME_CACHE = [None]
 # False keeps every program to its own cache (the tests' oracle of a fresh program).
 _SHARE_FRAME_CACHES = True
+# A program's first call of an array sampler keeps its _FrameCache (see Program._frame_shots) where
+# _frame_cache_bytes estimates it at most this size; 0 keeps caches from the second call on only.
+# _FIRST_CALL_CACHE_CAP is the cap it ships, is tested and is documented with.
+_FIRST_CALL_CACHE_CAP = 64 << 20
+_FIRST_CALL_CACHE_BYTES = _FIRST_CALL_CACHE_CAP
+# A first call keeps its cache only where the arrays of its frame plan take at least this many
+# bytes (see _frame_plan_bytes): a smaller plan comes from a call of about 2 ms or less, where the
+# cache's fixed cost (about 0.05 ms) would be a larger share of a single use than 3%.
+_FIRST_CALL_CACHE_MIN_PLAN_BYTES = 512 << 10
 # Whether _frame_shots may run its first-call setup in one pass (see Program._fused_reference).
 _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
 # native call each, with the steps between them here).
 _NATIVE_FUSED_PREP = True
-# Whether _fused_reference runs the reference shot of a pending default tableau at q = 2 on a
+# Whether _fused_reference runs the reference shot of a pending default tableau at d = 2 on a
 # LazyTableau (False: on the int64 arrays of a fresh default tableau, the same results and tableau).
 _LAZY_REFERENCE = True
 # Whether _fused_reference has sdim._native build the detectors and their linear rows (see _store_detectors).
@@ -3527,10 +3711,19 @@ def _seen_again(slot, circuit, size) -> bool:
     return last is not None and last[0]() is circuit and last[1] == size
 
 
-def _seen_before(slot, circuit, size) -> bool:
-    """What _seen_again(slot, circuit, size) returns, without changing the slot."""
+def _seen_last(slot, circuit, size) -> bool:
+    """Whether `slot` holds (circuit, size), as _seen_again tells, without changing it."""
     last = slot[0]
     return last is not None and last[0]() is circuit and last[1] == size
+
+
+def _frame_plan_bound(counts, num_qudits) -> int:
+    """
+    An upper bound of _frame_plan_bytes for circuits of `counts` instructions on `num_qudits`
+    qudits, known before the IR is built: the IR has at most one row per instruction, and each of
+    the plan's arrays has at most one entry of at most 8 bytes per row, or per qudit (z_live0).
+    """
+    return 8 * (12 * sum(counts) + int(num_qudits))
 
 
 def _shared_frame_cache(circuits):
@@ -3539,6 +3732,34 @@ def _shared_frame_cache(circuits):
     if _SHARE_FRAME_CACHES and cache is not None and len(circuits) == 1 and cache.circuits[0][0] is circuits[0]:
         return cache
     return None
+
+
+def _frame_cache_bytes(plan, circuits, plan_bytes=None) -> int:
+    """
+    An upper estimate of the memory a _FrameCache of `plan` holds for a pending default tableau,
+    native buffers included (see its memory paragraph): 4 times the plan's arrays (with the IR,
+    noise tables, detectors and packed layout made from the same operations), about 300 bytes per
+    instruction listed or block of a store (the snapshot), and 128 KiB.  The default tableau of n
+    qudits is made only if asked (see _FrameCache.initial); its 4 n**2 + 2 n int64 are not counted,
+    nor is the affine model, which has its own bound (see sdim._reference_affine).
+    """
+    if plan_bytes is None:
+        plan_bytes = _frame_plan_bytes(plan)
+    return 4 * plan_bytes + (128 << 10) + 300 * _frame_cache_items(circuits)
+
+
+def _frame_plan_bytes(plan) -> int:
+    """The bytes of the arrays of a frame plan."""
+    return sum(value.nbytes for value in vars(plan).values() if type(value) is np.ndarray)
+
+
+def _frame_cache_items(circuits) -> int:
+    """The instructions listed, or blocks of a store, in `circuits`: what a _FrameCache snapshots."""
+    total = 0
+    for circuit in circuits:
+        store = _open_store(circuit)
+        total += len(store.blocks) if store is not None else len(circuit.operations)
+    return total
 
 
 class _FrameCache:
@@ -3558,47 +3779,75 @@ class _FrameCache:
       store and its number of blocks instead: nothing outside the store holds its blocks or their
       params dicts, so while the store stays the circuit's, open and of that size, its
       instructions are unchanged, and the copies of the params see a change to an object that
-      a params dict holds (a pauli_probs table, a prob_dist).
+      a params dict holds (a pauli_probs table, a prob_dist).  Where every params dict of a store
+      has str keys and values of _PLAIN_PARAM_TYPES, which cannot change, the frame cache holds
+      one list of their sizes, keys and values instead of copies (see snapshot_and_kind), and
+      sdim._native compares the dicts with it, as == does but with a value's type counted.
     * the program's initial tableau, copied (the default tableau, where it was still pending, made
       only when a comparison or a reference shot needs it: see the initial property).
     * the number of qudits and the dimension of the current tableau, which size the IR.
 
     A later call uses the cache only when all of these are unchanged, and then builds nothing.
+    The cache is made at a program's first call where the initial tableau is still the pending
+    default one (no copy of it is made), the frame plan's arrays take at least
+    _FIRST_CALL_CACHE_MIN_PLAN_BYTES (512 KiB), and _frame_cache_bytes estimates it at most
+    _FIRST_CALL_CACHE_BYTES (_FIRST_CALL_CACHE_CAP, 64 MiB; 0 turns first-call caches off);
+    otherwise at the second call on the same circuits, as before.
     The last cache made for a program of one circuit held as a store is also kept for every
     program (see _shared_frame_cache): a new Program of that circuit uses it under the same check,
-    so `Program(circuit).sample_detectors(...)` in a loop builds once.
+    so `Program(circuit).sample_detectors(...)` in a loop builds once.  That one slot holds the
+    cache and its circuit until a call on another such circuit replaces it.
 
-    Memory: a tuple of fields and a params id per operation, the IR and frame plan (a few int64
-    per operation), the detectors, and a copy of the initial tableau (4 n**2 + 2 n int64 for n
-    qudits; for a pending default tableau, made only when needed).  On the rotated surface code
-    at q = 2, distance 21 (146,414 operations, 881 qudits), that is about 62 MB, 24 MB of it the
-    tableau.  A reused call frees the results and tableau of the shot before it until they are
-    read, so a program that holds the cache holds about 34 MB more than one without it (86
-    against 52 MB), and about 5 MB more at distance 11.
+    Memory: a tuple of fields and a params id per operation (none for a store), a copy of each
+    params dict (for a store of plain params, one list of their sizes, keys and values), the IR, frame
+    plan, noise tables and packed layout (some of them native buffers, outside tracemalloc), the
+    detectors, the states of `random` before and after the reference shot (about 25 KB each), and a
+    copy of the initial tableau (4 n**2 + 2 n int64 for n qudits; for a pending
+    default tableau, made only when needed).  Measured as RSS after the calls of every sampler on
+    a store at d = 17 and 21, a cache holds 2.4 to 3.3 times the plan's arrays at q = 2 and 1.5
+    to 2.2 times at q = 3: 50 to 56 MB on the unrotated d = 21 surface code at q = 2 (282,414
+    instructions, 17 MB of plan arrays) and 23 to 27 MB at d = 17; a circuit of listed
+    instructions adds 155 to 170 bytes per instruction.  _frame_cache_bytes is 1.3 to 2.9 times
+    those, so no first-call cache is above the cap.  The affine model of the reference shot, which
+    a measurement call adds (see _affine_reference), is bounded by sdim._reference_affine's
+    _MAX_ENTRIES.  A reused call frees the results and tableau of the shot before it until they
+    are read.
 
     The reference shot draws `random.choice(range(q))` once per random measurement (q the
     dimension), and how many measurements are random does not depend on the outcomes.  The cache
-    checks that model once, when it is made: the draws, replayed on a copy of the state the
-    reference shot started from, end in the state it left.  A later call then replays the same draws, so the `random` module ends
-    in the state the reference shot would leave.  Detectors and observables are computed from the
-    frame's shifts, which the reference outcomes do not enter, so their values are those of a call
-    that ran the reference shot.  The reference outcomes themselves (`measurement_results`, the
-    final `stabilizer_tableau`, and the records of `sample_measurements`) are computed when they are
-    read (see Program._settle_reference), from the snapshot and the state of `random` before the
-    call, so they are exactly the outcomes the call would have computed.
+    checks that model once, at its first use (see draws_hold), so a call that is never followed
+    does not pay for it: the draws, replayed on a copy of the state the reference shot started
+    from, end in the state it left; a cache that fails is not used.  A call using it then replays
+    the same draws, so the `random` module ends in the state the reference shot would leave.
+    Detectors and observables are computed from the frame's shifts, which the reference outcomes
+    do not enter, so their values are those of a call that ran the reference shot.  The reference
+    outcomes themselves (`measurement_results`, the final `stabilizer_tableau`, and the records of
+    `sample_measurements`) are computed when they are read (see Program._settle_reference), from
+    the snapshot and the state of `random` before the call, so they are exactly the outcomes the
+    call would have computed.
     """
 
     def __init__(self, circuits, fields, params, param_copies, initial, size, ir_array, detector_info,
-                 noise_model, plan, draws, state_before, reference):
+                 noise_model, plan, draws, state_before, reference, all_plain=None):
         self.circuits = circuits          # [(circuit, num_qudits, dimension, gate_data)]
         self.fields = fields              # per circuit, _INSTRUCTION_FIELDS and params ids (see snapshot)
         self.params = params              # the distinct params objects, and their copies
         self.param_copies = param_copies
-        # The params that are dicts of plain values (compared with ==), and the others.
-        plain = list(map(_plain_params, params))
-        self.params_by_kind = ([p for p, k in zip(params, plain) if k], [c for c, k in zip(param_copies, plain) if k],
-                               [p for p, k in zip(params, plain) if not k],
-                               [c for c, k in zip(param_copies, plain) if not k])
+        # Per circuit, the store_params_snapshot of an open store whose params it lists, which are not
+        # in params (see snapshot_and_kind), else None; () where there is none.
+        self.store_params = ()
+        # The params that are dicts of plain values (compared with ==), and the others.  all_plain,
+        # where given, is _all_plain(params), from snapshot_and_kind.
+        if all_plain is None:
+            all_plain = _all_plain(params)
+        if all_plain:
+            self.params_by_kind = (list(params), list(param_copies), [], [])
+        else:
+            plain = list(map(_plain_params, params))
+            self.params_by_kind = ([p for p, k in zip(params, plain) if k],
+                                   [c for c, k in zip(param_copies, plain) if k],
+                                   [p for p, k in zip(params, plain) if not k],
+                                   [c for c, k in zip(param_copies, plain) if not k])
         # (deep copy of the initial tableau, its _tableau_arrays compacted), or None where the initial
         # tableau was a PendingIdentity (see pending_size and the initial property).
         self._initial = initial
@@ -3609,7 +3858,13 @@ class _FrameCache:
         self.plan = plan
         self.draws = draws                # random.choice(range(q)) calls of the reference shot
         self.state_before = state_before  # random.getstate() before the reference shot it ran
-        self.state_key = None             # its _random_state_key, set by Program._new_frame_cache
+        # random.getstate() after it, and whether replaying the draws on state_before ends there:
+        # None until the cache's first use checks it (see draws_hold).
+        self.state_after = None
+        self.draws_held = None
+        # Its _random_state_key, made when the cache is used (see Program._cached_frame_shots):
+        # False until then, True after a first use that left _mt_reader unchecked.
+        self.state_key = False
         self.reference = reference        # its outcome of each record mod q
         self.detector_program = None      # the _DetectorProgram of the cached detectors
         # What the samplers make of the plan whatever the number of shots: _FrameStream.noise,
@@ -3620,8 +3875,11 @@ class _FrameCache:
         # The records of the reference shot's random measurements, in the order of its draws (None
         # where unknown), and the model of its outcomes as a function of the draws, made at the
         # first call that needs other outcomes (an AffineReference, False where there is none;
-        # see sdim._reference_affine): made whole, then set by one assignment.
+        # see sdim._reference_affine): made whole, then set by one assignment.  The rows come from
+        # record_flags, the (slots, deterministic) arrays of the shot's _ReferenceRecords, when the
+        # model is made (see model_rows).
         self.random_rows = None
+        self.record_flags = None
         self.affine = None
         # (num_qudits, dimension) of the PendingIdentity the initial tableau was when the cache was
         # made, else None: a program whose initial tableau is still a PendingIdentity of that size
@@ -3652,7 +3910,16 @@ class _FrameCache:
         tuples and lists of ints and strings, which the garbage collector does not walk once it
         has seen them.  The cache keeps the params objects alive, so their ids name them.
         """
-        entries, fields = [], []
+        return _FrameCache.snapshot_and_kind(circuits)[:4]
+
+    @staticmethod
+    def snapshot_and_kind(circuits, listed: bool = False) -> tuple:
+        """
+        snapshot(circuits), whether all its params are dicts of plain values (see __init__), and,
+        where `listed`, the store_params_snapshot of each open store that has one, else None: those
+        params are left out of the snapshot's params and copies (see the class docstring).
+        """
+        entries, fields, store_params = [], [], []
         distinct = {}
         for circuit in circuits:
             entries.append((circuit, circuit.num_qudits, circuit.dimension, circuit.gate_data))
@@ -3660,18 +3927,55 @@ class _FrameCache:
             if store is not None:
                 # The store and its number of blocks (see the class docstring).
                 count = len(store.blocks)
-                params = [block[4] for block in store.blocks[:count]]
-                distinct.update(zip(map(id, params), params))
                 fields.append((store, count))
+                held = _store_params_snapshot(store, count) if listed else None
+                store_params.append(held)
+                if held is None:
+                    params = list(map(_BLOCK_PARAMS, store.blocks[:count]))
+                    distinct.update(zip(map(id, params), params))
                 continue
+            store_params.append(None)
             operations = circuit.operations
             params = list(map(_INSTRUCTION_PARAMS, operations))
             ids = list(map(id, params))
             distinct.update(zip(ids, params))
             fields.append((list(map(_INSTRUCTION_FIELDS, operations)), ids))
         params = list(distinct.values())
-        copies = [p.copy() if _plain_params(p) else copy.deepcopy(p) for p in params]
-        return entries, fields, params, copies
+        plain = _all_plain(params)
+        if plain:
+            copies = list(map(dict.copy, params))
+        else:
+            copies = [p.copy() if _plain_params(p) else copy.deepcopy(p) for p in params]
+        return entries, fields, params, copies, plain, (store_params if any(store_params) else ())
+
+    def draws_hold(self) -> bool:
+        """
+        Whether the reference shot drew `draws` times random.choice(range(q)) and nothing else: the
+        draws, replayed on a generator set to state_before, end in state_after.  Checked at the
+        cache's first use rather than when it is made, so a call that is never followed pays
+        nothing for it; a cache that fails is not used.  Every thread gets the same answer.
+        """
+        held = self.draws_held
+        if held is None:
+            # A generator set to state_before: made without __init__, which would seed it from
+            # os.urandom first (about 15 us) for setstate to overwrite.
+            replay = random.Random.__new__(random.Random)
+            replay.setstate(self.state_before)
+            _choice_draws(replay, int(self.size[1]), self.draws)
+            held = self.draws_held = replay.getstate() == self.state_after
+        return held
+
+    def model_rows(self):
+        """random_rows, made from record_flags where it is not set yet (see __init__)."""
+        rows = self.random_rows
+        if rows is None and self.record_flags is not None:
+            slots, deterministic = self.record_flags
+            if np.array_equal(slots, self.plan.record_qudit):
+                rows = np.flatnonzero(~deterministic.astype(bool))
+                if rows.shape[0] != self.draws:
+                    rows = None
+            self.random_rows = rows
+        return rows
 
     def matches(self, program) -> bool:
         """Whether nothing the cached build read has changed since (see the class docstring)."""
@@ -3679,11 +3983,11 @@ class _FrameCache:
             return False
         initial = program.__dict__.get("initial_tableau")
         if (type(initial) is PendingIdentity and self.pending_size is not None
-                and copyreg.dispatch_table.get(ExtendedTableau) is None
+                and _tableau_prime.plain_copies()
                 and (initial.num_qudits, initial.dimension) == self.pending_size):
-            # The default tableau of (n, q) is made the same every time (see Program._make_identity), so
-            # it is left pending rather than made and compared.  Under a copyreg entry registered since,
-            # it is made (through the entry, as an uncached call copies it) and compared.
+            # The default tableau of (n, d) is made the same every time (see Program._make_identity), so
+            # it is left pending rather than made and compared.  Under a copyreg entry or a copy hook on
+            # the class set since, it is made (through them, as an uncached call copies it) and compared.
             return True
         return _same_tableau(_tableau_arrays(program.initial_tableau), self.initial[1])
 
@@ -3714,19 +4018,33 @@ class _FrameCache:
                 return False            # a field whose != raises
             if list(map(id, map(_INSTRUCTION_PARAMS, operations))) != ids:
                 return False
-        # Params dicts of plain values compare with == in C, the others value by value.
+        # Params dicts of plain values compare with == in C, the others value by value, and those of a
+        # store that store_params lists in sdim._native (see snapshot_and_kind).
         plain, plain_copies, other, other_copies = self.params_by_kind
-        return plain == plain_copies and all(map(_same_value, other, other_copies))
+        if not (plain == plain_copies and all(map(_same_value, other, other_copies))):
+            return False
+        if self.store_params:
+            same = _backend._native().store_params_same
+            for (fields, count), held in zip(self.fields, self.store_params):
+                if held is not None and not same(fields.blocks, count, held):
+                    return False
+        return True
 
     def frozen_circuits(self) -> list:
         """The circuits as the snapshot holds them: new instructions with the snapshot's fields and params."""
         copies = {id(params): params_copy for params, params_copy in zip(self.params, self.param_copies)}
+        store_params = self.store_params or [None] * len(self.circuits)
         circuits = []
-        for (circuit, num_qudits, dimension, gate_data), (fields, ids) in zip(self.circuits, self.fields):
+        for (circuit, num_qudits, dimension, gate_data), (fields, ids), held in zip(self.circuits, self.fields,
+                                                                                    store_params):
             if type(fields) is _OperationStore:
                 # The store's first `ids` blocks, with the copies of their params.  The circuit is
                 # not copied with copy.copy, which would make its own instructions.
-                blocks = [block[:4] + (copies[id(block[4])],) + block[5:] for block in fields.blocks[:ids]]
+                if held is not None:
+                    blocks = [block[:4] + (params,) + block[5:]
+                              for block, params in zip(fields.blocks[:ids], _listed_params(held))]
+                else:
+                    blocks = [block[:4] + (copies[id(block[4])],) + block[5:] for block in fields.blocks[:ids]]
                 frozen = object.__new__(type(circuit))
                 frozen.__dict__.update(circuit.__dict__)
                 frozen.__dict__.update(num_qudits=num_qudits, dimension=dimension, gate_data=gate_data,
@@ -3753,7 +4071,8 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
     `reference`, the outcomes the shot computed from the state `state` of `random`; else False.
     """
     model = None
-    if cache.random_rows is not None and cache.reference is not None:
+    rows = cache.model_rows()
+    if rows is not None and cache.reference is not None:
         noise = cache.stream_noise
         if noise is None:
             stream = object.__new__(_FrameStream)
@@ -3761,7 +4080,7 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
             noise = stream.noise
         from ._reference_affine import build
         try:
-            model = build(cache.plan, noise, cache.random_rows, cache.reference)
+            model = build(cache.plan, noise, rows, cache.reference)
         except Exception:
             model = None
     if model is None:
@@ -3776,7 +4095,7 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
 
 
 def _slow_choice_draws(rng, d: int, count: int) -> np.ndarray:
-    """[rng.choice(range(q)) for _ in range(count)], as an int64 array."""
+    """[rng.choice(range(d)) for _ in range(count)], as an int64 array."""
     choice = rng.choice
     return np.array([choice(range(d)) for _ in range(count)], dtype=np.int64)
 
@@ -3784,10 +4103,10 @@ def _slow_choice_draws(rng, d: int, count: int) -> np.ndarray:
 def _fast_choice_draws(rng, d: int, count: int) -> np.ndarray:
     """
     What _slow_choice_draws returns, with the generator left in the same state, for a plain
-    random.Random and 2 <= q < 2**32.  rng.choice(range(q)) is _randbelow(q): getrandbits(k) with
-    k = q.bit_length(), drawn again while it is q or more, and getrandbits(k) for k <= 32 is the
+    random.Random and 2 <= d < 2**32.  rng.choice(range(d)) is _randbelow(d): getrandbits(k) with
+    k = d.bit_length(), drawn again while it is d or more, and getrandbits(k) for k <= 32 is the
     top k bits of one 32-bit word of the Mersenne Twister.  getrandbits(32 m) is the next m words,
-    the first one the least significant.  So the draws are the words below q (shifted) in order,
+    the first one the least significant.  So the draws are the words below d (shifted) in order,
     and drawing m words, m the draws still to make, never takes a word past the last draw's.
     """
     shift = 32 - d.bit_length()
@@ -3802,16 +4121,23 @@ def _fast_choice_draws(rng, d: int, count: int) -> np.ndarray:
     return np.concatenate(parts).astype(np.int64) if parts else np.zeros(0, dtype=np.int64)
 
 
-# Whether _fast_choice_draws gives what random.choice does, checked on first use: None until then.
+# Whether _fast_choice_draws gives what random.choice does: None until checked.
 _FAST_CHOICE = None
+
+# _choice_draws makes its draws with the calls themselves (about 1 us each) while _FAST_CHOICE is
+# unchecked, until they would pass _REPLAY_CALLS in all; then it checks (about 2 ms, some 2000
+# calls' worth).  So a process that draws little never pays for the check, and one that draws
+# much pays at most about twice what the better choice would cost it.
+_REPLAY_CALLS = 2048
+_SLOW_DRAWS = 0
 
 
 def _choice_draws(rng, d: int, count: int) -> np.ndarray:
     """
-    The draws [rng.choice(range(q)) for _ in range(count)] of a reference shot as an int64 array,
+    The draws [rng.choice(range(d)) for _ in range(count)] of a reference shot as an int64 array,
     with rng (a random.Random, or the `random` module) left as those calls leave it.
     """
-    global _FAST_CHOICE
+    global _FAST_CHOICE, _SLOW_DRAWS
     if rng is random:
         inst = getattr(random, "_inst", None)
         # The module's functions, unless replaced, are its generator's methods.
@@ -3819,6 +4145,9 @@ def _choice_draws(rng, d: int, count: int) -> np.ndarray:
             return _slow_choice_draws(random, d, count)
         rng = inst
     if type(rng) is not random.Random or type(d) is not int or not 2 <= d < 2 ** 32:
+        return _slow_choice_draws(rng, d, count)
+    if _FAST_CHOICE is None and _SLOW_DRAWS + count <= _REPLAY_CALLS:
+        _SLOW_DRAWS += count            # racing threads may miscount: it only moves the check
         return _slow_choice_draws(rng, d, count)
     if _FAST_CHOICE is None:
         same = True
@@ -3967,10 +4296,16 @@ class _DemShots:
         return first
 
 
+_NO_LOCK = contextlib.nullcontext()
+
+
 def _circuit_lock(circuit):
-    # The store and its materialized list use the same RLock.
-    operations = circuit.__dict__.get("operations")
-    return operations if type(operations) is _OperationStore else circuit._run_lock
+    # The store and its materialized list use the same RLock.  An object that is not a Circuit,
+    # which bc3bd5d ran as one when it had the fields Program reads, has no lock, as none had then.
+    operations = getattr(circuit, "__dict__", {}).get("operations")
+    if type(operations) is _OperationStore:
+        return operations
+    return _run_lock_of(circuit) if isinstance(circuit, Circuit) else _NO_LOCK
 
 
 @contextlib.contextmanager
@@ -4039,7 +4374,7 @@ class Program:
         if tableau is None:
             if isprime(circuit.dimension):
                 n, d = circuit.num_qudits, circuit.dimension
-                if type(n) is int and type(d) is int and n >= 0:
+                if type(n) is int and type(d) is int and 0 <= n < _PENDING_MAX_QUDITS:
                     # ExtendedTableau(n, d) and its copy, made when one of them is first read.
                     pending = PendingIdentity(n, d)
                     if type(self) is Program:
@@ -4074,7 +4409,7 @@ class Program:
             self.initial_tableau = pending
         else:
             tableau = self._stabilizer_tableau
-            if type(tableau) is ExtendedTableau and copyreg.dispatch_table.get(ExtendedTableau) is None:
+            if type(tableau) is ExtendedTableau and _tableau_prime.plain_copies():
                 # What copy.copy makes through ExtendedTableau.__copy__, without the calls.
                 initial = object.__new__(ExtendedTableau)
                 state = initial.__dict__
@@ -4178,7 +4513,7 @@ class Program:
             try:
                 tableau = state["initial_tableau"]
             except KeyError:
-                raise AttributeError("'Program' object has no attribute 'initial_tableau'") from None
+                raise AttributeError(f"'{type(self).__name__}' object has no attribute 'initial_tableau'") from None
             if type(tableau) is PendingIdentity:
                 self._make_identity(tableau)
                 tableau = state["initial_tableau"]
@@ -4195,7 +4530,7 @@ class Program:
         try:
             del self.__dict__["initial_tableau"]
         except KeyError:
-            raise AttributeError("initial_tableau") from None
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute 'initial_tableau'") from None
 
     def _make_identity(self, pending) -> None:
         """
@@ -4225,7 +4560,7 @@ class Program:
         if self.__dict__.get("_reference_records") is not None:
             self._measurement_results       # the result objects, from the arrays
         if "_lazy_tableau" in self.__dict__:
-            self._stabilizer_tableau        # the tableau, from the packed one
+            self._stabilizer_tableau        # the tableau, from private native storage
         for name in ("_stabilizer_tableau", "initial_tableau"):
             pending = self.__dict__.get(name)
             if type(pending) is PendingIdentity:
@@ -4314,7 +4649,7 @@ class Program:
         The Pauli frame sampler needs a program that starts in a computational basis state, such as the default |0...0>.
         If the initial `tableau` is not one, the shots after the reference shot run on the tableau instead, which is as
         slow as `force_tableau=True`, and the results take the frame sampler's form described below.  Detectors are then
-        evaluated on each shot's outcome shifts from the reference shot, (value - reference value) mod q, as for frame shots.
+        evaluated on each shot's outcome shifts from the reference shot, (value - reference value) mod d, as for frame shots.
 
         Random measurement outcomes are drawn from Python's `random` module, and noise (on the tableau and in the frame
         sampler) from NumPy's global generator (`np.random`), so seed both (`random.seed` and `np.random.seed`) to
@@ -4356,7 +4691,11 @@ class Program:
                 the tableau nor the frame sampler can simulate them (see sdim.magic).  Also if a detector or
                 observable refers to a measurement that does not exist.
         """
-        if options is None:
+        if (options is None and SimulationOptions is _SIMULATION_OPTIONS
+                and SimulationOptions.__init__ is _SIMULATION_OPTIONS_INIT and SimulationOptions.__new__ is object.__new__):
+            options = SimulationOptions(shots, show_measurement, record_tableau, force_tableau,
+                                        verbose, show_gate, exact, raw_detector_output)
+        elif options is None:
             options = SimulationOptions(
                 shots=shots,
                 show_measurement=show_measurement,
@@ -4373,8 +4712,7 @@ class Program:
     def _simulate(self, options: SimulationOptions, building_error_mechanism: bool):
         # Every mode refuses T and T_INV (again: the circuits may have changed since the Program was
         # built) and checks the detector record references up front, before simulating anything.
-        _refuse_non_clifford_gates(self.circuits, _PROGRAM_REFUSAL)
-        _check_record_references(self.circuits)
+        _check_simulation(self.circuits)
         if options.shots > 1 and not options.record_tableau and not options.force_tableau:
             if not self._starts_in_basis_state():
                 return self._sample_with_tableau(options, building_error_mechanism)
@@ -4444,8 +4782,8 @@ class Program:
         holds simulate's values.  The values do not depend on chunk_size or dtype.
 
         Detectors and observables that are linear in their records (sums of integer multiples
-        of rec[k] and integers, with % only by multiples of q and ** only of constants or by 0
-        and 1) are evaluated mod q in a compiled loop, at a cost per shot that follows their
+        of rec[k] and integers, with % only by multiples of d and ** only of constants or by 0
+        and 1) are evaluated mod d in a compiled loop, at a cost per shot that follows their
         number of terms.  Any other expression is evaluated by its compiled function, as in
         `simulate`.
 
@@ -4462,7 +4800,7 @@ class Program:
         A program whose initial tableau is not a computational basis state cannot use the frame
         simulator.  As in `simulate`, its shots then run on the tableau, which is as slow as
         `force_tableau=True`, and detectors are evaluated on each outcome's shift from the
-        reference shot, (value - reference value) mod q.
+        reference shot, (value - reference value) mod d.
 
         Afterwards `measurement_results` holds the reference shot alone, and
         `stabilizer_tableau` the reference shot's final state.
@@ -4508,7 +4846,7 @@ class Program:
                 time, in whole blocks of 256 shots.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
-                holds q - 1.  Any other integer dtype must hold q - 1.
+                holds d - 1.  Any other integer dtype must hold d - 1.
             bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
                 `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
                 column c in bit c % 8 (least significant first) of byte c // 8 and the bits
@@ -4520,14 +4858,14 @@ class Program:
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors)
                 and observable values with shape (shots, num_observables), as C-contiguous
-                residues mod q of the given dtype.  Columns follow the order of the DETECTOR
+                residues mod d of the given dtype.  Columns follow the order of the DETECTOR
                 and LOGICAL_OBSERVABLE gates in the circuits.  With bit_packed=True, uint8 arrays
                 with shapes (shots, ceil(num_detectors / 8)) and (shots, ceil(num_observables / 8)).
 
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds q - 1, bit_packed is true for a dimension other than 2,
+                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
                 method is not "frame" or "dem", or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.  With method="dem",
@@ -4576,7 +4914,7 @@ class Program:
                 the blocks hold 256 shots.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
-                holds q - 1.  Any other integer dtype must hold q - 1.
+                holds d - 1.  Any other integer dtype must hold d - 1.
             bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
                 `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
                 column c in bit c % 8 (least significant first) of byte c // 8 and the bits
@@ -4594,7 +4932,7 @@ class Program:
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds q - 1, bit_packed is true for a dimension other than 2,
+                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
                 method is not "frame" or "dem", or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.  With method="dem",
@@ -4612,14 +4950,13 @@ class Program:
 
         The method runs the noiseless reference shot on the tableau and then `shots` noisy
         shots in the frame simulator, and builds no `MeasurementResult` objects.  Each
-        outcome is (reference value + frame shift) mod q, as in `simulate`.
+        outcome is (reference value + frame shift) mod d, as in `simulate`.
 
         Column r is the r-th M, M_X or RESET of the program in circuit order, over the
         program's circuits in the order they were added.  A RESET has a column because it is
         applied as a measurement followed by a correction, as in `simulate`.  The detector
         record rec[k] counts only M and M_X, so in a program with RESET the column of rec[k]
-        is not k.  In the example below, `q` is a qudit index. If column r measures qudit `q`,
-        and m earlier columns measure `q`, then
+        is not k.  If column r measures qudit q, and m earlier columns measure q, then
 
             sample_measurements(shots)[s, r] == measurements[q][m][s + 1].measurement_value
 
@@ -4651,7 +4988,7 @@ class Program:
         A program whose initial tableau is not a computational basis state cannot use the frame
         simulator.  As in `simulate`, its shots then run on the tableau, which is as slow as
         `force_tableau=True`, and detectors are evaluated on each outcome's shift from the
-        reference shot, (value - reference value) mod q.
+        reference shot, (value - reference value) mod d.
 
         Afterwards `measurement_results` holds the reference shot alone, and
         `stabilizer_tableau` the reference shot's final state.
@@ -4686,7 +5023,7 @@ class Program:
                 fewer shots there.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
-                holds q - 1.  Any other integer dtype must hold q - 1.
+                holds d - 1.  Any other integer dtype must hold d - 1.
             bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
                 `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
                 column c in bit c % 8 (least significant first) of byte c // 8 and the bits
@@ -4698,13 +5035,13 @@ class Program:
 
         Returns:
             np.ndarray: The outcomes with shape (shots, number of M, M_X and RESET gates), as
-                C-contiguous residues mod q of the given dtype.  With bit_packed=True, a uint8
+                C-contiguous residues mod d of the given dtype.  With bit_packed=True, a uint8
                 array with shape (shots, ceil(number of those gates / 8)).
 
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds q - 1, bit_packed is true for a dimension other than 2,
+                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
                 method is not "frame" or "tableau", or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.  With
@@ -4736,15 +5073,20 @@ class Program:
             if bit_packed:
                 _dem._check_bit_packed(dimension)
         # simulate's checks, up front.
-        _refuse_non_clifford_gates(self.circuits, _PROGRAM_REFUSAL)
-        _check_record_references(self.circuits)
+        _check_simulation(self.circuits)
         out = None
         options = SimulationOptions(shots=1)
+        single = shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int
+        qubits = type(dimension) is int and dimension == 2
         for shot in range(shots):
             values = self._simulate_tableau(options, array=True)
+            if single:
+                # Reduce the row view directly into an independent (1, count) array.
+                values = values[None, :]
+                return values & 1 if qubits else values % dimension
             if out is None:
                 out = np.empty((shots, values.shape[0]), dtype=dtype)
-            out[shot] = values & 1 if type(dimension) is int and dimension == 2 else values % dimension
+            out[shot] = values & 1 if qubits else values % dimension
         if out is None:
             count = sum(instruction.gate_id in (14, 15, 16)
                         for circuit in self.circuits for instruction in circuit.operations)
@@ -4808,7 +5150,7 @@ class Program:
                 and keeps the rows of at most one block for the next chunk.
             dtype ("auto" or an integer dtype, optional): dtype of the returned values.
                 int64 by default.  "auto" picks the narrowest of uint8, uint16 and uint32 that
-                holds q - 1.  Any other integer dtype must hold q - 1.
+                holds d - 1.  Any other integer dtype must hold d - 1.
             bit_packed (bool, optional): Return the values bit-packed, in the format of stim's
                 `bit_packed=True`: n columns become uint8 rows of ceil(n / 8) bytes, with
                 column c in bit c % 8 (least significant first) of byte c // 8 and the bits
@@ -4823,7 +5165,7 @@ class Program:
         Raises:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
-                integer dtype that holds q - 1, bit_packed is true for a dimension other than 2,
+                integer dtype that holds d - 1, bit_packed is true for a dimension other than 2,
                 or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
@@ -4922,16 +5264,22 @@ class Program:
 
     def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False) -> _ArraySampler:
         # The checks, the reference shot and the IR all read the circuits' fields: once is enough.
-        shared_instruction_fields = _backend.shared_instruction_fields
-        with shared_instruction_fields():
-            return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed)
+        with _backend.shared_instruction_fields():
+            shots = operator.index(shots)
+            if shots < _BEYOND_INT64 or _native_seeded_int64:
+                return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed)
+            # Without an earlier signed specialisation (or with the JIT off), numba can
+            # accept an unsigned count and fail later. Let the fallback decide where and how.
+            with _backend._without_native():
+                return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
+                                                 _FallbackArraySampler)
 
-    def _frame_array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool) -> _ArraySampler:
+    def _frame_array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool,
+                             sampler_type=_ArraySampler) -> _ArraySampler:
         """
         Checks the arguments of the array samplers, runs the reference shot and prepares the
         noisy shots, with the random draws of `simulate(shots=shots + 1)` up to its frame run.
         """
-        shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
         if chunk_size is not None:
@@ -4939,18 +5287,19 @@ class Program:
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
         # A cache from an earlier call, when nothing it was built from has changed (see _FrameCache):
-        # the program's own, or the one kept for its circuit.
+        # the program's own, or the one kept for its circuit.  Its first use checks the reference
+        # shot's draws (see _FrameCache.draws_hold).
         cache = self._frame_cache
         if cache is None:
             cache = _shared_frame_cache(self.circuits)
-        if cache is not None and not cache.matches(self):
+        if cache is not None and not (cache.matches(self) and cache.draws_hold()):
             cache = None
         self._frame_cache = cache
         # Every mode checks the detector record references up front, before simulating anything.
         # The cached call checked them on the same circuits.
         if cache is None:
             _check_record_references(self.circuits)
-        # The dtype rule of every sampler of residues mod q.  sdim.dem imports this module, so the
+        # The dtype rule of every sampler of residues mod d.  sdim.dem imports this module, so the
         # helper is imported here.
         _dem = _sdim_module("dem")
         _check_bit_packed, _sample_dtype = _dem._check_bit_packed, _dem._sample_dtype
@@ -4975,19 +5324,23 @@ class Program:
         else:
             widths = (source.num_records,)
         events = None
+        # Counts beyond int64 fail (or, without the JIT, run) in the frame kernels as before the event sampler.
         if (_EVENT_FRAME and program is not None and type(source) is _FrameShots and source.dimension >= 2
-                and not (program.other[False] or program.other[True])):
+                and not (program.other[False] or program.other[True]) and source.shots < _BEYOND_INT64):
             frame_events = _sdim_module("frame_events")
             events = frame_events.event_frame(source.stream, program, widths, bit_packed)
         packed = (events is None and _PACKED_FRAME and type(source) is _FrameShots
                   and source.dimension in _PACKED_DIMENSIONS
                   and (program is None or not (program.other[False] or program.other[True])))
         native_packed = None
-        if packed and _NATIVE_PACKED_SETUP and self._frame_cache is None:
+        cache = self._frame_cache
+        if packed and _NATIVE_PACKED_SETUP and (cache is None or cache.packed_layout is None):
             frame_packed = _sdim_module("frame_packed")
             native_packed = frame_packed.native_setup(source.stream, source.reference, program, widths)
             if native_packed is False:
                 packed = False
+            elif native_packed and cache is not None:
+                native_packed = self._keep_packed_setup(cache, source, program, *native_packed)
         if packed and native_packed is None:
             packed = _packing_pays(source.stream)
         if events is not None:
@@ -5019,9 +5372,25 @@ class Program:
             chunk_size = _default_chunk_size(sum(widths), dtype.itemsize, alignment)
         else:
             piece = min(piece, max(alignment, chunk_size // alignment * alignment))
-        sampler = _ArraySampler(source, compute, widths, dtype, piece)
+        sampler = sampler_type(source, compute, widths, dtype, piece)
         sampler.chunk_size = chunk_size
         return sampler
+
+    @staticmethod
+    def _keep_packed_setup(cache, source: _FrameShots, program, packed, targets) -> tuple:
+        """
+        Keeps in `cache` what native_setup made of its plan that does not depend on the number of
+        shots, as _packed_frame keeps what it makes (native_setup makes the same objects), and
+        returns (packed, targets) for this call.
+        """
+        if source.stream.plan.op is not cache.plan.op:
+            return packed, targets
+        if cache.packed_layout is None:
+            cache.packed_layout = packed.layout
+        if targets is not None and cache.packed_targets is None and cache.detector_program is program:
+            cache.packed_targets = targets
+            targets = tuple(target.fresh() for target in targets)
+        return packed, targets
 
     @staticmethod
     def _packed_frame(source: _FrameShots, program, widths, bit_packed: bool, cache=None) -> tuple:
@@ -5113,21 +5482,38 @@ class Program:
         return packed, compute
 
     def _frame_shots(self, shots: int) -> tuple:
-        """Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler)."""
+        """
+        Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler).
+        Keeps what it built as the program's _FrameCache: at the program's first call where its
+        initial tableau is the pending default one, its frame plan's arrays take at least
+        _FIRST_CALL_CACHE_MIN_PLAN_BYTES, and the cache is estimated at most
+        _FIRST_CALL_CACHE_BYTES, else at a call on the circuits of the call before it.  Results
+        and random draws are those of a call that keeps nothing.
+        """
         size = self._tableau_size()
-        # Whether this call keeps a cache (see below), which alone needs the states of `random`.
         compile_operations = _backend.compile_operations
         signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
         store_circuit = (len(self.circuits) == 1 and _SHARE_FRAME_CACHES
                          and _open_store(self.circuits[0]) is not None)
-        keeps = signature == self._frame_signature or (
-            store_circuit and _seen_before(_LAST_FRAME_STORE, self.circuits[0], signature[1][0]))
-        state_before = random.getstate() if keeps else None
+        if store_circuit:
+            # The shared cache, which this call did not use, goes before the reference shot rather
+            # than when this call's cache replaces it below: the call then reuses its memory instead
+            # of growing the process by a second cache.  No cache changes a result.
+            _SHARED_FRAME_CACHE[0] = None
+        # The states of `random` around the reference shot, which a cache keeps (see below): taken
+        # only where this call may keep one, since random.getstate() copies 625 ints (about 10 us,
+        # a share of a small call's cost).  A first call keeps one only where its plan takes at
+        # least _FIRST_CALL_CACHE_MIN_PLAN_BYTES, which _frame_plan_bound bounds from above.
+        keep_states = (signature == self._frame_signature
+                       or store_circuit and _seen_last(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
+                       or _FIRST_CALL_CACHE_BYTES > 0
+                       and _frame_plan_bound(signature[1], size[0]) >= _FIRST_CALL_CACHE_MIN_PLAN_BYTES)
+        state_before = random.getstate() if keep_states else None
         fused = self._fused_reference(shots)
         if fused is not None:
             records, ir_array, detector_info, noise_model, plan, noise, reference = fused
             dimension = plan.dimension
-            state_after = random.getstate() if keeps else None
+            state_after = random.getstate() if keep_states else None
         else:
             noise = None
             self._tableau_noise_enabled = False
@@ -5135,7 +5521,7 @@ class Program:
                 records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
             finally:
                 self._tableau_noise_enabled = True
-            state_after = random.getstate() if keeps else None
+            state_after = random.getstate() if keep_states else None
             if records is None:
                 reference_array = self._results_to_array(self.measurement_results)
                 max_rounds = reference_array.shape[1] if reference_array.ndim > 1 else 0
@@ -5156,22 +5542,26 @@ class Program:
                 [results[q][m][0].measurement_value % dimension
                  for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                 dtype=np.int64)
-        # A call on the circuits of the call before it, by identity and number of instructions, keeps
-        # what it built for the calls after it (see _FrameCache).  A first call, or one after the
-        # circuits grew, does not, so it costs what it always did.  So does a call of any program
-        # on a single circuit held as a store, unchanged in size since the last such call, and that
-        # one keeps it for every program of the circuit (see _shared_frame_cache).
+        # The call keeps what it built for the calls after it (see _FrameCache): a first call whose
+        # plan's arrays take at least _FIRST_CALL_CACHE_MIN_PLAN_BYTES where the cache is estimated
+        # at most _FIRST_CALL_CACHE_BYTES (see _frame_cache_bytes), and any call on the circuits of
+        # the call before it, by identity and number of instructions.  A smaller or larger first
+        # call, or one after the circuits grew, keeps nothing, so it costs what it always did.
+        # The cache of a program of one circuit held as a store is also kept for every program of
+        # the circuit (see _shared_frame_cache); so is a larger one at a call of any program on that
+        # circuit, unchanged in size since the last such call.
         share = False
         if store_circuit:
             share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
-        # `keeps` was false (no states of `random` taken) only if another thread used the slot meanwhile.
-        if (signature == self._frame_signature or share) and keeps:
+        again = signature == self._frame_signature or share
+        if keep_states and (again or _FIRST_CALL_CACHE_BYTES > 0):
             cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
-                                          noise_model, plan, reference)
+                                          noise_model, plan, reference,
+                                          limit=None if again else _FIRST_CALL_CACHE_BYTES)
             if cache is not None:
                 cache.stream_noise = stream.noise
             self._frame_cache = cache
-            if cache is not None and share:
+            if cache is not None and store_circuit:
                 _SHARED_FRAME_CACHE[0] = cache
         self._frame_signature = signature
         return _FrameShots(stream, reference), detector_info
@@ -5193,7 +5583,10 @@ class Program:
         native = _native()
         # A pending default tableau stays pending: the shot starts from a tableau made like it.
         initial = self._shot_initial()
-        if native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial):
+        # A generator that is not stock runs the reference shot in the gate loop, as _native_records
+        # does: the native loop keeps each draw as an int64.
+        if (native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial)
+                or runner.stock_getrandbits(runner.measurement_outcome) is None):
             return None
         circuit = self.circuits[0]
         operations = compile_operations(circuit)
@@ -5267,26 +5660,32 @@ class Program:
         # the run, modulo() again, in one call.
         num_qudits = self._tableau_size()[0]
         self.measurement_results = [[] for _ in range(num_qudits)]
+        # Stock draws run random.Random's own loop of getrandbits in the native code: the same
+        # calls, outcomes and generator state as draw(d).
+        draw = runner.measurement_outcome
+        bits = runner.stock_getrandbits(draw)
         if lazy is not None:
             self.stabilizer_tableau = None
             self.__dict__["_lazy_tableau"] = lazy
             ops, values, deterministic, slots, qudit_of, reference = lazy.shot.run_reference(
-                program, runner._BIT_CODES, k, arrays[5], out[8], runner.measurement_outcome)
+                program, runner._BIT_CODES, k, arrays[5], out[8], draw, bits)
         else:
             self.stabilizer_tableau = tableau
             fast_d, order, phase_order = tableau._fast_params()
             ops, values, deterministic, slots, qudit_of, reference = native.tableau_run_reference(
                 program, runner._BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
                 tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector, fast_d, order,
-                phase_order, d == 2 and runner._BIT_ROWS, k, arrays[5], out[8], runner.measurement_outcome)
+                phase_order, d == 2 and runner._BIT_ROWS, k, arrays[5], out[8], draw, bits)
         records = _ReferenceRecords(num_qudits, None, slots, ops, values, deterministic, qudit_of)
         self.__dict__["_reference_records"] = records
         self._pauli_samplers = None
         self._tableau_noise_enabled = True
         frame = (int(d), out[10]) if _NATIVE_FRAME_DETECTORS else None
         # No IR array: the plan above is made without it, and a frame cache does not read it.
+        # Nor are the detector entries made until read: no frame call reads them (_DetectorProgram
+        # takes the linear rows or the groups).
         ir_array, _, detector_info, noise_model = _store_build_ir(circuit, n, circuit.dimension, True, shots, fast,
-                                                                  frame, ir=False)
+                                                                  frame, ir=False, lazy_entries=True)
         plan = _FramePlan(int(d), int(n), int(shots), gate_ids, *out)
         if z_used is not None:
             # _FrameStream's block size, from what sdim._native saw of zf and z_live0.
@@ -5299,33 +5698,40 @@ class Program:
         return records, ir_array, detector_info, noise_model, plan, noise, reference
 
     def _new_frame_cache(self, size, state_before, state_after, ir_array, detector_info, noise_model, plan,
-                         reference):
+                         reference, limit=None):
         """
         A _FrameCache of what _frame_shots built, or None where its model of the reference shot's
-        draws does not hold: a tableau other than the int64-free prime-dimension ExtendedTableau, a
-        current tableau of another size than the initial one, or draws that are not
-        random.choice(range(q)) once per random measurement, q being the dimension.
+        draws does not hold: a tableau other than the int64-free prime-dimension ExtendedTableau, or
+        a current tableau of another size than the initial one.  Whether the draws are
+        random.choice(range(q)) once per random measurement, q being the dimension, is checked at
+        the cache's first use (see _FrameCache.draws_hold).  Also None where `limit` is given (a
+        first call) and the frame plan's arrays take less than _FIRST_CALL_CACHE_MIN_PLAN_BYTES,
+        the initial tableau is not the pending default one, whose copy the cache would make, or
+        _frame_cache_bytes estimates the cache above it.
         """
+        plan_bytes = None
+        if limit is not None:
+            plan_bytes = _frame_plan_bytes(plan)
+            if plan_bytes < _FIRST_CALL_CACHE_MIN_PLAN_BYTES:
+                return None
         initial = self._shot_initial()
-        pending = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+        pending = type(initial) is PendingIdentity and _tableau_prime.plain_copies()
+        # A first call that keeps nothing leaves the program as the uncached call does: it checks
+        # before self.initial_tableau, which would make a pending tableau that a copy hook then copies.
+        if limit is not None and (not pending or _frame_cache_bytes(plan, self.circuits, plan_bytes) > limit):
+            return None
         if not pending:
             initial = self.initial_tableau
         if type(initial) is not ExtendedTableau and not pending or (initial.num_qudits, initial.dimension) != size:
             return None
-        d = int(size[1])
         records = self.__dict__.get("_reference_records")
         if records is not None:
             draws = records.draws()
         else:
             draws = sum(1 for rounds in self._measurement_results for shots in rounds for result in shots
                         if not result.deterministic)
-        replay = random.Random()
-        replay.setstate(state_before)
-        _choice_draws(replay, d, draws)
-        if replay.getstate() != state_after:
-            return None
         try:
-            entries, fields, params, copies = _FrameCache.snapshot(self.circuits)
+            entries, fields, params, copies, plain, store_params = _FrameCache.snapshot_and_kind(self.circuits, True)
             # A deep copy of the initial tableau; the tableau a PendingIdentity stands for is made
             # when first asked (see _FrameCache.initial).
             initial_copy = None if pending else copy.deepcopy(initial)
@@ -5333,19 +5739,19 @@ class Program:
             return None                 # params that cannot be copied
         cache = _FrameCache(entries, fields, params, copies,
                             None if pending else (initial_copy, _compact_tableau(_tableau_arrays(initial_copy))),
-                            size, ir_array, detector_info, noise_model, plan, draws, state_before, reference)
-        cache.state_key = _random_state_key(state_before)
+                            size, ir_array, detector_info, noise_model, plan, draws, state_before, reference, plain)
+        cache.store_params = store_params
+        cache.state_after = state_after
         if pending:
             cache.pending_size = (initial.num_qudits, initial.dimension)
-        if records is not None and np.array_equal(records.slots, plan.record_qudit):
-            cache.random_rows = np.flatnonzero(~records.deterministic.astype(bool))
-        elif records is None:
+        if records is not None:
+            cache.record_flags = (records.slots, records.deterministic)
+        else:
             results = self._measurement_results
-            cache.random_rows = np.flatnonzero(np.array(
+            rows = np.flatnonzero(np.array(
                 [not results[q][m][0].deterministic
                  for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())], dtype=bool))
-        if cache.random_rows is not None and cache.random_rows.shape[0] != draws:
-            cache.random_rows = None
+            cache.random_rows = rows if rows.shape[0] == draws else None
         return cache
 
     def _cached_frame_shots(self, cache: _FrameCache, shots: int, detectors: bool) -> tuple:
@@ -5357,7 +5763,16 @@ class Program:
         sdim._reference_affine), which the first such call makes and checks against the cached
         shot; where there is no model, the shot runs as in _frame_shots.
         """
-        same = _random_matches(cache.state_key)
+        key = cache.state_key
+        if key is False and _MT_READER is None:
+            # The cache's first use compares random.getstate() and leaves _mt_reader's check
+            # (about 2 ms, once per process) to a cache used again.
+            cache.state_key = True
+            key = None
+        elif key is False or key is True:
+            # Every thread that gets here makes the same key, so racing assignments agree.
+            key = cache.state_key = _random_state_key(cache.state_before)
+        same = _random_matches(key)
         if same is None:
             state = random.getstate()
             same = state == cache.state_before
@@ -5505,8 +5920,14 @@ class Program:
         # The size alone, so a reference shot that a cached frame sampler call left out does not run
         # (see _FrameCache): its tableau is replaced below.
         num_qudits = self._tableau_size()[0]
-        # Prepare the measurement results container.
-        self.measurement_results = [[] for _ in range(num_qudits)]
+        # Already under the Program lock. Keep the public setters for subclasses and
+        # for a pending frame reference, whose results and tableau settle independently.
+        empty = [[] for _ in range(num_qudits)]
+        if (type(self) is Program and self._pending_reference is None
+                and Program.measurement_results is _PROGRAM_RESULTS):
+            self._measurement_results = empty
+        else:
+            self.measurement_results = empty
 
         # Set exact mode if necessary.  A pending reference shot's tableau is an ExtendedTableau.
         pending = self._pending_reference
@@ -5526,12 +5947,19 @@ class Program:
         # properties, and nothing in a shot replaces the objects.
         results = self._measurement_results
 
+        # Before the lazy single shot, which only runs with sdim._native: a shot count that is not an
+        # integer (1.0 == 1) raises TypeError there as in the shot loop below and at bc3bd5d.
+        shot_range = range(options.shots)
         if options.shots == 1 and not records and runner is not None:
             lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled)
             if lazy is not None:
-                if array:
+                if (type(self) is Program and self._pending_reference is None
+                        and Program.stabilizer_tableau is _PROGRAM_TABLEAU):
+                    self._stabilizer_tableau = None
+                else:
                     self.stabilizer_tableau = None
-                    self.__dict__["_lazy_tableau"] = lazy
+                self.__dict__["_lazy_tableau"] = lazy
+                if array:
                     arrays = runner.record_arrays()
                     try:
                         runner.run_lazy_shot(lazy, *arrays)
@@ -5544,9 +5972,9 @@ class Program:
             length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
 
         # Iterate over each shot.
-        for shot in range(options.shots):
+        for shot in shot_range:
             initial = self._shot_initial()
-            fresh = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+            fresh = type(initial) is PendingIdentity and _tableau_prime.plain_copies()
             if fresh:
                 # What the deep copy of the tableau it stands for is.
                 self.stabilizer_tableau = initial.make()
@@ -5675,9 +6103,6 @@ class Program:
         LazyTableau), and sdim._native makes the results in the same call.  If the shot raises, the
         results before that are kept and the tableau is where the shot stopped, as in the loop.
         """
-        # The shot's tableau replaces the program's, as the deep copy of the loop does.
-        self.stabilizer_tableau = None
-        self.__dict__["_lazy_tableau"] = lazy
         cls = MeasurementResult
         flat = runner.run_lazy_results(lazy, cls, _fast_result_class(cls), results,
                                        defer_rounds=not options.show_measurement)
@@ -5700,7 +6125,7 @@ class Program:
         Whether the initial state is a computational basis state, which the Pauli frame sampler
         assumes: it gives every qudit a uniformly random Z frame at the start, and only basis
         states are unchanged by that.  A stabilizer state is one exactly when no generator has an
-        X part mod q.
+        X part mod d.
         """
         if type(self.__dict__.get("initial_tableau")) is PendingIdentity:
             return True
@@ -5710,7 +6135,7 @@ class Program:
         found = None if native is None else native.basis_state(x_block, initial.dimension)
         if found is not None:
             return found
-        # The default tableau has no nonzero entry at all, which is much quicker to see than x mod q.
+        # The default tableau has no nonzero entry at all, which is much quicker to see than x mod d.
         return not x_block.any() or not (x_block % initial.dimension != 0).any()
 
     def _sample_with_tableau(self, options: SimulationOptions, building_error_mechanism: bool = False) -> tuple:
@@ -5719,7 +6144,7 @@ class Program:
 
         The noiseless reference shot and the shots after it all run on the tableau, and the results
         take the frame sampler's form: the reference shot comes first, and detectors are evaluated
-        on the shift of each M / M_X outcome from the reference shot, (value - reference) mod q.
+        on the shift of each M / M_X outcome from the reference shot, (value - reference) mod d.
         """
         if building_error_mechanism:
             raise ValueError("Error mechanisms can only be built for a program that starts in a computational basis state.")
@@ -5954,7 +6379,7 @@ class Program:
 
         Gives the same result as `_combine_results` on simulate_frame's structured array: every
         shot of a (qudit, round) slot has the slot's qudit index and the reference shot's
-        deterministic flag, and its value is (reference value + frame shift) mod q.
+        deterministic flag, and its value is (reference value + frame shift) mod d.
         """
         shots = frame_run.records.shape[1]
         values = np.empty(shots, dtype=np.int64)
@@ -6058,7 +6483,7 @@ class Program:
         detector_data = []
         # Per expression: its record template (see _record_template), and per resolved source its
         # compiled function, so a detector repeated over the rounds is parsed and compiled once.
-        # Both depend on the expression alone (and the function on q), so they are kept between
+        # Both depend on the expression alone (and the function on d), so they are kept between
         # builds (see _detector_caches).
         record_templates, compiled_detectors = _detector_caches()
         # While every detector goes in by _detector_batch: per group of detectors with the same
@@ -6114,7 +6539,7 @@ class Program:
         # its sampling form, kept with the object (which keeps its id unique while the build runs)
         # and with its place in the NoiseModel's table arrays.  The arrays hold each distinct table
         # content once, found by the content key of the sampling form.  Everything here costs time
-        # and memory in the number of listed entries, never in q.
+        # and memory in the number of listed entries, never in d.
         table_samplers = {}
         table_offsets_by_content = {}
         table_cdf_parts = []
@@ -6180,7 +6605,7 @@ class Program:
                 rows = sampler.exponents[index[fired]]
                 if sampler.uniform:
                     # Each starred coordinate of a fired class gets an exponent uniform on
-                    # 1 .. q - 1, column by column (NumPy's randint is exact).
+                    # 1 .. d - 1, column by column (NumPy's randint is exact).
                     for column in range(width):
                         starred = np.flatnonzero(rows[:, column])
                         rows[starred, column] = _randint(1, dimension, size=starred.shape[0])
@@ -6188,7 +6613,7 @@ class Program:
             elif sampler.uniform:
                 # One shot for each Pauli of each class, in the table's order, and within a class
                 # with the last starred exponent fastest.  A class of k starred coordinates has
-                # (q - 1)**k Paulis, and the count is checked against the shots before anything
+                # (d - 1)**k Paulis, and the count is checked against the shots before anything
                 # is built, so the cost is at most the number of shots.
                 sizes = [(dimension - 1) ** int(pattern.sum()) for pattern in sampler.exponents]
                 if error_skip_offset + sum(sizes) > extra_shots:
@@ -6214,7 +6639,7 @@ class Program:
                 noise_array[noise_counter, error_skip_offset:error_skip_offset + count, :width] = sampler.exponents
                 error_skip_offset += count
 
-        # Common arrays used and re-used during computation.  The list of all q**4
+        # Common arrays used and re-used during computation.  The list of all d**4
         # two-qudit Pauli powers is only built when something needs it: building
         # error mechanisms for the legacy DEM.
         two_qudit_event_pauli_powers = None
@@ -6222,7 +6647,7 @@ class Program:
         two_qudit_trivial_event = np.zeros(4, dtype=np.int64)
 
         def _check_two_qudit_powers():
-            # Refuse to work with the q**4 two-qudit Paulis when listing them would be huge.
+            # Refuse to work with the d**4 two-qudit Paulis when listing them would be huge.
             if dimension ** 4 > 10 ** 7:
                 raise ValueError(
                     f"Listing all {dimension}**4 two-qudit Pauli operators would take too much memory. "
@@ -6230,7 +6655,7 @@ class Program:
                 )
 
         def _two_qudit_powers():
-            # Build the q**4 list on first use, and refuse when it would be huge.
+            # Build the d**4 list on first use, and refuse when it would be huge.
             nonlocal two_qudit_event_pauli_powers
             if two_qudit_event_pauli_powers is None:
                 _check_two_qudit_powers()
@@ -6248,7 +6673,7 @@ class Program:
             scalar = instruction.params.get('a', instruction.params.get('scalar'))
             if scalar is None:
                 raise ValueError("Multiplication gate requires an 'a' parameter.")
-            # Only a mod q matters, and reducing it here keeps any integer a (even one
+            # Only a mod d matters, and reducing it here keeps any integer a (even one
             # beyond int64) in the int64 IR field.  Same check as the tableau's multiply.
             scalar = int(scalar) % dimension
             if math.gcd(scalar, dimension) != 1:
@@ -6489,7 +6914,7 @@ class Program:
                         elif len(distribution) == (dimension ** 4):
                             _check_two_qudit_powers()
                             noise_indices = np.random.choice(a=dimension ** 4, size=extra_shots, p=distribution)
-                            # Index i is the i-th tuple (x1, z1, x2, z2) of np.ndindex((q,) * 4), z2 fastest.
+                            # Index i is the i-th tuple (x1, z1, x2, z2) of np.ndindex((d,) * 4), z2 fastest.
                             noise = noise_array[noise_counter]
                             for column in (3, 2, 1, 0):
                                 noise[:, column] = noise_indices % dimension
@@ -6684,3 +7109,5 @@ class Program:
 
 
 _PROGRAM_APPLY_GATE = Program.apply_gate
+_PROGRAM_RESULTS = Program.measurement_results
+_PROGRAM_TABLEAU = Program.stabilizer_tableau

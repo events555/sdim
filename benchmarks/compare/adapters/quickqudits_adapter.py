@@ -1,5 +1,5 @@
 """
-The QuickQudits adapter: runs the comparison's steps with QuickQudits at prime q.
+The QuickQudits adapter: runs the comparison's steps with QuickQudits at prime d.
 
 Run by run.py with the Python of QuickQudits' environment; see harness.py for the protocol.
 
@@ -15,14 +15,14 @@ right before its first use and is never touched after its M:
   measurement of qudit `record_qudit[k]`.
 * H, H_INV, CX, CX_INV are QuickQudits' H, Hdag, CX, CXdag. Both tools use X|k> = |k + 1>,
   Z|k> = w^k |k>, H X H^-1 = Z, H Z H^-1 = X^-1 and CX |c, t> = |c, t + c>; `convention_check`
-  tests this on a small circuit at the job's q.
-* DEP1(p) is `add_noise_channel(q, p)`, whose scalar form is P[0, 0] = 1 - p and p / (q^2 - 1) for
+  tests this on a small circuit at the job's d.
+* DEP1(p) is `add_noise_channel(q, p)`, whose scalar form is P[0, 0] = 1 - p and p / (d^2 - 1) for
   each other Weyl operator W_{a,b} = X^a Z^b (up to a phase), which is DEP1 exactly. XERR and PAULI1
-  are (q, q) tables P[a, b] (a the X power). DEP2 has no equivalent.
+  are (d, d) tables P[a, b] (a the X power). DEP2 has no equivalent.
 * Detectors and observables are computed from the records with `circuits.detector_values`.
 
-Every noise channel is a dense table of q^2 float64 probabilities, sampled with
-`rng.choice(d * d, p=table)` at every noise location of every call, so noisy circuits at large q
+Every noise channel is a dense table of d^2 float64 probabilities, sampled with
+`rng.choice(d * d, p=table)` at every noise location of every call, so noisy circuits at large d
 do not fit in memory: such cells are reported as "memory" without being attempted.
 
 The circuit is built through the public API, creating each distinct noise model once with
@@ -51,10 +51,10 @@ GATES = {"M": ("M", False), "H": ("H", False), "H_INV": ("H", True), "CX": ("CNO
 SKIPPED = ("R", "TICK", "DETECTOR", "OBSERVABLE")
 NOISE = ("DEP1", "XERR", "PAULI1")
 
-# Bytes per q^2 entries that one distinct noise model keeps alive in QuickQudits: the normalized
-# float64 table in `noise_registry` plus the tuple of q^2 numpy scalars that keys its cache.
+# Bytes per d^2 entries that one distinct noise model keeps alive in QuickQudits: the normalized
+# float64 table in `noise_registry` plus the tuple of d^2 numpy scalars that keys its cache.
 MODEL_BYTES = 48
-# Bytes per q^2 entries of the temporaries of one noise model in a sampling call and in the build.
+# Bytes per d^2 entries of the temporaries of one noise model in a sampling call and in the build.
 CALL_BYTES = 32
 # Bytes per qudit and shot of the Pauli frame sampler (x and z frames, the outcome array, its
 # record-ordered copy and the detector values), all int64.
@@ -82,7 +82,7 @@ def check_fresh_form(ir: MemoryCircuit) -> None:
 
 
 def noise_model(op, d: int):
-    """The `add_noise_channel` argument of a noise op: p for DEP1, else the (q, q) table P[a, b] of X^a Z^b."""
+    """The `add_noise_channel` argument of a noise op: p for DEP1, else the (d, d) table P[a, b] of X^a Z^b."""
     import numpy as np
     if op.name == "DEP1":
         return float(op.args[0])
@@ -101,7 +101,7 @@ def noise_model(op, d: int):
 
 
 def noise_table(op, d: int):
-    """The full (q, q) table of a noise op, as QuickQudits stores it (DEP1 included)."""
+    """The full (d, d) table of a noise op, as QuickQudits stores it (DEP1 included)."""
     import numpy as np
     model = noise_model(op, d)
     if isinstance(model, float):
@@ -213,7 +213,7 @@ def check_translation(ir: MemoryCircuit, qc) -> dict:
 def convention_check(d: int, engine: str = "python") -> list[int]:
     """
     Outcomes of X(0); H, Z, H^-1 in that order on qudit 1, the operator H^-1 Z H = X; CXdag(0, 2);
-    CX(0, 3) on |0000>, which are [1, 1, q - 1, 1] under the IR's conventions (H X H^-1 = Z,
+    CX(0, 3) on |0000>, which are [1, 1, d - 1, 1] under the IR's conventions (H X H^-1 = Z,
     H Z H^-1 = X^-1, CX |c, t> = |c, t + c>), on one of
     QuickQudits' two tableau engines: "python" (the per-gate rules its Pauli frame sampler uses) or
     "numba" (its `apply_circuit` default, used by `tableau_run`).
