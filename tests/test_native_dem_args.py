@@ -163,3 +163,45 @@ def test_dem_walk_plan_refuses_a_block_past_the_pack():
         "np.array([0, 1], np.int64), 2))")
     assert r.returncode == 0, r.stderr[-500:]
     assert r.stdout.strip() == "plan None"
+
+
+_RESPONSES = r"""
+import numpy as np
+from sdim import _native as N
+from sdim import dem as D
+i64 = lambda *v: np.array(v, dtype=np.int64)
+# A one-qudit frame gate (id 5) and M (id 14) on qudit 0, whose record 0 feeds target 0.
+a = dict(gid=i64(5, 14), qa=i64(0, 0), qb=i64(-1, -1), mul_a=i64(1, 1), mul_inv=i64(1, 1),
+         rec_of_op=i64(-1, 0), rptr=i64(0, 1), rtgt=i64(0), rcoef=i64(1), codes=i64(), q0=i64(), q1=i64(),
+         gate_op=i64(), probe_count=D._PROBE_COUNT, probe_qudit=D._PROBE_QUDIT_FLAT,
+         probe_kind=D._PROBE_KIND_FLAT, code_two_qudit=D._CODE_TWO_QUDIT_INT, d=2, n_qudits=1)
+assert N.dem_responses(*a.values()) is not None
+pc, pk, two = D._PROBE_COUNT, D._PROBE_KIND_FLAT, D._CODE_TWO_QUDIT_INT
+c = int(np.flatnonzero((pc > 0) & (two == 0))[0])
+pc_big, pk_bad = pc.copy(), pk.copy()
+pc_big[c], pk_bad[4 * c] = 1 << 22, 1 << 40
+one_gate = dict(codes=i64(c), q0=i64(0), q1=i64(0), gate_op=i64(0))
+three = dict(gid=i64(5, 14, 14), qa=i64(0, 0, 0), qb=i64(-1, -1, -1), mul_a=i64(1, 1, 1), mul_inv=i64(1, 1, 1))
+a.update(CHANGE)
+print(N.dem_responses(*a.values()))
+"""
+
+
+@pytest.mark.parametrize("change", [
+    "qa=i64(1 << 40, 0)",
+    "gid=i64(9, 14), qb=i64(1 << 40, -1)",
+    "rptr=i64(0, -(1 << 20))",
+    "rptr=i64(0, 1 << 28)",
+    "**one_gate, probe_count=pc_big",
+    "**one_gate, probe_kind=pk_bad",
+    "**three, rec_of_op=i64(-1, -(1 << 40), 0)",
+], ids=["qa_past_the_qudits", "qb_past_the_qudits", "rptr_decreasing", "rptr_past_rtgt", "probe_count_above_4",
+        "probe_kind_not_0_or_1", "measurement_without_a_record"])
+def test_dem_responses_refuses_arrays_dem_prep_does_not_make(change):
+    try:
+        from sdim import _native  # noqa: F401
+    except ImportError:
+        _missing()
+    r = _child(_RESPONSES.replace("CHANGE", f"dict({change})"))
+    assert r.returncode == 0, r.stderr[-500:]
+    assert r.stdout.strip() == "None"
