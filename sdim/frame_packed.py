@@ -1188,7 +1188,9 @@ class PackedFrameShots:
         rec_lo, rec_hi = self._buffers
         drawer = self._drawer() if count and self.dimension == 2 else None
         if drawer is not None:
-            self._run_native(drawer, first, last, rec_lo, rec_hi)
+            run = _PACKED_RUN2[0] if _NATIVE_RUN else None
+            if run is None or run(drawer, self, first, last, rec_lo) is None:
+                self._run_native(drawer, first, last, rec_lo, rec_hi)
         elif count:
             _packed_run(
                 plan.op, plan.qa, plan.qb, plan.pa, plan.zf, self.fill_slot, self.live_qudits, self.live_slots,
@@ -1207,36 +1209,41 @@ class PackedFrameShots:
         """sdim._native's PackedDraw2 for this layout and noise (q = 2), or None without the extension."""
         drawer = self.__dict__.get("_native_draw")
         if drawer is None:
-            from ._backend import _native, native_isa
-            module = _native()
+            module = _backend._native()
             drawer = False
             # The stream's noise memo keeps the last drawer, for this layout's arrays (the same
-            # objects: a cached layout) and instruction set; it holds no state between draws.
+            # objects: a cached layout), instruction set and construction path; it holds no state
+            # between draws.
             memo = getattr(self.stream, "memo", None)
-            isa = native_isa() if module is not None else None
+            isa = _backend.native_isa() if module is not None else None
+            how = _NATIVE_RUN
             kept = memo.get("_packed_draw2") if isinstance(memo, dict) else None
-            if kept is not None and kept[0] is self.draw_fill and kept[1] is self.draw_arg and kept[2] == isa:
-                self._native_draw = kept[3]
-                return kept[3]
+            if (kept is not None and kept[0] is self.draw_fill and kept[1] is self.draw_arg and kept[2] == isa
+                    and kept[3] is how):
+                self._native_draw = kept[4]
+                return kept[4]
             if module is not None and hasattr(module, "PackedDraw2"):
-                from . import _geometric as geo
-                from .dem_fast import _INV_C, _LN2, _LN_C
                 s = self.stream
-                drawer = module.PackedDraw2(
-                    np.ascontiguousarray(self.draw_fill, dtype=np.bool_).view(np.uint8),
-                    np.ascontiguousarray(self.draw_arg, dtype=np.int64), np.ascontiguousarray(s.kinds, dtype=np.int64),
-                    np.ascontiguousarray(s.modes, dtype=np.int64), np.ascontiguousarray(s.log_q, dtype=np.float64),
-                    np.ascontiguousarray(s.cdf_offset, dtype=np.int64),
-                    np.ascontiguousarray(s.cdf_data, dtype=np.float64), int(s.cdf_len),
-                    np.ascontiguousarray(s.table_offset, dtype=np.int64),
-                    np.ascontiguousarray(s.table_size, dtype=np.int64),
-                    np.ascontiguousarray(s.table_cdf, dtype=np.float64),
-                    np.ascontiguousarray(np.asarray(s.table_exponents, dtype=np.int64).reshape(-1, 4)),
-                    np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
-                    np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
-                    float(geo._LN2_LO), isa)
+                made = getattr(module, "packed_draw2_from", None) if how else None
+                _PACKED_RUN2[0] = getattr(module, "packed_run2", None)
+                if made is not None:
+                    drawer = made(s, self.draw_fill, self.draw_arg, _draw_constants(), isa)
+                if made is None or drawer is None:
+                    i64, f64 = _I64, _F64
+                    table_exponents = s.table_exponents
+                    if not (type(table_exponents) is np.ndarray and table_exponents.dtype is i64
+                            and table_exponents.ndim == 2 and table_exponents.shape[1] == 4
+                            and table_exponents.flags.c_contiguous):
+                        table_exponents = np.ascontiguousarray(
+                            np.asarray(table_exponents, dtype=np.int64).reshape(-1, 4))
+                    drawer = module.PackedDraw2(
+                        np.ascontiguousarray(self.draw_fill, dtype=np.bool_).view(np.uint8),
+                        _contiguous(self.draw_arg, i64), _contiguous(s.kinds, i64), _contiguous(s.modes, i64),
+                        _contiguous(s.log_q, f64), _contiguous(s.cdf_offset, i64), _contiguous(s.cdf_data, f64),
+                        int(s.cdf_len), _contiguous(s.table_offset, i64), _contiguous(s.table_size, i64),
+                        _contiguous(s.table_cdf, f64), table_exponents, *_draw_constants(), isa)
                 if isinstance(memo, dict):
-                    memo["_packed_draw2"] = (self.draw_fill, self.draw_arg, isa, drawer)
+                    memo["_packed_draw2"] = (self.draw_fill, self.draw_arg, isa, how, drawer)
             self._native_draw = drawer
         return drawer or None
 
@@ -1265,6 +1272,39 @@ class PackedFrameShots:
                 e0, i0 = e_next, i1
             else:
                 col0, e0, i0 = stop, 0, 0
+
+
+_I64, _F64 = np.dtype(np.int64), np.dtype(np.float64)
+
+# sdim._native.packed_run2 (the draw and apply passes of _run_native in one call), set when the
+# first PackedDraw2 is made.  _NATIVE_RUN False takes _run_native and the Python-built PackedDraw2
+# instead (the same draws and records; the tests compare them).
+_PACKED_RUN2 = [None]
+_NATIVE_RUN = True
+
+
+def _contiguous(array, dtype):
+    """np.ascontiguousarray(array, dtype=dtype), without the call when array already is one."""
+    if type(array) is np.ndarray and array.dtype is dtype and array.flags.c_contiguous and array.ndim:
+        return array
+    return np.ascontiguousarray(array, dtype=dtype)
+
+
+# The constant arguments of PackedDraw2 (the geometric-skip tables and ln 2), made whole on first use and then published in one assignment.
+_DRAW_CONSTANTS = None
+
+
+def _draw_constants() -> tuple:
+    global _DRAW_CONSTANTS
+    constants = _DRAW_CONSTANTS
+    if constants is None:
+        from . import _geometric as geo
+        from .dem_fast import _INV_C, _LN2, _LN_C
+        constants = (np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
+                     np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
+                     float(geo._LN2_LO))
+        _DRAW_CONSTANTS = constants
+    return constants
 
 
 class PackedTargets:

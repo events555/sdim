@@ -164,12 +164,104 @@ nb::object basis_state(nb::handle x, nb::handle d) {
     return nb::bool_(all);
 }
 
+// The body of sdim.program._fresh_tableau after its type checks, on `state`, the exact dict of
+// initial.__getstate__(): False where it gives None, None where its Python code must run (any
+// array that tableau_copies does not take), else the new tableau of `cls` (object.__new__) with
+// the copies in `state`'s order and its _fast_key set, as that code makes it.
+nb::object fresh_tableau(nb::handle state, nb::handle cls, nb::tuple keys, nb::handle atomic) {
+    PyObject* s = state.ptr();
+    if (!PyDict_CheckExact(s) || keys.size() != 6 || !PyType_Check(cls.ptr())) return nb::none();
+    PyObject* n = PyDict_GetItemString(s, "num_qudits");
+    PyObject* d = PyDict_GetItemString(s, "dimension");
+    if (n == nullptr || d == nullptr || !PyLong_CheckExact(n) || !PyLong_CheckExact(d)) return nb::bool_(false);
+    int overflow = 0;
+    const long long dv = PyLong_AsLongLongAndOverflow(d, &overflow);
+    if (overflow || dv < 2 || dv >= (1LL << 31) || (dv % 2 == 0 && dv != 2)) {
+        if (PyErr_Occurred()) throw nb::python_error();
+        return nb::bool_(false);
+    }
+    const long long nv = PyLong_AsLongLongAndOverflow(n, &overflow);
+    if (overflow) return nb::none();
+    if (nv == -1 && PyErr_Occurred()) throw nb::python_error();
+    PyObject* arrays[6];
+    for (int i = 0; i < 6; ++i) {
+        PyObject* a = PyDict_GetItemWithError(s, PyTuple_GET_ITEM(keys.ptr(), i));
+        if (a == nullptr) {
+            if (PyErr_Occurred()) throw nb::python_error();
+            return nb::none();
+        }
+        arrays[i] = a;
+    }
+    // keys are (x, z, ph, dx, dz, dph), as tableau_copies takes them.
+    nb::object copies = tableau_copies(arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], arrays[5], nv);
+    if (copies.is_none()) return nb::none();
+    if (PyDict_GET_SIZE(s) != 8) {
+        Py_ssize_t pos = 0;
+        PyObject *key, *value;
+        while (PyDict_Next(s, &pos, &key, &value)) {
+            bool array_key = false;
+            for (int i = 0; i < 6 && !array_key; ++i) {
+                const int same = PyObject_RichCompareBool(key, PyTuple_GET_ITEM(keys.ptr(), i), Py_EQ);
+                if (same < 0) throw nb::python_error();
+                array_key = same;
+            }
+            if (array_key) continue;
+            const int known = PySequence_Contains(atomic.ptr(), reinterpret_cast<PyObject*>(Py_TYPE(value)));
+            if (known < 0) throw nb::python_error();
+            if (!known) return nb::bool_(false);
+        }
+    }
+    auto c = [&](int i) { return PyTuple_GET_ITEM(copies.ptr(), i); };
+    for (int i = 0; i < 6; ++i)
+        if (PyDict_SetItem(s, PyTuple_GET_ITEM(keys.ptr(), i), c(i)) < 0) throw nb::python_error();
+    nb::tuple empty = nb::steal<nb::tuple>(PyTuple_New(0));
+    nb::object tableau = nb::steal(PyBaseObject_Type.tp_new(reinterpret_cast<PyTypeObject*>(cls.ptr()), empty.ptr(),
+                                                            nullptr));
+    if (!tableau.is_valid()) throw nb::python_error();
+    nb::object dict = nb::steal(PyObject_GetAttrString(tableau.ptr(), "__dict__"));
+    if (!dict.is_valid()) throw nb::python_error();
+    if (PyDict_Update(dict.ptr(), s) < 0) throw nb::python_error();
+    nb::object group = dv % 2 ? nb::make_tuple(nb::borrow(d), nb::borrow(d), 1)
+                              : nb::make_tuple(nb::borrow(d), nb::int_(2 * dv), 2);
+    nb::object key = nb::make_tuple(nb::borrow(c(0)), nb::borrow(c(1)), nb::borrow(c(2)), nb::borrow(c(3)), nb::borrow(c(4)),
+                                 nb::borrow(c(5)), nb::borrow(d), nb::borrow(n), group);
+    if (PyObject_SetAttrString(tableau.ptr(), "_fast_key", key.ptr()) < 0) throw nb::python_error();
+    return tableau;
+}
+
+// The default arrays of sdim.program._store_build_ir's NoiseModel for `count` noise rows:
+// (cdf_offset, cdf_data, table_offset, table_size, table_cdf, table_exponents), as np.full(count,
+// -1), np.zeros(0), np.full(count, -1), np.zeros(count, int64), np.zeros(0), np.zeros((0, 4), int64).
+nb::object noise_defaults(int64_t count) {
+    auto& np = numpy_out_detail::numpy();
+    if (count < 0 || !np.ok()) return nb::none();
+    const size_t m = static_cast<size_t>(count);
+    void* out = nullptr;
+    auto make = [&](PyObject* dtype, int nd, size_t rows, size_t cols) {
+        PyObject* a = np.empty(dtype, nd, rows, cols, out);
+        if (a == nullptr) throw nb::python_error();
+        return nb::steal(a);
+    };
+    nb::object cdf_offset = make(np.i64, 1, m, 0);
+    for (size_t i = 0; i < m; ++i) static_cast<int64_t*>(out)[i] = -1;
+    nb::object table_offset = make(np.i64, 1, m, 0);
+    for (size_t i = 0; i < m; ++i) static_cast<int64_t*>(out)[i] = -1;
+    nb::object table_size = make(np.i64, 1, m, 0);
+    if (m) std::memset(out, 0, m * 8);
+    nb::object cdf_data = make(np.f64, 1, 0, 0);
+    nb::object table_cdf = make(np.f64, 1, 0, 0);
+    nb::object table_exponents = make(np.i64, 2, 0, 4);
+    return nb::make_tuple(cdf_offset, cdf_data, table_offset, table_size, table_cdf, table_exponents);
+}
+
 }  // namespace
 
 void bind_frame_first(nb::module_& m) {
     m.def("tableau_identity", &tableau_identity, "n"_a);
     m.def("tableau_copies", &tableau_copies, "x"_a, "z"_a, "ph"_a, "dx"_a, "dz"_a, "dph"_a, "n"_a);
     m.def("basis_state", &basis_state, "x"_a, "d"_a);
+    m.def("fresh_tableau", &fresh_tableau, "state"_a, "cls"_a, "keys"_a, "atomic"_a);
+    m.def("noise_defaults", &noise_defaults, "count"_a);
 }
 
 }  // namespace sdim_native

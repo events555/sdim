@@ -52,7 +52,7 @@ import numpy as np
 from .._primes import isprime
 
 from .._jit import _kernel
-from ._draws import measurement_outcome
+from ._draws import measurement_outcome, stock_getrandbits
 from .dataclasses import MeasurementResult
 from .tableau_prime import ExtendedTableau, PendingIdentity
 from .. import _backend
@@ -459,6 +459,7 @@ class TableauRunner:
         self.dimension = dimension
         self.num_qudits = num_qudits
         self._stretches = None
+        self._measured_table = None
         self._has_noise = bool(np.any(codes == _NOISE))
         # Every stored value is a residue mod the phase order (d, or 4 for d = 2).
         order = 4 if dimension == 2 else dimension
@@ -807,6 +808,23 @@ class TableauRunner:
         """
         lazy.shot.run(self._program, _BIT_CODES, ops, values, deterministic, measurement_outcome)
 
+    def run_bits_results(self, lazy, cls, fast, results):
+        """
+        `run_bits_shot`, then Program's _fill_results of its records (`cls` and `fast` as there),
+        in one call of sdim._native: returns the flat list of results.  The records before a draw
+        that raises are made into results too, and `lazy.shot.count` counts them.
+        """
+        table = self._measured_table
+        if table is None:
+            table = [None] * self._program.shape[0]
+            for op, qudit in self._measured.items():
+                if type(op) is int and 0 <= op < len(table):
+                    table[op] = qudit
+            self._measured_table = table
+        draw = measurement_outcome
+        return lazy.shot.run_results(self._program, _BIT_CODES, draw, stock_getrandbits(draw), cls, fast,
+                                     self._measured, table, results, self._num_measurements)
+
     def _chunks(self, tableau, apply_gate, noise_on):
         """
         The loop of `run`, which yields its measurements in pieces: (rows, None) for a run of
@@ -1040,12 +1058,17 @@ _FRESH_KEYS = None
 def _fresh_items(num_qudits, dimension):
     """The entries of ExtendedTableau(num_qudits, dimension).__dict__ in order, the arrays as None."""
     global _FRESH_KEYS
-    if _FRESH_KEYS is None:
-        _FRESH_KEYS = tuple(ExtendedTableau(0, 2).__getstate__())
-    values = {"num_qudits": num_qudits, "dimension": dimension}
-    if any(key not in values and key not in _TABLEAU_ARRAYS for key in _FRESH_KEYS):
+    kept = _FRESH_KEYS
+    if kept is None:
+        keys = tuple(ExtendedTableau(0, 2).__getstate__())
+        # The keys, and whether each one other than the two sizes is an array; published whole.
+        kept = _FRESH_KEYS = (keys, all(key in ("num_qudits", "dimension") or key in _TABLEAU_ARRAYS
+                                        for key in keys))
+    keys, fits = kept
+    if not fits:
         return None
-    return [(key, values.get(key)) for key in _FRESH_KEYS]
+    return [(key, num_qudits if key == "num_qudits" else dimension if key == "dimension" else None)
+            for key in keys]
 
 
 class _Chain:

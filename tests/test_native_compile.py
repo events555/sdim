@@ -259,6 +259,67 @@ def test_fill_results_without_the_extension_matches(monkeypatch):
     assert outs[0] == outs[1]
 
 
+class _Rounds(list):
+    pass
+
+
+def _plain(results):
+    return [[list(rounds) for rounds in per_qudit] for per_qudit in results]
+
+
+@pytest.mark.skipif(_native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("d", DIMENSIONS)
+def test_fill_results_reads_other_containers_as_python(d):
+    # The direct appends and the presized flat list against containers that are not plain lists.
+    import sdim.program as program_module
+    from sdim.tableau.dataclasses import MeasurementResult
+
+    circuit = _measurement_heavy(d, 7, 150, 21)
+    program = Program(circuit)
+    runner = TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions)
+    random.seed(d % 1000)
+    ops, values, det = runner.run_records(copy.deepcopy(program.initial_tableau), program.apply_gate, False)
+    fast = program_module._fast_result_class(MeasurementResult)
+    outs = []
+    for make in (list, _Rounds):
+        results = make([_Rounds() if make is _Rounds else [] for _ in range(7)])
+        flat = _native().fill_results(MeasurementResult, fast, runner._measured, ops, values, det,
+                                      ops.shape[0], results)
+        outs.append(pickle.dumps((_plain(results), flat)))
+    assert outs[0] == outs[1]
+
+
+@pytest.mark.skipif(_native() is None, reason="needs sdim._native")
+def test_native_shot_results_match_with_and_without_the_table():
+    from sdim.tableau.dataclasses import MeasurementResult
+
+    class Result(MeasurementResult):
+        pass
+
+    circuit = memory_circuit(2, 11, 5, noise=0)
+    program = Program(circuit)
+    runner = TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions)
+    outs = []
+    for cls, fast, table in ((MeasurementResult, True, None), (MeasurementResult, True, "table"),
+                             (Result, False, "table"), (MeasurementResult, False, [None])):
+        program = Program(circuit)
+        lazy = runner.bits_shot(program._shot_initial(), False)
+        if table == "table":
+            runner.run_bits_results(lazy, cls, fast, [[] for _ in range(lazy.num_qudits)])
+            lazy = runner.bits_shot(program._shot_initial(), False)
+            table = runner._measured_table
+        random.seed(4)
+        results = [[] for _ in range(lazy.num_qudits)]
+        flat = lazy.shot.run_results(runner._program, tableau_runner._BIT_CODES, tableau_runner.measurement_outcome,
+                                     None, cls, fast, runner._measured, table, results, 0)
+        outs.append(([[[(type(r).__name__, r.qudit_index, r.deterministic, r.measurement_value, r.stabilizer_tableau)
+                        for r in rounds] for rounds in per] for per in results],
+                     [(r.qudit_index, r.measurement_value) for r in flat], random.getstate(), lazy.shot.count))
+    assert outs[0] == outs[1] == outs[3]
+    assert outs[2][1:] == outs[0][1:]
+    assert {r[0] for per in outs[2][0] for rounds in per for r in rounds} == {"Result"}
+
+
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_frame_sampler_outputs_match(d, monkeypatch):
     """The whole sampler: detectors, observables and measurements, and the program's state after."""

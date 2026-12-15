@@ -31,3 +31,32 @@ def private_draws(rng: random.Random):
         yield
     finally:
         _local.rng = previous
+
+
+_STOCK = (random.Random.choice, random.Random._randbelow_with_getrandbits, random.Random.getrandbits)
+
+
+def stock_getrandbits(draw):
+    """
+    The bound `getrandbits` that `draw(d)` reads, when `draw` is `measurement_outcome` and the
+    generator it draws from (the module's or the private one) runs random.Random's own `choice`,
+    `_randbelow` and `getrandbits`: draw(d) is then `_randbelow_with_getrandbits(d)` on it, whose
+    loop of getrandbits(d.bit_length()) calls sdim._native can make itself, with the same outcomes
+    and the same generator state.  None otherwise (the caller then calls draw(d)).
+    """
+    if draw is not measurement_outcome:
+        return None
+    rng = getattr(_local, "rng", None)
+    if rng is None:
+        choice = random.choice
+        rng = getattr(choice, "__self__", None)
+        if getattr(choice, "__func__", None) is not random.Random.choice:
+            return None
+    kind = type(rng)
+    if (not isinstance(rng, random.Random) or kind.choice is not _STOCK[0] or kind._randbelow is not _STOCK[1]
+            or kind.getrandbits is not _STOCK[2]):
+        return None
+    attributes = getattr(rng, "__dict__", None)
+    if attributes and ("choice" in attributes or "_randbelow" in attributes or "getrandbits" in attributes):
+        return None
+    return rng.getrandbits
