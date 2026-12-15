@@ -527,6 +527,34 @@ def test_prepare_frame_matches_the_python_path_on_random_ir(d, monkeypatch):
     assert 30 < errors < 270
 
 
+def test_direct_list_program_preserves_indices_and_declines_unusual_rows():
+    from sdim.circuit import CircuitInstruction
+
+    c = Circuit(300, 3)
+    c.add_gate("CNOT", 0, 298)
+    c.add_gate("M", 298)
+    c.add_gate("M_X", 298)
+    c.add_gate("RESET", 298)
+    c.add_gate("N1", 1, prob=0.1)
+    ops = c.operations
+
+    def compile_list():
+        return _native().list_runner_program(ops, CircuitInstruction, 300, 3, *tableau_runner._runner_tables())
+
+    program, measured, noise = compile_list()
+    assert noise and list(measured) == [1, 2, 3]
+    assert all(index is ops[i].qudit_index for i, index in measured.items())
+    assert program[0, 2] == 298
+    ops[0].target_index = 299
+    assert compile_list()[0][0, 2] == 299
+    for target in (-1, 0, 300, 2 ** 70, True, np.int64(1)):
+        ops[0].target_index = target
+        assert compile_list() is None
+    ops[0].target_index = 299
+    c.add_gate("MUL", 0, a=2)
+    assert compile_list() is None
+
+
 @pytest.mark.parametrize("expose", [False, True])
 @pytest.mark.parametrize("d", [2, 3, 5, 65537])
 def test_tableau_runner_compiles_like_the_python_path(d, expose, monkeypatch):
