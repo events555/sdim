@@ -1,0 +1,436 @@
+WARNINGS py312-old cibw:nonative:tests/test_native.py,tests/test_frame_sampler.py,tests/test_program.py,tests/test_circuit.py,tests/test_dem_compact.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old cibw:pure:tests/test_native.py,tests/test_frame_sampler.py,tests/test_program.py,tests/test_circuit.py,tests/test_dem_compact.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_api_hygiene.py
+===============================
+tests/test_api_hygiene.py::test_package_docstring_lists_only_names_that_exist
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+tests/test_api_hygiene.py::test_package_docstring_lists_only_names_that_exist
+tests/test_api_hygiene.py::test_package_docstring_lists_only_names_that_exist
+tests/test_api_hygiene.py::test_package_docstring_lists_only_names_that_exist
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_circuit.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_circuit_io.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated
+    warnings.warn("bitcount function is deprecated",
+WARNINGS py312-old t:native:tests/test_composite_tableau.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+NONZERO py312-old rc=5 host=login31 secs=1 job=t:native:tests/test_dem_sampler.py :: no tests ran in 0.36s
+WARNINGS py312-old t:native:tests/test_dem_sampler_dtype.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+
+tests/test_dem_sampler_dtype.py::test_auto_rule_for_primes_across_the_range
+tests/test_dem_sampler_dtype.py::test_auto_rule_for_primes_across_the_range
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated
+    warnings.warn("bitcount function is deprecated",
+WARNINGS py312-old t:native:tests/test_frame_arrays.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_frame_events.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_frame_packed.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_gate.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_jit_modes.py
+===============================
+tests/test_jit_modes.py::test_every_kernel_keeps_the_on_disk_cache
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+tests/test_jit_modes.py::test_every_kernel_keeps_the_on_disk_cache
+tests/test_jit_modes.py::test_every_kernel_keeps_the_on_disk_cache
+tests/test_jit_modes.py::test_every_kernel_keeps_the_on_disk_cache
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_magic_theory.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_negative_indices.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_statevector_oracle.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_t_gates.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+
+tests/test_t_gates.py: 18 warnings
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/repo/tests/test_t_gates.py:205: DeprecationWarning: `product` is deprecated as of NumPy 1.25.0, and will be removed in NumPy 2.0. Please use `prod` instead.
+    check(power)
+
+tests/test_t_gates.py::test_prime_test_is_exact_below_two_to_the_31
+tests/test_t_gates.py::test_prime_test_is_exact_below_two_to_the_31
+tests/test_t_gates.py::test_prime_test_is_exact_below_two_to_the_31
+tests/test_t_gates.py::test_prime_test_is_exact_below_two_to_the_31
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated
+    warnings.warn("bitcount function is deprecated",
+WARNINGS py312-old t:native:tests/test_tomography.py
+===============================
+tests/test_tomography.py::test_random_circuits[5-2]
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+tests/test_tomography.py::test_random_circuits[5-2]
+tests/test_tomography.py::test_random_circuits[5-2]
+tests/test_tomography.py::test_random_circuits[5-2]
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:native:tests/test_unitary_protocols.py
+===============================
+../venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-native/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-native/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+
+tests/test_unitary_protocols.py: 208 warnings
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/repo/tests/test_unitary_protocols.py:105: DeprecationWarning: `product` is deprecated as of NumPy 1.25.0, and will be removed in NumPy 2.0. Please use `prod` instead.
+    check(power)
+WARNINGS py312-old t:numba:tests/test_api_hygiene.py
+===============================
+tests/test_api_hygiene.py::test_package_docstring_lists_only_names_that_exist
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+tests/test_api_hygiene.py::test_package_docstring_lists_only_names_that_exist
+tests/test_api_hygiene.py::test_package_docstring_lists_only_names_that_exist
+tests/test_api_hygiene.py::test_package_docstring_lists_only_names_that_exist
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:numba:tests/test_circuit.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:numba:tests/test_circuit_io.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+tests/test_circuit_io.py::test_isprime_matches_sympy
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated
+    warnings.warn("bitcount function is deprecated",
+WARNINGS py312-old t:numba:tests/test_composite_tableau.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+NONZERO py312-old rc=5 host=login31 secs=1 job=t:numba:tests/test_dem_sampler.py :: no tests ran in 0.37s
+WARNINGS py312-old t:numba:tests/test_dem_sampler_dtype.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+
+tests/test_dem_sampler_dtype.py::test_auto_rule_for_primes_across_the_range
+tests/test_dem_sampler_dtype.py::test_auto_rule_for_primes_across_the_range
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated
+    warnings.warn("bitcount function is deprecated",
+WARNINGS py312-old t:numba:tests/test_frame_arrays.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:numba:tests/test_frame_events.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:numba:tests/test_frame_packed.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:numba:tests/test_gate.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:numba:tests/test_jit_modes.py
+===============================
+tests/test_jit_modes.py::test_every_kernel_keeps_the_on_disk_cache
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+tests/test_jit_modes.py::test_every_kernel_keeps_the_on_disk_cache
+tests/test_jit_modes.py::test_every_kernel_keeps_the_on_disk_cache
+tests/test_jit_modes.py::test_every_kernel_keeps_the_on_disk_cache
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:numba:tests/test_magic_theory.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:numba:tests/test_negative_indices.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:numba:tests/test_statevector_oracle.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:numba:tests/test_t_gates.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+
+tests/test_t_gates.py: 18 warnings
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/repo/tests/test_t_gates.py:205: DeprecationWarning: `product` is deprecated as of NumPy 1.25.0, and will be removed in NumPy 2.0. Please use `prod` instead.
+    check(power)
+
+tests/test_t_gates.py::test_prime_test_is_exact_below_two_to_the_31
+tests/test_t_gates.py::test_prime_test_is_exact_below_two_to_the_31
+tests/test_t_gates.py::test_prime_test_is_exact_below_two_to_the_31
+tests/test_t_gates.py::test_prime_test_is_exact_below_two_to_the_31
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated
+    warnings.warn("bitcount function is deprecated",
+WARNINGS py312-old t:numba:tests/test_tomography.py
+===============================
+tests/test_tomography.py::test_random_circuits[5-2]
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+tests/test_tomography.py::test_random_circuits[5-2]
+tests/test_tomography.py::test_random_circuits[5-2]
+tests/test_tomography.py::test_random_circuits[5-2]
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+WARNINGS py312-old t:numba:tests/test_unitary_protocols.py
+===============================
+../venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+../venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/venv-pure/lib/python3.12/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+
+tests/test_unitary_protocols.py: 208 warnings
+  /tmp/pymatrix-b17/work/b17-py312-old/py312-old/repo/tests/test_unitary_protocols.py:105: DeprecationWarning: `product` is deprecated as of NumPy 1.25.0, and will be removed in NumPy 2.0. Please use `prod` instead.
+    check(power)

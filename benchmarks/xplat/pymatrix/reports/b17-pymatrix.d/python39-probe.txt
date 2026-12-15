@@ -1,0 +1,5 @@
+Using Python 3.9.25 environment at: /tmp/pymatrix-b17/probe39
+error: No solution found when resolving dependencies
+  cause: Because the current Python version (3.9.25) does not satisfy Python>=3.11 and sdim==1.4.0 depends on Python>=3.11, we can conclude that sdim==1.4.0 cannot be used.
+         And because only sdim==1.4.0 is available and you require sdim, we can conclude that your requirements are unsatisfiable.
+status=1

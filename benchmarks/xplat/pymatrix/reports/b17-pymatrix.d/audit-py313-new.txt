@@ -1,0 +1,2 @@
+NONZERO py313-new rc=5 host=login30 secs=2 job=t:native:tests/test_dem_sampler.py :: no tests ran in 0.55s
+NONZERO py313-new rc=5 host=login30 secs=1 job=t:numba:tests/test_dem_sampler.py :: no tests ran in 0.53s
