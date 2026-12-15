@@ -27,11 +27,14 @@ variable, attribute or keyword of the enclosing functions and classes, or of the
 comment block directly precedes): there the text most likely names the variable, and renaming it
 in prose only would desynchronise the two. L -> d is likewise skipped where d is an identifier.
 
-The reviewed exceptions are the RULES table below: per file, a rule selects zones (by a substring
-of the zone or by the Markdown section it is in) and fixes their decision, or replaces exact text.
-Rules are matched by content, not line numbers, so the script can be re-applied on a later head.
-A rule that matches nothing is reported as stale; a zone with a doubtful automatic decision that
-no rule covers is reported as unreviewed.
+The reviewed exceptions are the RULES table at the end of this file: per file, a rule selects zones
+(by a substring of the zone or by the Markdown section it is in) and fixes their decision, renames
+a symbol that means something else (a probability q becomes r or t), or replaces exact text.
+EXCLUDE lists the files that are left alone, and CODE_EDITS exact edits of comments in Markdown
+code blocks. Rules are matched by content, not line numbers, so the script can be re-applied on a
+later head. A rule that matches nothing is reported as stale; a zone with a doubtful automatic
+decision that no rule covers is reported as unreviewed; the zones kept because q and d are both
+present are listed.
 
 Usage::
 
@@ -91,8 +94,11 @@ class Rule:
     subs: exact (old, new) replacements of zone text, applied before the symbol rewrite, each of
     which must match. code: inline code spans (exact text, backticks excluded) whose content is
     mathematics and is rewritten as prose. protect: exact substrings of the zone that are left as
-    they are (quoted messages, names). post: exact (old, new) replacements applied after the
-    symbol rewrite (notes in the new notation). many: the rule may select more than one zone.
+    they are (quoted messages, names). rename: (symbol, letter) pairs; every standalone symbol of
+    the prose is renamed to the letter after subs and before the symbol rewrite (a probability q
+    becomes r so that the dimension can take q), and the letter must not be in the prose already.
+    post: exact (old, new) replacements applied after the symbol rewrite (notes in the new
+    notation). many: the rule may select more than one zone.
     """
     why: str
     contains: str | None = None
@@ -101,15 +107,19 @@ class Rule:
     subs: tuple = ()
     code: tuple = ()
     protect: tuple = ()
+    rename: tuple = ()
     post: tuple = ()
     many: bool = False
     hits: int = 0
 
 
-# RULES is filled in at the end of this file, after the review.
+# RULES, EXCLUDE and CODE_EDITS are filled in at the end of this file, after the review.
 RULES: dict[str, list[Rule]] = {}
 # Files (globs) that are never rewritten, with the reason.
 EXCLUDE: dict[str, str] = {}
+# Exact edits outside the zones (comments in Markdown code blocks): path -> [(why, old, new)].
+# Each old text must occur exactly once in the file.
+CODE_EDITS: dict[str, list[tuple[str, str, str]]] = {}
 
 
 # --------------------------------------------------------------------------------------------
@@ -456,8 +466,6 @@ def decide(zone: Zone):
                                               "identifier d in scope" if "d" in ids else "d kept"))
     if conv_d and not has_L and DISTANCE_WORDS.search(zone.text):
         zone.flags.append("d -> q in a zone that talks about codes")
-    if has_q and has_d and not rule:
-        zone.flags.append("q and d")
     zone.decision = ("d->q " if conv_d else "") + ("L->d" if conv_L else "")
     zone.decision = zone.decision.strip() or "keep"
     for p, s in occ:
@@ -489,6 +497,24 @@ def apply_subs(zone: Zone, rule: Rule, problems: list) -> None:
             continue
         zone.text = zone.text.replace(old, new)
     protect(zone)
+
+
+def apply_renames(zone: Zone, rule: Rule, problems: list) -> None:
+    for sym, letter in rule.rename:
+        occ = [p for p, s in find_symbols(zone, rule.code) if s == sym]
+        clash = re.compile(r"(?<![A-Za-z0-9_.'\"`\\])" + re.escape(letter) + r"(?![A-Za-z0-9_'\"`(])")
+        wrapped = {(a, b) for a, b, ca, cb in zone.code_spans if zone.text[ca:cb] in rule.code}
+        prot = [p for p in zone.protected if p not in wrapped]
+        if any(not inside(m.start(), prot) for m in clash.finditer(zone.text)):
+            problems.append(f"{zone.path}:{zone.line}: cannot rename {sym} to {letter}: "
+                            f"{letter} is in the prose already")
+            continue
+        if not occ:
+            problems.append(f"{zone.path}:{zone.line}: rename {sym} -> {letter} matches nothing")
+            continue
+        for p in sorted(occ, reverse=True):
+            zone.text = zone.text[:p] + letter + zone.text[p + 1:]
+        protect(zone)
 
 
 def select_rule(zone: Zone, rules: list[Rule], problems: list):
@@ -532,6 +558,8 @@ def process_file(root: str, path: str, problems: list) -> tuple[str, str, list[Z
         original = z.text
         if z.rule and z.rule.subs:
             apply_subs(z, z.rule, problems)
+        if z.rule and z.rule.rename:
+            apply_renames(z, z.rule, problems)
         decide(z)
         new = z.text
         for a, b, rep in sorted(z.edits, reverse=True):
@@ -549,7 +577,13 @@ def process_file(root: str, path: str, problems: list) -> tuple[str, str, list[Z
         pieces.append(new)
         last = z.start + len(original)
     pieces.append(text[last:])
-    return text, "".join(pieces), zones
+    result = "".join(pieces)
+    for why, old, new in CODE_EDITS.get(path, []):
+        if text.count(old) != 1 or result.count(old) != 1:
+            problems.append(f"{path}: code edit {old!r} ({why}) does not match exactly once")
+            continue
+        result = result.replace(old, new)
+    return text, result, zones
 
 
 def changelog_text(root: str) -> str:
@@ -682,6 +716,7 @@ def main(argv=None) -> int:
         key = (z.kind, z.decision)
         stats[key] = stats.get(key, 0) + 1
     unreviewed = [z for z in all_zones if z.flags and z.rule is None]
+    mixed = [z for z in all_zones if "q and d both present" in z.reasons and z.rule is None]
     edits = sum(len(z.edits) for z in all_zones)
 
     if args.dump:
@@ -710,6 +745,9 @@ def main(argv=None) -> int:
         print(f"  {z.path}:{z.line} {z.decision}: {'; '.join(z.flags)}")
     if len(unreviewed) > 50:
         print(f"  ... {len(unreviewed) - 50} more (see --dump)")
+    print(f"zones left unchanged because q and d are both present and no rule decides: {len(mixed)}")
+    for z in mixed:
+        print(f"  {z.path}:{z.line}")
     print(f"headings whose anchor changes: {len(anchors)}")
     for path, a, b in anchors:
         print(f"  {path}: #{a} -> #{b}")
@@ -734,19 +772,260 @@ def main(argv=None) -> int:
 
 CHANGELOG_ENTRY = f"""\
 - {MARKER}
-  (before: d and L), in the README and the notes in `benchmarks/`. Unchanged: names in code and on
-  the command line (parameters and fields such as `d`, `L` or `dimension`, options such as `--d`),
-  error messages and other strings, benchmark and fingerprint keys such as
-  `rotated-L3-r3-d65537-...`, the tables and suite titles that `benchmarks/compare/run.py` writes
-  into `benchmarks/COMPARISON.md`, the printed output of the benchmark scripts, and
-  `sdim/tableau/MAGIC.md`, where q names a qudit (a note at its top says so). Earlier entries of
-  this changelog keep the notation of their time.
+  (before: d and L), in the README, `sdim/tableau/COMPOSITE.md` and the notes in `benchmarks/`.
+  Unchanged: names in code and on the command line (parameters and fields such as `d`, `L` or
+  `dimension`, options such as `--d`), error messages and other strings, benchmark and fingerprint
+  keys such as `rotated-L3-r3-d65537-...`, the tables and suite titles that
+  `benchmarks/compare/run.py` writes into `benchmarks/COMPARISON.md`, the printed output of the
+  benchmark scripts, and `sdim/tableau/MAGIC.md`, where q names a qudit (a note at its top says
+  so). Earlier entries of this changelog keep the notation of their time.
 """
 CHANGELOG_PY = f"""\
   {PY_MARKER}, except where they name a variable,
   parameter or option `d` or `L` of the code, and in the benchmark scripts whose options, printed
   output or keys use the old names.
 """
+
+
+# --------------------------------------------------------------------------------------------
+# The review: files left alone, edits in code blocks, and the decisions for single zones.
+# Every rule says why. AUTO rules only record that a doubtful automatic decision was checked.
+
+EXCLUDE.update({
+    "tools/*": "the notation tools describe both notations",
+    "benchmarks/bench_sampling.py": "L and d are its parameters, and it prints L=",
+    "benchmarks/bench_fault_count.py": "it prints L= for the distance, as its docstring says",
+    "benchmarks/bench_magic_*.py": "--d is the dimension, and the docstring is its --help text",
+    "benchmarks/profile_*.py": "already in the new notation (q the dimension, d the distance)",
+    "benchmarks/compare/*.py": "its Spec fields and result keys are L and d; it writes the "
+                               "tables and suite titles of COMPARISON.md",
+    "benchmarks/compare/adapters/*.py": "the adapters' parameters are L and d, and q is a qudit "
+                                        "index in the QuickQudits adapter",
+})
+
+CODE_EDITS.update({
+    "README.md": [
+        ("a comment, the dimension",
+         "# int64 arrays of values mod d, shape (shots, detectors)",
+         "# int64 arrays of values mod q, shape (shots, detectors)"),
+        ("a comment, the dimension",
+         "# uint32 at d = 1000003", "# uint32 at q = 1000003"),
+    ],
+})
+
+
+def _ack(path: str, *keys: str) -> None:
+    """Zones whose automatic decision (d -> q in a text about codes) was read and is right."""
+    RULES.setdefault(path, []).extend(Rule("reviewed: d is the dimension", contains=k)
+                                      for k in keys)
+
+
+RULES.update({
+    "CHANGELOG.md": [Rule("past entries keep the notation of their time", action=KEEP)],
+    "README.md": [
+        Rule("d is the dimension and L the distance; q = 3 is the dimension already",
+             contains="`fired` is a `FiredMechanisms`, four", action=OLD),
+        Rule("d is the dimension and L the distance; q is the dimension already",
+             contains="It reads the same random", action=OLD),
+        Rule("`prob <= 1 - 1/d` is a formula in the dimension",
+             contains="The dimension has to be", code=("prob <= 1 - 1/d",)),
+        Rule("q is a probability there; it becomes r so that the dimension can take q",
+             contains="`from_circuit` compiles both into a",
+             subs=(("a group of total probability q becomes one line with probability "
+                    "`min(1, q d / (d - 1))`",
+                    "a group of total probability r becomes one line with probability "
+                    "`min(1, r q / (q - 1))`"),),
+             action=OLD),
+        Rule("`w = exp(2 pi i / d)` is a formula in the dimension",
+             contains="`T` and `T_INV` (alias `T_DAG`) are", code=("w = exp(2 pi i / d)",)),
+        Rule("this section is in the new notation already (d is the distance)",
+             section=r"Fast decoding at q = 2", action=KEEP, many=True),
+    ],
+    "benchmarks/PROFILE.md": [
+        Rule("in the new notation already", action=KEEP),
+        Rule("says which parts of COMPARISON.md keep the old notation",
+             contains="This profile splits every step", action=KEEP,
+             subs=(("(COMPARISON.md writes d for the\ndimension and L for the distance.)",
+                    "(The tables and suite titles that\n`compare/run.py` writes into COMPARISON.md "
+                    "use d for the dimension and L for the distance.)"),)),
+    ],
+    "benchmarks/COMPARISON.md": [
+        Rule("suite title written by compare/run.py", contains="## stim at d = 2: sdim against stim",
+             action=KEEP),
+        Rule("suite title written by compare/run.py", contains="## xtim at d = 2: per-Pauli",
+             action=KEEP),
+        Rule("suite title written by compare/run.py",
+             contains="## sdim against QuickQudits at prime d", action=KEEP),
+        Rule("says that the generated parts keep the harness's names",
+             contains="A full run rewrites the", action=KEEP,
+             post=(("environment is installed.",
+                    "environment is installed. The generated sections and the suite titles keep "
+                    "the harness's names, d\nfor the qudit dimension and L for the code distance; "
+                    "the hand-written parts write q and d."),)),
+        Rule("d is the dimension and L the distance; q is the dimension already",
+             contains="- **stim (d = 2)", action=OLD),
+        Rule("d is the dimension and L the distance; q is the dimension already",
+             contains="- **One run on one", action=OLD),
+        Rule("1..d-1 runs over the non-zero residues",
+             contains="The statistics checks are two-proportion",
+             subs=(("1..d-1", "1..q-1"),), action=OLD),
+    ],
+    "benchmarks/README.md": [
+        Rule("q is the dimension and d the distance already",
+             contains="`bench_compile_latency.py` times the set-up steps", action=KEEP),
+        Rule("d is the dimension and L the distance; `surface_code(L, q)` is code",
+             contains="| Key | Row |", action=OLD),
+        Rule("says which scripts keep the old names",
+             contains="Every step of sdim and", action=KEEP,
+             post=(("sweeps show where each step stands, and new features add their rows here.",
+                    "sweeps show where each step stands, and new features add their rows here. "
+                    "Here q is the qudit\ndimension and d the code distance. Some scripts keep "
+                    "the old names in their options and\nprinted output: `--d` is the dimension "
+                    "in `bench_magic_*.py`, `bench_sampling.py` and\n`bench_fault_count.py` print "
+                    "L for the distance, and the tables and suite titles that\n`compare/run.py` "
+                    "writes into COMPARISON.md use d for the dimension and L for the distance."),)),
+    ],
+    "benchmarks/compare/README.md": [
+        Rule("d is the dimension and L the distance; q is the dimension already",
+             contains="The full suite is `nice", action=OLD),
+    ],
+    "sdim/tableau/MAGIC.md": [
+        Rule("q names a qudit throughout, as in the kernels; a note says so", action=KEEP),
+        Rule("the notation note", contains="Every formula below is in", action=KEEP,
+             post=(("Section 12 maps formulas to tests.",
+                    "Section 12 maps formulas to tests. Notation: this note writes $d$ for the "
+                    "qudit dimension, which the README and the other notes call $q$, because $q$ "
+                    "names a qudit here, as in the code it explains (`sdim.magic` and the backward "
+                    "kernel of `sdim.dem`)."),)),
+    ],
+    "sdim/tableau/COMPOSITE.md": [
+        Rule("$2d$ is twice the dimension", contains="`WeylTableau.measure_z`",
+             subs=(("$2d$", "$2q$"),), action=OLD),
+    ],
+    # Python docstrings and comments
+    "tests/test_circuit_io.py": [
+        Rule("`d <dimension>` is the file format's line", contains="Older versions wrote d <dimension>",
+             action=KEEP),
+        Rule("`d <dimension>` is the file format's line",
+             contains="The dimension line still starts", action=KEEP),
+    ],
+    "sdim/tableau/_draws.py": [
+        Rule("d is the argument of draw(d)", contains="The bound `getrandbits` that `draw(d)`",
+             action=KEEP),
+    ],
+    "shepherd/src/shepherd/codes/css.py": [
+        Rule("repetition_code(L, q) and surface_code(L, q) are signatures", contains="css.py -- qudit CSS codes",
+             action=KEEP),
+    ],
+    "tests/_magic_circuits.py": [
+        Rule("lam(d) is a function of its argument d",
+             contains="Test circuits for tests/test_magic_theory.py. Test", action=KEEP),
+    ],
+    "shepherd/src/shepherd/codes/surface/rotated_memory_z.py": [
+        Rule("d is the distance already", contains='rotated_memory_z.py -- the "rotated_memory_z" code:',
+             action=KEEP),
+    ],
+    "shepherd/tests/test_pymatching_batch.py": [
+        Rule("d is the distance already", contains="The rotated d = 5", action=KEEP),
+        Rule("d is the distance already (the test's parameter L)", contains="At d = 11 and",
+             action=KEEP),
+    ],
+    "tests/_statevector.py": [
+        Rule("reviewed: d is the dimension; the quoted message is left as it is",
+             contains="An exact statevector oracle for",
+             protect=('"the statevector oracle is a small-d test tool"',)),
+    ],
+    "tests/test_composite_tableau.py": [
+        Rule("2d is twice the dimension", contains="2d - 1, not d", subs=(("2d - 1", "2q - 1"),),
+             action=OLD),
+    ],
+    "sdim/tableau/tableau_composite.py": [
+        Rule("2d is twice the dimension", contains="Returns (values * k) %", subs=(("mod 2d", "mod 2q"),),
+             action=OLD),
+    ],
+    "sdim/dem.py": [
+        Rule("q is a probability; it becomes r", contains="Compact detector error models (DEMs)",
+             rename=(("q", "r"),), action=OLD),
+        Rule("q is a probability; it becomes r (d is a local of to_lines)",
+             contains="Expands the model into independent", rename=(("q", "r"),), action=OLD),
+        Rule("q is a probability; it becomes t, as r is the rank (d is a local of "
+             "to_generator_lines)",
+             contains="Replaces every mechanism by one", rename=(("q", "t"),), action=OLD),
+    ],
+    "sdim/magic.py": [
+        Rule("q is a probability; it becomes t, as r counts rows (d is a local of "
+             "to_generator_lines)",
+             contains="The first-order decoder model: one", rename=(("q", "t"),), action=OLD),
+    ],
+    "tests/test_dem_table_lines.py": [
+        Rule("q is a probability; it becomes r", contains="Tests of first-order lines for",
+             rename=(("q", "r"),), action=OLD),
+        Rule("q is a probability; it becomes r", contains="X 0.01, X**2 0.02 and",
+             rename=(("q", "r"),), action=OLD),
+        Rule("q is a probability; it becomes r", contains="The line moves the detector",
+             rename=(("q", "r"),), action=OLD),
+        Rule("q is a probability; it becomes r", contains="X with probability 0.6 at",
+             rename=(("q", "r"),), action=OLD),
+    ],
+    "shepherd/src/shepherd/decoders/pymatching_binarized_qudit_syndromes.py": [
+        Rule("q is a probability; it becomes t, as r is a residual",
+             contains='pymatching_binarized_qudit_syndromes.py -- the "pymatching" decoder:',
+             rename=(("q", "t"),), action=OLD),
+    ],
+    "shepherd/src/shepherd/decoders/pymatching_keppens.py": [
+        Rule("q = pi / d is a probability and becomes r; the paper's q is the dimension",
+             contains='pymatching_keppens.py -- the "pymatching_keppens" decoder:',
+             subs=(("weight log((1 - q) / q) with q = pi / d",
+                    "weight log((1 - r) / r) with r = pi / d"),), action=OLD),
+    ],
+    "shepherd/src/shepherd/decoders/edges.py": [
+        Rule("q is the dimension already; the probability q becomes r",
+             contains="edges.py -- where a decoder's",
+             subs=(("pi = min(1, q d / (d - 1)), q being the group's total",
+                    "pi = min(1, r q / (q - 1)), r being the group's total"),), action=KEEP),
+    ],
+    "tests/_law.py": [
+        Rule("d is the dimension; the one q is the dimension already",
+             contains="Exact joint laws of detectors", action=OLD),
+    ],
+    "tests/test_dem_sampler_dtype.py": [
+        Rule("d is the dimension; the one q is the dimension already",
+             contains="Tests for the `dtype` argument", action=OLD),
+    ],
+    "shepherd/src/shepherd/noise_model.py": [
+        Rule("d is a local for the dimension, which Args call q",
+             contains="circuit_level with Z-biased gate noise", action=OLD),
+    ],
+})
+
+_ack("README.md", "`dem.compile_sampler(seed, fast=True)` and `dem.sample(shots, seed,",
+     "Mechanisms with equal probability are",
+     "`Program(circuit).sample_detectors(shots)` samples detectors with the",
+     "Under the same seeds these",
+     '`sample_detectors(shots, method="dem")` and `iter_detectors(shots, method="dem")`',
+     "At d = 2 and 3", "sdim samples noisy qudit Clifford+T", "The faults of a shot")
+_ack("benchmarks/COMPARISON.md", "| Noise | Where it")
+_ack("benchmarks/README.md", "Measured on a 4-core machine with", "Where rotating rows are read")
+_ack("benchmarks/compare/README.md", "| Status | Meaning |")
+_ack("sdim/dem.py", "Probability of each line mechanism")
+_ack("sdim/magic.py", "Analysis of qudit Clifford+T circuits:", "The law of a fault set from its totals (section",
+     "Builds the extended detector error", "Draws batches of detector and")
+_ack("sdim/pauli_channel.py", "The sampling form of one")
+_ack("sdim/program.py", "Per-noise-gate parameters for sampling noise")
+_ack("sdim/tableau/tableau_runner.py", "A compiled gate loop for")
+_ack("shepherd/src/shepherd/decoders/_certify.py", "Certificates that let the default",
+     "Predicts the shots whose matching")
+_ack("shepherd/src/shepherd/decoders/pymatching_binarized_qudit_syndromes.py",
+     "Whether `decode_shots` may decode with",
+     "The shots of `active` that still have a residual on a matchable detector,")
+_ack("shepherd/src/shepherd/worker.py", "Draws and decodes shots of")
+_ack("shepherd/tests/test_magic_tasks.py", "Tasks whose circuit has T")
+_ack("shepherd/tests/test_pymatching.py", 'Tests of the "pymatching" decoder')
+_ack("tests/test_dem_gates.py", "Randomized gate-by-gate cross-checks of the")
+_ack("tests/test_magic_chains.py", "Tests of the chain form")
+_ack("tests/test_magic_verification.py", "Post-selection in the exact magic")
+_ack("tests/test_pauli_classes.py", "The float 2/3 is below")
+_ack("tests/test_tableau_bits.py", "Tests of the bit-packed tableau")
 
 
 if __name__ == "__main__":

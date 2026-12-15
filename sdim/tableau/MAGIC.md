@@ -2,7 +2,7 @@
 
 This note is the theory behind `sdim.magic`. It gives the qudit version of the extended detector error model of I. H. Kim, "Extended detector error model" (arXiv 2612.09313, equations (5), (6), (9), (10), (11), Theorem 1 and appendix A) and of the model definition in xtim (`docs/xdem.md`, sections 1 to 3). It covers every prime $d \ge 3$. The qutrit case $d = 3$ is included from the start, and section 9 lists every place where it differs from $d \ge 5$.
 
-Every formula below is in integers mod $d$, with one sum mod 9 at $d = 3$. No formula needs a $d \times d$ matrix, a loop over residues or a stabilizer tableau. Section 11 gives the cost of every object. Every formula is implemented as plain reference code in `tests/_magic_sparse.py` and `tests/_magic_reference.py` and checked in `tests/test_magic_theory.py` against a dense statevector at $d = 3, 5, 7$. Section 12 maps formulas to tests.
+Every formula below is in integers mod $d$, with one sum mod 9 at $d = 3$. No formula needs a $d \times d$ matrix, a loop over residues or a stabilizer tableau. Section 11 gives the cost of every object. Every formula is implemented as plain reference code in `tests/_magic_sparse.py` and `tests/_magic_reference.py` and checked in `tests/test_magic_theory.py` against a dense statevector at $d = 3, 5, 7$. Section 12 maps formulas to tests. Notation: this note writes $d$ for the qudit dimension, which the README and the other notes call $q$, because $q$ names a qudit here, as in the code it explains (`sdim.magic` and the backward kernel of `sdim.dem`).
 
 ### 1. Conventions
 

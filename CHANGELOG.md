@@ -183,6 +183,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Documentation notation: q is now the qudit dimension and d the code distance
+  (before: d and L), in the README, `sdim/tableau/COMPOSITE.md` and the notes in `benchmarks/`.
+  Unchanged: names in code and on the command line (parameters and fields such as `d`, `L` or
+  `dimension`, options such as `--d`), error messages and other strings, benchmark and fingerprint
+  keys such as `rotated-L3-r3-d65537-...`, the tables and suite titles that
+  `benchmarks/compare/run.py` writes into `benchmarks/COMPARISON.md`, the printed output of the
+  benchmark scripts, and `sdim/tableau/MAGIC.md`, where q names a qudit (a note at its top says
+  so). Earlier entries of this changelog keep the notation of their time.
 - `Program.sample_measurements(shots, method="tableau")` runs each shot on the stabilizer tableau,
   noise included, as `simulate(shots=1)` does, and returns the outcomes as an array (one column per
   M, M_X and RESET in circuit order, as the default `method="frame"`) without building a
