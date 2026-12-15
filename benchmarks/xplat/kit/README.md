@@ -1,0 +1,222 @@
+# sdim cross-platform validation kit
+
+This kit builds sdim's wheel on **your** Windows or macOS machine with the platform's real
+compiler (MSVC on Windows; Apple clang and ld64 on macOS), installs it into a fresh virtual
+environment, runs the same tests as the release CI, and prints a short summary for you to paste
+back into the chat.
+
+It runs one script, [validate.py](validate.py). The script uses only the Python standard library
+and works the same way on Windows, macOS and Linux.
+
+What the kit does and does not do:
+
+- It needs **no admin rights and no sudo**.
+- It changes nothing outside its own work directory: no PATH edits, no registry edits, and
+  nothing in your global Python.
+- It **never** commits, pushes, uploads or phones home.
+- Its only network use is `pip`, which downloads sdim's dependencies (numpy, numba, scipy,
+  pytest, the build tools) from PyPI. With `--install-pythons` it also uses `uv` to download
+  Pythons.
+
+> **Do not push anything to GitHub from these machines.** Every push to the repository triggers
+> the `wheels.yml` workflow, and a push to `main` or `dev` **publishes to PyPI or TestPyPI**.
+> If you ever do have to push a commit, its subject line must contain `[skip ci]`. The kit itself
+> never runs git commands that write anything.
+
+## Levels and how long they take
+
+| level | what it does | your time (typical laptop) |
+|---|---|---|
+| `compile` | Builds the wheel for one Python (3.13 by default) with the real compiler, installs it, imports `sdim._native`, prints the backend report, runs `tests/test_native.py`, and lists the native libraries the extension links | **5 to 15 min** (the first run also downloads about 150 MB of packages) |
+| `quick` | `compile`, plus the five CI test files and the fingerprint check | 20 to 30 min |
+| `standard` | Exactly what the Python 3.13 CI job runs: the fingerprints in all modes and the full test suite except `tests/test_tomography.py` | 1 to 2 h |
+| `release` | Builds and tests a wheel for every Python 3.11 to 3.14 it finds, and prints a SHA256 for each. Wheels stay on your disk; nothing is uploaded. | several hours |
+
+**`compile` is the one we need first.**
+
+## 1. Prerequisites (one time)
+
+### Windows 10/11 (x64)
+
+Open **PowerShell** (you do not need "Run as administrator"; winget asks for approval itself if
+it needs it) and run:
+
+```powershell
+winget install Python.Python.3.13
+winget install Git.Git
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
+```
+
+You can also install Python from <https://www.python.org/downloads/windows/> (the 64-bit
+installer, with the "py launcher" option ticked), and the Build Tools from
+<https://visualstudio.microsoft.com/visual-cpp-build-tools/>: tick the
+**"Desktop development with C++"** workload.
+
+The Build Tools download is about 2 to 3 GB and takes 10 to 20 min. **Close and reopen
+PowerShell afterwards** so that `py` and `git` are found.
+
+You do *not* need a "Developer PowerShell": the kit finds Visual Studio with `vswhere.exe` and
+loads the compiler environment by itself.
+
+### macOS (Apple silicon or Intel)
+
+In **Terminal**:
+
+```bash
+xcode-select --install          # Apple's command line tools (clang, ld64); skip if already installed
+```
+
+For Python 3.13 you have two options:
+
+- the macOS installer from <https://www.python.org/downloads/macos/> ("universal2"; it provides
+  `python3.13`), or
+- `uv`: install it with `curl -LsSf https://astral.sh/uv/install.sh | sh`, then run
+  `uv python install 3.13`.
+
+The stock `/usr/bin/python3` (3.9) is enough to *run* the kit, but the kit needs a Python 3.11+
+to build and test with. It finds `python3.13` from python.org, Homebrew or `uv` by itself.
+
+## 2. Get the code (one time)
+
+From the folder where you want the checkout:
+
+```bash
+git clone --branch wp7-xplat-kit https://github.com/events555/sdim.git
+cd sdim
+```
+
+## 3. Run it
+
+From the checkout folder (`sdim`):
+
+**Windows** (PowerShell or cmd):
+
+```powershell
+py -3.13 benchmarks\xplat\kit\validate.py --level compile
+```
+
+**macOS, native (arm64 on Apple silicon, x86_64 on Intel):**
+
+```bash
+python3 benchmarks/xplat/kit/validate.py --level compile
+```
+
+**macOS, the x86_64 wheel on an Apple-silicon Mac (under Rosetta 2):**
+
+```bash
+softwareupdate --install-rosetta --agree-to-license    # only once, if Rosetta is not installed yet
+python3 benchmarks/xplat/kit/validate.py --level compile --arch x86_64
+```
+
+With `--arch x86_64`, the kit starts every compiler, Python and test process with
+`arch -x86_64`. The compiler then produces an x86_64 wheel (`macosx_10_15_x86_64`), which the
+kit tests under Rosetta. Use a **universal2** Python for this (python.org's installer, or
+`uv python install cpython-3.13-macos-x86_64`). Typing `arch -x86_64 python3 ...` in front of
+the command works too.
+
+On one Apple-silicon Mac, please run **both** macOS commands, one after the other. Each
+architecture gets its own work directory: `~/sdim-xplat-work-arm64` and
+`~/sdim-xplat-work-x86_64`.
+
+The console shows one line per phase, with the elapsed time. Long phases print a heartbeat every
+5 minutes. All compiler and test output goes to log files in the work directory, which is
+`C:\sx` on Windows (or `%LOCALAPPDATA%\sx` if `C:\sx` cannot be created).
+
+For the other levels, replace `compile` with `quick`, `standard` or `release`.
+
+## 4. What to paste back
+
+At the end the kit prints a block of at most 60 lines between these two markers:
+
+```
+======================== COPY FROM HERE ========================
+...
+======================== COPY UNTIL HERE =======================
+```
+
+**Paste that block into the chat.** If we ask for more, send the zip file it names, for example
+`sdim-xplat-win-amd64-9e221039.zip`. The zip is in the work directory and contains the logs,
+`report.md` and `report.json`.
+
+The exit code is 0 only if every phase passed. A failed build is still useful to us: the
+summary lists **every** compile and link error, grouped by source file (the build keeps going
+after the first error), so a single run tells us everything that needs fixing.
+
+## 5. Stopping and resuming
+
+You can stop a run with Ctrl+C at any time; a laptop going to sleep is also fine. To continue,
+run the same command again with `--resume` added:
+
+```bash
+python3 benchmarks/xplat/kit/validate.py --level compile --resume
+```
+
+Phases that already passed are skipped, and the report shows which run did which phase. Without
+`--resume`, the kit starts over.
+
+After a passing run, the venvs and build trees are deleted. The wheels, logs and reports are
+kept (add `--keep` to keep everything). To free all of the space, delete the work directory.
+
+## 6. Troubleshooting (top 5)
+
+1. **Windows: "Visual Studio C++ build tools not found"** or "vcvars64.bat failed". The
+   "Desktop development with C++" workload is missing. Rerun the `winget install
+   Microsoft.VisualStudio.2022.BuildTools ...` line above. Alternatively, open the "Visual Studio
+   Installer", choose *Modify*, tick the workload, and run the kit again with `--resume`. If the
+   message says the Ninja generator is not usable, run the kit from the
+   **"x64 Native Tools Command Prompt for VS 2022"** (Start menu) or add `--generator vs`.
+2. **"no usable Python 3.13"**:
+   - Windows: check that `py -0` lists 3.13. If it does not, reinstall Python with the py
+     launcher option ticked.
+   - macOS: check `python3.13 --version`. Without python.org's or Homebrew's 3.13, run
+     `uv python install 3.13`, or add `--install-pythons` (uv then downloads a Python into the
+     work directory).
+3. **pip cannot download** (proxy, firewall, captive portal). The build and install phases need
+   access to `pypi.org` and `files.pythonhosted.org`. Fix the network, then run again with
+   `--resume`. Your normal `PIP_INDEX_URL` and proxy settings are respected.
+4. **macOS: "xcrun: error: invalid active developer path"** or `c++` not found. Run
+   `xcode-select --install`, then run the kit again with `--resume`. For the x86_64 run,
+   "Bad CPU type in executable" means Rosetta is missing: run
+   `softwareupdate --install-rosetta --agree-to-license`.
+5. **Windows: "path too long" / `WinError 206` / "file name too long".** Use a shorter work
+   directory, for example `--work-dir C:\s`. The kit already builds in `C:\sx` with TEMP and TMP
+   redirected there, because pip's isolated builds otherwise exceed the 260-character limit.
+   Antivirus software that locks freshly built files (`PermissionError` while pip copies the
+   wheel) usually goes away with `--resume`.
+
+If anything else fails, paste the block anyway: it is designed to tell us what broke.
+
+## 7. Privacy
+
+The pasted block, `report.md`, `report.json` and the zip contain:
+
+- the OS version, CPU model, number of cores and RAM;
+- the Python and compiler versions;
+- the git commit;
+- test results and build logs.
+
+Before anything is written, the kit **redacts**:
+
+- your user name and home directory (written as `~`);
+- the host name;
+- IP and MAC addresses;
+- serial numbers;
+- tokens and passwords;
+- every environment variable except a short allowlist of build-related ones.
+
+Please still glance at the block before you paste it. The kit sends nothing anywhere: you decide
+what to share.
+
+## For developers
+
+- `--dry-run` prints every command and environment variable without running anything.
+  `--fake-platform {win-amd64,darwin-arm64,darwin-x86_64,linux-x86_64}` does the same as if on
+  that platform. Use them to review what the kit would do on a machine you do not have.
+- The test commands, test requirements, environments and per-platform overrides are read at run
+  time from `[tool.cibuildwheel]` in `pyproject.toml`, so the kit cannot drift from CI.
+- `SDIM_REQUIRE_NATIVE=1` is set for the build and the tests, so a failed native compile fails
+  the build instead of silently producing a pure-Python wheel. The `inspect` phase also checks
+  that the wheel contains `sdim/_native*`.
+- `--wheel PATH` validates an existing wheel instead of building one.
+- Other options: `--python 3.12`, `--pythons 3.11 3.12 3.13 3.14`, `--work-dir`, `--keep`,
+  `--jobs N`, `--generator {auto,ninja,vs}`.
