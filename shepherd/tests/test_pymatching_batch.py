@@ -922,6 +922,28 @@ def test_a_long_first_call_learns_its_seconds_per_shot_from_small_blocks(monkeyp
     assert pickle.loads(pickle.dumps(compiled))._block_shots(step, 3 * step) == step
 
 
+def test_the_short_last_block_of_a_call_does_not_set_the_seconds_per_shot(monkeypatch):
+    """
+    The short last block of a call of more than one block is mostly the fixed cost of a call,
+    so its seconds per shot must not make the next call choose the slower decoding. A clock
+    that advances by one second per reading makes every block take one second, whatever its
+    shots: 16 shots then take far longer a shot than the whole blocks.
+    """
+    compiled, dem = compare_decoder("repetition", True, 5, 2, "dep", 0.003)
+    wide = _decoders._BLOCK_ENTRIES // compiled.num_detectors * _decoders._CERTIFIED_BLOCK
+    sampled, _ = dem.sample(2 * wide + 16, seed=5)
+    detections = np.asarray(sampled, dtype=np.uint8)
+    expected = per_shot(compiled).decode_shots(detections)
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._certified and compiled._costs[3]
+    clock = iter(range(1, 1 << 30))
+    monkeypatch.setattr(_decoders, "time", type("Clock", (), {"perf_counter": staticmethod(lambda: next(clock))}))
+    compiled._costs[:3] = [0.0, 1e-3, 1]            # `_decode_certified` measured as faster
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._costs[0] == 1 / wide           # the whole blocks' seconds per shot, not 1/16
+    assert compiled._costs[2] == 3                  # the two whole blocks
+
+
 @pytest.mark.parametrize("noise", ["dep", "dep1"])
 def test_threads_that_decode_together_from_the_first_call_get_the_single_threaded_predictions(noise):
     """

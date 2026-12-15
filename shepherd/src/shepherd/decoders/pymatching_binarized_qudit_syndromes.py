@@ -380,7 +380,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         start = 0
         while start < shots:
             certified = self._batch and self._certifies(shots - start, start == 0)
-            stop = start + (wide if certified else self._block_shots(step, shots - start))
+            size = wide if certified else self._block_shots(step, shots - start)
+            stop = start + size
             block = detections[start:stop]
             begin, start = start, stop
             if self._batch:
@@ -400,7 +401,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
                         fired = _fired_mod2(_residuals(block, 2), self._matchable)
                     done = fired is not None and self._decode_batch(fired, out[begin:stop])
                 if done:
-                    self._timed(certified, began, block.shape[0])
+                    self._timed(certified, began, block.shape[0], begin == 0 or block.shape[0] == size)
                     continue
             stop = min(stop, shots)
             for at in range(begin, stop, step):
@@ -564,14 +565,23 @@ class CompiledMatchingDecoder(CompiledDecoder):
         costs[8] += 1
         return max(1, step >> _PROBE_SHIFT)
 
-    def _timed(self, certified: bool, began: float, shots: int) -> None:
-        """Records the seconds per shot of a block that `_certifies` chose to decode as it did."""
+    def _timed(self, certified: bool, began: float, shots: int, whole: bool = True) -> None:
+        """
+        Records the seconds per shot of a block that `_certifies` chose to decode as it did.
+        The short last block of a call of more than one block (`whole` false) is mostly the
+        fixed cost of a call (a call of 2^20 shots at repetition L = 5 ends with 16 shots, which
+        took about 100 times as long a shot as its whole blocks), so it only adds to
+        `_decode_batch`'s seconds in all; kept, it would make the next call choose the slower
+        decoding until `_RETRY_BLOCKS` blocks later.
+        """
         if not self._batch or self.fast or self._certified is False or shots == 0:
             return
         costs = self._costs
-        costs[2] += 1
         if not certified:
             costs[5] += time.perf_counter() - began
+        if not whole:
+            return
+        costs[2] += 1
         # The first block of each kind also prepares PyMatching's graph, so it is not timed; its
         # seconds per shot bound `_decode_batch`'s from above (`_block_shots`).
         if costs[3 + (not certified)]:
