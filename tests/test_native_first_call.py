@@ -363,6 +363,50 @@ def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
     assert any(hits)
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_fused_prep_plan_matches_prepare_frame_on_ir_columns(q, monkeypatch):
+    """frame_reference_prep reads the plan straight from the IR's rows: the same arrays, gate ids and
+    use of Z as prepare_frame on the IR's columns."""
+    import sdim.program as program_module
+    native = _backend._native()
+    monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
+    seen = {}
+
+    def spy(name):
+        real = getattr(native, name)
+
+        def call(*args, **kwargs):
+            result = real(*args, **kwargs)
+            seen[name] = (args, result)
+            return result
+        return call
+
+    def arrays(values):
+        return [(a.dtype, a.shape, a.tobytes()) if isinstance(a, np.ndarray) else a for a in values]
+
+    checked = 0
+    for seed in range(8):
+        circuit = _ir_circuit(q, 7000 * q + seed, plain=seed % 2 == 0)
+        seen.clear()
+        with monkeypatch.context() as m:
+            m.setattr(native, "frame_reference_prep", spy("frame_reference_prep"))
+            m.setattr(native, "prepare_frame", spy("prepare_frame"))
+            Program(circuit).sample_detectors(3)
+            with monkeypatch.context() as step:
+                step.setattr(program_module, "_NATIVE_FUSED_PREP", False)
+                Program(circuit).sample_detectors(3)
+        if seen.get("frame_reference_prep", (None, None))[1] is None:
+            continue
+        _, _, _, gate_ids, plan, z_used = seen["frame_reference_prep"][1]
+        columns, expected = seen["prepare_frame"]
+        assert arrays([gate_ids]) == arrays([columns[0]])
+        assert arrays(plan) == arrays(expected)
+        assert z_used == bool(expected[5].any() or expected[6].any())
+        checked += 1
+    assert checked
+
+
 def _tableau_state(program):
     tableau = program.stabilizer_tableau
     return [(key, (value.dtype, value.shape, value.tobytes()) if isinstance(value, np.ndarray) else
@@ -765,6 +809,41 @@ def test_fused_reference_draws_with_getrandbits_as_with_draw(q, lazy, monkeypatc
         assert fast == slow
         drew += fast[1] != start
     assert drew > 10 and sum(seen) > 4 and all(seen)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3])
+def test_fused_detector_entries_are_made_when_read(q, monkeypatch):
+    # An uncached frame call leaves the entries of a native detector batch unmade; the first read
+    # (or a copy) makes the eager build's list, which every later read and the copy share.
+    import sdim.program as program_module
+    fused, infos = program_module.Program._fused_reference, []
+
+    def spy(self, shots):
+        out = fused(self, shots)
+        if out is not None:
+            infos.append(out[2])
+        return out
+
+    monkeypatch.setattr(program_module.Program, "_fused_reference", spy)
+    monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
+    pending = 0
+    for seed in range(30):
+        circuit = _ir_circuit(q, 7000 * q + seed, plain=True)
+        infos.clear()
+        with monkeypatch.context() as m:
+            m.setattr(program_module, "_BATCH_MIN_DETECTORS", 1)   # a batch for every circuit
+            _frame_run(circuit, seed, 3)
+        eager = Program._build_ir([circuit], 3, sample_noise=False, num_qudits=circuit.num_qudits)[2]
+        for info in infos:
+            pending += type(vars(info)["detector_data"]) is program_module._PendingEntries
+            copied = copy.copy(info)
+            assert type(vars(info)["detector_data"]) is list
+            assert copied.detector_data is info.detector_data is info.detector_data
+            assert info.detector_data == eager.detector_data
+            assert ([type(x) for e in info.detector_data for x in e]
+                    == [type(x) for e in eager.detector_data for x in e])
+    assert pending >= 10
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
