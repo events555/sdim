@@ -22,13 +22,14 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 # Each floor passes the tests on Python 3.11; the floors job in .github/workflows/tests.yml
-# installs exactly these. numpy 1.23.2 and numba 0.57 are the first releases with Python 3.11
-# wheels, and sympy releases before 1.9 import distutils, which Python 3.12 removed.
+# installs exactly these. numpy 1.23.2 is the first release with Python 3.11 wheels, numba 0.57
+# and 0.58 take about ten minutes and 1.8 GB to compile the frame sampler's event kernels (0.59:
+# about a minute), and sympy releases before 1.9 import distutils, which Python 3.12 removed.
 dependencies = [
     "numpy>=1.23.2",
     "sympy>=1.9",
     "cirq-core>=1.0",
-    "numba>=0.57",
+    "numba>=0.59",
 ]
 
 [project.urls]
