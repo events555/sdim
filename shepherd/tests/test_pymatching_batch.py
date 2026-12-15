@@ -831,3 +831,17 @@ def test_check_matrix_graph_is_refused_where_it_would_differ():
     with pytest.warns(UserWarning):
         heavy_decoder = CompiledMatchingDecoder(**{**edges, "edge_weight": heavy})
     assert len(heavy_decoder._matching.edges()) == len(compiled.edge_u) - 1
+
+
+@pytest.mark.filterwarnings("ignore:Weight .* exceeds maximum edge weight")
+def test_an_edge_pymatching_leaves_out_is_left_out_of_the_certified_tables_too():
+    # PyMatching warns about an edge heavier than 2**24 - 1 and leaves it out of its graph: a shot
+    # whose only matching uses it gets the prediction of the lift, not one through that edge.
+    decoder = _decoders.CompiledMatchingDecoder(
+        dimension=2, num_detectors=3, num_observables=1, edge_u=np.array([0, 1, 2], np.int64),
+        edge_cu=np.ones(3, np.int64), edge_v=np.array([-1, 0, -1], np.int64), edge_cv=np.ones(3, np.int64),
+        edge_obs=np.array([0, 1, 0], np.int64), edge_weight=np.array([1.0, 2.0 ** 25, 1.0]))
+    det = np.zeros((4, 3), np.uint8)
+    det[:, 1] = 1
+    lifted = decoder.decode_shots(det.astype(np.float64))
+    assert decoder.decode_shots(det).tolist() == lifted.tolist() == [[0]] * 4
