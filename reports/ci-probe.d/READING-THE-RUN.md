@@ -553,8 +553,8 @@ unchanged (their matrix rows only gain `budget`/`timeout`, equal to the old cons
 
 1. The two real tests once each, exactly as the suite runs them (`python -P -m pytest -q -p no:cacheprovider -p
    wp7_probe_where --import-mode=append --durations=5 -rfE`): log lines `PROBE-TIMING-TEST leg=... test=...
-   rc=... passed=... failed=... errors=... skipped=...`, junit files `junit-test_dem_tables.xml` and
-   `junit-test_law_oracle.xml`; a failure prints `PROBE-TIMING-TEST-FAILURE` with the first lines of the error.
+   rc=... passed=... failed=... errors=... skipped=...`, junit files `junit-timing-expo.xml` and
+   `junit-timing-law.xml`; a failure prints `PROBE-TIMING-TEST-FAILURE` with the first lines of the error.
 2. `timing.py`: rounds; in each round one fresh process (`python -P timing.py child ...`, cwd = the checkout, the
    installed `sdim` first on `sys.path`; a child that imports `sdim` from the checkout exits 4) for each of five
    series: the exponent for d = 3 and d = 2147483629, each with and without tables, and the law-oracle call. Rounds are
@@ -590,13 +590,19 @@ right record; a PASS does not mean the quantities are within their limits.
 
 | result | meaning |
 |---|---|
-| N3 `over_limit` > 0 on a leg | the test as it is can fail there; the fraction is the failure probability of one run |
-| N3 > 0 and N7 = 0 | more repeats (best of 7) remove the risk on that leg, within the samples taken |
-| N7 > 0 | repeats alone do not; the leg's baseline is slow (see `tsmall`/`tlarge`: a large `tsmall` floor, or a 2x slower `tlarge`) |
-| `_warm` over limit, fresh not | a late-in-process effect (frequency scaling, noisy neighbour), not a start-up one |
-| `law_cold` over limit, `law_warm` not | the first call pays something (page faults, lazy import, allocator growth) |
-| `law_cold` and `law_warm` over limit | the call itself is slower than 1.0 s on that runner; a scale factor is the only fix |
+| N3 `over_limit` > 0 on a leg | the first three samples produced a threshold violation; the fraction is an observed frequency, not a known failure probability |
+| N3 > 0 and N7 = 0 | no violation observed with seven repeats for this series; this does not exclude future violations |
+| N7 > 0 | seven repeats still produced violations; compare both `tsmall` and `tlarge` before attributing a cause |
+| `_warm` over limit, fresh not | a violation occurred on a later trial, not on the first trial |
+| `law_cold` over limit, `law_warm` not | only the first call exceeded its budget in this sample |
+| `law_cold` and `law_warm` over limit | violations were seen on both first and subsequent calls |
 | `cut=yes` | fewer than 30 runs; the counts are fractions of the smaller n |
+
+In [run 49549094381](https://github.com/events555/sdim/actions/runs/49549094381), the 7-minute sampling cap
+cut Windows to 22/30 and macOS Intel to 11/30, not because either job reached 15 minutes. The other three
+legs completed 30/30. For the [t31 report](../ci-probe.md#timing-on-hosted-runners-t31), count the union
+of violating round indices across the four exponent cases, not the sum of per-case counts. The law
+denominators are `n` cold and `5*n` warm. Keep these results separate from the later timing-fix runs.
 
 The numbers of one runner type are not those of Perlmutter and are not claimed anywhere else. The choice between a
 scale factor (`SDIM_TEST_TIME_SCALE`, `tests/_timing.py`) and more repeats belongs to the user.

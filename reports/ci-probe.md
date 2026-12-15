@@ -1,5 +1,52 @@
 # ci-probe: preparing ONE deliberate GitHub Actions run of the WP7 release candidate
 
+## Timing on hosted runners (t31)
+
+[Run 49549094381](https://github.com/events555/sdim/actions/runs/49549094381) ran once on 2026-12-15, 13:17:36-13:28:46 UTC.
+**Both unmodified pytest tests passed on every leg** (four exponent cases and one law-oracle case, run once with
+`--durations=5`). The separate repeated measurements found exponent violations. These are t31 results only:
+`wp7-merge-t31` `82edc39`, probe base `b37c948`, timing mode `dd692ea` (`[skip ci]`), empty trigger `3a5df76`.
+Only `.github/` differs from t31 on `wp7-probe-timing`. Each CPython 3.13 leg built and installed the wheel,
+checked the backend and ran the timing phase, not the fingerprints or suite.
+
+**Sampling shortfall:** Windows completed **22/30** rounds and macOS Intel **11/30**. The probe passed
+`--minutes 7.0` to the sampler. It stopped before starting a round if 1.2 times the slowest round so far
+would not fit. This was a separate, overly restrictive cap, **not** the requested 15-minute leg limit.
+[Windows](https://github.com/events555/sdim/actions/runs/49549094381/job/152558310487) sampled for 404.9 s
+and finished in 10:30. Its eight missing rounds would have taken about 144 s at the observed median of
+18.035 s per round, within the 270 s remaining. [Intel](https://github.com/events555/sdim/actions/runs/49549094381/job/152558322569)
+sampled for 392.2 s and finished in 10:39 (35.31 s median per round). No child process failed. The missing
+rounds were not measured, counted as passes or filled from other runs. No further run was triggered.
+
+Each round used five serial fresh processes: one for each of four exponent cases and one for the law oracle.
+For each size (60 and 480 rounds), N=3 takes the minimum of the first three of seven timings; N=7 takes
+the minimum of all seven. The two estimates share samples. An exponent column counts a round once if
+**any** of the four cases reached 1.35, not the number of individual cases or failed pytest invocations.
+Warm counts use the two subsequent trials per process. Law counts use call 1 and calls 2-6 against 1.0 s.
+Leg links give min, median, p90, max and counts for every quantity.
+
+| Leg | Job (m:ss) | Rounds | Fresh N=3 | Fresh N=7 | Warm N=3 | Warm N=7 | Law cold | Law warm | Law max (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [macos-arm64](ci-probe.d/timing-run-49549094381/timing-macos-arm64.md) | 7:35 | 30/30 | **6/30** | **1/30** | 6/60 | 1/60 | 0/30 | 0/150 | 0.269 |
+| [macos-intel](ci-probe.d/timing-run-49549094381/timing-macos-intel.md) | 10:39 | **11/30** | 0/11 | 0/11 | 1/22 | 0/22 | 0/11 | 0/55 | 0.479 |
+| [windows-msvc](ci-probe.d/timing-run-49549094381/timing-windows-msvc.md) | 10:30 | **22/30** | 0/22 | 0/22 | 1/44 | 0/44 | 0/22 | 0/110 | 0.215 |
+| [linux-x86_64](ci-probe.d/timing-run-49549094381/timing-linux-x86_64.md) | 5:58 | 30/30 | 0/30 | 0/30 | 0/60 | 0/60 | 0/30 | 0/150 | 0.087 |
+| [linux-aarch64](ci-probe.d/timing-run-49549094381/timing-linux-aarch64.md) | 8:10 | 30/30 | 0/30 | 0/30 | 0/60 | 0/60 | 0/30 | 0/150 | 0.125 |
+
+**Reading.** Only macOS arm64 crossed the exponent limit in fresh trials. With tables off, N=3 crossed
+in 4/30 at d=3 and 3/30 at d=2147483629, overlapping in round 13; neither tables-on case crossed.
+**N=7 reduced but did not remove the risk**: it cleared all six of those rounds but crossed in round 25
+at d=3 without tables (1.37924 vs 1.25435 for N=3). Windows and Intel each had one warm N=3 crossing
+at d=3 without tables, none at N=7; neither Linux leg had any. The smaller Windows and Intel samples
+cannot rule out fresh failures. The law oracle stayed below 1.0 s in all **123 cold and 615 warm calls**,
+so this isolated probe did not reproduce the 1.35 s macOS arm64 full-suite result, or establish its cause.
+`SDIM_TEST_TIME_SCALE` affects the law budget, not the fixed exponent threshold.
+
+Evidence: [raw JSON and per-leg distributions](ci-probe.d/timing-run-49549094381/), [round counts](ci-probe.d/timing-run-49549094381/analysis.txt)
+from [analyze_timing.py](ci-probe.d/analyze_timing.py), [reading guide, section 11](ci-probe.d/READING-THE-RUN.md)
+and [two-round local dry run](ci-probe.d/timing-local/dry-timing.log). All 12 probe unit tests passed.
+The counts above were recomputed from the raw trials and all 34 quantity summaries per leg checked against the job logs.
+
 ## Timing fix (FINAL, 07:05 PST): `wp7-timing-fix` = 2c7315229464138a5e311a35fc6bf502bf6acaf0 (v3, test files only)
 
 `FINAL-HEAD t35 ci-probe-2 timing-fix: v2 exponent test + v3 law-oracle refusal windows, A/B proof on macOS Intel run 3, no further trigger 2c7315229464138a5e311a35fc6bf502bf6acaf0`
@@ -167,55 +214,6 @@ directory of the plugin, `P=venv313/bin/python`, `F='-P -m pytest -q -p no:cache
   v1: 20 of 20, `rep20.txt`).
 
 Data: `ci-probe.d/timing-fix/run1-49555466999/`, `run2-49558650028/` (`timing-LEG.json.gz` + `.md`); reader: `ci-probe.d/analyze_timing2.py DIR`.
-
-## Timing on hosted runners (t31)
-
-Written 2026-12-15 05:36 PST by `ci-probe-2`. Run **49549094381** of `wp7-probe.yml` on branch `wp7-probe-timing`
-(`b37c948` + `dd692ea` the timing mode, `[skip ci]` + `3a5df76` the empty trigger `wp7 probe timing on t31`, the one non-skip push;
-triggered 13:17:36Z = 05:17:36 PST, finished 13:28:46Z, 11.2 min, every job success). `git diff --name-only
-origin/wp7-merge-t31 3a5df76` lists only `.github/` paths (0 others). Nothing else was triggered; the run needed no approval.
-Hosted images: macos-15 (arm64, Python 3.13.17, AppleClang 17), macos-15-intel (x86_64, 3.13.17), windows-latest (MSVC, 3.13.17),
-ubuntu-latest (3.13.18, GCC 15.2), ubuntu-24.04-arm (3.13.18, GCC 13.3). Each leg: cp313 wheel (cibuildwheel 4.4.0), install, then
-the two real tests once each, then fresh processes of each quantity, serial, no other load (`probe.py timing`, `timing.py`).
-**Both real tests passed on all five legs** (`PROBE-TIMING-TEST ... failed=0`; expo 4 passed, law 1 passed). Per-leg limits:
-exponent `< 1.35` (a fixed constant: `tests/test_dem_tables.py` line 1082 has no `time_budget`, so `SDIM_TEST_TIME_SCALE` does not
-change it), law `time_budget(1.0)` = 1.0 s (the scale does apply).
-
-| leg | fresh runs n | job wall | timing phase | exponent N=3 (the test as it is): runs where the whole test (4 cases) fails | per case [d3 plain, d3 tables, d2147483629 plain, d2147483629 tables] | exponent N=7: whole test fails | law cold, 1st call (median, max; over 1.0 s) | law warm, calls 2-6 (median, max; over) |
-|---|---|---|---|---|---|---|---|---|
-| macos-arm64 | 30/30 | 7.6 min | 5.8 min | **6/30** | 4, 0, 3, 0 of 30 | **1/30** | 0.099 s, 0.269 s; 0/30 | 0.095, 0.239; 0/150 |
-| macos-intel | 11/30 (cut, 392 s) | 10.7 min | 6.8 min | 0/11 | 0, 0, 0, 0 | 0/11 | 0.311, 0.364; 0/11 | 0.301, 0.479; 0/55 |
-| windows-msvc | 22/30 (cut, 405 s) | 10.5 min | 6.8 min | 0/22 | 0, 0, 0, 0 | 0/22 | 0.185, 0.212; 0/22 | 0.173, 0.215; 0/110 |
-| linux-x86_64 | 30/30 | 6.0 min | 4.1 min | 0/30 | 0, 0, 0, 0 | 0/30 | 0.082, 0.087; 0/30 | 0.077, 0.082; 0/150 |
-| linux-aarch64 | 30/30 | 8.2 min | 6.0 min | 0/30 | 0, 0, 0, 0 | 0/30 | 0.123, 0.125; 0/30 | 0.114, 0.117; 0/150 |
-
-Fitted exponents (median / p90 / max over the 4 cases' fresh runs, N=3): macos-arm64 the plain (tables=False) cases 1.16 / 1.37 / 1.59
-(d=3) and 1.08 / 1.31 / 1.43 (d=2147483629), the tables cases 1.02-1.03 / 1.10-1.14 / 1.20-1.28; the other four legs medians 0.99-1.15 and
-maxima 1.00-1.26 (all in `ci-probe.d/timing-run-49549094381/analysis.txt` and the `PROBE-TIMING` lines). Same-process repeats (`_warm`, 2 trials
-per process; any of 4 cases over): macos-arm64 N=3 6/60 and N=7 1/60, macos-intel N=3 1/22 (1.405), windows N=3 1/44 (1.356), the Linux legs 0.
-Minutes per leg are all under 15 (job wall above; wheel 0.9-2.4 min, install 0.3-1.4 min); the two cut legs stopped at the 7-minute
-budget of the fresh-process rounds (macos-intel needs 35 s per round, windows 18 s, arm64 11 s, linux 8-12 s).
-
-**Reading (data only; the choice between a scale factor and more repeats is the user's).** The exponent test is at risk on
-**macos-arm64 only**, and only in the two `tables=False` cases: the test as it is (best of 3) fails in 6 of 30 fresh processes
-(20%, 95% interval 8-39%; per case 4/30 and 3/30; the 1.3516 of the t31 quick run is a draw of this kind, the worst here is 1.593), against
-0 of 30, 22, 11 and 30 on the other four legs (upper bounds 12-29% for so few runs, so "no risk elsewhere" is not shown for macos-intel). The cause
-is visible in the raw samples: on macos-arm64 the first three to four 480-round compiles of a fresh process take 11-32 ms against 5-6 ms in steady
-state (e.g. d=2147483629, round 13: 15.1, 20.9, 15.4, 8.7, 5.6, 12.8, 5.3 ms), while the 60-round compile (0.5-0.7 ms steady) is slow only in its first
-one or two samples (1.4-3.1 ms), so its best of 3 is nearly steady, `min(first 3)` of the large size stays at 1.6-2.2x the median best-of-3 and the
-exponent is inflated by about ln(2)/ln(7.95) = 0.33; best of 7 reaches the steady state in most processes (the repeats in the same process, trials 2-3, fail at N=3 in 6/60 = 10%
-against 20% fresh, and at N=7 in 1/60: a start-of-process effect plus ordinary noise). N=7 lowers the failure rate on macos-arm64 from 6/30 to 1/30 (3.3%, 95% interval 0.1-17%, d3-plain 1.379 at round 25), it does
-not remove it: it is a large reduction, not a guarantee, and one hosted VM in 11 minutes cannot show the tail. The law-oracle test is **not** at risk in
-this run on any leg: 0 over the limit in 30 cold and 150 warm calls on macos-arm64 (max 0.27 s), and no leg's maximum is above 0.48 s, so the
-1.35 s of run 49535469049 (b20, full suite, macos-15) is **not reproduced by a fresh process**; whether it comes from the context of the full suite
-(a large heap or many live objects before that test) or from a slow VM that day is unverified, and the data here cannot tell. A scale
-factor (`SDIM_TEST_TIME_SCALE`) acts on the law test and the other `time_budget` tests but not on the exponent assertion, so for the exponent test the options
-are a more robust measurement (more repeats, or a warm-up of the large circuit before timing) or a looser fixed limit (the worst draw here, 1.59, is 18% above 1.35).
-
-Files: `ci-probe.d/timing-run-49549094381/` (`timing-<leg>.json` raw values of every process, `timing-<leg>.md`, `analysis.txt` from
-`ci-probe.d/analyze_timing.py`; the same artifacts are in the run as `probe-<leg>`, kept to 2027-03-15), `ci-probe.d/READING-THE-RUN.md` section 11
-(how the mode works and how to read it), `ci-probe.d/timing-local/` (the node dry run, no timing claim). Branch tooling: `.github/wp7-probe/timing.py`,
-`probe.py` (`PROBE_MODE=timing`), 12 unit tests in `test_probe.py` pass, actionlint 1.7.12 clean.
 
 Session `ci-probe-2`, continuing `ci-probe` (login01, clone `/tmp/ci-probe2/repo`).
 Current probe: **v2**, branch `wp7-probe-b20` = `wp7-merge-b20` `d85771704fcfe37e34e5b460948b889aff52a2d5`
@@ -737,4 +735,4 @@ Timing task (05:06-05:40 PST 2026-12-15), all by `ci-probe-2`, no force:
   scripts under `reports/`, one `[skip ci]` commit (its head is the branch head). Not matched by the `wp7-probe-**` push filter.
 - Earlier branches `wp7-probe-b17`, `wp7-probe-b20`, `wp7-probe-t27` untouched.
 
-FINAL-HEAD t31 ci-probe-2 timing: run 49549094381 all five legs green; the exponent test over 1.35 in 6/30 fresh processes at N=3 (1/30 at N=7) on macos-arm64 only, 0 elsewhere; law test 0/180 over 1.0 s on every leg; macos-intel and windows cut to 11 and 22 rounds b37c948
+FINAL-HEAD t31 ci-probe-2 timing: run 49549094381; macOS arm64 fresh exponent N=3 6/30, N=7 1/30; law 0/738; 7-minute sampler cap cut Windows to 22/30 and macOS Intel to 11/30 b37c948
