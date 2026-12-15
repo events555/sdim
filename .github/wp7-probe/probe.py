@@ -10,6 +10,12 @@
     python .github/wp7-probe/probe.py suite          the full suite, as the cp313 wheel's test-command
     python .github/wp7-probe/probe.py summary        the table of this leg (exit status 0)
     python .github/wp7-probe/probe.py aggregate DIR  the table of every leg (exit status 0)
+    python .github/wp7-probe/probe.py matrix         the legs of PROBE_MODE, as matrix=JSON
+
+PROBE_MODE (the env value at the top of the workflow) is the single switch between "full" (every leg,
+every fingerprint, the full suite) and "quick" (the five main legs only; fingerprints of QUICK_FINGERPRINT_ARGS;
+the suite phase runs only QUICK_SUITE, the native and DEM test files), a check of new native code that
+fits in about 30 minutes on macos-15-intel.
 
 Every command writes its log and a JSON record to probe-out/ at the top of the checkout. A phase
 exits non-zero when it fails (its step has continue-on-error: true, so the job stays green), and
@@ -52,6 +58,31 @@ SUITE_MINUTES = 75
 SLOWEST = 40
 WINDOWS = os.name == "nt"
 LEG = os.environ.get("LEG", "local")
+MODE = os.environ.get("PROBE_MODE", "full").strip() or "full"
+QUICK = MODE == "quick"
+QUICK_FINGERPRINT_ARGS = ("--q", "2", "3", "--isa-q", "2")
+QUICK_SUITE = ("test_native.py", "test_native_dem_args.py", "test_dem*.py")
+RUNNERS = {"windows-msvc": "windows-latest", "macos-arm64": "macos-15", "macos-intel": "macos-15-intel",
+           "linux-x86_64": "ubuntu-latest", "linux-aarch64": "ubuntu-24.04-arm"}
+
+
+def mode_legs():
+    return MAIN_LEGS if QUICK else LEGS
+
+
+def matrix():
+    """The include list of the probe job for PROBE_MODE, printed as matrix=JSON for $GITHUB_OUTPUT."""
+    if MODE not in ("quick", "full"):
+        print(f"PROBE-ERROR matrix: PROBE_MODE={MODE!r} is neither quick nor full", file=sys.stderr, flush=True)
+        return 2
+    rows = []
+    for leg in mode_legs():
+        main = leg in MAIN_LEGS
+        rows.append(dict(leg=leg, os=RUNNERS[leg if main else leg.rsplit("-cp", 1)[0]],
+                         python="3.13" if main else f"3.{leg[-2:]}", skip="" if main else "census fingerprints suite"))
+    print("matrix=" + json.dumps({"include": rows}, separators=(",", ":")), flush=True)
+    print(f"PROBE-MODE {MODE}: {len(rows)} legs: {' '.join(r['leg'] for r in rows)}", file=sys.stderr, flush=True)
+    return 0
 
 
 def out(*parts):
@@ -482,6 +513,7 @@ def fingerprints():
     bench = os.path.join(ROOT, "benchmarks")
     cmd = py() + ["-P", os.path.join(bench, "fingerprints.py"), "--check", os.path.join(bench, "fingerprints.json"),
                   "--all-modes", "--dump", "fingerprint-dump", "--no-fail"]
+    cmd += list(QUICK_FINGERPRINT_ARGS) if QUICK else []
     cmd += os.environ.get("PROBE_FINGERPRINT_ARGS", "").split()  # empty in the workflow; for dry runs
     rc = run("fingerprints", cmd, 60, log, cwd=OUT)
     fp = parse_fingerprints(lines_of(log))
@@ -504,6 +536,13 @@ def tests():
     return 0 if worst == 0 else 1
 
 
+def suite_targets(tests_dir):
+    """The full suite (tests/, test_tomography.py ignored), or with PROBE_MODE=quick the QUICK_SUITE files."""
+    if QUICK:
+        return sorted({p for pattern in QUICK_SUITE for p in glob.glob(os.path.join(tests_dir, pattern))})
+    return [tests_dir, "--ignore=" + os.path.join(tests_dir, "test_tomography.py")]
+
+
 def suite():
     """The full suite as the cp313 override of pyproject.toml runs it in wheels.yml, after the
     fingerprints: `pytest -q -p no:cacheprovider --import-mode=append {project}/tests
@@ -513,8 +552,15 @@ def suite():
     env = dict(os.environ, PYTHONPATH=HERE)
     tests_dir = os.path.join(ROOT, "tests")
     cmd = py() + ["-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "wp7_probe_where",
-                  "--import-mode=append", f"--durations={SLOWEST}", "-rfE", "--junitxml=junit-suite.xml",
-                  tests_dir, "--ignore=" + os.path.join(tests_dir, "test_tomography.py")]
+                  "--import-mode=append", f"--durations={SLOWEST}", "-rfE", "--junitxml=junit-suite.xml"]
+    targets = suite_targets(tests_dir)
+    if not targets:
+        print(f"PROBE-ERROR suite: no file of {QUICK_SUITE} in {tests_dir}", flush=True)
+        return 1
+    if QUICK:
+        print(f"PROBE-SUITE-QUICK leg={LEG} files={len(targets)}: " + " ".join(map(os.path.basename, targets)),
+              flush=True)
+    cmd += targets
     cmd += os.environ.get("PROBE_SUITE_ARGS", "").split()  # empty in the workflow; for dry runs
     rc = run("pytest-suite", cmd, SUITE_MINUTES, log, cwd=OUT, env=env)
     n = test_counts("suite")
@@ -730,7 +776,8 @@ def leg_summary():
         st = "FAIL"
     detail = ""
     if r:
-        detail = f"{n['text']}, {round(r.get('seconds', 0) / 60, 1)} min"
+        detail = f"{n['text']}, {round(r.get('seconds', 0) / 60, 1)} min" + (", quick: " + " ".join(QUICK_SUITE)
+                                                                          if QUICK else "")
         if r.get("rc") not in (0, 1, None):
             detail += f", pytest rc={r['rc']}"
     phases["suite"] = (st, detail)
@@ -744,7 +791,10 @@ def leg_summary():
             phases[phase] = ("SKIP", "not a phase of this leg (PROBE_SKIP)")
     errors = list((c or {}).get("errors", []))
     errors += [e for e in error_lines(blog, 40) if e not in errors]
-    return dict(leg=LEG, facts=load("start") or {}, phases=phases, errors=errors[:40],
+    if QUICK and f is not None:
+        phases["fingerprints"] = (phases["fingerprints"][0],
+                                  phases["fingerprints"][1] + ", quick: " + " ".join(QUICK_FINGERPRINT_ARGS))
+    return dict(leg=LEG, mode=MODE, facts=load("start") or {}, phases=phases, errors=errors[:40],
                 failed_cases=failed_cases[:30], suite=suite_info, minutes=phase_minutes(),
                 imported_from=next(iter(lines_of(out("sdim-imported-from.txt"))), ""))
 
@@ -758,7 +808,7 @@ def minutes_text(m):
 
 def leg_markdown(s):
     facts = s["facts"]
-    text = [f"### wp7-probe {s['leg']} ({facts.get('runner', '?')}, {facts.get('image', '?')}, "
+    text = [f"### wp7-probe {s['leg']} [{s.get('mode', 'full')}] ({facts.get('runner', '?')}, {facts.get('image', '?')}, "
             f"{facts.get('arch', '?')}, Python {facts.get('python', '?')}, sha {str(facts.get('sha', '?'))[:12]})",
             "", "| phase | result | detail |", "|---|---|---|"]
     text += [f"| {p} | {s['phases'][p][0]} | {s['phases'][p][1].replace('|', '/')} |" for p in PHASES if p in s["phases"]]
@@ -770,20 +820,21 @@ def leg_markdown(s):
     suite_info = s.get("suite") or {}
     if suite_info.get("ran"):
         counts = suite_info["counts"]
-        text += ["", f"full suite: passed={counts['passed']} failed={counts['failures']} errors={counts['errors']} "
+        scope = "quick suite" if s.get("mode") == "quick" else "full suite"
+        text += ["", f"{scope}: passed={counts['passed']} failed={counts['failures']} errors={counts['errors']} "
                      f"skipped={counts['skipped']} of {counts['tests']}, rc={suite_info['rc']}"
                      + (" TIMEOUT" if suite_info["timed_out"] else "")
                      + f", {round(suite_info['seconds'] / 60, 1)} min"]
         failures = suite_info["failures"]
         if failures:
-            text += ["", f"failing and erroring tests of the full suite ({suite_info['failures_total']}; "
+            text += ["", f"failing and erroring tests of the {scope} ({suite_info['failures_total']}; "
                          "first 5 error lines each, 50 at most here, every one in the JSON up to 500):", ""]
             for case in failures[:50]:
                 text += [f"- `{case['id']}` ({case['kind']})" + (f" at `{case['where']}`" if case["where"] else ""),
                          "", "  ```"] + [f"  {line}" for line in case["lines"]] + ["  ```"]
             text += [f"- `{case['id']}` ({case['kind']})" for case in failures[50:300]]
         if suite_info["slowest"]:
-            text += ["", f"the {len(suite_info['slowest'])} slowest tests of the full suite:", "", "```"]
+            text += ["", f"the {len(suite_info['slowest'])} slowest tests of the {scope}:", "", "```"]
             text += [f"{d['seconds']:8.2f}s {d['when']:<8} {d['test']}" for d in suite_info["slowest"]] + ["```"]
     text += ["", f"first {len(s['errors'])} distinct error lines (census, then the wheel build):", ""]
     text += ["```"] + (s["errors"] or ["(none)"]) + ["```", ""]
@@ -797,7 +848,8 @@ def summary():
     with open(out(f"summary-{LEG}.md"), "w", encoding="utf-8") as f:
         f.write(md)
     print(md, flush=True)
-    print("PROBE-LEG leg=" + LEG + " " + " ".join(f"{p}={s['phases'][p][0]}" for p in PHASES), flush=True)
+    print("PROBE-LEG leg=" + LEG + " " + " ".join(f"{p}={s['phases'][p][0]}" for p in PHASES) + f" mode={MODE}",
+          flush=True)
     print(f"PROBE-MINUTES leg={LEG} " + " ".join(f"{k}={'-' if v is None else v}" for k, v in s["minutes"].items()),
           flush=True)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -838,9 +890,9 @@ def aggregate(directory):
             found[data["leg"]] = data
         except (OSError, ValueError, KeyError):
             pass
-    legs = list(LEGS) + sorted(x for x in found if x not in LEGS)
+    legs = list(mode_legs()) + sorted(x for x in found if x not in mode_legs())
     head = ["leg"] + list(PHASES)
-    text = ["## wp7-probe: every leg", "", "| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    text = [f"## wp7-probe: every leg (PROBE_MODE={MODE})", "", "| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for leg in legs:
         if leg not in found:
             text.append(f"| {leg} | " + " | ".join(["MISSING"] * len(PHASES)) + " |")
@@ -859,7 +911,9 @@ def aggregate(directory):
         text.append(f"| {leg} | " + " | ".join(cells) + " |")
         print("PROBE-LEG leg=" + leg + " " + " ".join(f"{n}={p.get(n, ('NOT-RUN',))[0]}" for n in PHASES))
     text += ["", "fingerprints: changed keys in parentheses; tests and suite: passed/failed/errors in parentheses; "
-                 "SKIP: not a phase of that leg.", "",
+                 "SKIP: not a phase of that leg."
+             + (f" Quick probe: fingerprints {' '.join(QUICK_FINGERPRINT_ARGS)}; suite = {' '.join(QUICK_SUITE)}."
+                if QUICK else ""), "",
              "### wall minutes per phase", "",
              "| leg | " + " | ".join(MINUTE_KEYS) + " | binary job estimate (timeout 120) |",
              "|" + "---|" * (len(MINUTE_KEYS) + 2)]
@@ -868,7 +922,10 @@ def aggregate(directory):
             continue
         m = found[leg].get("minutes") or {}
         estimate = ""
-        if leg in MAIN_LEGS:
+        if leg in MAIN_LEGS and found[leg].get("mode", "full") == "quick":
+            estimate = "n/a (quick probe: reduced fingerprints and suite)"
+            print(f"PROBE-ESTIMATE leg={leg} binary_job_minutes=n/a mode=quick")
+        elif leg in MAIN_LEGS:
             value, used, missing = binary_estimate(leg, found)
             gap = f"; at least: no minutes of {', '.join(missing)}" if missing and value is not None else ""
             estimate = "n/a (no minutes)" if value is None else f"{value} ({'+'.join(used)}{gap})"
@@ -894,7 +951,7 @@ def main(argv):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
     commands = dict(start=start, census=census, build=build, install=install, backend=backend,
-                    fingerprints=fingerprints, tests=tests, suite=suite, summary=summary)
+                    fingerprints=fingerprints, tests=tests, suite=suite, summary=summary, matrix=matrix)
     name = argv[1] if len(argv) > 1 else ""
     if (len(argv) == 2 and name in commands) or (len(argv) == 3 and name == "aggregate"):
         if name in SKIP and name in COMMAND_PHASES:

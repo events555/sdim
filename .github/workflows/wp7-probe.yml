@@ -1,5 +1,14 @@
 name: wp7-probe
 
+# THE SWITCH. quick: the five main legs only (no cp311/cp312/cp314 legs), fingerprints with
+# --q 2 3 --isa-q 2, and as the suite phase only tests/test_native.py, test_native_dem_args.py and
+# test_dem*.py: a check of new native code on MSVC, Apple clang and aarch64, about 30 min on
+# macos-15-intel. full: all 13 legs, every fingerprint and the full suite (about 80-95 min there).
+# Flip it with a [skip ci] commit, then push the trigger. The legs job turns it into the matrix
+# (`probe.py matrix`): a matrix cannot read env.
+env:
+  PROBE_MODE: quick
+
 # A diagnostic run of the release candidate on the compilers Perlmutter does not have, made to
 # finish green whatever it finds: it reports, it does not judge. A branch wp7-probe-* holds this
 # workflow alone (no wheels.yml, tests.yml, publish*.yml or docs.yml), and only a push to such a
@@ -50,33 +59,37 @@ defaults:
     shell: bash
 
 jobs:
+  legs:
+    name: legs (PROBE_MODE)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.legs.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/wp7-probe
+      - name: The legs of PROBE_MODE
+        id: legs
+        run: python3 .github/wp7-probe/probe.py matrix | tee -a "$GITHUB_OUTPUT"
+
   probe:
     name: probe ${{ matrix.leg }}
+    needs: legs
     runs-on: ${{ matrix.os }}
-    # Expected (run 49522287857 of b17, plus the full suite of the cp313 wheels of earlier
+    # Expected, full (run 49522287857 of b17, plus the full suite of the cp313 wheels of earlier
     # wheels.yml runs): about 40 min on windows-latest, 25-30 on macos-15, 80-85 on
     # macos-15-intel, 25-30 on ubuntu-latest and 30-45 on ubuntu-24.04-arm (not measured; the
-    # pymatching build included); about 5-9 min for each leg of another Python. The phases stop
-    # PROBE_BUDGET_MINUTES after the Start step.
+    # pymatching build included); about 5-9 min for each leg of another Python. Quick: about
+    # 15-30 min per leg (not measured). The phases stop PROBE_BUDGET_MINUTES after the Start step.
     timeout-minutes: 180
     continue-on-error: true
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { leg: windows-msvc, os: windows-latest, python: "3.13", skip: "" }
-          - { leg: macos-arm64, os: macos-15, python: "3.13", skip: "" }
-          - { leg: macos-intel, os: macos-15-intel, python: "3.13", skip: "" }
-          - { leg: linux-x86_64, os: ubuntu-latest, python: "3.13", skip: "" }
-          - { leg: linux-aarch64, os: ubuntu-24.04-arm, python: "3.13", skip: "" }
-          - { leg: windows-msvc-cp311, os: windows-latest, python: "3.11", skip: census fingerprints suite }
-          - { leg: windows-msvc-cp312, os: windows-latest, python: "3.12", skip: census fingerprints suite }
-          - { leg: windows-msvc-cp314, os: windows-latest, python: "3.14", skip: census fingerprints suite }
-          - { leg: macos-arm64-cp311, os: macos-15, python: "3.11", skip: census fingerprints suite }
-          - { leg: macos-arm64-cp312, os: macos-15, python: "3.12", skip: census fingerprints suite }
-          - { leg: macos-arm64-cp314, os: macos-15, python: "3.14", skip: census fingerprints suite }
-          - { leg: macos-intel-cp311, os: macos-15-intel, python: "3.11", skip: census fingerprints suite }
-          - { leg: macos-intel-cp312, os: macos-15-intel, python: "3.12", skip: census fingerprints suite }
+      # {leg, os, python, skip} rows from probe.py (RUNNERS, LEGS): full = the 5 main legs, then
+      # windows-msvc-cp311/312/314, macos-arm64-cp311/312/314, macos-intel-cp311/312 (skip: census
+      # fingerprints suite); quick = the 5 main legs.
+      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}
     env:
       LEG: ${{ matrix.leg }}
       RUNNER_LABEL: ${{ matrix.os }}
@@ -123,7 +136,7 @@ jobs:
         timeout-minutes: 15
         run: python .github/wp7-probe/probe.py backend
 
-      - name: Fingerprints (every mode, --no-fail)
+      - name: Fingerprints (every mode, --no-fail; quick --q 2 3 --isa-q 2)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 65
@@ -135,7 +148,7 @@ jobs:
         timeout-minutes: 100
         run: python .github/wp7-probe/probe.py tests
 
-      - name: The full suite (serial, no -x, -rfE, --durations=40)
+      - name: The suite (full, or quick test_native*/test_dem*; serial, no -x, -rfE, --durations=40)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 85
@@ -165,7 +178,7 @@ jobs:
 
   table:
     name: table (every leg)
-    needs: probe
+    needs: [legs, probe]
     if: always()
     continue-on-error: true
     runs-on: ubuntu-latest

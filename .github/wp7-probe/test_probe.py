@@ -290,15 +290,59 @@ ERROR tests/test_gamma.py
         self.assertEqual((s["minutes"]["pymatching"], s["minutes"]["install"]), (5.0, 5.7))
         self.assertIn("PROBE-PYMATCHING leg=linux-aarch64 rc=0 source=\"built from source\" seconds=300", output.getvalue())
 
-    def test_legs_match_the_workflow_matrix(self):
-        workflow = Path(probe_path).resolve().parent.parent / "workflows" / "wp7-probe.yml"
-        rows = re.findall(r'- \{ leg: ([\w-]+), os: ([\w.-]+), python: "([\d.]+)", skip: ([^}]*?) \}',
-                          workflow.read_text())
-        self.assertEqual(tuple(leg for leg, *_ in rows), probe.LEGS)
-        for leg, _, python, skip in rows:
-            main = leg in probe.MAIN_LEGS
-            self.assertEqual(python, "3.13" if main else f"3.{leg[-2:]}")
-            self.assertEqual(skip.strip(), '""' if main else "census fingerprints suite")
+    def test_probe_mode_switch_drives_matrix_fingerprints_and_suite(self):
+        workflow = (Path(probe_path).resolve().parent.parent / "workflows" / "wp7-probe.yml").read_text()
+        self.assertEqual(re.findall(r"^env:\n  PROBE_MODE: (\w+)$", workflow, re.M), ["quick"])
+        self.assertIn("matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}", workflow)
+        self.assertIn("probe.py matrix | tee -a \"$GITHUB_OUTPUT\"", workflow)
+
+        def rows(mode):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(probe, "MODE", mode), patch.object(probe, "QUICK", mode == "quick"), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = probe.matrix()
+            line = out.getvalue().strip()
+            return rc, (json.loads(line.split("=", 1)[1])["include"] if rc == 0 else line), err.getvalue()
+
+        rc, full, _ = rows("full")
+        self.assertEqual(rc, 0)
+        self.assertEqual(tuple(r["leg"] for r in full), probe.LEGS)
+        self.assertEqual(len(full), 13)
+        for r in full:
+            main = r["leg"] in probe.MAIN_LEGS
+            self.assertEqual(r["python"], "3.13" if main else f"3.{r['leg'][-2:]}")
+            self.assertEqual(r["skip"], "" if main else "census fingerprints suite")
+            self.assertEqual(r["os"], probe.RUNNERS[r["leg"] if main else r["leg"].rsplit("-cp", 1)[0]])
+        self.assertEqual({r["os"] for r in full if r["leg"] == "macos-intel-cp312"}, {"macos-15-intel"})
+        rc, quick, err = rows("quick")
+        self.assertEqual((rc, tuple(r["leg"] for r in quick)), (0, probe.MAIN_LEGS))
+        self.assertEqual(quick, full[:5])
+        self.assertIn("PROBE-MODE quick: 5 legs", err)
+        rc, line, err = rows("Quick")
+        self.assertEqual((rc, line), (2, ""))
+        self.assertIn("neither quick nor full", err)
+
+        with tempfile.TemporaryDirectory() as tests_dir:
+            for name in ("test_native.py", "test_native_dem_args.py", "test_native_compile.py", "test_dem_b.py",
+                         "test_dem_a.py", "test_program.py", "dem_helper.py"):
+                Path(tests_dir, name).write_text("")
+            with patch.object(probe, "QUICK", True):
+                quick_targets = probe.suite_targets(tests_dir)
+            with patch.object(probe, "QUICK", False):
+                full_targets = probe.suite_targets(tests_dir)
+        self.assertEqual([os.path.basename(t) for t in quick_targets],
+                         ["test_dem_a.py", "test_dem_b.py", "test_native.py", "test_native_dem_args.py"])
+        self.assertEqual(full_targets, [tests_dir, "--ignore=" + os.path.join(tests_dir, "test_tomography.py")])
+
+        calls = {}
+        with tempfile.TemporaryDirectory() as out_dir, patch.object(probe, "OUT", out_dir), \
+                patch.object(probe, "run", lambda name, cmd, *a, **k: calls.setdefault(name, cmd) and 0), \
+                contextlib.redirect_stdout(io.StringIO()):
+            for quick in (True, False):
+                calls.clear()
+                with patch.object(probe, "QUICK", quick), patch.dict(os.environ, {"PROBE_FINGERPRINT_ARGS": ""}):
+                    probe.fingerprints()
+                self.assertEqual(calls["fingerprints"][-5:] == ["--q", "2", "3", "--isa-q", "2"], quick)
 
 
 unittest.main()
