@@ -3536,7 +3536,8 @@ def _open_store(circuit):
 
 
 # The last _FrameCache made for a program of one circuit held as a store (see _FrameCache): one
-# slot, so it holds at most one circuit's build besides the programs' own caches.
+# slot, so it holds at most one circuit's build besides the programs' own caches, until the next
+# reference shot on such a circuit lets go of it (see Program._frame_shots).
 _SHARED_FRAME_CACHE = [None]
 # False keeps every program to its own cache (the tests' oracle of a fresh program).
 _SHARE_FRAME_CACHES = True

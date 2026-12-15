@@ -343,7 +343,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     or a comparison needs it, and checks for plain params dicts more cheaply. When every params
     dict of the circuits holds only plain values, the cache checks them once, in C, and copies them
     with `dict.copy`: making the cache's snapshot went from 7.9 to 3.0 ms at unrotated d = 17 (9660
-    params dicts) and from 4.5 to 1.7 ms at rotated d = 17.
+    params dicts) and from 4.5 to 1.7 ms at rotated d = 17. The params of a circuit still held as an
+    operation store are listed in one flat native list when the cache is made, and each later call
+    compares them in one native pass (type-exact equality where a pointer differs); params edited in
+    place through `sdim.circuit.operations_of` still miss the cache.
   - The packed q = 2 writer transposes 256 shots per column tile. The packed super-block and its
     event cap are larger: 4 MB of frame, and 2^18 events. Scratch memory per sampler is now up
     to about 8 MB. Outputs do not depend on either size.
@@ -365,9 +368,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     plan's arrays, plus 300 bytes per instruction or store block, plus 128 KiB) is 1.3 to 2.9
     times the RSS measured for caches at d = 17 and 21, q = 2 and 3, after every kind of call.
     The cache of a single-circuit store is also published to the one shared slot, which then
-    keeps it and its circuit until a call on another such circuit replaces it; the old rule
-    published it from the second call. A first call that keeps nothing leaves the Program as
-    before, and results and random draws are the same on every call.
+    keeps it and its circuit until the next call that runs a reference shot on such a circuit;
+    that call lets go of it before its reference shot, so a process that samples many circuits once
+    each holds one cache at a time. The old rule published it from the second call. A first call
+    that keeps nothing leaves the Program as before, and results and random draws are the same on
+    every call.
+  - One-time checks of a process move to where they pay off. `_choice_draws` makes a process's
+    first 2048 reference-shot draws with `random.choice` itself, and checks its batched draws
+    (about 2 ms) only after that. A cache's first use compares `random.getstate()`; its later uses
+    build the state key, which checks the generator reader once per process (about 2 ms). A cache
+    made at a first call and never used pays neither.
   - Evidence:
     - Randomized tests check that the affine model equals the tableau reference shot over random
       circuits at q = 2, 3 and 5.
