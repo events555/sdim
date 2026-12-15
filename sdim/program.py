@@ -1970,25 +1970,28 @@ def _check_simulation(circuits: list) -> None:
                 if excess is not None and excess <= 0:
                     if not expressions or expressions == native.store_detector_exprs(arrays[0], arrays[1], arrays[3]):
                         return
-    _refuse_non_clifford_gates(circuits, _PROGRAM_REFUSAL)
-    _check_record_references(circuits)
+    _check_record_references(circuits, check_gates=True)
 
 
-def _check_record_references(circuits: list) -> None:
+def _check_record_references(circuits: list, *, check_gates: bool = False) -> None:
     """
     Checks the record references of every DETECTOR and LOGICAL_OBSERVABLE expression, as
     Program._build_ir does, without compiling anything: a ValueError names the first one that
     refers to a measurement that does not exist (yet) or indexes rec with a non-integer.
     The tableau simulation does not evaluate detectors, so it runs this check instead.
     Each distinct expression is parsed once, so repeated detectors cost a dictionary lookup.
+    With check_gates, refuse non-Clifford gates before parsing any detector.
     """
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
-    if len(circuits) == 1 and type(circuits[0]) is Circuit:
+    if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
         operations = circuits[0].__dict__.get("operations")
         if type(operations) is list and (native := _native()) is not None:
-            if native.list_records_in_range(operations, CircuitInstruction, _RECORDS_NEEDED, _records_needed_cached):
+            if native.list_checks(operations, CircuitInstruction, _NON_CLIFFORD_SCAN, _RECORDS_NEEDED,
+                                  _records_needed_cached):
                 return
+    if check_gates:
+        _refuse_non_clifford_gates(circuits, _PROGRAM_REFUSAL)
     seen_measurements = 0
     counts = {19: 0, 20: 0}
     needed_by_source = {}

@@ -201,7 +201,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tableau still gives independent, mutable NumPy arrays.
 - Native tableau compilation writes exposed instruction lists directly into program rows.
   Ordinary instructions and their measured indices are prepared in one pass without
-  caching mutable instructions. Unusual rows still use the general compiler.
+  caching mutable instructions. On exposed lists the Clifford and detector checks
+  share a gate-ID scan, still refusing T gates before parsing any detector.
+  Unusual rows still use the general compiler.
   Repeated runs on an unexposed circuit check the cached Clifford and record results
   together, still re-reading detector expressions and invalidating both on append.
   The up-front detector check handles simple relative record indices without a regex pass,
