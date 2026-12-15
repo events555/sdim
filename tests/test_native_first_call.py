@@ -312,6 +312,52 @@ def test_native_ir_matches_the_python_build(q, monkeypatch):
         assert native[2][:2] == python[2][:2]
 
 
+def _detector_program(groups, rows, q):
+    import sdim.program as program_module
+    program = program_module._DetectorProgram.__new__(program_module._DetectorProgram)
+    program._from_groups(*groups, rows, q)
+    linear = {k: None if v is None else [(a.dtype, a.shape, a.flags.c_contiguous, a.tobytes()) for a in v]
+              for k, v in program.linear.items()}
+    return linear, program.other
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_linear_groups_match_the_numpy_gather(q, monkeypatch):
+    """_DetectorProgram._from_groups: the rows of native.linear_groups are those NumPy gathers."""
+    native = _backend._native()
+    taken = []
+
+    def linear_groups(*args):
+        made = native.linear_groups(*args)
+        taken.append(made is not None)
+        return made
+
+    rng = random.Random(7 * q)
+    expressions = ["rec[-1]", "rec[-1] - rec[-2]", f"{q + 2}*rec[-3] + rec[-1] + 1", "rec[0]",
+                   "rec[-1] * rec[-2]", "(rec[-2] + 1) ** 2"]
+    for seed in range(8):
+        c = Circuit(4, q)
+        for _ in range(80):
+            c.add_gate("M", [0, 1, 2, 3])
+            for _ in range(4):
+                c.add_gate(rng.choice(["DETECTOR"] * 4 + ["LOGICAL_OBSERVABLE"]),
+                           expr=rng.choice(expressions[:1 + seed % 6]))
+        _, _, info, _ = Program._build_ir([c], 3, sample_noise=False, num_qudits=c.num_qudits)
+        groups = info._groups
+        rows = np.array(rng.sample(range(10 ** 6), info.total_measurements), dtype=np.int64)
+        with monkeypatch.context() as m:
+            m.setattr(_backend, "_native", lambda: SimpleNamespace(linear_groups=linear_groups))
+            made = _detector_program(groups, rows, q)
+        with monkeypatch.context() as m:
+            m.setattr(_backend, "_native", lambda: None)
+            gathered = _detector_program(groups, rows, q)
+        assert made == gathered
+        assert taken.pop() is True
+        assert _detector_program(groups, rows.astype(np.int32), q) == gathered   # NumPy alone for int32 rows
+        assert not taken
+
+
 def _frame_run(circuit, seed, shots):
     random.seed(seed)
     np.random.seed(seed)

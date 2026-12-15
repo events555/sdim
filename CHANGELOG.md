@@ -467,6 +467,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     goes from 1.59, 0.85 and 0.27 ms to 0.84, 0.47 and 0.15 ms (login node, pinned). Evidence: the
     bounded-versus-exact test now also runs with a small event cap and requires more than 20
     decided cases where the cap sets the super-block (187 at q = 2 and 66 at q = 3; 0 before).
+  - The linear rows of a frame sampler's detectors on the batch path (256 detectors or more) come
+    from one native pass (`linear_groups`) instead of NumPy concatenations, a stable sort and a
+    gather. The arrays are the same, since a detector's column rises with its index. Groups that
+    are not linear still go through Python, and anything the pass does not take (int32 record
+    rows, a place out of range) falls back to the NumPy code. `_DetectorProgram._from_groups` at
+    unrot-17 and rot-17 (q = 2) goes from about 1.0 and 0.73 ms to 0.33 and 0.23 ms (line-traced,
+    login node, pinned). Evidence: a new test compares the native rows and other lists with the
+    NumPy gather on circuits that mix linear, nonlinear, observable and absolute-record
+    expressions, at every tested dimension.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
