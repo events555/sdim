@@ -2139,10 +2139,17 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
     plan.off.resize(static_cast<size_t>(n));
     plan.pmv.clear();
     // The class of each distinct pmax bits, numbered in order of first appearance: an open-addressing
-    // table of at least twice as many slots as mechanisms (slot value 0 empty, else class + 1).
-    size_t n_slots = 16;
-    while (n_slots < 2 * static_cast<size_t>(n)) n_slots <<= 1;
+    // table of at least twice as many slots as classes (slot value 0 empty, else class + 1), doubled
+    // as classes are added. A model has few distinct probabilities, and mechanisms of one come in runs.
+    size_t n_slots = 64;
     std::vector<std::pair<uint64_t, uint32_t>> slots(n_slots, {0, 0});
+    auto slot_of = [&](uint64_t bits) {
+        size_t h = static_cast<size_t>((bits * 0x9E3779B97F4A7C15ULL) >> 32) & (n_slots - 1);
+        while (slots[h].second != 0 && slots[h].first != bits) h = (h + 1) & (n_slots - 1);
+        return h;
+    };
+    uint64_t last_bits = 0;
+    uint32_t last_class = 0;  // class + 1 of last_bits, 0 before the first mechanism
     bool masked = plan.d == 2;
     for (int64_t k = 0; k < n; ++k) {
         const int64_t off = info.data()[2 * k];
@@ -2156,17 +2163,28 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
         masked = masked && gens <= 32;
         uint64_t pm_bits;
         std::memcpy(&pm_bits, &info.data()[2 * k + 1], sizeof pm_bits);
-        size_t h = static_cast<size_t>((pm_bits * 0x9E3779B97F4A7C15ULL) >> 32) & (n_slots - 1);
-        while (slots[h].second != 0 && slots[h].first != pm_bits) h = (h + 1) & (n_slots - 1);
-        if (slots[h].second == 0) {
-            if (plan.pmv.size() >= (size_t{1} << (32 - kMetaShift))) return false;
-            slots[h] = {pm_bits, static_cast<uint32_t>(plan.pmv.size()) + 1};
-            double pm;
-            std::memcpy(&pm, &pm_bits, sizeof pm);
-            plan.pmv.push_back(pm);
+        if (last_class == 0 || pm_bits != last_bits) {
+            size_t h = slot_of(pm_bits);
+            if (slots[h].second == 0) {
+                if (plan.pmv.size() >= (size_t{1} << (32 - kMetaShift))) return false;
+                if (2 * (plan.pmv.size() + 1) > n_slots) {
+                    std::vector<std::pair<uint64_t, uint32_t>> old(2 * n_slots, {0, 0});
+                    old.swap(slots);
+                    n_slots *= 2;
+                    for (const auto& s : old)
+                        if (s.second != 0) slots[slot_of(s.first)] = s;
+                    h = slot_of(pm_bits);
+                }
+                slots[h] = {pm_bits, static_cast<uint32_t>(plan.pmv.size()) + 1};
+                double pm;
+                std::memcpy(&pm, &pm_bits, sizeof pm);
+                plan.pmv.push_back(pm);
+            }
+            last_bits = pm_bits;
+            last_class = slots[h].second;
         }
         const uint32_t code = ng >= 0 && ng <= kSkipFree ? static_cast<uint32_t>(ng) : kMetaSlow;
-        plan.meta[k] = ((slots[h].second - 1) << kMetaShift) | code;
+        plan.meta[k] = ((last_class - 1) << kMetaShift) | code;
         plan.off[k] = static_cast<uint32_t>(off);
     }
     plan.masked = masked;
@@ -2177,6 +2195,8 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
 template <typename P>
 bool fill_flips(Plan& plan, const P* pack, ConstI64_2 tab_info) {
     plan.flip.clear();
+    // A record is a count and at most one item per entry, and an entry takes two words of the pack.
+    plan.flip.reserve(plan.off.size() + static_cast<size_t>(plan.pack_size) / 2);
     plan.foff.assign(plan.off.size(), 0);
     for (size_t k = 0; k < plan.off.size(); ++k) {
         int64_t kk = plan.off[k];
