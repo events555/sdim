@@ -666,6 +666,29 @@ def test_a_shot_count_beyond_int64_leaves_later_calls_as_they_were(name):
     assert np.array_equal(before[0], fresh[0]) and before[1:] == fresh[1:]
 
 
+@pytest.mark.parametrize("entangled", [False, True])
+def test_iterators_just_below_int64_max(entangled):
+    # The packed setup rounds the shot count up to whole 64-shot words for its buffers; a count
+    # within 63 of 2**63 - 1 must not overflow there (it raised MemoryError: std::bad_alloc, or
+    # ValueError: negative dimensions), and from a million shots on the first chunk does not depend
+    # on the count.  A circuit of its own for each count: a kept packed setup would be reused.
+    def first_chunk(shots):
+        circuit = Circuit(2, 2)
+        if entangled:
+            circuit.add_gate("H", 0)
+        circuit.add_gates("N1", [0, 1], prob=0.1)
+        if entangled:
+            circuit.add_gate("CNOT", 0, 1)
+        circuit.add_gates("M", [0, 1])
+        random.seed(7)
+        np.random.seed(7)
+        return next(Program(circuit).iter_measurements(shots, chunk_size=7))
+
+    expected = first_chunk(10 ** 6)
+    for shots in (2 ** 63 - 64, 2 ** 63 - 63, 2 ** 63 - 1):
+        assert np.array_equal(first_chunk(shots), expected)
+
+
 def test_without_native_is_for_the_calling_thread_only():
     import threading
 
