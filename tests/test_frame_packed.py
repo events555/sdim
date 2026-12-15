@@ -666,6 +666,29 @@ def test_a_shot_count_beyond_int64_leaves_later_calls_as_they_were(name):
     assert np.array_equal(before[0], fresh[0]) and before[1:] == fresh[1:]
 
 
+@pytest.mark.parametrize("entangled", [False, True])
+def test_iterators_just_below_int64_max(entangled):
+    # The packed setup rounds the shot count up to whole 64-shot words for its buffers; a count
+    # within 63 of 2**63 - 1 must not overflow there (it raised MemoryError: std::bad_alloc, or
+    # ValueError: negative dimensions), and from a million shots on the first chunk does not depend
+    # on the count.  A circuit of its own for each count: a kept packed setup would be reused.
+    def first_chunk(shots):
+        circuit = Circuit(2, 2)
+        if entangled:
+            circuit.add_gate("H", 0)
+        circuit.add_gates("N1", [0, 1], prob=0.1)
+        if entangled:
+            circuit.add_gate("CNOT", 0, 1)
+        circuit.add_gates("M", [0, 1])
+        random.seed(7)
+        np.random.seed(7)
+        return next(Program(circuit).iter_measurements(shots, chunk_size=7))
+
+    expected = first_chunk(10 ** 6)
+    for shots in (2 ** 63 - 64, 2 ** 63 - 63, 2 ** 63 - 1):
+        assert np.array_equal(first_chunk(shots), expected)
+
+
 def test_without_native_is_for_the_calling_thread_only():
     import threading
 
@@ -682,3 +705,88 @@ def test_without_native_is_for_the_calling_thread_only():
     assert seen == [native]
     assert _backend._native() is native
     assert _backend._fallback_threads == {}
+
+
+# The checks of sdim._native's PackedDraw2 and packed_run2 on arguments that sdim always passes in range.
+
+def _drawer(kind=0, mode=1, cdf_offset=0, cdf_len=0, table_offset=-1, table_size=0, n_table=0):
+    """A PackedDraw2 of one noise gate (by default an always-firing depolarizing gate)."""
+    def arr(values, dtype):
+        return np.ascontiguousarray(np.array(values, dtype=dtype))
+
+    return _backend._native().PackedDraw2(
+        arr([0], np.uint8), arr([0], np.int64), arr([kind], np.int64), arr([mode], np.int64),
+        arr([np.log1p(-0.5)], np.float64), arr([cdf_offset], np.int64), np.linspace(0.5, 1.0, 16), cdf_len,
+        arr([table_offset], np.int64), arr([table_size], np.int64), np.linspace(0.25, 1.0, n_table),
+        np.ones((n_table, 4), dtype=np.int64), *frame_packed._draw_constants(), "scalar")
+
+
+def _draw(drawer, col0, end, cap, events, next_hit=0, block=4096):
+    fill = np.zeros((1, max(1, (end - col0 + 63) // 64)), dtype=np.uint64)
+    return drawer.draw(block, col0, end, 0, cap, end, np.array([next_hit], dtype=np.int64),
+                       np.array([1, 2, 3, 4], dtype=np.uint64), fill, events)
+
+
+@pytest.mark.skipif(getattr(_backend._native(), "PackedDraw2", None) is None, reason="needs sdim._native")
+def test_packed_draw_checks_its_ranges():
+    """Tables and distributions outside their arrays, a next hit before col0, a negative cap and a pass of
+    more than 65536 shots (an event keeps its shot in 16 bits) are refused; the edges of each are taken."""
+    for kwargs in (dict(kind=5, table_offset=13, table_size=4, n_table=16), dict(mode=3, cdf_offset=1, cdf_len=16)):
+        with pytest.raises(ValueError, match="out of range"):
+            _drawer(**kwargs)
+    assert _draw(_drawer(kind=5, table_offset=12, table_size=4, n_table=16), 0, 64, 1000,
+                 np.zeros(64, dtype=np.int64))[0] == 64
+    _draw(_drawer(mode=3, cdf_offset=0, cdf_len=16), 0, 64, 1000, np.zeros(64, dtype=np.int64))
+    geometric = _drawer(mode=2)
+    with pytest.raises(ValueError, match="before col0"):
+        _draw(geometric, 128, 192, 1000, np.zeros(64, dtype=np.int64), next_hit=127)
+    _draw(geometric, 128, 192, 1000, np.zeros(64, dtype=np.int64), next_hit=128)
+    always = _drawer()
+    with pytest.raises(ValueError):
+        _draw(always, 0, 4096, -(1 << 40), np.zeros(1, dtype=np.int64))
+    with pytest.raises(ValueError):
+        _draw(always, 0, 65536 + 4096, 1 << 20, np.zeros(65536 + 4096, dtype=np.int64))
+    events = np.zeros(65536, dtype=np.int64)
+    assert _draw(always, 0, 65536, 1 << 20, events)[0] == 65536
+    np.testing.assert_array_equal((events >> 8) & 0xFFFF, np.arange(65536))
+    assert not (events >> 24).any()
+    # cap + block events at most: the smallest buffer for cap = 100 over two blocks.
+    assert _draw(always, 0, 8192, 100, np.zeros(4196, dtype=np.int64))[0] == 4096
+
+
+@pytest.mark.skipif(getattr(_backend._native(), "packed_run2", None) is None, reason="needs sdim._native")
+@pytest.mark.parametrize("change", ["next hit", "cap"])
+def test_packed_run_declines_a_stale_next_hit_or_a_negative_cap(change, monkeypatch):
+    """packed_run2 returns None (the kernels then run) for a geometric gate's next hit before `first`, or a
+    negative event cap, rather than drawing from them; the call then gives the same values."""
+    original = frame_packed.PackedFrameShots.next
+    declined = []
+
+    def next_(self, count):
+        stream, first = self.stream, self.stream.position
+        drawer = self._drawer()
+        if first and drawer is not None and frame_packed._PACKED_RUN2[0] is not None and not declined:
+            rec_lo = np.zeros((self.num_records, (count + 63) >> 6), dtype=np.uint64)
+            hits, events, cap = stream.next_hit.copy(), self.events, self.cap
+            if change == "next hit":
+                g = stream.next_hit.shape[0]
+                stream.next_hit[:] = np.where(np.asarray(stream.modes[:g]) == 2, first - 1, stream.next_hit)
+            else:
+                self.cap = -(1 << 40)
+                self.events = events[:1].copy()
+            declined.append(frame_packed._PACKED_RUN2[0](drawer, self, first, first + count, rec_lo))
+            stream.next_hit[:], self.events, self.cap = hits, events, cap
+        return original(self, count)
+
+    from .test_frame_events import _memory
+
+    circuit = _memory(3, 5, 0.01)
+    results = []
+    for patch in (False, True):
+        if patch:
+            monkeypatch.setattr(frame_packed.PackedFrameShots, "next", next_)
+        random.seed(3)
+        np.random.seed(3)
+        results.append(Program(circuit).sample_measurements(shots=70000, chunk_size=8192, bit_packed=True))
+    assert declined == [None]
+    np.testing.assert_array_equal(results[0], results[1])

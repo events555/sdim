@@ -28,6 +28,9 @@
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 #define SDIM_WALK_X86 1
 #endif
 
@@ -520,6 +523,9 @@ struct Stream {
     int64_t i = 0;
     int64_t n = 0;
     int64_t fill = 0;  // the size of the next refill: small blocks need few draws
+    int64_t used = 0;    // the draws of the block before buf[0]
+    int64_t expect = 0;  // the draws the stream's previous block took (0: no block yet)
+    int64_t min_new = 64;  // the fewest new draws of a refill once expect is known
     int level = kLevelScalar;
     // Not zeroed when made (`new Stream`, 25 KB): refill writes buf[0 .. n) and ln[0 .. n + kSkipWindow),
     // the last kSkipWindow as 0, so that the skip_pre windows past n read numbers that were written.
@@ -541,19 +547,31 @@ struct Stream {
         sk_hi = at + kSkipWindow;
     }
 
+    // i is the draws the previous block took past buf[0] (the caller writes it back first).
     void start(const uint64_t* state) {
+        if (n > 0) expect = used + i;
         rng = Rng{state[0], state[1], state[2], state[3]};
         i = n = 0;
+        used = 0;
         fill = 64;
         sk_hi = 0;
     }
 
+    // Only how many draws are made ahead depends on the sizes here, not their values or order. The
+    // first block's refills grow 64, 128, ... kCap; the next blocks, which take about as many draws
+    // as the one before, make what that one took plus a margin, so that the draws left unused at the
+    // end of a block are few rather than up to most of a kCap refill. At least min_new new draws:
+    // 64 by default, as the Walker reads up to 34 past i after a refill; the lanes read at most 2.
+    // The new draws are rounded up to a multiple of 4, the width of ln_batch_avx2.
     [[gnu::noinline]] void refill(const GeoTables& g) {
         const int64_t m = n - i;
+        used += i;
         std::memmove(buf, buf + i, sizeof(uint64_t) * m);
         std::memmove(ln, ln + i, sizeof(double) * m);
-        const int64_t f = fill;
+        int64_t f = fill;
         fill = std::min(2 * fill, kCap);
+        if (expect > 0) f = std::max(m + min_new, expect - used + expect / 32 + 16);
+        f = std::min(kCap, m + ((f - m + 3) & ~int64_t{3}));
         for (int64_t j = m; j < f; ++j) buf[j] = rng.next();
 #if SDIM_WALK_X86
         if (level == kLevelAvx512) {
@@ -1488,7 +1506,7 @@ void lane_apply(const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, 
 
 #if SDIM_WALK_X86
 SDIM_WALK_TARGET("sse4.1")
-inline double floor_sse41(double x) { return _mm_cvtsd_f64(_mm_floor_sd(_mm_setzero_pd(), _mm_set_sd(x))); }
+inline double floor_sse41(double x) { return _mm_cvtsd_f64(_mm_round_sd(_mm_setzero_pd(), _mm_set_sd(x), _MM_FROUND_TO_NEG_INF)); }
 #endif
 
 template <bool Simd>
@@ -1535,6 +1553,7 @@ template <int Level, typename Sink>
         }
         streams[l].reset(new Stream);
         streams[l]->level = Level;
+        streams[l]->min_new = 16;
         lanes[l].st = streams[l].get();
         lcap[l] = kLaneEvents;
         if constexpr (Q) {
@@ -1558,6 +1577,7 @@ template <int Level, typename Sink>
         const int64_t c = next_c++;
         ++live;
         L.c = c;
+        st.i = li[l];
         st.start(states + 4 * c);
         L.lo = c * chunk;
         L.n_shots = std::min(chunk, shots - L.lo);
@@ -1603,7 +1623,8 @@ template <int Level, typename Sink>
                 }
                 lcap[l] = 2 * lcap[l];
             }
-            if (i + 34 > st.n) [[unlikely]] {
+            // A step reads buf[i] and buf[i + coin] (coin <= 1); the coefficients refill themselves.
+            if (i + 2 > st.n) [[unlikely]] {
                 st.i = i;
                 st.refill(g);
                 i = st.i;
@@ -2143,10 +2164,17 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
     plan.off.resize(static_cast<size_t>(n));
     plan.pmv.clear();
     // The class of each distinct pmax bits, numbered in order of first appearance: an open-addressing
-    // table of at least twice as many slots as mechanisms (slot value 0 empty, else class + 1).
-    size_t n_slots = 16;
-    while (n_slots < 2 * static_cast<size_t>(n)) n_slots <<= 1;
+    // table of at least twice as many slots as classes (slot value 0 empty, else class + 1), doubled
+    // as classes are added. A model has few distinct probabilities, and mechanisms of one come in runs.
+    size_t n_slots = 64;
     std::vector<std::pair<uint64_t, uint32_t>> slots(n_slots, {0, 0});
+    auto slot_of = [&](uint64_t bits) {
+        size_t h = static_cast<size_t>((bits * 0x9E3779B97F4A7C15ULL) >> 32) & (n_slots - 1);
+        while (slots[h].second != 0 && slots[h].first != bits) h = (h + 1) & (n_slots - 1);
+        return h;
+    };
+    uint64_t last_bits = 0;
+    uint32_t last_class = 0;  // class + 1 of last_bits, 0 before the first mechanism
     bool masked = plan.d == 2;
     for (int64_t k = 0; k < n; ++k) {
         const int64_t off = info.data()[2 * k];
@@ -2160,17 +2188,28 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
         masked = masked && gens <= 32;
         uint64_t pm_bits;
         std::memcpy(&pm_bits, &info.data()[2 * k + 1], sizeof pm_bits);
-        size_t h = static_cast<size_t>((pm_bits * 0x9E3779B97F4A7C15ULL) >> 32) & (n_slots - 1);
-        while (slots[h].second != 0 && slots[h].first != pm_bits) h = (h + 1) & (n_slots - 1);
-        if (slots[h].second == 0) {
-            if (plan.pmv.size() >= (size_t{1} << (32 - kMetaShift))) return false;
-            slots[h] = {pm_bits, static_cast<uint32_t>(plan.pmv.size()) + 1};
-            double pm;
-            std::memcpy(&pm, &pm_bits, sizeof pm);
-            plan.pmv.push_back(pm);
+        if (last_class == 0 || pm_bits != last_bits) {
+            size_t h = slot_of(pm_bits);
+            if (slots[h].second == 0) {
+                if (plan.pmv.size() >= (size_t{1} << (32 - kMetaShift))) return false;
+                if (2 * (plan.pmv.size() + 1) > n_slots) {
+                    std::vector<std::pair<uint64_t, uint32_t>> old(2 * n_slots, {0, 0});
+                    old.swap(slots);
+                    n_slots *= 2;
+                    for (const auto& s : old)
+                        if (s.second != 0) slots[slot_of(s.first)] = s;
+                    h = slot_of(pm_bits);
+                }
+                slots[h] = {pm_bits, static_cast<uint32_t>(plan.pmv.size()) + 1};
+                double pm;
+                std::memcpy(&pm, &pm_bits, sizeof pm);
+                plan.pmv.push_back(pm);
+            }
+            last_bits = pm_bits;
+            last_class = slots[h].second;
         }
         const uint32_t code = ng >= 0 && ng <= kSkipFree ? static_cast<uint32_t>(ng) : kMetaSlow;
-        plan.meta[k] = ((slots[h].second - 1) << kMetaShift) | code;
+        plan.meta[k] = ((last_class - 1) << kMetaShift) | code;
         plan.off[k] = static_cast<uint32_t>(off);
     }
     plan.masked = masked;
@@ -2181,6 +2220,8 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
 template <typename P>
 bool fill_flips(Plan& plan, const P* pack, ConstI64_2 tab_info) {
     plan.flip.clear();
+    // A record is a count and at most one item per entry, and an entry takes two words of the pack.
+    plan.flip.reserve(plan.off.size() + static_cast<size_t>(plan.pack_size) / 2);
     plan.foff.assign(plan.off.size(), 0);
     for (size_t k = 0; k < plan.off.size(); ++k) {
         int64_t kk = plan.off[k];

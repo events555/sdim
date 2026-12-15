@@ -376,7 +376,7 @@ def report(data, out_dir) -> str:
     for step in SPEED_STEPS:
         text.append(f"\n#### {step}\n\n{note}")
         text.append(speed_table(records, step))
-    text.append(f"\n#### First calls\n\nThe first call of each set-up step, which holds sdim's JIT compilation "
+    text.append(f"\n#### First calls in a warm process\n\nThe first call of each set-up step, which holds sdim's JIT compilation "
                 f"(numba, cached on disk after the first process) and xtim's first parse.\n\n{note}")
     for step in ("frame_compile", "dem_compile"):
         text.append(f"\n{step}, first call:\n")

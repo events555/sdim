@@ -336,6 +336,10 @@ class GateData:
 # GateData.get_gate_name as defined here.  The C++ known-call path of Circuit.add_gate (see
 # native/src/circuit_append.cpp) finds names as it does, and only while GateData has this one.
 _GET_GATE_NAME = GateData.get_gate_name
+# GateData.get_gate_id as defined here.  The known calls of Circuit.add_gate (sdim.circuit._known_call
+# and the C++ path) resolve names as it does, and are used only while GateData and the gate table
+# have this one: bc3bd5d asked gate_data.get_gate_id for every instruction.
+_GET_GATE_ID = GateData.get_gate_id
 
 
 # The default gate table of GateData: (name, arg_count, defaults) in id order, and the aliases in

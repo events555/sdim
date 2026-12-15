@@ -1,0 +1,48 @@
+jobs: A 2391, B 2391; only in A 0, only in B 0
+rc changes: 4
+   (('py311-new', 't:native:tests/test_dem_backward.py'), '0', '1', '1 failed, 90 passed in 13.27s')
+   (('py311-old', 't:numba:tests/test_tableau_runner.py'), '1', '0', '269 passed in 125.20s (0:02:05)')
+   (('py314-new', 't:numba:tests/test_dem_robustness.py'), '0', '1', '1 failed, 36 passed in 5.20s')
+   (('py314-new', 't:numba:tests/test_tomography.py'), '1', '0', '16 passed in 420.73s (0:07:00)')
+count changes (test jobs): 148
+   shepherd/tests/test_pymatching_batch.py [native] {'passed': 46} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   shepherd/tests/test_pymatching_batch.py [numba] {'skipped': 46} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_audit_restored.py [native] {'passed': 7, 'xfailed': -3} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_audit_restored.py [numba] {'passed': 7, 'xfailed': -3} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_circuit_bulk.py [native] {'passed': 1} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_circuit_bulk.py [numba] {'passed': 1} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_dem_backward.py [native] {'failed': 1, 'passed': -1} in 1 cells: py311-new
+   tests/test_dem_robustness.py [numba] {'failed': 1, 'passed': -1} in 1 cells: py314-new
+   tests/test_frame_cache.py [native] {'passed': 51} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_frame_cache.py [numba] {'passed': 24, 'skipped': 27} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_frame_cache_threads.py [native] {'passed': 4} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_frame_cache_threads.py [numba] {'passed': 4} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_frame_packed.py [native] {'passed': 14} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_frame_packed.py [numba] {'passed': 16, 'skipped': -2} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_native_compile.py [native] {'passed': 9} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_native_compile.py [numba] {'skipped': 9} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_native_first_call.py [native] {'passed': 11} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_native_first_call.py [numba] {'skipped': 11} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_simulator_plumbing.py [native] {'passed': 3} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_simulator_plumbing.py [numba] {'passed': 3} in 8 cells: py311-new py311-old py312-new py312-old py313-new py313-old py314-new py314-old
+   tests/test_tableau_runner.py [numba] {'failed': -1, 'passed': 1} in 1 cells: py311-old
+   tests/test_tomography.py [numba] {'failed': -1, 'passed': 1} in 1 cells: py314-new
+duration outliers (B >= 60 s and > 2.0x A): 17
+   (('py314-old', 'big:fp:native:avx2|2|3'), 1, 89, 'login06', 'login39')
+   (('py314-old', 'big:fp:native:avx2|2|1000003'), 2, 90, 'login39', 'login39')
+   (('py314-old', 'big:fp:native:avx2|2|2'), 2, 70, 'login28', 'login39')
+   (('py312-old', 't:native:tests/test_frame_cache.py'), 9, 60, 'login11', 'login30')
+   (('py313-old', 't:numba:tests/test_native_first_call.py'), 21, 125, 'login11', 'login30')
+   (('py314-old', 'big:fp:numba:none|1|2147483629'), 21, 124, 'login39', 'login39')
+   (('py311-old', 't:native:tests/test_audit_restored.py'), 13, 70, 'login11', 'login27')
+   (('py312-old', 't:native:tests/test_audit_restored.py'), 14, 70, 'login11', 'login31')
+   (('py313-new', 't:native:tests/test_audit_restored.py'), 14, 62, 'login06', 'login31')
+   (('py313-old', 't:native:tests/test_tableau_runner.py'), 36, 102, 'login28', 'login30')
+   (('py313-old', 't:numba:shepherd/tests/test_worker_dtype.py'), 24, 62, 'login27', 'login30')
+   (('py311-old', 't:numba:shepherd/tests/test_x_memory.py'), 54, 134, 'login27', 'login39')
+   (('py311-new', 't:numba:tests/test_statevector_oracle.py'), 29, 66, 'login27', 'login31')
+   (('py312-old', 'sstress:numba:99'), 65, 139, 'login28', 'login36')
+   (('py314-old', 't:numba:tests/test_audit_restored.py'), 41, 87, 'login28', 'login27')
+   (('py311-old', 'stress:numba:2'), 65, 136, 'login39', 'login36')
+   (('py313-new', 't:numba:tests/test_frame_arrays.py'), 44, 89, 'login39', 'login28')
+job-seconds: A 77799, B 77016 (ratio 0.99)
