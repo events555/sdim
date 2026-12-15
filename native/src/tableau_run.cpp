@@ -1105,6 +1105,10 @@ template <typename Det>
 nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle table, const I64* op,
                    const I64* value, const Det* is_det, I64 count, nb::handle results, bool defer_rounds = false) {
     if (fast && !PyType_Check(cls.ptr())) throw nb::type_error("fast needs a class");
+    // object.__new__ called from C skips the check that refuses a class with another C base (a dict
+    // made so has no keys table): fast needs the class's own tp_new to be object.__new__.
+    if (fast && reinterpret_cast<PyTypeObject*>(cls.ptr())->tp_new != PyBaseObject_Type.tp_new)
+        throw nb::type_error("fast needs a class made by object.__new__");
     if (!PyDict_Check(measured.ptr())) throw nb::type_error("measured must be a dict");
     nb::object empty = nb::steal(PyTuple_New(0));
     if (!empty.is_valid()) throw nb::python_error();

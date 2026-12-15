@@ -384,6 +384,21 @@ def test_store_params_snapshot_checks_the_blocks_again_after_its_list_allocation
     assert out in (None, [2, "expr", "rec[-1]", "p", 1, 1, "q", 2.0])
 
 
+def test_fast_results_need_a_class_that_object_new_makes():
+    # object.__new__ called from C would make a dict subclass without its keys table.
+    _require_native()
+    from sdim import _native
+
+    class Results(dict):
+        def __init__(self, *args):
+            pass
+
+    ops, values, det = np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.bool_)
+    with pytest.raises(TypeError, match="object.__new__"):
+        _native.fill_results(Results, True, {0: 0}, ops, values, det, 1, [[]])
+    assert _native.fill_results(Results, False, {0: 0}, ops, values, det, 1, [[]]) == [{}]
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 @pytest.mark.parametrize("shift", [1, -1, 3, -8])
 def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):
