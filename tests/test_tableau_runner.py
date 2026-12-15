@@ -774,6 +774,41 @@ def test_qubit_bit_rows_take_what_a_patched_choice_returns(monkeypatch, always_c
         assert (outs[0][0] is None) == (wrap(0) != "x")
 
 
+@pytest.mark.parametrize("hook", ["__deepcopy__", "__setstate__"])
+@pytest.mark.parametrize("d", [2, 3])
+def test_copy_hooks_on_the_class_run_once_per_shot(monkeypatch, hook, d):
+    # Each shot deep-copies its initial tableau (the default one included), so a hook installed on
+    # ExtendedTableau runs once per shot, and once more for __setstate__ when Program makes its tableau.
+    from sdim.tableau.tableau_prime import ExtendedTableau
+
+    calls = []
+    own = ExtendedTableau.__deepcopy__
+
+    def deepcopy_hook(self, memo):
+        calls.append(random.random())
+        return own(self, memo)
+
+    def setstate_hook(self, state):
+        calls.append(random.random())
+        self.__dict__.update(state)
+
+    if hook == "__deepcopy__":
+        monkeypatch.setattr(ExtendedTableau, "__deepcopy__", deepcopy_hook)
+    else:
+        monkeypatch.setattr(ExtendedTableau, "__setstate__", setstate_hook, raising=False)
+    circuit = Circuit(8, d)
+    for q in range(8):
+        circuit.add_gate("H", q)
+    circuit.add_gate("M", list(range(8)))
+    for explicit in (False, True):
+        for shots in (1, 3):
+            calls.clear()
+            program = Program(circuit, ExtendedTableau(8, d) if explicit else None)
+            random.seed(5)
+            program.simulate(shots=shots, force_tableau=shots > 1)
+            assert len(calls) == shots + (hook == "__setstate__"), (explicit, shots)
+
+
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
 @pytest.mark.parametrize("raise_at", [1, 4, 9])
 @pytest.mark.parametrize("native_run", [True, False])

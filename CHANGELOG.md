@@ -340,7 +340,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     call. Reference-shot `random.choice` draws are taken in batches from the same Mersenne
     Twister words, so the values are the same. If a `copyreg` entry for `ExtendedTableau` is
     registered after the cache was made, the next call still makes the tableau through that
-    entry, as before. Such a cache makes the identity tableau itself only when a reference shot
+    entry, as before, and so for a copy hook set on the class (`__deepcopy__`, `__setstate__`,
+    `__reduce_ex__`), which every shot's copy runs as before. Such a cache makes the identity tableau itself only when a reference shot
     or a comparison needs it, and checks for plain params dicts more cheaply. When every params
     dict of the circuits holds only plain values, the cache checks them once, in C, and copies them
     with `dict.copy`: making the cache's snapshot went from 7.9 to 3.0 ms at unrotated d = 17 (9660

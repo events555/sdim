@@ -42,7 +42,6 @@ and O(G) for the compiled operations.
 """
 
 import bisect
-import copyreg
 import itertools
 import math
 import operator
@@ -54,7 +53,7 @@ from .._primes import isprime
 from .._jit import _kernel
 from ._draws import measurement_outcome, stock_getrandbits
 from .dataclasses import MeasurementResult
-from .tableau_prime import ExtendedTableau, PendingIdentity
+from .tableau_prime import ExtendedTableau, PendingIdentity, plain_copies
 from .. import _backend
 from .._backend import compile_operations, instruction_fields, is_store
 from ..circuit import CircuitInstruction
@@ -1027,7 +1026,7 @@ class LazyTableau:
     @classmethod
     def of(cls, initial, native):
         """A LazyTableau for a qubit shot from `initial` (see TableauRunner.lazy_shot), or None."""
-        if copyreg.dispatch_table.get(ExtendedTableau) is not None:
+        if not plain_copies():
             return None
         items = []
         for key, value in initial.__getstate__().items():
@@ -1048,7 +1047,7 @@ class LazyTableau:
     @classmethod
     def identity(cls, initial, native):
         """A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, d)."""
-        if copyreg.dispatch_table.get(ExtendedTableau) is not None:
+        if not plain_copies():
             return None
         if _fresh_keys() is None:
             return None

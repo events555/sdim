@@ -59,7 +59,7 @@ class ExtendedTableau(Tableau):
         return state
 
     def __copy__(self):
-        if type(self) is not ExtendedTableau or copyreg.dispatch_table.get(ExtendedTableau) is not None:
+        if type(self) is not ExtendedTableau or not plain_copies():
             return _reduced_copy(self, None)
         # What copy.copy makes through __reduce_ex__ and __getstate__, without them.
         new = object.__new__(ExtendedTableau)
@@ -67,7 +67,7 @@ class ExtendedTableau(Tableau):
         return new
 
     def __deepcopy__(self, memo):
-        if type(self) is not ExtendedTableau or copyreg.dispatch_table.get(ExtendedTableau) is not None:
+        if type(self) is not ExtendedTableau or not plain_copies():
             return _reduced_copy(self, memo)
         # What copy.deepcopy makes through __reduce_ex__ and __getstate__, without them: the same
         # memo entries for the tableau and for each value, and the values copied in order.
@@ -749,6 +749,24 @@ def default_extended_tableau(n: int, d: int):
         x_block=np.zeros((n, n), dtype=np.int64), destab_phase_vector=np.zeros(n, dtype=np.int64),
         destab_z_block=np.zeros((n, n), dtype=np.int64), destab_x_block=_identity_rows(n))
     return tableau
+
+
+_OWN_COPY = ExtendedTableau.__copy__
+_OWN_DEEPCOPY = ExtendedTableau.__deepcopy__
+_OWN_GETSTATE = ExtendedTableau.__getstate__
+
+
+def plain_copies() -> bool:
+    """
+    Whether copy.copy and copy.deepcopy of an ExtendedTableau run no hook: no copyreg entry, the
+    class's own __copy__, __deepcopy__ and __getstate__, object's reduce protocol and no
+    __setstate__. Only then may a copy be made without them, or left out (a PendingIdentity).
+    """
+    cls = ExtendedTableau
+    return (copyreg.dispatch_table.get(cls) is None and cls.__copy__ is _OWN_COPY
+            and cls.__deepcopy__ is _OWN_DEEPCOPY and cls.__getstate__ is _OWN_GETSTATE
+            and cls.__reduce_ex__ is object.__reduce_ex__ and cls.__reduce__ is object.__reduce__
+            and getattr(cls, "__setstate__", None) is None)
 
 
 class PendingIdentity:
