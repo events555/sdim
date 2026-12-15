@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -234,6 +235,21 @@ template <typename T>
 nb::object numpy_array(std::vector<T>&& values) {
     const size_t rows = values.size();
     return numpy_array<T>(std::move(values), rows);
+}
+
+// n values of T left uninitialised, for an output whose every value is written before it is returned.
+template <typename T>
+struct RawArray {
+    std::unique_ptr<T[]> data;
+    explicit RawArray(size_t n) : data(new T[n > 0 ? n : 1]) {}
+    T& operator[](size_t i) { return data[i]; }
+    const T& operator[](size_t i) const { return data[i]; }
+};
+
+template <typename T>
+nb::object numpy_array(RawArray<T>&& values, size_t rows, size_t cols = 0) {
+    nb::capsule owner(values.data.get(), [](void* p) noexcept { delete[] static_cast<T*>(p); });
+    return numpy_wrap<T>(values.data.release(), rows, cols, owner);
 }
 
 // Bytes 0 and 1 as a NumPy bool array.

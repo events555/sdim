@@ -683,7 +683,7 @@ def operations_of(circuit):
     The operations of a circuit as they are held: the list of `Circuit.operations`, or an
     _OperationStore when that list has not been made yet (reading it would make it).
     """
-    return circuit.__dict__["operations"]
+    return circuit.__dict__.get("operations")
 
 
 @dataclass
@@ -1242,7 +1242,7 @@ class Circuit:
         Returns:
             str: A string representation of all operations in the circuit.
         """
-        operations = self.__dict__["operations"]
+        operations = self.__dict__.get("operations")
         if type(operations) is _OperationStore:
             return str(operations)
         return "\n".join(str(op) for op in operations)
@@ -1305,7 +1305,10 @@ def _set_operations(self, operations) -> None:
 # _OperationStore, and the list is made from it when it is first read: from then on the list is
 # the circuit's, and changes to it are the circuit's changes, as for any list.
 def _del_operations(self) -> None:
-    del self.__dict__["operations"]
+    try:
+        del self.__dict__["operations"]
+    except KeyError:
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute 'operations'") from None
 
 
 Circuit.operations = property(_get_operations, _set_operations, _del_operations, doc=Circuit.__doc__ and
