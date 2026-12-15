@@ -11,6 +11,7 @@
 #include <nanobind/ndarray.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -76,14 +77,23 @@ int64_t inverse_mod(int64_t a, int64_t d) {
 constexpr int kOffset = 2200;
 constexpr int kLimbs = 36;
 
+// a * b as hi * 2**64 + lo, in 64-bit arithmetic (MSVC has no unsigned __int128).
+void mul_wide(uint64_t a, uint64_t b, uint64_t& lo, uint64_t& hi) {
+    const uint64_t a0 = a & 0xFFFFFFFFu, a1 = a >> 32, b0 = b & 0xFFFFFFFFu, b1 = b >> 32;
+    const uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    const uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFu) + (p10 & 0xFFFFFFFFu);
+    lo = (mid << 32) | (p00 & 0xFFFFFFFFu);
+    hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+}
+
 struct Wide {
     uint64_t limb[kLimbs] = {};
 
-    // Adds (or subtracts, for sign < 0) v * 2**shift, v < 2**128.
-    void add(unsigned __int128 v, int shift, int sign) {
+    // Adds (or subtracts, for sign < 0) (hi * 2**64 + lo) * 2**shift.
+    void add(uint64_t lo, uint64_t hi, int shift, int sign) {
         int k = shift / 64;
         const int r = shift % 64;
-        uint64_t parts[3] = {static_cast<uint64_t>(v), static_cast<uint64_t>(v >> 64), 0};
+        uint64_t parts[3] = {lo, hi, 0};
         if (r) {
             parts[2] = parts[1] >> (64 - r);
             parts[1] = (parts[1] << r) | (parts[0] >> (64 - r));
@@ -94,13 +104,13 @@ struct Wide {
             const uint64_t part = j < 3 ? parts[j] : 0;
             if (j >= 3 && carry == 0) break;
             if (sign > 0) {
-                const unsigned __int128 t = static_cast<unsigned __int128>(limb[k]) + part + carry;
-                limb[k] = static_cast<uint64_t>(t);
-                carry = static_cast<uint64_t>(t >> 64);
+                const uint64_t s = limb[k] + part;
+                const uint64_t t = s + carry;
+                carry = (s < part ? 1 : 0) + (t < carry ? 1 : 0);
+                limb[k] = t;
             } else {
-                const unsigned __int128 t = static_cast<unsigned __int128>(part) + carry;
-                const uint64_t sub = static_cast<uint64_t>(t);
-                const uint64_t high = static_cast<uint64_t>(t >> 64);
+                const uint64_t sub = part + carry;
+                const uint64_t high = sub < carry ? 1 : 0;
                 carry = high + (limb[k] < sub ? 1 : 0);
                 limb[k] -= sub;
             }
@@ -117,7 +127,7 @@ struct Wide {
     }
     int top() const {
         for (int k = kLimbs - 1; k >= 0; --k)
-            if (limb[k]) return 64 * k + 63 - __builtin_clzll(limb[k]);
+            if (limb[k]) return 64 * k + 63 - std::countl_zero(limb[k]);
         return -1;
     }
     uint64_t bits_from(int lsb, int count) const {  // bits lsb .. lsb + count - 1, count <= 53
@@ -152,9 +162,13 @@ double merge_pair_exact(double a, double b) {
     decode(a, ma, ea);
     decode(b, mb, eb);
     Wide n;
-    if (ma) n.add(ma, ea + kOffset, 1);
-    if (mb) n.add(mb, eb + kOffset, 1);
-    if (ma && mb) n.add(static_cast<unsigned __int128>(ma) * mb, ea + eb + kOffset, -1);
+    if (ma) n.add(ma, 0, ea + kOffset, 1);
+    if (mb) n.add(mb, 0, eb + kOffset, 1);
+    if (ma && mb) {
+        uint64_t lo, hi;
+        mul_wide(ma, mb, lo, hi);
+        n.add(lo, hi, ea + eb + kOffset, -1);
+    }
     const int t = n.top();
     if (t < 0) return 0.0;
     // The lowest bit kept: 53 bits from the top, or the bit of 2**-1074 below the normal range.
