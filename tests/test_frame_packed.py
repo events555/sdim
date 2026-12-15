@@ -547,14 +547,13 @@ for case in sys.argv[2:]:
 
 _SAMPLERS = ("sample_detectors", "sample_measurements", "iter_detectors", "iter_measurements")
 _INT_TOO_BIG = "builtins.OverflowError: int too big to convert"
-# The first line of what the fallback raises for each sampler and count in a process where no
-# numba kernel ran yet: the kernels then compile for the count's own numba type (uint64 for 2**63,
-# which they run until something else refuses the count; none for 2**64).
-_TYPING_ERROR = "numba.core.errors.TypingError: Failed in nopython mode pipeline (step: nopython frontend)"
+# Pin the cold exception classes, not the wording of a particular Python, NumPy or numba release.
+# The full message is checked against the fallback installed in the same environment.
+_TYPING_ERROR = "numba.core.errors.TypingError"
 _COLD_ERRORS = {
-    (2 ** 63, "sample_detectors"): "builtins.ValueError: Maximum allowed dimension exceeded",
-    (2 ** 63, "sample_measurements"): "builtins.ValueError: Maximum allowed dimension exceeded",
-    (2 ** 63, "iter_detectors"): "builtins.OverflowError: Python int too large to convert to C long",
+    (2 ** 63, "sample_detectors"): "builtins.ValueError",
+    (2 ** 63, "sample_measurements"): "builtins.ValueError",
+    (2 ** 63, "iter_detectors"): "builtins.OverflowError",
     (2 ** 63, "iter_measurements"): _TYPING_ERROR,
     **{(2 ** 64, name): _TYPING_ERROR for name in _SAMPLERS},
 }
@@ -604,7 +603,7 @@ def test_shot_counts_beyond_int64_raise_as_without_the_extension_in_a_fresh_proc
     [fallback] = _beyond_int64_outcomes("cold", [case], native=False)
     # Compare the entire exception, including multiline diagnostics that vary by numba version.
     assert native == fallback
-    assert numba.config.DISABLE_JIT or native[1].splitlines()[0] == _COLD_ERRORS[shots, name]
+    assert numba.config.DISABLE_JIT or native[1].partition(":")[0] == _COLD_ERRORS[shots, name]
 
 
 @pytest.mark.parametrize("state", ["warm", "mixed"])
