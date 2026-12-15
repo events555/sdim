@@ -30,6 +30,9 @@ else to node-local `$XBASE` (default `/tmp/sdim-xlinux`, about 2 GB per containe
 | `inspect_wheels.sh <wheel>...` | Per wheel: size, sha256; per .so: NEEDED, highest GLIBC/GLIBCXX/CXXABI/GCC versions, undefined symbols, build-id; `auditwheel show`. |
 | `gha_steps.py <workflow> <job> <dir>` | Writes the `run:` steps of a job unchanged, with the shell GitHub uses for each. |
 | `run_job.sh <pure\|source\|no-compiler> <repo.tar.gz> <name>` | Runs those steps in a copy of the right rootfs (workspace `/home/runner/work/sdim/sdim`, or `/__w/sdim/sdim` with `HOME=/github/home` for the container job), stopping at the first failing step. |
+| `compare_dumps.sh <reference dir> <dir>...` | Compares `fingerprints.py --dump` directories (one readable file per hashed value, floats as `float.hex`) file by file. |
+| `pinned_sweep.sh <name> <id>` | The validation sweep's pytest jobs for one wheel: a venv with the sweep's pins (`requirements-val.txt`, stim included), one process per file of `tests/` and `shepherd/tests/`, run as the sweep's `tools/worker.sh` runs them (`MODE` native or numba, `P` jobs at once). |
+| `compare_sweep.py <log dir> <sweep results dir> [mode]` | Compares those per-file results with the sweep's: files whose counts differ, totals. |
 | `zipdiff.py <a.whl> <b.whl>` | Compares two wheels member by member (contents, timestamps, modes, order). |
 | `ovf_probe.py`, `ovf_probe2.py` | Reproduce the order dependence of `test_shot_counts_beyond_int64_raise_as_without_the_extension` (report, defect D1). |
 
@@ -49,6 +52,11 @@ P=15 $S/test_wheels.sh b12a-ci                  # their tests
 $S/run_job.sh pure repo.tar.gz b12a-pure
 $S/run_job.sh source repo.tar.gz b12a-source
 $S/run_job.sh no-compiler repo.tar.gz b12a-nocc
+SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) JOBS=5 $S/build_all.sh b12a-r1 repo.tar.gz   # reproducibility:
+SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) JOBS=5 $S/build_all.sh b12a-r2 repo.tar.gz   # two fresh containers
+$S/compare_dumps.sh $HOST_DUMP $XBASE/c/b12a-ci/rootfs/project/fingerprint-dump*
+P=12 $S/pinned_sweep.sh b12a-ci cp312-manylinux_x86_64
+python3 $S/compare_sweep.py $XBASE/c/b12a-ci/log/pinned-cp312-native ~/sdim-wp7-val/val/b12a/results native
 ```
 
 On a compute node the same commands work: set `XBASE` to node-local storage (`/tmp`), keep `XDL` on
