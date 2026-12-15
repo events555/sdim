@@ -26,6 +26,25 @@ build uses GNU-mode Clang and Wine's UCRT implementation, not Microsoft's UCRT.
 
 ## Wine validation
 
-Native/pure tests, shepherd tests, and plain/perturbed fingerprint checks are
-in progress. The test runner compares every fingerprint key without raw
-`--dump` files to fit the round's temporary-storage limit.
+Wine 11.0, CPython 3.13.17, LLVM-MinGW and the installed wheel were used.
+The installed native extension has SHA-256
+`b3bd7f41f20a7f38443fc590e85ed783b2d3072729450215508ba0c3fceeb1ce`.
+The shim self-check passes; the smoke reports Windows 32-bit C `long`.
+
+| Suite | Passed | Skipped | Failed |
+|---|---:|---:|---:|
+| sdim native | 6148 | 50 | 0 |
+| sdim pure | 5704 | 494 | 0 |
+| shepherd | 1263 | 2 | 0 |
+
+Both sdim runs also contain the no-test `test_dem_sampler` shard (rc=5);
+`test_tomography.py` is excluded as in CI. Native skips include 36 tests
+specific to CPython 3.11 and two requiring `mprotect`; pure skips include
+native-only tests. The full skip list is in the coordinator report.
+
+Plain native-mode fingerprints match the b17 Linux baseline: avx2 and
+numba 1726/1726 keys, scalar and sse2 994/994 keys, with no changed,
+missing or new keys. The pure package with UCRT perturbation matches
+1726/1726 keys. The perturbed all-mode check and a plain pure rerun are
+in progress; the first plain pure run was stopped to relieve shared-node
+memory pressure. Fingerprints are checked per key without `--dump` files.
