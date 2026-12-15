@@ -9,6 +9,8 @@
 #include <charconv>
 #include <cstdint>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -17,6 +19,7 @@ namespace sdim_native {
 namespace {
 
 using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using ConstBoolVector = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 // _records_needed for arithmetic on rec[-k] with positive decimal k. Leave other
 // spellings, oversized integers and non-ASCII word boundaries to the Python regexes.
@@ -71,52 +74,169 @@ nb::object store_detector_exprs(ConstInt64Vector ends, ConstInt64Vector block_gi
     return out;
 }
 
-// Check an exposed operations list afresh. Only the number of records needed by an
-// exact string is memoized, never an instruction, params dict, or list position.
-bool list_records_in_range(nb::list operations, nb::handle instruction, nb::dict cache, nb::handle needed) {
+// Read the gate IDs once. A T anywhere takes precedence over even a detector
+// whose expression would raise during parsing, so defer reading its params.
+bool list_checks(nb::list operations, nb::handle instruction, ConstBoolVector refuse, nb::dict cache,
+                 nb::handle needed) {
     static PyObject* gate_id = PyUnicode_InternFromString("gate_id");
     static PyObject* params = PyUnicode_InternFromString("params");
     static PyObject* expr = PyUnicode_InternFromString("expr");
     if (!gate_id || !params || !expr) throw nb::python_error();
+    std::vector<std::pair<Py_ssize_t, Py_ssize_t>> detectors;
     Py_ssize_t measured = 0;
     for (Py_ssize_t i = 0; i < PyList_GET_SIZE(operations.ptr()); ++i) {
         nb::object item = nb::borrow(PyList_GET_ITEM(operations.ptr(), i));
         if (reinterpret_cast<PyObject*>(Py_TYPE(item.ptr())) != instruction.ptr()) return false;
         nb::object id = nb::steal(PyObject_GetAttr(item.ptr(), gate_id));
         if (!id.is_valid()) throw nb::python_error();
-        if (!PyLong_CheckExact(id.ptr())) return false;
-        int overflow = 0;
-        long long g = PyLong_AsLongLongAndOverflow(id.ptr(), &overflow);
-        if (overflow) return false;
-        if (g == 14 || g == 15) {
-            ++measured;
-        } else if (g == 19 || g == 20) {
-            nb::object p = nb::steal(PyObject_GetAttr(item.ptr(), params));
-            if (!p.is_valid()) throw nb::python_error();
-            if (!PyDict_CheckExact(p.ptr())) return false;
-            PyObject* source = PyDict_GetItemWithError(p.ptr(), expr);
-            if (PyErr_Occurred()) throw nb::python_error();
-            if (!source || !PyUnicode_CheckExact(source)) return false;
-            PyObject* required = PyDict_GetItemWithError(cache.ptr(), source);
-            if (PyErr_Occurred()) throw nb::python_error();
-            nb::object computed;
-            if (!required) {
-                computed = needed(nb::borrow(source));
-                required = computed.ptr();
-            }
-            if (!PyLong_CheckExact(required) || PyLong_AsLongLongAndOverflow(required, &overflow) > measured ||
-                overflow)
-                return false;
+        int64_t g;
+        if (!instruction_int64(id.ptr(), g) || g < 0 || static_cast<size_t>(g) >= refuse.shape(0) ||
+            refuse.data()[g]) return false;
+        if (g == 14 || g == 15) ++measured;
+        else if (g == 19 || g == 20) detectors.emplace_back(i, measured);
+    }
+    for (const auto& [i, seen] : detectors) {
+        if (i >= PyList_GET_SIZE(operations.ptr())) return false;
+        nb::object item = nb::borrow(PyList_GET_ITEM(operations.ptr(), i));
+        nb::object p = nb::steal(PyObject_GetAttr(item.ptr(), params));
+        if (!p.is_valid()) throw nb::python_error();
+        if (!PyDict_CheckExact(p.ptr())) return false;
+        PyObject* source = PyDict_GetItemWithError(p.ptr(), expr);
+        if (PyErr_Occurred()) throw nb::python_error();
+        if (!source || !PyUnicode_CheckExact(source)) return false;
+        PyObject* required = PyDict_GetItemWithError(cache.ptr(), source);
+        if (PyErr_Occurred()) throw nb::python_error();
+        nb::object computed;
+        if (!required) {
+            computed = needed(nb::borrow(source));
+            required = computed.ptr();
         }
+        int64_t count;
+        if (!instruction_int64(required, count) || count > seen) return false;
     }
     return true;
+}
+
+bool plain_value(PyObject* v) {
+    return v == Py_None || PyLong_CheckExact(v) || PyFloat_CheckExact(v) || PyUnicode_CheckExact(v) || PyBool_Check(v);
+}
+
+// The params dict (item 4) of block i of a store's blocks, or nullptr where the block is not a tuple
+// of at least 5 items whose item 4 is an exact dict.
+PyObject* block_params(PyObject* blocks, Py_ssize_t i) {
+    PyObject* block = PyList_GET_ITEM(blocks, i);
+    if (!PyTuple_Check(block) || PyTuple_GET_SIZE(block) < 5) return nullptr;
+    PyObject* params = PyTuple_GET_ITEM(block, 4);
+    return PyDict_CheckExact(params) ? params : nullptr;
+}
+
+// For sdim/program.py's _FrameCache: the params (item 4) of the first `count` blocks of a store as
+// one list, per block the size of its dict, then its keys and values in order; or None where a
+// block's params are not an exact dict whose keys are exact str and whose values are of exact type
+// int, float, str, bool or None.  Those objects cannot change, so the list holds them as they are
+// instead of copies of the dicts.  Nothing here runs Python code, so the blocks and dicts cannot
+// change during the loop.
+nb::object store_params_snapshot(nb::list blocks, Py_ssize_t count) {
+    PyObject* list = blocks.ptr();
+    if (count < 0 || count > PyList_GET_SIZE(list)) return nb::none();
+    Py_ssize_t total = 0;
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        PyObject* params = block_params(list, i);
+        if (params == nullptr) return nb::none();
+        Py_ssize_t pos = 0;
+        PyObject *k, *v;
+        while (PyDict_Next(params, &pos, &k, &v)) {
+            if (!PyUnicode_CheckExact(k) || !plain_value(v)) return nb::none();
+        }
+        total += 1 + 2 * PyDict_GET_SIZE(params);
+    }
+    nb::object out = nb::steal(PyList_New(total));
+    if (!out.is_valid()) throw nb::python_error();
+    Py_ssize_t at = 0;
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        PyObject* params = block_params(list, i);
+        PyObject* size = PyLong_FromSsize_t(PyDict_GET_SIZE(params));
+        if (size == nullptr) throw nb::python_error();
+        PyList_SET_ITEM(out.ptr(), at++, size);
+        Py_ssize_t pos = 0;
+        PyObject *k, *v;
+        while (PyDict_Next(params, &pos, &k, &v)) {
+            PyList_SET_ITEM(out.ptr(), at++, Py_NewRef(k));
+            PyList_SET_ITEM(out.ptr(), at++, Py_NewRef(v));
+        }
+    }
+    return out;
+}
+
+// Whether the params of the first `count` blocks of a store are equal, as dict == compares them,
+// to those that store_params_snapshot listed, where every value has the type it had: a value
+// replaced by an equal one of another type (1.0 for 1) counts as a change.  Every key of the dicts
+// is first checked to be an exact str, so the look-ups and comparisons, of str keys and of values
+// of one plain type, run no Python code.
+bool store_params_same(nb::list blocks, Py_ssize_t count, nb::list snapshot) {
+    PyObject* list = blocks.ptr();
+    PyObject* held = snapshot.ptr();
+    if (count < 0 || count > PyList_GET_SIZE(list)) return false;
+    const Py_ssize_t total = PyList_GET_SIZE(held);
+    Py_ssize_t at = 0;
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        PyObject* params = block_params(list, i);
+        if (params == nullptr || at >= total) return false;
+        PyObject* size = PyList_GET_ITEM(held, at++);
+        if (!PyLong_CheckExact(size)) return false;
+        const Py_ssize_t n = PyLong_AsSsize_t(size);
+        if (n < 0 || n != PyDict_GET_SIZE(params) || n > (total - at) / 2) {
+            PyErr_Clear();
+            return false;
+        }
+        // The same keys and values in the same order, by identity: the dict as it was listed.
+        bool same = true;
+        Py_ssize_t pos = 0, j = at;
+        PyObject *k, *v;
+        while (PyDict_Next(params, &pos, &k, &v)) {
+            if (j >= at + 2 * n || k != PyList_GET_ITEM(held, j) || v != PyList_GET_ITEM(held, j + 1)) {
+                same = false;
+                break;
+            }
+            j += 2;
+        }
+        if (!same) {
+            // Otherwise key by key, as dict == does.
+            pos = 0;
+            while (PyDict_Next(params, &pos, &k, &v)) {
+                if (!PyUnicode_CheckExact(k)) return false;
+            }
+            for (j = at; j < at + 2 * n; j += 2) {
+                PyObject* key = PyList_GET_ITEM(held, j);
+                PyObject* was = PyList_GET_ITEM(held, j + 1);
+                if (!PyUnicode_CheckExact(key) || !plain_value(was)) return false;
+                PyObject* now = PyDict_GetItemWithError(params, key);
+                if (now == nullptr) {
+                    PyErr_Clear();
+                    return false;
+                }
+                if (now == was) continue;
+                if (Py_TYPE(now) != Py_TYPE(was)) return false;
+                const int equal = PyObject_RichCompareBool(now, was, Py_EQ);
+                if (equal < 0) PyErr_Clear();
+                if (equal != 1) return false;
+            }
+        }
+        at += 2 * n;
+    }
+    return at == total;
 }
 
 }  // namespace
 
 void bind_store_checks(nb::module_& m) {
+    m.def("store_params_snapshot", &store_params_snapshot, "blocks"_a, "count"_a,
+          "The sizes, keys and values of the plain params dicts of the first count blocks of a store, or None.");
+    m.def("store_params_same", &store_params_same, "blocks"_a, "count"_a, "snapshot"_a,
+          "Whether the params of the first count blocks of a store equal a store_params_snapshot of them.");
     m.def("relative_records_needed", &relative_records_needed);
-    m.def("list_records_in_range", &list_records_in_range);
+    m.def("list_checks", &list_checks, "operations"_a, "instruction"_a, "refuse"_a.noconvert(),
+          "cache"_a, "needed"_a);
     m.def("store_detector_exprs", &store_detector_exprs, "ends"_a.noconvert(), "block_gid"_a.noconvert(),
           "params"_a, "The 'expr' of each detector block of a store, or None.");
 }
