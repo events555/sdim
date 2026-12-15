@@ -414,6 +414,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     draw function is still called. Evidence: a test runs uncached calls at q = 2 (lazy and
     materialised identity tableau) and q = 3 with and without the fast draw and compares outputs,
     records, final tableau and generator state.
+  - `packed_frame_setup` makes its slot count, shot capacity and rate checks before it builds
+    the plan's targets and layout, so a call that must first ask Python for the exact rate (as
+    every uncached unrotated d = 17 call does) no longer builds them twice. The replies and the
+    final setup are unchanged. Evidence: the existing bounded-versus-exact rate test (600 cases,
+    q = 2 and 3) still passes.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
