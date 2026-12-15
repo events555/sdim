@@ -638,6 +638,41 @@ def test_native_draws_match_the_gate_loop(d):
         assert stock == (name in ("module", "Random", "_Subclass")), name
 
 
+@pytest.mark.parametrize("d", [2, 3, 4, 5, 7, 65537, 2147483629, 2 ** 32 - 5])
+def test_replay_choices_draws_what_choice_does(d):
+    from sdim.tableau._draws import replay_choices
+    for seed in (0, 11, 2 ** 70 + 3):
+        for count in (0, 1, 16, 17, 40, 1000):
+            for kind in (random.Random, _Subclass):
+                got, want = kind(seed), kind(seed)
+                assert replay_choices(got, count, d)
+                for _ in range(count):
+                    want.choice(range(d))
+                assert got.getstate() == want.getstate(), (seed, count)
+    random.seed(d)
+    assert replay_choices(None, 300, d)
+    got = random.getstate()
+    random.seed(d)
+    for _ in range(300):
+        random.choice(range(d))
+    assert got == random.getstate()
+    # Draws that are not random.Random's own: nothing drawn.
+    patched = random.Random(5)
+    patched.getrandbits = lambda k, bits=patched.getrandbits: bits(k) ^ 1
+    for rng in (_OwnRandom(7), _OwnChoice(7), patched):
+        before = rng.getstate()
+        assert not replay_choices(rng, 40, d)
+        assert rng.getstate() == before
+    original = random.choice
+    random.choice = lambda seq: seq[0]
+    try:
+        before = random.getstate()
+        assert not replay_choices(None, 40, d)
+        assert random.getstate() == before
+    finally:
+        random.choice = original
+
+
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
 @pytest.mark.parametrize("raise_at", [1, 4, 9])
 @pytest.mark.parametrize("native_run", [True, False])
