@@ -56,6 +56,10 @@ if(NOT CMAKE_CXX_COMPILER)
 endif()
 enable_language(CXX)
 
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  add_compile_options(-fstack-protector-strong)
+endif()
+
 if(NOT "cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
   sdim_without_extension("the C++ compiler ${CMAKE_CXX_COMPILER} has no C++20 mode")
   return()
@@ -127,7 +131,7 @@ endif()
 if(MSVC)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
-nanobind_add_module(_native NB_STATIC NOMINSIZE ${SDIM_SOURCES})
+nanobind_add_module(_native NB_STATIC NOMINSIZE PROTECT_STACK ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
 # On macOS the extension does not link libpython: ld accepts an undefined CPython symbol only when a
 # -U option names it, and nanobind passes one for each name in its cmake/darwin-ld-cpython.sym. The
