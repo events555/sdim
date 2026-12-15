@@ -187,7 +187,10 @@ class ToolchainTest(unittest.TestCase):
     def test_windows_build_env(self):
         k = v.Kit(v.parse_args(["--fake-platform", "win-amd64"]))
         k.generator = "ninja"
-        k.vcvars_env = {"Path": "C:\\VC\\bin", "INCLUDE": "C:\\inc", "TEMP": "C:\\Users\\x\\Temp"}
+        k.vcvars_env = {"Path": "C:\\VC\\bin", "INCLUDE": "C:\\inc", "TEMP": "C:\\Users\\x\\Temp",
+                        "SDIM_REQUIRE_NATIVE": "0", "PYTHONPATH": "C:\\bad",
+                        "PIP_CACHE_DIR": "C:\\Users\\x\\cache", "NUMBA_CACHE_DIR": "C:\\Users\\x\\cache",
+                        "CMAKE_GENERATOR": "bad"}
         k.runner.base_env = {"PATH": "C:\\Windows", "TEMP": "C:\\Users\\x\\Temp"}
         env = k.build_env("cp313-win_amd64")
         self.assertEqual([x for x in env if x.upper() == "PATH"], ["PATH"])
@@ -195,6 +198,10 @@ class ToolchainTest(unittest.TestCase):
         self.assertEqual(env["TEMP"], "C:\\sx\\t")
         self.assertEqual(env["VSLANG"], "1033")
         self.assertEqual(env["SDIM_REQUIRE_NATIVE"], "1")
+        self.assertNotIn("PYTHONPATH", env)
+        self.assertEqual(env["PIP_CACHE_DIR"], "C:\\sx\\pip-cache")
+        self.assertEqual(env["NUMBA_CACHE_DIR"], "C:\\sx\\numba-cache")
+        self.assertEqual(env["CMAKE_GENERATOR"], "Ninja")
 
     def test_compiler_hints(self):
         mac, lin = v.fake_platform("darwin-x86_64"), v.fake_platform("linux-x86_64")

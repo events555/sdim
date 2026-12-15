@@ -1027,12 +1027,17 @@ class Kit:
         if self.generator == "ninja":
             env["CMAKE_GENERATOR"] = "Ninja"
         if self.plat.os == "windows" and self.vcvars_env:
-            for k, v in self.vcvars_env.items():
+            protected = {k.upper() for k in env if k.upper().startswith(
+                ("SDIM_", "CIBW_", "PIP_", "PYTHON", "XDG_", "NUMBA_"))}
+            protected.update(k.upper() for k in opts["environment"])
+            protected.update(("TEMP", "TMP", "TMPDIR", "MPLCONFIGDIR", "CMAKE_GENERATOR",
+                              "CMAKE_BUILD_PARALLEL_LEVEL"))
+            for k, v in self.scrub(dict(self.vcvars_env)).items():
                 if k.upper() == "PATH":
                     for old in [x for x in env if x.upper() == "PATH"]:
                         del env[old]
                     env["PATH"] = v
-                elif k.upper() not in ("TEMP", "TMP"):
+                elif k.upper() not in protected:
                     env[k] = v
         if self.plat.os == "windows":
             env["VSLANG"] = "1033"  # English cl, link and MSBuild messages, which group_errors parses
