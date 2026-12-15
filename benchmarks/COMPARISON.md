@@ -1,8 +1,8 @@
 # sdim compared with stim, xtim and QuickQudits
 
 This report runs the same circuits through sdim and three other simulators and compares the
-results. stim and xtim are qubit simulators, so they are compared at d = 2. QuickQudits handles
-prime d, so it is compared at prime d up to 2147483629. For each tool, the report checks that
+results. stim and xtim are qubit simulators, so they are compared at q = 2. QuickQudits handles
+prime q, so it is compared at prime q up to 2147483629. For each tool, the report checks that
 it agrees with sdim statistically and times every step under the same rules.
 
 ## Final head t31
@@ -74,7 +74,7 @@ unpacked against packed xtim; packed and alternative APIs are separate.
 Fresh frame setup was 13.78-21.76 times slower than Stim. Default decode won
 all 24 cells, but the matching graphs differ. Against xtim, packed frame wins
 rose from 9 to 13 while default frame wins fell from 2 to 1: biased repetition
-L=3 crossed from 0.9979 to 1.0019 times xtim's time. These are separate runs,
+d=3 crossed from 0.9979 to 1.0019 times xtim's time. These are separate runs,
 not interleaved A/B. Across all variants 105 warm and 144 first-call SDIM
 timings were more than 2% slower than b12m. First calls are single observations.
 The detailed tables and committed suite summaries below are the **b12m baseline**.
@@ -106,7 +106,8 @@ headline is checked against `review/recount.py`. The method and deviations are w
 --update-report` rebuilds the tables from the summaries in `compare/results/` without running
 anything. See
 [`compare/README.md`](compare/README.md) for the harness, its options and how each tool's
-environment is installed.
+environment is installed. The generated sections and the suite titles keep the harness's names, d
+for the qudit dimension and L for the code distance; the hand-written parts write q and d.
 
 ### Later decoder remeasurement
 
@@ -115,8 +116,8 @@ The nine historically losing decoder cells were remeasured with the b17 native w
 five fresh-process rounds, with the two tools and an experimental candidate interleaved under
 a node-local lock and pinned to CPU 1. Six groups potentially affected by an unlocked
 diagnostic were rerun in full, irrespective of their values. Each process used one thread.
-Noise was depolarizing at p = 0.001, with L rounds
-at distance L. The graphs and sampled inputs differ between the tools; close medians are not
+Noise was depolarizing at p = 0.001, with d rounds
+at distance d. The graphs and sampled inputs differ between the tools; close medians are not
 evidence of a statistically significant difference. These results do not replace the b12a
 headline table or establish the result of a full b17 sweep.
 
@@ -136,12 +137,12 @@ headline table or establish the result of a full b17 sweep.
 
 **Correctness.** Every comparison agrees:
 
-- sdim agrees with stim and with xtim at d = 2 on detector and observable statistics and on its
+- sdim agrees with stim and with xtim at q = 2 on detector and observable statistics and on its
   detector error models, mechanism by mechanism. It also agrees with stim on logical error rates
   with the same decoder (xtim has no decoder).
-- sdim agrees with QuickQudits at d = 3, 5, 7, 257 and 1031 on detector and measurement
+- sdim agrees with QuickQudits at q = 3, 5, 7, 257 and 1031 on detector and measurement
   statistics.
-- Both sdim and QuickQudits give deterministic noiseless circuits up to d = 2147483629.
+- Both sdim and QuickQudits give deterministic noiseless circuits up to q = 2147483629.
 
 The table under "Correctness at a glance" gives the error bars.
 
@@ -209,11 +210,11 @@ startup work and uses 16 shots for sampling or decoding, not the warm batch size
 | xtim | frame_compile | 38/38 | 33/38 | 8.67 |
 | xtim | dem_compile | 38/38 | 30/38 | 1.57 |
 
-The surface-code sweeps end at rotated L=21 and unrotated L=17 against Stim.
-Default decode ratios rise from 0.437 at rotated L=7 to 0.787 at L=21,
-and from 0.454 at unrotated L=7 to 0.790 at L=17. Do not extrapolate
+The surface-code sweeps end at rotated d=21 and unrotated d=17 against Stim.
+Default decode ratios rise from 0.437 at rotated d=7 to 0.787 at d=21,
+and from 0.454 at unrotated d=7 to 0.790 at d=17. Do not extrapolate
 wins past these sizes. Frame sampling ratios span 0.158-0.177 for these
-surface codes at L >= 7. Between L=5 and L=7 the faster Stim output
+surface codes at d >= 7. Between d=5 and d=7 the faster Stim output
 switches from unpacked to packed, and both tools drop below the
 1,048,576-shot cap. The fits include these different regimes.
 
@@ -251,32 +252,32 @@ five in microseconds, from `tableau_run` and its raw `extra.array_values_s`.
 
 | Fresh ancillas, dep1 sweep (noise removed) | Dimension | Default | Array | QuickQudits |
 |---|---:|---:|---:|---:|
-| rotated L=3 | 3 | 61.219 | 61.228 | 4497.5 |
-| rotated L=5 | 3 | 454.53 | 423.11 | 24359 |
-| rotated L=7 | 3 | 2831.9 | 2708.2 | 84467 |
-| rotated L=9 | 3 | 12193 | 11649 | 2.4499e+05 |
-| rotated L=11 | 3 | 62909 | 61714 | 6.2901e+05 |
-| rotated L=13 | 3 | 1.8453e+05 | 1.8231e+05 | 1.4874e+06 |
-| repetition L=3 | 3 | 32.633 | 37.964 | 852.26 |
-| repetition L=5 | 3 | 40.078 | 40.558 | 2548.4 |
-| repetition L=9 | 3 | 94.333 | 79.003 | 8981.3 |
-| repetition L=13 | 3 | 242.01 | 201.51 | 20294 |
-| repetition L=17 | 3 | 620.32 | 494.76 | 38256 |
-| repetition L=25 | 3 | 2366.2 | 2044.5 | 1.0266e+05 |
-| unrotated L=3 | 3 | 92.508 | 86.516 | 7195.8 |
-| unrotated L=5 | 3 | 1149.1 | 1092.8 | 47800 |
-| unrotated L=7 | 3 | 8551 | 8280.6 | 2.009e+05 |
-| rotated L=5 | 5 | 449.28 | 426.44 | 25633 |
-| rotated L=5 | 7 | 461.35 | 422.86 | 27142 |
-| rotated L=5 | 11 | 454.48 | 425.6 | 28363 |
-| rotated L=5 | 13 | 453.02 | 425.55 | 28861 |
-| rotated L=5 | 31 | 453.09 | 422.99 | 32212 |
-| rotated L=5 | 127 | 458.85 | 428.57 | 37138 |
-| rotated L=5 | 257 | 467.58 | 438.46 | 33850 |
-| rotated L=5 | 1031 | 466.63 | 437.05 | 39161 |
-| rotated L=5 | 65537 | 492.74 | 461.84 | 35297 |
-| rotated L=5 | 1000003 | 479.96 | 449 | 45155 |
-| rotated L=5 | 2147483629 | 585.31 | 558.26 | 79530 |
+| rotated d=3 | 3 | 61.219 | 61.228 | 4497.5 |
+| rotated d=5 | 3 | 454.53 | 423.11 | 24359 |
+| rotated d=7 | 3 | 2831.9 | 2708.2 | 84467 |
+| rotated d=9 | 3 | 12193 | 11649 | 2.4499e+05 |
+| rotated d=11 | 3 | 62909 | 61714 | 6.2901e+05 |
+| rotated d=13 | 3 | 1.8453e+05 | 1.8231e+05 | 1.4874e+06 |
+| repetition d=3 | 3 | 32.633 | 37.964 | 852.26 |
+| repetition d=5 | 3 | 40.078 | 40.558 | 2548.4 |
+| repetition d=9 | 3 | 94.333 | 79.003 | 8981.3 |
+| repetition d=13 | 3 | 242.01 | 201.51 | 20294 |
+| repetition d=17 | 3 | 620.32 | 494.76 | 38256 |
+| repetition d=25 | 3 | 2366.2 | 2044.5 | 1.0266e+05 |
+| unrotated d=3 | 3 | 92.508 | 86.516 | 7195.8 |
+| unrotated d=5 | 3 | 1149.1 | 1092.8 | 47800 |
+| unrotated d=7 | 3 | 8551 | 8280.6 | 2.009e+05 |
+| rotated d=5 | 5 | 449.28 | 426.44 | 25633 |
+| rotated d=5 | 7 | 461.35 | 422.86 | 27142 |
+| rotated d=5 | 11 | 454.48 | 425.6 | 28363 |
+| rotated d=5 | 13 | 453.02 | 425.55 | 28861 |
+| rotated d=5 | 31 | 453.09 | 422.99 | 32212 |
+| rotated d=5 | 127 | 458.85 | 428.57 | 37138 |
+| rotated d=5 | 257 | 467.58 | 438.46 | 33850 |
+| rotated d=5 | 1031 | 466.63 | 437.05 | 39161 |
+| rotated d=5 | 65537 | 492.74 | 461.84 | 35297 |
+| rotated d=5 | 1000003 | 479.96 | 449 | 45155 |
+| rotated d=5 | 2147483629 | 585.31 | 558.26 | 79530 |
 
 **Stim supplement, dimension 2.** Same 24 speed specifications, noiseless
 `tableau_run` on both sides (Stim: `TableauSimulator.do_circuit` and current
@@ -286,30 +287,30 @@ measurement record), medians in microseconds. This is not a frame sampler.
 
 | Circuit | Default objects | Array | Stim |
 |---|---:|---:|---:|
-| rotated L=3 | 54.034 | 43.093 | 19.167 |
-| rotated L=5 | 119.54 | 59.636 | 42.552 |
-| rotated L=7 | 311.75 | 100.11 | 100.4 |
-| rotated L=9 | 618.4 | 163.23 | 246.83 |
-| rotated L=11 | 1156.1 | 288.18 | 482.56 |
-| rotated L=13 | 1807.1 | 464.71 | 777.15 |
-| rotated L=15 | 2863.1 | 758.67 | 1309.6 |
-| rotated L=17 | 4233.5 | 1158.1 | 2000.5 |
-| rotated L=21 | 8839.9 | 2524.1 | 4577.9 |
-| unrotated L=3 | 59.836 | 44.626 | 22.543 |
-| unrotated L=5 | 186.41 | 78.992 | 68.291 |
-| unrotated L=7 | 533.37 | 154.04 | 227.27 |
-| unrotated L=9 | 1209.4 | 318.86 | 533.7 |
-| unrotated L=11 | 2112 | 608.62 | 1085 |
-| unrotated L=13 | 3701 | 1106.8 | 2038.2 |
-| unrotated L=15 | 5986.6 | 2045.6 | 3580.9 |
-| unrotated L=17 | 9644.8 | 3397.4 | 6005.5 |
-| repetition L=3 | 35.789 | 38.435 | 4.709 |
-| repetition L=5 | 44.717 | 40.308 | 6.603 |
-| repetition L=9 | 77.39 | 43.313 | 13.496 |
-| repetition L=17 | 195.16 | 57.742 | 38.294 |
-| repetition L=33 | 741.45 | 111.49 | 135.5 |
-| repetition L=65 | 2847.8 | 287.24 | 526.91 |
-| repetition L=101 | 7139.4 | 638.34 | 1262.7 |
+| rotated d=3 | 54.034 | 43.093 | 19.167 |
+| rotated d=5 | 119.54 | 59.636 | 42.552 |
+| rotated d=7 | 311.75 | 100.11 | 100.4 |
+| rotated d=9 | 618.4 | 163.23 | 246.83 |
+| rotated d=11 | 1156.1 | 288.18 | 482.56 |
+| rotated d=13 | 1807.1 | 464.71 | 777.15 |
+| rotated d=15 | 2863.1 | 758.67 | 1309.6 |
+| rotated d=17 | 4233.5 | 1158.1 | 2000.5 |
+| rotated d=21 | 8839.9 | 2524.1 | 4577.9 |
+| unrotated d=3 | 59.836 | 44.626 | 22.543 |
+| unrotated d=5 | 186.41 | 78.992 | 68.291 |
+| unrotated d=7 | 533.37 | 154.04 | 227.27 |
+| unrotated d=9 | 1209.4 | 318.86 | 533.7 |
+| unrotated d=11 | 2112 | 608.62 | 1085 |
+| unrotated d=13 | 3701 | 1106.8 | 2038.2 |
+| unrotated d=15 | 5986.6 | 2045.6 | 3580.9 |
+| unrotated d=17 | 9644.8 | 3397.4 | 6005.5 |
+| repetition d=3 | 35.789 | 38.435 | 4.709 |
+| repetition d=5 | 44.717 | 40.308 | 6.603 |
+| repetition d=9 | 77.39 | 43.313 | 13.496 |
+| repetition d=17 | 195.16 | 57.742 | 38.294 |
+| repetition d=33 | 741.45 | 111.49 | 135.5 |
+| repetition d=65 | 2847.8 | 287.24 | 526.91 |
+| repetition d=101 | 7139.4 | 638.34 | 1262.7 |
 
 ### Packed vs packed only
 
@@ -327,77 +328,77 @@ Times are ns/shot; parentheses show sdim / packed competitor. The separate
 
 | Other | Circuit | Frame shots | Other frame | sdim frame | sdim via_dem | DEM shots | Other DEM | sdim DEM |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| stim | rotated L=3 dep | 1048576 | 293.31 | 10.647 (0.0363) | 7.1694 (0.02444) | 1048576 | 332.47 | 7.8977 (0.02375) |
-| stim | rotated L=5 dep | 1048576 | 2286.8 | 38.44 (0.01681) | 21.156 (0.009251) | 1048576 | 1975.8 | 32.926 (0.01666) |
-| stim | rotated L=7 dep | 697234 | 936.83 | 103.22 (0.1102) | 53.836 (0.05747) | 697234 | 953.34 | 87.045 (0.09131) |
-| stim | rotated L=9 dep | 335125 | 2006.1 | 242.25 (0.1208) | 111.74 (0.0557) | 335125 | 2069.3 | 170.86 (0.08257) |
-| stim | rotated L=11 dep | 186284 | 3658.6 | 428.61 (0.1172) | 202.79 (0.05543) | 186284 | 3806.3 | 334.04 (0.08776) |
-| stim | rotated L=13 dep | 114082 | 6015.4 | 763.42 (0.1269) | 338.72 (0.05631) | 114082 | 6303.6 | 567.24 (0.08999) |
-| stim | rotated L=15 dep | 74877 | 9641 | 1151.5 (0.1194) | 522.79 (0.05423) | 74877 | 9985 | 863.88 (0.08652) |
-| stim | rotated L=17 dep | 51771 | 13567 | 1842.3 (0.1358) | 773.76 (0.05703) | 51771 | 14312 | 1259.4 (0.088) |
-| stim | rotated L=21 dep | 27728 | 26156 | 3352.2 (0.1282) | 1518 (0.05804) | 27728 | 28052 | 2332.6 (0.08315) |
-| stim | unrotated L=3 dep | 1048576 | 593.36 | 14.017 (0.02362) | 9.7436 (0.01642) | 1048576 | 536.44 | 11.261 (0.02099) |
-| stim | unrotated L=5 dep | 1048576 | 3497.4 | 68.115 (0.01948) | 33.647 (0.009621) | 1048576 | 3520.3 | 50.931 (0.01447) |
-| stim | unrotated L=7 dep | 398863 | 1644.3 | 196.11 (0.1193) | 90.812 (0.05523) | 398863 | 1692.3 | 137.5 (0.08125) |
-| stim | unrotated L=9 dep | 186284 | 3625.9 | 469.27 (0.1294) | 199.85 (0.05512) | 186284 | 3777.5 | 329.61 (0.08726) |
-| stim | unrotated L=11 dep | 101641 | 6702.7 | 837.43 (0.1249) | 372.81 (0.05562) | 101641 | 7016.3 | 617.73 (0.08804) |
-| stim | unrotated L=13 dep | 61440 | 11838 | 1520 (0.1284) | 628.46 (0.05309) | 61440 | 12470 | 1009.6 (0.08096) |
-| stim | unrotated L=15 dep | 39939 | 17697 | 2254.3 (0.1274) | 1002.3 (0.05663) | 39939 | 18865 | 1553 (0.08232) |
-| stim | unrotated L=17 dep | 27410 | 26245 | 3287 (0.1252) | 1496.5 (0.05702) | 27410 | 28036 | 2299.4 (0.08202) |
-| stim | repetition L=3 dep | 1048576 | 35.615 | 5.5099 (0.1547) | 4.4279 (0.1243) | 1048576 | 31.113 | 3.176 (0.1021) |
-| stim | repetition L=5 dep | 1048576 | 261.3 | 6.4891 (0.02483) | 4.7262 (0.01809) | 1048576 | 325.58 | 5.8232 (0.01789) |
-| stim | repetition L=9 dep | 1048576 | 1260.8 | 16.053 (0.01273) | 7.4595 (0.005916) | 1048576 | 1224.9 | 14.243 (0.01163) |
-| stim | repetition L=17 dep | 928842 | 771.82 | 53.221 (0.06896) | 19.639 (0.02544) | 928842 | 727.73 | 43.404 (0.05964) |
-| stim | repetition L=33 dep | 246497 | 2841.5 | 177.13 (0.06234) | 65.948 (0.02321) | 246497 | 2700.1 | 155.27 (0.0575) |
-| stim | repetition L=65 dep | 63535 | 11061 | 748.11 (0.06763) | 252.8 (0.02285) | 63535 | 10558 | 596.85 (0.05653) |
-| stim | repetition L=101 dep | 26314 | 27725 | 1938.1 (0.0699) | 733.53 (0.02646) | 26314 | 26433 | 1484.5 (0.05616) |
-| xtim | rotated L=3 biased | 1048576 | 21.106 | 13.905 (0.6588) | 7.202 (0.3412) | 1048576 | 6.9173 | 20.256 (2.928) |
-| xtim | rotated L=5 biased | 1048576 | 51.695 | 51.745 (1.001) | 17.641 (0.3413) | 1048576 | 20.333 | 74.853 (3.681) |
-| xtim | rotated L=7 biased | 697234 | 122.25 | 144.44 (1.181) | 41.01 (0.3355) | 697234 | 52.7 | 195.84 (3.716) |
-| xtim | rotated L=9 biased | 335125 | 256.31 | 320.68 (1.251) | 82.367 (0.3214) | 335125 | 110.78 | 377.71 (3.409) |
-| xtim | rotated L=11 biased | 186284 | 471.58 | 599.84 (1.272) | 153.68 (0.3259) | 186284 | 208.22 | 585.49 (2.812) |
-| xtim | rotated L=13 biased | 114082 | 774.78 | 1066.2 (1.376) | 259.16 (0.3345) | 114082 | 357.72 | 833.48 (2.33) |
-| xtim | rotated L=15 biased | 74877 | 1220.3 | 1609.3 (1.319) | 403.9 (0.331) | 74877 | 580.82 | 1161.6 (2) |
-| xtim | rotated L=17 biased | 51771 | 1772.1 | 2638.7 (1.489) | 609.29 (0.3438) | 51771 | 855.88 | 1586.9 (1.854) |
-| xtim | rotated L=19 biased | 37277 | 2617.8 | 3642.9 (1.392) | 886.64 (0.3387) | 37277 | 1205.4 | 2123.8 (1.762) |
-| xtim | unrotated L=3 biased | 1048576 | 25.559 | 19.31 (0.7555) | 9.1843 (0.3593) | 1048576 | 8.344 | 30.698 (3.679) |
-| xtim | unrotated L=5 biased | 1048576 | 78.245 | 87.38 (1.117) | 27.487 (0.3513) | 1048576 | 33.782 | 130.68 (3.868) |
-| xtim | unrotated L=7 biased | 398863 | 215.4 | 265.09 (1.231) | 68.59 (0.3184) | 398863 | 91.763 | 326.6 (3.559) |
-| xtim | unrotated L=9 biased | 186284 | 468.69 | 661.04 (1.41) | 151.6 (0.3234) | 186284 | 205.3 | 596.09 (2.904) |
-| xtim | unrotated L=11 biased | 101641 | 869.21 | 1191.8 (1.371) | 291 (0.3348) | 101641 | 404.78 | 928.3 (2.293) |
-| xtim | unrotated L=13 biased | 61440 | 1476.5 | 2145.7 (1.453) | 503.09 (0.3407) | 61440 | 706.01 | 1387.1 (1.965) |
-| xtim | repetition L=3 biased | 1048576 | 15.17 | 5.7336 (0.378) | 3.9446 (0.26) | 1048576 | 5.1054 | 2.72 (0.5328) |
-| xtim | repetition L=9 biased | 1048576 | 20.569 | 19.734 (0.9594) | 5.5407 (0.2694) | 1048576 | 6.5829 | 8.2126 (1.248) |
-| xtim | repetition L=27 biased | 368224 | 63.359 | 159.05 (2.51) | 26.925 (0.425) | 368224 | 31.605 | 76.705 (2.427) |
-| xtim | repetition L=81 biased | 40913 | 417.16 | 1670.9 (4.005) | 258.32 (0.6192) | 40913 | 295.39 | 599.86 (2.031) |
-| xtim | rotated L=3 dep | 1048576 | 19.034 | 10.64 (0.559) | 7.1695 (0.3767) | 1048576 | 6.7528 | 7.8766 (1.166) |
-| xtim | rotated L=5 dep | 1048576 | 41.067 | 38.382 (0.9346) | 21.129 (0.5145) | 1048576 | 17.661 | 32.834 (1.859) |
-| xtim | rotated L=7 dep | 697234 | 91.443 | 103.6 (1.133) | 54.099 (0.5916) | 697234 | 42.507 | 87.413 (2.056) |
-| xtim | rotated L=9 dep | 335125 | 186.44 | 239.08 (1.282) | 113.44 (0.6084) | 335125 | 94.809 | 170.73 (1.801) |
-| xtim | rotated L=11 dep | 186284 | 346.12 | 424.37 (1.226) | 203.29 (0.5873) | 186284 | 180.62 | 334.1 (1.85) |
-| xtim | rotated L=13 dep | 114082 | 577.55 | 774.96 (1.342) | 338.5 (0.5861) | 114082 | 310.19 | 568.48 (1.833) |
-| xtim | rotated L=15 dep | 74877 | 892.55 | 1147.6 (1.286) | 523.03 (0.586) | 74877 | 476.44 | 863.43 (1.812) |
-| xtim | rotated L=17 dep | 51771 | 1301.5 | 1832.8 (1.408) | 770.12 (0.5917) | 51771 | 724.11 | 1249.6 (1.726) |
-| xtim | rotated L=19 dep | 37277 | 1896.3 | 2458.4 (1.296) | 1097.1 (0.5786) | 37277 | 1030.9 | 1736 (1.684) |
-| xtim | unrotated L=3 dep | 1048576 | 21.398 | 14.073 (0.6577) | 9.762 (0.4562) | 1048576 | 8.1549 | 11.306 (1.386) |
-| xtim | unrotated L=5 dep | 1048576 | 58.654 | 68.383 (1.166) | 33.729 (0.5751) | 1048576 | 27.434 | 50.878 (1.855) |
-| xtim | unrotated L=7 dep | 398863 | 157.53 | 195.48 (1.241) | 91.458 (0.5806) | 398863 | 77.748 | 138.29 (1.779) |
-| xtim | unrotated L=9 dep | 186284 | 351.96 | 466.87 (1.326) | 199.33 (0.5663) | 186284 | 177.54 | 329.44 (1.856) |
-| xtim | unrotated L=11 dep | 101641 | 639.9 | 836.81 (1.308) | 371.27 (0.5802) | 101641 | 340.59 | 617.64 (1.813) |
-| xtim | unrotated L=13 dep | 61440 | 1058.2 | 1523.9 (1.44) | 633.15 (0.5983) | 61440 | 597 | 1005 (1.683) |
-| xtim | repetition L=3 dep | 1048576 | 15.489 | 5.2948 (0.3418) | 4.4121 (0.2849) | 1048576 | 5.3347 | 3.1721 (0.5946) |
-| xtim | repetition L=9 dep | 1048576 | 24.824 | 15.996 (0.6444) | 7.4217 (0.299) | 1048576 | 8.578 | 14.269 (1.663) |
-| xtim | repetition L=27 dep | 368224 | 98.779 | 117.51 (1.19) | 45.376 (0.4594) | 368224 | 49.783 | 103.23 (2.074) |
-| xtim | repetition L=81 dep | 40913 | 789.48 | 1170.3 (1.482) | 408.3 (0.5172) | 40913 | 453.39 | 919.86 (2.029) |
+| stim | rotated d=3 dep | 1048576 | 293.31 | 10.647 (0.0363) | 7.1694 (0.02444) | 1048576 | 332.47 | 7.8977 (0.02375) |
+| stim | rotated d=5 dep | 1048576 | 2286.8 | 38.44 (0.01681) | 21.156 (0.009251) | 1048576 | 1975.8 | 32.926 (0.01666) |
+| stim | rotated d=7 dep | 697234 | 936.83 | 103.22 (0.1102) | 53.836 (0.05747) | 697234 | 953.34 | 87.045 (0.09131) |
+| stim | rotated d=9 dep | 335125 | 2006.1 | 242.25 (0.1208) | 111.74 (0.0557) | 335125 | 2069.3 | 170.86 (0.08257) |
+| stim | rotated d=11 dep | 186284 | 3658.6 | 428.61 (0.1172) | 202.79 (0.05543) | 186284 | 3806.3 | 334.04 (0.08776) |
+| stim | rotated d=13 dep | 114082 | 6015.4 | 763.42 (0.1269) | 338.72 (0.05631) | 114082 | 6303.6 | 567.24 (0.08999) |
+| stim | rotated d=15 dep | 74877 | 9641 | 1151.5 (0.1194) | 522.79 (0.05423) | 74877 | 9985 | 863.88 (0.08652) |
+| stim | rotated d=17 dep | 51771 | 13567 | 1842.3 (0.1358) | 773.76 (0.05703) | 51771 | 14312 | 1259.4 (0.088) |
+| stim | rotated d=21 dep | 27728 | 26156 | 3352.2 (0.1282) | 1518 (0.05804) | 27728 | 28052 | 2332.6 (0.08315) |
+| stim | unrotated d=3 dep | 1048576 | 593.36 | 14.017 (0.02362) | 9.7436 (0.01642) | 1048576 | 536.44 | 11.261 (0.02099) |
+| stim | unrotated d=5 dep | 1048576 | 3497.4 | 68.115 (0.01948) | 33.647 (0.009621) | 1048576 | 3520.3 | 50.931 (0.01447) |
+| stim | unrotated d=7 dep | 398863 | 1644.3 | 196.11 (0.1193) | 90.812 (0.05523) | 398863 | 1692.3 | 137.5 (0.08125) |
+| stim | unrotated d=9 dep | 186284 | 3625.9 | 469.27 (0.1294) | 199.85 (0.05512) | 186284 | 3777.5 | 329.61 (0.08726) |
+| stim | unrotated d=11 dep | 101641 | 6702.7 | 837.43 (0.1249) | 372.81 (0.05562) | 101641 | 7016.3 | 617.73 (0.08804) |
+| stim | unrotated d=13 dep | 61440 | 11838 | 1520 (0.1284) | 628.46 (0.05309) | 61440 | 12470 | 1009.6 (0.08096) |
+| stim | unrotated d=15 dep | 39939 | 17697 | 2254.3 (0.1274) | 1002.3 (0.05663) | 39939 | 18865 | 1553 (0.08232) |
+| stim | unrotated d=17 dep | 27410 | 26245 | 3287 (0.1252) | 1496.5 (0.05702) | 27410 | 28036 | 2299.4 (0.08202) |
+| stim | repetition d=3 dep | 1048576 | 35.615 | 5.5099 (0.1547) | 4.4279 (0.1243) | 1048576 | 31.113 | 3.176 (0.1021) |
+| stim | repetition d=5 dep | 1048576 | 261.3 | 6.4891 (0.02483) | 4.7262 (0.01809) | 1048576 | 325.58 | 5.8232 (0.01789) |
+| stim | repetition d=9 dep | 1048576 | 1260.8 | 16.053 (0.01273) | 7.4595 (0.005916) | 1048576 | 1224.9 | 14.243 (0.01163) |
+| stim | repetition d=17 dep | 928842 | 771.82 | 53.221 (0.06896) | 19.639 (0.02544) | 928842 | 727.73 | 43.404 (0.05964) |
+| stim | repetition d=33 dep | 246497 | 2841.5 | 177.13 (0.06234) | 65.948 (0.02321) | 246497 | 2700.1 | 155.27 (0.0575) |
+| stim | repetition d=65 dep | 63535 | 11061 | 748.11 (0.06763) | 252.8 (0.02285) | 63535 | 10558 | 596.85 (0.05653) |
+| stim | repetition d=101 dep | 26314 | 27725 | 1938.1 (0.0699) | 733.53 (0.02646) | 26314 | 26433 | 1484.5 (0.05616) |
+| xtim | rotated d=3 biased | 1048576 | 21.106 | 13.905 (0.6588) | 7.202 (0.3412) | 1048576 | 6.9173 | 20.256 (2.928) |
+| xtim | rotated d=5 biased | 1048576 | 51.695 | 51.745 (1.001) | 17.641 (0.3413) | 1048576 | 20.333 | 74.853 (3.681) |
+| xtim | rotated d=7 biased | 697234 | 122.25 | 144.44 (1.181) | 41.01 (0.3355) | 697234 | 52.7 | 195.84 (3.716) |
+| xtim | rotated d=9 biased | 335125 | 256.31 | 320.68 (1.251) | 82.367 (0.3214) | 335125 | 110.78 | 377.71 (3.409) |
+| xtim | rotated d=11 biased | 186284 | 471.58 | 599.84 (1.272) | 153.68 (0.3259) | 186284 | 208.22 | 585.49 (2.812) |
+| xtim | rotated d=13 biased | 114082 | 774.78 | 1066.2 (1.376) | 259.16 (0.3345) | 114082 | 357.72 | 833.48 (2.33) |
+| xtim | rotated d=15 biased | 74877 | 1220.3 | 1609.3 (1.319) | 403.9 (0.331) | 74877 | 580.82 | 1161.6 (2) |
+| xtim | rotated d=17 biased | 51771 | 1772.1 | 2638.7 (1.489) | 609.29 (0.3438) | 51771 | 855.88 | 1586.9 (1.854) |
+| xtim | rotated d=19 biased | 37277 | 2617.8 | 3642.9 (1.392) | 886.64 (0.3387) | 37277 | 1205.4 | 2123.8 (1.762) |
+| xtim | unrotated d=3 biased | 1048576 | 25.559 | 19.31 (0.7555) | 9.1843 (0.3593) | 1048576 | 8.344 | 30.698 (3.679) |
+| xtim | unrotated d=5 biased | 1048576 | 78.245 | 87.38 (1.117) | 27.487 (0.3513) | 1048576 | 33.782 | 130.68 (3.868) |
+| xtim | unrotated d=7 biased | 398863 | 215.4 | 265.09 (1.231) | 68.59 (0.3184) | 398863 | 91.763 | 326.6 (3.559) |
+| xtim | unrotated d=9 biased | 186284 | 468.69 | 661.04 (1.41) | 151.6 (0.3234) | 186284 | 205.3 | 596.09 (2.904) |
+| xtim | unrotated d=11 biased | 101641 | 869.21 | 1191.8 (1.371) | 291 (0.3348) | 101641 | 404.78 | 928.3 (2.293) |
+| xtim | unrotated d=13 biased | 61440 | 1476.5 | 2145.7 (1.453) | 503.09 (0.3407) | 61440 | 706.01 | 1387.1 (1.965) |
+| xtim | repetition d=3 biased | 1048576 | 15.17 | 5.7336 (0.378) | 3.9446 (0.26) | 1048576 | 5.1054 | 2.72 (0.5328) |
+| xtim | repetition d=9 biased | 1048576 | 20.569 | 19.734 (0.9594) | 5.5407 (0.2694) | 1048576 | 6.5829 | 8.2126 (1.248) |
+| xtim | repetition d=27 biased | 368224 | 63.359 | 159.05 (2.51) | 26.925 (0.425) | 368224 | 31.605 | 76.705 (2.427) |
+| xtim | repetition d=81 biased | 40913 | 417.16 | 1670.9 (4.005) | 258.32 (0.6192) | 40913 | 295.39 | 599.86 (2.031) |
+| xtim | rotated d=3 dep | 1048576 | 19.034 | 10.64 (0.559) | 7.1695 (0.3767) | 1048576 | 6.7528 | 7.8766 (1.166) |
+| xtim | rotated d=5 dep | 1048576 | 41.067 | 38.382 (0.9346) | 21.129 (0.5145) | 1048576 | 17.661 | 32.834 (1.859) |
+| xtim | rotated d=7 dep | 697234 | 91.443 | 103.6 (1.133) | 54.099 (0.5916) | 697234 | 42.507 | 87.413 (2.056) |
+| xtim | rotated d=9 dep | 335125 | 186.44 | 239.08 (1.282) | 113.44 (0.6084) | 335125 | 94.809 | 170.73 (1.801) |
+| xtim | rotated d=11 dep | 186284 | 346.12 | 424.37 (1.226) | 203.29 (0.5873) | 186284 | 180.62 | 334.1 (1.85) |
+| xtim | rotated d=13 dep | 114082 | 577.55 | 774.96 (1.342) | 338.5 (0.5861) | 114082 | 310.19 | 568.48 (1.833) |
+| xtim | rotated d=15 dep | 74877 | 892.55 | 1147.6 (1.286) | 523.03 (0.586) | 74877 | 476.44 | 863.43 (1.812) |
+| xtim | rotated d=17 dep | 51771 | 1301.5 | 1832.8 (1.408) | 770.12 (0.5917) | 51771 | 724.11 | 1249.6 (1.726) |
+| xtim | rotated d=19 dep | 37277 | 1896.3 | 2458.4 (1.296) | 1097.1 (0.5786) | 37277 | 1030.9 | 1736 (1.684) |
+| xtim | unrotated d=3 dep | 1048576 | 21.398 | 14.073 (0.6577) | 9.762 (0.4562) | 1048576 | 8.1549 | 11.306 (1.386) |
+| xtim | unrotated d=5 dep | 1048576 | 58.654 | 68.383 (1.166) | 33.729 (0.5751) | 1048576 | 27.434 | 50.878 (1.855) |
+| xtim | unrotated d=7 dep | 398863 | 157.53 | 195.48 (1.241) | 91.458 (0.5806) | 398863 | 77.748 | 138.29 (1.779) |
+| xtim | unrotated d=9 dep | 186284 | 351.96 | 466.87 (1.326) | 199.33 (0.5663) | 186284 | 177.54 | 329.44 (1.856) |
+| xtim | unrotated d=11 dep | 101641 | 639.9 | 836.81 (1.308) | 371.27 (0.5802) | 101641 | 340.59 | 617.64 (1.813) |
+| xtim | unrotated d=13 dep | 61440 | 1058.2 | 1523.9 (1.44) | 633.15 (0.5983) | 61440 | 597 | 1005 (1.683) |
+| xtim | repetition d=3 dep | 1048576 | 15.489 | 5.2948 (0.3418) | 4.4121 (0.2849) | 1048576 | 5.3347 | 3.1721 (0.5946) |
+| xtim | repetition d=9 dep | 1048576 | 24.824 | 15.996 (0.6444) | 7.4217 (0.299) | 1048576 | 8.578 | 14.269 (1.663) |
+| xtim | repetition d=27 dep | 368224 | 98.779 | 117.51 (1.19) | 45.376 (0.4594) | 368224 | 49.783 | 103.23 (2.074) |
+| xtim | repetition d=81 dep | 40913 | 789.48 | 1170.3 (1.482) | 408.3 (0.5172) | 40913 | 453.39 | 919.86 (2.029) |
 
 ## Correctness at a glance
 
 The statistics checks are two-proportion z-tests of sdim against the other tool on:
 - every detector's and observable's non-zero rate,
 - every pair's joint non-zero rate,
-- at 2 < d <= 16, every non-zero value of every detector,
-- at d > 2, the joint values of every pair: the rate of D_i + c D_j != 0 (mod d), for every c in
-  1..d-1 at d <= 16 and for c = 1, -1 and 2 at larger d. These catch a sign or joint-value error
+- at 2 < q <= 16, every non-zero value of every detector,
+- at q > 2, the joint values of every pair: the rate of D_i + c D_j != 0 (mod q), for every c in
+  1..q-1 at q <= 16 and for c = 1, -1 and 2 at larger q. These catch a sign or joint-value error
   that leaves every rate and every joint non-zero rate unchanged, such as negating every other
   detector (`compare/test_compare.py` checks that this case fails).
 
@@ -413,35 +414,35 @@ threshold at a family-wise level of 1e-3 over all its tests. The columns are:
 
 | Check | Circuits | Verdict | Shots each side | Error bars |
 |---|---|---|---|---|
-| sdim circuit sampler vs sdim DEM sampler (suite `sdim`) | 54 circuits: repetition, rotated, unrotated at L = 3; d = 2, 3, 5, 7, 65537, 2147483629; noise dep, biased, dep1; p = 0.01 | 54 of 54 agree over 75,978 tests; largest \|z\| / threshold 0.87 (see below) | 10^6 | resolution 2.9e-4 to 5.9e-4 (detectable 1.8e-3 to 4.1e-3) |
-| The same, rerun of the closest circuit (repetition L = 3, d = 2, biased) with 11 seeds | 1 circuit | 11 of 11 agree; largest \|z\| / threshold 0.75 | 4 x 10^6 | resolution 1.4e-4 (detectable 8.9e-4) |
-| sdim vs stim, statistics (3 pairs: frame/frame, DEM/DEM, sdim DEM/stim frame) | 18 circuits: 3 codes x 3 noises at L = 3 and 5, p = 0.01 | 54 of 54 agree; largest \|z\| 4.74 over 261,720 tests (global threshold 5.89) | 10^7 at L = 3, 10^6 at L = 5 | L = 3: resolution 0.9e-4 to 1.6e-4 (detectable 5.6e-4 to 1.1e-3); L = 5: 3.0e-4 to 5.5e-4 (detectable 2.0e-3 to 4.0e-3) |
+| sdim circuit sampler vs sdim DEM sampler (suite `sdim`) | 54 circuits: repetition, rotated, unrotated at d = 3; q = 2, 3, 5, 7, 65537, 2147483629; noise dep, biased, dep1; p = 0.01 | 54 of 54 agree over 75,978 tests; largest \|z\| / threshold 0.87 (see below) | 10^6 | resolution 2.9e-4 to 5.9e-4 (detectable 1.8e-3 to 4.1e-3) |
+| The same, rerun of the closest circuit (repetition d = 3, q = 2, biased) with 11 seeds | 1 circuit | 11 of 11 agree; largest \|z\| / threshold 0.75 | 4 x 10^6 | resolution 1.4e-4 (detectable 8.9e-4) |
+| sdim vs stim, statistics (3 pairs: frame/frame, DEM/DEM, sdim DEM/stim frame) | 18 circuits: 3 codes x 3 noises at d = 3 and 5, p = 0.01 | 54 of 54 agree; largest \|z\| 4.74 over 261,720 tests (global threshold 5.89) | 10^7 at d = 3, 10^6 at d = 5 | d = 3: resolution 0.9e-4 to 1.6e-4 (detectable 5.6e-4 to 1.1e-3); d = 5: 3.0e-4 to 5.5e-4 (detectable 2.0e-3 to 4.0e-3) |
 | sdim DEM vs stim DEM, mechanism by mechanism | the same 18 circuits | 18 of 18 identical symptom sets | - | probabilities differ by at most 4.5e-16 absolute, 6.7e-14 relative |
-| Logical error rate, both tools' shots decoded by PyMatching 2.4.0 on stim's decomposed DEM | 6 circuits (3 codes at L = 3 and 5) | 6 of 6 agree (\|z\| <= 2.62, threshold 3.76) | 10^6 | Wilson 95% half-widths 0.7e-4 to 3.0e-4 on rates 0.0014 to 0.024 |
-| sdim vs xtim, statistics (4 pairs: xtim twirl vs sdim frame, xtim twirl vs sdim DEM, DEM vs DEM, xtim twirl vs xtim DEM) | 12 circuits: 3 codes x noise dep and biased at L = 3 and 5, p = 0.01 | 48 of 48 agree; largest \|z\| 4.79 over 232,640 tests (global threshold 5.87) | 10^6 | resolution 2.9e-4 to 4.9e-4 (detectable 1.8e-3 to 3.6e-3) |
+| Logical error rate, both tools' shots decoded by PyMatching 2.4.0 on stim's decomposed DEM | 6 circuits (3 codes at d = 3 and 5) | 6 of 6 agree (\|z\| <= 2.62, threshold 3.76) | 10^6 | Wilson 95% half-widths 0.7e-4 to 3.0e-4 on rates 0.0014 to 0.024 |
+| sdim vs xtim, statistics (4 pairs: xtim twirl vs sdim frame, xtim twirl vs sdim DEM, DEM vs DEM, xtim twirl vs xtim DEM) | 12 circuits: 3 codes x noise dep and biased at d = 3 and 5, p = 0.01 | 48 of 48 agree; largest \|z\| 4.79 over 232,640 tests (global threshold 5.87) | 10^6 | resolution 2.9e-4 to 4.9e-4 (detectable 1.8e-3 to 3.6e-3) |
 | sdim DEM vs xtim DEM, mechanism by mechanism | the same 12 circuits | 12 of 12 identical symptom sets | - | at most 1.2e-16 absolute, 1.3e-15 relative |
-| sdim vs QuickQudits, detector and measurement statistics | repetition, rotated, unrotated at L = 3 and 5; d = 3, 5, 7, 257 and 1031; noise dep1 and biased | 52 of 52 noisy comparisons agree over 592,512 tests; largest \|z\| / threshold 0.86 | 3 x 10^5 at d = 3 (10^5 at L = 5); 10^5 otherwise | resolution 1.4e-4 to 2.1e-3 (detectable 1.0e-3 to 1.6e-2) |
-| Noiseless determinism, sdim and QuickQudits | every noiseless tableau run of the suite (3 codes, L = 3 to 25, d = 3 to 2147483629) and frame-sampler batches at d = 3, 65537, 1000003, 2147483629 | 104 of 104 all zero, 52 per tool (and the 26 noiseless statistics comparisons agree) | 1 shot per tableau run, 2 x 10^4 frame shots | exact |
+| sdim vs QuickQudits, detector and measurement statistics | repetition, rotated, unrotated at d = 3 and 5; q = 3, 5, 7, 257 and 1031; noise dep1 and biased | 52 of 52 noisy comparisons agree over 592,512 tests; largest \|z\| / threshold 0.86 | 3 x 10^5 at q = 3 (10^5 at d = 5); 10^5 otherwise | resolution 1.4e-4 to 2.1e-3 (detectable 1.0e-3 to 1.6e-2) |
+| Noiseless determinism, sdim and QuickQudits | every noiseless tableau run of the suite (3 codes, d = 3 to 25, q = 3 to 2147483629) and frame-sampler batches at q = 3, 65537, 1000003, 2147483629 | 104 of 104 all zero, 52 per tool (and the 26 noiseless statistics comparisons agree) | 1 shot per tableau run, 2 x 10^4 frame shots | exact |
 | Translation of the circuit into QuickQudits, op by op | 49 builds | 49 of 49 equal (gates, qudits, noise tables) | - | exact |
 
 **Self-check.** The suite also reruns the closest case from the original study
-(repetition L = 3, d = 2, biased) with eleven seeds. All eleven passed; this is
+(repetition d = 3, q = 2, biased) with eleven seeds. All eleven passed; this is
 not a selection based on this run's statistics.
 
 **Where fewer than 10^7 shots were used.** The target was 10^7 shots per tool for the stim
-marginals and correlations. This was reached at L = 3 for all 9 stim circuits. At L = 5, and for
+marginals and correlations. This was reached at d = 3 for all 9 stim circuits. At d = 5, and for
 xtim and QuickQudits, the shots were cut to what fits in minutes on this machine. At 10^6 shots
 the resolution is about 3e-4 to 5.5e-4, so one test detects a difference in a detector rate of
 about 2e-3 to 4e-3 with probability about 97.5%.
 
 **What the stim logical error rate check found.** The verdict decodes both tools' shots with
-PyMatching on stim's decomposed DEM. All six agree, and the closest is rotated L = 3 with
+PyMatching on stim's decomposed DEM. All six agree, and the closest is rotated d = 3 with
 z = +2.62 against a threshold of 3.76. sdim's shots are also decoded by shepherd's decoder, which
 decomposes sdim's hyperedges itself; against stim this gives z from -1.94 to +3.14. On the same
 sdim shots, McNemar's test of the two decoders shows that shepherd's decoder fails less often on
-the unrotated and repetition codes at L = 3 (z = -10.9 and -12.7; 693 against 1164 and 151
+the unrotated and repetition codes at d = 3 (z = -10.9 and -12.7; 693 against 1164 and 151
 against 467 shots where only one decoder fails), and a little more often on the rotated code
-(z = +1.6 at L = 3, +2.6 at L = 5). These differences come from the decoders' matching graphs,
+(z = +1.6 at d = 3, +2.6 at d = 5). These differences come from the decoders' matching graphs,
 not from the samplers.
 
 ## Method
@@ -453,10 +454,10 @@ tool's circuit is written from it, so all tools run the same gates in the same o
 are:
 
 - **Repetition code** memory, checks Z_i Z_{i+1}^-1.
-- **Rotated surface code** memory, Z basis: L x L data qudits, L x L - 1 checks.
-- **Unrotated surface code** memory, Z basis: L x L + (L - 1) x (L - 1) data qudits.
+- **Rotated surface code** memory, Z basis: d x d data qudits, d x d - 1 checks.
+- **Unrotated surface code** memory, Z basis: d x d + (d - 1) x (d - 1) data qudits.
 
-The surface codes' CX orders keep the circuit distance at L. Each memory runs L rounds, and each
+The surface codes' CX orders keep the circuit distance at d. Each memory runs d rounds, and each
 round measures every check into an ancilla (SUM gates, and H / H_INV around the X checks). The
 detectors are:
 - the Z checks of round 0,
@@ -465,16 +466,16 @@ detectors are:
 
 The one observable is the logical Z.
 
-At d > 2 the X checks carry coefficients +1 and -1, arranged so that every overlap with a Z check
-sums to 0 mod d, so the checks commute at every d. At d = 2 these are the usual circuits. The
+At q > 2 the X checks carry coefficients +1 and -1, arranged so that every overlap with a Z check
+sums to 0 mod q, so the checks commute at every q. At q = 2 these are the usual circuits. The
 tests in `compare/test_compare.py` need no external tool. They check:
-- that the checks and the logical Z commute at d = 2, 3, 5, 7 and 65537 (L = 2 to 5),
+- that the checks and the logical Z commute at q = 2, 3, 5, 7 and 65537 (d = 2 to 5),
 - the detector counts and records,
-- noiseless determinism in sdim at d = 2, 3, 5 and 65537,
+- noiseless determinism in sdim at q = 2, 3, 5 and 65537,
 - the sdim writer op by op, and the stim text.
 
 When the harness was written, two more properties were checked once with stim: the circuit
-distance is L at d = 2 (`shortest_graphlike_error`, L = 2 to 5), and the qubit and detector
+distance is d at q = 2 (`shortest_graphlike_error`, d = 2 to 5), and the qubit and detector
 counts equal those of `stim.Circuit.generated`.
 
 The noise models are:
@@ -485,7 +486,7 @@ The noise models are:
 |---|---|
 | `dep` | stim's generated-circuit noise: DEP1(p) on the data at the start of each round and after every H, DEP2(p) after every CX, X error p after every reset and before every measurement |
 | `dep1` | the same with DEP1(p) on each qudit of a two-qudit gate instead of DEP2 (QuickQudits has no two-qudit noise) |
-| `biased` | `dep` (or `dep1`) with every DEP1(p) replaced by a Pauli channel with p_Z = p eta / (1 + eta), p_X = p_Y = p / (2 (1 + eta)), eta = 10. At d > 2, p_X is spread over the X^a, p_Y over the X^a Z^b with a, b non-zero, and p_Z over the Z^b |
+| `biased` | `dep` (or `dep1`) with every DEP1(p) replaced by a Pauli channel with p_Z = p eta / (1 + eta), p_X = p_Y = p / (2 (1 + eta)), eta = 10. At q > 2, p_X is spread over the X^a, p_Y over the X^a Z^b with a, b non-zero, and p_Z over the Z^b |
 
 `fresh_ancillas=True` gives every round its own ancillas, each reset right before its first use.
 The QuickQudits comparison needs this form, because QuickQudits has no reset. See its section
@@ -537,13 +538,13 @@ Each suite section says which call of each tool implements each step.
   - `refused`: the tool raised for one of its documented limits.
   - `memory`: the adapter went past the memory limit, or the cell was not attempted because a
     pre-check estimated more memory than the machine has (QuickQudits' noisy cells at
-    d >= 65537: over 550 GB).
+    q >= 65537: over 550 GB).
   - `error`, `timeout`, `crashed`.
   - `blocked`: an earlier step it needs failed.
   - `unavailable`: the tool's environment is missing.
-- **Sweeps.** The suites sweep in L, and in d where a tool accepts d > 2, including d = 65537,
+- **Sweeps.** The suites sweep in d, and in q where a tool accepts q > 2, including q = 65537,
   1000003 and 2147483629.
-- **Fitted exponents.** These are least-squares slopes of log time against log L (or log d) over
+- **Fitted exponents.** These are least-squares slopes of log time against log d (or log q) over
   the sizes that ran.
 
 ### Machine
@@ -593,12 +594,12 @@ or record was edited. No cell errored or timed out.
   individual observations, not five-call medians. JIT and filesystem caches can persist
   between processes.
 
-- **Fewer than 10^7 shots** outside stim at L = 3. See "Correctness at a glance" for the
+- **Fewer than 10^7 shots** outside stim at d = 3. See "Correctness at a glance" for the
   resolution reached.
 - **The QuickQudits circuits differ from the stim and xtim ones.** QuickQudits has no reset and no
   two-qudit noise, so its comparison runs the `fresh_ancillas=True` circuits with noise `dep1`,
-  `biased` and none. Its noisy cells at d >= 65537 have the status `memory`. They are not
-  attempted: a pre-check estimates its dense d^2 noise tables at 550 GB or more, and the reason
+  `biased` and none. Its noisy cells at q >= 65537 have the status `memory`. They are not
+  attempted: a pre-check estimates its dense q^2 noise tables at 550 GB or more, and the reason
   gives the size. It has no DEM, detectors or decoder, so its detector values are computed from
   its records with NumPy inside the timed call.
 - **No op-by-op check for xtim.** xtim does not expose its parsed instructions, so its translation
@@ -618,7 +619,7 @@ or record was edited. No cell errored or timed out.
 - **Output formats differ.** stim's and xtim's samplers return bit-packed bytes, and sdim's return
   one byte per value by default. The packed supplement compares like formats. The stim tables also time stim's unpacked form and compare sdim with the
   faster of the two. The xtim tables add `numpy.unpackbits` in their own column.
-- **T gates are not timed.** xtim runs T gates on qubits and sdim runs them at odd prime d, so no
+- **T gates are not timed.** xtim runs T gates on qubits and sdim runs them at odd prime q, so no
   circuit runs in both. The xtim section compares what each supports and how each builds its
   extended DEM, from their documentation and code.
 
@@ -644,7 +645,7 @@ summaries alone.
 ## sdim: circuit sampler against DEM sampler
 
 Every other comparison relies on sdim's two samplers agreeing, so this suite checks them against
-each other on the same statistics, at d = 2 to 2147483629.
+each other on the same statistics, at q = 2 to 2147483629.
 
 <!-- BEGIN suite:sdim -->
 Run 2026-12-15T08:33:12 to 2026-12-15T08:36:22: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.1/1.1/1.0 at the start and 1.0/1.0/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. sdim from commit 462192df96d8.

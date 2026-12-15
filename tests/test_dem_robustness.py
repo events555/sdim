@@ -88,7 +88,7 @@ def test_numpy_entries_added_after_construction(i):
 
 def test_numpy_dimension_set_after_construction(monkeypatch):
     """A NumPy dimension set after the constructor overflowed the line count of to_lines (which then started
-    listing about d**3 lines) and made merge_lines raise TypeError."""
+    listing about q**3 lines) and made merge_lines raise TypeError."""
     def expand(*args):
         raise AssertionError("to_lines expanded the mechanism")
 
@@ -117,8 +117,8 @@ def test_entries_that_are_not_integers_are_left_for_sample_to_reject():
 
 
 def test_to_lines_refuses_too_many_lines_for_a_numpy_dimension(monkeypatch):
-    """With a NumPy dimension, the line count (d ** k - 1) // (d - 1) overflowed int64 and went negative, so
-    to_lines skipped the max_lines_per_mechanism check and started listing about d**3 lines."""
+    """With a NumPy dimension, the line count (q ** k - 1) // (q - 1) overflowed int64 and went negative, so
+    to_lines skipped the max_lines_per_mechanism check and started listing about q**3 lines."""
     def expand(*args):
         raise AssertionError("to_lines expanded the mechanism")
 
@@ -171,7 +171,7 @@ def _detector_circuit(d, n, expr):
     (3, 10, "*".join(f"rec[{i}]**2" for i in range(10))),
 ])
 def test_products_of_many_records_are_not_linear(d, n, expr):
-    """The numeric probes catch a product of a few records, but the AND of 10 records at d = 2 is non-zero on
+    """The numeric probes catch a product of a few records, but the AND of 10 records at q = 2 is non-zero on
     only 1 input in 1024: from_circuit returned an empty model, while the frame sampler sees the detector fire."""
     with pytest.raises(ValueError, match=re.escape("detector D0 is not linear in its records")):
         DetectorErrorModel.from_circuit(_detector_circuit(d, n, expr))
@@ -187,7 +187,7 @@ def test_products_of_many_records_are_not_linear(d, n, expr):
     (5, "(rec[0]*rec[1] - rec[1]*rec[0] + rec[1])**1", "rec[1]"),
 ])
 def test_polynomials_that_are_affine_on_z_d(d, expr, same_as):
-    """x ** d = x on Z_d, so these are linear detectors."""
+    """x ** q = x on Z_q, so these are linear detectors."""
     dem = DetectorErrorModel.from_circuit(_detector_circuit(d, 2, expr))
     assert str(dem) == str(DetectorErrorModel.from_circuit(_detector_circuit(d, 2, same_as)))
 
@@ -222,8 +222,8 @@ def _random_polynomial(rng, n, depth):
 
 @pytest.mark.parametrize("d", [2, 3, 5])
 def test_symbolic_verdicts_match_every_input(d):
-    """For prime d the symbolic call decides exactly: its coefficients, or its error, are those of the function
-    evaluated on all of Z_d^n."""
+    """For prime q the symbolic call decides exactly: its coefficients, or its error, are those of the function
+    evaluated on all of Z_q^n."""
     rng = random.Random(d)
     decided = 0
     for _ in range(400):
@@ -246,7 +246,7 @@ def test_symbolic_verdicts_match_every_input(d):
             assert affine and form == (k, *coeffs), src
             decided += 1
         else:
-            # Outside the symbolic fragment: % by a number that is not a multiple of d.
+            # Outside the symbolic fragment: % by a number that is not a multiple of q.
             assert any(int(m) % d for m in re.findall(r"% (-?\d+)", src)), src
     assert decided > 250
 
@@ -268,7 +268,7 @@ def test_composite_dimensions_keep_the_numeric_path_for_higher_degrees():
 
 
 def test_large_products_are_too_large_to_check():
-    """Expanding a product of long sums, or a high power of one, is bounded. Past the bound, at prime d and over
+    """Expanding a product of long sums, or a high power of one, is bounded. Past the bound, at prime q and over
     too many records to evaluate everywhere, the detector is rejected as too large to check: the probes that
     used to decide it rarely see a product of many records."""
     n = 200

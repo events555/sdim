@@ -1,4 +1,4 @@
-"""Tests of the "pymatching" decoder (binarized MWPM lifted to Z_d), on the qudit repetition code."""
+"""Tests of the "pymatching" decoder (binarized MWPM lifted to Z_q), on the qudit repetition code."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def test_settings_are_in_the_fingerprint():
 
 
 def test_rematching_resolves_charge_that_one_pass_leaves():
-    """D3=2, D5=2 (d = 3) is two boundary errors; one pass pairs D3 with D5 and cannot lift it."""
+    """D3=2, D5=2 (q = 3) is two boundary errors; one pass pairs D3 with D5 and cannot lift it."""
     compiled, dem = compiled_for(d=3, rounds=3)
     single, _ = compiled_for(d=3, rounds=3, matching_passes=1)
     syndrome = np.zeros((1, dem.num_detectors), dtype=np.int64)
@@ -110,7 +110,7 @@ def test_matching_beats_no_decoding(d):
     circuit = repetition_circuit(d=d, p=0.02, rounds=3)
     tasks = [Task(circuit, name, json_metadata={"decoder": name}) for name in ("none", "pymatching")]
     none, mwpm = collect(tasks=tasks, num_workers=0, max_shots=20_000)
-    # Measured: about 4-5x fewer errors at d = 3, 5, 7 with the default matching_passes.
+    # Measured: about 4-5x fewer errors at q = 3, 5, 7 with the default matching_passes.
     assert mwpm.errors < 0.4 * none.errors, (none.errors, mwpm.errors)
 
 

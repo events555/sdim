@@ -248,8 +248,8 @@ def peak_rss_mb() -> float:
 # Statistics
 
 
-# Coefficients c of the joint-value tests (the rate of D_i + c D_j != 0 mod d) when d is larger
-# than an accumulator's hist_max_d; at smaller d every c in 1..d-1 is tested.
+# Coefficients c of the joint-value tests (the rate of D_i + c D_j != 0 mod q) when q is larger
+# than an accumulator's hist_max_d; at smaller q every c in 1..q-1 is tested.
 LARGE_D_COEFFS = (1, -1, 2)
 # Pair entries (shots x co-firing pairs) handled at once by the joint-value counts.
 _PAIR_BLOCK = 1 << 21
@@ -257,8 +257,8 @@ _PAIR_BLOCK = 1 << 21
 
 def linear_coeffs(d: int, hist_max_d: int = 16) -> list[int]:
     """
-    The coefficients c of the joint-value tests at dimension d: every c in 1..d-1 when d is at
-    most hist_max_d, the residues of LARGE_D_COEFFS otherwise, and none at d = 2 (there
+    The coefficients c of the joint-value tests at dimension q: every c in 1..q-1 when q is at
+    most hist_max_d, the residues of LARGE_D_COEFFS otherwise, and none at q = 2 (there
     D_i + D_j != 0 is the exclusive or of two columns, fixed by their rates and joint rate).
     """
     if d <= 2:
@@ -271,8 +271,8 @@ def linear_coeffs(d: int, hist_max_d: int = 16) -> list[int]:
 class StatsAccumulator:
     """
     Counts, over shots, how often each column (detectors, then observables) is non-zero, how
-    often each pair of columns is non-zero together, at small d the histogram of each column's
-    value, and for d > 2 how often D_i + c D_j != 0 (mod d) for each pair i < j and each
+    often each pair of columns is non-zero together, at small q the histogram of each column's
+    value, and for q > 2 how often D_i + c D_j != 0 (mod q) for each pair i < j and each
     coefficient c of `linear_coeffs`.
 
     The last counts see the joint values: a sampler that negates some columns, or mixes up which
@@ -282,12 +282,12 @@ class StatsAccumulator:
         #{D_i + c D_j != 0} = nz_i + nz_j - joint_ij - A_j(c) + B_ij(c) - E_ij(c),
 
     with A_j(c) = #{D_j != 0, c D_j = 0}, B_ij(c) = #{D_i != 0, D_j != 0, c D_j = 0} and
-    E_ij(c) = #{D_i != 0, D_j != 0, D_i + c D_j = 0} (A and B vanish at prime d).
+    E_ij(c) = #{D_i != 0, D_j != 0, D_i + c D_j = 0} (A and B vanish at prime q).
 
     Args:
         num_detectors (int), num_observables (int), d (int): The shape of the samples.
         pairs (bool): Count pairs and joint values. They cost (D + K)**2 per shot.
-        hist_max_d (int): Histograms, and every coefficient c, only when d is at most this.
+        hist_max_d (int): Histograms, and every coefficient c, only when q is at most this.
     """
 
     def __init__(self, num_detectors: int, num_observables: int, d: int, pairs: bool = True,
@@ -303,13 +303,13 @@ class StatsAccumulator:
         self.pairs = np.zeros((n, n), dtype=np.int64) if pairs else None
         self.hist = np.zeros((n, d), dtype=np.int64) if d <= hist_max_d else None
         self.coeffs = linear_coeffs(d, hist_max_d) if pairs else []
-        # A and B count values that c sends to 0, which only exist when c and d share a factor.
+        # A and B count values that c sends to 0, which only exist when c and q share a factor.
         self.zero_divisors = any(math.gcd(c, d) > 1 for c in self.coeffs)
         self.lin_a = np.zeros((len(self.coeffs), n), dtype=np.int64)
         self.lin_be = np.zeros((len(self.coeffs), n * n), dtype=np.int64)
 
     def add(self, detectors, observables) -> None:
-        """Adds samples: integer arrays (shots, D) and (shots, K) with values mod d."""
+        """Adds samples: integer arrays (shots, D) and (shots, K) with values mod q."""
         np = self.np
         values = np.concatenate([np.asarray(detectors).reshape(len(detectors), -1),
                                  np.asarray(observables).reshape(len(observables), -1)], axis=1)
@@ -420,9 +420,9 @@ def compare_stats(a: dict, b: dict, alpha: float = 1e-3) -> dict:
 
     - columns: every column's non-zero rate (columns non-zero on at least one side);
     - pairs: every pair's joint non-zero rate (pairs non-zero together on at least one side);
-    - values: for 2 < d <= 16, every non-zero value of every column (at d = 2 the value 1 is the
+    - values: for 2 < q <= 16, every non-zero value of every column (at q = 2 the value 1 is the
       non-zero rate, already tested);
-    - linear: for d > 2, the rate of D_i + c D_j != 0 for every tested pair and every stored c
+    - linear: for q > 2, the rate of D_i + c D_j != 0 for every tested pair and every stored c
       (a pair that is never non-zero together on either side is left out: there the rate
       follows from the column counts).
 

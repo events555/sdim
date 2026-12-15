@@ -188,7 +188,7 @@ def test_simulate_with_a_float_shot_count_fails_as_at_bc3bd5d(dimension):
 @pytest.mark.parametrize("dimension", [2, 3])
 def test_shot_counts_near_int64_max_stream_as_at_bc3bd5d(dimension):
     """bc3bd5d streamed iter_measurements(sys.maxsize) chunk by chunk and left sample_measurements to
-    NumPy's refusal of the whole array.  The packed frame setup of sdim._native (d = 2, 3) rounded the
+    NumPy's refusal of the whole array.  The packed frame setup of sdim._native (q = 2, 3) rounded the
     shot count up to whole words in int64, which overflowed above INT64_MAX - 63 (std::bad_alloc)."""
 
     def program():
@@ -390,8 +390,8 @@ def test_deleted_initial_tableau_fails_as_a_deleted_attribute(cls):
 # OverflowError or a numba TypingError before, OverflowError after). The script samples first in a fresh
 # process, then again after a warm-up, and prints what each call raised and whether NumPy's and Python's
 # generators were left as after the one draw that seeds the noise. With and without the extension it
-# must print the same lines (d = 2 and 3, three counts, every frame sampler; tests/test_frame_packed.py
-# pins the d = 2 messages).
+# must print the same lines (q = 2 and 3, three counts, every frame sampler; tests/test_frame_packed.py
+# pins the q = 2 messages).
 _BEYOND_INT64_SCRIPT = r"""
 import hashlib, pickle, random, re, sys
 import numpy as np
@@ -455,7 +455,7 @@ def test_shot_counts_beyond_int64_raise_alike_with_or_without_the_extension(tmp_
     assert outputs[0] == outputs[1]
 
 
-# Audit B4-4: next(iter_detectors(2**63)) at d = 2 on a circuit whose detectors no random measurement
+# Audit B4-4: next(iter_detectors(2**63)) at q = 2 on a circuit whose detectors no random measurement
 # reaches, which the event sampler (sdim.frame_events) would take. Prints the error's first line or
 # the chunk's types, dtypes and shapes.
 _EVENT_SAMPLER_BEYOND_INT64 = r"""

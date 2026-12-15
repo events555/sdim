@@ -191,8 +191,8 @@ def report_wheel(path):
 # ------------------------------------------------------------------------------------------ libm
 
 def log_arguments():
-    """(1 - s) / s for s as native/src/dem_edges.cpp forms it (1 - prod(1 - p (d - 1) / d), at most
-    1/2), over a grid of p, d and merge counts, and for 100000 seeded uniform s in (0, 1/2]."""
+    """(1 - s) / s for s as native/src/dem_edges.cpp forms it (1 - prod(1 - p (q - 1) / q), at most
+    1/2), over a grid of p, q and merge counts, and for 100000 seeded uniform s in (0, 1/2]."""
     xs = []
     for k in range(1, 401):
         for p in (k / 1000.0, k / 4096.0, k * 1e-5):

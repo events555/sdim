@@ -4,11 +4,11 @@ Tests of the exact correction after decoding: `sdim.magic.ExactCorrector` (secti
 
 References:
 
-- the dense statevector oracle tests/_statevector.py at d = 3, 5, 7: with the faults of a
+- the dense statevector oracle tests/_statevector.py at q = 3, 5, 7: with the faults of a
   hypothesis forced, the law of the observables given every syndrome, its support, its
   uniformity, the probability of the syndrome and the prediction that the tie rule picks are
   read off the joint law by brute force;
-- at every d, including large primes, a reference in Python on `MagicAnalysis.law`;
+- at every q, including large primes, a reference in Python on `MagicAnalysis.law`;
 - the first-order prediction itself on circuits without T gates.
 """
 from __future__ import annotations
@@ -104,7 +104,7 @@ def random_faults(model, circuit, rng, d, most=3):
 
 
 def solve(vectors, x, d):
-    """Coefficients a with sum a_l vectors[l] = x over F_d (dicts), or None."""
+    """Coefficients a with sum a_l vectors[l] = x over F_q (dicts), or None."""
     pivots: dict = {}
     for i, v in enumerate(vectors):
         v, tag = {t: y % d for t, y in v.items() if y % d}, {i: 1}
@@ -132,8 +132,8 @@ def solve(vectors, x, d):
 def check_with_oracle(circuit, model, corrector, faults, rng, seen):
     """
     Every syndrome of one fault set against the statevector law with the faults forced: the
-    syndrome has probability d**-(dim K - rank) or 0 (`outside`, the prediction is p0), the
-    observables given it are uniform on d**rank points, and the prediction is the point of that
+    syndrome has probability q**-(dim K - rank) or 0 (`outside`, the prediction is p0), the
+    observables given it are uniform on q**rank points, and the prediction is the point of that
     support whose difference from p0 is lexicographically least. Half the shots take p0 = F_L,
     and also the default p0, the other half a random p0.
     """
@@ -176,7 +176,7 @@ def check_with_oracle(circuit, model, corrector, faults, rng, seen):
 
 @pytest.mark.parametrize("d", SMALL)
 def test_conditional_law_is_the_statevector_law(d):
-    """Random sets of one to three faults, of every channel, on the oracle circuits. d = 3 checks the phases mod 9."""
+    """Random sets of one to three faults, of every channel, on the oracle circuits. q = 3 checks the phases mod 9."""
     rng = np.random.default_rng(700 + d)
     n_sets = {3: 10, 5: 5, 7: 3}[d]
     seen = dict(lossy=0, determined=0, outside=0, p0_in_support=0)
@@ -263,7 +263,7 @@ def test_one_read_fault_can_change_the_prediction(d, seed):
     assert found >= 1
 
 
-# ------------------------------------------------------------------------------ every d
+# ------------------------------------------------------------------------------ every q
 def batch(model, rng, shots, most=4):
     """Random hypotheses and syndromes: half in the support of the hypothesis, half random."""
     an = model.analysis
@@ -308,7 +308,7 @@ def test_memory_readout_is_determined_and_the_same_at_every_d(d):
     """
     The repetition memory with a T layer: the coin rows of faults next to the T gates never reach
     the observable, so every hypothesis whose law is a plain shift determines the readout, and the
-    kernel predicts what the law says, at every d.
+    kernel predicts what the law says, at every q.
     """
     circuit = noisy_memory(d, 5, 4)
     model = magic.model(circuit)

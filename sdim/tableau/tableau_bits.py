@@ -1,8 +1,8 @@
 """
-The compiled gate loop of `TableauRunner` at d = 2 on bit-packed rows, for shots without noise
+The compiled gate loop of `TableauRunner` at q = 2 on bit-packed rows, for shots without noise
 gates (the reference shot of the frame sampler).
 
-At d = 2 every entry of the X and Z blocks of `ExtendedTableau` is 0 or 1 and every phase is a
+At q = 2 every entry of the X and Z blocks of `ExtendedTableau` is 0 or 1 and every phase is a
 residue mod 4.  The kernels of `tableau_runner` and `tableau_optimized` then reduce to bitwise
 operations on whole rows, which this module applies 64 stabilizers at a time:
 
@@ -14,20 +14,20 @@ operations on whole rows, which this module applies 64 stabilizers at a time:
   subtracts from.  A deterministic measurement needs it only to know which stabilizers have an X
   power at all.
 
-Every operation gives, entry for entry, what the int64 kernels give on a reduced tableau at d = 2,
+Every operation gives, entry for entry, what the int64 kernels give on a reduced tableau at q = 2,
 which is what makes the shots the same:
 
 * H and H^-1 agree: (x, z) -> (z, x), and the phase gains 2 x z, a flip of its bit 1.
 * P adds x to the phase and to z (mod 4 and mod 2), and P^-1 subtracts it from both.
 * CNOT and CNOT^-1 agree: x_t ^= x_c and z_c ^= z_t, and the phases stay.
 * The Pauli X^a Z^b adds 2 (b x XOR a z) to every phase.
-* A deterministic measurement of qudit q reads the stabilizers M whose destabilizer has an X power
-  on q.  Its phase is the sum of their phases plus 2 T, where T is the parity of the pairs (j < i)
+* A deterministic measurement of qudit u reads the stabilizers M whose destabilizer has an X power
+  on u.  Its phase is the sum of their phases plus 2 T, where T is the parity of the pairs (j < i)
   of stabilizers of M and rows r with z[r, j] = 1 and x[r, i] = 1: the commutation terms of
-  `_det_measure_kernel` at d = 2, whose exponentiation terms vanish there (fac = 1).  When no
+  `_det_measure_kernel` at q = 2, whose exponentiation terms vanish there (fac = 1).  When no
   stabilizer of M has an X power, T is 0 and nothing but the phases is read.
-* A random measurement collapses as `_random_measure_kernel` does at d = 2 (the factor of every
-  multiple is 1): each other stabilizer and destabilizer with an X power on q gains stabilizer f,
+* A random measurement collapses as `_random_measure_kernel` does at q = 2 (the factor of every
+  multiple is 1): each other stabilizer and destabilizer with an X power on u gains stabilizer f,
   the first with one, and its phase gains phase f plus 2 (its Z powers . the X powers of f).
 
 Cost per shot, for n qudits, W = ceil(n / 64) words per row and G gates: O(n**2) to pack the
@@ -365,7 +365,7 @@ def _collapse(x, z, p0, p1, dx, dz, dp0, dp1, c, q, smask, dmask, sdot, ddot, co
 @_kernel
 def _run_bits(x, z, p0, p1, dx, dz, dp0, dp1, c, program, start, out, codes):
     """
-    `tableau_runner._run_kernel` on bit-packed rows at d = 2 without noise: runs the compiled
+    `tableau_runner._run_kernel` on bit-packed rows at q = 2 without noise: runs the compiled
     operations from `start` until the end or a random measurement, writing (position, outcome) of
     each deterministic measurement to out.  Returns (position, reason, k) as that kernel does.
     `codes` holds the operation codes of `tableau_runner` (_SKIP, _PAULI, ..., _MULTIPLY, and the
@@ -453,7 +453,7 @@ def _after_random(x, z, p0, p1, dx, dz, dp0, dp1, c, q, f, outcome, code_reset, 
 
 class BitTableau:
     """
-    The six arrays of a reduced `ExtendedTableau` at d = 2 as bit rows and phase planes, with the
+    The six arrays of a reduced `ExtendedTableau` at q = 2 as bit rows and phase planes, with the
     X counters, for `TableauRunner`.  `store` writes them back into the tableau's arrays.
     """
 

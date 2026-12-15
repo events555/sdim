@@ -789,7 +789,7 @@ def test_collect_records_the_approximation(tmp_path):
     assert sum(r["shots"] for r in rows) == stats[0].shots
 
 
-# Predictions of each decoder on 500 shots (seed 7) of the q = 3, L = 3, p = 0.01 surface code
+# Predictions of each decoder on 500 shots (seed 7) of the q = 3, d = 3, p = 0.01 surface code
 # model, which has no table mechanism, as decoded before table mechanisms were read: the first 16
 # hex digits of the SHA-256 of the int64 predictions. "auto" of union_find is "generators". The
 # digests follow the DEM sampler's stream; the decoders of before table mechanisms give the same

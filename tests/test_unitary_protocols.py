@@ -28,7 +28,7 @@ def _units(d):
 
 
 def _gates(d):
-    """One instance of every gate class in sdim.unitary, with every multiplier a coprime to d."""
+    """One instance of every gate class in sdim.unitary, with every multiplier a coprime to q."""
     gates = []
     for cls in vars(unitary).values():
         if not (isinstance(cls, type) and issubclass(cls, cirq.Gate) and cls.__module__ == unitary.__name__):
@@ -131,7 +131,7 @@ def test_inverse_of_a_converted_circuit_undoes_it(d):
 
 def _apply_generator(tableau, j, psi):
     """
-    Applies generator j of a tableau to a state of shape (d,) * n.
+    Applies generator j of a tableau to a state of shape (q,) * n.
 
     An ExtendedTableau generator (p, z, x) is omega^(p / phase_order) X^x Z^z; a WeylTableau one
     is omega^-p tau^(x.z) X^x Z^z (see sdim.tableau.tableau_composite).

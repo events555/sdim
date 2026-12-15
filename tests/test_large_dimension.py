@@ -50,7 +50,7 @@ def _measure(circuit, seed, exact_integers=False):
 
 @pytest.mark.parametrize("d", [3, 1000003, 2147483647])
 def test_tableau_matches_exact_integer_reference(d):
-    """Chained CNOTs used to push tableau entries past int64 at large d, which silently changed outcomes."""
+    """Chained CNOTs used to push tableau entries past int64 at large q, which silently changed outcomes."""
     for seed in range(8):
         circuit = _random_circuit(d, 5, 70, seed)
         assert _measure(circuit, seed) == _measure(circuit, seed, exact_integers=True), seed
@@ -99,7 +99,7 @@ def test_tableau_noise_and_reset_are_fast_at_large_dimension():
 
 @pytest.mark.parametrize("d,a", [(5, -1), (5, 7), (7, -3), (4, -1), (4, 7)])
 def test_multiplication_scalar_is_reduced(d, a):
-    """MUL with a negative scalar or one of at least d is the same gate as a mod d."""
+    """MUL with a negative scalar or one of at least q is the same gate as a mod q."""
     expected = (2 * a) % d
     c = Circuit(1, d)
     c.add_gate("X", 0)

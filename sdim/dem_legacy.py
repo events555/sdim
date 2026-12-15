@@ -2,8 +2,8 @@
 The original detector error model, which lists every error explicitly.
 
 Each noise gate becomes one error mechanism per Pauli error it can apply,
-d**2 - 1 for N1 and d**4 - 1 for N2, and the mechanisms are treated as
-independent. That only works for very small d. It is also an approximation,
+q**2 - 1 for N1 and q**4 - 1 for N2, and the mechanisms are treated as
+independent. That only works for very small q. It is also an approximation,
 since a depolarizing channel applies exactly one of those errors at a time.
 `sdim.dem` has the compact, exact model. This module is still the one to use
 for N2 gates with a custom prob_dist.

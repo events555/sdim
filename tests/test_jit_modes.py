@@ -638,7 +638,7 @@ def test_kernel_without_jit_ignores_uint64_overflow(monkeypatch):
 
 
 def _frame_cases():
-    """(name, circuit, shots) for the frame sampler: every frame gate and noise kind, d = 2 and 2**31 - 1 included."""
+    """(name, circuit, shots) for the frame sampler: every frame gate and noise kind, q = 2 and 2**31 - 1 included."""
     dist = np.random.default_rng(0).random(5 ** 4)
     full = Circuit(4, 5)
     full.add_gate("RESET", [0, 1, 2, 3])

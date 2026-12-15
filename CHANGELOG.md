@@ -189,6 +189,10 @@ and of `sdim.magic`'s sampler change (see "Seeded outputs change"), the last bit
 probabilities and of some rank >= 2 line probabilities changes (see "Merging independent
 mechanisms"), and seeded results on Windows change once (see "Draw random Pauli exponents").
 
+- Documentation notation: q is now the qudit dimension and d the code distance
+  (previously d and L). Parameter names, CLI options, error messages, benchmark and
+  fingerprint keys, generated tables and earlier changelog entries are unchanged.
+  Python docstrings and comments use the same notation.
 - shepherd: `get_study("path/to/file.py:NAME")` splits at the last colon, so Windows paths with a
   drive letter and POSIX paths containing a colon load the file. A name with a colon after `.py:`
   (such as `x.py:A:B`) is now looked up as a built-in study and raises "unknown study".

@@ -333,7 +333,7 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
     return true;
 }
 
-// What sdim.dem._sampler_arrays builds for a model of dimension d (checked by the caller) with
+// What sdim.dem._sampler_arrays builds for a model of dimension q (checked by the caller) with
 // n_targets detectors and observables, before the bins' log(1 - pmax):
 // (mech_prob, n_gens, has_entries, pack, info, always_off, bin_ptr, bin_pmax, cost, order, never),
 // with cost the sum of _sample_plan before the bins are added and order the binned mechanisms then

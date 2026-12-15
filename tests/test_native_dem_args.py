@@ -114,7 +114,7 @@ def test_dem_walk_refuses_bins_sampler_arrays_does_not_make(log_keep):
 
 def test_dem_walk_takes_what_sampler_arrays_makes(monkeypatch):
     """The checks above refuse nothing the sampler passes: tables, a table no mechanism uses (one of
-    no rows), bits and dense rows, d = 2 and d > 2."""
+    no rows), bits and dense rows, q = 2 and q > 2."""
     native = _walk()
     took = []
 
@@ -208,7 +208,7 @@ _CHANGED = (
                          ids=["pack", "tables"])
 def test_dem_walk_reads_the_arrays_it_checked(d, change):
     # Arrays changed in place after dem_walk_plan (the pack) or after a first dem_walk (the tables)
-    # kept their data pointer, which was all run compared: at d = 3 the walk wrote target 3012 into
+    # kept their data pointer, which was all run compared: at q = 3 the walk wrote target 3012 into
     # its 13-entry row, and alias 2**40 read tab_coef far past its end (SIGSEGV). The walk reads
     # the copies it checked, so the rows are those of the arrays as they were.
     _walk()

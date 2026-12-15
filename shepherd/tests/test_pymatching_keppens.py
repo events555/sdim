@@ -57,7 +57,7 @@ def test_every_edge_is_decoded_to_its_observable_shift(d):
 
 
 def test_values_steer_the_matching():
-    """D3=2, D5=2 (d = 3) has no (3,2)-(5,2) edge, so both go to the boundary: L0 = 1 + 1 = 2."""
+    """D3=2, D5=2 (q = 3) has no (3,2)-(5,2) edge, so both go to the boundary: L0 = 1 + 1 = 2."""
     compiled, dem = compiled_for(d=3, rounds=3)
     det = np.zeros((1, dem.num_detectors), dtype=np.int64)
     det[0, [3, 5]] = 2
@@ -84,7 +84,7 @@ def test_keppens_beats_no_decoding(d):
     circuit = repetition_circuit(d=d, p=0.02, rounds=3)
     tasks = [Task(circuit, name, json_metadata={}) for name in ("none", "pymatching_keppens")]
     none, keppens = collect(tasks=tasks, num_workers=0, max_shots=20_000)
-    # Measured: about 2.4x fewer errors at d = 5 (the binarized decoder gets 4-5x here; chains
+    # Measured: about 2.4x fewer errors at q = 5 (the binarized decoder gets 4-5x here; chains
     # through intermediate detectors are what eigenvalue-node matching cannot model).
     assert keppens.errors < 0.6 * none.errors, (none.errors, keppens.errors)
 
@@ -150,7 +150,7 @@ def test_observable_shifts_wrap_like_the_int64_matrix_product():
 def test_large_dimensions_are_refused_before_splitting_into_lines(d):
     import time
 
-    # One rank-4 mechanism: to_lines() would need about d**3 lines (MemoryError at 65537), so the
+    # One rank-4 mechanism: to_lines() would need about q**3 lines (MemoryError at 65537), so the
     # refusal has to come before it.
     nd = 64
     mechs = [ErrorMechanism(0.01, [{0: 1}, {1: 1}, {2: 1}, {3: 1}])]
@@ -166,8 +166,8 @@ def test_large_dimensions_are_refused_before_splitting_into_lines(d):
 def test_many_line_powers_are_refused_under_the_node_cap(d):
     import time
 
-    # 8 * (d - 1) nodes is under the node cap at 65537, but the rank-2 mechanism splits into d + 1
-    # lines of d - 1 powers each: about 4.3e9 (line, power) pairs at 65537.
+    # 8 * (q - 1) nodes is under the node cap at 65537, but the rank-2 mechanism splits into q + 1
+    # lines of q - 1 powers each: about 4.3e9 (line, power) pairs at 65537.
     nd = 8
     mechs = [ErrorMechanism(0.01, [{0: 1, nd: 1}, {1: 1}])]
     mechs += [ErrorMechanism(0.01, [{t: 1, t + 1: 1}]) for t in range(nd - 1)]

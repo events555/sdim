@@ -3,11 +3,11 @@ Suite "sdim": sdim's circuit (Pauli frame) sampler against its own DEM sampler.
 
 Every comparison with another tool rests on these two samplers agreeing, so this suite checks
 them first, on the same circuits and statistics the other suites use: per-detector and
-per-observable non-zero rates, joint non-zero rates of every pair, at small d the full value
-histogram of every detector, and at d > 2 the joint values (D_i + c D_j != 0), by two-proportion
+per-observable non-zero rates, joint non-zero rates of every pair, at small q the full value
+histogram of every detector, and at q > 2 the joint values (D_i + c D_j != 0), by two-proportion
 z-tests with a Bonferroni threshold.
 
-The full run also re-runs its closest comparison, repetition L = 3, d = 2, biased, at 4 x 10**6
+The full run also re-runs its closest comparison, repetition d = 3, q = 2, biased, at 4 x 10**6
 shots each with the original seed and RECHECK_SEEDS (group "recheck"), to tell a fluctuation from
 a difference.
 

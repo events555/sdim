@@ -857,7 +857,7 @@ def k_cirq(rng, steps):
 
 def k_newapi(rng, steps):
     """API that OLD lacks.  About half the cases compare bit_packed=True with OLD's samples packed in
-    stim's layout (d = 2, same seed: _bp/_bpi); the others are new_only (native compared with pure):
+    stim's layout (q = 2, same seed: _bp/_bpi); the others are new_only (native compared with pure):
     method="dem"/"tableau", bit_packed for other dimensions or with odd values, Circuit.building."""
     from interp import lit
     if rng.random() < 0.5:

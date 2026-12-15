@@ -159,7 +159,7 @@ def test_read_circuit_names_the_bad_gate_line(tmp_path, line, gate):
     ({"scalar": 10 ** 19 + 2}, "not coprime"),
 ])
 def test_mul_scalar_is_checked_when_the_gate_is_added(params, match):
-    """MUL without a scalar, or with a=3 at d=3, used to fail only when the circuit ran."""
+    """MUL without a scalar, or with a=3 at q=3, used to fail only when the circuit ran."""
     c = Circuit(1, 3)
     with pytest.raises(ValueError, match=match):
         c.add_gate("MULT", 0, **params)
@@ -168,7 +168,7 @@ def test_mul_scalar_is_checked_when_the_gate_is_added(params, match):
 
 @pytest.mark.parametrize("d", [2, 3, 4, 5, 6, 9])
 def test_mul_accepts_exactly_the_scalars_the_simulators_accept(d):
-    """Negative scalars and scalars of at least d are reduced mod d, as the simulators do."""
+    """Negative scalars and scalars of at least q are reduced mod q, as the simulators do."""
     scalars = list(range(-2 * d, 2 * d + 1)) + [10 ** 19 + 1, -(10 ** 19) - 1, 2 ** 70 + 3]
     scalars += [float(d + 1), str(d - 1), np.int64(d + 1)]
     for a in scalars:
@@ -346,7 +346,7 @@ def test_legacy_dem_prints_nothing(capsys):
 @pytest.mark.parametrize("noise", [False, True])
 @pytest.mark.parametrize("measurements", [1, 2, 3])
 def test_legacy_dem_with_fewer_than_two_noise_outcomes(noise, measurements):
-    """With zero or one noise outcome (N1 'f' at d=2), from_circuit ran the tableau instead of the frame sampler."""
+    """With zero or one noise outcome (N1 'f' at q=2), from_circuit ran the tableau instead of the frame sampler."""
     c = Circuit(3, 2)
     if noise:
         c.add_gate("N1", 0, prob=0.1, noise_channel="f")

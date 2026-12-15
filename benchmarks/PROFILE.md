@@ -3,8 +3,8 @@
 This profile splits every step of the comparison (`compare/`, written up in
 [`COMPARISON.md`](COMPARISON.md)) into Python set-up, numba compile or cache load, and numba
 kernel time, for the steps where sdim loses to stim, xtim or QuickQudits. It changes no product
-code. Here q is the qudit dimension and d the code distance. (COMPARISON.md writes d for the
-dimension and L for the distance.)
+code. Here q is the qudit dimension and d the code distance. (The tables and suite titles that
+`compare/run.py` writes into COMPARISON.md use d for the dimension and L for the distance.)
 
 ## Scoreboard of COMPARISON.md
 

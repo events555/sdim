@@ -6,11 +6,15 @@ memory circuits. It runs two sweeps and fits the exponent of each row against th
 
 | Sweep | Points |
 |---|---|
-| distance | q = 3, L = 5, 7, 11, 15, 21, 31 |
-| dimension | L = 5, q = 3, 5, 17, 257, 65537, 1000003, 2147483629 |
+| distance | q = 3, d = 5, 7, 11, 15, 21, 31 |
+| dimension | d = 5, q = 3, 5, 17, 257, 65537, 1000003, 2147483629 |
 
 Every step of sdim and shepherd should work at asymptotically large q and code distance. These
-sweeps show where each step stands, and new features add their rows here.
+sweeps show where each step stands, and new features add their rows here. Here q is the qudit
+dimension and d the code distance. Some scripts keep the old names in their options and
+printed output: `--d` is the dimension in `bench_magic_*.py`, `bench_sampling.py` and
+`bench_fault_count.py` print L for the distance, and the tables and suite titles that
+`compare/run.py` writes into COMPARISON.md use d for the dimension and L for the distance.
 
 `compare/` runs the same memory circuits through sdim, stim, xtim and QuickQudits, checks that
 they agree statistically and times each step under the same rules. The results are in
@@ -120,7 +124,7 @@ python benchmarks/compat/decode_tables_native.py [--quick] [--stages shapes,rand
 The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how well a
 decoder corrects, so a fast row does not make a good decoder.
 
-Union-find is the decoder for large q. Its time per shot does not grow with q, and at L = 5 and
+Union-find is the decoder for large q. Its time per shot does not grow with q, and at d = 5 and
 q = 65537 to 2147483629 it leaves under 10 logical errors in 40,000 shots at p = 0.003, where not
 decoding leaves about 6,000. The binarized "pymatching" decoder also compiles and decodes at every
 q, but at large q it is worse than not decoding from distance 7 on: 0.29 to 0.30 logical error rate
@@ -173,7 +177,7 @@ The options after `--quick` override its values.
 
 ## How a point is measured
 
-Each (q, L) point runs in a new Python process, which the script starts with a hidden `--point`
+Each (q, d) point runs in a new Python process, which the script starts with a hidden `--point`
 option. The process caps its address space with `RLIMIT_AS` at `--memory-limit`, so a step that
 would use more memory raises MemoryError instead of exhausting the machine. It then runs the rows in
 order. Each row is a stage, as follows:
@@ -223,7 +227,7 @@ A cell shows the value, or one of these:
 Every cell that is not a value has a note under its sweep's tables. The run exits with status 0
 once the tables are printed.
 
-The exponent column is the least-squares slope of log(value) against log(L) or log(q) over the
+The exponent column is the least-squares slope of log(value) against log(d) or log(q) over the
 cells with a value. When some cells have none, it shows how many it used, such as `3.14 (4/6)`.
 
 ## Rows
@@ -237,12 +241,12 @@ cells with a value. When some cells have none, it shows how many it used, such a
 | `mechanisms` | DEM mechanisms | count | `len(dem.mechanisms)`. |
 | `dem_build_warm` | DEM build, warm | s | `DetectorErrorModel.from_circuit(circuit)` after the first call. |
 | `dem_sampler` | DEM sampler, compile_sampler (int64) | us/shot | `sampler.sample(shots)` for `sampler = dem.compile_sampler(seed=1)`. The output is int64, 8 bytes per detector and observable per shot, which the budget caps. |
-| `dem_sampler_auto` | DEM sampler, compile_sampler (dtype="auto") | us/shot | The same with `dem.compile_sampler(seed=1, dtype="auto")`, which stores each value in the narrowest of uint8, uint16 and uint32 that holds d - 1, so the budget holds more shots. |
+| `dem_sampler_auto` | DEM sampler, compile_sampler (dtype="auto") | us/shot | The same with `dem.compile_sampler(seed=1, dtype="auto")`, which stores each value in the narrowest of uint8, uint16 and uint32 that holds q - 1, so the budget holds more shots. |
 | `dem_sampler_postselect` | DEM sampler, every detector post-selected (dtype="auto") | us/shot | `sampler.sample(shots, postselect=mask)` with every detector in the mask, per attempted shot, for the sampler of `dem_sampler_auto`. A shot is dropped at its first non-zero detector and the kept rows move up in place, so the row costs at most one more read of the plain rows. |
 | `dem_sparse` | DEM sampler, sample_sparse (dtype="auto") | us/shot | `sampler.sample_sparse(shots)`: the same shots as `dem_sampler_auto`, with each shot's non-zero detectors in CSR form. A shot costs its fired mechanisms and a sort of the detectors they touched, not the number of detectors. Both rows draw the same random numbers, so `dem_sampler_auto` (dense uint8 at q = 3) is faster when speed alone matters. The sparse form is for memory, which follows the non-zero count, and for decoders that take sparse syndromes. |
 | `dem_sparse_postselect` | DEM sampler, sample_sparse, every detector post-selected (dtype="auto") | us/shot | `sampler.sample_sparse(shots, postselect=mask)` with every detector in the mask, per attempted shot. A shot is dropped at its first listed detector. |
 | `dense_bytes` | DEM sampler output, dense int64, bytes per shot | bytes/shot | 8 bytes per detector and observable. |
-| `dense_auto_bytes` | DEM sampler output, dense dtype="auto", bytes per shot | bytes/shot | One entry of the narrowest dtype that holds d - 1 per detector and observable. |
+| `dense_auto_bytes` | DEM sampler output, dense dtype="auto", bytes per shot | bytes/shot | One entry of the narrowest dtype that holds q - 1 per detector and observable. |
 | `sparse_bytes` | DEM sampler output, sample_sparse (dtype="auto"), bytes per shot | bytes/shot | The CSR arrays and the dense observables of 1024 shots, per shot: 8 bytes per shot plus one final 8-byte offset per batch, 8 bytes and one value per non-zero detector, and one value per observable per shot. |
 | `dem_sampler_fired` | DEM sampler with fired lists, sample(return_fired=True) (int64) | us/shot | `sampler.sample(shots, return_fired=True)`: the same rows, plus the list of the mechanisms that fired in each shot and the coefficients they drew, sorted by mechanism index within a shot. |
 | `fired_per_shot` | fired mechanisms per shot | per shot | Mean length of a shot's fired list, on one batch of at most 1024 shots. |
@@ -251,14 +255,14 @@ cells with a value. When some cells have none, it shows how many it used, such a
 | `table_mechanisms` | table DEM mechanisms (pauli_probs on every noise gate) | count | Table mechanisms of the DEM of the same circuit with every `N1` and `N2` gate replaced by a general Pauli channel (`pauli_probs`) of the same total probability: four listed Paulis on `N1` (three at q = 2) and six on `N2`, the same number of rows at every q. The circuit and its DEM are built once per point, outside the timed rows. |
 | `table_compile` | table DEM, compile_sampler | s | `dem.compile_sampler(seed=1)` on that DEM: the check and packing of the mechanisms and of the two tables with their alias tables. |
 | `table_sampler` | table DEM sampler, compile_sampler (int64) | us/shot | `sampler.sample(shots)` on that DEM. Each firing table mechanism draws one row from its alias table and adds that row's combination of the generators. |
-| `table_sampler_auto` | table DEM sampler, compile_sampler (dtype="auto") | us/shot | The same in the narrowest dtype that holds d - 1. |
-| `tableau_shot` | tableau shot, simulate(shots=1) | s | `Program(circuit).simulate(shots=1)`, one shot on the tableau. The frame simulator runs the same tableau pass, without noise, as its reference shot. A call on the L = 3 circuit warms it up. |
+| `table_sampler_auto` | table DEM sampler, compile_sampler (dtype="auto") | us/shot | The same in the narrowest dtype that holds q - 1. |
+| `tableau_shot` | tableau shot, simulate(shots=1) | s | `Program(circuit).simulate(shots=1)`, one shot on the tableau. The frame simulator runs the same tableau pass, without noise, as its reference shot. A call on the d = 3 circuit warms it up. |
 | `frame` | frame simulator, simulate(shots), marginal | us/shot | The marginal cost of a frame shot of `Program(circuit).simulate(shots=n + 1, raw_detector_output=True)`, which runs one reference shot and n frame shots. Calls with n / 5 and n frame shots are timed, and the cost is their time difference over their shot difference. The shot count grows until the frame shots of a call take the target time and as long as the call's fixed cost. The budget caps it at about 150 bytes per measurement record per shot. When the frame shots that fit the budget cost too little next to the fixed cost, the cell is `n/a`. A failed `tableau_shot` blocks this row. |
 | `sample_detectors` | frame simulator, sample_detectors (dtype="auto"), marginal | us/shot | The marginal cost of a frame shot of `Program(circuit).sample_detectors(n, dtype="auto")`, which computes or reuses a reference, runs n frame shots and returns the detector and observable values as arrays. Timed as the frame row is, apart from the reference shot. The budget caps n at its output, one to four bytes per detector and observable per shot. A failed `tableau_shot` blocks this row. |
 | `sample_measurements` | frame simulator, sample_measurements (dtype="auto"), marginal | us/shot | The same for `Program(circuit).sample_measurements(n, dtype="auto")`, which returns every M, M_X and RESET record of the n frame shots as one array. |
 | `to_lines` | dem.to_lines() | s | One call of `dem.to_lines()`, which expands every mechanism into its lines. The decoders compile from it where their `edges` setting resolves to "lines". |
 | `to_generator_lines` | dem.to_generator_lines() | s | One call of `dem.to_generator_lines()`, one line per basis vector of each mechanism. The decoders compile from it where their `edges` setting resolves to "generators". |
-| `union_find_compile` | union-find compile, compile_decoder_for_dem | s | `QuditUnionFindDecoder().compile_decoder_for_dem(dem)`, the fastest of up to `--repeats` calls after a warm-up call on the L = 3 DEM. It includes the decoder's call of `dem.to_lines()` or `dem.to_generator_lines()`. The `union_find` row decodes with the decoder this row compiled. |
+| `union_find_compile` | union-find compile, compile_decoder_for_dem | s | `QuditUnionFindDecoder().compile_decoder_for_dem(dem)`, the fastest of up to `--repeats` calls after a warm-up call on the d = 3 DEM. It includes the decoder's call of `dem.to_lines()` or `dem.to_generator_lines()`. The `union_find` row decodes with the decoder this row compiled. |
 | `union_find` | union-find decoder | us/shot | `decode_shots(detectors[:shots])` for that compiled decoder, on detector samples of `dem.sample(n, seed=1)` with n set by the budget. Compiling is outside the timing. The decoder's default `edges="auto"` resolves to "generators" at every q. A failed `to_lines` or `to_generator_lines` row blocks the decoder that compiles from it. |
 | `union_find_lines` | union-find decoder, edges="lines" | us/shot | The same for `QuditUnionFindDecoder(edges="lines")`, which compiles from `dem.to_lines()` at every q, so it is `blocked` where the `to_lines` row fails. A run with this row always runs the `to_lines` row before it, also when `--rows` leaves `to_lines` out. |
 | `union_find_above` | union-find decoder, above threshold | us/shot | Only with `--above-threshold`. The `union_find` measurement on the same circuit at p = 0.05 (or the P given), well above the threshold. There one cluster spans most of the model and goes through the decoder's sparse elimination. Building that circuit, its DEM and its samples is outside the timing. |
@@ -319,7 +323,7 @@ pymatching decoder                                                       us/shot
 pymatching_keppens decoder                                               us/shot        3.79     16.0        119        485       2074      12066           4.43
 ```
 
-Dimension sweep, L = 5:
+Dimension sweep, d = 5:
 
 ```
 row                                                                      unit            q=3      q=5     q=17    q=257      q=65537  q=1000003  q=2147483629  exponent in q
@@ -364,22 +368,22 @@ The peak RSS of every stage stayed at or below 1.7 GB, except `dem.to_lines()` a
 stage grew to the 3.7 GB address-space cap, peaked at 3.0 GB of RSS and ended in MemoryError.
 
 On this machine the int64 DEM sampler takes several times longer per shot than on the 4-core
-machine of earlier runs (1.5 us against 0.22 at L = 5), and commit ef47bf8, the commit of those
+machine of earlier runs (1.5 us against 0.22 at d = 5), and commit ef47bf8, the commit of those
 runs, measures the same here, so the difference is the machine and not the code. The narrow
 dtypes, which write an eighth of the bytes, are hit far less.
 
 The decoder rows show the following:
 
-1. Union-find compiles as L^3.2 and decodes as L^3.2 at q = 3, where the detector count grows as
-   L^3.0, and neither grows with q (exponents 0.01 and 0.01). With the default generator edges it
-   decodes in 7.0 us per shot at L = 7 and 0.85 ms at L = 31. On lines it takes 2.1 to 3.5 times
+1. Union-find compiles as d^3.2 and decodes as d^3.2 at q = 3, where the detector count grows as
+   d^3.0, and neither grows with q (exponents 0.01 and 0.01). With the default generator edges it
+   decodes in 7.0 us per shot at d = 7 and 0.85 ms at d = 31. On lines it takes 2.1 to 3.5 times
    longer at q = 3, its time per shot grows as q^1.1 from q = 3 to 257, 0.71 ms at q = 257
    against 4.5 us on generators, and from q = 65537 it is `blocked` because `dem.to_lines()`
    fails.
-2. pymatching compiles as L^3.4 and decodes as L^4.3, and is flat in q. Its speed says nothing of
+2. pymatching compiles as d^3.4 and decodes as d^4.3, and is flat in q. Its speed says nothing of
    its corrections: at large q it is worse than not decoding from distance 7 on (see "Which
    decoder at large q").
-3. pymatching_keppens decodes as L^4.4 at q = 3, and its caps refuse it from q = 257 at L = 5.
+3. pymatching_keppens decodes as d^4.4 at q = 3, and its caps refuse it from q = 257 at d = 5.
 
 With `--above-threshold --rows union_find_above union_find_above_fill`, at p = 0.05 and the same
 commit and machine, the two above-threshold rows gave the following. The run took 100 s.
@@ -399,8 +403,8 @@ union-find sparse fill, above threshold  MB       0.03611  0.03728  0.04173  0.0
 ```
 
 Above threshold one cluster spans most of the model and goes through the sparse elimination. Its
-time per shot grows as L^4.47, the detector count to the power 1.48, and reaches 0.70 s at L = 31.
-The live fill of the largest elimination grows as L^4.32 and reaches 92 MB at L = 31. The dense
+time per shot grows as d^4.47, the detector count to the power 1.48, and reaches 0.70 s at d = 31.
+The live fill of the largest elimination grows as d^4.32 and reaches 92 MB at d = 31. The dense
 matrix of the whole model there, 29,760 detectors by 144,151 generator edges, would take 17 GB.
 Neither grows with q.
 
@@ -409,17 +413,17 @@ generator edges and the faster circuit construction:
 
 | Step | Earlier | This run |
 |---|---|---|
-| DEM sampler, int64 | 0.67 us/shot at L = 7, 17 at L = 21 | 5.30 at L = 7, 143 at L = 21, on a machine where int64 output is slow (see above) |
+| DEM sampler, int64 | 0.67 us/shot at d = 7, 17 at d = 21 | 5.30 at d = 7, 143 at d = 21, on a machine where int64 output is slow (see above) |
 | DEM sampler, narrow dtype | 2.2x to 3.9x faster than int64 | 3.6x to 20x over the distance sweep. 20x to 24x at q up to 257 (uint8 through 17, uint16 at 257), 1.8x to 1.9x from q = 65537 (uint32) |
-| frame simulator | 165 us/shot at L = 7 | 168 at L = 7 |
-| tableau shot | 0.6 s at L = 15, 5.2 s at L = 21, about L^6.5 | 0.11 s at L = 15, 0.40 s at L = 21, 1.6 s at L = 31, exponent 3.5 over L = 5 to 31 |
-| circuit construction | 1.3 s at L = 21 | 0.18 s at L = 21, 0.60 s at L = 31 |
-| union-find decoder | 1.0 ms/shot at L = 7, 35 ms at L = 21, over 60 s per batch at q = 257 | 7.0 us at L = 7, 0.23 ms at L = 21, 4.5 us at q = 257 |
-| pymatching decoder | 5.7 ms/shot at L = 21 | 2.5 ms at L = 21, flat in q with generator edges |
+| frame simulator | 165 us/shot at d = 7 | 168 at d = 7 |
+| tableau shot | 0.6 s at d = 15, 5.2 s at d = 21, about d^6.5 | 0.11 s at d = 15, 0.40 s at d = 21, 1.6 s at d = 31, exponent 3.5 over d = 5 to 31 |
+| circuit construction | 1.3 s at d = 21 | 0.18 s at d = 21, 0.60 s at d = 31 |
+| union-find decoder | 1.0 ms/shot at d = 7, 35 ms at d = 21, over 60 s per batch at q = 257 | 7.0 us at d = 7, 0.23 ms at d = 21, 4.5 us at q = 257 |
+| pymatching decoder | 5.7 ms/shot at d = 21 | 2.5 ms at d = 21, flat in q with generator edges |
 
-The frame simulator row is noisy from L = 15 up. There the frame shots that fit the 256 MB budget
-add little time to a call next to its fixed cost, the reference tableau shot. In this run L = 31
-is `n/a`. In `--quick`, whose budget is 64 MB, the frame row can read `n/a` already at L = 11. The
+The frame simulator row is noisy from d = 15 up. There the frame shots that fit the 256 MB budget
+add little time to a call next to its fixed cost, the reference tableau shot. In this run d = 31
+is `n/a`. In `--quick`, whose budget is 64 MB, the frame row can read `n/a` already at d = 11. The
 array output of the frame simulator, which the `sample_detectors` and `sample_measurements` rows
 time, keeps a few bytes per detector or record instead of a Python object per record, so the
 budget holds far more shots. With current array samplers, repeated calls on the same circuit can reuse a cached reference.
@@ -475,8 +479,8 @@ registered row, so a new row needs no new test there.
 ## Clifford+T analysis
 
 `bench_magic_analysis.py` times `sdim.magic.analyze` (and, with `--model`, `sdim.magic.model`) on an
-X-basis repetition memory of distance L
-with L rounds and one layer of T gadgets (T, X, T_INV, X_INV and a diagonal Clifford on every data
+X-basis repetition memory of distance d
+with d rounds and one layer of T gadgets (T, X, T_INV, X_INV and a diagonal Clifford on every data
 qudit) after half of the rounds. A detector compares each ancilla record with the round before.
 Each point runs in its own process, and the memory column is the growth of the peak resident
 memory during the call. The time is split into `Program._build_ir`, an existing step that compiles
@@ -485,9 +489,9 @@ determinism test. "new" is the whole call without `_build_ir`.
 
     python benchmarks/bench_magic_analysis.py --distances 21 41 81 161 321 641 --d 3 2147483629
 
-Measured on a 4-core machine with 15 GB of memory, at d = 3:
+Measured on a 4-core machine with 15 GB of memory, at q = 3:
 
-| L | gates | T gates | detectors and observables | gauge columns | total | `_build_ir` | new | sweep | column basis | determinism | memory |
+| d | gates | T gates | detectors and observables | gauge columns | total | `_build_ir` | new | sweep | column basis | determinism | memory |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 21 | 2,773 | 42 | 421 | 21 | 0.018 s | 0.013 s | 0.0050 s | 0.0006 s | 0.0004 s | 0.0002 s | 1.4 MiB |
 | 41 | 10,333 | 82 | 1,641 | 41 | 0.061 s | 0.049 s | 0.012 s | 0.0019 s | 0.0011 s | 0.0003 s | 5.7 MiB |
@@ -497,14 +501,14 @@ Measured on a 4-core machine with 15 GB of memory, at d = 3:
 | 641 | 2,469,133 | 1,282 | 410,241 | 641 | 16.1 s | 13.4 s | 2.7 s | 0.44 s | 0.17 s | 0.011 s | 1273 MiB |
 | exponent against gates | | | | | 1.01 | 1.02 | 0.94 | 0.97 | 0.88 | 0.57 | 1.00 |
 
-At d = 2147483629 the same sweep gives 15.8 s in total at L = 641 (`_build_ir` 12.6 s, new 3.1 s,
+At q = 2147483629 the same sweep gives 15.8 s in total at d = 641 (`_build_ir` 12.6 s, new 3.1 s,
 sweep 0.53 s, column basis 0.37 s, determinism 0.006 s, 1293 MiB), with exponents 0.99 for the
 total, 0.95 for the new code, 0.99 for the sweep and 1.00 for the memory. Over the last three
-points the exponents of the new code are 0.96 at d = 3 and 1.04 at d = 2147483629.
+points the exponents of the new code are 0.96 at q = 3 and 1.04 at q = 2147483629.
 
 With detectors that read a single round (`--single-round`), the sweep costs the (detector, gate)
-pairs that meet, about L**3 for a memory, as the DEM build of `sdim.dem` does on such detectors.
-At d = 3 the sweep then takes 1.12 s at L = 321 instead of 0.11 s, with an exponent of 1.34
+pairs that meet, about d**3 for a memory, as the DEM build of `sdim.dem` does on such detectors.
+At q = 3 the sweep then takes 1.12 s at d = 321 instead of 0.11 s, with an exponent of 1.34
 against the gate count, and the memory stays linear (314 MiB).
 
 With `--model` the circuit gets circuit-level noise (an N1 after every H, RESET, T and T_INV, an N2
@@ -515,9 +519,9 @@ test for gauge shifts, the merge of lines and the CSR arrays.
 
     python benchmarks/bench_magic_analysis.py --model --distances 21 41 81 161 321 641 --d 3 2147483629
 
-Measured on the same machine, at d = 3:
+Measured on the same machine, at q = 3:
 
-| L | instructions | noise gates | mechanisms | rows | entries of f | total | `_build_ir` | new | sweep | noise | table | memory |
+| d | instructions | noise gates | mechanisms | rows | entries of f | total | `_build_ir` | new | sweep | noise | table | memory |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 21 | 4,957 | 2,184 | 1,304 | 2,166 | 4,246 | 0.017 s | 0.0087 s | 0.0084 s | 0.0011 s | 0.0018 s | 0.0021 s | 4.8 MiB |
 | 41 | 18,697 | 8,364 | 5,004 | 8,326 | 16,486 | 0.064 s | 0.034 s | 0.030 s | 0.0042 s | 0.0074 s | 0.0076 s | 17 MiB |
@@ -527,21 +531,21 @@ Measured on the same machine, at d = 3:
 | 641 | 4,522,897 | 2,053,764 | 1,232,004 | 2,053,126 | 4,103,686 | 18.6 s | 9.0 s | 9.5 s | 1.33 s | 2.5 s | 3.0 s | 3222 MiB |
 | exponent against instructions | | | | | | 1.03 | 1.02 | 1.04 | 1.04 | 1.06 | 1.07 | 0.95 |
 
-At d = 2147483629 the same sweep gives 20.0 s in total at L = 641 (`_build_ir` 8.8 s, new 11.2 s,
+At q = 2147483629 the same sweep gives 20.0 s in total at d = 641 (`_build_ir` 8.8 s, new 11.2 s,
 sweep 1.32 s, noise 2.6 s, table 4.3 s, 3273 MiB), with exponents 1.03 for the total, 1.05 for the
 new code, 1.05 for the sweep, 1.09 for the noise stage, 1.06 for the table and 0.95 for the
-memory. The table stage is slower at a large d because scaling a line to a leading 1 takes one
+memory. The table stage is slower at a large q because scaling a line to a leading 1 takes one
 modular power per line. The rest of "new" is the pass over the instructions that prepares the
-sweep. L = 641 is the largest point that fits the 15 GB machine comfortably: the circuit object
+sweep. d = 641 is the largest point that fits the 15 GB machine comfortably: the circuit object
 and the IR of `_build_ir` hold most of the memory.
 
-On this circuit a fault rotates few axes: the table has L entries of tau, from the X faults
+On this circuit a fault rotates few axes: the table has d entries of tau, from the X faults
 between T and T_INV. An X fault on a data qudit before the T layer meets both axes of its qudit,
 but the data start in an X eigenstate, so its row is a gauge column and the model leaves it out
-(1,024,001 such rows at L = 641).
+(1,024,001 such rows at d = 641).
 
 A surface code memory with a layer of T gates about an X axis was measured in review with the
-same code, up to L = 51 and 1.2 million gates, at d = 3 and d = 2147483629: exponent 1.01 for
+same code, up to d = 51 and 1.2 million gates, at q = 3 and q = 2147483629: exponent 1.01 for
 `analyze`, 1.00 to 1.01 for the sweep and 1.00 for the memory, with gauge rows of at most one
 entry. That family is not in the script.
 
@@ -558,7 +562,7 @@ hypotheses drawn from the model (which hold the rotating faults), all in CPU tim
     python benchmarks/bench_magic_rounds.py --rounds 16 32 64 128 256 512 1024 --d 3 2147483629
     python benchmarks/bench_magic_rounds.py --copies 1 4 16 64 256 --d 3 2147483629
 
-Measured on a 4-core machine, 100,000 shots, d = 3 (d = 2147483629 gives the same entries and
+Measured on a 4-core machine, 100,000 shots, q = 3 (q = 2147483629 gives the same entries and
 times within 15%):
 
 | rounds | entries | model s | sample us | build s | correct us | drawn us |
@@ -569,13 +573,13 @@ times within 15%):
 | 1024 | 2051 | 0.054 | 3.145 | 0.089 | 3.626 | 1.786 |
 
 Fitted exponents in the rounds over these four sizes: entries 1.00, model 0.89, sample 0.59, build
-1.03, correct 0.81, drawn 0.72 at d = 3, and 1.00, 0.88, 0.61, 1.03, 0.80, 0.72 at d = 2147483629.
+1.03, correct 0.81, drawn 0.72 at q = 3, and 1.00, 0.88, 0.61, 1.03, 0.80, 0.72 at q = 2147483629.
 Before the chain form of section 15 of `sdim/tableau/MAGIC.md` the same circuit at 512 rounds had
 526,852 entries, and took 16.2 s to model, 219 us per attempted shot and 48.8 s to build the
 corrector, with exponents 1.98 (entries), 3.0 (model), 2.5 (sample) and 2.9 (build). The sweep in
 copies (independent states of 2 rounds) is linear before and after: exponents 1.00 (entries), 0.6
 (model), 1.0 (sample), 0.9 (build) and 0.4 to 0.7 (correct) from 4 to 256 copies. On the surface code
-memory with a T layer of `bench_magic_sampler.py` (L = 15, d = 3, p = 0.003, about 29 rotated axes
+memory with a T layer of `bench_magic_sampler.py` (d = 15, q = 3, p = 0.003, about 29 rotated axes
 per shot) the sampler takes 17 to 18 us per shot in both forms.
 
 ## Exact correction after decoding
@@ -586,10 +590,10 @@ decoder on the surface memory with a T layer (its docstring describes the tables
     python benchmarks/bench_magic_dem.py --correction --code surface --distances 7 --d 3 2147483629 \
         --rates 0.002 0.005 0.01 0.02 --shots 20000
 
-Measured in CPU time on a 2-core machine shared with other jobs, L = 7 (336 detectors), times per
+Measured in CPU time on a 2-core machine shared with other jobs, d = 7 (336 detectors), times per
 shot:
 
-| d | p | rows per shot | decode | decode with lines | read | correct | overhead |
+| q | p | rows per shot | decode | decode with lines | read | correct | overhead |
 |---|---|---|---|---|---|---|---|
 | 3 | 0.002 | 5.4 | 4.97 us | 5.07 us | 0.21 us | 0.90 us | 24.1% |
 | 3 | 0.005 | 13.3 | 23.6 us | 23.6 us | 0.54 us | 1.77 us | 9.5% |
@@ -601,11 +605,11 @@ shot:
 | 2147483629 | 0.02 | 78.8 | 1003 us | 1004 us | 4.57 us | 6.99 us | 1.3% |
 
 Every shot is determined (no lossy or outside shot). Against the rows of the hypothesis, the
-correction costs 0.39 us + 0.090 us per row at d = 3 and 0.44 us + 0.085 us per row at
-d = 2147483629 (exponent 0.68 overall, 0.80 from 12 rows on, rising towards 1 as the fixed cost
+correction costs 0.39 us + 0.090 us per row at q = 3 and 0.44 us + 0.085 us per row at
+q = 2147483629 (exponent 0.68 overall, 0.80 from 12 rows on, rising towards 1 as the fixed cost
 of reading the dense syndrome fades). On 64 copies of the magic state protocol, where the coins
-survive and the elimination runs, it costs 0.75 us + 0.264 us per row at d = 3 and 0.83 us +
-0.323 us per row at d = 2147483629 (exponent 0.85 to 0.86 from 8 rows on); a single fired row
+survive and the elimination runs, it costs 0.75 us + 0.264 us per row at q = 3 and 0.83 us +
+0.323 us per row at q = 2147483629 (exponent 0.85 to 0.86 from 8 rows on); a single fired row
 already leaves 31% of the shots lossy, and 16 leave all of them lossy.
 
 With `--ler`, the same decoders with and without the exact correction, on 100,000 exact samples
@@ -615,7 +619,7 @@ of the surface memory with its T layer at p = 0.005 (logical error rates):
     python benchmarks/bench_magic_dem.py --ler --code surface --distances 3 5 --p 0.005 --shots 100000 \
         --decoder pymatching
 
-| L | d | union-find | union-find, exact | matching | matching, exact |
+| d | q | union-find | union-find, exact | matching | matching, exact |
 |---|---|---|---|---|---|
 | 3 | 3 | 0.00937 | 0.00937 | 0.01506 | 0.01506 |
 | 3 | 5 | 0.00813 | 0.00813 | 0.02033 | 0.02033 |
@@ -632,13 +636,13 @@ change a prediction only where a fired line reads as a rotating row (A_i != 0), 
 reading drops a part of a line that touches an observable.
 
 Where rotating rows are read the result is the same. On one copy of the magic state protocol of
-`--correction` at p = 0.01 (50,000 shots at d = 3, 5, 7), the hypothesis holds one rotating row
+`--correction` at p = 0.01 (50,000 shots at q = 3, 5, 7), the hypothesis holds one rotating row
 on 7.4%, 8.6% and 9.1% of the shots and never two, and both decoders still predict exactly as
 first order, with no lossy or outside shot. One rotating fault has, on the circuits measured here,
 an offset equal to its first-order shift on the detectors and observables, so here a change needs
 two read faults on a common axis. This does not hold on every circuit: on some random circuits of
 the tests one read fault has a determined law whose observable part is not its first-order shift
-(section 14.4 of `sdim/tableau/MAGIC.md`). On the 458 syndromes of such pairs of the tests' protocol at d = 3 whose exact
+(section 14.4 of `sdim/tableau/MAGIC.md`). On the 458 syndromes of such pairs of the tests' protocol at q = 3 whose exact
 prediction differs from first order, neither decoder names a rotating row (most get one line,
 of a row that rotates nothing), so both keep their first-order prediction; the exact correction
 of the true pair would change it on 218 (union-find) and 210 (matching) of them. Through shepherd (`Task(..., correction="exact")`, same seeded stream for both
