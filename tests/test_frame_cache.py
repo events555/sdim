@@ -799,6 +799,32 @@ def test_programs_of_one_circuit_share_a_cache(d):
 
 
 @needs_stores
+@pytest.mark.parametrize("d", (2, 3))
+def test_shared_cache_of_another_circuit_goes_before_the_reference_shot(d, monkeypatch):
+    """A call on another circuit held as a store lets go of the shared cache before its reference
+    shot, so it does not hold two caches at once; the calls after it equal fresh programs."""
+    first, _ = _store_memory(d)
+    second, _ = _store_memory(d)
+    random.seed(d)
+    np.random.seed(d)
+    _check_against_fresh(Program(first), "sample_detectors", 30, lambda: Program(first))
+    assert sdim_program._shared_frame_cache([first]) is not None
+    seen = []
+    real = Program._fused_reference
+
+    def spy(self, *args, **kwargs):
+        seen.append(sdim_program._SHARED_FRAME_CACHE[0])
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Program, "_fused_reference", spy)
+    _check_against_fresh(Program(second), "sample_detectors", 30, lambda: Program(second))
+    assert seen and seen[0] is None
+    assert sdim_program._shared_frame_cache([second]) is not None
+    for c in (first, second, first):
+        _check_against_fresh(Program(c), "sample_measurements", 20, lambda: Program(c))
+
+
+@needs_stores
 def test_shared_cache_and_another_initial_tableau():
     c, _ = _store_memory(3)
     random.seed(5)

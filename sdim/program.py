@@ -5268,6 +5268,11 @@ class Program:
         signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
         store_circuit = (len(self.circuits) == 1 and _SHARE_FRAME_CACHES
                          and _open_store(self.circuits[0]) is not None)
+        if store_circuit:
+            # The shared cache, which this call did not use, goes before the reference shot rather
+            # than when this call's cache replaces it below: the call then reuses its memory instead
+            # of growing the process by a second cache.  No cache changes a result.
+            _SHARED_FRAME_CACHE[0] = None
         # The states of `random` around the reference shot, which a cache keeps (see below).
         state_before = random.getstate()
         fused = self._fused_reference(shots)
