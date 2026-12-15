@@ -183,7 +183,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 [1.4.0]: https://pypi.org/project/sdim/1.4.0/
 
-## [1.5.0] - 2026-12-15
+## Unreleased
 
 Each entry below compares its change with the build before it, so "unchanged" or "byte for byte the
 same" in one entry can be undone by a later one. In particular, the seeded rows of the DEM samplers
@@ -921,5 +921,3 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
 - shepherd: the `union_find` decoder (`QuditUnionFindDecoder.compile_decoder_for_dem`) refuses a negative generator target, which a `DetectorErrorModel` accepts (it checks its targets only when it samples), with the sampler's ValueError ("a generator refers to target -1, but the model has 2 detectors and 1 observables (targets 0 to 2)"). Decoding such a model used to read out of bounds: a segmentation fault, or with `NUMBA_DISABLE_JIT=1` an IndexError for -1 and a wrong prediction for -2. The `pymatching` decoder already refused it.
 - On NumPy before 2.3 the cost estimate of a DEM sampler with more than 8192 live mechanisms could differ in its last bits between the C++ set-up and the Python steps, because those NumPy releases sum a long array buffer by buffer. Both now sum it as one pairwise sum on every NumPy. The cost only chooses how many threads draw the blocks, which does not change the samples.
 - `python -m sdim.precompile` also compiles the tableau loop that runs on the tableau's own int64 arrays, and the branch of both tableau loops for a random M_X. Noisy shots use the int64 loop (one shot of 512 operations or more, or `force_tableau=True` shots), with or without the extension, and so do noiseless shots of fewer than 2 n operations that the extension does not run. Before, precompile reached only the noiseless loop on the narrow (int8, int16, int32) copy, and only deterministic M_X measurements. So the first such shot after precompiling still compiled 25 specializations of 18 numba functions, and a random M_X up to four more.
-
-[1.5.0]: https://pypi.org/project/sdim/1.5.0/
