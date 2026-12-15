@@ -576,7 +576,7 @@ class TableauRunner:
                 prepared = native.list_runner_program(operations, CircuitInstruction, n, d, *_runner_tables())
                 if prepared is not None:
                     program, measured, has_noise = prepared
-                    return cls(operations, *program.T, measured, d, n, program, has_noise)
+                    return _construct(cls, operations, *program.T, measured, d, n, program, has_noise)
         elif not any(map(is_store, parts)):
             operations = list(itertools.chain.from_iterable(parts))
         else:
@@ -688,7 +688,7 @@ class TableauRunner:
             blocks = len(arrays[0])
             instructions = _OperationStore(operations.blocks[:blocks])
             instructions._cache = (blocks, arrays)
-        runner = cls(instructions, codes, qs, ts, args_a, args_b, measured, d, n, program)
+        runner = _construct(cls, instructions, codes, qs, ts, args_a, args_b, measured, d, n, program)
         if cache_key is not None and program is not None:
             operations._derived[cache_key] = (arrays, tables, runner)
         return runner
@@ -1107,6 +1107,17 @@ def _fresh_keys():
                                         for key in keys))
     keys, fits = kept
     return keys if fits else None
+
+
+def _construct(cls, instructions, codes, qs, ts, args_a, args_b, measured, d, n, program, has_noise=None):
+    """
+    The runner `TableauRunner.compile` returns.  A subclass with its own constructor gets the nine
+    arguments of bc3bd5d, with or without sdim._native, and the stock constructor derives the rows
+    and the noise flag from them.
+    """
+    if cls.__init__ is TableauRunner.__init__:
+        return cls(instructions, codes, qs, ts, args_a, args_b, measured, d, n, program, has_noise)
+    return cls(instructions, codes, qs, ts, args_a, args_b, measured, d, n)
 
 
 class _Chain:
