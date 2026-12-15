@@ -23,8 +23,9 @@ ZIG="$M/venv/bin/python -m ziglang"
 LINUX_PY_INC=${LINUX_PY_INC:-$("$M/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')}
 SRC=$ROOT/native/src
 # The per-source options of native/CMakeLists.txt for GCC and Clang (-ffp-contract=off, -fwrapv,
-# ...), as "<source> <option>" lines, from set_source_files_properties(... COMPILE_OPTIONS ...) and
-# set_property(SOURCE ... APPEND PROPERTY COMPILE_OPTIONS ...); MSVC's /options are left out.
+# ...), as "<source> <option>" lines; MSVC's /options are left out.  Both forms count:
+# set_source_files_properties(<files> PROPERTIES COMPILE_OPTIONS "<opt>") and
+# set_property(SOURCE <files> APPEND PROPERTY COMPILE_OPTIONS "<opt>").
 PEROPT=$(sed -n -e 's/.*set_source_files_properties(\(.*\) PROPERTIES COMPILE_OPTIONS "\(-[^"]*\)").*/\2 \1/p' \
   -e 's/.*set_property(SOURCE \(.*\) APPEND PROPERTY COMPILE_OPTIONS "\(-[^"]*\)").*/\2 \1/p' "$ROOT/native/CMakeLists.txt" |
   while read -r opt files; do for f in $files; do echo "${f#src/} $opt"; done; done)
