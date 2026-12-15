@@ -90,7 +90,8 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/cache_checks.cpp
     src/store_checks.cpp
     src/frame_first.cpp
-    src/decode_presolve.cpp)
+    src/decode_presolve.cpp
+    src/decode_tables.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that
 # retry has no .pth file, so it falls back to scikit-build-core's own import hook, which imports
@@ -118,6 +119,14 @@ if(SKBUILD_STATE STREQUAL "editable")
 endif()
 
 # NOMINSIZE: optimize the kernels for speed, not for size (nanobind's default is -Os).
+# MSVC: the C and C++ runtimes are linked statically (/MT), so the extension imports neither
+# MSVCP140.dll, which python.org's Python does not ship, nor VCRUNTIME140*.dll. Set before
+# nanobind_add_module, which creates nanobind's static library too: both must use the same
+# runtime, or the link fails (LNK2038). nanobind keeps the internals of a /MT module apart from
+# those of /MD modules (NB_BUILD_ABI in nanobind/nb_platform.h).
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 nanobind_add_module(_native NB_STATIC NOMINSIZE ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
 # On macOS the extension does not link libpython: ld accepts an undefined CPython symbol only when a
@@ -131,16 +140,18 @@ if(APPLE)
     target_link_options(_native PRIVATE "LINKER:-U,_${sdim_sym}")
   endforeach()
 endif()
-# The DEM walk and the frame sampler's geometric skips must round every binary64 operation on its
-# own, as numba and sdim._geometric do: no fused multiply-add.
+# The DEM walk, the frame sampler's geometric skips and the decoder's certificates must round every
+# binary64 operation on its own, as numba and sdim._geometric do: no fused multiply-add.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(src/dem_walk.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  set_source_files_properties(src/dem_walk.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 elseif(MSVC)
-  set_source_files_properties(src/dem_walk.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+  set_source_files_properties(src/dem_walk.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
 endif()
-# The decoder's exact solver computes in int64 as numba does, where + and * wrap around.
+# The decoder's exact solver and tables compute in int64 as numba does, where + and * wrap around
+# (APPEND keeps decode_tables.cpp's -ffp-contract=off above).
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set_source_files_properties(src/decode_presolve.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
+  set_property(SOURCE src/decode_tables.cpp APPEND PROPERTY COMPILE_OPTIONS "-fwrapv")
 endif()
 set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
 # No -march: the extension targets the baseline of its architecture, and the kernels choose
