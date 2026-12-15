@@ -164,13 +164,16 @@ def test_deleted_initial_tableau_fails_as_a_deleted_attribute(cls):
     assert _raised(delete) == (AttributeError, message)
 
 
-# Audit finding B4-3. A shot count outside int64 raised, at bc3bd5d and without the extension, the
-# OverflowError of the numba kernel that seeds the noise once a process had sampled anything, and with the
-# extension a NumPy ValueError or a TypeError of a binding. The script samples first in a fresh process
-# (nothing compiled for int64 shots yet), then again after a warm-up, and prints what each call raised and
-# whether NumPy's and Python's generators were left as after the one draw that seeds the noise.
+# Audit finding B4-3. For a shot count outside int64 the extension raised other errors than the
+# fallback (a TypeError of a binding, or no numba error). Without the extension the error depends on
+# whether the numba kernel that seeds the noise has run in the process (a NumPy ValueError, an
+# OverflowError or a numba TypingError before, OverflowError after). The script samples first in a fresh
+# process, then again after a warm-up, and prints what each call raised and whether NumPy's and Python's
+# generators were left as after the one draw that seeds the noise. With and without the extension it
+# must print the same lines (d = 2 and 3, three counts, every frame sampler; tests/test_frame_packed.py
+# pins the d = 2 messages).
 _BEYOND_INT64_SCRIPT = r"""
-import hashlib, pickle, random, sys
+import hashlib, pickle, random, re, sys
 import numpy as np
 import sdim
 from sdim import Circuit, Program
@@ -194,7 +197,7 @@ for phase in ("cold", "warm"):
         if phase == "warm":
             Program(circuit(d)).sample_detectors(4)
         for method in ("sample_detectors", "sample_measurements", "iter_detectors", "iter_measurements"):
-            for shots in (2 ** 63, np.uint64(2 ** 63), 2 ** 64):
+            for shots in (2 ** 63, np.uint64(2 ** 63), 2 ** 64 - 1, 2 ** 64):
                 random.seed(3); np.random.seed(3)
                 try:
                     out = getattr(Program(circuit(d)), method)(shots)
@@ -203,11 +206,13 @@ for phase in ("cold", "warm"):
                     result = "no error"
                 except Exception as error:
                     result = f"{type(error).__name__}: {error}".splitlines()[0]
+                    # CPUDispatcher reprs in numba's messages carry addresses.
+                    result = re.sub(r" at 0x[0-9a-fA-F]+>", " at ADDR>", result)
                 print(phase, d, method, repr(shots), result, state() == seeded)
 """
 
 
-def test_shot_counts_beyond_int64_raise_one_overflow_error_with_or_without_the_extension(tmp_path):
+def test_shot_counts_beyond_int64_raise_alike_with_or_without_the_extension(tmp_path):
     import os
     import subprocess
     import sys
@@ -218,11 +223,13 @@ def test_shot_counts_beyond_int64_raise_one_overflow_error_with_or_without_the_e
         env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)),
                                              env.get("PYTHONPATH", "")])
         # In tmp_path, so that the script imports this sdim and not one in the working directory.
-        proc = subprocess.run([sys.executable, "-c", _BEYOND_INT64_SCRIPT, sdim.__file__], env=env, cwd=tmp_path,
+        proc = subprocess.run([sys.executable, "-P", "-c", _BEYOND_INT64_SCRIPT, sdim.__file__], env=env, cwd=tmp_path,
                               capture_output=True, text=True, timeout=900)
         assert proc.returncode == 0, proc.stderr
         lines = proc.stdout.splitlines()
-        assert len(lines) == 2 * 2 * 4 * 3
-        assert all(line.endswith(" OverflowError: int too big to convert True") for line in lines), proc.stdout
+        assert len(lines) == 2 * 2 * 4 * 4
+        assert all(line.endswith(" True") and " no error " not in line for line in lines), proc.stdout
+        assert all(line.endswith(" OverflowError: int too big to convert True")
+                   for line in lines if line.startswith("warm")), proc.stdout
         outputs.append(lines)
     assert outputs[0] == outputs[1]
