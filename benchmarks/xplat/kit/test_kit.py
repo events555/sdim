@@ -280,6 +280,14 @@ class DryRunTest(unittest.TestCase):
         self.assertIn("cp314-macosx_x86_64 is not built", out)
         self.assertNotIn("[cp314:build", out)
 
+    def test_skip_phase(self):
+        rc, out = dry_run("--fake-platform", "linux-x86_64", "--level", "standard", "--skip-phase", "fingerprints")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("SKIP", [l.split("]")[1].split()[0] for l in out.splitlines() if "-fingerprints" in l and "]" in l])
+        self.assertIn("skipped by --skip-phase fingerprints", out)
+        self.assertNotIn("fingerprints.py", out)
+        self.assertIn("pytest", out)
+
 
 class BinaryTest(unittest.TestCase):
     def setUp(self):
@@ -407,6 +415,39 @@ class LogTest(unittest.TestCase):
         self.assertEqual(len(g["link"]), 6)
         self.assertIn('"___cpu_model", referenced from:', g["link"])
 
+    def test_group_errors_cmake_configure(self):
+        log = "\n".join([
+            "  -- Could NOT find Python (missing: Development.Module) (found suitable version \"3.11.15\")",
+            "  CMake Error at CMakeLists.txt:40 (message):",
+            "    sdim: SDIM_REQUIRE_NATIVE is set, but sdim._native cannot be built: no",
+            "    Python development headers found",
+            "  Call Stack (most recent call first):",
+            "    CMakeLists.txt:66 (sdim_without_extension)",
+            "",
+            "  -- Configuring incomplete, errors occurred!",
+        ])
+        g = v.group_errors(log)
+        self.assertEqual(g["errors"], [])
+        self.assertEqual(g["link"], ["CMake Error at CMakeLists.txt:40 (message): sdim: SDIM_REQUIRE_NATIVE is set, "
+                                     "but sdim._native cannot be built: no Python development headers found"])
+
+    def test_python_without_headers(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            for extra, want in (([], None), (["--wheel", "x.whl"], "/usr/bin/python3.11")):
+                k = v.Kit(v.parse_args(["--work-dir", tmp] + extra))
+                out = "/usr/bin/python3.11\n3.11\n%s\n64\n0\ncpython\n0\n" % k.plat.arch
+                k.runner.probe = lambda argv, env=None, timeout=120: type("R", (), {"rc": 0, "text": out})()
+                self.assertEqual(k.check_python(["/usr/bin/python3.11"], "3.11"), want)
+            k = v.Kit(v.parse_args(["--work-dir", tmp]))
+            k.headerless["3.11"] = "/usr/bin/python3.11"
+            k.find_python = lambda ver: None
+            status, detail, _ = k.ph_venv("3.11", "cp311")
+            self.assertEqual(status, v.FAIL)
+            self.assertIn("/usr/bin/python3.11 has no Python.h", detail)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_cpu_model_hint_in_summary(self):
         log = 'Undefined symbols for architecture x86_64:\n  "___cpu_model", referenced from:\n'
         k = v.Kit(v.parse_args(["--fake-platform", "darwin-x86_64"]))
@@ -433,6 +474,26 @@ class LogTest(unittest.TestCase):
 
 
 class SummaryTest(unittest.TestCase):
+    def test_failed_build_block(self):
+        k = v.Kit(v.parse_args(["--fake-platform", "win-amd64"]))
+        ph, names = k.state["phases"], ["env", "snapshot", "cp313:venv", "cp313:build"]
+        for n in names:
+            ph[n] = {"status": v.PASS, "seconds": 1.0, "detail": ""}
+        errors = [("native/src/f%02d.cpp" % (i % 22), str(i), "C2065: 'x%d': undeclared identifier" % i) for i in range(60)]
+        link = ["CMake Error at native/CMakeLists.txt:12", "LINK : fatal error LNK1104", "x"]
+        ph["cp313:build"].update(status=v.FAIL, log="logs/cp313-build.log", errors={
+            "errors": errors, "by_file": {f: 3 for f, _, _ in errors}, "failed_targets": ["a.obj"] * 22, "link": link})
+        block = k.paste_block(names, False, k.summary(names, False), "C:\\sx\\sdim-xplat-win-amd64-462192d4.zip", 0, 0)
+        self.assertLessEqual(len(block), v.SUMMARY_MAX_LINES, "\n".join(block))
+        self.assertTrue(block[-1].startswith("SEND BACK: ") and "sdim-xplat-win-amd64-462192d4.zip" in block[-1], block[-1])
+        shown = [l for l in block if l.startswith("  native/src/") or l.startswith("  link/cmake: ")]
+        self.assertEqual(len(shown), 40)
+        self.assertIn("  ... 23 more errors in report.md and logs/cp313-build.log", block)
+        k.summary = lambda names, ok, compact=False: ["y"] * 80
+        ok_block = k.paste_block(names[:3], True, ["x"] * 80, "C:\\sx\\z.zip", 0, 0)
+        self.assertEqual(len(ok_block), v.SUMMARY_MAX_LINES)
+        self.assertEqual(ok_block[-2:], ["... (truncated; everything is in report.md)", "zip: z.zip (in the work dir)"])
+
     def test_release_summary_fits(self):
         k = v.Kit(v.parse_args(["--fake-platform", "win-amd64", "--level", "release"]))
         ph, names = k.state["phases"], ["env", "snapshot"]
