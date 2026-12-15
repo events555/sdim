@@ -34,18 +34,24 @@
 #define SDIM_WALK_X86 1
 #endif
 
+// SDIM_WALK_ALIGN: the lane walks start on a 64-byte boundary, so their loops keep the same offsets
+// in cache lines and uop-cache windows whatever code precedes them (with identical machine code, a
+// start at 32 mod 64 instead of 0 cost 1-2 % per shot).
 #if defined(__GNUC__) || defined(__clang__)
 #define SDIM_WALK_TARGET(x) __attribute__((target(x)))
 #define SDIM_WALK_PREFETCH(p) __builtin_prefetch(p)
+#define SDIM_WALK_ALIGN __attribute__((aligned(64)))
 #define SDIM_WALK_PRAGMA(x) _Pragma(#x)
 #define SDIM_WALK_UNROLL(n) SDIM_WALK_PRAGMA(GCC unroll n)
 #elif defined(SDIM_WALK_X86)
 #define SDIM_WALK_TARGET(x)
 #define SDIM_WALK_PREFETCH(p) _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0)
+#define SDIM_WALK_ALIGN
 #define SDIM_WALK_UNROLL(n)
 #else
 #define SDIM_WALK_TARGET(x)
 #define SDIM_WALK_PREFETCH(p) ((void)(p))
+#define SDIM_WALK_ALIGN
 #define SDIM_WALK_UNROLL(n)
 #endif
 
@@ -384,19 +390,6 @@ void skip_pre_avx512(const double* ln, double inv, int64_t* out, int64_t count) 
     }
 }
 
-// Bits to bytes: byte c of the row is bit c of the words (0 or 1).
-SDIM_WALK_TARGET("avx512f,avx512bw")
-void expand_u8_avx512(const uint64_t* words, uint8_t* out, int64_t n) {
-    const __m512i ones = _mm512_set1_epi8(1);
-    int64_t w = 0;
-    for (; 64 * (w + 1) <= n; ++w) _mm512_storeu_si512(out + 64 * w, _mm512_maskz_mov_epi8(words[w], ones));
-    const int64_t rest = n - 64 * w;
-    if (rest > 0) {
-        const __mmask64 keep = (~uint64_t{0}) >> (64 - rest);
-        _mm512_mask_storeu_epi8(out + 64 * w, keep, _mm512_maskz_mov_epi8(words[w], ones));
-    }
-}
-
 bool cpu_has_avx512_walk() {
 #if defined(__GNUC__) || defined(__clang__)
     static const bool ok = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
@@ -407,33 +400,6 @@ bool cpu_has_avx512_walk() {
 #endif
 }
 #endif
-
-// The eight bytes (0 or 1 each) of the bits of a byte, least significant bit first.
-struct ByteLut {
-    uint64_t v[256];
-    constexpr ByteLut() : v() {
-        for (int b = 0; b < 256; ++b) {
-            uint64_t x = 0;
-            for (int j = 0; j < 8; ++j) x |= static_cast<uint64_t>((b >> j) & 1) << (8 * j);
-            v[b] = x;
-        }
-    }
-};
-constexpr ByteLut kByteLut{};
-
-void expand_u8_scalar(const uint64_t* words, uint8_t* out, int64_t n) {
-    const int64_t full = n / 8;
-    for (int64_t j = 0; j < full; ++j) {
-        const uint64_t x = kByteLut.v[(words[j >> 3] >> (8 * (j & 7))) & 255];
-        std::memcpy(out + 8 * j, &x, 8);
-    }
-    for (int64_t c = 8 * full; c < n; ++c) out[c] = static_cast<uint8_t>((words[c >> 6] >> (c & 63)) & 1);
-}
-
-template <typename T>
-void expand_any(const uint64_t* words, T* out, int64_t n) {
-    for (int64_t c = 0; c < n; ++c) out[c] = static_cast<T>((words[c >> 6] >> (c & 63)) & 1);
-}
 
 // A binned mechanism as the first pass reads it, in 4 bytes so that the records of a code stay in
 // the L2 cache: kMetaSlow or its number of generators (at most 32) in the low 6 bits, and the index
@@ -671,57 +637,29 @@ struct BitsOut {
     void end() {}
 };
 
-// Dense rows at d = 2: a bit row (the detectors, then the observables from a word boundary),
-// expanded into the row of the output.
+// Dense rows at d = 2: each value (0 or 1) added in place, as the rows come zeroed (a byte per value,
+// so no bit row to expand: a shot writes only the values its events reach).
 template <typename T>
-struct DenseBitsOut {
+struct DenseFlipOut {
     T* det;
     T* obs;
     int64_t det_stride;
     int64_t obs_stride;
     int64_t nd;
-    int64_t no;
-    bool simd;
-    int64_t obs_shift;  // bit of observable o: nd + obs_shift + o
-    std::vector<uint64_t> words;
     T* drow = nullptr;
     T* orow = nullptr;
-    DenseBitsOut(T* det_, T* obs_, int64_t ds, int64_t os, int64_t nd_, int64_t no_, bool simd_)
-        : det(det_), obs(obs_), det_stride(ds), obs_stride(os), nd(nd_), no(no_), simd(simd_) {
-        const int64_t det_words = (nd + 63) / 64;
-        obs_shift = 64 * det_words - nd;
-        words.assign(static_cast<size_t>(det_words + (no + 63) / 64 + 1), 0);
-    }
     void begin(int64_t shot) {
         drow = det + shot * det_stride;
         orow = obs + shot * obs_stride;
     }
     inline void add(int64_t t, uint64_t inc) {
-        const int64_t p = t < nd ? t : t + obs_shift;
-        words[p >> 6] ^= inc << (p & 63);
-    }
-    void end() {
-        const uint64_t* w = words.data();
-        const uint64_t* wo = w + (nd + 63) / 64;
-        if constexpr (std::is_same_v<T, uint8_t> || std::is_same_v<T, int8_t>) {
-            uint8_t* d8 = reinterpret_cast<uint8_t*>(drow);
-            uint8_t* o8 = reinterpret_cast<uint8_t*>(orow);
-#if SDIM_WALK_X86
-            if (simd) {
-                expand_u8_avx512(w, d8, nd);
-                expand_u8_avx512(wo, o8, no);
-            } else
-#endif
-            {
-                expand_u8_scalar(w, d8, nd);
-                expand_u8_scalar(wo, o8, no);
-            }
+        if (t < nd) {
+            drow[t] ^= static_cast<T>(inc);
         } else {
-            expand_any(w, drow, nd);
-            expand_any(wo, orow, no);
+            orow[t - nd] ^= static_cast<T>(inc);
         }
-        std::memset(words.data(), 0, sizeof(uint64_t) * words.size());
     }
+    void end() {}
 };
 
 // Dense rows at d != 2: a scratch row of the detectors and observables, copied into the output.
@@ -1725,7 +1663,7 @@ template <int Level, typename Sink>
 }
 
 template <typename Sink>
-void walk_lanes_scalar(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const uint8_t* meta8,
+SDIM_WALK_ALIGN void walk_lanes_scalar(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const uint8_t* meta8,
                        const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, const Sink& sink, int64_t shots, int64_t chunk,
                        const uint64_t* states, int64_t c_lo, int64_t c_hi) {
     walk_lanes_body<kLevelScalar>(g, bins, n_bins, meta8, flip, foff, fx, sink, shots, chunk, states, c_lo, c_hi);
@@ -1733,7 +1671,7 @@ void walk_lanes_scalar(const GeoTables& g, const LaneBin* bins, int64_t n_bins, 
 
 #if SDIM_WALK_X86
 template <typename Sink>
-SDIM_WALK_TARGET("avx512f,avx512dq,avx512cd,avx512bw,avx2,bmi,bmi2,lzcnt,popcnt,sse4.1")
+SDIM_WALK_TARGET("avx512f,avx512dq,avx512cd,avx512bw,avx2,bmi,bmi2,lzcnt,popcnt,sse4.1") SDIM_WALK_ALIGN
 void walk_lanes_avx512(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const uint8_t* meta8,
                        const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, const Sink& sink, int64_t shots, int64_t chunk,
                        const uint64_t* states, int64_t c_lo, int64_t c_hi) {
@@ -1743,7 +1681,7 @@ void walk_lanes_avx512(const GeoTables& g, const LaneBin* bins, int64_t n_bins, 
 // The scalar lanes with SSE4.1's floor and the AVX2 ln_batch: the same numbers (floor_sse41 is
 // floor_exact up to the sign of a zero, which no caller reads).
 template <typename Sink>
-SDIM_WALK_TARGET("avx2")
+SDIM_WALK_TARGET("avx2") SDIM_WALK_ALIGN
 void walk_lanes_avx2(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const uint8_t* meta8,
                      const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, const Sink& sink, int64_t shots, int64_t chunk,
                      const uint64_t* states, int64_t c_lo, int64_t c_hi) {
@@ -2148,6 +2086,13 @@ using ConstU64_2 = nb::ndarray<const uint64_t, nb::ndim<2>, nb::c_contig, nb::de
 using ConstF64_1 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using AnyRows = nb::ndarray<nb::ndim<2>, nb::device::cpu>;
 using AnyPack = nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using sdim_walk::F64_1;
+using sdim_walk::I64_1;
+using sdim_walk::I64_2;
+using sdim_walk::Pack;
+using sdim_walk::Rows;
+using sdim_walk::U64_1;
+using sdim_walk::U64_2;
 
 void set_tables(ConstF64_1 ln_c, ConstF64_1 ln_c_lo, ConstF64_1 inv_c, ConstF64_1 inv_k_hi, ConstF64_1 inv_k_lo,
                 double ln2, double ln2_lo) {
@@ -2171,7 +2116,7 @@ void set_tables(ConstF64_1 ln_c, ConstF64_1 ln_c_lo, ConstF64_1 inv_c, ConstF64_
 }
 
 template <typename P>
-bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, ConstI64_2 tab_info) {
+bool fill_plan(Plan& plan, const I64_2& info, const P* pack, int64_t pack_size, const I64_2& tab_info) {
     const int64_t n = static_cast<int64_t>(info.shape(0));
     const int64_t n_tab = tab_info.shape(0) ? static_cast<int64_t>(tab_info.shape(0)) : 0;
     if (n && info.shape(1) != 2) return false;
@@ -2234,32 +2179,43 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
 
 // Plan::flip and Plan::foff from `pack`; false when a target does not fit 27 bits.
 template <typename P>
-bool fill_flips(Plan& plan, const P* pack, ConstI64_2 tab_info) {
-    plan.flip.clear();
+bool fill_flips(Plan& plan, const P* pack, const I64_2& tab_info) {
+    const size_t n = plan.off.size();
     // A record is a count and at most one item per entry, and an entry takes two words of the pack.
-    plan.flip.reserve(plan.off.size() + static_cast<size_t>(plan.pack_size) / 2);
-    plan.foff.assign(plan.off.size(), 0);
-    for (size_t k = 0; k < plan.off.size(); ++k) {
+    size_t cap = n + static_cast<size_t>(plan.pack_size) / 2 + 1;
+    plan.flip.resize(cap);
+    plan.foff.resize(n);
+    uint32_t* fl = plan.flip.data();
+    size_t at = 0;
+    const auto grow = [&](size_t need) {
+        cap = std::max(2 * cap, need);
+        plan.flip.resize(cap);
+        fl = plan.flip.data();
+    };
+    for (size_t k = 0; k < n; ++k) {
         int64_t kk = plan.off[k];
         int64_t n_gen = static_cast<int64_t>(pack[kk]);
         if (n_gen < 0) n_gen = tab_info.data()[5 * (-n_gen - 1) + 3];
         ++kk;
-        const size_t at = plan.flip.size();
         if (at >= (size_t{1} << 32)) return false;
         plan.foff[k] = static_cast<uint32_t>(at);
-        plan.flip.push_back(0);
+        if (cap <= at) grow(at + 1);
+        size_t e = at + 1;
         for (int64_t gi = 0; gi < n_gen; ++gi) {
             const int64_t n_ent = static_cast<int64_t>(pack[kk]);
+            if (n_ent > 0 && cap - e < static_cast<size_t>(n_ent)) grow(e + static_cast<size_t>(n_ent));
             for (int64_t j = 0; j < n_ent; ++j) {
                 const int64_t t = static_cast<int64_t>(pack[kk + 1 + 2 * j]);
                 if (t < 0 || t >= (int64_t{1} << 27)) return false;
-                if (static_cast<uint64_t>(pack[kk + 2 + 2 * j]) & 1)
-                    plan.flip.push_back(static_cast<uint32_t>((t << 5) | gi));
+                fl[e] = static_cast<uint32_t>((t << 5) | gi);
+                e += static_cast<uint64_t>(pack[kk + 2 + 2 * j]) & 1;
             }
             kk += 1 + 2 * n_ent;
         }
-        plan.flip[at] = static_cast<uint32_t>(plan.flip.size() - at - 1);
+        fl[at] = static_cast<uint32_t>(e - at - 1);
+        at = e;
     }
+    plan.flip.resize(at);
     return true;
 }
 
@@ -2300,7 +2256,7 @@ void fill_qfix(Plan& plan, const P* pack) {
 // coefficients in [0, d), and every row of tab_info is one the walk can read; records the largest
 // target, tab_info, the tables the blocks use and the table sizes their rows read.
 template <typename P>
-bool check_blocks(Plan& plan, const P* pack, ConstI64_2 tab_info) {
+bool check_blocks(Plan& plan, const P* pack, const I64_2& tab_info) {
     const int64_t n_tab = tab_info.shape(0) ? static_cast<int64_t>(tab_info.shape(0)) : 0;
     const int64_t* ti = tab_info.data();
     for (int64_t t = 0; t < n_tab; ++t) {
@@ -2357,8 +2313,8 @@ bool check_blocks(Plan& plan, const P* pack, ConstI64_2 tab_info) {
 // The plan of a sampler's arrays, or None when the walk does not take them. With own_pack the plan
 // checks and reads a copy of `pack` (Plan::pack_own); without, the caller keeps `pack` unchanged
 // for the plan's life.
-nb::object make_plan_of(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI64_1 always_off,
-                        ConstI64_1 bin_ptr, int64_t d, bool own_pack) {
+nb::object plan_of(const I64_2& info, const Pack& pack, const I64_2& tab_info, const I64_1& always_off,
+                   const I64_1& bin_ptr, int64_t d, bool own_pack) {
     if constexpr (std::endian::native != std::endian::little) return nb::none();
     auto plan = std::make_unique<Plan>();
     plan->d = d;
@@ -2389,6 +2345,7 @@ nb::object make_plan_of(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, Cons
     // must fit the mask all the same.
     const int64_t n_tab = tab_info.shape(0) ? static_cast<int64_t>(tab_info.shape(0)) : 0;
     if (plan->n_mech + static_cast<int64_t>(always_off.shape(0)) >= (int64_t{1} << 32)) return nb::none();
+    plan->off.reserve(plan->off.size() + always_off.shape(0));
     for (size_t ia = 0; ia < always_off.shape(0); ++ia) {
         const int64_t off = always_off.data()[ia];
         if (off < 0 || off >= plan->pack_size) return nb::none();
@@ -2427,10 +2384,11 @@ nb::object make_plan_of(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, Cons
                 const int64_t n_fl = fl[0];
                 const int64_t m = std::min<int64_t>(n_fl, kFixMax);
                 for (int64_t j = 0; j < m; ++j) pw[j] = fl[j + 1];
-                // fl[1 + j % n_fl] for j from n_fl on, the index wrapping without a division.
-                for (int64_t j = m, w = 0; j < kFixMax; ++j) {
-                    pw[j] = n_fl ? (fl[1 + w] & ~31u) | 31u : 31u;
-                    if (n_fl && ++w == n_fl) w = 0;
+                // fl[1 + (j - n_fl) % n_fl] for j from n_fl on: the pad n_fl before, itself an entry or a pad.
+                if (n_fl == 0) {
+                    for (int64_t j = 0; j < kFixMax; ++j) pw[j] = 31u;
+                } else {
+                    for (int64_t j = m; j < kFixMax; ++j) pw[j] = (pw[j - n_fl] & ~31u) | 31u;
                 }
             }
         }
@@ -2457,21 +2415,24 @@ nb::object make_plan_of(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, Cons
         const int64_t lo = plan->bin_ptr[b], hi = plan->bin_ptr[b + 1];
         bool small = plan->masked || !plan->qfix.empty();
         int n_cls = 0;
+        uint32_t cls[4] = {0, 0, 0, 0};
         for (int64_t k = lo; k < hi && small; ++k) {
             const uint32_t meta = plan->meta[k];
             if ((meta & kMetaSlow) == kMetaSlow) {
                 small = false;
                 break;
             }
-            const double pm = plan->pmv[meta >> kMetaShift];
+            // One class per distinct pmax: the pmv entries are distinct bit patterns.
+            const uint32_t cl = meta >> kMetaShift;
             int c = 0;
-            while (c < n_cls && std::memcmp(&plan->bin_pm[4 * b + c], &pm, sizeof pm) != 0) ++c;
+            while (c < n_cls && cls[c] != cl) ++c;
             if (c == n_cls) {
                 if (n_cls == 4) {
                     small = false;
                     break;
                 }
-                plan->bin_pm[4 * b + n_cls++] = pm;
+                cls[n_cls] = cl;
+                plan->bin_pm[4 * b + n_cls++] = plan->pmv[cl];
             }
             plan->meta8[k] = static_cast<uint8_t>((meta & kMetaSlow) | (c << kMetaShift));
         }
@@ -2482,7 +2443,9 @@ nb::object make_plan_of(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, Cons
 
 nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI64_1 always_off, ConstI64_1 bin_ptr,
                      int64_t d) {
-    return make_plan_of(info, pack, tab_info, always_off, bin_ptr, d, true);
+    return plan_of(sdim_walk::span_of<const int64_t, 2>(info), sdim_walk::pack_of(pack),
+                   sdim_walk::span_of<const int64_t, 2>(tab_info), sdim_walk::span_of<const int64_t, 1>(always_off),
+                   sdim_walk::span_of<const int64_t, 1>(bin_ptr), d, true);
 }
 
 // Plan::bytes for rows of nd detectors and obs_bytes bytes of observables, or none when the plan
@@ -2601,7 +2564,7 @@ bool word_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
 }
 
 template <typename T>
-bool row_ok(const AnyRows& a, int64_t shots, int64_t width) {
+bool row_ok(const Rows& a, int64_t shots, int64_t width) {
     if (a.dtype() != nb::dtype<T>()) return false;
     if (static_cast<int64_t>(a.shape(0)) != shots || static_cast<int64_t>(a.shape(1)) != width) return false;
     if (width > 1 && a.stride(1) != 1) return false;
@@ -2610,10 +2573,27 @@ bool row_ok(const AnyRows& a, int64_t shots, int64_t width) {
 }
 
 template <typename P, bool Masked, typename Out>
-void run_walk(const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states, int64_t c_lo,
-              int64_t c_hi, int level) {
+void run_walk_body(const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states, int64_t c_lo,
+                   int64_t c_hi, int level) {
     nb::gil_scoped_release release;
     walk<P, Masked>(g_tables, m, out, shots, chunk, states, c_lo, c_hi, level);
+}
+
+// Out of line: inlined into run, the bit-packed one-block walk's loop compiles to about 4% more
+// instructions. The walks of unpacked rows are faster inlined (1-2% fewer cycles).
+template <typename P, bool Masked>
+[[gnu::noinline]] void run_walk_bits(const Model<P>& m, BitsOut& out, int64_t shots, int64_t chunk,
+                                     const uint64_t* states, int64_t c_lo, int64_t c_hi, int level) {
+    run_walk_body<P, Masked>(m, out, shots, chunk, states, c_lo, c_hi, level);
+}
+
+template <typename P, bool Masked, typename Out>
+void run_walk(const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states, int64_t c_lo,
+              int64_t c_hi, int level) {
+    if constexpr (std::is_same_v<Out, BitsOut>)
+        run_walk_bits<P, Masked>(m, out, shots, chunk, states, c_lo, c_hi, level);
+    else
+        run_walk_body<P, Masked>(m, out, shots, chunk, states, c_lo, c_hi, level);
 }
 
 // Whether the table arrays go with the plan: tab_info its rows, tab_keep, tab_alias and tab_coef as
@@ -2621,8 +2601,8 @@ void run_walk(const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const u
 // coefficients). The first arrays to pass are copied and the copy checked, once (Plan::tab_copy);
 // later calls pass the same arrays or ones equal to the copy. `tabs` is the copy the walk reads, or
 // null when there are no tables.
-bool tables_ok(const Plan& plan, ConstI64_2 tab_info, ConstU64_1 tab_keep, ConstI64_1 tab_alias,
-               ConstU64_1 tab_coef, const Plan::Tables*& tabs) {
+bool tables_ok(const Plan& plan, const I64_2& tab_info, const U64_1& tab_keep, const I64_1& tab_alias,
+               const U64_1& tab_coef, const Plan::Tables*& tabs) {
     tabs = nullptr;
     const size_t n_info = tab_info.shape(0) ? 5 * static_cast<size_t>(tab_info.shape(0)) : 0;
     if (n_info != plan.tab_info.size()) return false;
@@ -2669,7 +2649,7 @@ bool tables_ok(const Plan& plan, ConstI64_2 tab_info, ConstU64_1 tab_keep, Const
 }
 
 template <typename P, typename T>
-bool run_dense(const Model<P>& m, const Plan& plan, const LaneBin* lb, AnyRows det, AnyRows obs, int64_t nd,
+bool run_dense(const Model<P>& m, const Plan& plan, const LaneBin* lb, const Rows& det, const Rows& obs, int64_t nd,
                int64_t no, int64_t shots, int64_t chunk, const uint64_t* states, int64_t c_lo, int64_t c_hi,
                int level) {
     if (!row_ok<T>(det, shots, nd) || !row_ok<T>(obs, shots, no)) return false;
@@ -2701,7 +2681,7 @@ bool run_dense(const Model<P>& m, const Plan& plan, const LaneBin* lb, AnyRows d
         return true;
     }
     if (m.d == 2) {
-        DenseBitsOut<T> out(dp, op, ds, os, nd, no, level == kLevelAvx512);
+        DenseFlipOut<T> out{dp, op, ds, os, nd};
         if (masked) {
             run_walk<P, true>(m, out, shots, chunk, states, c_lo, c_hi, level);
         } else {
@@ -2715,10 +2695,10 @@ bool run_dense(const Model<P>& m, const Plan& plan, const LaneBin* lb, AnyRows d
 }
 
 template <typename P>
-bool run(const Plan& plan, AnyPack pack_any, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk,
-         ConstU64_2 states, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep, ConstI64_1 always_off,
-         int64_t d, uint64_t thresh, uint64_t nprime, ConstI64_2 tab_info, ConstU64_1 tab_keep, ConstI64_1 tab_alias,
-         ConstU64_1 tab_coef, int64_t bits_nd, int level) {
+bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, const Rows& det, const Rows& obs,
+         int64_t chunk, const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
+         const I64_1& always_off, int64_t d, uint64_t thresh, uint64_t nprime, const I64_2& tab_info,
+         const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef, int64_t bits_nd, int level) {
     const int64_t n_bins = static_cast<int64_t>(bin_pmax.shape(0));
     if (static_cast<int64_t>(bin_ptr.shape(0)) != n_bins + 1 || static_cast<int64_t>(bin_log_keep.shape(0)) != n_bins)
         return false;
@@ -2845,10 +2825,11 @@ bool run(const Plan& plan, AnyPack pack_any, int64_t c_lo, int64_t c_hi, AnyRows
     }
 }
 
-bool dem_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk,
-              ConstU64_2 states, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep,
-              ConstI64_1 always_off, AnyPack pack, int64_t d, uint64_t thresh, uint64_t nprime, ConstI64_2 tab_info,
-              ConstU64_1 tab_keep, ConstI64_1 tab_alias, ConstU64_1 tab_coef, int64_t bits_nd, const std::string& isa) {
+bool walk_of(const Plan& plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Rows& obs, int64_t chunk,
+             const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
+             const I64_1& always_off, const Pack& pack, int64_t d, uint64_t thresh, uint64_t nprime,
+             const I64_2& tab_info, const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef,
+             int64_t bits_nd, const std::string& isa) {
     if (!g_tables_set.load()) throw nb::value_error("dem_walk: call dem_walk_tables first");
     if (det.dtype() != obs.dtype()) return false;
     if (static_cast<int64_t>(pack.shape(0)) != plan.pack_size) return false;
@@ -2869,22 +2850,36 @@ bool dem_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows
     return false;
 }
 
+bool dem_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk,
+              ConstU64_2 states, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep,
+              ConstI64_1 always_off, AnyPack pack, int64_t d, uint64_t thresh, uint64_t nprime, ConstI64_2 tab_info,
+              ConstU64_1 tab_keep, ConstI64_1 tab_alias, ConstU64_1 tab_coef, int64_t bits_nd, const std::string& isa) {
+    using sdim_walk::span_of;
+    return walk_of(plan, c_lo, c_hi, sdim_walk::rows_of(det), sdim_walk::rows_of(obs), chunk,
+                   span_of<const uint64_t, 2>(states), span_of<const int64_t, 1>(bin_ptr),
+                   span_of<const double, 1>(bin_pmax), span_of<const double, 1>(bin_log_keep),
+                   span_of<const int64_t, 1>(always_off), sdim_walk::pack_of(pack), d, thresh, nprime,
+                   span_of<const int64_t, 2>(tab_info), span_of<const uint64_t, 1>(tab_keep),
+                   span_of<const int64_t, 1>(tab_alias), span_of<const uint64_t, 1>(tab_coef), bits_nd, isa);
+}
+
 }  // namespace
 
 namespace sdim_walk {
 
-nb::object plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI64_1 always_off, ConstI64_1 bin_ptr,
-                int64_t d) {
-    return make_plan_of(info, pack, tab_info, always_off, bin_ptr, d, false);
+nb::object plan(const I64_2& info, const Pack& pack, const I64_2& tab_info, const I64_1& always_off,
+                const I64_1& bin_ptr, int64_t d) {
+    return plan_of(info, pack, tab_info, always_off, bin_ptr, d, false);
 }
 
 bool tables_set() { return g_tables_set.load(); }
 
-bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk, ConstU64_2 states,
-          ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep, ConstI64_1 always_off, AnyPack pack,
-          int64_t d, uint64_t thresh, uint64_t nprime, ConstI64_2 tab_info, ConstU64_1 tab_keep,
-          ConstI64_1 tab_alias, ConstU64_1 tab_coef, int64_t bits_nd, const std::string& isa) {
-    return dem_walk(nb::cast<const Plan&>(plan), c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep,
+bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Rows& obs, int64_t chunk,
+          const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
+          const I64_1& always_off, const Pack& pack, int64_t d, uint64_t thresh, uint64_t nprime,
+          const I64_2& tab_info, const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef,
+          int64_t bits_nd, const std::string& isa) {
+    return walk_of(nb::cast<const Plan&>(plan), c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep,
                     always_off, pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, isa);
 }
 

@@ -21,6 +21,12 @@ import re
 import shlex
 import numpy as np
 
+
+def _as_index(value):
+    # NumPy 2 booleans have no __index__; bc3bd5d accepted them through `&`.
+    return int(value) if isinstance(value, np.bool_) else operator.index(value)
+
+
 class DEMInstructionType(Enum):
     """
     Enum that lists the valid lines types in a DEM.  Repeat instructions envelop their block with curly braces {...}.
@@ -70,8 +76,8 @@ class DEMInstruction:
             target_set = self.detector_packed_target_flip_pairs if target_type == DEMTargetType.DETECTOR else self.logical_observable_packed_target_flip_pairs
             
             # Mask the inputs and pack them into a single 64-bit integer
-            target = operator.index(target) & 0xFFFFFFFF
-            flip = operator.index(flip) & 0xFFFFFFFF
+            target = _as_index(target) & 0xFFFFFFFF
+            flip = _as_index(flip) & 0xFFFFFFFF
             pair = (flip << 32) | target
 
             target_set.add(pair)
@@ -184,13 +190,13 @@ class DetectorErrorModel:
             error.add_packed_pair(DEMTargetType.DETECTOR, target, flip)
             #TODO: Make the following variables resistant to breaking under relative numbering (i.e. REPEAT blocks)
             if target >= self.num_detectors:
-                self.num_detectors = operator.index(target) + 1
+                self.num_detectors = _as_index(target) + 1
 
         for target, flip in logical_observable_event_pairs:
             error.add_packed_pair(DEMTargetType.LOGICAL_OBSERVABLE, target, flip)
             #TODO: Make the following variables resistant to breaking under relative numbering (i.e. REPEAT blocks)
             if target >= self.num_logicals:
-                self.num_logicals = operator.index(target) + 1
+                self.num_logicals = _as_index(target) + 1
 
         self.instructions.append(error)
 

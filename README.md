@@ -2,20 +2,20 @@
 
 ## Project Overview
 
-Despite the growing research interest in qudits as an alternative way to scale certain quantum architectures, no publicly available stabilizer circuit simulators for **qudits** (multi-level quantum systems) are available. The two most prominent ones are [Cirq](https://quantumai.google/cirq/build/qudits) which is a statevector simulation and [True-Q™](https://trueq.quantumbenchmark.com/index.html) which is a licensed program.
+sdim simulates stabilizer circuits for **qudits** (multi-level quantum systems). For a statevector approach, see [Cirq](https://quantumai.google/cirq/build/qudits).
 
 The following are relevant details for the project:
 - Simulates Clifford circuits, and samples noisy Clifford+T circuits exactly at odd prime dimensions when their T gates commute and their detectors are deterministic (see [Non-Clifford circuits](#non-clifford-circuits-qudit-t-gates)).
-- Works in any dimension below 2**31. Prime dimensions use an extended tableau; composite dimensions use a Weyl tableau whose measurements are computed exactly, see the [notes on composite dimensions](https://github.com/events555/sdim/blob/main/sdim/tableau/COMPOSITE.md).
+- Works in dimensions from 2 through 2**31 - 1. Prime dimensions use an extended tableau; composite dimensions use a Weyl tableau whose measurements are computed exactly, see the [notes on composite dimensions](https://github.com/events555/sdim/blob/main/sdim/tableau/COMPOSITE.md).
 - Does not currently support `.stim` circuit notation, only a variant based on Scott Aaronson's original `.chp`
 - Runs on Python 3.11 to 3.14, tested with the newest releases of its dependencies and with the oldest ones it supports.
 
 ## Project Installation
-You can install the `sdim` Python module directly from [PyPI](https://pypi.org/project/sdim/) using `pip install sdim`. It needs Python 3.11 or newer (on Python 3.10 or older, `pip install sdim` installs the old sdim 1.1.0 without an error) and installs numpy, sympy, numba and cirq-core. sdim only uses cirq-core; install `cirq` as well if you want Cirq's hardware vendor packages.
+You can install the `sdim` Python module directly from [PyPI](https://pypi.org/project/sdim/) using `pip install sdim`. It needs Python 3.11 or newer (on Python 3.9 and 3.10, `pip install sdim` installs the old sdim 1.1.0 without an error) and installs numpy, sympy, numba (0.59 or newer) and cirq-core. sdim only uses cirq-core; install `cirq` as well if you want Cirq's hardware vendor packages.
 
-Wheels for Linux (x86_64, aarch64), macOS (x86_64, arm64) and Windows (x86_64) include an optional C++ extension (there is no macOS x86_64 wheel for Python 3.14, because numba has no Intel macOS wheels after 0.62.1, which stops at Python 3.13), which picks the fastest instruction set the CPU supports (AVX-512, AVX2, SSE2, NEON or portable code) when it runs. Building it from source, as `pip install .` in a checkout does, needs a C++20 compiler (GCC 10, Clang 13, MSVC 2019 16.11 or newer); CMake and nanobind are fetched by pip. Without a compiler, or with `SDIM_NO_NATIVE=1` set at build time, the install is pure Python and sdim runs its numba kernels, with the same results. With `SDIM_REQUIRE_NATIVE=1` set at build time, a build that cannot make the extension fails instead. pip prints the build messages, including why the extension was left out, only with `pip install -v`. On Linux and macOS the build uses the compiler named by `CXX`, or else the one Python was built with (`python -c "import sysconfig; print(sysconfig.get_config_var('CXX'))"`), not the newest one on `PATH`: if that one is too old for C++20, set for example `CXX=g++-13`. `SDIM_NO_NATIVE=1` at run time switches an installed extension off, and `python -c "import sdim._backend as b; print(b.report())"` shows which one runs (`SDIM_NATIVE_ISA` picks another instruction set). An editable install (`pip install -e .`) builds the extension into `sdim/` in the checkout; run it again after changing the C++ sources in `native/`.
+The release build targets CPython 3.11 to 3.14 on manylinux (x86_64, aarch64), macOS (x86_64, arm64) and Windows (AMD64), not musllinux, i686 or win32. These platform wheels include an optional C++ extension (there is no macOS x86_64 wheel for Python 3.14, because numba has no Intel macOS wheels after 0.62.1, which stops at Python 3.13), which picks the widest instruction set the CPU supports (AVX-512, AVX2, SSE2, NEON or portable code) when it runs. Building it from source, as `pip install .` in a checkout does, needs a C++20 compiler (GCC 10, Clang 13, MSVC 2019 16.11 or newer); pip installs nanobind and fetches CMake if needed. Without a compiler, or with `SDIM_NO_NATIVE=1` set at build time, the install is pure Python and sdim runs its numba kernels, with the same results. With `SDIM_REQUIRE_NATIVE=1` set at build time, a build that cannot make the extension fails instead. pip prints the build messages, including why the extension was left out, only with `pip install -v`. On Linux and macOS the build uses the compiler named by `CXX`, or else the one Python was built with (`python -c "import sysconfig; print(sysconfig.get_config_var('CXX'))"`), not the newest one on `PATH`: if that one is too old for C++20, set for example `CXX=g++-13`. `SDIM_NO_NATIVE=1` at run time switches an installed extension off, and `python -c "import sdim._backend as b; print(b.report())"` shows which one runs (`SDIM_NATIVE_ISA` picks another instruction set). An editable install (`pip install -e .`) builds the extension into `sdim/` in the checkout; run it again after changing the C++ sources in `native/`.
 
-`import sdim` loads the public classes, functions and submodules on first access. Native sampling paths need not load numba. A fallback kernel compiles on first use after installing, which can take several seconds. Later runs load it from numba's cache. To populate the cache ahead of time, run `python -m sdim.precompile` after installing (also covering shepherd's decoders when shepherd is installed). numba keeps the cache in the package's `__pycache__` directories, or in the user-wide cache directory (`~/.cache/numba` on Linux) when the install is read-only, or in `NUMBA_CACHE_DIR` if it is set.
+`import sdim` loads the public classes, functions and submodules on first access. Native sampling paths need not load numba. The first use of a numba kernel can take seconds or minutes to compile, depending on the kernel and machine. Later runs load it from numba's cache. To populate the cache ahead of time, run `python -m sdim.precompile` after installing (also covering shepherd's decoders when shepherd is installed). numba keeps the cache in the package's `__pycache__` directories, or in the user-wide cache directory (`~/.cache/numba` on Linux) when the install is read-only, or in `NUMBA_CACHE_DIR` if it is set.
 
 ## How to use sdim?
 Take a look at the notebooks in [`examples/`](https://github.com/events555/sdim/tree/main/examples) for in-depth examples.
@@ -45,7 +45,7 @@ Besides the Clifford gates (`H`, `P`, `CNOT`, `CZ`, `SWAP`, `X`, `Z` and their i
 A circuit can also hold the non-Clifford gates `T` and `T_INV` (alias `T_DAG`) at every odd prime d, d = 3 included: T = diag(w^(k^3/6)) with w = exp(2 pi i / d) for d >= 5, and T = diag(1, xi, xi^-1) with xi = exp(2 pi i / 9) at d = 3 (see `sdim.gatedata.t_phase_exponent`). `circuit_io` reads and writes them, and `circuit_to_cirq_circuit` exports them to Cirq. The stabilizer simulators and the detector error models cannot run them: `Program` and `sdim.dem` raise a `ValueError` that points to `sdim.magic`, which samples them (see [Non-Clifford circuits](#non-clifford-circuits-qudit-t-gates)). At d = 2 and at composite d, `add_gate` refuses them.
 
 ## Detector error models
-`sdim.dem` turns a circuit with noise, detectors and logical observables into a detector error model (DEM). Each noise gate becomes one error mechanism, or up to 15 for a gate with class keys (see [Noise gates](#noise-gates)), so the model does not grow with the qudit dimension. A mechanism adds a random combination of its generators, the changes that the gate's unit X and Z faults make to the detectors and observables. At prime d, mechanisms with a single generator (from N1 `'f'` and `'p'` gates, or from any gate only one of whose unit faults reaches a detector or observable) are merged when their generators are multiples of each other; mechanisms with more generators, such as most N1 `'d'` and N2 gates, are kept as they are. The tests run it up to d = 1000003.
+`sdim.dem` turns a circuit with noise, detectors and logical observables into a detector error model (DEM). Each noise gate becomes one error mechanism, or up to 15 for a gate with class keys (see [Noise gates](#noise-gates)), so the model does not grow with the qudit dimension. A mechanism adds a random combination of its generators, the changes that the gate's unit X and Z faults make to the detectors and observables. At prime d, mechanisms with a single generator (from N1 `'f'` and `'p'` gates, or from any gate only one of whose unit faults reaches a detector or observable) are merged when their generators are multiples of each other; mechanisms with more generators, such as most N1 `'d'` and N2 gates, are kept as they are. The tests include d = 1000003 and d = 2147483629.
 ```python
 from sdim import Circuit
 from sdim.dem import DetectorErrorModel
@@ -62,7 +62,7 @@ circuit.add_gate('DETECTOR', expr='rec[-3] - rec[-2] + rec[-1]')
 circuit.add_gate('LOGICAL_OBSERVABLE', expr='rec[-1]')
 
 dem = DetectorErrorModel.from_circuit(circuit)
-detectors, observables = dem.sample(100_000) # int64 arrays of values mod d, shape (shots, detectors)
+detectors, observables = dem.sample(100_000) # int64 arrays of values mod d, shapes (100_000, 2) and (100_000, 1)
 dem.write_to_file('model.qdem')
 
 sampler = dem.compile_sampler(seed=7) # Packs the model once, for drawing many small batches
@@ -75,8 +75,15 @@ Circuit (`.chp`) and detector-model (`.qdem`, `.qxdem`, legacy `.sdem`) files ar
 with LF line separators on every platform. The readers also accept CRLF files. Numeric fields in
 `.qdem` and `.qxdem` use ASCII digits (`0`–`9`); labels and comments can contain Unicode.
 
+Seeded DEM and `sdim.magic` samples can differ from releases before `0989e45`. The distribution is unchanged; see "Seeded outputs change" in the `CHANGELOG.md`.
+
 A compiled sampler can also return which mechanisms fired in each shot and what each drew, which a decoder test or a look at one failed shot needs.
 ```python
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+dem = DetectorErrorModel(3, 2, 1, [ErrorMechanism(0.1, [{0: 1, 2: 1}], "flip"),
+                                   ErrorMechanism(0.1, [{1: 1}], "check")])
+sampler = dem.compile_sampler(seed=7)
 detectors, observables, fired = sampler.sample(256, return_fired=True)
 shot = 0
 for e in range(fired.offsets[shot], fired.offsets[shot + 1]):
@@ -87,22 +94,32 @@ for e in range(fired.offsets[shot], fired.offsets[shot + 1]):
 replayed_detectors, replayed_observables = dem.apply_fired(fired) # The same values as detectors and observables
 replayed_detectors, replayed_observables = sampler.apply_fired(fired) # The same, for repeated calls on a few shots
 ```
-`fired` is a `FiredMechanisms`, four int64 arrays in CSR form: `offsets` (one entry per shot and one more), `mechanism_index` (indices into `dem.mechanisms`, increasing within a shot), `coefficient_offsets` and `coefficients`. A subgroup mechanism lists the coefficient of each of its generators, zeros included, and a table mechanism lists the row it drew. A mechanism with probability 1 or more and at least one generator entry is in every list, and a mechanism without any generator entry is in none. The detector and observable values and the random stream are the same with and without `return_fired`, and calls of both kinds continue one stream. The lists cost one index per fired mechanism and one number per coefficient, whatever d and the number of detectors. `sampler.sample_with_fault_count(k, shots, return_fired=True)` returns the same structure. `dem.apply_fired` also takes lists that you write yourself, with any mechanism of the model in any order. Every call of `dem.apply_fired` reads the whole model, so it suits one large batch. `sampler.apply_fired` reads the sampler's packed model on its first call and keeps the generator entries, about 16 bytes per entry, so a later call costs only the entries of the listed mechanisms and the result rows: about 0.15 ms for one shot of the q = 3, L = 31 surface-code model, where `dem.apply_fired` takes 130 ms. It replays the model as it was when the sampler was compiled, and refuses a mechanism with probability 0 or less, which the sampler never fires.
+`fired` is a `FiredMechanisms`, four int64 arrays in CSR form: `offsets` (one entry per shot and one more), `mechanism_index` (indices into `dem.mechanisms`, increasing within a shot), `coefficient_offsets` and `coefficients`. A subgroup mechanism lists the coefficient of each of its generators, zeros included, and a table mechanism lists the row it drew. A mechanism with probability 1 or more and at least one generator entry is in every list, and a mechanism without any generator entry is in none. The detector and observable values and the random stream are the same with and without `return_fired`, and calls of both kinds continue one stream. The four arrays use 8 bytes per shot, 16 per fired mechanism and 8 per drawn coefficient, plus two final 8-byte offsets per batch. `sampler.sample_with_fault_count(k, shots, return_fired=True)` returns the same structure. `dem.apply_fired` also takes lists that you write yourself, with any mechanism of the model in any order. Every call of `dem.apply_fired` reads the whole model, so it suits one large batch. `sampler.apply_fired` reads the sampler's packed model on its first call and keeps the generator entries, about 16 bytes per entry, so a later call costs only the entries of the listed mechanisms and the result rows: about 0.15 ms for one shot of the q = 3, L = 31 surface-code model, where `dem.apply_fired` takes 130 ms. It replays the model as it was when the sampler was compiled, and refuses a mechanism with probability 0 or less, which the sampler never fires.
 
 Both samplers take `postselect=`, the detectors that must be 0 in a kept shot, as a bool array of length `num_detectors` or an array of distinct detector indices:
 ```python
 import numpy as np
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+dem = DetectorErrorModel(3, 2, 1, [ErrorMechanism(0.1, [{0: 1, 2: 1}], "flip"),
+                                   ErrorMechanism(0.1, [{1: 1}], "check")])
+sampler = dem.compile_sampler(seed=7)
 
 detectors, observables, discarded = sampler.sample(10_000, postselect=[0, 1])
 mask = np.zeros(dem.num_detectors, dtype=bool)
 mask[1] = True
 detectors, observables, fired, discarded = sampler.sample(10_000, return_fired=True, postselect=mask)
 ```
-The shot count is the number of attempted shots. The kept rows are the rows of `sampler.sample(10_000)` with the discarded ones left out, in order, and the stream moves on by 10,000 as in the call without the mask, so a seed gives the same kept rows however you split the calls. With `return_fired` the lists cover the kept shots only. The check reads the masked detectors of each shot and stops at the first non-zero one, and the kept rows move up in place before the arrays shrink to them, so the call needs no more memory than the plain call. An integer array is read as indices, so a mask of 0s and 1s must be a bool array. On the q = 3 surface code at L = 31 with every detector post-selected, it takes 39 us per attempted shot against 33 us for the plain call and 60 us for the plain call followed by a NumPy filter. `dem.sample` and `sampler.sample_with_fault_count` take the same argument. shepherd's worker uses it for the postselection of a task.
+The shot count is the number of attempted shots. The kept rows are the rows of `sampler.sample(10_000)` with the discarded ones left out, in order, and the stream moves on by 10,000 as in the call without the mask, so a seed gives the same kept rows however you split the calls. With `return_fired` the lists cover the kept shots only. The check reads the masked detectors of each shot and stops at the first non-zero one, and the dense sampler compacts its own output arrays in place. It uses a boolean keep mask; filtering fired lists also takes temporary storage. An integer array is read as indices, so a mask of 0s and 1s must be a bool array. On the q = 3 surface code at L = 31 with every detector post-selected, it takes 39 us per attempted shot against 33 us for the plain call and 60 us for the plain call followed by a NumPy filter. `dem.sample` and `sampler.sample_with_fault_count` take the same argument. shepherd's worker uses it for the postselection of a task.
 
 `sampler.sample_sparse(shots)` returns the same shots with the detectors in CSR form, for large circuits where most detectors of a shot are 0:
 
 ```python
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+dem = DetectorErrorModel(3, 2, 1, [ErrorMechanism(0.1, [{0: 1, 2: 1}], "flip"),
+                                   ErrorMechanism(0.1, [{1: 1}], "check")])
+sampler = dem.compile_sampler(seed=7)
 sparse, observables = sampler.sample_sparse(10_000)
 first = sparse.detector_index[sparse.offsets[0]:sparse.offsets[1]]  # non-zero detectors of shot 0, increasing
 values = sparse.value[sparse.offsets[0]:sparse.offsets[1]]           # their values, never 0
@@ -110,13 +127,13 @@ for sparse, observables in sampler.iter_sample_sparse(10**6, chunk_size=10_000):
     ...                                                              # one chunk in memory at a time
 ```
 
-It reads the same random numbers as `sample`, so its rows are the non-zero entries of `sample`'s rows for the same seed, and calls of either kind continue one stream. It takes `return_fired` and `postselect` as `sample` does, and the post-selection check reads only the listed detectors of a shot. A shot costs its fired mechanisms and a sort of the detectors they touched, not the number of detectors. The output is 8 bytes per shot plus 8 bytes and one value per non-zero detector. On the q = 3 surface code with p = 0.003 and 4 threads, at L = 7, 21, 31 and 41, it takes 0.24, 9.7, 39 and 112 us per shot, against 0.47, 19, 110 and 598 us for dense int64 and 0.21, 7.9, 36 and 92 us for dense `dtype="auto"`, and it returns 119, 3,435, 11,290 and 26,350 bytes per shot, against 2,696, 73,930, 238,100 and 551,000 for dense int64. Both forms draw the same random numbers, and those draws dominate the time. So when speed alone matters, dense output with dtype uint8 (`dtype="auto"` up to d = 256) is faster. Use `sample_sparse` for its memory, which follows the non-zero count, and for decoders that take sparse syndromes. `sampler.iter_sample(shots, chunk_size=...)` does the same chunking for dense rows. shepherd's worker uses the sparse form for decoders that have `decode_shots_sparse`, such as `union_find`.
+It reads the same random numbers as `sample`, so its rows are the non-zero entries of `sample`'s rows for the same seed, and calls of either kind continue one stream. It takes `return_fired` and `postselect` as `sample` does, and the post-selection check reads only the listed detectors of a shot. A shot costs its fired mechanisms and a sort of the detectors they touched, not the number of detectors. The CSR arrays use 8 bytes per shot plus one final 8-byte offset, and 8 bytes and one value per non-zero detector. The observables are dense. On the q = 3 surface code with p = 0.003 and 4 threads, at L = 7, 21, 31 and 41, it takes 0.24, 9.7, 39 and 112 us per shot, against 0.47, 19, 110 and 598 us for dense int64 and 0.21, 7.9, 36 and 92 us for dense `dtype="auto"`, and it returns 119, 3,435, 11,290 and 26,350 bytes per shot, against 2,696, 73,930, 238,100 and 551,000 for dense int64. Both forms draw the same random numbers, and those draws dominate the time. So when speed alone matters, dense output with dtype uint8 (`dtype="auto"` up to d = 256) is faster. Use `sample_sparse` for its memory, which follows the non-zero count, and for decoders that take sparse syndromes. `sampler.iter_sample(shots, chunk_size=...)` does the same chunking for dense rows. shepherd's worker uses the sparse form for decoders that have `decode_shots_sparse`, such as `union_find`.
 
 At d = 2, `dem.sample`, `sampler.sample` and the frame samplers below take `bit_packed=True`, which returns the rows packed as stim's `bit_packed=True` does: uint8 rows of ceil(n / 8) bytes for n columns, column c in bit c % 8 of byte c // 8 (least significant bit first), so `np.unpackbits(rows, axis=1, bitorder="little", count=n)` gives the values back. The values and the random stream are those of the same call without it, so calls with and without it continue one stream. At any other d it raises a `ValueError`.
 
-`dem.compile_sampler(seed, fast=True)` and `dem.sample(shots, seed, fast=True)` draw with the fast walk of `sdim.dem_fast`: the same law as the default walk, from another random stream, so the rows differ from the default's under the same seed and the default rows stay as they are. It visits each block of 256 shots mechanism by mechanism, which keeps the block's rows in cache, and draws its geometric skips without the platform's math library, so its rows are the same on every platform. On the rotated surface code memory circuit at d = 2 with p = 0.001 and one thread, at distance 5, 11 and 21, `sample(n, bit_packed=True)` takes 0.021, 0.20 and 1.4 us per shot against 0.081, 0.72 and 6.5 us for the default walk. A fast sampler draws dense and bit-packed rows, with and without `postselect`. For fired lists, sparse rows and fault-count draws, compile one without `fast`.
+`dem.compile_sampler(seed, fast=True)` and `dem.sample(shots, seed, fast=True)` draw with the fast walk of `sdim.dem_fast`: the same law as the default walk, from another random stream, so the rows differ from the default's under the same seed and selecting it does not change the default walk. It visits each block of 256 shots mechanism by mechanism, which keeps the block's rows in cache, and draws its geometric skips without the platform's math library, so its rows are the same on every platform. On the rotated surface code memory circuit at d = 2 with p = 0.001 and one thread, at distance 5, 11 and 21, `sample(n, bit_packed=True)` takes 0.021, 0.20 and 1.4 us per shot against 0.081, 0.72 and 6.5 us for the default walk. A fast sampler draws dense and bit-packed rows, with and without `postselect`. For fired lists, sparse rows, fault-count draws or qubit mechanisms with more than 65,535 generators, compile one without `fast`.
 
-`sample` and `compile_sampler` take `dtype=`, any integer dtype that holds d - 1, or `'auto'` for the narrowest of uint8, uint16 and uint32 that does (uint8 up to d = 256, uint16 up to 65536). For a fixed seed every dtype gives the same values, and a narrow one samples faster. NumPy subtraction on unsigned arrays wraps around (in `np.uint8`, `(0 - 1) % 3` is 0), so convert to a signed dtype before you subtract.
+`sample` and `compile_sampler` take `dtype=`, any native-endian integer dtype that holds d - 1, or `'auto'` for the narrowest of uint8, uint16 and uint32 that does (uint8 up to d = 256, uint16 up to 65536). For a fixed seed every dtype gives the same values, and a narrow one samples faster. NumPy subtraction on unsigned arrays wraps around (in `np.uint8`, `(0 - 1) % 3` is 0), so convert to a signed dtype before you subtract.
 
 [Noise gates](#noise-gates) describes each form of `N1` and `N2`, what it costs, and how the DEM and the decoders represent it.
 
@@ -125,7 +142,12 @@ The dimension has to be prime, every detector and observable must be determinist
 Direct sampling spends most of its shots near the typical number of faults. `sdim.fault_count` samples by the number K of mechanisms that fire in a shot instead. K counts the mechanisms with a probability strictly between 0 and 1. A mechanism with probability 1 fires in every shot and is not counted.
 ```python
 from sdim.fault_count import stratified_logical_error_rate
+from sdim.dem import DetectorErrorModel, ErrorMechanism
 
+dem = DetectorErrorModel(3, 2, 1, [ErrorMechanism(0.1, [{0: 1, 2: 1}], "flip"),
+                                   ErrorMechanism(0.1, [{1: 1}], "check"),
+                                   ErrorMechanism(0.1, [{0: 1, 1: 1}], "pair")])
+sampler = dem.compile_sampler(seed=7)
 probabilities, below, above = dem.fault_count_distribution(1, 3) # Exact P(K = k) for k = 1 .. 3, P(K < 1) and P(K > 3)
 detectors, observables = sampler.sample_with_fault_count(2, 1000) # Shots in which exactly 2 mechanisms fire
 
@@ -137,11 +159,19 @@ print(result.estimate, result.standard_error, result.tail) # sum_k P(K = k) f_k,
 
 Mechanisms with equal probability are handled as one group, and a circuit has only a few distinct probabilities. The distribution costs about (groups) x (window) x (width of a group's binomial). For a shot with K = k, choosing the k mechanisms costs about k draws and a sort for a circuit model, whatever the number of mechanisms and whatever d, and firing them costs their entries. A model with very many distinct probabilities is drawn by a rejection method that costs about sqrt(2 pi k) x k draws per shot instead. The returned arrays are dense, one row of (detectors + observables) values per shot in the sampler's dtype (int64 unless `compile_sampler` was given another), which is the larger part for a big circuit, so draw a large model in several calls. The first call for a new k builds its tables, and later calls cost their shots only. A sampled stratum without failures adds the rule-of-three bound P(K = k) x 3 / shots to `result.upper_bound` (`result.zero_failure_bound`). [`benchmarks/bench_fault_count.py`](https://github.com/events555/sdim/blob/main/benchmarks/bench_fault_count.py) sweeps the code distance and the dimension.
 
-`Program(circuit).sample_detectors(shots)` samples detectors with the Pauli frame simulator instead. It returns `(detectors, observables)` in the layout of `dem.sample`, arrays of values mod d with shape (shots, detectors) and (shots, observables). The simulator first runs one noiseless reference shot, which `shots` does not count and the arrays do not include. `Program(circuit).sample_measurements(shots)` returns the measurement outcomes as one array of shape (shots, records), with one column for each M, M_X and RESET in circuit order. Both take `dtype=` (int64 by default, `'auto'` for the narrowest of uint8, uint16 and uint32 that holds d - 1) and `chunk_size=`, the most shots simulated at a time. `iter_detectors` and `iter_measurements` yield the same values one chunk at a time, so their memory follows the chunk and not the number of shots. The reference shot draws from Python's `random` module and the frame simulator from NumPy's global generator, so seed both to reproduce a sample:
+`Program(circuit).sample_detectors(shots)` samples detectors with the Pauli frame simulator instead. It returns `(detectors, observables)` in the layout of `dem.sample`, arrays of values mod d with shape (shots, detectors) and (shots, observables). The simulator computes or reuses a noiseless reference shot, which `shots` does not count and the arrays do not include. `Program(circuit).sample_measurements(shots)` returns the measurement outcomes as one array of shape (shots, records), with one column for each M, M_X and RESET in circuit order. Both take `dtype=` (int64 by default, `'auto'` for the narrowest of uint8, uint16 and uint32 that holds d - 1) and `chunk_size=`, the most shots simulated at a time. `iter_detectors` and `iter_measurements` yield the same values one chunk at a time, so their memory follows the chunk and not the number of shots. The reference shot draws from Python's `random` module and the frame simulator from NumPy's global generator, so seed both to reproduce a sample:
 ```python
 import random
 import numpy as np
-from sdim import Program
+from sdim import Circuit, Program
+
+circuit = Circuit(3, 1000003)
+circuit.add_gate('RESET', [0, 1, 2])
+circuit.add_gate('N1', [0, 1], noise_channel='f', prob=0.01)
+circuit.add_gate('M', [2, 0, 1])
+circuit.add_gate('DETECTOR', expr='rec[-2]')
+circuit.add_gate('DETECTOR', expr='rec[-1]')
+circuit.add_gate('LOGICAL_OBSERVABLE', expr='rec[-1]')
 
 random.seed(1)
 np.random.seed(1)
@@ -155,16 +185,26 @@ Under the same seeds these give the values that `Program(circuit).simulate(shots
 
 `sample_measurements(shots, method='tableau')` runs every shot on the stabilizer tableau instead, noise included, as `simulate(shots=1)` does, and returns the same array layout without building a `MeasurementResult` per outcome. Row s holds the outcomes of the s-th of `shots` successive `simulate(shots=1)` calls under the same seeds, with the same draws from both generators, and `measurement_results` and `stabilizer_tableau` are then those of the last shot:
 ```python
+import random
+import numpy as np
+from sdim import Circuit, Program
+
+circuit = Circuit(3, 3)
+circuit.add_gate('H', [0, 1, 2])
+circuit.add_gate('M', [0, 1, 2])
+circuit.add_gate('M', [0, 1, 2])
 random.seed(1)
 np.random.seed(1)
-outcomes = Program(circuit).sample_measurements(1, method='tableau') # Shape (1, 6), the values of simulate(shots=1)
+outcomes = Program(circuit).sample_measurements(1, method='tableau') # Shape (1, 6): circuit order (0, 1, 2, 0, 1, 2), not grouped by qudit as in simulate(shots=1)
 ```
 
 Threads sharing a `Program` take turns running it and reading its results or tableau. Each read sees the last completed state, not necessarily the reading thread's own shot. Calls to `Circuit.add_gate` and `add_gates` on a program's circuits can run between simulations, not midway through a run. Programs using the same circuit also take turns. For parallel simulations use separate circuits and programs. Python and NumPy still use their process-wide random streams: thread scheduling determines draw order, so serialize calls and seeding for reproducibility.
 
+A process can fork while other threads run sdim calls. In the child those calls do not finish and their locks are released: their circuits and programs can be used and keep what the calls did so far, and a tableau or results that a call had not set yet are the program's initial ones.
+
 An iterator does not hold a lock between chunks. Use one consumer per iterator. For a non-basis initial state, chunks run on the program's tableau, so leave the circuits and initial state unchanged until the iterator finishes. Synchronize direct edits to lists, instructions, params, results and tableau arrays yourself; the locks do not protect objects after a read returns them.
 
-`sample_detectors(shots, method="dem")` and `iter_detectors(shots, method="dem")` sample the program's detector error model with the fast walk instead of running the frame simulator: the law of the detectors and observables is the same, the random stream is another one, and the rows are those of `DetectorErrorModel.from_circuit(circuit).sample(shots, seed=s, fast=True)` for one draw s from NumPy's global generator. It needs what `from_circuit` needs (a prime d, and detectors that are deterministic without noise). On the rotated surface code memory circuit above at d = 2, it takes 0.021, 0.20 and 1.4 us per shot with `bit_packed=True` at distance 5, 11 and 21.
+`sample_detectors(shots, method="dem")` and `iter_detectors(shots, method="dem")` sample the program's detector error model with the fast walk instead of running the frame simulator: the law of the detectors and observables is the same, the random stream is another one, and the rows are those of `DetectorErrorModel.from_circuit(circuit).sample(shots, seed=s, fast=True)` for one draw s from NumPy's global generator. It needs a computational basis initial state and what `from_circuit` needs (a prime d, and detectors that are deterministic without noise). On the rotated surface code memory circuit above at d = 2, it takes 0.021, 0.20 and 1.4 us per shot with `bit_packed=True` at distance 5, 11 and 21.
 
 At d = 2 and 3 the frame simulator packs 64 shots into each machine word, one bit plane per word at d = 2 and two at d = 3, so a gate costs a few bitwise operations per 64 shots. It draws the same random numbers in the same order as the one-value-per-shot kernel, which every other d keeps, so the values are the same for the same seeds. Circuits with dense noise (many noise events per shot per other gate) keep the one-value-per-shot kernel, which is faster there. On the rotated surface code memory circuit with p = 0.001 and one thread, at distance 5, 11 and 21, `sample_detectors(shots, dtype='auto')` takes 0.23, 2.6 and 25 us per shot at d = 2 (stim's `compile_detector_sampler().sample` takes 0.49, 4.1 and 27 us) and 0.41, 4.6 and 42 us at d = 3, against 0.93, 10.9 and 102 us before. With `bit_packed=True` it takes 0.22, 2.3 and 23 us at d = 2, against 0.33, 3.5 and 29 us for stim's. [`benchmarks/bench_packed_sampling.py`](https://github.com/events555/sdim/blob/main/benchmarks/bench_packed_sampling.py) runs these timings for sdim, stim and xtim.
 
@@ -207,7 +247,7 @@ circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
 
 dem = DetectorErrorModel.from_circuit(circuit)
 print(dem)
-print(dem.to_lines(approximate=True))
+print(dem.to_lines(approximate=True), end="")
 ```
 prints
 ```plaintext
@@ -374,6 +414,7 @@ The result holds the sparse objects of the note. The analysis costs the same at 
 `sdim.magic.model(circuit)` reads the noise gates. It returns a `MagicModel` with the analysis, a sparse fault table and the mechanisms of the noise gates, held as flat arrays. Each row of the table is a unit fault with its shift `f` of the detectors and observables, as in `sdim.dem`, and its shift `tau` of the axes of the later T gates. `N1` and `N2` are read by the parser of `sdim.dem`, with every channel it supports, and a circuit without T gates gives exactly the mechanisms of `DetectorErrorModel.from_circuit`. `model.law(faults)` and `analysis.law(F, T)` give the exact law of a set of fired faults as an offset and a basis of the coin space over F_d:
 
 ```python
+from sdim import Circuit
 from sdim.magic import model
 
 noisy = Circuit(2, 3)
@@ -403,8 +444,16 @@ A fault that rotates an axis leaves a law whose offset is quadratic in its coeff
 `sdim.magic.compile_sampler(circuit, seed=...)` samples the detectors and observables of such a circuit exactly, as shifts from their noiseless values like every sdim sampler:
 
 ```python
+from sdim import Circuit
 from sdim.magic import compile_sampler
 
+noisy = Circuit(1, 3)
+noisy.add_gate("H", 0)
+noisy.add_gate("T", 0)
+noisy.add_gate("N1", 0, prob=0.01)
+noisy.add_gate("T_INV", 0)
+noisy.add_gate("M_X", 0)
+noisy.add_gate("DETECTOR", expr="rec[0]")
 sampler = compile_sampler(noisy, seed=5, dtype="auto")
 detectors, observables = sampler.sample(100_000)
 ```
@@ -412,6 +461,17 @@ detectors, observables = sampler.sample(100_000)
 `postselect=` keeps the shots in which every listed detector is 0, as for `CompiledDemSampler.sample`, and returns the number of discarded shots as well. The shot count is the number of attempted shots, and the kept rows are the rows of the call without the mask, in order:
 
 ```python
+from sdim import Circuit
+from sdim.magic import compile_sampler
+
+noisy = Circuit(1, 3)
+noisy.add_gate("H", 0)
+noisy.add_gate("T", 0)
+noisy.add_gate("N1", 0, prob=0.01)
+noisy.add_gate("T_INV", 0)
+noisy.add_gate("M_X", 0)
+noisy.add_gate("DETECTOR", expr="rec[0]")
+sampler = compile_sampler(noisy, seed=5, dtype="auto")
 detectors, observables, discarded = sampler.sample(100_000, postselect=range(sampler.num_detectors))
 ```
 
@@ -424,8 +484,16 @@ The faults of a shot come from the walk of `sdim.dem`'s compiled sampler, with t
 `sdim.magic.to_dem(noisy)` (or `model.to_dem()`) exports the mechanisms exactly as a `MagicDetectorErrorModel`: the fault table with its rows `f` and `tau`, and the sign, phase, `img`, `kappa` and chain parent of every T gate's axis. It samples and gives laws as the model does, and its text form (`str`, `from_text`, `write_to_file`, `read_from_file`) reads back to an equal object. A model with chain parents writes them as `parent=A<h>` (format qxdem v2), and a model without them writes qxdem v1. Its `to_generator_lines(approximate=True)` is the first-order decoder model, a `GeneratorLineModel` that shepherd's decoders take as they take any detector error model. Each mechanism becomes the lines of a basis of the smallest span of the outcomes of its faults. The lines contain the support of the exact law and do not keep the law, whose offset is quadratic in the fault (section 6.6 of `sdim/tableau/MAGIC.md`). A circuit without T gates gets the lines of `sdim.dem`. Sampling always uses the exact form:
 
 ```python
+from sdim import Circuit
 from sdim.magic import MagicDetectorErrorModel, to_dem
 
+noisy = Circuit(1, 3)
+noisy.add_gate("H", 0)
+noisy.add_gate("T", 0)
+noisy.add_gate("N1", 0, prob=0.01)
+noisy.add_gate("T_INV", 0)
+noisy.add_gate("M_X", 0)
+noisy.add_gate("DETECTOR", expr="rec[0]")
 dem = to_dem(noisy)
 assert MagicDetectorErrorModel.from_text(str(dem)) == dem   # write_to_file / read_from_file use this text
 lines = dem.to_generator_lines(approximate=True)             # the input of a decoder
@@ -442,9 +510,18 @@ A decoder compiled on these lines ignores how the lines of a rotating fault are 
 shepherd's `union_find` and `pymatching` decoders return their lines with `decode_shots_with_lines`:
 
 ```python
-from sdim.magic import compile_corrector
+from sdim import Circuit
+from sdim.magic import compile_corrector, to_dem
 from shepherd.decoders.union_find import QuditUnionFindDecoder
 
+noisy = Circuit(1, 3)
+noisy.add_gate("H", 0)
+noisy.add_gate("T", 0)
+noisy.add_gate("N1", 0, prob=0.01)
+noisy.add_gate("T_INV", 0)
+noisy.add_gate("M_X", 0)
+noisy.add_gate("DETECTOR", expr="rec[0]")
+dem = to_dem(noisy)
 corrector = compile_corrector(dem)
 decoder = QuditUnionFindDecoder().compile_decoder_for_dem(corrector.lines)
 det, obs = dem.sample(1000, seed=1)
@@ -520,10 +597,12 @@ from shepherd.study import Study
 from shepherd.noise_model import NoiseModel
 from shepherd.codes.css import CSSCode
 
+H_X = []
+H_Z = [[1, -1, 0], [0, 1, -1]]
 S = Study(
     name="my_code_phenom", description="my code, phenomenological",
     experiment="ler", experiment_params={"rounds": "d"},
-    codes=lambda: [CSSCode(3, H_X, H_Z, distance=6, label="mine_n100", family="mine")],
+    codes=lambda: [CSSCode(3, H_X, H_Z, distance=3, label="mine_n3", family="mine")],
     noise=NoiseModel.phenomenological,            # (q, p) -> NoiseModel
     ps=[0.005, 0.01, 0.02],
     decoders=["union_find"], max_shots=50_000, max_errors=300)
@@ -598,8 +677,17 @@ A `Task` whose circuit has a `T` or `T_INV` gate is sampled exactly by `sdim.mag
 At low noise almost every shot has a fault count K near its mean and decodes correctly, so direct sampling needs about 100 / LER shots for 100 failures. `collect(..., sampling="fault_count")` samples each task by K instead. For each k of a window it draws shots in which exactly k mechanisms fire (`sample_with_fault_count`), decodes and post-selects them as the direct mode does, and estimates the logical error rate as sum_k P(K = k) f_k, with P(K = k) exact.
 
 ```python
+from sdim import Circuit
+from shepherd.task import Task
 from shepherd.collect import FaultCountSampling, collect
-stats = collect(tasks=tasks, num_workers=8, max_shots=10**6, save_resume_filepath="fc.jsonl",
+
+circuit = Circuit(2, 3)
+circuit.add_gate("N1", [0, 1], noise_channel="f", prob=0.01)
+circuit.add_gate("M", [0, 1])
+circuit.add_gate("DETECTOR", expr="rec[0] - rec[1]")
+circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[0]")
+tasks = [Task(circuit, "union_find")]
+stats = collect(tasks=tasks, num_workers=0, max_shots=10_000, save_resume_filepath="fc.jsonl",
                 sampling=FaultCountSampling(tail_tolerance=1e-12, allocation="neyman"))
 e = stats[0].fault_count.estimate()      # estimate, standard_error, upper_bound, per-k rates
 ```
@@ -612,7 +700,7 @@ e = stats[0].fault_count.estimate()      # estimate, standard_error, upper_bound
 
 The `genie` decoder predicts each shot's observables by replaying the mechanisms that fired in it (`CompiledDemSampler.apply_fired`), so its rate is exactly 0. It sets `needs_fired = True`, so the worker draws the fired lists for its tasks and calls `decode_shots_fired(detections, fired, sampler)`. Other decoders do not get lists, and their path and speed are as before. By default the genie also checks that each list replays to its row's detectors, so a pipeline that mixes up shots fails loudly. Run it next to a real decoder on the same tasks to separate decoder failures from pipeline errors.
 
-`shepherd.debug.failed_shots(task, shots, seed, limit=10, fault_count=None)` replays a seeded batch of a task and returns the shots its decoder gets wrong, each with its non-zero detectors, the predicted and true observables, and the mechanisms that fired with their `source` (the noise gate), probability and coefficients. The seed fixes the batch, and `fault_count=k` draws shots with exactly k firings, where failures are common.
+`shepherd.debug.failed_shots(task, shots, seed, limit=10, *, fault_count=None, custom_decoders=None)` replays a seeded batch of a task and returns the shots its decoder gets wrong, each with its non-zero detectors, the predicted and true observables, and the mechanisms that fired with their `source` (the noise gate), probability and coefficients. The seed fixes the batch, and `fault_count=k` draws shots with exactly k firings, where failures are common.
 
 ### Results that must not be mixed
 A task's id (its `strong_id`) hashes its detector error model, its decoder and the decoder's `version`, its postselection and its metadata. Results are added together only when all of these match, so:

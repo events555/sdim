@@ -1117,3 +1117,286 @@ def test_a_get_gate_id_replaced_after_known_calls_is_asked(where, d):
     x_id, h_id = GateData(d).get_gate_id("X"), GateData(d).get_gate_id("H")
     ops = _on_both_paths(scenario)
     assert [op[:3] for op in ops] == [("H", "X", x_id)] * 3 + [("R", "H", h_id), ("H", "H", h_id)]
+
+
+def test_missing_run_lock_can_be_created_reentrantly(tmp_path):
+    script = """
+from sdim import Circuit
+import sdim.circuit as module
+
+other = Circuit(1, 2)
+other.operations
+del other._run_lock
+module._append_known = module._no_append_known
+
+class ReentrantCircuit(Circuit):
+    def __getattribute__(self, name):
+        if name == "_run_lock":
+            state = object.__getattribute__(self, "__dict__")
+            state["lookups"] += 1
+            if state["lookups"] == 2:
+                other.add_gate("H", 0)
+        return super().__getattribute__(name)
+
+instance = ReentrantCircuit(1, 2)
+instance.operations
+del instance._run_lock
+instance.lookups = 0
+instance.add_gate("H", 0)
+assert len(instance.operations) == len(other.operations) == 1
+"""
+    proc = subprocess.run([sys.executable, "-P", "-c", script], cwd=tmp_path,
+                          capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(not (hasattr(os, "fork") and hasattr(os, "register_at_fork")),
+                    reason="requires os.fork and os.register_at_fork")
+def test_missing_run_lock_after_another_thread_forks(tmp_path):
+    script = """
+import os
+import signal
+import threading
+import warnings
+from sdim import Circuit
+import sdim.circuit as module
+
+instance = Circuit(1, 2)
+instance.operations
+del instance._run_lock
+module._append_known = module._no_append_known
+ready = threading.Event()
+release = threading.Event()
+
+def hold_lock():
+    with module._RUN_LOCK_MADE:
+        ready.set()
+        release.wait()
+
+thread = threading.Thread(target=hold_lock)
+thread.start()
+assert ready.wait(5)
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", DeprecationWarning)
+    pid = os.fork()
+if pid == 0:
+    signal.alarm(3)
+    instance.add_gate("H", 0)
+    os._exit(0)
+release.set()
+thread.join()
+_, status = os.waitpid(pid, 0)
+assert os.waitstatus_to_exitcode(status) == 0, status
+"""
+    proc = subprocess.run([sys.executable, "-P", "-c", script], cwd=tmp_path,
+                          capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+
+
+def _fork_script_passes(tmp_path, script):
+    proc = subprocess.run([sys.executable, "-P", "-c", script], cwd=tmp_path,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+_FORK_THEN_CHECK = """
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", DeprecationWarning)
+    pid = os.fork()
+if pid == 0:
+    signal.alarm(20)
+    blocking[0] = False
+    check()
+    os._exit(0)
+release.set()
+thread.join()
+_, status = os.waitpid(pid, 0)
+assert os.waitstatus_to_exitcode(status) == 0, status
+"""
+
+
+@pytest.mark.skipif(not (hasattr(os, "fork") and hasattr(os, "register_at_fork")),
+                    reason="requires os.fork and os.register_at_fork")
+@pytest.mark.parametrize("materialized", [False, True])
+def test_fork_while_another_thread_runs_a_program(tmp_path, materialized):
+    # The thread holds the program's and the circuit's locks in simulate's gate loop (show_gate runs
+    # it with and without sdim._native).  The child reaches them through an object that fork does
+    # not look into, so only the thread's sdim frames show them.
+    _fork_script_passes(tmp_path, f"""
+import os
+import signal
+import threading
+import types
+import warnings
+from sdim import Circuit, Program
+
+entered, release, blocking = threading.Event(), threading.Event(), [True]
+
+
+class Blocking(Program):
+    def apply_gate(self, instruction):
+        if blocking[0]:
+            entered.set()
+            release.wait()
+        return super().apply_gate(instruction)
+
+
+held = types.SimpleNamespace(circuit=Circuit(2, 3))
+held.circuit.add_gate("H", 0)
+held.circuit.add_gate("CNOT", 0, 1)
+held.circuit.add_gate("M", [0, 1])
+if {materialized}:
+    held.circuit.operations
+held.program = Blocking(held.circuit)
+thread = threading.Thread(target=held.program.simulate, kwargs={{"show_gate": True}})
+thread.start()
+assert entered.wait(10)
+
+
+def check():
+    held.circuit.add_gate("X", 0)
+    held.program.simulate()
+    Program(held.circuit).sample_measurements(4)
+    assert [op.gate_name for op in held.circuit.operations] == ["H", "CNOT", "M", "M", "X"]
+""" + _FORK_THEN_CHECK)
+
+
+@pytest.mark.skipif(not (hasattr(os, "fork") and hasattr(os, "register_at_fork")),
+                    reason="requires os.fork and os.register_at_fork")
+def test_fork_while_another_thread_makes_the_operations_list(tmp_path):
+    # The store is closed but its list not made yet: the child makes the list when it reads it.
+    _fork_script_passes(tmp_path, """
+import os
+import signal
+import threading
+import types
+import warnings
+from sdim import Circuit
+import sdim.circuit as module
+
+entered, release, blocking = threading.Event(), threading.Event(), [True]
+held = types.SimpleNamespace(circuit=Circuit(2, 2))
+held.circuit.add_gate("H", 0)
+held.circuit.add_gate("CNOT", 0, 1)
+held.circuit.add_gate("M", [0, 1])
+make = module._block_instructions
+
+
+def slow(blocks):
+    if blocking[0]:
+        entered.set()
+        release.wait()
+    return make(blocks)
+
+
+module._block_instructions = slow
+thread = threading.Thread(target=lambda: held.circuit.operations)
+thread.start()
+assert entered.wait(10)
+
+
+def check():
+    held.circuit.add_gate("X", 1)
+    assert [op.gate_name for op in held.circuit.operations] == ["H", "CNOT", "M", "M", "X"]
+""" + _FORK_THEN_CHECK)
+
+
+@pytest.mark.skipif(not (hasattr(os, "fork") and hasattr(os, "register_at_fork")),
+                    reason="requires os.fork and os.register_at_fork")
+@pytest.mark.parametrize("kind", ["circuit", "program"])
+def test_fork_while_another_thread_holds_a_lock_of_a_module_global(tmp_path, kind):
+    _fork_script_passes(tmp_path, f"""
+import os
+import signal
+import threading
+import warnings
+from sdim import Circuit, Program
+import sdim.circuit as module
+
+circuit = Circuit(1, 2)
+circuit.operations
+program = Program(circuit)
+if hasattr(module, "_no_append_known"):
+    module._append_known = module._no_append_known
+lock = circuit._run_lock if "{kind}" == "circuit" else program._lock
+entered, release, blocking = threading.Event(), threading.Event(), [True]
+
+
+def hold():
+    with lock:
+        entered.set()
+        release.wait()
+
+
+thread = threading.Thread(target=hold)
+thread.start()
+assert entered.wait(10)
+
+
+def check():
+    circuit.add_gate("H", 0)
+    program.simulate()
+""" + _FORK_THEN_CHECK)
+
+
+@pytest.mark.skipif(not (hasattr(os, "fork") and hasattr(os, "register_at_fork")),
+                    reason="requires os.fork and os.register_at_fork")
+def test_fork_while_another_thread_runs_a_pending_reference_shot(tmp_path):
+    # The thread has taken the program's pending reference shot and not set its results yet: in the
+    # child the program is as between calls, and gives the seeded results of a fresh one.
+    _fork_script_passes(tmp_path, """
+import contextlib
+import copy
+import os
+import random
+import signal
+import threading
+import warnings
+import numpy as np
+from sdim import Circuit, Program
+import sdim.program as module
+
+entered, release, blocking = threading.Event(), threading.Event(), [False]
+circuit = Circuit(3, 3)
+for q in range(3):
+    circuit.add_gate("H", q)
+circuit.add_gate("CNOT", 0, 1)
+circuit.add_gate("N1", 1, prob=0.2)
+circuit.add_gate("M", [0, 1, 2])
+program = Program(circuit)
+for _ in range(5):      # a later call keeps a frame cache and leaves its reference shot pending
+    program.sample_measurements(10)
+    if program.__dict__["_pending_reference"] is not None:
+        break
+assert program.__dict__["_pending_reference"] is not None
+draws = module.private_draws
+
+
+@contextlib.contextmanager
+def slow(rng):
+    if blocking[0]:
+        entered.set()
+        release.wait()
+    with draws(rng):
+        yield
+
+
+module.private_draws = slow
+blocking[0] = True
+thread = threading.Thread(target=lambda: program.measurement_results)
+thread.start()
+assert entered.wait(10)
+
+
+def check():
+    fresh = Program(copy.deepcopy(circuit))
+    for seed in (1, 2):
+        random.seed(seed)
+        np.random.seed(seed)
+        ours = program.sample_measurements(20)
+        random.seed(seed)
+        np.random.seed(seed)
+        assert np.array_equal(ours, fresh.sample_measurements(20))
+    program.simulate()
+    assert len(program.measurement_results) == 3
+""" + _FORK_THEN_CHECK)
