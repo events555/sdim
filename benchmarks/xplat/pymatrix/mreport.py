@@ -50,7 +50,13 @@ KNOWN = [
     dict(id="T1", cls="flaky test (CPU-time ratio, thin margin on Python 3.14)", cond=lambda v: v["python"] >= (3, 14),
          test=r"^tests/test_dem_robustness\.py::test_bytecode_scan_is_a_small_part_of_the_symbolic_call$",
          text="asserts scan/total CPU time < 0.4; the ratio is 0.33-0.36 on 3.14 (0.24 on 3.12) whatever the "
-              "dependencies, so a rare outlier fails it (b11 matrix: 1 failure, 0 in ~600 reruns)"),
+              "dependencies, so a rare outlier fails it (b11 and b12m matrices: 1 failure each, both SDIM_NO_NATIVE=1; "
+              "0 in ~600 + 12 reruns)"),
+    dict(id="C", cls="test bug (timed outside the product's GC pause)", cond=lambda v: v["python"] < (3, 12),
+         test=r"^tests/test_dem_backward\.py::test_compile_time_is_linear_in_rounds$", log=r"large / small < 9",
+         text="timed _compile(c).mechanisms(True) with the cyclic collector running, which from_circuit pauses; on "
+              "3.11 its collections add a step between 600 and 1200 rounds, ratio 7.4-11 vs bound 9; fixed on "
+              "wp7-pyver 252b6ff (times inside sdim.dem._gc_paused)"),
     dict(id="A", cls="dependency version (cirq-core >= 1.8) + thin test tolerance", cond=lambda v: v["cirq-core"] >= (1, 8),
          test=r"^tests/test_tomography\.py::test_random_circuits\[", log=r"The sum of the amplitudes is not approximately 1",
          text="cirq-core 1.8 no longer renormalizes final_state_vector, so the complex64 reference drifts up to 1.14e-5 "
