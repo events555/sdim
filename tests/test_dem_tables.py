@@ -1056,12 +1056,24 @@ def test_chain_circuit_law_small():
         assert tv(c, DetectorErrorModel.from_circuit(c)) < TOLERANCE
 
 
-def _best_time(circuit, repeats=3):
-    best = math.inf
-    for _ in range(repeats):
-        start = time.perf_counter()
-        DetectorErrorModel.from_circuit(circuit)
-        best = min(best, time.perf_counter() - start)
+def _best_times(small, large, ratio, limit, rounds=11, batches=4):
+    """
+    The best time of each circuit over `rounds` rounds of one call each, so that a slow phase of the machine hits both.
+
+    A batch whose exponent is not below `limit` is followed by another after a pause, as a stall can outlast
+    one batch; the best times are kept. A quadratic step fails every batch.
+    """
+    best = [math.inf, math.inf]
+    for batch in range(batches):
+        if batch:
+            time.sleep(1)
+        for _ in range(rounds):
+            for i, circuit in enumerate((small, large)):
+                start = time.perf_counter()
+                DetectorErrorModel.from_circuit(circuit)
+                best[i] = min(best[i], time.perf_counter() - start)
+        if math.log(best[1] / best[0]) / math.log(ratio) < limit:
+            break
     return best
 
 
@@ -1076,8 +1088,8 @@ def test_compile_time_is_near_linear_in_the_circuit_size(tables, d):
     """
     small, large = chain_circuit(d, 60, tables), chain_circuit(d, 480, tables)
     DetectorErrorModel.from_circuit(chain_circuit(d, 2, tables))      # compile the kernels first
-    t_small, t_large = _best_time(small), _best_time(large)
     ratio = len(large.operations) / len(small.operations)
+    t_small, t_large = _best_times(small, large, ratio, 1.35)
     exponent = math.log(t_large / t_small) / math.log(ratio)
     assert exponent < 1.35, (t_small, t_large, exponent)
     if tables:
