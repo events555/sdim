@@ -1,0 +1,6 @@
+pytest
+stim
+pymatching
+matplotlib
+scipy
+nanobind==3.1.0

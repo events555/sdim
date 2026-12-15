@@ -210,6 +210,20 @@ def test_many_probabilities_merge_exactly():
         assert _bits(merge_subgroup_probabilities(*pis)) == _bits(_oracle(*pis))
 
 
+
+def test_merge_takes_any_real_number_like_math_log1p_did():
+    """Fractions and Decimals merge exactly at any count; NumPy integers and 0-d arrays merge as floats."""
+    for pis in ((Fraction(1, 3), Fraction(1, 5), Fraction(2, 7)), (decimal.Decimal("0.1"),) * 3,
+                (Fraction(1, 3), 0.25)):
+        assert _bits(merge_subgroup_probabilities(*pis)) == _bits(_oracle(*pis))
+    for pis in ((np.array(0.1), np.array(0.2)), (np.array(0.1), 0.2, 0.3), (np.int64(0), 0.25), (np.int64(1), 0.25)):
+        assert _bits(merge_subgroup_probabilities(*pis)) == _bits(merge_subgroup_probabilities(*map(float, pis)))
+    for p in (np.array(0.1), np.int64(0), Fraction(1, 10)):
+        dem = DetectorErrorModel(3, 1, 0, [ErrorMechanism(p, [{0: 1}], "a"), ErrorMechanism(p, [{0: 2}], "b"),
+                                           ErrorMechanism(p, [{0: 1}], "c")])
+        dem.merge_lines()
+        assert _bits(dem.mechanisms[0].probability) == _bits(_oracle(*(float(p),) * 3))
+
 def test_bad_probabilities_raise():
     for bad in (-0.1, 1.5, math.nan):
         with pytest.raises(ValueError, match="cannot merge"):

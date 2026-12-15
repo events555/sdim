@@ -218,16 +218,36 @@ def test_matches_gate_loop_on_random_circuits(always_compile, d, mode):
     assert runs[0] > 0
 
 
+def _compile_seconds(buffer):
+    """The wall time of the compiles in a numba "numba:compile" recorder's buffer, nested ones counted once."""
+    total, depth, begin = 0.0, 0, None
+    for stamp, event in buffer:
+        if event.is_start:
+            if depth == 0:
+                begin = stamp
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                total += stamp - begin
+    return total
+
+
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("d", LARGE_PRIMES)
 def test_matches_gate_loop_at_large_dimension(always_compile, d, mode):
-    start = time.perf_counter()
-    with counting_runs() as runs:
-        for seed in range(6):
-            circuit = build_circuit(d, 2 + seed % 5, 60, 100 + seed)
-            assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
+    from numba.core import event
+    # numba compiles the kernels for the int32 copy of the tableau on their first call, 15 to 30 s on
+    # a cold cache, so the time bound leaves out the compiles (not the loads from numba's cache).
+    with event.install_recorder("numba:compile") as compiles:
+        start = time.time()
+        with counting_runs() as runs:
+            for seed in range(6):
+                circuit = build_circuit(d, 2 + seed % 5, 60, 100 + seed)
+                assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
+        elapsed = time.time() - start
     assert runs[0] > 0
-    assert time.perf_counter() - start < 20
+    assert elapsed - _compile_seconds(compiles.buffer) < 20
 
 
 @pytest.mark.parametrize("d", [2, 3] + LARGE_PRIMES)
@@ -716,6 +736,144 @@ def test_native_draws_match_the_gate_loop(d):
         assert stock == (name in ("module", "Random", "_Subclass")), name
 
 
+@pytest.mark.parametrize("d,n", [(2, 8), (2, 70), (3, 8), (2147483629, 8)])
+def test_one_shot_keeps_what_a_patched_choice_returns(monkeypatch, d, n):
+    # The native shot keeps outcomes as int64s, so a generator that is not stock runs the gate loop,
+    # which keeps the drawn objects as they are, raises their own TypeError, and draws as before.
+    circuit = Circuit(n, d)
+    for q in range(n):
+        circuit.add_gate("H", q)
+    circuit.add_gate("M", list(range(n)))
+    original = random.choice
+    for wrap in (float, np.int64, lambda v: v + 2 ** 64, lambda v: "x"):
+        outs = []
+        for oracle in (False, True):
+            random.seed(1)
+            program = Program(circuit)
+            monkeypatch.setattr(random, "choice", lambda seq: wrap(original(seq)))
+            with gate_by_gate() if oracle else contextlib.nullcontext():
+                try:
+                    program.simulate()
+                    error = None
+                except TypeError as exc:
+                    error = str(exc)
+            monkeypatch.setattr(random, "choice", original)
+            values = [r.measurement_value for rounds in program.measurement_results for shots in rounds for r in shots]
+            outs.append((error, [(type(v), v) for v in values], random.getstate()))
+        assert outs[0] == outs[1]
+        assert (outs[0][0] is None) == (wrap(0) != "x")
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_frame_reference_takes_what_a_patched_choice_returns(monkeypatch, d):
+    # sample_detectors runs its reference shot in sdim._native in one pass (Program._fused_reference),
+    # whose loop keeps each draw as an int64; a generator that is not stock takes the other path,
+    # which samples and draws as the stock one does for draws of the same values.
+    from sdim._backend import _native
+
+    def circuit():                  # a new one per call: no shared frame cache
+        c = Circuit(8, d)
+        for r in range(40):
+            for q in range(8):
+                c.add_gate("H", q)
+            for q in range(0, 7, 2):
+                c.add_gate("CNOT", q, q + 1)
+            c.add_gate("N1", list(range(8)), noise_channel="d", prob=0.01)
+            c.add_gate("M", list(range(8)))
+            if r:
+                c.add_gate("DETECTOR", expr="rec[-1] - rec[-9]")
+        return c
+
+    fused = Program._fused_reference
+    taken = []
+
+    def spy(self, shots):
+        result = fused(self, shots)
+        taken.append(result is not None)
+        return result
+
+    monkeypatch.setattr(Program, "_fused_reference", spy)
+    original = random.choice
+    outs = []
+    for wrap in (None, float, np.int64, lambda v: v):
+        random.seed(7)
+        np.random.seed(7)
+        if wrap is not None:
+            monkeypatch.setattr(random, "choice", lambda seq: wrap(original(seq)))
+        try:
+            detectors, observables = Program(circuit()).sample_detectors(20)
+        finally:
+            monkeypatch.setattr(random, "choice", original)
+        outs.append((detectors.tolist(), observables.tolist(), random.getstate()))
+    assert taken == [_native() is not None, False, False, False]
+    assert all(out == outs[0] for out in outs[1:])
+
+
+def test_qubit_bit_rows_take_what_a_patched_choice_returns(monkeypatch, always_compile):
+    # The bit-packed loop hands numba the phase bit, not the drawn object, which the gate loop keeps.
+    n = 8
+    circuit = Circuit(n, 2)
+    for q in range(n):
+        circuit.add_gate("H", q)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", list(range(n)))
+    circuit.add_gate("RESET", list(range(n)))
+    circuit.add_gate("M", list(range(n)))
+    original = random.choice
+    for wrap in (float, np.int64, lambda v: v + 2 ** 64, lambda v: "x"):
+        outs = []
+        for oracle in (False, True):
+            random.seed(1)
+            program = Program(circuit)
+            monkeypatch.setattr(random, "choice", lambda seq: wrap(original(seq)))
+            with gate_by_gate() if oracle else contextlib.nullcontext():
+                try:
+                    program.simulate(shots=3, force_tableau=True)
+                    error = None
+                except TypeError as exc:
+                    error = str(exc)
+            monkeypatch.setattr(random, "choice", original)
+            values = [r.measurement_value for rounds in program.measurement_results for shots in rounds for r in shots]
+            outs.append((error, [(type(v), v) for v in values], random.getstate()))
+        assert outs[0] == outs[1]
+        assert (outs[0][0] is None) == (wrap(0) != "x")
+
+
+@pytest.mark.parametrize("hook", ["__deepcopy__", "__setstate__"])
+@pytest.mark.parametrize("d", [2, 3])
+def test_copy_hooks_on_the_class_run_once_per_shot(monkeypatch, hook, d):
+    # Each shot deep-copies its initial tableau (the default one included), so a hook installed on
+    # ExtendedTableau runs once per shot, and once more for __setstate__ when Program makes its tableau.
+    from sdim.tableau.tableau_prime import ExtendedTableau
+
+    calls = []
+    own = ExtendedTableau.__deepcopy__
+
+    def deepcopy_hook(self, memo):
+        calls.append(random.random())
+        return own(self, memo)
+
+    def setstate_hook(self, state):
+        calls.append(random.random())
+        self.__dict__.update(state)
+
+    if hook == "__deepcopy__":
+        monkeypatch.setattr(ExtendedTableau, "__deepcopy__", deepcopy_hook)
+    else:
+        monkeypatch.setattr(ExtendedTableau, "__setstate__", setstate_hook, raising=False)
+    circuit = Circuit(8, d)
+    for q in range(8):
+        circuit.add_gate("H", q)
+    circuit.add_gate("M", list(range(8)))
+    for explicit in (False, True):
+        for shots in (1, 3):
+            calls.clear()
+            program = Program(circuit, ExtendedTableau(8, d) if explicit else None)
+            random.seed(5)
+            program.simulate(shots=shots, force_tableau=shots > 1)
+            assert len(calls) == shots + (hook == "__setstate__"), (explicit, shots)
+
+
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
 @pytest.mark.parametrize("raise_at", [1, 4, 9])
 @pytest.mark.parametrize("native_run", [True, False])
@@ -859,7 +1017,7 @@ def test_tableau_qubit_residues_do_not_overwrite_raw_draws(monkeypatch):
     circuit.add_gate("H", 0)
     circuit.add_gate("M", 0)
     monkeypatch.setattr(random, "choice", lambda seq: -3)
-    for kwargs in ({"dtype": np.int16}, {"bit_packed": True}):
+    for kwargs in ({}, {"dtype": np.int16}, {"bit_packed": True}):
         program = Program(circuit)
         row = program.sample_measurements(1, method="tableau", **kwargs)
         assert row.tolist() == [[1]]
