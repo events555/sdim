@@ -5,6 +5,8 @@
 `FINAL-HEAD t35 ci-probe-2 timing-fix: v2 exponent test + v3 law-oracle refusal windows, A/B proof on macOS Intel run 3, no further trigger 2c7315229464138a5e311a35fc6bf502bf6acaf0`
 
 `FINAL-HEAD t32 ci-probe-2 timing-fix: v2 (63fe74f) = interleaved best-of-11 exponent test with up to 4 batches, wall clock; pooled A/B old 4/90 + 1/90 on macOS arm64/Intel, v2 0/30 on every leg; superseded by 2c73152 (adds the law refusal windows, test files only) 63fe74f37bef7659461a6c26baaae9150904afe4`
+
+This report, `READING-THE-RUN.md` section 12, the run data and the control outputs are on `wp7-ci-probe-2` (ed46f59, `[skip ci]`, only `reports/` added).
 `wp7-timing-fix` is a fast-forward chain on `origin/wp7-merge-b24` 833185b: 4082c49 (v1) -> 63fe74f (v2) -> **2c73152 (v3)**,
 pushed 07:04 PST, `[skip ci]`, trailer present. Against b24 it changes `tests/test_dem_tables.py` and `tests/test_law_oracle.py`
 only (89 insertions, 56 deletions); no bound, parametrization, later assertion or environment switch is changed.
