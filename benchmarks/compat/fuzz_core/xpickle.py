@@ -18,6 +18,9 @@ A probe seeds `random` and NumPy's global generator, then records canon() of the
 few seeded calls (Program(c).sample_measurements(4), p.sample_measurements(4), t.hadamard(0)).
 Run every env one process at a time under `ulimit -v` (8 GB was used): before 4179eb7 (fuzz-core F7)
 the probe of a 2**40-qudit circuit grew until the OOM killer stopped it, where bc3bd5d raised at once.
+Use the same cap for every load that compare reads: bc3bd5d's error for such a circuit depends on it
+(_ArrayMemoryError under the cap; ValueError "array is too big" without one where the host
+overcommits memory, as login nodes with vm.overcommit_memory=1 do).
 """
 
 from __future__ import annotations
