@@ -16,6 +16,7 @@ import threading
 import pytest
 
 from sdim import Circuit, Program
+from sdim.tableau.tableau_prime import ExtendedTableau
 from sdim.dem import line_probability
 
 from .test_frame_cache_threads import _memory
@@ -216,6 +217,18 @@ def test_a_loaded_circuit_pickles_as_at_bc3bd5d(protocol):
     assert str(pickle.loads(again)) == str(circuit)
     program = pickle.loads(pickle.dumps(Program(circuit), protocol=protocol))
     assert pickle.dumps(program, protocol=protocol).count(b"dimension") == 1
+
+
+def test_a_program_too_large_for_its_tableau_fails_in_program_as_at_bc3bd5d():
+    """bc3bd5d's Program() made the default tableau, so a size whose blocks cannot be allocated raised
+    there at once.  With the tableau pending, Program(Circuit(2**40, 2)) returned, and its first shot
+    built a result list per qudit for about a minute, until memory ran out, before making it."""
+    n = 2 ** 40
+    with pytest.raises((MemoryError, ValueError)) as eager:
+        ExtendedTableau(n, 2)
+    with pytest.raises(type(eager.value)) as lazy:
+        Program(Circuit(n, 2))
+    assert str(lazy.value) == str(eager.value)
 
 
 @pytest.mark.parametrize("cls", [Program, _SubProgram])
