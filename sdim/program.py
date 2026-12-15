@@ -10,7 +10,7 @@ from .tableau import tableau_prime as _tableau_prime
 from .tableau.tableau_gates import *
 from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
 from .pauli_channel import pauli_table_sampler
-from .tableau._draws import private_draws, replay_choices
+from .tableau._draws import private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
 from ._jit import _kernel
 from ._random import randint as _randint
@@ -3572,9 +3572,6 @@ class _FrameCache:
         # see sdim._reference_affine): made whole, then set by one assignment.
         self.random_rows = None
         self.affine = None
-        # (n, d) where the initial tableau copied was the default one that Program.__init__ left
-        # pending (see Program._make_identity), else None: see matches.
-        self.identity = None
 
     @staticmethod
     def snapshot(circuits) -> tuple:
@@ -3608,16 +3605,8 @@ class _FrameCache:
 
     def matches(self, program) -> bool:
         """Whether nothing the cached build read has changed since (see the class docstring)."""
-        if program._tableau_size() != self.size or not self.same_circuits(program.circuits):
-            return False
-        initial = program.__dict__.get("initial_tableau")
-        if (type(initial) is PendingIdentity and self.identity is not None
-                and copyreg.dispatch_table.get(ExtendedTableau) is None
-                and (initial.num_qudits, initial.dimension) == self.identity):
-            # The default tableau of (n, d) is made the same every time (see Program._make_identity):
-            # it equals the copy, which was one, so it is left pending rather than made and compared.
-            return True
-        return _same_tableau(_tableau_arrays(program.initial_tableau), self.initial[1])
+        return (program._tableau_size() == self.size and self.same_circuits(program.circuits)
+                and _same_tableau(_tableau_arrays(program.initial_tableau), self.initial[1]))
 
     def same_circuits(self, circuits) -> bool:
         """Whether `circuits` are the snapshot's circuits, with the same instructions and params."""
@@ -5164,10 +5153,6 @@ class Program:
         current tableau of another size than the initial one, or draws that are not
         random.choice(range(q)) once per random measurement, q being the dimension.
         """
-        pending = self.__dict__.get("initial_tableau")
-        identity = None
-        if type(pending) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None:
-            identity = (pending.num_qudits, pending.dimension)
         initial = self.initial_tableau
         if type(initial) is not ExtendedTableau or (initial.num_qudits, initial.dimension) != size:
             return None
@@ -5180,9 +5165,8 @@ class Program:
                         if not result.deterministic)
         replay = random.Random()
         replay.setstate(state_before)
-        if not replay_choices(replay, draws, d):
-            for _ in range(draws):
-                replay.choice(range(d))
+        for _ in range(draws):
+            replay.choice(range(d))
         if replay.getstate() != state_after:
             return None
         try:
@@ -5193,7 +5177,6 @@ class Program:
         cache = _FrameCache(entries, fields, params, copies, (initial_copy, _compact_tableau(_tableau_arrays(initial_copy))), size,
                             ir_array, detector_info, noise_model, plan, draws, state_before, reference)
         cache.state_key = _random_state_key(state_before)
-        cache.identity = identity
         if records is not None and np.array_equal(records.slots, plan.record_qudit):
             cache.random_rows = np.flatnonzero(~records.deterministic.astype(bool))
         elif records is None:
@@ -5222,9 +5205,8 @@ class Program:
             state = random.getstate()
         if detectors or same:
             d = int(cache.size[1])
-            if not replay_choices(None, cache.draws, d):
-                for _ in range(cache.draws):
-                    random.choice(range(d))
+            for _ in range(cache.draws):
+                random.choice(range(d))
             self._pending_reference = _PendingReference(cache, state, True, True)
             # The earlier shot's results and tableau are no longer the program's: free them.
             self._measurement_results = self._stabilizer_tableau = None

@@ -403,41 +403,6 @@ def test_shared_cache_and_another_initial_tableau():
 
 
 @needs_stores
-@pytest.mark.parametrize("d", [2, 3])
-def test_cached_calls_leave_the_default_tableau_pending(d):
-    """A cached call on a Program with the default tableau does not make it; one set later is checked."""
-    from sdim.tableau.tableau_prime import PendingIdentity
-    c, _ = _store_memory(d)
-    random.seed(d)
-    np.random.seed(d)
-    for _ in range(2):
-        _check_against_fresh(Program(c), "sample_detectors", 30, lambda: Program(c))
-    program = Program(c)
-    for _ in range(2):
-        fresh = _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
-        assert type(program.__dict__["initial_tableau"]) is PendingIdentity
-    assert _values(program.measurement_results) == _values(fresh.measurement_results)
-    assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
-    # Made by the read, then changed in place: the next calls are not the cached one's.
-    program.initial_tableau.phase_vector[0] = 1
-    snapshot = copy.deepcopy(program.initial_tableau)
-
-    def changed():
-        f = Program(c, tableau=copy.deepcopy(snapshot))
-        f.initial_tableau = copy.deepcopy(snapshot)
-        return f
-
-    for _ in range(2):
-        f = _check_against_fresh(program, "sample_detectors", 30, changed)
-        assert _values(program.measurement_results) == _values(f.measurement_results)
-    # Back to the default tableau, on this program and on new ones, while the cache is the changed one's.
-    program.initial_tableau = Program(c).initial_tableau
-    _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
-    for _ in range(2):
-        _check_against_fresh(Program(c), "sample_detectors", 30, lambda: Program(c))
-
-
-@needs_stores
 def test_shared_cache_after_the_instructions_are_made():
     """Reading c.operations ends the store form: later Programs are checked against the instructions."""
     c, _ = _store_memory(5)
