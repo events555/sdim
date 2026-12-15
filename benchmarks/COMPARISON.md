@@ -31,6 +31,30 @@ anything. See
 [`compare/README.md`](compare/README.md) for the harness, its options and how each tool's
 environment is installed.
 
+### Later decoder remeasurement
+
+The nine historically losing decoder cells were remeasured with the b17 native wheel
+(`81ec04d`) and Stim+PyMatching on Perlmutter node `nid004964`. Each value is the median of
+five fresh-process rounds, with the two tools and an experimental candidate interleaved under
+a node-local lock and pinned to CPU 1. Six groups potentially affected by an unlocked
+diagnostic were rerun in full, irrespective of their values. Each process used one thread.
+Noise was depolarizing at p = 0.001, with L rounds
+at distance L. The graphs and sampled inputs differ between the tools; close medians are not
+evidence of a statistically significant difference. These results do not replace the b12a
+headline table or establish the result of a full b17 sweep.
+
+| Cell | b17 ns/shot | Stim+PyMatching ns/shot |
+|---|---:|---:|
+| default repetition L5 | 19.22 | 43.58 |
+| default rotated L3 | 26.59 | 58.85 |
+| fast unrotated L5 | 687.62 | 681.53 |
+| fast unrotated L11 | 10214.58 | 10269.51 |
+| fast unrotated L13 | 17354.94 | 17532.47 |
+| fast unrotated L15 | 27854.49 | 27964.53 |
+| fast unrotated L17 | 42468.50 | 42009.70 |
+| fast rotated L17 | 20626.41 | 20559.12 |
+| fast rotated L21 | 41297.11 | 38850.21 |
+
 ## Summary
 
 **Correctness.** Every comparison agrees:
