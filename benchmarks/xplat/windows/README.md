@@ -119,3 +119,38 @@ What only real Windows can show:
 - The GetProcessTimes tick.
 - NT file locking and sharing modes.
 - multiprocessing spawn on a real NT kernel.
+- Which `msvcp140.dll` the wheel vendors, and whether the wheel loads without the VC++
+  redistributable (next section).
+
+## MSVC runtime DLLs (real Windows only)
+
+With the default `/MD`, the MSVC-built `_native.pyd` imports `MSVCP140.dll`, `VCRUNTIME140.dll`,
+`VCRUNTIME140_1.dll` and the `api-ms-win-crt-*` set. python.org's CPython ships only the two
+vcruntime DLLs. cibuildwheel's default Windows repair command,
+`delvewheel repair -w {dest_dir} -v {wheel}`, therefore vendors `msvcp140.dll` as
+`sdim.libs/msvcp140-<hash>.dll` and patches `sdim/__init__.py`. In run 48901025953 it took the
+first copy on the runner's PATH, a JDK's 14.40, for an extension built by toolset 14.52, and it
+warned about the mismatch. If the DLL fails to load, `sdim._backend` falls back to numba without a
+warning; only `report()` shows the `ImportError`.
+
+This branch carries two fixes, in separate commits (8a3551e and 7f67496), so either can be
+integrated alone:
+
+- **delvewheel with `--add-path C:\Windows\System32`** in `[tool.cibuildwheel.windows]` of
+  `pyproject.toml`. delvewheel searches that directory before PATH, so it vendors the runner's
+  installed redistributable.
+- **Static runtime `/MT`** (`CMAKE_MSVC_RUNTIME_LIBRARY` under `if(MSVC)` in
+  `native/CMakeLists.txt`). Nothing is left to vendor. It is safe for this tree because NumPy
+  buffers are freed by the extension's own capsule deleters, and nanobind's ABI tag keeps /MT and
+  /MD modules apart.
+
+Neither changes the compiled sdim code. With `/MT`, CRT math comes from the build SDK instead of
+the machine's `ucrtbase.dll`, and the fingerprints do not depend on libm's last bits (see
+`SDIM_WINE_LIBM_PERTURB`), so no fingerprint should change. On real Windows, check:
+
+- the `copying ... msvcp140.dll` line of `delvewheel -v`, with no "newer platform toolset"
+  warning;
+- the imports of the `.pyd`:
+  `python -c "import pefile,sys; p=pefile.PE(sys.argv[1]); print([e.dll.decode() for e in p.DIRECTORY_ENTRY_IMPORT])" <pyd>`;
+- that `python -P -c "import sdim._backend as b; print(b.report())"` says `native` on a machine
+  without the VC++ redistributable.
