@@ -1283,7 +1283,9 @@ struct LaneWordSink : LaneBitsSink {
     [[gnu::always_inline]] static inline void xor_window(uint8_t* p, uint64_t v) {
         // One read-modify-write instruction: a load before the store would map the zero page on
         // the first touch of the fresh output and its store then fault again, onto small pages.
-#if SDIM_WALK_X86
+        // GNU inline assembly only: MSVC has no inline assembler on x64 (C4235), so it takes the
+        // portable read-modify-write below, which gives the same bytes.
+#if SDIM_WALK_X86 && (defined(__GNUC__) || defined(__clang__))
         asm("xorq %1, %0" : "+m"(*reinterpret_cast<uint64_t*>(p)) : "r"(v));
 #else
         uint64_t x;

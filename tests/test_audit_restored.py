@@ -1,47 +1,22 @@
 """
-Audit (WP7 Part A): the bc3bd5d forms of tests that the integration branch removed or relaxed,
-and equal-or-stronger replacements where the original assumed something that no longer holds.
+Audit (WP7): the bc3bd5d form of a test that the integration branch replaced, made exact, the
+accuracy of rank >= 2 line probabilities against mpmath (audit finding A2), and the errors of deleting
+`Circuit.operations` and `Program.initial_tableau`, which became properties (audit finding B4-2).
 
-Each test names the test it restores. Where the original is kept verbatim, only imports changed.
+The replacements for the relaxed tests of test_dem_backward.py, test_dem_table_sampler.py and the removed
+gc test of test_circuit_bulk.py are in those files.
 """
 
-import gc
 import math
 import random
-import sys
 import threading
-import time
 
-import numpy as np
 import pytest
 
-import sdim.dem as dem_module
 from sdim import Circuit, Program
 from sdim.dem import line_probability
 
-from ._timing import cpu_clock
-from .test_dem_backward import rep_code
-from .test_dem_table_sampler import hand_model
 from .test_frame_cache_threads import _memory
-
-
-# tests/test_circuit_bulk.py::test_add_gates_leaves_the_collector_as_it_found_it (removed by 3eba530),
-# verbatim: add_gates leaves the collector enabled after a call and after a refused call, and leaves it
-# disabled when the caller disabled it.
-def test_add_gates_leaves_the_collector_as_it_found_it():
-    c = Circuit(4, 3)
-    assert gc.isenabled()
-    c.add_gates("H", [0, 1, 2])
-    assert gc.isenabled()
-    with pytest.raises(ValueError):
-        c.add_gates("CNOT", [0, 1], [0, 2])
-    assert gc.isenabled()
-    gc.disable()
-    try:
-        c.add_gates("H", [0, 1, 2])
-        assert not gc.isenabled()
-    finally:
-        gc.enable()
 
 
 def _is_ordered_subsequence(draws, expected):
@@ -93,66 +68,210 @@ def test_reading_the_reference_shot_does_not_rewind_random_in_another_thread_dra
     assert draws and _is_ordered_subsequence(draws, expected)
 
 
-# tests/test_line_probability_rank1.py::test_higher_ranks_keep_the_formula, bc3bd5d form (exact
-# equality with libm's formula). b1459c8 relaxed it to 2 ulp for other platforms' libm and says the
-# bits are "the same as before on Linux": this checks that claim where it was made. It fails on b10
-# (audit finding A2): rank >= 2 lines round each step once, and p = 0.43276706790505337 at k = 2
-# changes in the last bit for q = 2, 3 and 65537 (about 7.5% of random inputs change on Linux).
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the claim is about glibc's libm")
-@pytest.mark.xfail(strict=True, reason="audit finding A2: rank >= 2 line probabilities changed on Linux")
+# tests/test_line_probability_rank1.py::test_higher_ranks_keep_the_formula asserted equality with glibc's
+# -expm1(q ** (1 - k) * log1p(-p)) until b1459c8, which made each step of rank >= 2 lines round once
+# (audit finding A2): glibc's log1p and expm1 are not correctly rounded, so on Linux 242 of the 3,018
+# inputs of benchmarks/compat/line_probability_sweep.py change, by 1 or 2 ulp. The relaxed test only
+# checks 2 ulp from the C library; this pins the new rule against mpmath instead: the result is exactly
+# the stepwise correctly rounded value, within 2 ulp of the exact value on the old test's inputs, and
+# within 3.5 ulp everywhere (0.5 for the last rounding plus at most 3 for the three before it, since
+# the condition number of 1 - exp(x) is below 1). The worst seen is 2.34 ulp, as for glibc's formula.
+def _nearest(x):
+    from mpmath.libmp import round_nearest, to_float
+    return to_float(x._mpf_, rnd=round_nearest)
+
+
+def _stepwise_and_exact(p, q, k):
+    import mpmath
+    with mpmath.workprec(300):
+        log_keep = _nearest(mpmath.log1p(-mpmath.mpf(p)))
+        w = _nearest(mpmath.mpf(1) / mpmath.mpf(q) ** (k - 1))
+        x = _nearest(mpmath.mpf(w) * mpmath.mpf(log_keep))
+        stepwise = _nearest(-mpmath.expm1(mpmath.mpf(x)))
+        exact = -mpmath.expm1(mpmath.mpf(q) ** (1 - k) * mpmath.log1p(-mpmath.mpf(p)))
+        return stepwise, exact
+
+
+def _ulps(value, exact):
+    return abs(float((value - exact) / math.ulp(_nearest(exact))))
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537])
-def test_higher_ranks_keep_the_formula_exactly_on_linux(q):
+def test_higher_ranks_are_the_correctly_rounded_steps(q):
     for p in (0.43276706790505337, 0.01, 0.3):
         for k in (2, 3):
-            assert line_probability(p, q, k) == -math.expm1(float(q) ** (1 - k) * math.log1p(-p))
+            stepwise, exact = _stepwise_and_exact(p, q, k)
+            assert line_probability(p, q, k) == stepwise, (p, q, k)
+            assert _ulps(line_probability(p, q, k), exact) <= 2, (p, q, k)
 
 
-# tests/test_dem_table_sampler.py::test_threads_do_not_change_the_samples_of_a_table_model asserted
-# min(used) == 1 (small batches on one thread); f47488d relaxed it to set(used) <= {1, threads}, which
-# no longer checks the small batches. This records the threads of each call: the small batches
-# (1000 and 7 shots) use at most one thread, whether they reach `_run_tasks` (numba) or not (native).
-@pytest.mark.parametrize("threads", [2, 4])
-def test_small_batches_of_a_table_model_stay_on_one_thread(monkeypatch, threads):
-    dem = hand_model(1000003)
-    monkeypatch.setattr(dem_module, "_thread_count", lambda: 1)
-    whole = dem.sample(300_000, seed=5)
-    real_run_tasks = dem_module._run_tasks
-    used = []
-
-    def run_tasks(task, n_tasks, n_threads):
-        used[-1].append(n_threads)
-        return real_run_tasks(task, n_tasks, n_threads)
-
-    monkeypatch.setattr(dem_module, "_thread_count", lambda: threads)
-    monkeypatch.setattr(dem_module, "_run_tasks", run_tasks)
-    sampler = dem.compile_sampler(seed=5)
-    parts = []
-    for n in (1000, 250_000, 7, 48_993):
-        used.append([])
-        parts.append(sampler.sample(n))
-    assert max(used[0] + used[2], default=1) == 1, used
-    assert threads in used[1], used
-    assert (np.concatenate([p[0] for p in parts]) == whole[0]).all()
-    assert (np.concatenate([p[1] for p in parts]) == whole[1]).all()
+def test_higher_ranks_are_the_correctly_rounded_steps_on_random_inputs():
+    rng = random.Random(20261214)
+    for _ in range(300):
+        p = rng.random() * (0.999 if rng.random() < 0.2 else 0.5)
+        q = rng.choice((2, 3, 5, 7, 65537, 1000003, 2147483629))
+        k = rng.choice((2, 3, 4))
+        stepwise, exact = _stepwise_and_exact(p, q, k)
+        assert line_probability(p, q, k) == stepwise, (p, q, k)
+        assert _ulps(line_probability(p, q, k), exact) <= 3.5, (p, q, k)
 
 
-# tests/test_dem_backward.py::test_compile_time_is_linear_in_rounds: 97a0c92 raised the bound on
-# t(1200)/t(150) from 20 to 35 ("runner variance") while quadratic work measured about 40. A wider
-# range separates the two: 16 times the rounds gives about 16 for linear work and over 100 for the
-# quadratic one, so a bound of 48 keeps CI margin and still rejects quadratic work.
-def test_compile_time_is_linear_in_rounds_over_a_wide_range():
-    def best(rounds):
-        c = rep_code(rounds, n_data=8, observables="overlap")
-        times = []
-        for _ in range(3):
-            t = cpu_clock()
-            dem_module._compile(c).mechanisms(True)
-            times.append(cpu_clock() - t)
-        return min(times)
+class _SubCircuit(Circuit):
+    pass
 
-    best(20)
-    for _ in range(3):
-        small, large = best(150), best(2400)
-        if large / small < 48:
-            break
-    assert large / small < 48, (small, large)
+
+class _SubProgram(Program):
+    pass
+
+
+def _raised(call):
+    with pytest.raises(Exception) as info:
+        call()
+    return type(info.value), str(info.value)
+
+
+@pytest.mark.parametrize("cls", [Circuit, _SubCircuit])
+def test_deleted_operations_fail_as_a_deleted_dataclass_field(cls):
+    """bc3bd5d's `operations` was a dataclass field with the class default None: deleting it again raised
+    AttributeError, and code that iterates the operations raised TypeError on the None."""
+    circuit = cls(2, 3)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", [0, 1])
+    del circuit.operations
+    assert circuit.operations is None
+
+    def delete():
+        del circuit.operations
+
+    assert _raised(delete) == (AttributeError, f"'{cls.__name__}' object has no attribute 'operations'")
+    assert _raised(lambda: str(circuit))[0] is TypeError
+
+
+@pytest.mark.parametrize("cls", [Program, _SubProgram])
+def test_deleted_initial_tableau_fails_as_a_deleted_attribute(cls):
+    """bc3bd5d's `initial_tableau` was an instance attribute: reading or deleting it after `del` raised
+    AttributeError with the message Python gives, which names the instance's class."""
+    circuit = Circuit(2, 3)
+    circuit.add_gate("H", 0)
+    program = cls(circuit)
+    del program.initial_tableau
+    message = f"'{cls.__name__}' object has no attribute 'initial_tableau'"
+    assert _raised(lambda: program.initial_tableau) == (AttributeError, message)
+
+    def delete():
+        del program.initial_tableau
+
+    assert _raised(delete) == (AttributeError, message)
+
+
+# Audit finding B4-3. For a shot count outside int64 the extension raised other errors than the
+# fallback (a TypeError of a binding, or no numba error). Without the extension the error depends on
+# whether the numba kernel that seeds the noise has run in the process (a NumPy ValueError, an
+# OverflowError or a numba TypingError before, OverflowError after). The script samples first in a fresh
+# process, then again after a warm-up, and prints what each call raised and whether NumPy's and Python's
+# generators were left as after the one draw that seeds the noise. With and without the extension it
+# must print the same lines (d = 2 and 3, three counts, every frame sampler; tests/test_frame_packed.py
+# pins the d = 2 messages).
+_BEYOND_INT64_SCRIPT = r"""
+import hashlib, pickle, random, re, sys
+import numpy as np
+import sdim
+from sdim import Circuit, Program
+
+assert sdim.__file__ == sys.argv[1], (sdim.__file__, sys.argv[1])
+
+def circuit(d):
+    c = Circuit(2, d)
+    c.add_gates("N1", [0, 1], prob=0.1, noise_channel="d")
+    c.add_gates("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    return c
+
+def state():
+    return hashlib.sha256(pickle.dumps((random.getstate(), np.random.get_state()))).hexdigest()
+
+random.seed(3); np.random.seed(3); np.random.randint(0, 2 ** 64, dtype=np.uint64)
+seeded = state()
+for phase in ("cold", "warm"):
+    for d in (2, 3):
+        if phase == "warm":
+            Program(circuit(d)).sample_detectors(4)
+        for method in ("sample_detectors", "sample_measurements", "iter_detectors", "iter_measurements"):
+            for shots in (2 ** 63, np.uint64(2 ** 63), 2 ** 64 - 1, 2 ** 64):
+                random.seed(3); np.random.seed(3)
+                try:
+                    out = getattr(Program(circuit(d)), method)(shots)
+                    if method.startswith("iter"):
+                        next(iter(out), None)
+                    result = "no error"
+                except Exception as error:
+                    result = f"{type(error).__name__}: {error}".splitlines()[0]
+                    # CPUDispatcher reprs in numba's messages carry addresses.
+                    result = re.sub(r" at 0x[0-9a-fA-F]+>", " at ADDR>", result)
+                print(phase, d, method, repr(shots), result, state() == seeded)
+"""
+
+
+def test_shot_counts_beyond_int64_raise_alike_with_or_without_the_extension(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import sdim
+    outputs = []
+    for no_native in ("", "1"):
+        env = dict(os.environ, SDIM_NO_NATIVE=no_native)
+        env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)),
+                                             env.get("PYTHONPATH", "")])
+        # In tmp_path, so that the script imports this sdim and not one in the working directory.
+        proc = subprocess.run([sys.executable, "-P", "-c", _BEYOND_INT64_SCRIPT, sdim.__file__], env=env, cwd=tmp_path,
+                              capture_output=True, text=True, timeout=900)
+        assert proc.returncode == 0, proc.stderr
+        lines = proc.stdout.splitlines()
+        assert len(lines) == 2 * 2 * 4 * 4
+        assert all(line.endswith(" True") and " no error " not in line for line in lines), proc.stdout
+        assert all(line.endswith(" OverflowError: int too big to convert True")
+                   for line in lines if line.startswith("warm")), proc.stdout
+        outputs.append(lines)
+    assert outputs[0] == outputs[1]
+
+
+# Audit B4-4: next(iter_detectors(2**63)) at d = 2 on a circuit whose detectors no random measurement
+# reaches, which the event sampler (sdim.frame_events) would take. Prints the error's first line or
+# the chunk's types, dtypes and shapes.
+_EVENT_SAMPLER_BEYOND_INT64 = r"""
+import sys
+import sdim
+from sdim import Circuit, Program
+assert sdim.__file__ == sys.argv[1], sdim.__file__
+circuit = Circuit(1, 2)
+circuit.add_gate("M", 0)
+circuit.add_gate("DETECTOR", expr="rec[-1]")
+try:
+    chunk = next(iter(Program(circuit).iter_detectors(2 ** 63)))
+except Exception as e:
+    print(f"{type(e).__module__}.{type(e).__qualname__}: {e}".splitlines()[0])
+else:
+    print(type(chunk).__name__, [(str(a.dtype), a.shape) for a in chunk])
+"""
+
+
+@pytest.mark.parametrize("jit", [True, False])
+def test_event_sampler_leaves_counts_beyond_int64_to_the_frame_kernels(tmp_path, jit):
+    # As at bc3bd5d, in a fresh process: numba's TypingError with the JIT, and the first chunk
+    # without it (b10..b12a raised OverflowError from frame_events' np.int64(shots) in both).
+    import os
+    import subprocess
+    import sys
+    import sdim
+    env = dict(os.environ)
+    env.pop("NUMBA_DISABLE_JIT", None)
+    if not jit:
+        env["NUMBA_DISABLE_JIT"] = "1"
+    env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)),
+                                         env.get("PYTHONPATH", "")])
+    proc = subprocess.run([sys.executable, "-P", "-c", _EVENT_SAMPLER_BEYOND_INT64, sdim.__file__], env=env,
+                          cwd=tmp_path, capture_output=True, text=True, timeout=900)
+    assert proc.returncode == 0, proc.stderr
+    expected = ("numba.core.errors.TypingError: Failed in nopython mode pipeline (step: nopython frontend)"
+                if jit else "tuple [('int64', (4194304, 1)), ('int64', (4194304, 0))]")
+    assert proc.stdout.strip() == expected
