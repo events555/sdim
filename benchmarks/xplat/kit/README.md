@@ -124,6 +124,9 @@ The console shows one line per phase, with the elapsed time. Long phases print a
 
 For the other levels, replace `compile` with `quick`, `standard` or `release`.
 
+To update the kit, run `git pull` in the checkout. If a run fails because of the kit itself (a
+Python traceback from `validate.py`, not a `FAIL` line), paste the whole console output.
+
 ## 4. What to paste back
 
 At the end the kit prints a block of at most 60 lines between these two markers:
@@ -157,7 +160,7 @@ Phases that already passed are skipped, and the report shows which run did which
 After a passing run, the venvs and build trees are deleted. The wheels, logs and reports are
 kept (add `--keep` to keep everything). To free all of the space, delete the work directory.
 
-## 6. Troubleshooting (top 5)
+## 6. Troubleshooting (top 6)
 
 1. **Windows: "Visual Studio C++ build tools not found"** or "vcvars64.bat failed". The
    "Desktop development with C++" workload is missing. Rerun the `winget install
@@ -183,6 +186,19 @@ kept (add `--keep` to keep everything). To free all of the space, delete the wor
    redirected there, because pip's isolated builds otherwise exceed the 260-character limit.
    Antivirus software that locks freshly built files (`PermissionError` while pip copies the
    wheel) usually goes away with `--resume`.
+6. **macOS: a link error that mentions `___cpu_model`** (for example
+   `Undefined symbols for architecture x86_64: "___cpu_model"`). This is the one failure we
+   prepared a fix for. In the checkout folder, apply the ready patch, then run the same command
+   again with `--resume`:
+
+   ```bash
+   git apply benchmarks/xplat/macos/apple-cpu-model.patch
+   python3 benchmarks/xplat/kit/validate.py --level compile --arch x86_64 --resume
+   ```
+
+   Drop `--arch x86_64` if the failing run was the native one. The kit notices the changed
+   sources and builds again, and the summary lists the patched files as `DIRTY`. Paste both
+   summaries. To undo the patch later: `git checkout -- native`.
 
 If anything else fails, paste the block anyway: it is designed to tell us what broke.
 
@@ -217,6 +233,20 @@ what to share.
 - `SDIM_REQUIRE_NATIVE=1` is set for the build and the tests, so a failed native compile fails
   the build instead of silently producing a pure-Python wheel. The `inspect` phase also checks
   that the wheel contains `sdim/_native*`.
-- `--wheel PATH` validates an existing wheel instead of building one.
+- After the build, the kit runs CI's repair step and tests the repaired wheel, as cibuildwheel
+  does:
+  - Windows: pyproject's `repair-wheel-command` (delvewheel).
+  - macOS: cibuildwheel's default `delocate-wheel --require-archs <arch>`.
+  - Linux: auditwheel is not mirrored, because it needs the manylinux container.
+- On Windows, `inspect` reads the import table of the unrepaired `.pyd`. `native/CMakeLists.txt`
+  links MSVC's runtime statically (/MT), so the expected result is
+  `no VCRUNTIME140*/MSVCP140* imports`. An import of either is a FAIL.
+- `--wheel PATH` validates an existing wheel instead of building one. Add `--repair` to also run
+  the repair step on it.
 - Other options: `--python 3.12`, `--pythons 3.11 3.12 3.13 3.14`, `--work-dir`, `--keep`,
   `--jobs N`, `--generator {auto,ninja,vs}`.
+- The kit's own tests: `python benchmarks/xplat/kit/test_kit.py`. They use the standard library
+  only, finish in under a second and run on Python 3.8 and later on any OS. They cover the
+  `--fake-platform` plans of all four platforms, the reading of `pyproject.toml`, the PE and ELF
+  readers, error grouping, the MSVC runtime verdicts, `--resume` after a source change, and
+  redaction.

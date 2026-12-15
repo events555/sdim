@@ -1,0 +1,396 @@
+"""Tests of the cross-platform kit (standard library only):  python benchmarks/xplat/kit/test_kit.py
+
+They cover the command and environment construction for every platform through --fake-platform
+dry runs, the reading of pyproject.toml's [tool.cibuildwheel], the binary readers, the error
+grouping, the MSVC runtime verdicts, --resume after a source change, and the redaction."""
+
+import contextlib
+import io
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import validate as v  # noqa: E402
+
+PROJECT = v.DEFAULT_PROJECT
+PYPROJECT = v.load_toml(os.path.join(PROJECT, "pyproject.toml"))
+CIBW = PYPROJECT["tool"]["cibuildwheel"]
+
+
+def dry_run(*argv):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = v.main(list(argv))
+    return rc, out.getvalue()
+
+
+def make_pe(imports, delay=()):
+    """A minimal PE32+ file whose import (and delay-import) tables name these DLLs."""
+    sect_rva, sect_raw = 0x1000, 0x400
+    body = bytearray()
+    desc_size = 20 * (len(imports) + 1)
+    dl_off = desc_size
+    dl_size = 32 * (len(delay) + 1)
+    names_off = dl_off + dl_size
+    names, rvas = bytearray(), []
+    for n in list(imports) + list(delay):
+        rvas.append(sect_rva + names_off + len(names))
+        names += n.encode() + b"\0"
+    for k in range(len(imports)):
+        body += struct.pack("<IIIII", 1, 0, 0, rvas[k], 1)
+    body += b"\0" * 20
+    for k in range(len(delay)):
+        body += struct.pack("<II", 1, rvas[len(imports) + k]) + b"\0" * 24
+    body += b"\0" * 32
+    body += names
+    pe = 0x40
+    opt = pe + 24
+    data = bytearray(sect_raw)
+    data[0:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3C, pe)
+    data[pe:pe + 4] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", data, pe + 4, 0x8664, 1, 0, 0, 0, 240, 0x2022)
+    struct.pack_into("<H", data, opt, 0x20B)
+    dd = opt + 112
+    struct.pack_into("<II", data, dd + 8 * 1, sect_rva, desc_size)
+    if delay:
+        struct.pack_into("<II", data, dd + 8 * 13, sect_rva + dl_off, dl_size)
+    sh = opt + 240
+    data[sh:sh + 8] = b".idata\0\0"
+    struct.pack_into("<IIII", data, sh + 8, len(body), sect_rva, len(body), sect_raw)
+    return bytes(data) + bytes(body)
+
+
+class TomlTest(unittest.TestCase):
+    def test_fallback_reader_equals_tomllib_on_pyproject(self):
+        try:
+            import tomllib
+        except ImportError:
+            self.skipTest("tomllib needs Python 3.11")
+        with open(os.path.join(PROJECT, "pyproject.toml"), "rb") as f:
+            want = tomllib.load(f)
+        with open(os.path.join(PROJECT, "pyproject.toml"), encoding="utf-8") as f:
+            self.assertEqual(v._MiniToml(f.read()).parse(), want)
+
+    def test_fallback_reader_subset(self):
+        text = r'''
+# comment
+[tool.x]
+a = "s\"q"   # trailing comment
+b = 'C:\Windows\System32'
+c = [
+    "one",  # c1
+    'two',
+]
+d = { K = "1", L = "x y" }
+e.f = true
+n = 12
+[[tool.x.o]]
+select = "cp313-*"
+inherit.test-environment = "append"
+[[tool.x.o]]
+select = "*"
+'''
+        t = v._MiniToml(text).parse()["tool"]["x"]
+        self.assertEqual(t["a"], 's"q')
+        self.assertEqual(t["b"], "C:\\Windows\\System32")
+        self.assertEqual(t["c"], ["one", "two"])
+        self.assertEqual(t["d"], {"K": "1", "L": "x y"})
+        self.assertEqual(t["e"], {"f": True})
+        self.assertEqual(t["n"], 12)
+        self.assertEqual([o["select"] for o in t["o"]], ["cp313-*", "*"])
+        self.assertEqual(t["o"][0]["inherit"], {"test-environment": "append"})
+
+
+class OptionsTest(unittest.TestCase):
+    SYN = {"tool": {"cibuildwheel": {
+        "build": "cp311-* cp312-* cp313-*", "skip": ["cp312-macosx_x86_64"],
+        "test-command": ["python -c 1"], "test-requires": ["pytest"],
+        "test-environment": {"A": "1"}, "environment": "X=1 Y='a b'",
+        "macos": {"environment": {"M": "1"}},
+        "windows": {"repair-wheel-command": r"tool --path C:\x -w {dest_dir} {wheel}"},
+        "overrides": [
+            {"select": "*-macosx_x86_64", "inherit": {"test-environment": "append"},
+             "test-environment": {"B": "2"}},
+            {"select": "cp313-*", "test-command": ["python -c 2", "python -c 3"]},
+            {"select": "cp313-*", "inherit": {"test-command": "prepend"}, "test-command": "python -c 0"},
+        ]}}}
+
+    def test_resolution_order_and_inherit(self):
+        mac = v.fake_platform("darwin-x86_64")
+        o = v.cibw_options(self.SYN, mac, mac.ident("3.13"))
+        self.assertEqual(o["environment"], {"M": "1"})
+        self.assertEqual(o["test-environment"], {"A": "1", "B": "2"})
+        self.assertEqual(o["test-command"], ["python -c 0", "python -c 2", "python -c 3"])
+        self.assertEqual(o["repair-wheel-command"], [])
+        self.assertTrue(o["built"])
+        self.assertFalse(v.cibw_options(self.SYN, mac, mac.ident("3.12"))["built"])
+        self.assertFalse(v.cibw_options(self.SYN, mac, mac.ident("3.14"))["built"])
+        win = v.fake_platform("win-amd64")
+        o = v.cibw_options(self.SYN, win, win.ident("3.11"))
+        self.assertEqual(o["environment"], {"X": "1", "Y": "a b"})
+        self.assertEqual(o["test-environment"], {"A": "1"})
+        self.assertEqual(o["repair-wheel-command"], [r"tool --path C:\x -w {dest_dir} {wheel}"])
+
+    def test_pyproject_skip_and_overrides(self):
+        mac = v.fake_platform("darwin-x86_64")
+        self.assertFalse(v.cibw_options(PYPROJECT, mac, mac.ident("3.14"))["built"])
+        self.assertEqual(v.cibw_options(PYPROJECT, mac, mac.ident("3.13"))["test-environment"].get("PIP_ONLY_BINARY"),
+                         "numba,llvmlite")
+        arm = v.fake_platform("darwin-arm64")
+        self.assertNotIn("PIP_ONLY_BINARY", v.cibw_options(PYPROJECT, arm, arm.ident("3.13"))["test-environment"])
+
+    def test_windows_split_keeps_backslashes(self):
+        win, lin = v.fake_platform("win-amd64"), v.fake_platform("linux-x86_64")
+        self.assertEqual(v.cmd_split(r"delvewheel repair --add-path C:\Windows\System32 -w {dest_dir}", win),
+                         ["delvewheel", "repair", "--add-path", "C:\\Windows\\System32", "-w", "{dest_dir}"])
+        cmd = 'python -P -c "import sdim._backend as b; print(b.report())"'
+        self.assertEqual(v.cmd_split(cmd, win), v.cmd_split(cmd, lin))
+        self.assertEqual(v.split_command("python -m pytest {project}/tests/x.py", "C:\\sx\\src", "C:\\v\\python.exe", win),
+                         ["C:\\v\\python.exe", "-m", "pytest", "C:\\sx\\src\\tests\\x.py"])
+        toks = ["python", "-P", "{project}/tests/test_native.py", "a b", 'q"']
+        self.assertEqual(v.cmd_split(v.join_tokens(toks), lin), toks)
+        self.assertEqual(v.join_tokens(toks[:3]), "python -P {project}/tests/test_native.py")
+
+    def test_deployment_targets_and_tags(self):
+        env = v.cibw_options(PYPROJECT, v.fake_platform("darwin-x86_64"), "cp313-macosx_x86_64")["environment"]
+        self.assertEqual(v.fake_platform("darwin-x86_64").expected_wheel_platform(env), "macosx_10_15_x86_64")
+        self.assertEqual(v.fake_platform("darwin-arm64").expected_wheel_platform(env), "macosx_11_0_arm64")
+        self.assertEqual(v.fake_platform("win-amd64").expected_wheel_platform(env), "win_amd64")
+
+
+class PlanTest(unittest.TestCase):
+    """The commands of each level come from pyproject.toml, not from the script."""
+
+    def kit(self, key):
+        return v.Kit(v.parse_args(["--fake-platform", key]))
+
+    def test_levels(self):
+        g_cmds = CIBW["test-command"]
+        for key in v.FAKE_PLATFORMS:
+            k = self.kit(key)
+            ref = v.cibw_options(PYPROJECT, k.plat, k.plat.ident("3.13"))
+            cmds, req = k.commands_for("compile", "3.13")
+            self.assertEqual([c[0] for c in cmds], ["report", "pytest"])
+            self.assertEqual(cmds[0][1], g_cmds[0])
+            self.assertTrue(cmds[1][1].endswith("{project}/tests/test_native.py"))
+            self.assertNotIn("test_frame_sampler", cmds[1][1])
+            self.assertEqual(req, CIBW["test-requires"])
+            cmds, req = k.commands_for("quick", "3.13")
+            self.assertEqual([c[1] for c in cmds[:len(g_cmds)]], g_cmds)
+            fp = [c for kind, c in cmds if kind == "fingerprints"]
+            self.assertEqual(len(fp), 1)
+            self.assertNotIn("--all-modes", fp[0])
+            self.assertIn("--dump", fp[0])
+            self.assertEqual([c[0] for c in cmds].count("shepherd"), 1)
+            cmds, req = k.commands_for("standard", "3.13")
+            self.assertEqual([c[1] for c in cmds], ref["test-command"])
+            self.assertEqual(req, ref["test-requires"])
+            fp = [c for kind, c in cmds if kind == "fingerprints"][0]
+            self.assertIn("--all-modes", fp)
+            self.assertEqual("--no-fail" in fp, key == "win-amd64")
+            cmds, _ = k.commands_for("release", "3.12")
+            self.assertEqual([c[1] for c in cmds], g_cmds)
+
+
+class DryRunTest(unittest.TestCase):
+    def test_win_amd64(self):
+        rc, out = dry_run("--fake-platform", "win-amd64", "--level", "compile")
+        self.assertEqual(rc, 0, out)
+        for want in ("vswhere.exe", "vcvars64.bat", "env CMAKE_GENERATOR=Ninja", "env SDIM_REQUIRE_NATIVE=1",
+                     "env TEMP=C:\\sx\\t", "env TMP=C:\\sx\\t", "--config-settings=build.tool-args=-k0",
+                     "delvewheel.exe repair --add-path C:\\Windows\\System32 -w C:\\sx\\wheels\\cp313\\repaired",
+                     "pip install C:\\sx\\wheels\\cp313\\repaired\\", "C:\\sx\\src\\tests\\test_native.py",
+                     "flag VCRUNTIME140*.dll, MSVCP140*.dll"):
+            self.assertIn(want, out)
+        self.assertNotIn("arch -", out)
+        self.assertNotIn("MACOSX_DEPLOYMENT_TARGET", out)
+
+    def check_mac(self, arch, target, only_binary):
+        rc, out = dry_run("--fake-platform", "darwin-" + arch, "--level", "compile")
+        self.assertEqual(rc, 0, out)
+        build = out.split("[cp313:build")[1].split("[cp313:inspect")[0]
+        for want in ("arch -%s " % arch, "env MACOSX_DEPLOYMENT_TARGET=%s" % target, "env ARCHFLAGS=-arch %s" % arch,
+                     "env _PYTHON_HOST_PLATFORM=macosx-%s-%s" % (target, arch), "env SDIM_REQUIRE_NATIVE=1",
+                     "build.tool-args=-k0"):
+            self.assertIn(want, build)
+        self.assertNotIn("PIP_ONLY_BINARY", build)
+        tests = out.split("[cp313:install")[1]
+        self.assertEqual("env PIP_ONLY_BINARY=numba,llvmlite" in tests, only_binary)
+        self.assertIn("delocate-wheel --require-archs %s" % arch, out)
+        for t in ("otool -L", "otool -l", "lipo -archs", "nm -m"):
+            self.assertIn(t, out)
+        self.assertIn("/Users/you/sdim-xplat-work-%s" % arch, out)
+        for line in out.splitlines():
+            if line.strip().startswith("RUN") and ("python" in line or "delocate" in line):
+                self.assertIn("arch -%s " % arch, line)
+
+    def test_darwin_arm64(self):
+        self.check_mac("arm64", "11.0", False)
+
+    def test_darwin_x86_64(self):
+        self.check_mac("x86_64", "10.15", True)
+
+    def test_linux_and_release(self):
+        rc, out = dry_run("--fake-platform", "linux-x86_64", "--level", "release")
+        self.assertEqual(rc, 0, out)
+        for cp in ("cp311", "cp312", "cp313", "cp314"):
+            self.assertIn("[%s:build" % cp, out)
+        self.assertNotIn(":repair", out)
+        rc, out = dry_run("--fake-platform", "darwin-x86_64", "--level", "release")
+        self.assertIn("cp314-macosx_x86_64 is not built", out)
+        self.assertNotIn("[cp314:build", out)
+
+
+class BinaryTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_pe_imports(self):
+        p = os.path.join(self.tmp, "x.pyd")
+        with open(p, "wb") as f:
+            f.write(make_pe(["python313.dll", "KERNEL32.dll"], delay=["VCRUNTIME140_1.dll"]))
+        self.assertEqual(v.pe_imports(p), ["python313.dll", "KERNEL32.dll", "VCRUNTIME140_1.dll (delay-load)"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and sys.executable, "ELF")
+    def test_elf_needed(self):
+        import sysconfig
+        lib = sysconfig.get_config_var("LDLIBRARY")
+        needed = v.elf_needed(os.path.realpath(sys.executable))
+        self.assertTrue(any(n.startswith("libc.so") for n in needed) or lib in needed, needed)
+
+    def inspect_windows(self, imports, cmake_mt):
+        src = os.path.join(self.tmp, "src")
+        os.makedirs(os.path.join(src, "native"), exist_ok=True)
+        with open(os.path.join(src, "native", "CMakeLists.txt"), "w") as f:
+            f.write('set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")\n' if cmake_mt else "\n")
+        whl = os.path.join(self.tmp, "sdim-1.4.0-cp313-cp313-win_amd64.whl")
+        with zipfile.ZipFile(whl, "w") as z:
+            z.writestr("sdim/_native.cp313-win_amd64.pyd", make_pe(imports))
+            z.writestr("sdim-1.4.0.dist-info/WHEEL", "Wheel-Version: 1.0\nTag: cp313-cp313-win_amd64\n")
+        k = v.Kit(v.parse_args(["--work-dir", os.path.join(self.tmp, "w"), "--wheel", whl]))
+        k.plat = v.Plat("windows", "AMD64")
+        k.src = src
+        k.state["phases"]["cp313:build"] = {"msvc_runtime_flags": ["MT"]}
+        return k.ph_inspect("3.13", "cp313", whl)
+
+    def test_static_runtime_pass(self):
+        status, detail, extra = self.inspect_windows(["python313.dll", "KERNEL32.dll"], True)
+        self.assertEqual(status, v.PASS)
+        self.assertTrue(detail.startswith("no VCRUNTIME140*/MSVCP140* imports (static C++ runtime, compiled with /MT)"),
+                        detail)
+        self.assertEqual(extra["inspect"]["msvc_runtime_imports"], [])
+
+    def test_runtime_import_fails_when_mt_requested(self):
+        status, detail, extra = self.inspect_windows(["python313.dll", "MSVCP140.dll", "VCRUNTIME140.dll"], True)
+        self.assertEqual(status, v.FAIL)
+        self.assertIn("imports MSVCP140.dll, VCRUNTIME140.dll although native/CMakeLists.txt asks for the static", detail)
+        self.assertIn("FLAGGED", detail)
+
+    def test_runtime_import_warns_with_md(self):
+        status, detail, _ = self.inspect_windows(["python313.dll", "VCRUNTIME140.dll"], False)
+        self.assertEqual(status, v.WARN)
+        self.assertTrue(detail.startswith("FLAGGED VCRUNTIME140.dll"), detail)
+
+
+class LogTest(unittest.TestCase):
+    def test_group_errors_gcc_ninja(self):
+        log = "\n".join([
+            "FAILED: CMakeFiles/_native.dir/native/src/a.cpp.o",
+            "/w/src/native/src/a.cpp:12:5: error: 'x' was not declared in this scope",
+            "/w/src/native/src/a.cpp:13:1: fatal error: y.h: No such file or directory",
+            "FAILED: CMakeFiles/_native.dir/native/src/b.cpp.o",
+            "/w/src/native/src/b.cpp:7:20: error: static assertion failed: B",
+            "/w/src/native/src/b.cpp:7:20: error: static assertion failed: B",
+        ])
+        g = v.group_errors(log, "/w/src")
+        self.assertEqual(g["by_file"], {"native/src/a.cpp": 2, "native/src/b.cpp": 1})
+        self.assertEqual(len(g["failed_targets"]), 2)
+
+    def test_group_errors_msvc(self):
+        log = "\n".join([
+            r"  3>C:\sx\src\native\src\b.cpp(34): error C2065: 'y': undeclared identifier [C:\sx\b\_native.vcxproj]",
+            r"C:\sx\src\native\src\b.cpp(35,7): error C2143: syntax error: missing ';' before '}'",
+            r"C:\sx\src\native\src\c.cpp(1): fatal error C1083: Cannot open include file: 'x.h'",
+            "dem_walk.cpp.obj : error LNK2019: unresolved external symbol __cpu_model referenced in function f",
+            "_native.cp313-win_amd64.pyd : fatal error LNK1120: 1 unresolved externals",
+        ])
+        g = v.group_errors(log, "C:\\sx\\src")
+        self.assertEqual(g["by_file"]["native/src/b.cpp"], 2)
+        self.assertEqual(g["by_file"]["native/src/c.cpp"], 1)
+        self.assertIn(("native/src/b.cpp", "34", "C2065: 'y': undeclared identifier"), g["errors"])
+        self.assertTrue(any(f == "dem_walk.cpp.obj" and m.startswith("LNK2019") for f, _, m in g["errors"]))
+
+    def test_group_errors_ld64(self):
+        log = "\n".join([
+            "Undefined symbols for architecture x86_64:",
+            '  "___cpu_model", referenced from:',
+            "      sdim_native::f() in dem_walk.cpp.o",
+            "ld: symbol(s) not found for architecture x86_64",
+            "clang++: error: linker command failed with exit code 1 (use -v to see invocation)",
+        ])
+        g = v.group_errors(log)
+        self.assertEqual(g["errors"], [])
+        self.assertEqual(len(g["link"]), 4)
+        self.assertIn('"___cpu_model", referenced from:', g["link"])
+
+    def test_parse_pytest(self):
+        p = v.parse_pytest("FAILED tests/test_a.py::test_x - AssertionError\n"
+                           "========= 1 failed, 80 passed, 1 skipped in 3.10s =========\n")
+        self.assertEqual(p["summary"], "1 failed, 80 passed, 1 skipped in 3.10s")
+        self.assertEqual(p["failed"], ["FAILED tests/test_a.py::test_x"])
+
+    def test_parse_fingerprints(self):
+        f = v.parse_fingerprints("--- default, q = 0.001\ncheck against fp.json: 10 equal, 1 changed, 0 missing, 0 new\n"
+                                 "CHANGED dem/x\n--- numba, q = 0.001\n"
+                                 "check against fp.json: 11 equal, 0 changed, 0 missing, 0 new\n"
+                                 "modes: 2, failed: default\n--no-fail: the mismatches above do not fail this run\n")
+        self.assertEqual([(m["mode"], m["changed"]) for m in f["modes"]], [("default", 1), ("numba", 0)])
+        self.assertEqual(f["keys"], ["default CHANGED dem/x"])
+        self.assertTrue(f["no_fail"])
+
+
+class ResumeTest(unittest.TestCase):
+    def test_source_change_invalidates_builds(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            k = v.Kit(v.parse_args(["--work-dir", tmp]))
+            os.makedirs(os.path.join(k.src, "native"))
+            with open(os.path.join(k.src, "native", "cpu.cpp"), "w") as f:
+                f.write("int a;\n")
+            self.assertEqual(k.note_tree_change(), "")
+            k.state["phases"].update({"cp313:venv": {}, "cp313:build": {}, "cp313:2-pytest": {}, "env": {}})
+            self.assertEqual(k.note_tree_change(), "")
+            with open(os.path.join(k.src, "native", "cpu.cpp"), "w") as f:
+                f.write("int b;\n")
+            self.assertIn("sources changed", k.note_tree_change())
+            self.assertEqual(sorted(k.state["phases"]), ["cp313:venv", "env"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class RedactTest(unittest.TestCase):
+    def test_redaction(self):
+        r = v.Redactor(extra_paths=["/Users/alice/sdim-xplat-work-arm64"], names={"alice"}, hosts={"alices-mbp.local", "alices-mbp"})
+        text = ("/Users/alice/sdim-xplat-work-arm64/logs/x.log on alices-mbp.local (alices-mbp) user alice "
+                "ip 192.168.1.20 mac 3c:22:fb:01:02:03 token ghp_" + "a" * 36 +
+                " GITHUB_TOKEN=abc PASSWORD: hunter2 Serial Number: C02XYZ123 version 10.0.26100.0 cl 19.44.35211")
+        out = r(text)
+        for leak in ("alice", "192.168", "3c:22", "ghp_", "abc", "hunter2", "C02XYZ123"):
+            self.assertNotIn(leak, out)
+        self.assertIn("<dir>/logs/x.log", out)
+        self.assertIn("10.0.26100.0", out)
+        self.assertIn("19.44.35211", out)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

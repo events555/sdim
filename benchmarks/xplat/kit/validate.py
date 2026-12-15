@@ -48,6 +48,11 @@ ENV_ALLOWLIST = ("SDIM_REQUIRE_NATIVE", "SDIM_NO_NATIVE", "SDIM_NATIVE_ISA", "MA
                  "ARCHFLAGS", "_PYTHON_HOST_PLATFORM", "CMAKE_GENERATOR", "CMAKE_BUILD_PARALLEL_LEVEL",
                  "PIP_ONLY_BINARY", "VSCMD_VER", "VCToolsVersion", "WindowsSDKVersion", "PROCESSOR_ARCHITECTURE")
 SUMMARY_MAX_LINES = 60
+# cibuildwheel's repair command where pyproject.toml sets none. Linux is not mirrored: auditwheel
+# needs cibuildwheel's manylinux container.
+DEFAULT_REPAIR = {"darwin": "delocate-wheel --require-archs {delocate_archs} -w {dest_dir} -v {wheel}"}
+REPAIR_TOOL_PACKAGES = {"delvewheel": "delvewheel", "delocate-wheel": "delocate", "delocate-listdeps": "delocate",
+                        "auditwheel": "auditwheel"}
 
 
 # --------------------------------------------------------------------------------------------
@@ -314,7 +319,8 @@ def cibw_options(pyproject, plat, ident):
     As cibuildwheel: [tool.cibuildwheel], then [tool.cibuildwheel.<platform>], then every matching
     [[tool.cibuildwheel.overrides]] in order (inherit.<key> = "append"/"prepend" merges)."""
     cfg = pyproject.get("tool", {}).get("cibuildwheel", {})
-    keys = ("environment", "test-environment", "test-requires", "test-command", "build", "skip")
+    keys = ("environment", "test-environment", "test-requires", "test-command", "build", "skip",
+            "repair-wheel-command")
     opts = {k: cfg.get(k) for k in keys}
     for k, v in cfg.get(plat.ci_platform, {}).items():
         if k in keys:
@@ -345,14 +351,26 @@ def cibw_options(pyproject, plat, ident):
         "test-environment": _as_env(opts["test-environment"]),
         "test-requires": _as_list(opts["test-requires"]),
         "test-command": _as_list(opts["test-command"]),
+        "repair-wheel-command": _as_list(opts["repair-wheel-command"]),
         "overrides": applied,
         "built": _selected(ident, opts["build"] or "*") and not _selected(ident, opts["skip"]),
     }
 
 
+def cmd_split(cmd, plat):
+    """shlex.split; on Windows without backslash escapes, as cmd.exe (C:\\Windows stays as it is)."""
+    if plat.os != "windows":
+        return shlex.split(cmd)
+    lex = shlex.shlex(cmd, posix=True)
+    lex.whitespace_split = True
+    lex.escape = ""
+    lex.commenters = ""
+    return list(lex)
+
+
 def split_command(cmd, project, python, plat):
     """A test-command as argv: split first, then {project} substituted and `python` -> the venv's."""
-    argv = shlex.split(cmd)
+    argv = cmd_split(cmd, plat)
     out = []
     for a in argv:
         if "{project}" in a:
@@ -363,6 +381,11 @@ def split_command(cmd, project, python, plat):
     if out and out[0] == "python":
         out[0] = python
     return out
+
+
+def join_tokens(tokens):
+    """The inverse of shlex.split that leaves {project}/... unquoted, so the printed commands stay readable."""
+    return " ".join(t if re.match(r"^[^\s'\"\\]+$", t) else shlex.quote(t) for t in tokens)
 
 
 def classify(cmd):
@@ -1080,7 +1103,7 @@ class Kit:
             ignore = shutil.ignore_patterns(".git", "build", "dist", "__pycache__", "*.egg-info", "fingerprint-dump")
             shutil.copytree(self.project, self.src, ignore=ignore)
             n = sum(len(fs) for _, _, fs in os.walk(self.src))
-            return PASS, "%d files (no git: copied the tree)" % n, {}
+            return PASS, "%d files (no git: copied the tree)%s" % (n, self.note_tree_change()), {}
         os.makedirs(self.src)
         n = 0
         work_rel = os.path.relpath(self.work, self.project).replace(os.sep, "/") + "/"
@@ -1094,7 +1117,26 @@ class Kit:
             os.makedirs(os.path.dirname(d), exist_ok=True)
             shutil.copy2(s, d)
             n += 1
-        return PASS, "%d files" % n, {}
+        return PASS, "%d files%s" % (n, self.note_tree_change()), {}
+
+    def note_tree_change(self):
+        """--resume after the sources changed (a patch, an edit): every build and test runs again."""
+        h = hashlib.sha256()
+        for root, dirs, files in os.walk(self.src):
+            dirs.sort()
+            for f in sorted(files):
+                fp = os.path.join(root, f)
+                h.update(os.path.relpath(fp, self.src).replace(os.sep, "/").encode())
+                with open(fp, "rb") as fh:
+                    h.update(hashlib.sha256(fh.read()).digest())
+        digest, old = h.hexdigest(), self.state.get("tree_digest")
+        self.state["tree_digest"] = digest
+        if old is None or old == digest:
+            return ""
+        stale = [n for n in self.state["phases"] if ":" in n and not n.endswith(":venv")]
+        for n in stale:
+            del self.state["phases"][n]
+        return "; the sources changed since the earlier run: building and testing again" if stale else ""
 
     def venv_python(self, tag):
         P = self.plat.path
@@ -1212,6 +1254,11 @@ class Kit:
                 problems.append("PE reader: %s" % e)
             flags = [d for d in deps if d.split(" ")[0].lower() in MSVC_RUNTIME_DLLS]
             info["msvc_runtime_imports"] = flags
+            info["static_runtime_requested"] = self.static_runtime_requested()
+            info["msvc_runtime_flags"] = self.state["phases"].get(tag + ":build", {}).get("msvc_runtime_flags", [])
+            if flags and info["static_runtime_requested"]:
+                problems.append("imports %s although native/CMakeLists.txt asks for the static runtime "
+                                "(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded, /MT)" % ", ".join(flags))
             if flags:
                 sysroot = os.environ.get("SystemRoot", "C:\\Windows")
                 pydir = os.path.dirname(self.state["phases"].get(tag + ":venv", {}).get("base_python", "") or "")
@@ -1244,11 +1291,89 @@ class Kit:
         info["imports"] = deps
         info["flagged"] = flags
         detail = "sha256 %s; imports: %s" % (info["sha256"][:16], ", ".join(deps))
+        if self.plat.os == "windows" and not flags and deps:
+            rt = info.get("msvc_runtime_flags") or []
+            detail = "no VCRUNTIME140*/MSVCP140* imports (static C++ runtime%s) | %s" % (
+                ", compiled with " + " ".join("/" + f for f in rt) if rt else "", detail)
         if flags:
             detail = "FLAGGED %s | %s" % (", ".join(flags), detail)
         if problems:
             return FAIL, "; ".join(problems) + " | " + detail, {"inspect": info}
         return (WARN if flags else PASS), detail, {"inspect": info}
+
+    def repair_commands(self, ident):
+        cmds = cibw_options(self.pyproject, self.plat, ident)["repair-wheel-command"]
+        if not cmds and self.plat.os in DEFAULT_REPAIR:
+            cmds = [DEFAULT_REPAIR[self.plat.os]]
+        return [c for c in cmds if c.strip()]
+
+    def static_runtime_requested(self):
+        """native/CMakeLists.txt asks for MSVC's static runtime (/MT): CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded."""
+        try:
+            with open(os.path.join(self.src if os.path.isdir(self.src) else self.project, "native", "CMakeLists.txt")) as f:
+                return bool(re.search(r'CMAKE_MSVC_RUNTIME_LIBRARY\s+"?MultiThreaded(?!DLL)', f.read()))
+        except OSError:
+            return False
+
+    def ph_repair(self, ver, tag, wheel, cmds):
+        """cibuildwheel's repair step (delvewheel on Windows, delocate on macOS), as configured in
+        pyproject.toml; the tests then install the repaired wheel, as CI does."""
+        venv, py = self.venv_python(tag)
+        P = self.plat.path
+        dest = P.join(self.wheels_dir, tag, "repaired")
+        env = self.build_env(self.plat.ident(ver))
+        log = tag + "-repair.log"
+        tools = []
+        for c in cmds:
+            t = cmd_split(c, self.plat)[0]
+            if t in REPAIR_TOOL_PACKAGES and REPAIR_TOOL_PACKAGES[t] not in tools:
+                tools.append(REPAIR_TOOL_PACKAGES[t])
+        if not self.dry:
+            rmtree(dest)
+            os.makedirs(dest)
+        if tools:
+            r = self.runner.run(self.plat.arch_prefix() + [py, "-m", "pip", "install"] + tools, env, self.work, log)
+            if r.rc != 0 and not self.dry:
+                return FAIL, "pip install %s failed (logs/%s)" % (" ".join(tools), log), {"log": "logs/" + log}
+        scripts = P.join(venv, "Scripts" if self.plat.os == "windows" else "bin")
+        subst = {"{wheel}": wheel, "{dest_dir}": dest, "{delocate_archs}": self.plat.arch,
+                 "{project}": self.src, "{package}": self.src}
+        for c in cmds:
+            argv = []
+            for a in cmd_split(c, self.plat):
+                for k, v in subst.items():
+                    a = a.replace(k, v)
+                argv.append(a)
+            exe = P.join(scripts, argv[0] + (".exe" if self.plat.os == "windows" else ""))
+            if self.dry or os.path.exists(exe):
+                argv[0] = exe
+            r = self.runner.run(self.plat.arch_prefix() + argv, env, self.work, log)
+            if r.rc != 0 and not self.dry:
+                tail = [l for l in r.text.strip().splitlines() if l.strip()][-1:] or ["?"]
+                return FAIL, "repair failed: %s (logs/%s; the tests use the unrepaired wheel)" % (tail[0][:150], log), \
+                    {"log": "logs/" + log}
+        extra = {"log": "logs/" + log, "commands": cmds}
+        if self.dry:
+            extra["wheel"] = P.join(dest, P.basename(wheel))
+            return PASS, "", extra
+        out = sorted(f for f in os.listdir(dest) if f.endswith(".whl"))
+        if not out:
+            return FAIL, "the repair wrote no wheel (logs/%s; the tests use the unrepaired wheel)" % log, extra
+        rep_wheel = os.path.join(dest, out[0])
+        with zipfile.ZipFile(wheel) as z:
+            before = set(z.namelist())
+        with zipfile.ZipFile(rep_wheel) as z:
+            after = set(z.namelist())
+        with open(rep_wheel, "rb") as f:
+            sha = hashlib.sha256(f.read()).hexdigest()
+        added = sorted(n for n in after - before if not n.endswith(("RECORD", "/")) and ".dist-info/" not in n)
+        extra.update(wheel=rep_wheel, repair={"wheel": out[0], "sha256": sha, "added": added})
+        cp = "cp" + ver.replace(".", "")
+        want = "%s-%s-%s.whl" % (cp, cp, self.plat.expected_wheel_platform(self.cfg_env))
+        detail = "%s: %s" % (out[0], ("added " + ", ".join(added)) if added else "nothing bundled")
+        if not out[0].endswith(want):
+            return WARN, "the repair changed the tag (expected *%s) | %s" % (want, detail), extra
+        return PASS, detail, extra
 
     def ph_install(self, ver, tag, wheel, requires):
         _, py = self.venv_python(tag)
@@ -1328,7 +1453,7 @@ class Kit:
             if pyt:
                 toks = [t for t in shlex.split(pyt[0]) if not t.startswith("{project}")]
                 toks.append("{project}/tests/test_native.py")
-                out.append(("pytest", " ".join(shlex.quote(t) for t in toks)))
+                out.append(("pytest", join_tokens(toks)))
             return out, base_req
         if level == "quick":
             out = [(classify(c), c) for c in base_cmds]
@@ -1337,7 +1462,7 @@ class Kit:
                 if k == "shepherd":
                     out.append((k, c))
                 elif k == "fingerprints":
-                    out.append((k, " ".join(shlex.quote(t) for t in shlex.split(c) if t != "--all-modes")))
+                    out.append((k, join_tokens(t for t in shlex.split(c) if t != "--all-modes")))
             return out, list(dict.fromkeys(base_req + ref["test-requires"]))
         if level == "standard":
             return [(classify(c), c) for c in ref["test-command"]], ref["test-requires"]
@@ -1371,6 +1496,7 @@ class Kit:
         vers = (a.pythons or list(ALL_PYTHONS)) if a.level == "release" else [a.python]
         try:
             self.state["phases"].pop("env", None)  # always re-detect (cheap): fills the vcvars environment
+            self.state["phases"].pop("snapshot", None)  # always re-copy: a patch applied since then must be built
             env = self.phase("env", self.ph_env)
             if env["status"] == FAIL and not a.wheel:
                 return self.finish()
@@ -1413,6 +1539,13 @@ class Kit:
         i = self.phase(tag + ":inspect", self.ph_inspect, ver, tag, wheel)
         if i["status"] == FAIL and "NO sdim/_native" in i.get("detail", ""):
             return
+        repair = self.repair_commands(ident)
+        if repair and (not a.wheel or a.repair):
+            r = self.phase(tag + ":repair", self.ph_repair, ver, tag, wheel, repair)
+            if r["status"] != FAIL and r.get("wheel"):
+                wheel = r["wheel"]
+        elif repair:
+            self.record(tag + ":repair", SKIP, 0, "--wheel: not repaired (add --repair to run: %s)" % repair[0][:60])
         if self.phase(tag + ":install", self.ph_install, ver, tag, wheel, requires)["status"] == FAIL:
             return
         self.phase(tag + ":import", self.ph_import, ver, tag)
@@ -1422,9 +1555,10 @@ class Kit:
     def write_sha256sums(self):
         lines = []
         for name in self.order:
-            ins = self.state["phases"].get(name, {}).get("inspect")
-            if ins and ins.get("sha256"):
-                lines.append("%s  %s" % (ins["sha256"], ins["wheel"]))
+            ph = self.state["phases"].get(name, {})
+            for d, key in ((ph.get("inspect"), "wheel"), (ph.get("repair"), "wheel")):
+                if d and d.get("sha256"):
+                    lines.append("%s  %s" % (d["sha256"], ("repaired/" if d is ph.get("repair") else "") + d[key]))
         with open(os.path.join(self.wheels_dir, "SHA256SUMS"), "w") as f:
             f.write("\n".join(lines) + "\n")
 
@@ -1492,13 +1626,22 @@ class Kit:
             if ins and ins.get("sha256"):
                 out.append("wheel %s sha256 %s" % (ins["wheel"], ins["sha256"]))
                 if ins.get("msvc_runtime_imports"):
-                    out.append("!! MSVC RUNTIME IMPORTS: %s | present: %s" % (
-                        ", ".join(ins["msvc_runtime_imports"]), json.dumps(ins.get("msvc_runtime_found"))))
+                    out.append("!! MSVC RUNTIME IMPORTS: %s | present: %s%s" % (
+                        ", ".join(ins["msvc_runtime_imports"]), json.dumps(ins.get("msvc_runtime_found")),
+                        " | /MT was requested by CMakeLists.txt" if ins.get("static_runtime_requested") else ""))
                     out.append("!! python.org Python ships vcruntime140*.dll but not msvcp140.dll; without the VC++ "
                                "redistributable, sdim falls back to numba silently.")
+                elif "msvc_runtime_imports" in ins:
+                    out.append("  no VCRUNTIME140*/MSVCP140* imports%s" % (
+                        " (runtime flags " + " ".join("/" + f for f in ins["msvc_runtime_flags"]) + ")"
+                        if ins.get("msvc_runtime_flags") else ""))
                 if ins.get("minos"):
                     out.append("  minos %s, archs %s, cpu_model: %s" % (ins["minos"], ins.get("archs"),
                                                                        "; ".join(ins.get("cpu_model_symbols", [])) or "none"))
+            rp = p.get("repair")
+            if rp:
+                out.append("repaired %s sha256 %s%s" % (rp["wheel"], rp["sha256"],
+                                                        " | added " + ", ".join(rp["added"]) if rp["added"] else ""))
             fp = p.get("fingerprints")
             if fp:
                 for m in fp["modes"]:
@@ -1707,6 +1850,8 @@ def parse_args(argv=None):
     p.add_argument("--python", default="3.13", metavar="X.Y", help="Python for compile/quick/standard (default 3.13)")
     p.add_argument("--pythons", nargs="+", metavar="X.Y", help="release: these Pythons only (default 3.11 to 3.14)")
     p.add_argument("--wheel", metavar="PATH", help="validate this wheel instead of building one")
+    p.add_argument("--repair", action="store_true",
+                   help="with --wheel: run pyproject's repair-wheel-command on it too (always done after a build)")
     p.add_argument("--work-dir", metavar="DIR", help="default: C:\\sx on Windows, ~/sdim-xplat-work-<arch> on macOS, ~/sdim-xplat-work on Linux")
     p.add_argument("--project", default=DEFAULT_PROJECT, help=argparse.SUPPRESS)
     p.add_argument("--resume", action="store_true", help="skip the phases an earlier run finished")
