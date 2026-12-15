@@ -262,6 +262,11 @@ what to share.
   the repair step on it.
 - Other options: `--python 3.12`, `--pythons 3.11 3.12 3.13 3.14`, `--work-dir`, `--keep`,
   `--jobs N`, `--generator {auto,ninja,vs}`.
+- Hidden developer options (not for hand runs):
+  - `--project DIR` validates another checkout with this validate.py.
+  - `--skip-phase NAME` (repeatable) skips each phase whose name is `NAME` or ends in `:NAME`
+    or `-NAME`, for example `fingerprints`. Skipped phases show as `SKIP ... skipped by
+    --skip-phase`, and a later `--resume` without the option runs them.
 - If the summary would exceed 60 lines (for example `release` with four Pythons), each Python
   whose phases all passed is folded into one line. Wheel SHA256 lines, failures and changed
   fingerprint keys are always kept. `report.md` always has the unfolded summary.

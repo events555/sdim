@@ -881,6 +881,9 @@ class Kit:
             p = self.state["phases"][name]
             self.say("[%-24s] %-4s (done in invocation %s; skipped by --resume)" % (name, p["status"], p["invocation"]))
             return p
+        for s in self.args.skip_phase or ():
+            if name == s or name.endswith((":" + s, "-" + s)):
+                return self.record(name, SKIP, 0, "skipped by --skip-phase " + s)
         self.say("[%-24s] running ..." % name)
         start = time.time()
         try:
@@ -1996,6 +1999,7 @@ def parse_args(argv=None):
                    help="with --wheel: run pyproject's repair-wheel-command on it too (always done after a build)")
     p.add_argument("--work-dir", metavar="DIR", help="default: C:\\sx on Windows, ~/sdim-xplat-work-<arch> on macOS, ~/sdim-xplat-work on Linux")
     p.add_argument("--project", default=DEFAULT_PROJECT, help=argparse.SUPPRESS)
+    p.add_argument("--skip-phase", action="append", metavar="NAME", help=argparse.SUPPRESS)
     p.add_argument("--resume", action="store_true", help="skip the phases an earlier run finished")
     p.add_argument("--keep", action="store_true", help="keep the venvs, build trees and fingerprint dumps after a passing run")
     p.add_argument("--zip-all-dumps", action="store_true",

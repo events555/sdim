@@ -280,6 +280,14 @@ class DryRunTest(unittest.TestCase):
         self.assertIn("cp314-macosx_x86_64 is not built", out)
         self.assertNotIn("[cp314:build", out)
 
+    def test_skip_phase(self):
+        rc, out = dry_run("--fake-platform", "linux-x86_64", "--level", "standard", "--skip-phase", "fingerprints")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("SKIP", [l.split("]")[1].split()[0] for l in out.splitlines() if "-fingerprints" in l and "]" in l])
+        self.assertIn("skipped by --skip-phase fingerprints", out)
+        self.assertNotIn("fingerprints.py", out)
+        self.assertIn("pytest", out)
+
 
 class BinaryTest(unittest.TestCase):
     def setUp(self):
