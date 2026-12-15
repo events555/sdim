@@ -2,14 +2,17 @@
 Bit-for-bit check of sdim's native decoder kernels against shepherd's numba kernels.
 
 sdim._native has C++ ports of `_certify.tables`, `coboundary`, `certify` and `presolve` and of
-the decoder's `_inverses` (native/src/decode_tables.cpp and decode_presolve.cpp). This script
-runs both on the same inputs and requires every output array, scalar and type to be equal:
+the decoder's `_inverses` and `_build_lift` (native/src/decode_tables.cpp and decode_presolve.cpp).
+This script runs both on the same inputs and requires every output array, scalar and type to be
+equal:
 
   shapes    the tables, certificates and predictions of every decoder benchmarks/compare and
             benchmarks/fingerprints.py build at q = 2, and of the hand-built graphs
   random    random graphs of every kind of shepherd/tests (degenerate ones included), with
             other integer dtypes and strided inputs, and `certify` on random shots of them
   inverses  `_inverses` for many dimensions
+  lift      `_build_lift` (`decode_lift` against its NumPy steps) for the decoders of shapes at
+            q = 2, 3 and 5, and random edges of every kind and many dimensions, refusals included
   errors    the exceptions (type and message) for invalid input
   presolve  `presolve` on 342,000 shots, fed the native tables
 
@@ -40,7 +43,7 @@ from shepherd.decoders import pymatching_binarized_qudit_syndromes as D  # noqa:
 from shepherd.decoders._certify import presolve  # noqa: E402
 from test_pymatching_lift import hand_built, hand_built_faults  # noqa: E402
 
-KERNELS = ("decode_tables", "decode_coboundary", "decode_certify", "decode_inverses", "decode_presolve")
+KERNELS = ("decode_tables", "decode_coboundary", "decode_certify", "decode_inverses", "decode_presolve", "decode_lift")
 
 
 def native_module():
@@ -225,6 +228,38 @@ def stage_inverses(quick: bool) -> None:
     print(f"inverses: {len(ds)} dimensions equal", flush=True)
 
 
+def stage_lift(quick: bool) -> None:
+    began = time.perf_counter()
+    cases = []
+    for name, (family, rotated, L, noise, p) in compare_shapes(quick):
+        for q in (2, 3, 5) if L <= 7 else (2,):
+            cases.append((f"{name}-q{q}", lambda a=(family, rotated, L, q, noise, p): T.compare_decoder(*a)[0]))
+    for name, dem in fingerprint_models():
+        cases.append((name, lambda dem=dem: D.MatchingDecoder(matching_passes=T.PASSES).compile_decoder_for_dem(dem)))
+    for seed in (4,) if quick else (1, 2, 3, 4, 5, 6):
+        for code in ("repetition", "surface"):
+            for q in (2, 3, 5):
+                cases.append((f"hand-{code}-q{q}-s{seed}", lambda c=code, q=q, s=seed: hand_built(c, q, seed=s)))
+    for name, make in cases:
+        native, numpy, used = T.lift_outcomes(make())
+        T.assert_identical(native, numpy, name)
+        assert used, name
+    print(f"lift: {len(cases)} decoders equal, {time.perf_counter() - began:.1f} s", flush=True)
+    began = time.perf_counter()
+    ds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 17, 97, 1023, 1024, 1025, 65537, 2 ** 31 - 1, 2 ** 61 - 1, 2 ** 62 + 6,
+          2 ** 63 - 1]
+    seeds = 10 if quick else 100
+    for kind in T.LIFT_KINDS:
+        for d in ds:
+            for seed in range(seeds):
+                native, numpy, used = T.lift_outcomes(T.random_lift(kind, d, 7919 * seed + d % 7919))
+                T.assert_identical(native, numpy, f"lift {kind} d={d} seed {seed}")
+                assert used, (kind, d, seed)
+    T.test_native_lift_refuses_and_skips_as_numpy_does()
+    print(f"lift: {len(T.LIFT_KINDS) * len(ds) * seeds} random edge sets equal, refusals and skips as NumPy's, "
+          f"{time.perf_counter() - began:.1f} s", flush=True)
+
+
 def outcome(call):
     try:
         with np.errstate(all="ignore"):
@@ -339,8 +374,8 @@ def stage_presolve(quick: bool) -> None:
     print(f"presolve: {grand} shots equal", flush=True)
 
 
-STAGES = {"shapes": stage_shapes, "random": stage_random, "inverses": stage_inverses, "errors": stage_errors,
-          "presolve": stage_presolve}
+STAGES = {"shapes": stage_shapes, "random": stage_random, "inverses": stage_inverses, "lift": stage_lift,
+          "errors": stage_errors, "presolve": stage_presolve}
 
 
 def main() -> None:

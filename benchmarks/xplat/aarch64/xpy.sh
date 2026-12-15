@@ -3,7 +3,9 @@
 # wheel (SDIM_REQUIRE_NATIVE=1, auditwheel repair), installs it in a fresh venv with its dependencies from PyPI plus
 # pytest (as cibuildwheel's test step does; no shepherd), then runs that job's test-command: the backend report and
 # one pytest process over the five test files.
-#   [JOBS=10] [SNAP=<repo.tar.gz>] xpy.sh <cpXY-cpXY> <workdir>
+#   [JOBS=10] [SNAP=<repo.tar.gz>] [XTESTS="tests/x.py ..."] xpy.sh <cpXY-cpXY> <workdir>
+# XTESTS: more test files for a second pytest process after the CI's five (e.g. the CPython-version-dependent
+# tableau runner allocation of t15).
 set -uo pipefail
 TAG=$1; W=$2
 T=$(cd "$(dirname "$0")" && pwd)   # logical path: the rootfs binds $HOME by its own path
@@ -22,3 +24,5 @@ AWD=$S AENV="SDIM_REQUIRE_NATIVE=1" step report $T/arun.sh $V/bin/python -P -c "
 AWD=$S AENV="SDIM_REQUIRE_NATIVE=1 NUMBA_NUM_THREADS=4" step tests $T/arun.sh $V/bin/python -P -m pytest -q \
   -p no:cacheprovider --import-mode=append --durations=5 tests/test_native.py tests/test_frame_sampler.py \
   tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py
+[ -n "${XTESTS:-}" ] && AWD=$S AENV="SDIM_REQUIRE_NATIVE=1 NUMBA_NUM_THREADS=4" step xtests $T/arun.sh $V/bin/python -P -m pytest \
+  -q -p no:cacheprovider --import-mode=append --durations=5 $XTESTS

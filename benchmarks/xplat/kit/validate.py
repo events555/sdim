@@ -602,13 +602,28 @@ def group_errors(text, src_root=None):
     return {"errors": errors, "by_file": by_file, "failed_targets": failed, "link": link}
 
 
-def parse_pytest(text):
+def parse_pytest(text, cwd=None, src=None, path=os.path):
+    """pytest's summary line and FAILED/ERROR ids. pytest prints the ids relative to its working directory
+    (..\\..\\src\\tests\\... on Windows); with cwd and src they are made relative to the project (tests/...)."""
     summary = ""
     for line in text.splitlines():
         s = line.strip().strip("=").strip()
         if re.match(r"^(\d+ \w+(, )?)+.* in [\d.]+s", s) or s.startswith("no tests ran in"):
             summary = s
-    failed = [l.split(" - ")[0].strip() for l in text.splitlines() if re.match(r"^(FAILED|ERROR) ", l)]
+
+    def project_relative(entry):
+        kind, _, nodeid = entry.partition(" ")
+        fname, sep, rest = nodeid.partition("::")
+        if cwd and src and fname:
+            try:
+                rel = path.relpath(path.normpath(path.join(cwd, fname)), src)
+            except ValueError:  # another drive on Windows
+                rel = ""
+            if rel and not rel.startswith(".."):
+                fname = rel.replace("\\", "/")
+        return kind + " " + fname + sep + rest
+
+    failed = [project_relative(l.split(" - ")[0].strip()) for l in text.splitlines() if re.match(r"^(FAILED|ERROR) ", l)]
     return {"summary": summary, "failed": failed}
 
 
@@ -1524,7 +1539,7 @@ class Kit:
             if not detail.startswith("sdim backend: native"):
                 status = FAIL
         elif kind == "pytest":
-            extra["pytest"] = parse_pytest(r.text)
+            extra["pytest"] = parse_pytest(r.text, cwd, self.src, self.plat.path)
             detail = extra["pytest"]["summary"] or detail
         elif kind == "fingerprints":
             f = parse_fingerprints(r.text)
