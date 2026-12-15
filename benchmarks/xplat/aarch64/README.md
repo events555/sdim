@@ -18,7 +18,8 @@ Large files live under `$XPLAT` (default `/pscratch/sd/s/sohan100/sdim-xplat`):
 
 Each node gets its own copy under `/tmp/sdim-arm64`.
 
-Results per candidate: [RESULTS-b11.md](RESULTS-b11.md), [RESULTS-b12a.md](RESULTS-b12a.md), [RESULTS-b12.md](RESULTS-b12.md).
+Results per candidate: [RESULTS-b11.md](RESULTS-b11.md), [RESULTS-b12a.md](RESULTS-b12a.md), [RESULTS-b12.md](RESULTS-b12.md),
+[RESULTS-b13.md](RESULTS-b13.md), [RESULTS-b16.md](RESULTS-b16.md).
 
 | script | runs on | does |
 | --- | --- | --- |
@@ -39,6 +40,7 @@ Results per candidate: [RESULTS-b11.md](RESULTS-b11.md), [RESULTS-b12a.md](RESUL
 | `stim_extra.sh` | host | `stim11.sh` for any candidate: `stim_extra.sh <cand> [native] [numba]` uses the `setup_cand.sh` venvs `v<cand>n` / `v<cand>p`; summary in `work/stim<cand>/summary.txt`. |
 | `isa_digest.py <out.json> [--quick]` | guest | sha256 digests of 4872 seeded cases (axpy, wide frames, detectors, bit-packed, iter, dem, random circuits frame and tableau, 65601-shot big arrays) at sizes that cross every 64-bit word and 128/256/512-bit block tail. Records what LLVM (numba) and NumPy detected on the CPU. |
 | `run_digests.sh <native venv> <pure venv> <out> <ref.json>` | host | `isa_digest.py` under several qemu CPU models (`CPUS`: SVE2-128, no SVE (neoverse-n1, `max,sve=off,sme=off`), ARMv8.0, SVE-256, SVE-512) x {neon, scalar, numba}, then `compare_digests.py` against a reference (e.g. x86_64 scalar). With `CAPF` (as for `qworker.sh`) each run starts only while the user's emulated processes on the node are fewer than the number in the file; the venv copies (`vd-<venv>-<cpu>`) are named after the venvs, so two candidates can run at once. |
+| `run_dtn.sh <native venv> <checkout> <out>` | host | `benchmarks/compat/decode_tables_native.py` (the C++ decode_tables kernels against the numba/NumPy code they port) with `SDIM_REQUIRE_NATIVE=1`, one process per stage so the stages run in parallel. `STAGES="random lift ..."` picks stages (default: every stage in the checkout's `STAGES` dict, `random` first, as it is the slowest); `CAPF` as for `qworker.sh`. Each stage's last line (`ALL EQUAL` or the first difference) goes to `<out>/summary.txt`. |
 | `xlibm_after.sh <venv> <src> <clean out> <mode> <q...>` | host | XLIBM fingerprints (libm nudged by one ulp, `LD_PRELOAD` of `libperturb.so`, modes 1 and 2) per q as soon as the clean `run_fp.sh` run of that q has finished, in a copy of the venv whose numba cache that run warmed (nothing compiles under the shim; it counts cache files before and after to show it). At most `MAXP` (60), or the number in the file `CAPF`, emulated processes on the node. The venv copies are named after the clean output dir, so two candidates' runs can overlap. |
 | `compare_digests.py <ref.json> <other.json>...` | host | How many cases differ per file and the first that differs; exit 1 on any difference. |
 | `scan_wheel.sh <cand> <build out> [x86 pure wheel dir]` | host | Archives the candidate's wheels in `$XPLAT/<cand>-aarch64` with `SHA256SUMS`, disassembles the native module with the rootfs `objdump` and counts contracted FP instructions (`fmadd`/`fmsub`/`fnmadd`/`fnmsub`/`fmla`/`fmls`; there must be none), lists its libm imports, and compares the pure wheel file by file with the x86_64 one. |
