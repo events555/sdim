@@ -305,6 +305,9 @@ def exc_type(rec):
     return r[1].rsplit(".", 1)[-1] if r[0] == "raise" else r[0]
 
 
+AFTER_MEMORY_ERROR = [0]   # block comparisons skipped because an earlier block of the case ran out of memory
+
+
 def compare_case(by_env, names):
     """[(pair, idx, key, field, sig, detail)] for one case; the first env is the reference."""
     out = []
@@ -324,7 +327,14 @@ def compare_case(by_env, names):
             continue
         ra = {r[0]: r for r in A["res"]}
         rb = {r[0]: r for r in B["res"]}
+        after_mem = False
         for idx in sorted(set(ra) | set(rb)):
+            if after_mem:
+                # A MemoryError in a block (one env or both) stops a call part way, at a point that
+                # depends on each process's memory: a sampler it was drawing from is left at a
+                # different stream position, so later blocks of the case are not comparable.
+                AFTER_MEMORY_ERROR[0] += 1
+                continue
             if idx not in ra or idx not in rb:
                 k = (ra.get(idx) or rb.get(idx))[1]
                 out.append((f"{ea}~{eb}", idx, k, "missing", f"{k}|missing", "block ran in one env only"))
@@ -338,6 +348,7 @@ def compare_case(by_env, names):
                 if strict:
                     sig = "NEWPAIR " + sig
                 out.append((f"{ea}~{eb}", idx, key, field, sig, detail))
+            after_mem = _is_mem(a["r"]) or _is_mem(b["r"])
     for name in names:
         R = by_env[name]
         for idx, key, mode, rec in R.get("res", ()):
@@ -497,6 +508,7 @@ def run(args):
             case = gen.make_case(seed)
             diffs = compare_case(by_env, names)
             book.add(seed, case, by_env, diffs, seed in fresh_seeds)
+            book.s["after_memory_error"] = AFTER_MEMORY_ERROR[0]
             finished += 1
             if diffs and args.keep_raw:
                 with open(os.path.join(args.out, "raw.jsonl"), "a") as f:
