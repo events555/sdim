@@ -227,7 +227,9 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
                                        nb::int_(num_slots));
     nb::object buffers = nb::none();
     if (shots) {
-        const int64_t rounded = (shots + 63) / 64 * 64;
+        // Cap before rounding up to whole words: shots + 63 overflows above INT64_MAX - 63.
+        const int64_t capped = super_block < shots ? super_block : shots;
+        const int64_t rounded = (capped + 63) / 64 * 64;
         const size_t words = static_cast<size_t>((super_block < rounded ? super_block : rounded) / 64);
         const size_t nq = static_cast<size_t>(n_qudits);
         const size_t slots = static_cast<size_t>(num_slots);

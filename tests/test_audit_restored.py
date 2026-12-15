@@ -9,6 +9,7 @@ gc test of test_circuit_bulk.py are in those files.
 
 import math
 import random
+import sys
 import threading
 
 import pytest
@@ -179,6 +180,24 @@ def test_simulate_with_a_float_shot_count_fails_as_at_bc3bd5d(dimension):
             TypeError, "'float' object cannot be interpreted as an integer")
     assert _raised(lambda: Program(circuit).simulate(shots=float("inf"), force_tableau=True)) == (
         OverflowError, "cannot convert float infinity to integer")
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_shot_counts_near_int64_max_stream_as_at_bc3bd5d(dimension):
+    """bc3bd5d streamed iter_measurements(sys.maxsize) chunk by chunk and left sample_measurements to
+    NumPy's refusal of the whole array.  The packed frame setup of sdim._native (d = 2, 3) rounded the
+    shot count up to whole words in int64, which overflowed above INT64_MAX - 63 (std::bad_alloc)."""
+
+    def program():
+        circuit = Circuit(1, dimension)
+        circuit.add_gate("H", 0)
+        circuit.add_gate("M", 0)
+        return Program(circuit)
+
+    chunk = next(iter(program().iter_measurements(sys.maxsize)))
+    assert chunk.shape == (4194304, 1)
+    error = _raised(lambda: program().sample_measurements(sys.maxsize))
+    assert error[0] is ValueError and error[1].startswith("array is too big")
 
 
 @pytest.mark.parametrize("cls", [Program, _SubProgram])
