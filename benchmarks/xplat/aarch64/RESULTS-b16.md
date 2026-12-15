@@ -87,15 +87,21 @@ test_lazy_imports ("extra").
 | --- | --- | --- | --- | --- | --- | --- |
 | 3.12 | 604 s | 747 s | native, isa neon (supported: scalar, neon) | 302 passed, 38 skipped (289 s) | 458 passed (1673 s) | `588dbcdeea43` |
 | 3.14 | 589 s | 695 s | native, isa neon (supported: scalar, neon) | 302 passed, 38 skipped (269 s) | 458 passed (1513 s) | `3348aed89fa5` |
+| 3.11 | 603 s | 779 s | native, isa neon (supported: scalar, neon) | 338 passed, 2 skipped (296 s) | 458 passed (1752 s) | `52243490145b` |
 
-Wheels `sdim-1.4.0-cp3xx-cp3xx-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl`. cp311 was running when this file
-was written.
+Wheels `sdim-1.4.0-cp3xx-cp3xx-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl`; the three ran one after another,
+01:22-04:06 (wall 9829 s). The 36 more passes on 3.11 are four `test_native.py` tests x `offset` 0-8 marked
+`skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")`
+(`test_make_instructions_copies_the_lists_safely_when_the_gc_runs`,
+`test_fill_results_checks_results_again_after_its_flat_list_allocation`,
+`test_store_params_snapshot_checks_the_blocks_again_after_its_list_allocation`,
+`test_detector_entries_holds_its_labels_across_its_allocations`): they run only on 3.11 on every platform.
 
 ## Proven / not proven
 
 - Proven (emulated): the b16 aarch64 wheel builds without contracted FP instructions; native neon, native scalar and
   numba give the x86_64 bits on 4872 directed cases on CPUs with SVE2, SVE-512 and without SVE; the C++ decode_tables
-  equal the numba kernels on aarch64; the cache/thread stress set passes; the cp312 and cp314 wheels build and pass
-  the CI's test files.
+  equal the numba kernels on aarch64; the cache/thread stress set passes; the cp311, cp312 and cp314 wheels build and
+  pass the CI's test files.
 - Not proven here: real silicon, the wall-clock tests (they need native speed), fingerprints on b16's own tree (see
   b15 and b17), and the test files the stopped queue did not reach.
