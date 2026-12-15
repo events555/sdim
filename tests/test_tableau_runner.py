@@ -859,7 +859,7 @@ def test_tableau_qubit_residues_do_not_overwrite_raw_draws(monkeypatch):
     circuit.add_gate("H", 0)
     circuit.add_gate("M", 0)
     monkeypatch.setattr(random, "choice", lambda seq: -3)
-    for kwargs in ({"dtype": np.int16}, {"bit_packed": True}):
+    for kwargs in ({}, {"dtype": np.int16}, {"bit_packed": True}):
         program = Program(circuit)
         row = program.sample_measurements(1, method="tableau", **kwargs)
         assert row.tolist() == [[1]]

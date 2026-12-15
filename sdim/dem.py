@@ -8040,7 +8040,7 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     if layout is not None:
         # The arrays below in one pass; the cost is summed here as below.
         gen_ptr, ent_ptr, work, live, always, order, block_off, info, always_off, bin_ptr, bin_pmax = layout
-        cost = float(work[always].sum()) + float((mech_prob[live] * work[live]).sum())
+        cost = float(work[always].sum()) + _pairwise_sum(mech_prob[live] * work[live])
         pack = np.empty(int(block_off[-1]), dtype=pack_dtype)
         if not _fill_sample_pack(order, n_gens, sizes, ent_tgt, ent_val, gen_ptr, ent_ptr, block_off, mech_table,
                                  pack):
@@ -8057,7 +8057,7 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     work = n_gens + mech_ent
     live = np.flatnonzero((mech_ent > 0) & (mech_prob > 0.0) & (mech_prob < 1.0))
     always = np.flatnonzero((mech_ent > 0) & (mech_prob >= 1.0))
-    cost = float(work[always].sum()) + float((mech_prob[live] * work[live]).sum())
+    cost = float(work[always].sum()) + _pairwise_sum(mech_prob[live] * work[live])
     # For positive doubles the bit pattern grows with the value; a stable sort keeps index order in a bin.
     keys = mech_prob[live].view(np.int64) >> 49
     by_key = np.argsort(keys, kind="stable")
@@ -8083,6 +8083,23 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     bin_log_keep = np.array([_cached_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
     return (pack, info, always_off, bin_ptr, np.ascontiguousarray(bin_pmax, dtype=np.float64), bin_log_keep, cost,
             order)
+
+
+def _pairwise_sum(x: np.ndarray) -> float:
+    """float(x.sum()) of a contiguous 1-d float64 array as one pairwise sum over all of x.
+
+    That is how NumPy 2.3 and later reduce it, and what sdim._native's numpy_sum repeats for the
+    sampler cost. NumPy before 2.3 sums each buffer of np.getbufsize() items (8192 by default)
+    pairwise and adds the buffer sums in turn, which can differ in the last bits once x is longer
+    than a buffer. Halving x at the split points of the pairwise sum until the parts fit in a
+    buffer gives the one-sum result on every NumPy.
+    """
+    n = len(x)
+    if n <= 128 or n <= np.getbufsize():
+        return float(x.sum())
+    n2 = n // 2
+    n2 -= n2 % 8
+    return _pairwise_sum(x[:n2]) + _pairwise_sum(x[n2:])
 
 
 # _log_keep of the bin maxima of _sample_plan, which are positive (so 0.0 and -0.0 never share a key):
