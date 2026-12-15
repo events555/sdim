@@ -838,8 +838,8 @@ LITERALS = {
 CODE_EDITS.update({
     "README.md": [
         ("a comment, the dimension",
-         "# int64 arrays of values mod d, shape (shots, detectors)",
-         "# int64 arrays of values mod q, shape (shots, detectors)"),
+         "# int64 arrays of values mod d, shapes (100_000, 2) and (100_000, 1)",
+         "# int64 arrays of values mod q, shapes (100_000, 2) and (100_000, 1)"),
         ("a comment, the dimension",
          "# uint32 at d = 1000003", "# uint32 at q = 1000003"),
     ],
