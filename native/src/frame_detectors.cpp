@@ -143,19 +143,26 @@ nb::object store_frame_detectors(PartsInt64 ends, PartsInt64 gate_ids, nb::list 
         const size_t block = static_cast<size_t>(std::upper_bound(end, end + blocks, at) - end);
         if (block >= blocks) return nb::none();
         const int64_t gate_id = gate_ids.data()[block];
-        PyObject* block_params = PyList_GET_ITEM(params.ptr(), block);
+        // A key's __eq__ in the lookups below and template_[3].__bool__ are Python code, which can change
+        // `params` and the dicts: the list's length is checked again for each detector, and what is read
+        // is held.
+        if (static_cast<size_t>(PyList_GET_SIZE(params.ptr())) != blocks) return nb::none();
+        nb::object held_params = nb::borrow(PyList_GET_ITEM(params.ptr(), block));
+        PyObject* block_params = held_params.ptr();
         if (!PyDict_CheckExact(block_params)) return nb::none();
         PyObject* expr = PyDict_GetItemWithError(block_params, expr_key);
         if (expr == nullptr) {
             PyErr_Clear();
             return nb::none();
         }
+        nb::object held_expr = nb::borrow(expr);
         if (!PyUnicode_CheckExact(expr)) return nb::none();
         PyObject* template_ = PyDict_GetItemWithError(record_templates.ptr(), expr);
         if (template_ == nullptr) {
             PyErr_Clear();
             return nb::none();
         }
+        nb::object held_template = nb::borrow(template_);
         if (!PyTuple_CheckExact(template_) || PyTuple_GET_SIZE(template_) != 4) return nb::none();
         PyObject* arguments = PyTuple_GET_ITEM(template_, 1);
         int64_t needed;
@@ -170,6 +177,7 @@ nb::object store_frame_detectors(PartsInt64 ends, PartsInt64 gate_ids, nb::list 
             return nb::none();
         }
         if (function == Py_None) return nb::none();
+        nb::object held_function = nb::borrow(function);
         const int shift = PyObject_IsTrue(PyTuple_GET_ITEM(template_, 3));
         if (shift < 0) {
             PyErr_Clear();
@@ -178,6 +186,8 @@ nb::object store_frame_detectors(PartsInt64 ends, PartsInt64 gate_ids, nb::list 
         const Py_ssize_t num_arguments = is_list ? PyList_GET_SIZE(arguments) : PyTuple_GET_SIZE(arguments);
         nb::object copied = nb::steal(PyList_New(num_arguments));
         if (!copied.is_valid()) throw nb::python_error();
+        // On Python 3.11 that allocation can run the cyclic GC (finalizers are Python code).
+        if (is_list && PyList_GET_SIZE(arguments) != num_arguments) return nb::none();
         for (Py_ssize_t j = 0; j < num_arguments; ++j) {
             PyObject* a = is_list ? PyList_GET_ITEM(arguments, j) : PyTuple_GET_ITEM(arguments, j);
             if (shift) {

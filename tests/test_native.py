@@ -508,6 +508,36 @@ def test_store_terms_holds_its_params_while_resolve_runs():
     assert out[:4] == (2, 0, ["a", ""], []) and out[7] is None
 
 
+def test_store_frame_detectors_holds_its_params_while_a_key_eq_runs():
+    _require_native()
+    from sdim import _native
+
+    params = []
+
+    class Emptying:
+        def __hash__(self):
+            return hash("expr")
+
+        def __eq__(self, other):
+            params.clear()
+            return False
+
+    ends, gid = np.array([1, 2], dtype=np.int64), np.array([19, 19], dtype=np.int64)
+    at, seen = np.array([0, 1], dtype=np.int64), np.array([5, 5], dtype=np.int64)
+    templates, compiled = {"rec[-1]": ("src", (0,), 1, False)}, {("src", 3): lambda *a: 0}
+    rows = np.zeros(5, dtype=np.int64)
+
+    def call():
+        return _native.store_frame_detectors(ends, gid, params, at, seen, templates, compiled, 3, 3, rows,
+                                             lambda s, d: (0, {}))
+
+    params.extend([{Emptying(): 1, "expr": "rec[-1]"}, {"expr": "rec[-1]"}])
+    assert call() is None       # the list changed: Python's path
+    params.extend([{"expr": "rec[-1]"}, {"expr": "rec[-1]"}])
+    out = call()
+    assert out[0] == [(0, "", [0], False), (1, "", [0], False)] and out[2:] == (2, 0, None)
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):
