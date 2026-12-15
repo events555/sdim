@@ -357,8 +357,8 @@ def _collapse(x, z, p0, p1, dx, dz, dp0, dp1, c, q, smask, dmask, sdot, ddot, co
         dp1[wf] |= bit
     else:
         dp1[wf] &= ~bit
-    p0[wf] &= ~bit
-    p1[wf] &= ~bit
+    # Phase f keeps its value until the outcome is drawn (_after_random), as in
+    # _random_measure_kernel, so a draw that raises leaves the gate loop's tableau.
     return f
 
 
@@ -435,12 +435,15 @@ def _run_bits(x, z, p0, p1, dx, dz, dp0, dp1, c, program, start, out, codes):
 def _after_random(x, z, p0, p1, dx, dz, dp0, dp1, c, q, f, outcome, code_reset, code_measure_x, code):
     """
     The rest of a random measurement once its outcome is drawn: stabilizer f gets the phase
-    2 * outcome, then a RESET with outcome 1 applies X to qudit q, and an M_X its closing H.
+    2 * outcome (in place of the one it kept through _collapse), then a RESET with outcome 1 applies X to qudit q, and an M_X its closing H.
     """
     wf = f >> 6
     bit = _ONE << np.uint64(f & 63)
+    p0[wf] &= ~bit
     if outcome & 1:
         p1[wf] |= bit
+    else:
+        p1[wf] &= ~bit
     if code == code_reset:
         if outcome & 1:
             _pauli(x, z, p1, dx, dz, dp1, q, 1, 0)

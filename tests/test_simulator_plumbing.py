@@ -427,3 +427,43 @@ def test_frame_kernels_compile_once_without_literal_specializations(tmp_path):
     result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
                             capture_output=True, text=True, timeout=900)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_the_kept_record_reference_check_follows_the_params_and_appends():
+    """
+    The check's result is kept with an operation store, and must not outlive what it read: an
+    expression changed in place in a params dict, an append, or fewer measurements before the store.
+    """
+    from sdim import _backend
+
+    c = Circuit(2, 3)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    program_module._check_record_references([c])
+    program_module._check_record_references([c])
+    store = _backend.compile_operations(c)
+    if not _backend.is_store(store):
+        pytest.skip("the circuit keeps a list of instructions")
+    if _backend._native() is not None:
+        assert "record_excess" in store._derived
+    params = store.blocks[1][4]
+    params["expr"] = "rec[-3]"
+    with pytest.raises(ValueError, match=r"DETECTOR 0 refers to rec\[-3\], but only 2"):
+        program_module._check_record_references([c])
+    with pytest.raises(ValueError, match=r"refers to rec\[-3\]"):
+        Program(c).simulate()
+    params["expr"] = "rec[-2]"
+    program_module._check_record_references([c])
+    c.add_gate("DETECTOR", expr="rec[-4]")
+    with pytest.raises(ValueError, match=r"DETECTOR 1 refers to rec\[-4\], but only 2"):
+        program_module._check_record_references([c])
+    # A circuit after one with measurements sees them; alone, it does not.
+    d = Circuit(2, 3)
+    d.add_gate("M", [0])
+    d.add_gate("DETECTOR", expr="rec[-2]")
+    first = Circuit(2, 3)
+    first.add_gate("M", [0])
+    program_module._check_record_references([first, d])
+    program_module._check_record_references([first, d])
+    with pytest.raises(ValueError, match=r"refers to rec\[-2\], but only 1"):
+        program_module._check_record_references([d])
