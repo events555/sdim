@@ -10,6 +10,7 @@ from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau import tableau_prime as _tableau_prime
 from .tableau.tableau_gates import *
 from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
+from .tableau.dataclasses import _MEASUREMENT_RESULT, _MEASUREMENT_RESULT_INIT, _MEASUREMENT_RESULT_CODE
 from .pauli_channel import pauli_table_sampler
 from .tableau._draws import private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
@@ -3098,16 +3099,13 @@ def _fill_results(results: list, measured: dict, ops: np.ndarray, values: np.nda
     return [rounds[0] for per_qudit in results for rounds in per_qudit]
 
 
-_MEASUREMENT_RESULT = MeasurementResult
-_MEASUREMENT_RESULT_INIT = MeasurementResult.__init__
-
-
 def _fast_result_class(cls) -> bool:
     """
     Whether sdim._native may make `cls`'s results as the unchanged dataclass's __init__ makes them
     (else it calls the class).
     """
     return (cls is _MEASUREMENT_RESULT and type(cls) is type and cls.__init__ is _MEASUREMENT_RESULT_INIT
+            and cls.__init__.__code__ is _MEASUREMENT_RESULT_CODE
             and cls.__new__ is object.__new__ and cls.__setattr__ is object.__setattr__)
 
 
@@ -3452,6 +3450,9 @@ class SimulationOptions:
     exact: bool = False
     raw_detector_output : bool = False
 
+
+_SIMULATION_OPTIONS = SimulationOptions
+_SIMULATION_OPTIONS_INIT = SimulationOptions.__init__
 
 
 def _table_content(table, num_qudits: int):
@@ -4478,7 +4479,11 @@ class Program:
                 the tableau nor the frame sampler can simulate them (see sdim.magic).  Also if a detector or
                 observable refers to a measurement that does not exist.
         """
-        if options is None:
+        if (options is None and SimulationOptions is _SIMULATION_OPTIONS
+                and SimulationOptions.__init__ is _SIMULATION_OPTIONS_INIT and SimulationOptions.__new__ is object.__new__):
+            options = SimulationOptions(shots, show_measurement, record_tableau, force_tableau,
+                                        verbose, show_gate, exact, raw_detector_output)
+        elif options is None:
             options = SimulationOptions(
                 shots=shots,
                 show_measurement=show_measurement,
@@ -5642,8 +5647,14 @@ class Program:
         # The size alone, so a reference shot that a cached frame sampler call left out does not run
         # (see _FrameCache): its tableau is replaced below.
         num_qudits = self._tableau_size()[0]
-        # Prepare the measurement results container.
-        self.measurement_results = [[] for _ in range(num_qudits)]
+        # Already under the Program lock. Keep the public setters for subclasses and
+        # for a pending frame reference, whose results and tableau settle independently.
+        empty = [[] for _ in range(num_qudits)]
+        if (type(self) is Program and self._pending_reference is None
+                and Program.measurement_results is _PROGRAM_RESULTS):
+            self._measurement_results = empty
+        else:
+            self.measurement_results = empty
 
         # Set exact mode if necessary.  A pending reference shot's tableau is an ExtendedTableau.
         pending = self._pending_reference
@@ -5666,9 +5677,13 @@ class Program:
         if options.shots == 1 and not records and runner is not None:
             lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled)
             if lazy is not None:
-                if array:
+                if (type(self) is Program and self._pending_reference is None
+                        and Program.stabilizer_tableau is _PROGRAM_TABLEAU):
+                    self._stabilizer_tableau = None
+                else:
                     self.stabilizer_tableau = None
-                    self.__dict__["_lazy_tableau"] = lazy
+                self.__dict__["_lazy_tableau"] = lazy
+                if array:
                     arrays = runner.record_arrays()
                     try:
                         runner.run_lazy_shot(lazy, *arrays)
@@ -5812,9 +5827,6 @@ class Program:
         LazyTableau), and sdim._native makes the results in the same call.  If the shot raises, the
         results before that are kept and the tableau is where the shot stopped, as in the loop.
         """
-        # The shot's tableau replaces the program's, as the deep copy of the loop does.
-        self.stabilizer_tableau = None
-        self.__dict__["_lazy_tableau"] = lazy
         cls = MeasurementResult
         flat = runner.run_lazy_results(lazy, cls, _fast_result_class(cls), results,
                                        defer_rounds=not options.show_measurement)
@@ -6821,3 +6833,5 @@ class Program:
 
 
 _PROGRAM_APPLY_GATE = Program.apply_gate
+_PROGRAM_RESULTS = Program.measurement_results
+_PROGRAM_TABLEAU = Program.stabilizer_tableau

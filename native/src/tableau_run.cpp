@@ -1107,8 +1107,11 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
     nb::object empty = nb::steal(PyTuple_New(0));
     if (!empty.is_valid()) throw nb::python_error();
     PyTypeObject* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
-    nb::object init;
-    if (fast) init = cls.attr("__init__");
+    static PyObject* qudit_index = PyUnicode_InternFromString("qudit_index");
+    static PyObject* deterministic = PyUnicode_InternFromString("deterministic");
+    static PyObject* measurement_value = PyUnicode_InternFromString("measurement_value");
+    static PyObject* stabilizer_tableau = PyUnicode_InternFromString("stabilizer_tableau");
+    if (!qudit_index || !deterministic || !measurement_value || !stabilizer_tableau) throw nb::python_error();
     PyObject* tab = table.is_valid() && PyList_CheckExact(table.ptr()) ? table.ptr() : nullptr;
     PyObject* res = results.ptr();
     for (I64 k = 0; k < count; ++k) {
@@ -1133,11 +1136,11 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
         nb::object result;
         if (fast) {
             result = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
-            if (!result.is_valid()) throw nb::python_error();
-            // The dataclass's own STORE_ATTR instructions specialize for these four fields.
-            PyObject* args[] = {result.ptr(), qudit.ptr(), d, v.ptr(), Py_None};
-            nb::object done = nb::steal(PyObject_Vectorcall(init.ptr(), args, 5, nullptr));
-            if (!done.is_valid()) throw nb::python_error();
+            if (!result.is_valid() || PyObject_SetAttr(result.ptr(), qudit_index, qudit.ptr()) < 0 ||
+                PyObject_SetAttr(result.ptr(), deterministic, d) < 0 ||
+                PyObject_SetAttr(result.ptr(), measurement_value, v.ptr()) < 0 ||
+                PyObject_SetAttr(result.ptr(), stabilizer_tableau, Py_None) < 0)
+                throw nb::python_error();
         } else {
             result = nb::steal(PyObject_CallFunctionObjArgs(cls.ptr(), qudit.ptr(), d, v.ptr(), nullptr));
             if (!result.is_valid()) throw nb::python_error();
