@@ -121,9 +121,9 @@ def prepare(work):
         shutil.copy2(ROOT / "tests" / "__init__.py", tree / "tests" / "__init__.py")
         shutil.copy2(ROOT / "tests" / "test_lazy_imports.py", tree / "tests" / "test_lazy_imports.py")
     shutil.copy2(HERE / "unfixed_tableau_init.py", work / "pristine" / "unfixed" / "sdim" / "tableau" / "__init__.py")
-    (work / "barrier.py").write_text(BARRIER)
-    fixed = (ROOT / "sdim" / "tableau" / "__init__.py").read_text()
-    unfixed = (work / "pristine" / "unfixed" / "sdim" / "tableau" / "__init__.py").read_text()
+    (work / "barrier.py").write_text(BARRIER, encoding="utf-8")
+    fixed = (ROOT / "sdim" / "tableau" / "__init__.py").read_text(encoding="utf-8")
+    unfixed = (work / "pristine" / "unfixed" / "sdim" / "tableau" / "__init__.py").read_text(encoding="utf-8")
     say("trees", "fixed_eager_submodule_imports=%d" % fixed.count("from .tableau_composite import"),
         "unfixed_eager_submodule_imports=%d" % unfixed.count("from .tableau_composite import"))
 
@@ -138,7 +138,8 @@ def place(work, variant, mode, slot):
 
 
 def environment(work, where, mode):
-    env = dict(os.environ, PYTHONPATH=str(where), NUMBA_CACHE_DIR=str(work / "numba-cache"), PYTHONUNBUFFERED="1")
+    env = dict(os.environ, PYTHONPATH=str(where), NUMBA_CACHE_DIR=str(work / "numba-cache"), PYTHONUNBUFFERED="1",
+               PYTHONUTF8="1")
     env.pop("PYTHONDONTWRITEBYTECODE", None)
     if mode == "cold":
         env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -151,7 +152,7 @@ def run_once(work, variant, mode, slot):
     begin = time.monotonic()
     try:
         done = subprocess.run(command, cwd=str(work), env=environment(work, where, mode), capture_output=True,
-                              text=True, timeout=150)
+                              encoding="utf-8", errors="replace", timeout=150)
     except subprocess.TimeoutExpired as expired:
         output = ((expired.stdout or b"").decode(errors="replace") if isinstance(expired.stdout, bytes)
                   else (expired.stdout or ""))
@@ -231,8 +232,9 @@ def pytest_run(work, variant):
         where = work / "pristine" / "unfixed"
     command = [sys.executable, "-P", "-m", "pytest", "tests/test_lazy_imports.py", "-k", " or ".join(TESTS),
                "-q", "-p", "no:cacheprovider", "--import-mode=append", "-rA", "--no-header"]
-    env = dict(os.environ, PYTHONPATH=str(where), NUMBA_CACHE_DIR=str(work / "numba-cache"))
-    done = subprocess.run(command, cwd=str(where), env=env, capture_output=True, text=True, timeout=900)
+    env = dict(os.environ, PYTHONPATH=str(where), NUMBA_CACHE_DIR=str(work / "numba-cache"), PYTHONUTF8="1")
+    done = subprocess.run(command, cwd=str(where), env=env, capture_output=True, encoding="utf-8", errors="replace",
+                          timeout=900)
     outcome = {}
     for line in (done.stdout + done.stderr).splitlines():
         for word in ("PASSED", "FAILED", "ERROR"):
@@ -288,7 +290,7 @@ def main():
         lines += ["", "| pytest | unfixed (b25 tableau/__init__.py) | fixed |", "|---|---|---|"]
         for name in TESTS:
             lines.append("| %s | %s | %s |" % (name, outcomes["unfixed"].get(name), outcomes["fixed"].get(name)))
-        with open(summary, "a") as handle:
+        with open(summary, "a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
     shutil.rmtree(work, ignore_errors=True)
     return 0 if fixed_failed == 0 and controls_hold else 1

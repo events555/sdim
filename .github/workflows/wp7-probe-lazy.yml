@@ -55,12 +55,19 @@ jobs:
       PYTHONUNBUFFERED: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PIP_PROGRESS_BAR: "off"
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - name: Install numpy, numba and pytest
+        if: matrix.os != 'macos-15-intel'
+        run: python -m pip install numpy numba pytest
+      - name: Install numpy, numba and pytest (binary wheels only; numba's newest releases have no macOS x86_64 wheels)
+        if: matrix.os == 'macos-15-intel'
+        env:
+          PIP_ONLY_BINARY: numba,llvmlite
         run: python -m pip install numpy numba pytest
       - name: The series (about 25 min)
         run: python .github/wp7-lazy/series.py
