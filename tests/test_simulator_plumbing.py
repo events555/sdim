@@ -442,6 +442,30 @@ def test_frame_kernels_compile_once_without_literal_specializations(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("array", [False, True])
+def test_warm_simulation_rechecks_detector_params_and_refuses_appended_t_first(array):
+    from sdim import _backend
+
+    circuit = Circuit(1, 3)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    program = Program(circuit)
+    run = (lambda: program.sample_measurements(1, method="tableau")) if array else program.simulate
+    run()
+    run()
+    store = _backend.compile_operations(circuit)
+    params = store.blocks[1][4] if _backend.is_store(store) else store[1].params
+    params["expr"] = "rec[-2]"
+    with pytest.raises(ValueError, match=r"refers to rec\[-2\]"):
+        run()
+    params["expr"] = "rec[-1]"
+    run()
+    circuit.add_gate("T", 0)
+    params["expr"] = "rec[-2]"
+    with pytest.raises(ValueError, match="Clifford"):
+        run()
+
+
 def test_the_kept_record_reference_check_follows_the_params_and_appends():
     """
     The check's result is kept with an operation store, and must not outlive what it read: an
