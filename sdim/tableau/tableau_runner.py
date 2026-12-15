@@ -836,9 +836,9 @@ class TableauRunner:
         table = self._measured_table
         if table is None:
             table = [None] * self._program.shape[0]
+            # Keys are program row numbers from compile, not user-provided qudit indices.
             for op, qudit in self._measured.items():
-                if type(op) is int and 0 <= op < len(table):
-                    table[op] = qudit
+                table[op] = qudit
             self._measured_table = table
         draw = measurement_outcome
         bits = stock_getrandbits(draw)

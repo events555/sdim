@@ -356,6 +356,11 @@ struct Bits {
     // A known Z eigenvalue survives operations on other qubits, including
     // projections. Only assume a valid stabilizer state for our own identity.
     std::vector<int8_t> known_z;
+    // A conservative union of X/Z and destabilizer support per group of rows.
+    // Single-qubit gates cannot introduce a bit outside this union.
+    static constexpr I64 group_size = 8;
+    std::vector<U64> support;
+    I64 projections = 0;
     mutable std::vector<U64> x_present;
     mutable std::vector<unsigned char> dirty;
     mutable std::vector<I64> word_scratch;  // det_phase's list of words
@@ -509,6 +514,7 @@ struct Bits {
         }
     }
     void cnot(I64 a, I64 b) {
+        projections = 0;
         if (!known_z.empty()) known_z[b] = -1;
         const I64 W = nw;
         U64 *za = &z[a * W], *dxb = &dx[b * W], *dza = &dz[a * W];
@@ -601,34 +607,24 @@ struct Bits {
             if (a[q * nw + w]) return true;
         return false;
     }
-    I64 collapse(I64 q) {
+    void index_support() {
         const I64 W = nw;
-        I64 f = -1;
-        for (I64 w = 0; w < W; ++w) {
-            U64 v = x[q * W + w];
-            if (v) {
-                f = 64 * w + std::countr_zero(v);
-                break;
-            }
+        support.assign(((n + group_size - 1) / group_size) * W, 0);
+        for (I64 r = 0; r < n; ++r) {
+            U64* group = &support[(r / group_size) * W];
+            const I64 base = r * W;
+            for (I64 w = 0; w < W; ++w)
+                group[w] |= x[base + w] | z[base + w] | dx[base + w] | dz[base + w];
         }
-        const I64 wf = f >> 6;
-        const unsigned bf = static_cast<unsigned>(f & 63);
-        const U64 bit = U64{1} << bf;
-        const I64 phf = static_cast<I64>((p0[wf] >> bf) & 1) | (static_cast<I64>((p1[wf] >> bf) & 1) << 1);
-        for (I64 w = 0; w < W; ++w) {
-            smask[w] = x[q * W + w];
-            dmask[w] = dx[q * W + w];
-            sdot[w] = 0;
-            ddot[w] = 0;
-        }
-        smask[wf] &= ~bit;
-        dmask[wf] &= ~bit;
+    }
+    void collapse_rows(I64 first, I64 end, I64 wf, U64 bit) {
+        const I64 W = nw;
         // One pass over the rows does what three passes over them did: each row only changes itself,
         // sdot and ddot read a row before it changes, and none of the row changes but the last
         // (column f) touches bit f, so they commute with it.  Column f of the destabilizers becomes
         // the old column f of the stabilizers, and column f of the stabilizers is cleared (Z_q is
         // set below).
-        for (I64 r = 0; r < n; ++r) {
+        for (I64 r = first; r < end; ++r) {
             U64* xr = &x[r * W];
             U64* zr = &z[r * W];
             U64* dxr = &dx[r * W];
@@ -636,7 +632,7 @@ struct Bits {
             // When neither old column has support here, copying f and clearing f
             // both leave the row untouched, including the products' phase terms.
             if (!((xr[wf] | zr[wf] | dxr[wf] | dzr[wf]) & bit)) continue;
-            const bool cx = (xr[wf] >> bf) & 1, cz = (zr[wf] >> bf) & 1;
+            const bool cx = xr[wf] & bit, cz = zr[wf] & bit;
             if (cx) {
                 for (I64 w = 0; w < W; ++w) {
                     sdot[w] ^= zr[w];
@@ -664,6 +660,46 @@ struct Bits {
                 zr[wf] &= ~bit;
             } else {
                 dzr[wf] &= ~bit;
+            }
+        }
+    }
+    I64 collapse(I64 q) {
+        const I64 W = nw;
+        I64 f = -1;
+        for (I64 w = 0; w < W; ++w) {
+            U64 v = x[q * W + w];
+            if (v) {
+                f = 64 * w + std::countr_zero(v);
+                break;
+            }
+        }
+        const I64 wf = f >> 6;
+        const unsigned bf = static_cast<unsigned>(f & 63);
+        const U64 bit = U64{1} << bf;
+        const I64 phf = static_cast<I64>((p0[wf] >> bf) & 1) | (static_cast<I64>((p1[wf] >> bf) & 1) << 1);
+        for (I64 w = 0; w < W; ++w) {
+            smask[w] = x[q * W + w];
+            dmask[w] = dx[q * W + w];
+            sdot[w] = 0;
+            ddot[w] = 0;
+        }
+        smask[wf] &= ~bit;
+        dmask[wf] &= ~bit;
+        // Building the index reads W words per row. Wait for a run of W
+        // projections without a CNOT before paying for it.
+        if (n >= 128 && projections < W) {
+            if (projections + 1 == W) index_support();
+            ++projections;
+        }
+        if (projections < W) {
+            collapse_rows(0, n, wf, bit);
+        } else {
+            for (I64 r = 0; r < n; r += group_size) {
+                U64* group = &support[(r / group_size) * W];
+                if (!(group[wf] & bit)) continue;
+                collapse_rows(r, std::min(n, r + group_size), wf, bit);
+                // Only these masks can spread support; f already belongs to the group.
+                for (I64 w = 0; w < W; ++w) group[w] |= smask[w] | dmask[w];
             }
         }
         const U64 lo = (phf & 1) ? ~U64{0} : 0, hi = (phf & 2) ? ~U64{0} : 0;

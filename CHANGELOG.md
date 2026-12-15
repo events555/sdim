@@ -218,13 +218,17 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
   the tableau still gives independent, mutable NumPy arrays.
 - Native tableau compilation writes exposed instruction lists directly into program rows.
   Ordinary instructions and their measured indices are prepared in one pass without
-  caching mutable instructions. Unusual rows still use the general compiler.
+  caching mutable instructions. On exposed lists the Clifford and detector checks
+  share a gate-ID scan, still refusing T gates before parsing any detector.
+  Unusual rows still use the general compiler.
   Repeated runs on an unexposed circuit check the cached Clifford and record results
   together, still re-reading detector expressions and invalidating both on append.
   The up-front detector check handles simple relative record indices without a regex pass,
   keeping the full Python parser for other expressions.
 - Packed shots starting from the default qubit state reuse a known Z measurement until a
   gate can change it. RESET still records the pre-correction value and applies the correction.
+  During runs of qubit projections, the native engine skips groups of rows with no
+  support in the pivot column and rebuilds its index after entangling gates.
 
 - `Program.sample_measurements(shots, method="tableau")` runs each shot on the stabilizer tableau,
   noise included, as `simulate(shots=1)` does, and returns the outcomes as an array (one column per
