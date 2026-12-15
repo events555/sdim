@@ -1,0 +1,8 @@
+prepare test_law_oracle_prev.py test_refuses_a_long_repetition_code_quickly:
+E       assert (318632.759220797 - 318562.481672229) < 0.5
+1 failed in 70.54s (0:01:10)
+  wall 72 s
+prepare test_law_oracle.py test_refuses_a_long_repetition_code_quickly:
+E       assert 68.015040526 < 0.5
+1 failed in 209.26s (0:03:29)
+  wall 210 s

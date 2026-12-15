@@ -1,0 +1,102 @@
+
+CTL quad installed (repeat=4.0)
+FFFF                                                                     [100%]
+=================================== FAILURES ===================================
+_________ test_compile_time_is_near_linear_in_the_circuit_size[3-True] _________
+
+tables = True, d = 3
+
+    @pytest.mark.parametrize("tables", [True, False])
+    @pytest.mark.parametrize("d", [3, 2147483629])
+    def test_compile_time_is_near_linear_in_the_circuit_size(tables, d):
+        """
+        Eight times the rounds takes about eight times as long, with tables and without.
+    
+        The fitted exponent of the time against the number of gates must stay
+        below 1.35. A quadratic step would give 2.
+        """
+        small, large = chain_circuit(d, 60, tables), chain_circuit(d, 480, tables)
+        DetectorErrorModel.from_circuit(chain_circuit(d, 2, tables))      # compile the kernels first
+        t_small, t_large = _best_times(small, large)
+        ratio = len(large.operations) / len(small.operations)
+        exponent = math.log(t_large / t_small) / math.log(ratio)
+>       assert exponent < 1.35, (t_small, t_large, exponent)
+E       AssertionError: (0.0455119030084461, 1.359900065988768, 1.6385236676508592)
+E       assert 1.6385236676508592 < 1.35
+
+tests/test_dem_tables.py:1084: AssertionError
+________ test_compile_time_is_near_linear_in_the_circuit_size[3-False] _________
+
+tables = False, d = 3
+
+    @pytest.mark.parametrize("tables", [True, False])
+    @pytest.mark.parametrize("d", [3, 2147483629])
+    def test_compile_time_is_near_linear_in_the_circuit_size(tables, d):
+        """
+        Eight times the rounds takes about eight times as long, with tables and without.
+    
+        The fitted exponent of the time against the number of gates must stay
+        below 1.35. A quadratic step would give 2.
+        """
+        small, large = chain_circuit(d, 60, tables), chain_circuit(d, 480, tables)
+        DetectorErrorModel.from_circuit(chain_circuit(d, 2, tables))      # compile the kernels first
+        t_small, t_large = _best_times(small, large)
+        ratio = len(large.operations) / len(small.operations)
+        exponent = math.log(t_large / t_small) / math.log(ratio)
+>       assert exponent < 1.35, (t_small, t_large, exponent)
+E       AssertionError: (0.02173824596684426, 1.1160570629872382, 1.8995977376778304)
+E       assert 1.8995977376778304 < 1.35
+
+tests/test_dem_tables.py:1084: AssertionError
+____ test_compile_time_is_near_linear_in_the_circuit_size[2147483629-True] _____
+
+tables = True, d = 2147483629
+
+    @pytest.mark.parametrize("tables", [True, False])
+    @pytest.mark.parametrize("d", [3, 2147483629])
+    def test_compile_time_is_near_linear_in_the_circuit_size(tables, d):
+        """
+        Eight times the rounds takes about eight times as long, with tables and without.
+    
+        The fitted exponent of the time against the number of gates must stay
+        below 1.35. A quadratic step would give 2.
+        """
+        small, large = chain_circuit(d, 60, tables), chain_circuit(d, 480, tables)
+        DetectorErrorModel.from_circuit(chain_circuit(d, 2, tables))      # compile the kernels first
+        t_small, t_large = _best_times(small, large)
+        ratio = len(large.operations) / len(small.operations)
+        exponent = math.log(t_large / t_small) / math.log(ratio)
+>       assert exponent < 1.35, (t_small, t_large, exponent)
+E       AssertionError: (0.04513131198473275, 1.2563107309979387, 1.6043591449682335)
+E       assert 1.6043591449682335 < 1.35
+
+tests/test_dem_tables.py:1084: AssertionError
+____ test_compile_time_is_near_linear_in_the_circuit_size[2147483629-False] ____
+
+tables = False, d = 2147483629
+
+    @pytest.mark.parametrize("tables", [True, False])
+    @pytest.mark.parametrize("d", [3, 2147483629])
+    def test_compile_time_is_near_linear_in_the_circuit_size(tables, d):
+        """
+        Eight times the rounds takes about eight times as long, with tables and without.
+    
+        The fitted exponent of the time against the number of gates must stay
+        below 1.35. A quadratic step would give 2.
+        """
+        small, large = chain_circuit(d, 60, tables), chain_circuit(d, 480, tables)
+        DetectorErrorModel.from_circuit(chain_circuit(d, 2, tables))      # compile the kernels first
+        t_small, t_large = _best_times(small, large)
+        ratio = len(large.operations) / len(small.operations)
+        exponent = math.log(t_large / t_small) / math.log(ratio)
+>       assert exponent < 1.35, (t_small, t_large, exponent)
+E       AssertionError: (0.021091288013849407, 1.0961873959749937, 1.9055057794363133)
+E       assert 1.9055057794363133 < 1.35
+
+tests/test_dem_tables.py:1084: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_dem_tables.py::test_compile_time_is_near_linear_in_the_circuit_size[3-True]
+FAILED tests/test_dem_tables.py::test_compile_time_is_near_linear_in_the_circuit_size[3-False]
+FAILED tests/test_dem_tables.py::test_compile_time_is_near_linear_in_the_circuit_size[2147483629-True]
+FAILED tests/test_dem_tables.py::test_compile_time_is_near_linear_in_the_circuit_size[2147483629-False]
+4 failed in 58.92s

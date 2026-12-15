@@ -604,3 +604,58 @@ scale factor (`SDIM_TEST_TIME_SCALE`, `tests/_timing.py`) and more repeats belon
 To repeat the local check first: `bash` [timing-local/dry_timing.sh](timing-local/dry_timing.sh) with
 [probe_dryrun4.py](probe_dryrun4.py) (the workflow's own `env.PROBE_MODE`, `PROBE_TIMING_RUNS=2`, `PROBE_TIMING_MINUTES=3`);
 a node's numbers say nothing about hosted runners.
+
+## 12. Timing-fix probe (`PROBE_MODE: timing2`, branch `wp7-probe-timing2`)
+
+Branch `wp7-probe-timing2` = `wp7-timing-fix` (`wp7-merge-b24` `833185b` + the two edited timing tests: v1 `4082c49`, v2 `63fe74f`
+as `1d982f6` on the probe branch) + the cherry-pick `75802c8` of `wp7-pyver` `194afcf` (`tests/test_lazy_imports.py`, a test-only
+fix) + the tooling commits (`f1444eb`, `1b8b415`, `[skip ci]`) + the empty triggers (`c59133d` run 49555466999, `1773181` run
+49558650028, `a0e1709` run 49564241034). Only `.github/` (plus the one pyver test file) differs from `wp7-timing-fix`; under
+`.github/workflows` only `wp7-probe.yml` remains. Same five legs (cp313 only), same wheel, install and backend phases as section 11; the `timing` phase is
+`.github/wp7-probe/timing2.py` (the mode switch is `env.PROBE_MODE: timing2` at the top of the workflow; `timing` and `quick`
+and `full` are unchanged and still covered by `.github/wp7-probe/test_probe.py`, 14 tests, run with
+`python -P .github/wp7-probe/test_probe.py`).
+
+### What the phase measures (three parts, budgets 8 + 5 + 4 minutes, cut to fit the 32 minute leg budget)
+
+1. **Variants** (fresh process per run; each run: three trials, trial 1 = the fresh value, trials 2 and 3 = `_warm`).
+   - Exponent, series `expo_<plain|tables>_<seq|inter>_<wall|cpu>_N<n>`: `seq` = n small calls then n large calls and
+     the minimum of each (the old test is `seq` N3), `inter` = n rounds of one small and one large call, the minimum of
+     each size (the fix is `inter` wall N11); `wall` = `time.perf_counter`, `cpu` = `tests._timing.cpu_clock` (the same
+     calls, both clocks read around each call). Both d (3 and 2147483629) are in every series; `tables` series run
+     every sixth round. Limit 1.35.
+   - Law oracle, series `law_<wall|cpu>_<one|best3>`: `one` = the first call of the trial (the old test), `best3` = the
+     minimum of three calls (the fix). Limit `time_budget(1.0)`.
+2. **A/B of the real tests** (`ab_<old|v1|new>_<expo|law>`, value 1 = the test did not pass, limit 0.5; and
+   `ab_<old|v1|new>_seconds`; runs 1 and 2 had only `old` and `new` = v1): per round three real `python -P -m pytest ...`
+   invocations in fresh processes (old = the b24 tests, v1 = the first fix, new = `tests/` = v2; old and v1 are copied from
+   `.github/wp7-probe/old-tests/` to `tests/*_old.py` and `tests/*_v1.py` for the phase and removed afterwards), each running
+   the two plain exponent cases and the law test; the order rotates by round. The log lines `TIMING-AB-FAILURE` (version,
+   round, last 15 lines) and the table show the invocations in which any of the three tests did not pass. Read it per round:
+   the proof that a version helps is a round in which `old` failed and the other version passed (the failing round is in
+   `ab.runs[*].round`); two versions failing in the same round mean a stall longer than that version covers.
+3. **Fork repeats** (not on Windows): `python -P -m pytest -q -p no:cacheprovider --import-mode=append
+   tests/test_circuit_bulk.py -k fork` 20 times in fresh processes from the installed wheel; `PROBE-FORK leg=<leg> n=..
+   failures=.. min=.. median=.. max=.. cut=..`; a failing run prints `PROBE-FORK-FAILURE` with the last 15 lines. Read
+   `fork.runs[0]` apart from the rest: in every leg of runs 1 and 2 the first fork invocation took 9.5-35 s and the others
+   1.3-5 s (cold numba cache: 105 cache files written by the first process; the forked child compiles inside `signal.alarm(20)`;
+   macOS Intel run 2: the first invocation failed with wait status 14). A failure in run 0 only is that cold-cache case.
+
+Output: `probe-out/timing-<leg>.json` (keys `quantities` = list of `{name, n, min, median, p90, max, limit, over_limit}`,
+`ab.runs`, `fork.runs`, `raw`), rewritten after every part, so a deadline cut loses only the running part. Offline reading:
+`python reports/ci-probe.d/analyze_timing2.py <dir with the timing-*.json files>`.
+
+### Runs so far and the v3 follow-up
+
+- Runs: 49555466999 (calm on macOS arm64), 49558650028 (stalled on macOS arm64: old failed in rounds 0, 13, 27, 29), 49564241034
+  (calm; old failed once on macOS Intel, round 4, v1 and v2 passed in the same round). Pool them with
+  `python3.11 reports/ci-probe.d/pool_ab.py timing-fix/run1-49555466999=v1 timing-fix/run2-49558650028=v1 timing-fix/run3-49564241034`
+  (`=v1` marks the runs whose `new` was v1). Pooled invocations failed / invocations: macOS arm64 old 4/90, v1 1/90, v2 0/30; macOS Intel
+  old 1/90, v1 0/90, v2 0/30; the other three legs 0 everywhere.
+- A calm run says nothing: an A/B counts only when `old` fails somewhere. Run 3 is the model of a calm run (old 0/30 on arm64).
+- `wp7-timing-fix` is now `2c73152` (v3: the law-oracle refusal windows use `best_cpu_time`, the shortest `cpu_clock` of three runs).
+  The timing2 probe measures the v2 exponent and expression tests only; the six refusal windows were checked locally
+  (`ci-probe.d/timing-fix/ctl3-*.txt`) and have not run on a hosted runner. To sample them: put the v3 `tests/test_law_oracle.py` into the probe branch
+  (the `old` copy stays the b24 file under `.github/wp7-probe/old-tests/`), add `-k "refuses or expression_cost"` tests to the A/B
+  command in `.github/wp7-probe/timing2.py`, and push one non-skip commit.
+

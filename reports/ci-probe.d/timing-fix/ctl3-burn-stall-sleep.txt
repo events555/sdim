@@ -1,0 +1,26 @@
+burn-all test_law_oracle_prev.py refuses_large_channels_before_building_them: E       assert (318577.843976328 - 318562.423002297) < 0.5 1 failed in 15.63s 
+burn-all test_law_oracle_prev.py refuses_a_long_repetition_code_quickly: E       assert (318579.415894541 - 318578.669471629) < 0.5 1 failed in 0.95s 
+burn-all test_law_oracle_prev.py refuses_a_long_noise_chain_before_propagating: E       assert (318581.623800435 - 318580.208192165) < 0.5 1 failed in 1.55s 
+burn-all test_law_oracle_prev.py refuses_convolutions_that_cost_too_much: E       assert (318585.869109877 - 318585.168325367) < 0.5 1 failed in 3.68s 
+burn-all test_law_oracle.py refuses_large_channels_before_building_them: E       assert 15.402606010999996 < 0.5 1 failed in 46.38s 
+burn-all test_law_oracle.py refuses_a_long_repetition_code_quickly: E       assert 0.7025835239999996 < 0.5 1 failed in 2.36s 
+burn-all test_law_oracle.py refuses_a_long_noise_chain_before_propagating: E       assert 1.4128447450000001 < 0.5 1 failed in 4.40s 
+burn-all test_law_oracle.py refuses_convolutions_that_cost_too_much: E       assert 0.7005257989999993 < 0.5 1 failed in 5.08s 
+stall-sleep-first test_law_oracle_prev.py refuses_large_channels_before_building_them: E       assert (318652.132497613 - 318647.330467391) < 0.5 1 failed in 4.94s 
+stall-sleep-first test_law_oracle_prev.py refuses_a_long_repetition_code_quickly: E       assert (318654.540441658 - 318652.891725347) < 0.5 1 failed in 1.85s 
+stall-sleep-first test_law_oracle_prev.py refuses_a_long_noise_chain_before_propagating: E       assert (318658.527692547 - 318655.311189159) < 0.5 1 failed in 3.36s 
+stall-sleep-first test_law_oracle_prev.py refuses_convolutions_that_cost_too_much: 1 passed in 1.69s 
+stall-sleep-first test_law_oracle.py refuses_large_channels_before_building_them: 1 passed in 4.92s 
+stall-sleep-first test_law_oracle.py refuses_a_long_repetition_code_quickly: 1 passed in 1.77s 
+stall-sleep-first test_law_oracle.py refuses_a_long_noise_chain_before_propagating: 1 passed in 6.52s 
+stall-sleep-first test_law_oracle.py refuses_convolutions_that_cost_too_much: 1 passed in 1.69s 
+stall-cpu-first test_law_oracle_prev.py refuses_large_channels_before_building_them: E       assert (318683.509263376 - 318678.700762424) < 0.5 1 failed in 4.95s 
+stall-cpu-first test_law_oracle_prev.py refuses_a_long_repetition_code_quickly: E       assert (318685.976849317 - 318684.314124543) < 0.5 1 failed in 1.87s 
+stall-cpu-first test_law_oracle_prev.py refuses_a_long_noise_chain_before_propagating: E       assert (318689.97300014 - 318686.7528204) < 0.5 1 failed in 3.36s 
+stall-cpu-first test_law_oracle_prev.py refuses_convolutions_that_cost_too_much: 1 passed in 1.70s 
+stall-cpu-first test_law_oracle.py refuses_large_channels_before_building_them: 1 passed in 4.95s 
+stall-cpu-first test_law_oracle.py refuses_a_long_repetition_code_quickly: 1 passed in 1.79s 
+stall-cpu-first test_law_oracle.py refuses_a_long_noise_chain_before_propagating: 1 passed in 6.53s 
+stall-cpu-first test_law_oracle.py refuses_convolutions_that_cost_too_much: 1 passed in 1.69s 
+E       assert 1.618633005011361 < 1.0
+1 failed in 5.05s

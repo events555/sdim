@@ -1,0 +1,14 @@
+--- v1: CTL=quad CTL_EPISODE=2.5 CTL_SCALE=0.5 (extra O(n^2) work only in the first 2.5 s after the first call), case [3-False]
+CTL quad installed (repeat=1.0, episode=2.5, scale=0.5)
+E       AssertionError: (0.006513579981401563, 0.16617399401729926, 1.5622951920953563)
+1 failed, 252 deselected in 2.25s
+--- v2: CTL=quad CTL_EPISODE=2.5 CTL_SCALE=0.5 (extra O(n^2) work only in the first 2.5 s after the first call), case [3-False]
+CTL quad installed (repeat=1.0, episode=2.5, scale=0.5)
+1 passed, 252 deselected in 3.41s
+--- v2: CTL=quad CTL_EPISODE=2.5 CTL_SCALE=0.5 (extra O(n^2) work only in the first 2.5 s after the first call), case [3-False]
+CTL quad installed (repeat=1.0, episode=2.5, scale=0.5)
+1 passed, 252 deselected in 3.53s
+--- v2 with a stall that does not end (CTL_EPISODE unset, CTL_SCALE=0.5): must still fail
+CTL quad installed (repeat=1.0, episode=0.0, scale=0.5)
+E       AssertionError: (0.006172282970510423, 0.15090176201192662, 1.5417552850379848)
+1 failed, 252 deselected in 10.86s

@@ -1,5 +1,171 @@
 # ci-probe: preparing ONE deliberate GitHub Actions run of the WP7 release candidate
 
+## Timing fix (FINAL, 07:05 PST): `wp7-timing-fix` = 2c7315229464138a5e311a35fc6bf502bf6acaf0 (v3, test files only)
+
+`FINAL-HEAD t35 ci-probe-2 timing-fix: v2 exponent test + v3 law-oracle refusal windows, A/B proof on macOS Intel run 3, no further trigger 2c7315229464138a5e311a35fc6bf502bf6acaf0`
+
+`FINAL-HEAD t32 ci-probe-2 timing-fix: v2 (63fe74f) = interleaved best-of-11 exponent test with up to 4 batches, wall clock; pooled A/B old 4/90 + 1/90 on macOS arm64/Intel, v2 0/30 on every leg; superseded by 2c73152 (adds the law refusal windows, test files only) 63fe74f37bef7659461a6c26baaae9150904afe4`
+`wp7-timing-fix` is a fast-forward chain on `origin/wp7-merge-b24` 833185b: 4082c49 (v1) -> 63fe74f (v2) -> **2c73152 (v3)**,
+pushed 07:04 PST, `[skip ci]`, trailer present. Against b24 it changes `tests/test_dem_tables.py` and `tests/test_law_oracle.py`
+only (89 insertions, 56 deletions); no bound, parametrization, later assertion or environment switch is changed.
+
+### v3 (the request of 15:00Z): the law-oracle refusal windows
+
+The window of `test_refuses_a_long_repetition_code_quickly` is the call `law.circuit_law(circuit)` (2.4 ms warm, 70 ms on its
+first call, login01 Python 3.13) against `time_budget(0.5)`. Five windows in `tests/test_law_oracle.py` had this shape (wall clock,
+one call, 0.5 s): `test_refuses_large_channels_before_building_them`, `test_refuses_a_long_repetition_code_quickly`,
+`test_refuses_a_long_noise_chain_before_propagating` (two windows), `test_refuses_convolutions_that_cost_too_much`. Warm costs on
+login01 (best, worst of 5): channels 0.5 ms (0.7), repetition code 2.4 ms (70 ms first), noise chain 9.5 ms (53 ms first), late noise
+1.8 ms (3.2), convolutions 0.35 ms (0.37). Change (one helper, `best_cpu_time(window, repeats=3)` in the test file): each window
+becomes a local function `refuse*()` that is run three times, timed with `cpu_clock` from `tests/_timing.py` (CPU time on
+Linux and macOS, wall time on Windows, as documented there), and the shortest of the three is compared with the unchanged
+`time_budget(0.5)`. cpu_clock alone leaves Windows on wall time and a stalled call there still fails; best-of-3 alone still sees a
+stall that lasts three calls; both together: a stall must hit all three runs (wall) or the CPU time of all three (Linux/macOS).
+`test_expression_cost_does_not_grow_with_the_record_count` is NOT changed in v3 (v2: wall clock, best of three): its negative
+control is a sleep, which CPU time does not see (a cpu_clock version would pass the 1.5 s sleep).
+
+Verification (login01, the t31 wheel venv; commands in `ci-probe.d/timing-fix/ctl_plugin.py` mode `CTL=refusal` and
+`.copilot/.../timing2/v3/controls.sh`; outputs `ci-probe.d/timing-fix/ctl3-*.txt`). PREV = 63fe74f file, NEW = v3:
+- `pytest -p no:cacheprovider tests/test_law_oracle.py`: `105 passed, 7 skipped in 3.97s`. Unmodified sdim, the five timing
+  tests in 20 fresh processes: `5 passed, 107 deselected` 20 of 20 (`ctl3-rep20.txt`).
+- Refusal after preparation, simulated (every refusing call first burns 0.7 s of CPU), one fresh process per test: PREV fails
+  4 of 4 (`assert (318579.41 - 318578.67) < 0.5` ...), NEW fails 4 of 4 (`assert 0.7025835239999996 < 0.5`, `1.4128 < 0.5`,
+  `0.7005 < 0.5`, `15.40 < 0.5`).
+- Refusal after the REAL preparation (`circuit_law` first runs `_walk` and `_check_deterministic`, 68 s here, repetition test):
+  PREV `1 failed in 70.54s`; NEW `assert 68.015040526 < 0.5`, `1 failed in 209.26s` (`ctl3-prepare.txt`). Note: `_walk` alone
+  costs 0.22 s, which stays under the 0.5 s window, so the window detects the determinism check (67.6 s) before the size
+  check, not `_walk` before it (true of PREV as well).
+- One stalled call (the first call of each function sleeps 1.6 s, then the process is normal): PREV fails 3 of 4 (the
+  convolutions test makes its first `dem_law` call outside its window, so it does not see the stall), NEW passes 4 of 4. The same
+  with 1.6 s of CPU work on the first call (a stall that cpu_clock counts, and the Windows case): PREV 3 of 4 fail, NEW 4 of 4 pass
+  (best-of-3 carries it).
+- Expression-cost test, `CTL=sleep` (1.5 s per `propagate_fault`): `E assert 1.618633005011361 < 1.0`, `1 failed in 5.05s`.
+- Not done: a hosted run of the six windows. The v3 tests are not on `wp7-probe-timing2`, and my stopping rule (three runs)
+  is used up; one trigger on that branch (v3 tests copied in, no new tooling) would sample the macOS legs for 6 windows
+  x 30 fresh processes if you want it.
+
+### Survey: other wall-clock windows around millisecond calls (not changed)
+
+Nothing else in `tests/` has a window <= 0.5 s. Windows of 1 s or 2 s, wall clock, around calls that cost milliseconds:
+`test_composite_tableau.py:451` `test_prime_check_is_fast` (`time.time()`, 1.0 s), `test_dem_table_lines.py:263`
+`test_large_dimension_lines` (1.0 s, test total 0.05 s), `:284` `test_large_dimension_costs_the_rows_and_not_d` (2.0 s, test total
+0.11-0.26 s), `:305` (1.0 s), `:414` (1.0 s refusals), `test_dem_table_sampler.py:91` (1.0 s, alias table of 1e5 rows: test
+total 0.04 s), `test_dem_tables.py:991` `test_large_dimension_refusals_cost_nothing` (1.0 s). Margin 4x-50x on a quiet node
+(the law windows had 200x and still tripped once). Windows of >= 5 s are not listed. The tests that already use `cpu_clock`:
+`test_dem_backward.py`, `test_dem_fast_paths.py`, `test_dem_robustness.py`. The five wall-clock windows of 1 s are candidates for the same
+helper if one more trip appears; I did not touch them.
+
+### Run 3 (49564241034, 14:33Z, v2 in `tests/`, probe branch a0e1709): raw data first
+
+All five legs green, `continue-on-error`; job minutes: macos-arm64 7.3, linux-aarch64 12.3, windows-msvc 12.7, linux-x86_64 13.2,
+macos-intel 14.7 (7 of 30 rounds, windows-msvc 19 of 30, the others 30). Data: `ci-probe.d/timing-fix/run3-49564241034/`.
+A/B invocations with a failed test / invocations, one fresh pytest process per invocation, two exponent cases + the law test each
+(old = b24 files, v1 = 4082c49, new = v2 = 63fe74f):
+
+| leg | run 3 old | run 3 v1 | run 3 new (v2) | pooled old (3 runs) | pooled v1 (3 runs) | pooled v2 |
+|---|---|---|---|---|---|---|
+| macos-arm64 | 0/30 | 0/30 | 0/30 | 4/90 (cases 5/270) | 1/90 (cases 2/270) | 0/30 (cases 0/90) |
+| macos-intel | **1/30** | 0/30 | 0/30 | 1/90 | 0/90 | 0/30 |
+| windows-msvc | 0/30 | 0/30 | 0/30 | 0/90 | 0/90 | 0/30 |
+| linux-x86_64 | 0/30 | 0/30 | 0/30 | 0/90 | 0/90 | 0/30 |
+| linux-aarch64 | 0/30 | 0/30 | 0/30 | 0/90 | 0/90 | 0/30 |
+
+(Pooled with `ci-probe.d/pool_ab.py run1=v1 run2=v1 run3`; runs 1 and 2 had `old` and `new` = v1 only.)
+
+**The proof requested** (old fails, a fix passes, same round): macOS Intel run 3, round 4: old `[3-False]` failed with
+`AssertionError: (0.001565337000101863, 0.030987323999966065, 1.439946283481111)` (exponent 1.44 against 1.35; `1 failed, 2 passed in
+1.24s`); v1 passed (`3.24 s`) and v2 passed (`4.87 s`) in the same round, immediately before it (rotation of the order in round 4: v1,
+v2, old). Together with macOS arm64 run 2 (old failed in rounds 0, 13, 27, 29; v1 passed rounds 0, 13, 29 and failed round 27,
+a stall longer than one batch, the case v2 was built for) that is four old failures in which a fix passed the same round (arm64
+run 2 rounds 0, 13, 29 for v1; Intel run 3 round 4 for v1 and v2), and one (arm64 round 27) in which v1 failed too. v2 has 0 failures in 30 invocations (90 cases) on every leg, all in run 3, a calm
+run on macOS arm64 (old 0/30 there): so v2 on arm64 has no failing-old round of its own; its evidence is the Intel round, the
+design (tests below) and the synthetic stall.
+
+**Synthetic transient stall (the arm64 round-27 case)**: `CTL=quad CTL_EPISODE=2.5 CTL_SCALE=0.5` adds O(n^2) work to
+`from_circuit` only during 2.5 s after its first call (`ctl_plugin.py`, `ctl2-episode.txt`): v1 `E AssertionError:
+(0.006513579981401563, 0.16617399401729926, 1.5622951920953563)`, `1 failed in 2.25s`; v2 `1 passed in 3.41s` and `1 passed in 3.53s`;
+v2 with a stall that does not end (no episode): `AssertionError: (0.006172282970510423, 0.15090176201192662, 1.5417552850379848)`,
+`1 failed in 10.86s`. Older controls of v2 (quadratic stand-in fails near exponent 2; 1.5 s sleep per `propagate_fault` fails;
+unmodified sdim 20 of 20) are in the next section.
+
+**Estimator I recommend**: the v2 exponent test (interleaved small/large rounds, best of 11 per size, up to four batches with a 1 s
+pause, wall clock, no cpu_clock: the variants phase found no difference between wall and cpu on any leg) and, for the law oracle,
+the expression-cost test with three wall-clock calls and the v3 `best_cpu_time` windows for the refusals. The variants phase of run 3
+(30 fresh processes per series) had 0 over the limit on every leg for every series; macOS arm64 interleaved wall N11 max 0.9987
+(sequential N3 max 1.10), macOS Intel interleaved N11 max 1.019 (sequential N3 1.281).
+
+**Fork repeats, run 3** (`test_circuit_bulk.py -k fork`, 20 fresh processes): 0 failures on linux-x86_64, linux-aarch64, macos-arm64,
+macos-intel (Windows has no fork). First invocation 19.9, 17.3, 9.4 and 25.3 s, the others 1.3-3.9 s (the cold numba cache of
+section "Fork repeats" below, which stays an open item for the test file `test_circuit_bulk.py`: warm the kernels in the parent
+before the fork, or lengthen the alarm; macOS Intel run 2 failed once with wait status 14 on its first invocation).
+
+## Timing fix v1/v2 detail (b24 + pyver; written after probe run 2, 06:40 PST)
+
+`ci-probe-2`. Branches (at the time of this section `wp7-timing-fix` was `63fe74f`; it is now `2c73152`, see above): `63fe74f` (v2, parent `4082c49` v1, parent `origin/wp7-merge-b24` 833185b; the
+diff of v2 against b24 is `tests/test_dem_tables.py` and `tests/test_law_oracle.py` only, +25/-10). Probe branch `wp7-probe-timing2`
+= b24 + `wp7-timing-fix` + the cherry-pick of `wp7-pyver` 194afcf (`tests/test_lazy_imports.py`) + the probe files (`.github/` only).
+Runs of `wp7-probe.yml` (PROBE_MODE timing2): run 1 **49555466999** (trigger 13:50:26Z), run 2 **49558650028** (14:06:14Z, trigger
+1773181), run 3 **49564241034** (14:33:03Z, trigger a0e1709, three-version A/B; finished, see above). All jobs of the three runs are green (`continue-on-error`).
+
+**A/B of the REAL pytest invocations** (the two plain exponent cases `[3-False]`, `[2147483629-False]` and the law test, one fresh
+pytest process per invocation, 30 invocations per version and leg and run, the order alternating inside a round; old = the b24
+files, new = v1 `4082c49`: interleaved rounds, best of 11, law best of 3). Cell = invocations with a failed test / invocations.
+
+| leg | run 1 old | run 1 new | run 2 old | run 2 new |
+|---|---|---|---|---|
+| macos-arm64 | 0/30 | 0/30 | **4/30** | **1/30** |
+| macos-intel | 0/30 | 0/30 | 0/30 | 0/30 |
+| windows-msvc | 0/30 | 0/30 | 0/30 | 0/30 |
+| linux-x86_64 | 0/30 | 0/30 | 0/30 | 0/30 |
+| linux-aarch64 | 0/30 | 0/30 | 0/30 | 0/30 |
+
+macos-arm64 run 2, old: failures in rounds 0 (`[3-False]`, exponent 1.837), 13 (`[2147483629-False]`, 1.363), 27 (both: 1.504 and
+1.543) and 29 (`[2147483629-False]`, 1.380); the law test passed 60/60 invocations on every version of every leg. New (v1): one
+failing invocation, round 27, both cases: exponent 1.567 (t_small 0.95 ms, t_large 24.6 ms) and 1.518 (1.25 ms, 29.2 ms). The
+old test failed in that same round, right after the new one (order of round 27: new, then old): the machine was slow for the large
+circuit (4x the usual 6.5 ms) for at least the 3 s of those two processes, so the 11 interleaved rounds of one batch (about 0.3 s)
+all fell inside it. Interleaving does remove the short-stall failures (rounds 0, 13 and 29 passed under v1: 3 of 4 old failures)
+but not a stall of seconds. That is why v2 `63fe74f` repeats the batch (at most 4 batches, pause of 1 s between them, the best times
+of all batches kept, stops at the first batch whose exponent is below 1.35). A quadratic step fails every batch (controls below).
+Strict proof condition ("old failed, new passed, in the same A/B"): met in rounds 0, 13, 29 of run 2 (old failed, v1 passed in
+the same round, adjacent invocations), but v1 also failed in round 27, so v1 alone is not "0 over limit in >= 90 trials".
+
+**Variants phase** (30 fresh processes per series, wall and cpu_clock, sequential best-of-N vs interleaved best-of-N): 0 over the
+limit on every leg of runs 1 and 2 (macos-arm64 run 2: seq wall N3 max 1.333, inter wall N11 max 1.111, N15 max 1.093; run 1: 1.193
+and 1.069). The variants child measures the same quantity as the test: on login01 its steady-state calls (small circuit 0.62-0.67 ms,
+`bis8.py` block/loop/listcomp modes) equal those of a plain script; the 3.6 ms I noted earlier were the first two calls of a fresh
+process (2.4-3.5 ms small, about 20 ms large before the steady 6.5 ms), which is what the fresh-trial series is meant to measure. The
+variants show the estimators over the same fresh and warm processes, and the A/B of the real invocations is the authoritative series.
+Note that the variants phase and the A/B phase run in different minutes of the same job: macos-arm64 run 2 had 0 over the limit in
+180+ variant trials of `seq wall N3` (the old estimator) but 5 failed cases in 60 old A/B cases, so the slow phases fell in the A/B
+window and the two phases cannot be compared on the same stall. Whether a pytest process is itself more prone (larger heap, collector, assertion
+rewriting) than the variants child is untested.
+
+**Fork repeats** (`tests/test_circuit_bulk.py -k fork`, 20 fresh processes, installed wheel): runs 1 and 2: 0/20 failures on linux-x86_64,
+linux-aarch64, macos-arm64; **macos-intel run 2: 1/20 failed** (run 0: `test_fork_while_another_thread_runs_a_program[False]`,
+`AssertionError: 14` = child killed by SIGALRM after `signal.alarm(20)`, `1 failed, 6 passed, 403 deselected in 34.21s`); run 1 on
+macos-intel 0/20. **The slow run is always the first one**: first invocation 9.5-35.4 s, the other 19 invocations 1.3-5.3 s, on every
+leg in both runs (run 1: 16.1, 14.9, 9.5, 24.2 s; run 2: 16.3, 18.2, 19.1, 35.4 s). Cause (reproduced on login01 with an empty
+`NUMBA_CACHE_DIR`): the first process compiles the numba kernels, `7 passed in 21.35 s` and 105 cache files written, the second
+`7 passed in 2.38 s` with the same 105 files. The forked child calls `Program.simulate()` and `sample_measurements(4)` inside
+`signal.alarm(20)`, so a cold numba cache on a slow runner can exhaust the 20 s (observed once, macOS Intel). Whether the real
+full-suite run has a warm cache by the time `test_circuit_bulk.py` runs I have not measured (earlier test files compile the same
+kernels, but the probe did not run them first). The test-side remedy (outside my two files; not applied): run `Program(c).sample_measurements(1)` and
+one `simulate()` in the parent before the fork, or give the alarm more than 20 s. A loaded warm node is a different case (sanitize O1).
+
+**Negative controls of v2** (`63fe74f`, the committed test files; plugin `ci-probe.d/timing-fix/ctl_plugin.py`, `PYTHONPATH` the
+directory of the plugin, `P=venv313/bin/python`, `F='-P -m pytest -q -p no:cacheprovider --import-mode=append'`; outputs in
+`ci-probe.d/timing-fix/ctl2-*.txt`):
+- `CTL=sleep $P $F -p ctl_plugin tests/test_law_oracle.py::test_expression_cost_does_not_grow_with_the_record_count`: `E assert 1.6210492849932052 < 1.0`
+  `+ where 1.62... = min([1.6343572149635293, 1.6217544520040974, 1.6210492849932052])`, `1 failed in 5.02s` (1.5 s sleep per `propagate_fault`).
+- `CTL=quad CTL_REPEAT=1 $P $F -p ctl_plugin tests/test_dem_tables.py -k 'test_compile_time_is_near_linear and False'`: exponents 1.687
+  (`(0.00816, 0.26947, 1.6865)`) and 1.663, `2 failed, 251 deselected in 33.48s` (the batches repeat: 4 batches with pauses, still failing).
+  With `CTL_REPEAT=4` (all four cases): 1.597, 1.879, 1.603, 1.871, `4 failed, 249 deselected in 231.96s`.
+- Unmodified sdim, the two tests (5 cases) 20 times in a row, fresh processes: `5 passed in 7.59-8.30s` 20 of 20 (`ci-probe.d/timing-fix/rep20-v2.txt`;
+  v1: 20 of 20, `rep20.txt`).
+
+Data: `ci-probe.d/timing-fix/run1-49555466999/`, `run2-49558650028/` (`timing-LEG.json.gz` + `.md`); reader: `ci-probe.d/analyze_timing2.py DIR`.
+
 ## Timing on hosted runners (t31)
 
 Written 2026-12-15 05:36 PST by `ci-probe-2`. Run **49549094381** of `wp7-probe.yml` on branch `wp7-probe-timing`

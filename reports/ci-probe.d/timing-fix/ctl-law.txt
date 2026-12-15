@@ -1,0 +1,7 @@
+CTL sleep installed (1.5 s)
+            assert law.propagate_fault(c, 1, {0: (1, 0)}) == (1,) * 5000 + (2,)
+>       assert min(times) < time_budget(1.0)
+E       assert 1.6178876319900155 < 1.0
+E        +  where 1.6178876319900155 = min([1.6238366620382294, 1.6187354249996133, 1.6178876319900155])
+E        +  and   1.0 = time_budget(1.0)
+1 failed in 5.00s

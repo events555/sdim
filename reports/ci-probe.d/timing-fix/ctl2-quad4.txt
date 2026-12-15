@@ -1,0 +1,10 @@
+CTL quad installed (repeat=4.0)
+E       AssertionError: (0.04414566996274516, 1.2107166229980066, 1.5971795856740785)
+E       AssertionError: (0.02075873501598835, 1.0201594139798544, 1.8785026315054711)
+E       AssertionError: (0.04397722496651113, 1.2214650280075148, 1.6032864456442804)
+E       AssertionError: (0.021562961977906525, 1.0439832049887627, 1.8713038103936068)
+FAILED tests/test_dem_tables.py::test_compile_time_is_near_linear_in_the_circuit_size[3-True]
+FAILED tests/test_dem_tables.py::test_compile_time_is_near_linear_in_the_circuit_size[3-False]
+FAILED tests/test_dem_tables.py::test_compile_time_is_near_linear_in_the_circuit_size[2147483629-True]
+FAILED tests/test_dem_tables.py::test_compile_time_is_near_linear_in_the_circuit_size[2147483629-False]
+4 failed, 249 deselected in 231.96s (0:03:51)
