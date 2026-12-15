@@ -1681,6 +1681,8 @@ class Kit:
         out.append("os %s | cpu %s | %s cores | %s GB RAM | driver Python %s" % (
             info.get("os"), info.get("cpu"), info.get("cores"), info.get("ram_gb"), info.get("driver_python")))
         comp = [info.get("compiler", "?"), "generator " + info.get("generator", "?")]
+        if self.args.wheel and not info.get("compiler"):
+            comp = ["none (--wheel: nothing compiled here)"]
         for k in ("vctools", "winsdk", "sdk", "ld"):
             if info.get(k):
                 comp.append("%s %s" % (k, info[k]))
@@ -1972,7 +1974,7 @@ def machine_info(plat, runner):
 def parse_args(argv=None):
     p = argparse.ArgumentParser(
         description="Build and validate sdim's wheel on this machine (see README.md).",
-        epilog="Levels: compile (~5-10 min), quick (~20-30 min), standard (~1-2 h), release (every Python 3.11-3.14 "
+        epilog="Levels: compile (~5-15 min), quick (~20-30 min), standard (~1-2 h), release (every Python 3.11-3.14 "
                "found; several hours). Nothing is pushed or uploaded.")
     p.add_argument("--level", choices=LEVELS, default="compile")
     p.add_argument("--python", default="3.13", metavar="X.Y", help="Python for compile/quick/standard (default 3.13)")
