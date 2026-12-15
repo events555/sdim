@@ -196,6 +196,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The tableau array path uses the same stock-generator draws as the object path. A fresh
   identity shot with stock draws no longer compiles a numba reduction for an already reduced
   native tableau.
+- Noiseless native shots from the default identity at odd prime dimensions can now keep
+  the final tableau in private storage until read. Only released storage is reused; reading
+  the tableau still gives independent, mutable NumPy arrays.
 - Native tableau compilation writes exposed instruction lists directly into program rows.
   The up-front detector check handles simple relative record indices without a regex pass,
   keeping the full Python parser for other expressions.

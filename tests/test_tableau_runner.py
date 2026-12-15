@@ -129,7 +129,7 @@ def counting_runs():
         method = getattr(TableauRunner, name)
 
         def call(self, *args, **kwargs):
-            shot = name in ("run_bits_shot", "run_bits_results")
+            shot = name in ("run_lazy_shot", "run_lazy_results")
             count[0] += shot
             try:
                 out = method(self, *args, **kwargs)
@@ -140,7 +140,7 @@ def counting_runs():
             return out
         return method, call
 
-    natives = {name: counted(name) for name in ("_native_records", "run_bits_shot", "run_bits_results")}
+    natives = {name: counted(name) for name in ("_native_records", "run_lazy_shot", "run_lazy_results")}
     TableauRunner.run = run
     for name, (_, call) in natives.items():
         setattr(TableauRunner, name, call)
@@ -852,6 +852,19 @@ def test_tableau_array_copies_once_per_shot(monkeypatch, mode, shots):
         assert len(expected[1]) == min(shots, 2)
         if shots == 3:
             assert expected[0] == (RuntimeError, "copy of shot two")
+
+
+def test_tableau_qubit_residues_do_not_overwrite_raw_draws(monkeypatch):
+    circuit = Circuit(1)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", 0)
+    monkeypatch.setattr(random, "choice", lambda seq: -3)
+    for kwargs in ({"dtype": np.int16}, {"bit_packed": True}):
+        program = Program(circuit)
+        row = program.sample_measurements(1, method="tableau", **kwargs)
+        assert row.tolist() == [[1]]
+        row.fill(0)
+        assert program.measurement_results[0][0][0].measurement_value == -3
 
 
 def test_tableau_sample_measurements_checks_its_arguments():

@@ -4041,8 +4041,8 @@ class Program:
         self.__dict__["_reference_records"] = None
         self.__dict__["_measurement_results"] = value
 
-    # The tableau of the last tableau shot.  A shot on bit-packed rows keeps it packed (a
-    # LazyTableau under "_lazy_tableau", only while there is one; see _run_bits_shot), made into
+    # The tableau of the last tableau shot. A native shot may keep it in private storage (a
+    # LazyTableau under "_lazy_tableau", only while there is one; see _run_lazy_shot), made into
     # the tableau the first time it is read.
     @property
     def _stabilizer_tableau(self):
@@ -4638,7 +4638,7 @@ class Program:
             values = self._simulate_tableau(options, array=True)
             if out is None:
                 out = np.empty((shots, values.shape[0]), dtype=dtype)
-            out[shot] = values % dimension
+            out[shot] = values & 1 if type(dimension) is int and dimension == 2 else values % dimension
         if out is None:
             count = sum(instruction.gate_id in (14, 15, 16)
                         for circuit in self.circuits for instruction in circuit.operations)
@@ -5142,7 +5142,7 @@ class Program:
         if type(initial) is PendingIdentity:
             if d == 2 and runner._BIT_ROWS and _LAZY_REFERENCE:
                 # The shot runs on the bit-packed rows of the |0...0> tableau and keeps them until the
-                # tableau is read (see _run_bits_shot): no n x n arrays are made, reduced or packed.
+                # tableau is read (see _run_lazy_shot): no n x n arrays are made, reduced or packed.
                 lazy = runner.LazyTableau.identity(initial, native)
             if lazy is None:
                 tableau = _fresh_default_tableau(n, d)
@@ -5413,18 +5413,18 @@ class Program:
         results = self._measurement_results
 
         if options.shots == 1 and not records and runner is not None:
-            lazy = runner.bits_shot(self._shot_initial(), self._tableau_noise_enabled)
+            lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled)
             if lazy is not None:
                 if array:
                     self.stabilizer_tableau = None
                     self.__dict__["_lazy_tableau"] = lazy
                     arrays = runner.record_arrays()
                     try:
-                        runner.run_bits_shot(lazy, *arrays)
+                        runner.run_lazy_shot(lazy, *arrays)
                     finally:
                         values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
                     return values
-                return self._run_bits_shot(runner, lazy, results, options)
+                return self._run_lazy_shot(runner, lazy, results, options)
         compile_operations = _backend.compile_operations
         if options.show_gate:
             length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
@@ -5554,10 +5554,10 @@ class Program:
         else:
             return self.measurement_results
 
-    def _run_bits_shot(self, runner, lazy, results: list, options: SimulationOptions) -> list:
+    def _run_lazy_shot(self, runner, lazy, results: list, options: SimulationOptions) -> list:
         """
-        The one shot of _run_tableau on bit-packed rows (TableauRunner.bits_shot), with the draws,
-        results and final tableau of the loop below: the tableau stays packed until it is read (a
+        The one shot of _run_tableau in native storage (TableauRunner.lazy_shot), with the draws,
+        results and final tableau of the loop below: the tableau stays private until it is read (a
         LazyTableau), and sdim._native makes the results in the same call.  If the shot raises, the
         results before that are kept and the tableau is where the shot stopped, as in the loop.
         """
@@ -5565,7 +5565,7 @@ class Program:
         self.stabilizer_tableau = None
         self.__dict__["_lazy_tableau"] = lazy
         cls = MeasurementResult
-        flat = runner.run_bits_results(lazy, cls, _fast_result_class(cls), results,
+        flat = runner.run_lazy_results(lazy, cls, _fast_result_class(cls), results,
                                        defer_rounds=not options.show_measurement)
         if type(flat) is tuple:
             flat, groups = flat

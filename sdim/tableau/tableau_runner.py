@@ -779,25 +779,27 @@ class TableauRunner:
             tableau.modulo()
         return ops[:k], values[:k], deterministic[:k]
 
-    def bits_shot(self, initial, noise_on):
+    def lazy_shot(self, initial, noise_on):
         """
-        Starts the one shot that `run` would run on `copy.deepcopy(initial)` at d = 2 without noise,
-        in sdim._native's BitsShot, which keeps the final tableau bit-packed: a LazyTableau, which
-        makes that deep copy's final state when it is first read, or None (nothing started) where
-        `run` would not run on bit-packed rows, without the extension, or where LazyTableau cannot
-        make the copy (see LazyTableau.of).  `initial` is only read.  `run_bits_shot` runs it.
+        Starts one noiseless shot in private native storage. For qubits the shot runs on
+        bit-packed rows; for odd primes only use a default identity, stock draws and a bounded
+        dense buffer. Returns None where the shot needs the ordinary copy of `initial`.
         """
-        if (self.dimension != 2 or not _BIT_ROWS or not _NATIVE_RUN or (bool(noise_on) and self._has_noise)
+        if (not _NATIVE_RUN or (bool(noise_on) and self._has_noise)
                 or (type(initial) is not ExtendedTableau and type(initial) is not PendingIdentity)
-                or type(initial.dimension) is not int or initial.dimension != 2
+                or type(initial.dimension) is not int or initial.dimension != self.dimension
                 or initial.num_qudits != self.num_qudits):
+            return None
+        if self.dimension == 2:
+            if not _BIT_ROWS:
+                return None
+        elif (type(initial) is not PendingIdentity or not 1 <= self.num_qudits <= 1024
+              or stock_getrandbits(measurement_outcome) is None):
             return None
         native = _backend._native()
         if native is None:
             return None
         if type(initial) is PendingIdentity:
-            # Its deep copy is a new ExtendedTableau(n, 2), whose arrays `accepts` (JIT_ENABLED was
-            # checked by compile): BitsShot(n) packs that tableau without making it.
             return LazyTableau.identity(initial, native)
         # A deep copy's arrays are C-contiguous, writeable int64 ones that `accepts`; these are the
         # same when the initial ones are (else the shot runs as before).
@@ -810,18 +812,18 @@ class TableauRunner:
         count = self._num_measurements
         return np.empty(count, dtype=np.int64), np.empty(count, dtype=np.int64), np.empty(count, dtype=np.bool_)
 
-    def run_bits_shot(self, lazy, ops, values, deterministic):
+    def run_lazy_shot(self, lazy, ops, values, deterministic):
         """
-        Runs the shot of `bits_shot` with the same draws as `run`, writing the records of
+        Runs the shot of `lazy_shot` with the same draws as `run`, writing the records of
         `run_records` into the arrays of `record_arrays`: `lazy.shot.count` of them, also when
         something raises (a draw), with the tableau where the shot stopped, as `run` leaves them.
         """
         draw = measurement_outcome
         lazy.shot.run(self._program, _BIT_CODES, ops, values, deterministic, draw, stock_getrandbits(draw))
 
-    def run_bits_results(self, lazy, cls, fast, results, *, defer_rounds=False):
+    def run_lazy_results(self, lazy, cls, fast, results, *, defer_rounds=False):
         """
-        `run_bits_shot`, then Program's _fill_results of its records (`cls` and `fast` as there),
+        `run_lazy_shot`, then Program's _fill_results of its records (`cls` and `fast` as there),
         in one call of sdim._native: returns the flat list of results.  The records before a draw
         that raises are made into results too, and `lazy.shot.count` counts them.
         """
@@ -997,10 +999,10 @@ def _store_tables():
 
 class LazyTableau:
     """
-    The tableau that `Program._run_tableau` keeps after a shot of `TableauRunner.bits_shot`: the
+    The tableau that `Program._run_tableau` keeps after a shot of `TableauRunner.lazy_shot`: the
     deep copy of the initial tableau that the shot ran on, with the shot's final state, made when
-    it is first read.  Until then the state is bit-packed in sdim._native's BitsShot, so a program
-    whose tableau is not read never makes, writes or reduces the n x n int64 arrays.
+    it is first read. Until then the state is in sdim._native's BitsShot or DenseShot, so a
+    program whose tableau is not read never creates the n x n NumPy arrays.
 
     The copy's other entries are taken when the shot starts, so later changes to the initial
     tableau do not reach it.  `of` only makes one for a tableau whose entries besides the six
@@ -1011,7 +1013,7 @@ class LazyTableau:
 
     @classmethod
     def of(cls, initial, native):
-        """A LazyTableau for a shot from `initial` (see TableauRunner.bits_shot), or None."""
+        """A LazyTableau for a qubit shot from `initial` (see TableauRunner.lazy_shot), or None."""
         if copyreg.dispatch_table.get(ExtendedTableau) is not None:
             return None
         items = []
@@ -1042,7 +1044,7 @@ class LazyTableau:
         n = lazy.num_qudits = initial.num_qudits
         lazy.dimension = initial.dimension
         lazy.items = items
-        lazy.shot = native.BitsShot(n)
+        lazy.shot = native.BitsShot(n) if initial.dimension == 2 else native.DenseShot(n, initial.dimension)
         return lazy
 
     def materialize(self):
