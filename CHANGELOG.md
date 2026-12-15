@@ -525,6 +525,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   xtim is still 2–3.7x faster on these packed cells. `dem_compile` is unchanged apart from the
   smallest models (repetition d = 3: 20.6 / 16.0 us per compile and one shot; Stim 9.8 us).
+- The DEM sampler makes fewer draws it does not use and builds its sampling plan with fewer passes;
+  seeded outputs are unchanged. A walk block's refills were 64, 128, ... 1024 draws whatever it had
+  taken before; they are now sized from the draws the stream's previous block took, plus a margin of
+  1/32 of that and 16, so a block ends with few unused draws. The plan's class table is sized by the
+  number of classes, and the flip and value packing make fewer passes and allocations. Evidence: the
+  same 9232 grid keys are byte-identical to the b11 wheel under the scalar, SSE2 and AVX2 paths and
+  with `SDIM_NO_NATIVE=1`, and all fingerprints are equal in every mode and with `XLIBM_MODE=1` and
+  `2`. `benchmarks/compare` cells as above, on a second, exclusive Zen 3 node (one thread, fresh
+  interleaved processes, medians of 5), b11 wheel / this build (with the AVX2 change above):
+  - dem_sample, ns per shot (bit-packed with xtim's time beside it):
+    - rotated d = 7, depolarizing: 134 / 115; packed 102 / 81 (xtim 44)
+    - rotated d = 7, biased: 284 / 249; packed 226 / 192 (xtim 54)
+    - unrotated d = 7, biased: 527 / 431; packed 422 / 332 (xtim 94)
+    - repetition d = 33, depolarizing: 293 / 263; packed 176 / 146 (xtim 73)
+  - dem_compile, us per compile and one shot (Stim beside it): rotated d = 7, depolarizing: 316 / 285
+    (Stim 571); repetition d = 33: 545 / 495 (Stim 302); repetition d = 3: 20.3 / 14.6 (Stim 9.9).
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
