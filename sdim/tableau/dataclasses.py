@@ -229,8 +229,9 @@ class MeasurementResult:
 
 
 # The generated class, initializer and its code, recorded where they are defined, because sdim.program
-# is imported lazily and user code may replace any of them first.  sdim._native sets the four
-# fields itself only while all three are unchanged (see sdim.program._fast_result_class).
+# is imported lazily and user code may replace any of them first.  sdim._native makes results itself
+# (object.__new__, then this __init__) only while all three are unchanged (see
+# sdim.program._fast_result_class).
 _MEASUREMENT_RESULT = MeasurementResult
 _MEASUREMENT_RESULT_INIT = MeasurementResult.__init__
 _MEASUREMENT_RESULT_CODE = MeasurementResult.__init__.__code__

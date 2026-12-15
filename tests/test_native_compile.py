@@ -349,6 +349,39 @@ def test_simulate_one_shot_runs_an_initializer_replaced_before_program_is_import
     assert int(count) > 0 and marked == count and same == "True"
 
 
+_FIRST_RESULTS = """
+import gc, random, sys
+from sdim import Circuit, Program
+from sdim.tableau.dataclasses import MeasurementResult
+rng = random.Random(9)
+c = Circuit(9, 2)
+for _ in range(400):
+    a, b = rng.sample(range(9), 2)
+    r = rng.random()
+    c.add_gate("CNOT", a, b) if r < 0.3 else c.add_gate("H", a) if r < 0.6 else c.add_gate("M", a)
+random.seed(4)
+flat = [MeasurementResult(0, True, 0)] if sys.argv[1] == "constructed" else Program(c).simulate(shots=1)
+print(len(flat), sorted({type(o).__name__ for r in flat for o in gc.get_referents(r)}))
+"""
+
+
+def test_the_first_results_of_a_process_hold_their_fields_like_a_constructed_one():
+    """Results made before any other in the process must not use up the class's shared attribute
+    keys, after which every instance (any later one too) would hold a dict of its own."""
+    import sdim
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+    seen = {}
+    for how in ("constructed", "simulated"):
+        out = subprocess.run([sys.executable, "-c", _FIRST_RESULTS, how], env=env, capture_output=True,
+                             text=True, timeout=600, cwd=os.path.dirname(root))
+        assert out.returncode == 0, out.stderr
+        count, kinds = out.stdout.split(" ", 1)
+        seen[how] = kinds.strip()
+    assert int(count) > 64
+    assert seen["simulated"] == seen["constructed"]
+
+
 @pytest.mark.parametrize("array", [False, True])
 @pytest.mark.parametrize("replaced", ["subclass", "class property"])
 def test_one_shot_calls_replaced_result_and_tableau_setters(array, replaced, monkeypatch):
