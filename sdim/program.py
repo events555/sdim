@@ -95,6 +95,14 @@ class _PendingEntries(tuple):
         return self[0](*self[1:])
 
 
+def _padded_entries(make, padded, expression_of, offsets, lengths, labels, logical, base) -> list:
+    """
+    sdim._native's detector_entries `make` on the arguments of _detector_batch's detectors of
+    several functions: each detector's row of its expression in `padded`, moved by its offset.
+    """
+    return make(padded[expression_of] + offsets[:, None], lengths, labels, np.ascontiguousarray(logical), base)
+
+
 _PENDING_ENTRIES_LOCK = RLock()
 
 
@@ -1803,7 +1811,12 @@ def _detector_expressions(operations: list, positions: np.ndarray, labels: bool)
         return None
     expression_of = np.empty(positions.shape[0], dtype=np.int64)
     if is_store(operations):
-        out = native.params_expressions(operations.params_at(positions), expression_of, labels)
+        arrays = operations.block_arrays()
+        if arrays is None:
+            out = native.params_expressions(operations.params_at(positions), expression_of, labels)
+        else:
+            blocks = np.ascontiguousarray(np.searchsorted(arrays[0], positions, side="right"), dtype=np.int64)
+            out = native.params_expressions_at(arrays[3], blocks, expression_of, labels)
     else:
         out = native.detector_expressions(operations, np.ascontiguousarray(positions, dtype=np.int64),
                                           expression_of, labels)
@@ -1891,10 +1904,12 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
         source_functions.append(function)
     # Each expression's arguments at `needed` records, padded to one width, and each detector's
     # shift from there: rec[-k] moves with the records before the detector, rec[k] does not.
-    width = max(map(len, argument_lists))
+    # The mask holds the first len(arguments) places of each row, in the order of the chain.
+    counts = np.fromiter(map(len, argument_lists), dtype=np.int64, count=len(argument_lists))
+    width = int(counts.max())
     padded = np.zeros((len(argument_lists), width), dtype=np.int64)
-    for row, arguments in zip(padded, argument_lists):
-        row[:len(arguments)] = arguments
+    padded[np.arange(width) < counts[:, None]] = np.fromiter(
+        chain.from_iterable(argument_lists), dtype=np.int64, count=int(counts.sum()))
     offsets = np.array(shifts, dtype=np.int64)[expression_of] * (seen - needed)
     source_of = np.array(source_of, dtype=np.int64)[expression_of]
     groups = []
@@ -1911,14 +1926,21 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
             groups.append((source_functions[source_id], indices,
                            padded[expression_of[indices], :count] + offsets[indices, None]))
         lengths = np.array([count for _, count in sources], dtype=np.int64)[source_of]
-    functions = list(map(source_functions.__getitem__, source_of.tolist()))
+    if len(source_functions) == 1:
+        functions = source_functions * expression_of.shape[0]
+    else:
+        table = np.empty(len(source_functions), dtype=object)
+        for source_id, function in enumerate(source_functions):
+            table[source_id] = function
+        functions = table[source_of].tolist()
     logical = gate_ids[positions] == 20
     if params is None:
         from ._backend import _native
+        make = _native().detector_entries
         if full is None:
-            full = padded[expression_of] + offsets[:, None]
-        entries = (_native().detector_entries, np.ascontiguousarray(full), lengths, labels,
-                   np.ascontiguousarray(logical), base)
+            entries = (_padded_entries, make, padded, expression_of, offsets, lengths, labels, logical, base)
+        else:
+            entries = (make, np.ascontiguousarray(full), lengths, labels, np.ascontiguousarray(logical), base)
         entries = _PendingEntries(entries) if lazy else entries[0](*entries[1:])
         return entries, functions, groups, logical
     if lengths is None:

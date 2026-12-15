@@ -448,6 +448,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     instead of copying them into four columns first. Evidence: the random-IR native/Python test
     (valid and invalid IR) still passes, and a new test compares the fused path's plan, gate ids
     and use of Z with `prepare_frame` on the IR's columns at every tested dimension.
+  - The native detector batch of a circuit store reads each detector's params object from the
+    store's per-block list (`params_expressions_at`) instead of building a list of one per
+    detector, and an expression seen before takes its index without a new int. The batch pads the
+    expressions' arguments with one masked assignment instead of a loop of row slices, gathers
+    each detector's function through an object array, and, with entries left unmade, makes the
+    padded table of the entries only when they are made. About 1.2 ms of 3.2 ms off
+    `_detector_batch` at unrot-17 (q = 2, login node, pinned). Evidence: a new test compares
+    `params_expressions_at` and `params_expressions` with a Python reference on random params
+    (odd objects, labels, equal strings that are distinct objects, blocks out of range), and the
+    native/loop setup tests and the lazy-entries test, which run the padded entries, still pass.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
