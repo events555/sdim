@@ -22,11 +22,12 @@ Reductions use `_modq`, which avoids the slow 64-bit integer division.  It estim
 in double precision and corrects the estimate exactly with integer arithmetic (see its docstring).
 """
 
-from numba import prange
-from numba.core.dispatcher import Dispatcher
 import numpy as np
 
-from .._jit import _kernel
+from .._lazy_jit import _kernel, jit_enabled
+
+# These reference loops are Python, where numba.prange is range.
+prange = range
 
 
 # @njit(parallel=True)
@@ -626,4 +627,4 @@ def _det_measure_kernel(x, z, ph, dx, q, d, order, po):
 
 # False when numba's JIT is switched off (NUMBA_DISABLE_JIT=1).  The kernels above are then plain
 # Python functions, much slower than the reference code, so ExtendedTableau doesn't use them.
-JIT_ENABLED = isinstance(_cnot_kernel, Dispatcher)
+JIT_ENABLED = jit_enabled()

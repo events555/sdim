@@ -31,6 +31,7 @@ else to node-local `$XBASE` (default `/tmp/sdim-xlinux`, about 2 GB per containe
 | `host_ref.sh <dist dir> <tag>` | The reference dump: the snapshot's validated host wheel in a venv made as the sweep's `tools/worker.sh` makes it (uv, `requirements-val.txt`, wheel and shepherd `--no-deps`), then the cp313 fingerprint command with `--dump`, from the snapshot's checkout. |
 | `run_all.sh <tag> <dist dir>` | All of the above for one snapshot, in the order and process counts used on login15 (see its header); archives each finished container to `$EVID` (mode 700) and deletes it, to keep `/tmp` (tmpfs) small. |
 | `inspect_wheels.sh <wheel>...` | Per wheel: size, sha256; per .so: NEEDED, highest GLIBC/GLIBCXX/CXXABI/GCC versions, undefined symbols, build-id; `auditwheel show`. |
+| `check_installed.py <checkout> <wheel>` | Inside a native test venv: require the native backend, check the package and extension paths and byte-compare the installed extension to the wheel. Compare the CMake source list and the public module bindings declared by those sources (nanobind and `PyMethodDef`) with the installed module. Use the same Python ABI for both, including when comparing an sdist install against a wheel. |
 | `gha_steps.py <workflow> <job> <dir>` | Writes the `run:` steps of a job unchanged, with the shell GitHub uses for each. |
 | `run_job.sh <pure\|source\|no-compiler> <repo.tar.gz> <name>` | Runs those steps in a copy of the right rootfs (workspace `/home/runner/work/sdim/sdim`, or `/__w/sdim/sdim` with `HOME=/github/home` for the container job), stopping at the first failing step. |
 | `compare_dumps.sh <reference dir> <dir>...` | Compares `fingerprints.py --dump` directories (one readable file per hashed value, floats as `float.hex`) file by file. |
@@ -53,6 +54,7 @@ $S/setup_rootfs.sh manylinux_2_28_x86_64; $S/setup_rootfs.sh python-3.13-slim; $
 python3 -m venv $XBASE/hostvenv-cibw && $XBASE/hostvenv-cibw/bin/pip install cibuildwheel==4.4.0
 $S/build_all.sh b12a-ci repo.tar.gz             # the four wheels, as on GitHub (no SOURCE_DATE_EPOCH)
 P=15 $S/test_wheels.sh b12a-ci                  # their tests
+$S/cibw.sh b12a-ci run cp313-manylinux_x86_64 ci sh -c 'python -P /xs/check_installed.py /project /output/*cp313-cp313-*.whl'
 $S/run_job.sh pure repo.tar.gz b12a-pure
 $S/run_job.sh source repo.tar.gz b12a-source
 $S/run_job.sh no-compiler repo.tar.gz b12a-nocc

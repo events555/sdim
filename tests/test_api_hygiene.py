@@ -279,8 +279,11 @@ def test_files_are_utf8_whatever_the_locale():
         "    assert read_circuit(write_circuit(c, 'x.chp', comment='\\u00fc', directory=tmp)).operations[2].params['label'] == '\\u00e9'",
         "    DetectorErrorModel.from_circuit(c).write_to_file(tmp, 'x.sdem')",
         "    DetectorErrorModel().read_from_file(os.path.join(tmp, 'x.sdem'))",
+        # sdim's own files: an installed ROOT is site-packages, where numba (imported on the first
+        # fallback kernel, inside this block) opens /proc/cpuinfo without an encoding.
+        "package = os.path.dirname(sdim.__file__) + os.sep",
         "print([f'{w.filename}:{w.lineno}' for w in caught",
-        "       if issubclass(w.category, EncodingWarning) and w.filename.startswith(sys.argv[1])])",
+        "       if issubclass(w.category, EncodingWarning) and w.filename.startswith(package)])",
     ])
     env = dict(os.environ, PYTHONPATH=ROOT + os.pathsep + os.environ.get("PYTHONPATH", ""))
     out = subprocess.run([sys.executable, "-X", "warn_default_encoding", "-c", code, ROOT], env=env,

@@ -38,7 +38,7 @@ O(n W) per random measurement.  Memory is 4 n W words for the blocks and W log n
 
 import numpy as np
 
-from .._jit import _kernel
+from .._lazy_jit import _kernel
 
 _ONE = np.uint64(1)
 _ZERO = np.uint64(0)

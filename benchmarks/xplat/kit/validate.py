@@ -31,8 +31,10 @@ import socket
 import struct
 import subprocess
 import sys
+import tarfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 import zipfile
 
 KIT_VERSION = "1"
@@ -218,6 +220,10 @@ class _MiniToml:
 def load_toml(path):
     with open(path, "rb") as f:
         text = f.read().decode("utf-8")
+    return parse_toml(text)
+
+
+def parse_toml(text):
     try:
         import tomllib  # Python 3.11+
     except ImportError:
@@ -624,7 +630,27 @@ def parse_pytest(text, cwd=None, src=None, path=os.path):
         return kind + " " + fname + sep + rest
 
     failed = [project_relative(l.split(" - ")[0].strip()) for l in text.splitlines() if re.match(r"^(FAILED|ERROR) ", l)]
-    return {"summary": summary, "failed": failed}
+    counts = {"passed": 0, "failed": 0, "errors": 0, "skipped": 0}
+    for number, name in re.findall(r"(\d+) (passed|failed|errors?|skipped)\b", summary):
+        counts["errors" if name in ("error", "errors") else name] = int(number)
+    for number, name in re.findall(r"(\d+) (xpassed|xfailed)\b", summary):
+        counts["passed" if name == "xpassed" else "skipped"] += int(number)
+    return {"summary": summary, "failed": failed, "counts": counts}
+
+
+def parse_junit(path, stems):
+    root = ET.parse(path).getroot()
+    counts = {stem: {"passed": 0, "failed": 0, "errors": 0, "skipped": 0} for stem in stems}
+    for case in root.iter("testcase"):
+        label = case.get("classname", "") + "." + case.get("name", "")
+        for stem in stems:
+            if re.search(r"(?:^|[./\\])" + re.escape(stem) + r"(?:[./\\:]|$)", label):
+                result = ("errors" if case.find("error") is not None else
+                          "failed" if case.find("failure") is not None else
+                          "skipped" if case.find("skipped") is not None else "passed")
+                counts[stem][result] += 1
+                break
+    return counts
 
 
 def parse_fingerprints(text):
@@ -641,8 +667,14 @@ def parse_fingerprints(text):
         if m:
             keys.append("%s %s %s" % (current, m.group(1), m.group(2)))
     final = [l for l in text.splitlines() if l.startswith("modes: ")]
+    declared = re.match(r"^modes: (\d+), failed: (.+)$", final[-1]) if final else None
+    changed = sum(m["changed"] + m["missing"] + m["new"] for m in modes)
+    total = sum(m["equal"] + m["changed"] + m["missing"] for m in modes)
     return {"modes": modes, "keys": keys, "final": final[-1] if final else "",
-            "no_fail": "--no-fail: the mismatches above" in text}
+            "no_fail": "--no-fail: the mismatches above" in text,
+            "changed": changed, "total": total, "checked": len(modes),
+            "declared": int(declared.group(1)) if declared else len(modes),
+            "valid_final": bool(declared)}
 
 
 # --------------------------------------------------------------------------------------------
@@ -768,6 +800,7 @@ class Runner:
                 raise
             finally:
                 stop.set()
+                proc.stdout.close()
             log.write("# exit code %s after %.1f s\n" % (proc.returncode, time.time() - start))
         return Result(proc.returncode, "".join(chunks), time.time() - start)
 
@@ -846,7 +879,22 @@ class Kit:
         self.vcvars_env = None
         self.redact = Redactor(extra_paths=[] if self.plat.fake else [self.work, self.project])
         self.runner = Runner(self.plat, self.dry, self.logs, self.say)
-        self.pyproject = load_toml(os.path.join(DEFAULT_PROJECT if self.plat.fake else self.project, "pyproject.toml"))
+        if args.candidate and not self.plat.fake:
+            check = subprocess.run(
+                ["git", "-C", self.project, "rev-parse", "--verify", args.candidate + "^{commit}"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if check.returncode or check.stdout.decode("ascii", "replace").strip().lower() != args.candidate:
+                raise ValueError("Candidate %s is not a locally available commit. "
+                                 "Fetch it from github.com/events555/sdim first." % args.candidate)
+            result = subprocess.run(
+                ["git", "-C", self.project, "show", args.candidate + ":pyproject.toml"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if result.returncode:
+                raise ValueError("Cannot read candidate %s: %s. Fetch it from github.com/events555/sdim first."
+                                 % (args.candidate, result.stderr.decode("utf-8", "replace").strip()))
+            self.pyproject = parse_toml(result.stdout.decode("utf-8"))
+        else:
+            self.pyproject = load_toml(os.path.join(DEFAULT_PROJECT if self.plat.fake else self.project, "pyproject.toml"))
         self.cfg_env = cibw_options(self.pyproject, self.plat, self.plat.ident("3.13"))["environment"]
 
     def say(self, msg):
@@ -871,6 +919,8 @@ class Kit:
                     continue
             return "C:\\sx"
         name = "sdim-xplat-work" + ("-" + self.plat.arch if self.plat.os == "darwin" else "")
+        if self.plat.os == "linux":
+            return "/tmp/sdim-xplat-work-%s" % ("1000" if self.plat.fake else os.getuid())
         if self.plat.fake:
             return "/Users/you/" + name
         return os.path.join(os.path.expanduser("~"), name)
@@ -890,9 +940,29 @@ class Kit:
             json.dump(self.state, f, indent=1, sort_keys=True)
         os.replace(tmp, self.state_path)
 
+    def reconcile_resume(self):
+        a = self.args
+        wheel = os.path.abspath(a.wheel) if a.wheel and not self.plat.fake else a.wheel
+        config = {"candidate": a.candidate, "level": a.level, "python": a.python, "pythons": a.pythons,
+                  "wheel": wheel, "wheel_sha256": sha256_file(wheel) if wheel and os.path.isfile(wheel) else None,
+                  "repair": a.repair, "generator": a.generator, "arch": self.plat.arch, "jobs": a.jobs}
+        if a.resume and self.state["invocations"] and self.state.get("run_config") != config:
+            self.say("The requested validation changed since the earlier run: starting over.")
+            self.state["phases"] = {}
+        self.state["run_config"] = config
+
     def done(self, name):
         p = self.state["phases"].get(name)
         return bool(p and p["status"] in (PASS, WARN))
+
+    def invalidate_missing_venv(self, tag, cmds):
+        if self.args.resume and not self.dry and not os.path.exists(self.venv_python(tag)[1]):
+            pending = any(not self.done("%s:%d-%s" % (tag, n, kind))
+                          for n, (kind, _) in enumerate(cmds, 1))
+            if pending and any(n.startswith(tag + ":") for n in self.state["phases"]):
+                self.say("%s: the previous venv was removed; rerunning its phases." % tag)
+                self.state["phases"] = {n: p for n, p in self.state["phases"].items()
+                                        if not n.startswith(tag + ":")}
 
     def record(self, name, status, seconds, detail="", **extra):
         entry = {"status": status, "seconds": round(seconds, 1), "invocation": self.invocation,
@@ -951,6 +1021,9 @@ class Kit:
         env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
         env["PIP_NO_INPUT"] = "1"
         env["PIP_CACHE_DIR"] = P.join(self.work, "pip-cache")
+        env["XDG_CACHE_HOME"] = P.join(self.work, "cache")
+        env["NUMBA_CACHE_DIR"] = P.join(self.work, "numba-cache")
+        env["PYTHONPYCACHEPREFIX"] = P.join(self.work, "pycache")
         env["PYTHONNOUSERSITE"] = "1"
         env["MPLCONFIGDIR"] = P.join(self.tmp, "mpl")
         env["TEMP"] = env["TMP"] = self.tmp
@@ -974,12 +1047,17 @@ class Kit:
         if self.generator == "ninja":
             env["CMAKE_GENERATOR"] = "Ninja"
         if self.plat.os == "windows" and self.vcvars_env:
-            for k, v in self.vcvars_env.items():
+            protected = {k.upper() for k in env if k.upper().startswith(
+                ("SDIM_", "CIBW_", "PIP_", "PYTHON", "XDG_", "NUMBA_"))}
+            protected.update(k.upper() for k in opts["environment"])
+            protected.update(("TEMP", "TMP", "TMPDIR", "MPLCONFIGDIR", "CMAKE_GENERATOR",
+                              "CMAKE_BUILD_PARALLEL_LEVEL"))
+            for k, v in self.scrub(dict(self.vcvars_env)).items():
                 if k.upper() == "PATH":
                     for old in [x for x in env if x.upper() == "PATH"]:
                         del env[old]
                     env["PATH"] = v
-                elif k.upper() not in ("TEMP", "TMP"):
+                elif k.upper() not in protected:
                     env[k] = v
         if self.plat.os == "windows":
             env["VSLANG"] = "1033"  # English cl, link and MSBuild messages, which group_errors parses
@@ -1171,7 +1249,20 @@ class Kit:
         info = self.state["info"]
         info.update(machine_info(self.plat, self.runner))
         ok, detail = self.detect_compiler()
-        if self.plat.fake:
+        if self.args.candidate:
+            info["git"] = {"commit": self.args.candidate, "clean": True, "branch": "candidate"}
+            if self.plat.fake:
+                info["checkout_commit"] = "<checkout-commit>"
+            else:
+                head = self.runner.probe(["git", "-C", self.project, "rev-parse", "HEAD"])
+                lines = head.text.strip().splitlines() if head and head.rc == 0 else []
+                if not lines or not re.fullmatch(r"[0-9a-fA-F]{40}", lines[-1]):
+                    return FAIL, "cannot determine checkout HEAD; check the Git checkout", {}
+                info["checkout_commit"] = lines[-1].lower()
+            self.say("checkout HEAD %s (%s)" % (
+                info["checkout_commit"], "matches candidate" if info["checkout_commit"] == self.args.candidate
+                else "differs; candidate snapshot is tested"))
+        elif self.plat.fake:
             info["git"] = {"commit": "<commit>", "clean": True}
         else:
             info["git"] = git_info(self.project, self.runner)
@@ -1190,8 +1281,40 @@ class Kit:
         """Copies the checkout (tracked and untracked, not ignored) into <work>/src, so builds, tests
         and the fingerprint dump never write into the user's checkout."""
         if self.dry:
-            self.say("  COPY %s -> %s  (the files of `git ls-files -co --exclude-standard`)" % (self.project, self.src))
+            if self.args.candidate:
+                self.say("  git archive %s -> %s" % (self.args.candidate, self.src))
+            else:
+                self.say("  COPY %s -> %s  (the files of `git ls-files -co --exclude-standard`)" % (self.project, self.src))
             return PASS, "", {}
+        if self.args.candidate:
+            archive = os.path.join(self.work, "candidate.tar")
+            r = self.runner.run(["git", "-C", self.project, "archive", "--format=tar",
+                                 "--output=" + archive, self.args.candidate],
+                                self.common_env(), self.work, "snapshot.log")
+            if r.rc:
+                return FAIL, "git archive failed; see logs/snapshot.log", {}
+            try:
+                rmtree(self.src)
+                os.makedirs(self.src)
+                with tarfile.open(archive, "r:") as tf:
+                    members = tf.getmembers()
+                    for member in members:
+                        parts = member.name.replace("\\", "/").split("/")
+                        if (member.name.startswith(("/", "\\")) or ntpath.splitdrive(member.name)[0] or ".." in parts
+                                or not (member.isfile() or member.isdir())):
+                            raise ValueError("unsafe archive entry: " + member.name)
+                    for member in members:
+                        dest = os.path.join(self.src, *member.name.split("/"))
+                        if member.isdir():
+                            os.makedirs(dest, exist_ok=True)
+                        else:
+                            os.makedirs(os.path.dirname(dest), exist_ok=True)
+                            with tf.extractfile(member) as source, open(dest, "wb") as target:
+                                shutil.copyfileobj(source, target)
+                            os.chmod(dest, member.mode & 0o777)
+                return PASS, "%d candidate entries%s" % (len(members), self.note_tree_change()), {}
+            finally:
+                os.remove(archive)
         r = self.runner.probe(["git", "-C", self.project, "ls-files", "-z", "-co", "--exclude-standard"])
         files = [f for f in r.text.split("\0") if f] if r and r.rc == 0 else None
         rmtree(self.src)
@@ -1522,6 +1645,9 @@ class Kit:
         _, py = self.venv_python(tag)
         env = self.test_env(self.plat.ident(ver), py)
         argv = self.plat.arch_prefix() + split_command(cmd, self.src, py, self.plat)
+        junit = self.plat.path.join(self.tmp, "%s-%d-pytest.xml" % (tag, n))
+        if kind == "pytest":
+            argv.append("--junitxml=" + junit)
         log = "%s-%d-%s.log" % (tag, n, kind)
         cwd = self.plat.path.join(self.tmp, "cwd")
         if not self.dry:
@@ -1541,13 +1667,29 @@ class Kit:
         elif kind == "pytest":
             extra["pytest"] = parse_pytest(r.text, cwd, self.src, self.plat.path)
             detail = extra["pytest"]["summary"] or detail
+            test_cmds = _as_list(self.pyproject["tool"]["cibuildwheel"].get("test-command"))
+            stems = []
+            for test_cmd in test_cmds:
+                for token in shlex.split(test_cmd):
+                    match = re.search(r"/tests/(test_[^/]+)\.py$", token)
+                    if match and match.group(1) not in stems:
+                        stems.append(match.group(1))
+            try:
+                extra["pytest"]["per_file"] = parse_junit(junit, stems)
+            except (OSError, ET.ParseError) as e:
+                status = FAIL
+                detail = "pytest JUnit results unavailable: %s" % e
         elif kind == "fingerprints":
             f = parse_fingerprints(r.text)
             extra["fingerprints"] = f
             detail = "; ".join("%s: %d equal, %d changed, %d missing, %d new" % (
                 m["mode"], m["equal"], m["changed"], m["missing"], m["new"]) for m in f["modes"]) or detail
-            if status == PASS and f["keys"]:
-                status = WARN  # --no-fail: the run passes, and every changed key is still reported
+            if status == PASS and (not f["checked"] or f["checked"] != f["declared"]
+                                   or ("--all-modes" in cmd and not f["valid_final"])):
+                status = FAIL
+                detail = "incomplete fingerprint results: checked %d of %d modes" % (f["checked"], f["declared"])
+            elif status == PASS and f["changed"]:
+                status = WARN if "--no-fail" in shlex.split(cmd) else FAIL
             # Out of src (re-copied on every run) into one directory per Python, so --resume and release keep them.
             src_dump, dest = os.path.join(self.src, "fingerprint-dump"), os.path.join(self.dump_root, tag)
             rmtree(dest)
@@ -1590,6 +1732,7 @@ class Kit:
             for d in (self.work, self.logs, self.tmp, self.wheels_dir):
                 os.makedirs(d, exist_ok=True)
         self.load_state()
+        self.reconcile_resume()
         if not self.dry and not a.resume:
             for d in (self.logs, self.wheels_dir, os.path.join(self.work, "inspect")):
                 rmtree(d)
@@ -1604,9 +1747,10 @@ class Kit:
             " (FAKE PLATFORM: dry run)" if self.plat.fake else (" (dry run)" if self.dry else ""), self.work))
         if a.resume and not self.dry:
             old = self.state.get("info", {}).get("git", {}).get("commit")
-            r = self.runner.probe(["git", "-C", self.project, "rev-parse", "HEAD"])
-            if old and r and r.rc == 0 and r.text.strip() != old:
-                self.say("The checkout moved from %s to %s since the earlier run: starting over." % (old[:12], r.text.strip()[:12]))
+            r = self.runner.probe(["git", "-C", self.project, "rev-parse", "HEAD"]) if not a.candidate else None
+            current = a.candidate or (r.text.strip() if r and r.rc == 0 else None)
+            if old and current and current != old:
+                self.say("The candidate moved from %s to %s since the earlier run: starting over." % (old[:12], current[:12]))
                 self.state["phases"] = {}
         vers = (a.pythons or list(ALL_PYTHONS)) if a.level == "release" else [a.python]
         try:
@@ -1641,6 +1785,7 @@ class Kit:
                                       "--install-pythons fetches them with uv)" % ver)
             return
         cmds, requires = self.commands_for(a.level, ver)
+        self.invalidate_missing_venv(tag, cmds)
         v = self.phase(tag + ":venv", self.ph_venv, ver, tag)
         if v["status"] == FAIL:
             return
@@ -1698,12 +1843,12 @@ class Kit:
             f.write(self.redact(json.dumps(rep, indent=1, sort_keys=True, default=str)))
         zpath, (n_zip, n_dumps) = self.make_zip()
         lines = self.paste_block(names, ok, summary, zpath, n_zip, n_dumps)
+        self.say("Full report: %s" % os.path.join(self.work, "report.md"))
         self.say("")
         self.say("=" * 24 + " COPY FROM HERE " + "=" * 24)
         for l in lines:
             self.say(l)
         self.say("=" * 24 + " COPY UNTIL HERE " + "=" * 23)
-        self.say("Full report: %s" % os.path.join(self.work, "report.md"))
         if ok and not self.args.keep:
             for tag in {n.split(":")[0] for n in names if ":" in n}:
                 rmtree(self.venv_python(tag)[0])
@@ -1736,6 +1881,11 @@ class Kit:
                                                          "ALL PASSED" if ok else "FAILED")]
         out.append("commit %s %s(%s)" % (git.get("commit", "?")[:12], git.get("branch", "") + " ",
                                           "clean" if git.get("clean") else ("DIRTY: " if git.get("clean") is False else "") + ", ".join(git.get("dirty", [])[:4])))
+        if self.args.candidate:
+            checkout = info.get("checkout_commit", "?")
+            out.append("checkout HEAD %s (%s)" % (
+                checkout[:12], "matches candidate" if checkout == self.args.candidate else
+                "differs; candidate snapshot is tested"))
         out.append("os %s | cpu %s | %s cores | %s GB RAM | driver Python %s" % (
             info.get("os"), info.get("cpu"), info.get("cores"), info.get("ram_gb"), info.get("driver_python")))
         comp = [info.get("compiler", "?"), "generator " + info.get("generator", "?")]
@@ -1810,6 +1960,11 @@ class Kit:
                     tag, len(fp["modes"]), ", ".join("%s %d" % (m["mode"], m["equal"]) for m in fp["modes"])[:100]))
                 fp = None
             if fp:
+                modes = fp["modes"]
+                changed = sum(m["changed"] + m["missing"] + m["new"] for m in modes)
+                total = sum(m["equal"] + m["changed"] + m["missing"] for m in modes)
+                out.append("  probe fingerprints: changed=%d of %d keys, modes %d/%d" % (
+                    changed, total, fp.get("checked", len(modes)), fp.get("declared", len(modes))))
                 for m in fp["modes"]:
                     out.append("  fingerprints %s: %d equal, %d changed, %d missing, %d new" % (
                         m["mode"], m["equal"], m["changed"], m["missing"], m["new"]))
@@ -1821,6 +1976,15 @@ class Kit:
                     out.append("    ... %d more keys in report.md" % (len(fp["keys"]) - 6))
             pt = p.get("pytest")
             if pt:
+                if pt.get("counts"):
+                    counts = pt["counts"]
+                    out.append("  probe tests (aggregate): passed=%d failed=%d errors=%d skipped=%d" % (
+                        counts["passed"], counts["failed"], counts["errors"], counts["skipped"]))
+                for stem, counts in sorted(pt.get("per_file", {}).items()):
+                    result = ("NOT-RUN" if not sum(counts.values()) else
+                              "FAIL" if counts["failed"] or counts["errors"] else "PASS")
+                    out.append("  probe %s %s: passed=%d failed=%d errors=%d skipped=%d" % (
+                        stem, result, counts["passed"], counts["failed"], counts["errors"], counts["skipped"]))
                 for f in pt["failed"][:8]:
                     out.append("    " + f)
                 if len(pt["failed"]) > 8:
@@ -1838,7 +2002,9 @@ class Kit:
                     out.append("  ... %d more errors in report.md and %s" % (len(err["errors"]) - budget, p.get("log")))
                 for l in err["link"][:5]:
                     out.append("  link/cmake: " + l[:240])
-                if any("___cpu_model" in l for l in err["link"]):
+                if any("___cpu_model" in l for l in err["link"]) and self.args.candidate:
+                    out.append("!! ld64 cannot resolve ___cpu_model. Paste this failure and request a new candidate SHA.")
+                elif any("___cpu_model" in l for l in err["link"]):
                     out.append("!! ld64 cannot resolve ___cpu_model. Run: git apply benchmarks/xplat/macos/apple-cpu-model.patch, "
                                "then the same command with --resume (README troubleshooting 6), and paste both summaries.")
                 out.append("  full log: " + str(p.get("log")))
@@ -2040,9 +2206,10 @@ def parse_args(argv=None):
     p.add_argument("--python", default="3.13", metavar="X.Y", help="Python for compile/quick/standard (default 3.13)")
     p.add_argument("--pythons", nargs="+", metavar="X.Y", help="release: these Pythons only (default 3.11 to 3.14)")
     p.add_argument("--wheel", metavar="PATH", help="validate this wheel instead of building one")
+    p.add_argument("--candidate", metavar="SHA", help="validate this full 40-character candidate commit, fetched into the checkout")
     p.add_argument("--repair", action="store_true",
                    help="with --wheel: run pyproject's repair-wheel-command on it too (always done after a build)")
-    p.add_argument("--work-dir", metavar="DIR", help="default: C:\\sx on Windows, ~/sdim-xplat-work-<arch> on macOS, ~/sdim-xplat-work on Linux")
+    p.add_argument("--work-dir", metavar="DIR", help="default: C:\\sx on Windows, ~/sdim-xplat-work-<arch> on macOS, /tmp/sdim-xplat-work-<uid> on Linux")
     p.add_argument("--project", default=DEFAULT_PROJECT, help=argparse.SUPPRESS)
     p.add_argument("--skip-phase", action="append", metavar="NAME", help=argparse.SUPPRESS)
     p.add_argument("--resume", action="store_true", help="skip the phases an earlier run finished")
@@ -2058,12 +2225,24 @@ def parse_args(argv=None):
     p.add_argument("--install-pythons", action="store_true",
                    help="let uv download missing Pythons (into the work dir)")
     a = p.parse_args(argv)
+    if a.candidate and not re.fullmatch(r"[0-9a-fA-F]{40}", a.candidate):
+        p.error("--candidate requires a full 40-character commit SHA")
+    if a.candidate:
+        a.candidate = a.candidate.lower()
     if a.pythons and a.level != "release":
         if len(a.pythons) != 1:
             p.error("--pythons with several versions needs --level release; use --python X.Y")
         a.python = a.pythons[0]
         a.pythons = None
     return a
+
+
+def preflight_error(message):
+    print("=" * 24 + " COPY FROM HERE " + "=" * 24)
+    print("FAIL preflight: " + Redactor()(str(message)))
+    print("SEND BACK: this block (no zip was created)")
+    print("=" * 24 + " COPY UNTIL HERE " + "=" * 23)
+    return 2
 
 
 def main(argv=None):
@@ -2074,9 +2253,12 @@ def main(argv=None):
         except Exception:
             pass
     if not args.fake_platform and not os.path.exists(os.path.join(args.project, "pyproject.toml")):
-        print("Run this from a checkout of sdim: no pyproject.toml in %s" % args.project)
-        return 2
-    return Kit(args).main()
+        return preflight_error("Run this from a checkout of sdim: no pyproject.toml in %s" % args.project)
+    try:
+        kit = Kit(args)
+    except (OSError, ValueError) as e:
+        return preflight_error(e)
+    return kit.main()
 
 
 if __name__ == "__main__":

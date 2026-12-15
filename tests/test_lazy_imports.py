@@ -41,7 +41,10 @@ def _run(code: str) -> list[str]:
 
 def test_import_sdim_and_building_circuits_leave_numba_unimported():
     lines = _run("\n".join([
-        "import sys, sdim",
+        "import sys",
+        "numpy_loaded = 'numpy' in sys.modules",
+        "import sdim",
+        "assert numpy_loaded or 'numpy' not in sys.modules",
         "assert sdim.__file__.startswith(sys.argv[1]), sdim.__file__",
         "from sdim import Circuit, MeasurementResult, Tableau, WeylTableau, read_circuit, write_circuit",
         "c = Circuit(2, 3)",
@@ -58,7 +61,94 @@ def test_import_sdim_and_building_circuits_leave_numba_unimported():
         "print(sdim.tableau.hadamard_optimized is sdim.tableau.tableau_optimized.hadamard_optimized)",
         "print(len(Program(c).simulate(shots=2)))",
     ]))
-    assert lines == ["False", "True", "True True", "True", "True", "2"]
+    assert lines == ["False", "False", "True True", "True", "True", "2"]
+
+
+def test_an_outside_njit_can_inline_a_kernel_before_any_kernel_is_made():
+    # Inlining dem_fast._log_unit makes it, which imports sdim._jit and registers its overloads
+    # (_clz64), in the middle of this caller's compile.
+    lines = _run("\n".join([
+        "import sys",
+        "import numba, numpy as np",
+        "import sdim.dem_fast as fm",
+        "print('sdim._jit' in sys.modules)",
+        "python_log_unit = fm._log_unit.__wrapped__",
+        "logs = numba.njit(lambda r: fm._log_unit(r))",
+        "r = np.uint64(3 << 61)",
+        "print(logs(r) == python_log_unit(r))",
+    ]))
+    assert lines == ["False", "True"]
+
+
+def test_concurrent_first_import_and_first_kernel():
+    _run("""
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+barrier = Barrier(8, timeout=120)
+
+def first(i):
+    barrier.wait()
+    import sdim
+    if i % 3 == 0:
+        from sdim import Program
+    elif i % 3 == 1:
+        import sdim.dem
+    else:
+        import sdim.tableau.tableau_prime
+    from sdim import _backend
+    import numpy as np
+    names = (sdim.Circuit, sdim.Program, sdim.ExtendedTableau, sdim.dem.DetectorErrorModel)
+    pending = _backend._axpy_mod_numba
+    assert 'numba' not in sys.modules and 'sdim._jit' not in sys.modules
+    barrier.wait()
+    y = np.array([1, 2], dtype=np.int64)
+    _backend.axpy_mod(y, y, 1, 3, backend='numba')
+    assert y.tolist() == [2, 1]
+    assert 'numba' in sys.modules
+    assert pending.resolve() is _backend._axpy_mod_numba
+    return names, _backend._axpy_mod_numba
+
+with ThreadPoolExecutor(8) as pool:
+    assert len(set(pool.map(first, range(8)))) == 1
+""")
+
+
+def test_native_event_and_dem_sampling_do_not_initialize_numba():
+    _run("""
+import sys, pickle, numpy
+ma_loaded = "numpy.ma" in sys.modules
+import sdim
+from sdim import _backend
+if _backend.native_available():
+    c = sdim.Circuit(3, 2)
+    for _ in range(8):
+        c.add_gate('RESET', [0, 1, 2])
+        c.add_gate('N1', 0, prob=0.02)
+        c.add_gate('CNOT', 0, 1)
+        c.add_gate('M', [1, 2])
+        c.add_gate('DETECTOR', expr='rec[-1] + rec[-2]')
+    program = pickle.loads(pickle.dumps(sdim.Program(c)))
+    assert type(program) is sdim.Program
+    for n in (1, 16):
+        rows, _ = program.sample_detectors(n, dtype='auto')
+        assert rows.shape == (n, 8)
+    # Noisy tableau shots use fallback kernels. Use a native-eligible circuit here.
+    clean = sdim.Circuit(3, 2)
+    for _ in range(8):
+        clean.add_gate('RESET', [0, 1, 2])
+        clean.add_gate('H', 0)
+        clean.add_gate('CNOT', 0, 1)
+        clean.add_gate('M', [1, 2])
+    packed = sdim.Program(clean).sample_measurements(1, method='tableau', bit_packed=True)
+    assert packed.shape == (1, 5)
+    assert 'sdim.dem' not in sys.modules
+    model = sdim.dem.DetectorErrorModel.from_circuit(c)
+    assert model.compile_sampler(1).sample(16)[0].shape == (16, 8)
+    assert not {'numba', 'sdim._jit'} & sys.modules.keys()
+    assert ma_loaded or 'numpy.ma' not in sys.modules
+""")
 
 
 def test_star_imports_and_dir_give_every_name_as_before():
@@ -91,6 +181,68 @@ def test_missing_names_raise_attribute_error_as_before():
     ]))
     assert lines == ["module 'sdim' has no attribute 'no_such_name'",
                      "module 'sdim.tableau' has no attribute 'no_such_name'"]
+
+
+def test_native_pymatching_decoding_does_not_initialize_numba():
+    """
+    The shepherd kernels are made on first use, so a native PyMatching decode of a qubit DEM needs
+    no numba. A qudit decode lifts the matching with a numba kernel, which then compiles as before.
+    """
+    lines = _run("""
+import importlib.util, sys
+import numpy as np
+import sdim
+from sdim import _backend
+from sdim.dem import DetectorErrorModel
+from shepherd.decoder import Decoder
+import shepherd.decoders, shepherd.decoders._certify, shepherd.decoders.union_find
+import shepherd.decoders.pymatching_keppens, shepherd.decoders.pymatching_binarized_qudit_syndromes
+assert not {'numba', 'sdim._jit'} & sys.modules.keys()
+
+def decode(d):
+    c = sdim.Circuit(5, d)
+    for _ in range(3):
+        c.add_gate('N1', [0, 2, 4], prob=0.05)
+        c.add_gate('CNOT', 0, 1)
+        c.add_gate('CNOT_INV', 2, 1)
+        c.add_gate('CNOT', 2, 3)
+        c.add_gate('CNOT_INV', 4, 3)
+        c.add_gate('M', [1, 3])
+        c.add_gate('DETECTOR', expr='rec[-2]')
+        c.add_gate('DETECTOR', expr='rec[-1]')
+        c.add_gate('RESET', [1, 3])
+    c.add_gate('M', [0, 2, 4])
+    c.add_gate('LOGICAL_OBSERVABLE', expr='rec[-3]')
+    dem = DetectorErrorModel.from_circuit(c)
+    detectors, _ = dem.compile_sampler(1).sample(64)
+    decoder = Decoder.create('pymatching').compile_decoder_for_dem(dem)
+    for shots in (detectors[:1], detectors):
+        assert np.asarray(decoder.decode_shots(shots)).shape[0] == len(shots)
+
+if _backend.native_available() and importlib.util.find_spec('pymatching'):
+    decode(2)
+    assert not {'numba', 'sdim._jit'} & sys.modules.keys()
+    decode(3)
+    print('checked', 'numba' in sys.modules)
+else:
+    print('no native decoder')
+""")
+    assert lines in (["checked True"], ["no native decoder"])
+
+
+def test_jit_enabled_answers_as_numba_config_without_importing_numba():
+    for value in ("0", "1"):
+        lines = _run("\n".join([
+            "import os, sys",
+            f"os.environ['NUMBA_DISABLE_JIT'] = '{value}'",
+            "from sdim._lazy_jit import jit_enabled",
+            "before = [jit_enabled(), jit_enabled()]",
+            "assert 'numba' not in sys.modules",
+            "from numba import config",
+            "print(before, jit_enabled(), not config.DISABLE_JIT)",
+        ]))
+        enabled = value == "0"
+        assert lines == [f"[{enabled}, {enabled}] {enabled} {enabled}"]
 
 
 def test_shepherd_reads_its_version_on_first_access():

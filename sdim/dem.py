@@ -380,13 +380,14 @@ import warnings
 import weakref
 from typing import NamedTuple
 
-import numba
 import numpy as np
-from numba import njit
 
+from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _backend
-from ._jit import _kernel
+from ._lazy_jit import _kernel, njit, thread_count as _thread_count
+from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
+                        _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
 from .circuit import Circuit, _OperationStore
 from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
 from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_table, _member, _prob_dist_cdf,
@@ -415,8 +416,6 @@ _SAMPLE_CHUNK = 256
 _SAMPLE_PARALLEL_WORK = 200_000
 # Sampler tasks per thread. Each task is a run of consecutive blocks; more tasks balance the load better.
 _SAMPLE_TASKS_PER_THREAD = 8
-# The sampler's arithmetic needs d < 2**31 (see `_sample_chunks`), and so does `_expand_lines`.
-_MAX_SAMPLE_DIMENSION = 2 ** 31 - 1
 # With fewer unit-fault probes than this, the forward kernel runs them on the calling thread.
 _PROBE_PARALLEL_MIN = 2048
 # from_circuit reads an N2 prob_dist, which lists all d**4 two-qudit Paulis, up to this many entries.
@@ -424,27 +423,6 @@ _MAX_PROB_DIST_ENTRIES = 10 ** 7
 # Compute unit-fault responses with one backward sweep (True) or by pushing every unit fault forward
 # to the end of the circuit (False). Both give the same model; the forward kernel is the reference.
 _BACKWARD = True
-
-
-def _thread_count() -> int:
-    """
-    Number of threads for the unit-fault pass and the sampler.
-
-    This is numba's thread count: `numba.get_num_threads()` once numba's own
-    thread pool is running (so `numba.set_num_threads` applies), and
-    otherwise `numba.config.NUMBA_NUM_THREADS`, which the NUMBA_NUM_THREADS
-    environment variable sets. Reading it never starts numba's pool.
-    """
-    try:
-        from numba.np.ufunc import parallel as numba_parallel
-        if getattr(numba_parallel, "_is_initialized", False):
-            return max(1, int(numba.get_num_threads()))
-    except Exception:
-        pass
-    try:
-        return max(1, int(numba.config.NUMBA_NUM_THREADS))
-    except Exception:
-        return 1
 
 
 def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
@@ -2692,20 +2670,6 @@ def _packed_nonzeros(rows):
     return offsets, columns
 
 
-def _check_bit_packed(dimension) -> None:
-    """Refuses bit_packed=True at a dimension other than 2."""
-    if dimension != 2:
-        raise ValueError(f"bit_packed=True needs qubits (dimension 2), not dimension {dimension}.")
-
-
-def _bit_packed_rows(values) -> np.ndarray:
-    """
-    Rows of 0/1 values in the format of stim's bit_packed=True: n columns become uint8 rows of
-    ceil(n / 8) bytes, with column c in bit c % 8 of byte c // 8 and the bits past the last column 0.
-    """
-    return np.packbits(values, axis=1, bitorder="little")
-
-
 def _unpacked_rows(rows, n: int) -> np.ndarray:
     """The first n columns of bit-packed rows (see _bit_packed_rows), one uint8 per value."""
     return np.unpackbits(rows, axis=1, count=n, bitorder="little")
@@ -4110,10 +4074,6 @@ def _apply_fired(fired, dtype, d: int, num_detectors: int, num_observables: int,
     return det, obs
 
 
-# The dtypes dtype="auto" picks from, narrowest first. uint32 holds every residue the sampler draws (d < 2**31).
-_AUTO_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32))
-
-
 def _sample_dtype(dtype, d) -> np.dtype:
     """
     The dtype of arrays of sampled residues mod d: checks a given dtype, or picks one for "auto".
@@ -4145,47 +4105,7 @@ def _sample_dtype(dtype, d) -> np.dtype:
             value NumPy does not read as a dtype, None included), or if it
             cannot hold d - 1.
     """
-    # The usual arguments (a dtype class or "auto", and an int d) give the same dtype every time.
-    key = (dtype, d) if type(d) is int and (type(dtype) is type or type(dtype) is str) else None
-    if key is not None:
-        known = _SAMPLE_DTYPES.get(key)
-        if known is not None:
-            return known
-    dt = _check_sample_dtype(dtype, d)
-    if key is not None and len(_SAMPLE_DTYPES) < 256:
-        _SAMPLE_DTYPES[key] = dt
-    return dt
-
-
-_SAMPLE_DTYPES: dict = {}
-
-
-def _check_sample_dtype(dtype, d) -> np.dtype:
-    """_sample_dtype, worked out."""
-    try:
-        d = int(d)
-    except (TypeError, ValueError, OverflowError):
-        d = None
-    if isinstance(dtype, str) and dtype == "auto":
-        for dt in _AUTO_DTYPES:
-            if d is not None and d - 1 <= np.iinfo(dt).max:
-                return dt
-        return np.dtype(np.int64)
-    if dtype is None:
-        raise ValueError('dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, not None')
-    try:
-        dt = np.dtype(dtype)
-    except TypeError as error:
-        raise ValueError(f'dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, '
-                         f'not {dtype!r}') from error
-    if dt.kind not in "iu":
-        raise ValueError(f'dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, not {dt}')
-    if not dt.isnative:
-        raise ValueError(f"dtype must be in the machine's byte order, not {dt.str}")
-    if d is not None and 1 <= d <= _MAX_SAMPLE_DIMENSION and d - 1 > np.iinfo(dt).max:
-        raise ValueError(f"dtype {dt} cannot hold the residues mod {d}: its largest value is "
-                         f"{np.iinfo(dt).max}, below {d - 1}")
-    return dt
+    return _cached_sample_dtype(dtype, d, _SAMPLE_DTYPES)
 
 
 # The table arguments of `_sample_chunks` for a model without a table mechanism.
