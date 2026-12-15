@@ -151,6 +151,16 @@ test-environment = { PIP_ONLY_BINARY = "numba,llvmlite" }
 # nanobind's C++17 and C++20 library features need macOS 10.15.
 environment = { SDIM_REQUIRE_NATIVE = "1", MACOSX_DEPLOYMENT_TARGET = "10.15" }
 
+[tool.cibuildwheel.windows]
+# MSVC links the extension against the C++ runtime DLL MSVCP140.dll, which python.org's Python
+# does not ship (it ships VCRUNTIME140.dll and VCRUNTIME140_1.dll). delvewheel copies it into the
+# wheel under a name of its own (sdim.libs/msvcp140-<hash>.dll), so the extension loads without
+# the Visual C++ Redistributable. cibuildwheel's default command does the same, but takes the
+# first msvcp140.dll on the runner's PATH: on 2026-12-11 that was a JDK's 14.40 copy, older than
+# the 14.52 toolset that compiled the extension (delvewheel warned). System32, searched first
+# here, has the Redistributable that comes with the runner's Visual Studio.
+repair-wheel-command = 'delvewheel repair --add-path C:\Windows\System32 -w {dest_dir} -v {wheel}'
+
 [tool.pytest.ini_options]
 # Only sdim's tests. shepherd/ is a separate project with its own tests and pytest settings;
 # run them from inside shepherd/.

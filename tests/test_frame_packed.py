@@ -15,6 +15,7 @@ in buffers of a fixed size, whatever the noise.
 
 import random
 
+import numba
 import numpy as np
 import pytest
 from sympy import isprime
@@ -486,8 +487,15 @@ def test_native_noise_seeding_matches_the_numba_kernel():
         before = [a.copy() for a in args]
         assert native.init_sampled_noise(args[0], 5, args[1], args[2], 10, args[3], constants) is None
         assert all(np.array_equal(a, b) for a, b in zip(args, before))
-    # A shot count outside int64, or not an integer, is declined as well, not refused by the binding.
-    for shots in (2 ** 63, 2 ** 64, -(2 ** 63) - 1, -1, 10.0, "10"):
+    # An integer outside int64 raises the OverflowError of the kernel's compiled int64 argument, with
+    # nothing changed, rather than nanobind's TypeError; other shot counts that are not an int64 are
+    # declined.
+    for shots in (2 ** 63, 2 ** 64, -(2 ** 63) - 1, np.uint64(2 ** 63)):
+        state, hits = np.zeros(4, dtype=np.uint64), np.full(2, 9, dtype=np.int64)
+        with pytest.raises(OverflowError, match="^int too big to convert$"):
+            native.init_sampled_noise(state, 5, modes, log_q, shots, hits, constants)
+        assert not state.any() and (hits == 9).all()
+    for shots in (-1, 10.0, "10"):
         state, hits = np.zeros(4, dtype=np.uint64), np.full(2, 9, dtype=np.int64)
         assert native.init_sampled_noise(state, 5, modes, log_q, shots, hits, constants) is None
         assert not state.any() and (hits == 9).all()
@@ -495,26 +503,182 @@ def test_native_noise_seeding_matches_the_numba_kernel():
     assert native.init_sampled_noise(state, 5, modes, log_q, np.int64(10), hits, constants) is True
 
 
-@pytest.mark.skipif(getattr(_backend._native(), "init_sampled_noise", None) is None, reason="needs sdim._native")
+# Runs the four frame samplers on shot counts that no int64 holds, in a process of its own, and
+# prints for each its error's type and message and a digest of both generators' states after it.
+# argv: "cold", "warm" or "mixed", then the samplers to run, in order, as name:shots (or name:uint64).
+_BEYOND_INT64_SCRIPT = r"""
+import hashlib, json, pickle, random, sys
+import numpy as np
+import sdim
+from sdim import Circuit, Program, _backend
+
+circuit = Circuit(2, 2)
+circuit.add_gates("N1", [0, 1], prob=0.1, noise_channel="d")
+circuit.add_gates("M", [0, 1])
+circuit.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+runs = {"sample_detectors": lambda p, n: p.sample_detectors(n),
+        "sample_measurements": lambda p, n: p.sample_measurements(n),
+        "iter_detectors": lambda p, n: next(p.iter_detectors(n)),
+        "iter_measurements": lambda p, n: next(p.iter_measurements(n))}
+print(sdim.__file__, _backend.backend())
+if sys.argv[1] == "mixed":
+    # One ordinary call of each sampler without the extension, which compiles the kernels.
+    with _backend._without_native():
+        for run in runs.values():
+            run(Program(circuit), 2)
+if sys.argv[1] in ("warm", "mixed"):
+    # Only warm this process's own backend. Native calls do not compile numba's seed kernel.
+    for run in runs.values():
+        run(Program(circuit), 2)
+for case in sys.argv[2:]:
+    name, shots = case.split(":")
+    count = np.uint64(2 ** 63) if shots == "uint64" else int(shots)
+    random.seed(3)
+    np.random.seed(3)
+    try:
+        runs[name](Program(circuit), count)
+    except Exception as e:
+        error = f"{type(e).__module__}.{type(e).__qualname__}: {e}"
+    else:
+        raise AssertionError(f"{case} returned rows")
+    digest = hashlib.sha256(pickle.dumps((random.getstate(), np.random.get_state()))).hexdigest()
+    print(json.dumps([case, error, digest]))
+"""
+
+_SAMPLERS = ("sample_detectors", "sample_measurements", "iter_detectors", "iter_measurements")
+_INT_TOO_BIG = "builtins.OverflowError: int too big to convert"
+# Pin the cold exception classes, not the wording of a particular Python, NumPy or numba release.
+# The full message is checked against the fallback installed in the same environment.
+_TYPING_ERROR = "numba.core.errors.TypingError"
+_COLD_ERRORS = {
+    (2 ** 63, "sample_detectors"): "builtins.ValueError",
+    (2 ** 63, "sample_measurements"): "builtins.ValueError",
+    (2 ** 63, "iter_detectors"): _TYPING_ERROR,
+    (2 ** 63, "iter_measurements"): _TYPING_ERROR,
+    **{(2 ** 64, name): _TYPING_ERROR for name in _SAMPLERS},
+}
+
+
+def _beyond_int64_outcomes(state, cases, native):
+    """[(case, error, digest of the generators)] of _BEYOND_INT64_SCRIPT, in order, in a fresh process."""
+    import json
+    import os
+    import re
+    import subprocess
+    import sys
+
+    import sdim
+
+    env = dict(os.environ)
+    if not native:
+        env["SDIM_NO_NATIVE"] = "1"
+    # -P and PYTHONPATH: the child imports the sdim that this process tests, not one from its cwd.
+    package = os.path.dirname(os.path.abspath(sdim.__file__))
+    env["PYTHONPATH"] = os.path.dirname(package)
+    proc = subprocess.run([sys.executable, "-P", "-c", _BEYOND_INT64_SCRIPT, state, *cases], env=env,
+                          capture_output=True, text=True, timeout=600)
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    lines = proc.stdout.strip().splitlines()
+    path, backend = lines[0].rsplit(" ", 1)
+    assert os.path.dirname(os.path.abspath(path)) == package
+    assert backend == (_backend.backend() if native else "numba")
+    outcomes = [json.loads(line) for line in lines[1:]]
+    assert [o[0] for o in outcomes] == list(cases)
+    for outcome in outcomes:
+        if outcome[1].startswith("numba.core.errors.TypingError:"):
+            # Even two fallback processes give different addresses in CPUDispatcher reprs.
+            outcome[1] = re.sub(r"(<function [^>]+ at )0x[0-9a-fA-F]+>", r"\1ADDR>", outcome[1])
+    return outcomes
+
+
 @pytest.mark.parametrize("shots", [2 ** 63, 2 ** 64])
-def test_shot_counts_beyond_int64_raise_as_without_the_extension(shots, monkeypatch):
-    # sample_detectors and sample_measurements raise the error of the numba kernel that seeds the
-    # noise, with the extension or without it, after the same draws.
+@pytest.mark.parametrize("name", _SAMPLERS)
+def test_shot_counts_beyond_int64_raise_as_without_the_extension_in_a_fresh_process(name, shots):
+    # The four frame samplers raise, for a count that no int64 holds, what they raise without the
+    # extension, after the same draws, also in a process where no numba kernel ran: there the error
+    # depends on the sampler and the count.  Each case runs in a fresh process, so the result
+    # does not depend on what ran before.
+    case = f"{name}:{shots}"
+    [native] = _beyond_int64_outcomes("cold", [case], native=True)
+    [fallback] = _beyond_int64_outcomes("cold", [case], native=False)
+    # Compare the entire exception, including multiline diagnostics that vary by numba version.
+    assert native == fallback
+    assert numba.config.DISABLE_JIT or native[1].partition(":")[0] == _COLD_ERRORS[shots, name]
+
+
+@pytest.mark.parametrize("state", ["warm", "mixed"])
+def test_shot_counts_beyond_int64_raise_as_without_the_extension_after_ordinary_calls(state):
+    # Once ordinary calls compiled the kernels for int64 counts (or, with the extension, seeded the
+    # noise natively), every frame sampler raises their OverflowError for any count beyond int64,
+    # with the extension or without it, after the same draws. One fresh process per path: "warm"
+    # makes ordinary calls on the process's own backend only, "mixed" one ordinary call of each
+    # sampler without the extension and then one with it.
+    cases = [f"{name}:{shots}" for shots in (2 ** 63, 2 ** 64, "uint64") for name in _SAMPLERS]
+    native = _beyond_int64_outcomes(state, cases, native=True)
+    fallback = _beyond_int64_outcomes(state, cases, native=False)
+    assert native == fallback
+    assert len({digest for _, _, digest in native}) == 1
+    assert all(error.startswith("builtins.OverflowError:") for _, error, _ in native)
+    assert numba.config.DISABLE_JIT or all(error == _INT_TOO_BIG for _, error, _ in native)
+
+
+def test_frame_sampler_reads_the_shot_count_once():
+    class Shots:
+        calls = 0
+
+        def __index__(self):
+            self.calls += 1
+            return self.calls
+
+    circuit = Circuit(1, 2)
+    circuit.add_gate("M", 0)
+    shots = Shots()
+    assert Program(circuit).sample_measurements(shots).shape == (1, 1)
+    assert shots.calls == 1
+
+
+@pytest.mark.parametrize("name", _SAMPLERS)
+def test_a_shot_count_beyond_int64_leaves_later_calls_as_they_were(name):
+    # The call that runs as without the extension leaves the program, its circuit's kept build and
+    # the extension's use in this thread as they were: later calls return the same values.
     circuit = Circuit(2, 2)
     circuit.add_gates("N1", [0, 1], prob=0.1, noise_channel="d")
     circuit.add_gates("M", [0, 1])
     circuit.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
-    outcomes = []
-    for native in (True, False):
-        with monkeypatch.context() as m:
-            if not native:
-                m.setattr(_backend, "_native_module", False)
-            for run in (lambda p: p.sample_detectors(shots), lambda p: p.sample_measurements(shots)):
-                random.seed(3)
-                np.random.seed(3)
-                with pytest.raises(Exception) as info:
-                    run(Program(circuit))
-                outcomes.append((type(info.value), str(info.value), random.getstate(),
-                                 np.random.get_state()[1].tobytes(), np.random.get_state()[2]))
-    assert outcomes[:2] == outcomes[2:]
-    assert outcomes[0][0] is OverflowError
+    run = {"sample_detectors": lambda p, n: p.sample_detectors(n)[0],
+           "sample_measurements": lambda p, n: p.sample_measurements(n),
+           "iter_detectors": lambda p, n: np.concatenate([c[0] for c in p.iter_detectors(n)]),
+           "iter_measurements": lambda p, n: np.concatenate(list(p.iter_measurements(n)))}[name]
+
+    def values(program):
+        random.seed(5)
+        np.random.seed(5)
+        return run(program, 300), random.getstate(), np.random.get_state()[1].tobytes()
+
+    program = Program(circuit)
+    before = values(program)
+    with pytest.raises(Exception):
+        run(program, 2 ** 63)
+    assert _backend._fallback_threads == {}
+    after = values(program)
+    assert np.array_equal(before[0], after[0]) and before[1:] == after[1:]
+    fresh = values(Program(circuit))
+    assert np.array_equal(before[0], fresh[0]) and before[1:] == fresh[1:]
+
+
+def test_without_native_is_for_the_calling_thread_only():
+    import threading
+
+    native = _backend._native()
+    seen = []
+    with _backend._without_native():
+        assert _backend._native() is None
+        with _backend._without_native():
+            assert _backend._native() is None
+        assert _backend._native() is None
+        thread = threading.Thread(target=lambda: seen.append(_backend._native()))
+        thread.start()
+        thread.join()
+    assert seen == [native]
+    assert _backend._native() is native
+    assert _backend._fallback_threads == {}
