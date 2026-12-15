@@ -91,7 +91,11 @@ nb::object params_expressions(nb::list params, Int64Vector expression_of, bool l
 nb::list detector_entries(ConstInt64Matrix table, nb::object lengths_obj, nb::list labels, ConstBoolVector logical,
                           int64_t base) {
     const std::size_t count = table.shape(0), width = table.shape(1);
-    if (labels.size() != count || logical.shape(0) != count)
+    // On Python 3.11 the allocations below can run the cyclic GC, whose finalizers could change the
+    // list: a tuple of the labels keeps them and their number.
+    nb::object label_items = nb::steal(PySequence_Tuple(labels.ptr()));
+    if (!label_items.is_valid()) throw nb::python_error();
+    if (static_cast<std::size_t>(PyTuple_GET_SIZE(label_items.ptr())) != count || logical.shape(0) != count)
         throw nb::value_error("detector_entries: the rows, labels and flags must have the same length");
     const int64_t* lengths = nullptr;
     ConstInt64Vector lengths_array;
@@ -113,7 +117,8 @@ nb::list detector_entries(ConstInt64Matrix table, nb::object lengths_obj, nb::li
             if (v == nullptr) throw nb::python_error();
             PyList_SET_ITEM(row, static_cast<Py_ssize_t>(j), v);
         }
-        entries.append(nb::make_tuple(nb::int_(base + static_cast<int64_t>(k)), labels[k], row_obj,
+        nb::object label = nb::borrow(PyTuple_GET_ITEM(label_items.ptr(), static_cast<Py_ssize_t>(k)));
+        entries.append(nb::make_tuple(nb::int_(base + static_cast<int64_t>(k)), label, row_obj,
                                       nb::bool_(logical.data()[k])));
     }
     return entries;

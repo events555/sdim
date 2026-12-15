@@ -427,6 +427,39 @@ def test_params_expressions_holds_its_params_while_a_key_eq_runs():
     assert out.tolist() == [0, 1, 2] and len(keep) == 3
 
 
+@pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
+@pytest.mark.parametrize("offset", range(9))
+def test_detector_entries_holds_its_labels_across_its_allocations(offset):
+    # A garbage cycle's finalizer runs at the GC allocation `offset` after the threshold is set, inside
+    # the loop over the rows at some offsets; clearing the labels there must not matter.
+    _require_native()
+    import gc
+
+    from sdim import _native
+
+    table = np.arange(12, dtype=np.int64).reshape(4, 3)
+    labels = [f"D{k}" for k in range(4)]
+    keep = []
+
+    class Bomb:
+        def __init__(self):
+            self.me = self
+
+        def __del__(self):
+            labels.clear()
+
+    threshold = gc.get_threshold()
+    gc.collect()
+    try:
+        keep.extend([] for _ in range(200))      # empties the list free list
+        Bomb()
+        gc.set_threshold(gc.get_count()[0] + offset)
+        out = _native.detector_entries(table, None, labels, np.zeros(4, dtype=np.bool_), 10)
+    finally:
+        gc.set_threshold(*threshold)
+    assert out == [(10 + k, f"D{k}", [3 * k, 3 * k + 1, 3 * k + 2], False) for k in range(4)]
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 @pytest.mark.parametrize("shift", [1, -1, 3, -8])
 def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):
