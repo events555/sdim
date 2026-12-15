@@ -221,8 +221,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
         that the native call leaves to `_build`. `found`: that call's result, when the caller has
         it.
         """
-        if found is not None:
-            return self._load_native(found)
+        if found is None:
+            found = self._native_columns()
+        return found is not None and self._load_native(found)
+
+    def _native_columns(self):
+        """
+        What sdim._native's `graph_columns` gives for this decoder's edges, or None: no native
+        module, edges of other types than `_build_native` names, or edges that call refuses.
+        """
         u, cu, v, cv, w, obs = (self.edge_u, self.edge_cu, self.edge_v, self.edge_cv, self.edge_weight,
                                 self.edge_obs)
         nd, no = self.num_detectors, self.num_observables
@@ -231,22 +238,17 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 and w.dtype == np.float64 and type(nd) is int and type(no) is int and 0 < nd < 2 ** 62
                 and 0 <= no < 2 ** 62 and type(self.dimension) is int
                 and all(a.flags.c_contiguous for a in (u, cu, v, cv, w, obs))):
-            return False
+            return None
         graph_columns = getattr(_sdim_native(), "graph_columns", None)
         if graph_columns is None:
-            return False
-        found = graph_columns(u, cu, v, cv, w, obs, nd, no, self.dimension == 2, _MAX_EDGE_WEIGHT)
-        return found is not None and self._load_native(found)
+            return None
+        return graph_columns(u, cu, v, cv, w, obs, nd, no, self.dimension == 2, _MAX_EDGE_WEIGHT)
 
     def _load_native(self, found) -> bool:
         """`_build_native` from what `graph_columns` gave for this decoder's edges."""
-        batch, ones, indices, indptr, nodes, ids, fptr, rows, has_edge = found
-        w = self.edge_weight
-        m = w.shape[0]
+        batch, has_edge = found[0], found[8]
         no = self.num_observables
-        check = _csc(ones[:indices.shape[0]], indices, indptr, (nodes, m))
-        faults = _csc(ones[:ids.shape[0]], ids, fptr, (rows, m))
-        matching = _load_columns(check, faults, w)
+        matching = _native_columns_graph(found, self.edge_weight)
         if batch:
             matching.ensure_num_fault_ids(no if self.fast else max(no, _BATCH_MIN_FAULT_IDS))
         self._batch = batch
@@ -488,11 +490,16 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """
         Whether to make `_decode_certified`'s tables before the next block, which costs about
         `_BUILD_SECONDS` once per process (loading the kernels) and `_BUILD_SECONDS_PER_EDGE`
-        per edge, and saves some `_GAIN` of `_decode_batch`'s time per shot. They are made when
+        per edge, or with sdim's native kernels (`_native_tables`) `_NATIVE_BUILD_SECONDS` per
+        decoder and `_NATIVE_BUILD_SECONDS_PER_EDGE` per edge, and saves some `_GAIN` of
+        `_decode_batch`'s time per shot. They are made when
         the rest of this call saves that much, or, at the start of a call, when `_decode_batch`
-        has already taken `_AMORTIZE` times as long. A first call so is never made slower by
-        more than the estimate is off, and the cost is paid for many small calls. The estimates
-        are those of a slow shared machine; they change only when the tables are made.
+        has already taken `_AMORTIZE` times as long and at least `_SHORT_RUN_SECONDS`. A first
+        call so is never made slower by more than the estimate is off, and the cost is paid
+        for many small calls, but not in a run whose decoding takes less than
+        `_SHORT_RUN_SECONDS`, which the tables of a small decoder would make slower if it ended
+        soon after them. The estimates are those of a slow shared machine; they change only
+        when the tables are made.
         """
         if numba.config.DISABLE_JIT or self.num_observables > 64:
             self._certified = False
@@ -504,10 +511,16 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if per_shot is None:
             return False
 
+        native = _native_tables()
+
         def pays(cob: bool) -> bool:
-            cost = _BUILD_SCALE * ((0 if _LOADED else _BUILD_SECONDS)
-                                   + len(self.edge_u) * _BUILD_SECONDS_PER_EDGE[cob])
-            return remaining * per_shot * _GAIN[cob] >= cost or (first and costs[5] >= _AMORTIZE * cost)
+            if native:
+                cost = _BUILD_SCALE * (_NATIVE_BUILD_SECONDS + len(self.edge_u) * _NATIVE_BUILD_SECONDS_PER_EDGE[cob])
+            else:
+                cost = _BUILD_SCALE * ((0 if _LOADED else _BUILD_SECONDS)
+                                       + len(self.edge_u) * _BUILD_SECONDS_PER_EDGE[cob])
+            return remaining * per_shot * _GAIN[cob] >= cost or (
+                first and costs[5] >= max(_AMORTIZE * cost, _SHORT_RUN_SECONDS))
 
         if not pays(True):
             return False
@@ -890,7 +903,33 @@ def _masks_and_tables(decoder: CompiledMatchingDecoder):
     stats = np.zeros((_MAX_PRESOLVED // _BUCKET + 1, 3), dtype=np.int64)
     global _LOADED
     _LOADED = True
-    return [_matching_graph(decoder, masks=True), found, 0.0, stats, keep]
+    return [_masks_graph(decoder), found, 0.0, stats, keep]
+
+
+def _masks_graph(decoder: CompiledMatchingDecoder) -> pymatching.Matching:
+    """
+    `_matching_graph(decoder, masks=True)`, from the matrices of sdim._native's `graph_columns`
+    where that call gives them for the decoder's edges with its batch flag (the matrices of
+    `_check_columns`, as `_build_native` makes the decoder's own graph), else from
+    `_matching_graph`. With the native module the certified tables so load no numba kernel:
+    loading `_check_columns` takes some 60 ms of a process's first build.
+    """
+    found = decoder._native_columns()
+    if found is None or found[0] != decoder._batch:
+        return _matching_graph(decoder, masks=True)
+    matching = _native_columns_graph(found, decoder.edge_weight)
+    if decoder._batch:
+        matching.ensure_num_fault_ids(decoder.num_observables)
+    return matching
+
+
+def _native_columns_graph(found, w: np.ndarray) -> pymatching.Matching:
+    """The graph of `_graph_from_columns` from the matrices `graph_columns` gave (`found`)."""
+    _, ones, indices, indptr, nodes, ids, fptr, rows, _ = found
+    m = w.shape[0]
+    check = _csc(ones[:indices.shape[0]], indices, indptr, (nodes, m))
+    faults = _csc(ones[:ids.shape[0]], ids, fptr, (rows, m))
+    return _load_columns(check, faults, w)
 
 
 def _matching_graph(decoder: CompiledMatchingDecoder, masks: bool = False) -> pymatching.Matching:
@@ -1159,6 +1198,18 @@ def _native_inverses():
     return getattr(_sdim_native(), "decode_inverses", None)
 
 
+def _native_tables() -> bool:
+    """
+    Whether sdim's native module makes and reads the certified tables (no numba kernel to
+    load): it has `tables`, `coboundary`, `certify`, `presolve`, `_inverses` and the columns of
+    the graph with the observables as fault ids.
+    """
+    native = _sdim_native()
+    return native is not None and all(
+        hasattr(native, name) for name in ("decode_tables", "decode_coboundary", "decode_certify",
+                                           "decode_presolve", "decode_inverses", "graph_columns"))
+
+
 def _cpp_pymatching():
     """PyMatching's C++ module, or None."""
     try:
@@ -1224,8 +1275,14 @@ _CERTIFIED_BLOCK = 4
 # _BUILD_SCALE to 0 to make the tables at once; _LOADED is set once a process has made them.
 _BUILD_SECONDS = 0.06
 _BUILD_SECONDS_PER_EDGE = (1.4e-5, 2.5e-6)
+# The same with sdim's native kernels, which load nothing: per decoder, then per edge (some
+# twice what a Perlmutter node takes).
+_NATIVE_BUILD_SECONDS = 5e-4
+_NATIVE_BUILD_SECONDS_PER_EDGE = (1.2e-5, 2e-6)
 _GAIN = (0.12, 0.25)
 _AMORTIZE = 3
+# Many small calls make the tables only once `_decode_batch` has taken this long in all.
+_SHORT_RUN_SECONDS = 0.05
 _BUILD_SCALE = 1.0
 _LOADED = False
 

@@ -757,6 +757,71 @@ def test_native_inverses_give_numba_inverses(d):
     assert_identical(_decoders._inverses_of(values, d), _decoders._inverses(values, d), str(d))
 
 
+@pytest.mark.parametrize("case", ["repetition-3", "repetition-11", "rotated-5", "rotated-5-dep1", "unrotated-5"])
+def test_native_masks_graph_is_the_numba_one(case):
+    """
+    `_masks_graph`, from `graph_columns` with the native module, is the graph that
+    `_matching_graph(masks=True)` builds (edge by edge below `_COLUMNS_MIN_EDGES` edges, else
+    from numba's `_check_columns`): the same edges, nodes and fault ids, so the same matchings,
+    weights and observable masks.
+    """
+    native_kernels()
+    name, L, *noise = case.split("-")
+    family = "repetition" if name == "repetition" else "surface"
+    compiled, dem = compare_decoder(family, name != "unrotated", int(L), 2, (noise or ["dep"])[0], 0.01)
+    assert compiled._batch and compiled._native_columns() is not None
+    fast = _decoders._masks_graph(compiled)
+    slow = _decoders._matching_graph(compiled, masks=True)
+    assert_same_graph(fast, slow)
+    detections = np.asarray(dem.sample(2000, seed=6)[0])
+    fired = ((detections[:, :compiled._num_nodes] % 2 != 0) & compiled._matchable).astype(np.uint8)
+    for a, b in zip(fast.decode_batch(fired, return_weights=True), slow.decode_batch(fired, return_weights=True)):
+        assert_identical(a, b, case)
+
+
+def test_native_tables_load_no_numba_kernel():
+    """
+    With sdim's native kernels, a fresh process that has decoded on the PyMatching path then
+    makes the certified tables and decodes with them without loading any numba kernel, which is
+    why `_NATIVE_BUILD_SECONDS` has no per-process part. The predictions are those of the
+    PyMatching path.
+    """
+    import subprocess
+    import textwrap
+
+    import numba
+    native_kernels()
+    if numba.config.DISABLE_JIT:
+        pytest.skip("numba JIT is disabled")
+    if not os.path.isdir(_COMPARE):
+        pytest.skip("benchmarks/compare is not in this checkout")
+    script = textwrap.dedent("""
+        import sys
+        import numpy as np
+        sys.path.insert(0, sys.argv[1])
+        from test_pymatching_batch import compare_decoder
+        from shepherd.decoders import _certify, pymatching_binarized_qudit_syndromes as D
+
+        def loaded():
+            return {f"{m.__name__}.{k}" for m in (D, _certify) for k, v in vars(m).items()
+                    if hasattr(v, "py_func") and hasattr(v, "signatures") and v.signatures}
+
+        compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.003)
+        detections = np.asarray(dem.sample(512, seed=2)[0], dtype=np.uint8)
+        expected = compiled.decode_shots(detections)
+        assert compiled._certified is None
+        before = loaded()
+        D._BUILD_SCALE = 0
+        assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+        assert compiled._certified
+        print(sorted(loaded() - before))
+    """)
+    done = subprocess.run([sys.executable, "-c", script, os.path.dirname(os.path.abspath(__file__))],
+                          capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert done.stdout.strip().splitlines()[-1] == "[]"
+
+
 @pytest.mark.parametrize("coboundary", [True, False])
 @pytest.mark.parametrize("code, seed", [("repetition", 1), ("surface", 3)])
 def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, seed, coboundary):
@@ -794,8 +859,8 @@ def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, se
 def test_small_first_calls_do_not_make_the_certified_tables(monkeypatch):
     """
     The tables cost far more than a few shots of `_decode_batch`, so small calls decode without
-    them until `_decode_batch` has taken `_AMORTIZE` times their estimated cost; the
-    predictions are the same either way.
+    them until `_decode_batch` has taken `_AMORTIZE` times their estimated cost and
+    `_SHORT_RUN_SECONDS`; the predictions are the same either way.
     """
     monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1.0)
     compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.003)
@@ -804,6 +869,9 @@ def test_small_first_calls_do_not_make_the_certified_tables(monkeypatch):
     expected = per_shot(compiled).decode_shots(detections)
     for _ in range(3):
         assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._certified is None
+    compiled._costs[5] = 0.9 * _decoders._SHORT_RUN_SECONDS     # a short run of many small calls
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
     assert compiled._certified is None
     compiled._costs[5] = 1e6                    # as if `_decode_batch` had taken a long time
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
