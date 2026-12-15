@@ -1,0 +1,24 @@
+== Tue Dec 15 05:16:06 AM PST 2026 login28 Python 3.12, t31 82edc39e9be4f9ecfbf3d85377d35c1c5ba3bf99
+sdim backend: native, isa avx2 (supported: scalar, sse2, avx2)
+pymatching installed: False
+-- shipped test, no pymatching, native
+E         ImportError: The 'pymatching_keppens' decoder needs PyMatching. Install it with: pip install -e ".[mwpm]"
+E        +  where 1 = CompletedProcess(args=['/tmp/pymatrix-t31-ci-3.12/venv/bin/python', '-c', "\nimport importlib.util, sys\nimport numpy ...Error(\nImportError: The \'pymatching_keppens\' decoder needs PyMatching. Install it with: pip install -e ".[mwpm]"\n').returncode
+FAILED tests/test_lazy_imports.py::test_native_pymatching_decoding_does_not_initialize_numba
+1 failed, 11 passed in 32.72s
+-- shipped test, no pymatching, SDIM_NO_NATIVE=1
+E         ImportError: The 'pymatching_keppens' decoder needs PyMatching. Install it with: pip install -e ".[mwpm]"
+E        +  where 1 = CompletedProcess(args=['/tmp/pymatrix-t31-ci-3.12/venv/bin/python', '-c', "\nimport importlib.util, sys\nimport numpy ...Error(\nImportError: The \'pymatching_keppens\' decoder needs PyMatching. Install it with: pip install -e ".[mwpm]"\n').returncode
+FAILED tests/test_lazy_imports.py::test_native_pymatching_decoding_does_not_initialize_numba
+1 failed, 11 passed in 34.20s
+-- fixed test, no pymatching, native
+12 passed in 7.49s
+-- fixed test, no pymatching, SDIM_NO_NATIVE=1
+12 passed in 7.51s
+pymatching 2.4.0
+-- fixed test, with pymatching, native
+12 passed in 10.05s
+-- fixed test, with pymatching, SDIM_NO_NATIVE=1
+12 passed in 7.99s
+-- the decode check itself, fixed test, with pymatching, native (expects 'checked True')
+1 passed in 0.80s

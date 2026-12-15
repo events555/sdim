@@ -1,0 +1,68 @@
+PREP t31-py312 Tue Dec 15 04:55:03 AM PST 2026
+[04:55:03] candidate /global/homes/s/sohan100/sdim-wp7-val/dist/t31 commit 82edc39e9be4f9ecfbf3d85377d35c1c5ba3bf99
+[04:55:04] python 3.12: 3.12.15 /global/homes/s/sohan100/sdim-wp7-val/pymatrix/python/cpython-3.12-linux-x86_64-gnu/bin/python3.12
+  build cp312 candidate wheel sdim-1.4.0-cp312-cp312-linux_x86_64.whl
+  build sdist rc=0 secs=2 compiler_warnings=0 out=sdim-1.4.0.tar.gz 
+[04:55:08] cell py312-old: cirq-core==1.0.0 llvmlite==0.42.0 numba==0.59.0 numpy==1.26.0 sympy==1.9
+[04:55:08] cell py312-new: cirq-core==1.8.0 llvmlite==0.50.0 numba==0.68.1 numpy==2.5.5 sympy==1.14.0
+pkg: 2 jobs
+py312-new: 304 jobs
+py312-old: 304 jobs
+117 test files; cibuildwheel files: tests/test_native.py tests/test_frame_sampler.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py
+[04:55:08] prepared 3 cells
+/tmp/pymatrix-t31/runs/t31-py312/cells/py312-old/jobs.txt: 54 priority jobs first, 251 after
+/tmp/pymatrix-t31/runs/t31-py312/cells/py312-new/jobs.txt: 54 priority jobs first, 251 after
+START t31-py312 Tue Dec 15 04:55:08 AM PST 2026
+[04:55:08] candidate /global/homes/s/sohan100/sdim-wp7-val/dist/t31 commit 82edc39e9be4f9ecfbf3d85377d35c1c5ba3bf99
+  build cp312 candidate wheel sdim-1.4.0-cp312-cp312-linux_x86_64.whl
+  build sdist rc=0 secs=2 compiler_warnings=0 out=sdim-1.4.0.tar.gz 
+[04:55:09] cell py312-old: cirq-core==1.0.0 llvmlite==0.42.0 numba==0.59.0 numpy==1.26.0 sympy==1.9
+[04:55:09] cell py312-new: cirq-core==1.8.0 llvmlite==0.50.0 numba==0.68.1 numpy==2.5.5 sympy==1.14.0
+[04:55:09] launch login36: 8 workers, 2 big
+[04:56:09] progress: 1/610 results, 1 running
+[04:57:09] progress: 1/610 results, 1 running
+[04:58:09] progress: 2/610 results, 0 running
+[04:59:09] progress: 2/610 results, 0 running
+[05:00:09] progress: 2/610 results, 0 running
+[05:01:09] progress: 2/610 results, 1 running
+[05:02:09] progress: 24/610 results, 8 running
+[05:03:09] progress: 45/610 results, 8 running
+[05:04:09] progress: 60/610 results, 8 running
+[05:05:09] progress: 66/610 results, 8 running
+[05:06:09] progress: 70/610 results, 8 running
+[05:07:09] progress: 71/610 results, 8 running
+[05:08:09] progress: 73/610 results, 8 running
+[05:09:09] progress: 81/610 results, 5 running
+[05:10:09] progress: 86/610 results, 6 running
+[05:11:09] progress: 90/610 results, 4 running
+[05:12:09] progress: 92/610 results, 2 running
+[05:13:09] progress: 94/610 results, 0 running
+[05:14:09] progress: 98/610 results, 8 running
+[05:15:09] progress: 121/610 results, 7 running
+[05:16:09] progress: 184/610 results, 7 running
+[05:17:09] progress: 292/610 results, 8 running
+[05:18:09] progress: 301/610 results, 8 running
+[05:19:09] progress: 326/610 results, 7 running
+[05:20:09] progress: 340/610 results, 8 running
+[05:21:09] progress: 345/610 results, 8 running
+[05:22:10] progress: 349/610 results, 8 running
+[05:23:10] progress: 354/610 results, 8 running
+[05:24:10] progress: 376/610 results, 8 running
+[05:25:10] progress: 381/610 results, 8 running
+[05:26:10] progress: 387/610 results, 8 running
+[05:27:10] progress: 396/610 results, 8 running
+[05:28:10] progress: 422/610 results, 8 running
+[05:29:10] progress: 480/610 results, 8 running
+[05:30:10] progress: 582/610 results, 0 running
+[05:31:10] progress: 582/610 results, 2 running
+[05:32:10] progress: 582/610 results, 2 running
+[05:33:10] progress: 584/610 results, 2 running
+[05:34:10] progress: 586/610 results, 2 running
+[05:35:10] progress: 586/610 results, 2 running
+[05:36:10] progress: 588/610 results, 2 running
+[05:37:10] progress: 606/610 results, 2 running
+[05:38:10] progress: 610/610 results, 0 running
+[05:38:10] report: /tmp/pymatrix-t31/runs/t31-py312/report.md -> /global/homes/s/sohan100/sdim-wp7-val/reports/b17-pymatrix.d/t31/t31-py312-auto.md
+35M	/tmp/pymatrix-t31
+archived 1 item(s), 3259 entries, 21084 KB -> /global/cfs/cdirs/m4980/sohan100/sdim-archive/t31-py312-20261215T133811Z.tar.zst
+END t31-py312 Tue Dec 15 05:38:11 AM PST 2026

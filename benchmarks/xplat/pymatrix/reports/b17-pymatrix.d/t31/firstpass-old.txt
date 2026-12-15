@@ -1,0 +1,46 @@
+py311-old: 54/54 priority jobs with a result, 0 unexpected nonzero; pytest totals passed=4691 skipped=125 warnings=20
+COUNT t:native:tests/test_lazy_imports.py: b17 5p/0s -> t31 12p/0s
+COUNT t:numba:tests/test_lazy_imports.py: b17 5p/0s -> t31 12p/0s
+NEW_JOB t:native:tests/test_fork_resolution.py rc=0 :: 3 passed in 1.16s
+NEW_JOB t:numba:tests/test_fork_resolution.py rc=0 :: 3 passed in 1.16s
+COUNT t:native:tests/test_circuit_bulk.py: b17 402p/0s -> t31 410p/0s
+COUNT t:numba:tests/test_circuit_bulk.py: b17 402p/0s -> t31 410p/0s
+COUNT t:native:tests/test_native.py: b17 135p/0s -> t31 137p/0s
+COUNT t:numba:tests/test_native.py: b17 58p/77s -> t31 58p/79s
+COUNT t:native:tests/test_native_dem_args.py: b17 34p/0s -> t31 42p/0s
+COUNT t:numba:tests/test_native_dem_args.py: b17 0p/34s -> t31 0p/42s
+py312-old: 54/54 priority jobs with a result, 0 unexpected nonzero; pytest totals passed=4655 skipped=161 warnings=20
+COUNT t:native:tests/test_lazy_imports.py: b17 5p/0s -> t31 12p/0s
+COUNT t:numba:tests/test_lazy_imports.py: b17 5p/0s -> t31 12p/0s
+NEW_JOB t:native:tests/test_fork_resolution.py rc=0 :: 3 passed in 1.66s
+NEW_JOB t:numba:tests/test_fork_resolution.py rc=0 :: 3 passed in 1.78s
+COUNT t:native:tests/test_circuit_bulk.py: b17 402p/0s -> t31 410p/0s
+COUNT t:numba:tests/test_circuit_bulk.py: b17 402p/0s -> t31 410p/0s
+COUNT t:native:tests/test_native.py: b17 99p/36s -> t31 101p/36s
+COUNT t:numba:tests/test_native.py: b17 58p/77s -> t31 58p/79s
+COUNT t:native:tests/test_native_dem_args.py: b17 34p/0s -> t31 42p/0s
+COUNT t:numba:tests/test_native_dem_args.py: b17 0p/34s -> t31 0p/42s
+py313-old: 54/54 priority jobs with a result, 0 unexpected nonzero; pytest totals passed=4655 skipped=161 warnings=20
+COUNT t:native:tests/test_lazy_imports.py: b17 5p/0s -> t31 12p/0s
+COUNT t:numba:tests/test_lazy_imports.py: b17 5p/0s -> t31 12p/0s
+NEW_JOB t:native:tests/test_fork_resolution.py rc=0 :: 3 passed in 1.18s
+NEW_JOB t:numba:tests/test_fork_resolution.py rc=0 :: 3 passed in 1.15s
+COUNT t:native:tests/test_circuit_bulk.py: b17 402p/0s -> t31 410p/0s
+COUNT t:numba:tests/test_circuit_bulk.py: b17 402p/0s -> t31 410p/0s
+COUNT t:native:tests/test_native.py: b17 99p/36s -> t31 101p/36s
+COUNT t:numba:tests/test_native.py: b17 58p/77s -> t31 58p/79s
+COUNT t:native:tests/test_native_dem_args.py: b17 34p/0s -> t31 42p/0s
+COUNT t:numba:tests/test_native_dem_args.py: b17 0p/34s -> t31 0p/42s
+py314-old: 54/54 priority jobs with a result, 0 unexpected nonzero; pytest totals passed=4657 skipped=159 warnings=20
+COUNT t:native:tests/test_lazy_imports.py: b17 5p/0s -> t31 12p/0s
+COUNT t:numba:tests/test_lazy_imports.py: b17 5p/0s -> t31 12p/0s
+NEW_JOB t:native:tests/test_fork_resolution.py rc=0 :: 3 passed in 1.26s
+NEW_JOB t:numba:tests/test_fork_resolution.py rc=0 :: 3 passed in 1.31s
+COUNT t:native:tests/test_circuit_bulk.py: b17 402p/0s -> t31 410p/0s
+COUNT t:numba:tests/test_circuit_bulk.py: b17 402p/0s -> t31 410p/0s
+COUNT t:numba:tests/test_dem_robustness.py: b17 36p/0s -> t31 37p/0s
+RC_CHANGE t:numba:tests/test_dem_robustness.py: b17 rc=1 -> t31 rc=0
+COUNT t:native:tests/test_native.py: b17 99p/36s -> t31 101p/36s
+COUNT t:numba:tests/test_native.py: b17 58p/77s -> t31 58p/79s
+COUNT t:native:tests/test_native_dem_args.py: b17 34p/0s -> t31 42p/0s
+COUNT t:numba:tests/test_native_dem_args.py: b17 0p/34s -> t31 0p/42s

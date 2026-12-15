@@ -1,3 +1,104 @@
+FINAL-HEAD t31 python-matrix: ISSUES: (1) test-only, not a product bug: tests/test_lazy_imports.py:253 imports the PyMatching decoders without checking that PyMatching is installed. The test therefore fails in the tests.yml floors job (replicated: 1 failed, 6235 passed) and in the newest-deps test job (replicated on 3.14: 1 failed, 6200 passed); the wheel and 3.15 jobs do not install PyMatching either. Fix pushed on wp7-pyver 194afcf. Otherwise all 8 cells are clean; one fingerprint job was killed by an outside SIGTERM (environment) and re-ran clean 2/2. 82edc39
+
+## Final head t31
+
+Candidate `82edc39e9be4f9ecfbf3d85377d35c1c5ba3bf99` (`dist/t31`, `sha256sum -c SHA256SUMS` OK for repo.tar.gz and both wheels, 04:51 PST). The cp311/cp313/cp314 native wheels were built from the archive (SDIM_REQUIRE_NATIVE=1, SOURCE_DATE_EPOCH, tools/build-constraints.txt): rc=0, 72-74 s each, 0 compiler warnings. cp312 is the candidate's wheel. sdist builds and `twine check` pass on all 4 runs (4 passed, 0 warnings).
+
+Setup: one matrix run per Python, with both cells (old first, then new) and 8 workers (2 of them big), nice 19 and the 22 GiB memory cap: 3.11 on login28, 3.12 on login36, 3.13 on login31, 3.14 on login13. Venvs are copied from uv's cache, not hard-linked. Every test file runs as its own pytest process. In each cell the 27 files under review run first, native and numba (`SDIM_NO_NATIVE=1`): test_lazy_imports, test_fork_resolution, test_circuit_bulk, test_jit_modes, test_dem_robustness, test_native, test_native_dem_args and all tests/test_dem*.py. Comparison is against the b17 archive of the same cell, job by job (`t31/t31cmp.py`).
+
+Dependency sets are the same as b17: old = numpy 1.23.2/1.26.0/2.1.0/2.3.2 and numba 0.59.0/0.59.0/0.61.0/0.63.0 for 3.11/3.12/3.13/3.14, with sympy 1.9 and cirq-core 1.0.0 (1.5.0 on 3.13/3.14). new = numba 0.68.1, sympy 1.14.0, numpy 2.5.5 and cirq-core 1.8.0 (numpy 2.4.6 and cirq-core 1.7.0 on 3.11).
+
+First pass (priority files, 54 jobs per cell):
+
+| Cell | numpy / numba | priority jobs | unexpected nonzero | new warning signatures vs b17 | passed / skipped |
+|---|---|---|---|---|---|
+| py311-old | 1.23.2 / 0.59.0 | 54/54 (05:06) | 0 | 0 | 4691 / 125 |
+| py312-old | 1.26.0 / 0.59.0 | 54/54 (05:06) | 0 | 0 | 4655 / 161 |
+| py313-old | 2.1.0 / 0.61.0 | 54/54 (05:05) | 0 | 0 | 4655 / 161 |
+| py314-old | 2.3.2 / 0.63.0 | 54/54 (05:05) | 0 | 0 | 4657 / 159 |
+| py311-new | 2.4.6 / 0.68.1 | 54/54 (05:19) | 0 | 0 | 4693 / 123 |
+| py312-new | 2.5.5 / 0.68.1 | 54/54 (05:38, with the full cell; login36 was shared and at times above the memory cap) | 0 | 0 | 4657 / 159 |
+| py313-new | 2.5.5 / 0.68.1 | 54/54 (05:19) | 0 | 0 | 4657 / 159 |
+| py314-new | 2.5.5 / 0.68.1 | 54/54 (05:19) | 0 | 0 | 4657 / 159 |
+
+- The only rc≠0 results are the expected rc=5 of the empty `tests/test_dem_sampler.py`. No Numba warning in any log, and no traceback in any passing log.
+- The 20 warnings per old cell are the b17 signatures: mpmath deprecations (`mpnumeric`, `rational`, `bitcount`) from sympy 1.9, in test_jit_modes and test_dem_sampler_dtype.
+- Every count change from b17 comes from new tests:
+  - test_lazy_imports: 5 → 12 test functions; passed 5 → 12 in both modes.
+  - test_fork_resolution: new file, 3 tests; 3 passed in both modes.
+  - test_circuit_bulk: 42 → 48 functions, with parametrized fork tests; passed 402 → 410.
+  - test_native: 42 → 44 functions; native +2 passed, numba +2 skipped.
+  - test_native_dem_args: 11 → 14 functions; native passed 34 → 42, numba skipped 34 → 42.
+- 3.14/old `test_dem_robustness` (numba) now passes 37/37 (b17: rc=1, T1). The fix db5e31b is in t31.
+- The old cells on numba < 0.63 (3.11, 3.12, 3.13) have 2 more skips and 2 fewer passes than the new cell of the same Python, the same as b17: `tests/test_jit_modes.py:122` skips with "this numba has no NUMBA_CACHE_LOCATOR_CLASSES", once in the native job and once in the numba job. 3.14/old (numba 0.63.0) and 3.14/new have equal counts.
+- Static check of the numba internals `sdim/_lazy_jit.py` uses, on numba 0.59.0 as installed:
+  - `_CompilerLock.is_locked` is at numba/core/compiler_lock.py:25.
+  - `cpu_target` contexts are numba's `threadsafe_cached_property` (numba/core/registry.py:3,15,20).
+  - `CPUContext.init` is under `@global_compiler_lock` (numba/core/cpu.py:48).
+  - `refresh()` is at numba/core/base.py:261 and numba/core/typing/context.py:153.
+- Python 3.14 fork and start-method behaviour:
+  - The fork tests (test_fork_resolution.py:56,94 and test_circuit_bulk.py:1155-1344) call `os.fork()` directly and ignore the 3.12+ multi-threaded-fork `DeprecationWarning` locally. They do not depend on the multiprocessing default start method, which is forkserver on 3.14.
+  - `tests/test_dem_fast_paths.py:717` asks for `mp.get_context("fork")` explicitly, after joining its threads.
+  - `benchmarks/fingerprints.py:483` uses `spawn` explicitly.
+  - `sdim.precompile` uses subprocesses and a ThreadPoolExecutor.
+  - All of these passed on 3.14/old.
+
+
+Full matrix (all 304 jobs per cell; every test file in its own process, native and numba; fingerprints clean 24 and XLIBM 28; stress, sstress and race; cibuildwheel test files; finished 05:29-05:38 PST):
+
+| Cell | jobs | unexpected nonzero | new warning signatures vs b17 | native passed / skipped / failed | numba passed / skipped / failed | fp clean / XLIBM | stress+sstress / race | wall min |
+|---|---|---|---|---|---|---|---|---|
+| py311-old | 304/304 | 0 | 0 | 7518 / 7 / 0 | 6920 / 605 / 0 | 24/24 / 28/28 | 12/12 / 2/2 | 19 |
+| py311-new | 304/304 | 0 | 0 | 7519 / 6 / 0 | 6921 / 604 / 0 | 24/24 / 28/28 | 12/12 / 2/2 | 32 |
+| py312-old | 304/304 | 0 | 0 | 7482 / 43 / 0 | 6920 / 605 / 0 | 24/24 / 28/28 | 12/12 / 2/2 | 22 |
+| py312-new | 304/304 | 0 | 0 | 7483 / 42 / 0 | 6921 / 604 / 0 | 24/24 / 28/28 | 12/12 / 2/2 | 37 |
+| py313-old | 304/304 | 0 | 0 | 7482 / 43 / 0 | 6920 / 605 / 0 | 24/24 / 28/28 | 12/12 / 2/2 | 17 |
+| py313-new | 304/304 | 0 | 0 | 7483 / 42 / 0 | 6921 / 604 / 0 | 24/24 / 28/28 | 12/12 / 2/2 | 28 |
+| py314-old | 304/304 | 0 | 0 | 7483 / 42 / 0 | 6921 / 604 / 0 | 24/24 / 28/28 | 12/12 / 2/2 | 18 |
+| py314-new | 304/304 | 1: `big:fp:native:scalar\|none\|65537` rc=143, outside SIGTERM (finding 2); re-ran clean 2/2 | 1, from that kill: the 3.14 `resource_tracker` leaked-semaphore UserWarning | 7483 / 42 / 0 | 6921 / 604 / 0 | 23/24 (24/24 with the re-run) / 28/28 | 12/12 / 2/2 | 18 |
+
+- The only other nonzero results are the expected rc=5 of the empty `tests/test_dem_sampler.py` (2 per cell). 0 jobs were not run. No passing log has a Traceback, NumbaWarning or FAILED line. No job is both 2x and 60 s slower than in b17.
+- Warnings match b17 job by job: 162 per old cell (the sympy 1.9 mpmath deprecations); 614 on py312-old, from numpy 1.26.0 under numba, the same per-job counts as b17; 0 on the new cells.
+- Builds: cp311, cp313 and cp314 rc=0 in 72-74 s with 0 compiler warnings; cp312 is the candidate wheel. `pkg:sdist` on every Python: rc=0, 0 compiler warnings, pytest rc=0. `twine check`: 4 passed, 0 warnings.
+- Count changes against b17 are the same in all 8 cells, and every one is a new test:
+  - test_lazy_imports 5 → 12; test_fork_resolution new (3); test_circuit_bulk 402 → 410; shepherd test_timing_budget new (3).
+  - test_native: native 135 → 137, numba +2 skipped. test_native_dem_args: native 34 → 42, numba skipped 34 → 42.
+  - test_audit_restored 27 → 35 (14 → 16 functions). test_tableau_runner: native 281 → 286, numba +5 skipped "needs sdim._native" (33 → 34 functions). test_frame_events: native 69 → 71, numba +2 skipped "needs the C++ extension" (16 → 18 functions).
+  - test_api_hygiene and test_law_oracle changed but their counts did not.
+  - On py314-old, test_dem_robustness (numba) also goes from 36 passed + T1 failure to 37 passed.
+- Old versus new cell of the same Python: on numba < 0.63, `tests/test_jit_modes.py:122` skips once per mode. Native on 3.11 skips 6 tests (new cell), against 42 on 3.12-3.14; b17 had the same split (6 against 42).
+
+### t31 findings
+
+1. **Test bug (classified test-only, not a product bug): `tests/test_lazy_imports.py::test_native_pymatching_decoding_does_not_initialize_numba` fails wherever PyMatching is not installed.**
+   - Cause: the subprocess code at tests/test_lazy_imports.py:253 (added in cd2d948) imports `shepherd.decoders.pymatching_keppens` and `shepherd.decoders.pymatching_binarized_qudit_syndromes` unconditionally. Both raise `ImportError: The 'pymatching_keppens' decoder needs PyMatching. Install it with: pip install -e ".[mwpm]"` (shepherd/src/shepherd/decoders/pymatching_keppens.py:67-69). The decode part was already guarded by `find_spec('pymatching')` at line 276; the imports were not.
+   - Who hits it: PyMatching is an optional extra (`shepherd[mwpm]`). tests.yml's test job (`pip install -e . pytest stim`, 3.11-3.14), its floors job, its wheel job and its 3.15 job do not install it, so this test would fail in all of them. The matrix cells install shepherd with `mwpm`, which is why all 8 cells pass it.
+   - Evidence: the replicated CI floors job (login36; Python 3.11; numpy==1.23.2, sympy==1.9, cirq-core==1.0, numba==0.59 read from pyproject.toml as tests.yml does; pytest stim; `pip install --no-deps -e .`; native required; one pytest process, `--ignore=tests/test_tomography.py`) gives rc=1: `1 failed, 6235 passed, 5 skipped, 17 warnings in 1815.64s`. The only FAILED is this test; the 17 warnings are the b17 mpmath deprecations (b17: 6193 passed, 5 skipped, 17 warnings). Run alone in that venv it fails the same way. In a tests.yml-style newest-deps venv (Python 3.12, `pip install -e . pytest stim`, login28, `t31/ci-newest-lazy-3.12.txt`), the shipped file gives 1 failed / 11 passed with native and with `SDIM_NO_NATIVE=1`.
+   - The tests.yml newest-deps test job, replicated on Python 3.14 (login28; `pip install -e . pytest stim`, numpy 2.5.5, numba 0.68.1, sympy 1.14.0, cirq-core 1.8.0, no PyMatching; native required; one pytest process; `t31/ci-newest.sh`, `t31/cinew-3.14-result.txt`), gives rc=1: `1 failed, 6200 passed, 40 skipped in 1067.01s`, 0 warnings. The only FAILED is this test. So, run as one process without PyMatching, no other test fails or warns.
+   - Fix (test-only, smallest change): guard those two imports with the same `importlib.util.find_spec('pymatching')` check. After the fix, newest deps: 12 passed without PyMatching (native and `SDIM_NO_NATIVE=1`), and 12 passed with pymatching 2.4.0. Floors setup on login31 (`t31/floors-lazy.txt`; numpy 1.23.2, numba 0.59.0, no PyMatching): shipped file 1 failed / 11 passed; fixed file 12 passed native and 12 passed with `SDIM_NO_NATIVE=1`. With PyMatching the decode check still runs and prints `checked True`. Pushed as `wp7-pyver` `194afcf` (fast-forward c4f8d6d..194afcf, on top of the merge of t31 `d060fc3`; the merge tree equals t31 except for the pymatrix report files).
+2. **Environment, not a finding: py314-new `big:fp:native:scalar|none|65537` rc=143 after 52 s at 05:22:09 PST on login13.**
+   - The log shows the job's `timeout 14400` process got SIGTERM from outside: `mworker.sh: line 123: 1348096 Terminated ... timeout 14400 nice -n 19 .../python -P benchmarks/fingerprints.py --quiet --check ... --q 65537`. Then comes the 3.14 `resource_tracker` warning about 5 leaked semaphores of the interrupted spawn pool (benchmarks/fingerprints.py:483).
+   - Nothing in the matrix tool sends signals: mworker.sh, matrix.sh and run.sh contain no kill. A `timeout` that expires gives rc=124, not 143. None of my commands ran on login13 at 05:22. Another session's ASan fingerprint run (`/tmp/sanitize-t31`, same uid) started on login13 at about 05:20-05:22. I could not identify the sender: the system journal is not readable for this user.
+   - The other 303 jobs of the cell, including the same check at avx2 (79 s) and sse2 (72 s) for q=65537, passed. b17 ran this job in 77 s with rc=0, and benchmarks/fingerprints.py is unchanged since b17.
+   - Re-run (`t31/rerun-fp.sh`, `t31/rerun-py314-new-native-scalar_none_65537.txt`): same archived cp314 wheel (sha256 888672b1...), same requirements (numpy 2.5.5, numba 0.68.1), login13. 2/2 rc=0, `244 equal, 0 changed, 0 missing, 0 new`, 167 s cold numba cache then 81 s, no traceback or warning.
+
+### t31 evidence and archives
+
+- Scripts and small evidence: `reports/b17-pymatrix.d/t31/`, which holds run.sh, priority.py, t31cmp.py, check.sh, b17ref.sh, t31ref.sh, floors.sh, ci-newest.sh, ci-newest-lazy.sh, floors-lazy.sh and rerun-fp.sh, plus the auto reports `t31-py31X-auto.md`, the comparisons `full-py31X-{old,new}.txt` and the floors / CI / re-run outputs.
+- Archives (`/global/cfs/cdirs/m4980/sohan100/sdim-archive/`, sha256):
+  - `t31-py311-20261215T133319Z.tar.zst` 0c214585f01a227ddf43009903e6f32136f9226dac08c859b452d64ab19b2bdd
+  - `t31-py312-20261215T133811Z.tar.zst` 35869beaa87b2929f67991efd6c83e992513e047665767093439c899a6dbb193
+  - `t31-py313-20261215T132921Z.tar.zst` 509af8fe5ca64957d9f2008af791bda7009259fdfe173aca5b4133e936cd5077
+  - `t31-py314-20261215T133119Z.tar.zst` 15e187e486ce177a460c69548ef8f6d2d47cf50865b0baeb83a7e7da152a65fc
+  - `t31-ci-floors-20261215T132743Z.tar.zst` ef79f4084753a79fd0ec0f5d59762002007a8b21b3c548b6367cdb9627c3ab5c
+  - `t31-ci-newest-3.14-20261215T134208Z.tar.zst` d87426ae94ea70558576e48500217ec726d6f99099e58a4f50509c23fcaad1cb
+- Push: `wp7-pyver` c4f8d6d..194afcf at 05:20 PST, a fast-forward. d060fc3 merges origin/wp7-merge-t31 (82edc39); its tree equals t31 apart from the pymatrix report files. 194afcf is the test-only fix. No integration branch was pushed and no Actions run was triggered.
+- Python 3.14: no test depends on the default start method (forkserver on 3.14). The fork tests fork directly and ignore the multi-threaded-fork DeprecationWarning locally; see the first-pass bullets. They passed in both 3.14 cells and in the single-process 3.14 CI replication.
+
+---
+
+# Earlier round: b17 (81ec04d)
+
 ## BLOCKERS
 
 - b17 matrix has one known timing-test failure on 3.14/old. Test-only fix `eb98fe88fb70475a9f46114fe69aefa6f6664d4d` is validated and pushed to `wp7-pyver`; coordinator decision: merge the fix and validate the resulting candidate. The original b17 matrix is not clean. Python 3.9/3.10 are outside b17's declared support and its wheel refuses installation on both.
@@ -22,6 +123,7 @@
 - 03:46 PST: 3.14/latest completed 300/300 jobs with no unexpected exits or new warning signatures; the 3.14/old cell is running. The b12m numba timing-test failure passed this time; one pass does not establish that the previously observed flakiness is fixed.
 - 04:06 PST: all eight supported cells completed, and 3.14/old has the T1 timing-test failure described below. A focused load study reproduced the original failure in 1/48 full-file runs; a paired-measurement test change passed 48/48, and a deliberately slow scan still failed the unchanged 0.4 threshold. Cross-version validation is pending.
 - 04:11 PST: cross-version full-file validation passed 37/37 for each of Python 3.11–3.14, both native and no-native, using installed b17 native wheels whose package files matched the wheel. The test-only fix was pushed as `wp7-pyver` `eb98fe8` (fast-forward from `4a2552c`); merge that commit, not the unmodified b17 matrix result.
+- Report and supporting small evidence were pushed to `wp7-pyver` as `c4f8d6d` (fast-forward from `eb98fe8`); this branch includes the test fix. No integration branch was pushed.
 
 ## Findings (ranked)
 
