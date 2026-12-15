@@ -903,6 +903,9 @@ I64 tableau_run(Program program, ConstVector codes, Matrix x, Matrix z, Vector p
     return count;
 }
 
+nb::object reference_records(Program& program, std::vector<I64>&& ops, std::vector<I64>&& values, const bool* det,
+                             I64 count, ConstVector& qudits, ConstVector& record_qudit, I64 d);
+
 // One shot of `Program.simulate(shots=1)` at d = 2 without noise: `run_bits` on a tableau packed
 // from the initial arrays (or the |0...0> tableau, without reading any), which keeps the packed
 // final tableau until `store` writes it out, so a program whose tableau is never read never makes
@@ -947,6 +950,12 @@ struct BitsShot {
         return count;
     }
 
+    // tableau_run_reference with `bits` on this shot's packed tableau, which keeps the final state:
+    // the run's records with room for `cap` measurements, as that function returns them.  A packed
+    // tableau holds reduced values, so its modulo() calls change nothing.
+    nb::object run_reference(Program program, ConstVector codes, I64 cap, ConstVector qudits,
+                             ConstVector record_qudit, nb::handle draw);
+
     void store(Matrix x, Matrix z, Vector ph, Matrix dx, Matrix dz, Vector dph) {
         check_shapes(x, z, ph, dx, dz, dph);
         if (static_cast<I64>(x.shape(0)) != t.n) throw nb::value_error("the tableau blocks must be n x n");
@@ -955,6 +964,17 @@ struct BitsShot {
 };
 
 using ConstBool = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+nb::object BitsShot::run_reference(Program program, ConstVector codes, I64 cap, ConstVector qudits,
+                                   ConstVector record_qudit, nb::handle draw) {
+    if (cap < 0) throw nb::value_error("bad dimension, phase order or capacity");
+    std::vector<I64> ops(static_cast<size_t>(cap)), values(static_cast<size_t>(cap));
+    std::unique_ptr<bool[]> det(new bool[static_cast<size_t>(cap) + 1]);
+    const size_t shape_cap[1] = {static_cast<size_t>(cap)};
+    const I64 k = run(program, codes, Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
+                      BoolOut(det.get(), 1, shape_cap), draw);
+    return reference_records(program, std::move(ops), std::move(values), det.get(), k, qudits, record_qudit, 2);
+}
 
 PyObject* interned(const char* name) {
     PyObject* s = PyUnicode_InternFromString(name);
@@ -1150,6 +1170,14 @@ nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, M
     reduce_entries(dx.data(), blocks, d);
     reduce_entries(dz.data(), blocks, d);
     reduce_entries(dph.data(), dph.shape(0), order);
+    return reference_records(program, std::move(ops), std::move(values), det.get(), count, qudits, record_qudit, d);
+}
+
+// The records of a reference run as tableau_run_reference returns them: (ops, values,
+// deterministic, the program's qudit of each measurement, qudits[op] of each, the values mod d
+// when the program's qudits are record_qudit, else None).
+nb::object reference_records(Program& program, std::vector<I64>&& ops, std::vector<I64>&& values, const bool* det,
+                             I64 count, ConstVector& qudits, ConstVector& record_qudit, I64 d) {
     const size_t k = static_cast<size_t>(count);
     const I64 rows = static_cast<I64>(program.shape(0));
     const I64 nq = static_cast<I64>(qudits.shape(0));
@@ -1207,6 +1235,8 @@ void bind_tableau_run(nb::module_& m) {
              "run(...) and fill_results(...) on its records in one call: returns the flat list of results. "
              "getrandbits, where not None, is the bound getrandbits of the generator that draw(d) = "
              "choice(range(d)) reads, called as random.Random._randbelow calls it.")
+        .def("run_reference", &BitsShot::run_reference, "program"_a.noconvert(), "codes"_a.noconvert(), "cap"_a,
+             "qudits"_a.noconvert(), "record_qudit"_a.noconvert(), "draw"_a)
         .def("store", &BitsShot::store, "x"_a.noconvert(), "z"_a.noconvert(), "ph"_a.noconvert(),
              "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert())
         .def_ro("count", &BitsShot::count)

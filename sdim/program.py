@@ -1514,20 +1514,27 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
     if not lazy_noise:
         return ir_array, np.empty((1, extra_shots, 2), dtype=np.int64), detection_info
     count = noise_kind.shape[0]
-    # np.full(count, -1) twice, without its Python wrapper.
-    cdf_offset = np.empty(count, dtype=np.int64)
-    cdf_offset.fill(-1)
-    table_offset = cdf_offset.copy()
+    native = _backend._native()
+    defaults = None if native is None else native.noise_defaults(count)
+    if defaults is not None:
+        cdf_offset, cdf_data, table_offset, table_size, table_cdf, table_exponents = defaults
+    else:
+        # np.full(count, -1) twice, without its Python wrapper.
+        cdf_offset = np.empty(count, dtype=np.int64)
+        cdf_offset.fill(-1)
+        table_offset = cdf_offset.copy()
+        cdf_data, table_size = np.zeros(0, dtype=np.float64), np.zeros(count, dtype=np.int64)
+        table_cdf, table_exponents = np.zeros(0, dtype=np.float64), np.zeros((0, 4), dtype=np.int64)
     noise_model = NoiseModel(
         kind=noise_kind,
         mode=noise_mode,
         log_q=noise_log_q,
         cdf_offset=cdf_offset,
-        cdf_data=np.zeros(0, dtype=np.float64),
+        cdf_data=cdf_data,
         table_offset=table_offset,
-        table_size=np.zeros(count, dtype=np.int64),
-        table_cdf=np.zeros(0, dtype=np.float64),
-        table_exponents=np.zeros((0, 4), dtype=np.int64),
+        table_size=table_size,
+        table_cdf=table_cdf,
+        table_exponents=table_exponents,
     )
     return ir_array, None, detection_info, noise_model
 
@@ -1627,6 +1634,25 @@ def _records_needed(source: str) -> int | None:
             return None
         k = int(reference.group(1) + reference.group(2))
         needed = max(needed, -k if k < 0 else k + 1)
+    return needed
+
+
+# _records_needed of the expressions seen, a pure function of the string.  Entries are only added
+# (one dict store each, atomic under the GIL) and the dict is replaced once it grows large.
+_RECORDS_NEEDED = {}
+
+
+def _records_needed_cached(source: str) -> int | None:
+    """_records_needed(source), remembered for str sources."""
+    global _RECORDS_NEEDED
+    cache = _RECORDS_NEEDED
+    needed = cache.get(source, -1)
+    if needed == -1:
+        needed = _records_needed(source)
+        if type(source) is str:
+            if len(cache) >= 4096:
+                cache = _RECORDS_NEEDED = {}
+            cache[source] = needed
     return needed
 
 
@@ -1943,7 +1969,7 @@ def _check_record_references(circuits: list) -> None:
             scan = _native().store_detector_records(arrays[0], arrays[1], arrays[3])
             if scan is not None:
                 expressions, first_seen, num_detectors, num_observables, num_measured = scan
-                needs = list(map(_records_needed, expressions))
+                needs = list(map(_records_needed_cached, expressions))
                 if None not in needs and all(map(int.__le__, needs, [seen + seen_measurements
                                                                      for seen in first_seen])):
                     counts[19] += num_detectors
@@ -2967,6 +2993,28 @@ def _default_tableau(n: int, d: int):
     return tableau
 
 
+def _fresh_default_tableau(n: int, d: int):
+    """
+    _fresh_tableau(_default_tableau(n, d)) without the copy, where sdim._native makes the default
+    tableau's arrays: nothing else holds that tableau, so its own arrays are those of a copy.
+    None where _fresh_tableau would not take it this way (the caller then does both).
+    """
+    if (not _tableau_prime.JIT_ENABLED or copyreg.dispatch_table.get(ExtendedTableau) is not None
+            or type(n) is not int or type(d) is not int or not 2 <= d < 2 ** 31 or (d % 2 == 0 and d != 2)):
+        return None
+    native = _backend._native()
+    arrays = None if native is None else native.tableau_identity(n)
+    if arrays is None:
+        return None
+    phase, z, x, destab_phase, destab_z, destab_x = arrays
+    tableau = object.__new__(ExtendedTableau)
+    tableau.__dict__.update(
+        num_qudits=n, dimension=d, phase_vector=phase, z_block=z, x_block=x, destab_phase_vector=destab_phase,
+        destab_z_block=destab_z, destab_x_block=destab_x)
+    tableau._fast_key = (x, z, phase, destab_x, destab_z, destab_phase, d, n, (d, d, 1) if d % 2 else (d, 2 * d, 2))
+    return tableau
+
+
 def _fresh_tableau(initial):
     """
     copy.deepcopy(initial), with the answer of its _fast_params cached, when that answer is the
@@ -2979,12 +3027,17 @@ def _fresh_tableau(initial):
             or copyreg.dispatch_table.get(ExtendedTableau) is not None):
         return None
     state = initial.__getstate__()
+    native = _backend._native()
+    if native is not None:
+        # This function's checks, copies and tableau in one call where it takes the state.
+        made = native.fresh_tableau(state, ExtendedTableau, _TABLEAU_ARRAYS, _ATOMIC_TYPES)
+        if made is not None:
+            return made or None
     n = state.get("num_qudits")
     d = state.get("dimension")
     if type(n) is not int or type(d) is not int or not 2 <= d < 2 ** 31 or (d % 2 == 0 and d != 2):
         return None
     arrays = [state.get(key) for key in _TABLEAU_ARRAYS]
-    native = _backend._native()
     # The checks and the copies below in one call, for arrays of NumPy's own int64 dtype.
     copies = None if native is None else native.tableau_copies(*arrays, n)
     if copies is None:
@@ -3375,6 +3428,9 @@ _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
 # native call each, with the steps between them here).
 _NATIVE_FUSED_PREP = True
+# Whether _fused_reference runs the reference shot of a pending default tableau at d = 2 on a
+# LazyTableau (False: on the int64 arrays of a fresh default tableau, the same results and tableau).
+_LAZY_REFERENCE = True
 # Whether _fused_reference has sdim._native build the detectors and their linear rows (see _store_detectors).
 _NATIVE_FRAME_DETECTORS = True
 # The first call of a packed frame sampler sets it up in one call of sdim._native (see
@@ -4776,7 +4832,8 @@ class Program:
         _native, compile_operations, is_store = _backend._native, _backend.compile_operations, _backend.is_store
         runner = _sdim_module("tableau.tableau_runner")
         native = _native()
-        initial = self.initial_tableau
+        # A pending default tableau stays pending: the shot starts from a tableau made like it.
+        initial = self._shot_initial()
         if native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial):
             return None
         circuit = self.circuits[0]
@@ -4830,22 +4887,39 @@ class Program:
                 return None
             k = measuring.shape[0]
             z_used = None
-        tableau = _fresh_tableau(initial)
-        if tableau is None:
-            tableau = copy.deepcopy(initial)
-            if not (type(tableau.dimension) is int and tableau._fast_params() is not None
-                    and tableau._writeable()):
-                return None
+        tableau = lazy = None
+        if type(initial) is PendingIdentity:
+            if d == 2 and runner._BIT_ROWS and _LAZY_REFERENCE:
+                # The shot runs on the bit-packed rows of the |0...0> tableau and keeps them until the
+                # tableau is read (see _run_bits_shot): no n x n arrays are made, reduced or packed.
+                lazy = runner.LazyTableau.identity(initial, native)
+            if lazy is None:
+                tableau = _fresh_default_tableau(n, d)
+                if tableau is None:
+                    initial = _default_tableau(n, d)
+        if tableau is None and lazy is None:
+            tableau = _fresh_tableau(initial)
+            if tableau is None:
+                tableau = copy.deepcopy(initial)
+                if not (type(tableau.dimension) is int and tableau._fast_params() is not None
+                        and tableau._writeable()):
+                    return None
         # The reference shot, as _run_tableau runs it with records (see _simulate_tableau): modulo(),
         # the run, modulo() again, in one call.
         num_qudits = self._tableau_size()[0]
         self.measurement_results = [[] for _ in range(num_qudits)]
-        self.stabilizer_tableau = tableau
-        fast_d, order, phase_order = tableau._fast_params()
-        ops, values, deterministic, slots, qudit_of, reference = native.tableau_run_reference(
-            program, runner._BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
-            tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector, fast_d, order,
-            phase_order, d == 2 and runner._BIT_ROWS, k, arrays[5], out[8], runner.measurement_outcome)
+        if lazy is not None:
+            self.stabilizer_tableau = None
+            self.__dict__["_lazy_tableau"] = lazy
+            ops, values, deterministic, slots, qudit_of, reference = lazy.shot.run_reference(
+                program, runner._BIT_CODES, k, arrays[5], out[8], runner.measurement_outcome)
+        else:
+            self.stabilizer_tableau = tableau
+            fast_d, order, phase_order = tableau._fast_params()
+            ops, values, deterministic, slots, qudit_of, reference = native.tableau_run_reference(
+                program, runner._BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
+                tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector, fast_d, order,
+                phase_order, d == 2 and runner._BIT_ROWS, k, arrays[5], out[8], runner.measurement_outcome)
         records = _ReferenceRecords(num_qudits, None, slots, ops, values, deterministic, qudit_of)
         self.__dict__["_reference_records"] = records
         self._pauli_samplers = None

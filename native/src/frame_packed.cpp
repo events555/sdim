@@ -31,9 +31,11 @@
 #include <cstring>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "frame_events_shared.hpp"
+#include "numpy_out.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -436,42 +438,72 @@ public:
     using U64W = nb::ndarray<uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
     using U64W2 = nb::ndarray<uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
+    // The arguments of the constructor as plain arrays (pointer and length each).
+    struct Raw {
+        const uint8_t* draw_fill;
+        const int64_t* draw_arg;
+        size_t n_entries;
+        const int64_t *kinds, *modes, *cdf_offset, *table_offset, *table_size;
+        const double* log_q;
+        size_t g, n_kinds_check[5];
+        const double* cdf_data;
+        size_t n_cdf;
+        int64_t cdf_len;
+        const double* table_cdf;
+        size_t n_table_cdf;
+        const int64_t* table_exponents;
+        size_t n_table_exp, table_exp_cols;
+        const double *ln_c, *inv_c, *ln_c_lo, *inv_k_hi, *inv_k_lo;
+        size_t n_ln_c, n_inv_c, n_ln_c_lo, n_inv_k_hi, n_inv_k_lo;
+        double ln2, ln2_lo;
+    };
+
     PackedDraw2(U8 draw_fill, I64 draw_arg, I64 kinds, I64 modes, F64 log_q, I64 cdf_offset, F64 cdf_data,
                 int64_t cdf_len, I64 table_offset, I64 table_size, F64 table_cdf, I64M table_exponents, F64 ln_c,
                 F64 inv_c, F64 ln_c_lo, F64 inv_k_hi, F64 inv_k_lo, double ln2, double ln2_lo, const std::string& isa)
-        : cdf_len_(cdf_len) {
-        const size_t g = kinds.shape(0);
-        if (draw_arg.shape(0) != draw_fill.shape(0) || modes.shape(0) != g || log_q.shape(0) != g ||
-            cdf_offset.shape(0) != g || table_offset.shape(0) != g || table_size.shape(0) != g ||
-            table_exponents.shape(1) != 4 || ln_c.shape(0) != 256 || inv_c.shape(0) != 256 ||
-            ln_c_lo.shape(0) != 256 || inv_k_hi.shape(0) != 12 || inv_k_lo.shape(0) != 12) {
+        : PackedDraw2(Raw{draw_fill.data(), draw_arg.data(), draw_arg.shape(0), kinds.data(), modes.data(),
+                          cdf_offset.data(), table_offset.data(), table_size.data(), log_q.data(), kinds.shape(0),
+                          {modes.shape(0), log_q.shape(0), cdf_offset.shape(0), table_offset.shape(0),
+                           table_size.shape(0)},
+                          cdf_data.data(), cdf_data.shape(0), cdf_len, table_cdf.data(), table_cdf.shape(0),
+                          table_exponents.data(), table_exponents.shape(0), table_exponents.shape(1), ln_c.data(),
+                          inv_c.data(), ln_c_lo.data(), inv_k_hi.data(), inv_k_lo.data(), ln_c.shape(0),
+                          inv_c.shape(0), ln_c_lo.shape(0), inv_k_hi.shape(0), inv_k_lo.shape(0), ln2, ln2_lo},
+                      isa, draw_fill.shape(0)) {}
+
+    PackedDraw2(const Raw& r, const std::string& isa, size_t n_fill) : cdf_len_(r.cdf_len) {
+        const size_t g = r.g;
+        if (r.n_entries != n_fill || r.n_kinds_check[0] != g || r.n_kinds_check[1] != g ||
+            r.n_kinds_check[2] != g || r.n_kinds_check[3] != g || r.n_kinds_check[4] != g ||
+            r.table_exp_cols != 4 || r.n_ln_c != 256 || r.n_inv_c != 256 ||
+            r.n_ln_c_lo != 256 || r.n_inv_k_hi != 12 || r.n_inv_k_lo != 12) {
             throw nb::value_error("PackedDraw2: inconsistent arguments");
         }
-        std::memcpy(T_.ln_c, ln_c.data(), sizeof(T_.ln_c));
-        std::memcpy(T_.inv_c, inv_c.data(), sizeof(T_.inv_c));
-        std::memcpy(T_.ln_c_lo, ln_c_lo.data(), sizeof(T_.ln_c_lo));
-        std::memcpy(T_.inv_k_hi, inv_k_hi.data(), sizeof(T_.inv_k_hi));
-        std::memcpy(T_.inv_k_lo, inv_k_lo.data(), sizeof(T_.inv_k_lo));
-        T_.ln2 = ln2;
-        T_.ln2_lo = ln2_lo;
+        std::memcpy(T_.ln_c, r.ln_c, sizeof(T_.ln_c));
+        std::memcpy(T_.inv_c, r.inv_c, sizeof(T_.inv_c));
+        std::memcpy(T_.ln_c_lo, r.ln_c_lo, sizeof(T_.ln_c_lo));
+        std::memcpy(T_.inv_k_hi, r.inv_k_hi, sizeof(T_.inv_k_hi));
+        std::memcpy(T_.inv_k_lo, r.inv_k_lo, sizeof(T_.inv_k_lo));
+        T_.ln2 = r.ln2;
+        T_.ln2_lo = r.ln2_lo;
         Isa chosen;
         if (!isa_from_name(isa, chosen) || !isa_supported(chosen)) {
             throw nb::value_error("PackedDraw2: unsupported instruction set");
         }
         fill_kind_ = chosen == Isa::avx512 ? kFillAvx512 : (chosen == Isa::avx2 ? kFillAvx2 : kFillScalar);
-        draw_fill_.assign(draw_fill.data(), draw_fill.data() + draw_fill.shape(0));
-        draw_arg_.assign(draw_arg.data(), draw_arg.data() + draw_arg.shape(0));
-        kinds_.assign(kinds.data(), kinds.data() + g);
-        modes_.assign(modes.data(), modes.data() + g);
-        lk_.assign(log_q.data(), log_q.data() + g);
+        draw_fill_.assign(r.draw_fill, r.draw_fill + n_fill);
+        draw_arg_.assign(r.draw_arg, r.draw_arg + r.n_entries);
+        kinds_.assign(r.kinds, r.kinds + g);
+        modes_.assign(r.modes, r.modes + g);
+        lk_.assign(r.log_q, r.log_q + g);
         inv_.resize(g);
         for (size_t k = 0; k < g; ++k) inv_[k] = 1.0 / lk_[k];
-        cdf_offset_.assign(cdf_offset.data(), cdf_offset.data() + g);
-        cdf_data_.assign(cdf_data.data(), cdf_data.data() + cdf_data.shape(0));
-        table_offset_.assign(table_offset.data(), table_offset.data() + g);
-        table_size_.assign(table_size.data(), table_size.data() + g);
-        table_cdf_.assign(table_cdf.data(), table_cdf.data() + table_cdf.shape(0));
-        table_exp_.assign(table_exponents.data(), table_exponents.data() + 4 * table_exponents.shape(0));
+        cdf_offset_.assign(r.cdf_offset, r.cdf_offset + g);
+        cdf_data_.assign(r.cdf_data, r.cdf_data + r.n_cdf);
+        table_offset_.assign(r.table_offset, r.table_offset + g);
+        table_size_.assign(r.table_size, r.table_size + g);
+        table_cdf_.assign(r.table_cdf, r.table_cdf + r.n_table_cdf);
+        table_exp_.assign(r.table_exponents, r.table_exponents + 4 * r.n_table_exp);
         for (size_t e = 0; e < draw_arg_.size(); ++e) {
             const int64_t k = draw_arg_[e];
             if (k < 0 || (!draw_fill_[e] && static_cast<size_t>(k) >= g)) {
@@ -498,12 +530,15 @@ public:
             }
         }
         nb::gil_scoped_release release;
-        uint64_t* st = rng.data();
+        return draw_raw(block, col0, end, e_start, cap, shots, next_hit.data(), rng.data(), fill_lo.data(),
+                        static_cast<int64_t>(fill_lo.shape(1)), events.data());
+    }
+
+    // draw on checked arguments (fill_lo of fw words per row), without the GIL.
+    std::tuple<int64_t, int64_t, int64_t> draw_raw(int64_t block, int64_t col0, int64_t end, int64_t e_start,
+                                                   int64_t cap, int64_t shots, int64_t* hits, uint64_t* st,
+                                                   uint64_t* fills, int64_t fw, int64_t* ev) {
         PStream rs{Rng{st[0], st[1], st[2], st[3]}, &T_};
-        int64_t* hits = next_hit.data();
-        uint64_t* fills = fill_lo.data();
-        const int64_t fw = static_cast<int64_t>(fill_lo.shape(1));
-        int64_t* ev = events.data();
         const int64_t n_entries = static_cast<int64_t>(draw_arg_.size());
         auto result = run(rs, block, col0, end, e_start, cap, shots, hits, fills, fw, ev, n_entries);
         st[0] = rs.g.s0;
@@ -511,6 +546,16 @@ public:
         st[2] = rs.g.s2;
         st[3] = rs.g.s3;
         return result;
+    }
+
+    size_t num_kinds() const { return kinds_.size(); }
+    size_t num_entries() const { return draw_arg_.size(); }
+    int64_t noise_entries() const { return noise_entries_; }
+    // Whether every fill entry's slot is below `rows` (the check of draw).
+    bool fills_below(size_t rows) const {
+        for (size_t e = 0; e < draw_arg_.size(); ++e)
+            if (draw_fill_[e] && draw_arg_[e] >= static_cast<int64_t>(rows)) return false;
+        return true;
     }
 
 private:
@@ -656,6 +701,401 @@ private:
     std::vector<double> lk_, inv_, cdf_data_, table_cdf_;
 };
 
+
+// The fields of a NumPy array that a view reads (the start of PyArrayObject_fields, the same in
+// NumPy 1 and 2), trusted once fast_layout() has checked them on an array it made.
+struct ArrayFields {
+    PyObject_HEAD
+    char* data;
+    int nd;
+    Py_ssize_t* dimensions;
+    Py_ssize_t* strides;
+    PyObject* base;
+    PyObject* descr;
+    int flags;
+};
+
+inline bool fast_layout() {
+    static const int checked = [] {
+        auto& np = numpy_out_detail::numpy();
+        if (!np.ok() || np.new_from_descr == nullptr) return 0;
+        const Py_ssize_t dims[2] = {3, 2};
+        Py_INCREF(np.i64);
+        PyObject* array = np.new_from_descr(np.array_type, np.i64, 2, dims, nullptr, nullptr, 0, nullptr);
+        if (array == nullptr) {
+            PyErr_Clear();
+            return 0;
+        }
+        const auto* f = reinterpret_cast<const ArrayFields*>(array);
+        Py_buffer view;
+        bool good = PyObject_GetBuffer(array, &view, PyBUF_C_CONTIGUOUS) == 0;
+        if (good) {
+            good = f->data == view.buf && f->nd == 2 && f->dimensions[0] == 3 && f->dimensions[1] == 2 &&
+                   f->strides[0] == 16 && f->strides[1] == 8 && f->descr == np.i64 && (f->flags & 0x0501) == 0x0501;
+            PyBuffer_Release(&view);
+        }
+        PyErr_Clear();
+        Py_DECREF(array);
+        return good ? 1 : 0;
+    }();
+    return checked == 1;
+}
+
+// A C-contiguous array of `ndim` dimensions of native int64 ('q'), uint64 ('Q'), binary64 ('d')
+// or bool ('?') items, held until the view goes; false for anything else.  An exact ndarray of
+// the canonical dtype is read directly, anything else through the buffer protocol.
+struct HeldView {
+    Py_buffer b{};
+    bool held = false;
+    void* data = nullptr;
+    Py_ssize_t shape[2] = {0, 0};
+    nb::object keep;   // the array read directly, held as the buffer protocol would hold it
+    ~HeldView() {
+        if (held) PyBuffer_Release(&b);
+    }
+    bool take(PyObject* o, char kind, int ndim, bool writable = false) {
+        if (fast_layout()) {
+            auto& np = numpy_out_detail::numpy();
+            if (Py_TYPE(o) == np.array_type) {
+                const auto* f = reinterpret_cast<const ArrayFields*>(o);
+                PyObject* want = kind == 'q' ? np.i64 : kind == 'Q' ? np.u64 : kind == 'd' ? np.f64 : np.boolean;
+                // C-contiguous and aligned, and writeable when asked.
+                const int need = 0x0101 | (writable ? 0x0400 : 0);
+                if (f->descr == want && f->nd == ndim && (f->flags & need) == need) {
+                    data = f->data;
+                    for (int i = 0; i < ndim; ++i) shape[i] = f->dimensions[i];
+                    keep = nb::borrow(o);
+                    return true;
+                }
+            }
+        }
+        if (PyObject_GetBuffer(o, &b, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (writable ? PyBUF_WRITABLE : 0)) != 0) {
+            PyErr_Clear();
+            return false;
+        }
+        held = true;
+        const char* f = b.format == nullptr ? "B" : b.format;
+        if (*f == '@' || *f == '=') ++f;
+        const bool ok_kind = kind == 'q' ? (b.itemsize == 8 && (f[0] == 'q' || f[0] == 'l') && f[1] == 0)
+                           : kind == 'Q' ? (b.itemsize == 8 && (f[0] == 'Q' || f[0] == 'L') && f[1] == 0)
+                           : kind == 'd' ? (b.itemsize == 8 && f[0] == 'd' && f[1] == 0)
+                                         : (b.itemsize == 1 && f[0] == '?' && f[1] == 0);
+        if (!ok_kind || b.ndim != ndim) return false;
+        data = b.buf;
+        for (int i = 0; i < ndim; ++i) shape[i] = b.shape[i];
+        return true;
+    }
+    size_t n(int axis = 0) const { return static_cast<size_t>(shape[axis]); }
+    template <typename T>
+    const T* p() const { return static_cast<const T*>(data); }
+    template <typename T>
+    T* w() const { return static_cast<T*>(data); }
+};
+
+// An attribute of `o`, or a null object (no error set) where it is missing.  `name` is a string
+// literal, whose interned str is made once (with the GIL held, as every call here is).
+nb::object attr_of(PyObject* o, const char* name) {
+    static std::vector<std::pair<const char*, PyObject*>> names;
+    PyObject* key = nullptr;
+    for (const auto& entry : names)
+        if (entry.first == name) key = entry.second;
+    if (key == nullptr) {
+        key = PyUnicode_InternFromString(name);
+        if (key == nullptr) {
+            PyErr_Clear();
+            return nb::object();
+        }
+        names.emplace_back(name, key);
+    }
+    PyObject* a = PyObject_GetAttr(o, key);
+    if (a == nullptr) PyErr_Clear();
+    return nb::steal(a);
+}
+
+// sdim.frame_packed.PackedFrameShots._drawer's PackedDraw2 from the stream, the layout's draw_fill
+// and draw_arg and the constant arguments (ln_c, inv_c, ln_c_lo, inv_k_hi, inv_k_lo, ln2, ln2_lo),
+// where every array already is what its conversions there give (the same values then), else
+// None, and None where the constructor refuses them (that code then raises the same error).
+nb::object packed_draw2_from(nb::handle stream, nb::handle draw_fill, nb::handle draw_arg, nb::tuple constants,
+                             const std::string& isa) {
+    if (constants.size() != 7) return nb::none();
+    static const char* names[10] = {"kinds", "modes", "log_q", "cdf_offset", "cdf_data", "cdf_len",
+                                    "table_offset", "table_size", "table_cdf", "table_exponents"};
+    nb::object attrs[10];
+    for (int i = 0; i < 10; ++i) {
+        attrs[i] = attr_of(stream.ptr(), names[i]);
+        if (!attrs[i].is_valid()) return nb::none();
+    }
+    if (!PyLong_CheckExact(attrs[5].ptr())) return nb::none();
+    int overflow = 0;
+    const long long cdf_len = PyLong_AsLongLongAndOverflow(attrs[5].ptr(), &overflow);
+    if (overflow || (cdf_len == -1 && PyErr_Occurred())) {
+        PyErr_Clear();
+        return nb::none();
+    }
+    HeldView fill, arg, kinds, modes, log_q, cdf_offset, cdf_data, table_offset, table_size, table_cdf, table_exp;
+    HeldView c[5];
+    if (!fill.take(draw_fill.ptr(), '?', 1) || !arg.take(draw_arg.ptr(), 'q', 1) ||
+        !kinds.take(attrs[0].ptr(), 'q', 1) || !modes.take(attrs[1].ptr(), 'q', 1) ||
+        !log_q.take(attrs[2].ptr(), 'd', 1) || !cdf_offset.take(attrs[3].ptr(), 'q', 1) ||
+        !cdf_data.take(attrs[4].ptr(), 'd', 1) || !table_offset.take(attrs[6].ptr(), 'q', 1) ||
+        !table_size.take(attrs[7].ptr(), 'q', 1) || !table_cdf.take(attrs[8].ptr(), 'd', 1) ||
+        !table_exp.take(attrs[9].ptr(), 'q', 2))
+        return nb::none();
+    for (int i = 0; i < 5; ++i)
+        if (!c[i].take(PyTuple_GET_ITEM(constants.ptr(), i), 'd', 1)) return nb::none();
+    PyObject* ln2 = PyTuple_GET_ITEM(constants.ptr(), 5);
+    PyObject* ln2_lo = PyTuple_GET_ITEM(constants.ptr(), 6);
+    if (!PyFloat_CheckExact(ln2) || !PyFloat_CheckExact(ln2_lo)) return nb::none();
+    PackedDraw2::Raw r{fill.p<uint8_t>(), arg.p<int64_t>(), arg.n(), kinds.p<int64_t>(), modes.p<int64_t>(),
+                       cdf_offset.p<int64_t>(), table_offset.p<int64_t>(), table_size.p<int64_t>(),
+                       log_q.p<double>(), kinds.n(),
+                       {modes.n(), log_q.n(), cdf_offset.n(), table_offset.n(), table_size.n()},
+                       cdf_data.p<double>(), cdf_data.n(), static_cast<int64_t>(cdf_len), table_cdf.p<double>(),
+                       table_cdf.n(), table_exp.p<int64_t>(), table_exp.n(0), table_exp.n(1), c[0].p<double>(),
+                       c[1].p<double>(), c[2].p<double>(), c[3].p<double>(), c[4].p<double>(), c[0].n(), c[1].n(),
+                       c[2].n(), c[3].n(), c[4].n(), PyFloat_AS_DOUBLE(ln2), PyFloat_AS_DOUBLE(ln2_lo)};
+    PackedDraw2* made;
+    try {
+        made = new PackedDraw2(r, isa, fill.n());
+    } catch (const nb::builtin_exception&) {
+        return nb::none();
+    }
+    return nb::cast(made, nb::rv_policy::take_ownership);
+}
+
+
+bool exact_int(PyObject* o, int64_t& out) {
+    if (o == nullptr || !PyLong_CheckExact(o)) return false;
+    int overflow = 0;
+    const long long v = PyLong_AsLongLongAndOverflow(o, &overflow);
+    if (overflow || (v == -1 && PyErr_Occurred())) {
+        PyErr_Clear();
+        return false;
+    }
+    out = static_cast<int64_t>(v);
+    return true;
+}
+
+// sdim.frame_packed._packed_apply at q = 2 (its counting sort, then _packed_apply2) on checked arguments.
+void packed_apply2(const int64_t* op, const int64_t* qa, const int64_t* qb, const int64_t* pa, const int64_t* zf,
+                   const int64_t* fill_slot, const int64_t* live_qudits, const int64_t* live_slots, size_t n_live,
+                   size_t n_qudits, int64_t nw, uint64_t* xl, uint64_t* zl, int64_t xw, const uint64_t* fill_lo,
+                   int64_t fw, const int64_t* events, int64_t* order, int64_t* starts, size_t n_starts, int64_t n,
+                   uint64_t* rec_lo, int64_t rw, int64_t r0, int64_t i0, int64_t i1) {
+    for (size_t k = 0; k < n_starts; ++k) starts[k] = 0;
+    for (int64_t e = 0; e < n; ++e) starts[(events[e] >> 24) + 1] += 1;
+    for (size_t k = 1; k < n_starts; ++k) starts[k] += starts[k - 1];
+    for (int64_t e = 0; e < n; ++e) {
+        const int64_t k = events[e] >> 24;
+        order[starts[k]] = events[e];
+        starts[k] += 1;
+    }
+    if (i1 <= i0) return;
+    auto X = [&](int64_t a) { return xl + a * xw; };
+    auto Z = [&](int64_t a) { return zl + a * xw; };
+    auto F = [&](int64_t s) { return fill_lo + s * fw; };
+    auto xor_into = [nw](uint64_t* dst, const uint64_t* src) {
+        for (int64_t w = 0; w < nw; ++w) dst[w] ^= src[w];
+    };
+    auto copy_into = [nw](uint64_t* dst, const uint64_t* src) {
+        for (int64_t w = 0; w < nw; ++w) dst[w] = src[w];
+    };
+    auto swap_rows = [nw](uint64_t* a, uint64_t* b) {
+        for (int64_t w = 0; w < nw; ++w) {
+            const uint64_t t = a[w];
+            a[w] = b[w];
+            b[w] = t;
+        }
+    };
+    if (i0 == 0) {
+        for (size_t qu = 0; qu < n_qudits; ++qu) {
+            uint64_t* xr = X(static_cast<int64_t>(qu));
+            for (int64_t w = 0; w < nw; ++w) xr[w] = 0;
+        }
+        for (size_t j = 0; j < n_live; ++j) copy_into(Z(live_qudits[j]), F(live_slots[j]));
+    }
+    int64_t cursor = 0;
+    for (int64_t i = i0; i < i1; ++i) {
+        const int64_t g = op[i], a = qa[i], f = zf[i];
+        if (g == 9 || g == 10) {
+            const int64_t b = qb[i];
+            xor_into(X(b), X(a));
+            if (f & 1) xor_into(Z(a), Z(b));
+        } else if (g == 17 || g == 18) {
+            const int64_t k = pa[i];
+            if (cursor < n && (order[cursor] >> 24) == k) {
+                const int64_t b = qb[i];
+                while (cursor < n && (order[cursor] >> 24) == k) {
+                    const int64_t e = order[cursor];
+                    const int64_t s = (e >> 8) & 0xFFFF;
+                    const int64_t w = s >> 6;
+                    const unsigned sh = static_cast<unsigned>(s & 63);
+                    const uint64_t za = (f & 1) ? 1u : 0u;
+                    X(a)[w] ^= static_cast<uint64_t>(e & 1) << sh;
+                    Z(a)[w] ^= (static_cast<uint64_t>((e >> 2) & 1) & za) << sh;
+                    if (e & 0xF0) {
+                        const uint64_t zb = (f & 2) ? 1u : 0u;
+                        X(b)[w] ^= static_cast<uint64_t>((e >> 4) & 1) << sh;
+                        Z(b)[w] ^= (static_cast<uint64_t>((e >> 6) & 1) & zb) << sh;
+                    }
+                    ++cursor;
+                }
+            }
+        } else if (g == 15) {
+            uint64_t* rec = rec_lo + pa[i] * rw;
+            const uint64_t* za = Z(a);
+            for (int64_t w = 0; w < nw; ++w) rec[r0 + w] = za[w];
+            copy_into(X(a), F(fill_slot[i]));
+        } else if (g == 14 || g == 16) {
+            uint64_t* rec = rec_lo + pa[i] * rw;
+            uint64_t* xa = X(a);
+            for (int64_t w = 0; w < nw; ++w) rec[r0 + w] = xa[w];
+            if (g == 16)
+                for (int64_t w = 0; w < nw; ++w) xa[w] = 0;
+            if (f & 1) copy_into(Z(a), F(fill_slot[i]));
+        } else if (g == 5 || g == 6) {
+            if (f & 1)
+                swap_rows(X(a), Z(a));
+            else
+                copy_into(X(a), Z(a));
+        } else if (g == 7 || g == 8) {
+            if (f & 1) xor_into(Z(a), X(a));
+        } else if (g == 11 || g == 12) {
+            const int64_t b = qb[i];
+            if (f & 2) xor_into(Z(b), X(a));
+            if (f & 1) xor_into(Z(a), X(b));
+        } else if (g == 13) {
+            const int64_t b = qb[i];
+            if (a != b) {
+                swap_rows(X(a), X(b));
+                swap_rows(Z(a), Z(b));
+            }
+        }
+    }
+}
+
+// sdim.frame_packed.PackedFrameShots._run_native(drawer, first, last, rec_lo, rec_hi) of `packed`
+// (its draw passes and apply passes) in one call: True when done, None (nothing changed) where
+// an argument is not as that code makes it, which then runs instead.
+nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, int64_t last, nb::handle rec_lo) {
+    PackedDraw2* drawer;
+    if (!nb::try_cast<PackedDraw2*>(drawer_obj, drawer) || drawer == nullptr) return nb::none();
+    PyObject* po = packed.ptr();
+    nb::object stream = attr_of(po, "stream");
+    if (!stream.is_valid()) return nb::none();
+    nb::object plan = attr_of(stream.ptr(), "plan");
+    if (!plan.is_valid()) return nb::none();
+    static const char* plan_names[5] = {"op", "qa", "qb", "pa", "zf"};
+    static const char* packed_names[4] = {"fill_slot", "live_qudits", "live_slots", "draw_op"};
+    static const char* buffer_names[6] = {"xl", "zl", "fill_lo", "events", "order", "starts"};
+    HeldView pv[5], lv[4], bv[6], hits, rng, rec, fill;
+    for (int i = 0; i < 5; ++i) {
+        nb::object a = attr_of(plan.ptr(), plan_names[i]);
+        if (!a.is_valid() || !pv[i].take(a.ptr(), 'q', 1)) return nb::none();
+    }
+    for (int i = 0; i < 4; ++i) {
+        nb::object a = attr_of(po, packed_names[i]);
+        if (!a.is_valid() || !lv[i].take(a.ptr(), 'q', 1)) return nb::none();
+    }
+    for (int i = 0; i < 6; ++i) {
+        nb::object a = attr_of(po, buffer_names[i]);
+        const bool words = i < 3;
+        if (!a.is_valid() || !bv[i].take(a.ptr(), words ? 'Q' : 'q', words ? 2 : 1, true)) return nb::none();
+    }
+    nb::object draw_fill = attr_of(po, "draw_fill");
+    if (!draw_fill.is_valid() || !fill.take(draw_fill.ptr(), '?', 1)) return nb::none();
+    nb::object next_hit = attr_of(stream.ptr(), "next_hit"), state = attr_of(stream.ptr(), "rng");
+    if (!next_hit.is_valid() || !state.is_valid() || !hits.take(next_hit.ptr(), 'q', 1, true) ||
+        !rng.take(state.ptr(), 'Q', 1, true) || !rec.take(rec_lo.ptr(), 'Q', 2, true))
+        return nb::none();
+    int64_t block, cap, shots, super_block;
+    if (!exact_int(attr_of(stream.ptr(), "block").ptr(), block) || !exact_int(attr_of(po, "cap").ptr(), cap) ||
+        !exact_int(attr_of(plan.ptr(), "shots").ptr(), shots) ||
+        !exact_int(attr_of(po, "super_block").ptr(), super_block))
+        return nb::none();
+    // The checks: every index the passes follow is in range, so the passes are those of numba.
+    const size_t n_ops = pv[0].n();
+    for (int i = 1; i < 5; ++i)
+        if (pv[i].n() != n_ops) return nb::none();
+    if (lv[0].n() != n_ops || lv[1].n() != lv[2].n() || fill.n() != drawer->num_entries() ||
+        lv[3].n() != fill.n())
+        return nb::none();
+    const int64_t n_qudits = static_cast<int64_t>(bv[0].n(0)), xw = static_cast<int64_t>(bv[0].n(1));
+    const int64_t fill_rows = static_cast<int64_t>(bv[2].n(0)), fw = static_cast<int64_t>(bv[2].n(1));
+    const int64_t n_records = static_cast<int64_t>(rec.n(0)), rw = static_cast<int64_t>(rec.n(1));
+    const size_t n_starts = bv[5].n();
+    if (bv[1].n(0) != bv[0].n(0) || bv[1].n(1) != bv[0].n(1) || bv[4].n() < bv[3].n() || n_starts < 1 ||
+        rng.n() != 4 || hits.n() != drawer->num_kinds() || n_starts != drawer->num_kinds() + 1 ||
+        !drawer->fills_below(static_cast<size_t>(fill_rows)) || block < 64 || (block & 63) || super_block < 1 ||
+        first < 0 || (first & 63) || last < first || last > shots || (last - first) > rw * 64 ||
+        xw * 64 < std::min(std::max(super_block, block), last - first) ||
+        fw * 64 < std::min(std::max(super_block, block), last - first) || super_block > 65536)
+        return nb::none();
+    const int64_t* op = pv[0].p<int64_t>();
+    const int64_t *qa = pv[1].p<int64_t>(), *qb = pv[2].p<int64_t>(), *pa = pv[3].p<int64_t>();
+    const int64_t *zf = pv[4].p<int64_t>(), *fill_slot = lv[0].p<int64_t>();
+    for (size_t j = 0; j < lv[1].n(); ++j)
+        if (lv[1].p<int64_t>()[j] < 0 || lv[1].p<int64_t>()[j] >= n_qudits || lv[2].p<int64_t>()[j] < 0 ||
+            lv[2].p<int64_t>()[j] >= fill_rows)
+            return nb::none();
+    for (size_t e = 0; e < lv[3].n(); ++e)
+        if (lv[3].p<int64_t>()[e] < 0 || lv[3].p<int64_t>()[e] > static_cast<int64_t>(n_ops)) return nb::none();
+    const int64_t n_kinds = static_cast<int64_t>(drawer->num_kinds());
+    for (size_t i = 0; i < n_ops; ++i) {
+        const int64_t g = op[i], a = qa[i];
+        if (g < 5 || g > 18) continue;   // the gates the apply pass leaves alone
+        if (a < 0 || a >= n_qudits) return nb::none();
+        const bool two = g == 9 || g == 10 || g == 11 || g == 12 || g == 13 || g == 17 || g == 18;
+        if (two && (g != 17 || (qb[i] >= 0)) && (qb[i] < 0 || qb[i] >= n_qudits)) return nb::none();
+        if ((g == 14 || g == 15 || g == 16) && (pa[i] < 0 || pa[i] >= n_records)) return nb::none();
+        if ((g == 15 || ((g == 14 || g == 16) && (zf[i] & 1))) && (fill_slot[i] < 0 || fill_slot[i] >= fill_rows))
+            return nb::none();
+        if ((g == 17 || g == 18) && (pa[i] < 0 || pa[i] >= n_kinds)) return nb::none();
+    }
+    const int64_t events_cap = static_cast<int64_t>(bv[3].n());
+    // PackedDraw2.draw's bound on the events of one pass.
+    const int64_t noise_entries = drawer->noise_entries();
+    for (int64_t c = first; c < last; c += super_block)
+        if (events_cap < std::min(cap + block, noise_entries * (std::min(c + super_block, last) - c)))
+            return nb::none();
+    const int64_t* draw_op = lv[3].p<int64_t>();
+    const int64_t n_entries = static_cast<int64_t>(fill.n());
+    uint64_t *xl = bv[0].w<uint64_t>(), *zl = bv[1].w<uint64_t>(), *fill_lo = bv[2].w<uint64_t>();
+    int64_t *events = bv[3].w<int64_t>(), *order = bv[4].w<int64_t>(), *starts = bv[5].w<int64_t>();
+    int64_t* hit = hits.w<int64_t>();
+    uint64_t* st = rng.w<uint64_t>();
+    uint64_t* records = rec.w<uint64_t>();
+    {
+        nb::gil_scoped_release release;
+        int64_t col0 = first, e0 = 0, i0 = 0;
+        while (col0 < last) {
+            const int64_t end = std::min(col0 + super_block, last);
+            auto [n, stop, e_next] = drawer->draw_raw(block, col0, end, e0, cap, shots, hit, st, fill_lo, fw, events);
+            int64_t i1;
+            if (e_next > 0) {
+                stop = std::min(col0 + block, last);
+                i1 = e_next < n_entries ? draw_op[e_next] : static_cast<int64_t>(n_ops);
+            } else {
+                i1 = static_cast<int64_t>(n_ops);
+            }
+            const int64_t nw = (stop - col0 + 63) >> 6, r0 = (col0 - first) >> 6;
+            packed_apply2(op, qa, qb, pa, zf, fill_slot, lv[1].p<int64_t>(), lv[2].p<int64_t>(), lv[1].n(),
+                          static_cast<size_t>(n_qudits), nw, xl, zl, xw, fill_lo, fw, events, order, starts, n_starts,
+                          n, records, rw, r0, i0, i1);
+            if (e_next > 0) {
+                e0 = e_next;
+                i0 = i1;
+            } else {
+                col0 = stop;
+                e0 = 0;
+                i0 = 0;
+            }
+        }
+    }
+    return nb::bool_(true);
+}
+
 }  // namespace
 
 void bind_frame_packed(nb::module_& m) {
@@ -726,6 +1166,8 @@ void bind_frame_packed(nb::module_& m) {
         "x"_a.noconvert(), "index"_a.noconvert(), "values"_a.noconvert(),
         "Whether the int64 array x is zero except x[index[k]] = values[k] (index increasing).");
 
+    m.def("packed_run2", &packed_run2, "drawer"_a, "packed"_a, "first"_a, "last"_a, "rec_lo"_a);
+    m.def("packed_draw2_from", &packed_draw2_from, "stream"_a, "draw_fill"_a, "draw_arg"_a, "constants"_a, "isa"_a);
     nb::class_<PackedDraw2>(m, "PackedDraw2", "The draw pass of sdim.frame_packed's q = 2 kernel for one layout.")
         .def(nb::init<PackedDraw2::U8, PackedDraw2::I64, PackedDraw2::I64, PackedDraw2::I64, PackedDraw2::F64,
                       PackedDraw2::I64, PackedDraw2::F64, int64_t, PackedDraw2::I64, PackedDraw2::I64,

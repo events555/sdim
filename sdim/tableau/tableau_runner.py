@@ -1058,12 +1058,17 @@ _FRESH_KEYS = None
 def _fresh_items(num_qudits, dimension):
     """The entries of ExtendedTableau(num_qudits, dimension).__dict__ in order, the arrays as None."""
     global _FRESH_KEYS
-    if _FRESH_KEYS is None:
-        _FRESH_KEYS = tuple(ExtendedTableau(0, 2).__getstate__())
-    values = {"num_qudits": num_qudits, "dimension": dimension}
-    if any(key not in values and key not in _TABLEAU_ARRAYS for key in _FRESH_KEYS):
+    kept = _FRESH_KEYS
+    if kept is None:
+        keys = tuple(ExtendedTableau(0, 2).__getstate__())
+        # The keys, and whether each one other than the two sizes is an array; published whole.
+        kept = _FRESH_KEYS = (keys, all(key in ("num_qudits", "dimension") or key in _TABLEAU_ARRAYS
+                                        for key in keys))
+    keys, fits = kept
+    if not fits:
         return None
-    return [(key, values.get(key)) for key in _FRESH_KEYS]
+    return [(key, num_qudits if key == "num_qudits" else dimension if key == "dimension" else None)
+            for key in keys]
 
 
 class _Chain:

@@ -1043,6 +1043,41 @@ inline uint64_t coin_threshold(double pmax, double pm) {
     if (!holds(0)) return 0;
     lo = 1;
     hi = hi - 1;
+    // The predicate holds up to one point and fails from it on, near pm / pmax * 2**53: a bracket
+    // of it grown from there, then the search below in the bracket, finds the same point as the
+    // search over [1, 2**53 - 1] in a few steps instead of 53.
+    const double guess = pm / pmax * 9007199254740992.0;
+    if (guess >= 1.0 && guess < static_cast<double>(hi)) {
+        const uint64_t at = static_cast<uint64_t>(guess);
+        uint64_t step = 2;
+        if (holds(at)) {
+            // The point is above at: the first that fails is in (at, hi].
+            uint64_t below = at;
+            for (;;) {
+                const uint64_t up = hi - below > step ? below + step : hi;
+                if (up == hi || !holds(up)) {
+                    lo = below + 1;
+                    hi = up;
+                    break;
+                }
+                below = up;
+                step *= 2;
+            }
+        } else {
+            // The first that fails is in [lo, at].
+            uint64_t above = at;
+            for (;;) {
+                const uint64_t down = above - lo > step ? above - step : lo;
+                if (down == lo || holds(down)) {
+                    lo = down == lo && !holds(down) ? lo : down + 1;
+                    hi = above;
+                    break;
+                }
+                above = down;
+                step *= 2;
+            }
+        }
+    }
     while (lo < hi) {
         const uint64_t mid = lo + (hi - lo) / 2;
         if (holds(mid)) {
@@ -1677,7 +1712,9 @@ struct VConst {
 // The eight blocks of a group, the state the steps keep in registers.
 struct VGroup {
     std::unique_ptr<VLanes> V;
-    std::vector<uint64_t> ev;  // the events of lane l from ev[l * evcap]
+    // The events of lane l from ev[l * evcap], below its count nev[l]: written before they are
+    // read, so the buffer is not zeroed.
+    std::unique_ptr<uint64_t[]> ev;
     int64_t evcap = 0;
     __mmask8 live = 0;
     __m512i K[kLaneBins];
@@ -1707,7 +1744,7 @@ SDIM_VL_TARGET [[gnu::noinline]] void vl_service(VGroup& G, __mmask8 act, const 
     for (int l = 0; l < kVL; ++l) {
         if (act >> l & 1) continue;
         if (G.live >> l & 1) {
-            vl_apply(flip, foff, fx, G.ev.data() + l * G.evcap, V.nev[l], V.c[l] * chunk, sink);
+            vl_apply(flip, foff, fx, G.ev.get() + l * G.evcap, V.nev[l], V.c[l] * chunk, sink);
             G.live = static_cast<__mmask8>(G.live & ~(1u << l));
             V.nsh[l] = 0;
             V.c[l] = -1;
@@ -1742,9 +1779,9 @@ SDIM_VL_TARGET [[gnu::noinline]] void vl_service(VGroup& G, __mmask8 act, const 
     for (int l = 0; l < kVL; ++l) most = std::max(most, V.nev[l]);
     if (most >= G.evcap) {
         const int64_t cap2 = 2 * G.evcap;
-        std::vector<uint64_t> ev2(static_cast<size_t>(kVL * cap2));
+        std::unique_ptr<uint64_t[]> ev2(new uint64_t[static_cast<size_t>(kVL * cap2)]);
         for (int l = 0; l < kVL; ++l)
-            std::memcpy(ev2.data() + l * cap2, G.ev.data() + l * G.evcap, sizeof(uint64_t) * V.nev[l]);
+            std::memcpy(ev2.get() + l * cap2, G.ev.get() + l * G.evcap, sizeof(uint64_t) * V.nev[l]);
         G.ev.swap(ev2);
         G.evcap = cap2;
     }
@@ -1797,7 +1834,7 @@ SDIM_VL_TARGET [[gnu::always_inline]] inline bool vl_step(VGroup& G, const VCons
     const __m512i msk = _mm512_and_si512(u, _mm512_sub_epi64(_mm512_sllv_epi64(one, ngen), one));
     const __mmask8 em = _mm512_mask_test_epi64_mask(fires, msk, msk);
     const __m512i e = _mm512_or_si512(_mm512_or_si512(k, _mm512_slli_epi64(shot, 32)), _mm512_slli_epi64(msk, 40));
-    _mm512_mask_i64scatter_epi64(G.ev.data(), em, _mm512_add_epi64(G.evbase, G.vnev), e, 8);
+    _mm512_mask_i64scatter_epi64(G.ev.get(), em, _mm512_add_epi64(G.evbase, G.vnev), e, 8);
     G.vnev = _mm512_mask_add_epi64(G.vnev, em, G.vnev, one);
     G.vi = _mm512_mask_add_epi64(G.vi, act, G.vi, _mm512_add_epi64(_mm512_maskz_mov_epi64(cm, one), one));
     const __m512d ln = vl_ln(g, u);
@@ -1867,13 +1904,13 @@ SDIM_VL_TARGET void walk_vlanes_avx512(const GeoTables& g, const LaneBin* bins, 
     VGroup grp[kGroups];
     for (int gi = 0; gi < n_groups; ++gi) {
         VGroup& G = grp[gi];
-        G.V = std::make_unique<VLanes>();
+        G.V.reset(new VLanes);
         std::memset(G.V.get(), 0, sizeof(VLanes));
         for (int b = 0; b < kLaneBins; ++b)
             for (int l = 0; l < kVL; ++l) G.V->K[b][l] = kKeyNone;
         for (int l = 0; l < kVL; ++l) G.V->c[l] = -1;
         G.evcap = 1024;
-        G.ev.assign(static_cast<size_t>(kVL * G.evcap), 0);
+        G.ev.reset(new uint64_t[static_cast<size_t>(kVL * G.evcap)]);
         vl_load(G);
     }
     int64_t next_c = c_lo;
@@ -1978,7 +2015,11 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
     plan.meta.resize(static_cast<size_t>(n));
     plan.off.resize(static_cast<size_t>(n));
     plan.pmv.clear();
-    std::unordered_map<uint64_t, uint32_t> cls;
+    // The class of each distinct pmax bits, numbered in order of first appearance: an open-addressing
+    // table of at least twice as many slots as mechanisms (slot value 0 empty, else class + 1).
+    size_t n_slots = 16;
+    while (n_slots < 2 * static_cast<size_t>(n)) n_slots <<= 1;
+    std::vector<std::pair<uint64_t, uint32_t>> slots(n_slots, {0, 0});
     bool masked = plan.d == 2;
     for (int64_t k = 0; k < n; ++k) {
         const int64_t off = info.data()[2 * k];
@@ -1992,15 +2033,17 @@ bool fill_plan(Plan& plan, ConstI64_2 info, const P* pack, int64_t pack_size, Co
         masked = masked && gens <= 32;
         uint64_t pm_bits;
         std::memcpy(&pm_bits, &info.data()[2 * k + 1], sizeof pm_bits);
-        auto [it, fresh] = cls.try_emplace(pm_bits, static_cast<uint32_t>(plan.pmv.size()));
-        if (fresh) {
+        size_t h = static_cast<size_t>((pm_bits * 0x9E3779B97F4A7C15ULL) >> 32) & (n_slots - 1);
+        while (slots[h].second != 0 && slots[h].first != pm_bits) h = (h + 1) & (n_slots - 1);
+        if (slots[h].second == 0) {
             if (plan.pmv.size() >= (size_t{1} << (32 - kMetaShift))) return false;
+            slots[h] = {pm_bits, static_cast<uint32_t>(plan.pmv.size()) + 1};
             double pm;
             std::memcpy(&pm, &pm_bits, sizeof pm);
             plan.pmv.push_back(pm);
         }
         const uint32_t code = ng >= 0 && ng <= kSkipFree ? static_cast<uint32_t>(ng) : kMetaSlow;
-        plan.meta[k] = (it->second << kMetaShift) | code;
+        plan.meta[k] = ((slots[h].second - 1) << kMetaShift) | code;
         plan.off[k] = static_cast<uint32_t>(off);
     }
     plan.masked = masked;
@@ -2059,7 +2102,10 @@ void fill_qfix(Plan& plan, const P* pack) {
                 r[n_e++] = static_cast<uint64_t>(c) << 32 | static_cast<uint64_t>(gi) << 27 | static_cast<uint64_t>(t);
             }
         }
-        for (int64_t j = n_e; j < kFixMax; ++j) r[j] = n_e ? r[j % n_e] & ((uint64_t{1} << 27) - 1) : 0;
+        for (int64_t j = n_e, w = 0; j < kFixMax; ++j) {
+            r[j] = n_e ? r[w] & ((uint64_t{1} << 27) - 1) : 0;
+            if (n_e && ++w == n_e) w = 0;
+        }
     }
     plan.qfix = std::move(q);
     plan.qfix_at = at;
@@ -2120,8 +2166,13 @@ nb::object make_plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI6
                 // A pad takes the target of the entry kFixMax - n before it rather than of the first, so that
                 // the chains of read-modify-writes of one byte stay short.
                 const int64_t n_fl = fl[0];
-                for (int64_t j = 0; j < kFixMax; ++j)
-                    pw[j] = j < n_fl ? fl[j + 1] : n_fl ? (fl[1 + j % n_fl] & ~31u) | 31u : 31u;
+                const int64_t m = std::min<int64_t>(n_fl, kFixMax);
+                for (int64_t j = 0; j < m; ++j) pw[j] = fl[j + 1];
+                // fl[1 + j % n_fl] for j from n_fl on, the index wrapping without a division.
+                for (int64_t j = m, w = 0; j < kFixMax; ++j) {
+                    pw[j] = n_fl ? (fl[1 + w] & ~31u) | 31u : 31u;
+                    if (n_fl && ++w == n_fl) w = 0;
+                }
             }
         }
     }

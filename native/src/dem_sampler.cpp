@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <memory>
 #include <utility>
+#include <climits>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -232,7 +233,18 @@ bool build_parts(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, in
     const size_t n_live = live.size();
     std::vector<int64_t> order(n_live);
     order.reserve(n_live + always.size());
-    if (n_live < 512) {
+    int64_t key_lo = INT64_MAX, key_hi = -1;
+    for (const int64_t i : live) {
+        key_lo = std::min(key_lo, bits(i) >> 49);
+        key_hi = std::max(key_hi, bits(i) >> 49);
+    }
+    if (n_live && key_hi - key_lo < 64 + 4 * static_cast<int64_t>(n_live)) {
+        // A counting sort over the keys' range: stable, as the sorts below.
+        std::vector<int64_t> start(static_cast<size_t>(key_hi - key_lo) + 2, 0);
+        for (const int64_t i : live) ++start[static_cast<size_t>((bits(i) >> 49) - key_lo) + 1];
+        for (size_t b = 1; b < start.size(); ++b) start[b] += start[b - 1];
+        for (const int64_t i : live) order[static_cast<size_t>(start[static_cast<size_t>((bits(i) >> 49) - key_lo)]++)] = i;
+    } else if (n_live < 512) {
         std::vector<std::pair<int64_t, int64_t>> keyed(n_live);
         for (size_t k = 0; k < n_live; ++k) keyed[k] = {bits(live[k]) >> 49, live[k]};
         // The indices, distinct and increasing in live, break the ties as a stable sort would.
@@ -591,13 +603,14 @@ const T* data_or_zero(const std::vector<T>& v) {
 // A DemSamplerCore of a model that dem_sampler_setup packs (arguments as there, n_targets being
 // num_detectors + num_observables), with the key of `seed` when it is an int in [0, 2**64), or None
 // as dem_sampler_setup is.
-nb::object dem_sampler_core(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, int64_t n_det, int64_t n_obs,
-                            bool int32_pack, nb::handle cache, nb::handle log_keep, int64_t chunk, nb::handle constants,
-                            nb::handle no_tables, nb::handle no_loose, nb::handle seed) {
+std::unique_ptr<DemSamplerCore> make_core(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, int64_t n_det,
+                                          int64_t n_obs, bool int32_pack, nb::handle cache, nb::handle log_keep,
+                                          int64_t chunk, nb::handle constants, nb::handle no_tables,
+                                          nb::handle no_loose, nb::handle seed) {
     if (!PyDict_CheckExact(cache.ptr()) || chunk < 1 || !PyTuple_CheckExact(constants.ptr())
         || PyTuple_GET_SIZE(constants.ptr()) != 2 || !PyTuple_CheckExact(no_tables.ptr())
         || PyTuple_GET_SIZE(no_tables.ptr()) != 4 || n_det < 0 || n_obs < 0 || !numpy_out_detail::numpy().ok())
-        return nb::none();
+        return nullptr;
     uint64_t consts[2];
     for (int k = 0; k < 2; ++k) {
         PyObject* index = PyNumber_Index(PyTuple_GET_ITEM(constants.ptr(), k));
@@ -605,12 +618,12 @@ nb::object dem_sampler_core(nb::handle mechanisms, nb::handle mechanism_type, in
         Py_XDECREF(index);
         if (index == nullptr || (v == static_cast<unsigned long long>(-1) && PyErr_Occurred())) {
             PyErr_Clear();
-            return nb::none();
+            return nullptr;
         }
         consts[k] = static_cast<uint64_t>(v);
     }
     auto core = std::make_unique<DemSamplerCore>();
-    if (!build_parts(mechanisms, mechanism_type, d, n_det + n_obs, int32_pack, core->p)) return nb::none();
+    if (!build_parts(mechanisms, mechanism_type, d, n_det + n_obs, int32_pack, core->p)) return nullptr;
     PlanParts& p = core->p;
     const size_t n_bins = p.bin_pmax.size();
     core->keep = bins_keep(p.bin_pmax.data(), n_bins, cache, log_keep);
@@ -648,9 +661,77 @@ nb::object dem_sampler_core(nb::handle mechanisms, nb::handle mechanism_type, in
         uint64_t start, gamma;
         if (stream_key(seed.ptr(), start, gamma)) core->set_key(start, gamma);
     }
+    return core;
+}
+
+nb::object dem_sampler_core(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, int64_t n_det, int64_t n_obs,
+                            bool int32_pack, nb::handle cache, nb::handle log_keep, int64_t chunk, nb::handle constants,
+                            nb::handle no_tables, nb::handle no_loose, nb::handle seed) {
+    auto core = make_core(mechanisms, mechanism_type, d, n_det, n_obs, int32_pack, cache, log_keep, chunk, constants,
+                          no_tables, no_loose, seed);
+    if (!core) return nb::none();
     return nb::cast(core.release(), nb::rv_policy::take_ownership);
 }
 
+
+// sdim.dem.CompiledDemSampler(dem, seed, dtype) of a model that dem_sampler_core packs, for an int
+// seed in [0, 2**64) and the dtype `dtype` that _sample_dtype gave: the instance whose attributes
+// are those __init__ sets, in its order, or None as dem_sampler_core is (nothing made then but the
+// entries of the cache of log(1 - p)).  ctx is the tuple sdim.dem._NATIVE_SAMPLER_CONTEXT:
+// (CompiledDemSampler, _BlockStream, the stream's _kept at first, ErrorMechanism, the cache and
+// log_keep, the chunk, _NO_TABLES, _NO_LOOSE, threading.Lock, the sampler's attribute names, the
+// stream's, the stream's `ahead`).
+nb::object dem_sampler_new(nb::handle ctx, nb::handle mechanisms, int64_t d, int64_t n_det, int64_t n_obs,
+                           bool int32_pack, nb::handle constants, nb::handle seed, nb::handle dtype) {
+    PyObject* c = ctx.ptr();
+    if (!PyTuple_CheckExact(c) || PyTuple_GET_SIZE(c) != 13) return nb::none();
+    auto item = [&](Py_ssize_t k) { return nb::handle(PyTuple_GET_ITEM(c, k)); };
+    PyObject* names_s = item(10).ptr();
+    PyObject* names_b = item(11).ptr();
+    if (!PyType_Check(item(0).ptr()) || !PyType_Check(item(1).ptr()) || !PyTuple_CheckExact(names_s)
+        || PyTuple_GET_SIZE(names_s) != 20 || !PyTuple_CheckExact(names_b) || PyTuple_GET_SIZE(names_b) != 3
+        || !PyLong_CheckExact(item(6).ptr()) || !PyLong_CheckExact(seed.ptr()))
+        return nb::none();
+    const int64_t chunk = PyLong_AsLongLong(item(6).ptr());
+    if (chunk == -1 && PyErr_Occurred()) throw nb::python_error();
+    auto core = make_core(mechanisms, item(3), d, n_det, n_obs, int32_pack, item(4), item(5), chunk, constants,
+                          item(7), item(8), seed);
+    if (!core) return nb::none();
+    if (!core->has_key) return nb::none();
+    const uint64_t start = core->start, gamma = core->gamma;
+    nb::object core_obj = nb::cast(core.release(), nb::rv_policy::take_ownership);
+    nb::object empty = nb::steal(PyTuple_New(0));
+    if (!empty.is_valid()) throw nb::python_error();
+    auto fresh = [&](nb::handle type) {
+        auto* t = reinterpret_cast<PyTypeObject*>(type.ptr());
+        nb::object o = nb::steal(PyBaseObject_Type.tp_new(t, empty.ptr(), nullptr));
+        if (!o.is_valid()) throw nb::python_error();
+        return o;
+    };
+    auto set = [](nb::handle obj, PyObject* names, Py_ssize_t k, nb::handle value) {
+        if (PyObject_SetAttr(obj.ptr(), PyTuple_GET_ITEM(names, k), value.ptr()) != 0) throw nb::python_error();
+    };
+    nb::object stream = fresh(item(1));
+    set(stream, names_b, 0, nb::make_tuple(nb::int_(start), nb::int_(gamma)));
+    set(stream, names_b, 1, item(12));
+    set(stream, names_b, 2, item(2));
+    nb::object walk = nb::steal(PyList_New(1));
+    if (!walk.is_valid()) throw nb::python_error();
+    Py_INCREF(Py_None);
+    PyList_SET_ITEM(walk.ptr(), 0, Py_None);
+    nb::object lock = nb::steal(PyObject_CallNoArgs(item(9).ptr()));
+    nb::object made_lock = lock.is_valid() ? nb::steal(PyObject_CallNoArgs(item(9).ptr())) : nb::object();
+    if (!made_lock.is_valid()) throw nb::python_error();
+    nb::object py_d = nb::int_(d), py_det = nb::int_(n_det), py_obs = nb::int_(n_obs);
+    nb::object obj = fresh(item(0));
+    nb::object args = nb::make_tuple(py_d, py_det, py_obs, seed, dtype);
+    nb::object zero = nb::int_(0);
+    nb::handle none = nb::none();
+    const nb::handle values[20] = {dtype, py_det, py_obs, none, core_obj, none, none, nb::handle(Py_True), walk,
+                                   stream, args, none, py_d, none, zero, none, none, none, lock, made_lock};
+    for (Py_ssize_t k = 0; k < 20; ++k) set(obj, names_s, k, values[k]);
+    return obj;
+}
 }  // namespace
 
 void bind_dem_sampler(nb::module_& m) {
@@ -670,6 +751,8 @@ void bind_dem_sampler(nb::module_& m) {
     m.def("dem_sampler_core", &dem_sampler_core, "mechanisms"_a, "mechanism_type"_a, "d"_a, "num_detectors"_a,
           "num_observables"_a, "int32_pack"_a, "cache"_a, "log_keep"_a, "chunk"_a, "constants"_a, "no_tables"_a,
           "no_loose"_a, "seed"_a.none());
+    m.def("dem_sampler_new", &dem_sampler_new, "ctx"_a, "mechanisms"_a, "d"_a, "num_detectors"_a, "num_observables"_a,
+          "int32_pack"_a, "constants"_a, "seed"_a, "dtype"_a);
     m.def("dem_sampler_plan", &dem_sampler_plan, "mechanisms"_a, "mechanism_type"_a, "d"_a, "n_targets"_a, "int32_pack"_a);
     m.def("block_states", &block_states, "base"_a, "gamma"_a, "count"_a);
     m.def("numpy_sum", [](nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> x) {
