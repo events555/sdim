@@ -420,6 +420,8 @@ def suite_markdown(suite, data: dict, out: Path) -> str:
                 + body + "\n\n### sdim setup by input lifetime\n\n"
                 + markdown_table(["circuit", "step", "cold input (first call in warm process)",
                                   "fresh object (headline)", "warm-cached (same object)"], rows))
+    if provenance := data.get("table_provenance"):
+        body = re.sub(r"(?m)^(?=\|[^\n]*\n\|[-:])", lambda _: f"{provenance}\n\n", body)
     return f"## {data.get('title', data.get('suite'))}\n\n{header(data)}\n\n{body}\n"
 
 
@@ -435,7 +437,8 @@ def header(data: dict) -> str:
     commit = data.get("sdim_commit") or data.get("versions", {}).get("sdim", {}).get("sdim_commit")
     if commit:
         dirty = " with uncommitted changes" if data.get("sdim_dirty") else ""
-        lines[0] += f" Code (sdim and this harness) from commit {commit[:12]}{dirty}."
+        code = "Code (sdim and this harness)" if data.get("sdim_commit") else "sdim"
+        lines[0] += f" {code} from commit {commit[:12]}{dirty}."
     if data.get("provisional", True):
         lines[0] += " Timings provisional: measured on a shared machine, to be re-run."
     for tool, v in sorted(data.get("versions", {}).items()):
