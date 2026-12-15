@@ -1638,6 +1638,11 @@ def _records_needed(source: str) -> int | None:
     references to be in range (rec[k] needs k + 1 for k >= 0, and -k for k < 0), or None when
     it indexes rec with something other than an integer literal.
     """
+    native = _backend._native()
+    if native is not None:
+        needed = native.relative_records_needed(source)
+        if needed >= 0:
+            return needed
     needed = 0
     for match in _REC_INDEXING.finditer(source):
         reference = _RECORD_REFERENCE.match(source, match.start())
@@ -1972,6 +1977,11 @@ def _check_record_references(circuits: list) -> None:
     """
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
+    if len(circuits) == 1 and type(circuits[0]) is Circuit:
+        operations = circuits[0].__dict__.get("operations")
+        if type(operations) is list and (native := _native()) is not None:
+            if native.list_records_in_range(operations, CircuitInstruction, _RECORDS_NEEDED, _records_needed_cached):
+                return
     seen_measurements = 0
     counts = {19: 0, 20: 0}
     needed_by_source = {}
@@ -3102,6 +3112,18 @@ def _fresh_tableau(initial):
     return tableau
 
 
+class _SingleShotResults:
+    """One result per round, grouped independently of the mutable flat list returned by simulate."""
+
+    __slots__ = ("groups",)
+
+    def __init__(self, groups):
+        self.groups = groups
+
+    def results(self) -> list:
+        return [[[result] for result in group] for group in self.groups]
+
+
 class _ReferenceRecords:
     """
     The measurements of a reference shot that `TableauRunner.run_records` ran, as arrays: each
@@ -4124,8 +4146,8 @@ class Program:
         self.__dict__["_reference_records"] = None
         self.__dict__["_measurement_results"] = value
 
-    # The tableau of the last tableau shot.  A shot on bit-packed rows keeps it packed (a
-    # LazyTableau under "_lazy_tableau", only while there is one; see _run_bits_shot), made into
+    # The tableau of the last tableau shot. A native shot may keep it in private storage (a
+    # LazyTableau under "_lazy_tableau", only while there is one; see _run_lazy_shot), made into
     # the tableau the first time it is read.
     @property
     def _stabilizer_tableau(self):
@@ -4704,112 +4726,60 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
-        _dem = _sdim_module("dem")
         dimension = self._tableau_size()[1]
-        dtype = _dem._sample_dtype(dtype, dimension)
-        if bit_packed:
-            _dem._check_bit_packed(dimension)
+        # int64 already holds every supported residue. Avoid importing the DEM sampler
+        # just to validate the default on the first unpacked tableau call.
+        if dtype is not np.int64 or bit_packed or type(dimension) is not int:
+            _dem = _sdim_module("dem")
+            dtype = _dem._sample_dtype(dtype, dimension)
+            if bit_packed:
+                _dem._check_bit_packed(dimension)
         # simulate's checks, up front.
         _refuse_non_clifford_gates(self.circuits, _PROGRAM_REFUSAL)
         _check_record_references(self.circuits)
         out = None
+        options = SimulationOptions(shots=1)
         for shot in range(shots):
-            values = self._tableau_record_shot()
+            values = self._simulate_tableau(options, array=True)
             if out is None:
                 out = np.empty((shots, values.shape[0]), dtype=dtype)
-            out[shot] = values % dimension
+            out[shot] = values & 1 if type(dimension) is int and dimension == 2 else values % dimension
         if out is None:
             count = sum(instruction.gate_id in (14, 15, 16)
                         for circuit in self.circuits for instruction in circuit.operations)
             out = np.empty((0, count), dtype=dtype)
         return _dem._bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
 
-    def _tableau_record_shot(self) -> np.ndarray:
-        """
-        One shot of simulate(shots=1), with its draws, final tableau and measurement_results (kept
-        as a _ReferenceRecords), returning its outcomes in circuit order (M, M_X and RESET).
-        """
-        self._pauli_samplers = {}
-        try:
-            return self._run_record_shot()
-        finally:
-            self._pauli_samplers = None
-
     def _keep_records(self, runner, num_qudits: int, arrays, count: int) -> np.ndarray:
         """Keeps the first `count` records of `arrays` as the shot's measurement_results; returns the outcomes."""
-        ops, values, deterministic = (array[:count] for array in arrays)
+        ops, values, deterministic = arrays
+        if count != len(ops):
+            ops, values, deterministic = ops[:count], values[:count], deterministic[:count]
         self.__dict__["_reference_records"] = _ReferenceRecords(num_qudits, runner._measured, runner._qs[ops], ops,
                                                                 values, deterministic)
         return values
 
-    def _run_record_shot(self) -> np.ndarray:
-        """_tableau_record_shot without the pauli_probs cache (see _simulate_tableau)."""
-        TableauRunner = _sdim_module("tableau.tableau_runner").TableauRunner
-        num_qudits = self._tableau_size()[0]
-        self.measurement_results = [[] for _ in range(num_qudits)]
-        noise_on = self._tableau_noise_enabled
-        runner = TableauRunner.compile(self.circuits, self._shot_initial(), self._qudit_positions, noise_on, 1)
-        if runner is not None:
-            # The paths of _run_tableau for one shot, which keep the records as arrays.
-            lazy = runner.bits_shot(self._shot_initial(), noise_on)
-            if lazy is not None:
-                self.stabilizer_tableau = None
-                self.__dict__["_lazy_tableau"] = lazy
-                arrays = runner.record_arrays()
-                try:
-                    runner.run_bits_shot(lazy, *arrays)
-                finally:
-                    values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
-                return values
-        initial = self._shot_initial()
-        if type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None:
-            self.stabilizer_tableau = initial.make()
-        else:
-            self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
-        tableau = self._stabilizer_tableau
-        if runner is not None and runner.accepts(tableau):
-            arrays = runner.record_arrays()
-            arrays[0].fill(-1)
-            try:
-                native_records = runner._native_records(tableau, noise_on, arrays)
-            except BaseException:
-                written = np.flatnonzero(arrays[0] < 0)
-                self._keep_records(runner, num_qudits, arrays, int(written[0]) if written.size else arrays[0].shape[0])
-                raise
-            if native_records is not None:
-                tableau.modulo()
-                return self._keep_records(runner, num_qudits, arrays, native_records[0].shape[0])
-            ops, values, deterministic = arrays
-            deterministic.fill(True)
-            k = 0
-            try:
-                for first, second in runner._chunks(tableau, self._shot_gate(), noise_on):
-                    if second is None:
-                        m = first.shape[0]
-                        ops[k:k + m] = first[:, 0]
-                        values[k:k + m] = first[:, 1]
-                        k += m
-                    else:
-                        ops[k] = first
-                        values[k] = second
-                        deterministic[k] = False
-                        k += 1
-            finally:
-                values = self._keep_records(runner, num_qudits, arrays, k)
-            tableau.modulo()
-            return values
-        # The gate-by-gate loop of simulate, then its results in circuit order.
-        self._run_tableau(SimulationOptions(shots=1))
-        results = self.measurement_results
-        rounds_seen = [0] * len(results)
-        values = []
-        for circuit in self.circuits:
-            for instruction in circuit.operations:
-                if instruction.gate_id in (14, 15, 16):
-                    q = instruction.qudit_index
-                    values.append(results[q][rounds_seen[q]][0].measurement_value)
-                    rounds_seen[q] += 1
-        return np.array(values, dtype=np.int64)
+    def _record_chunks(self, runner, tableau, num_qudits, arrays) -> np.ndarray:
+        """Keep the compiled loop's records, including partial results if a draw raises."""
+        ops, values, deterministic = arrays
+        deterministic.fill(True)
+        k = 0
+        try:
+            for first, second in runner._chunks(tableau, self._shot_gate(), self._tableau_noise_enabled):
+                if second is None:
+                    m = first.shape[0]
+                    ops[k:k + m] = first[:, 0]
+                    values[k:k + m] = first[:, 1]
+                    k += m
+                else:
+                    ops[k] = first
+                    values[k] = second
+                    deterministic[k] = False
+                    k += 1
+        finally:
+            values = self._keep_records(runner, num_qudits, arrays, k)
+        tableau.modulo()
+        return values
 
     def iter_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
                           bit_packed: bool = False):
@@ -5279,7 +5249,7 @@ class Program:
         if type(initial) is PendingIdentity:
             if d == 2 and runner._BIT_ROWS and _LAZY_REFERENCE:
                 # The shot runs on the bit-packed rows of the |0...0> tableau and keeps them until the
-                # tableau is read (see _run_bits_shot): no n x n arrays are made, reduced or packed.
+                # tableau is read (see _run_lazy_shot): no n x n arrays are made, reduced or packed.
                 lazy = runner.LazyTableau.identity(initial, native)
             if lazy is None:
                 tableau = _fresh_default_tableau(n, d)
@@ -5465,7 +5435,8 @@ class Program:
                                np.array(measurement_rows, dtype=np.int64), reference)
         return source, detector_info
 
-    def _simulate_tableau(self, options: SimulationOptions, records: bool = False) -> list:
+    def _simulate_tableau(self, options: SimulationOptions, records: bool = False, *,
+                          array: bool = False) -> list | _ReferenceRecords | np.ndarray | None:
         """
         Runs _run_tableau(options) with a cache of the sampling forms of the pauli_probs tables.
 
@@ -5477,22 +5448,24 @@ class Program:
         Args:
             options (SimulationOptions): The simulation parameters, as for _run_tableau.
             records (bool): As for _run_tableau.
+            array (bool): As for _run_tableau.
 
         Returns:
             list: What _run_tableau returns: a flat list of MeasurementResult objects for one
                 shot, or the 3D list indexed by qudit, measurement round and shot.  With records,
-                a _ReferenceRecords or None.
+                a _ReferenceRecords or None. With array, the outcomes in circuit order.
 
         Raises:
             ValueError: As _run_tableau, including for a pauli_probs table that is not valid.
         """
         self._pauli_samplers = {}
         try:
-            return self._run_tableau(options, records)
+            return self._run_tableau(options, records, array=array)
         finally:
             self._pauli_samplers = None
 
-    def _run_tableau(self, options: SimulationOptions, records: bool = False) -> list:
+    def _run_tableau(self, options: SimulationOptions, records: bool = False, *,
+                     array: bool = False) -> list | _ReferenceRecords | np.ndarray | None:
         """
         Simulates the circuit using the stabilizer tableau method.
         
@@ -5519,6 +5492,9 @@ class Program:
                 compiled gate loop runs it, the results are kept as arrays (a _ReferenceRecords),
                 which `measurement_results` turns into the result objects when it is first read,
                 and this returns them; else it returns None after the same simulation.
+            array: For sample_measurements(method="tableau"): one shot, returning the values in
+                circuit order. Only the output changes; compilation and the copy of the initial
+                tableau happen exactly once even if the runner declines the copy.
         
         Returns:
             If options.shots == 1, a flat list of MeasurementResult objects (one per measurement round) is returned.
@@ -5550,22 +5526,32 @@ class Program:
         results = self._measurement_results
 
         if options.shots == 1 and not records and runner is not None:
-            lazy = runner.bits_shot(self._shot_initial(), self._tableau_noise_enabled)
+            lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled)
             if lazy is not None:
-                return self._run_bits_shot(runner, lazy, results, options)
+                if array:
+                    self.stabilizer_tableau = None
+                    self.__dict__["_lazy_tableau"] = lazy
+                    arrays = runner.record_arrays()
+                    try:
+                        runner.run_lazy_shot(lazy, *arrays)
+                    finally:
+                        values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
+                    return values
+                return self._run_lazy_shot(runner, lazy, results, options)
         compile_operations = _backend.compile_operations
-        length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
+        if options.show_gate:
+            length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
 
         # Iterate over each shot.
         for shot in range(options.shots):
             initial = self._shot_initial()
-            if type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None:
+            fresh = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+            if fresh:
                 # What the deep copy of the tableau it stands for is.
                 self.stabilizer_tableau = initial.make()
             else:
                 self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
             tableau = self._stabilizer_tableau
-            measurement_counts = [0] * num_qudits  
             if records and runner is not None and options.shots == 1 and not options.show_measurement \
                     and runner.accepts(tableau):
                 ops, values, deterministic = runner.run_records(tableau, self._shot_gate(),
@@ -5581,21 +5567,28 @@ class Program:
                 arrays = runner.record_arrays()
                 arrays[0].fill(-1)
                 try:
-                    native_records = runner._native_records(tableau, self._tableau_noise_enabled, arrays)
+                    native_records = runner._native_records(tableau, self._tableau_noise_enabled, arrays, fresh=fresh)
                 except BaseException:
                     # The results before a draw that raised, as the loop below keeps them: the
                     # records are written in order, over operation indices of -1.
                     written = np.flatnonzero(arrays[0] < 0)
-                    _fill_results(results, runner._measured, *arrays,
-                                  int(written[0]) if written.size else arrays[0].shape[0])
+                    count = int(written[0]) if written.size else arrays[0].shape[0]
+                    if array:
+                        self._keep_records(runner, num_qudits, arrays, count)
+                    else:
+                        _fill_results(results, runner._measured, *arrays, count)
                     raise
                 if native_records is not None:
-                    tableau.modulo()
                     ops, values, deterministic = native_records
+                    if array:
+                        return self._keep_records(runner, num_qudits, arrays, ops.shape[0])
                     flat = _fill_results(results, runner._measured, ops, values, deterministic, ops.shape[0])
                     if options.show_measurement:
                         self._print_shot(shot)
                     return None if records else flat
+                if array:
+                    return self._record_chunks(runner, tableau, num_qudits, arrays)
+            measurement_counts = [0] * num_qudits
             if runner is not None and runner.accepts(tableau):
                 for _, measurement_result in runner.run(tableau, self._shot_gate(), self._tableau_noise_enabled):
                     qudit_index = measurement_result.qudit_index
@@ -5610,6 +5603,7 @@ class Program:
                 if options.show_measurement:
                     self._print_shot(shot)
                 continue
+            outcomes = [] if array else None
             apply_gate = self._shot_gate()
             for circuit in self.circuits:
                 # One shot reads the operations once, so new instructions cost no more than the list.
@@ -5624,6 +5618,8 @@ class Program:
 
                     measurement_result = apply_gate(gate)
                     if measurement_result is not None:
+                        if outcomes is not None:
+                            outcomes.append(measurement_result.measurement_value)
                         qudit_index = measurement_result.qudit_index
                         if options.record_tableau:
                             measurement_result.stabilizer_tableau = copy.deepcopy(tableau)
@@ -5653,6 +5649,8 @@ class Program:
                         self.stabilizer_tableau.print_tableau()
                         print("\n")
             self.stabilizer_tableau.modulo()
+            if outcomes is not None:
+                return np.asarray(outcomes, dtype=np.int64)
             if options.show_measurement:
                 self._print_shot(shot)
 
@@ -5669,10 +5667,10 @@ class Program:
         else:
             return self.measurement_results
 
-    def _run_bits_shot(self, runner, lazy, results: list, options: SimulationOptions) -> list:
+    def _run_lazy_shot(self, runner, lazy, results: list, options: SimulationOptions) -> list:
         """
-        The one shot of _run_tableau on bit-packed rows (TableauRunner.bits_shot), with the draws,
-        results and final tableau of the loop below: the tableau stays packed until it is read (a
+        The one shot of _run_tableau in native storage (TableauRunner.lazy_shot), with the draws,
+        results and final tableau of the loop below: the tableau stays private until it is read (a
         LazyTableau), and sdim._native makes the results in the same call.  If the shot raises, the
         results before that are kept and the tableau is where the shot stopped, as in the loop.
         """
@@ -5680,7 +5678,11 @@ class Program:
         self.stabilizer_tableau = None
         self.__dict__["_lazy_tableau"] = lazy
         cls = MeasurementResult
-        flat = runner.run_bits_results(lazy, cls, _fast_result_class(cls), results)
+        flat = runner.run_lazy_results(lazy, cls, _fast_result_class(cls), results,
+                                       defer_rounds=not options.show_measurement)
+        if type(flat) is tuple:
+            flat, groups = flat
+            self.__dict__["_reference_records"] = _SingleShotResults(groups)
         if options.show_measurement:
             self._print_shot(0)
         return flat
