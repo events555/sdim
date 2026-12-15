@@ -1966,6 +1966,10 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
 
 # Who refuses T and T_INV when a Program is built or run.
 _PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulator)"
+# Program() makes a default tableau of this many qudits or more itself, as at bc3bd5d: its n x n
+# blocks (8 TiB each at 2**20) fail to allocate there at once, while a pending one is made only after
+# a shot has built its per-qudit result lists, which take all memory from about 2**31 qudits on.
+_PENDING_MAX_QUDITS = 1 << 20
 _NON_CLIFFORD_ID_SET = frozenset(NON_CLIFFORD_GATE_IDS)
 # Up to this many gate ids, _refuse_non_clifford_gates looks them up in the set above.
 _SMALL_ID_SCAN = 256
@@ -4355,7 +4359,7 @@ class Program:
         if tableau is None:
             if isprime(circuit.dimension):
                 n, d = circuit.num_qudits, circuit.dimension
-                if type(n) is int and type(d) is int and n >= 0:
+                if type(n) is int and type(d) is int and 0 <= n < _PENDING_MAX_QUDITS:
                     # ExtendedTableau(n, d) and its copy, made when one of them is first read.
                     pending = PendingIdentity(n, d)
                     if type(self) is Program:

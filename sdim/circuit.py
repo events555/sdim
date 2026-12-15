@@ -9,6 +9,7 @@ from bisect import bisect_right
 from _thread import RLock, allocate_lock
 import math
 import os
+import sys
 import numpy as np
 import operator
 
@@ -767,7 +768,9 @@ class Circuit:
         return self.__dict__
 
     def __setstate__(self, state):
-        self.__dict__.update(state)
+        # Interned names, as pickle sets them without a __setstate__ (a loaded circuit pickles again
+        # to the bytes it did at bc3bd5d, whose Circuit had none).
+        self.__dict__.update((sys.intern(k) if type(k) is str else k, v) for k, v in state.items())
         self._run_lock = RLock()
     
     def add_gate(self, gate_name: str, control: Union[int, List[int], None] = None, target: Union[int, List[int], None] = None, **kwargs):

@@ -8,6 +8,7 @@ gc test of test_circuit_bulk.py are in those files.
 """
 
 import math
+import pickle
 import random
 import sys
 import threading
@@ -16,6 +17,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program
+from sdim.tableau.tableau_prime import ExtendedTableau
 from sdim.dem import line_probability
 
 from .test_frame_cache_threads import _memory
@@ -275,6 +277,35 @@ def test_program_runs_circuits_made_without_circuit_init(make):
         assert len(circuit.operations) == len(_circuit_fields().operations) + 1
     assert _raised(lambda: Program([_circuit_fields()])) == (
         AttributeError, "'list' object has no attribute 'operations'")
+
+
+@pytest.mark.parametrize("protocol", [2, pickle.HIGHEST_PROTOCOL])
+def test_a_loaded_circuit_pickles_as_at_bc3bd5d(protocol):
+    """bc3bd5d's Circuit had no __setstate__, so pickle interned the attribute names of a loaded
+    circuit and a pickle of it (or of a Program holding it) wrote each name once, sharing
+    "dimension" with its GateData.  The added __setstate__ kept the unpickler's own strings, and
+    such a pickle grew by a copy of the name."""
+    circuit = Circuit(2, 3)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", [0, 1])
+    first = pickle.dumps(circuit, protocol=protocol)
+    again = pickle.dumps(pickle.loads(first), protocol=protocol)
+    assert first.count(b"dimension") == again.count(b"dimension") == 1
+    assert str(pickle.loads(again)) == str(circuit)
+    program = pickle.loads(pickle.dumps(Program(circuit), protocol=protocol))
+    assert pickle.dumps(program, protocol=protocol).count(b"dimension") == 1
+
+
+def test_a_program_too_large_for_its_tableau_fails_in_program_as_at_bc3bd5d():
+    """bc3bd5d's Program() made the default tableau, so a size whose blocks cannot be allocated raised
+    there at once.  With the tableau pending, Program(Circuit(2**40, 2)) returned, and its first shot
+    built a result list per qudit for about a minute, until memory ran out, before making it."""
+    n = 2 ** 40
+    with pytest.raises((MemoryError, ValueError)) as eager:
+        ExtendedTableau(n, 2)
+    with pytest.raises(type(eager.value)) as lazy:
+        Program(Circuit(n, 2))
+    assert str(lazy.value) == str(eager.value)
 
 
 @pytest.mark.parametrize("cls", [Program, _SubProgram])
