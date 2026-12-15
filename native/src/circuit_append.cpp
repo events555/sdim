@@ -28,6 +28,7 @@
 #include <Python.h>
 #include <structmember.h>
 
+#include <cstdint>
 #include <vector>
 
 namespace nb = nanobind;
@@ -797,7 +798,7 @@ struct Copy {
     PyObject* gate_data = nullptr;        // borrowed
     PyObject* fields = nullptr;           // its __dict__ (borrowed)
     unsigned int type_version = 0;
-    unsigned long epoch = 0;
+    std::uint64_t epoch = 0;
     Gates gates;
 };
 
@@ -808,8 +809,8 @@ struct Pristine {
     PyObject* aliases = nullptr;          // strong
     PyTypeObject* gate_type = nullptr;    // strong
     unsigned int gate_type_version = 0;
-    unsigned long epoch = 1;
-    unsigned long resolved_epoch = 1;     // the epoch of resolved
+    std::uint64_t epoch = 1;
+    std::uint64_t resolved_epoch = 1;     // the epoch of resolved
     unsigned int resolved_type_version = 0;  // the type version of the copies resolved is for (a
                                           // change to GateData, get_gate_name say, changes it)
     std::vector<Resolved> resolved;
@@ -823,7 +824,7 @@ Copy copies[copy_count];
 int next_copy = 0;
 Copy* last_copy = nullptr;
 
-unsigned long resolved_generation = 0;    // changed whenever a list of Resolved changes
+std::uint64_t resolved_generation = 0;    // changed whenever a list of Resolved changes
 bool known_changed = false;
 
 int on_dict_event(PyDict_WatchEvent event, PyObject* dict, PyObject*, PyObject*) {
@@ -1109,7 +1110,7 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
             nb::object entry = nb::borrow(r->entry), id = nb::borrow(r->id), name = nb::borrow(r->name);
             nb::object defaults = nb::borrow(r->defaults), last = nb::borrow(r->last_given), given;
             std::size_t index = r - list->data();
-            unsigned long generation = resolved_generation;
+            std::uint64_t generation = resolved_generation;
             int done = emit(block, gate_data, gate_name, control, target, kwargs, entry.ptr(), id.ptr(), name.ptr(),
                             defaults.ptr(), dimension, last.ptr(), given);
             // Code run by emit (a collection, say) may have changed the kept lookups.
