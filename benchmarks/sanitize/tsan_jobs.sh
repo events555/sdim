@@ -21,7 +21,8 @@ PT="python -P -m pytest -q -p no:cacheprovider --import-mode=append"
 {
   for f in test_circuit_bulk test_dem_backward test_dem_fast_paths test_dem_fast test_dem_fault_count test_dem_fired \
            test_dem_postselect test_dem_sampler_compiled test_dem_sampler_dtype test_dem_sparse test_dem_table_sampler \
-           test_frame_cache_threads test_jit_modes test_magic_sampler test_native_first_call test_shared_builds; do
+           test_frame_cache_threads test_jit_modes test_magic_sampler test_native_first_call test_shared_builds \
+           test_native_compile test_frame_cache test_frame_packed test_tableau_runner; do
     echo "sdim_$f $SRC 1 $PT tests/$f.py"
   done
   for f in test_dem_fast_paths test_dem_sampler_compiled test_dem_postselect test_dem_bit_packed test_frame_sampler test_program; do
@@ -33,6 +34,7 @@ PT="python -P -m pytest -q -p no:cacheprovider --import-mode=append"
     echo "stress_perthread_$s /tmp 1 env STRESS_SHARED=0 python -P $STRESS_SCRIPT 40 $s"
   done
   echo "shepherd_thread $SRC/shepherd 1 $PT tests -k thread"
+  echo "shepherd_magic_exact_correction $SRC/shepherd 1 $PT tests/test_magic_exact_correction.py"
   echo "shepherd_pymatching_batch_nt4 $SRC/shepherd 4 $PT tests/test_pymatching_batch.py"
 } | xargs -P "${P:-8}" -L 1 bash -c 'job "$@"' _
 sort "$L/jobs.tsv" -o "$L/jobs.tsv"
