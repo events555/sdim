@@ -207,8 +207,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # Seconds per shot of the last blocks decoded by `_decode_certified` and by
         # `_decode_batch` alone, which `_certifies` weighs (None until measured), the blocks
         # seen, whether a block was decoded each way, the seconds `_decode_batch` took in all,
-        # and whether the observables are a coboundary (None until `_worth_building` asks).
-        self._costs = [None, None, 0, False, False, 0.0, None]
+        # whether the observables are a coboundary (None until `_worth_building` asks), and the
+        # seconds per shot of `_decode_batch`'s first block (`_block_shots`).
+        self._costs = [None, None, 0, False, False, 0.0, None, None]
 
     def _build_native(self, found=None) -> bool:
         """
@@ -378,7 +379,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         start = 0
         while start < shots:
             certified = self._batch and self._certifies(shots - start, start == 0)
-            stop = start + (wide if certified else step)
+            stop = start + (wide if certified else self._block_shots(step, shots - start))
             block = detections[start:stop]
             begin, start = start, stop
             if self._batch:
@@ -511,14 +512,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if per_shot is None:
             return False
 
-        native = _native_tables()
-
         def pays(cob: bool) -> bool:
-            if native:
-                cost = _BUILD_SCALE * (_NATIVE_BUILD_SECONDS + len(self.edge_u) * _NATIVE_BUILD_SECONDS_PER_EDGE[cob])
-            else:
-                cost = _BUILD_SCALE * ((0 if _LOADED else _BUILD_SECONDS)
-                                       + len(self.edge_u) * _BUILD_SECONDS_PER_EDGE[cob])
+            cost = self._build_cost(cob)
             return remaining * per_shot * _GAIN[cob] >= cost or (
                 first and costs[5] >= max(_AMORTIZE * cost, _SHORT_RUN_SECONDS))
 
@@ -530,6 +525,41 @@ class CompiledMatchingDecoder(CompiledDecoder):
                                   self.num_observables, self._adj_start, self._adj_other, self._adj_edge)
         return pays(costs[6])
 
+    def _build_cost(self, cob: bool) -> float:
+        """`_worth_building`'s estimate of the seconds that making the tables takes."""
+        if _native_tables():
+            return _BUILD_SCALE * (_NATIVE_BUILD_SECONDS + len(self.edge_u) * _NATIVE_BUILD_SECONDS_PER_EDGE[cob])
+        return _BUILD_SCALE * ((0 if _LOADED else _BUILD_SECONDS) + len(self.edge_u) * _BUILD_SECONDS_PER_EDGE[cob])
+
+    def _block_shots(self, step: int, remaining: int) -> int:
+        """
+        The shots of `decode_shots`' next block for `_decode_batch`: `step`, or, with sdim's
+        native kernels (`_native_tables`) while `_decode_batch`'s seconds per shot are unknown
+        and the tables undecided, `step >> _PROBE_SHIFT` when at least `step` shots remain.
+        The first of these probes prepares PyMatching's graph and is not timed; the second is
+        taken only when the tables could pay for themselves in this call even at the seconds
+        per shot of the first, which bound them from above. The call so learns, after a small
+        block rather than a whole one, whether the tables pay in its own remaining shots (a
+        fresh decoder's one call of 200,000 shots at repetition L = 3 is two blocks, which
+        would otherwise both be decoded before it knows). The predictions are the same for
+        any blocks.
+
+        Args:
+            step: The shots of a whole block.
+            remaining: The shots of this `decode_shots` call from the next block on.
+        """
+        costs = self._costs
+        if (remaining < step or self._certified is not None or costs[1] is not None or self.fast
+                or not self._batch or not _native_tables()):
+            return step
+        if costs[4]:
+            bound = costs[7]
+            if bound is None or remaining * bound * _GAIN[True] < self._build_cost(True):
+                return step
+        elif not math.isfinite(self._build_cost(True)):
+            return step
+        return max(1, step >> _PROBE_SHIFT)
+
     def _timed(self, certified: bool, began: float, shots: int) -> None:
         """Records the seconds per shot of a block that `_certifies` chose to decode as it did."""
         if not self._batch or self.fast or self._certified is False or shots == 0:
@@ -538,9 +568,12 @@ class CompiledMatchingDecoder(CompiledDecoder):
         costs[2] += 1
         if not certified:
             costs[5] += time.perf_counter() - began
-        # The first block of each kind also prepares PyMatching's graph, so it is not timed.
+        # The first block of each kind also prepares PyMatching's graph, so it is not timed; its
+        # seconds per shot bound `_decode_batch`'s from above (`_block_shots`).
         if costs[3 + (not certified)]:
             costs[0 if certified else 1] = (time.perf_counter() - began) / shots
+        elif not certified:
+            costs[7] = (time.perf_counter() - began) / shots
         costs[3 + (not certified)] = True
 
     def _decode_certified(self, block: np.ndarray, buffer: np.ndarray, out: np.ndarray):
@@ -1283,6 +1316,8 @@ _GAIN = (0.12, 0.25)
 _AMORTIZE = 3
 # Many small calls make the tables only once `_decode_batch` has taken this long in all.
 _SHORT_RUN_SECONDS = 0.05
+# `_block_shots`' probes are blocks this many times smaller than a whole one.
+_PROBE_SHIFT = 4
 _BUILD_SCALE = 1.0
 _LOADED = False
 
