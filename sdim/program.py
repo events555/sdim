@@ -5469,7 +5469,9 @@ class Program:
         else:
             draws = sum(1 for rounds in self._measurement_results for shots in rounds for result in shots
                         if not result.deterministic)
-        replay = random.Random()
+        # A generator set to state_before: made without __init__, which would seed it from
+        # os.urandom first (about 15 us) for setstate to overwrite.
+        replay = random.Random.__new__(random.Random)
         replay.setstate(state_before)
         # The calls themselves where _choice_draws has yet to check its fast path and there are
         # few: a cache made and never used should not pay for that check.

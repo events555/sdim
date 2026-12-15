@@ -513,6 +513,33 @@ def test_first_call_cache_limit(monkeypatch):
         assert program._frame_cache is not None
 
 
+@pytest.mark.parametrize("replay_calls", [0, 1024])
+@pytest.mark.parametrize("d", (2, 3, 65537))
+def test_first_call_cache_leaves_the_random_checks_to_its_first_use(d, replay_calls, monkeypatch):
+    """A cache made at the first call checks the reference shot's draws by replaying them, with the
+    calls themselves up to _REPLAY_CALLS draws, and leaves _choice_draws' and _mt_reader's checks of
+    the standard library to the call that uses it: the calls equal those of fresh programs."""
+    monkeypatch.setattr(sdim_program, "_SHARE_FRAME_CACHES", False)
+    monkeypatch.setattr(sdim_program, "_FAST_CHOICE", None)
+    monkeypatch.setattr(sdim_program, "_MT_READER", None)
+    monkeypatch.setattr(sdim_program, "_REPLAY_CALLS", replay_calls)
+    c = _memory(d)
+    random.seed(d)
+    np.random.seed(d % 2 ** 32)
+    program = Program(c)
+    _check_against_fresh(program, "sample_detectors", 20, lambda: Program(c))
+    cache = program._frame_cache
+    assert cache is not None and cache.draws > 0 and cache.state_key is False
+    assert sdim_program._MT_READER is None
+    assert (sdim_program._FAST_CHOICE is None) == (replay_calls > 0)
+    for k, method in enumerate(["sample_detectors", "sample_measurements", "sample_detectors"]):
+        if k == 1:
+            random.seed(d + 1)
+        _check_against_fresh(program, method, 20, lambda: Program(c))
+        assert program._frame_cache is cache
+    assert cache.state_key is not False and sdim_program._FAST_CHOICE is not None
+
+
 def test_first_call_keeps_no_cache_that_copies_the_tableau(monkeypatch):
     """The first call keeps a cache only for the pending default tableau, which it does not copy: an initial
     tableau made or given, or one under a copyreg entry, is copied from the second call on only, as
