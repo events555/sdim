@@ -46,7 +46,15 @@ def test_some_probability_does_not_survive_the_round_trip_here():
 
 @pytest.mark.parametrize("q", [2, 3, 65537])
 def test_higher_ranks_keep_the_formula(q):
-    """Ranks 2 and up round the formula once (see tests/test_exact_merge.py): within an ulp or two of libm's."""
+    """Ranks 2 and up are within 2 ulp of the C library's -expm1(q ** (1 - k) * log1p(-p)).
+
+    Until b1459c8 this asserted equality with that formula. Since then each step (log1p, the weight
+    1/q**(k-1) and 1 - exp) is correctly rounded by `sdim._class_math`, the same on every platform, and
+    glibc's log1p and expm1 are not correctly rounded: on Linux about 8% of inputs change by 1 or 2 ulp,
+    and 0.43276706790505337 does at k = 2 for each q here. Equality with a C library would only hold where
+    it rounds correctly, so this keeps the 2 ulp distance. Equality with the correctly rounded steps and
+    the error against the exact value are tested with mpmath in tests/test_audit_restored.py.
+    """
     for p in (0.43276706790505337, 0.01, 0.3):
         for k in (2, 3):
             formula = -math.expm1(float(q) ** (1 - k) * math.log1p(-p))

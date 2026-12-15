@@ -475,36 +475,46 @@ def test_lazy_reference_matches_the_dense_reference(monkeypatch):
     monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
     outcome = runner.measurement_outcome
     rng = random.Random(41)
+    wrapped_seen = []
     for seed in range(24):
         circuit = _ir_circuit(2, 5000 + seed, plain=seed % 3 != 2)
         shots = rng.choice([1, 9, 300])
         fail_at = rng.choice([None, None, 0, 1, 3])
-        runs = []
-        for lazy in (True, False):
-            draws = [0]
+        # The stock draw runs the lazy or the dense reference shot; a wrapped one (counting, raising
+        # at fail_at) is not stock, so it runs the gate loop whatever _LAZY_REFERENCE says.
+        for wrapped in (False, True):
+            runs = []
+            for lazy in (True, False):
+                draws = [0]
+                taken = len(lazy_seen)
 
-            def draw(d):
-                if draws[0] == fail_at:
-                    raise RuntimeError("draw")
-                draws[0] += 1
-                return outcome(d)
+                def draw(d):
+                    if draws[0] == fail_at:
+                        raise RuntimeError("draw")
+                    draws[0] += 1
+                    return outcome(d)
 
-            with monkeypatch.context() as m:
-                m.setattr(program_module, "_LAZY_REFERENCE", lazy)
-                m.setattr(runner, "measurement_outcome", draw)
-                random.seed(seed)
-                np.random.seed(seed)
-                program = Program(circuit)
-                try:
-                    result = [(a.dtype, a.shape, a.tobytes())
-                              for a in map(np.asarray, program.sample_detectors(shots=shots, dtype="auto"))]
-                except Exception as error:
-                    result = (type(error), str(error))
-                records = [[[(r.qudit_index, r.deterministic, r.measurement_value) for r in s] for s in rounds]
-                           for rounds in program.measurement_results]
-                runs.append((result, random.getstate(), records, _tableau_state(program), draws[0]))
-        assert runs[0] == runs[1]
+                with monkeypatch.context() as m:
+                    m.setattr(program_module, "_LAZY_REFERENCE", lazy)
+                    if wrapped:
+                        m.setattr(runner, "measurement_outcome", draw)
+                    random.seed(seed)
+                    np.random.seed(seed)
+                    program = Program(circuit)
+                    try:
+                        result = [(a.dtype, a.shape, a.tobytes())
+                                  for a in map(np.asarray, program.sample_detectors(shots=shots, dtype="auto"))]
+                    except Exception as error:
+                        result = (type(error), str(error))
+                    records = [[[(r.qudit_index, r.deterministic, r.measurement_value) for r in s] for s in rounds]
+                               for rounds in program.measurement_results]
+                    runs.append((result, random.getstate(), records, _tableau_state(program), draws[0]))
+                assert not (wrapped and any(lazy_seen[taken:]))
+                if wrapped:
+                    wrapped_seen.extend(lazy_seen[taken:])
+            assert runs[0] == runs[1]
     assert sum(lazy_seen) > 5 and lazy_seen.count(False) >= sum(lazy_seen)
+    assert wrapped_seen     # the wrapped draws reached _fused_reference, which took neither shot
 
 
 _EXTRA_EXPRESSIONS = ["rec[-1] * rec[-2]", "2 * rec[-1] + 3", "(rec[-1] - rec[-2]) % 2", "rec[-1] ** 2",

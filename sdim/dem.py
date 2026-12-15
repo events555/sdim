@@ -756,8 +756,9 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
     integer arithmetic only). Each step is then the same on every platform and
     every Python version, while the `pow`, `log1p` and `expm1` of a C library
     are not correctly rounded and differ between libraries. Where glibc's
-    log1p and expm1 round correctly, which is almost everywhere, the result is
-    the one glibc gave.
+    log1p and expm1 round correctly the result is the one glibc gave, but they
+    misround often enough that on Linux about 8% of results differ from
+    glibc's in the last bit or two.
 
     Args:
         pi (float): Probability of the rank-k mechanism.
@@ -828,17 +829,23 @@ def merge_subgroup_probabilities(*pis: float) -> float:
     Raises:
         ValueError: If a probability is not in [0, 1] (NaN included).
     """
-    if len(pis) == 2:
+    if len(pis) == 2 and isinstance(pis[0], float) and isinstance(pis[1], float):
         return _merge_pair(*pis)
     for pi in pis:
         if not 0.0 <= pi <= 1.0:
             raise ValueError(f"cannot merge a mechanism with probability {pi}: it is not in [0, 1]")
-    # Each pi is n / 2**e exactly, so 1 - prod(1 - pi) is (2**E - prod(2**e - n)) / 2**E, E = sum(e),
-    # and the division of two Python ints is correctly rounded.
-    ratios = [pi.as_integer_ratio() for pi in pis]
+    # Each pi is n / m exactly, so 1 - prod(1 - pi) is (M - prod(m - n)) / M, M = prod(m), and the
+    # division of two Python ints is correctly rounded. For a float, m is a power of 2.
+    ratios = [_ratio(pi) for pi in pis]
     keep = _product([den - num for num, den in ratios])
-    den = 1 << sum(den.bit_length() - 1 for _, den in ratios)
+    den = _product([den for _, den in ratios])
     return (den - keep) / den
+
+
+def _ratio(pi) -> tuple:
+    """pi as (numerator, denominator); NumPy integers and 0-d arrays, which lack as_integer_ratio, through float."""
+    as_ratio = getattr(pi, "as_integer_ratio", None)
+    return as_ratio() if as_ratio is not None else float(pi).as_integer_ratio()
 
 
 def _product(values: list) -> int:
@@ -1328,7 +1335,11 @@ class DetectorErrorModel:
                     continue
                 prev = merged.get(key)
                 if prev is not None:
-                    prev.probability = _merge_pair(prev.probability, mech.probability)
+                    try:
+                        prev.probability = _merge_pair(prev.probability, mech.probability)
+                    except (TypeError, AttributeError):
+                        # A probability that is not a float, such as a NumPy integer or 0-d array.
+                        prev.probability = merge_subgroup_probabilities(prev.probability, mech.probability)
                     parts = sources.get(key)
                     if parts is None:
                         sources[key] = [prev.source, mech.source]
