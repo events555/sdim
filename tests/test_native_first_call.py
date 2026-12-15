@@ -1477,3 +1477,47 @@ def test_sampler_calls_of_few_rows_continue_one_stream(q):
             total += shots
         assert np.array_equal(np.concatenate([p[0] for p in parts]), whole[0])
         assert np.array_equal(np.concatenate([p[1] for p in parts]), whole[1])
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_kept_scratch_does_not_change_results():
+    """
+    The native compile keeps its working vectors per thread between calls: DEMs and frame samples
+    made after larger and smaller circuits, and DEMs made from several threads at once, are those
+    of a thread that has made nothing before.
+    """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from sdim.dem import DetectorErrorModel
+
+    circuits = [_dem_circuit(q, 1300 + s) for q in (2, 3, 5) for s in range(6)]
+    circuits += [_ir_circuit(q, 1400 + s) for q in (2, 3) for s in range(4)]
+
+    def dem(c):
+        try:
+            return str(DetectorErrorModel.from_circuit(c, check_dimension_prime=False))
+        except Exception as error:
+            return (type(error), str(error))
+
+    def both(c):
+        return dem(c), _frame_run(c, 11, 40)[0]
+
+    def fresh(c):
+        box = []
+        t = threading.Thread(target=lambda: box.append(both(c)))
+        t.start()
+        t.join()
+        return box[0]
+
+    expected = [fresh(c) for c in circuits]
+    order = list(range(len(circuits)))
+    random.Random(5).shuffle(order)
+    order.sort(key=lambda i: -len(_backend.compile_operations(circuits[i])))
+    for i in order:
+        assert both(circuits[i]) == expected[i]
+    # The DEM build borrows NumPy's global generator, so only DEMs are made concurrently.
+    with ThreadPoolExecutor(4) as pool:
+        for i, got in zip(order * 3, pool.map(dem, [circuits[i] for i in order * 3])):
+            assert got == expected[i][0]
+    for i in order:
+        assert _frame_run(circuits[i], 11, 40)[0] == expected[i][1]

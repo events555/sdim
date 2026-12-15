@@ -183,6 +183,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- `Program.sample_measurements(shots, method="tableau")` runs each shot on the stabilizer tableau,
+  noise included, as `simulate(shots=1)` does, and returns the outcomes as an array (one column per
+  M, M_X and RESET in circuit order, as the default `method="frame"`) without building a
+  `MeasurementResult` per outcome. Row s holds the values of the s-th of `shots` successive
+  `simulate(shots=1)` calls, with the same draws from `random` and `np.random`; afterwards
+  `measurement_results` (made when first read) and `stabilizer_tableau` are those of the last shot.
+  `simulate` itself is unchanged.
+- A tableau shot whose random draw raises now leaves the same tableau, phases included, as the
+  gate-by-gate loop at q = 2 too: the packed engine (native and numba) set the measured row's phase
+  before the draw, so the phase of that row differed.
+- `simulate` and the array samplers keep the result of the detector record-reference check of an
+  operation store until its next append, used while its detector params hold the same expressions
+  (read in one native pass), so a repeated call does not parse them again.
+
 - The one-shot q = 2 tableau `simulate` draws its random outcomes in C++ when the generator is
   stock: `random.Random` (or a subclass that keeps its `choice`, `_randbelow` and `getrandbits`),
   as the module's or `private_draws`'s generator. It calls the generator's own `getrandbits` as

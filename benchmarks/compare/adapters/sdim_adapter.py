@@ -7,6 +7,7 @@ is also what the tests use to check the writer op by op.
 
 from __future__ import annotations
 
+import inspect
 import os
 import random
 import sys
@@ -442,6 +443,24 @@ def step_tableau_run(ctx):
         t = time.perf_counter()
         Program(full).simulate(shots=1)
         extra["with_resets_s"] = time.perf_counter() - t
+    # The same shot through the array API, like-for-like with a simulator that returns plain
+    # outcomes (sdim builds a MeasurementResult per outcome in simulate): the timings and whether
+    # its M columns are the record of simulate's shot above under the same seed.
+    # It runs on a fresh copy of the circuit: reading c.operations above turned c's operation store
+    # into a list, which small circuits then run gate by gate (simulate as well).
+    if "method" in inspect.signature(Program.sample_measurements).parameters:
+        fresh = to_sdim(ir if keep else _without_fresh_resets(ir))
+        _seed(ctx.settings, 5)
+        array = time_call(lambda: Program(fresh).sample_measurements(1, method="tableau"), ctx.settings)
+        _seed(ctx.settings, 5)
+        expected = Program(c)
+        expected.simulate(shots=1)
+        _seed(ctx.settings, 5)
+        row = Program(c).sample_measurements(1, method="tableau")[0]
+        is_m = [op.name in ("M", "M_X") for op in c.operations if op.name in ("M", "M_X", "RESET")]
+        extra["array_first_s"] = array["first"]
+        extra["array_values_s"] = array["values"]
+        extra["array_matches"] = row[np.array(is_m, dtype=bool)].tolist() == _record_values(c, expected.measurement_results)
     out["extra"] = extra
     return out
 
