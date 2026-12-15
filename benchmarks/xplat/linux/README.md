@@ -1,0 +1,62 @@
+# Linux x86_64 wheels as the GitHub pipeline builds them (no GitHub Actions)
+
+These scripts rerun, on a Linux x86_64 host without root, docker or emulation, every job of
+`.github/workflows/wheels.yml` that runs on Linux x86_64:
+
+- `binary` on `ubuntu-latest`: cibuildwheel v4.4.0 builds cp311-cp314 in the image it pins,
+  `quay.io/pypa/manylinux_2_28_x86_64@sha256:0f9ea13290d1f6b5c77cffbade29e127b0b1905a240afa4d79a18f5276c1a08d`,
+  repairs them with auditwheel and runs `[tool.cibuildwheel]`'s test-command (with the cp313 override:
+  fingerprints in every mode and the test suite);
+- `pure`, `source` (its `ubuntu-latest` entry) and `no-compiler` (container `python:3.13-slim`), with
+  their `run:` steps taken unchanged from the workflow.
+
+They were written on NERSC Perlmutter login nodes (SLES 15, AMD EPYC 7713) for WP7. The containers are
+image rootfs trees fetched with the registry HTTP API and entered with a static `proot` (v5.5.0), natively.
+Downloads go to `$XDL` (default `/pscratch/sd/s/sohan100/sdim-xplat-linux/dl`, about 700 MB); everything
+else to node-local `$XBASE` (default `/tmp/sdim-xlinux`, about 2 GB per container). `proot` is
+`$XDL/bin/proot` (sha256 `db185300…ec0`, the static v5.5.0 build also used by `../aarch64`).
+
+| script | does |
+| --- | --- |
+| `fetch_image.py <image[:tag\|@digest]> <dir>` | Fetches an image's linux/amd64 manifest, config and layers from its registry (quay.io, Docker Hub), checks every sha256, writes `layers.txt`. |
+| `setup_rootfs.sh <image dir> [dest]` | Applies the layers (OCI whiteouts) into `$XBASE/img/<image>/rootfs` and writes the image's ENV to `rootfs.env`. 55 s for manylinux (1.7 GB), 4 s for python:3.13-slim. |
+| `setup_runner.sh` | Makes the stand-in for `ubuntu-latest` (= ubuntu-26.04) from `ubuntu:26.04`: build-essential, CMake 4.5.1 and Ninja 1.13.2 in /usr/local/bin, CPython 3.13.18 of actions/python-versions in /opt/hostedtoolcache and setup-python's variables. |
+| `xrun.sh <rootfs> cmd...` | Runs a command in a rootfs: `env -i`, the image's ENV, `HOME=/root`, thread variables 1, host /dev /proc /sys and DNS files bound. `XENV` adds variables, `XBIND` proot options, `XWD` the working directory. |
+| `mkcontainer.sh <name> <repo.tar.gz\|dir>` | Copies the manylinux rootfs to `$XBASE/c/<name>/rootfs`, the project to `/project`, cibuildwheel's constraints files and `test_fail.py` to `/cibw`. |
+| `cibw_config.py <pyproject> <identifier> <option>` | Resolves one `[tool.cibuildwheel]` option for an identifier (linux table, overrides, inherit), as cibuildwheel's options.py. |
+| `cibw_inner.sh` (in the container, via `cibw.sh <name> <step> <identifier> ...`) | The steps of cibuildwheel's `platforms/linux.py`: `build` (python -m build + auditwheel repair -> `/output`), `testvenv` (virtualenv from the constraints, the wheel with its dependencies, test-requires), `test <id> [items]` (the test-command joined by ` && `, in `test_cwd`), `chunk <id> <item> <i/n>` (one pytest item split with `plug/chunkplug.py`), `pinnedvenv`, `run`. |
+| `build_all.sh <name> <repo.tar.gz>` | `mkcontainer.sh` then `build` for the four identifiers; `summary.txt` with times, sha256 and sizes. `SOURCE_DATE_EPOCH` is passed in when set (wheels.yml does not set it). `JOBS` (default 16) caps the C++ jobs. |
+| `test_wheels.sh <name>` | The test step for each wheel: test venv, a check that sdim and sdim._native come from site-packages, the default test-command (cp311, cp312, cp314), the cp313 override (items 1-2, item 3 fingerprints, item 4 split in `CHUNKS`), and (`EXTRA=1`) the cp313 fingerprint command in the other venvs too. `P` jobs at a time (`jobs.sh`). |
+| `inspect_wheels.sh <wheel>...` | Per wheel: size, sha256; per .so: NEEDED, highest GLIBC/GLIBCXX/CXXABI/GCC versions, undefined symbols, build-id; `auditwheel show`. |
+| `gha_steps.py <workflow> <job> <dir>` | Writes the `run:` steps of a job unchanged, with the shell GitHub uses for each. |
+| `run_job.sh <pure\|source\|no-compiler> <repo.tar.gz> <name>` | Runs those steps in a copy of the right rootfs (workspace `/home/runner/work/sdim/sdim`, or `/__w/sdim/sdim` with `HOME=/github/home` for the container job), stopping at the first failing step. |
+| `zipdiff.py <a.whl> <b.whl>` | Compares two wheels member by member (contents, timestamps, modes, order). |
+| `ovf_probe.py`, `ovf_probe2.py` | Reproduce the order dependence of `test_shot_counts_beyond_int64_raise_as_without_the_extension` (report, defect D1). |
+
+## Running it
+
+```sh
+S=benchmarks/xplat/linux
+python3 $S/fetch_image.py quay.io/pypa/manylinux_2_28_x86_64@sha256:0f9ea13290d1f6b5c77cffbade29e127b0b1905a240afa4d79a18f5276c1a08d $XDL/manylinux_2_28_x86_64
+python3 $S/fetch_image.py python:3.13-slim $XDL/python-3.13-slim
+python3 $S/fetch_image.py ubuntu:26.04 $XDL/ubuntu-26.04
+# setup-python's CPython: python-3.13.18-linux-26.04-x64.tar.gz from actions/python-versions -> $XDL/setup-python/
+$S/setup_rootfs.sh manylinux_2_28_x86_64; $S/setup_rootfs.sh python-3.13-slim; $S/setup_runner.sh
+# cibuildwheel's resources (constraints, test_fail.py) and --print-build-identifiers:
+python3 -m venv $XBASE/hostvenv-cibw && $XBASE/hostvenv-cibw/bin/pip install cibuildwheel==4.4.0
+$S/build_all.sh b12a-ci repo.tar.gz             # the four wheels, as on GitHub (no SOURCE_DATE_EPOCH)
+P=15 $S/test_wheels.sh b12a-ci                  # their tests
+$S/run_job.sh pure repo.tar.gz b12a-pure
+$S/run_job.sh source repo.tar.gz b12a-source
+$S/run_job.sh no-compiler repo.tar.gz b12a-nocc
+```
+
+On a compute node the same commands work: set `XBASE` to node-local storage (`/tmp`), keep `XDL` on
+pscratch, and run `setup_rootfs.sh`/`setup_runner.sh` once per node. The login-node rules of WP7
+(nice 19, at most 16 processes, one thread per process) are built in: `JOBS`, `P` and `CHUNKS` set the
+process counts.
+
+Differences from GitHub's runner, all listed in the report: proot instead of docker (no network
+sandbox, the real user instead of root), the host's kernel and CPU, ninja capped by
+`CMAKE_BUILD_PARALLEL_LEVEL`, `NUMBA_NUM_THREADS=1`, and builds and tests scheduled in parallel
+instead of one identifier after the other.
