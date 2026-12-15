@@ -11,6 +11,15 @@
 // What it does faster: a fill steps the generator through a word's 64 outputs and then
 // scrambles them and gathers their top bits several at a time (AVX2 or AVX-512), and the per-shot
 // state of the loops stays in registers.
+//
+// Fill words in lanes (AVX2 and AVX-512, whole words only): the fills between two noise draws use
+// consecutive outputs of the stream, 64 to a word, so runs of 8 c such words (c = 2 .. 16) are
+// made 8 lanes at once.  The xoshiro256** step is linear over GF(2) on its 256-bit state, so the
+// state 64 c i steps on is J^(c i) applied to the current one, with J = (step)^64 a fixed
+// 256 x 256 bit matrix (tables of J^(2^j) built once by stepping the unit states); lane i starts
+// there and makes c words, and the generator goes on from where the last lane stops.  Each word,
+// and the state after them, is thus the one of stepping one word after the other: the same
+// numbers, at every instruction set (the scalar one steps serially).
 #include "frame_events.hpp"
 
 #include <nanobind/ndarray.h>
@@ -111,6 +120,214 @@ SDIM_FE_INLINE void fill_bits(Rng& g, uint64_t* lo, int64_t width, int kind) {
         lo[w] = pack_scalar(buf, n);
     }
 }
+
+// The maps state -> state after 64 * 2^j steps, j = 0 .. 6, as 64 tables (one per 4-bit nibble of
+// the state) of the images of the 16 nibble values.
+struct JumpTables {
+    static constexpr int kPowers = 7;
+    alignas(64) uint64_t t[kPowers][64][16][4];
+
+    JumpTables() {
+        uint64_t col[256][4];
+        Rng g[256];
+        for (int b = 0; b < 256; ++b) {
+            uint64_t s[4] = {0, 0, 0, 0};
+            s[b >> 6] = uint64_t{1} << (b & 63);
+            g[b] = Rng{s[0], s[1], s[2], s[3]};
+        }
+        for (int j = 0; j < kPowers; ++j) {
+            for (int b = 0; b < 256; ++b) {
+                for (int i = 0; i < (j == 0 ? 64 : (64 << (j - 1))); ++i) g[b].step();
+                col[b][0] = g[b].s0;
+                col[b][1] = g[b].s1;
+                col[b][2] = g[b].s2;
+                col[b][3] = g[b].s3;
+            }
+            for (int p = 0; p < 64; ++p) {
+                for (int v = 0; v < 16; ++v) {
+                    uint64_t* o = t[j][p][v];
+                    o[0] = o[1] = o[2] = o[3] = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        if ((v >> i) & 1) {
+                            for (int w = 0; w < 4; ++w) o[w] ^= col[4 * p + i][w];
+                        }
+                    }
+                }
+            }
+        }
+    }
+};
+
+const JumpTables& jump_tables() {
+    static const JumpTables* tables = new JumpTables();
+    return *tables;
+}
+
+#if SDIM_FE_X86
+// The state 64 * 2^j steps after in (four words), as one vector.
+SDIM_FE_TARGET("avx2")
+SDIM_FE_INLINE __m256i jump(const JumpTables& J, int j, __m256i in) {
+    alignas(32) uint64_t w[4];
+    _mm256_store_si256(reinterpret_cast<__m256i*>(w), in);
+    const uint64_t(*tab)[16][4] = J.t[j];
+    __m256i a = _mm256_setzero_si256(), b = _mm256_setzero_si256();
+    for (int q = 0; q < 4; ++q) {
+        const uint64_t x = w[q];
+        for (int p = 0; p < 16; p += 2) {
+            a = _mm256_xor_si256(a, _mm256_load_si256(reinterpret_cast<const __m256i*>(tab[16 * q + p][(x >> (4 * p)) & 15])));
+            b = _mm256_xor_si256(
+                b, _mm256_load_si256(reinterpret_cast<const __m256i*>(tab[16 * q + p + 1][(x >> (4 * p + 4)) & 15])));
+        }
+    }
+    return _mm256_xor_si256(a, b);
+}
+
+// The start states of 8 lanes, lane i 64 c i steps after g (c = 2^j0, j0 <= 4), as lanes s[w][i]
+// of word w.
+SDIM_FE_TARGET("avx2")
+SDIM_FE_INLINE void lane_starts(const Rng& g, int j0, uint64_t (*s)[8]) {
+    const JumpTables& J = jump_tables();
+    alignas(32) uint64_t st[8][4];
+    const __m256i l0 = _mm256_set_epi64x(static_cast<long long>(g.s3), static_cast<long long>(g.s2),
+                                         static_cast<long long>(g.s1), static_cast<long long>(g.s0));
+    const __m256i l4 = jump(J, j0 + 2, l0);
+    const __m256i l2 = jump(J, j0 + 1, l0);
+    const __m256i l6 = jump(J, j0 + 1, l4);
+    const __m256i l1 = jump(J, j0, l0);
+    const __m256i l5 = jump(J, j0, l4);
+    const __m256i l3 = jump(J, j0, l2);
+    const __m256i l7 = jump(J, j0, l6);
+    const __m256i ls[8] = {l0, l1, l2, l3, l4, l5, l6, l7};
+    for (int i = 0; i < 8; ++i) _mm256_store_si256(reinterpret_cast<__m256i*>(st[i]), ls[i]);
+    for (int i = 0; i < 8; ++i) {
+        for (int w = 0; w < 4; ++w) s[w][i] = st[i][w];
+    }
+}
+
+// 8 c words of 64 outputs' top bits (c = 2^j0), word i into *dst[i], from 8 lanes 64 c steps
+// apart; g ends 512 c steps on.
+SDIM_FE_TARGET("avx512f")
+void lanes_avx512(Rng& g, uint64_t* const* dst, int j0) {
+    const int c = 1 << j0;
+    alignas(64) uint64_t s[4][8];
+    lane_starts(g, j0, s);
+    __m512i s0 = _mm512_load_si512(s[0]), s1 = _mm512_load_si512(s[1]);
+    __m512i s2 = _mm512_load_si512(s[2]), s3 = _mm512_load_si512(s[3]);
+    const __m512i top = _mm512_set1_epi64(static_cast<long long>(uint64_t{1} << 63));
+    alignas(64) uint64_t a[8];
+    for (int w = 0; w < c; ++w) {
+        __m512i acc = _mm512_setzero_si512();
+        for (int i = 0; i < 64; ++i) {
+            const __m512i mm = _mm512_add_epi64(s1, _mm512_slli_epi64(s1, 2));
+            const __m512i y = _mm512_rol_epi64(mm, 7);
+            const __m512i out = _mm512_add_epi64(y, _mm512_slli_epi64(y, 3));
+            acc = _mm512_ternarylogic_epi64(_mm512_srli_epi64(acc, 1), out, top, 0xF8);  // a | (b & c)
+            // The step, with the three-way XORs (0x96) of the old words.
+            const __m512i t = _mm512_slli_epi64(s1, 17);
+            const __m512i s3x = _mm512_xor_si512(s3, s1);
+            const __m512i s1n = _mm512_ternarylogic_epi64(s1, s2, s0, 0x96);
+            s2 = _mm512_ternarylogic_epi64(s2, s0, t, 0x96);
+            s0 = _mm512_xor_si512(s0, s3x);
+            s1 = s1n;
+            s3 = _mm512_rol_epi64(s3x, 45);
+        }
+        _mm512_store_si512(a, acc);
+        for (int i = 0; i < 8; ++i) *dst[i * c + w] = a[i];
+    }
+    _mm512_store_si512(s[0], s0);
+    _mm512_store_si512(s[1], s1);
+    _mm512_store_si512(s[2], s2);
+    _mm512_store_si512(s[3], s3);
+    g = Rng{s[0][7], s[1][7], s[2][7], s[3][7]};
+}
+
+#define SDIM_ROTL_AVX2(x, k) _mm256_or_si256(_mm256_slli_epi64((x), (k)), _mm256_srli_epi64((x), 64 - (k)))
+
+// lanes_avx512 with two sets of four lanes.
+SDIM_FE_TARGET("avx2")
+void lanes_avx2(Rng& g, uint64_t* const* dst, int j0) {
+    const int c = 1 << j0;
+    alignas(64) uint64_t s[4][8];
+    lane_starts(g, j0, s);
+    __m256i a0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(s[0]));
+    __m256i a1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(s[1]));
+    __m256i a2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(s[2]));
+    __m256i a3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(s[3]));
+    __m256i b0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(s[0] + 4));
+    __m256i b1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(s[1] + 4));
+    __m256i b2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(s[2] + 4));
+    __m256i b3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(s[3] + 4));
+    const __m256i top = _mm256_set1_epi64x(static_cast<long long>(uint64_t{1} << 63));
+    alignas(64) uint64_t a[8];
+    for (int w = 0; w < c; ++w) {
+        __m256i acc_a = _mm256_setzero_si256(), acc_b = _mm256_setzero_si256();
+        for (int i = 0; i < 64; ++i) {
+            __m256i mm = _mm256_add_epi64(a1, _mm256_slli_epi64(a1, 2));
+            __m256i y = SDIM_ROTL_AVX2(mm, 7);
+            __m256i out = _mm256_add_epi64(y, _mm256_slli_epi64(y, 3));
+            acc_a = _mm256_or_si256(_mm256_srli_epi64(acc_a, 1), _mm256_and_si256(out, top));
+            mm = _mm256_add_epi64(b1, _mm256_slli_epi64(b1, 2));
+            y = SDIM_ROTL_AVX2(mm, 7);
+            out = _mm256_add_epi64(y, _mm256_slli_epi64(y, 3));
+            acc_b = _mm256_or_si256(_mm256_srli_epi64(acc_b, 1), _mm256_and_si256(out, top));
+            const __m256i ta = _mm256_slli_epi64(a1, 17), tb = _mm256_slli_epi64(b1, 17);
+            a2 = _mm256_xor_si256(a2, a0);
+            b2 = _mm256_xor_si256(b2, b0);
+            a3 = _mm256_xor_si256(a3, a1);
+            b3 = _mm256_xor_si256(b3, b1);
+            a1 = _mm256_xor_si256(a1, a2);
+            b1 = _mm256_xor_si256(b1, b2);
+            a0 = _mm256_xor_si256(a0, a3);
+            b0 = _mm256_xor_si256(b0, b3);
+            a2 = _mm256_xor_si256(a2, ta);
+            b2 = _mm256_xor_si256(b2, tb);
+            a3 = SDIM_ROTL_AVX2(a3, 45);
+            b3 = SDIM_ROTL_AVX2(b3, 45);
+        }
+        _mm256_store_si256(reinterpret_cast<__m256i*>(a), acc_a);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(a + 4), acc_b);
+        for (int i = 0; i < 8; ++i) *dst[i * c + w] = a[i];
+    }
+    _mm256_store_si256(reinterpret_cast<__m256i*>(s[0] + 4), b0);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(s[1] + 4), b1);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(s[2] + 4), b2);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(s[3] + 4), b3);
+    g = Rng{s[0][7], s[1][7], s[2][7], s[3][7]};
+}
+#undef SDIM_ROTL_AVX2
+#endif
+
+// Fill words waiting to be made in lanes (see the top of the file), in stream order: runs of
+// 8 c words (c = 16, 8, 4 or 2) in lanes, and fewer than 16 one after the other.
+struct LaneQueue {
+    static constexpr int kMax = 128;
+    uint64_t* dst[kMax];
+    int n = 0;
+    int kind = kFillScalar;
+
+    SDIM_FE_INLINE void flush(Rng& g) {
+        int i = 0;
+#if SDIM_FE_X86
+        while (n - i >= 16) {
+            int j0 = 4;
+            while ((8 << j0) > n - i) --j0;
+            if (kind == kFillAvx512) {
+                lanes_avx512(g, dst + i, j0);
+            } else {
+                lanes_avx2(g, dst + i, j0);
+            }
+            i += 8 << j0;
+        }
+#endif
+        for (; i < n; ++i) fill_bits(g, dst[i], 64, kind);
+        n = 0;
+    }
+
+    SDIM_FE_INLINE void push(Rng& g, uint64_t* w) {
+        dst[n++] = w;
+        if (n == kMax) flush(g);
+    }
+};
 
 SDIM_FE_INLINE int64_t make_event(int64_t k, int64_t s, int64_t x1, int64_t z1, int64_t x2, int64_t z2) {
     return (k << 24) | (s << 8) | x1 | (z1 << 2) | (x2 << 4) | (z2 << 6);
@@ -354,10 +571,19 @@ private:
             const int64_t woff = (b0 - col0) >> 6;
             const int64_t n_block = n;
             const Rng saved = rs.g;
+            const bool lanes = fill_kind_ != kFillScalar && (width & 63) == 0;
+            const int64_t nw = width >> 6;
+            LaneQueue queue;
+            queue.kind = fill_kind_;
             for (int64_t e = e0; e < n_entries; ++e) {
                 const int64_t k = draw_arg_[e];
                 if (draw_fill_[e]) {
-                    fill_bits(rs.g, fills + k * fw + woff, width, fill_kind_);
+                    if (lanes) {
+                        uint64_t* row = fills + k * fw + woff;
+                        for (int64_t w = 0; w < nw; ++w) queue.push(rs.g, row + w);
+                    } else {
+                        fill_bits(rs.g, fills + k * fw + woff, width, fill_kind_);
+                    }
                     continue;
                 }
                 const int64_t mode = modes_[k];
@@ -366,6 +592,7 @@ private:
                 } else if (mode == kNever) {
                     continue;
                 }
+                queue.flush(rs.g);
                 if (mode == kPerShot) {
                     const int64_t off = cdf_offset_[k];
                     const double first = cdf_data_[off];
@@ -412,6 +639,7 @@ private:
                     if (e + 1 < n_entries) return {n, col0, e + 1};
                 }
             }
+            queue.flush(rs.g);
             b0 = bend;
             if (e_start > 0 || n >= cap) break;
             e0 = 0;
@@ -457,6 +685,46 @@ void bind_frame_packed(nb::module_& m) {
         },
         "lo"_a.noconvert(), "flip"_a.noconvert(), "shots"_a, "out"_a.noconvert(), "bit_packed"_a, "isa"_a,
         "sdim.frame_packed.write at q = 2 into C-contiguous uint8 rows (one value per byte, or bit-packed).");
+
+    using Raw = nb::ndarray<nb::ro, nb::c_contig, nb::device::cpu>;
+    m.def(
+        "same_bytes",
+        [](Raw a, Raw b) {
+            if (a.nbytes() != b.nbytes()) return false;
+            const void* pa = a.data();
+            const void* pb = b.data();
+            const size_t n = a.nbytes();
+            nb::gil_scoped_release release;
+            return n == 0 || pa == pb || std::memcmp(pa, pb, n) == 0;
+        },
+        "a"_a.noconvert(), "b"_a.noconvert(),
+        "Whether two C-contiguous arrays hold the same bytes (the caller checks dtype and shape).");
+
+    using I64R = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+    m.def(
+        "same_sparse",
+        [](I64R x, I64R index, I64R values) {
+            const int64_t n = static_cast<int64_t>(x.shape(0));
+            const int64_t m = static_cast<int64_t>(index.shape(0));
+            if (static_cast<int64_t>(values.shape(0)) != m) throw nb::value_error("same_sparse: inconsistent arguments");
+            const int64_t* xs = x.data();
+            const int64_t* is = index.data();
+            const int64_t* vs = values.data();
+            nb::gil_scoped_release release;
+            int64_t pos = 0;
+            for (int64_t k = 0; k <= m; ++k) {
+                const int64_t i = k < m ? is[k] : n;
+                if (i < pos || i > n || (k < m && i == n)) return false;
+                uint64_t acc = 0;
+                for (int64_t j = pos; j < i; ++j) acc |= static_cast<uint64_t>(xs[j]);
+                if (acc != 0) return false;
+                if (k < m && xs[i] != vs[k]) return false;
+                pos = i + 1;
+            }
+            return true;
+        },
+        "x"_a.noconvert(), "index"_a.noconvert(), "values"_a.noconvert(),
+        "Whether the int64 array x is zero except x[index[k]] = values[k] (index increasing).");
 
     nb::class_<PackedDraw2>(m, "PackedDraw2", "The draw pass of sdim.frame_packed's q = 2 kernel for one layout.")
         .def(nb::init<PackedDraw2::U8, PackedDraw2::I64, PackedDraw2::I64, PackedDraw2::I64, PackedDraw2::F64,

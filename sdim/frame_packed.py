@@ -1206,6 +1206,14 @@ class PackedFrameShots:
             from ._backend import _native, native_isa
             module = _native()
             drawer = False
+            # The stream's noise memo keeps the last drawer, for this layout's arrays (the same
+            # objects: a cached layout) and instruction set; it holds no state between draws.
+            memo = getattr(self.stream, "memo", None)
+            isa = native_isa() if module is not None else None
+            kept = memo.get("_packed_draw2") if isinstance(memo, dict) else None
+            if kept is not None and kept[0] is self.draw_fill and kept[1] is self.draw_arg and kept[2] == isa:
+                self._native_draw = kept[3]
+                return kept[3]
             if module is not None and hasattr(module, "PackedDraw2"):
                 from . import _geometric as geo
                 from .dem_fast import _INV_C, _LN2, _LN_C
@@ -1222,7 +1230,9 @@ class PackedFrameShots:
                     np.ascontiguousarray(np.asarray(s.table_exponents, dtype=np.int64).reshape(-1, 4)),
                     np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
                     np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
-                    float(geo._LN2_LO), native_isa())
+                    float(geo._LN2_LO), isa)
+                if isinstance(memo, dict):
+                    memo["_packed_draw2"] = (self.draw_fill, self.draw_arg, isa, drawer)
             self._native_draw = drawer
         return drawer or None
 

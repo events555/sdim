@@ -132,6 +132,23 @@ def test_same_random_state_reuses_the_reference_outcomes():
     assert program._frame_cache is not None
 
 
+@pytest.mark.parametrize("d", DIMENSIONS)
+def test_new_random_states_use_the_affine_reference(d):
+    """sample_measurements from fresh random states: the reference outcomes from the affine model
+    (sdim._reference_affine) equal the reference shot run again, results and tableau included."""
+    c = _memory(d, rounds=4)
+    program = Program(c)
+    for k in range(5):
+        random.seed(1000 * d + k)
+        np.random.seed((d + k) % 2 ** 32)
+        fresh = _check_against_fresh(program, "sample_measurements", 30 + 17 * k, lambda: Program(c))
+        if k in (1, 3):
+            assert _values(program.measurement_results) == _values(fresh.measurement_results)
+            assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
+    cache = program._frame_cache
+    assert cache is not None and cache.affine
+
+
 @pytest.mark.parametrize("change", ["add_gate", "params_in_place", "params_replaced", "instruction_in_place",
                                     "initial_tableau", "append_circuit", "dimension_of_params"])
 def test_changes_between_calls(change):
@@ -260,6 +277,34 @@ def test_program_not_in_a_basis_state_is_not_cached():
     for _ in range(3):
         program.sample_detectors(5)
     assert program._frame_cache is None
+
+
+def test_large_tableau_changed_in_place():
+    """The cache keeps a large basis-state tableau by its nonzero entries: an in-place change of
+    one entry (Z -> Z^2 on qudit 0, still a basis state) is seen, and the next call is fresh."""
+    c = _memory(3, n=50)
+
+    def mutate(program):
+        program.initial_tableau.z_block[0, 0] = 2
+        program.initial_tableau.destab_x_block[0, 0] = 2
+
+    random.seed(4)
+    np.random.seed(4)
+    program = Program(c)
+    for method in ("sample_measurements", "sample_detectors"):
+        _check_against_fresh(program, method, 40, lambda: Program(c))
+    old = program._frame_cache
+    assert old is not None and program.initial_tableau.z_block.nbytes > 1 << 16
+    mutate(program)
+
+    def fresh():
+        f = Program(c)
+        mutate(f)
+        return f
+
+    for method in ("sample_measurements", "sample_detectors"):
+        _check_against_fresh(program, method, 40, fresh)
+    assert program._frame_cache is not old
 
 
 @pytest.mark.parametrize("d", (3, 65537))

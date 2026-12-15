@@ -3280,6 +3280,50 @@ def _tableau_arrays(tableau) -> tuple:
     return type(tableau), tableau.num_qudits, tableau.dimension, arrays
 
 
+class _SparseArray:
+    """A large int64 array of a cached tableau kept as its nonzero entries (see _compact_tableau)."""
+
+    __slots__ = ("dtype", "shape", "index", "values")
+
+    def __init__(self, array: np.ndarray):
+        flat = array.reshape(-1)
+        self.dtype = array.dtype
+        self.shape = array.shape
+        self.index = np.ascontiguousarray(np.flatnonzero(flat), dtype=np.int64)
+        self.values = np.ascontiguousarray(flat[self.index], dtype=np.int64)
+
+    def equals(self, x) -> bool:
+        """Whether x is an ndarray of this dtype and shape with these entries."""
+        if type(x) is not np.ndarray or x.dtype != self.dtype or x.shape != self.shape:
+            return False
+        from ._backend import _native
+        module = _native()
+        if module is not None and hasattr(module, "same_sparse") and x.flags.c_contiguous:
+            return bool(module.same_sparse(x.reshape(-1), self.index, self.values))
+        flat = x.reshape(-1)
+        return int(np.count_nonzero(flat)) == self.index.shape[0] and np.array_equal(flat[self.index], self.values)
+
+
+def _compact_tableau(arrays: tuple) -> tuple:
+    """
+    A result of _tableau_arrays to compare against (_same_tableau): its large, mostly zero int64
+    arrays (a basis state's blocks) as _SparseArray, so that a comparison reads the other side only.
+    """
+    def compact(x):
+        if (type(x) is np.ndarray and x.dtype == np.int64 and x.nbytes > 1 << 16
+                and 4 * int(np.count_nonzero(x)) < x.size):
+            return _SparseArray(x)
+        return x
+    return arrays[:3] + (tuple(compact(x) for x in arrays[3]),)
+
+
+def _same_bytes():
+    """sdim._native.same_bytes, or None without the extension."""
+    from ._backend import _native
+    module = _native()
+    return getattr(module, "same_bytes", None) if module is not None else None
+
+
 def _same_tableau(a: tuple, b: tuple) -> bool:
     """Whether two results of _tableau_arrays are equal, arrays compared by dtype, shape and entries."""
     if a[:3] != b[:3]:
@@ -3295,11 +3339,18 @@ def _same_tableau(a: tuple, b: tuple) -> bool:
         if x is None or y is None:
             if x is not y:
                 return False
+        elif type(y) is _SparseArray:
+            if not y.equals(x):
+                return False
         elif type(x) is not np.ndarray or type(y) is not np.ndarray or x.dtype != y.dtype or x.shape != y.shape:
             return False
         elif x.dtype.kind in "iub" and x.nbytes <= 1 << 16:
             # Integer entries are equal exactly when their bytes are; cheaper than array_equal when small.
             if x.tobytes() != y.tobytes():
+                return False
+        elif x.dtype.kind in "iub" and x.flags.c_contiguous and y.flags.c_contiguous and _same_bytes() is not None:
+            # A large tableau: one memcmp, without array_equal's temporary.
+            if not _same_bytes()(x, y):
                 return False
         elif not np.array_equal(x, y):
             return False
@@ -3431,6 +3482,12 @@ class _FrameCache:
         self.stream_noise = None
         self.packed_layout = None
         self.packed_targets = None
+        # The records of the reference shot's random measurements, in the order of its draws (None
+        # where unknown), and the model of its outcomes as a function of the draws, made at the
+        # first call that needs other outcomes (an AffineReference, False where there is none;
+        # see sdim._reference_affine): made whole, then set by one assignment.
+        self.random_rows = None
+        self.affine = None
 
     @staticmethod
     def snapshot(circuits) -> tuple:
@@ -3525,6 +3582,34 @@ class _FrameCache:
             frozen.operations = operations
             circuits.append(frozen)
         return circuits
+
+
+def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
+    """
+    The AffineReference of the cache's reference shot (see sdim._reference_affine), if it predicts
+    `reference`, the outcomes the shot computed from the state `state` of `random`; else False.
+    """
+    model = None
+    if cache.random_rows is not None and cache.reference is not None:
+        noise = cache.stream_noise
+        if noise is None:
+            stream = object.__new__(_FrameStream)
+            stream._make_noise(cache.plan, cache.noise_model)
+            noise = stream.noise
+        from ._reference_affine import build
+        try:
+            model = build(cache.plan, noise, cache.random_rows, cache.reference)
+        except Exception:
+            model = None
+    if model is None:
+        return False
+    rng = random.Random()
+    rng.setstate(state)
+    d = int(cache.size[1])
+    draws = [rng.choice(range(d)) for _ in range(cache.draws)]
+    if not np.array_equal(model.outcomes(draws), np.asarray(reference, dtype=np.int64) % d):
+        return False
+    return model
 
 
 # How the cached frame sampler calls compare the state of `random` with the cached one without
@@ -4808,9 +4893,18 @@ class Program:
             initial_copy = copy.deepcopy(initial)
         except Exception:
             return None                 # params that cannot be copied
-        cache = _FrameCache(entries, fields, params, copies, (initial_copy, _tableau_arrays(initial_copy)), size,
+        cache = _FrameCache(entries, fields, params, copies, (initial_copy, _compact_tableau(_tableau_arrays(initial_copy))), size,
                             ir_array, detector_info, noise_model, plan, draws, state_before, reference)
         cache.state_key = _random_state_key(state_before)
+        if records is not None and np.array_equal(records.slots, plan.record_qudit):
+            cache.random_rows = np.flatnonzero(~records.deterministic.astype(bool))
+        elif records is None:
+            results = self._measurement_results
+            cache.random_rows = np.flatnonzero(np.array(
+                [not results[q][m][0].deterministic
+                 for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())], dtype=bool))
+        if cache.random_rows is not None and cache.random_rows.shape[0] != draws:
+            cache.random_rows = None
         return cache
 
     def _cached_frame_shots(self, cache: _FrameCache, shots: int, detectors: bool) -> tuple:
@@ -4826,7 +4920,7 @@ class Program:
             same = state == cache.state_before
         elif same:
             state = cache.state_before
-        elif detectors:
+        else:
             state = random.getstate()
         if detectors or same:
             d = int(cache.size[1])
@@ -4836,6 +4930,14 @@ class Program:
             # The earlier shot's results and tableau are no longer the program's: free them.
             self._measurement_results = self._stabilizer_tableau = None
             reference = cache.reference if same else None
+        elif cache.affine:
+            # The outcomes of the shot's draws from its model (see sdim._reference_affine): the
+            # same draws as above, and the shot itself left pending.
+            d = int(cache.size[1])
+            draws = [random.choice(range(d)) for _ in range(cache.draws)]
+            self._pending_reference = _PendingReference(cache, state, True, True)
+            self._measurement_results = self._stabilizer_tableau = None
+            reference = cache.affine.outcomes(draws)
         else:
             # As _frame_shots runs it: with records, natively where it can.
             self._tableau_noise_enabled = False
@@ -4851,6 +4953,8 @@ class Program:
                     [self._measurement_results[q][m][0].measurement_value % dimension
                      for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                     dtype=np.int64)
+            if cache.affine is None:
+                cache.affine = _affine_reference(cache, state, reference)
         # dataclasses.replace(cache.plan, shots=shots), without its __init__ call.
         plan = object.__new__(_FramePlan)
         plan.__dict__.update(cache.plan.__dict__)
