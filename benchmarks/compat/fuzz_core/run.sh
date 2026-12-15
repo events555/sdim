@@ -93,6 +93,12 @@ HARNESS=${FZC_HARNESS:-$HERE}
 [ -f "$HARNESS/driver.py" ] || { echo "no fuzz_core harness (driver.py, gen.py, interp.py) next to run.sh; set FZC_HARNESS"; exit 2; }
 OUT="$WORK/out-$TAG"
 export OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+# Each process of the run (the driver and every worker) gets at most FZC_VMEM_KB of address space
+# (default 3000000, about 3 GB; a worker peaks near 0.6 GB).  A case that allocates without bound, e.g.
+# simulate(building_error_mechanism=True) at d = 2147483629 (d**2 index pairs, at bc3bd5d as well),
+# then raises MemoryError in every env at once instead of growing in all three until the OOM killer
+# of the node's cgroup stops them.  With FZC_LANES=1 the run stays under 7 x 3 GB.  0 lifts the cap.
+if [ "${FZC_VMEM_KB:-3000000}" != 0 ]; then ulimit -v "${FZC_VMEM_KB:-3000000}"; fi
 if [ "${MODE[0]}" = "--recheck" ]; then
   exec nice -n 19 "$OLDV/bin/python" -P "$HARNESS/driver.py" recheck --out "${MODE[1]}" --tag "$TAG" \
     --env "native=$NEWV/bin/python:SDIM_REQUIRE_NATIVE=1" --env "pure=$NEWV/bin/python:SDIM_NO_NATIVE=1" "${EXTRA[@]}"
