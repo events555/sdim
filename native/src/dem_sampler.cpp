@@ -149,10 +149,6 @@ template <typename T>
 bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_targets, PlanParts& out,
                     Buf<T>& pack) {
     const auto n_mech = static_cast<size_t>(PyList_GET_SIZE(list));
-    // What PyObject_GetAttr calls for a str name, without its wrapper: a failed read is refused
-    // all the same.
-    const getattrofunc getattro = type->tp_getattro;
-    if (getattro == nullptr) return false;
     std::vector<double> prob(n_mech);
     std::vector<int64_t> n_gens(n_mech);
     std::vector<uint8_t> has_entries(n_mech);
@@ -164,7 +160,18 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
     size_t pos = 0;
     const bool odd = d % 2 == 1;
     for (size_t i = 0; i < n_mech; ++i) {
+        // mechanism_type is the caller's: reading a field can run Python code (a property or
+        // __getattribute__) that changes the list, so read it again for each mechanism and hold it.
+        if (static_cast<size_t>(PyList_GET_SIZE(list)) != n_mech) return false;
         PyObject* mech = PyList_GET_ITEM(list, static_cast<Py_ssize_t>(i));
+        if (Py_TYPE(mech) != type) return false;
+        nb::object hold_mech = nb::borrow(mech);
+        // What PyObject_GetAttr calls for a str name, without its wrapper (read at each call, as it
+        // does): a failed read is refused all the same.
+        auto getattro = [type](PyObject* obj, PyObject* name) -> PyObject* {
+            const getattrofunc f = type->tp_getattro;
+            return f != nullptr ? f(obj, name) : nullptr;
+        };
         PyObject* p = getattro(mech, names.probability);
         if (p == nullptr || !PyFloat_CheckExact(p)) {
             Py_XDECREF(p);
@@ -333,16 +340,16 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
 // the always-on ones.  None for anything _sampler_arrays would raise on or take another path for (a
 // list that is not a list of instances of mechanism_type, ErrorMechanism itself, whose
 // probabilities are Python floats, whose generators are lists of dicts of Python ints in int64 and
-// whose tables are None; a target out of range; a NaN probability), so that the caller runs its
-// own steps and raises its errors in its order.
+// whose tables are None; a target out of range; a NaN probability; an int32 pack with
+// n_targets > INT32_MAX), so that the caller runs its own steps and raises its errors in its order.
 bool build_parts(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, int64_t n_targets, bool int32_pack,
                  PlanParts& out) {
     PyObject* list = mechanisms.ptr();
     if (!PyList_CheckExact(list) || !PyType_Check(mechanism_type.ptr()) || d < 1 || !names.ok()) return false;
+    // An int32 pack holds targets up to INT32_MAX only (sdim asks for one when n_targets <= INT32_MAX).
+    if (int32_pack && n_targets > INT32_MAX) return false;
     auto* type = reinterpret_cast<PyTypeObject*>(mechanism_type.ptr());
     const auto n_mech = static_cast<size_t>(PyList_GET_SIZE(list));
-    // Every item is an instance of the dataclass itself, so reading its fields runs no Python code
-    // and the list cannot change while it is read: one pass reads them all.
     for (size_t i = 0; i < n_mech; ++i)
         if (Py_TYPE(PyList_GET_ITEM(list, static_cast<Py_ssize_t>(i))) != type) return false;
     out.int32_pack = int32_pack;
@@ -752,7 +759,13 @@ nb::object dem_sampler_new(nb::handle ctx, nb::handle mechanisms, int64_t d, int
     auto item = [&](Py_ssize_t k) { return nb::handle(PyTuple_GET_ITEM(c, k)); };
     PyObject* names_s = item(10).ptr();
     PyObject* names_b = item(11).ptr();
-    if (!PyType_Check(item(0).ptr()) || !PyType_Check(item(1).ptr()) || !PyTuple_CheckExact(names_s)
+    // object.__new__ called from C below skips the check that refuses a class with another C base (a dict
+    // made so has no keys table): each class's own tp_new must be object.__new__, as sdim's are.
+    auto plain = [](nb::handle type) {
+        return PyType_Check(type.ptr())
+               && reinterpret_cast<PyTypeObject*>(type.ptr())->tp_new == PyBaseObject_Type.tp_new;
+    };
+    if (!plain(item(0)) || !plain(item(1)) || !PyTuple_CheckExact(names_s)
         || PyTuple_GET_SIZE(names_s) != 20 || !PyTuple_CheckExact(names_b) || PyTuple_GET_SIZE(names_b) != 3
         || !PyLong_CheckExact(item(6).ptr()) || !PyLong_CheckExact(seed.ptr()))
         return nb::none();

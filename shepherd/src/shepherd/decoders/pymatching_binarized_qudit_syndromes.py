@@ -207,8 +207,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # Seconds per shot of the last blocks decoded by `_decode_certified` and by
         # `_decode_batch` alone, which `_certifies` weighs (None until measured), the blocks
         # seen, whether a block was decoded each way, the seconds `_decode_batch` took in all,
-        # and whether the observables are a coboundary (None until `_worth_building` asks).
-        self._costs = [None, None, 0, False, False, 0.0, None]
+        # whether the observables are a coboundary (None until `_worth_building` asks), the
+        # seconds per shot of `_decode_batch`'s first block and the small blocks handed out
+        # (`_block_shots`).
+        self._costs = [None, None, 0, False, False, 0.0, None, None, 0]
 
     def _build_native(self, found=None) -> bool:
         """
@@ -278,31 +280,61 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # "disallow" above refuses a second edge on the same pair, so the lookup is unique.
         edge_u = np.ascontiguousarray(self.edge_u, dtype=np.int64)
         edge_v = np.ascontiguousarray(self.edge_v, dtype=np.int64)
-        inner = np.flatnonzero(edge_v >= 0)
-        ends = np.concatenate([edge_u, edge_v[inner]])
-        order = np.argsort(ends, kind="stable")
-        adj_start = np.zeros(self.num_detectors + 1, dtype=np.int64)
-        np.cumsum(np.bincount(ends, minlength=self.num_detectors), out=adj_start[1:])
-        # Coefficients reduced mod d (the same residues as the stored ones, so every product in
-        # the kernel is below d**2 < 2**62), and each edge's inverse coefficient at both ends, 0
-        # where there is none (the boundary end, or a coefficient that shares a factor with d).
-        coef_u = np.ascontiguousarray(np.asarray(self.edge_cu, dtype=np.int64) % d)
-        coef_v = np.ascontiguousarray(np.asarray(self.edge_cv, dtype=np.int64) % d)
+        lift = self._native_lift(edge_u, edge_v)
+        if lift is None:
+            inner = np.flatnonzero(edge_v >= 0)
+            ends = np.concatenate([edge_u, edge_v[inner]])
+            order = np.argsort(ends, kind="stable")
+            adj_start = np.zeros(self.num_detectors + 1, dtype=np.int64)
+            np.cumsum(np.bincount(ends, minlength=self.num_detectors), out=adj_start[1:])
+            # Coefficients reduced mod d (the same residues as the stored ones, so every product
+            # in the kernel is below d**2 < 2**62), and each edge's inverse coefficient at both
+            # ends, 0 where there is none (the boundary end, or a coefficient that shares a
+            # factor with d).
+            coef_u = np.ascontiguousarray(np.asarray(self.edge_cu, dtype=np.int64) % d)
+            coef_v = np.ascontiguousarray(np.asarray(self.edge_cv, dtype=np.int64) % d)
+            lift = (adj_start, np.concatenate([edge_v, edge_u[inner]])[order],
+                    np.concatenate([np.arange(len(edge_u), dtype=np.int64), inner])[order],
+                    coef_u, coef_v, _inverses_of(coef_u, d), _inverses_of(coef_v, d),
+                    np.ascontiguousarray(
+                        np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables) % d))
         # Every array is finished before any is published, and all are published by one
         # dict update, so a thread that reads them sees none of them or all of them, complete.
+        adj_start, adj_other, adj_edge, coef_u, coef_v, inv_u, inv_v, obs = lift
         self.__dict__.update({
-            "_adj_other": np.concatenate([edge_v, edge_u[inner]])[order],
-            "_adj_edge": np.concatenate([np.arange(len(edge_u), dtype=np.int64), inner])[order],
+            "_adj_other": adj_other,
+            "_adj_edge": adj_edge,
             "_adj_start": adj_start,
             "_edge_u": edge_u,
             "_edge_v": edge_v,
             "_coef_u": coef_u,
             "_coef_v": coef_v,
-            "_inv_u": _inverses_of(coef_u, d),
-            "_inv_v": _inverses_of(coef_v, d),
-            "_obs": np.ascontiguousarray(
-                np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables) % d),
+            "_inv_u": inv_u,
+            "_inv_v": inv_v,
+            "_obs": obs,
         })
+
+    def _native_lift(self, edge_u: np.ndarray, edge_v: np.ndarray):
+        """
+        `_build_lift`'s arrays after edge_u and edge_v (contiguous int64) from sdim's native module
+        (`decode_lift`, the same values), or None: no such kernel, arguments it does not take, or
+        an edge with an end out of range, which the NumPy steps refuse as before.
+        """
+        native = _native_lift()
+        d, nd, no = self.dimension, self.num_detectors, self.num_observables
+        cu, cv, obs = self.edge_cu, self.edge_cv, self.edge_obs
+        m = len(edge_u)
+        if (native is None or type(d) is not int or not 0 < d < 1 << 63 or type(nd) is not int
+                or not 0 <= nd < 1 << 62 or type(no) is not int or not 0 <= no < 1 << 62
+                or edge_u.ndim != 1 or edge_v.shape != (m,)
+                or not all(isinstance(a, np.ndarray) and a.dtype == np.int64 and a.flags.c_contiguous
+                           for a in (cu, cv, obs))
+                or cu.shape != (m,) or cv.shape != (m,) or obs.size != m * no):
+            return None
+        found = native(nd, d, edge_u, edge_v, cu, cv, obs.reshape(-1))
+        if found is None:
+            return None
+        return found[:7] + (found[7].reshape(m, no),)
 
     @staticmethod
     def _key(u: int, v: int) -> tuple[int, int]:
@@ -378,7 +410,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         start = 0
         while start < shots:
             certified = self._batch and self._certifies(shots - start, start == 0)
-            stop = start + (wide if certified else step)
+            size = wide if certified else self._block_shots(step, shots - start)
+            stop = start + size
             block = detections[start:stop]
             begin, start = start, stop
             if self._batch:
@@ -398,11 +431,12 @@ class CompiledMatchingDecoder(CompiledDecoder):
                         fired = _fired_mod2(_residuals(block, 2), self._matchable)
                     done = fired is not None and self._decode_batch(fired, out[begin:stop])
                 if done:
-                    self._timed(certified, began, block.shape[0])
+                    self._timed(certified, began, block.shape[0], begin == 0 or block.shape[0] == size)
                     continue
-            for at in range(begin, min(stop, shots), step):
-                residuals = _residuals(detections[at:at + step], self.dimension)
-                self._match_and_lift(residuals, out[at:at + step], self.matching_passes)
+            stop = min(stop, shots)
+            for at in range(begin, stop, step):
+                residuals = _residuals(detections[at:min(at + step, stop)], self.dimension)
+                self._match_and_lift(residuals, out[at:min(at + step, stop)], self.matching_passes)
         return out
 
     def _decode_batch(self, fired: np.ndarray, out: np.ndarray) -> bool:
@@ -511,14 +545,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if per_shot is None:
             return False
 
-        native = _native_tables()
-
         def pays(cob: bool) -> bool:
-            if native:
-                cost = _BUILD_SCALE * (_NATIVE_BUILD_SECONDS + len(self.edge_u) * _NATIVE_BUILD_SECONDS_PER_EDGE[cob])
-            else:
-                cost = _BUILD_SCALE * ((0 if _LOADED else _BUILD_SECONDS)
-                                       + len(self.edge_u) * _BUILD_SECONDS_PER_EDGE[cob])
+            cost = self._build_cost(cob)
             return remaining * per_shot * _GAIN[cob] >= cost or (
                 first and costs[5] >= max(_AMORTIZE * cost, _SHORT_RUN_SECONDS))
 
@@ -530,17 +558,66 @@ class CompiledMatchingDecoder(CompiledDecoder):
                                   self.num_observables, self._adj_start, self._adj_other, self._adj_edge)
         return pays(costs[6])
 
-    def _timed(self, certified: bool, began: float, shots: int) -> None:
-        """Records the seconds per shot of a block that `_certifies` chose to decode as it did."""
+    def _build_cost(self, cob: bool) -> float:
+        """`_worth_building`'s estimate of the seconds that making the tables takes."""
+        if _native_tables():
+            return _BUILD_SCALE * (_NATIVE_BUILD_SECONDS + len(self.edge_u) * _NATIVE_BUILD_SECONDS_PER_EDGE[cob])
+        return _BUILD_SCALE * ((0 if _LOADED else _BUILD_SECONDS) + len(self.edge_u) * _BUILD_SECONDS_PER_EDGE[cob])
+
+    def _block_shots(self, step: int, remaining: int) -> int:
+        """
+        The shots of `decode_shots`' next block for `_decode_batch`: `step`, or, with sdim's
+        native kernels (`_native_tables`) while `_decode_batch`'s seconds per shot are unknown
+        and the tables undecided, `step >> _PROBE_SHIFT` when at least `step` shots remain.
+        The first of these probes prepares PyMatching's graph and is not timed; the second is
+        taken only when the tables could pay for themselves in this call even at the seconds
+        per shot of the first, which bound them from above. The call so learns, after a small
+        block rather than a whole one, whether the tables pay in its own remaining shots (a
+        fresh decoder's one call of 200,000 shots at repetition L = 3 is two blocks, which
+        would otherwise both be decoded before it knows). A decoder gets at most two of them,
+        also when PyMatching refuses them (they are then not timed). The predictions are the
+        same for any blocks.
+
+        Args:
+            step: The shots of a whole block.
+            remaining: The shots of this `decode_shots` call from the next block on.
+        """
+        costs = self._costs
+        if (remaining < step or self._certified is not None or costs[1] is not None or costs[8] >= 2
+                or self.fast or not self._batch or not _native_tables()):
+            return step
+        if costs[4]:
+            bound = costs[7]
+            if bound is None or remaining * bound * _GAIN[True] < self._build_cost(True):
+                return step
+        elif not math.isfinite(self._build_cost(True)):
+            return step
+        costs[8] += 1
+        return max(1, step >> _PROBE_SHIFT)
+
+    def _timed(self, certified: bool, began: float, shots: int, whole: bool = True) -> None:
+        """
+        Records the seconds per shot of a block that `_certifies` chose to decode as it did.
+        The short last block of a call of more than one block (`whole` false) is mostly the
+        fixed cost of a call (a call of 2^20 shots at repetition L = 5 ends with 16 shots, which
+        took about 100 times as long a shot as its whole blocks), so it only adds to
+        `_decode_batch`'s seconds in all; kept, it would make the next call choose the slower
+        decoding until `_RETRY_BLOCKS` blocks later.
+        """
         if not self._batch or self.fast or self._certified is False or shots == 0:
             return
         costs = self._costs
-        costs[2] += 1
         if not certified:
             costs[5] += time.perf_counter() - began
-        # The first block of each kind also prepares PyMatching's graph, so it is not timed.
+        if not whole:
+            return
+        costs[2] += 1
+        # The first block of each kind also prepares PyMatching's graph, so it is not timed; its
+        # seconds per shot bound `_decode_batch`'s from above (`_block_shots`).
         if costs[3 + (not certified)]:
             costs[0 if certified else 1] = (time.perf_counter() - began) / shots
+        elif not certified:
+            costs[7] = (time.perf_counter() - began) / shots
         costs[3 + (not certified)] = True
 
     def _decode_certified(self, block: np.ndarray, buffer: np.ndarray, out: np.ndarray):
@@ -1201,6 +1278,11 @@ def _native_inverses():
     return getattr(_sdim_native(), "decode_inverses", None)
 
 
+def _native_lift():
+    """`_build_lift`'s NumPy steps in sdim's native module (`decode_lift`, for d >= 1), or None."""
+    return getattr(_sdim_native(), "decode_lift", None)
+
+
 def _native_tables() -> bool:
     """
     Whether sdim's native module makes and reads the certified tables (no numba kernel to
@@ -1286,6 +1368,8 @@ _GAIN = (0.12, 0.25)
 _AMORTIZE = 3
 # Many small calls make the tables only once `_decode_batch` has taken this long in all.
 _SHORT_RUN_SECONDS = 0.05
+# `_block_shots`' probes are blocks this many times smaller than a whole one.
+_PROBE_SHIFT = 4
 _BUILD_SCALE = 1.0
 _LOADED = False
 

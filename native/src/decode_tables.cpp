@@ -1,8 +1,8 @@
 // The tables of shepherd's default "pymatching" decoder at q = 2, in C++: `tables` and `coboundary`
 // of shepherd/src/shepherd/decoders/_certify.py with their kernels (`_potentials`,
 // `_boundary_classes`, `_boundary_labels`, `_odd_cycle`, `_balls`, `_heads`, `tie_words`), the
-// per-shot certificates `certify` (with `_proved` and `_ascend`), and `_inverses` of
-// pymatching_binarized_qudit_syndromes.py.
+// per-shot certificates `certify` (with `_proved` and `_ascend`), and `_inverses` and the
+// arrays of `CompiledMatchingDecoder._build_lift` of pymatching_binarized_qudit_syndromes.py.
 //
 // Each follows its numba kernel step for step, so that for the same inputs every array it returns
 // has the same dtype, shape and values: int64 arithmetic that wraps around as numba's does
@@ -732,6 +732,22 @@ nb::object certify(U64Rows words, int64_t n, F64Vec weights, double scale, I64In
     return sdim_native::numpy_bools(std::move(ok));
 }
 
+// `_mod_inverse` as `_inverses` takes it, for d >= 1: x ** -1 mod d by extended Euclid, 0 where
+// gcd(x, d) != 1.
+int64_t inverse_or_zero(int64_t x, int64_t d) {
+    int64_t t = 0, new_t = 1, r = d, new_r = floormod(x, d);
+    while (new_r != 0) {
+        const int64_t q = floordiv(r, new_r);
+        const int64_t next_t = wsub(t, wmul(q, new_t));
+        t = new_t;
+        new_t = next_t;
+        const int64_t next_r = wsub(r, wmul(q, new_r));
+        r = new_r;
+        new_r = next_r;
+    }
+    return r != 1 ? 0 : std::max<int64_t>(floormod(t, d), 0);
+}
+
 // `_inverses` for d >= 1: values[i] ** -1 mod d by `_mod_inverse`'s extended Euclid, 0 where
 // gcd(values[i], d) != 1.
 nb::object inverses(I64In1 values, int64_t d) {
@@ -739,20 +755,87 @@ nb::object inverses(I64In1 values, int64_t d) {
     const int64_t count = len(values);
     const int64_t* in = values.data();
     std::vector<int64_t> out(static_cast<size_t>(count));
-    for (int64_t i = 0; i < count; ++i) {
-        int64_t t = 0, new_t = 1, r = d, new_r = floormod(in[i], d);
-        while (new_r != 0) {
-            const int64_t q = floordiv(r, new_r);
-            const int64_t next_t = wsub(t, wmul(q, new_t));
-            t = new_t;
-            new_t = next_t;
-            const int64_t next_r = wsub(r, wmul(q, new_r));
-            r = new_r;
-            new_r = next_r;
-        }
-        out[i] = r != 1 ? 0 : std::max<int64_t>(floormod(t, d), 0);
-    }
+    for (int64_t i = 0; i < count; ++i) out[i] = inverse_or_zero(in[i], d);
     return sdim_native::numpy_array<int64_t>(std::move(out));
+}
+
+// Python's x % d for d >= 1, without a division when x is already a residue.
+inline int64_t residue(int64_t x, int64_t d) {
+    return static_cast<uint64_t>(x) < static_cast<uint64_t>(d) ? x : floormod(x, d);
+}
+
+// The arrays CompiledMatchingDecoder._build_lift makes from its int64 edge_u and edge_v (one entry
+// per edge, edge_v < 0 for the boundary) and its int64 coefficients and observables, for d >= 1:
+// None when an edge has an end out of range (edge_u outside 0 .. num_detectors - 1 or edge_v at
+// num_detectors or above, where its NumPy steps raise), else (adj_start, adj_other, adj_edge,
+// coef_u, coef_v, inv_u, inv_v, obs) with the same values, obs flat (the caller gives it its
+// shape). The adjacency is the stable argsort by detector of [edge_u, edge_v[edge_v >= 0]],
+// here a counting sort: each detector lists its edges as u in edge order, then as v in edge order.
+nb::object lift(int64_t num_detectors, int64_t d, I64In1 edge_u, I64In1 edge_v, I64In1 edge_cu, I64In1 edge_cv,
+                I64In1 edge_obs) {
+    if (d < 1) throw std::invalid_argument("decode_lift: d must be at least 1");
+    if (num_detectors < 0 || num_detectors >= (int64_t(1) << 62))
+        throw std::invalid_argument("decode_lift: num_detectors must be from 0 to 2**62 - 1");
+    const int64_t m = len(edge_u);
+    if (len(edge_v) != m || len(edge_cu) != m || len(edge_cv) != m)
+        throw std::invalid_argument("decode_lift: edge_u, edge_v, edge_cu and edge_cv differ in length");
+    const int64_t* u = edge_u.data();
+    const int64_t* v = edge_v.data();
+    for (int64_t i = 0; i < m; ++i)
+        if (u[i] < 0 || u[i] >= num_detectors || v[i] >= num_detectors) return nb::none();
+
+    const size_t nd = static_cast<size_t>(num_detectors);
+    sdim_native::RawArray<int64_t> start(nd + 1);
+    std::fill(start.data.get(), start.data.get() + nd + 1, int64_t{0});
+    for (int64_t i = 0; i < m; ++i) {
+        ++start[static_cast<size_t>(u[i]) + 1];
+        if (v[i] >= 0) ++start[static_cast<size_t>(v[i]) + 1];
+    }
+    for (size_t j = 0; j < nd; ++j) start[j + 1] += start[j];
+    const size_t ends = static_cast<size_t>(start[nd]);
+    std::vector<int64_t> next(start.data.get(), start.data.get() + nd);
+    sdim_native::RawArray<int64_t> other(ends), edge(ends);
+    for (int64_t i = 0; i < m; ++i) {
+        const size_t k = static_cast<size_t>(next[static_cast<size_t>(u[i])]++);
+        other[k] = v[i];
+        edge[k] = i;
+    }
+    for (int64_t i = 0; i < m; ++i) {
+        if (v[i] < 0) continue;
+        const size_t k = static_cast<size_t>(next[static_cast<size_t>(v[i])]++);
+        other[k] = u[i];
+        edge[k] = i;
+    }
+
+    // Coefficients mod d and their inverses, remembered per residue when d is small.
+    const size_t n = static_cast<size_t>(m);
+    sdim_native::RawArray<int64_t> coef_u(n), coef_v(n), inv_u(n), inv_v(n);
+    std::vector<int64_t> known(d <= 1024 ? static_cast<size_t>(d) : 0, -1);
+    auto inverse = [&](int64_t r) {
+        if (known.empty()) return inverse_or_zero(r, d);
+        int64_t& slot = known[static_cast<size_t>(r)];
+        if (slot < 0) slot = inverse_or_zero(r, d);
+        return slot;
+    };
+    const int64_t* cu = edge_cu.data();
+    const int64_t* cv = edge_cv.data();
+    for (size_t i = 0; i < n; ++i) {
+        coef_u[i] = residue(cu[i], d);
+        coef_v[i] = residue(cv[i], d);
+        inv_u[i] = inverse(coef_u[i]);
+        inv_v[i] = inverse(coef_v[i]);
+    }
+    const size_t no = static_cast<size_t>(len(edge_obs));
+    const int64_t* in_obs = edge_obs.data();
+    sdim_native::RawArray<int64_t> obs(no);
+    for (size_t i = 0; i < no; ++i) obs[i] = residue(in_obs[i], d);
+
+    return nb::make_tuple(sdim_native::numpy_array(std::move(start), nd + 1),
+                          sdim_native::numpy_array(std::move(other), ends),
+                          sdim_native::numpy_array(std::move(edge), ends),
+                          sdim_native::numpy_array(std::move(coef_u), n), sdim_native::numpy_array(std::move(coef_v), n),
+                          sdim_native::numpy_array(std::move(inv_u), n), sdim_native::numpy_array(std::move(inv_v), n),
+                          sdim_native::numpy_array(std::move(obs), no));
 }
 
 }  // namespace
@@ -774,6 +857,10 @@ void bind_decode_tables(nb::module_& m) {
           "shepherd's _certify.certify, with the same results: whether each shot of a block is certified.");
     m.def("decode_inverses", &inverses, "values"_a.noconvert(), "d"_a,
           "shepherd's _inverses for d >= 1: the inverse of each value mod d, 0 where there is none.");
+    m.def("decode_lift", &lift, "num_detectors"_a, "d"_a, "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
+          "edge_cu"_a.noconvert(), "edge_cv"_a.noconvert(), "edge_obs"_a.noconvert(),
+          "shepherd's CompiledMatchingDecoder._build_lift for d >= 1, with the same values: None, or (adj_start, "
+          "adj_other, adj_edge, coef_u, coef_v, inv_u, inv_v, obs) with obs flat.");
 }
 
 }  // namespace sdim_native

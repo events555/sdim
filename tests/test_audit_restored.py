@@ -8,13 +8,16 @@ gc test of test_circuit_bulk.py are in those files.
 """
 
 import math
+import pickle
 import random
 import sys
 import threading
 
+import numpy as np
 import pytest
 
 from sdim import Circuit, Program
+from sdim.tableau.tableau_prime import ExtendedTableau
 from sdim.dem import line_probability
 
 from .test_frame_cache_threads import _memory
@@ -198,6 +201,111 @@ def test_shot_counts_near_int64_max_stream_as_at_bc3bd5d(dimension):
     assert chunk.shape == (4194304, 1)
     error = _raised(lambda: program().sample_measurements(sys.maxsize))
     assert error[0] is ValueError and error[1].startswith("array is too big")
+
+
+@pytest.mark.parametrize("materialized", [False, True])
+def test_program_of_deleted_operations_fails_as_at_bc3bd5d(materialized):
+    """bc3bd5d iterated the None of a deleted `operations`; the extension's gate scan refused the None
+    with its own message instead."""
+    circuit = Circuit(2, 3)
+    circuit.add_gate("M", [0, 1])
+    if materialized:
+        circuit.operations
+    del circuit.operations
+    assert _raised(lambda: Program(circuit)) == (TypeError, "'NoneType' object is not iterable")
+    assert _raised(lambda: Program(Circuit(2, 3)).append_circuit(circuit)) == (
+        TypeError, "'NoneType' object is not iterable")
+
+
+class _NoCircuitInit(Circuit):
+    def __init__(self, source):         # does not call Circuit.__init__
+        self.num_qudits, self.dimension, self.gate_data = source.num_qudits, source.dimension, source.gate_data
+        self.operations = list(source.operations)
+
+
+class _Slotted:
+    __slots__ = ("num_qudits", "dimension", "operations", "gate_data")
+
+    def __init__(self, source):
+        self.num_qudits, self.dimension, self.gate_data = source.num_qudits, source.dimension, source.gate_data
+        self.operations = list(source.operations)
+
+
+def _without_init(source):
+    circuit = object.__new__(Circuit)
+    circuit.num_qudits, circuit.dimension, circuit.gate_data = source.num_qudits, source.dimension, source.gate_data
+    circuit.operations = list(source.operations)
+    return circuit
+
+
+def _namespace(source):
+    import types
+    return types.SimpleNamespace(num_qudits=source.num_qudits, dimension=source.dimension,
+                                 gate_data=source.gate_data, operations=list(source.operations))
+
+
+def _circuit_fields():
+    circuit = Circuit(3, 3)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gates("N1", [0, 1, 2], prob=0.1)
+    circuit.add_gate("M", [0, 1, 2])
+    circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    return circuit
+
+
+def _samples(program):
+    random.seed(5)
+    np.random.seed(5)
+    out = [program.sample_measurements(100), program.sample_detectors(100)[0], program.sample_measurements(100)]
+    results, _ = program.simulate(shots=20)
+    return out, [[[(m.qudit_index, m.measurement_value) for m in s] for s in shot] for shot in results]
+
+
+@pytest.mark.parametrize("make", [_NoCircuitInit, _without_init, _namespace, _Slotted],
+                         ids=["subclass-without-super-init", "object-new", "namespace", "slotted"])
+def test_program_runs_circuits_made_without_circuit_init(make):
+    """bc3bd5d's Program read only the fields of its circuit: a Circuit made without __post_init__ (by
+    object.__new__, or a subclass whose __init__ does not call Circuit's), and an object with the
+    same fields, ran as the Circuit.  They have no _run_lock, which Program took."""
+    expected = _samples(Program(_circuit_fields()))
+    got = _samples(Program(make(_circuit_fields())))
+    assert all(np.array_equal(a, b) for a, b in zip(got[0], expected[0])) and got[1] == expected[1]
+    if isinstance(make, type) and issubclass(make, Circuit):
+        circuit = make(_circuit_fields())
+        circuit.add_gate("M", 2)            # add_gate took the lock as well
+        assert len(circuit.operations) == len(_circuit_fields().operations) + 1
+    assert _raised(lambda: Program([_circuit_fields()])) == (
+        AttributeError, "'list' object has no attribute 'operations'")
+
+
+@pytest.mark.parametrize("protocol", [2, pickle.HIGHEST_PROTOCOL])
+def test_a_loaded_circuit_pickles_as_at_bc3bd5d(protocol):
+    """bc3bd5d's Circuit had no __setstate__, so pickle interned the attribute names of a loaded
+    circuit and a pickle of it (or of a Program holding it) wrote each name once, sharing
+    "dimension" with its GateData.  The added __setstate__ kept the unpickler's own strings, and
+    such a pickle grew by a copy of the name."""
+    circuit = Circuit(2, 3)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", [0, 1])
+    first = pickle.dumps(circuit, protocol=protocol)
+    again = pickle.dumps(pickle.loads(first), protocol=protocol)
+    assert first.count(b"dimension") == again.count(b"dimension") == 1
+    assert str(pickle.loads(again)) == str(circuit)
+    program = pickle.loads(pickle.dumps(Program(circuit), protocol=protocol))
+    assert pickle.dumps(program, protocol=protocol).count(b"dimension") == 1
+
+
+def test_a_program_too_large_for_its_tableau_fails_in_program_as_at_bc3bd5d():
+    """bc3bd5d's Program() made the default tableau, so a size whose blocks cannot be allocated raised
+    there at once.  With the tableau pending, Program(Circuit(2**40, 2)) returned, and its first shot
+    built a result list per qudit for about a minute, until memory ran out, before making it."""
+    n = 2 ** 40
+    with pytest.raises((MemoryError, ValueError)) as eager:
+        ExtendedTableau(n, 2)
+    with pytest.raises(type(eager.value)) as lazy:
+        Program(Circuit(n, 2))
+    assert str(lazy.value) == str(eager.value)
 
 
 @pytest.mark.parametrize("cls", [Program, _SubProgram])

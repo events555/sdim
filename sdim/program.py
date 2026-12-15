@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
-from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions
+from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions, _run_lock_of
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
@@ -1966,6 +1966,10 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
 
 # Who refuses T and T_INV when a Program is built or run.
 _PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulator)"
+# Program() makes a default tableau of this many qudits or more itself, as at bc3bd5d: its n x n
+# blocks (8 TiB each at 2**20) fail to allocate there at once, while a pending one is made only after
+# a shot has built its per-qudit result lists, which take all memory from about 2**31 qudits on.
+_PENDING_MAX_QUDITS = 1 << 20
 _NON_CLIFFORD_ID_SET = frozenset(NON_CLIFFORD_GATE_IDS)
 # Up to this many gate ids, _refuse_non_clifford_gates looks them up in the set above.
 _SMALL_ID_SCAN = 256
@@ -3707,6 +3711,21 @@ def _seen_again(slot, circuit, size) -> bool:
     return last is not None and last[0]() is circuit and last[1] == size
 
 
+def _seen_last(slot, circuit, size) -> bool:
+    """Whether `slot` holds (circuit, size), as _seen_again tells, without changing it."""
+    last = slot[0]
+    return last is not None and last[0]() is circuit and last[1] == size
+
+
+def _frame_plan_bound(counts, num_qudits) -> int:
+    """
+    An upper bound of _frame_plan_bytes for circuits of `counts` instructions on `num_qudits`
+    qudits, known before the IR is built: the IR has at most one row per instruction, and each of
+    the plan's arrays has at most one entry of at most 8 bytes per row, or per qudit (z_live0).
+    """
+    return 8 * (12 * sum(counts) + int(num_qudits))
+
+
 def _shared_frame_cache(circuits):
     """The shared _FrameCache of `circuits` (a program's list), or None.  The caller checks that it matches."""
     cache = _SHARED_FRAME_CACHE[0]
@@ -4277,10 +4296,16 @@ class _DemShots:
         return first
 
 
+_NO_LOCK = contextlib.nullcontext()
+
+
 def _circuit_lock(circuit):
-    # The store and its materialized list use the same RLock.
-    operations = circuit.__dict__.get("operations")
-    return operations if type(operations) is _OperationStore else circuit._run_lock
+    # The store and its materialized list use the same RLock.  An object that is not a Circuit,
+    # which bc3bd5d ran as one when it had the fields Program reads, has no lock, as none had then.
+    operations = getattr(circuit, "__dict__", {}).get("operations")
+    if type(operations) is _OperationStore:
+        return operations
+    return _run_lock_of(circuit) if isinstance(circuit, Circuit) else _NO_LOCK
 
 
 @contextlib.contextmanager
@@ -4349,7 +4374,7 @@ class Program:
         if tableau is None:
             if isprime(circuit.dimension):
                 n, d = circuit.num_qudits, circuit.dimension
-                if type(n) is int and type(d) is int and n >= 0:
+                if type(n) is int and type(d) is int and 0 <= n < _PENDING_MAX_QUDITS:
                     # ExtendedTableau(n, d) and its copy, made when one of them is first read.
                     pending = PendingIdentity(n, d)
                     if type(self) is Program:
@@ -5475,13 +5500,20 @@ class Program:
             # than when this call's cache replaces it below: the call then reuses its memory instead
             # of growing the process by a second cache.  No cache changes a result.
             _SHARED_FRAME_CACHE[0] = None
-        # The states of `random` around the reference shot, which a cache keeps (see below).
-        state_before = random.getstate()
+        # The states of `random` around the reference shot, which a cache keeps (see below): taken
+        # only where this call may keep one, since random.getstate() copies 625 ints (about 10 us,
+        # a share of a small call's cost).  A first call keeps one only where its plan takes at
+        # least _FIRST_CALL_CACHE_MIN_PLAN_BYTES, which _frame_plan_bound bounds from above.
+        keep_states = (signature == self._frame_signature
+                       or store_circuit and _seen_last(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
+                       or _FIRST_CALL_CACHE_BYTES > 0
+                       and _frame_plan_bound(signature[1], size[0]) >= _FIRST_CALL_CACHE_MIN_PLAN_BYTES)
+        state_before = random.getstate() if keep_states else None
         fused = self._fused_reference(shots)
         if fused is not None:
             records, ir_array, detector_info, noise_model, plan, noise, reference = fused
             dimension = plan.dimension
-            state_after = random.getstate()
+            state_after = random.getstate() if keep_states else None
         else:
             noise = None
             self._tableau_noise_enabled = False
@@ -5489,7 +5521,7 @@ class Program:
                 records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
             finally:
                 self._tableau_noise_enabled = True
-            state_after = random.getstate()
+            state_after = random.getstate() if keep_states else None
             if records is None:
                 reference_array = self._results_to_array(self.measurement_results)
                 max_rounds = reference_array.shape[1] if reference_array.ndim > 1 else 0
@@ -5522,7 +5554,7 @@ class Program:
         if store_circuit:
             share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
         again = signature == self._frame_signature or share
-        if again or _FIRST_CALL_CACHE_BYTES > 0:
+        if keep_states and (again or _FIRST_CALL_CACHE_BYTES > 0):
             cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
                                           noise_model, plan, reference,
                                           limit=None if again else _FIRST_CALL_CACHE_BYTES)

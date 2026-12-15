@@ -92,10 +92,15 @@ nb::object expressions_of(std::size_t count, Param param, Int64Vector expression
 
 // detector_expressions on the params objects of the detectors, in order (a list).
 nb::object params_expressions(nb::list params, Int64Vector expression_of, bool labels) {
-    PyObject* list = params.ptr();
+    // The dict lookups can run a key's __eq__ (Python code), which could change the list: a tuple of
+    // its items keeps them and their number.
+    nb::object items = list_items(params);
+    if (items.is_none()) return nb::none();
+    PyObject* tuple = items.ptr();
     return expressions_of(
-        params.size(), [list](std::size_t k) { return PyList_GET_ITEM(list, static_cast<Py_ssize_t>(k)); },
-        expression_of, labels);
+        static_cast<std::size_t>(PyTuple_GET_SIZE(tuple)),
+        [tuple](std::size_t k) { return PyTuple_GET_ITEM(tuple, static_cast<Py_ssize_t>(k)); }, expression_of,
+        labels);
 }
 
 // params_expressions on [params[b] for b in blocks] without that list: None when params is not a
@@ -120,7 +125,11 @@ nb::object params_expressions_at(nb::handle params, ConstInt64Vector blocks, Int
 nb::list detector_entries(ConstInt64Matrix table, nb::object lengths_obj, nb::list labels, ConstBoolVector logical,
                           int64_t base) {
     const std::size_t count = table.shape(0), width = table.shape(1);
-    if (labels.size() != count || logical.shape(0) != count)
+    // On Python 3.11 the allocations below can run the cyclic GC, whose finalizers could change the
+    // list: a tuple of the labels keeps them and their number.
+    nb::object label_items = list_items(labels);
+    if (label_items.is_none() || static_cast<std::size_t>(PyTuple_GET_SIZE(label_items.ptr())) != count ||
+        logical.shape(0) != count)
         throw nb::value_error("detector_entries: the rows, labels and flags must have the same length");
     const int64_t* lengths = nullptr;
     ConstInt64Vector lengths_array;
@@ -142,7 +151,8 @@ nb::list detector_entries(ConstInt64Matrix table, nb::object lengths_obj, nb::li
             if (v == nullptr) throw nb::python_error();
             PyList_SET_ITEM(row, static_cast<Py_ssize_t>(j), v);
         }
-        entries.append(nb::make_tuple(nb::int_(base + static_cast<int64_t>(k)), labels[k], row_obj,
+        nb::object label = nb::borrow(PyTuple_GET_ITEM(label_items.ptr(), static_cast<Py_ssize_t>(k)));
+        entries.append(nb::make_tuple(nb::int_(base + static_cast<int64_t>(k)), label, row_obj,
                                       nb::bool_(logical.data()[k])));
     }
     return entries;
@@ -190,6 +200,23 @@ int64_t first_gate_in(nb::handle operations, ConstBoolVector table) {
 }
 
 }  // namespace
+
+// A tuple of the items of `list`, or None when the list changed while the tuple was allocated (on
+// Python 3.11 that allocation can run the cyclic GC, whose finalizers are Python code).  Not
+// PySequence_Tuple: it reads the list's item array before it allocates.  The copy allocates
+// nothing, so the list cannot change during it.
+nb::object list_items(nb::handle list) {
+    const Py_ssize_t n = PyList_GET_SIZE(list.ptr());
+    nb::object items = nb::steal(PyTuple_New(n));
+    if (!items.is_valid()) throw nb::python_error();
+    if (PyList_GET_SIZE(list.ptr()) != n) return nb::none();
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject* item = PyList_GET_ITEM(list.ptr(), i);
+        Py_INCREF(item);
+        PyTuple_SET_ITEM(items.ptr(), i, item);
+    }
+    return items;
+}
 
 void bind_compile(nb::module_& m) {
     m.def("attribute_ids", &attribute_ids, "operations"_a, "positions"_a.noconvert(), "name"_a,

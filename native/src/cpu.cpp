@@ -2,7 +2,9 @@
 //
 // x86-64: CPUID for the instruction sets and XGETBV for the register state the operating system
 // saves on a context switch. AVX2 needs the YMM state and AVX-512 the opmask and ZMM state as
-// well. macOS turns the AVX-512 state on only when a thread first uses it, so XCR0 does not show
+// well. "avx512" is the x86-64-v4 set, AVX-512 F, CD, BW, DQ and VL, which the avx512 kernels may
+// use: every AVX-512 CPU has it but the Xeon Phi (F and CD without BW, DQ and VL), which gets avx2.
+// macOS turns the AVX-512 state on only when a thread first uses it, so XCR0 does not show
 // it beforehand, and the kernel's own report (sysctl hw.optional.avx512f) is read instead.
 // AArch64: NEON (Advanced SIMD) is part of the base architecture.
 #include "cpu.hpp"
@@ -107,12 +109,13 @@ X86Features detect_x86() {
     bool zmm_state = (xcr & 0xE6) == 0xE6;   // and opmask, ZMM_Hi256, Hi16_ZMM state
     Regs l7 = cpuid(7, 0);
     bool avx2 = (l7.b >> 5) & 1;
-    bool avx512f = (l7.b >> 16) & 1;
+    bool avx512f = (l7.b >> 16) & 1, avx512dq = (l7.b >> 17) & 1, avx512cd = (l7.b >> 28) & 1;
+    bool avx512bw = (l7.b >> 30) & 1, avx512vl = (l7.b >> 31) & 1;
 #if defined(__APPLE__)
     zmm_state = zmm_state || sysctl_flag("hw.optional.avx512f");
 #endif
     f.avx2 = avx2 && ymm_state;
-    f.avx512 = f.avx2 && avx512f && zmm_state;
+    f.avx512 = f.avx2 && avx512f && avx512dq && avx512cd && avx512bw && avx512vl && zmm_state;
     return f;
 }
 #endif
