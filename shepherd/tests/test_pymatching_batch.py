@@ -1005,6 +1005,8 @@ def test_small_first_calls_do_not_make_the_certified_tables(monkeypatch):
     them until `_decode_batch` has taken `_AMORTIZE` times their estimated cost and
     `_SHORT_RUN_SECONDS`; the predictions are the same either way.
     """
+    clock = iter(range(1, 1 << 30))
+    monkeypatch.setattr(_decoders, "time", type("Clock", (), {"perf_counter": staticmethod(lambda: next(clock) * 1e-4)}))
     monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1.0)
     compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.003)
     sampled, _ = dem.sample(64, seed=4)
@@ -1031,6 +1033,8 @@ def test_a_long_first_call_learns_its_seconds_per_shot_from_small_blocks(monkeyp
     """
     if not _decoders._native_tables():
         pytest.skip("sdim._native has no native decoder tables")
+    clock = iter(range(1, 1 << 30))
+    monkeypatch.setattr(_decoders, "time", type("Clock", (), {"perf_counter": staticmethod(lambda: next(clock))}))
     monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1.0)
     compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.003)
     step = _decoders._BLOCK_ENTRIES // compiled.num_detectors
