@@ -19,10 +19,10 @@ from sdim import program as sdim_program
 
 @pytest.fixture(autouse=True)
 def _first_call_caches(monkeypatch):
-    """The first-call cache ships off (_FIRST_CALL_CACHE_BYTES = 0); these tests pin it at its cap,
-    with no floor on the size of the circuits."""
+    """These tests pin the first-call cache at its cap (as it ships), with no floor on the size
+    of the frame plan."""
     monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_BYTES", sdim_program._FIRST_CALL_CACHE_CAP)
-    monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_MIN_ITEMS", 0)
+    monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_MIN_PLAN_BYTES", 0)
 
 
 def _memory(d, rounds=8, n=12):

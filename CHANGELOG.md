@@ -361,12 +361,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     first use: the polynomial is kept as a constant, and a test checks it against Berlekamp-Massey.
     All jump polynomials come from one kernel call that makes no arrays.
   - A Program's first frame call can keep its cache, which before was kept from the second call
-    on, so its second call skips the reference shot and the build. This ships turned off
-    (`_FIRST_CALL_CACHE_BYTES = 0`): its cost to a Program used only once is not yet measured
-    within bounds, so caching starts at the second call, as before. Turned on (the tests set
-    `_FIRST_CALL_CACHE_CAP`, 64 MiB), it applies only when the
+    on, so its second call skips the reference shot and the build. It applies only when the
     initial tableau is still the lazily created identity (no `copyreg` entry for
-    `ExtendedTableau`) and the cache is estimated at most that cap.
+    `ExtendedTableau`), the frame plan's arrays take at least 512 KiB
+    (`_FIRST_CALL_CACHE_MIN_PLAN_BYTES`; a smaller plan comes from a call of about 2 ms or less,
+    rotated d = 9 or unrotated d = 7 and up at q = 2), and the cache is estimated at most 64 MiB
+    (`_FIRST_CALL_CACHE_BYTES = _FIRST_CALL_CACHE_CAP`; 0 turns first-call caches off).
     Otherwise caching starts at the second call, as before. The estimate (4 times the frame
     plan's arrays, plus 300 bytes per instruction or store block, plus 128 KiB) is 1.3 to 2.9
     times the RSS measured for caches at d = 17 and 21, q = 2 and 3, after every kind of call.
@@ -376,6 +376,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     shot, so a process that samples many circuits holds one cache at a time. A first call that
     keeps nothing leaves the Program as before, and results and random draws are the same on
     every call, on or off.
+  - A cache no longer replays the reference shot's draws when it is made: that check runs once,
+    at the cache's first use, on a private generator, and a cache that fails it is not used. The
+    affine model's random rows are made with the model. A cache made at a first call and never
+    used costs about 0.03 to 0.05 ms (before: 0.14 to 0.17 ms).
+  - Single use, first-call caches on against off. A warm process makes one call on each of 7 new
+    circuit objects, so no call finds a cache; each arm is the median of 9 fresh processes,
+    interleaved on one core of the benchmark node under its lock. Plans below the floor
+    (repetition d = 21 and 29) run the same code either way and stay within noise (+1.3%, +2.2%).
+    Above it no cell is more than 1.5% slower (repetition d = 33, measurements), and the larger
+    ones are faster, ms per call: unrotated d = 17 33.3 to 25.9 (detectors) and 33.3 to 25.5
+    (measurements), rotated d = 17 12.6 to 11.8 and 13.6 to 11.5, rotated d = 11 4.31 to 3.63 and
+    3.56 to 3.38. (The slot lets go of the last cache before the next reference shot, whose arrays
+    then reuse that memory: fewer page faults.)
   - One-time checks of a process move to where they pay off. `_choice_draws` makes a process's
     first 2048 reference-shot draws with `random.choice` itself, and checks its batched draws
     (about 2 ms) only after that. A cache's first use compares `random.getstate()`; its later uses

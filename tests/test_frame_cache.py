@@ -26,10 +26,10 @@ DIMENSIONS = (2, 3, 5, 65537, 1000003, 2147483629)
 
 @pytest.fixture(autouse=True)
 def _first_call_caches(monkeypatch):
-    """The first-call cache ships off (_FIRST_CALL_CACHE_BYTES = 0); these tests pin it at its cap,
-    with no floor on the size of the circuits (see test_first_call_cache_floor for the floor)."""
+    """These tests pin the first-call cache at its cap (as it ships), with no floor on the size
+    of the frame plan (see test_first_call_cache_floor for the floor)."""
     monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_BYTES", sdim_program._FIRST_CALL_CACHE_CAP)
-    monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_MIN_ITEMS", 0)
+    monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_MIN_PLAN_BYTES", 0)
 
 
 def _memory(d, rounds=3, n=4, p=0.02):
@@ -502,8 +502,8 @@ def test_first_call_cache_limit(monkeypatch):
     estimates = []
     estimate = sdim_program._frame_cache_bytes
 
-    def spy(plan, circuits):
-        estimates.append(estimate(plan, circuits))
+    def spy(plan, circuits, *plan_bytes):
+        estimates.append(estimate(plan, circuits, *plan_bytes))
         return estimates[-1]
 
     monkeypatch.setattr(sdim_program, "_SHARE_FRAME_CACHES", False)
@@ -522,16 +522,19 @@ def test_first_call_cache_limit(monkeypatch):
 
 
 def test_first_call_cache_floor(monkeypatch):
-    """The first call keeps its cache only where its circuits list at least _FIRST_CALL_CACHE_MIN_ITEMS
-    instructions or store blocks; below that, the second call makes it, as before first-call caches.
-    Every call equals a fresh program's."""
+    """The first call keeps its cache only where its frame plan's arrays take at least
+    _FIRST_CALL_CACHE_MIN_PLAN_BYTES; below that, the second call makes it, as before first-call
+    caches.  Every call equals a fresh program's."""
     c = _memory(3)
-    items = sdim_program._frame_cache_items(Program(c).circuits)
     monkeypatch.setattr(sdim_program, "_SHARE_FRAME_CACHES", False)
+    sizing = Program(c)
+    sizing.sample_detectors(1)
+    plan_bytes = sdim_program._frame_plan_bytes(sizing._frame_cache.plan)
+    assert plan_bytes > 0
     random.seed(5)
     np.random.seed(5)
-    for floor, kept in ((items, True), (items + 1, False)):
-        monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_MIN_ITEMS", floor)
+    for floor, kept in ((plan_bytes, True), (plan_bytes + 1, False)):
+        monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_MIN_PLAN_BYTES", floor)
         program = Program(c)
         _check_against_fresh(program, "sample_detectors", 20, lambda: Program(c))
         assert (program._frame_cache is not None) == kept
