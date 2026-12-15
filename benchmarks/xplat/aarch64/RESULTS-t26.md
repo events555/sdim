@@ -66,7 +66,13 @@ b9-b18 timing list. t26 gives shepherd's bounds `time_budget()` (`shepherd/tests
 unscaled it measured 9.98 s against 2.0 s and failed; with `SDIM_TEST_TIME_SCALE=20` the same test passed (16.3 s).
 
 Cross-version (`.xpyc.sh t26 ... cp311`, the CI job of CPython 3.11, the only one that runs the 36 3.11-only
-`test_native.py` cases that run the GC inside the extension's allocations): running from 04:09.
+`test_native.py` cases that run the GC inside the extension's allocations), 04:09-04:32: build 595 s, venv (wheel +
+`pytest` from PyPI, as cibuildwheel's `test-requires = ["pytest"]`) 517 s, `report()` native neon, the CI's five
+files **339 passed, 2 skipped** (261 s). cp313 in q-t26n has 304 passed, 37 skipped on the same files (x86_64 val/t26:
+305 passed, 36 skipped; the extra aarch64 skip is `test_dem_compact.py`'s `importorskip("stim")`: stim 1.16.0 has no cp313
+aarch64 wheel on PyPI and the aarch64 test venvs, like CI's, do not install it). cp311 = 304 + the 36 3.11-only cases - 1: `test_native.py:874` skips with "needs Linux,
+nanobind, nm and the native/ sources" because the CI venv (like CI's) has no nanobind, while the pinned cp313 venv
+does. Extra files (tableau_runner, frame_values, native_compile, lazy_imports) running from 04:32.
 
 ## Proven / not proven
 

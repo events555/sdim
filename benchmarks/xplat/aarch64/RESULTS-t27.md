@@ -36,11 +36,23 @@ proot, the `quay.io/pypa/manylinux_2_28_aarch64` rootfs, one Perlmutter compute 
 
 x86_64 t27 (.so cffa35f36bbe = the wheel's): scalar = sse2 = avx2 = numba = b12 x86 scalar (0 of 4872 differ).
 
-Running.
+| emulated CPU | native neon | native scalar | numba |
+| --- | --- | --- | --- |
+| neoverse-n2 (SVE2-128) | 0 of 4872 differ (101 s) | 0 of 4872 differ (91 s) | running |
+
+The other CPU models (neoverse-n1, a64fx) were not rerun for t27: its native code differs from t26's only in the
+integer reserve bound (above), and t26's digests on all three CPUs are 0 of 4872 differ (RESULTS-t26.md).
 
 ## Fingerprints (`fingerprints.py --check fingerprints.json`, one process per q)
 
-Running.
+Native (from 04:38:46), every run `0 changed, 0 missing, 0 new`:
+
+| mode | q=2 | q=3 | q=5 | q=1000003 | q=2147483629 |
+| --- | --- | --- | --- | --- | --- |
+| neon | 262 equal (459 s) | 244 equal (731 s) | 244 equal (870 s) | 244 equal (705 s) | 244 equal (699 s) |
+| scalar | 262 equal (386 s) | - | - | - | 244 equal (653 s) |
+
+numba: running.
 
 ## Tests (`python -P -m pytest --import-mode=append`, one process per file)
 

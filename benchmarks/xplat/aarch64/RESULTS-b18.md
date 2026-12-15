@@ -103,8 +103,8 @@ collects nothing without stim on both platforms):
 | shepherd/tests, numba | 32 | 1163 / 2 / 100 | 1165 / 0 / 100 |
 
 The slowest file, `test_magic_theory.py`, passed 119 of 119 in both modes (native 5047 s, numba 5044 s; x86_64 133
-and 136 s). `test_tomography.py` (16 tests; CI leaves it out) was at 15 and 14 of 16 in the two modes at 04:10, none
-failed so far; its result follows in the next push.
+and 136 s). `test_tomography.py` (16 tests; CI leaves it out) passed 16 of 16 in both modes: native in 7111.84 s
+(1:58:31), numba in 7482.50 s (2:04:42), finished 04:47 PST.
 
 Every failure is a wall-clock bound that emulation exceeds (the b9/b11 list, probes 1-11 in the report and
 RESULTS-b11.md); none compares a value: `test_dem_table_lines` `test_large_dimension_costs_the_rows_and_not_d`
