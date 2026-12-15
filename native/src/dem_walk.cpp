@@ -37,12 +37,16 @@
 #if defined(__GNUC__) || defined(__clang__)
 #define SDIM_WALK_TARGET(x) __attribute__((target(x)))
 #define SDIM_WALK_PREFETCH(p) __builtin_prefetch(p)
+#define SDIM_WALK_PRAGMA(x) _Pragma(#x)
+#define SDIM_WALK_UNROLL(n) SDIM_WALK_PRAGMA(GCC unroll n)
 #elif defined(SDIM_WALK_X86)
 #define SDIM_WALK_TARGET(x)
 #define SDIM_WALK_PREFETCH(p) _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0)
+#define SDIM_WALK_UNROLL(n)
 #else
 #define SDIM_WALK_TARGET(x)
 #define SDIM_WALK_PREFETCH(p) ((void)(p))
+#define SDIM_WALK_UNROLL(n)
 #endif
 
 #include <nanobind/nanobind.h>
@@ -999,7 +1003,7 @@ struct Walker {
             const uint32_t* a = coefs.data() + ev[e].val + 1;
             if (static_cast<int64_t>(k) < n_mech) [[likely]] {
                 const uint64_t* r = rec + kFixMax * static_cast<int64_t>(k);
-#pragma GCC unroll 8
+                SDIM_WALK_UNROLL(8)
                 for (int64_t j = 0; j < kFixMax; ++j) {
                     const uint64_t x = r[j];
                     add(static_cast<int64_t>(x & ((uint64_t{1} << 27) - 1)),
@@ -1294,7 +1298,7 @@ struct LaneWordSink : LaneBitsSink {
     [[gnu::always_inline]] inline void prefetch(uint32_t k) const {
         const uint64_t* r = words + kStride * k;
         // Every line of the record: one of more than 8 words can span three.
-#pragma GCC unroll 4
+        SDIM_WALK_UNROLL(4)
         for (int64_t o = 0; o < kStride; o += 8) SDIM_WALK_PREFETCH(r + o);
         if constexpr (kStride % 8 != 1) SDIM_WALK_PREFETCH(r + kStride - 1);
     }
@@ -1315,13 +1319,13 @@ struct LaneWordSink : LaneBitsSink {
     [[gnu::always_inline]] inline void fire(uint32_t k, uint32_t mask, int64_t row) const {
         const uint64_t* r = words + kStride * k;
         uint64_t on[G];
-#pragma GCC unroll 4
+        SDIM_WALK_UNROLL(4)
         for (int gi = 0; gi < G; ++gi) on[gi] = uint64_t{0} - ((mask >> gi) & 1);
         uint8_t* base = det + row * ds;
-#pragma GCC unroll 4
+        SDIM_WALK_UNROLL(4)
         for (int w = 0; w < W; ++w) {
             uint64_t v = 0;
-#pragma GCC unroll 4
+            SDIM_WALK_UNROLL(4)
             for (int gi = 0; gi < G; ++gi) v ^= r[kHead + w * G + gi] & on[gi];
             const uint32_t o = w == 0 ? static_cast<uint32_t>(r[0])
                                       : static_cast<uint32_t>(r[1 + (w - 1) / 2] >> (32 * ((w - 1) & 1)));
@@ -1329,7 +1333,7 @@ struct LaneWordSink : LaneBitsSink {
         }
         if constexpr (Obs) {
             uint64_t vo = 0;
-#pragma GCC unroll 4
+            SDIM_WALK_UNROLL(4)
             for (int gi = 0; gi < G; ++gi) vo ^= (r[0] >> (32 + 8 * gi)) & on[gi];
             obs[row * os] ^= static_cast<uint8_t>(vo);
         }
@@ -1355,7 +1359,7 @@ struct LaneByteSink : LaneBitsSink {
         const uint32_t* r = bytes + kStride * k;
         uint8_t* base = det + row * ds;
         const uint64_t on = spread(mask);
-#pragma GCC unroll 8
+        SDIM_WALK_UNROLL(8)
         for (int64_t j = 0; j < kFixMax; ++j) {
             const uint32_t e = r[1 + j];
             base[e >> 16] ^= static_cast<uint8_t>((on >> (e & 63)) & (e >> 8));
@@ -1416,7 +1420,7 @@ struct LaneModSink {
     [[gnu::always_inline]] inline void fire(uint32_t k, const uint32_t* a) const {
         const uint64_t* r = rec + kFixMax * k;
         const uint64_t d_u = static_cast<uint64_t>(d);
-#pragma GCC unroll 8
+        SDIM_WALK_UNROLL(8)
         for (int64_t j = 0; j < kFixMax; ++j) {
             const uint64_t e = r[j];
             const uint64_t prod = static_cast<uint64_t>(a[(e >> 27) & 3]) * (e >> 32);
@@ -1453,7 +1457,7 @@ template <typename Sink>
     }
     const auto r = sink.at(row);
     const uint32_t* fl = fx + kFixMax * k;
-#pragma GCC unroll 8
+    SDIM_WALK_UNROLL(8)
     for (int64_t j = 0; j < kFixMax; ++j) r.flip(static_cast<int64_t>(fl[j] >> 5), (mask >> (fl[j] & 31)) & 1);
 }
 
@@ -1599,7 +1603,7 @@ template <int Level, typename Sink>
     };
     for (int l = 0; l < kLanes; ++l) start(l);
     while (live > 0) {
-#pragma GCC unroll 4
+        SDIM_WALK_UNROLL(4)
         for (int l = 0; l < kLanes; ++l) {
             Lane& L = lanes[l];
             Stream& st = *L.st;
