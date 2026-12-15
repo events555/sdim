@@ -1,0 +1,55 @@
+#!/bin/bash
+# Host side: claim-and-run worker over a job list shared by several nodes, like the x86_64 sweep's worker.sh (same
+# job syntax and result files, so the results compare file by file), running each job in the emulated aarch64 rootfs.
+#   qworker.sh <queue dir with jobs.txt> <nproc> [src] [native venv] [pure venv]
+# Jobs: t:<native|numba>:<tests/x.py | shepherd/tests/x.py>, stress:<mode>:<seed>, sstress:<mode>:<seed>,
+# race:<mode>:x. native = SDIM_REQUIRE_NATIVE=1 in the native venv; numba = SDIM_NO_NATIVE=1 in the pure venv.
+# A job is claimed with an atomic mkdir in <queue>/claims; its result line goes to <queue>/results/<name>.
+set -u
+Q=$1; N=$2; SRC=${3:-/tmp/sdim-arm64/work/b11}; VN=${4:-/tmp/sdim-arm64/v11n}; VP=${5:-/tmp/sdim-arm64/v11p}
+T=$(cd "$(dirname "$0")" && pwd)   # logical path: the rootfs binds $HOME by its own path
+mkdir -p $Q/claims $Q/results $Q/logs
+host=$(hostname)
+# The WP7 sweep's cache-publication stress script (not in the repository).
+STRESS=${STRESS:-$HOME/sdim-wp7-val/tools/stress_cache.py}
+run_job() {
+  local job=$1 name=${1//\//_}; name=${name//:/__}
+  local log=$Q/logs/$name.log kind=${job%%:*} rest=${job#*:}
+  local mode=${rest%%:*} target=${rest#*:} venv envm
+  if [ "$mode" = numba ]; then venv=$VP; envm="SDIM_NO_NATIVE=1"; else venv=$VN; envm="SDIM_REQUIRE_NATIVE=1"; fi
+  envm="$envm MPLBACKEND=Agg PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0"   # as the x86_64 sweep's worker.sh
+  local s=$(date +%s) rc
+  case $kind in
+    t) local wd=$SRC f=$target
+       [[ $target == shepherd/* ]] && { wd=$SRC/shepherd; f=${target#shepherd/}; }
+       AWD=$wd AENV="$envm" timeout 14400 nice -n 19 $T/arun.sh $venv/bin/python -P -m pytest -q -p no:cacheprovider \
+           --import-mode=append --durations=5 $f > $log 2>&1; rc=$? ;;
+    stress|sstress) local sh=0; [ $kind = sstress ] && sh=1
+       AWD=/tmp AENV="$envm STRESS_SHARED=$sh" timeout 14400 nice -n 19 $T/arun.sh $venv/bin/python -P \
+           $STRESS 40 $target > $log 2>&1; rc=$? ;;
+    race) rc=0
+       for i in 1 2 3 4 5; do
+         AWD=$SRC/shepherd AENV="$envm" timeout 7200 nice -n 19 $T/arun.sh $venv/bin/python -P -m pytest -q \
+             -p no:cacheprovider --import-mode=append tests/test_pymatching_batch.py tests/test_magic_exact_correction.py \
+             -k thread >> $log 2>&1 || rc=1
+       done ;;
+    *) echo "unknown job $job" > $log; rc=2 ;;
+  esac
+  local last=$(grep -E 'passed|failed|error|skipped|no tests ran|check against|stress |Error' $log | tail -1)
+  # proot exits with the status of the last process to end: no result line at all is a failure.
+  [ -z "$last" ] && [ $rc = 0 ] && rc=99
+  echo "rc=$rc host=$host secs=$(( $(date +%s) - s )) job=$job :: $last" > $Q/results/$name
+}
+worker() {
+  while read -r job; do
+    [ -z "$job" ] && continue
+    local name=${job//\//_}; name=${name//:/__}
+    [ -e $Q/STOP ] && break
+    mkdir $Q/claims/$name 2>/dev/null || continue
+    echo "$host" > $Q/claims/$name/host
+    run_job "$job"
+  done < $Q/jobs.txt
+}
+for i in $(seq 1 $N); do worker & sleep 1; done
+wait
+echo "$host done $(date)" >> $Q/hosts-done.txt
