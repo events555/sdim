@@ -489,7 +489,9 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     `getrandbits` from C++, as `random.Random` does (`getrandbits(d.bit_length())` until below
     `d`), instead of calling `measurement_outcome` once per outcome. It does so only where
     `stock_getrandbits` allows it (stock `measurement_outcome` and a stock generator); any other
-    draw function is still called. Evidence: a test runs uncached calls at q = 2 (lazy and
+    draw function is still called, with the reference shot run in the gate loop as before
+    (`_fused_reference` returns None), which keeps each outcome as the draw returns it (a float
+    used to raise `RuntimeError: std::bad_cast` from `sample_detectors`). Evidence: a test runs uncached calls at q = 2 (lazy and
     materialised identity tableau) and q = 3 with and without the fast draw and compares outputs,
     records, final tableau and generator state.
   - `packed_frame_setup` makes its slot count, shot capacity and rate checks before it builds

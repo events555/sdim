@@ -5447,7 +5447,10 @@ class Program:
         native = _native()
         # A pending default tableau stays pending: the shot starts from a tableau made like it.
         initial = self._shot_initial()
-        if native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial):
+        # A generator that is not stock runs the reference shot in the gate loop, as _native_records
+        # does: the native loop keeps each draw as an int64.
+        if (native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial)
+                or runner.stock_getrandbits(runner.measurement_outcome) is None):
             return None
         circuit = self.circuits[0]
         operations = compile_operations(circuit)

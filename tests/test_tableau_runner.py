@@ -764,6 +764,51 @@ def test_one_shot_keeps_what_a_patched_choice_returns(monkeypatch, d, n):
         assert (outs[0][0] is None) == (wrap(0) != "x")
 
 
+@pytest.mark.parametrize("d", [2, 3])
+def test_frame_reference_takes_what_a_patched_choice_returns(monkeypatch, d):
+    # sample_detectors runs its reference shot in sdim._native in one pass (Program._fused_reference),
+    # whose loop keeps each draw as an int64; a generator that is not stock takes the other path,
+    # which samples and draws as the stock one does for draws of the same values.
+    from sdim._backend import _native
+
+    def circuit():                  # a new one per call: no shared frame cache
+        c = Circuit(8, d)
+        for r in range(40):
+            for q in range(8):
+                c.add_gate("H", q)
+            for q in range(0, 7, 2):
+                c.add_gate("CNOT", q, q + 1)
+            c.add_gate("N1", list(range(8)), noise_channel="d", prob=0.01)
+            c.add_gate("M", list(range(8)))
+            if r:
+                c.add_gate("DETECTOR", expr="rec[-1] - rec[-9]")
+        return c
+
+    fused = Program._fused_reference
+    taken = []
+
+    def spy(self, shots):
+        result = fused(self, shots)
+        taken.append(result is not None)
+        return result
+
+    monkeypatch.setattr(Program, "_fused_reference", spy)
+    original = random.choice
+    outs = []
+    for wrap in (None, float, np.int64, lambda v: v):
+        random.seed(7)
+        np.random.seed(7)
+        if wrap is not None:
+            monkeypatch.setattr(random, "choice", lambda seq: wrap(original(seq)))
+        try:
+            detectors, observables = Program(circuit()).sample_detectors(20)
+        finally:
+            monkeypatch.setattr(random, "choice", original)
+        outs.append((detectors.tolist(), observables.tolist(), random.getstate()))
+    assert taken == [_native() is not None, False, False, False]
+    assert all(out == outs[0] for out in outs[1:])
+
+
 def test_qubit_bit_rows_take_what_a_patched_choice_returns(monkeypatch, always_compile):
     # The bit-packed loop hands numba the phase bit, not the drawn object, which the gate loop keeps.
     n = 8
