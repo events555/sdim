@@ -489,7 +489,13 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     `stock_getrandbits` allows it (stock `measurement_outcome` and a stock generator); any other
     draw function is still called. Evidence: a test runs uncached calls at q = 2 (lazy and
     materialised identity tableau) and q = 3 with and without the fast draw and compares outputs,
-    records, final tableau and generator state.
+    records, final tableau and generator state. `stock_getrandbits` reads the thread's generator
+    from the thread-local's own dict instead of `getattr` with a default, which raised and caught
+    an AttributeError on every call without a private generator: the check had made the
+    fresh-object rep-3 call about 5 µs slower than b12a (0.196 to 0.202 ms on the bench node) and
+    now costs about as much as before it (+0.3 µs median, login node, interleaved). A test checks
+    the generator it reads in this thread, inside `private_draws`, in another thread, and for a
+    generator whose `getrandbits` is not stock.
   - `packed_frame_setup` makes its slot count, shot capacity and rate checks before it builds
     the plan's targets and layout, so a call that must first ask Python for the exact rate (as
     every uncached unrotated d = 17 call does) no longer builds them twice. The replies and the
@@ -528,6 +534,15 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     goes from 1.59, 0.85 and 0.27 ms to 0.84, 0.47 and 0.15 ms (login node, pinned). Evidence: the
     bounded-versus-exact test now also runs with a small event cap and requires more than 20
     decided cases where the cap sets the super-block (187 at q = 2 and 66 at q = 3; 0 before).
+  - The linear rows of a frame sampler's detectors on the batch path (256 detectors or more) come
+    from one native pass (`linear_groups`) instead of NumPy concatenations, a stable sort and a
+    gather. The arrays are the same, since a detector's column rises with its index. Groups that
+    are not linear still go through Python, and anything the pass does not take (int32 record
+    rows, a place out of range) falls back to the NumPy code. `_DetectorProgram._from_groups` at
+    unrot-17 and rot-17 (q = 2) goes from about 1.0 and 0.73 ms to 0.33 and 0.23 ms (line-traced,
+    login node, pinned). Evidence: a new test compares the native rows and other lists with the
+    NumPy gather on circuits that mix linear, nonlinear, observable and absolute-record
+    expressions, at every tested dimension.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now

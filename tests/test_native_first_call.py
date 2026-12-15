@@ -312,6 +312,52 @@ def test_native_ir_matches_the_python_build(q, monkeypatch):
         assert native[2][:2] == python[2][:2]
 
 
+def _detector_program(groups, rows, q):
+    import sdim.program as program_module
+    program = program_module._DetectorProgram.__new__(program_module._DetectorProgram)
+    program._from_groups(*groups, rows, q)
+    linear = {k: None if v is None else [(a.dtype, a.shape, a.flags.c_contiguous, a.tobytes()) for a in v]
+              for k, v in program.linear.items()}
+    return linear, program.other
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_linear_groups_match_the_numpy_gather(q, monkeypatch):
+    """_DetectorProgram._from_groups: the rows of native.linear_groups are those NumPy gathers."""
+    native = _backend._native()
+    taken = []
+
+    def linear_groups(*args):
+        made = native.linear_groups(*args)
+        taken.append(made is not None)
+        return made
+
+    rng = random.Random(7 * q)
+    expressions = ["rec[-1]", "rec[-1] - rec[-2]", f"{q + 2}*rec[-3] + rec[-1] + 1", "rec[0]",
+                   "rec[-1] * rec[-2]", "(rec[-2] + 1) ** 2"]
+    for seed in range(8):
+        c = Circuit(4, q)
+        for _ in range(80):
+            c.add_gate("M", [0, 1, 2, 3])
+            for _ in range(4):
+                c.add_gate(rng.choice(["DETECTOR"] * 4 + ["LOGICAL_OBSERVABLE"]),
+                           expr=rng.choice(expressions[:1 + seed % 6]))
+        _, _, info, _ = Program._build_ir([c], 3, sample_noise=False, num_qudits=c.num_qudits)
+        groups = info._groups
+        rows = np.array(rng.sample(range(10 ** 6), info.total_measurements), dtype=np.int64)
+        with monkeypatch.context() as m:
+            m.setattr(_backend, "_native", lambda: SimpleNamespace(linear_groups=linear_groups))
+            made = _detector_program(groups, rows, q)
+        with monkeypatch.context() as m:
+            m.setattr(_backend, "_native", lambda: None)
+            gathered = _detector_program(groups, rows, q)
+        assert made == gathered
+        assert taken.pop() is True
+        assert _detector_program(groups, rows.astype(np.int32), q) == gathered   # NumPy alone for int32 rows
+        assert not taken
+
+
 def _frame_run(circuit, seed, shots):
     random.seed(seed)
     np.random.seed(seed)
@@ -809,6 +855,33 @@ def test_fused_reference_draws_with_getrandbits_as_with_draw(q, lazy, monkeypatc
         assert fast == slow
         drew += fast[1] != start
     assert drew > 10 and sum(seen) > 4 and all(seen)
+
+
+def test_stock_getrandbits_reads_this_threads_generator():
+    import threading
+    from sdim.tableau._draws import measurement_outcome, private_draws, stock_getrandbits
+
+    class Odd(random.Random):
+        def getrandbits(self, k):
+            return 0
+
+    def bits():
+        made = stock_getrandbits(measurement_outcome)
+        return None if made is None else made.__self__
+
+    private, odd, other = random.Random(1), Odd(2), []
+    assert bits() is random.choice.__self__
+    with private_draws(private):
+        assert bits() is private
+        thread = threading.Thread(target=lambda: other.append(bits()))
+        thread.start()
+        thread.join()
+        with private_draws(odd):
+            assert bits() is None
+        assert bits() is private
+    assert other == [random.choice.__self__]
+    assert bits() is random.choice.__self__
+    assert stock_getrandbits(lambda d: 0) is None
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")

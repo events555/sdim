@@ -2967,6 +2967,11 @@ def _records_by_shot(shifts, reference, d, out):
 _FIRST = operator.itemgetter(0)
 
 
+def _detector_columns(logical: np.ndarray) -> np.ndarray:
+    """Each detector's column among the detectors, or among the observables where logical."""
+    return np.where(logical, np.cumsum(logical) - 1, np.cumsum(~logical) - 1)
+
+
 class _DetectorProgram:
     """
     The detectors and observables of a program, ready to be evaluated on pieces of shot records.
@@ -3032,11 +3037,10 @@ class _DetectorProgram:
         the detectors of one expression share its function and linear form, and their arguments
         are the rows of an array, so the rows and coefficients of a group come in one gather.
         """
-        # Each detector's column among the detectors or among the observables.
-        columns = np.where(logical, np.cumsum(logical) - 1, np.cumsum(~logical) - 1)
         self.other = {False: [], True: []}
-        parts = {False: [], True: []}
+        columns = None
         forms = {}
+        linear = []
         for function, indices, table in groups:
             compiled_from = getattr(function, 'compiled_from', None)
             form = None
@@ -3047,24 +3051,40 @@ class _DetectorProgram:
                 form = forms[source]
                 if form is not None and any(j >= table.shape[1] for j in form[1]):
                     form = None  # the function itself raises the error for such a reference
+            if form is not None:
+                terms = list(form[1].items())
+                linear.append((indices, table, np.array([j for j, _ in terms], dtype=np.int64),
+                               np.array([c for _, c in terms], dtype=np.int64), form[0]))
+                continue
+            if columns is None:
+                columns = _detector_columns(logical)
+            for col, is_logical, arguments in zip(columns[indices].tolist(), logical[indices].tolist(),
+                                                  measurement_rows[table].tolist()):
+                self.other[is_logical].append((col, function, arguments))
+        for is_logical in (False, True):
+            self.other[is_logical].sort(key=_FIRST)
+        # The rows in one native pass where it takes them, else gathered by NumPy: the same arrays.
+        native = _backend._native()
+        if (native is not None and type(logical) is np.ndarray and logical.dtype == np.bool_
+                and type(measurement_rows) is np.ndarray and measurement_rows.dtype == np.int64):
+            made = native.linear_groups(logical, linear, measurement_rows)
+            if made is not None:
+                self.linear = {False: made[0], True: made[1]}
+                return
+        if columns is None:
+            columns = _detector_columns(logical)
+        parts = {False: [], True: []}
+        for indices, table, places, coefs, const in linear:
+            rows = measurement_rows[table[:, places]].astype(np.int64, copy=False)
+            const = np.array(const, dtype=np.int64)
             group_logical = logical[indices]
             group_columns = columns[indices]
-            if form is None:
-                for col, is_logical, arguments in zip(group_columns.tolist(), group_logical.tolist(),
-                                                      measurement_rows[table].tolist()):
-                    self.other[is_logical].append((col, function, arguments))
-                continue
-            terms = list(form[1].items())
-            rows = measurement_rows[table[:, [j for j, _ in terms]]].astype(np.int64, copy=False)
-            coefs = np.array([c for _, c in terms], dtype=np.int64)
-            const = np.array(form[0], dtype=np.int64)
             for is_logical in (False, True):
                 mask = group_logical == is_logical
                 if mask.any():
                     parts[is_logical].append((group_columns[mask], rows[mask], coefs, const))
         self.linear = {}
         for is_logical, pieces in parts.items():
-            self.other[is_logical].sort(key=_FIRST)
             if not pieces:
                 self.linear[is_logical] = None
                 continue
