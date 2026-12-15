@@ -45,7 +45,7 @@ wait $HOST; log "host_ref rc=$? $(grep '^modes: ' "$XBASE/host-$TAG/fp-allmodes.
 "$S/compare_dumps.sh" "$XBASE/host-$TAG/fp-dump" "$XBASE/c/$TAG-ci/rootfs/project/"fingerprint-dump* > "$L/dumps.txt" 2>&1; log "dumps rc=$?"
 
 P=12 SWEEP=$TAG "$S/pinned_sweep.sh" "$TAG-ci" cp312-manylinux_x86_64 > "$L/pinned.out" 2>&1; log "pinned sweep rc=$?"
-if [ "$(ls "$VAL/$TAG/results" 2>/dev/null | wc -l)" -ge "$(grep -c . "$VAL/$TAG/jobs.txt" 2>/dev/null || echo 1)" ]; then
+if [ "$(ls "$VAL/$TAG/results" 2>/dev/null | wc -l)" -ge "$(grep -c -v -x -E "barrier|" "$VAL/$TAG/jobs.txt" 2>/dev/null || echo 1)" ]; then
   python3 "$S/compare_sweep.py" "$XBASE/c/$TAG-ci/log/pinned-cp312-native" "$VAL/$TAG/results" native > "$L/sweep-compare.txt" 2>&1
   log "compare_sweep rc=$?"
 else
