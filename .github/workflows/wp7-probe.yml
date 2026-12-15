@@ -1,0 +1,216 @@
+name: wp7-probe
+
+# THE SWITCH. quick: the five main legs only (no cp311/cp312/cp314 legs), fingerprints with
+# --q 2 3 --isa-q 2, and as the suite phase only tests/test_native.py, test_native_dem_args.py and
+# test_dem*.py: a check of new native code on MSVC, Apple clang and aarch64, about 30 min on
+# macos-15-intel. full: all 13 legs, every fingerprint and the full suite (about 80-95 min there).
+# timing: the five main legs, cp313 only, wheel, install and backend, then the `timing` phase (the
+# two wall-clock tests that failed on macos-15, run as they are, then tests timed in 30 fresh
+# processes each: .github/wp7-probe/timing.py) instead of census, fingerprints, the five files and
+# the suite; about 15 min a leg. timing2: the same legs with the `timing` phase of
+# .github/wp7-probe/timing2.py (variants of the two timing tests in fresh processes, an A/B of the old
+# and the new test files, the fork tests of tests/test_circuit_bulk.py), about 25 min a leg. Flip it with a [skip ci] commit, then push the trigger. The legs
+# job turns it into the matrix (`probe.py matrix`): a matrix cannot read env.
+env:
+  PROBE_MODE: timing2
+
+# A diagnostic run of the release candidate on the compilers Perlmutter does not have, made to
+# finish green whatever it finds: it reports, it does not judge. A branch wp7-probe-* holds this
+# workflow alone (no wheels.yml, tests.yml, publish*.yml or docs.yml), and only a push to such a
+# branch starts it. Each main leg, one per runner of wheels.yml's binary job (MSVC on
+# windows-latest, Apple clang on macos-15 arm64 and macos-15-intel, GCC on ubuntu-latest and on
+# ubuntu-24.04-arm; CPython 3.13), runs, as separate steps that may fail without failing the job
+# (continue-on-error: true):
+#   compile       native/ configured with Ninja (Release) and built with `ninja -k 0`, so that the
+#                 log lists every unit of native/ that does not compile, then the link of sdim._native;
+#   wheel         the wheel of the leg's Python, built by cibuildwheel 4.4.0 with the
+#                 [tool.cibuildwheel] settings of pyproject.toml, as wheels.yml builds it (its tests
+#                 skipped here);
+#   install       that wheel with pytest, pymatching and shepherd (on Linux pymatching is first
+#                 built, timed, in cibuildwheel's manylinux container, as the binary job does: from
+#                 source on aarch64, where PyPI has no wheel of it);
+#   backend       .github/wp7-probe/smoke.py: sdim._backend.report(), every instruction set = numba;
+#   fingerprints  benchmarks/fingerprints.py --all-modes --no-fail, with the number of changed keys;
+#   tests         the five test files of the CI, each in its own pytest run, with junit XML;
+#   suite         the full suite (test_tomography.py ignored), as the cp313 wheel's test-command
+#                 runs it after the fingerprints: one serial run, no -x, with -rfE, --durations=40
+#                 and junit XML;
+#   timing        PROBE_MODE=timing only: test_compile_time_is_near_linear_in_the_circuit_size and
+#                 test_expression_cost_does_not_grow_with_the_record_count once each as they are,
+#                 then 30 fresh processes of each quantity (timing.py): PROBE-TIMING lines, the
+#                 raw values in timing-LEG.json.
+# The legs LEG-cp311, -cp312 and -cp314 (Windows and both macOS; no cp314 on macos-15-intel, as
+# pyproject.toml skips it) build, install (pytest alone, the test-requires of those Pythons) and
+# run the five test files on the other Pythons of the binary job; PROBE_SKIP makes their census,
+# fingerprints and suite SKIP.
+# The Summary step (always) prints a table of the phases, the wall minutes of each, the failing
+# tests of the suite with their first error lines, its 40 slowest tests and the first 40
+# distinct error lines, and appends it to the job summary; the logs, the wheel, the fingerprint
+# dump and the junit files are uploaded as the artifact probe-LEG. The last job prints the table
+# of every leg and the minutes of each phase, with an estimate of the binary job of wheels.yml.
+# .github/wp7-probe/probe.py ends each phase before a deadline, so that the job never reaches
+# its timeout-minutes.
+
+on:
+  push:
+    branches: ["wp7-probe-**"]
+
+permissions:
+  contents: read
+
+# A newer push of the same branch cancels the older run.
+concurrency:
+  group: wp7-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  legs:
+    name: legs (PROBE_MODE)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.legs.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/wp7-probe
+      - name: The legs of PROBE_MODE
+        id: legs
+        run: python3 .github/wp7-probe/probe.py matrix | tee -a "$GITHUB_OUTPUT"
+
+  probe:
+    name: probe ${{ matrix.leg }}
+    needs: legs
+    runs-on: ${{ matrix.os }}
+    # Expected, full (run 49522287857 of b17, plus the full suite of the cp313 wheels of earlier
+    # wheels.yml runs): about 40 min on windows-latest, 25-30 on macos-15, 80-85 on
+    # macos-15-intel, 25-30 on ubuntu-latest and 30-45 on ubuntu-24.04-arm (not measured; the
+    # pymatching build included); about 5-9 min for each leg of another Python. Quick: about
+    # 15-30 min per leg (run 49543237743: 11-19). Timing: setup, wheel (2-3 min), install (1-2) and
+    # the timing phase (2 pytest runs and 7 min of fresh processes at most), 13-15 min. The phases
+    # stop PROBE_BUDGET_MINUTES after the Start step.
+    timeout-minutes: ${{ matrix.timeout }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      # {leg, os, python, skip, budget, timeout} rows from probe.py (RUNNERS, LEGS): full = the 5 main
+      # legs, then windows-msvc-cp311/312/314, macos-arm64-cp311/312/314, macos-intel-cp311/312
+      # (skip: census fingerprints suite); quick = the 5 main legs; timing = the 5 main legs (skip:
+      # census fingerprints tests suite). budget: PROBE_BUDGET_MINUTES; timeout: timeout-minutes.
+      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}
+    env:
+      LEG: ${{ matrix.leg }}
+      RUNNER_LABEL: ${{ matrix.os }}
+      PROBE_SKIP: ${{ matrix.skip }}
+      PROBE_BUDGET_MINUTES: ${{ matrix.budget }}
+      # CIBW_BUILD: cpXY-* of the Python of setup-python (probe.py), so that the wheel installs.
+      CIBW_TEST_SKIP: "*"
+      # As the environment and test-environment of pyproject.toml.
+      SDIM_REQUIRE_NATIVE: "1"
+      PYTHONUNBUFFERED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_PROGRESS_BAR: "off"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Start (deadline of the phases, runner facts)
+        continue-on-error: true
+        run: python .github/wp7-probe/probe.py start
+
+      - name: Compile every unit (Ninja -k 0), then link
+        id: compile
+        continue-on-error: true
+        timeout-minutes: 50
+        run: python .github/wp7-probe/probe.py census
+
+      - name: Build the wheel of this Python (cibuildwheel 4.4.0, settings of pyproject.toml, tests skipped)
+        id: wheel
+        continue-on-error: true
+        timeout-minutes: 60
+        run: python .github/wp7-probe/probe.py build
+
+      - name: Install the wheel and the test requirements (pytest; pymatching and shepherd for the suite)
+        id: install
+        continue-on-error: true
+        timeout-minutes: 90
+        run: python .github/wp7-probe/probe.py install
+
+      - name: Backend report
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: python .github/wp7-probe/probe.py backend
+
+      - name: Timing of the two wall-clock tests (PROBE_MODE=timing or timing2 only)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && startsWith(env.PROBE_MODE, 'timing') }}
+        continue-on-error: true
+        timeout-minutes: 40
+        run: python .github/wp7-probe/probe.py timing
+
+      - name: Fingerprints (every mode, --no-fail; quick --q 2 3 --isa-q 2)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 65
+        run: python .github/wp7-probe/probe.py fingerprints
+
+      - name: The five test files of the CI
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 100
+        run: python .github/wp7-probe/probe.py tests
+
+      - name: The suite (full, or quick test_native*/test_dem*; serial, no -x, -rfE, --durations=40)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 85
+        run: python .github/wp7-probe/probe.py suite
+
+      - name: Summary
+        if: always()
+        continue-on-error: true
+        run: python .github/wp7-probe/probe.py summary
+
+      - name: Upload the logs, the wheel, the fingerprint dump and the junit files
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: probe-${{ matrix.leg }}
+          path: probe-out/
+          if-no-files-found: warn
+      - name: Upload the summary
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: summary-${{ matrix.leg }}
+          path: probe-out/summary-${{ matrix.leg }}.json
+          if-no-files-found: warn
+
+  table:
+    name: table (every leg)
+    needs: [legs, probe]
+    if: always()
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/wp7-probe
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: summary-*
+          merge-multiple: true
+          path: summaries
+      - name: The table of every leg (exit status 0)
+        continue-on-error: true
+        run: python3 .github/wp7-probe/probe.py aggregate summaries
