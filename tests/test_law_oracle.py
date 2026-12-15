@@ -587,9 +587,12 @@ def test_expression_cost_does_not_grow_with_the_record_count():
         c.add_gate("M", 0)
         c.add_gate("DETECTOR", expr="rec[-1]")
     c.add_gate("LOGICAL_OBSERVABLE", expr="rec[0] + 2 * rec[4999] - rec[-2]")
-    start = time.perf_counter()
-    assert law.propagate_fault(c, 1, {0: (1, 0)}) == (1,) * 5000 + (2,)
-    assert time.perf_counter() - start < time_budget(1.0)
+    times = []
+    for _ in range(3):  # the best of three: one call can stall on a shared machine
+        start = time.perf_counter()
+        assert law.propagate_fault(c, 1, {0: (1, 0)}) == (1,) * 5000 + (2,)
+        times.append(time.perf_counter() - start)
+    assert min(times) < time_budget(1.0)
 
 
 def test_refuses_a_long_noise_chain_before_propagating():
