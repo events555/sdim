@@ -9,6 +9,7 @@ tableau, and leave both generators in the same state.
 """
 
 import contextlib
+import copy
 import json
 import math
 import os
@@ -431,6 +432,66 @@ def test_run_refuses_another_tableau(always_compile):
     other = Program(build_circuit(7, 3, 80, 4)).initial_tableau
     with pytest.raises(ValueError, match="does not match the compiled operations"):
         list(runner.run(other, None, False))
+
+
+class _NineArguments(TableauRunner):
+    """A subclass with the constructor of bc3bd5d."""
+
+    def __init__(self, instructions, codes, qs, ts, args_a, args_b, measured, dimension, num_qudits):
+        super().__init__(instructions, codes, qs, ts, args_a, args_b, measured, dimension, num_qudits)
+
+
+class _TenArguments(TableauRunner):
+    """A subclass that takes the trailing program but not has_noise."""
+
+    def __init__(self, instructions, codes, qs, ts, args_a, args_b, measured, dimension, num_qudits,
+                 program=None):
+        super().__init__(instructions, codes, qs, ts, args_a, args_b, measured, dimension, num_qudits,
+                         program)
+
+
+class _Inherited(TableauRunner):
+    """A subclass with the stock constructor."""
+
+
+@pytest.mark.parametrize("cls", [_NineArguments, _TenArguments, _Inherited])
+@pytest.mark.parametrize("read_operations", [False, True])
+@pytest.mark.parametrize("plain", [False, True])
+def test_subclasses_compile_and_run_as_the_stock_class(always_compile, cls, read_operations, plain):
+    # compile gives a subclass with its own constructor the nine arguments of bc3bd5d, with or
+    # without sdim._native, from a store or from the list the circuit's operations returned, and
+    # the subclass's shot is the stock class's.  sdim._native compiles that list in one pass when
+    # the circuit is plain, without MUL or negative qudit indices, noisy or not.
+    if plain:
+        rng = random.Random(3)
+        circuit = Circuit(4, 3)
+        for _ in range(120):
+            r = rng.random()
+            if r < 0.35:
+                circuit.add_gate(rng.choice(TWO_QUDIT), *rng.sample(range(4), 2))
+            elif r < 0.85:
+                circuit.add_gate(rng.choice(ONE_QUDIT), rng.randrange(4))
+            else:
+                circuit.add_gate("N1", rng.randrange(4), prob=0.4, noise_channel=rng.choice("dfp"))
+        circuit.add_gate("M", list(range(4)))
+    else:
+        circuit = build_circuit(3, 4, 120, 3)
+    if read_operations:
+        circuit.operations
+    program = Program(circuit)
+    args = (program.circuits, program.initial_tableau, program._qudit_positions)
+    runner = cls.compile(*args)
+    stock = TableauRunner.compile(*args)
+    assert type(runner) is cls and type(stock) is TableauRunner
+    shots = []
+    for compiled in (runner, stock):
+        random.seed(3)
+        np.random.seed(3)
+        tableau = copy.deepcopy(program.initial_tableau)
+        results = _results([result for _, result in compiled.run(tableau, None, False)])
+        arrays = [getattr(tableau, name).tolist() for name in TABLEAU_ARRAYS if hasattr(tableau, name)]
+        shots.append((results, arrays, random.random(), float(np.random.random())))
+    assert shots[0] == shots[1]
 
 
 @pytest.mark.parametrize("d", LARGE_PRIMES)
