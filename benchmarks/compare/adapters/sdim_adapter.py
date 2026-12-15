@@ -446,9 +446,12 @@ def step_tableau_run(ctx):
     # The same shot through the array API, like-for-like with a simulator that returns plain
     # outcomes (sdim builds a MeasurementResult per outcome in simulate): the timings and whether
     # its M columns are the record of simulate's shot above under the same seed.
+    # It runs on a fresh copy of the circuit: reading c.operations above turned c's operation store
+    # into a list, which small circuits then run gate by gate (simulate as well).
     if "method" in inspect.signature(Program.sample_measurements).parameters:
+        fresh = to_sdim(ir if keep else _without_fresh_resets(ir))
         _seed(ctx.settings, 5)
-        array = time_call(lambda: Program(c).sample_measurements(1, method="tableau"), ctx.settings)
+        array = time_call(lambda: Program(fresh).sample_measurements(1, method="tableau"), ctx.settings)
         _seed(ctx.settings, 5)
         expected = Program(c)
         expected.simulate(shots=1)
