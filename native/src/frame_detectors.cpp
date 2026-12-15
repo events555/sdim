@@ -236,7 +236,11 @@ using PartsBool = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device:
 nb::object linear_groups(PartsBool logical, nb::list groups, PartsInt64 measurement_rows) {
     const int64_t n = static_cast<int64_t>(logical.shape(0));
     const int64_t num_rows = static_cast<int64_t>(measurement_rows.shape(0));
-    const Py_ssize_t num_groups = PyList_GET_SIZE(groups.ptr());
+    // Importing a group's arrays can run Python code (an object's __dlpack__), which could change
+    // `groups`: a tuple of its items keeps them and their number.
+    const nb::object group_items = list_items(groups);
+    if (group_items.is_none()) return nb::none();
+    const Py_ssize_t num_groups = PyTuple_GET_SIZE(group_items.ptr());
     std::vector<PartsInt64Matrix> tables(num_groups);
     std::vector<PartsInt64> places(num_groups), coefs(num_groups);
     std::vector<int64_t> consts(num_groups);
@@ -244,7 +248,7 @@ nb::object linear_groups(PartsBool logical, nb::list groups, PartsInt64 measurem
     std::vector<int64_t> row_of(static_cast<size_t>(n));
     size_t num_detectors[2] = {0, 0}, num_entries[2] = {0, 0};
     for (Py_ssize_t g = 0; g < num_groups; ++g) {
-        PyObject* item = PyList_GET_ITEM(groups.ptr(), g);
+        PyObject* item = PyTuple_GET_ITEM(group_items.ptr(), g);
         if (!PyTuple_CheckExact(item) || PyTuple_GET_SIZE(item) != 5) return nb::none();
         PartsInt64 indices;
         if (!nb::try_cast(nb::handle(PyTuple_GET_ITEM(item, 0)), indices, false) ||
@@ -287,7 +291,11 @@ nb::object linear_groups(PartsBool logical, nb::list groups, PartsInt64 measurem
         const int64_t* row = tables[g].data() + row_of[i] * width;
         const size_t num_terms = places[g].shape(0);
         for (size_t t = 0; t < num_terms; ++t) {
-            const int64_t a = row[places[g].data()[t]];
+            // A later group's import (Python code) can have changed the places since the first loop
+            // checked them: each is checked again where it is read.
+            const int64_t place = places[g].data()[t];
+            if (place < 0 || place >= width) return nb::none();
+            const int64_t a = row[place];
             if (a < 0 || a >= num_rows) return nb::none();
             out.rows.push_back(measurement_rows.data()[a]);
             out.coefs.push_back(coefs[g].data()[t]);

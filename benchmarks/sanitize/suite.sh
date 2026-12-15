@@ -3,7 +3,7 @@
 # Usage: suite.sh <variant> [parallel] [pytest args...]
 # Writes $D/logs/<variant>/<suite>__<file>.log and a summary table $D/logs/<variant>/summary.tsv.
 # LOG_TAG=name writes to $D/logs/<name> instead (e.g. for a forced SDIM_NATIVE_ISA); FILES="tests/a.py
-# tests/b.py" runs only those sdim files.
+# tests/b.py" runs only those sdim files; LIST=file runs the "<suite> tests/<file>.py" lines of file.
 set -uo pipefail
 variant=$1; P=${2:-8}; shift; shift || true
 here=$(cd "$(dirname "$0")" && pwd)
@@ -25,7 +25,9 @@ one() {
 }
 export -f one; export variant D SRC L here
 {
-  if [ -n "${FILES:-}" ]; then
+  if [ -n "${LIST:-}" ]; then
+    cat "$LIST"                        # lines "<sdim|shepherd> tests/<file>.py", e.g. to resume a run
+  elif [ -n "${FILES:-}" ]; then
     for f in $FILES; do echo "sdim $f"; done
   else
     for f in "$SRC"/tests/test_*.py; do echo "sdim tests/$(basename "$f")"; done

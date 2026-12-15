@@ -14,8 +14,8 @@
 #                            since, the pre-release's heading and link are renamed instead
 #   shepherd/pyproject.toml  the sdim pin, ">=X.Y,<X.(Y+1)" (">=X,<X.(Y+1)" for a pre-release such as 1.5.0rc1,
 #                            which ">=X.Y" would exclude), and the comment above it
-# Nothing else in the repository reads or assumes the version: wheels.yml and publish*.yml glob dist/*,
-# tests.yml installs the checkout, and sdim has no __version__.
+# Bumping requires a clean Git checkout. --check can also inspect a pending version patch.
+# The installed sdim version comes from distribution metadata; never rewrite executable code.
 #
 # --check exits 1 when: the four files disagree; CHANGELOG has an "## Unreleased" section after the
 # release it names (the version was not bumped); the shepherd pin excludes the version; or the
@@ -196,6 +196,12 @@ if not args or args[0] in ("-h", "--help"):
     sys.exit(0 if args else 2)
 if args[0] == "--check":
     sys.exit(check("--pypi" in args))
+status = subprocess.run(["git", "-C", ROOT, "status", "--porcelain", "--untracked-files=normal"],
+                        stdout=subprocess.PIPE)
+if status.returncode:
+    sys.exit("bump_version: could not verify a clean Git checkout")
+if status.stdout:
+    sys.exit("bump_version: dirty working tree; commit or stash your changes before bumping")
 new = args[0]
 try:
     Version(new)

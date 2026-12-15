@@ -64,6 +64,22 @@ def test_import_sdim_and_building_circuits_leave_numba_unimported():
     assert lines == ["False", "False", "True True", "True", "True", "2"]
 
 
+def test_an_outside_njit_can_inline_a_kernel_before_any_kernel_is_made():
+    # Inlining dem_fast._log_unit makes it, which imports sdim._jit and registers its overloads
+    # (_clz64), in the middle of this caller's compile.
+    lines = _run("\n".join([
+        "import sys",
+        "import numba, numpy as np",
+        "import sdim.dem_fast as fm",
+        "print('sdim._jit' in sys.modules)",
+        "python_log_unit = fm._log_unit.__wrapped__",
+        "logs = numba.njit(lambda r: fm._log_unit(r))",
+        "r = np.uint64(3 << 61)",
+        "print(logs(r) == python_log_unit(r))",
+    ]))
+    assert lines == ["False", "True"]
+
+
 def test_concurrent_first_import_and_first_kernel():
     _run("""
 import sys

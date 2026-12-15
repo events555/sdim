@@ -22,7 +22,8 @@ using ConstF64_1 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::devi
 using AnyRows = nb::ndarray<nb::ndim<2>, nb::device::cpu>;
 using AnyPack = nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
-// dem_walk_plan: a DemWalkPlan, or None.
+// dem_walk_plan: a DemWalkPlan, or None. Unlike dem_walk_plan, the plan reads `pack` itself rather than a
+// copy: the caller keeps it unchanged for the plan's life (DemSamplerCore).
 nb::object plan(ConstI64_2 info, AnyPack pack, ConstI64_2 tab_info, ConstI64_1 always_off, ConstI64_1 bin_ptr,
                 int64_t d);
 // Whether dem_walk_tables has been called.

@@ -27,7 +27,21 @@ b15); the only libm import is `log`.
 ## Fingerprints
 
 Not run on b16's own tree: its floating-point object code has the same instruction counts as b15's, and the
-fingerprint runs of b15 (t17) and b17 (t19), on either side of it, are in the report.
+fingerprint runs of b15 (t17) and b17 (t19, RESULTS-b18.md), on either side of it, are clean. b15 (7cedd38, its own
+wheels, `fingerprints.py --check benchmarks/fingerprints.json --q <q>`, one process per mode and q, 01:26:53-03:05:47):
+
+| mode | q values | result |
+| --- | --- | --- |
+| native neon | 2, 3, 5, 7, 65537, 1000003, 2147483629 | 7/7: 0 changed, 0 missing, 0 new |
+| native scalar | 2, 3, 65537, 2147483629 | 4/4: 0 changed, 0 missing, 0 new |
+| numba | 2, 3, 5, 7, 65537, 1000003, 2147483629 | 7/7: 0 changed, 0 missing, 0 new |
+| XLIBM mode 1 (about half of libm's results moved by one ulp) | neon 7 q + numba 7 q | 14/14: 0 changed |
+| XLIBM mode 2 (every finite nonzero libm result moved by one ulp) | neon 7 q + numba 7 q | 14/14: 0 changed |
+
+XLIBM = `LD_PRELOAD` of the libperturb.so shim (tools/xlibm/perturb.c) over log, log1p, expm1, exp, log2, log10,
+exp2 and pow; which results move, and in which direction, is a hash of the argument, so a run is reproducible.
+q=2 has 262 keys, every other q 244. The numba cache file count is the same before and after every XLIBM run, so
+nothing was compiled under the perturbed libm.
 
 ## ISA digests (`isa_digest.py`, `run_digests.sh`)
 
@@ -65,17 +79,23 @@ race native (538 s) and numba (680 s): 6 passed each.
 
 ## Other Python versions (`xpy.sh`, the CI job of another CPython)
 
-cp312: build 604 s, venv (deps from PyPI, as in CI) 747 s, `sdim backend: native, isa neon (supported: scalar, neon)`,
-the CI's five test files 302 passed, 38 skipped (289 s), and test_tableau_runner, test_frame_values,
-test_native_compile and test_lazy_imports 458 passed (1673 s). Wheel
-`sdim-1.4.0-cp312-cp312-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl` sha256 588dbcdeea43. cp314 and cp311 were
-running when this file was written.
+Each row: the cp3xx wheel built in the rootfs as in CI, a fresh venv with the dependencies from PyPI (as in CI),
+`report()`, the CI's five test files, then test_tableau_runner, test_frame_values, test_native_compile and
+test_lazy_imports ("extra").
+
+| CPython | build | venv | `report()` | CI test files | extra files | wheel sha256 (prefix) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 3.12 | 604 s | 747 s | native, isa neon (supported: scalar, neon) | 302 passed, 38 skipped (289 s) | 458 passed (1673 s) | `588dbcdeea43` |
+| 3.14 | 589 s | 695 s | native, isa neon (supported: scalar, neon) | 302 passed, 38 skipped (269 s) | 458 passed (1513 s) | `3348aed89fa5` |
+
+Wheels `sdim-1.4.0-cp3xx-cp3xx-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl`. cp311 was running when this file
+was written.
 
 ## Proven / not proven
 
 - Proven (emulated): the b16 aarch64 wheel builds without contracted FP instructions; native neon, native scalar and
   numba give the x86_64 bits on 4872 directed cases on CPUs with SVE2, SVE-512 and without SVE; the C++ decode_tables
-  equal the numba kernels on aarch64; the cache/thread stress set passes; the cp312 wheel builds and passes the CI's
-  test files.
+  equal the numba kernels on aarch64; the cache/thread stress set passes; the cp312 and cp314 wheels build and pass
+  the CI's test files.
 - Not proven here: real silicon, the wall-clock tests (they need native speed), fingerprints on b16's own tree (see
   b15 and b17), and the test files the stopped queue did not reach.
