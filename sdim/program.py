@@ -5813,6 +5813,9 @@ class Program:
         # properties, and nothing in a shot replaces the objects.
         results = self._measurement_results
 
+        # Before the lazy single shot, which only runs with sdim._native: a shot count that is not an
+        # integer (1.0 == 1) raises TypeError there as in the shot loop below and at bc3bd5d.
+        shot_range = range(options.shots)
         if options.shots == 1 and not records and runner is not None:
             lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled)
             if lazy is not None:
@@ -5835,7 +5838,7 @@ class Program:
             length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
 
         # Iterate over each shot.
-        for shot in range(options.shots):
+        for shot in shot_range:
             initial = self._shot_initial()
             fresh = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
             if fresh:

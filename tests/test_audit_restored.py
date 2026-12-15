@@ -163,6 +163,24 @@ def test_program_of_a_circuit_with_deleted_operations_fails_as_at_bc3bd5d(cls):
     assert _raised(lambda: program.append_circuit(circuit)) == error
 
 
+@pytest.mark.parametrize("dimension", [3, 6])
+def test_simulate_with_a_float_shot_count_fails_as_at_bc3bd5d(dimension):
+    """bc3bd5d's TableauRunner.compile converted shots with int() before anything else and its shot
+    loop called range(shots): NaN and infinity raised ValueError and OverflowError, also at the
+    composite dimensions the compiled loop skips, and 1.0 raised TypeError, also with sdim._native,
+    whose lazy single shot skips the loop."""
+    circuit = Circuit(1, dimension)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", 0)
+    for options in ({}, {"force_tableau": True}):
+        assert _raised(lambda: Program(circuit).simulate(shots=float("nan"), **options)) == (
+            ValueError, "cannot convert float NaN to integer")
+        assert _raised(lambda: Program(circuit).simulate(shots=1.0, **options)) == (
+            TypeError, "'float' object cannot be interpreted as an integer")
+    assert _raised(lambda: Program(circuit).simulate(shots=float("inf"), force_tableau=True)) == (
+        OverflowError, "cannot convert float infinity to integer")
+
+
 @pytest.mark.parametrize("cls", [Program, _SubProgram])
 def test_deleted_initial_tableau_fails_as_a_deleted_attribute(cls):
     """bc3bd5d's `initial_tableau` was an instance attribute: reading or deleting it after `del` raised
