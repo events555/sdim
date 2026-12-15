@@ -2602,9 +2602,10 @@ bool row_ok(const Rows& a, int64_t shots, int64_t width) {
     return true;
 }
 
+// Out of line: inlined into run, the one-block walk's loop compiles to about 4% more instructions.
 template <typename P, bool Masked, typename Out>
-void run_walk(const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states, int64_t c_lo,
-              int64_t c_hi, int level) {
+[[gnu::noinline]] void run_walk(const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states,
+                                int64_t c_lo, int64_t c_hi, int level) {
     nb::gil_scoped_release release;
     walk<P, Masked>(g_tables, m, out, shots, chunk, states, c_lo, c_hi, level);
 }
