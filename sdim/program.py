@@ -3623,7 +3623,10 @@ class _FrameCache:
             return False
         initial = program.__dict__.get("initial_tableau")
         if (type(initial) is PendingIdentity and self.pending_size is not None
-                and (initial.num_qudits, initial.dimension) == self.pending_size):
+                and (initial.num_qudits, initial.dimension) == self.pending_size
+                and copyreg.dispatch_table.get(ExtendedTableau) is None):
+            # Without a copyreg entry for ExtendedTableau: one added since the cache was made runs
+            # when the tableau is made, so it is then made and compared below, as without the cache.
             return True
         return _same_tableau(_tableau_arrays(program.initial_tableau), self.initial[1])
 

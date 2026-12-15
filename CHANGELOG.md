@@ -305,7 +305,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     words, using a Four-Russians table. The build takes about 0.02 s at unrotated d = 17 once numba's
     kernels are loaded. The model is built on the call that creates the frame cache.
   - A lazily created identity initial tableau is no longer materialised or compared on each
-    call. Reference-shot `random.choice` draws are taken in batches from the same Mersenne
+    call, while ExtendedTableau has no copyreg entry. If an entry is registered after the cache is
+    made, the next call materialises and compares the tableau, so the entry still runs.
+    Reference-shot `random.choice` draws are taken in batches from the same Mersenne
     Twister words, so the values are the same.
   - The packed q = 2 writer transposes 256 shots per column tile. The packed super-block and its
     event cap are larger: 4 MB of frame, and 2^18 events. Scratch memory per sampler is now up
