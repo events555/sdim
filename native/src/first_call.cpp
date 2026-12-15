@@ -93,7 +93,11 @@ nb::object store_block_arrays(nb::list blocks, Py_ssize_t count) {
     if (!params.is_valid()) throw nb::python_error();
     int64_t size = 0;
     for (Py_ssize_t b = 0; b < count; ++b) {
-        PyObject* block = PyList_GET_ITEM(blocks.ptr(), b);
+        // len(), iteration and __index__ below run Python code, which can change `blocks`: its length is
+        // checked again for each block, and the block is held.
+        if (count > PyList_GET_SIZE(blocks.ptr())) throw nb::value_error("count out of range");
+        nb::object held = nb::borrow(PyList_GET_ITEM(blocks.ptr(), b));
+        PyObject* block = held.ptr();
         if (!PyTuple_CheckExact(block) || PyTuple_GET_SIZE(block) < 5) throw nb::type_error("not a store block");
         PyObject* controls = PyTuple_GET_ITEM(block, 0);
         PyObject* block_targets = PyTuple_GET_ITEM(block, 1);

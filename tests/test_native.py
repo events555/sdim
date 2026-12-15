@@ -538,6 +538,28 @@ def test_store_frame_detectors_holds_its_params_while_a_key_eq_runs():
     assert out[0] == [(0, "", [0], False), (1, "", [0], False)] and out[2:] == (2, 0, None)
 
 
+def test_store_block_arrays_holds_its_blocks_while_len_runs():
+    _require_native()
+    from sdim import _native
+
+    blocks = []
+
+    class Emptying:
+        def __len__(self):
+            blocks.clear()
+            return 1
+
+        def __iter__(self):
+            return iter([0])
+
+    blocks.extend([(Emptying(), (), 5, 1, {}), ((1,), (), 5, 1, {}), ((2,), (), 5, 1, {})])
+    with pytest.raises(ValueError, match="count out of range"):
+        _native.store_block_arrays(blocks, 3)
+    blocks.extend([((0,), (), 5, 1, {}), ((1,), (), 5, 1, {}), ((2,), (), 5, 1, {})])
+    out = _native.store_block_arrays(blocks, 3)
+    assert out[0].tolist() == [1, 2, 3] and out[5].tolist() == [0, 1, 2] and out[7] == [1, 2, 3]
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):
