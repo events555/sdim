@@ -83,7 +83,7 @@ All OK, same pattern as b17: sdim vs Stim frame max|z| 3.10 (rot5), 1.87, 2.56, 
 | tableau rot L15 | 3.6x loss vs Stim; reused Circuit 2.2x faster than fresh (2.16 vs 4.70 ms) | confirms finding 1 |
 
 ### Not yet done
-The bench session's t31 matrix is not published yet (due about 06:45); the side-by-side column with their numbers follows. The remaining cells of the earlier plan were not run on t31.
+The bench session's t31 matrix was not published when I finished (05:17 PST); comparisons above are against their published b17/b12m ranges, not their t31 medians. Rerun `r5_final.py` against their t31 cells.json when available. The remaining cells of the earlier plan were not run on t31.
 
 
 ## BLOCKERS
