@@ -1,5 +1,6 @@
 {
 "suite":"stim",
+"table_provenance":"2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.",
 "title":"stim at d = 2: sdim against stim",
 "quick":false,
 "command":"/tmp/sdim-bench-wp76/b12m/bin/python benchmarks/compare/run.py --quiet-machine --timeout 600",

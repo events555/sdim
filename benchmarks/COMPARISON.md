@@ -5,6 +5,40 @@ results. stim and xtim are qubit simulators, so they are compared at d = 2. Quic
 prime d, so it is compared at prime d up to 2147483629. For each tool, the report checks that
 it agrees with sdim statistically and times every step under the same rules.
 
+## b17 81ec04d
+
+This separate full run used the same harness (`96ca9ba`), node, commands,
+competitors and settings as b12m below. The installed native wheel was from
+`git rev-parse origin/wp7-merge-b17` = `81ec04deff9f5cb77f0ba8800cd375749be96ca3`,
+SHA-256 `4a59bdc9ec0c06a3b25bddc186dddfdabe1fbe991c25b5735c0ae062692d7a9f`.
+The four statistical analyses were unchanged. Of 1,951 records, 1,838 were OK,
+101 unsupported and 12 excluded by the memory check. No exclusion counts as a win.
+
+Strict warm wins / comparable cells, 2026-12-15 11:18-12:32 UTC, nid004963 CPU 0,
+job 63198521, flock PID 703199. Setup uses fresh inputs. Default sampling is
+unpacked against packed xtim; packed and alternative APIs are separate.
+
+| Step | Stim | xtim | QuickQudits |
+|---|---:|---:|---:|
+| Build / raw measurements | 24/24, - | 38/38, - | 23/23, 28/28 |
+| Fresh DEM / frame setup / DEM sampler setup / decoder setup | 23/24, 0/24, 14/24, 22/24 | 19/38, 34/38, 30/38, - | -, 23/23, -, - |
+| Default frame / DEM sampling | 24/24, 24/24 | 1/38, 2/38 | 28/28, - |
+| Packed frame / DEM sampling | 24/24, 24/24 | 13/38, 2/38 | - |
+| Packed detector via DEM (different stream) | 24/24 | 38/38 | - |
+| Default tableau / array | 0/24, 15/24 | - | 26/26, 26/26 |
+| Decode default / optional fast | 24/24, 16/24 | - | - |
+| Optional fast decoder setup | 22/24 | - | - |
+
+Fresh frame setup was 13.78-21.76 times slower than Stim. Default decode won
+all 24 cells, but the matching graphs differ. Against xtim, packed frame wins
+rose from 9 to 13 while default frame wins fell from 2 to 1: biased repetition
+L=3 crossed from 0.9979 to 1.0019 times xtim's time. These are separate runs,
+not interleaved A/B. Across all variants 105 warm and 144 first-call SDIM
+timings were more than 2% slower than b12m. First calls are single observations.
+The detailed tables and committed suite summaries below are the **b12m baseline**.
+
+## b12 (= b12m, no-op guard)
+
 On 2026-12-15 UTC we ran the full comparison on an exclusive Perlmutter CPU node.
 Each adapter ran alone on logical CPU 0, one thread at a time. The four suite sections
 use the fresh-input harness at `96ca9ba` and the installed b12m native wheel. From the extracted b12m archive,
@@ -69,6 +103,8 @@ startup work and uses 16 shots for sampling or decoding, not the warm batch size
   interpreter startup and package imports before the timer, but can include JIT, cache loading or lazy imports. They
   are separate observations, with many losses even where the median wins.
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 <!-- BEGIN headline -->
 | Other | Step | Default wins / compared | Ratio range | First-call losses |
 |---|---|---:|---:|---:|
@@ -95,6 +131,8 @@ startup work and uses 16 shots for sampling or decoding, not the warm batch size
 
 **Effect of reusing inputs, same run.** Only the fresh column is comparable.
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | Other | Setup | Warm-cached wins | Fresh wins | Median fresh / cached |
 |---|---|---:|---:|---:|
 | stim | dem | 24/24 | 23/24 | 1.57 |
@@ -118,6 +156,8 @@ does not count as a win. The generated QuickQudits tables use the inverse ratio.
 The opt-in decoder can break ties differently. Neither its results nor the
 supplemental timings below replace any headline cell.
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | Other | Separate variant / step | Wins / compared | Warm ratio range | First-call losses |
 |---|---|---:|---:|---:|
 | stim | speed_fast_decode / decoder_compile | 22/24 | 0.1933-2.348 | 12 |
@@ -140,6 +180,8 @@ method="tableau")` returns a NumPy array. The adapter times the latter on a fres
 translated circuit, not the object whose operations were read to check the default
 results. The seeded M columns matched in all 26 speed jobs. The table uses medians of
 five in microseconds, from `tableau_run` and its raw `extra.array_values_s`.
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | Fresh ancillas, dep1 sweep (noise removed) | Dimension | Default | Array | QuickQudits |
 |---|---:|---:|---:|---:|
@@ -173,6 +215,8 @@ five in microseconds, from `tableau_run` and its raw `extra.array_values_s`.
 **Stim supplement, dimension 2.** Same 24 speed specifications, noiseless
 `tableau_run` on both sides (Stim: `TableauSimulator.do_circuit` and current
 measurement record), medians in microseconds. This is not a frame sampler.
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | Circuit | Default objects | Array | Stim |
 |---|---:|---:|---:|
@@ -212,6 +256,8 @@ stream. Both compare with the competitor's circuit sampler. `DEM` is the
 compiled model sampler's `sample(bit_packed=True)` against its counterpart.
 Times are ns/shot; parentheses show sdim / packed competitor. The separate
 [summary](compare/results/supplement.json) includes first calls and spreads.
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | Other | Circuit | Frame shots | Other frame | sdim frame | sdim via_dem | DEM shots | Other DEM | sdim DEM |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -297,6 +343,8 @@ threshold at a family-wise level of 1e-3 over all its tests. The columns are:
   its own test detects with probability about 97.5%. A difference of `threshold x resolution`
   is detected only about half the time.
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | Check | Circuits | Verdict | Shots each side | Error bars |
 |---|---|---|---|---|
 | sdim circuit sampler vs sdim DEM sampler (suite `sdim`) | 54 circuits: repetition, rotated, unrotated at L = 3; d = 2, 3, 5, 7, 65537, 2147483629; noise dep, biased, dep1; p = 0.01 | 54 of 54 agree over 75,978 tests; largest \|z\| / threshold 0.87 (see below) | 10^6 | resolution 2.9e-4 to 5.9e-4 (detectable 1.8e-3 to 4.1e-3) |
@@ -365,6 +413,8 @@ counts equal those of `stim.Circuit.generated`.
 
 The noise models are:
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | Noise | Where it goes |
 |---|---|
 | `dep` | stim's generated-circuit noise: DEP1(p) on the data at the start of each round and after every H, DEP2(p) after every CX, X error p after every reset and before every measurement |
@@ -376,6 +426,8 @@ The QuickQudits comparison needs this form, because QuickQudits has no reset. Se
 below for the details.
 
 ### Steps
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | Step | What is timed |
 |---|---|
@@ -430,6 +482,8 @@ Each suite section says which call of each tool implements each step.
 
 ### Machine
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | | |
 |---|---|
 | CPU | Perlmutter nid004963, two AMD EPYC 7763 sockets, 128 physical cores / 256 logical CPUs |
@@ -440,6 +494,8 @@ Each suite section says which call of each tool implements each step.
 | Full run (UTC) | 2026-12-15T08:33:12 to 2026-12-15T09:37:19 |
 
 ### Versions
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | Tool | Version | Environment |
 |---|---|---|
@@ -457,6 +513,9 @@ Shepherd and the installed native wheel are from b12m
 (`git rev-parse origin/wp7-merge-b12`: `462192df96d8888aaf553f961d3eb7f23438b0e5`, wheel SHA-256
 `890d4aa6d6fe3908a2847fe4bd38b52007673712b11cb24a17af88cb7d20c250`).
 The comparison harness was taken from `96ca9bae8f1417ecb58b02b792bce610c6697dd3`, not the wheel snapshot.
+The MSVC guard in b12m does not change the Linux x86-64 extension: its SHA-256 in both
+`caf43c5` and `462192d` is `b77c0f46e1dfdd47516d72d0966fbd8a67f6d43fa38ba78614fe6a5e018aeb8e`.
+The wheel hashes differ. The table captions identify the process holding `/tmp/sdim-bench.lock`.
 The verified source archive has no Git metadata and the adapter falls back to the
 project version. The summaries supply the wheel label and commit from the distribution
 manifest in place of the fallback "(checkout)" and empty commit. No timing, verdict
@@ -527,6 +586,8 @@ Run 2026-12-15T08:33:12 to 2026-12-15T08:36:22: AMD EPYC 7763 64-Core Processor,
 
 Two-proportion z-tests of the circuit sampler (frame) against the DEM sampler, of every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every non-zero value of every column, and for d > 2 the joint values: the rate of D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are zero on both sides are not tested. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 when the two agree (lower when many tests are on rates near 0 or 1). `resolution` is the standard error of the difference of two rates at the median rate of the tested columns, and `detectable` = (threshold + 1.96) x resolution is the difference of a rate near that median that its own test detects with probability about 97.5% (a rate further from 1/2 has a smaller standard error).
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | verdict | tests | max abs z | threshold | mean z^2 | shots each | median rate | resolution | detectable |
 |---|---|---|---|---|---|---|---|---|---|
 | repetition-L3-r3-d2-dep-p0.01 | agree | 45 | 2.32 | 4.24 | 1.00 | 1,000,000 | 0.0652 | 3.5e-04 | 2.2e-03 |
@@ -586,6 +647,8 @@ Two-proportion z-tests of the circuit sampler (frame) against the DEM sampler, o
 
 The closest comparison of the first full run, repetition-L3-r3-d2-biased10-p0.01, run again with the default seed and 10 other seed(s) at 4,000,000 shots each (the seed is the base seed of both samplers): 11 of 11 agree.
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | seed | verdict | tests | max abs z | threshold | mean z^2 | shots each | median rate | resolution | detectable |
 |---|---|---|---|---|---|---|---|---|---|
 | 12345 | agree | 45 | 2.34 | 4.24 | 0.87 | 4,000,000 | 0.0430 | 1.4e-04 | 8.9e-04 |
@@ -617,6 +680,8 @@ Run 2026-12-15T08:36:22 to 2026-12-15T08:56:00: AMD EPYC 7763 64-Core Processor,
 
 Two-proportion z-tests, sdim against stim, of every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every non-zero value of every column, and for d > 2 the joint values: the rate of D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are zero on both sides are not tested. At d = 2 only the rates and joint rates apply: the value 1 is the non-zero rate, and D_i + D_j != 0 follows from the rates and the joint rate. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 when the two agree (lower when many tests are on rates near 0 or 1). `resolution` is the standard error of the difference of two rates at the median rate of the tested columns, and `detectable` = (threshold + 1.96) x resolution is the difference of a rate near that median that its own test detects with probability about 97.5% (a rate further from 1/2 has a smaller standard error). frame is the circuit (Pauli frame) sampler, DEM the detector-error-model sampler.
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | shots sdim / stim | tests | threshold | frame vs frame: max abs z (mean z^2) | DEM vs DEM: max abs z (mean z^2) | sdim DEM vs stim frame: max abs z (mean z^2) | median rate | resolution | detectable |
 |---|---|---|---|---|---|---|---|---|---|
 | rotated L=3 dep p=0.01 | 10,000,000 / 10,000,000 | 325 | 4.67 | 3.12 (0.96) | 3.02 (0.96) | 3.02 (1.06) | 0.1095 | 1.4e-04 | 9.3e-04 |
@@ -644,6 +709,8 @@ Two-proportion z-tests, sdim against stim, of every column's non-zero rate, ever
 
 sdim's model expanded into independent lines (`to_lines`) against stim's `detector_error_model()` without decomposition, flattened. Each side is grouped by symptom (the set of detectors and observables a mechanism flips), probabilities in a group combined as independent events (p + q - 2pq), and the groups matched. `only sdim` / `only stim` count symptoms that one model has and the other has not; the differences are over the matched symptoms. The verdict is "agree" when every symptom matches and the relative differences are below 1e-9.
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim lines | stim errors | symptoms matched | only sdim | only stim | largest p | max abs diff | max rel diff | verdict |
 |---|---|---|---|---|---|---|---|---|---|
 | rotated L=3 dep p=0.01 | 221 | 221 | 221 | 0 | 0 | 0.0551 | 2.4e-16 | 6.4e-15 | agree |
@@ -668,6 +735,8 @@ sdim's model expanded into independent lines (`to_lines`) against stim's `detect
 #### Logical error rate
 
 Both tools sample the circuit (frame sampler) and decode with PyMatching 2.4.0; a shot fails when the predicted observable differs from the sampled one. stim's shots: `pymatching.Matching.from_detector_error_model` on `detector_error_model(decompose_errors=True)`, `decode_batch` on bit-packed shots. sdim's shots: shepherd's "pymatching" decoder compiled from sdim's DEM (`Decoder.create("pymatching").compile_decoder_for_dem`), which decomposes sdim's hyperedges into edges itself, so its matching graph is not stim's. Every sdim shot is also decoded by PyMatching built from stim's decomposed model (the file the stim job wrote, `Matching.from_detector_error_model_file`), the same decoder as stim's shots get: `z (same decoder)` compares the samplers alone and gives the verdict. `McNemar z` compares the two decoders on the same sdim shots, (b - c) / sqrt(b + c) over the shots where exactly one of them fails; `z` with shepherd's decoder mixes both differences. Intervals are Wilson 95%; `z` is the two-proportion z-score, and the verdict uses the Bonferroni threshold over the 6 comparisons at family-wise level 1e-3 (|z| <= 3.76).
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | shots each | stim [95%] | sdim, shepherd's decoder [95%] | z | sdim, stim's graph [95%] | z (same decoder) | sdim shots: only shepherd fails / only stim's graph fails | McNemar z | verdict |
 |---|---|---|---|---|---|---|---|---|---|
@@ -695,6 +764,8 @@ Who is faster, by step:
 - decode: stim faster in 2 of 24 circuits (sdim / stim from 0.375 at repetition L=65 to 1.12 at repetition L=5); sdim faster at repetition L=65 (2.67x), repetition L=101 (2.53x), repetition L=33 (2.49x), unrotated L=5 (2.39x), repetition L=17 (2.31x), rotated L=7 (2.29x), rotated L=9 (2.23x), unrotated L=7 (2.2x), rotated L=5 (2.2x), rotated L=11 (2.18x), repetition L=3 (2.18x), unrotated L=9 (2.17x), repetition L=9 (2.1x), rotated L=13 (1.99x), unrotated L=11 (1.92x), rotated L=15 (1.81x), unrotated L=13 (1.66x), rotated L=17 (1.57x), unrotated L=15 (1.43x), rotated L=21 (1.27x), unrotated L=17 (1.27x), unrotated L=3 (1.07x).
 
 #### build
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | stim | sdim / stim | stim parse only |
 |---|---|---|---|---|
@@ -725,6 +796,8 @@ Who is faster, by step:
 
 #### dem
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | stim | sdim / stim | stim with decompose_errors=True |
 |---|---|---|---|---|
 | rotated L=3 | 186 us (181 us - 199 us) | 525 us (516 us - 548 us) | 0.355 | 813 us (807 us - 818 us) |
@@ -753,6 +826,8 @@ Who is faster, by step:
 | repetition L=101 | 48.5 ms (48.5 ms - 49.4 ms) | 211 ms (211 ms - 212 ms) | 0.229 | 214 ms (214 ms - 215 ms) |
 
 #### frame_compile
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | stim | sdim / stim |
 |---|---|---|---|
@@ -783,6 +858,8 @@ Who is faster, by step:
 
 #### frame_sample
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | stim | sdim / stim | stim unpacked | sdim / stim (faster form) |
 |---|---|---|---|---|---|
 | rotated L=3 | 29.8 ns (29.7 ns - 32.3 ns) | 307 ns (307 ns - 308 ns) | 0.0968 | 75.1 ns (74.7 ns - 76.6 ns) | 0.396 |
@@ -812,6 +889,8 @@ Who is faster, by step:
 
 #### dem_compile
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | stim | sdim / stim |
 |---|---|---|---|
 | rotated L=3 | 43.8 us (42.5 us - 45.7 us) | 28.8 us (27.8 us - 34.3 us) | 1.52 |
@@ -840,6 +919,8 @@ Who is faster, by step:
 | repetition L=101 | 8.43 ms (8.37 ms - 8.56 ms) | 2.84 ms (2.83 ms - 2.84 ms) | 2.97 |
 
 #### dem_sample
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | stim | sdim / stim | stim unpacked | sdim / stim (faster form) |
 |---|---|---|---|---|---|
@@ -872,6 +953,8 @@ Who is faster, by step:
 
 **Different matching graphs.** Shepherd decomposes hyperedges inside its decoder build; Stim's graph is already decomposed. Predictions can differ on identical syndromes. See the same-decoder logical error rates above.
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | sdim fast | stim | sdim / stim |
 |---|---|---|---|---|
 | rotated L=3 | 127 us (125 us - 136 us) | 127 us (121 us - 140 us) | 271 us (269 us - 276 us) | 0.47 |
@@ -903,6 +986,8 @@ Who is faster, by step:
 
 **Different matching graphs.** Shepherd decomposes hyperedges inside its decoder build; Stim's graph is already decomposed. Predictions can differ on identical syndromes. See the same-decoder logical error rates above.
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | sdim fast | stim | sdim / stim |
 |---|---|---|---|---|
 | rotated L=3 | 63.5 ns (24.9 ns - 70.9 ns) | 53 ns (52.9 ns - 54.8 ns) | 58.9 ns (58.8 ns - 59.6 ns) | 1.08 |
@@ -933,6 +1018,8 @@ Who is faster, by step:
 #### First call in a warm process (compile or JIT included)
 
 Per-call steps: the first call alone. Per-shot steps: the first call of 16 shots, which holds any JIT compilation.
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | tool | build | dem | frame_compile | frame_sample | dem_compile | dem_sample | decoder_compile | decode |
 |---|---|---|---|---|---|---|---|---|---|
@@ -1013,6 +1100,8 @@ Per-call steps: the first call alone. Per-shot steps: the first call of 16 shots
 
 Least-squares slope b of log(time) against log(L), over the circuits of one code (at least 3 points).
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuits | step | sdim: b in t ~ L^b | stim: b in t ~ L^b |
 |---|---|---|---|
 | family=surface, rotated=True, d=2, noise=dep | build | 2.71 (9 pts) | 2.85 (9 pts) |
@@ -1053,6 +1142,8 @@ Least-squares slope b of log(time) against log(L), over the circuits of one code
 
 stim simulates qubits only. At d > 2 its adapter reports the circuit itself (`build`) as "not supported", and every other step needs it. The sdim suite covers sdim at d > 2.
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | step | stim | reason |
 |---|---|---|---|
 | rotated L=3 d=3 | build | not supported | stim simulates qubits only; this circuit has d = 3 |
@@ -1061,6 +1152,8 @@ stim simulates qubits only. At d > 2 its adapter reports the circuit itself (`bu
 | rotated L=3 d=2147483629 | build | not supported | stim simulates qubits only; this circuit has d = 2147483629 |
 
 ### sdim setup by input lifetime
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | step | cold input (first call in warm process) | fresh object (headline) | warm-cached (same object) |
 |---|---|---|---|---|
@@ -1199,6 +1292,8 @@ Correctness at p = 0.01. Two-proportion z-tests of the detector and observable s
 
 Verdicts: 48 agree (of 48 comparisons).
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | samplers | verdict | tests | max abs z | threshold | mean z^2 | shots | median rate | resolution | detectable |
 |---|---|---|---|---|---|---|---|---|---|---|
 | repetition-L3-r3-d2-biased10-p0.01 | xtim twirl / sdim frame | agree | 45 | 2.39 | 4.24 | 1.37 | 1,000,000 / 1,000,000 | 0.0431 | 2.9e-04 | 1.8e-03 |
@@ -1254,6 +1349,8 @@ DEM lines. sdim's lines are `DetectorErrorModel.to_lines()` (each with the proba
 
 Verdicts: 12 equal (of 12 circuits).
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | verdict | lines sdim / xtim | symptoms sdim / xtim | common | only sdim / only xtim | largest p only in sdim / xtim | max abs diff | max rel diff | sdim empty-symptom p |
 |---|---|---|---|---|---|---|---|---|---|
 | repetition-L3-r3-d2-biased10-p0.01 | equal | 21 / 21 | 21 / 21 | 21 | 0 / 0 | 0.00e+00 / 0.00e+00 | 3.47e-18 | 1.61e-16 | 0.00e+00 |
@@ -1273,6 +1370,8 @@ Both DEMs are exact, so after merging by symptom the probabilities should agree 
 
 
 xtim's decomposed DEM (`decompose_errors=True`, the form a matching decoder reads): each line's `^`-separated parts are XORed back into one symptom and compared with the plain DEM the same way.
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | composed parts = plain DEM | lines | lines split by ^ | most parts | max rel diff |
 |---|---|---|---|---|---|
@@ -1301,6 +1400,8 @@ Speed at p = 0.001, 1 thread per tool. Each cell is the median of the timed runs
 
 #### build
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
@@ -1346,6 +1447,8 @@ Speed at p = 0.001, 1 thread per tool. Each cell is the median of the timed runs
 #### dem
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
 | biased | repetition L=3 | 948 us (940 us - 976 us) | 109 us (105 us - 121 us) | 8.71 |
@@ -1389,6 +1492,8 @@ Speed at p = 0.001, 1 thread per tool. Each cell is the median of the timed runs
 
 #### frame_compile
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
@@ -1434,6 +1539,8 @@ Speed at p = 0.001, 1 thread per tool. Each cell is the median of the timed runs
 #### frame_sample
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | noise | circuit | sdim | xtim | xtim + unpack | sdim / xtim |
 |---|---|---|---|---|---|
 | biased | repetition L=3 | 15.1 ns (15 ns - 16.4 ns) | 15.2 ns (15.1 ns - 15.2 ns) | 24.4 ns | 0.998 |
@@ -1478,6 +1585,8 @@ Speed at p = 0.001, 1 thread per tool. Each cell is the median of the timed runs
 #### dem_compile
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
 | biased | repetition L=3 | 30.1 us (29.5 us - 31.5 us) | 14.1 us (13.1 us - 17.6 us) | 2.14 |
@@ -1521,6 +1630,8 @@ Speed at p = 0.001, 1 thread per tool. Each cell is the median of the timed runs
 
 #### dem_sample
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | noise | circuit | sdim | xtim | xtim + unpack | sdim / xtim |
 |---|---|---|---|---|---|
@@ -1571,6 +1682,8 @@ The first call of each set-up step, which holds sdim's JIT compilation (numba, c
 
 frame_compile, first call:
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
 | biased | repetition L=3 | 77.4 ms | 2.55 ms | 30.3 |
@@ -1613,6 +1726,8 @@ frame_compile, first call:
 | dep | unrotated L=13 | 31.6 ms | 152 ms | 0.208 |
 
 dem_compile, first call:
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | noise | circuit | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
@@ -1660,6 +1775,8 @@ dem_compile, first call:
 b in time ~ L^b, a least-squares fit over the distances of each family.
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuits | step | sdim: b in t ~ L^b | xtim: b in t ~ L^b |
 |---|---|---|---|
 | family=surface, rotated=True, d=2, noise=biased | build | 2.58 (9 pts) | 2.67 (9 pts) |
@@ -1706,6 +1823,8 @@ b in time ~ L^b, a least-squares fit over the distances of each family.
 
 ### Steps xtim has no equivalent of, and d > 2
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | step | xtim | reason |
 |---|---|---|---|
 | rotated-L3-r3-d2-dep-p0.001 | measure_sample | not supported | xtim's sampler serves detectors and observables only (XtimTwirlRefusal: the twirl engine does not serve raw measurement records: it samples  |
@@ -1738,6 +1857,8 @@ sdim `sdim/magic.py`, `sdim/tableau/MAGIC.md`).
 
 What each tool supports:
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | | xtim | sdim |
 |---|---|---|
 | Dimension | qubits only | odd prime d >= 3 below 2^31; d = 2 and composite d are refused (`UNSUPPORTED_DIMENSION`) |
@@ -1754,6 +1875,8 @@ How the extended DEM is built. xtim defines the extended detector error model in
 is uniform on an offset plus a span of coins, over GF(2) in xtim and over Z_d in sdim. The
 objects:
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | Object | xtim (xdem version 1) | sdim (`MagicDetectorErrorModel`) |
 |---|---|---|
 | Model register | n readout, r gauge and m hidden-syndrome qubits | one readout qudit per detector and observable and the gauge columns that the compression of the gauge rows keeps; no hidden qudits: they belong to the operator form of `MAGIC.md` 5.4, which `sdim.magic` does not build (its law needs only the rows tau) |
@@ -1767,6 +1890,8 @@ fired rows and then draws one coin per gauge column of the rotated axes, in O(su
 axes of (|kappa_g| + |img_g|)), with nothing that depends on d (`MAGIC.md` section 11).
 
 ### sdim setup by input lifetime
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | step | cold input (first call in warm process) | fresh object (headline) | warm-cached (same object) |
 |---|---|---|---|---|
@@ -1937,6 +2062,8 @@ Modelling differences, all forced by what QuickQudits 1.0.1 supports:
 
 Two-proportion z-tests of sdim's frame sampler against QuickQudits' Pauli frame sampler on the same circuits, for detectors and the observable (`stats_frame`) and for the measurement records (`stats_measure`, record k is the k-th M of the circuit on both sides): every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every non-zero value of every column, and for d > 2 the joint values: the rate of D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are zero on both sides are not tested. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 when the two agree (lower when many tests are on rates near 0 or 1). `resolution` is the standard error of the difference of two rates at the median rate of the tested columns, and `detectable` = (threshold + 1.96) x resolution is the difference of a rate near that median that its own test detects with probability about 97.5% (a rate further from 1/2 has a smaller standard error).
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | statistics | verdict | tests | max abs z | threshold | mean z^2 | shots each | median rate | resolution | detectable |
 |---|---|---|---|---|---|---|---|---|---|---|
 | repetition L=3 d=3 dep1 p=0.01 | detectors | agree | 135 | 3.19 | 4.48 | 0.71 | 300,000 | 0.0741 | 6.8e-04 | 4.4e-03 |
@@ -1996,6 +2123,8 @@ Two-proportion z-tests of sdim's frame sampler against QuickQudits' Pauli frame 
 
 Detectors and the observable of the noiseless circuits must all be 0. `tableau run` is one shot of `tableau_run` (also the noiseless tableau runs of the speed sweeps), `frame sampler` the shots of `stats_frame`.
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | path | sdim | quickqudits |
 |---|---|---|---|
 | rotated L=3 d=3 none | tableau run | all 0 (1 shot) | all 0 (1 shot) |
@@ -2053,6 +2182,8 @@ Detectors and the observable of the noiseless circuits must all be 0. `tableau r
 
 Measurement records of the noiseless circuits (which outcomes are random, and their pairwise correlations and joint values; histograms for d <= 16), sdim against QuickQudits:
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | verdict | tests | max abs z | threshold | shots each |
 |---|---|---|---|---|---|
 | rotated L=3 d=3 none | agree | 693 | 2.81 | 4.82 | 20,000 |
@@ -2076,6 +2207,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 **build** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
 | rotated L=3 d=3 dep1 p=0.001 | 173 us (170 us - 185 us) | 530 us (521 us - 540 us) | 3.06 |
@@ -2096,6 +2229,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 **tableau_run** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
@@ -2118,6 +2253,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 **frame_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
 | rotated L=3 d=3 dep1 p=0.001 | 604 us (554 us - 645 us) | 14.5 ms (14.4 ms - 14.6 ms) | 24 |
@@ -2138,6 +2275,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 **frame_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
@@ -2160,6 +2299,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 **measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
 | rotated L=3 d=3 dep1 p=0.001 | 181 ns (181 ns - 181 ns) | 10 us (10 us - 10.1 us) | 55.4 |
@@ -2180,6 +2321,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 **dem** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
@@ -2202,6 +2345,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 **dem_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
 | rotated L=3 d=3 dep1 p=0.001 | 42.9 us (41.4 us - 44.5 us) | not supported | - |
@@ -2222,6 +2367,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 **dem_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
@@ -2247,6 +2394,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 **build** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
 | rotated L=5 d=3 dep1 p=0.001 | 492 us (489 us - 508 us) | 2.06 ms (2.04 ms - 2.06 ms) | 4.18 |
@@ -2264,6 +2413,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 **tableau_run** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
@@ -2283,6 +2434,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 **frame_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
 | rotated L=5 d=3 dep1 p=0.001 | 977 us (968 us - 1.01 ms) | 75.4 ms (75.4 ms - 75.6 ms) | 77.2 |
@@ -2300,6 +2453,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 **frame_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
@@ -2319,6 +2474,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 **measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
 | rotated L=5 d=3 dep1 p=0.001 | 795 ns (795 ns - 795 ns) | 45.5 us (45.4 us - 45.8 us) | 57.3 |
@@ -2336,6 +2493,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 **dem** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
@@ -2355,6 +2514,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 **dem_compile** (per call; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
 | rotated L=5 d=3 dep1 p=0.001 | 201 us (198 us - 543 us) | not supported | - |
@@ -2372,6 +2533,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 **dem_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
@@ -2394,6 +2557,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 **frame_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
 | rotated L=5 d=3 none | 112 ns (112 ns - 112 ns) | 15 us (15 us - 15.1 us) | 134 |
@@ -2404,6 +2569,8 @@ The QuickQudits build step checked the translation op by op and the gate convent
 
 **measure_sample** (per shot; median (min - max) of the repeats; 1 thread(s) per tool; `quickqudits / sdim` above 1 means sdim is faster)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits | quickqudits / sdim |
 |---|---|---|---|
@@ -2420,6 +2587,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 
 **build**, first call (1 thread(s) per tool)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits |
 |---|---|---|
@@ -2442,6 +2611,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 **tableau_run**, first call (1 thread(s) per tool)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits |
 |---|---|---|
 | rotated L=3 d=3 dep1 p=0.001 | 2.96 ms | 155 ms |
@@ -2462,6 +2633,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 
 **frame_compile**, first call (1 thread(s) per tool)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits |
 |---|---|---|
@@ -2484,6 +2657,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 **frame_sample**, first call (1 thread(s) per tool)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits |
 |---|---|---|
 | rotated L=3 d=3 dep1 p=0.001 | 602 us | 14.7 ms |
@@ -2504,6 +2679,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 
 **measure_sample**, first call (1 thread(s) per tool)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits |
 |---|---|---|
@@ -2526,6 +2703,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 **dem**, first call (1 thread(s) per tool)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits |
 |---|---|---|
 | rotated L=3 d=3 dep1 p=0.001 | 586 us | not supported |
@@ -2546,6 +2725,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 
 **dem_compile**, first call (1 thread(s) per tool)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits |
 |---|---|---|
@@ -2568,6 +2749,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 **dem_sample**, first call (1 thread(s) per tool)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits |
 |---|---|---|
 | rotated L=3 d=3 dep1 p=0.001 | 10.5 us | not supported |
@@ -2589,6 +2772,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 **build**, first call (1 thread(s) per tool)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits |
 |---|---|---|
 | rotated L=5 d=5 dep1 p=0.001 | 1.74 ms | 131 ms |
@@ -2605,6 +2790,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 
 **tableau_run**, first call (1 thread(s) per tool)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits |
 |---|---|---|
@@ -2623,6 +2810,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 **frame_compile**, first call (1 thread(s) per tool)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits |
 |---|---|---|
 | rotated L=5 d=5 dep1 p=0.001 | 587 ms | 76.5 ms |
@@ -2639,6 +2828,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 
 **frame_sample**, first call (1 thread(s) per tool)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits |
 |---|---|---|
@@ -2657,6 +2848,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 **measure_sample**, first call (1 thread(s) per tool)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits |
 |---|---|---|
 | rotated L=5 d=5 dep1 p=0.001 | 7.85 ms | 75.9 ms |
@@ -2673,6 +2866,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 
 **dem**, first call (1 thread(s) per tool)
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | sdim | quickqudits |
 |---|---|---|
@@ -2691,6 +2886,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 **dem_compile**, first call (1 thread(s) per tool)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits |
 |---|---|---|
 | rotated L=5 d=5 dep1 p=0.001 | 365 us | not supported |
@@ -2708,6 +2905,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 **dem_sample**, first call (1 thread(s) per tool)
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuit | sdim | quickqudits |
 |---|---|---|
 | rotated L=5 d=5 dep1 p=0.001 | 13.3 us | not supported |
@@ -2724,6 +2923,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 
 
 ### Tableau run in detail
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | qudits | QuickQudits tableau dtype | QuickQudits apply_circuit | QuickQudits measure_all | sdim with the R ops kept |
 |---|---|---|---|---|---|
@@ -2772,6 +2973,8 @@ The first call of each step, timed alone: it holds Numba compilation (or loading
 Least-squares b in median time ~ x^b over the sizes that ran.
 
 
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
+
 | circuits | step | sdim: b in t ~ L^b | quickqudits: b in t ~ L^b |
 |---|---|---|---|
 | family=surface, rotated=True, d=3, noise=dep1 | build | 2.53 (6 pts) | 3.26 (6 pts) |
@@ -2799,6 +3002,8 @@ Least-squares b in median time ~ x^b over the sizes that ran.
 | family=surface, rotated=False, d=3, noise=dep1 | dem_compile | 3.00 (3 pts) | - |
 | family=surface, rotated=False, d=3, noise=dep1 | dem_sample | 3.19 (3 pts) | - |
 
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuits | step | sdim: b in t ~ d^b | quickqudits: b in t ~ d^b |
 |---|---|---|---|
@@ -2830,6 +3035,8 @@ QuickQudits' noisy fits against q leave out q >= 65537, where its noise tables d
 - quickqudits, memory (build, frame_compile, frame_sample, measure_sample): MemoryError('not attempted: QuickQudits keeps every noise channel as a dense table of d^2 = 4.61e+18 Weyl probabilities; 2 noise models need about 5.9e+11 GB, over 75% of the 2048 MB limit')
 
 ### sdim setup by input lifetime
+
+2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.
 
 | circuit | step | cold input (first call in warm process) | fresh object (headline) | warm-cached (same object) |
 |---|---|---|---|---|

@@ -420,6 +420,8 @@ def suite_markdown(suite, data: dict, out: Path) -> str:
                 + body + "\n\n### sdim setup by input lifetime\n\n"
                 + markdown_table(["circuit", "step", "cold input (first call in warm process)",
                                   "fresh object (headline)", "warm-cached (same object)"], rows))
+    if provenance := data.get("table_provenance"):
+        body = re.sub(r"(?m)^(?=\|[^\n]*\n\|[-:])", lambda _: f"{provenance}\n\n", body)
     return f"## {data.get('title', data.get('suite'))}\n\n{header(data)}\n\n{body}\n"
 
 
