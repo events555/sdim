@@ -333,3 +333,27 @@ def test_decode_tables_refuses_sizes_that_overflow(call):
                        timeout=120)
     assert r.returncode == 0, r.stderr[-500:]
     assert r.stdout.startswith("ValueError"), r.stdout
+
+
+@pytest.mark.parametrize("int32_pack, n_targets, refused", [
+    (True, 2 ** 31 + 5, True),
+    (True, 2 ** 31 - 1, False),
+    (False, 2 ** 31 + 5, False),
+], ids=["int32_past_int32_max", "int32_at_int32_max", "int64_past_int32_max"])
+def test_dem_sampler_refuses_an_int32_pack_for_targets_past_int32_max(int32_pack, n_targets, refused):
+    # sdim asks for an int32 pack only when n_targets <= INT32_MAX; asked for one past it, the target
+    # 2**31 + 1 was narrowed to -2**31 + 1 in the pack dem_sampler_plan returned.
+    native = _walk()
+    target = n_targets - 4
+    mechs = [ErrorMechanism(0.5, [{target: 1}], "m"), ErrorMechanism(0.5, [{0: 1}], "m")]
+    plan = native.dem_sampler_plan(mechs, ErrorMechanism, 2, n_targets, int32_pack)
+    consts = D._MONTGOMERY.get(2) or D._montgomery(2)
+    core = native.dem_sampler_core(mechs, ErrorMechanism, 2, n_targets, 0, int32_pack, D._LOG_KEEP_CACHE,
+                                   D._log_keep, D._SAMPLE_CHUNK, consts, D._NO_TABLES, D._NO_LOOSE, 5)
+    if refused:
+        assert plan is None and core is None
+    else:
+        pack = plan[3]
+        assert pack.dtype == (np.int32 if int32_pack else np.int64)
+        assert target in pack.tolist() and min(pack.tolist()) >= 0
+        assert core is not None

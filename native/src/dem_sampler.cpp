@@ -139,12 +139,14 @@ struct PlanParts {
 // the always-on ones.  None for anything _sampler_arrays would raise on or take another path for (a
 // list that is not a list of instances of mechanism_type, ErrorMechanism itself, whose
 // probabilities are Python floats, whose generators are lists of dicts of Python ints in int64 and
-// whose tables are None; a target out of range; a NaN probability), so that the caller runs its
-// own steps and raises its errors in its order.
+// whose tables are None; a target out of range; a NaN probability; an int32 pack with
+// n_targets > INT32_MAX), so that the caller runs its own steps and raises its errors in its order.
 bool build_parts(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, int64_t n_targets, bool int32_pack,
                  PlanParts& out) {
     PyObject* list = mechanisms.ptr();
     if (!PyList_CheckExact(list) || !PyType_Check(mechanism_type.ptr()) || d < 1 || !names.ok()) return false;
+    // An int32 pack holds targets up to INT32_MAX only (sdim asks for one when n_targets <= INT32_MAX).
+    if (int32_pack && n_targets > INT32_MAX) return false;
     auto* type = reinterpret_cast<PyTypeObject*>(mechanism_type.ptr());
     const auto n_mech = static_cast<size_t>(PyList_GET_SIZE(list));
     // Every item is an instance of the dataclass itself, so reading its fields runs no Python code
