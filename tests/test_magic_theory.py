@@ -2,7 +2,7 @@
 Numerical proof of sdim/tableau/MAGIC.md, the theory note for qudit T gates.
 
 Every formula of the note is implemented as plain reference code in tests/_magic_reference.py and
-compared here with a dense statevector or a dense unitary at q = 3, 5 and 7. The section numbers in
+compared here with a dense statevector or a dense unitary at d = 3, 5 and 7. The section numbers in
 the test names and docstrings are those of the note.
 """
 import itertools
@@ -86,7 +86,7 @@ def test_s1_gate_matrices_match_sdim(d):
 
 @pytest.mark.parametrize("d", DIMS)
 def test_s1_t_gate_definition(d):
-    """T is diag(w^(k^3/6)) for q >= 5 and diag(1, xi, xi^-1) at q = 3. It is not a Clifford."""
+    """T is diag(w^(k^3/6)) for d >= 5 and diag(1, xi, xi^-1) at d = 3. It is not a Clifford."""
     m = ref.matrices(d)
     w, T = m["w"], m["T"]
     if d == 3:
@@ -206,7 +206,7 @@ def test_s3_single_gate_identity(d):
     Equations (3.1) and (3.2), for every a, b and both signs:
         T^s X^a Z^b T^-s = phase * X^a Z^(b + s lam a^2 / 2) S_Z(s lam a)
                          = phase * X^a Z^(b + s lam a (a + 1) / 2) P^(s lam a),
-    with phase = w^(s a^3 / 6) for q >= 5 and xi^(s a^3) at q = 3.
+    with phase = w^(s a^3 / 6) for d >= 5 and xi^(s a^3) at d = 3.
     """
     m = ref.matrices(d)
     X, Z, P, T, w = m["X"], m["Z"], m["P"], m["T"], m["w"]
@@ -228,7 +228,7 @@ def test_s3_single_gate_identity(d):
 
 
 def test_s3_qutrit_identity_t_x_t_dag():
-    """At q = 3, T X T^dag = xi X diag(1, w^-1, 1), and diag(1, w^-1, 1) = w^(k^2 + k) is P^2 Z^2."""
+    """At d = 3, T X T^dag = xi X diag(1, w^-1, 1), and diag(1, w^-1, 1) = w^(k^2 + k) is P^2 Z^2."""
     m = ref.matrices(3)
     xi, w = np.exp(2j * np.pi / 9), m["w"]
     D = np.diag([1, 1 / w, 1])
@@ -516,7 +516,7 @@ def test_s7_determinism_fixed_cases(d):
 
 def test_s7_qutrit_value_uses_ninth_roots():
     """
-    At q = 3 three T gates make Z. The outcome of H, T, T, T, M_X is deterministic and its value
+    At d = 3 three T gates make Z. The outcome of H, T, T, T, M_X is deterministic and its value
     comes from the Z_9 sum of the test, which is 3 here and contributes 3 / 3 = 1.
     """
     circ = Circuit(3, 1, [("H", 0), ("T", 0), ("T", 0), ("T", 0), ("M_X", 0)], [{0: 1}])
@@ -606,10 +606,10 @@ def test_s8_rejections_are_named(d):
     assert ref.accepted(ref.analyze(circ)) == (False, "axes 0 and 1 do not commute")
 
 
-# ============================================================================== section 9: q = 3
+# ============================================================================== section 9: d = 3
 def test_s9_the_four_statements_at_d3():
     """
-    The four differences from the qubit case, at q = 3, on one T gate.
+    The four differences from the qubit case, at d = 3, on one T gate.
 
     1. The exponent of the rotation that the fault X^c leaves is lam c = 2c, linear in c.
     2. The Pauli it leaves is X^c Z^(lam c^2 / 2) = X^c Z^(c^2), quadratic in c.
@@ -637,7 +637,7 @@ def test_s9_the_four_statements_at_d3():
 
 
 def test_s9_lambda_is_the_only_change_in_the_fault_table():
-    """E = lam sigma tau with lam = 2 at q = 3 and lam = 1 at q = 5, 7, on the same circuit."""
+    """E = lam sigma tau with lam = 2 at d = 3 and lam = 1 at d = 5, 7, on the same circuit."""
     for d in DIMS:
         an = ref.analyze(circuits.magic_protocol(d))
         for fault in [(5, 0, 1, 0), (8, 1, 1, 1), (3, 0, 2, 1)]:
@@ -654,7 +654,7 @@ def sparse_analysis(circ):
 
 
 def sparse_points(an, faults, reference):
-    """Support of the sparse law as absolute outcomes. Enumerates the span, so small q only."""
+    """Support of the sparse law as absolute outcomes. Enumerates the span, so small d only."""
     d, n = an.d, an.n_det
     offset, basis = sparse.law(an, faults)
     base = [(reference[j] + offset.get(j, 0)) % d for j in range(n)]
@@ -814,7 +814,7 @@ def test_s5_gauge_compression_changes_nothing(d):
     assert shorter > 0
 
 
-# ============================================================================== section 11: large q
+# ============================================================================== section 11: large d
 def large_circuits(d):
     return [circuits.magic_protocol(d), circuits.shared_gauge(d), circuits.hidden(d), circuits.phase_axis(d),
             circuits.reset_reuse(d), circuits.compute_uncompute(d, 2)]
@@ -829,8 +829,8 @@ def random_fault(circ, rng):
 @pytest.mark.parametrize("d", LARGE_DIMS)
 def test_s11_large_d_acceptance_and_determinism(d):
     """
-    The analysis runs in integers mod q at large primes. The accepted circuits stay accepted with
-    the noiseless outcomes they have at q = 5 and 7, and the rejections stay rejections.
+    The analysis runs in integers mod d at large primes. The accepted circuits stay accepted with
+    the noiseless outcomes they have at d = 5 and 7, and the rejections stay rejections.
     """
     for build in (circuits.magic_protocol, circuits.shared_gauge, circuits.hidden, circuits.mid_measure,
                   circuits.phase_axis, circuits.reset_reuse, circuits.worked_example):
@@ -851,10 +851,10 @@ def test_s11_large_d_acceptance_and_determinism(d):
 @pytest.mark.parametrize("d", LARGE_DIMS)
 def test_s11_large_d_single_fault_closed_form(d):
     """
-    Closed forms of single-fault laws at large q, with no statevector.
+    Closed forms of single-fault laws at large d, with no statevector.
 
     On the worked example the law of X^a Z^b before the T_INV gate is known by hand for every odd
-    prime (section 10) and was checked by statevector at q = 3, 5, 7: for a != 0 it is uniform on
+    prime (section 10) and was checked by statevector at d = 3, 5, 7: for a != 0 it is uniform on
     the line spanned by (1, -1), for a = 0 it is the plain shift (-b, b). On the other circuits the
     closed form of section 6.2 equals the general composite formula.
     """
@@ -998,7 +998,7 @@ def test_s11_repetition_memory_gauge_rows_stay_short(d):
 
 
 def test_s11_large_d_is_as_fast_as_small_d():
-    """The reference formulas do the same number of integer operations at every q."""
+    """The reference formulas do the same number of integer operations at every d."""
     import time
     times = {}
     for d in (5, 2147483629):
@@ -1014,7 +1014,7 @@ def test_s11_large_d_is_as_fast_as_small_d():
 
 # ============================================================================== section 10: worked example
 def test_s10_worked_example():
-    """The numbers of the worked example of the note, at q = 3."""
+    """The numbers of the worked example of the note, at d = 3."""
     d = 3
     circ = circuits.worked_example(d)
     an = sparse_analysis(circ)
@@ -1043,7 +1043,7 @@ def test_s10_worked_example():
     assert sparse.composite(an, [A, B]) == ({}, {1: 1}, {1: 2})
     assert sparse.law(an, [A, B]) == ({}, [{0: 1, 1: 2}])
     assert ref.law_support(ref.oracle_law(circ, [A, B])) == (line, True)
-    # The same closed form at q = 5 and 7, by statevector.
+    # The same closed form at d = 5 and 7, by statevector.
     for dd in (5, 7):
         c2 = circuits.worked_example(dd)
         a2 = sparse_analysis(c2)

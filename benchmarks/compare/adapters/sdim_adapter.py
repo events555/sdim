@@ -384,7 +384,7 @@ def step_dem_lines(ctx):
         dets = sorted([t, int(v)] for t, v in gen.items() if t < nd)
         obs = sorted([t - nd, int(v)] for t, v in gen.items() if t >= nd)
         # A line fires with `probability` and then adds a uniform multiple of its vector, zero
-        # included, so it moves with probability * (q - 1) / q.
+        # included, so it moves with probability * (d - 1) / d.
         out.append([mech.probability * (d - 1) / d, dets, obs])
     return {"unit": "lines", "values": [], "extra": {"lines": out, "mechanisms": len(dem.mechanisms)}}
 
@@ -446,8 +446,8 @@ def step_tableau_run(ctx):
     # The same shot through the array API, like-for-like with a simulator that returns plain
     # outcomes (sdim builds a MeasurementResult per outcome in simulate): the timings and whether
     # its M columns are the record of simulate's shot above under the same seed.
-    # It runs on a fresh copy of the circuit: reading c.operations above turned c's operation store
-    # into a list, which small circuits then run gate by gate (simulate as well).
+    # Use a fresh circuit for each API: reading c.operations above exposed a mutable list,
+    # which must be checked and compiled afresh rather than using the store's cached runner.
     if "method" in inspect.signature(Program.sample_measurements).parameters:
         fresh = to_sdim(ir if keep else _without_fresh_resets(ir))
         _seed(ctx.settings, 5)

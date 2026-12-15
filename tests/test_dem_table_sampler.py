@@ -4,8 +4,8 @@ Tests of the DEM sampler on table mechanisms, the exact form of a general Pauli 
 `DetectorErrorModel.sample` and `compile_sampler` draw a table mechanism with
 the total of its table and then one row from the table's alias table. These
 tests check the alias table by exact arithmetic, the sampled law against the
-law oracle in tests/_law.py at q = 2, 3 and 5, the frame simulator against the
-DEM sampler, the q = 2 law against stim, and the same code path at large q
+law oracle in tests/_law.py at d = 2, 3 and 5, the frame simulator against the
+DEM sampler, the d = 2 law against stim, and the same code path at large d
 with checks that do not enumerate anything.
 """
 
@@ -120,7 +120,7 @@ def test_alias_table_refuses_a_table_it_cannot_normalise(rows, probabilities):
 
 
 # --------------------------------------------------------------------------
-# The sampled law against the oracle, q = 2, 3, 5
+# The sampled law against the oracle, d = 2, 3, 5
 
 
 def mixed_circuit(d):
@@ -311,14 +311,14 @@ def test_frame_simulator_and_dem_sampler_have_the_same_detector_statistics(d):
 
 
 # --------------------------------------------------------------------------
-# q = 2 against stim
+# d = 2 against stim
 
 PAULIS = {"I": (0, 0), "X": (1, 0), "Y": (1, 1), "Z": (0, 1)}
 PAIRS = ["".join(p) for p in itertools.product("IXYZ", repeat=2)][1:]
 
 
 def qubit_circuits(one, two):
-    """The same q = 2 circuit for sdim and stim, with PAULI_CHANNEL_1 `one` and PAULI_CHANNEL_2 `two`."""
+    """The same d = 2 circuit for sdim and stim, with PAULI_CHANNEL_1 `one` and PAULI_CHANNEL_2 `two`."""
     c = Circuit(4, 2)
     lines = []
 
@@ -423,7 +423,7 @@ def test_samples_match_stims_circuit_sampler_for_channels_stims_dem_refuses(one,
 
 
 # --------------------------------------------------------------------------
-# Large q, without enumeration
+# Large d, without enumeration
 
 
 def digest(*arrays):
@@ -575,7 +575,7 @@ def test_large_dimension_circuit_samples_in_seconds_and_fires_at_the_listed_rate
                           if any(c and g for c, g in zip(row, m.generators)))
         quiet *= 1 - moved
     # Rows of one mechanism never cancel here unless all their seen coordinates are zero, and two mechanisms
-    # cancel with probability of order 1/q, so P(all targets zero) is the product above up to 1e-4.
+    # cancel with probability of order 1/d, so P(all targets zero) is the product above up to 1e-4.
     zero = int((~np.hstack([det, obs]).any(axis=1)).sum())
     assert abs(zero - shots * quiet) < 5 * math.sqrt(shots * quiet * (1 - quiet)) + 1e-4 * shots
 

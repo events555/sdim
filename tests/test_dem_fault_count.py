@@ -195,7 +195,7 @@ def test_distribution_refusals():
 # The conditional law
 
 def _ten_mechanisms(with_always=False, grouped=False):
-    """Ten counted mechanisms at q = 3, ranks 1 and 2, on 3 detectors and 1 observable.
+    """Ten counted mechanisms at d = 3, ranks 1 and 2, on 3 detectors and 1 observable.
 
     With `with_always`, a pi = 1 mechanism, a pi = 0 mechanism and one without entries are mixed in,
     so indices into `dem.mechanisms` differ from positions among the counted mechanisms. With
@@ -232,7 +232,7 @@ def _set_law(dem, k):
 
 
 def _fired_distribution(dem, mech):
-    """The law of what one fired mechanism adds, over all its coefficients, as a (q,) * n array."""
+    """The law of what one fired mechanism adds, over all its coefficients, as a (d,) * n array."""
     d, n = dem.dimension, dem.num_detectors + dem.num_observables
     out = np.zeros((d,) * n)
     for coeffs in itertools.product(range(d), repeat=len(mech.generators)):
@@ -651,7 +651,7 @@ def test_rows_only_move_the_targets_of_the_fired_mechanisms():
 
 
 # ---------------------------------------------------------------------------
-# Large dimensions: no enumeration, checks that hold for any q
+# Large dimensions: no enumeration, checks that hold for any d
 
 _LARGE_DIMENSIONS = [65537, 1000003, 2147483629]
 _MASK64 = (1 << 64) - 1
@@ -677,8 +677,8 @@ def _reference_rows(dem, offsets, index, states, shots):
     """Fires a fired list in plain Python integers: the rows `sample_with_fault_count` must return.
 
     Block c of 256 shots draws from states[c]. Each generator of each listed mechanism takes one
-    coefficient, the top 32 bits of a draw times q shifted down by 32, after rejecting draws whose
-    low half falls below 2**32 mod q (Lemire's method). The products are exact Python integers.
+    coefficient, the top 32 bits of a draw times d shifted down by 32, after rejecting draws whose
+    low half falls below 2**32 mod d (Lemire's method). The products are exact Python integers.
     """
     d = dem.dimension
     width = dem.num_detectors + dem.num_observables
@@ -702,7 +702,7 @@ def _reference_rows(dem, offsets, index, states, shots):
 
 
 def _large_model(d):
-    """60 mechanisms of ranks 1 to 3 with coefficients up to q - 1, in a few probability groups."""
+    """60 mechanisms of ranks 1 to 3 with coefficients up to d - 1, in a few probability groups."""
     mechs = []
     for i in range(60):
         gens = [{(3 * i + 5 * j + 7 * t) % 22: (d - 1 - 977 * i - 31 * j - t) % d or 1 for t in range(1 + (i + j) % 4)}
@@ -746,7 +746,7 @@ def test_large_dimension_law_of_a_single_mechanism(d):
     a = [int(x) * pow(gen[0], -1, d) % d for x in rows[:, 0].tolist()]
     assert rows[:, 1].tolist() == [x * gen[1] % d for x in a]
     assert rows[:, 3].tolist() == [x * gen[3] % d for x in a]
-    # a is uniform on Z_q: sixteen equal ranges get equal shares.
+    # a is uniform on Z_d: sixteen equal ranges get equal shares.
     counts = np.bincount(np.array(a) * 16 // d, minlength=16)
     assert stats.chisquare(counts).pvalue > 1e-4
     # Two generators on separate targets get independent uniform coefficients.
@@ -773,7 +773,7 @@ def test_large_dimension_rows_keep_to_the_fired_mechanisms(monkeypatch, d, branc
     fired[np.repeat(np.arange(shots), k), index] = True
     assert fired.sum() == shots * k  # k different mechanisms in every shot
     assert det.min() >= 0 and det.max() < d and not det[~fired].any()
-    # A coefficient is 0 with probability 1/q, so at most a handful of the 36000 fired entries are 0.
+    # A coefficient is 0 with probability 1/d, so at most a handful of the 36000 fired entries are 0.
     assert shots * k - np.count_nonzero(det) <= 5 + 10 * shots * k // d
     # Mechanisms of probability 0.05 are chosen about five times as often as those of 0.01.
     per_class = [fired[:, c::3].sum() for c in range(3)]
@@ -1008,7 +1008,7 @@ def test_fixed_seed_values_of_sample_with_fault_count():
 # The stratified estimator
 
 def _code_model(p, with_always=False):
-    """A small q = 3 model: 4 detectors, 1 observable, 14 mechanisms of ranks 1 and 2."""
+    """A small d = 3 model: 4 detectors, 1 observable, 14 mechanisms of ranks 1 and 2."""
     mechs = []
     for i in range(5):
         # A chain of data errors, each seen by two neighbouring detectors (one at the ends).
@@ -1135,7 +1135,7 @@ def test_stratified_estimate_bookkeeping():
     decode.calls.clear()
     many = stratified_logical_error_rate(dem, decode, 4, 3000, seed=8, batch_size=512)
     assert many.failures.tolist() == one.failures.tolist() and max(decode.calls) == 512
-    # Predictions may be any representatives mod q, in any integer dtype.
+    # Predictions may be any representatives mod d, in any integer dtype.
     shifted = stratified_logical_error_rate(dem, lambda x: (decode(x) + 3).astype(np.int16), 4, 3000, seed=8)
     assert shifted.failures.tolist() == one.failures.tolist()
     # A compiled sampler goes on with its own fault-count stream.

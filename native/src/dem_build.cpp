@@ -53,7 +53,7 @@ PyObject** mechanism_fields() {
     return names;
 }
 
-// int64 modular inverse of a mod q (0 < a < q), or 0 when gcd(a, q) != 1.
+// int64 modular inverse of a mod d (0 < a < d), or 0 when gcd(a, d) != 1.
 int64_t inverse_mod(int64_t a, int64_t d) {
     int64_t r0 = d, r1 = a, s0 = 0, s1 = 1;
     while (r1 != 0) {
@@ -357,7 +357,7 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
 
     if (merge) {
         // The rank-1 gates: their one non-empty response, scaled so its first value is 1 (left as it
-        // is, and in a line of its own, when that value is not invertible mod q).
+        // is, and in a line of its own, when that value is not invertible mod d).
         std::vector<Py_ssize_t>& ones = w.ones;
         std::vector<int64_t>&lo = w.lo, &hi = w.hi, &scaled = w.scaled;
         std::vector<char>& solo = w.solo;

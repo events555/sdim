@@ -433,7 +433,7 @@ def _gc_paused():
     Switches the cyclic garbage collector off for the block and restores its state afterwards.
 
     Building a circuit allocates millions of instructions and no reference cycle. The collector
-    still runs every few thousand allocations and, at d = 51, takes two thirds of the build time.
+    still runs every few thousand allocations and, at L = 51, takes two thirds of the build time.
     """
     collecting = gc.isenabled()
     gc.disable()
@@ -516,7 +516,7 @@ def _biased_class_weights(d: int, p: float, bias: float, num_qudits: int, axis: 
     but sdim splits the rounded floats, and within a few units in the last place of a fully mixing
     limit the floats can cross it. So the weights also go through sdim.dem's split of class
     tables, the step that DetectorErrorModel.from_circuit runs, and a refusal there is refused
-    here. The cost is at most 256 terms for N2, whatever q is.
+    here. The cost is at most 256 terms for N2, whatever d is.
 
     Args:
         d: The qudit dimension.
@@ -529,7 +529,7 @@ def _biased_class_weights(d: int, p: float, bias: float, num_qudits: int, axis: 
         A dict from class keys ("Z*", "X*,Z*", ...) to float weights, with zero weights left out.
 
     Raises:
-        NoiseModelError: If q is not an integer of at least 2, if the depolarizing part or the
+        NoiseModelError: If d is not an integer of at least 2, if the depolarizing part or the
             biased part is fully mixing or beyond, or if sdim refuses to split the rounded
             weights (then the message is sdim's).
     """
@@ -1049,25 +1049,25 @@ class NoiseModel:
         with probability p, as a "pauli" channel of class keys made of two parts:
 
         1. A depolarizing part of total p / bias: every non-identity class gets p / bias times
-           its share of the Paulis, (q - 1)**|S| / (q**2 - 1) on one qudit and
-           (q - 1)**|S| / (q**4 - 1) on two, for a class with |S| starred letters.
+           its share of the Paulis, (d - 1)**|S| / (d**2 - 1) on one qudit and
+           (d - 1)**|S| / (d**4 - 1) on two, for a class with |S| starred letters.
         2. A Z part of total p (1 - 1/bias), spread uniformly over the Paulis that are powers of
-           Z only: all of it on "Z*" for one qudit, and 1 / (q + 1), 1 / (q + 1) and
-           (q - 1) / (q + 1) of it on "Z*,I", "I,Z*" and "Z*,Z*" for two.
+           Z only: all of it on "Z*" for one qudit, and 1 / (d + 1), 1 / (d + 1) and
+           (d - 1) / (d + 1) of it on "Z*,I", "I,Z*" and "Z*,Z*" for two.
 
         So bias is the factor by which the probability of the Paulis outside the Z classes falls
         below its value in circuit_level at the same p, or p over the depolarizing part. The
-        non-Z classes ("X*", "X*Z*" and every two-qudit class with an X) hold p q / ((q + 1) bias)
-        on one qudit and p q**2 / ((q**2 + 1) bias) on two, and the Z classes the rest of p.
+        non-Z classes ("X*", "X*Z*" and every two-qudit class with an X) hold p d / ((d + 1) bias)
+        on one qudit and p d**2 / ((d**2 + 1) bias) on two, and the Z classes the rest of p.
         bias = 1 is circuit_level's channel, and bias = math.inf is pure Z noise (all of p on
-        the Z classes). The ratio of the Z classes to the rest is about bias - 1 at large q.
+        the Z classes). The ratio of the Z classes to the rest is about bias - 1 at large d.
 
         Why not a per-Pauli bias: with every Z-only Pauli eta times as likely as every other
-        non-identity Pauli, the Z-only Paulis are q - 1 of the q**2 - 1 one-qudit Paulis and
-        q**2 - 1 of the q**4 - 1 two-qudit Paulis, so they hold about eta / q (one qudit) and
-        eta / q**2 (two qudits) of the noise. At q = 1000003 and eta = 1000 that is 1e-3 and
+        non-identity Pauli, the Z-only Paulis are d - 1 of the d**2 - 1 one-qudit Paulis and
+        d**2 - 1 of the d**4 - 1 two-qudit Paulis, so they hold about eta / d (one qudit) and
+        eta / d**2 (two qudits) of the noise. At d = 1000003 and eta = 1000 that is 1e-3 and
         1e-9: the channel is depolarizing whatever eta is. The bias here acts on class totals,
-        so it means the same at q = 3 and at q = 2147483629.
+        so it means the same at d = 3 and at d = 2147483629.
 
         axis="X" swaps the roles of X and Z: the biased part p (1 - 1/bias) goes to the X classes,
         "X*" on one qudit and "X*,I", "I,X*" and "X*,X*" on two, with the weights given above for
@@ -1083,9 +1083,9 @@ class NoiseModel:
         lose that split. So each table also goes through sdim.dem's split, the step that
         DetectorErrorModel.from_circuit runs on it, and the call refuses a table that fails
         there. The I and SUM channels of a model this returns therefore compile exactly at every
-        q. The shift before M and after RESET is the "flip" channel of circuit_level, which
-        from_circuit refuses above its fully mixing value 1 - 1/q, as it does for circuit_level.
-        The cost is a few fractions and at most 256 terms of the split per call, whatever q is.
+        d. The shift before M and after RESET is the "flip" channel of circuit_level, which
+        from_circuit refuses above its fully mixing value 1 - 1/d, as it does for circuit_level.
+        The cost is a few fractions and at most 256 terms of the split per call, whatever d is.
 
         Args:
             dimension: The prime qudit dimension q.
@@ -1106,7 +1106,7 @@ class NoiseModel:
                 if bias is not a number of at least 1 (below 1 the Z classes would get less than
                 their depolarizing share, which needs a negative Z rate and has no exact split).
                 Also when a channel would be fully mixing: when the depolarizing part reaches
-                1 - 1/q**2 (one qudit) or 1 - 1/q**4 (two), or the biased part reaches the fully
+                1 - 1/d**2 (one qudit) or 1 - 1/d**4 (two), or the biased part reaches the fully
                 mixing value of the Paulis of its axis, which has no split either, or when sdim's
                 split refuses the rounded weights, which happens only within rounding of those
                 limits.

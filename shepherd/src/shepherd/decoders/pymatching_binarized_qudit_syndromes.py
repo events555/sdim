@@ -1,27 +1,27 @@
 """
 pymatching_binarized_qudit_syndromes.py -- the "pymatching" decoder: minimum-weight perfect
-matching on binarized qudit syndromes, with the matched edges lifted back to Z_q.
+matching on binarized qudit syndromes, with the matched edges lifted back to Z_d.
 
-PyMatching works over Z_2, so it is given only *which* detectors fired (value != 0 mod q), not by
+PyMatching works over Z_2, so it is given only *which* detectors fired (value != 0 mod d), not by
 how much. Compiling and decoding go like this:
 
 1. `dem.to_lines()` splits every mechanism into independent line mechanisms: with probability pi
-   a line adds a * v to the detectors and observables, with a uniform on Z_q.
+   a line adds a * v to the detectors and observables, with a uniform on Z_d.
 2. A line touching one or two detectors is an edge (one detector: an edge to the boundary). A line
    touching three or more (a "hyperedge") is written, if possible, as a sum of multiples of edges
    that already exist, and its probability is added to theirs, like stim's decompose_errors.
    The `hyperedges` setting says what happens to lines that cannot be split this way.
 3. Lines on the same pair of detectors become one matching edge. Its weight is
-   log((1 - t) / t), where t is the chance that at least one of those lines makes a non-zero shift
-   (a line does so with probability pi * (q - 1) / q). The most likely line gives the edge's
+   log((1 - q) / q), where q is the chance that at least one of those lines makes a non-zero shift
+   (a line does so with probability pi * (d - 1) / d). The most likely line gives the edge's
    coefficients: which multiple of the shift lands on each endpoint and on each observable.
 4. To decode a shot, PyMatching matches the detectors that fired. The matched edges form a forest,
    and their powers are found by peeling it from the leaves. At a leaf detector with residual r and
-   one remaining edge e, the power is a = r / e[leaf] mod q. That multiple of e is subtracted from
+   one remaining edge e, the power is a = r / e[leaf] mod d. That multiple of e is subtracted from
    the residuals of both of e's endpoints, the edge is removed, and the next leaf is peeled. The
    prediction is the sum of a * e[observables] over all matched edges. PyMatching is called once
    per distinct syndrome of a call, and a numba kernel (`_lift_pass`) then peels the matchings of all shots at once.
-   At q = 2 the peeling gives every matched edge power 1, so where nothing rounds an edge weight
+   At d = 2 the peeling gives every matched edge power 1, so where nothing rounds an edge weight
    to zero `decode_shots` asks PyMatching's `decode_batch` for the whole block instead, with the
    same predictions (see `CompiledMatchingDecoder._decode_batch`). Shots whose matching is
    provably unique are predicted without PyMatching (when the edges' observables are not a
@@ -30,43 +30,43 @@ how much. Compiling and decoding go like this:
    `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The `fast` setting, off by
    default, makes that call cheaper, and can then change the prediction of a shot that has two
    or more corrections of minimum weight (see `MatchingDecoder`).
-5. Binarizing loses the syndrome values while matching. For q > 2 the detectors that fired need
+5. Binarizing loses the syndrome values while matching. For d > 2 the detectors that fired need
    not pair up the way their values do (an edge moves +a to one end and -a to the other, so it
    cannot explain D3=2, D5=2), and peeling can then leave a non-zero residual. That residual is a
    syndrome too, so it is matched and peeled again, up to `matching_passes` times in all. On the
    qudit repetition code in the tests, a second pass cuts the logical error rate about 4x.
 
 Limitations:
-- Not the decoder for large q. Use "union_find" there. Binarizing keeps which detectors fired and
-  drops their values, and at large q almost every fired mechanism of rank 2 lights three
+- Not the decoder for large d. Use "union_find" there. Binarizing keeps which detectors fired and
+  drops their values, and at large d almost every fired mechanism of rank 2 lights three
   detectors whose values add to zero, which matching cannot pair. This decoder compiles and
-  decodes at any prime q below 2**31 (see the `edges` setting), but from distance 7 on it is
-  worse than not decoding at large q. Logical error rates on circuit-level surface codes at
+  decodes at any prime d below 2**31 (see the `edges` setting), but from distance 7 on it is
+  worse than not decoding at large d. Logical error rates on circuit-level surface codes at
   p = 0.003:
-    distance 5, lines, 200,000 shots: 0.037 at q = 3, 0.072 at q = 5, 0.092 at q = 7 and 0.121
-      at q = 17, against 0.112, 0.127, 0.134 and 0.145 without decoding. Union-find on the same
+    distance 5, lines, 200,000 shots: 0.037 at d = 3, 0.072 at d = 5, 0.092 at d = 7 and 0.121
+      at d = 17, against 0.112, 0.127, 0.134 and 0.145 without decoding. Union-find on the same
       model gives 0.0004, 0.0013, 0.0002 and 0.003 (1,000 to 10,000 shots).
-    distance 5, generators, 20,000 shots: 0.146 at q = 65537 and 0.147 at q = 2147483629,
+    distance 5, generators, 20,000 shots: 0.146 at d = 65537 and 0.147 at d = 2147483629,
       against 0.155 and 0.151 without decoding.
-    distance 7, large q: 0.29 to 0.30, against 0.25 to 0.275 without decoding.
-    distance 11, large q: 0.69 to 0.77, against 0.49 to 0.54 without decoding.
-    distance 7, q = 257, 2,000 shots: 596 errors on lines and 577 on generators, against 547
+    distance 7, large d: 0.29 to 0.30, against 0.25 to 0.275 without decoding.
+    distance 11, large d: 0.69 to 0.77, against 0.49 to 0.54 without decoding.
+    distance 7, d = 257, 2,000 shots: 596 errors on lines and 577 on generators, against 547
       without decoding.
 - Even with re-matching, this decoder is not optimal for qudits. Detection events whose values
-  add to zero mod q (D0=D1=D2=1 at q = 3) need no boundary, but their binarized count is odd, so
+  add to zero mod d (D0=D1=D2=1 at d = 3) need no boundary, but their binarized count is odd, so
   matching sends one of them to the boundary anyway.
   Two faults on edges that share a detector make such a triple whenever their powers do not
-  cancel there, which at q > 2 is most of the time. So some pairs of faults fail at any code
-  distance: the logical error rate grows about as p**2 and rises with the distance and with q,
+  cancel there, which at d > 2 is most of the time. So some pairs of faults fail at any code
+  distance: the logical error rate grows about as p**2 and rises with the distance and with d,
   where union-find falls. On the circuit-level surface memory at p = 0.005 (10,000 shots),
-  q = 3: 0.015, 0.021 and 0.044 at distance 3, 5 and 7, against 0.009, 0.005 and 0.001 for
-  union-find (q = 2: 0.010, 0.005 and 0.001). Use "union_find" for qudit circuits; this decoder
-  is for q = 2 and for comparison.
+  d = 3: 0.015, 0.021 and 0.044 at distance 3, 5 and 7, against 0.009, 0.005 and 0.001 for
+  union-find (d = 2: 0.010, 0.005 and 0.001). Use "union_find" for qudit circuits; this decoder
+  is for d = 2 and for comparison.
 - A shot whose fired detectors have odd parity in a component with no boundary cannot be matched.
   It is predicted as "no logical shift" (and will usually count as an error).
-- to_lines makes (q**k - 1) / (q - 1) lines from a rank-k mechanism, and an N2 mechanism has rank
-  up to 4, so compiling from lines gets slow for large q. The `edges` setting switches step 1 to
-  `dem.to_generator_lines()`, whose size does not depend on q (see `MatchingDecoder`).
+- to_lines makes (d**k - 1) / (d - 1) lines from a rank-k mechanism, and an N2 mechanism has rank
+  up to 4, so compiling from lines gets slow for large d. The `edges` setting switches step 1 to
+  `dem.to_generator_lines()`, whose size does not depend on d (see `MatchingDecoder`).
 """
 
 from __future__ import annotations
@@ -108,7 +108,7 @@ _MIN_Q = 1e-300
 
 
 def _canonical(gen: dict[int, int], d: int) -> tuple[tuple[int, int], ...]:
-    """The line spanned by `gen`, as a hashable key: sorted, reduced mod q, first coefficient 1."""
+    """The line spanned by `gen`, as a hashable key: sorted, reduced mod d, first coefficient 1."""
     items = tuple(gen.items())
     if items and items[0][1] == 1:
         # The lines of `edge_model` are in this form already (`_canonical_slow` gives them back).
@@ -133,7 +133,7 @@ def _canonical_slow(gen: dict[int, int], d: int) -> tuple[tuple[int, int], ...]:
 
 class CompiledMatchingDecoder(CompiledDecoder):
     """
-    A PyMatching graph for one DEM, plus each edge's coefficients mod q for lifting the result.
+    A PyMatching graph for one DEM, plus each edge's coefficients mod d for lifting the result.
 
     Equal syndromes always get equal predictions (PyMatching is deterministic), so the worker may
     decode each distinct syndrome once.
@@ -264,7 +264,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     def _build_lift(self) -> None:
         """
-        The arrays the lifting kernel and `_certify.tables` read (`_LIFT`). At q = 2 most decoders
+        The arrays the lifting kernel and `_certify.tables` read (`_LIFT`). At d = 2 most decoders
         decode every block with `decode_batch`, so they are made on first use, not by `_build`.
         Two threads may both make them; each publishes complete arrays, all at once, so no
         thread reads an array another is still filling.
@@ -281,9 +281,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         order = np.argsort(ends, kind="stable")
         adj_start = np.zeros(self.num_detectors + 1, dtype=np.int64)
         np.cumsum(np.bincount(ends, minlength=self.num_detectors), out=adj_start[1:])
-        # Coefficients reduced mod q (the same residues as the stored ones, so every product in
-        # the kernel is below q**2 < 2**62), and each edge's inverse coefficient at both ends, 0
-        # where there is none (the boundary end, or a coefficient that shares a factor with q).
+        # Coefficients reduced mod d (the same residues as the stored ones, so every product in
+        # the kernel is below d**2 < 2**62), and each edge's inverse coefficient at both ends, 0
+        # where there is none (the boundary end, or a coefficient that shares a factor with d).
         coef_u = np.ascontiguousarray(np.asarray(self.edge_cu, dtype=np.int64) % d)
         coef_v = np.ascontiguousarray(np.asarray(self.edge_cv, dtype=np.int64) % d)
         # Every array is finished before any is published, and all are published by one
@@ -352,15 +352,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
         Args:
             detections: (shots, num_detectors) array of detector values, of any integer dtype.
-                Values are taken mod q.
+                Values are taken mod d.
 
         Returns:
-            (shots, num_observables) int64 array of predicted observable shifts mod q.
+            (shots, num_observables) int64 array of predicted observable shifts mod d.
 
         Raises:
             KeyError: PyMatching matched a pair of nodes that no edge joins.
             ValueError: `detections` is not (shots, num_detectors), or an edge coefficient has
-                no inverse mod q (q is not prime).
+                no inverse mod d (d is not prime).
         """
         _check_shape(detections, self.num_detectors)
         shots = detections.shape[0]
@@ -405,14 +405,14 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     def _decode_batch(self, fired: np.ndarray, out: np.ndarray) -> bool:
         """
-        The predictions of `_match_and_lift` at q = 2 from one `decode_batch` call, when the
+        The predictions of `_match_and_lift` at d = 2 from one `decode_batch` call, when the
         decoder qualifies (`_batch_applies`).
 
         With more than 64 fault ids, PyMatching's decode_batch XORs the fault ids of the edges
         on the same shortest paths, between the same matched detection events, that
         `decode_to_edges_array` returns, on the same graph. With every edge weight positive
         after PyMatching rounds it, those edges are a forest whose odd-degree detectors are the
-        fired ones. Peeling it at q = 2 then gives every edge power 1 and leaves no residual on
+        fired ones. Peeling it at d = 2 then gives every edge power 1 and leaves no residual on
         a matchable detector, so the lift's prediction is the XOR of the edges' observables,
         which is what decode_batch returns, and the later passes have nothing to do.
 
@@ -581,8 +581,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
             src = fired.base.view(np.uint64)
         predicted = np.zeros((shots, no), dtype=np.int64)
         rest = np.empty(shots, dtype=np.int64)
-        left = presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle,
-                        p, to_boundary, predicted, rest, stats)
+        native = _native_presolve()
+        if native is not None:
+            left = native(src, keep, packed, wide, shift, ball_ptr, ball_node, ball_dist, radius, int(cycle),
+                          p, to_boundary, predicted, rest, stats)
+        else:
+            left = presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle,
+                            p, to_boundary, predicted, rest, stats)
         again = 0
         if left:
             # The same detection events, in the same order, as the uint8 syndromes would give.
@@ -678,16 +683,16 @@ class CompiledMatchingDecoder(CompiledDecoder):
         would on its own.
 
         Args:
-            residuals: (shots, num_detectors) C-contiguous int64 array of values mod q. Updated
+            residuals: (shots, num_detectors) C-contiguous int64 array of values mod d. Updated
                 in place: each pass subtracts what its matched edges explain.
-            out: (shots, num_observables) int64 array of predictions mod q, updated in place.
+            out: (shots, num_observables) int64 array of predictions mod d, updated in place.
             passes: The number of passes to run (at least 1).
             record: Optional list. Each pass appends to it a (peeled edges, 3) int64 array of
                 rows (row of `residuals`, edge, power), one per edge peeled with a non-zero power.
 
         Raises:
             KeyError: PyMatching matched a pair of nodes that no edge joins.
-            ValueError: an edge coefficient has no inverse mod q (q is not prime).
+            ValueError: an edge coefficient has no inverse mod d (d is not prime).
         """
         decode = _edges_call(self._matching)
         active = np.arange(residuals.shape[0], dtype=np.int64)
@@ -744,8 +749,8 @@ def _residuals(block, d: int) -> np.ndarray:
     """
     `np.asarray(block, dtype=np.int64) % d` as a new C-contiguous array, the same values.
 
-    A sampler returns values in [0, q) already, so for an integer or boolean array the mod, one
-    division per entry, runs only when some value is outside [0, q). A boolean or unsigned array
+    A sampler returns values in [0, d) already, so for an integer or boolean array the mod, one
+    division per entry, runs only when some value is outside [0, d). A boolean or unsigned array
     of at most 32 bits converts to int64 exactly, so its own max tells, which reads a quarter of
     the bytes of the copy or less. Other integer arrays are checked by a min and a max over the
     copy. Anything else (a list, a float array) goes through the expression itself.
@@ -764,7 +769,7 @@ def _residuals(block, d: int) -> np.ndarray:
 
 def _fired_mod2(block, matchable: np.ndarray, padded: bool = False) -> np.ndarray | None:
     """
-    The binarized syndromes of a block at q = 2, read from the caller's array without an int64
+    The binarized syndromes of a block at d = 2, read from the caller's array without an int64
     copy, or None when `block` is not an integer or boolean array (the caller then takes the
     path through `_residuals`).
 
@@ -802,7 +807,7 @@ def _fired_mod2(block, matchable: np.ndarray, padded: bool = False) -> np.ndarra
 
 def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
     """
-    Whether `decode_shots` may decode with one `decode_batch` call (`_decode_batch`): q = 2,
+    Whether `decode_shots` may decode with one `decode_batch` call (`_decode_batch`): d = 2,
     observables to predict, every edge coefficient odd (invertible mod 2), and every edge weight
     at least 1 after PyMatching scales the weights before rounding them to integers (by 1 when
     they are all integers, else by (2**24 - 1) / the largest weight), so that no edge rounds to
@@ -872,9 +877,10 @@ def _masks_and_tables(decoder: CompiledMatchingDecoder):
     keep[:decoder._num_nodes] = decoder._matchable
     keep = keep.view(np.uint64)
     empty = np.zeros((0, width), dtype=np.uint64)
-    presolve(empty, keep, empty, *found[2:12],
-             np.zeros((0, decoder.num_observables), dtype=np.int64), np.zeros(0, dtype=np.int64),
-             np.zeros((1, 3), dtype=np.int64))
+    if _native_presolve() is None:
+        presolve(empty, keep, empty, *found[2:12],
+                 np.zeros((0, decoder.num_observables), dtype=np.int64), np.zeros(0, dtype=np.int64),
+                 np.zeros((1, 3), dtype=np.int64))
     stats = np.zeros((_MAX_PRESOLVED // _BUCKET + 1, 3), dtype=np.int64)
     global _LOADED
     _LOADED = True
@@ -1125,6 +1131,15 @@ def _sdim_native():
     return _native()
 
 
+def _native_presolve():
+    """
+    `_certify.presolve` in sdim's native module (`decode_presolve`, which takes the same
+    arguments but `head` and gives the same results), or None: no native module, or one built
+    before it had the kernel.
+    """
+    return getattr(_sdim_native(), "decode_presolve", None)
+
+
 def _cpp_pymatching():
     """PyMatching's C++ module, or None."""
     try:
@@ -1207,14 +1222,14 @@ _OK, _NO_EDGE, _NOT_INVERTIBLE = 0, 1, 2
 @_kernel
 def _inverses(values, d):
     """
-    The inverse of each value mod q.
+    The inverse of each value mod d.
 
     Args:
-        values: int64 array of residues mod q.
+        values: int64 array of residues mod d.
         d: The dimension.
 
     Returns:
-        int64 array: values[i] ** -1 mod q by extended Euclid, or 0 if gcd(values[i], q) != 1.
+        int64 array: values[i] ** -1 mod d by extended Euclid, or 0 if gcd(values[i], d) != 1.
     """
     out = np.empty(values.shape[0], dtype=np.int64)
     for i in range(values.shape[0]):
@@ -1228,7 +1243,7 @@ def _fired_rows(residuals, active, matchable):
     The shots of `active` that still have a residual on a matchable detector.
 
     Args:
-        residuals: (shots, num_detectors) int64 values mod q.
+        residuals: (shots, num_detectors) int64 values mod d.
         active: int64 row indices into `residuals`.
         matchable: (matching nodes,) bool, True for the detectors that have an edge.
 
@@ -1281,7 +1296,7 @@ def _fired_events(residuals, active, matchable):
     of those detectors.
 
     Args:
-        residuals: (shots, num_detectors) int64 values mod q.
+        residuals: (shots, num_detectors) int64 values mod d.
         active: int64 row indices into `residuals`.
         matchable: (matching nodes,) bool, True for the detectors that have an edge.
 
@@ -1426,22 +1441,22 @@ def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_e
     the list. Edges left when the stack is empty would form a cycle, which a minimum-weight
     matching with positive weights does not contain, so they are ignored.
 
-    Every product is of two values below q < 2**31, so it fits int64, and every sum or difference
-    is reduced mod q before the next product. Time is linear in the number of pairs times the
+    Every product is of two values below d < 2**31, so it fits int64, and every sum or difference
+    is reduced mod d before the next product. Time is linear in the number of pairs times the
     smaller degree of each pair's two detectors (the edge lookup), and scratch space is linear in
     num_detectors.
 
     Args:
-        residuals: (shots, num_detectors) int64 values mod q, updated in place.
-        out: (shots, num_observables) int64 predictions mod q, updated in place.
+        residuals: (shots, num_detectors) int64 values mod d, updated in place.
+        out: (shots, num_observables) int64 predictions mod d, updated in place.
         shots: The rows of `residuals` and `out` this pass works on.
         pairs: (pairs, 2) int64 node pairs from PyMatching, -1 for the boundary.
         starts: len(shots) + 1 offsets into `pairs`.
         adj_start, adj_other, adj_edge: The adjacency lists of the matching graph (see _build).
         edge_u, edge_v: The two ends of each edge, edge_v -1 for the boundary.
-        coef_u, coef_v: Each edge's coefficient at edge_u and at edge_v, mod q.
-        inv_u, inv_v: Their inverses mod q, 0 where there is none.
-        obs: (edges, num_observables) observable coefficients of each edge, mod q.
+        coef_u, coef_v: Each edge's coefficient at edge_u and at edge_v, mod d.
+        inv_u, inv_v: Their inverses mod d, 0 where there is none.
+        obs: (edges, num_observables) observable coefficients of each edge, mod d.
         d: The dimension.
         record, record_count: Optional. record is a (len(pairs), 3) int64 array and
             record_count an int64 array of length 1 holding 0. Each edge peeled with a non-zero
@@ -1545,7 +1560,7 @@ def _lift_pass(residuals, out, shots, pairs, starts, adj_start, adj_other, adj_e
 
 class MatchingDecoder(Decoder, name="pymatching"):
     """
-    Minimum-weight perfect matching (PyMatching) on binarized syndromes, lifted back to Z_q.
+    Minimum-weight perfect matching (PyMatching) on binarized syndromes, lifted back to Z_d.
 
     Settings:
         hyperedges: What to do with lines that touch 3 or more detectors.
@@ -1753,7 +1768,7 @@ class MatchingDecoder(Decoder, name="pymatching"):
 def _decompose(vec: dict[int, int], nd: int, d: int,
                by_detector: dict[int, list[tuple]]) -> list[tuple] | None:
     """
-    Writes `vec` (sparse, mod q) as a sum of multiples of edge lines, or returns None if it cannot.
+    Writes `vec` (sparse, mod d) as a sum of multiples of edge lines, or returns None if it cannot.
 
     The lowest detector in `vec` has to be covered by some edge e within vec's detectors. The
     multiple of e is then fixed: it has to cancel that detector. The search recurses on what is left.

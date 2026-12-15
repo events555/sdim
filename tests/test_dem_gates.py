@@ -18,7 +18,7 @@ circuit as well as at its end.
 
 The unit responses of `compile_unit_responses` are compared exactly with
 sdim's own Pauli frame simulator, `DetectorErrorModel.sample` is compared
-statistically with frame sampling, and at q = 2 the decorrelated model is
+statistically with frame sampling, and at d = 2 the decorrelated model is
 compared with stim's detector error model.
 
 test_reference_tableau_has_no_overflow is a regression test for a bug found
@@ -215,7 +215,7 @@ def _reference_results(circuit):
 
 
 def _sdim_frame(circuit, shots, noise=None, seed=0):
-    """Detection events and observable shifts from sdim's own frame simulator, mod q."""
+    """Detection events and observable shifts from sdim's own frame simulator, mod d."""
     np.random.seed(seed)
     ref = _reference_results(circuit)
     prog = Program(circuit)
@@ -274,7 +274,7 @@ def test_random_circuits_are_deterministic_and_cover_every_gate(d, seed):
 
 # A C from a random search on 5 qudits. RESET, H on qudits 0 and 1, C, C^-1,
 # H_INV on 0 and 1, then M on every qudit must read all zeros. Before the tableau
-# reduced mod q after every gate, int64 overflow broke this at q = 101 and 1000003.
+# reduced mod d after every gate, int64 overflow broke this at d = 101 and 1000003.
 _OVERFLOW_SEQUENCE = [
     ("SWAP", 1, 2), ("SWAP", 2, 0), ("CZ", 2, 0), ("P_INV", 0), ("SWAP", 4, 2), ("P_INV", 0),
     ("SWAP", 3, 1), ("SWAP", 4, 0), ("CNOT_INV", 4, 2), ("SWAP", 4, 2), ("CZ", 0, 4), ("P", 3),
@@ -347,7 +347,7 @@ def test_unit_responses_match_frame_simulator_random_gates(d, seed):
 
 @pytest.mark.parametrize("d", [3, 1000003])
 def test_unit_responses_scale_linearly(d):
-    """A fault of power a has a times the unit response, mod q (checked in the frame simulator)."""
+    """A fault of power a has a times the unit response, mod d (checked in the frame simulator)."""
     c = random_circuit(d, 101)
     assert_deterministic(c)
     compiled = compile_unit_responses(c)
@@ -376,7 +376,7 @@ def test_unit_responses_scale_linearly(d):
 @pytest.mark.parametrize("d,seed", [(3, 7), (3, 19), (1000003, 8), (1000003, 29)])
 def test_dem_sampler_matches_frame_sampler_random_gates(d, seed):
     """`DetectorErrorModel.sample` and frame sampling agree on firing rates,
-    pairwise co-firing rates and, at small q, joint values of target pairs."""
+    pairwise co-firing rates and, at small d, joint values of target pairs."""
     p = 0.01
     c = random_circuit(d, seed, p=p, num_qudits=4, num_gates=20)
     assert_deterministic(c)
@@ -405,7 +405,7 @@ def test_dem_sampler_matches_frame_sampler_random_gates(d, seed):
         for j in range(i + 1, a.shape[1]):
             assert close(ca[i, j], cb[i, j]), (i, j, ca[i, j], cb[i, j])
     if d <= 7:
-        # Small q: the joint distribution of the values of every pair of
+        # Small d: the joint distribution of the values of every pair of
         # targets. A mechanism adds a uniform multiple of each generator, so
         # one target's distribution is symmetric under v -> -v. Pairs are
         # where relative signs and coefficients show up.
@@ -422,14 +422,14 @@ def test_dem_sampler_matches_frame_sampler_random_gates(d, seed):
 
 
 # --------------------------------------------------------------------------
-# q = 2 against stim
+# d = 2 against stim
 
 
 def _to_stim(circuit):
     """
-    Translates a q = 2 sdim circuit to stim.
+    Translates a d = 2 sdim circuit to stim.
 
-    At q = 2 the sdim tableau has H = H_INV = H, P = S (X -> i XZ = Y) and
+    At d = 2 the sdim tableau has H = H_INV = H, P = S (X -> i XZ = Y) and
     P_INV = S_DAG, CNOT = CNOT_INV = CX and CZ = CZ_INV = CZ.
 
     sdim's M_X, like stim's MX, measures in the X basis and leaves the qubit in
@@ -469,7 +469,7 @@ def _to_stim(circuit):
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_matches_stim_at_qubit_dimension_random_gates(seed):
-    """At q = 2, the line expansion of the DEM equals stim's detector error
+    """At d = 2, the line expansion of the DEM equals stim's detector error
     model: same symptom sets, same probabilities. No gate is left out."""
     stim = pytest.importorskip("stim")
     c = random_circuit(2, seed, p=0.01)

@@ -16,18 +16,18 @@ What it supports:
     - DETECTOR and LOGICAL_OBSERVABLE with sdim's semantics (see `detector_law`);
     - forced Pauli faults X^x Z^z at any location (see `Fault`);
     - the noise gates N1 ('d', 'f' and 'p' with prob) and N2 (prob, or an explicit prob_dist over
-      the q**4 Paulis in sdim's (x1, z1, x2, z2) order).  They are enumerated exactly: each one
+      the d**4 Paulis in sdim's (x1, z1, x2, z2) order).  They are enumerated exactly: each one
       branches into the Paulis it applies, with their probabilities, so the law is the exact
       mixture.  A circuit whose branch tree grows past `max_branches` leaves is refused with a
       ValueError, so this is for small circuits only.
 
 The gate matrices below are written out here and do not come from sdim.  The answers depend only on
 the Circuit container (gate names, qudits and parameters), not on sdim's tableau, frame simulator or
-detector code.  Prime dimensions only (q = 2 included, without T).
+detector code.  Prime dimensions only (d = 2 included, without T).
 
-This is a small-q test tool and is dense by design: a state of n qudits holds q**n amplitudes and a
-gate matrix q**2 (two-qudit: q**4) entries, and each measurement multiplies the work by up to q.
-It is exempt from sdim's large-q scaling requirement, and it refuses by name instead of running
+This is a small-d test tool and is dense by design: a state of n qudits holds d**n amplitudes and a
+gate matrix d**2 (two-qudit: d**4) entries, and each measurement multiplies the work by up to d.
+It is exempt from sdim's large-d scaling requirement, and it refuses by name instead of running
 slowly: a ValueError that starts with "the statevector oracle is a small-d test tool" whenever a
 state or a gate matrix would hold more than 2**22 entries (`MAX_ENTRIES`), and when the branch
 tree has more than `max_branches` leaves.
@@ -70,11 +70,11 @@ def t_matrix(d: int) -> np.ndarray:
     """
     The qudit T gate, written out independently of sdim.unitary.
 
-    q = 3: diag(1, xi, xi^-1) with xi = exp(2 pi i / 9).  q >= 5 prime: diag(w^(k^3 * 6^-1 mod q)) with
-    w = exp(2 pi i / q).
+    d = 3: diag(1, xi, xi^-1) with xi = exp(2 pi i / 9).  d >= 5 prime: diag(w^(k^3 * 6^-1 mod d)) with
+    w = exp(2 pi i / d).
 
     Raises:
-        ValueError: If q is not an odd prime.
+        ValueError: If d is not an odd prime.
     """
     _check_size(d * d, f"the T matrix at d = {d}")
     if d == 2 or not _is_prime(d):
@@ -89,13 +89,13 @@ def t_matrix(d: int) -> np.ndarray:
 
 def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
     """
-    The matrix of one sdim gate (by its canonical name) at prime dimension q.
+    The matrix of one sdim gate (by its canonical name) at prime dimension d.
 
-    One-qudit gates are q x q.  Two-qudit gates are q^2 x q^2 in the basis |a, b> = |a> (x) |b>,
-    with a the control (first) qudit: index a * q + b.
+    One-qudit gates are d x d.  Two-qudit gates are d^2 x d^2 in the basis |a, b> = |a> (x) |b>,
+    with a the control (first) qudit: index a * d + b.
 
-    Conventions (sdim's): X|k> = |k + 1>, Z = diag(w^k), H[j, k] = w^(j k) / sqrt(q),
-    P = diag(w^(k (k - 1) / 2)) for odd q and diag(i^(k^2)) = diag(1, i) at q = 2, CNOT|a, b> = |a, b + a>,
+    Conventions (sdim's): X|k> = |k + 1>, Z = diag(w^k), H[j, k] = w^(j k) / sqrt(d),
+    P = diag(w^(k (k - 1) / 2)) for odd d and diag(i^(k^2)) = diag(1, i) at d = 2, CNOT|a, b> = |a, b + a>,
     CZ = diag(w^(a b)), MUL|k> = |a k>, and each _INV gate is the inverse.
 
     Args:
@@ -107,7 +107,7 @@ def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
         np.ndarray: The complex matrix.
 
     Raises:
-        ValueError: For an unknown gate, a MUL scalar that is not invertible mod q, T at q = 2, or a
+        ValueError: For an unknown gate, a MUL scalar that is not invertible mod d, T at d = 2, or a
             matrix above MAX_ENTRIES entries.
     """
     _check_size(d ** (4 if name in _TWO_QUDIT else 2), f"the {name} matrix at d = {d}")
@@ -156,7 +156,7 @@ def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
 
 
 def pauli_matrix(d: int, x: int, z: int) -> np.ndarray:
-    """X^x Z^z at dimension q (Z acts first)."""
+    """X^x Z^z at dimension d (Z acts first)."""
     _check_size(d * d, f"a Pauli matrix at d = {d}")
     k = np.arange(d)
     m = np.zeros((d, d), dtype=complex)
@@ -166,7 +166,7 @@ def pauli_matrix(d: int, x: int, z: int) -> np.ndarray:
 
 class Sim:
     """
-    A statevector of n qudits of dimension q, as a tensor of shape (q,) * n (axis i is qudit i).
+    A statevector of n qudits of dimension d, as a tensor of shape (d,) * n (axis q is qudit q).
 
     Gates are applied as matrices by tensor contraction, and `outcomes` gives the projective Z
     measurement of one qudit.
@@ -184,7 +184,7 @@ class Sim:
         self.psi = np.moveaxis(np.tensordot(u, self.psi, axes=([1], [q])), 0, q)
 
     def two(self, u: np.ndarray, q1: int, q2: int) -> None:
-        """Applies the q^2 x q^2 matrix u to qudits (q1, q2), q1 being the first tensor factor."""
+        """Applies the d^2 x d^2 matrix u to qudits (q1, q2), q1 being the first tensor factor."""
         d = self.d
         t = u.reshape(d, d, d, d)
         self.psi = np.moveaxis(np.tensordot(t, self.psi, axes=([2, 3], [q1, q2])), (0, 1), (q1, q2))
@@ -194,7 +194,7 @@ class Sim:
         self.one(pauli_matrix(self.d, x, z), q)
 
     def probs(self) -> np.ndarray:
-        """The Born probabilities of the computational basis, as a tensor of shape (q,) * n."""
+        """The Born probabilities of the computational basis, as a tensor of shape (d,) * n."""
         return np.abs(self.psi) ** 2
 
     def outcomes(self, q: int):
@@ -225,7 +225,7 @@ def _noise_terms(instruction, d: int) -> list:
     The Paulis a noise gate applies, as (probability, [(qudit position, x, z), ...]), zero probabilities left out.
 
     N1 'd': a uniformly random non-identity X^a Z^b with probability prob.  'f': X^a, a uniform in
-    1..q-1, with probability prob.  'p': Z^b likewise.  N2 with prob: a uniformly random non-identity
+    1..d-1, with probability prob.  'p': Z^b likewise.  N2 with prob: a uniformly random non-identity
     two-qudit Pauli; with prob_dist: entry i is the Pauli (x1, z1, x2, z2) at position i of
     itertools.product(range(d), repeat=4).
     """
@@ -328,10 +328,10 @@ def branches(circuit, faults=(), with_noise: bool = True, max_branches: int = 20
     Yields:
         tuple: (probability, record, state) for each leaf: the probability of the branch, the
             tuple of its M and M_X outcomes in circuit order (RESET adds none), and the final
-            statevector as a tensor of shape (q,) * n.
+            statevector as a tensor of shape (d,) * n.
 
     Raises:
-        ValueError: If the state or a two-qudit gate matrix has more than MAX_ENTRIES entries, q is
+        ValueError: If the state or a two-qudit gate matrix has more than MAX_ENTRIES entries, d is
             not prime, the tree has more than max_branches leaves, a fault or gate is invalid, or
             the circuit holds a gate the oracle does not know.
     """
@@ -343,7 +343,7 @@ def branches(circuit, faults=(), with_noise: bool = True, max_branches: int = 20
         raise ValueError(f"the statevector oracle needs a prime dimension, not {d}")
     steps = _steps(circuit, faults, with_noise)
     # Every noise term of positive probability makes at least one leaf (some outcome of each later
-    # measurement has probability at least 1/q), so this product is a lower bound on the leaves.
+    # measurement has probability at least 1/d), so this product is a lower bound on the leaves.
     # Refuse up front when it is already too many; measurement branching is counted as it happens.
     noise_terms = 1
     for step in steps:
@@ -439,7 +439,7 @@ def detectors(circuit) -> tuple:
 
     Returns:
         tuple: (detector functions, observable functions), each a list in circuit order of
-            functions that map the full record (a sequence of ints) to the value mod q.
+            functions that map the full record (a sequence of ints) to the value mod d.
 
     Raises:
         ValueError: If an expression indexes rec with something other than an integer literal, or
@@ -476,7 +476,7 @@ def detector_law(circuit, faults=(), with_noise: bool = True, reference=None,
     The exact joint law of the detectors and observables, with the given forced faults.
 
     sdim evaluates each DETECTOR and LOGICAL_OBSERVABLE expression on the shifts of the records
-    from the noiseless reference shot, (record - reference) mod q, and takes the result mod q.  The
+    from the noiseless reference shot, (record - reference) mod d, and takes the result mod d.  The
     oracle does the same, against `reference_record(circuit)` unless a reference is given.  For
     expressions that are linear in the records and deterministic without noise (the ones sdim.dem
     accepts), every noiseless record gives the same law.
@@ -490,7 +490,7 @@ def detector_law(circuit, faults=(), with_noise: bool = True, reference=None,
         max_branches (int): As for `branches`.
 
     Returns:
-        np.ndarray: Probabilities of shape (q,) * (num_detectors + num_observables), indexed by the
+        np.ndarray: Probabilities of shape (d,) * (num_detectors + num_observables), indexed by the
             detector values in circuit order, then the observable values in circuit order.
 
     Raises:
@@ -513,17 +513,17 @@ def detector_law(circuit, faults=(), with_noise: bool = True, reference=None,
 
 def flat_on_coset(law: np.ndarray, d: int, tol: float = 1e-9) -> tuple:
     """
-    Tests whether a law over Z_q^m is uniform on a coset offset + S of a subgroup S.
+    Tests whether a law over Z_d^m is uniform on a coset offset + S of a subgroup S.
 
     Args:
-        law (np.ndarray): Probabilities of shape (q,) * m.
+        law (np.ndarray): Probabilities of shape (d,) * m.
         d (int): The dimension, a prime.
         tol (float): Entries at most tol count as zero, and the non-zero entries must agree to 100 * tol.
 
     Returns:
         tuple: (True, offset, basis) when the law is uniform on a coset, where offset is the
             lexicographically smallest point of the support and basis is a list of vectors of S in
-            reduced row echelon form over F_q (empty when the law is a point mass); otherwise
+            reduced row echelon form over F_d (empty when the law is a point mass); otherwise
             (False, None, None).
     """
     support = [tuple(int(v) for v in point) for point in np.argwhere(law > tol)]
@@ -535,14 +535,14 @@ def flat_on_coset(law: np.ndarray, d: int, tol: float = 1e-9) -> tuple:
     offset = support[0]
     rows = [[(a - b) % d for a, b in zip(point, offset)] for point in support[1:]]
     basis = _row_reduce(rows, d, len(offset))
-    # The support lies in offset + span(basis), which has q^rank points, so they are equal when the sizes agree.
+    # The support lies in offset + span(basis), which has d^rank points, so they are equal when the sizes agree.
     if d ** len(basis) != len(support):
         return False, None, None
     return True, offset, [tuple(row) for row in basis]
 
 
 def _row_reduce(rows: list, d: int, width: int) -> list:
-    """Reduced row echelon form over F_q (q prime) of the rows, without zero rows."""
+    """Reduced row echelon form over F_d (d prime) of the rows, without zero rows."""
     rows = [list(r) for r in rows]
     basis = []
     pivot_row = 0

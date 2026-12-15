@@ -8,7 +8,7 @@ ancilla, `T` on the data, `M_X` of the ancilla, `RESET`), and the output is read
 notebook. Detector r compares check r with check r - 1. With `--copies`, the sweep places that
 many independent copies of 2 rounds side by side instead.
 
-For each size and each q the script measures:
+For each size and each d the script measures:
 
 - entries: the stored entries of the fault table on the axes (`tau_value`) plus the gauge rows
   of the axes (`kappa_value`), the table a rotating fault reads;

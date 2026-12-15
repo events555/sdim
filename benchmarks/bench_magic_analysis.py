@@ -1,15 +1,15 @@
 """
 Size and dimension sweep of `sdim.magic.analyze` and, with `--model`, of `sdim.magic.model`.
 
-The circuit is an X-basis repetition memory of distance d with d rounds: d data
-qudits in |+>, and d - 1 ancillas that each measure X_i X_(i+1)^-1 once per
+The circuit is an X-basis repetition memory of distance L with L rounds: L data
+qudits in |+>, and L - 1 ancillas that each measure X_i X_(i+1)^-1 once per
 round and are reset. A detector compares each ancilla record with the record
 of the round before (the first round is read alone). After half of the rounds
 every data qudit gets a T gadget: T, X, T_INV, X_INV and the diagonal Clifford
 that makes the gadget act as the identity, so every detector stays
-deterministic. The circuit has 2 d T gates.
+deterministic. The circuit has 2 L T gates.
 
-For each d and q this prints the number of gates, the time of `analyze` (the
+For each L and d this prints the number of gates, the time of `analyze` (the
 best of a few calls after one call that compiles the kernel), split into its
 stages, and the growth of the peak resident memory during the call, then the
 exponent of a power-law fit of each column against the gate count. The stages
@@ -33,7 +33,7 @@ of the fault table and the entries of f and tau.
 With `--single-round` every detector reads one record, as in a circuit whose
 detectors are not differences of rounds. A detector after the T layer then
 stays coupled to all earlier rounds, and the sweep costs the (detector, gate)
-pairs that meet, about d**3, as the DEM build of `sdim.dem` does on such
+pairs that meet, about L**3, as the DEM build of `sdim.dem` does on such
 detectors.
 """
 

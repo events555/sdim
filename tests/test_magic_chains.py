@@ -5,9 +5,9 @@ tests/_magic_chains.py.
 The chain form computes the law of a fault set from rows whose size does not grow with the number
 of rounds of T gates on one qudit: chain rows (differences of consecutive axes of a qudit), runs of
 equal axes, pieces of constant total and a change of gauge coordinates at private columns. These
-tests check it against the dense statevector tests/_statevector.py at q = 3, 5, 7 on circuits with
+tests check it against the dense statevector tests/_statevector.py at d = 3, 5, 7 on circuits with
 several rounds of T and T_INV on one qudit and faults between paired gates, against the per-axis law
-of `sdim.magic` on the circuits of the other tests at small and large q, and check that its size is
+of `sdim.magic` on the circuits of the other tests at small and large d, and check that its size is
 linear in the rounds.
 """
 from __future__ import annotations

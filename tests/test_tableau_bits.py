@@ -1,6 +1,6 @@
 """
 Tests of the bit-packed tableau loop (`sdim.tableau.tableau_bits`), which `TableauRunner` runs at
-q = 2 without noise: on random circuits and surface code memory circuits it must give the outcomes,
+d = 2 without noise: on random circuits and surface code memory circuits it must give the outcomes,
 the draws from `random`, the final tableau and the X counts of the int64 compiled loop.
 """
 

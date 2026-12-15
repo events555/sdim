@@ -7,15 +7,15 @@ This module is test support. It is not part of the sdim package. It holds two in
    translates a small test circuit to an sdim `Circuit` and returns the exact joint law of its
    detectors and observables with Pauli faults forced at chosen places. `dense_unitary` returns
    the unitary of a measurement-free circuit, which the shared oracle does not offer. These are
-   small-q test tools: they build q^n by q^n matrices and know nothing about Paulis being pushed
+   small-d test tools: they build d^n by d^n matrices and know nothing about Paulis being pushed
    anywhere.
 
 2. Plain reference code for every formula of the note: the Pauli conjugation rules, the axes Q_g,
    the fault table (f, tau, E), the composite of an ordered fault set, the gauge and hidden qudits,
    the law of a composite, the determinism test and the operator model. Everything here is exact
-   integer arithmetic mod q (and mod 9 for the qutrit T phases).
+   integer arithmetic mod d (and mod 9 for the qutrit T phases).
 
-In the tuples below, `q` is a qudit index. Circuits are lists of ops:
+Circuits are lists of ops:
     ("H", q) ("H_INV", q) ("P", q) ("P_INV", q) ("X", q) ("X_INV", q) ("Z", q) ("Z_INV", q)
     ("MUL", q, a) ("CNOT", c, t) ("CNOT_INV", c, t) ("CZ", c, t) ("CZ_INV", c, t) ("SWAP", a, b)
     ("T", q) ("T_INV", q) ("M", q) ("M_X", q)
@@ -46,7 +46,7 @@ def t_phase_exponents(d: int) -> tuple[list[int], int]:
     """
     The T gate as integer exponents: T = diag(root ** e_k) with root = exp(2 pi i / modulus).
 
-    For q >= 5 the modulus is q and e_k = k^3 / 6 mod q. For q = 3 the modulus is 9 and
+    For d >= 5 the modulus is d and e_k = k^3 / 6 mod d. For d = 3 the modulus is 9 and
     e_k = k^3 mod 9, which is (0, 1, 8), so T = diag(1, xi, xi^-1) with xi = exp(2 pi i / 9).
     """
     if d == 3:
@@ -56,7 +56,7 @@ def t_phase_exponents(d: int) -> tuple[list[int], int]:
 
 
 def lam(d: int) -> int:
-    """The constant lambda of the note: 6 times the cubic coefficient of T. 2 at q = 3, else 1."""
+    """The constant lambda of the note: 6 times the cubic coefficient of T. 2 at d = 3, else 1."""
     return 2 if d == 3 else 1
 
 
@@ -81,7 +81,7 @@ class Circuit:
     A small test circuit.
 
     `detectors` lists the detectors and then the observables. Each is a dict {record: coefficient}
-    over the measurement records, numbered in circuit order. Its value is the sum mod q.
+    over the measurement records, numbered in circuit order. Its value is the sum mod d.
     """
     d: int
     n: int
@@ -146,13 +146,13 @@ def to_sdim(circ: Circuit):
 
 def oracle_law(circ: Circuit, faults=()) -> np.ndarray:
     """
-    Exact joint law of the detectors and observables, as an array of shape (q,) * len(detectors),
+    Exact joint law of the detectors and observables, as an array of shape (d,) * len(detectors),
     from the shared statevector oracle.
 
     The values are absolute outcomes, not shifts from a reference. The oracle measures in the
     middle of the circuit with sdim's semantics, so the circuit need not be in normal form: a
-    qudit can be used after M or M_X, and RESET prepares |0> again. A fault `(pos, q, a, b)` is
-    X^a Z^b on qudit `q` just before ops[pos].
+    qudit can be used after M or M_X, and RESET prepares |0> again. A fault (pos, q, a, b) is
+    X^a Z^b on qudit q just before ops[pos].
     """
     cached = getattr(circ, "_sdim", None)
     if cached is None:
@@ -171,7 +171,7 @@ def law_support(p: np.ndarray, tol: float = 1e-9) -> tuple[set, bool]:
 
 
 def dense_op(d: int, n: int, op: tuple) -> np.ndarray:
-    """The q^n by q^n matrix of one gate. Qudit 0 is the most significant digit."""
+    """The d^n by d^n matrix of one gate. Qudit 0 is the most significant digit."""
     if op[0] in CLIFFORD_1 or op[0] in MAGIC:
         mats = [np.eye(d)] * n
         mats[op[1]] = one_qudit_matrix(d, op)
@@ -203,7 +203,7 @@ def dense_op(d: int, n: int, op: tuple) -> np.ndarray:
 
 
 def dense_pauli(d: int, n: int, x, z, phase=0, modulus=None) -> np.ndarray:
-    """root^phase * tensor_i X^x_i Z^z_i, with root = exp(2 pi i / modulus) (modulus q by default)."""
+    """root^phase * tensor_q X^x_q Z^z_q, with root = exp(2 pi i / modulus) (modulus d by default)."""
     m = matrices(d)
     out = np.eye(1)
     for q in range(n):
@@ -272,7 +272,7 @@ class Pauli:
 
 def sym(u: Pauli, v: Pauli) -> int:
     """
-    The symplectic form [u, v] = z_u . x_v - x_u . z_v mod q.
+    The symplectic form [u, v] = z_u . x_v - x_u . z_v mod d.
 
     W(u) W(v) = w^[u, v] W(v) W(u). A fault with label p shifts the measured value of the Pauli
     with label o by [o, p].
@@ -333,9 +333,9 @@ def conjugate(p: Pauli, op: tuple) -> Pauli:
     return Pauli(d, tuple(x), tuple(z), ph % d)
 
 
-# ----------------------------------------------------------------------------- linear algebra mod q
+# ----------------------------------------------------------------------------- linear algebra mod d
 def rref(rows, d):
-    """Reduced row echelon form over F_q. Returns (matrix, pivot columns)."""
+    """Reduced row echelon form over F_d. Returns (matrix, pivot columns)."""
     A = np.array(rows, dtype=np.int64).reshape(len(rows), -1) % d
     pivots = []
     r = 0
@@ -356,7 +356,7 @@ def rref(rows, d):
 
 
 def solve(A, y, d):
-    """One solution x of x @ A = y over F_q (A has one row per unknown), or None."""
+    """One solution x of x @ A = y over F_d (A has one row per unknown), or None."""
     A = np.array(A, dtype=np.int64).reshape(len(A), -1) % d
     n_unknown, n_eq = A.shape
     aug = np.concatenate([A.T, np.array(y, dtype=np.int64).reshape(n_eq, 1) % d], axis=1)
@@ -370,7 +370,7 @@ def solve(A, y, d):
 
 
 def span_points(gens, d, n) -> set:
-    """All points of the span of `gens` in Z_q^n."""
+    """All points of the span of `gens` in Z_d^n."""
     R, piv = rref(gens, d) if len(gens) else (np.zeros((0, n), dtype=np.int64), [])
     basis = [R[i] for i in range(len(piv))]
     pts = set()
@@ -395,10 +395,10 @@ class Analysis:
     commuting: bool = True
     clash: tuple = None                             # first pair of axes that do not commute
     pivots: list = field(default_factory=list)      # gauge pivot axes, r of them
-    kappa: np.ndarray = None                        # kappa[g] in Z_q^r
-    b: np.ndarray = None                            # b[g] in Z_q
+    kappa: np.ndarray = None                        # kappa[g] in Z_d^r
+    b: np.ndarray = None                            # b[g] in Z_d
     hidden_pivots: list = field(default_factory=list)
-    sigma_h: np.ndarray = None                      # sigma_h[g] in Z_q^m
+    sigma_h: np.ndarray = None                      # sigma_h[g] in Z_d^m
 
     @property
     def d(self):
@@ -631,7 +631,7 @@ def determinism(an: Analysis, j: int):
 
     Returns (deterministic, value, reason). `value` is the noiseless outcome when deterministic.
     `reason` is "no stabilizer" when no product of axes completes O_j to a stabilizer of C|0>
-    (the outcome is then uniform on Z_q), "phase" when the phase polynomial is not constant.
+    (the outcome is then uniform on Z_d), "phase" when the phase polynomial is not constant.
     """
     d, N = an.d, an.N
     inv2 = pow(2, -1, d)
@@ -707,7 +707,7 @@ def model_law(an: Analysis, faults) -> np.ndarray:
     w^b_g Z[img_g | kappa_g | sigma_g]. A fault acts as
         X[chi] Z[f] prod_g Zhat_g^(E_g tau_g / 2) S_Zhat_g(E_g),
     the quadratic phase gates first. Then X^-1 is measured on every readout qudit. The result is
-    the law of the outcome shifts, an array of shape (q,) * n.
+    the law of the outcome shifts, an array of shape (d,) * n.
     """
     d = an.d
     n, r, m = len(an.det), an.r, an.m
@@ -741,7 +741,7 @@ def model_law(an: Analysis, faults) -> np.ndarray:
 
 # ----------------------------------------------------------------------------- dense forms of the formulas
 def spectral_function(Q: np.ndarray, d: int, values) -> np.ndarray:
-    """sum_j values[j] Pi_j for a Pauli matrix Q with Q^q = 1, Pi_j the projector on Q = w^j."""
+    """sum_j values[j] Pi_j for a Pauli matrix Q with Q^d = 1, Pi_j the projector on Q = w^j."""
     w = np.exp(2j * np.pi / d)
     powers = [np.linalg.matrix_power(Q, k) for k in range(d)]
     out = np.zeros_like(Q, dtype=complex)
@@ -778,8 +778,8 @@ def dense_error_formula(an: Analysis, faults) -> np.ndarray:
 def fault_phase(an: Analysis, fd: FaultData) -> complex:
     """
     The scalar that a fault collects from the T gates it crosses: prod_g t(tau_g)^sigma_g over the
-    gates after the fault. It is w^(sigma_g tau_g^3 / 6) per gate for q >= 5 and
-    xi^(sigma_g tau_g^3) per gate at q = 3, a ninth root of unity.
+    gates after the fault. It is w^(sigma_g tau_g^3 / 6) per gate for d >= 5 and
+    xi^(sigma_g tau_g^3) per gate at d = 3, a ninth root of unity.
     """
     e, modulus = t_phase_exponents(an.d)
     total = sum(an.axis_sign[g] * e[int(fd.tau[g])] for g in range(an.N) if fd.E[g])

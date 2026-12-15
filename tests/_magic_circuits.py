@@ -1,9 +1,9 @@
 """
 Test circuits for tests/test_magic_theory.py. Test support, not part of the sdim package.
 
-Every builder returns a `Circuit` of tests/_magic_reference.py for a prime q >= 3. The circuits
+Every builder returns a `Circuit` of tests/_magic_reference.py for a prime d >= 3. The circuits
 are in the normal form of sdim/tableau/MAGIC.md: each measurement is the last operation on its
-qudit. `lam(d)` is 2 at q = 3 and 1 otherwise, see the note.
+qudit. `lam(d)` is 2 at d = 3 and 1 otherwise, see the note.
 """
 from __future__ import annotations
 

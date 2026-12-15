@@ -22,7 +22,7 @@ bound on the part of the sum that was left out. The public entry points are
 
 K counts the mechanisms with 0 < pi < 1 and at least one generator entry
 that fire. These are the counted mechanisms. A subgroup mechanism that
-fires draws its coefficients uniformly on Z_q, and they may all be 0. A
+fires draws its coefficients uniformly on Z_d, and they may all be 0. A
 table mechanism counts once, whatever its number of rows. When it fires it
 draws row k of its table with probability p_k / P, P being the total of the
 table, and adds that row's combination of its generators, which can be
@@ -66,8 +66,8 @@ is linear in the number of mechanisms at a fixed noise strength. Below a
 group mean of about 1444 (where 38 standard deviations reach 0) the windows
 are cut at 0 and grow faster than that, so over a range of circuit sizes
 that crosses it the measured exponent is above 1: 1.46 to 1.84 in the number
-of mechanisms for surface codes from d = 21 to d = 51 (25 ms at d = 51 with
-910,402 mechanisms), and 1.02 to 1.06 from d = 101 to d = 201 on groups
+of mechanisms for surface codes from L = 21 to L = 51 (25 ms at L = 51 with
+910,402 mechanisms), and 1.02 to 1.06 from L = 101 to L = 201 on groups
 scaled to those sizes. Memory: kmax, or G * kmax when the sampler keeps
 every prefix (below).
 
@@ -83,9 +83,9 @@ then draws the set in one of three ways, and all give the exact law up to the
 rounding of double precision probabilities.
 
 1. Rejection. Draw k mechanisms independently with probabilities
-   r_i = w_i / sum(w), by an alias table, and start again if two of them
+   q_i = w_i / sum(w), by an alias table, and start again if two of them
    coincide. An accepted draw is a set S with probability proportional to
-   prod_{i in S} r_i. One try is accepted with probability k! e_k(r), with
+   prod_{i in S} q_i. One try is accepted with probability k! e_k(q), with
    e_k the elementary symmetric polynomial, about exp(-k**2 / (2 n)) for n
    similar mechanisms. A shot costs about k / acceptance draws.
 2. Group counts. Keep the prefix tables
@@ -117,7 +117,7 @@ min(pmf window, 2 + 4 standard deviations) for the group counts, and
 (k + 2 * bins) / P_c(K = k) for Poisson rejection, and uses the cheapest
 (`_FaultCountDraws._plan_for`). Both acceptance probabilities come from the
 convolution of the tilted group pmfs: P_c(K = k) is its entry k, and
-k! e_k(r) is k! * P_c(K = k) * prod_i (1 + c w_i) / (c * sum(w))**k,
+k! e_k(q) is k! * P_c(K = k) * prod_i (1 + c w_i) / (c * sum(w))**k,
 computed in logs.
 
 No call loops without bound. When one shot has taken `_RETRY_FACTOR` (1000)
@@ -138,9 +138,9 @@ list per shot of indices into `dem.mechanisms`, in increasing order
 (mechanisms with pi >= 1 included, since they fire too). Firing the listed
 mechanisms, which draws their coefficients, is a second kernel
 (`_fire_listed`) that reads each mechanism's packed block as
-`sdim.dem._sample_chunks` does. Nothing here depends on the dimension q
-except the coefficient arithmetic, which is the sampler's (any q below
-2**31, Montgomery products for odd q).
+`sdim.dem._sample_chunks` does. Nothing here depends on the dimension d
+except the coefficient arithmetic, which is the sampler's (any d below
+2**31, Montgomery products for odd d).
 
 A call costs the tables of a new k once (time about G * k * w for a pmf
 window w, and for Poisson rejection one pass over the counted mechanisms;
@@ -896,13 +896,13 @@ def _fire_listed(c_lo, c_hi, det, obs, chunk, states, offsets, mechanism_index, 
     (target, value) pairs.
 
     A fired mechanism adds sum_j a_j * generator_j with each a_j uniform on
-    Z_q, drawn and multiplied exactly as in `sdim.dem._sample_chunks`
-    (Lemire's method with thresh = 2**32 mod q, and for odd q a Montgomery
-    product with nprime = -q^-1 mod 2**32 on values packed as v * 2**32
-    mod q). A fired table mechanism, whose block starts with -(t + 1),
+    Z_d, drawn and multiplied exactly as in `sdim.dem._sample_chunks`
+    (Lemire's method with thresh = 2**32 mod d, and for odd d a Montgomery
+    product with nprime = -d^-1 mod 2**32 on values packed as v * 2**32
+    mod d). A fired table mechanism, whose block starts with -(t + 1),
     adds the combination of one row of table t, drawn from the table's
     alias table as in `sdim.dem._sample_chunks`. det and obs may have any
-    integer dtype that holds q - 1: each entry is read into an int64, added
+    integer dtype that holds d - 1: each entry is read into an int64, added
     to and reduced there, and stored back.
 
     With a non-empty coef_ptr the draws are recorded as well, in the layout
@@ -1052,7 +1052,7 @@ class _SelectionPlan:
 
     Attributes:
         k (int): The fault count.
-        acceptance (float): Probability that one try of the rejection draw is accepted, k! e_k(r).
+        acceptance (float): Probability that one try of the rejection draw is accepted, k! e_k(q).
         count_probability (float): P_c(K = k) at the tilted probabilities, the
             probability that one try of the Poisson rejection draw is accepted.
         order (list[str]): The branches, "rejection", "groups" or "poisson":
@@ -1172,7 +1172,7 @@ class _FaultCountDraws:
         when the group table is small (`_EAGER_TABLE_ENTRIES`), the table,
         so that one convolution serves both.
 
-        The acceptance k! e_k(r) is
+        The acceptance k! e_k(q) is
         k! * P_c(K = k) * prod_i (1 + c w_i) / (c * sum(w))**k with
         c = exp(shift), computed in logs, to about 1e-12 absolute error in
         the log.
@@ -1196,7 +1196,7 @@ class _FaultCountDraws:
                 "table": table if eager else None}
 
     def acceptance(self, k: int) -> float:
-        """The probability that k independent draws from the odds hit k different mechanisms, k! e_k(r)."""
+        """The probability that k independent draws from the odds hit k different mechanisms, k! e_k(q)."""
         value = self._acceptance.get(k)
         if value is None:
             if k == 0:
@@ -1688,7 +1688,7 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
     each k in the window with P(K = k) > 0 the function draws shots with
     exactly k firings, decodes them, and takes f_k as the fraction that
     failed. A shot fails when any predicted observable differs from the
-    sampled one mod q. The strata outside the window are not sampled: they
+    sampled one mod d. The strata outside the window are not sampled: they
     add between 0 and P(K < kmin) + P(K > kmax) to the true rate, which the
     result reports as `below` and `tail`. A sampled stratum without a
     failure has standard error 0, so the result also gives
@@ -1717,7 +1717,7 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
             (shots, num_detectors) in the sampler's dtype (int64 unless
             `dtype` or the compiled sampler says otherwise), and returns the predicted
             observable values with shape (shots, num_observables), as
-            integers mod q (any representatives). shepherd's
+            integers mod d (any representatives). shepherd's
             `CompiledDecoder.decode_shots` has this form.
         kmax (int): Largest fault count to sample.
         shots (int or sequence of ints): Shots per stratum: one number for
@@ -1748,7 +1748,7 @@ def stratified_logical_error_rate(model, decode, kmax: int, shots: int | Sequenc
             above kmax, batch_size is not positive, `shots` is a sequence
             whose length is not kmax - kmin + 1, a seed or a dtype is given
             with a compiled sampler, dtype is not an integer dtype that
-            holds q - 1, `decode` returns an array of the wrong shape,
+            holds d - 1, `decode` returns an array of the wrong shape,
             or a stratum cannot be drawn (see
             `CompiledDemSampler.sample_with_fault_count`).
     """

@@ -1671,7 +1671,7 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     and, in parentheses, the range over seeds 1 to 8, and the decode time per shot of the kernel
     on one core:
 
-        d  q   no decoding            lines                    generators
+        L  q   no decoding            lines                    generators
         7  3   13376 (13239-13590)    178 (167-189)    55 us    84 (72-93)    24 us
         7  5   15318 (15118-15487)    272 (251-303)   116 us    80 (68-94)    33 us
         7  7   16260 (16083-16353)    337 (298-371)   177 us    88 (71-107)   38 us
@@ -1684,16 +1684,16 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     with the seed. The script without --time reproduces the error counts. Generators made 2.1 to
     5.3 times fewer errors (the totals over the eight seeds), fewer on every seed, and decoded 2.3
     to 5.1 times faster. The time with lines
-    grows with q (2563, 4747 and 6931 edges at d = 7) and the time with generators almost does not
+    grows with q (2563, 4747 and 6931 edges at L = 7) and the time with generators almost does not
     (1471 edges at every q). The gap is not a fault of the kernel on lines: in the earlier run
-    `decode_shots_reference` gave identical predictions on all 40,000 shots at d = 7 and on the
-    first 4,000 at d = 9. With generators every decode was complete and every correction of
-    `decode_correction` added up to its syndrome (40,000 shots at d = 7, 4,000 at d = 9). At
+    `decode_shots_reference` gave identical predictions on all 40,000 shots at L = 7 and on the
+    first 4,000 at L = 9. With generators every decode was complete and every correction of
+    `decode_correction` added up to its syndrome (40,000 shots at L = 7, 4,000 at L = 9). At
     p = 0.003 and distance 3 and 5, q = 3, 5, 7 and 17, generators were equal or better as well.
 
     At large q, where only generators can be built (p = 0.003, 40,000 shots, errors and time
-    per shot): d = 5 gives 5, 8 and 9 errors at q = 65537, 1000003 and 2147483629 against about
-    6,140 without decoding, at 4 us. d = 7 gives 4, 1 and 0 errors against about 10,800, at
+    per shot): L = 5 gives 5, 8 and 9 errors at q = 65537, 1000003 and 2147483629 against about
+    6,140 without decoding, at 4 us. L = 7 gives 4, 1 and 0 errors against about 10,800, at
     10 us. The time per shot does not depend on q.
 
     Why generators by default. The table above shows fewer errors and a shorter decode at

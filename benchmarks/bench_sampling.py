@@ -2,15 +2,15 @@
 Time and memory of sdim's DEM build, samplers and simulators, and of shepherd's decoders, on
 surface-code memory circuits, as the code distance and the qudit dimension grow.
 
-For a dimension q and a code size d the circuit is
+For a dimension q and a code size L the circuit is
 
     NoiseModel.circuit_level(q, 0.003, two_qudit="N2").apply(
         LogicalErrorRate(q, rounds="d").build(surface_code(L, q)))
 
-The script runs two sweeps of (q, d) points by default:
+The script runs two sweeps of (q, L) points by default:
 
-    distance   q = 3, d = 5, 7, 11, 15, 21, 31
-    dimension  d = 5, q = 3, 5, 17, 257, 65537, 1000003, 2147483629
+    distance   q = 3, L = 5, 7, 11, 15, 21, 31
+    dimension  L = 5, q = 3, 5, 17, 257, 65537, 1000003, 2147483629
 
 For each sweep it prints a table of values with the fitted exponent of each row, a table of peak
 memory and a table of shot counts. Each point runs in a new Python process that caps its address
@@ -22,7 +22,7 @@ benchmarks/README.md says what each row measures and how to add one.
 
 The decoder rows time `compile_decoder_for_dem` and `decode_shots`. They do not measure how
 well a decoder corrects, so a fast row does not make a good decoder. Union-find is the decoder
-for large q: its time per shot does not grow with q, and at d = 5 and q = 65537 to 2147483629
+for large q: its time per shot does not grow with q, and at L = 5 and q = 65537 to 2147483629
 it leaves under 10 logical errors in 40,000 shots, where not decoding leaves about 6,000. The
 binarized "pymatching" decoder also runs at every q, but at large q it is worse than not
 decoding from distance 7 on. The docstrings of shepherd's union_find.py and
@@ -32,7 +32,7 @@ a graph with a ValueError that names the decoders to use instead, and its cell r
 
 The rows union_find_above and union_find_above_fill decode the same circuit at p = 0.05, above
 the threshold, where one cluster spans most of the model and goes through union-find's sparse
-elimination. Their time per shot grows as d**4.4 and reaches about 1.2 s at d = 31, so they run
+elimination. Their time per shot grows as L**4.4 and reaches about 1.2 s at L = 31, so they run
 only with `--above-threshold`.
 
 Run it from the repository root, with sdim and shepherd installed:
@@ -85,14 +85,14 @@ STARTUP_SECONDS = 120
 @dataclass(frozen=True)
 class Sweep:
     """
-    A list of (q, d) points measured and printed together.
+    A list of (q, L) points measured and printed together.
 
     Attributes:
         name (str): Name for `--sweeps`.
         title (str): Title of the sweep's tables.
         variable (str): "L" or "q", the variable each row's exponent is fitted
             against, or "" for no fit.
-        points (tuple of (int, int)): The (q, d) pairs, one column each.
+        points (tuple of (int, int)): The (q, L) pairs, one column each.
     """
     name: str
     title: str
@@ -100,7 +100,7 @@ class Sweep:
     points: tuple[tuple[int, int], ...]
 
     def column(self, q: int, L: int) -> str:
-        """The column heading of the point (q, d)."""
+        """The column heading of the point (q, L)."""
         return {"L": f"L={L}", "q": f"q={q}"}.get(self.variable, f"q={q} L={L}")
 
 
@@ -110,13 +110,13 @@ DIMENSIONS = (3, 5, 17, 257, 65537, 1000003, 2147483629)
 
 
 def distance_sweep(q: int, distances: tuple[int, ...]) -> Sweep:
-    """The sweep over the code size d at dimension q."""
+    """The sweep over the code size L at dimension q."""
     return Sweep("distance", f"distance sweep, q = {q}, L = {', '.join(map(str, distances))}", "L",
                  tuple((q, L) for L in distances))
 
 
 def dimension_sweep(L: int, dimensions: tuple[int, ...]) -> Sweep:
-    """The sweep over the dimension q at code size d."""
+    """The sweep over the dimension q at code size L."""
     return Sweep("dimension", f"dimension sweep, L = {L}, q = {', '.join(map(str, dimensions))}", "q",
                  tuple((q, L) for q in dimensions))
 
@@ -201,7 +201,7 @@ class Measured:
 
 def build_circuit(q: int, L: int, noise: float = NOISE):
     """
-    The benchmark circuit for dimension q and code size d.
+    The benchmark circuit for dimension q and code size L.
 
     Args:
         q (int): Qudit dimension.
@@ -331,7 +331,7 @@ def status_of(error: BaseException) -> str:
 
 class Case:
     """
-    One (q, d) point, inside the process that measures it.
+    One (q, L) point, inside the process that measures it.
 
     Rows read the circuit and the values they share from here. Each value is
     built the first time a row asks for it and kept for the later rows. A
@@ -434,7 +434,7 @@ class Case:
 
     @property
     def small_circuit(self):
-        """The d = 3 circuit at the same q, for warm-up calls that load the same numba kernels cheaply."""
+        """The L = 3 circuit at the same q, for warm-up calls that load the same numba kernels cheaply."""
         return self.shared("L = 3 circuit", lambda: build_circuit(self.q, 3))
 
     @property
@@ -471,7 +471,7 @@ class Case:
 
     @property
     def small_dem(self):
-        """The DEM of the d = 3 circuit, for warm-up calls of the decoders' compile step."""
+        """The DEM of the L = 3 circuit, for warm-up calls of the decoders' compile step."""
         def build():
             from sdim.dem import DetectorErrorModel
             return DetectorErrorModel.from_circuit(self.small_circuit)
@@ -603,7 +603,7 @@ def dem_sampler(case: Case) -> Measured:
 
 @row("dem_sampler_auto", 'DEM sampler, compile_sampler (dtype="auto")', "us/shot")
 def dem_sampler_auto(case: Case) -> Measured:
-    # The narrowest of uint8, uint16 and uint32 that holds q - 1, so the budget holds more shots.
+    # The narrowest of uint8, uint16 and uint32 that holds d - 1, so the budget holds more shots.
     sampler = case.dem.compile_sampler(seed=1, dtype="auto")
     width = case.dem.num_detectors + case.dem.num_observables
     cap = shots_in_budget(case.settings, sampler.dtype.itemsize * width)
@@ -905,7 +905,7 @@ def compiled_decoder(case: Case, label: str, decoder, above: bool = False) -> tu
     """
     `decoder` compiled for the point's DEM, and the seconds of its fastest compile.
 
-    One call of `compile_decoder_for_dem` on the d = 3 DEM warms up the
+    One call of `compile_decoder_for_dem` on the L = 3 DEM warms up the
     imports and numba kernels. Then `best_time` times the compile for the
     point's DEM. The compiled decoder is shared under the label and the
     settings as they resolve for the DEM, so the compile row and the decode
@@ -1067,6 +1067,8 @@ def reset_peak_rss() -> bool:
 
 def peak_rss_mb() -> float:
     """The process's peak RSS in MB, since the last `reset_peak_rss` where that works."""
+    if sys.platform == "win32":
+        return _windows_peak_working_set_mb()
     try:
         with open("/proc/self/status") as f:
             for line in f:
@@ -1077,6 +1079,41 @@ def peak_rss_mb() -> float:
     import resource
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak / 2 ** 20 if sys.platform == "darwin" else peak / 1024
+
+
+def _windows_peak_working_set_mb(pid: int | None = None) -> float | None:
+    """
+    The peak working set in MB of process `pid` (default: this process), from
+    GetProcessMemoryInfo. Windows has neither /proc nor the resource module.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+            (name, ctypes.c_size_t) for name in (
+                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+                "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    process_query_limited_information, process_vm_read = 0x1000, 0x0010
+    handle = (kernel32.GetCurrentProcess() if pid is None
+              else kernel32.OpenProcess(process_query_limited_information | process_vm_read, False, pid))
+    if not handle:
+        return None
+    try:
+        counters = Counters(cb=ctypes.sizeof(Counters))
+        if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return None
+        return counters.PeakWorkingSetSize / 2 ** 20
+    finally:
+        if pid is not None:
+            kernel32.CloseHandle(handle)
 
 
 def run_stage(r: Row, case: Case) -> dict:
@@ -1121,7 +1158,7 @@ def _emit(obj: dict) -> None:
 
 def point_main(q: int, L: int, settings: Settings, keys: list[str], failures: dict) -> int:
     """
-    Measures the rows `keys` at the point (q, d) and writes result lines to stdout.
+    Measures the rows `keys` at the point (q, L) and writes result lines to stdout.
 
     This runs in the point's own process. It caps the address space and
     writes a first line with the versions and the numba thread count. Then,
@@ -1174,6 +1211,8 @@ def point_main(q: int, L: int, settings: Settings, keys: list[str], failures: di
 
 def _process_peak_rss_mb(pid: int) -> float | None:
     """The peak RSS of process `pid` in MB, from /proc, or None where that cannot be read."""
+    if sys.platform == "win32":
+        return _windows_peak_working_set_mb(pid)
     try:
         with open(f"/proc/{pid}/status") as f:
             for line in f:
@@ -1221,7 +1260,7 @@ class ProcessRun:
 def run_process(q: int, L: int, settings: Settings, rows: list[Row], failures: dict, env: dict,
                 label: str) -> ProcessRun:
     """
-    Runs `rows` at the point (q, d) in a new process, and stops it if a stage runs past the time limit.
+    Runs `rows` at the point (q, L) in a new process, and stops it if a stage runs past the time limit.
 
     The parent kills the process when a stage has run for `settings.time_limit`
     seconds, or when the process has written nothing for `STARTUP_SECONDS`

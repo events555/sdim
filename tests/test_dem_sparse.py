@@ -22,7 +22,7 @@ SPLITS = (1, 7, 255, 256, 257, 513)
 
 
 def dtypes_for(d):
-    """Every dtype a sampler of dimension q accepts, and "auto"."""
+    """Every dtype a sampler of dimension d accepts, and "auto"."""
     out = ["auto"]
     for dt in (np.int8, np.uint8, np.int16, np.uint16, np.int32, np.uint32, np.int64, np.uint64):
         if np.iinfo(dt).max >= d - 1:

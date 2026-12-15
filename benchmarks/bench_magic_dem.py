@@ -2,11 +2,11 @@
 Size and dimension sweep of the exact export and the first-order decoder model of `sdim.magic`.
 
 The circuits are the two memory families of bench_magic_sampler.py at rate p (0.001 by
-default): `--code rep`, the X-basis repetition memory of distance d with d rounds,
+default): `--code rep`, the X-basis repetition memory of distance L with L rounds,
 round-difference detectors and a layer of T gadgets, and `--code surface`, the Z-basis surface
 code memory of shepherd with an X-axis T gadget on every data qudit after the middle round.
 
-For each d and q the script builds the model (`sdim.magic.model`, not timed here, see
+For each L and d the script builds the model (`sdim.magic.model`, not timed here, see
 bench_magic_sampler.py) and times four steps on it:
 
 - export: `MagicModel.to_dem()`,
@@ -24,7 +24,7 @@ The last lines are the exponents of a power-law fit of each time and peak agains
     python benchmarks/bench_magic_dem.py --code surface --distances 3 5 7 9 11 --d 3 2147483629
 
 With `--ler`, the script measures instead the logical error rate of shepherd's union-find
-decoder on exact samples of one small circuit at q = 3, 5, 7 (`--distances` gives its d, 3 by
+decoder on exact samples of one small circuit at d = 3, 5, 7 (`--distances` gives its L, 3 by
 default, and `--shots` the shots). The samples come from `sdim.magic.compile_sampler` on the
 circuit with its T gadgets. The same samples are decoded with two models: the first-order
 decoder model of the circuit (`to_generator_lines`), and the detector error model of the
@@ -41,8 +41,8 @@ leaves undetermined, and "outside" the fraction whose syndrome it does not expla
 
     python benchmarks/bench_magic_dem.py --ler --code surface --distances 3 --p 0.003 --shots 200000
 
-With `--correction`, the script times that exact correction on the circuit of each d (`--distances`,
-7 by default) at each q, for each rate of `--rates`. The shots are decoded by the first-order
+With `--correction`, the script times that exact correction on the circuit of each L (`--distances`,
+7 by default) at each d, for each rate of `--rates`. The shots are decoded by the first-order
 decoder with the lines behind its correction (`decode_shots_with_lines`), the lines read as
 hypotheses (`read_lines`), and the hypotheses corrected (`correct`). The first table gives, per
 rate, the time per shot of plain decoding (`decode_shots`), of decoding with lines, of reading

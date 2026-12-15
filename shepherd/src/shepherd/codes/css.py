@@ -6,9 +6,9 @@ the stabilizer X^{H_X[r, 0]} (x) X^{H_X[r, 1]} (x) ..., and likewise for H_Z wit
 operators are computed here: Z-logicals span ker(H_X) / rowspace(H_Z) and X-logicals span
 ker(H_Z) / rowspace(H_X), paired so that L_X @ L_Z.T == I mod q.
 
-Constructors (the parameter `L` gives the distance d):
-    repetition_code(L, q)              [[d, 1, d]], Z checks Z_i Z_{i+1}^-1 only
-    surface_code(L, q)                 hgp(rep_L, rep_L): planar code [[d^2 + (d-1)^2, 1, d]]
+Constructors:
+    repetition_code(L, q)              [[L, 1, L]], Z checks Z_i Z_{i+1}^-1 only
+    surface_code(L, q)                 hgp(rep_L, rep_L): planar code [[L^2 + (L-1)^2, 1, L]]
     lacross_code(n, ell, q, periodic)  hgp(H, H) with H the checks of 1 + x + x^ell, length n
     hgp(H1, H2, q)                     any hypergraph product
 """
@@ -226,7 +226,7 @@ class CSSCode(QECC, name="css"):
 # -- classical seeds -----------------------------------------------------------------------------
 
 def repetition_checks(L: int, q: int) -> np.ndarray:
-    """(d-1) x d checks e_i - e_{i+1} mod q."""
+    """(L-1) x L checks e_i - e_{i+1} mod q."""
     h = np.zeros((L - 1, L), dtype=np.int64)
     for i in range(L - 1):
         h[i, i], h[i, i + 1] = 1, q - 1

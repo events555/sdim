@@ -2,7 +2,7 @@
 Certificates that let the default `pymatching` decoder read its predictions off PyMatching's
 64-bit observable masks (the `fast` setting) without changing any of them.
 
-At q = 2 the default decoder gives PyMatching more than 64 fault ids, so that `decode_batch`
+At d = 2 the default decoder gives PyMatching more than 64 fault ids, so that `decode_batch`
 XORs the observables of the shortest paths that `decode_to_edges_array` returns (see
 `CompiledMatchingDecoder._decode_batch`). With only the observables as fault ids, PyMatching
 finds the same matching and the same weight, and XORs instead the observable masks that it
@@ -1139,7 +1139,7 @@ def presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dis
 
     Args:
         src: (shots, >= w) uint64 view of a C-contiguous array of 1-byte values, one per
-            detector: bit 0 of each byte is read, so x & 1 = x mod 2 at q = 2.
+            detector: bit 0 of each byte is read, so x & 1 = x mod 2 at d = 2.
         keep: (w,) uint64, the byte 1 at the matchable nodes and 0 elsewhere.
         packed: (shots, >= ceil(w / 8)) uint64 array. The first ceil(w / 8) words of its first
             rows are set to the syndromes (src & keep) of the shots left to PyMatching, in

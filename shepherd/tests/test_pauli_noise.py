@@ -279,7 +279,7 @@ def test_biased_circuit_level_refusals():
         NoiseModel.biased_circuit_level(2, 0.6, 1000, axis="X")
     with pytest.raises(NoiseModelError, match="between 0 and 1"):
         NoiseModel.biased_circuit_level(3, 1.5, 10)
-    # The Z part fills the Z-only Paulis of one qudit at p (1 - 1/bias) = 1 - 1/q.
+    # The Z part fills the Z-only Paulis of one qudit at p (1 - 1/bias) = 1 - 1/d.
     with pytest.raises(NoiseModelError, match="Z part"):
         NoiseModel.biased_circuit_level(2, 0.6, 1000)
     with pytest.raises(NoiseModelError, match="depolarizing part"):

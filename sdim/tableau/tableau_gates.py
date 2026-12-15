@@ -31,7 +31,7 @@ def _apply_pauli_powers(tableau: Tableau, qudit_index: int, x_exp: int, z_exp: i
     Apply X^x_exp Z^z_exp to a single qudit.
 
     The cost does not grow with the exponents, which matters for large dimensions where
-    applying X one power at a time would take up to q gate calls.
+    applying X one power at a time would take up to d gate calls.
 
     Args:
         tableau (Tableau): The quantum tableau.
@@ -55,7 +55,7 @@ def _apply_pauli_powers(tableau: Tableau, qudit_index: int, x_exp: int, z_exp: i
         return None
 
     # Prime dimension: the multiplication gate M_a satisfies M_a X M_a^-1 = X^a and M_a Z M_a^-1 = Z^(a^-1),
-    # so X^k = M_k X M_k^-1 and Z^k = M_k^-1 Z M_k.  Only a power of 1 is possible at q = 2.
+    # so X^k = M_k X M_k^-1 and Z^k = M_k^-1 Z M_k.  Only a power of 1 is possible at d = 2.
     if x_exp == 1 or x_exp == 0:
         if x_exp:
             apply_X(tableau=tableau, qudit_index=qudit_index)
@@ -442,15 +442,15 @@ def apply_single_qudit_noise(tableau : Tableau, qudit_index: int, _, params: dic
     
     Given a probability and noise channel type, probabilistically applies a qudit Pauli to a target qudit.  Supports channels for flips, phase dampening, and depolarizing noise.  
     Defaults to applying depolarizing noise with probability 0.5 if no parameters are passed.  
-    For a tableau of dimension q and with a probability argument p, the channels behave in the following way:
+    For a tableau of dimension d and with a probability argument p, the channels behave in the following way:
 
-    Flip: Applies a qudit Pauli of the form X^a on the target qudit with probability p, where a is randomly sampled from {0, 1, ..., q - 1}.
+    Flip: Applies a qudit Pauli of the form X^a on the target qudit with probability p, where a is randomly sampled from {0, 1, ..., d - 1}.
 
-    Phase dampening: Applies a qudit Pauli of the form Z^a on the target qudit with probability p, where a is randomly sampled from {0, 1, ..., q - 1}.
+    Phase dampening: Applies a qudit Pauli of the form Z^a on the target qudit with probability p, where a is randomly sampled from {0, 1, ..., d - 1}.
 
-    Depolarizing: Applies a qudit Pauli of the form of X^a Z^b with probability p, where a and b are elements of {0, 1, ..., q - 1}, and the tuple (a, b) is randomly sampled from the set {(a, b) | (a != 0) OR (b != 0)}.
+    Depolarizing: Applies a qudit Pauli of the form of X^a Z^b with probability p, where a and b are elements of {0, 1, ..., d - 1}, and the tuple (a, b) is randomly sampled from the set {(a, b) | (a != 0) OR (b != 0)}.
 
-    With pauli_probs instead, the gate applies X^a Z^b with the probability the table gives for (a, b), and the identity otherwise (see apply_pauli_table_noise).  A table of class keys such as X* gives each class a probability, and the gate then draws each starred exponent uniformly from 1 .. q - 1.
+    With pauli_probs instead, the gate applies X^a Z^b with the probability the table gives for (a, b), and the identity otherwise (see apply_pauli_table_noise).  A table of class keys such as X* gives each class a probability, and the gate then draws each starred exponent uniformly from 1 .. d - 1.
 
     Args:
         tableau (Tableau): The quantum tableau.
@@ -515,9 +515,9 @@ def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int,
         pauli_probs: a table of Paulis (x1, z1, x2, z2) and their probabilities, as
             Circuit.add_gate stores it.  The gate applies each listed Pauli with its probability and
             the identity otherwise (see apply_pauli_table_noise).  A table of class keys such as
-            Z*,Z* picks a class and draws each starred exponent uniformly from 1 .. q - 1.  Takes
+            Z*,Z* picks a class and draws each starred exponent uniformly from 1 .. d - 1.  Takes
             precedence over the others.
-        prob_dist: a distribution over all q**4 Paulis (x1, z1, x2, z2), flattened in that order.
+        prob_dist: a distribution over all d**4 Paulis (x1, z1, x2, z2), flattened in that order.
             Takes precedence over prob when both parameters are present.
         prob: two-qudit depolarizing.  With probability prob, apply a uniformly random
             non-identity Pauli (x1, z1, x2, z2), otherwise apply nothing.
@@ -555,7 +555,7 @@ def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int,
         if np.random.uniform(0.0, 1.0) >= prob:
             return None
 
-        # Uniform over the q**4 - 1 non-identity Paulis: redraw until not all exponents are zero.
+        # Uniform over the d**4 - 1 non-identity Paulis: redraw until not all exponents are zero.
         noise = np.zeros(4, dtype=np.int64)
         while not noise.any():
             noise = _randint(0, tableau.dimension, size=4)
@@ -579,9 +579,9 @@ def apply_pauli_table_noise(tableau: Tableau, qudit_index: int, target_index: Op
     exponents.  N1 draws u from Python's random module and N2 from NumPy's global generator, the
     generators the other channels of N1 and N2 use on the tableau.  For a table of class keys
     (sampler.uniform), u picks a class, and each starred exponent is then drawn uniformly from
-    1 .. q - 1 from the same generator (random.randrange or np.random.randint, both exact at any
-    q).  Beyond the tableau update, the cost is a binary search over the table's entries and does
-    not depend on q.
+    1 .. d - 1 from the same generator (random.randrange or np.random.randint, both exact at any
+    d).  Beyond the tableau update, the cost is a binary search over the table's entries and does
+    not depend on d.
 
     Args:
         tableau (Tableau): The quantum tableau.

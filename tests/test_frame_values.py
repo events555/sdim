@@ -1,10 +1,10 @@
 """Exact values from the Pauli frame sampler where int64 arithmetic used to overflow.
 
 Ring expressions (integer literals, rec[j], +, -, unary + and -, *, ** by a non-negative literal and %
-by a literal that q divides) must give their exact value mod q on the measurement shifts, for dimensions
+by a literal that d divides) must give their exact value mod d on the measurement shifts, for dimensions
 near 2**31, literals of 2**63 or more, and products and powers of records alike.  Every other expression
 must give the same values as before, from NumPy int64 arithmetic.  Measurement outcomes must be
-(reference + shift) mod q, under NumPy 2 and under NumPy 1.x's value-based casting alike.
+(reference + shift) mod d, under NumPy 2 and under NumPy 1.x's value-based casting alike.
 """
 
 import itertools
@@ -35,13 +35,13 @@ def _shifts(measurements, d):
 
 
 def _exact(expr, rows, d):
-    """The expression on Python integers, shot by shot, then mod q."""
+    """The expression on Python integers, shot by shot, then mod d."""
     function = eval("lambda rec : " + expr)
     return [function([row[s] for row in rows]) % d for s in range(len(rows[0]))]
 
 
 def _records(d, n, shots, seed):
-    """Random int32 record rows in [0, q), starting with shots of all zeros, all q - 1 and all ones."""
+    """Random int32 record rows in [0, d), starting with shots of all zeros, all d - 1 and all ones."""
     records = np.random.default_rng(seed).integers(0, d, size=(n, shots)).astype(np.int32)
     records[:, 0] = 0
     records[:, 1] = d - 1
@@ -59,8 +59,8 @@ def _evaluate(records, function):
 
 @pytest.mark.parametrize("d", [D, D - 1])
 def test_equal_detectors_agree_near_the_largest_dimension(d):
-    """(q - 1) * rec[j] summed over 3 records wrapped int64 in about 17% of shots, so two detectors
-    that are equal mod q came out different."""
+    """(d - 1) * rec[j] summed over 3 records wrapped int64 in about 17% of shots, so two detectors
+    that are equal mod d came out different."""
     c = Circuit(3, d)
     c.add_gate("N1", [0, 1, 2], noise_channel="f", prob=1.0)
     c.add_gate("M", [0, 1, 2])
@@ -76,7 +76,7 @@ def test_equal_detectors_agree_near_the_largest_dimension(d):
 
 
 def _linear_form(rng, n, d):
-    """A linear form over rec[0 .. n - 1] with coefficients near q, huge and negative ones, and a constant."""
+    """A linear form over rec[0 .. n - 1] with coefficients near d, huge and negative ones, and a constant."""
     coefficients = [d - 1, d - 2, d + 1, 2 * d - 1, d // 2 + 1, -(d - 1), 2 ** 62, 2 ** 63 - 1, -2 ** 63,
                     2 ** 63, 2 ** 64 + 3, -10 ** 25, rng.randrange(d), rng.randint(-2 ** 40, 2 ** 40)]
     terms = [f"{rng.choice(['+', '-'])} ({rng.choice(coefficients)}) * rec[{j}]" for j in range(n)]
@@ -123,8 +123,8 @@ PRODUCTS_AND_POWERS = [
 
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_ring_expressions_are_exact(d):
-    """Linear forms with coefficients near q, huge literals (2**63 and above raised OverflowError) and
-    products and powers of records used to leave int64 before the reduction mod q."""
+    """Linear forms with coefficients near d, huge literals (2**63 and above raised OverflowError) and
+    products and powers of records used to leave int64 before the reduction mod d."""
     rng = random.Random(d)
     records = _records(d, 4, 64, d)
     rows = records.tolist()
@@ -138,7 +138,7 @@ def test_ring_expressions_are_exact(d):
 
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_large_constant_powers_are_exact(d):
-    """Powers that int64 cannot hold, by exponents up to 10**30, are taken with every product reduced mod q."""
+    """Powers that int64 cannot hold, by exponents up to 10**30, are taken with every product reduced mod d."""
     records = _records(d, 2, 32, d + 1)
     for k in [31, 62, 63, 64, 1000, 2 ** 64 + 1, 10 ** 30]:
         expr = f"rec[0] ** {k} - 3 * (rec[0] - rec[1]) ** {k} + 2 ** {k}"
@@ -194,7 +194,7 @@ NON_RING = [
 ]
 if np.lib.NumpyVersion(np.__version__) >= "2.0.0":
     # A power by a computed exponent beyond int64, which NumPy 2 refuses at once (NumPy 1.x computes it on
-    # Python ints, without end).  The ring pass used to take it mod q first, with a million squarings.
+    # Python ints, without end).  The ring pass used to take it mod d first, with a million squarings.
     NON_RING.append("rec[0] ** 2 ** 2 ** 20")
 
 
@@ -234,7 +234,7 @@ def test_other_expressions_keep_their_int64_values(d):
 def test_computed_exponents_end_the_ring_pass_at_once():
     """Every ring exponent of a compiled function is a literal of at most 2**12 (larger ones take the syntax tree
     path), so a larger exponent was computed and the source is not a ring expression.  The pass used to take
-    rec[0] ** 2 ** 2 ** 20 mod q with a million squarings of the rows, about 20 seconds, before falling back."""
+    rec[0] ** 2 ** 2 ** 20 mod d with a million squarings of the rows, about 20 seconds, before falling back."""
     d = D
     rows = [row.astype(np.int64) for row in _records(d, 1, 64, 23)]
     function = _compile_detector("rec[0] ** 2 ** 2 ** 20", d)
@@ -496,7 +496,7 @@ def test_detectors_compile_to_the_same_function(source):
 
 
 def test_frame_detectors_follow_the_detector_error_model():
-    """At q = 2**31 - 1 every frame shot's detectors and observable must be a multiple of the single
+    """At d = 2**31 - 1 every frame shot's detectors and observable must be a multiple of the single
     mechanism's generator in sdim.dem, which reads the same expressions exactly."""
     d = D
     c = Circuit(3, d)
@@ -526,7 +526,7 @@ def test_frame_detectors_follow_the_detector_error_model():
 @pytest.mark.parametrize("d", [D, D - 1])
 def test_outcomes_add_the_reference_in_int64(d):
     """Under NumPy 1.x, the int32 frame records were added to the int64 reference outcome in int32,
-    so every outcome with reference + shift >= 2**31 came out 2 * (2**31 - q) too small."""
+    so every outcome with reference + shift >= 2**31 came out 2 * (2**31 - d) too small."""
     references = [d - 1, d // 2 + 5, 0]
     shifts = [[0, 1, d - 1, d // 2, 2 ** 30, 7], [d // 2 - 5, d // 2 - 3, d - 1, 2 ** 30, 1, 0], [d - 1, 1, 0, 2, 3, 4]]
     assert sum(r + s >= 2 ** 31 for r, row in zip(references, shifts) for s in row) == 7

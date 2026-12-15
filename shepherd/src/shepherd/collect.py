@@ -82,7 +82,7 @@ class FaultCountSampling:
 
     The window is found with about 2 log2(kmax) calls of `fault_count_distribution` on a window
     of one count, each of which costs the number of groups of equal-probability mechanisms times
-    the count. Nothing here depends on q.
+    the count. Nothing here depends on d.
 
     Attributes:
         kmin: Smallest fault count to sample, or None to choose it from `tail_tolerance`.

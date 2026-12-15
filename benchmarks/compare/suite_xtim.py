@@ -1,5 +1,5 @@
 """
-Suite "xtim": sdim against xtim at q = 2.
+Suite "xtim": sdim against xtim at d = 2.
 
 Correctness. On the repetition, rotated and unrotated surface code memories at p = 0.01, with
 biased one-qubit Pauli channels (PAULI_CHANNEL_1 with Z bias 10) and with stim-style
@@ -7,15 +7,15 @@ depolarizing noise, the detector and observable statistics of four samplers are 
 two-proportion z-tests (harness.compare_stats): xtim's twirl record sampler, which draws every
 noise channel as one mechanism with its disjoint alternatives, xtim's DEM sampler, sdim's frame
 sampler and sdim's DEM sampler. The DEM of each tool is then compared line by line: lines are
-grouped by symptom and the lines of a group combined as independent events, p + r - 2pr.
+grouped by symptom and the lines of a group combined as independent events, p + q - 2pq.
 
 Speed. The steps that both tools have (build, dem, frame_compile, frame_sample, dem_compile,
-dem_sample) against d at p = 0.001, both noise models, one thread per tool.
+dem_sample) against L at p = 0.001, both noise models, one thread per tool.
 
-q > 2: xtim is a qubit simulator; one job per dimension shows its cells as not supported.
+d > 2: xtim is a qubit simulator; one job per dimension shows its cells as not supported.
 
 T gates: a fixed text (T_GATES) that states what each tool supports and how its extended DEM is
-built. It has no numbers, because the two tools run T gates at different q.
+built. It has no numbers, because the two tools run T gates at different d.
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ def jobs(quick: bool):
                 spec = Spec(family, L, rotated=rotated, noise=noise, p=0.01)
                 for tool in TOOLS:
                     out.append(Job(tool, spec, STATS_STEPS, {"shots": shots, "chunk": 1 << 15}, group="stats"))
-    # Speed against d.
+    # Speed against L.
     timing = {"repeats": 2, "warmups": 0, "target": 0.05, "min_batch": 1024, "max_shots": 1 << 14} if quick else {}
     for noise in NOISES:
         for (family, rotated), sizes in SPEED_L.items():
@@ -70,7 +70,7 @@ def jobs(quick: bool):
                 spec = Spec(family, L, rotated=rotated, noise=noise, p=0.001)
                 for tool in TOOLS:
                     out.append(Job(tool, spec, SPEED_STEPS, timing, group="speed"))
-    # Steps xtim has no equivalent of, and q > 2.
+    # Steps xtim has no equivalent of, and d > 2.
     out.append(Job("xtim", Spec("surface", 3, noise="dep", p=0.001),
                    ["measure_sample", "stats_measure", "decoder_compile", "decode", "ler"], {}, group="support"))
     for d in ((3,) if quick else (3, 2147483629)):

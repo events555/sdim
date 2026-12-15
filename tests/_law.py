@@ -2,7 +2,7 @@
 Exact joint laws of detectors and observables, for tests.
 
 This is a helper module, not a test file. It computes the probability of every
-outcome vector in Z_q^(num_detectors + num_observables) of a small model in
+outcome vector in Z_d^(num_detectors + num_observables) of a small model in
 two independent ways.
 
 1. `dem_law` reads a `sdim.dem.DetectorErrorModel`. Each mechanism is turned
@@ -16,9 +16,9 @@ two independent ways.
    the per-gate lists are convolved.
 
 Both end in `law_from_alternatives`, which convolves independent
-distributions on Z_q^n. Nothing here draws a sample.
+distributions on Z_d^n. Nothing here draws a sample.
 
-A law is a dense float64 array of shape `(q,) * n`, with n = num_detectors +
+A law is a dense float64 array of shape `(d,) * n`, with n = num_detectors +
 num_observables. Axis k < num_detectors is detector k and axis
 num_detectors + k is observable k, the target numbering of
 `sdim.dem.ErrorMechanism`. `law[v]` is the probability of outcome vector v.
@@ -27,10 +27,10 @@ With n = 0 the law is the 0-dimensional array 1.0.
 The other helpers compare laws: `total_variation`, `marginal`, and
 `chi_square_test` for sampled detector and observable arrays.
 
-## Scope: small q and small circuits only
+## Scope: small d and small circuits only
 
-This is a test tool for small q. It enumerates on purpose: every outcome in
-Z_q^n, every element of a mechanism's subgroup, every Pauli of a channel, and
+This is a test tool for small d. It enumerates on purpose: every outcome in
+Z_d^n, every element of a mechanism's subgroup, every Pauli of a channel, and
 every fault through the rest of its circuit. That is what makes it an
 independent check, and it is why tests at large q do not use the oracle.
 They use checks that do not
@@ -38,16 +38,16 @@ enumerate: fixed-seed agreement between two implementations, exact laws of
 single mechanisms, and conservation checks.
 
 Everything too large is refused with a ValueError before memory is allocated
-or a loop is entered. Every limit is checked from counts and arithmetic on q.
+or a loop is entered. Every limit is checked from counts and arithmetic on d.
 The limits are as follows:
 
-    MAX_OUTCOMES = 4096            q**n, the size of a law. This allows
-                                   n <= 12 at q = 2, 7 at q = 3, 5 at q = 5.
+    MAX_OUTCOMES = 4096            d**n, the size of a law. This allows
+                                   n <= 12 at d = 2, 7 at d = 3, 5 at d = 5.
                                    Argument: max_outcomes.
-    MAX_ALTERNATIVES = 65536       alternatives of one mechanism (q**rank) or
+    MAX_ALTERNATIVES = 65536       alternatives of one mechanism (d**rank) or
                                    Paulis of one channel. This allows N1 'd'
-                                   up to q = 256, N1 'f' and 'p' up to
-                                   q = 65537, and N2 with prob up to q = 16.
+                                   up to d = 256, N1 'f' and 'p' up to
+                                   d = 65537, and N2 with prob up to d = 16.
     MAX_PROPAGATION_STEPS = 10**7  gate steps of fault propagation in
                                    circuit_law and circuit_fault_table.
                                    Argument: max_steps.
@@ -55,22 +55,22 @@ The limits are as follows:
                                    and steps spent listing mechanism
                                    alternatives. Argument: max_work.
 
-Cost, with q the dimension, n the number of targets, M the number of
+Cost, with d the dimension, n the number of targets, M the number of
 mechanisms or noise gates, A_m the alternatives of mechanism or gate m
-(q**rank, or the Paulis of the channel), s_m <= min(A_m, q**n) its distinct
+(d**rank, or the Paulis of the channel), s_m <= min(A_m, d**n) its distinct
 shifts, G the number of operations and R the non-zeros of the detector rows:
 
-    dem_law      time   sum_m A_m * (n + 1)  +  sum_m s_m * q**n
-                 memory q**n  +  max_m A_m * n
-    circuit_law  time   G + R  +  sum_m A_m * (G_after_m + R + 16)  +  sum_m s_m * q**n
-                 memory q**n  +  max_m A_m * n  +  G + R
+    dem_law      time   sum_m A_m * (n + 1)  +  sum_m s_m * d**n
+                 memory d**n  +  max_m A_m * n
+    circuit_law  time   G + R  +  sum_m A_m * (G_after_m + R + 16)  +  sum_m s_m * d**n
+                 memory d**n  +  max_m A_m * n  +  G + R
     circuit_fault_table: the first two time terms of circuit_law, and
                  memory n * sum_m A_m  +  G + R
 
 `G_after_m` is the number of operations after noise gate m, so the middle
 term of circuit_law is quadratic in the circuit length. It is the quantity
 `max_steps` bounds. The determinism check adds (qudits + measurements +
-resets) faults to that term. Nothing depends on q except through q**n and
+resets) faults to that term. Nothing depends on d except through d**n and
 A_m. At the default limits a call takes a few seconds at most (a chain of
 3000 N1 gates, 9 million steps, takes 0.4 s), and a fault table has at most
 625000 entries.
@@ -93,8 +93,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-# Largest number of outcomes q**n a law may have by default. One convolution
-# costs at most q**n array rolls of q**n entries each.
+# Largest number of outcomes d**n a law may have by default. One convolution
+# costs at most d**n array rolls of d**n entries each.
 MAX_OUTCOMES = 4096
 
 # Largest number of alternatives one mechanism or one noise gate may have.
@@ -110,7 +110,7 @@ MAX_PROPAGATION_STEPS = 10 ** 7
 _FAULT_OVERHEAD = 16
 
 # Largest number of array entries law_from_alternatives may touch. One
-# distribution costs (distinct shifts x q**n) entries.
+# distribution costs (distinct shifts x d**n) entries.
 MAX_CONVOLUTION_WORK = 10 ** 8
 
 # The total of a complete list of alternatives may miss 1 by this much.
@@ -125,12 +125,12 @@ def _check_size(dimension: int, num_targets: int, max_outcomes: int) -> None:
     Refuses laws that are too large to enumerate.
 
     Args:
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
         num_targets (int): Number of detectors plus observables, n.
-        max_outcomes (int): Largest allowed q**n.
+        max_outcomes (int): Largest allowed d**n.
 
     Raises:
-        ValueError: If q < 2, n < 0 or q**n > max_outcomes.
+        ValueError: If d < 2, n < 0 or d**n > max_outcomes.
     """
     if dimension < 2:
         raise ValueError(f"The dimension must be at least 2, not {dimension}.")
@@ -149,8 +149,8 @@ def _grouped(alternatives, dimension: int, num_targets: int) -> dict:
 
     Args:
         alternatives: Iterable of (probability, shift) pairs. A shift is a
-            sequence of num_targets integers, read mod q.
-        dimension (int): Qudit dimension q.
+            sequence of num_targets integers, read mod d.
+        dimension (int): Qudit dimension d.
         num_targets (int): Length of every shift.
 
     Returns:
@@ -180,29 +180,29 @@ def _grouped(alternatives, dimension: int, num_targets: int) -> dict:
 def law_from_alternatives(dimension: int, num_targets: int, distributions,
                           max_outcomes: int = MAX_OUTCOMES, max_work: int = MAX_CONVOLUTION_WORK) -> np.ndarray:
     """
-    The law of a sum of independent random shifts in Z_q^n.
+    The law of a sum of independent random shifts in Z_d^n.
 
     Each distribution is a complete list of alternatives: exactly one of them
     happens, and the outcome vector moves by its shift. The distributions are
-    independent, and the outcome is the sum mod q of the chosen shifts, so
-    the law is the convolution of the distributions on the group Z_q^n.
+    independent, and the outcome is the sum mod d of the chosen shifts, so
+    the law is the convolution of the distributions on the group Z_d^n.
 
     Args:
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
         num_targets (int): Number of targets n.
         distributions: Iterable of lists of (probability, shift) pairs. Each
             list sums to 1, so the alternative "nothing happens" must be
             listed with a zero shift.
-        max_outcomes (int): Largest allowed q**n.
+        max_outcomes (int): Largest allowed d**n.
         max_work (int): Largest number of array entries the convolutions may
             touch in total. A distribution with s distinct shifts costs
-            s * q**n.
+            s * d**n.
 
     Returns:
-        np.ndarray: float64 array of shape (q,) * n that sums to 1.
+        np.ndarray: float64 array of shape (d,) * n that sums to 1.
 
     Raises:
-        ValueError: If q**n > max_outcomes, the convolutions would touch more
+        ValueError: If d**n > max_outcomes, the convolutions would touch more
             than max_work entries, or a distribution is not a probability
             distribution over shifts of length n.
     """
@@ -223,7 +223,7 @@ def law_from_alternatives(dimension: int, num_targets: int, distributions,
                 f"Convolving distribution {index} would bring the work to {work} array entries, above the "
                 f"limit of {max_work}. The oracle is meant for small models. Pass a larger max_work to go on."
             )
-        # np.roll by s moves the mass at v to v + s mod q.
+        # np.roll by s moves the mass at v to v + s mod d.
         law = sum(p * np.roll(law, shift, axis=axes) for shift, p in grouped.items())
     return law
 
@@ -237,12 +237,12 @@ def mechanism_alternatives(mechanism, dimension: int, num_targets: int) -> list:
 
     A subgroup mechanism with probability pi and generators g_1, ..., g_k
     does nothing with probability 1 - pi. With probability pi it adds
-    a_1 g_1 + ... + a_k g_k mod q with each a_j uniform on Z_q, zero
-    included, so each of the q**k coefficient tuples has probability
-    pi / q**k.
+    a_1 g_1 + ... + a_k g_k mod d with each a_j uniform on Z_d, zero
+    included, so each of the d**k coefficient tuples has probability
+    pi / d**k.
 
     A table mechanism does nothing with probability 1 - pi too. Row
-    (c_1, ..., c_k) of its table adds c_1 g_1 + ... + c_k g_k mod q with the
+    (c_1, ..., c_k) of its table adds c_1 g_1 + ... + c_k g_k mod d with the
     probability of that row.
 
     Args:
@@ -250,7 +250,7 @@ def mechanism_alternatives(mechanism, dimension: int, num_targets: int) -> list:
             `generators` (sparse dicts {target: coefficient}) and `table`
             (None, or an object with `num_coords`, `coefficients` and
             `probabilities`) are read.
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
         num_targets (int): Number of detectors plus observables.
 
     Returns:
@@ -261,7 +261,7 @@ def mechanism_alternatives(mechanism, dimension: int, num_targets: int) -> list:
         ValueError: If the probability is outside [0, 1], a generator names a
             target outside 0 .. num_targets - 1, the mechanism has more
             than MAX_ALTERNATIVES alternatives, or a table does not have
-            one coordinate per generator and rows of residues mod q.
+            one coordinate per generator and rows of residues mod d.
     """
     pi = float(mechanism.probability)
     if not 0.0 <= pi <= 1.0:
@@ -315,16 +315,16 @@ def mechanism_alternatives(mechanism, dimension: int, num_targets: int) -> list:
 
 def _combination(coefficients, generators, dimension: int, num_targets: int) -> tuple:
     """
-    The shift sum_j coefficients[j] * generators[j] mod q.
+    The shift sum_j coefficients[j] * generators[j] mod d.
 
     Args:
         coefficients: One integer per generator.
         generators: Dense generators, each a list of num_targets integers.
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
         num_targets (int): Length of each generator.
 
     Returns:
-        tuple[int, ...]: The combined shift, reduced mod q.
+        tuple[int, ...]: The combined shift, reduced mod d.
     """
     return tuple(sum(c * g[t] for c, g in zip(coefficients, generators)) % dimension for t in range(num_targets))
 
@@ -340,14 +340,14 @@ def dem_law(dem, max_outcomes: int = MAX_OUTCOMES, max_work: int = MAX_CONVOLUTI
         dem: A `sdim.dem.DetectorErrorModel`. Its `dimension`,
             `num_detectors`, `num_observables` and `mechanisms` are read.
         max_outcomes (int): Largest allowed number of outcomes
-            q**(num_detectors + num_observables).
+            d**(num_detectors + num_observables).
         max_work (int): Largest total work. Listing the alternatives of a
-            rank k mechanism costs q**k * (n + 1) (rows * (n + 1) for a
+            rank k mechanism costs d**k * (n + 1) (rows * (n + 1) for a
             table mechanism), and convolving them costs
-            (distinct shifts) * q**n.
+            (distinct shifts) * d**n.
 
     Returns:
-        np.ndarray: The law, of shape (q,) * (num_detectors + num_observables).
+        np.ndarray: The law, of shape (d,) * (num_detectors + num_observables).
 
     Raises:
         ValueError: If the law would have more than max_outcomes outcomes,
@@ -394,7 +394,7 @@ class _Op:
         name (str): Canonical gate name.
         a (int): First qudit, or -1.
         b (int): Second qudit, or -1.
-        scalar (int): The multiplier of MUL mod q, else 0.
+        scalar (int): The multiplier of MUL mod d, else 0.
         records_before (int): Number of M and M_X records made before this operation.
     """
     name: str
@@ -410,7 +410,7 @@ class _Walk:
     A circuit prepared for fault propagation.
 
     Attributes:
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
         num_qudits (int): Number of qudits.
         ops (list[_Op]): The operations in circuit order.
         rows (list[dict[int, int]]): One sparse row {record: coefficient} per
@@ -490,7 +490,7 @@ def _expression_row(source: str, num_records: int, dimension: int, name: str) ->
 
     The frame simulator evaluates a detector expression on the shifts of the
     measurement records, with `rec` indexed like a Python list of the records
-    made so far, and reduces the value mod q. This function evaluates the
+    made so far, and reduces the value mod d. This function evaluates the
     expression the same way on the unit vector of each record it references
     and checks that it is linear with no constant term on a few more inputs.
     The cost is quadratic in the number of references and does not depend on
@@ -499,11 +499,11 @@ def _expression_row(source: str, num_records: int, dimension: int, name: str) ->
     Args:
         source (str): The expression, for example "rec[-1] - rec[-2]".
         num_records (int): Number of M and M_X records before the detector.
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
         name (str): Name of the detector, for error messages.
 
     Returns:
-        dict[int, int]: Non-zero coefficient mod q of each record.
+        dict[int, int]: Non-zero coefficient mod d of each record.
 
     Raises:
         ValueError: If the expression indexes rec with something other than an
@@ -599,7 +599,7 @@ def _walk(circuit) -> _Walk:
 
 
 # Frame rules of the unitary gates, written as in sdim.program._frame_ops.
-# Each takes the X and Z frame lists, the two qudits and q, and updates in place.
+# Each takes the X and Z frame lists, the two qudits and d, and updates in place.
 
 def _h(x, z, a, b, d):
     """H: (x, z) -> (-z, x)."""
@@ -670,7 +670,7 @@ def _propagate(walk: _Walk, start: int, fault: dict) -> tuple:
             each qudit it acts on.
 
     Returns:
-        tuple[int, ...]: Change of each detector, then of each observable, mod q.
+        tuple[int, ...]: Change of each detector, then of each observable, mod d.
     """
     d = walk.dimension
     x = [0] * walk.num_qudits
@@ -727,7 +727,7 @@ def propagate_fault(circuit, position: int, fault: dict) -> tuple:
     there. It removes the fault's component, and it cannot reach a detector
     that is deterministic without noise. Pauli gates, TICK and noise gates do
     not move a frame. A detector changes by its expression evaluated on the
-    record shifts, mod q.
+    record shifts, mod d.
 
     Args:
         circuit: A `sdim.Circuit`.
@@ -737,7 +737,7 @@ def propagate_fault(circuit, position: int, fault: dict) -> tuple:
             the fault acts on. Qudit indices are 0 .. num_qudits - 1.
 
     Returns:
-        tuple[int, ...]: The change mod q of each detector, then of each
+        tuple[int, ...]: The change mod d of each detector, then of each
             observable.
 
     Raises:
@@ -761,11 +761,11 @@ def channel_alternatives(instruction, dimension: int) -> list:
     and the pre-sampled path of `Program._build_ir`):
 
         N1 'd', prob p: a uniformly random non-identity X^x Z^z, so each of
-            the q**2 - 1 pairs (x, z) has probability p / (q**2 - 1).
-        N1 'f', prob p: X^x with x uniform on 1 .. q - 1, each p / (q - 1).
-        N1 'p', prob p: Z^z with z uniform on 1 .. q - 1, each p / (q - 1).
+            the d**2 - 1 pairs (x, z) has probability p / (d**2 - 1).
+        N1 'f', prob p: X^x with x uniform on 1 .. d - 1, each p / (d - 1).
+        N1 'p', prob p: Z^z with z uniform on 1 .. d - 1, each p / (d - 1).
         N2, prob p: a uniformly random non-identity two-qudit Pauli, each of
-            the q**4 - 1 tuples with probability p / (q**4 - 1).
+            the d**4 - 1 tuples with probability p / (d**4 - 1).
         N2, prob_dist: entry i is the probability of the i-th tuple
             (x1, z1, x2, z2) in lexicographic order, z2 fastest. Entry 0 is
             the identity and is left out.
@@ -773,8 +773,8 @@ def channel_alternatives(instruction, dimension: int) -> list:
             (x1, z1, x2, z2), with its own probability.
         N1 or N2, pauli_probs of class keys: an entry ("*", 0) (X*) or
             (0, "*", 0, "*") (Z*,Z*) of probability p stands for the
-            (q - 1)**k Paulis with a non-zero exponent on each of its k
-            starred coordinates and 0 elsewhere, each with p / (q - 1)**k.
+            (d - 1)**k Paulis with a non-zero exponent on each of its k
+            starred coordinates and 0 elsewhere, each with p / (d - 1)**k.
 
     The lists come in the order `Program.simulate(building_error_mechanism=True)`
     enumerates them: (x, z) with z fastest for N1 'd', and (x1, z1, x2, z2)
@@ -783,7 +783,7 @@ def channel_alternatives(instruction, dimension: int) -> list:
 
     Args:
         instruction: A noise `CircuitInstruction` (N1 or N2).
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
 
     Returns:
         list[tuple[float, tuple[int, ...]]]: (probability, exponents) pairs.
@@ -806,7 +806,7 @@ def channel_alternatives(instruction, dimension: int) -> list:
     # circuit stores, without the product's parse_pauli_key, so that the
     # oracle stays independent of it. A class entry, a tuple of 0 and "*",
     # expands here into the Paulis of its class, each with an equal share of
-    # its probability. This happens at small q only: alternative_count gives
+    # its probability. This happens at small d only: alternative_count gives
     # the expanded count, so the refusal comes before any list is built.
     table = params.get("pauli_probs")
     if table is not None:
@@ -862,7 +862,7 @@ def _checked_alternative_count(instruction, dimension: int) -> int:
 
     Args:
         instruction: A noise `CircuitInstruction` (N1 or N2).
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
 
     Returns:
         int: The count of `alternative_count`.
@@ -883,19 +883,19 @@ def alternative_count(instruction, dimension: int) -> int:
     """
     The number of non-identity Paulis one noise gate can apply.
 
-    The count comes from arithmetic on q, or from the entries the user wrote
+    The count comes from arithmetic on d, or from the entries the user wrote
     down for a prob_dist. No list of Paulis is built, so the cost does not
-    grow with q.
+    grow with d.
 
     Args:
         instruction: A noise `CircuitInstruction` (N1 or N2).
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
 
     Returns:
-        int: q**2 - 1 for N1 'd', q - 1 for N1 'f' and 'p', q**4 - 1 for N2
+        int: d**2 - 1 for N1 'd', d - 1 for N1 'f' and 'p', d**4 - 1 for N2
             with prob, the number of positive non-identity entries for N2
             with prob_dist, and the number of entries for pauli_probs, where
-            a class entry with k starred coordinates counts (q - 1)**k.
+            a class entry with k starred coordinates counts (d - 1)**k.
 
     Raises:
         ValueError: If the instruction is not N1 or N2, or its parameters are
@@ -905,7 +905,7 @@ def alternative_count(instruction, dimension: int) -> int:
     params = instruction.params or {}
     d = int(dimension)
     # Table support: a gate with params["pauli_probs"] counts its listed
-    # entries, and a class entry the (q - 1)**k Paulis of its k starred
+    # entries, and a class entry the (d - 1)**k Paulis of its k starred
     # coordinates, with Python ints, so nothing is listed.
     if name in ("N1", "N2") and params.get("pauli_probs") is not None:
         return sum((d - 1) ** sum(1 for e in key if isinstance(e, str) and e == "*")
@@ -1086,14 +1086,14 @@ def circuit_law(circuit, max_outcomes: int = MAX_OUTCOMES, max_steps: int = MAX_
         circuit: A `sdim.Circuit` with RESET, Clifford gates, MUL, N1, N2, M,
             M_X, DETECTOR and LOGICAL_OBSERVABLE.
         max_outcomes (int): Largest allowed number of outcomes
-            q**(num_detectors + num_observables).
+            d**(num_detectors + num_observables).
         max_steps (int): Largest allowed number of propagation steps, the sum
             over noise gates of (alternatives x operations after the gate).
         max_work (int): Largest number of array entries the convolutions may
             touch (see `law_from_alternatives`).
 
     Returns:
-        np.ndarray: The law, of shape (q,) * (num_detectors + num_observables).
+        np.ndarray: The law, of shape (d,) * (num_detectors + num_observables).
 
     Raises:
         ValueError: If the law would have more than max_outcomes outcomes,
@@ -1157,13 +1157,13 @@ def marginal(law, targets) -> np.ndarray:
     The marginal law of chosen targets.
 
     Args:
-        law (np.ndarray): A law of shape (q,) * n.
+        law (np.ndarray): A law of shape (d,) * n.
         targets: Distinct target indices in 0 .. n - 1 (detector k is k,
             observable k is num_detectors + k). The result's axes follow the
             order given here.
 
     Returns:
-        np.ndarray: The law of the chosen targets, of shape (q,) * len(targets).
+        np.ndarray: The law of the chosen targets, of shape (d,) * len(targets).
 
     Raises:
         ValueError: If a target is out of range or listed twice.
@@ -1300,7 +1300,7 @@ def chi_square_test(detectors, observables, law, significance: float = 1e-6,
         observables (np.ndarray): Integer array of shape
             (shots, num_observables). None stands for no observables.
         law (np.ndarray): The expected law, of shape
-            (q,) * (num_detectors + num_observables), with at least one target.
+            (d,) * (num_detectors + num_observables), with at least one target.
         significance (float): Nominal significance level of the test.
         min_expected (float): Smallest expected count of a bin.
 
@@ -1311,7 +1311,7 @@ def chi_square_test(detectors, observables, law, significance: float = 1e-6,
     Raises:
         ValueError: If an array is not 2-dimensional, the arrays do not
             match each other or the law's shape, a value is outside
-            0 .. q - 1, there are no shots, or the law does not sum to 1.
+            0 .. d - 1, there are no shots, or the law does not sum to 1.
     """
     law = np.asarray(law, dtype=np.float64)
     if law.ndim == 0:

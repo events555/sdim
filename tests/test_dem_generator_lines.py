@@ -1,9 +1,9 @@
 """
 Tests for `DetectorErrorModel.to_generator_lines`.
 
-The oracles are independent of the method. At small q the subgroup of a mechanism is
+The oracles are independent of the method. At small d the subgroup of a mechanism is
 enumerated element by element, `to_lines` gives its lines, and the exact law of one mechanism
-is written out value by value. At large q nothing is enumerated: the checks are conservation
+is written out value by value. At large d nothing is enumerated: the checks are conservation
 laws (each line lies in the subgroup it came from, ranks are kept, the number of lines is the
 sum of the ranks) computed with a separate Gaussian elimination in Python ints.
 """
@@ -26,7 +26,7 @@ LARGE = (65537, 1000003, 2147483629)
 
 # ---------------------------------------------------------------- oracles
 def _rank(vectors, d):
-    """Rank mod the prime q of sparse vectors {target: value}, by dense elimination in Python ints."""
+    """Rank mod the prime d of sparse vectors {target: value}, by dense elimination in Python ints."""
     targets = sorted({t for v in vectors for t in v})
     rows = [[v.get(t, 0) % d for t in targets] for v in vectors]
     rank = 0
@@ -166,7 +166,7 @@ def surface_dems():
     return {d: DetectorErrorModel.from_circuit(_surface_code_circuit(3, d, 3, 0.002)) for d in SMALL}
 
 
-# ------------------------------------------------------------ small q: span
+# ------------------------------------------------------------ small d: span
 def _check_basis_against_enumeration(mech, lines, d, nd):
     gens = [g for g in mech.generators]
     elements = list(_elements(gens, d).values())
@@ -257,7 +257,7 @@ def test_prefers_two_detector_vectors():
     assert [m.generators[0] for m in out.mechanisms] == gens
 
 
-# -------------------------------------------------- small q: probability rule
+# -------------------------------------------------- small d: probability rule
 def _coordinates(basis, element, d, cache={}):
     """The coefficients of `element` in `basis`, found by trying every combination."""
     key = (id(basis), d)
@@ -344,7 +344,7 @@ def test_probability_rule_is_the_merge_of_the_exact_lines(d, rank):
         assert out.mechanisms[j].probability == pi
 
 
-# ------------------------------------------------------------------ large q
+# ------------------------------------------------------------------ large d
 @pytest.fixture(scope="module")
 def large_results():
     results = {}
@@ -391,7 +391,7 @@ def test_size_does_not_depend_on_dimension(large_results):
         weights = np.bincount([_weight(m.generators[0], nd) for m in out.mechanisms])
         shapes.add((len(dem.mechanisms), len(out.mechanisms), tuple(weights.tolist())))
     assert len(shapes) == 1
-    # to_lines cannot build this model: a rank-2 mechanism alone has q + 1 lines.
+    # to_lines cannot build this model: a rank-2 mechanism alone has d + 1 lines.
     dem = large_results[2147483629][0]
     with pytest.raises(ValueError, match="lines for one mechanism"):
         dem.to_lines()

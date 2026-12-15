@@ -5,12 +5,12 @@ Compact detector error models (DEMs) for qudit circuits.
 and logical observables into a list of independent error mechanisms, one per
 noise gate that a detector or observable can see, or up to 15 for a gate whose
 `pauli_probs` has class keys. The model is exact, and its size does not
-depend on the qudit dimension. It works the same at q = 3 and at
-q = 1000003.
+depend on the qudit dimension. It works the same at d = 3 and at
+d = 1000003.
 
 The older model in `sdim.dem_legacy` makes one mechanism per Pauli error value
-(`q**2 - 1` for each N1 and `q**4 - 1` for each N2) and treats them as
-independent. At q = 1000003 that is 10**24 mechanisms per N2 gate. It is also
+(`d**2 - 1` for each N1 and `d**4 - 1` for each N2) and treats them as
+independent. At d = 1000003 that is 10**24 mechanisms per N2 gate. It is also
 only approximate. A depolarizing channel applies exactly one of its errors, so
 those errors are disjoint cases, not independent events.
 
@@ -49,20 +49,20 @@ ERROR(0.001) D1=1 L0=1 | D0=1 D1=1 # N2@7:q1,q2
 
 An `ERROR(pi) g_1 | g_2 | ...` line means that with probability `pi` the
 mechanism adds `a_1*g_1 + a_2*g_2 + ...` to the detectors and observables,
-where each `a_j` is uniform on Z_q (zero included). `Dk=v` and `Lk=v` give
-the coefficient, mod q, on detector k and observable k. The comment names the
+where each `a_j` is uniform on Z_d (zero included). `Dk=v` and `Lk=v` give
+the coefficient, mod d, on detector k and observable k. The comment names the
 noise gate(s) the mechanism came from. `write_to_file` and `read_from_file`
 use the same format, with detector and observable labels written as JSON
 string literals on `DETECTOR Dk "label"` and `LOGICAL_OBSERVABLE Lk "label"`
 lines.
 
-The N1 lines show `pi` slightly above 0.01 because one of the q equally likely
-shifts is the identity, so `pi = p / (1 - 1/q)`. The X fault after the second
+The N1 lines show `pi` slightly above 0.01 because one of the d equally likely
+shifts is the identity, so `pi = p / (1 - 1/d)`. The X fault after the second
 N1 changes detector 0 by -1 and observable 0 by +1. A mechanism with one
 generator adds a uniformly random multiple of it, so `merge_lines` scales
 every such generator to make its first coefficient 1. The line becomes
 `D0=1 L0=-1`, which prints as `L0=1000002` since coefficients are written as
-residues mod q.
+residues mod d.
 
 `dem.sample` checks and packs the whole model on every call. To draw many
 small batches (a decoder taking 256 shots at a time, say), compile a sampler
@@ -91,7 +91,7 @@ assert (dem.apply_fired(fired)[0] == detectors).all()
 
 The rows and the random stream are the same with and without the lists, and
 the lists take one index per fired mechanism and one number per drawn
-coefficient, whatever q and the number of detectors.
+coefficient, whatever d and the number of detectors.
 `sample_with_fault_count` takes `return_fired=True` as well.
 
 ## Fault-count sampling
@@ -111,7 +111,7 @@ detectors, observables = sampler.sample_with_fault_count(3, 1000)   # exactly 3 
 `fault_count_distribution` is exact (a convolution of binomials with
 non-negative terms only), and `sample_with_fault_count` draws from the exact
 law of a shot given K = k. A fired subgroup mechanism still draws its
-coefficients uniformly on Z_q, zero included. A fired table mechanism draws
+coefficients uniformly on Z_d, zero included. A fired table mechanism draws
 row k of its table with probability p_k / P, P being the total of the
 table, and adds that row's combination of its generators, which can be
 zero. K counts a table mechanism once, whatever its number of rows.
@@ -120,38 +120,38 @@ of a window and returns sum_k P(K = k) f_k, with f_k the failure rate at
 K = k, together with the mass of K outside the window, which bounds what
 the strata left out can add. Mechanisms of equal probability are handled
 as one group, so the cost follows the number of distinct probabilities and
-the fault count, not the number of mechanisms or q. These draws use their
+the fault count, not the number of mechanisms or d. These draws use their
 own random stream, so they leave the values of `sample` unchanged. The
 docstring of `sdim.fault_count` has the details.
 
 ## How it works
 
 Write an n-qudit Pauli error, up to phase, as a vector
-`(x_1, z_1, ..., x_n, z_n)` in G = Z_q^(2n). Call the channel "with
+`(x_1, z_1, ..., x_n, z_n)` in G = Z_d^(2n). Call the channel "with
 probability pi, apply a uniformly random element of the subgroup S" a
 subgroup mechanism. Its Fourier transform is `1 - pi` on the characters of G
 that are non-trivial on S, and 1 on the rest. Independent channels multiply in
 the Fourier domain, so subgroup mechanisms combine by multiplying their
-`1 - pi` factors. For prime q this gives three facts the module relies on.
+`1 - pi` factors. For prime d this gives three facts the module relies on.
 
 1. Depolarizing noise of strength p on n qudits (a uniformly random
    non-identity Pauli with probability p) is a single subgroup mechanism on
-   all of G, with `pi = p * q**(2n) / (q**(2n) - 1)`. The detector responses
+   all of G, with `pi = p * d**(2n) / (d**(2n) - 1)`. The detector responses
    of its 2n unit faults, X and Z on each qudit, describe it completely. When
-   it fires it adds `sum_j a_j * response_j` with each `a_j` uniform on Z_q.
+   it fires it adds `sum_j a_j * response_j` with each `a_j` uniform on Z_d.
    This is what `from_circuit` stores.
-2. The same mechanism splits exactly into `(q**(2n) - 1) / (q - 1)`
+2. The same mechanism splits exactly into `(d**(2n) - 1) / (d - 1)`
    independent mechanisms, one per line (1-dimensional subgroup) of G, each
-   with `pi_line = 1 - (1 - pi) ** (q ** (1 - 2n))`. This works because every
-   non-trivial character is non-trivial on exactly `q**(2n-1)` lines. At
-   q = 2 a line {I, P} that fires with probability pi applies P with
+   with `pi_line = 1 - (1 - pi) ** (d ** (1 - 2n))`. This works because every
+   non-trivial character is non-trivial on exactly `d**(2n-1)` lines. At
+   d = 2 a line {I, P} that fires with probability pi applies P with
    probability pi / 2, and the formulas reduce to Gidney's decorrelated
    depolarization, `1/2 - 1/2 sqrt(1 - 4p/3)` and
    `1/2 - 1/2 (1 - 16p/15)**(1/8)` (https://algassert.com/post/2001).
    `DetectorErrorModel.to_lines` does this expansion.
 3. Two mechanisms on the same subgroup merge into one with
-   `1 - pi = (1 - pi_1)(1 - pi_2)`. At q = 2 this is the usual XOR rule
-   `p_1 (1 - p_2) + (1 - p_1) p_2`. The XOR rule is wrong for q > 2, since a
+   `1 - pi = (1 - pi_1)(1 - pi_2)`. At d = 2 this is the usual XOR rule
+   `p_1 (1 - p_2) + (1 - p_1) p_2`. The XOR rule is wrong for d > 2, since a
    shift applied twice adds up to twice the shift instead of cancelling.
 
 The unit-fault responses follow the frame update rules of
@@ -225,7 +225,7 @@ second one of `ERROR[T0] D0=1 L0=1 |`, as empty too. With the probability
 of a row the mechanism adds
 `c_1*g_1 + ... + c_n*g_n`, and with 1 minus the total of the table it adds
 nothing. Gates whose tables have the same rows share one `PauliTable`, and a
-table costs its listed rows whatever q is.
+table costs its listed rows whatever d is.
 
 `sample` and `compile_sampler` draw a table mechanism from its exact law.
 The mechanism fires with the total of its table, in the same probability
@@ -233,16 +233,16 @@ bins as every other mechanism. When it fires, the sampler draws one row
 from the alias table of its `PauliTable` (`PauliTable.alias_table`, built
 once per table in time linear in its rows) and adds that row's combination
 of the generators. A firing costs two random draws and the entries of the
-generators, whatever the number of rows and whatever q.
+generators, whatever the number of rows and whatever d.
 
 A table mechanism has no exact split into independent lines, so `to_lines`
 and `to_generator_lines` refuse it unless they are called with
 `approximate=True`. Then the rows are grouped by the line their shift
 spans, rows that shift nothing are dropped, and a group of total
-probability r becomes one line with pi = min(1, r q / (q - 1)), at most one
-line per row whatever q is. The lines keep, to first order, the probability
+probability q becomes one line with pi = min(1, q d / (d - 1)), at most one
+line per row whatever d is. The lines keep, to first order, the probability
 that each line of detector space is hit, but within a line the values
-become uniform, which matches the table to first order only at q = 2 or
+become uniform, which matches the table to first order only at d = 2 or
 when the rows are uniform on the line. The result is marked `approximate`,
 which a file keeps as an `APPROXIMATE` line, and an approximate model
 refuses `sample` and `compile_sampler`. `to_lines` has the details.
@@ -252,19 +252,19 @@ refuses `sample` and `compile_sampler`. `to_lines` has the details.
 A `pauli_probs` key with `*` in place of its exponents (`X*`, `Z*` and `X*Z*`
 on N1, `Z*,Z*` or `X*,I` on N2) names a class: the Paulis whose non-zero
 exponents are exactly the starred coordinates. Its probability p_S is spread
-uniformly over the (q - 1)**|S| Paulis of the class S. This is the form of a
-biased channel at large q, since a class costs one entry whatever q is. Such
+uniformly over the (d - 1)**|S| Paulis of the class S. This is the form of a
+biased channel at large d, since a class costs one entry whatever d is. Such
 a channel is the same on every Pauli of a class, so its Fourier transform at
 a character depends only on the support U of the character:
 
 ```plaintext
-F(U) = sum_S p_S (-1/(q - 1))**|S and U|      (p of S = {} is 1 - sum p_S)
+F(U) = sum_S p_S (-1/(d - 1))**|S and U|      (p of S = {} is 1 - sum p_S)
 ```
 
 A subgroup mechanism on G_T, the Paulis supported on the coordinates T,
 multiplies F(U) by 1 - pi_T when T meets U. `from_circuit` therefore solves
 `log F(U) = -sum over T meeting U of lambda_T` by a Moebius inversion over
-the subsets (xtim's dem_solve_channel does the same at q = 2 with a
+the subsets (xtim's dem_solve_channel does the same at d = 2 with a
 Walsh-Hadamard transform) and sets pi_T = 1 - exp(-lambda_T). Each T with
 pi_T > 0 becomes an ordinary subgroup mechanism whose generators are the
 responses of the coordinates in T, named by the class key of T:
@@ -299,10 +299,10 @@ mechanisms that fire together already make an X*Z* Pauli.
 These mechanisms are exact and independent, so `sample`, `to_lines`,
 `to_generator_lines` and the decoders take them as they take any other
 subgroup mechanism. The
-solve costs at most 256 terms per distinct table (N2) whatever q is, with
+solve costs at most 256 terms per distinct table (N2) whatever d is, with
 the transform summed exactly over a common denominator and each binary64
 logarithm and exponential correctly rounded, so that it keeps its
-precision at q = 2147483629 and near full mixing, and so that every platform
+precision at d = 2147483629 and near full mixing, and so that every platform
 and Python gives the same bits. The C library's `log1p` and `expm1` do not:
 they differ between platforms and between processor features, and the sums
 of the transform magnify a difference of one unit in the last place.
@@ -315,41 +315,41 @@ Not every class channel has this split. When some lambda_T is negative,
 `from_circuit` raises a ValueError that names the gate and, for the most
 negative rate, the class T, its weight, and the weight that the other rates,
 as independent mechanisms, already put on T. A Z-biased channel with no X*Z*
-part, `{"X*": 1e-3, "Z*": 1e-2}`, is such a case at every q: it gives X*Z*
-the weight 0, and independent X* and Z* parts put about 1.01e-05 there. At q = 2 the split covers fewer channels than stim's split
+part, `{"X*": 1e-3, "Z*": 1e-2}`, is such a case at every d: it gives X*Z*
+the weight 0, and independent X* and Z* parts put about 1.01e-05 there. At d = 2 the split covers fewer channels than stim's split
 into lines {I, P}: PAULI_CHANNEL_1(0.001, 0.002, 0.01) has stim's split and
 no subgroup split, since Y would need a larger rate than X. A `pauli_probs`
 table that lists every Pauli compiles to an exact table mechanism instead,
-at small q.
+at small d.
 
 ## Limitations
 
-- The dimension must be prime, so that Z_q is a field. `from_circuit` with
-  `check_dimension_prime=False` still builds the model for a composite q
-  (the frame rules and the subgroup argument hold over Z_q), but `merge_lines`
+- The dimension must be prime, so that Z_d is a field. `from_circuit` with
+  `check_dimension_prime=False` still builds the model for a composite d
+  (the frame rules and the subgroup argument hold over Z_d), but `merge_lines`
   then leaves lines whose leading coefficient is not a unit unmerged, and
   `to_lines` refuses composite dimensions.
-- An N2 `prob_dist` lists all q**4 two-qudit Paulis, so `from_circuit` reads
-  one of at most 10**7 entries (q up to 56) and keeps its non-zero entries
+- An N2 `prob_dist` lists all d**4 two-qudit Paulis, so `from_circuit` reads
+  one of at most 10**7 entries (d up to 56) and keeps its non-zero entries
   as a table. Use `pauli_probs`, which lists only the Paulis that can occur,
-  at larger q.
+  at larger d.
 - A `pauli_probs` table holds only the Paulis it lists, so it cannot give
-  every power of X at large q. Use class keys there.
+  every power of X at large d. Use class keys there.
 - `to_lines` and `to_generator_lines` raise a ValueError for a model with a
   table mechanism, unless they are called with `approximate=True`, which
   gives first-order lines and marks the result approximate. Such a model
   refuses `sample` and `compile_sampler`. Sample the original model.
 - Detector and observable expressions must be linear in their measurement
   records, with no constant term. `from_circuit` checks this exactly for
-  plain arithmetic at prime q (and at any q when it has degree at most 1)
-  and for expressions over few records (q**n <= 4096), and other
+  plain arithmetic at prime d (and at any d when it has degree at most 1)
+  and for expressions over few records (d**n <= 4096), and other
   expressions only on random inputs, which can miss one that is not linear
-  (see its docstring). At prime q, plain arithmetic too large to check
+  (see its docstring). At prime d, plain arithmetic too large to check
   raises a ValueError.
 - Every detector and observable must be deterministic without noise.
   `from_circuit` checks this.
-- Noise probabilities can go up to the fully mixing value (`1 - 1/q` for
-  N1 'f' and 'p', `1 - 1/q**2` for N1 'd', `1 - 1/q**4` for N2), where
+- Noise probabilities can go up to the fully mixing value (`1 - 1/d` for
+  N1 'f' and 'p', `1 - 1/d**2` for N1 'd', `1 - 1/d**4` for N2), where
   pi = 1. Stronger noise biases away from the identity and has no subgroup
   form, so `from_circuit` rejects it.
 - A channel of class keys compiles only when its split into subgroup
@@ -415,11 +415,11 @@ _SAMPLE_CHUNK = 256
 _SAMPLE_PARALLEL_WORK = 200_000
 # Sampler tasks per thread. Each task is a run of consecutive blocks; more tasks balance the load better.
 _SAMPLE_TASKS_PER_THREAD = 8
-# The sampler's arithmetic needs q < 2**31 (see `_sample_chunks`), and so does `_expand_lines`.
+# The sampler's arithmetic needs d < 2**31 (see `_sample_chunks`), and so does `_expand_lines`.
 _MAX_SAMPLE_DIMENSION = 2 ** 31 - 1
 # With fewer unit-fault probes than this, the forward kernel runs them on the calling thread.
 _PROBE_PARALLEL_MIN = 2048
-# from_circuit reads an N2 prob_dist, which lists all q**4 two-qudit Paulis, up to this many entries.
+# from_circuit reads an N2 prob_dist, which lists all d**4 two-qudit Paulis, up to this many entries.
 _MAX_PROB_DIST_ENTRIES = 10 ** 7
 # Compute unit-fault responses with one backward sweep (True) or by pushing every unit fault forward
 # to the end of the circuit (False). Both give the same model; the forward kernel is the reference.
@@ -720,16 +720,16 @@ def depolarizing_subgroup_probability(p: float, dimension: int, num_qudits: int)
 
     Depolarizing noise applies a uniformly random non-identity Pauli with
     probability p. The equivalent subgroup mechanism applies a uniformly random
-    Pauli, identity included, with probability pi. One in q**(2n) of those
-    draws is the identity, so pi = p / (1 - q**(-2n)).
+    Pauli, identity included, with probability pi. One in d**(2n) of those
+    draws is the identity, so pi = p / (1 - d**(-2n)).
 
-    q**(-2n) is the quotient of two Python ints, rounded once (to 0.0 when it
-    is below the smallest float), so pi is the same on every platform and no q
+    d**(-2n) is the quotient of two Python ints, rounded once (to 0.0 when it
+    is below the smallest float), so pi is the same on every platform and no d
     or n overflows.
 
     Args:
         p (float): Depolarizing probability.
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
         num_qudits (int): Number of qudits n the channel acts on.
 
     Returns:
@@ -743,15 +743,15 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
     Probability of each line mechanism when a subgroup mechanism is split into lines.
 
     A mechanism with probability pi on a rank-k subgroup is the same channel as
-    (q**k - 1) / (q - 1) independent mechanisms, one per line of the subgroup,
-    each with probability 1 - (1 - pi) ** (q ** (1 - k)). For q = 2 this is
+    (d**k - 1) / (d - 1) independent mechanisms, one per line of the subgroup,
+    each with probability 1 - (1 - pi) ** (d ** (1 - k)). For d = 2 this is
     Gidney's decorrelated depolarization. A rank-1 mechanism is its own only
     line, so its line probability is pi exactly; the formula, evaluated in
     floating point, can change the last bit, and differently on different
     platforms.
 
     For rank 2 or more the formula is evaluated as -expm1(w * log1p(-pi)), as
-    with the C library, but with w = q ** (1 - k) the quotient of two integers
+    with the C library, but with w = d ** (1 - k) the quotient of two integers
     rounded once and log1p and expm1 correctly rounded (`sdim._class_math`,
     integer arithmetic only). Each step is then the same on every platform and
     every Python version, while the `pow`, `log1p` and `expm1` of a C library
@@ -761,7 +761,7 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
 
     Args:
         pi (float): Probability of the rank-k mechanism.
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
         subgroup_rank (int): Rank k of the subgroup (2n for n-qudit depolarizing).
 
     Returns:
@@ -788,7 +788,7 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
 def _line_probability(pi: float, d: int, k: int) -> float:
     """
     `line_probability(pi, d, k)` for 0 < pi < 1 and a rank k other than 1: -expm1(w * log1p(-pi)),
-    w = q ** (1 - k), with every step correctly rounded and no libm.
+    w = d ** (1 - k), with every step correctly rounded and no libm.
 
     The same arguments give the same result, so it is cached: a circuit has few distinct
     probabilities, and a call costs some microseconds (a few 160-bit integer products; the
@@ -807,7 +807,7 @@ def merge_subgroup_probabilities(*pis: float) -> float:
     Merges independent mechanisms that act on the same subgroup.
 
     The merged probability satisfies 1 - pi = (1 - pi_1)(1 - pi_2)...
-    At q = 2, where a line that fires with probability pi applies its Pauli
+    At d = 2, where a line that fires with probability pi applies its Pauli
     with probability pi / 2, this is the XOR rule p_1 (1 - p_2) + (1 - p_1) p_2.
 
     The result is the double nearest to the real number 1 - (1 - pi_1)(1 - pi_2)...
@@ -892,7 +892,7 @@ class PauliTable:
     Attributes:
         num_coords (int): Number of coordinates, 2 for N1 and 4 for N2.
         coefficients (np.ndarray): int64 array of shape
-            (alternatives, num_coords) with residues mod q.
+            (alternatives, num_coords) with residues mod d.
         probabilities (np.ndarray): float64 array of shape (alternatives,).
 
     Raises:
@@ -1019,10 +1019,10 @@ class PauliTable:
         the dimension.
 
         Args:
-            dimension (int): Qudit dimension q.
+            dimension (int): Qudit dimension d.
 
         Raises:
-            ValueError: If a coefficient is outside 0 .. q - 1, a row is all
+            ValueError: If a coefficient is outside 0 .. d - 1, a row is all
                 zero (the identity is the outcome that no row lists), a
                 probability is NaN, infinite, zero or negative, or the
                 probabilities sum to more than 1. The sum is tested exactly:
@@ -1077,7 +1077,7 @@ class ErrorMechanism:
     Without a table this is a subgroup mechanism. With probability
     `probability` it fires and adds
     a_1 * generators[0] + a_2 * generators[1] + ... to the detector and
-    observable values, with each a_j uniform on Z_q. Zero is included, so a
+    observable values, with each a_j uniform on Z_d. Zero is included, so a
     mechanism can fire and still change nothing.
 
     With a table this is a table mechanism, the exact form of a general
@@ -1097,7 +1097,7 @@ class ErrorMechanism:
     Attributes:
         probability (float): Firing probability. For a table mechanism, the
             total of the table.
-        generators (list[dict[int, int]]): Sparse vectors {target: coefficient mod q}.
+        generators (list[dict[int, int]]): Sparse vectors {target: coefficient mod d}.
             Targets 0 to num_detectors - 1 are detectors, and target
             num_detectors + k is logical observable k.
         source (str): Name of the noise gate(s) the mechanism came from.
@@ -1137,7 +1137,7 @@ class DetectorErrorModel:
     Mechanisms added later may hold NumPy integers too: `str` and
     `write_to_file` convert their generators the same way, `merge_lines`
     those of the rank-1 mechanisms it merges, and `to_lines` all of them
-    when it expands them in Python (q above 2**31 - 1); `sample` reads them
+    when it expands them in Python (d above 2**31 - 1); `sample` reads them
     as Python ints.
 
     `sample` checks and packs every mechanism on each call. To draw many
@@ -1151,7 +1151,7 @@ class DetectorErrorModel:
     The 100 batches are, row for row, `dem.sample(25_600, seed=5)`.
 
     Attributes:
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
         num_detectors (int): Number of detectors.
         num_observables (int): Number of logical observables.
         mechanisms (list[ErrorMechanism]): The error mechanisms.
@@ -1183,7 +1183,7 @@ class DetectorErrorModel:
     _approximated_by = "to_lines or to_generator_lines"
 
     def __post_init__(self):
-        # NumPy integers have no three-argument pow and overflow int64 (q ** k in to_lines, say).
+        # NumPy integers have no three-argument pow and overflow int64 (d ** k in to_lines, say).
         self.dimension = _plain_int(self.dimension)
         self.num_detectors = _plain_int(self.num_detectors)
         self.num_observables = _plain_int(self.num_observables)
@@ -1198,32 +1198,32 @@ class DetectorErrorModel:
         Builds the DEM of a noisy circuit.
 
         Every N1 or N2 gate with non-zero probability and a visible effect
-        becomes one mechanism, so the size of the model does not depend on q.
+        becomes one mechanism, so the size of the model does not depend on d.
         A gate with `pauli_probs`, and an N2 gate with `prob_dist`, becomes a
         table mechanism (see `ErrorMechanism` and `PauliTable`): its
         generators are the responses of the X and Z unit faults on each of
         its qudits, in that order, and its table lists the Paulis of the
         channel with their probabilities. Gates whose tables have the same
         rows share one `PauliTable`. A `pauli_probs` table costs its listed
-        entries. A `prob_dist` costs its q**4 entries and is refused above
+        entries. A `prob_dist` costs its d**4 entries and is refused above
         10**7 of them. A `pauli_probs` table of class keys (`X*`, `Z*,Z*`)
         becomes up to 3 (N1) or 15 (N2) ordinary subgroup mechanisms, its
         exact split (see "Channels of class keys" in the module docstring),
-        at a cost that does not depend on q.
+        at a cost that does not depend on d.
         Negative qudit indices count back from the end of the circuit's
         qudits, as in `Program`.
 
         Detector and observable expressions must be linear in their records,
         with no constant term. This is checked exactly for any expression
-        over n records with q**n <= 4096, which is evaluated on all of
-        Z_q^n, and for plain arithmetic (rec[k], integer constants, unary
+        over n records with d**n <= 4096, which is evaluated on all of
+        Z_d^n, and for plain arithmetic (rec[k], integer constants, unary
         minus, binary +, - and *, ** by a non-negative integer constant, and
-        % by a non-zero multiple of q) where no product multiplies out more
-        than 4096 pairs of terms, at prime q, or at any q when it has degree
-        at most 1. At prime q, plain arithmetic with a larger product (of
-        long sums of records, say) raises instead, unless q**n <= 4096.
+        % by a non-zero multiple of d) where no product multiplies out more
+        than 4096 pairs of terms, at prime d, or at any d when it has degree
+        at most 1. At prime d, plain arithmetic with a larger product (of
+        long sums of records, say) raises instead, unless d**n <= 4096.
         Other expressions over more records, such as ones that call abs or
-        use //, unary + or a negative power, and at a composite q plain
+        use //, unary + or a negative power, and at a composite d plain
         arithmetic of degree 2 or more or with a larger product, are checked
         on random inputs: one that is not linear but agrees with a linear
         expression on all of them is missed, and the model is then wrong for
@@ -1236,9 +1236,9 @@ class DetectorErrorModel:
                 same line of detector space, see `merge_lines`. Defaults to
                 True.
             check_dimension_prime (bool): Raise if the dimension is not prime.
-                Defaults to True. With False, a composite q is compiled with
-                the same frame rules, which hold over Z_q; merging then skips
-                lines whose leading coefficient is not a unit mod q, and
+                Defaults to True. With False, a composite d is compiled with
+                the same frame rules, which hold over Z_d; merging then skips
+                lines whose leading coefficient is not a unit mod d, and
                 `to_lines` and `read_from_file` (by default) refuse the model.
 
         Returns:
@@ -1257,7 +1257,7 @@ class DetectorErrorModel:
                 probability is above the fully mixing value, a two-qudit gate
                 acts on one qudit twice, or a detector or observable has a
                 non-zero constant term, is found not to be linear in its
-                records, is plain arithmetic too large to check at prime q
+                records, is plain arithmetic too large to check at prime d
                 (see above), or is not deterministic without noise.
             IndexError: If a gate acts on a qudit outside the circuit.
         """
@@ -1292,7 +1292,7 @@ class DetectorErrorModel:
         Merges rank-1 mechanisms that act on the same line of detector space.
 
         Two generators are on the same line when one is a unit multiple of
-        the other. Each generator is reduced mod q, sorted by target, and
+        the other. Each generator is reduced mod d, sorted by target, and
         scaled so its first coefficient is 1, and mechanisms with equal scaled
         generators are merged with `merge_subgroup_probabilities`, in order of
         first appearance. The merged source joins the sources of all the
@@ -1303,8 +1303,8 @@ class DetectorErrorModel:
         are never merged, whatever their number of generators: they stay
         as they are, among the mechanisms that come after the lines.
 
-        A generator with no non-zero coefficient, or (composite q only) one
-        whose first coefficient is not a unit mod q, cannot be scaled that
+        A generator with no non-zero coefficient, or (composite d only) one
+        whose first coefficient is not a unit mod d, cannot be scaled that
         way; its mechanism stays in its place, reduced and sorted but not
         merged with any other.
 
@@ -1346,21 +1346,21 @@ class DetectorErrorModel:
         """
         Expands the model into independent rank-1 (line) mechanisms.
 
-        A rank-k mechanism with probability pi becomes (q**k - 1) / (q - 1)
+        A rank-k mechanism with probability pi becomes (d**k - 1) / (d - 1)
         line mechanisms with probability `line_probability(pi, d, k)`. Lines
-        are enumerated in the error space Z_q^k and then mapped through the
+        are enumerated in the error space Z_d^k and then mapped through the
         generators, so the expansion stays exact when the generators are
         linearly dependent. Lines with no effect are dropped and repeated
         lines are merged.
 
         Each line mechanism, when it fires, adds a uniformly random multiple
-        a * v (a uniform on Z_q, zero included) of its one vector v. At q = 2
-        that is a single shift applied with probability pi / 2; for q > 2 the
-        q - 1 non-zero multiples of v are equally likely. The number of lines
-        grows like q**(k-1), so this is only practical for small q. It is the
+        a * v (a uniform on Z_d, zero included) of its one vector v. At d = 2
+        that is a single shift applied with probability pi / 2; for d > 2 the
+        d - 1 non-zero multiples of v are equally likely. The number of lines
+        grows like d**(k-1), so this is only practical for small d. It is the
         form to use for decoders that expect independent mechanisms that each
         move along one direction of detector space, and for comparing with
-        stim at q = 2.
+        stim at d = 2.
 
         Table mechanisms. A general Pauli channel has no exact split into
         independent lines, so a model with a table mechanism is refused
@@ -1368,30 +1368,30 @@ class DetectorErrorModel:
         first-order lines, as follows:
 
         1. Row k of the table, with probability p_k and coefficients c_k,
-           shifts the detectors and observables by s_k = sum_j c_kj g_j mod q,
+           shifts the detectors and observables by s_k = sum_j c_kj g_j mod d,
            g_j being the mechanism's generators. Rows with s_k = 0 are dropped.
         2. The rows are grouped by the line their shift spans, so s and a * s
-           (a a unit mod q) are in one group. Let r be the sum of the
+           (a a unit mod d) are in one group. Let q be the sum of the
            probabilities of a group.
         3. Each group becomes one line mechanism on its shift, scaled so its
            first coefficient is 1, with probability
-           pi = min(1, r * q / (q - 1)).
+           pi = min(1, q * d / (d - 1)).
 
-        The table mechanism moves along a group's line with probability r,
+        The table mechanism moves along a group's line with probability q,
         and a line mechanism with probability pi moves along its line with
-        probability pi * (q - 1) / q, so this pi matches r exactly while
-        r <= (q - 1) / q. What the lines keep, at every q: the probability
+        probability pi * (d - 1) / d, so this pi matches q exactly while
+        q <= (d - 1) / d. What the lines keep, at every d: the probability
         that the mechanism's shift is a non-zero point of a given line, and
         so the probability that a detector or observable changes, to first
         order in the probabilities of the table. Two lines of one table both
-        fire with probability of order r**2, where the rows of the table are
+        fire with probability of order q**2, where the rows of the table are
         disjoint, so the joint law agrees to first order only. Within a line
-        the shift becomes uniform on the q - 1 non-zero multiples, so the
-        law of the values themselves agrees to first order only at q = 2, or
-        when the rows of each group put equal probability on all q - 1
-        multiples of its shift. A table with one such group, and r at most
-        (q - 1) / q, is copied exactly. A table mechanism gives at most one
-        line per row, whatever q is, and the lines go through the same
+        the shift becomes uniform on the d - 1 non-zero multiples, so the
+        law of the values themselves agrees to first order only at d = 2, or
+        when the rows of each group put equal probability on all d - 1
+        multiples of its shift. A table with one such group, and q at most
+        (d - 1) / d, is copied exactly. A table mechanism gives at most one
+        line per row, whatever d is, and the lines go through the same
         merging as the others. The result is marked `approximate`.
 
         Args:
@@ -1409,7 +1409,7 @@ class DetectorErrorModel:
 
         Raises:
             ValueError: If the dimension is not prime (the line decomposition
-                needs Z_q to be a field), a mechanism needs more than
+                needs Z_d to be a field), a mechanism needs more than
                 `max_lines_per_mechanism` lines, a probability is not in
                 [0, 1], or the model has a table mechanism and `approximate`
                 is False. With `approximate` True, also if a table mechanism
@@ -1425,7 +1425,7 @@ class DetectorErrorModel:
             if lines is not None:
                 out.mechanisms = lines
                 return out
-            # q above 2**31 - 1, or entries that are not integers: expand one dict at a time.
+            # d above 2**31 - 1, or entries that are not integers: expand one dict at a time.
             _normalize_generators(mechs)
             for mech, pl in zip(mechs, pls):
                 for direction in _projective_points(d, mech.rank):
@@ -1521,9 +1521,9 @@ class DetectorErrorModel:
         """
         Replaces every mechanism by one line per basis vector of its subgroup.
 
-        `to_lines` is exact and makes (q**k - 1) / (q - 1) lines from a rank-k
+        `to_lines` is exact and makes (d**k - 1) / (d - 1) lines from a rank-k
         mechanism. This method makes k of them, so the size of its result does
-        not depend on q. The price is that the result is an approximation of
+        not depend on d. The price is that the result is an approximation of
         the model whenever a mechanism has rank 2 or more. The returned
         `GeneratorLineModel` says so in its `approximate` attribute.
 
@@ -1543,34 +1543,34 @@ class DetectorErrorModel:
         heuristic and not a minimum. Every basis vector is sorted by target
         and scaled so that its first coefficient is 1, as `merge_lines` does.
         The work for one mechanism is polynomial in its number of generators
-        and in the number of targets they touch, and nothing depends on q.
+        and in the number of targets they touch, and nothing depends on d.
 
         The probability rule. A mechanism that fires with probability pi adds
-        a_1 * b_1 + ... + a_r * b_r with (a_1, ..., a_r) uniform on Z_q^r. Its
-        coordinate a_j is therefore zero with probability 1 - pi * (1 - 1/q)
-        and takes each non-zero value with probability pi / q. That is the law
+        a_1 * b_1 + ... + a_r * b_r with (a_1, ..., a_r) uniform on Z_d^r. Its
+        coordinate a_j is therefore zero with probability 1 - pi * (1 - 1/d)
+        and takes each non-zero value with probability pi / d. That is the law
         of a line mechanism on b_j with probability pi, so every line gets
 
             probability(line j) = pi.
 
-        The same number comes out of the exact decomposition: q**(r - 1) of
+        The same number comes out of the exact decomposition: d**(r - 1) of
         the lines of `to_lines` have a non-zero j-th coordinate, each has
-        probability 1 - (1 - pi) ** (q ** (1 - r)), and merging them with
+        probability 1 - (1 - pi) ** (d ** (1 - r)), and merging them with
         `merge_subgroup_probabilities` gives 1 - (1 - pi) = pi.
 
         What is exact and what is not. Each line alone has the exact law of
         its coordinate, for every pi. So the probability that line j carries a
-        non-zero shift, pi * (1 - 1/q), is exact, and so is the expected
-        number of lines that do, r * pi * (1 - 1/q). A detector touched by
+        non-zero shift, pi * (1 - 1/d), is exact, and so is the expected
+        number of lines that do, r * pi * (1 - 1/d). A detector touched by
         exactly one line of a mechanism fires with its exact probability. The
         joint law is not kept: the r lines fire independently, while the r
         coordinates of the mechanism fire together. Two coordinates are both
-        non-zero with probability pi * (1 - 1/q)**2 in the mechanism and
-        pi**2 * (1 - 1/q)**2 in the result, and a detector touched by m lines
-        of one mechanism fires with probability (1 - (1 - pi)**m) * (1 - 1/q)
-        in place of pi * (1 - 1/q). No choice of r independent lines can match
+        non-zero with probability pi * (1 - 1/d)**2 in the mechanism and
+        pi**2 * (1 - 1/d)**2 in the result, and a detector touched by m lines
+        of one mechanism fires with probability (1 - (1 - pi)**m) * (1 - 1/d)
+        in place of pi * (1 - 1/d). No choice of r independent lines can match
         the joint law to first order in pi when r >= 2, because the mechanism
-        puts first-order weight on all (q**r - 1) / (q - 1) lines of S. A
+        puts first-order weight on all (d**r - 1) / (d - 1) lines of S. A
         mechanism of rank 1 is copied exactly.
 
         Lines of different mechanisms that coincide are not merged, so the
@@ -1583,11 +1583,11 @@ class DetectorErrorModel:
         unless `approximate` is True. Then each table mechanism becomes the
         first-order lines that `to_lines` makes from it, by the same rule:
         the rows are grouped by the line their shift spans, rows with no
-        shift are dropped, and a group with total probability t gets
-        pi = min(1, t * q / (q - 1)). That is at most one line per row,
-        whatever q is, and the result is marked `approximate`.
+        shift are dropped, and a group with total probability q gets
+        pi = min(1, q * d / (d - 1)). That is at most one line per row,
+        whatever d is, and the result is marked `approximate`.
 
-        Use this as the input of a decoder at large q, where `to_lines` cannot
+        Use this as the input of a decoder at large d, where `to_lines` cannot
         be built. It is not for sampling: `sample` and `compile_sampler` of an
         approximate result raise a ValueError, since they would draw the lines
         independently. Sample this model instead.
@@ -1606,7 +1606,7 @@ class DetectorErrorModel:
                 replaced, or this model is approximate itself.
 
         Raises:
-            ValueError: If the dimension is not prime (a basis needs Z_q to be
+            ValueError: If the dimension is not prime (a basis needs Z_d to be
                 a field), a target or coefficient is not an integer, or the
                 model has a table mechanism and `approximate` is False. With
                 `approximate` True, also if a table mechanism is not
@@ -1662,7 +1662,7 @@ class DetectorErrorModel:
         Returns mech_prob (probability of each mechanism), n_gens (number of
         generators of each mechanism), sizes (number of entries of each
         generator), and ent_tgt / ent_val (targets, and coefficients reduced
-        mod q, of all entries, generator by generator, in dict order).
+        mod d, of all entries, generator by generator, in dict order).
 
         Raises:
             ValueError: If a target or coefficient is not an integer, or a
@@ -1712,7 +1712,7 @@ class DetectorErrorModel:
         bad = np.flatnonzero((ent_tgt < 0) | (ent_tgt >= n_targets))
         if len(bad):
             raise ValueError(self._bad_target_message(int(ent_tgt[bad[0]])))
-        # Coefficients as residues mod q (np.remainder by a positive int64 is never negative).
+        # Coefficients as residues mod d (np.remainder by a positive int64 is never negative).
         np.remainder(ent_val, d, out=ent_val)
         return mech_prob, n_gens, sizes, ent_tgt, ent_val
 
@@ -1869,7 +1869,7 @@ class DetectorErrorModel:
 
         Targets and coefficients must be integers (Python or NumPy). Every
         target must be a detector or observable of the model, and
-        coefficients are reduced mod q, whatever their size.
+        coefficients are reduced mod d, whatever their size.
 
         A table mechanism fires with the total of its table, in the same
         bins. When it fires, one row of the table is drawn from the table's
@@ -1884,10 +1884,10 @@ class DetectorErrorModel:
         Every call checks and packs the whole model before it draws. To
         draw many small batches, use `compile_sampler`, which does that once.
 
-        Every dtype gives the same residues mod q. A narrower dtype
-        (np.uint8 holds every residue for q up to 256) stores them in less
+        Every dtype gives the same residues mod d. A narrower dtype
+        (np.uint8 holds every residue for d up to 256) stores them in less
         memory, which makes sampling and whatever reads the arrays faster.
-        The sampler adds coefficients in int64 and reduces mod q before it
+        The sampler adds coefficients in int64 and reduces mod d before it
         stores, so no dtype overflows. NumPy arithmetic on unsigned arrays
         wraps around, though. In np.uint8, (0 - 1) % 3 is 255 % 3 = 0, not
         2, so convert to a signed dtype (np.int64, say) before subtracting.
@@ -1898,7 +1898,7 @@ class DetectorErrorModel:
         the mask with the discarded ones left out, in order, and the
         number of discarded shots comes last in the result.
 
-        `bit_packed` returns the rows of a model at q = 2 bit-packed, as
+        `bit_packed` returns the rows of a model at d = 2 bit-packed, as
         stim's `bit_packed=True` does, with the values of the call without
         it (see `CompiledDemSampler.sample`).
 
@@ -1914,7 +1914,7 @@ class DetectorErrorModel:
                 Seed for the sampler. Fresh entropy is used if None.
             dtype (optional): Integer dtype of the arrays (anything
                 np.dtype reads as one, such as np.uint8, "int32" or int),
-                which must hold q - 1, or "auto" for the narrowest of
+                which must hold d - 1, or "auto" for the narrowest of
                 uint8, uint16 and uint32 that does. Defaults to np.int64.
             postselect (optional): The detectors that must be 0 in a kept
                 shot, as a bool array of length num_detectors or a
@@ -1924,7 +1924,7 @@ class DetectorErrorModel:
                 bit-packed: n columns become uint8 rows of ceil(n / 8)
                 bytes, with column c in bit c % 8 (least significant
                 first) of byte c // 8 and the bits past the last column 0.
-                For models at q = 2 only. dtype is still checked but not
+                For models at d = 2 only. dtype is still checked but not
                 used. Defaults to False.
             fast (bool, optional): Whether to draw with the fast walk.
                 Defaults to False.
@@ -1932,7 +1932,7 @@ class DetectorErrorModel:
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
-                (shots, num_observables), as residues mod q of the given
+                (shots, num_observables), as residues mod d of the given
                 dtype, or with `bit_packed` as uint8 arrays with shapes
                 (shots, ceil(num_detectors / 8)) and
                 (shots, ceil(num_observables / 8)). With `postselect`, the
@@ -1942,7 +1942,7 @@ class DetectorErrorModel:
         Raises:
             ValueError: If the model is `approximate` (sample the model it
                 approximates instead), dtype is not "auto" or an integer
-                dtype in native byte order, or cannot hold q - 1, the
+                dtype in native byte order, or cannot hold d - 1, the
                 dimension is not between 1 and 2**31 - 1, a mechanism probability is
                 NaN, a target or coefficient is not an integer, or a
                 generator refers to a target outside
@@ -1989,7 +1989,7 @@ class DetectorErrorModel:
         sum_j a_j * generators[j] with its listed coefficients, and each
         listed table mechanism adds
         sum_j table.coefficients[k, j] * generators[j] for its listed row
-        k, in plain integer arithmetic mod q.
+        k, in plain integer arithmetic mod d.
 
         The lists need not come from a sampler. Any mechanism of the model
         can be listed, whatever its probability, in any order, and a
@@ -2013,7 +2013,7 @@ class DetectorErrorModel:
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
-                (shots, num_observables), as residues mod q, with shots =
+                (shots, num_observables), as residues mod d, with shots =
                 len(offsets) - 1.
 
         Raises:
@@ -2022,7 +2022,7 @@ class DetectorErrorModel:
                 or does not end at the length of the array it indexes, a
                 mechanism index is outside the model, a mechanism does
                 not have one coefficient per generator (one row for a
-                table mechanism), a coefficient is outside 0 .. q - 1 or
+                table mechanism), a coefficient is outside 0 .. d - 1 or
                 a row is not a row of the table. Also as `sample` for a
                 model that cannot be sampled or a bad dtype.
         """
@@ -2076,9 +2076,9 @@ class DetectorErrorModel:
         bounded by about 76**2 * G * (sum of the group variances), linear
         in the number of mechanisms at a fixed noise strength. Measured on
         surface codes the exponent in the number of mechanisms is 1.46 to
-        1.84 from d = 21 to 51, where the windows still grow from 38 to 76
+        1.84 from L = 21 to 51, where the windows still grow from 38 to 76
         standard deviations as the group means pass 1444, and 1.02 to 1.06
-        from d = 101 to 201 on groups scaled to those sizes. A model built
+        from L = 101 to 201 on groups scaled to those sizes. A model built
         from a circuit has few distinct probabilities. In the worst case, a
         model whose mechanisms all have different probabilities, G is the
         number of mechanisms and w is 2, which is the cost of the plain
@@ -2141,7 +2141,7 @@ class DetectorErrorModel:
         Raises:
             ValueError: If the model is `approximate`, dtype is not "auto"
                 or an integer dtype in native byte order, or cannot hold
-                q - 1, and as `sample` if the model has a mechanism and
+                d - 1, and as `sample` if the model has a mechanism and
                 cannot be sampled.
         """
         self._refuse_sampling("compile_sampler")
@@ -2271,7 +2271,7 @@ class DetectorErrorModel:
         Args:
             path (str or Path): Input path, a UTF-8 text file.
             check_dimension_prime (bool): Raise if DIMENSION is not prime.
-                Defaults to True, since the compact model needs Z_q to be a
+                Defaults to True, since the compact model needs Z_d to be a
                 field (see `from_circuit`).
 
         Returns:
@@ -2536,7 +2536,7 @@ class SparseDetectors(NamedTuple):
     The non-zero detectors of shot s are
     `detector_index[offsets[s]:offsets[s + 1]]`, in strictly increasing
     order, and `value[offsets[s]:offsets[s + 1]]` holds their values,
-    residues in 1 .. q - 1. A detector that is not listed is 0 in that
+    residues in 1 .. d - 1. A detector that is not listed is 0 in that
     shot. `CompiledDemSampler.sample_sparse` returns this form, and its
     shots are the non-zero entries of the rows `CompiledDemSampler.sample`
     returns for the same stream. The size is one number per shot and two
@@ -2997,7 +2997,7 @@ class _ScratchRows:
     The scratch rows of `_sample_chunks_sparse`, one per thread that draws, reused from call to call.
 
     A row is (acc, marks, touched, spare, dirty): acc holds num_detectors
-    entries in the narrowest dtype that holds q - 1 (1 to 4 bytes), marks
+    entries in the narrowest dtype that holds d - 1 (1 to 4 bytes), marks
     is a uint64 bitmap of one bit per detector, touched and spare are
     int32 arrays of num_detectors + 1 entries (detector indices are below
     2**31), of which a shot uses only as many as it touches, and dirty is
@@ -3319,7 +3319,7 @@ class CompiledDemSampler:
         in place and the arrays then shrink to them, so the call needs no
         memory beyond the rows of `shots` shots.
 
-        With `bit_packed`, a model at q = 2 returns its rows bit-packed, as
+        With `bit_packed`, a model at d = 2 returns its rows bit-packed, as
         stim's `bit_packed=True` does. The values, and the stream, are those
         of the call without it, so calls with and without it continue one
         stream. Without `return_fired` and `postselect` the walk writes the
@@ -3341,12 +3341,12 @@ class CompiledDemSampler:
                 columns become uint8 rows of ceil(n / 8) bytes, with
                 column c in bit c % 8 (least significant first) of byte
                 c // 8 and the bits past the last column 0. For models at
-                q = 2 only. Defaults to False.
+                d = 2 only. Defaults to False.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
-                (shots, num_observables), as residues mod q of the
+                (shots, num_observables), as residues mod d of the
                 sampler's dtype, or with `bit_packed` as uint8 arrays with
                 shapes (shots, ceil(num_detectors / 8)) and
                 (shots, ceil(num_observables / 8)). With `return_fired`, a third item: the
@@ -3510,14 +3510,14 @@ class CompiledDemSampler:
         detector values of the model. The detectors of a shot add up in a scratch
         row of the drawing thread, made once per thread that draws and
         kept by the sampler: 8 bytes and 1 bit per detector, plus one
-        entry of the narrowest dtype that holds q - 1. The kernel leaves
+        entry of the narrowest dtype that holds d - 1. The kernel leaves
         the row cleared after every shot. Only a call that follows an
         interrupted one (possible only without the JIT) clears the whole
         row first. The output is one number per shot and two per non-zero
         detector, and the rows are copied once from the kernels' buffers.
 
         Dense output with dtype uint8 (`compile_sampler(dtype="auto")` up
-        to q = 256) is faster when speed alone matters: both forms draw
+        to d = 256) is faster when speed alone matters: both forms draw
         the same random numbers, and the dense kernel writes a narrow row
         that stays in the cache. Use the sparse form for its memory, which
         follows the non-zero count, and for decoders that take sparse
@@ -3738,7 +3738,7 @@ class CompiledDemSampler:
         probability proportional to the product over S of the odds
         pi_i / (1 - pi_i). The mechanisms with pi >= 1 fire as well, as in
         every shot, and are not part of k. A subgroup mechanism that fires
-        draws its coefficients as in `sample`, each uniform on Z_q, so it
+        draws its coefficients as in `sample`, each uniform on Z_d, so it
         may add nothing. A table mechanism counts once in K. When it fires
         it draws row k of its table with probability p_k / P, P being the
         total of the table, as in `sample`, and adds that row's
@@ -3764,7 +3764,7 @@ class CompiledDemSampler:
         a sort of k indices for the group counts (plus a few steps per
         group), k / acceptance draws for rejection, and about
         sqrt(2 pi k) * k draws for Poisson rejection. It does not grow
-        with the number of mechanisms or with q. Firing them costs their
+        with the number of mechanisms or with d. Firing them costs their
         generator entries. Each shot also fills one row of
         num_detectors + num_observables values, which is the larger
         part for a big circuit, so draw a large model in several calls.
@@ -3814,7 +3814,7 @@ class CompiledDemSampler:
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
-                (shots, num_observables), as residues mod q in the
+                (shots, num_observables), as residues mod d in the
                 sampler's dtype (the `dtype` of `compile_sampler`, int64
                 by default). Every dtype gives the same residues. With
                 `return_fired`, a third item: the `FiredMechanisms` of
@@ -3867,7 +3867,7 @@ class CompiledDemSampler:
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
                 (shots, num_detectors) and observable values with shape
-                (shots, num_observables), as residues mod q, with shots =
+                (shots, num_observables), as residues mod d, with shots =
                 len(offsets) - 1.
 
         Raises:
@@ -3927,12 +3927,12 @@ def _sampler_replay_arrays(arrays: tuple, fired_arrays: tuple, loose: tuple) -> 
     loose_mech, loose_table) it appends to `flat`. The block of a packed
     mechanism gives its table (a first word -(t + 1)), the number of
     entries of each generator and the entries, in the layout of
-    `_sample_plan`. A value of odd q is turned back from Montgomery form
-    with 2**-32 mod q. A subgroup mechanism has num_coefficients
+    `_sample_plan`. A value of odd d is turned back from Montgomery form
+    with 2**-32 mod d. A subgroup mechanism has num_coefficients
     generators and a table mechanism one per coordinate of its table. A
     mechanism without a block has no entry here, and the mechanisms in
     `never` are marked as not kept. The cost is linear in the mechanisms,
-    generators and entries, and does not depend on q.
+    generators and entries, and does not depend on d.
 
     Returns:
         tuple: As `_replay_arrays`.
@@ -3969,7 +3969,7 @@ def _sampler_replay_arrays(arrays: tuple, fired_arrays: tuple, loose: tuple) -> 
     ent_tgt[ents] = pack[ent_pos]
     values = pack[ent_pos + 1].astype(np.int64)
     if d % 2 == 1:
-        # v * 2**32 mod q back to v. Both factors are below 2**31, so the product fits an int64.
+        # v * 2**32 mod d back to v. Both factors are below 2**31, so the product fits an int64.
         values = values * np.int64(pow(1 << 32, -1, d)) % d
     ent_val[ents] = values
     kept = None
@@ -4099,18 +4099,18 @@ def _apply_fired(fired, dtype, d: int, num_detectors: int, num_observables: int,
     return det, obs
 
 
-# The dtypes dtype="auto" picks from, narrowest first. uint32 holds every residue the sampler draws (q < 2**31).
+# The dtypes dtype="auto" picks from, narrowest first. uint32 holds every residue the sampler draws (d < 2**31).
 _AUTO_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32))
 
 
 def _sample_dtype(dtype, d) -> np.dtype:
     """
-    The dtype of arrays of sampled residues mod q: checks a given dtype, or picks one for "auto".
+    The dtype of arrays of sampled residues mod d: checks a given dtype, or picks one for "auto".
 
-    This is the one dtype rule of every sampler that returns residues mod q.
+    This is the one dtype rule of every sampler that returns residues mod d.
     A dtype must be an integer dtype in native byte order whose largest value
-    is at least q - 1. "auto" gives the narrowest of uint8, uint16 and uint32
-    that holds q - 1: uint8 up to q = 256, uint16 up to 65536 and uint32
+    is at least d - 1. "auto" gives the narrowest of uint8, uint16 and uint32
+    that holds d - 1: uint8 up to d = 256, uint16 up to 65536 and uint32
     above, which covers every dimension up to 2**31 - 1.
 
     The check applies to the dimensions the sampler draws from, 1 to
@@ -4118,7 +4118,7 @@ def _sample_dtype(dtype, d) -> np.dtype:
     of another dimension, or of one that int() rejects (None, NaN, "x"),
     either has no mechanism, so every value is 0, or fails in
     `_sampler_arrays`. So any integer dtype passes here, and "auto" gives
-    int64, the default, when int() rejects q or q - 1 does not fit uint32.
+    int64, the default, when int() rejects d or d - 1 does not fit uint32.
 
     Args:
         dtype: "auto", or anything np.dtype reads as an integer dtype (np.uint8,
@@ -4132,7 +4132,7 @@ def _sample_dtype(dtype, d) -> np.dtype:
         ValueError: If dtype is not "auto" or an integer dtype in native byte
             order (bool, float, complex, object, str, a structured dtype or a
             value NumPy does not read as a dtype, None included), or if it
-            cannot hold q - 1.
+            cannot hold d - 1.
     """
     # The usual arguments (a dtype class or "auto", and an int d) give the same dtype every time.
     key = (dtype, d) if type(d) is int and (type(dtype) is type or type(dtype) is str) else None
@@ -4218,7 +4218,7 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     n_targets = dem.num_detectors + dem.num_observables
     montgomery = d % 2 == 1
     # int32 pack entries halve the sampler's memory traffic; they hold targets below n_targets and
-    # residues below q.
+    # residues below d.
     pack_dtype = np.int32 if n_targets <= np.iinfo(np.int32).max else np.int64
     pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order = _shared_sample_plan(
         mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype,
@@ -4240,7 +4240,7 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
         flat.append((never, loose_table, tables[0][loose_table] if tables is not None else loose_table))
     # Every block draws one skip per bin, and each shot scans a bitmap of the bins.
     cost += len(bin_pmax) / _SAMPLE_CHUNK
-    # -q^-1 mod 2**32 for Montgomery multiplication (odd q); 0 selects plain % for even q.
+    # -d^-1 mod 2**32 for Montgomery multiplication (odd d); 0 selects plain % for even d.
     nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
     thresh = np.uint64((1 << 32) % d)
     args = (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off, pack, d, thresh, nprime)
@@ -4313,7 +4313,7 @@ _MONTGOMERY: dict = {}
 
 
 def _montgomery(d: int) -> tuple:
-    """(thresh, nprime) of `_sampler_arrays` for dimension q, kept in `_MONTGOMERY`."""
+    """(thresh, nprime) of `_sampler_arrays` for dimension d, kept in `_MONTGOMERY`."""
     montgomery = d % 2 == 1
     nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
     thresh = np.uint64((1 << 32) % d)
@@ -4420,7 +4420,7 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     next and draws nothing for the shots past its end. With `axes`, the
     live axes of a magic model (`sdim.magic.MagicSampler`), the blocks are
     drawn by `_sample_chunks_magic`. With `bits`, the number of detectors of
-    a model at q = 2, det and obs are bit-packed uint8 rows (see
+    a model at d = 2, det and obs are bit-packed uint8 rows (see
     `_bit_packed_rows`) and the blocks are drawn by `_sample_chunks_bits`,
     which gives the rows of `_sample_chunks` packed. Otherwise the blocks are
     drawn by `_sample_chunks`. `walk`, a one-item list kept with `arrays`,
@@ -4658,7 +4658,7 @@ class _TooManyTerms(TypeError):
 
 @functools.lru_cache(maxsize=64)
 def _fermat_period(d: int) -> int:
-    """q - 1 if q is prime, else 0. For prime q, x ** e = x ** ((e - 1) % (q - 1) + 1) on Z_q for every e >= 1."""
+    """d - 1 if d is prime, else 0. For prime d, x ** e = x ** ((e - 1) % (d - 1) + 1) on Z_d for every e >= 1."""
     return d - 1 if _is_prime(d) else 0
 
 
@@ -4671,8 +4671,8 @@ def _monomial_product(a: tuple, b: tuple, period: int):
     """
     The `_Polynomial.c` key of the product of two monomials given as (position, exponent) pairs.
 
-    With period = q - 1 (prime q) exponents are reduced to 1 .. q - 1, which keeps the function
-    on Z_q the same, since x ** q = x there.
+    With period = d - 1 (prime d) exponents are reduced to 1 .. d - 1, which keeps the function
+    on Z_d the same, since x ** d = x there.
     """
     powers = dict(a)
     for j, e in b:
@@ -4684,23 +4684,23 @@ def _monomial_product(a: tuple, b: tuple, period: int):
 
 class _Polynomial:
     """
-    A polynomial k + s * (sum of c[m] * m over monomials m in the records), coefficients mod q.
+    A polynomial k + s * (sum of c[m] * m over monomials m in the records), coefficients mod d.
 
     `_detector_coefficients` calls a compiled detector expression once, on a
     `_Records` sequence of these. The operations below are the only ones
-    defined, and each one turns values congruent mod q to its operands into a
-    value congruent mod q to its result: + and -, *, ** by a non-negative
-    integer constant, and % by a non-zero multiple of q. So when the call
-    succeeds, the expression is congruent mod q to the returned polynomial for
+    defined, and each one turns values congruent mod d to its operands into a
+    value congruent mod d to its result: + and -, *, ** by a non-negative
+    integer constant, and % by a non-zero multiple of d. So when the call
+    succeeds, the expression is congruent mod d to the returned polynomial for
     every integer input. Any other operation raises TypeError, and the caller
     falls back to evaluating the expression on numbers.
 
     c is a sparse dict {monomial: non-zero coefficient}. The monomial rec[j - 1]
     is the int j (1 .. n), and one of degree 2 or more is the sorted tuple of
-    its (j, exponent) pairs. For prime q every exponent stays in 1 .. q - 1
-    (x ** q = x on Z_q), and two such polynomials with the same values on
-    Z_q^n are the same polynomial, so the expression is affine on Z_q^n exactly
-    when no monomial of degree 2 or more is left. The scale s is a unit mod q.
+    its (j, exponent) pairs. For prime d every exponent stays in 1 .. d - 1
+    (x ** d = x on Z_d), and two such polynomials with the same values on
+    Z_d^n are the same polynomial, so the expression is affine on Z_d^n exactly
+    when no monomial of degree 2 or more is left. The scale s is a unit mod d.
 
     In the expressions this is used on (straight-line arithmetic, see
     `_is_straight_line_arithmetic`) every value is used exactly once, and
@@ -4724,7 +4724,7 @@ class _Polynomial:
 
     def coefficients(self):
         """
-        The dense tuple (c_0, c_1, ..., c_n) mod q, c_0 being the constant term, or None if a
+        The dense tuple (c_0, c_1, ..., c_n) mod d, c_0 being the constant term, or None if a
         monomial of degree 2 or more is left.
         """
         out = [0] * (self.n + 1)
@@ -4751,7 +4751,7 @@ class _Polynomial:
         if s == 0:
             self.c, self.s = {}, 1
         elif math.gcd(s, d) != 1:
-            # Composite q only: a non-unit scale could turn entries into zeros, so apply it now.
+            # Composite d only: a non-unit scale could turn entries into zeros, so apply it now.
             self.c = {j: v * s % d for j, v in self.c.items() if v * s % d}
             self.s = 1
         else:
@@ -4835,7 +4835,7 @@ class _Polynomial:
             return _Polynomial(pow(self.k, e, d), 1, {}, self.n, d)
         period = _fermat_period(d)
         if period:
-            # Every function f on Z_q^n has f ** q = f (Fermat), so only e mod q - 1 matters.
+            # Every function f on Z_d^n has f ** d = f (Fermat), so only e mod d - 1 matters.
             e = (e - 1) % period + 1
         result, power = None, self
         while True:
@@ -4967,17 +4967,17 @@ def _is_straight_line_arithmetic(fn) -> bool:
 
 def _symbolic_coefficients(fn, n: int, dimension: int, cache: dict, name: str | None = None):
     """
-    Coefficients (c_0, c_1, ..., c_n) mod q of a detector function, from one symbolic call.
+    Coefficients (c_0, c_1, ..., c_n) mod d of a detector function, from one symbolic call.
 
     Returns None when the function is not plain straight-line arithmetic or uses an operation
     that `_Polynomial` refuses; the caller then decides it numerically (`_numeric_coefficients`).
-    The call gives the function as a polynomial mod q. For prime q that settles exactly whether
-    it is affine on Z_q^n: if not, this raises the ValueError the numeric path raises, naming
-    `name`, or without a name returns None. For composite q a polynomial of degree 2 or more can
+    The call gives the function as a polynomial mod d. For prime d that settles exactly whether
+    it is affine on Z_d^n: if not, this raises the ValueError the numeric path raises, naming
+    `name`, or without a name returns None. For composite d a polynomial of degree 2 or more can
     still be affine (2 x**2 = 2 x mod 4), so it gives None.
 
-    For prime q, plain arithmetic whose expansion stops at `_MAX_PRODUCT_TERMS` also raises
-    (see `_too_large_to_check`), unless Z_q^n is small enough for the numeric path to evaluate
+    For prime d, plain arithmetic whose expansion stops at `_MAX_PRODUCT_TERMS` also raises
+    (see `_too_large_to_check`), unless Z_d^n is small enough for the numeric path to evaluate
     everywhere: random probes would rarely see a product of many records. The result depends
     only on the code object and n, so it is cached on them.
     """
@@ -5051,27 +5051,27 @@ def _too_large_to_check(fn, n: int, dimension: int):
             f"of multiples of records")
 
 
-# The numeric path evaluates a detector function on all of Z_q^n when that has at most this many
+# The numeric path evaluates a detector function on all of Z_d^n when that has at most this many
 # points, which decides exactly whether it is affine. Each point costs about a microsecond, and a
 # repeated expression is only decided once (see `_numeric_coefficients`).
 _MAX_EXHAUSTIVE_POINTS = 2 ** 12
-# Random inputs that the numeric probes try at q = 2. There a polynomial of degree k that is not
+# Random inputs that the numeric probes try at d = 2. There a polynomial of degree k that is not
 # affine differs from the affine function read off the unit vectors on at least a share 2**-k of
-# the inputs (1 - k/q at prime q > k), so larger q get fewer: 128 / log2(q), but at least 16.
+# the inputs (1 - k/d at prime d > k), so larger d get fewer: 128 / log2(d), but at least 16.
 _RANDOM_PROBES = 128
 
 
 def _can_evaluate_everywhere(n: int, dimension: int) -> bool:
-    """Whether Z_q^n has at most `_MAX_EXHAUSTIVE_POINTS` points (n is small then, since q >= 2)."""
+    """Whether Z_d^n has at most `_MAX_EXHAUSTIVE_POINTS` points (n is small then, since d >= 2)."""
     return n < _MAX_EXHAUSTIVE_POINTS.bit_length() and dimension ** n <= _MAX_EXHAUSTIVE_POINTS
 
 
 def _exhaustive_coefficients(fn, n: int, dimension: int):
     """
-    Coefficients (c_0, c_1, ..., c_n) mod q of a detector function, from its value at every point of Z_q^n.
+    Coefficients (c_0, c_1, ..., c_n) mod d of a detector function, from its value at every point of Z_d^n.
 
     c_0 is the value at 0 and c_j the value at the unit vector e_j, and the function is affine on
-    Z_q^n exactly when every value is c_0 + sum c_j x_j, at any q. If not, this returns the reason,
+    Z_d^n exactly when every value is c_0 + sum c_j x_j, at any d. If not, this returns the reason,
     as `_probed_coefficients` does: "has a non-zero constant term", which is checked first, or
     "is not linear in its records".
     """
@@ -5082,7 +5082,7 @@ def _exhaustive_coefficients(fn, n: int, dimension: int):
     next(points)                        # 0, just evaluated
     values = [0]
     values += [int(fn(list(x))) % d for x in points]
-    # Point x has index sum x_j q**(n - 1 - j) in this order, so e_j is at q**(n - 1 - j).
+    # Point x has index sum x_j d**(n - 1 - j) in this order, so e_j is at d**(n - 1 - j).
     coeffs = [values[d ** (n - 1 - j)] for j in range(n)]
     affine = [0]
     for c in coeffs:
@@ -5094,12 +5094,12 @@ def _exhaustive_coefficients(fn, n: int, dimension: int):
 
 def _probed_coefficients(fn, n: int, dimension: int):
     """
-    Coefficients (c_0, c_1, ..., c_n) mod q of a detector function, read by evaluating it on probes.
+    Coefficients (c_0, c_1, ..., c_n) mod d of a detector function, read by evaluating it on probes.
 
     Evaluating on the zero vector gives the constant term and on unit vectors the coefficients,
     and further probes look for an input where the function is not affine. Unlike the symbolic
     call and `_exhaustive_coefficients`, this misses a function that agrees with an affine one on
-    every probe, such as the product of many records at q = 2. The probes depend only on n and q,
+    every probe, such as the product of many records at d = 2. The probes depend only on n and d,
     so the verdict does not depend on where the detector sits. If a probe shows the function is
     not affine, this returns the reason, as `_exhaustive_coefficients` does.
     """
@@ -5143,10 +5143,10 @@ def _probed_coefficients(fn, n: int, dimension: int):
 
 def _numeric_coefficients(fn, n: int, dimension: int, cache: dict):
     """
-    Coefficients (c_0, c_1, ..., c_n) mod q of a detector function that `_symbolic_coefficients`
+    Coefficients (c_0, c_1, ..., c_n) mod d of a detector function that `_symbolic_coefficients`
     leaves undecided, or the reason it is not affine.
 
-    With at most `_MAX_EXHAUSTIVE_POINTS` points in Z_q^n the function is evaluated on all of
+    With at most `_MAX_EXHAUSTIVE_POINTS` points in Z_d^n the function is evaluated on all of
     them, which decides exactly; otherwise it is probed, which can miss a function that is not
     affine. The verdict is cached on the code object and n when nothing else can change it: no
     defaults or closure, and the globals sdim compiles detectors with.
@@ -5167,11 +5167,11 @@ def _numeric_coefficients(fn, n: int, dimension: int, cache: dict):
     return result
 
 
-# Per (code, number of records, q) of a detector function sdim compiled: its coefficients, or why
+# Per (code, number of records, d) of a detector function sdim compiled: its coefficients, or why
 # it is not affine (see _decide_form).  Cleared when it grows past _MAX_KNOWN_FORMS.
 _KNOWN_FORMS: dict = {}
 _MAX_KNOWN_FORMS = 1 << 14
-# Per (expression, q): the key of its verdict in _KNOWN_FORMS and what _store_coefficients makes of
+# Per (expression, d): the key of its verdict in _KNOWN_FORMS and what _store_coefficients makes of
 # it, used while that verdict is known.  The template and function of an expression never change.
 _STORE_TERMS: dict = {}
 
@@ -5206,23 +5206,23 @@ def _detector_coefficients(detector_info, dimension: int):
     function of the values of the records it reads (`rec[0]`, `rec[1]`, ...
     are the records listed in its arguments, in order), wrapped in
     `sdim.program._detector_mod` (normally). Whether such a function of n
-    records is affine on Z_q^n is decided by the first of these that applies:
+    records is affine on Z_d^n is decided by the first of these that applies:
 
     - Plain straight-line arithmetic (record lookups by constant index,
       integer constants, unary minus, binary +, - and *, ** by a non-negative
-      integer constant, % by a non-zero multiple of q) whose products stay
+      integer constant, % by a non-zero multiple of d) whose products stay
       within `_MAX_PRODUCT_TERMS`: one call on symbolic `_Polynomial` records
-      gives it exactly as a polynomial mod q. Degree at most 1 proves it
-      affine, with its coefficients, and for prime q a higher degree proves
+      gives it exactly as a polynomial mod d. Degree at most 1 proves it
+      affine, with its coefficients, and for prime d a higher degree proves
       it is not.
-    - Z_q^n has at most `_MAX_EXHAUSTIVE_POINTS` points: the function is
-      evaluated on all of them, which decides exactly at any q.
-    - Prime q and plain arithmetic whose expansion stops at
+    - Z_d^n has at most `_MAX_EXHAUSTIVE_POINTS` points: the function is
+      evaluated on all of them, which decides exactly at any d.
+    - Prime d and plain arithmetic whose expansion stops at
       `_MAX_PRODUCT_TERMS`: it is rejected for its constant term, if it has
       one, or else as too large to check.
     - Anything else (calls such as abs, //, comparisons, unary +, % by other
       numbers, ** by a negative number or a record, or a polynomial of degree
-      2 or more at composite q): it is evaluated on the zero vector (the
+      2 or more at composite d): it is evaluated on the zero vector (the
       constant term) and unit vectors (the coefficients), then checked for
       linearity on doubled unit vectors, random inputs and, for at most 40
       records, every pair of unit vectors. A function that is not affine but
@@ -5233,12 +5233,12 @@ def _detector_coefficients(detector_info, dimension: int):
 
     Args:
         detector_info: The DetectorData returned by `Program._build_ir`.
-        dimension (int): Qudit dimension q.
+        dimension (int): Qudit dimension d.
 
     Returns:
         tuple: (dets, obs, det_labels, obs_labels). dets and obs hold, for each
             detector and each observable in order, a dict {absolute measurement
-            record index: coefficient mod q}, with the coefficients of a record
+            record index: coefficient mod d}, with the coefficients of a record
             read twice added up and zero coefficients left out. The labels are
             the DETECTOR / LOGICAL_OBSERVABLE labels, "" for none.
 
@@ -5261,7 +5261,7 @@ def _detector_coefficients(detector_info, dimension: int):
         form = forms.get((unique_index, n))
         if form is None:
             fn = functions[unique_index]
-            # The verdict of a function sdim compiled depends only on its code, n and q.
+            # The verdict of a function sdim compiled depends only on its code, n and d.
             key = (fn.__code__, n, dimension) if _compiled_by_sdim(fn) else None
             form = None if key is None else known.get(key)
             if form is None:
@@ -5431,13 +5431,13 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
     The exact split of a channel of class keys into independent subgroup mechanisms.
 
     The channel gives each class S (a non-empty set of coordinates of (x1, z1, x2, z2), the
-    starred ones of its key) a total probability p_S, spread uniformly over the (q - 1)**|S|
+    starred ones of its key) a total probability p_S, spread uniformly over the (d - 1)**|S|
     Paulis whose non-zero exponents are exactly S, and gives the identity 1 - sum p_S. Its Fourier
     transform at a character depends only on the support U of the character:
 
-        F(U) = sum_S p_S (-1/(q - 1))**|S and U|    (S = {} included, with p = 1 - sum p_S),
+        F(U) = sum_S p_S (-1/(d - 1))**|S and U|    (S = {} included, with p = 1 - sum p_S),
 
-    since the sum of a non-trivial character over the q - 1 non-zero values of one coordinate is
+    since the sum of a non-trivial character over the d - 1 non-zero values of one coordinate is
     -1. A subgroup mechanism on G_T, the Paulis supported on T, that fires with probability pi_T
     multiplies F(U) by 1 - pi_T when T and U meet and by 1 otherwise. So the channel is the
     product of independent subgroup mechanisms with 1 - pi_T = exp(-lambda_T) exactly when
@@ -5445,18 +5445,18 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
         log F(U) = -sum over T meeting U of lambda_T    for every U,
 
     and the lambda_T follow from a Moebius inversion over the subsets (as xtim's
-    dem_solve_channel does at q = 2 with a Walsh-Hadamard transform):
+    dem_solve_channel does at d = 2 with a Walsh-Hadamard transform):
 
         lambda_T = sum over V within T of (-1)**|T - V| log F(full - V).
 
-    The split exists, and is unique, when every lambda_T is at least 0. At q = 2 it gives the
+    The split exists, and is unique, when every lambda_T is at least 0. At d = 2 it gives the
     independent mechanisms of stim's DEM for PAULI_CHANNEL_1 and PAULI_CHANNEL_2.
 
-    Rounding. x_U = F(U) - 1 = sum over S != {} of p_S ((-1/(q - 1))**|S and U| - 1) is computed
+    Rounding. x_U = F(U) - 1 = sum over S != {} of p_S ((-1/(d - 1))**|S and U| - 1) is computed
     exactly, from the float probabilities. Then log F(U) is log1p(float(x_U)) when x_U > -1/2
     and log(float(1 + x_U)) otherwise, each call correctly rounded. Near full mixing F(U) is
-    close to 0, and a rounded x_U would lose about 2**-53 / F(U). 1 / (q - 1) is tiny at large q,
-    and the exact sum keeps it at q = 2147483629. Each lambda_T is an exact sum (math.fsum) of
+    close to 0, and a rounded x_U would lose about 2**-53 / F(U). 1 / (d - 1) is tiny at large d,
+    and the exact sum keeps it at d = 2147483629. Each lambda_T is an exact sum (math.fsum) of
     its 2**|T| terms, so every rate is within a few units in the last place of the largest
     |log F(U)|, call it L. A rate far below L keeps its absolute precision, about 2**-50 L, not its relative
     precision. A rate with |lambda_T| <= CLASS_SPLIT_TOLERANCE * L (2**-44 L) is rounding and
@@ -5499,7 +5499,7 @@ def _class_split(entries: dict, d: int, num_qudits: int, name: str) -> tuple:
     if not classes:
         return ()
     # All p denominators divide the largest (they are powers of two), and
-    # all denominators of the shrink factors c**m - 1 divide (q-1)**width.
+    # all denominators of the shrink factors c**m - 1 divide (d-1)**width.
     scale = max(den for _, _, den in classes)
     weights = [(mask, n * (scale // den)) for mask, n, den in classes]
     d = int(d)
@@ -5547,11 +5547,11 @@ def _implied_weight(t: int, rates: dict, tolerance: float, d: int, width: int) -
     The weight of class t in the channel of the positive rates other than t's.
 
     That channel has F'(U) = exp(-sum over T' meeting U of lambda_T'). Its class weights follow
-    from F' by the inverse of F(U) = sum_S p_S c**|S and U| (c = -1/(q - 1)), one coordinate at a
+    from F' by the inverse of F(U) = sum_S p_S c**|S and U| (c = -1/(d - 1)), one coordinate at a
     time: (F0, F1) = (p0 + p1, p0 + c p1) gives p0 = (c F0 - F1) / (c - 1) and p1 = (F1 - F0) / (c - 1).
     The transform is applied exactly to G = F' - 1 = expm1(...), whose inverse is p' less the
     identity's weight, so a small weight keeps the absolute precision of G. The cost is 2**k x 2**k
-    terms for k coordinates, with no dependence on q beyond the 31 bits of q - 1.
+    terms for k coordinates, with no dependence on d beyond the 31 bits of d - 1.
     """
     from . import _class_math
 
@@ -5563,8 +5563,8 @@ def _implied_weight(t: int, rates: dict, tolerance: float, d: int, width: int) -
     denominator = max(den for _, den in ratios)
     weights = [n * (denominator // den) for n, den in ratios]
     d = int(d)
-    # Substituting c = -1/(q-1) leaves integer numerators and introduces
-    # just one common factor q in the denominator at each inverse step.
+    # Substituting c = -1/(d-1) leaves integer numerators and introduces
+    # just one common factor d in the denominator at each inverse step.
     for j in range(width):
         bit = 1 << j
         for s in range(full + 1):
@@ -5583,7 +5583,7 @@ def _negative_rate_message(name: str, t: int, given: float, rates: dict, toleran
     the channel's other parts, as independent mechanisms, already put on it (`_implied_weight`), and
     points to the listed form. To first order in the weights lambda_T is the weight of the class T,
     and the next order takes away what the other parts put there: about p(X*) p(Z*) for X*Z*, and
-    about p / (q - 1) on a single letter from a class of weight p with one more letter.
+    about p / (d - 1) on a single letter from a class of weight p with one more letter.
     """
     key = _class_name(t, width)
     implied = _implied_weight(t, rates, tolerance, d, width)
@@ -5647,12 +5647,12 @@ def _table_of_prob_dist(distribution, d: int, name: str) -> PauliTable:
     a few units in the last place when that is needed to keep the exact sum
     of the rows at most 1.
 
-    Reading the q**4 entries costs q**4 steps, whatever the number of
+    Reading the d**4 entries costs d**4 steps, whatever the number of
     non-zero ones, so a distribution of more than `_MAX_PROB_DIST_ENTRIES`
     entries is refused.
 
     Args:
-        distribution: The gate's params["prob_dist"], q**4 probabilities.
+        distribution: The gate's params["prob_dist"], d**4 probabilities.
         d (int): Qudit dimension.
         name (str): The gate's name in DEM files, for error messages.
 
@@ -5661,7 +5661,7 @@ def _table_of_prob_dist(distribution, d: int, name: str) -> PauliTable:
             entry other than the identity.
 
     Raises:
-        ValueError: Naming the gate, if the distribution does not have q**4
+        ValueError: Naming the gate, if the distribution does not have d**4
             entries, has more than `_MAX_PROB_DIST_ENTRIES`, or fails the
             checks of the simulators (`sdim.program._prob_dist_cdf`).
     """
@@ -5772,10 +5772,10 @@ def _lines_from_arrays(mechs: list, pls: list, d: int):
     """
     The mechanisms of `DetectorErrorModel.to_lines`, expanded and merged in numba.
 
-    pls[i] is the line probability of mechs[i], and q is prime. Returns None if
+    pls[i] is the line probability of mechs[i], and d is prime. Returns None if
     a target or coefficient is not an integer (NumPy integers are converted) or
-    a target does not fit in int64, or if q is above 2**31 - 1 (`_expand_lines`
-    multiplies residues in int64, so it needs q * q to fit); the caller then
+    a target does not fit in int64, or if d is above 2**31 - 1 (`_expand_lines`
+    multiplies residues in int64, so it needs d * d to fit); the caller then
     expands one dict at a time, exactly.
     """
     expanded = _expanded_lines(mechs, d)
@@ -5803,7 +5803,7 @@ def _expanded_lines(mechs: list, d: int):
         return None
     flat = _flat_generators(mechs)
     if flat is not None:
-        # Plain ints that fit in int64, converted in C. np.remainder gives Python's v % q.
+        # Plain ints that fit in int64, converted in C. np.remainder gives Python's v % d.
         n_gens, sizes, ent_tgt, ent_val = flat
         np.remainder(ent_val, d, out=ent_val)
         gen_ptr = np.zeros(len(mechs) + 1, dtype=np.int64)
@@ -5836,7 +5836,7 @@ def _expanded_lines(mechs: list, d: int):
     n_lines, n_entries, bad = _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt, lval)
     line_mech, lptr, ltgt, lval = line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:n_entries], lval[:n_entries]
     if bad >= 0:
-        # Every non-zero residue is invertible mod a prime, and to_lines only takes prime q.
+        # Every non-zero residue is invertible mod a prime, and to_lines only takes prime d.
         raise RuntimeError(f"{int(lval[lptr[bad]])} is not invertible mod {d}")
     return line_mech, lptr, ltgt, lval
 
@@ -5956,7 +5956,7 @@ def _line_capacity(gen_ptr, ent_ptr, d: int) -> tuple:
     Output sizes that always suffice for `_expand_lines`: (lines, entries).
 
     A mechanism with k generators and n entries in all gives at most
-    (q**k - 1) / (q - 1) lines of at most n entries each.
+    (d**k - 1) / (d - 1) lines of at most n entries each.
 
     Raises:
         MemoryError: If the sizes do not fit in int64, so the output cannot be allocated.
@@ -5977,7 +5977,7 @@ def _line_capacity(gen_ptr, ent_ptr, d: int) -> tuple:
 
 
 def _pow_mod(base, exponent: int, d: int) -> np.ndarray:
-    """base ** exponent mod q, elementwise, for int64 residues and q < 2**31 (products stay below 2**62)."""
+    """base ** exponent mod d, elementwise, for int64 residues and d < 2**31 (products stay below 2**62)."""
     result = np.ones(len(base), dtype=np.int64)
     square = np.asarray(base, dtype=np.int64) % d
     while exponent:
@@ -5990,10 +5990,10 @@ def _pow_mod(base, exponent: int, d: int) -> np.ndarray:
 
 def _scale_lines(cptr, cval, d: int):
     """
-    Scales each line (entries cptr[i]:cptr[i + 1] of cval, sorted by target, non-zero mod q) so its first value is 1.
+    Scales each line (entries cptr[i]:cptr[i + 1] of cval, sorted by target, non-zero mod d) so its first value is 1.
 
-    Returns (scaled values, solo): solo is None, or (composite q) a bool array marking the lines
-    whose first value is not invertible mod q. Those are left unscaled.
+    Returns (scaled values, solo): solo is None, or (composite d) a bool array marking the lines
+    whose first value is not invertible mod d. Those are left unscaled.
     """
     n = len(cptr) - 1
     if n == 0:
@@ -6322,7 +6322,7 @@ class _Compiled:
 
     Noise gate i has unit-fault probes probe_start[i]:probe_start[i + 1], and
     probe k has response entries ptr[k]:ptr[k + 1] in tgt (targets, in
-    increasing order) and val (non-zero coefficients mod q). Both kernels give
+    increasing order) and val (non-zero coefficients mod d). Both kernels give
     the entries sorted by target, and that is the dict order of every response
     and generator built from them.
     """
@@ -6595,7 +6595,7 @@ def _linear_terms(expr: str, d: int):
     """
     What `_store_resolver`'s resolve makes of a detector expression that _LINEAR_SOURCE matches,
     without compiling it: its function is `_detector_mod` of a linear form with integer coefficients,
-    which `_symbolic_result` reads exactly and finds affine with no constant term at every q.  The
+    which `_symbolic_result` reads exactly and finds affine with no constant term at every d.  The
     record indices and coefficients are those of `_record_template` and of the verdict, in the
     order resolve adds them up: (records needed, shifted, records, coefficients), or None when
     `_record_template` gives None (references of mixed signs).
@@ -6625,7 +6625,7 @@ def _linear_terms(expr: str, d: int):
 
 def _store_resolver(d: int):
     """
-    The `resolve(expr)` of sdim._native's store_terms for `_store_coefficients` at dimension q:
+    The `resolve(expr)` of sdim._native's store_terms for `_store_coefficients` at dimension d:
     None (no fast path), (records needed, the reason the detector's function is not affine), or
     (records needed, shifted, records, coefficients), cached in _STORE_TERMS.  Expressions that
     _LINEAR_SOURCE matches are read without compiling them (`_linear_terms`), unless a test has
@@ -6752,7 +6752,7 @@ def _store_split(operations, circuit: Circuit, n_qudits: int, d: int):
 _LINEAR_DECIDERS = (_program_module._record_template, _program_module._compile_detector, _decide_form,
                     _symbolic_result)
 
-# (1 - 1/q, 1 - 1/q**2, 1 - 1/q**4) of _store_noise_rows, by q.
+# (1 - 1/d, 1 - 1/d**2, 1 - 1/d**4) of _store_noise_rows, by d.
 _NOISE_DENOMINATORS: dict = {}
 
 
@@ -6862,7 +6862,7 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
             raise ValueError(f"IR op {error[1]} (gate id {error[2]}) acts on qudit {error[3]} twice; "
                              "a two-qudit gate needs two different qudits")
     else:
-        # MUL multiplies X by a and Z by a^-1 mod q. Only MUL ops use these; every other op holds 1.
+        # MUL multiplies X by a and Z by a^-1 mod d. Only MUL ops use these; every other op holds 1.
         mul_a = np.ones(n_ops, dtype=np.int64)
         mul_inv = np.ones(n_ops, dtype=np.int64)
         for i in np.flatnonzero(gid == _MUL):
@@ -7066,7 +7066,7 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
             value, a two-qudit gate acts on one qudit twice, a detector or
             observable expression has a non-zero constant term, is found not
             to be linear in its records or is plain arithmetic too large to
-            check at prime q (see `DetectorErrorModel.from_circuit`), or a
+            check at prime d (see `DetectorErrorModel.from_circuit`), or a
             detector or observable is not deterministic without noise.
         IndexError: If a gate acts on a qudit outside the circuit.
     """
@@ -7103,7 +7103,7 @@ def _run_probes(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb, 
     Returns:
         tuple: (ptr, tgt, val), the response of probe k being the entries
             ptr[k]:ptr[k + 1] of tgt (targets, in increasing order) and val
-            (non-zero coefficients mod q).
+            (non-zero coefficients mod d).
     """
     n = len(probe_op)
     n_threads = _thread_count() if n >= _PROBE_PARALLEL_MIN else 1
@@ -7153,7 +7153,7 @@ def _probe_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb
     first in the circuit. A slot is freed once its frame is back to zero, and
     the probe ends when no slots are left or no ops remain.
 
-    `mul_a` and `mul_inv` hold, per op, the MUL scalar a mod q and its inverse
+    `mul_a` and `mul_inv` hold, per op, the MUL scalar a mod d and its inverse
     (1 for every other op).
 
     The output starts with room for `cap` entries and doubles whenever a
@@ -7371,9 +7371,9 @@ def _backward_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, 
     """
     The response of every unit-fault probe, from one backward sweep over the circuit.
 
-    Map 2u (2u + 1) is the response of a unit X (Z) fault on qudit u placed at
+    Map 2q (2q + 1) is the response of a unit X (Z) fault on qudit q placed at
     the current point of the sweep: a sparse vector of targets, sorted, with
-    non-zero values mod q. At the end of the circuit every map is zero. Going
+    non-zero values mod d. At the end of the circuit every map is zero. Going
     back over op i turns the maps after it into the maps before it, by the
     transpose of the op's frame rule in `_probe_kernel`: a fault before the op
     becomes some combination of unit faults after it, plus the record it
@@ -7408,7 +7408,7 @@ def _backward_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, 
         np.ndarray: ptr, tgt and val in one array, as `_split_responses`
             reads it, probe k's response being the entries ptr[k]:ptr[k + 1]
             of tgt (targets, in increasing order) and val (non-zero
-            coefficients mod q). The kernel returns one array and not a tuple
+            coefficients mod d). The kernel returns one array and not a tuple
             because numba does not check for errors while it boxes a tuple of
             arrays, and a signal handler that raises then (Ctrl-C) crashes
             the process instead of raising.
@@ -7676,7 +7676,7 @@ def _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt, 
     The line mechanisms of `DetectorErrorModel.to_lines`, in canonical form.
 
     For each mechanism (generators gen_ptr[i]:gen_ptr[i + 1], entries ent_ptr[g]:ent_ptr[g + 1]
-    with coefficients already reduced mod q), every point of `_projective_points(d, k)` in the
+    with coefficients already reduced mod d), every point of `_projective_points(d, k)` in the
     same order gives sum_j point_j * generator_j. Non-zero results are sorted by target and
     scaled so the first coefficient is 1, as `merge_lines` does.
 
@@ -7688,7 +7688,7 @@ def _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt, 
 
     Returns:
         tuple: (n_lines, n_entries, bad). bad is -1, or the index of a line whose leading
-            coefficient is not invertible mod q; that line is the last one, left unscaled.
+            coefficient is not invertible mod d; that line is the last one, left unscaled.
     """
     n_mech = gen_ptr.shape[0] - 1
     # Scratch for the largest mechanism, allocated once: k * entries at most for its matrix.
@@ -8005,12 +8005,12 @@ def _sample_plan(mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack
     `mech_table` (`DetectorErrorModel._table_arrays`), and has one generator
     per coordinate of the table. A table mechanism is binned by its total
     probability like any other. The value is the
-    coefficient (already reduced mod q), in Montgomery form v * 2**32 mod q
-    when `montgomery` (odd q). info[k] = (block offset, probability bits) for
+    coefficient (already reduced mod d), in Montgomery form v * 2**32 mod d
+    when `montgomery` (odd d). info[k] = (block offset, probability bits) for
     the k-th mechanism in bin order (bins in increasing probability,
     mechanisms in index order within a bin); always_off holds the blocks of
     pi >= 1. `pack` has dtype `pack_dtype`; int32 is enough when every target
-    is below 2**31 (values are below q, which is below 2**31).
+    is below 2**31 (values are below d, which is below 2**31).
 
     This runs in NumPy rather than numba: it is linear work done once per
     `DetectorErrorModel.sample` call or `compile_sampler`, and leaving it
@@ -8194,9 +8194,9 @@ def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_pr
     chain position is the prefix sum of tval along its chain, so it is constant on the pieces
     between consecutive listed positions. Each piece with a non-zero total A gives a term for the
     run of its first position, one for the run of its last position if that is another run, and
-    one for every run in between whose net sign is not 0 mod q (net_runs, sorted). A term is
+    one for every run in between whose net sign is not 0 mod d (net_runs, sorted). A term is
     (run, W, A), W the sum of the signs of the run's positions inside the piece, from the prefix
-    sums sign_prefix of the signs. Terms with W = 0 mod q or a run with an empty row img
+    sums sign_prefix of the signs. Terms with W = 0 mod d or a run with an empty row img
     (run_live 0) are left out. tlist[:nt] is sorted in place. The terms go to term_run, term_w
     and term_a, which have room for 2 nt plus the number of runs, and their number is returned.
     """
@@ -8246,7 +8246,7 @@ def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_pr
                 else:
                     r = last
                     w = sign_prefix[stop] - sign_prefix[run_start[last]]
-                # W mod q. |W| is a sum of signs, usually below q, so the division is rarely needed.
+                # W mod d. |W| is a sum of signs, usually below d, so the division is rarely needed.
                 if w < 0:
                     w += d
                 if w < 0 or w >= d:
@@ -8276,7 +8276,7 @@ def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, chain, term_ru
     (run, W, A). For each term, in that order, the
     function first draws the coin u_k of each gauge column k of the run's row kappa' (the gauge
     row in the coordinates of section 15.4) that the shot has not drawn yet (ustamp[k] != shot),
-    uniform on Z_q from the random state (s0, s1, s2, s3) by the coefficient draw of the walk,
+    uniform on Z_d from the random state (s0, s1, s2, s3) by the coefficient draw of the walk,
     and marks it drawn. The coefficient of the term is lam W A (A / 2 + b + kappa' . u), and the
     term is that coefficient times the run's row img. Every product of two residues is below
     2**62 and is reduced before the next one. Returns the random state. `_sample_chunks_magic`
@@ -8483,7 +8483,7 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
     fire; `_sample_chunks_sparse` (`sparse`) and `_sample_chunks_sparse_fired`
     (both), which write sparse detector rows; and `_sample_chunks_magic`
     (`axes`), the walk of `sdim.magic.MagicSampler`; and `_sample_chunks_bits`
-    (`bit_rows`), which fills bit-packed rows at q = 2. All of them come from the
+    (`bit_rows`), which fills bit-packed rows at d = 2. All of them come from the
     one source below, so they read the same random numbers in the same order
     and give the same rows, and a change to the walk reaches all of them. The
     flags are constants of each variant, and numba removes the code of the
@@ -8541,24 +8541,24 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
         so the random stream is the same as visiting every bin in every shot.
 
         A firing mechanism adds sum_j a_j * generator_j, with each a_j uniform on
-        Z_q. The skip reads only the top 53 bits of its draw r (`_open_unit`), so
+        Z_d. The skip reads only the top 53 bits of its draw r (`_open_unit`), so
         the low _SKIP_FREE_BITS = 11 bits of r are uniform and independent of the
-        skip, of the coin and of every other draw: at q = 2 they are the first 11
+        skip, of the coin and of every other draw: at d = 2 they are the first 11
         coefficients of a binned mechanism, a_j = bit j of r, with no further
         draw. Every other coefficient comes from Lemire's method on 32-bit
         halves of draws, the top half of a draw then its low half (independent
         uniform 32-bit numbers), each mechanism starting with a new draw:
-        (x * q) >> 32 is uniform once halves x whose product's low half falls
-        below thresh = 2**32 mod q are rejected. For odd q, nprime is -q^-1 mod 2**32 and a * v mod q is a
-        Montgomery product with R = 2**32 (the packed value is v * R mod q); for
-        even q, nprime is 0 and the product uses %. With q < 2**31 every
+        (x * d) >> 32 is uniform once halves x whose product's low half falls
+        below thresh = 2**32 mod d are rejected. For odd d, nprime is -d^-1 mod 2**32 and a * v mod d is a
+        Montgomery product with R = 2**32 (the packed value is v * R mod d); for
+        even d, nprime is 0 and the product uses %. With d < 2**31 every
         intermediate value stays below 2**64.
 
         Earlier versions drew a firing candidate's coefficients before its skip,
         each by Lemire's method on the top half of a new draw. In both streams
         the coin, the skip and the coefficients of a candidate are functions of
         disjoint sets of independent uniform bits, each coefficient is uniform
-        on Z_q (Lemire's rejection is exact on any uniform 32-bit numbers), and
+        on Z_d (Lemire's rejection is exact on any uniform 32-bit numbers), and
         where the next candidate falls depends only on the skip, so both streams
         sample the same law of rows; only the seeded rows differ.
         Shots still come in blocks of 256 with their own SplitMix64 states, so
@@ -8568,15 +8568,15 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
         sum_j c_j * generator_j, with (c_j) one row of table t. A table of one
         row draws nothing. Otherwise the row comes from the table's alias table
         in two draws: a slot i uniform among the rows by Lemire's method, as
-        above with the number of rows for q, then row i when the next 64-bit
+        above with the number of rows for d, then row i when the next 64-bit
         draw is below tab_keep of the slot and row tab_alias of the slot
         otherwise. The coefficients are plain residues and the packed values
         are the same as for the other mechanisms, so the products are the same
         Montgomery products. A generator whose coefficient is 0 is skipped. The
         cost of a firing is its entries, whatever the number of rows.
 
-        det and obs may have any integer dtype that holds q - 1. Each entry is
-        read into an int64, the residue added there and reduced below q, and the
+        det and obs may have any integer dtype that holds d - 1. Each entry is
+        read into an int64, the residue added there and reduced below d, and the
         result stored back, so a narrow dtype gives the same values as int64.
 
         The arguments after tab_coef (`extra`) depend on the variant (see
@@ -8596,7 +8596,7 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
           dirty, capacity). The fired lists are recorded
           only by the second, and come back empty from the first. The
           detectors of a shot add up in acc, a scratch row of nd entries in
-          the narrowest dtype that holds q - 1, which belongs to the calling
+          the narrowest dtype that holds d - 1, which belongs to the calling
           thread and is reused from call to call. Bit t of the bitmap `marks`
           (one bit per detector) says whether detector t was touched in the
           current shot. Every addition appends t to `touched` and moves the end
@@ -8618,7 +8618,7 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
           memory follows the number of non-zero detectors. The values have the
           dtype of `obs`. The detector arrays come back as the used part
           of the buffers, without a copy.
-        - `_sample_chunks_bits`: (nd,), the number of detectors. q is 2, and
+        - `_sample_chunks_bits`: (nd,), the number of detectors. d is 2, and
           det and obs are uint8 rows in the format of stim's bit_packed=True:
           target t is bit t % 8 of byte t // 8, and adding 1 flips it.
         - `_sample_chunks_magic`: (n_real, inv2, lam, ch_end, run_of,
@@ -9008,12 +9008,12 @@ def _replay_fired(det, obs, d, offsets, mechanism_index, coefficient_offsets, co
     The lists are those of a `FiredMechanisms`, already checked. Mechanism
     m has generators gen_ptr[m] .. gen_ptr[m + 1] - 1, and generator g has
     the entries ent_ptr[g] .. ent_ptr[g + 1] - 1 of ent_tgt and ent_val
-    (residues mod q), as `DetectorErrorModel._flatten` lays them out. A
+    (residues mod d), as `DetectorErrorModel._flatten` lays them out. A
     subgroup mechanism (mech_table[m] < 0) multiplies generator j by its
     j-th listed coefficient. A table mechanism multiplies it by entry j of
     the listed row of its table in tab_coef (`_table_arrays`). A product
     of two residues below 2**31 fits an int64, so the arithmetic is plain
-    % q. This shares no code with the samplers' firing loops.
+    % d. This shares no code with the samplers' firing loops.
     """
     nd = det.shape[1]
     for s in range(det.shape[0]):
@@ -9042,10 +9042,10 @@ def _replay_fired(det, obs, d, offsets, mechanism_index, coefficient_offsets, co
 
 def _canonical_line(gen: dict, d: int):
     """
-    Reduces a sparse vector mod q, sorts it by target and scales it so its first entry is 1.
+    Reduces a sparse vector mod d, sorts it by target and scales it so its first entry is 1.
 
     Returns (key, scaled), key being the hashable tuple of scaled's items. If no entry is
-    non-zero mod q, or the first one is not invertible mod q (composite q), the vector cannot
+    non-zero mod d, or the first one is not invertible mod d (composite d), the vector cannot
     be scaled that way: the result is (None, the reduced, sorted vector), and the caller does
     not merge it with any other. The entries are Python ints (`merge_lines` converts NumPy
     integers first).
@@ -9053,7 +9053,7 @@ def _canonical_line(gen: dict, d: int):
     items = sorted(gen.items())
     lead = items[0][1] % d if items else 0
     if lead and math.gcd(lead, d) == 1:
-        # The usual case. A unit multiple of an entry is 0 mod q only if the entry is, so one
+        # The usual case. A unit multiple of an entry is 0 mod d only if the entry is, so one
         # pass reduces, drops the zeros and scales.
         inv = pow(lead, -1, d)
         scaled = {t: r for t, v in items if (r := v * inv % d)}
@@ -9068,7 +9068,7 @@ def _canonical_line(gen: dict, d: int):
 
 
 def _projective_points(d: int, k: int):
-    """Yields one point on each line through the origin of Z_q^k, scaled so its first non-zero coordinate is 1."""
+    """Yields one point on each line through the origin of Z_d^k, scaled so its first non-zero coordinate is 1."""
     for lead in range(k):
         for tail in itertools.product(range(d), repeat=k - lead - 1):
             yield (0,) * lead + (1,) + tail
@@ -9117,7 +9117,7 @@ class GeneratorLineModel(DetectorErrorModel):
 
 def _insert_reduced(rref: dict, vec: dict, d: int) -> bool:
     """
-    Adds `vec` to a reduced row echelon basis mod the prime q, if it is independent of it.
+    Adds `vec` to a reduced row echelon basis mod the prime d, if it is independent of it.
 
     `rref` maps a pivot target to a row whose smallest target is that pivot, with coefficient 1
     there and 0 at every other pivot. `vec` holds non-zero residues. Returns whether the basis
@@ -9156,7 +9156,7 @@ def _insert_reduced(rref: dict, vec: dict, d: int) -> bool:
 
 def _reduced_basis(gens: list, d: int, nd: int) -> list:
     """
-    A basis of the span of `gens` mod the prime q with as many vectors of small detector weight as possible.
+    A basis of the span of `gens` mod the prime d with as many vectors of small detector weight as possible.
 
     `gens` are sparse vectors of non-zero residues, none empty. Targets below nd are detectors,
     and the weight of a vector is the number of detectors it touches. The result has, for
@@ -9215,15 +9215,15 @@ def _reduced_basis(gens: list, d: int, nd: int) -> list:
 
 def _table_lines(mech, d: int, rows: dict) -> list:
     """
-    The first-order lines of a table mechanism for a prime q (see `DetectorErrorModel.to_lines`).
+    The first-order lines of a table mechanism for a prime d (see `DetectorErrorModel.to_lines`).
 
-    Row k shifts by s_k = sum_j c_kj g_j mod q. Rows with s_k = 0 are dropped. The others are
+    Row k shifts by s_k = sum_j c_kj g_j mod d. Rows with s_k = 0 are dropped. The others are
     grouped by the line s_k spans (the key of `_canonical_line`, so s and a * s for a unit a
     share a group), and each group, in order of its first row, becomes one line mechanism on its
-    scaled shift with probability min(1, r * q / (q - 1)), r being the `math.fsum` of the
+    scaled shift with probability min(1, q * d / (d - 1)), q being the `math.fsum` of the
     group's probabilities. Every line has the mechanism's source. `rows` caches the rows of each
     table as Python lists, by id(table), while the caller keeps the tables alive. The cost is the
-    number of rows times the entries of the generators, whatever q is, and scaling a shift takes
+    number of rows times the entries of the generators, whatever d is, and scaling a shift takes
     one `pow(a, -1, d)`.
 
     Raises:
@@ -9261,7 +9261,7 @@ def _table_lines(mech, d: int, rows: dict) -> list:
 
 def _generator_lines(mechs: list, d: int, nd: int):
     """
-    The mechanisms of `DetectorErrorModel.to_generator_lines` for a prime q.
+    The mechanisms of `DetectorErrorModel.to_generator_lines` for a prime d.
 
     Returns (lines, line_mechanism, approximate): the line mechanisms, the index in `mechs` of the
     source of each, and whether some mechanism of `mechs` has rank 2 or more or is a table

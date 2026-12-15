@@ -6,12 +6,12 @@ docstring of `QuditUnionFindDecoder` (src/shepherd/decoders/union_find.py).
     python benchmarks/union_find_edges_table.py 7 7 --seeds 1 2 3   # one row, other seeds
     python benchmarks/union_find_edges_table.py --time              # with decode times
 
-The model is the d x d surface code memory circuit with d rounds (`LogicalErrorRate(q,
+The model is the L x L surface code memory circuit with d rounds (`LogicalErrorRate(q,
 rounds="d")`), circuit-level noise p = 0.006 with two_qudit="N2", and its detector error model.
 For each seed the script samples 40,000 shots from the model (`dem.compile_sampler(seed)`) and
 decodes the same shots with both edge models. A shot is an error when any predicted observable
 differs from the sampled one mod q; "no decoding" counts the shots with any non-zero observable.
-It prints one line per seed, then one line per (d, q) as the table gives it: the mean and, in
+It prints one line per seed, then one line per (L, q) as the table gives it: the mean and, in
 parentheses, the range over the seeds, the edge counts of both models, the ratio of the total
 errors (lines / generators) and whether generators made fewer errors on every seed.
 

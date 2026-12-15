@@ -3,13 +3,13 @@ Checks of the statevector oracle in tests/_statevector.py against sdim's own sim
 an independent copy of a dense simulator kept as a second reference.
 
 - Its gate matrices equal sdim.unitary's.
-- On random Clifford circuits with mid-circuit M, M_X and RESET (q = 2, 3, 5), the tableau and the
+- On random Clifford circuits with mid-circuit M, M_X and RESET (d = 2, 3, 5), the tableau and the
   frame sampler only produce records of non-zero exact probability, at the exact frequencies.
-- On small noisy circuits (q = 3, 5), its exact law equals the law of sdim.dem's model, frame samples
+- On small noisy circuits (d = 3, 5), its exact law equals the law of sdim.dem's model, frame samples
   follow it, and a forced fault gives the response that sdim.dem and the frame simulator's
   enumeration mode give.
 - On a two-qudit magic state protocol, written as an sdim Circuit, its law equals the law of the
-  second reference for a sample of fault sets (q = 3, 5).
+  second reference for a sample of fault sets (d = 3, 5).
 """
 
 import itertools
@@ -332,7 +332,7 @@ def test_noisy_law_matches_the_dem_and_the_frame_sampler(d, seed):
 
 def _unit_response(location, d, n_targets, paulis):
     """
-    sum of x * response(X) + z * response(Z) over the qudits of a noise location, mod q.  Its unit
+    sum of x * response(X) + z * response(Z) over the qudits of a noise location, mod d.  Its unit
     faults are X then Z on each qudit, only X for channel 'f' and only Z for 'p'.
     """
     if location.channel == "f":
@@ -437,7 +437,7 @@ def test_oracle_refuses_what_it_cannot_do():
 
 @pytest.mark.parametrize("d", (65537, 1000003, 2147483629))
 def test_oracle_is_a_small_d_tool(d):
-    """At large q the oracle refuses by name at once, before it allocates anything of size q."""
+    """At large d the oracle refuses by name at once, before it allocates anything of size d."""
     small_d = r"^the statevector oracle is a small-d test tool: "
     c = Circuit(2, d)
     c.add_gate("T", 0)

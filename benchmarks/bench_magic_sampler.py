@@ -4,10 +4,10 @@ Size and dimension sweep of the exact sampler `sdim.magic.compile_sampler`.
 Two memory circuits with a layer of T gadgets after the middle round, under
 circuit-level noise of strength p (0.001 by default):
 
-- `--code rep`: the X-basis repetition memory of distance d with d rounds and
+- `--code rep`: the X-basis repetition memory of distance L with L rounds and
   round-difference detectors (`memory_circuit` of bench_magic_analysis.py),
   with an N1 after every H, RESET, T and T_INV, an N2 after every CNOT and
-  CNOT_INV, and a Z-type N1 before every M_X, all at rate p. It has 2 d T
+  CNOT_INV, and a Z-type N1 before every M_X, all at rate p. It has 2 L T
   gates.
 - `--code surface`: the Z-basis surface code memory of shepherd,
   `LogicalErrorRate(q, rounds="d").build(surface_code(L, q))`, with on every
@@ -17,7 +17,7 @@ circuit-level noise of strength p (0.001 by default):
   SUM, a shift before M and after RESET). It has 2 n T gates, n the number of
   data qudits.
 
-For each d and q the script prints the size of the model, the time to build
+For each L and d the script prints the size of the model, the time to build
 it (`sdim.magic.model`) and to pack it (`MagicSampler`), and the time per
 shot of `sample` (the best of a few calls after one call
 that compiles the kernel), in dtype "auto". A call draws about `--entries`
@@ -30,7 +30,7 @@ rotate a live axis, and "coins" the mean number of gauge columns per rotated
 live axis. Each point runs in its own process with one sampler thread
 (NUMBA_NUM_THREADS=1, so that the times are per core), and the growth of the
 peak resident memory during the sampling calls is given in MiB. The last
-lines are the exponents of a power-law fit against d and against the number
+lines are the exponents of a power-law fit against L and against the number
 of detectors.
 
     python benchmarks/bench_magic_sampler.py --code rep --distances 21 41 81 161 321 --d 3 2147483629

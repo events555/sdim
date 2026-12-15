@@ -396,7 +396,7 @@ def test_apply_errors_are_those_of_the_per_gate_path():
 
 @pytest.mark.parametrize("q", (3,) + LARGE)
 def test_large_distance_circuit_in_seconds(q):
-    """d = 25 has 255,728 operations, and the time does not depend on q."""
+    """L = 25 has 255,728 operations, and the time does not depend on q."""
     start = time.perf_counter()
     code = surface_code(25, q)
     clean = LogicalErrorRate(q, rounds="d").build(code)

@@ -1,7 +1,7 @@
 """
 Checks that two sdim checkouts' DEM samplers sample the same distribution, by the two-proportion
 z-tests of `harness.compare_stats`: every detector's and observable's non-zero rate, every pair's
-joint rate and, for q > 2, every value's rate (q <= 16) and the rate of D_i + c D_j != 0 (mod q).
+joint rate and, for d > 2, every value's rate (d <= 16) and the rate of D_i + c D_j != 0 (mod d).
 
     python benchmarks/compare/dem_stream_check.py --ref /path/to/old/checkout --shots 1000000
 

@@ -81,7 +81,7 @@ def test_t_is_unitary_with_the_stated_phases(d):
 
 @pytest.mark.parametrize("d", PRIMES)
 def test_t_to_the_d(d):
-    """T^3 = Z at q = 3 (so T has order 9); T^q = I for q >= 5."""
+    """T^3 = Z at d = 3 (so T has order 9); T^d = I for d >= 5."""
     t = generate_t_matrix(d)
     if d == 3:
         assert np.allclose(mp(t, 3), generate_z_matrix(3))
@@ -107,8 +107,8 @@ def test_t_is_third_level(d):
 @pytest.mark.parametrize("d", PRIMES)
 def test_t_conjugates_x_as_documented(d):
     """
-    q = 3: T X T^dag = xi X diag(1, w^-1, 1) = xi X (P Z)^-1, and diag(1, w^-1, 1) = w^(k^2 + k).
-    q >= 5: T X T^dag = w^(1/6) X P Z.
+    d = 3: T X T^dag = xi X diag(1, w^-1, 1) = xi X (P Z)^-1, and diag(1, w^-1, 1) = w^(k^2 + k).
+    d >= 5: T X T^dag = w^(1/6) X P Z.
     """
     w = np.exp(2j * np.pi / d)
     t, x, z, p = generate_t_matrix(d), generate_x_matrix(d), generate_z_matrix(d), generate_p_matrix(d)
@@ -125,7 +125,7 @@ def test_t_conjugates_x_as_documented(d):
 
 @pytest.mark.parametrize("d", PRIMES)
 def test_relation_to_howard_vala(d):
-    """arXiv:1206.1598, Eq. (24) for q >= 5 and Eq. (27) / (29) at q = 3."""
+    """arXiv:1206.1598, Eq. (24) for d >= 5 and Eq. (27) / (29) at d = 3."""
     t = generate_t_matrix(d)
     if d == 3:
         zeta = np.exp(2j * np.pi / 9)
@@ -143,7 +143,7 @@ def test_relation_to_howard_vala(d):
 
 @pytest.mark.parametrize("d", PRIMES)
 def test_relation_to_campbell_anwar_browne(d):
-    """arXiv:1205.3104, Eqs. (6) and (7): M_d = c T^-1 P^-1 at q = 3 (m = 2), c T P^-1 Z^(-1/2) for q >= 5 (m = 1)."""
+    """arXiv:1205.3104, Eqs. (6) and (7): M_d = c T^-1 P^-1 at d = 3 (m = 2), c T P^-1 Z^(-1/2) for d >= 5 (m = 1)."""
     m = 2 if d == 3 else 1
     lam = [d * comb(j, 3) - j * comb(d, 3) + comb(d + 1, 4) for j in range(d)]
     cab = np.diag([np.exp(2j * np.pi * l * d ** (m - 2) / d ** m) for l in lam])
@@ -157,7 +157,7 @@ def test_relation_to_campbell_anwar_browne(d):
 
 @pytest.mark.parametrize("d", PRIMES)
 def test_relation_to_watson_campbell_anwar_browne(d):
-    """arXiv:1503.08800: Eq. (7) at q = 3 is T itself; Eq. (6) for q >= 5 is T^6."""
+    """arXiv:1503.08800: Eq. (7) at d = 3 is T itself; Eq. (6) for d >= 5 is T^6."""
     t = generate_t_matrix(d)
     if d == 3:
         gamma = np.exp(2j * np.pi / 9)
@@ -169,7 +169,7 @@ def test_relation_to_watson_campbell_anwar_browne(d):
         assert np.allclose(t, mp(watson, pow(6, -1, d)))
 
 
-# The checks tests/test_unitary_protocols.py runs on the gates of sdim.unitary, which exist at every q.
+# The checks tests/test_unitary_protocols.py runs on the gates of sdim.unitary, which exist at every d.
 _CIRQ_CHECKS = [getattr(cirq.testing, name) for name in (
     "assert_specifies_has_unitary_if_unitary",
     "assert_has_consistent_qid_shape",
@@ -379,7 +379,7 @@ def test_tableau_apply_gate_refuses_t(d):
 
 
 def test_composite_tableau_refuses_t_built_without_add_gate():
-    """add_gate refuses T at q = 4, but an instruction built by hand still reaches no simulator."""
+    """add_gate refuses T at d = 4, but an instruction built by hand still reaches no simulator."""
     c = Circuit(2, 4)
     c.add_gate("H", 0)
     instruction = CircuitInstruction(c.gate_data, "T", 0)
@@ -434,7 +434,7 @@ def test_the_same_circuit_without_t_still_runs():
 
 
 # --------------------------------------------------------------------------
-# Large dimensions: nothing here costs anything in q
+# Large dimensions: nothing here costs anything in d
 
 LARGE_PRIMES = (65537, 1000003, 2147483629)
 # Composites that a weak primality test could take for primes: strong pseudoprimes to the first bases
@@ -520,7 +520,7 @@ def test_large_dimension_refusals(d):
     for build in (DetectorErrorModel.from_circuit, compile_unit_responses, lambda x: _compile(x, backward=False)):
         with pytest.raises(ValueError, match=_refused("T", r"sdim\.dem")):
             build(c)
-    # The legacy DEM lists q**2 - 1 errors per N1 gate; the refusal comes before that.
+    # The legacy DEM lists d**2 - 1 errors per N1 gate; the refusal comes before that.
     with pytest.raises(ValueError, match=_refused("T", r"sdim\.dem_legacy")):
         LegacyDetectorErrorModel.from_circuit(c)
 
@@ -537,8 +537,8 @@ def _large_t_circuit(d, num_qudits=50, layers=400):
 
 def test_memory_and_refusals_do_not_depend_on_d():
     """
-    A circuit of 30,450 gates, 20,000 of them T or T_INV, takes the same memory at q = 5 and
-    q = 2147483629, and the refusals work at both.  The last refusals scan the whole circuit,
+    A circuit of 30,450 gates, 20,000 of them T or T_INV, takes the same memory at d = 5 and
+    d = 2147483629, and the refusals work at both.  The last refusals scan the whole circuit,
     since its only T_INV comes last.  (Their time is measured in the task report, not asserted.)
     """
     import tracemalloc

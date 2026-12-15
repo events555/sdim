@@ -1,7 +1,7 @@
 """
 The compile pipeline of the frame samplers in sdim._native against the Python and numba path it
 replaces (SDIM_NO_NATIVE=1 runs only the latter): the same arrays, the same reference shot, the
-same final tableau and the same draws from `random`, on random circuits at q = 2, 3, 5, 7, 65537
+same final tableau and the same draws from `random`, on random circuits at d = 2, 3, 5, 7, 65537
 and 2147483629 with every gate the parser takes, resets, measurements and noise.
 """
 
@@ -9,6 +9,7 @@ import copy
 import math
 import pickle
 import random
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -195,9 +196,10 @@ def test_simulate_one_shot_keeps_the_results_before_a_draw_that_raises(d, monkey
     _assert_same_simulation(_measurement_heavy(d, 9, 200, 77), 1, monkeypatch, draw)
 
 
-def test_simulate_one_shot_packed_tableau_is_read_like_the_tableau(monkeypatch):
-    """The q=2 shot keeps its tableau packed: every way of reading it gives the loop's tableau."""
-    circuit = _measurement_heavy(2, 9, 200, 5)
+@pytest.mark.parametrize("d", [2, 3, 65537])
+def test_simulate_one_shot_lazy_tableau_is_read_like_the_tableau(monkeypatch, d):
+    """Every way of reading the private native state gives the loop's tableau."""
+    circuit = _measurement_heavy(d, 9, 200, 5)
     reads = (lambda p: p.stabilizer_tableau, lambda p: pickle.loads(pickle.dumps(p)).stabilizer_tableau,
              lambda p: copy.deepcopy(p).stabilizer_tableau, lambda p: p.__getstate__()["stabilizer_tableau"],
              lambda p: copy.copy(p).stabilizer_tableau)
@@ -205,17 +207,45 @@ def test_simulate_one_shot_packed_tableau_is_read_like_the_tableau(monkeypatch):
         oracle = read(_simulate_once(circuit, 2, False, monkeypatch)[0])
         program = _simulate_once(circuit, 2, True, monkeypatch)[0]
         assert program.__dict__["_lazy_tableau"] is not None
-        assert program._tableau_size() == (9, 2)
+        assert program._tableau_size() == (9, d)
         tableau = read(program)
         assert "_lazy_tableau" not in vars(program)
         assert list(vars(tableau)) == list(vars(oracle))
         for name in ARRAYS:
             assert getattr(tableau, name).dtype == getattr(oracle, name).dtype
             np.testing.assert_array_equal(getattr(tableau, name), getattr(oracle, name))
-    # A tableau set after the shot replaces the packed one.
+    # A tableau set after the shot replaces the private one.
     program = _simulate_once(circuit, 2, True, monkeypatch)[0]
     program.stabilizer_tableau = oracle
     assert program.stabilizer_tableau is oracle and "_lazy_tableau" not in vars(program)
+
+
+def test_dense_shots_keep_independent_state_across_threads_and_reuse(monkeypatch):
+    circuit = _measurement_heavy(3, 9, 200, 5)
+    oracle = _simulate_once(circuit, 2, False, monkeypatch)[0].stabilizer_tableau
+    monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", True)
+
+    def shot(seed):
+        random.seed(seed)
+        program = Program(circuit)
+        program.sample_measurements(1, method="tableau")
+        assert "_lazy_tableau" in vars(program)
+        return program
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        first = worker.submit(shot, 2).result()
+        worker.submit(shot, 3).result()
+    # Read outside the creating thread, after it exits. Its storage can now be
+    # recycled on this thread, but none of the materialized arrays can be.
+    saved = first.stabilizer_tableau
+    other = shot(4)
+    shot(5)
+    again = shot(2)
+    other.stabilizer_tableau.x_block.fill(-1)
+    for name in ARRAYS:
+        expected = getattr(oracle, name)
+        np.testing.assert_array_equal(getattr(saved, name), expected)
+        np.testing.assert_array_equal(getattr(again.stabilizer_tableau, name), expected)
 
 
 @pytest.mark.parametrize("d", [2, 5])
@@ -303,10 +333,10 @@ def test_native_shot_results_match_with_and_without_the_table():
     for cls, fast, table in ((MeasurementResult, True, None), (MeasurementResult, True, "table"),
                              (Result, False, "table"), (MeasurementResult, False, [None])):
         program = Program(circuit)
-        lazy = runner.bits_shot(program._shot_initial(), False)
+        lazy = runner.lazy_shot(program._shot_initial(), False)
         if table == "table":
-            runner.run_bits_results(lazy, cls, fast, [[] for _ in range(lazy.num_qudits)])
-            lazy = runner.bits_shot(program._shot_initial(), False)
+            runner.run_lazy_results(lazy, cls, fast, [[] for _ in range(lazy.num_qudits)])
+            lazy = runner.lazy_shot(program._shot_initial(), False)
             table = runner._measured_table
         random.seed(4)
         results = [[] for _ in range(lazy.num_qudits)]
@@ -497,8 +527,9 @@ def test_prepare_frame_matches_the_python_path_on_random_ir(d, monkeypatch):
     assert 30 < errors < 270
 
 
+@pytest.mark.parametrize("expose", [False, True])
 @pytest.mark.parametrize("d", [2, 3, 5, 65537])
-def test_tableau_runner_compiles_like_the_python_path(d, monkeypatch):
+def test_tableau_runner_compiles_like_the_python_path(d, expose, monkeypatch):
     """runner_codes gives the codes, rows and measured indices of the mask path, unusual operations included."""
     from sdim.tableau.tableau_prime import ExtendedTableau
     rng = random.Random(d + 1)
@@ -523,6 +554,8 @@ def test_tableau_runner_compiles_like_the_python_path(d, monkeypatch):
         if trial % 4 == 0:
             c.add_gate("M", n - 1)
             c.add_gate("DETECTOR", expr="rec[-1]")
+        if expose:
+            _ = c.operations
         tableau = ExtendedTableau(n, d)
         program = Program(c)
         compiled = TableauRunner.compile([c], tableau, program._qudit_positions, False, 4)

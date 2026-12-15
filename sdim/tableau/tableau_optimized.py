@@ -8,9 +8,9 @@ There are two families of kernels here.
   leave the touched entries unreduced; `ExtendedTableau` reduces them afterwards.
 
 * The numba kernels (names starting with an underscore) are the fast path.  `ExtendedTableau` uses
-  them only for C-contiguous, writeable int64 arrays when the dimension q is odd or 2 and below
-  2**31, and only when numba's JIT is on (`JIT_ENABLED`).  The phase order (q for odd q, 4 for
-  q = 2) is then also below 2**31.  These kernels read every entry reduced (mod q for the X and Z
+  them only for C-contiguous, writeable int64 arrays when the dimension d is odd or 2 and below
+  2**31, and only when numba's JIT is on (`JIT_ENABLED`).  The phase order (d for odd d, 4 for
+  d = 2) is then also below 2**31.  These kernels read every entry reduced (mod d for the X and Z
   blocks, mod the order for the phases), write back fully reduced values, and compute exactly the
   same results as the reference path.
 
@@ -150,8 +150,8 @@ def cnot_inv_optimized(x_block, z_block, destab_x_block, destab_z_block,
 # Fast path: numba kernels for int64 arrays.
 #
 # Layout: x[row, col] is the X power of stabilizer `col` on qudit `row` (likewise z), and ph[col]
-# is the phase of stabilizer `col`.  q is the dimension, `order` the phase order (q for odd q, 4 for
-# q = 2) and `po` the phase_order factor (1 for odd q, 2 for q = 2), so order == po * q.
+# is the phase of stabilizer `col`.  d is the dimension, `order` the phase order (d for odd d, 4 for
+# d = 2) and `po` the phase_order factor (1 for odd d, 2 for d = 2), so order == po * d.
 # ---------------------------------------------------------------------------------------------
 
 @_kernel
@@ -256,7 +256,7 @@ def _reduce_matrix(a, m):
 
 @_kernel
 def _reduce_kernel(x, z, ph, dx, dz, dph, d, order):
-    """The full reduction of ExtendedTableau.modulo: blocks mod q, phases mod the order."""
+    """The full reduction of ExtendedTableau.modulo: blocks mod d, phases mod the order."""
     _reduce_matrix(x, d)
     _reduce_matrix(z, d)
     _reduce_vector(ph, order)
@@ -285,7 +285,7 @@ def _hadamard_rows(xr, zr, ph, d, order, po, inverse, dinv):
             # H: (x, z) -> (-z, x)
             nx = d - zv if zv != 0 else 0
             nz = xv
-        # The phase gains po * nx * nz, and po * (nx * nz mod q) is that mod po * q, the order.
+        # The phase gains po * nx * nz, and po * (nx * nz mod d) is that mod po * d, the order.
         p = ph[i] + po * _mulmod(nx, nz, d, dinv)
         if p >= order:
             p -= order
@@ -315,9 +315,9 @@ def _phase_rows(xr, zr, ph, d, order, po, inverse, oinv):
     for i in range(ph.shape[0]):
         xv = xr[i]
         if po == 2:
-            t = _mulmod(xv, xv, order, oinv)        # even q: the phase gains x**2
+            t = _mulmod(xv, xv, order, oinv)        # even d: the phase gains x**2
         else:
-            t = _triangular_mod(xv, order, oinv)    # odd q: the phase gains x * (x - 1) / 2
+            t = _triangular_mod(xv, order, oinv)    # odd d: the phase gains x * (x - 1) / 2
         if inverse:
             ph[i] = _submod(ph[i], t, order)
             zr[i] = _submod(zr[i], xv, d)
@@ -352,11 +352,11 @@ def _cnot_rows(x, z, c, t, d, inverse):
     if inverse:
         for i in range(x.shape[1]):
             xt[i] = _submod(xt[i], xc[i], d)    # x_t -= x_c
-            zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (q - 1) z_t
+            zc[i] = _addmod(zc[i], zt[i], d)    # z_c -= (d - 1) z_t
     else:
         for i in range(x.shape[1]):
             xt[i] = _addmod(xt[i], xc[i], d)    # x_t += x_c
-            zc[i] = _submod(zc[i], zt[i], d)    # z_c += (q - 1) z_t
+            zc[i] = _submod(zc[i], zt[i], d)    # z_c += (d - 1) z_t
 
 
 @_kernel
@@ -433,7 +433,7 @@ def _first_x_kernel(x, q, d):
 @_kernel
 def _exponentiate_kernel(x, z, ph, col, e, d, order, po):
     """
-    Raises stabilizer `col` to the power e (1 <= e < q), leaving it reduced:
+    Raises stabilizer `col` to the power e (1 <= e < d), leaving it reduced:
     (X^a Z^b)^e = omega^(ab * e(e-1)/2) X^(ea) Z^(eb).
 
     Same result as ExtendedTableau.exponentiate followed by the full reduction in measure.
