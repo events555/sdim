@@ -10,6 +10,11 @@
 # MSVC does not; it is not MSVC (no two-phase lookup, constexpr or template differences).
 # Exit status 1 when a translation unit fails. Macros defined by the headers before the switch
 # (nanobind's NB_MODULE and the like) keep their GNU expansions, as poisoning allows.
+# GNU inline assembly (asm, __asm__) is poisoned as well (MSVC x64 has no inline assembler), and so is
+# every __builtin_* that native/src names, whether or not it is in the fixed list below.
+# Source checks without a compiler follow: native/src must be ASCII (MSVC reads a file without a BOM
+# in the active code page, warning C4819), integer literals must not carry a single L/UL suffix (a C
+# long is 32 bits on Windows, LLP64), and every use of a plain `long` must be in the reviewed list.
 set -u
 SRC=${1:?checkout}
 PY=${2:-}
@@ -83,7 +88,11 @@ EOF
 #pragma GCC poison __builtin_assume __builtin_assume_aligned __builtin_constant_p __builtin_memcpy __builtin_memset
 #pragma GCC poison __builtin_add_overflow __builtin_sub_overflow __builtin_mul_overflow __builtin_ia32_pause
 #pragma GCC poison __get_cpuid __get_cpuid_count __cpuid_count
+#pragma GCC poison asm __asm__ __volatile__ __inline__ __extension__ __alignof__
 EOF
+    # Every GCC builtin named in native/src, so a new one is caught without editing the list above.
+    builtins=$(grep -ohE '\b__builtin_[A-Za-z0-9_]+' "$SRC"/native/src/*.cpp "$SRC"/native/src/*.hpp | sort -u | tr '\n' ' ')
+    [ -n "$builtins" ] && echo "#pragma GCC poison $builtins"
 } > "$OUT/pre.hpp"
 
 fail=0
@@ -98,4 +107,35 @@ for f in "$SRC"/native/src/*.cpp; do
         grep -E 'error' "$OUT/$name.log" | sed "s|$SRC/||" | sort -u | head -20 | sed 's/^/     /'
     fi
 done
+
+# Source checks. A hit fails the run; reviewed `long` uses are listed (file and trimmed line).
+check() {
+    local what=$1 hits=$2
+    if [ -n "$hits" ]; then
+        fail=1
+        echo "FAIL $what"
+        printf '%s\n' "$hits" | head -20 | sed "s|$SRC/||; s/^/     /"
+    else
+        echo "ok   $what"
+    fi
+}
+cd "$SRC/native/src" || exit 2
+check "ascii (C4819)" "$(LC_ALL=C grep -nP '[^\x00-\x7F]' *.cpp *.hpp)"
+check "no single-L literal suffix (LLP64)" "$(grep -nP '\b(0[xX][0-9a-fA-F]+|[0-9]+)[uU]?[lL]\b' *.cpp *.hpp | grep -vP ':\s*//')"
+# Reviewed: circuit_append's int fast paths fall back to exact comparison when an int does not fit
+# a 32-bit long (slower, same results); the other two hold values below 2**31.
+LONG_OK='circuit_append.cpp:long x = PyLong_AsLongAndOverflow(a, &overflow_a), y = PyLong_AsLongAndOverflow(b, &overflow_b);
+circuit_append.cpp:long x = PyLong_AsLongAndOverflow(a, &oa), y = PyLong_AsLongAndOverflow(b, &ob);
+circuit_append.cpp:long id_value = 0;
+circuit_append.cpp:long other_value = PyLong_AsLongAndOverflow(other, &overflow);
+circuit_append.cpp:long kind = (has_control ? 1 : 0) | (has_target ? 2 : 0);
+tableau_run.cpp:nb::object k = nb::steal(PyLong_FromLong(static_cast<long>(std::bit_width(static_cast<U64>(d)))));'
+longs=$(for f in *.cpp *.hpp; do
+    sed -E 's#//.*##; s/long[[:space:]]+(long|double)//g; s/"[^"]*"//g' "$f" | grep -nwE 'long' | while IFS= read -r l; do
+        n=${l%%:*}
+        line=$(sed -n "${n}p" "$f" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+        printf '%s\n' "$LONG_OK" | grep -qxF "$f:$line" || echo "$f:$n: $line"
+    done
+done)
+check "plain long only where reviewed (LLP64)" "$longs"
 exit $fail

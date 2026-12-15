@@ -296,12 +296,12 @@ def test_every_cpython_symbol_of_the_extension_may_stay_undefined_on_macos():
 
 def test_native_sources_keep_gnu_extensions_to_gnu_branches():
     """
-    MSVC, which builds the Windows wheels, has no __int128, __builtin_* or __attribute__, while
-    GCC and clang (also llvm-mingw's) accept them, so only a Windows build would see a use that is
-    not guarded; three files had such uses. Each use must be in a branch that only GCC and clang
-    compile: under defined(__GNUC__), defined(__clang__) or defined(__SIZEOF_INT128__), or after
-    the branch of defined(_MSC_VER) && !defined(__clang__). benchmarks/xplat/windows/msvc_lint.sh
-    checks more.
+    MSVC, which builds the Windows wheels, has no __int128, __builtin_* or __attribute__, and no
+    inline assembly on x64, while GCC and clang (also llvm-mingw's) accept them, so only a Windows
+    build would see a use that is not guarded; four files had such uses. Each use must be in a
+    branch that only GCC and clang compile: under defined(__GNUC__), defined(__clang__) or
+    defined(__SIZEOF_INT128__), or after the branch of defined(_MSC_VER) && !defined(__clang__).
+    benchmarks/xplat/windows/msvc_lint.sh checks more.
     """
     import re
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src")
@@ -309,7 +309,7 @@ def test_native_sources_keep_gnu_extensions_to_gnu_branches():
         pytest.skip("needs the native/ sources")
     gnu = re.compile(r"(?<!!)defined\((__GNUC__|__clang__|__SIZEOF_INT128__)\)")
     msvc = re.compile(r"defined\(_MSC_VER\)\s*&&\s*!defined\(__clang__\)")
-    extension = re.compile(r"__int128|__builtin_\w+|__attribute__")
+    extension = re.compile(r"__int128|__builtin_\w+|__attribute__|\basm\b|__asm\w*")
     bad = []
     for name in sorted(os.listdir(src)):
         if not name.endswith((".cpp", ".hpp", ".h")):
