@@ -1998,7 +1998,10 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         elif fields is not None:
             found = bool(_member(fields[0], _NON_CLIFFORD_TABLE).any())
         else:
-            first = -2 if native is None else native.first_gate_in(operations, _NON_CLIFFORD_SCAN)
+            # first_gate_in gives -2 for any other kind of sequence, and its binding refuses None (a deleted
+            # Circuit.operations), which must raise TypeError on iterating it, as at bc3bd5d.
+            first = (-2 if native is None or type(operations) is not list
+                     else native.first_gate_in(operations, _NON_CLIFFORD_SCAN))
             if first == -2:
                 found = not _NON_CLIFFORD_ID_SET.isdisjoint(map(_GATE_ID, operations))
             else:
