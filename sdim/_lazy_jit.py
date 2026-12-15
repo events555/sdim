@@ -8,8 +8,15 @@ from _thread import RLock
 
 _env_jit_enabled = None
 _no_jit_lock = RLock()
+
+
+def _after_fork_child():
+    global _no_jit_lock
+    _no_jit_lock = RLock()
+
+
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_no_jit_lock._at_fork_reinit)
+    os.register_at_fork(after_in_child=_after_fork_child)
 
 
 def _resolution_lock(jit):

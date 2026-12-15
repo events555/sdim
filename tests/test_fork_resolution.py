@@ -45,6 +45,43 @@ def test_nojit_concurrent_first_kernel_resolves_once():
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+def test_nojit_fork_from_the_resolving_thread():
+    _run("""
+        import os, select, signal
+        from sdim import _jit
+        from sdim.tableau import tableau_optimized as tableau
+
+        read_fd, write_fd = os.pipe()
+        original = _jit._kernel
+        pid = [-1]
+        def forking(*args, **kwargs):
+            pid[0] = os.fork()
+            return original(*args, **kwargs)
+        _jit._kernel = forking
+        try:
+            result = tableau._canon(1, 3)
+            if pid[0] == 0:
+                os.write(write_fd, f"OK {result}".encode())
+        except BaseException as error:
+            if pid[0] == 0:
+                os.write(write_fd, repr(error).encode())
+            else:
+                raise
+        finally:
+            if pid[0] == 0:
+                os._exit(0)
+        os.close(write_fd)
+        ready, _, _ = select.select([read_fd], [], [], 5)
+        if not ready:
+            os.kill(pid[0], signal.SIGKILL)
+        os.waitpid(pid[0], 0)
+        result = os.read(read_fd, 4096)
+        os.close(read_fd)
+        assert ready and result == b"OK 1", result
+    """)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
 def test_nojit_first_kernel_after_fork_during_initialization():
     _run("""
         import os, select, signal, threading, warnings
