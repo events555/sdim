@@ -4217,7 +4217,7 @@ class Program:
             try:
                 tableau = state["initial_tableau"]
             except KeyError:
-                raise AttributeError("'Program' object has no attribute 'initial_tableau'") from None
+                raise AttributeError(f"'{type(self).__name__}' object has no attribute 'initial_tableau'") from None
             if type(tableau) is PendingIdentity:
                 self._make_identity(tableau)
                 tableau = state["initial_tableau"]
@@ -4234,7 +4234,7 @@ class Program:
         try:
             del self.__dict__["initial_tableau"]
         except KeyError:
-            raise AttributeError("initial_tableau") from None
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute 'initial_tableau'") from None
 
     def _make_identity(self, pending) -> None:
         """
