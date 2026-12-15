@@ -296,8 +296,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
             "_edge_v": edge_v,
             "_coef_u": coef_u,
             "_coef_v": coef_v,
-            "_inv_u": _inverses(coef_u, d),
-            "_inv_v": _inverses(coef_v, d),
+            "_inv_u": _inverses_of(coef_u, d),
+            "_inv_v": _inverses_of(coef_v, d),
             "_obs": np.ascontiguousarray(
                 np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables) % d),
         })
@@ -596,8 +596,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 predictions, weights = masks.decode_batch(matched, return_weights=True, bit_packed_shots=True)
             except ValueError:
                 return False
-            ok = certify(packed[:left], n, weights, scale, head, wide, shift,
-                         ball_ptr, ball_node, ball_dist, radius, cycle, ties)
+            native_certify = _native_certify()
+            if native_certify is not None and weights.dtype == np.float64:
+                ok = native_certify(packed[:left], n, weights, scale, head, wide, shift, ball_ptr, ball_node,
+                                    ball_dist, radius, int(cycle), ties)
+            else:
+                ok = certify(packed[:left], n, weights, scale, head, wide, shift,
+                             ball_ptr, ball_node, ball_dist, radius, cycle, ties)
             redo = np.flatnonzero(~ok)
             again = redo.size
             if again:
@@ -871,7 +876,8 @@ def _masks_and_tables(decoder: CompiledMatchingDecoder):
     if found is None:
         return False
     # Loads the kernel now, so that the first block's time is the decoding's alone.
-    certify(np.zeros((0, 1), dtype=np.uint64), found[0], np.zeros(0), *found[1:10], found[12])
+    if _native_certify() is None:
+        certify(np.zeros((0, 1), dtype=np.uint64), found[0], np.zeros(0), *found[1:10], found[12])
     width = -(-decoder._num_nodes // 8)
     keep = np.zeros(8 * width, dtype=np.uint8)
     keep[:decoder._num_nodes] = decoder._matchable
@@ -1140,6 +1146,19 @@ def _native_presolve():
     return getattr(_sdim_native(), "decode_presolve", None)
 
 
+def _native_certify():
+    """
+    `_certify.certify` in sdim's native module (`decode_certify`, which takes the same arguments
+    with an int `cycle` and float64 weights and gives the same results), or None.
+    """
+    return getattr(_sdim_native(), "decode_certify", None)
+
+
+def _native_inverses():
+    """`_inverses` in sdim's native module (`decode_inverses`, for d >= 1), or None."""
+    return getattr(_sdim_native(), "decode_inverses", None)
+
+
 def _cpp_pymatching():
     """PyMatching's C++ module, or None."""
     try:
@@ -1217,6 +1236,15 @@ _NO_PAIRS = np.zeros((0, 2), dtype=np.int64)
 
 # Status codes of _lift_pass.
 _OK, _NO_EDGE, _NOT_INVERTIBLE = 0, 1, 2
+
+
+def _inverses_of(values, d):
+    """`_inverses`, in sdim's native module when it has it and d is an int from 1 to 2**63 - 1."""
+    native = _native_inverses()
+    if (native is not None and type(d) is int and 0 < d < 1 << 63 and isinstance(values, np.ndarray)
+            and values.dtype == np.int64 and values.ndim == 1 and values.flags.c_contiguous):
+        return native(values, d)
+    return _inverses(values, d)
 
 
 @_kernel
