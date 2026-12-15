@@ -14,8 +14,7 @@ nice -n 10 python benchmarks/compare/run.py --quick    # a smoke run of every su
 Run it from the repository root with the sdim environment active and the checkout on the path
 (`export PYTHONPATH=$PWD:$PWD/shepherd/src`). Each other tool runs in its own virtual
 environment, whose Python the runner takes from `--python TOOL=PATH` or the environment variable
-`COMPARE_PYTHON_<TOOL>`. There are no defaults. The results in `results/` were made with these
-environments (installed as in "Environments" below):
+`COMPARE_PYTHON_<TOOL>`. There are no defaults for competitors. These are example paths for the installs in "Environments" below; see [the comparison](../COMPARISON.md) for the recorded run:
 
 ```bash
 export COMPARE_PYTHON_STIM=/root/venv-stim/bin/python
