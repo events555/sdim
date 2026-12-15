@@ -142,7 +142,7 @@ Run it from the repository root, with sdim and shepherd installed:
     python benchmarks/bench_sampling.py --sweeps distance --above-threshold --rows union_find_above
 
 On a 2-core machine with 7.6 GB of memory the default run takes about 7 minutes and `--quick` about
-a minute. `--above-threshold` adds about 2 minutes. The first run after an install also compiles sdim's and shepherd's numba kernels into
+a minute. `--above-threshold` adds about 2 minutes. The first run after an install may also compile sdim's and shepherd's numba kernels into
 numba's cache, and a stage that compiles can run past the 5 s stage limit of `--quick`. Run once
 without `--quick` first, or give `--time-limit 300`. Progress lines go to stderr and the tables to stdout, so
 `python benchmarks/bench_sampling.py > tables.txt` keeps only the tables. `--json PATH` also writes
@@ -163,7 +163,7 @@ every cell, with its status, value, shots, seconds and peak memory, to a JSON fi
 | `--budget MB` | 256 | Most output per timed call. |
 | `--time-limit SECONDS` | 60 | Time a stage may take before it is stopped. |
 | `--memory-limit GB` | half the physical memory, at most 8 | Address-space cap of each point's process. 0 sets none. |
-| `--threads N` | numba's default | numba threads, which the DEM build and the DEM sampler use. |
+| `--threads N` | numba's default | Sets `NUMBA_NUM_THREADS`, which also controls parallel DEM sampling. |
 | `--above-threshold [P]` | off | Also run the above-threshold rows, which decode the circuit at noise P, 0.05 when P is left out. |
 | `--rows KEY ...` | the default rows | Measure only these rows. They may include rows that an option adds. A row that needs the value of another row brings that row in too (`union_find_lines` brings `to_lines`). |
 | `--list-rows` | | Print the row keys and exit. Rows that an option adds name it. |
@@ -232,7 +232,7 @@ cells with a value. When some cells have none, it shows how many it used, such a
 |---|---|---|---|
 | `circuit` | circuit construction (shepherd) | s | One call of `surface_code(L, q)`, `LogicalErrorRate(q, rounds="d").build` and `NoiseModel.circuit_level(q, 0.003, two_qudit="N2").apply`. |
 | `operations` | circuit operations | count | `len(circuit.operations)`. |
-| `dem_build_first` | DEM build, first call in the process | s | The first `DetectorErrorModel.from_circuit(circuit)` of the point's process. It includes loading sdim's numba kernels from numba's cache, or compiling them when the cache is empty, as on the first run after an install. |
+| `dem_build_first` | DEM build, first call in the process | s | The first `DetectorErrorModel.from_circuit(circuit)` of the point's process. For kernels run by numba, this includes cache loads or compilation on a cache miss. |
 | `detectors` | detectors | count | `dem.num_detectors`. |
 | `mechanisms` | DEM mechanisms | count | `len(dem.mechanisms)`. |
 | `dem_build_warm` | DEM build, warm | s | `DetectorErrorModel.from_circuit(circuit)` after the first call. |
@@ -254,7 +254,7 @@ cells with a value. When some cells have none, it shows how many it used, such a
 | `table_sampler_auto` | table DEM sampler, compile_sampler (dtype="auto") | us/shot | The same in the narrowest dtype that holds d - 1. |
 | `tableau_shot` | tableau shot, simulate(shots=1) | s | `Program(circuit).simulate(shots=1)`, one shot on the tableau. The frame simulator runs the same tableau pass, without noise, as its reference shot. A call on the L = 3 circuit warms it up. |
 | `frame` | frame simulator, simulate(shots), marginal | us/shot | The marginal cost of a frame shot of `Program(circuit).simulate(shots=n + 1, raw_detector_output=True)`, which runs one reference shot and n frame shots. Calls with n / 5 and n frame shots are timed, and the cost is their time difference over their shot difference. The shot count grows until the frame shots of a call take the target time and as long as the call's fixed cost. The budget caps it at about 150 bytes per measurement record per shot. When the frame shots that fit the budget cost too little next to the fixed cost, the cell is `n/a`. A failed `tableau_shot` blocks this row. |
-| `sample_detectors` | frame simulator, sample_detectors (dtype="auto"), marginal | us/shot | The marginal cost of a frame shot of `Program(circuit).sample_detectors(n, dtype="auto")`, which runs the reference shot and n frame shots and returns the detector and observable values as arrays. Timed as the frame row is, apart from the reference shot. The budget caps n at its output, one to four bytes per detector and observable per shot. A failed `tableau_shot` blocks this row. |
+| `sample_detectors` | frame simulator, sample_detectors (dtype="auto"), marginal | us/shot | The marginal cost of a frame shot of `Program(circuit).sample_detectors(n, dtype="auto")`, which computes or reuses a reference, runs n frame shots and returns the detector and observable values as arrays. Timed as the frame row is, apart from the reference shot. The budget caps n at its output, one to four bytes per detector and observable per shot. A failed `tableau_shot` blocks this row. |
 | `sample_measurements` | frame simulator, sample_measurements (dtype="auto"), marginal | us/shot | The same for `Program(circuit).sample_measurements(n, dtype="auto")`, which returns every M, M_X and RESET record of the n frame shots as one array. |
 | `to_lines` | dem.to_lines() | s | One call of `dem.to_lines()`, which expands every mechanism into its lines. The decoders compile from it where their `edges` setting resolves to "lines". |
 | `to_generator_lines` | dem.to_generator_lines() | s | One call of `dem.to_generator_lines()`, one line per basis vector of each mechanism. The decoders compile from it where their `edges` setting resolves to "generators". |
@@ -267,9 +267,9 @@ cells with a value. When some cells have none, it shows how many it used, such a
 | `pymatching` | pymatching decoder | us/shot | `decode_shots` for that compiled decoder, with its default settings, timed like `union_find`. |
 | `pymatching_keppens` | pymatching_keppens decoder | us/shot | `decode_shots` for `KeppensMatchingDecoder().compile_decoder_for_dem(dem)`. Its caps refuse a graph above 2**20 nodes or 2**21 (line, power) pairs before it calls `dem.to_lines()`, so this row compiles before it checks the `to_lines` row, and a refusal reads `refused` and not `blocked`. |
 
-The tableau simulator, the frame simulator and the decoders run on one thread. The DEM build
-spreads its unit-fault pass over the numba threads when the circuit has at least 2,048 unit faults,
-and the DEM sampler spreads large jobs over them.
+The default DEM build uses a backward sweep. The 2,048-unit-fault threshold for parallel
+work applies only to the forward reference implementation. The DEM sampler can split large
+jobs across threads according to numba's thread count.
 
 ## Measured scaling
 
@@ -422,7 +422,7 @@ add little time to a call next to its fixed cost, the reference tableau shot. In
 is `n/a`. In `--quick`, whose budget is 64 MB, the frame row can read `n/a` already at L = 11. The
 array output of the frame simulator, which the `sample_detectors` and `sample_measurements` rows
 time, keeps a few bytes per detector or record instead of a Python object per record, so the
-budget holds far more shots. The reference tableau shot stays the fixed cost of every call.
+budget holds far more shots. With current array samplers, repeated calls on the same circuit can reuse a cached reference.
 
 ## Adding a row
 
