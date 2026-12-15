@@ -495,3 +495,21 @@ def test_event_sampler_leaves_counts_beyond_int64_to_the_frame_kernels(tmp_path,
     expected = ("numba.core.errors.TypingError: Failed in nopython mode pipeline (step: nopython frontend)"
                 if jit else "tuple [('int64', (4194304, 1)), ('int64', (4194304, 0))]")
     assert proc.stdout.strip() == expected
+
+
+def test_legacy_dem_takes_numpy_bool_targets_as_at_bc3bd5d():
+    # bc3bd5d packed targets and flips with `&`, which takes NumPy booleans; operator.index (03327bb)
+    # refuses them under NumPy 2. Integers, narrow NumPy integers included, and floats keep the
+    # behaviour of 03327bb.
+    from sdim.dem_legacy import DetectorErrorModel as LegacyDetectorErrorModel
+    dem = LegacyDetectorErrorModel()
+    dem.add_error_mechanism(0.1, [(np.True_, np.True_)], [(np.False_, np.True_)])
+    (error,) = dem.instructions
+    assert error.detector_packed_target_flip_pairs == {(1 << 32) | 1}
+    assert error.logical_observable_packed_target_flip_pairs == {1 << 32}
+    assert (dem.num_detectors, dem.num_logicals) == (2, 1)
+    dem.add_error_mechanism(0.1, [(np.uint8(200), np.uint8(3))], [])
+    assert dem.instructions[1].detector_packed_target_flip_pairs == {(3 << 32) | 200}
+    with pytest.raises(TypeError, match="cannot be interpreted as an integer"):
+        dem.add_error_mechanism(0.1, [(2.0, 1)], [])
+    assert (len(dem.instructions), dem.num_detectors) == (2, 201)
