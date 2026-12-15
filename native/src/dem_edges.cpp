@@ -1053,10 +1053,13 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
 nb::object graph_columns(I64 u, I64 cu, I64 v, I64 cv, F64 w, I64 obs, int64_t nd, int64_t no, bool binary,
                          double max_weight) {
     const int64_t m = static_cast<int64_t>(u.size());
+    // m * no must not wrap: with m = 8, no = 2**61 + 1 a wrapped product equals obs.size() and
+    // find_columns reads po[k * no + o] far past obs.
     if (u.ndim() != 1 || cu.ndim() != 1 || v.ndim() != 1 || cv.ndim() != 1 ||
         static_cast<int64_t>(cu.size()) != m || static_cast<int64_t>(v.size()) != m ||
         static_cast<int64_t>(cv.size()) != m || static_cast<int64_t>(w.size()) != m || obs.ndim() < 1 ||
-        static_cast<int64_t>(obs.shape(0)) != m || static_cast<int64_t>(obs.size()) != m * no)
+        static_cast<int64_t>(obs.shape(0)) != m || no < 0 ||
+        (no > 0 && m > std::numeric_limits<int64_t>::max() / no) || static_cast<int64_t>(obs.size()) != m * no)
         return nb::none();
     return columns_of(u.data(), cu.data(), v.data(), cv.data(), w.data(), obs.data(), m, nd, no, binary, max_weight);
 }
