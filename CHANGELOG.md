@@ -303,15 +303,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cheaper first calls and faster packed measurement sampling; seeded outputs are unchanged.
   - The q = 2 affine model is built record-major: A is found by elimination over packed bit
     words, using a Four-Russians table. The build takes about 0.02 s at unrotated d = 17 once numba's
-    kernels are loaded. The model is built on the call that creates the frame cache.
+    kernels are loaded. The first cached call that samples measurements from a new state of `random`
+    builds it from the cache's own reference shot, also for Programs sharing a cache, so no second
+    tableau shot runs and calls that only sample detectors never build it. Its kernels make no
+    arrays, so loading them from numba's cache does not import numba's array support (about 20 ms).
   - A lazily created identity initial tableau is no longer materialised or compared on each
-    call, while ExtendedTableau has no copyreg entry. If an entry is registered after the cache is
-    made, the next call materialises and compares the tableau, so the entry still runs.
-    Reference-shot `random.choice` draws are taken in batches from the same Mersenne
-    Twister words, so the values are the same.
+    call. Reference-shot `random.choice` draws are taken in batches from the same Mersenne
+    Twister words, so the values are the same. If a `copyreg` entry for `ExtendedTableau` is
+    registered after the cache was made, the next call still makes the tableau through that
+    entry, as before.
   - The packed q = 2 writer transposes 256 shots per column tile. The packed super-block and its
     event cap are larger: 4 MB of frame, and 2^18 events. Scratch memory per sampler is now up
     to about 8 MB. Outputs do not depend on either size.
+  - The q = 2 detector event model builds faster, and the model is unchanged. Its record
+    lists are made with numpy. The analysis keeps each bit row's word range tight, so rows whose
+    bits cancelled are no longer scanned and XORed over their old span. Its kernel makes no
+    arrays: it gets its scratch from the caller and runs again with more room when the column
+    lists do not fit.
   - Evidence:
     - Randomized tests check that the affine model equals the tableau reference shot over random
       circuits at q = 2, 3 and 5.
