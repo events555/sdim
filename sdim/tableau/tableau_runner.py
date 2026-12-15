@@ -530,6 +530,9 @@ class TableauRunner:
         Returns:
             TableauRunner | None: The compiled operations, or None if the gate-by-gate loop runs.
         """
+        # As at bc3bd5d, convert shots first: a NaN or infinite count raises ValueError or
+        # OverflowError whatever the tableau and the circuits are.
+        shot_work = max(int(shots), 1)
         if not cls.supports(tableau):
             return None
         d = tableau.dimension
@@ -538,7 +541,7 @@ class TableauRunner:
         store = parts[0] if len(parts) == 1 and is_store(parts[0]) else None
         arrays = store.block_arrays() if store is not None else None
         per_shot = arrays[4] if arrays is not None else sum(map(len, parts))
-        work = per_shot * max(int(shots), 1)
+        work = per_shot * shot_work
         # Each shot counts the X powers of n**2 entries, which a few operations do not pay back.
         if per_shot * _QUDITS_SQUARED_PER_OPERATION < n ** 2:
             return None

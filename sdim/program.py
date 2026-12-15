@@ -2019,7 +2019,10 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         elif fields is not None:
             found = bool(_member(fields[0], _NON_CLIFFORD_TABLE).any())
         else:
-            first = -2 if native is None else native.first_gate_in(operations, _NON_CLIFFORD_SCAN)
+            # first_gate_in gives -2 for any other kind of sequence, and its binding refuses None (a deleted
+            # Circuit.operations), which must raise TypeError on iterating it, as at bc3bd5d.
+            first = (-2 if native is None or type(operations) is not list
+                     else native.first_gate_in(operations, _NON_CLIFFORD_SCAN))
             if first == -2:
                 found = not _NON_CLIFFORD_ID_SET.isdisjoint(map(_GATE_ID, operations))
             else:
@@ -5904,6 +5907,9 @@ class Program:
         # properties, and nothing in a shot replaces the objects.
         results = self._measurement_results
 
+        # Before the lazy single shot, which only runs with sdim._native: a shot count that is not an
+        # integer (1.0 == 1) raises TypeError there as in the shot loop below and at bc3bd5d.
+        shot_range = range(options.shots)
         if options.shots == 1 and not records and runner is not None:
             lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled)
             if lazy is not None:
@@ -5926,7 +5932,7 @@ class Program:
             length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
 
         # Iterate over each shot.
-        for shot in range(options.shots):
+        for shot in shot_range:
             initial = self._shot_initial()
             fresh = type(initial) is PendingIdentity and _tableau_prime.plain_copies()
             if fresh:
