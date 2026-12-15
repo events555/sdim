@@ -1,12 +1,13 @@
 #!/bin/bash
 # Host side: isa_digest.py under several emulated aarch64 CPU models (SVE2-128 neoverse-n2, no-SVE neoverse-n1 and
-# max,sve=off, ARMv8.0 cortex-a57, SVE-256 neoverse-v1, SVE-512 a64fx) x {native neon, native scalar, numba}, each
+# max,sve=off,sme=off, ARMv8.0 cortex-a57, SVE-256 neoverse-v1, SVE-512 a64fx) x {native neon, native scalar, numba}, each
 # CPU in its own venv copies (numba caches by CPU), then compare_digests.py against the x86_64 scalar reference.
 #   [CPUS="..."] run_digests.sh <native venv> <pure venv> <outdir> <reference.json> [--quick]
 set -u
 VN=$1; VP=$2; O=$3; REF=$4; QUICK=${5:-}
 T=$(cd "$(dirname "$0")" && pwd)
-CPUS=${CPUS:-"neoverse-n2 neoverse-n1 max,sve=off cortex-a57 neoverse-v1 a64fx"}
+# Not max,sve=off alone: it leaves SME without SVE, where SciPy's bundled OpenBLAS dies with SIGILL on import.
+CPUS=${CPUS:-"neoverse-n2 neoverse-n1 max,sve=off,sme=off cortex-a57 neoverse-v1 a64fx"}
 mkdir -p $O
 one() {  # cpu, mode, venv
   local c=$1 m=$2 v=$3 tag=${1//[,=]/_}-$2 env
