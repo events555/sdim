@@ -553,7 +553,7 @@ _TYPING_ERROR = "numba.core.errors.TypingError"
 _COLD_ERRORS = {
     (2 ** 63, "sample_detectors"): "builtins.ValueError",
     (2 ** 63, "sample_measurements"): "builtins.ValueError",
-    (2 ** 63, "iter_detectors"): "builtins.OverflowError",
+    (2 ** 63, "iter_detectors"): _TYPING_ERROR,
     (2 ** 63, "iter_measurements"): _TYPING_ERROR,
     **{(2 ** 64, name): _TYPING_ERROR for name in _SAMPLERS},
 }
