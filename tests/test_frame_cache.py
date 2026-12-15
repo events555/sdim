@@ -228,6 +228,16 @@ def test_model_that_mispredicts_falls_back_to_the_reference_shot(d, monkeypatch)
     assert built and all(m is not None for m in built)
 
 
+def test_all_plain_params_check():
+    """_all_plain, which the cache's snapshot takes for thousands of params dicts, is all(_plain_params)."""
+    import collections
+    cases = [[], [{}], [{"prob": 0.1, "noise_channel": "f"}, {}], [{"a": 1, "b": True, "c": None}],
+             [{}, collections.OrderedDict()], [{"p": np.float64(0.1)}], [{"d": [0.9, 0.1]}], [{"d": {"x": 1}}],
+             [{}, {"t": (1, 2)}], [{}, None], [{"p": 0.1}, {"q": 1 + 2j}], [{}] * 3 + [{"r": np.arange(2)}]]
+    for params in cases:
+        assert sdim_program._all_plain(params) == all(map(sdim_program._plain_params, params)), params
+
+
 def test_model_product_of_repeated_records():
     """The q = 2 model's product (_reference_affine._model_bits), which computes a record equal to an
     earlier one only once, equals each record's own product, and fails on a record with a check bit."""
