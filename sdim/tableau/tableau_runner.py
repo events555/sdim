@@ -949,7 +949,10 @@ class TableauRunner:
                 q = int(self._qs[position])
                 first = bits.collapse(q)
                 outcome = measurement_outcome(2)
-                _after_random(*state, q, first, outcome, _RESET, _MEASURE_X, int(self._codes[position]))
+                # The phase (-outcome * po) % order of the gate loop (po = 2, order = 4), in Python as
+                # there, whatever the draw returns; the kernel reads only its bit.
+                _after_random(*state, q, first, int((-outcome * 2) % 4) >> 1, _RESET, _MEASURE_X,
+                              int(self._codes[position]))
                 yield position, outcome
                 position += 1
         finally:

@@ -744,6 +744,36 @@ def test_one_shot_keeps_what_a_patched_choice_returns(monkeypatch, d, n):
         assert (outs[0][0] is None) == (wrap(0) != "x")
 
 
+def test_qubit_bit_rows_take_what_a_patched_choice_returns(monkeypatch, always_compile):
+    # The bit-packed loop hands numba the phase bit, not the drawn object, which the gate loop keeps.
+    n = 8
+    circuit = Circuit(n, 2)
+    for q in range(n):
+        circuit.add_gate("H", q)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", list(range(n)))
+    circuit.add_gate("RESET", list(range(n)))
+    circuit.add_gate("M", list(range(n)))
+    original = random.choice
+    for wrap in (float, np.int64, lambda v: v + 2 ** 64, lambda v: "x"):
+        outs = []
+        for oracle in (False, True):
+            random.seed(1)
+            program = Program(circuit)
+            monkeypatch.setattr(random, "choice", lambda seq: wrap(original(seq)))
+            with gate_by_gate() if oracle else contextlib.nullcontext():
+                try:
+                    program.simulate(shots=3, force_tableau=True)
+                    error = None
+                except TypeError as exc:
+                    error = str(exc)
+            monkeypatch.setattr(random, "choice", original)
+            values = [r.measurement_value for rounds in program.measurement_results for shots in rounds for r in shots]
+            outs.append((error, [(type(v), v) for v in values], random.getstate()))
+        assert outs[0] == outs[1]
+        assert (outs[0][0] is None) == (wrap(0) != "x")
+
+
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
 @pytest.mark.parametrize("raise_at", [1, 4, 9])
 @pytest.mark.parametrize("native_run", [True, False])
