@@ -8,6 +8,7 @@
     python .github/wp7-probe/probe.py fingerprints   fingerprints.py --all-modes --no-fail
     python .github/wp7-probe/probe.py tests          the five test files of the CI, one by one
     python .github/wp7-probe/probe.py suite          the full suite, as the cp313 wheel's test-command
+    python .github/wp7-probe/probe.py timing         PROBE_MODE=timing: the two wall-clock tests, then timing.py
     python .github/wp7-probe/probe.py summary        the table of this leg (exit status 0)
     python .github/wp7-probe/probe.py aggregate DIR  the table of every leg (exit status 0)
     python .github/wp7-probe/probe.py matrix         the legs of PROBE_MODE, as matrix=JSON
@@ -15,7 +16,10 @@
 PROBE_MODE (the env value at the top of the workflow) is the single switch between "full" (every leg,
 every fingerprint, the full suite) and "quick" (the five main legs only; fingerprints of QUICK_FINGERPRINT_ARGS;
 the suite phase runs only QUICK_SUITE, the native and DEM test files), a check of new native code that
-fits in about 30 minutes on macos-15-intel.
+fits in about 30 minutes on macos-15-intel. "timing" runs the five main legs on cp313 only, with the wheel,
+install and backend phases and a `timing` phase (the two wall-clock tests of tests/ as they are, then
+timing.py, 30 fresh processes each) instead of census, fingerprints, the five files and the suite: a leg
+fits in about 15 minutes.
 
 Every command writes its log and a JSON record to probe-out/ at the top of the checkout. A phase
 exits non-zero when it fails (its step has continue-on-error: true, so the job stays green), and
@@ -50,9 +54,8 @@ BINARY_PYTHONS = {leg: ("311", "312", "313") if leg == "macos-intel" else ("311"
 OTHER_PYTHONS = {"windows-msvc": ("311", "312", "314"), "macos-arm64": ("311", "312", "314"),
                  "macos-intel": ("311", "312"), "linux-x86_64": (), "linux-aarch64": ()}
 LEGS = MAIN_LEGS + tuple(f"{leg}-cp{v}" for leg in MAIN_LEGS for v in OTHER_PYTHONS[leg])
-PHASES = ("compile", "link", "wheel", "install", "backend", "fingerprints") + TEST_FILES + ("suite",)
 COMMAND_PHASES = dict(census=("compile", "link"), build=("wheel",), install=("install",), backend=("backend",),
-                      fingerprints=("fingerprints",), tests=TEST_FILES, suite=("suite",))
+                      fingerprints=("fingerprints",), tests=TEST_FILES, suite=("suite",), timing=("timing",))
 SKIP = set(os.environ.get("PROBE_SKIP", "").split())
 SUITE_MINUTES = 75
 SLOWEST = 40
@@ -60,6 +63,14 @@ WINDOWS = os.name == "nt"
 LEG = os.environ.get("LEG", "local")
 MODE = os.environ.get("PROBE_MODE", "full").strip() or "full"
 QUICK = MODE == "quick"
+TIMING = MODE == "timing"
+PHASES = ("compile", "link", "wheel", "install", "backend", "fingerprints") + TEST_FILES + ("suite",) \
+         + (("timing",) if TIMING else ())
+TIMING_RUNS = int(os.environ.get("PROBE_TIMING_RUNS", "30"))  # fresh processes per series (timing.py)
+TIMING_MINUTES = float(os.environ.get("PROBE_TIMING_MINUTES", "7"))  # of the fresh processes, wall time
+# the two tests that failed on macos-15, run once each as they are (stem of their log and junit file, target)
+TIMING_TESTS = (("timing-expo", "test_dem_tables.py::test_compile_time_is_near_linear_in_the_circuit_size"),
+                ("timing-law", "test_law_oracle.py::test_expression_cost_does_not_grow_with_the_record_count"))
 QUICK_FINGERPRINT_ARGS = ("--q", "2", "3", "--isa-q", "2")
 QUICK_SUITE = ("test_native.py", "test_native_dem_args.py", "test_dem*.py")
 RUNNERS = {"windows-msvc": "windows-latest", "macos-arm64": "macos-15", "macos-intel": "macos-15-intel",
@@ -67,19 +78,21 @@ RUNNERS = {"windows-msvc": "windows-latest", "macos-arm64": "macos-15", "macos-i
 
 
 def mode_legs():
-    return MAIN_LEGS if QUICK else LEGS
+    return LEGS if MODE == "full" else MAIN_LEGS
 
 
 def matrix():
     """The include list of the probe job for PROBE_MODE, printed as matrix=JSON for $GITHUB_OUTPUT."""
-    if MODE not in ("quick", "full"):
-        print(f"PROBE-ERROR matrix: PROBE_MODE={MODE!r} is neither quick nor full", file=sys.stderr, flush=True)
+    if MODE not in ("quick", "full", "timing"):
+        print(f"PROBE-ERROR matrix: PROBE_MODE={MODE!r} is none of quick, full, timing", file=sys.stderr, flush=True)
         return 2
     rows = []
     for leg in mode_legs():
         main = leg in MAIN_LEGS
+        skip = "census fingerprints tests suite" if TIMING else "" if main else "census fingerprints suite"
         rows.append(dict(leg=leg, os=RUNNERS[leg if main else leg.rsplit("-cp", 1)[0]],
-                         python="3.13" if main else f"3.{leg[-2:]}", skip="" if main else "census fingerprints suite"))
+                         python="3.13" if main else f"3.{leg[-2:]}", skip=skip,
+                         budget="25" if TIMING else "150", timeout=35 if TIMING else 180))
     print("matrix=" + json.dumps({"include": rows}, separators=(",", ":")), flush=True)
     print(f"PROBE-MODE {MODE}: {len(rows)} legs: {' '.join(r['leg'] for r in rows)}", file=sys.stderr, flush=True)
     return 0
@@ -571,6 +584,39 @@ def suite():
     return 0 if rc == 0 and n["junit"] and n["tests"] and not n["detail"] else 1
 
 
+def timing_data():
+    """timing-LEG.json written by timing.py, or None."""
+    try:
+        with open(out(f"timing-{LEG}.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def timing():
+    """PROBE_MODE=timing: the two wall-clock tests once each, as they are, then timing.py (fresh
+    processes of the same quantities, serial, nothing else running). Succeeds when timing.py got
+    data; the outcome of the two real tests is reported next to it, not judged here."""
+    if not TIMING:
+        print(f"PROBE-SKIP timing: PROBE_MODE={MODE}, not timing", flush=True)
+        return 0
+    env = dict(os.environ, PYTHONPATH=HERE)
+    for stem, target in TIMING_TESTS:
+        path, _, test = target.partition("::")
+        cmd = py() + ["-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "wp7_probe_where",
+                      "--import-mode=append", "--durations=5", "-rfE", f"--junitxml=junit-{stem}.xml",
+                      os.path.join(ROOT, "tests", path) + "::" + test]
+        rc = run(f"pytest-{stem}", cmd, 8, fresh_log(f"pytest-{stem}.log"), cwd=OUT, env=env)
+        n = test_counts(stem)
+        print(f"PROBE-TIMING-TEST leg={LEG} test={target} rc={rc} {n['text']}", flush=True)
+        for case in n["detail"]:
+            print(f"PROBE-TIMING-TEST-FAILURE {case['id']}: " + " | ".join(case["lines"]), flush=True)
+    cmd = py() + ["-P", os.path.join(HERE, "timing.py"), "--leg", LEG, "--out", OUT, "--runs", str(TIMING_RUNS),
+                  "--minutes", str(TIMING_MINUTES)]
+    rc = run("timing", cmd, TIMING_MINUTES + 6, fresh_log("timing.log"), cwd=ROOT)
+    return 0 if rc == 0 and timing_data() else 1
+
+
 # ---------------------------------------------------------------------------------------------
 MODE_RE = re.compile(r"^--- (.+), q = [\d ]+$")
 CHECK_RE = re.compile(r"^check against (.+): (\d+) equal, (\d+) changed, (\d+) missing, (\d+) new$")
@@ -698,7 +744,57 @@ def phase_minutes():
                 pymatching=minutes("install-pymatching-container"),
                 backend=minutes("backend"), fingerprints=minutes("fingerprints"),
                 tests=minutes(*(f"pytest-{stem}" for stem in TEST_FILES)), suite=minutes("pytest-suite"),
+                **(dict(timing=minutes("timing", *(f"pytest-{stem}" for stem, _ in TIMING_TESTS))) if TIMING else {}),
                 total=round((time.time() - started) / 60, 1) if started else None)
+
+
+def over_counts(quantities, suffix, prefix="expo_"):
+    """(over limit, n) summed over the quantities whose name starts with PREFIX and ends with SUFFIX."""
+    rows = [q for q in quantities if q["name"].startswith(prefix) and q["name"].endswith(suffix)]
+    return sum(q["over_limit"] or 0 for q in rows), sum(q["n"] for q in rows)
+
+
+def timing_phase():
+    """The (status, detail) of the timing phase and its record for the summary JSON."""
+    r, t = load("timing"), timing_data()
+    real = {}
+    for stem, target in TIMING_TESTS:
+        n, rec = test_counts(stem), load(f"pytest-{stem}") or {}
+        real[target] = dict(label=stem[len("timing-"):], rc=rec.get("rc"), text=n["text"], junit=n["junit"],
+                            failures=n["detail"][:5])
+    if r is None:
+        return ("NOT-RUN", ""), dict(real_tests=real, data=False)
+    result = "PASS" if r.get("rc") == 0 and t else "TIMEOUT" if r.get("timed_out") else "FAIL"
+    if t is None:
+        return (result, f"no timing-{LEG}.json, rc={r.get('rc')}"), dict(real_tests=real, data=False)
+    q = t["quantities"]
+    expo = "; ".join(f"expo N{n} {a}/{b}" + (f" (warm {c}/{d})" if d else "")
+                     for n in (3, 7) for (a, b), (c, d) in [(over_counts(q, f"_N{n}"), over_counts(q, f"_N{n}_warm"))]
+                     if b)
+    law = next((x for x in q if x["name"] == "law_cold"), None)
+    warm = next((x for x in q if x["name"] == "law_warm"), None)
+    law_text = (f"; law cold {law['over_limit']}/{law['n']}" + (f" warm {warm['over_limit']}/{warm['n']}" if warm else "")
+                if law else "")
+    real_text = ", ".join(f"{v['label']}: {v['text']}" for v in real.values())
+    detail = (f"{t['rounds']}/{t['runs_requested']} rounds" + (" (CUT to fit the budget)" if t["cut"] else "")
+              + f", {t['seconds']} s, over limit: {expo}{law_text}; the two real tests: {real_text}"
+              + (f"; {len(t['failures'])} failed processes" if t["failures"] else ""))
+    return (result, detail), dict(data=True, rounds=t["rounds"], runs_requested=t["runs_requested"], cut=t["cut"],
+                                  seconds=t["seconds"], failed_processes=len(t["failures"]), quantities=q,
+                                  real_tests=real, law_limit=t["law_limit"], python=t["python"])
+
+
+def timing_table(info):
+    """Markdown lines of the quantities of a leg's timing record."""
+    text = ["", "timing (n fresh runs; expo_*: fitted exponent, limit 1.35; t*, law_*: seconds; _N3 = the test as "
+            "it is, _N7 = best of 7, _warm = same-process repeats):", "",
+            "| quantity | n | min | median | p90 | max | limit | over limit |", "|---|---|---|---|---|---|---|---|"]
+    for x in info["quantities"]:
+        g = lambda v: "-" if v is None else f"{v:.6g}"
+        over = "-" if x["limit"] is None else f"{x['over_limit']}/{x['n']}"
+        text.append(f"| {x['name']} | {x['n']} | {g(x['min'])} | {g(x['median'])} | {g(x['p90'])} | {g(x['max'])} | "
+                    f"{g(x['limit'])} | {over} |")
+    return text
 
 
 def leg_summary():
@@ -781,6 +877,9 @@ def leg_summary():
         if r.get("rc") not in (0, 1, None):
             detail += f", pytest rc={r['rc']}"
     phases["suite"] = (st, detail)
+    timing_info = None
+    if TIMING:
+        phases["timing"], timing_info = timing_phase()
     suite_info = dict(ran=r is not None, rc=(r or {}).get("rc"), timed_out=bool((r or {}).get("timed_out")),
                       seconds=(r or {}).get("seconds", 0),
                       counts={k: n[k] for k in ("tests", "passed", "failures", "errors", "skipped")},
@@ -795,11 +894,12 @@ def leg_summary():
         phases["fingerprints"] = (phases["fingerprints"][0],
                                   phases["fingerprints"][1] + ", quick: " + " ".join(QUICK_FINGERPRINT_ARGS))
     return dict(leg=LEG, mode=MODE, facts=load("start") or {}, phases=phases, errors=errors[:40],
-                failed_cases=failed_cases[:30], suite=suite_info, minutes=phase_minutes(),
+                failed_cases=failed_cases[:30], suite=suite_info, minutes=phase_minutes(), timing=timing_info,
                 imported_from=next(iter(lines_of(out("sdim-imported-from.txt"))), ""))
 
 
-MINUTE_KEYS = ("census", "wheel", "install", "pymatching", "backend", "fingerprints", "tests", "suite", "total")
+MINUTE_KEYS = ("census", "wheel", "install", "pymatching", "backend", "fingerprints", "tests", "suite") \
+              + (("timing",) if TIMING else ()) + ("total",)
 
 
 def minutes_text(m):
@@ -813,6 +913,14 @@ def leg_markdown(s):
             "", "| phase | result | detail |", "|---|---|---|"]
     text += [f"| {p} | {s['phases'][p][0]} | {s['phases'][p][1].replace('|', '/')} |" for p in PHASES if p in s["phases"]]
     text += ["", f"wall minutes: {minutes_text(s.get('minutes') or {})}"]
+    info = s.get("timing")
+    if info:
+        for target, v in info["real_tests"].items():
+            text += [f"- real test `{target}` as it is: rc={v['rc']} {v['text']}"]
+            for case in v["failures"]:
+                text += [f"  - `{case['id']}` ({case['kind']}): " + " / ".join(case["lines"])]
+        if info.get("data"):
+            text += timing_table(info)
     if s["imported_from"]:
         text += ["", f"tests imported sdim from `{s['imported_from']}`"]
     if s["failed_cases"]:
@@ -881,6 +989,38 @@ def binary_estimate(leg, found):
     return round(total, 1), used, missing
 
 
+def aggregate_timing(found, legs):
+    """The timing quantities side by side: over-limit count / n, then median and max, per leg."""
+    have = [leg for leg in legs if leg in found and (found[leg].get("timing") or {}).get("data")]
+    text = ["", "### timing of the two wall-clock tests, every leg (over limit / n, median, max)", ""]
+    if not have:
+        return text + ["no leg has timing data."]
+    for leg in have:
+        info = found[leg]["timing"]
+        print(f"PROBE-TIMING-LEG leg={leg} rounds={info['rounds']}/{info['runs_requested']} "
+              f"cut={'yes' if info['cut'] else 'no'} failed_processes={info['failed_processes']} "
+              f"seconds={info['seconds']}")
+    names = []
+    for leg in have:
+        names += [x["name"] for x in found[leg]["timing"]["quantities"] if x["name"] not in names]
+    text += ["| quantity | " + " | ".join(have) + " |", "|" + "---|" * (len(have) + 1)]
+    for name in names:
+        cells = []
+        for leg in have:
+            x = next((q for q in found[leg]["timing"]["quantities"] if q["name"] == name), None)
+            if x is None:
+                cells.append("-")
+            else:
+                over = "" if x["limit"] is None else f"{x['over_limit']}/{x['n']} "
+                cells.append(f"{over}{x['median']:.4g} {x['max']:.4g}")
+        text.append(f"| {name} | " + " | ".join(cells) + " |")
+    text += ["", "real tests as they are (pytest, once each): "]
+    for leg in have:
+        for target, v in found[leg]["timing"]["real_tests"].items():
+            text.append(f"- {leg} `{target}`: rc={v['rc']} {v['text']}")
+    return text
+
+
 def aggregate(directory):
     found = {}
     for path in glob.glob(os.path.join(directory, "**", "summary-*.json"), recursive=True):
@@ -922,9 +1062,10 @@ def aggregate(directory):
             continue
         m = found[leg].get("minutes") or {}
         estimate = ""
-        if leg in MAIN_LEGS and found[leg].get("mode", "full") == "quick":
-            estimate = "n/a (quick probe: reduced fingerprints and suite)"
-            print(f"PROBE-ESTIMATE leg={leg} binary_job_minutes=n/a mode=quick")
+        if leg in MAIN_LEGS and found[leg].get("mode", "full") in ("quick", "timing"):
+            estimate = ("n/a (timing probe: no fingerprints, no suite)" if found[leg].get("mode") == "timing"
+                        else "n/a (quick probe: reduced fingerprints and suite)")
+            print(f"PROBE-ESTIMATE leg={leg} binary_job_minutes=n/a mode={found[leg].get('mode')}")
         elif leg in MAIN_LEGS:
             value, used, missing = binary_estimate(leg, found)
             gap = f"; at least: no minutes of {', '.join(missing)}" if missing and value is not None else ""
@@ -933,6 +1074,8 @@ def aggregate(directory):
                   f"from={','.join(used)}" + (f" missing={','.join(missing)}" if missing else ""))
         text.append(f"| {leg} | " + " | ".join("" if m.get(k) is None else str(m[k]) for k in MINUTE_KEYS)
                     + f" | {estimate} |")
+    if TIMING:
+        text += aggregate_timing(found, legs)
     text += ["", "pymatching: its build in cibuildwheel's manylinux container (Linux legs), part of install.",
              "binary job estimate: for every Python of wheels.yml's binary job, wheel + install, plus backend, "
                  "fingerprints and suite (the cp313 tests), plus the five test files of each other Python; a "
@@ -951,7 +1094,8 @@ def main(argv):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
     commands = dict(start=start, census=census, build=build, install=install, backend=backend,
-                    fingerprints=fingerprints, tests=tests, suite=suite, summary=summary, matrix=matrix)
+                    fingerprints=fingerprints, tests=tests, suite=suite, timing=timing, summary=summary,
+                    matrix=matrix)
     name = argv[1] if len(argv) > 1 else ""
     if (len(argv) == 2 and name in commands) or (len(argv) == 3 and name == "aggregate"):
         if name in SKIP and name in COMMAND_PHASES:

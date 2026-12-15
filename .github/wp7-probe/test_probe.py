@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import math
 import ntpath
 import os
 from pathlib import Path
@@ -19,6 +20,14 @@ probe_path = sys.argv.pop(1) if len(sys.argv) > 1 else Path(__file__).with_name(
 spec = importlib.util.spec_from_file_location("probe", probe_path)
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
+
+
+def load_timing():
+    path = Path(probe_path).resolve().with_name("timing.py")
+    module_spec = importlib.util.spec_from_file_location("wp7_timing", path)
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    return module
 
 
 class ProbeChecks(unittest.TestCase):
@@ -292,13 +301,18 @@ ERROR tests/test_gamma.py
 
     def test_probe_mode_switch_drives_matrix_fingerprints_and_suite(self):
         workflow = (Path(probe_path).resolve().parent.parent / "workflows" / "wp7-probe.yml").read_text()
-        self.assertEqual(re.findall(r"^env:\n  PROBE_MODE: (\w+)$", workflow, re.M), ["quick"])
+        switch = re.findall(r"^env:\n  PROBE_MODE: (\w+)$", workflow, re.M)
+        self.assertEqual(len(switch), 1)
+        self.assertIn(switch[0], ("quick", "full", "timing"))
         self.assertIn("matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}", workflow)
+        self.assertIn("PROBE_BUDGET_MINUTES: ${{ matrix.budget }}", workflow)
+        self.assertIn("timeout-minutes: ${{ matrix.timeout }}", workflow)
         self.assertIn("probe.py matrix | tee -a \"$GITHUB_OUTPUT\"", workflow)
 
         def rows(mode):
             out, err = io.StringIO(), io.StringIO()
             with patch.object(probe, "MODE", mode), patch.object(probe, "QUICK", mode == "quick"), \
+                    patch.object(probe, "TIMING", mode == "timing"), \
                     contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc = probe.matrix()
             line = out.getvalue().strip()
@@ -312,6 +326,7 @@ ERROR tests/test_gamma.py
             main = r["leg"] in probe.MAIN_LEGS
             self.assertEqual(r["python"], "3.13" if main else f"3.{r['leg'][-2:]}")
             self.assertEqual(r["skip"], "" if main else "census fingerprints suite")
+            self.assertEqual((r["budget"], r["timeout"]), ("150", 180))
             self.assertEqual(r["os"], probe.RUNNERS[r["leg"] if main else r["leg"].rsplit("-cp", 1)[0]])
         self.assertEqual({r["os"] for r in full if r["leg"] == "macos-intel-cp312"}, {"macos-15-intel"})
         rc, quick, err = rows("quick")
@@ -320,7 +335,15 @@ ERROR tests/test_gamma.py
         self.assertIn("PROBE-MODE quick: 5 legs", err)
         rc, line, err = rows("Quick")
         self.assertEqual((rc, line), (2, ""))
-        self.assertIn("neither quick nor full", err)
+        self.assertIn("none of quick, full, timing", err)
+        rc, timing_rows, err = rows("timing")
+        self.assertEqual((rc, tuple(r["leg"] for r in timing_rows)), (0, probe.MAIN_LEGS))
+        for r in timing_rows:
+            self.assertEqual((r["python"], r["skip"], r["budget"], r["timeout"]),
+                             ("3.13", "census fingerprints tests suite", "25", 35))
+        self.assertEqual([r["os"] for r in timing_rows],
+                         ["windows-latest", "macos-15", "macos-15-intel", "ubuntu-latest", "ubuntu-24.04-arm"])
+        self.assertIn("PROBE-MODE timing: 5 legs", err)
 
         with tempfile.TemporaryDirectory() as tests_dir:
             for name in ("test_native.py", "test_native_dem_args.py", "test_native_compile.py", "test_dem_b.py",
@@ -343,6 +366,110 @@ ERROR tests/test_gamma.py
                 with patch.object(probe, "QUICK", quick), patch.dict(os.environ, {"PROBE_FINGERPRINT_ARGS": ""}):
                     probe.fingerprints()
                 self.assertEqual(calls["fingerprints"][-5:] == ["--q", "2", "3", "--isa-q", "2"], quick)
+
+    def test_timing_statistics_and_rounds(self):
+        timing = load_timing()
+        row = timing.stats([4.0, 1.0, 3.0, 2.0, 5.0], limit=3.0)
+        self.assertEqual((row["n"], row["min"], row["median"], row["max"]), (5, 1.0, 3.0, 5.0))
+        self.assertAlmostEqual(row["p90"], 4.6)
+        self.assertEqual(row["over_limit"], 3)  # the tests assert `value < limit`: 3.0 itself is over
+        self.assertEqual(timing.stats([1.0, float("nan")], limit=2.0)["over_limit"], 1)
+        self.assertIsNone(timing.stats([1.0])["over_limit"])
+        # N=3 is the min of the first 3 samples of each size, N=7 the min of all 7
+        trial = dict(small=[2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0], large=[16.0, 16.0, 16.0, 8.0, 8.0, 8.0, 8.0])
+        self.assertAlmostEqual(timing.exponent(trial, 8.0, 3), math.log(8.0) / math.log(8.0))
+        self.assertAlmostEqual(timing.exponent(trial, 8.0, 7), 1.0)
+        trial = dict(small=[1.0] * 7, large=[8.0, 8.0, 8.0] + [64.0] * 4)
+        self.assertAlmostEqual(timing.exponent(trial, 8.0, 3), 1.0)
+        self.assertAlmostEqual(timing.exponent(trial, 8.0, 7), 1.0)
+
+        # rounds: every series has the same n, and a round that might not fit is not started
+        clock = SimpleNamespace(now=1000.0)
+        calls = []
+
+        def spawn(kind, d, tables):
+            calls.append((kind, d, tables))
+            clock.now += 2.0
+            return (dict(kind=kind), None, 2.0) if len(calls) != 7 else (None, "rc=1: boom", 2.0)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            results, failures, rounds, durations, cut = timing.collect(30, 1.0, spawn, lambda: clock.now)
+        self.assertEqual((rounds, cut, len(calls)), (5, True, 25))  # 10 s a round, 60 s budget: no 6th round (1.2 x 10 s)
+        self.assertEqual([len(v) for v in results.values()], [5, 4, 5, 5, 5])
+        self.assertEqual(failures, [dict(series="expo_d3_tables", round=1, error="rc=1: boom")])
+        self.assertEqual(calls[:5], [("expo", 3, False), ("expo", 3, True), ("expo", 2147483629, False),
+                                     ("expo", 2147483629, True), ("law", None, None)])
+        clock.now, calls[:] = 0.0, []
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, _, rounds, _, cut = timing.collect(4, 60.0, lambda k, d, t: (dict(), None, 0.0), lambda: clock.now)
+        self.assertEqual((rounds, cut), (4, False))
+
+    def test_timing_phase_summary_and_aggregate(self):
+        timing = load_timing()
+        trial = lambda small, large: dict(small=[small] * 7, large=[large] * 7)
+
+        def fake_spawn(kind, d, tables):
+            if kind == "law":
+                return dict(times=[1.35] + [0.9] * 5, correct=True), None, 1.0
+            first = dict(small=[1e-3] * 7, large=[17e-3] * 3 + [8e-3] * 4)  # best of 3 is over the limit, best of 7 is not
+            return dict(d=d, tables=tables, ratio=8.0, trials=[first] + [trial(1e-3, 8e-3)] * 2), None, 1.0
+
+        junit = ('<testsuite tests="4" failures="1" errors="0" skipped="0"><testcase classname="tests.test_dem_tables" '
+                 'name="test_compile_time_is_near_linear_in_the_circuit_size[3-False]" time="0.1"><failure '
+                 'message="assert 1.3516 &lt; 1.35">AssertionError: (0.0009, 0.0148, 1.3516)</failure></testcase></testsuite>')
+        with tempfile.TemporaryDirectory() as temp, patch.object(probe, "OUT", temp), \
+                patch.object(probe, "LEG", "macos-arm64"), patch.object(probe, "MODE", "timing"), \
+                patch.object(probe, "TIMING", True), patch.object(probe, "QUICK", False), \
+                patch.object(probe, "PHASES", probe.PHASES + ("timing",)), \
+                patch.object(probe, "MINUTE_KEYS", probe.MINUTE_KEYS[:-1] + ("timing", "total")), \
+                patch.object(probe, "SKIP", {"census", "fingerprints", "tests", "suite"}), \
+                patch.object(timing, "spawn", fake_spawn), \
+                patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GITHUB_STEP_SUMMARY", None)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(timing.main(["--leg", "macos-arm64", "--out", temp, "--runs", "2", "--minutes", "5"]), 0)
+            lines = output.getvalue().splitlines()
+            e3 = f"{math.log(17) / math.log(8):.6g}"
+            self.assertIn(f"PROBE-TIMING leg=macos-arm64 quantity=expo_d3_plain_N3 n=2 min={e3} median={e3} "
+                          f"p90={e3} max={e3} limit=1.35 over_limit=2/2", lines)
+            self.assertIn("PROBE-TIMING leg=macos-arm64 quantity=expo_d3_plain_N7 n=2 min=1 median=1 p90=1 max=1 "
+                          "limit=1.35 over_limit=0/2", lines)
+            self.assertTrue(any(x.startswith("PROBE-TIMING leg=macos-arm64 quantity=law_cold n=2 min=1.35 ") and
+                                x.endswith("limit=1 over_limit=2/2") for x in lines))
+            self.assertTrue(any(x.startswith("PROBE-TIMING leg=macos-arm64 quantity=law_warm n=10 ") and
+                                x.endswith("limit=1 over_limit=0/10") for x in lines))
+            self.assertTrue(any(x.startswith("PROBE-TIMING leg=macos-arm64 quantity=expo_d3_plain_N3_warm n=4 ")
+                                and x.endswith("over_limit=0/4") for x in lines))
+            self.assertIn("PROBE-TIMING-RUNS leg=macos-arm64 rounds=2/2 cut=no failed_processes=0 seconds=0", [
+                re.sub(r"seconds=\d+", "seconds=0", x) for x in lines])
+            self.assertTrue(os.path.isfile(os.path.join(temp, "timing-macos-arm64.json")))
+            probe.save("timing", dict(rc=0, seconds=60))
+            for stem, expect in (("timing-expo", junit), ("timing-law", junit.replace("failures=\"1\"", "failures=\"0\""))):
+                Path(temp, f"junit-{stem}.xml").write_text(expect)
+                probe.save(f"pytest-{stem}", dict(rc=1 if stem == "timing-expo" else 0, seconds=30))
+            s = probe.leg_summary()
+            self.assertEqual(s["phases"]["timing"][0], "PASS")
+            self.assertIn("over limit: expo N3 8/8 (warm 0/16); expo N7 0/8 (warm 0/16); law cold 2/2 warm 0/10",
+                          s["phases"]["timing"][1])
+            self.assertIn("expo: passed=3 failed=1", s["phases"]["timing"][1])
+            self.assertEqual([s["phases"][p][0] for p in ("compile", "fingerprints", "test_native", "suite")], ["SKIP"] * 4)
+            self.assertEqual(s["minutes"]["timing"], 2.0)
+            md = probe.leg_markdown(s)
+            self.assertIn("real test `test_dem_tables.py::test_compile_time_is_near_linear_in_the_circuit_size`", md)
+            self.assertIn("test_compile_time_is_near_linear_in_the_circuit_size[3-False]", md)
+            self.assertIn("| expo_d3_plain_N3 | 2 |", md)
+            probe.save("summary-macos-arm64", s)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                probe.aggregate(temp)
+            text = output.getvalue()
+            self.assertIn("### timing of the two wall-clock tests, every leg", text)
+            self.assertIn("PROBE-TIMING-LEG leg=macos-arm64 rounds=2/2 cut=no failed_processes=0", text)
+            self.assertIn("| law_cold | 2/2 1.35 1.35 |", text)
+            self.assertIn("n/a (timing probe: no fingerprints, no suite)", text)
+        # without PROBE_MODE=timing the command does nothing
+        with patch.object(probe, "TIMING", False), contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(probe.timing(), 0)
+        self.assertIn("PROBE-SKIP timing", output.getvalue())
 
 
 unittest.main()

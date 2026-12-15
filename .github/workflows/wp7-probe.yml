@@ -4,10 +4,13 @@ name: wp7-probe
 # --q 2 3 --isa-q 2, and as the suite phase only tests/test_native.py, test_native_dem_args.py and
 # test_dem*.py: a check of new native code on MSVC, Apple clang and aarch64, about 30 min on
 # macos-15-intel. full: all 13 legs, every fingerprint and the full suite (about 80-95 min there).
-# Flip it with a [skip ci] commit, then push the trigger. The legs job turns it into the matrix
-# (`probe.py matrix`): a matrix cannot read env.
+# timing: the five main legs, cp313 only, wheel, install and backend, then the `timing` phase (the
+# two wall-clock tests that failed on macos-15, run as they are, then tests timed in 30 fresh
+# processes each: .github/wp7-probe/timing.py) instead of census, fingerprints, the five files and
+# the suite; about 15 min a leg. Flip it with a [skip ci] commit, then push the trigger. The legs
+# job turns it into the matrix (`probe.py matrix`): a matrix cannot read env.
 env:
-  PROBE_MODE: quick
+  PROBE_MODE: timing
 
 # A diagnostic run of the release candidate on the compilers Perlmutter does not have, made to
 # finish green whatever it finds: it reports, it does not judge. A branch wp7-probe-* holds this
@@ -29,7 +32,11 @@ env:
 #   tests         the five test files of the CI, each in its own pytest run, with junit XML;
 #   suite         the full suite (test_tomography.py ignored), as the cp313 wheel's test-command
 #                 runs it after the fingerprints: one serial run, no -x, with -rfE, --durations=40
-#                 and junit XML.
+#                 and junit XML;
+#   timing        PROBE_MODE=timing only: test_compile_time_is_near_linear_in_the_circuit_size and
+#                 test_expression_cost_does_not_grow_with_the_record_count once each as they are,
+#                 then 30 fresh processes of each quantity (timing.py): PROBE-TIMING lines, the
+#                 raw values in timing-LEG.json.
 # The legs LEG-cp311, -cp312 and -cp314 (Windows and both macOS; no cp314 on macos-15-intel, as
 # pyproject.toml skips it) build, install (pytest alone, the test-requires of those Pythons) and
 # run the five test files on the other Pythons of the binary job; PROBE_SKIP makes their census,
@@ -81,20 +88,23 @@ jobs:
     # wheels.yml runs): about 40 min on windows-latest, 25-30 on macos-15, 80-85 on
     # macos-15-intel, 25-30 on ubuntu-latest and 30-45 on ubuntu-24.04-arm (not measured; the
     # pymatching build included); about 5-9 min for each leg of another Python. Quick: about
-    # 15-30 min per leg (not measured). The phases stop PROBE_BUDGET_MINUTES after the Start step.
-    timeout-minutes: 180
+    # 15-30 min per leg (run 49543237743: 11-19). Timing: setup, wheel (2-3 min), install (1-2) and
+    # the timing phase (2 pytest runs and 7 min of fresh processes at most), 13-15 min. The phases
+    # stop PROBE_BUDGET_MINUTES after the Start step.
+    timeout-minutes: ${{ matrix.timeout }}
     continue-on-error: true
     strategy:
       fail-fast: false
-      # {leg, os, python, skip} rows from probe.py (RUNNERS, LEGS): full = the 5 main legs, then
-      # windows-msvc-cp311/312/314, macos-arm64-cp311/312/314, macos-intel-cp311/312 (skip: census
-      # fingerprints suite); quick = the 5 main legs.
+      # {leg, os, python, skip, budget, timeout} rows from probe.py (RUNNERS, LEGS): full = the 5 main
+      # legs, then windows-msvc-cp311/312/314, macos-arm64-cp311/312/314, macos-intel-cp311/312
+      # (skip: census fingerprints suite); quick = the 5 main legs; timing = the 5 main legs (skip:
+      # census fingerprints tests suite). budget: PROBE_BUDGET_MINUTES; timeout: timeout-minutes.
       matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}
     env:
       LEG: ${{ matrix.leg }}
       RUNNER_LABEL: ${{ matrix.os }}
       PROBE_SKIP: ${{ matrix.skip }}
-      PROBE_BUDGET_MINUTES: "150"
+      PROBE_BUDGET_MINUTES: ${{ matrix.budget }}
       # CIBW_BUILD: cpXY-* of the Python of setup-python (probe.py), so that the wheel installs.
       CIBW_TEST_SKIP: "*"
       # As the environment and test-environment of pyproject.toml.
@@ -135,6 +145,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 15
         run: python .github/wp7-probe/probe.py backend
+
+      - name: Timing of the two wall-clock tests (PROBE_MODE=timing only)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.PROBE_MODE == 'timing' }}
+        continue-on-error: true
+        timeout-minutes: 30
+        run: python .github/wp7-probe/probe.py timing
 
       - name: Fingerprints (every mode, --no-fail; quick --q 2 3 --isa-q 2)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
