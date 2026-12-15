@@ -69,6 +69,12 @@ Measured qudit (3) as (1) and was deterministic
 
 """
 
+# importlib loads here, while `import sdim` holds sdim's import lock. On CPython 3.11 and 3.12, a first
+# `import importlib` in __getattr__ could run while another thread imports importlib.machinery (through
+# inspect), and that thread then loads an uninitialized source copy of importlib._bootstrap. A private
+# name keeps dir(sdim) and `from sdim import *` as they were.
+import importlib as _importlib
+
 # Import the defining module, not a proxy for a class or function. The import machinery
 # serializes its initialization; only a successful lookup is published on the package.
 _LAZY_NAMES = {
@@ -92,13 +98,12 @@ _STAR_NAMES = sorted(set(_LAZY_NAMES) | {n for n in _LAZY_SUBMODULES if not n.st
 
 
 def __getattr__(name):
-    import importlib
     if name == "__all__":
         return list(_STAR_NAMES)
     if name in _LAZY_NAMES:
-        value = getattr(importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
+        value = getattr(_importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
     elif name in _LAZY_SUBMODULES:
-        value = importlib.import_module(f"{__name__}.{name}")
+        value = _importlib.import_module(f"{__name__}.{name}")
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     globals()[name] = value

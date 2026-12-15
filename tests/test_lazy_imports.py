@@ -433,3 +433,16 @@ def test_common_paths_leave_the_optional_dependencies_unimported():
         "[]",
         "ImportError The 'pymatching' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\"",
     ]
+
+
+def test_import_sdim_initializes_importlib():
+    # Without site (-I -S) nothing has imported importlib yet. On CPython 3.11 and 3.12, a thread that
+    # imports importlib.machinery (inspect does) while another thread runs importlib/__init__.py for the
+    # first time loads an uninitialized source copy of importlib._bootstrap, and its next import fails with
+    # NameError: name 'sys' is not defined. `import sdim` finishes that first import itself.
+    paths = [_ROOT] + [p for p in sys.path if p]
+    code = (f"import sys; sys.path[:0] = {paths!r}; import sdim; "
+            "assert sys.modules.get('importlib._bootstrap') is sys.modules['_frozen_importlib'], "
+            "sorted(m for m in sys.modules if m.startswith('importlib'))")
+    out = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, text=True, timeout=600)
+    assert out.returncode == 0, out.stderr
