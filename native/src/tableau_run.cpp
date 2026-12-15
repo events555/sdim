@@ -356,6 +356,11 @@ struct Bits {
     // A known Z eigenvalue survives operations on other qubits, including
     // projections. Only assume a valid stabilizer state for our own identity.
     std::vector<int8_t> known_z;
+    // A conservative union of X/Z and destabilizer support per group of rows.
+    // Single-qubit gates cannot introduce a bit outside this union.
+    static constexpr I64 group_size = 8;
+    std::vector<U64> support;
+    I64 projections = 0;
     mutable std::vector<U64> x_present;
     mutable std::vector<unsigned char> dirty;
     mutable std::vector<I64> word_scratch;  // det_phase's list of words
@@ -509,6 +514,7 @@ struct Bits {
         }
     }
     void cnot(I64 a, I64 b) {
+        projections = 0;
         if (!known_z.empty()) known_z[b] = -1;
         const I64 W = nw;
         U64 *za = &z[a * W], *dxb = &dx[b * W], *dza = &dz[a * W];
@@ -601,34 +607,24 @@ struct Bits {
             if (a[q * nw + w]) return true;
         return false;
     }
-    I64 collapse(I64 q) {
+    void index_support() {
         const I64 W = nw;
-        I64 f = -1;
-        for (I64 w = 0; w < W; ++w) {
-            U64 v = x[q * W + w];
-            if (v) {
-                f = 64 * w + std::countr_zero(v);
-                break;
-            }
+        support.assign(((n + group_size - 1) / group_size) * W, 0);
+        for (I64 r = 0; r < n; ++r) {
+            U64* group = &support[(r / group_size) * W];
+            const I64 base = r * W;
+            for (I64 w = 0; w < W; ++w)
+                group[w] |= x[base + w] | z[base + w] | dx[base + w] | dz[base + w];
         }
-        const I64 wf = f >> 6;
-        const unsigned bf = static_cast<unsigned>(f & 63);
-        const U64 bit = U64{1} << bf;
-        const I64 phf = static_cast<I64>((p0[wf] >> bf) & 1) | (static_cast<I64>((p1[wf] >> bf) & 1) << 1);
-        for (I64 w = 0; w < W; ++w) {
-            smask[w] = x[q * W + w];
-            dmask[w] = dx[q * W + w];
-            sdot[w] = 0;
-            ddot[w] = 0;
-        }
-        smask[wf] &= ~bit;
-        dmask[wf] &= ~bit;
+    }
+    void collapse_rows(I64 first, I64 end, I64 wf, U64 bit) {
+        const I64 W = nw;
         // One pass over the rows does what three passes over them did: each row only changes itself,
         // sdot and ddot read a row before it changes, and none of the row changes but the last
         // (column f) touches bit f, so they commute with it.  Column f of the destabilizers becomes
         // the old column f of the stabilizers, and column f of the stabilizers is cleared (Z_q is
         // set below).
-        for (I64 r = 0; r < n; ++r) {
+        for (I64 r = first; r < end; ++r) {
             U64* xr = &x[r * W];
             U64* zr = &z[r * W];
             U64* dxr = &dx[r * W];
@@ -636,7 +632,7 @@ struct Bits {
             // When neither old column has support here, copying f and clearing f
             // both leave the row untouched, including the products' phase terms.
             if (!((xr[wf] | zr[wf] | dxr[wf] | dzr[wf]) & bit)) continue;
-            const bool cx = (xr[wf] >> bf) & 1, cz = (zr[wf] >> bf) & 1;
+            const bool cx = xr[wf] & bit, cz = zr[wf] & bit;
             if (cx) {
                 for (I64 w = 0; w < W; ++w) {
                     sdot[w] ^= zr[w];
@@ -664,6 +660,46 @@ struct Bits {
                 zr[wf] &= ~bit;
             } else {
                 dzr[wf] &= ~bit;
+            }
+        }
+    }
+    I64 collapse(I64 q) {
+        const I64 W = nw;
+        I64 f = -1;
+        for (I64 w = 0; w < W; ++w) {
+            U64 v = x[q * W + w];
+            if (v) {
+                f = 64 * w + std::countr_zero(v);
+                break;
+            }
+        }
+        const I64 wf = f >> 6;
+        const unsigned bf = static_cast<unsigned>(f & 63);
+        const U64 bit = U64{1} << bf;
+        const I64 phf = static_cast<I64>((p0[wf] >> bf) & 1) | (static_cast<I64>((p1[wf] >> bf) & 1) << 1);
+        for (I64 w = 0; w < W; ++w) {
+            smask[w] = x[q * W + w];
+            dmask[w] = dx[q * W + w];
+            sdot[w] = 0;
+            ddot[w] = 0;
+        }
+        smask[wf] &= ~bit;
+        dmask[wf] &= ~bit;
+        // Building the index reads W words per row. Wait for a run of W
+        // projections without a CNOT before paying for it.
+        if (n >= 128 && projections < W) {
+            if (projections + 1 == W) index_support();
+            ++projections;
+        }
+        if (projections < W) {
+            collapse_rows(0, n, wf, bit);
+        } else {
+            for (I64 r = 0; r < n; r += group_size) {
+                U64* group = &support[(r / group_size) * W];
+                if (!(group[wf] & bit)) continue;
+                collapse_rows(r, std::min(n, r + group_size), wf, bit);
+                // Only these masks can spread support; f already belongs to the group.
+                for (I64 w = 0; w < W; ++w) group[w] |= smask[w] | dmask[w];
             }
         }
         const U64 lo = (phf & 1) ? ~U64{0} : 0, hi = (phf & 2) ? ~U64{0} : 0;
@@ -965,9 +1001,9 @@ struct BitsShot {
 
     // tableau_run_reference with `bits` on this shot's packed tableau, which keeps the final state:
     // the run's records with room for `cap` measurements, as that function returns them.  A packed
-    // tableau holds reduced values, so its modulo() calls change nothing.
+    // tableau holds reduced values, so its modulo() calls change nothing.  `getrandbits` as in run.
     nb::object run_reference(Program program, ConstVector codes, I64 cap, ConstVector qudits,
-                             ConstVector record_qudit, nb::handle draw);
+                             ConstVector record_qudit, nb::handle draw, nb::handle getrandbits);
 
     void store(Matrix x, Matrix z, Vector ph, Matrix dx, Matrix dz, Vector dph) {
         check_shapes(x, z, ph, dx, dz, dph);
@@ -1046,13 +1082,13 @@ I64 shot_run(Shot& s, Program program, ConstVector codes, Vector out_ops, Vector
 using ConstBool = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 nb::object BitsShot::run_reference(Program program, ConstVector codes, I64 cap, ConstVector qudits,
-                                   ConstVector record_qudit, nb::handle draw) {
+                                   ConstVector record_qudit, nb::handle draw, nb::handle getrandbits) {
     if (cap < 0) throw nb::value_error("bad dimension, phase order or capacity");
     std::vector<I64> ops(static_cast<size_t>(cap)), values(static_cast<size_t>(cap));
     std::unique_ptr<bool[]> det(new bool[static_cast<size_t>(cap) + 1]);
     const size_t shape_cap[1] = {static_cast<size_t>(cap)};
     const I64 k = shot_run(*this, program, codes, Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
-                           BoolOut(det.get(), 1, shape_cap), draw, nb::none());
+                           BoolOut(det.get(), 1, shape_cap), draw, getrandbits);
     return reference_records(program, std::move(ops), std::move(values), det.get(), k, qudits, record_qudit, 2);
 }
 
@@ -1073,8 +1109,11 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
     nb::object empty = nb::steal(PyTuple_New(0));
     if (!empty.is_valid()) throw nb::python_error();
     PyTypeObject* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
-    nb::object init;
-    if (fast) init = cls.attr("__init__");
+    static PyObject* qudit_index = PyUnicode_InternFromString("qudit_index");
+    static PyObject* deterministic = PyUnicode_InternFromString("deterministic");
+    static PyObject* measurement_value = PyUnicode_InternFromString("measurement_value");
+    static PyObject* stabilizer_tableau = PyUnicode_InternFromString("stabilizer_tableau");
+    if (!qudit_index || !deterministic || !measurement_value || !stabilizer_tableau) throw nb::python_error();
     PyObject* tab = table.is_valid() && PyList_CheckExact(table.ptr()) ? table.ptr() : nullptr;
     PyObject* res = results.ptr();
     for (I64 k = 0; k < count; ++k) {
@@ -1099,11 +1138,11 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
         nb::object result;
         if (fast) {
             result = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
-            if (!result.is_valid()) throw nb::python_error();
-            // The dataclass's own STORE_ATTR instructions specialize for these four fields.
-            PyObject* args[] = {result.ptr(), qudit.ptr(), d, v.ptr(), Py_None};
-            nb::object done = nb::steal(PyObject_Vectorcall(init.ptr(), args, 5, nullptr));
-            if (!done.is_valid()) throw nb::python_error();
+            if (!result.is_valid() || PyObject_SetAttr(result.ptr(), qudit_index, qudit.ptr()) < 0 ||
+                PyObject_SetAttr(result.ptr(), deterministic, d) < 0 ||
+                PyObject_SetAttr(result.ptr(), measurement_value, v.ptr()) < 0 ||
+                PyObject_SetAttr(result.ptr(), stabilizer_tableau, Py_None) < 0)
+                throw nb::python_error();
         } else {
             result = nb::steal(PyObject_CallFunctionObjArgs(cls.ptr(), qudit.ptr(), d, v.ptr(), nullptr));
             if (!result.is_valid()) throw nb::python_error();
@@ -1236,10 +1275,11 @@ void reduce_entries(I64* a, size_t size, I64 m) {
 // tableau.modulo(), tableau_run with room for `cap` measurements, tableau.modulo() again (the
 // second one only when the run returns).  Returns (ops, values, deterministic, the program's qudit
 // of each measurement, qudits[op] of each, the values mod d when the program's qudits are
-// record_qudit, else None).
+// record_qudit, else None).  `getrandbits` as in tableau_run.
 nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, Matrix z, Vector ph, Matrix dx,
                                  Matrix dz, Vector dph, I64 d, I64 order, I64 po, bool bits, I64 cap,
-                                 ConstVector qudits, ConstVector record_qudit, nb::handle draw) {
+                                 ConstVector qudits, ConstVector record_qudit, nb::handle draw,
+                                 nb::handle getrandbits) {
     if (d < 2 || order < 2 || cap < 0) throw nb::value_error("bad dimension, phase order or capacity");
     const size_t n = x.shape(0);
     const size_t blocks = x.shape(0) * x.shape(1);
@@ -1257,7 +1297,8 @@ nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, M
     const size_t shape_n[1] = {n};
     const I64 count = tableau_run(program, codes, x, z, ph, dx, dz, dph, d, order, po, bits,
                                   Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
-                                  BoolOut(det.get(), 1, shape_cap), Vector(xcount.data(), 1, shape_n), draw, nb::none());
+                                  BoolOut(det.get(), 1, shape_cap), Vector(xcount.data(), 1, shape_n), draw,
+                                  getrandbits);
     reduce_entries(x.data(), blocks, d);
     reduce_entries(z.data(), blocks, d);
     reduce_entries(ph.data(), ph.shape(0), order);
@@ -1319,7 +1360,7 @@ void bind_tableau_run(nb::module_& m) {
     m.def("tableau_run_reference", &tableau_run_reference, "program"_a.noconvert(), "codes"_a.noconvert(),
           "x"_a.noconvert(), "z"_a.noconvert(), "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(),
           "dph"_a.noconvert(), "d"_a, "order"_a, "po"_a, "bits"_a, "cap"_a, "qudits"_a.noconvert(),
-          "record_qudit"_a.noconvert(), "draw"_a);
+          "record_qudit"_a.noconvert(), "draw"_a, "getrandbits"_a = nb::none());
     m.def("tableau_run", &tableau_run, "program"_a.noconvert(), "codes"_a.noconvert(), "x"_a.noconvert(),
           "z"_a.noconvert(), "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert(),
           "d"_a, "order"_a, "po"_a, "bits"_a, "ops"_a.noconvert(), "values"_a.noconvert(),
@@ -1339,7 +1380,7 @@ void bind_tableau_run(nb::module_& m) {
         .def(nb::init<Matrix, Matrix, Vector, Matrix, Matrix, Vector>(), "x"_a.noconvert(), "z"_a.noconvert(),
              "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert())
         .def("run_reference", &BitsShot::run_reference, "program"_a.noconvert(), "codes"_a.noconvert(), "cap"_a,
-             "qudits"_a.noconvert(), "record_qudit"_a.noconvert(), "draw"_a);
+             "qudits"_a.noconvert(), "record_qudit"_a.noconvert(), "draw"_a, "getrandbits"_a = nb::none());
     bind_shot(bits);
     nb::class_<DenseShot> dense(m, "DenseShot", "A noiseless shot on a private dense identity tableau.");
     dense.def(nb::init<I64, I64>(), "n"_a, "d"_a);

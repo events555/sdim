@@ -258,7 +258,7 @@ def test_store_checks_hold_what_a_key_eq_can_free():
         seen.append(source)
         return 1
 
-    assert _native.list_records_in_range([measure, detector], Op, {Deleting(): 0}, needed)
+    assert _native.list_checks([measure, detector], Op, np.zeros(64, dtype=np.bool_), {Deleting(): 0}, needed)
     assert seen == [expected]
 
 
