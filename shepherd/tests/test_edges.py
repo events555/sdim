@@ -43,6 +43,8 @@ from shepherd.noise_model import NoiseModel  # noqa: E402
 from shepherd.stats import TaskStats, read_stats_file  # noqa: E402
 from shepherd.task import Task  # noqa: E402
 
+from _timing import time_budget  # noqa: E402
+
 try:
     from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder
 except ImportError:
@@ -635,7 +637,7 @@ def test_union_find_compiles_a_model_with_a_table_and_a_subgroup_mechanism(q, ed
             decoder.compile_decoder_for_dem(dem)
         return
     compiled = decoder.compile_decoder_for_dem(dem)
-    assert time.perf_counter() - start < 2.0
+    assert time.perf_counter() - start < time_budget(2.0)
     assert compiled.approximate_tables is True
     assert decoder.resolved_params(dem)["approximate_tables"] is True
     assert compiled.edges == ("lines" if edges == "lines" else "generators")
