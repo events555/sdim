@@ -10,13 +10,14 @@ and works the same way on Windows, macOS and Linux.
 
 What the kit does and does not do:
 
-- It needs **no admin rights and no sudo**.
+- The validation script itself needs no administrator rights or sudo. Installing prerequisites
+  can request administrator approval.
 - It changes nothing outside its own work directory: no PATH edits, no registry edits, and
   nothing in your global Python.
 - It **never** commits, pushes, uploads or phones home.
-- Its only network use is `pip`, which downloads sdim's dependencies (numpy, numba, scipy,
-  pytest, the build tools) from PyPI. With `--install-pythons` it also uses `uv` to download
-  Pythons.
+- The script uses `pip` to download dependencies and build tools from PyPI. It does not download
+  source code: the Git commands below obtain it only from `github.com/events555/sdim`.
+  The optional `--install-pythons` uses `uv` to download Python.
 
 > **Do not push anything to GitHub from these machines.** Every push to the repository triggers
 > the `wheels.yml` workflow, and a push to `main` or `dev` **publishes to PyPI or TestPyPI**.
@@ -47,6 +48,8 @@ winget install Git.Git
 winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
 
+If Windows or an installer asks for confirmation or a licence agreement, **you must review and
+accept it yourself on your Windows machine**. Perlmutter does not accept licences for you.
 `--wait` makes winget return only when the Build Tools are fully installed; without it the
 installer keeps running in the background after winget says it is done.
 
@@ -69,49 +72,71 @@ In **Terminal**:
 xcode-select --install          # Apple's command line tools (clang, ld64); skip if already installed
 ```
 
+In the installer, **you review and accept Apple's licence on your Mac**. Perlmutter does not
+accept it for you. Wait for installation to finish before proceeding. If full Xcode is selected
+and asks for its licence, follow its on-screen instructions on your Mac; alternatively select
+the installed Command Line Tools with `sudo xcode-select -s /Library/Developer/CommandLineTools`.
+
 For Python 3.13 you have two options:
 
-- the macOS installer from <https://www.python.org/downloads/macos/> ("universal2"; it provides
-  `python3.13`), or
-- `uv`: install it with `curl -LsSf https://astral.sh/uv/install.sh | sh`, then run
-  `uv python install 3.13`. On Apple silicon, for the x86_64 run also run
-  `uv python install cpython-3.13-macos-x86_64` (uv installs only the native arch by default).
-  The python.org installer covers both arches at once.
+- Download and run the Python 3.13 macOS installer from
+  <https://www.python.org/downloads/macos/> ("universal2"); it provides both architectures.
+- Alternatively, if `uv` is already installed, run `uv python install 3.13`. On Apple silicon,
+  for the x86_64 run also run `uv python install cpython-3.13-macos-x86_64`.
 
 The stock `/usr/bin/python3` (3.9) is enough to *run* the kit, but the kit needs a Python 3.11+
 to build and test with. It finds `python3.13` from python.org, Homebrew or `uv` by itself.
 
-## 2. Get the code (one time)
+## 2. Get the kit and candidate
 
-From the folder where you want the checkout:
+The coordinator supplies a **full 40-character candidate SHA**, called `<CAND_SHA>` below.
+The SHA in these examples is b17; replace it if the coordinator gives you another one. The kit
+branch supplies the driver; `--candidate` makes it build and test the exact candidate rather
+than the kit branch. Fetch the candidate before running; the driver itself does not fetch.
+
+Windows PowerShell, from the folder where you want the checkout:
+
+```powershell
+git clone --branch wp7-xplat-kit https://github.com/events555/sdim.git
+cd sdim
+$CandidateSha = '81ec04deff9f5cb77f0ba8800cd375749be96ca3'
+git fetch origin $CandidateSha
+```
+
+macOS Terminal:
 
 ```bash
 git clone --branch wp7-xplat-kit https://github.com/events555/sdim.git
 cd sdim
+CAND_SHA=81ec04deff9f5cb77f0ba8800cd375749be96ca3
+git fetch origin "$CAND_SHA"
 ```
 
 ## 3. Run it
 
-From the checkout folder (`sdim`):
+From the same terminal and checkout folder (`sdim`), after the commands above:
 
 **Windows** (PowerShell or cmd):
 
 ```powershell
-py -3.13 benchmarks\xplat\kit\validate.py --level compile
+py -3.13 benchmarks\xplat\kit\validate.py --candidate $CandidateSha --level compile
 ```
 
 **macOS, native (arm64 on Apple silicon, x86_64 on Intel):**
 
 ```bash
-python3 benchmarks/xplat/kit/validate.py --level compile
+python3 benchmarks/xplat/kit/validate.py --candidate "$CAND_SHA" --level compile
 ```
 
 **macOS, the x86_64 wheel on an Apple-silicon Mac (under Rosetta 2):**
 
 ```bash
 softwareupdate --install-rosetta --agree-to-license    # only once, if Rosetta is not installed yet
-python3 benchmarks/xplat/kit/validate.py --level compile --arch x86_64
+python3 benchmarks/xplat/kit/validate.py --candidate "$CAND_SHA" --level compile --arch x86_64
 ```
+
+The first command records **your** acceptance of Apple's Rosetta licence on your Mac; it may
+ask for an administrator password. Perlmutter does not accept it for you.
 
 With `--arch x86_64`, the kit starts every compiler, Python and test process with
 `arch -x86_64`. The compiler then produces an x86_64 wheel (`macosx_10_15_x86_64`), which the
@@ -129,7 +154,9 @@ The console shows one line per phase, with the elapsed time. Long phases print a
 
 For the other levels, replace `compile` with `quick`, `standard` or `release`.
 
-To update the kit, run `git pull` in the checkout. If a run fails because of the kit itself (a
+To update the kit, run `git pull` in the checkout, then fetch the requested candidate again.
+If you open a new terminal, set `$CandidateSha` (PowerShell) or `CAND_SHA` (Terminal) again as
+shown above. If a run fails because of the kit itself (a
 Python traceback from `validate.py`, not a `FAIL` line), paste the whole console output.
 
 ## 4. What to paste back
@@ -147,12 +174,20 @@ At the end the kit prints a block of at most 60 lines between these two markers:
 `report.md`, `report.json`, and the fingerprint dumps of any fingerprint that differs from CI's.
 It is usually a few MB.
 
-The exit code is 0 only if every phase passed. A failed build is still useful to us. The build
+The exit code is 0 if no phase failed; documented WARNs and SKIPs do not fail it. A failed build
+is still useful to us. The build
 keeps going after the first error (Ninja `-k0`; on Windows also with `--generator vs`), and the
 summary lists the first 40 distinct compile and link errors, with a count per source file. One
 run therefore tells us everything that needs fixing. The last line of a failing summary starts
 with `SEND BACK:` and names the zip to attach, for example
 `C:\sx\sdim-xplat-win-amd64-462192d4.zip`.
+If validation cannot start (for example the candidate was not fetched), the block says
+`FAIL preflight` and no zip is created; paste that block.
+
+The `probe` lines use the same changed/total fingerprint convention and per-file
+passed/failed/errors/skipped counts as the Actions probe. The kit runs the tests together, so
+their timing is not directly comparable. A Windows `--no-fail` fingerprint mismatch is a WARN
+in the kit, but remains a failed fingerprint check in the Actions probe.
 
 ## 5. Stopping and resuming
 
@@ -160,9 +195,10 @@ You can stop a run with Ctrl+C at any time; a laptop going to sleep is also fine
 run the same command again with `--resume` added:
 
 ```bash
-python3 benchmarks/xplat/kit/validate.py --level compile --resume
+python3 benchmarks/xplat/kit/validate.py --candidate "$CAND_SHA" --level compile --resume
 ```
 
+On Windows, append `--resume` to the PowerShell command in section 3 instead.
 Phases that already passed are skipped, and the report shows which run did which phase. Without
 `--resume`, the kit starts over. If you changed files in the checkout since the earlier run (for
 example with `git apply`), `--resume` notices it and builds and tests again.
@@ -204,18 +240,8 @@ free all of the space, delete the work directory.
    Antivirus software that locks freshly built files (`PermissionError` while pip copies the
    wheel) usually goes away with `--resume`.
 6. **macOS: a link error that mentions `___cpu_model`** (for example
-   `Undefined symbols for architecture x86_64: "___cpu_model"`). This is the one failure we
-   prepared a fix for. In the checkout folder, apply the ready patch, then run the same command
-   again with `--resume`:
-
-   ```bash
-   git apply benchmarks/xplat/macos/apple-cpu-model.patch
-   python3 benchmarks/xplat/kit/validate.py --level compile --arch x86_64 --resume
-   ```
-
-   Drop `--arch x86_64` if the failing run was the native one. The kit notices the changed
-   sources and builds again, and the summary lists the patched files as `DIRTY`. Paste both
-   summaries. To undo the patch later: `git checkout -- native`.
+   `Undefined symbols for architecture x86_64: "___cpu_model"`). Paste the failure block and
+   wait for a new candidate SHA. Applying a local patch does not change the archived candidate.
 
 If anything else fails, paste the block anyway: it is designed to tell us what broke.
 
@@ -228,7 +254,7 @@ The pasted block, `report.md`, `report.json` and the zip contain:
 - the git commit;
 - test results and build logs.
 
-Before anything is written, the kit **redacts**:
+The kit attempts to redact the pasted block, reports and zipped logs:
 
 - your user name and home directory (written as `~`);
 - the host name;
@@ -237,16 +263,20 @@ Before anything is written, the kit **redacts**:
 - tokens and passwords;
 - every environment variable except a short allowlist of build-related ones.
 
-Please still glance at the block before you paste it. The kit sends nothing anywhere: you decide
-what to share.
+Redaction is not guaranteed to catch every secret. Raw logs and `state.json` in the work
+directory are not redacted, and fingerprint dumps in the zip are included as generated. Review
+the block and zip before sharing them. The kit sends nothing anywhere: you decide what to share.
 
 ## For developers
 
-- `--dry-run` prints every command and environment variable without running anything.
-  `--fake-platform {win-amd64,darwin-arm64,darwin-x86_64,linux-x86_64}` does the same as if on
-  that platform. Use them to review what the kit would do on a machine you do not have.
+- `--dry-run` prints the plan without building or testing. With `--candidate`, it reads that
+  commit's configuration using Git. `--fake-platform
+  {win-amd64,darwin-arm64,darwin-x86_64,linux-x86_64}` prints the plan as if on that platform,
+  using the kit checkout's configuration. Use them to review a machine you do not have.
 - The test commands, test requirements, environments and per-platform overrides are read at run
   time from `[tool.cibuildwheel]` in `pyproject.toml`, so the kit cannot drift from CI.
+- The pytest command also writes a JUnit file in the work directory so its five CI files can be
+  reported separately in the same form as the Actions probe. It does not change test selection.
 - `SDIM_REQUIRE_NATIVE=1` is set for the build and the tests, so a failed native compile fails
   the build instead of silently producing a pure-Python wheel. The `inspect` phase also checks
   that the wheel contains `sdim/_native*`.
@@ -260,6 +290,12 @@ what to share.
   `no VCRUNTIME140*/MSVCP140* imports`. An import of either is a FAIL.
 - `--wheel PATH` validates an existing wheel instead of building one. Add `--repair` to also run
   the repair step on it.
+- `--candidate SHA` takes a full commit SHA already fetched from the official repository and
+  snapshots that commit, including its `pyproject.toml`; local checkout edits are not included.
+- On Linux the default work directory is `/tmp/sdim-xplat-work-<uid>`, not `$HOME`. On Perlmutter,
+  use a private `/tmp` checkout and wheel, set a private temporary `HOME`, use an explicit
+  `/tmp` work directory, and remove inherited paths and caches. The default interpreter
+  discovery can otherwise find a user-installed Python or `uv` under `$HOME`.
 - Other options: `--python 3.12`, `--pythons 3.11 3.12 3.13 3.14`, `--work-dir`, `--keep`,
   `--jobs N`, `--generator {auto,ninja,vs}`.
 - Hidden developer options (not for hand runs):
