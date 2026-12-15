@@ -103,6 +103,15 @@ def test_jump_equals_steps():
         assert tuple(int(s) for s in jumped) == stepped
 
 
+def test_kept_polynomial_is_the_characteristic_polynomial():
+    """The words of P kept in the module are those Berlekamp-Massey finds."""
+    p = frame_events._charpoly()
+    assert p >> 256 == 1
+    assert frame_events._P_LOW_WORDS == tuple((p >> (64 * w)) & ((1 << 64) - 1) for w in range(4))
+    low = frame_events._poly_low()
+    assert low.dtype == np.uint64 and low.tolist() == list(frame_events._P_LOW_WORDS)
+
+
 @pytest.mark.parametrize("p", [0.001, 0.05, 0.5])
 @pytest.mark.parametrize("kwargs", [dict(shots=1000), dict(shots=777, dtype="auto"), dict(shots=513, bit_packed=True),
                                     dict(shots=1, dtype="auto"), dict(shots=4099, dtype=np.int32)])

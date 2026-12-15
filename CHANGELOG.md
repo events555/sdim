@@ -320,6 +320,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     bits cancelled are no longer scanned and XORed over their old span. Its kernel makes no
     arrays: it gets its scratch from the caller and runs again with more room when the column
     lists do not fit.
+  - The jumps of the event sampler's generator no longer find its characteristic polynomial at
+    first use: the polynomial is kept as a constant, and a test checks it against Berlekamp-Massey.
+    All jump polynomials come from one kernel call that makes no arrays.
   - Evidence:
     - Randomized tests check that the affine model equals the tableau reference shot over random
       circuits at q = 2, 3 and 5.

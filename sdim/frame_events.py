@@ -24,7 +24,8 @@ order, a noise gate drawing its errors on the shots of the block where it fires 
 over all the shots, as there).  A fill draws one xoshiro256** output per shot and, at q = 2, keeps
 no state (Lemire's method rejects nothing for n = 2), so its outputs are skipped with a jump of
 the generator: the state after n steps is c(T) s for c(x) = x**n mod P(x), P the characteristic
-polynomial of the generator's linear step T (found once by Berlekamp-Massey, see `_charpoly`).
+polynomial of the generator's linear step T (found by Berlekamp-Massey, see `_charpoly`, and kept
+as `_P_LOW_WORDS`).
 The fills between two noise gates form runs; each run of each block is one jump of 256 steps,
 whatever its length, and a jump is applied only before the next draw or at the end of the block.
 
@@ -138,6 +139,9 @@ def _charpoly() -> int:
     return sum(((c >> i) & 1) << (256 - i) for i in range(257))
 
 
+# The coefficients of x**0 .. x**255 of P, low word first: what _charpoly finds (a test checks
+# them), kept here because finding them takes longer than a first call's jumps.
+_P_LOW_WORDS = (0x9D116F2BB0F0F001, 0x0280002BCEFD1A5E, 0x04B4EDCF26259F85, 0x0003C03C3F3ECB19)
 _P_LOW = None
 
 
@@ -145,8 +149,7 @@ def _poly_low() -> np.ndarray:
     """The coefficients of x**0 .. x**255 of P, four uint64 words (P = x**256 + these)."""
     global _P_LOW
     if _P_LOW is None:
-        p = _charpoly()
-        _P_LOW = np.array([(p >> (64 * w)) & ((1 << 64) - 1) for w in range(4)], dtype=np.uint64)
+        _P_LOW = np.array(_P_LOW_WORDS, dtype=np.uint64)
     return _P_LOW
 
 
@@ -187,22 +190,31 @@ def _poly_mulmod(a, b, p, out):
 
 
 @_kernel
-def _poly_power(n, p, out):
-    """out = x**n mod P, by squaring and multiplying."""
-    base = np.zeros(4, dtype=np.uint64)
-    base[0] = np.uint64(2)  # x
-    acc = np.zeros(4, dtype=np.uint64)
-    acc[0] = _ONE
-    tmp = np.zeros(4, dtype=np.uint64)
-    while n > 0:
-        if n & 1:
-            _poly_mulmod(acc, base, p, tmp)
-            acc[:] = tmp
-        n >>= 1
-        if n:
-            _poly_mulmod(base, base, p, tmp)
-            base[:] = tmp
-    out[:] = acc
+def _poly_powers(steps, p, out, base, acc, tmp):
+    """
+    out[i] = x**steps[i] mod P for each i, by squaring and multiplying.  base, acc and tmp are the
+    caller's scratch of four words: a kernel that makes arrays imports numba's array support when
+    it is loaded from numba's cache, which costs more than the jumps of a first call.
+    """
+    for i in range(steps.shape[0]):
+        n = steps[i]
+        for w in range(4):
+            base[w] = np.uint64(0)
+            acc[w] = np.uint64(0)
+        base[0] = np.uint64(2)  # x
+        acc[0] = _ONE
+        while n > 0:
+            if n & 1:
+                _poly_mulmod(acc, base, p, tmp)
+                for w in range(4):
+                    acc[w] = tmp[w]
+            n >>= 1
+            if n:
+                _poly_mulmod(base, base, p, tmp)
+                for w in range(4):
+                    base[w] = tmp[w]
+        for w in range(4):
+            out[i, w] = acc[w]
 
 
 @_kernel(inline="always")
@@ -239,10 +251,10 @@ def _jump(rng, poly):
 
 def jump_polys(steps: np.ndarray) -> np.ndarray:
     """(len(steps), 4) uint64: x**n mod P for each n of steps."""
-    p = _poly_low()
+    steps = np.ascontiguousarray(steps, dtype=np.int64)
     out = np.zeros((steps.shape[0], 4), dtype=np.uint64)
-    for i, n in enumerate(steps.tolist()):
-        _poly_power(np.int64(n), p, out[i])
+    scratch = np.zeros((3, 4), dtype=np.uint64)
+    _poly_powers(steps, _poly_low(), out, scratch[0], scratch[1], scratch[2])
     return out
 
 
