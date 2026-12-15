@@ -241,6 +241,11 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
     std::vector<char>& keep = w.keep;
     for (auto* v : {&code, &ir, &q0, &q1, &rank}) v->assign(static_cast<std::size_t>(n), 0);
     keep.assign(static_cast<std::size_t>(n), 0);
+    // cls.__new__ and __setattr__ are Python code that can change the lists while the mechanisms are
+    // made: what is read of them later (pi and the source texts) is held here, where no Python code
+    // runs, and the lists are not read again.
+    std::vector<nb::object> pi_of(static_cast<std::size_t>(n)), text_of(static_cast<std::size_t>(n));
+    std::vector<char> two_of(static_cast<std::size_t>(n));
     for (Py_ssize_t i = 0; i < n; ++i) {
         if (!exact_int(PyList_GET_ITEM(lists[0], i), code[i]) || !exact_int(PyList_GET_ITEM(lists[2], i), ir[i]) ||
             !exact_int(PyList_GET_ITEM(lists[3], i), q0[i]) || !exact_int(PyList_GET_ITEM(lists[4], i), q1[i]))
@@ -253,6 +258,7 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
             return nb::none();
         PyObject* p = PyList_GET_ITEM(lists[5], i);
         if (!PyFloat_CheckExact(p) || !PyFloat_CheckExact(PyList_GET_ITEM(lists[6], i))) return nb::none();
+        pi_of[static_cast<std::size_t>(i)] = nb::borrow(PyList_GET_ITEM(lists[6], i));
         int64_t r = 0;
         for (int64_t k = start[i]; k < start[i + 1]; ++k) r += ptr[k + 1] > ptr[k];
         rank[i] = r;
@@ -287,11 +293,12 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
         PyObject* text = name != Py_None ? name : code[i] == 3 ? nullptr : PyList_GET_ITEM(lists[1], i);
         Py_ssize_t size = 0;
         if (text != nullptr && (ascii(text, size) == nullptr || size > 64)) return nb::none();
+        two_of[static_cast<std::size_t>(i)] = name != Py_None ? code[i] > 8 : code[i] == 3;
+        text_of[static_cast<std::size_t>(i)] = nb::borrow(text);
     }
     auto source = [&](Py_ssize_t i) -> nb::object {
-        PyObject* name = PyList_GET_ITEM(names, code[i]);
-        const bool two = name != Py_None ? code[i] > 8 : code[i] == 3;
-        PyObject* text = name != Py_None ? name : code[i] == 3 ? nullptr : PyList_GET_ITEM(lists[1], i);
+        const bool two = two_of[static_cast<std::size_t>(i)];
+        PyObject* text = text_of[static_cast<std::size_t>(i)].ptr();
         char buffer[160];
         char* at = buffer;
         put_text(at, two ? "N2" : "N1", 2);
@@ -428,7 +435,7 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
                 auto [it, fresh] = first_of.try_emplace(j, prob.size());
                 g = it->second;
             }
-            PyObject* pj = PyList_GET_ITEM(lists[6], ones[j]);
+            PyObject* pj = pi_of[static_cast<std::size_t>(ones[j])].ptr();
             if (g == prob.size()) {
                 prob.push_back(nb::borrow(pj));
                 first.push_back(j);
@@ -464,11 +471,11 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
             add(prob[g].ptr(), gens, src);
         }
         for (Py_ssize_t i = 0; i < n; ++i)
-            if (keep[i] && rank[i] > 1) add(PyList_GET_ITEM(lists[6], i), generators(i), source(i));
+            if (keep[i] && rank[i] > 1) add(pi_of[static_cast<std::size_t>(i)].ptr(), generators(i), source(i));
         return out;
     }
     for (Py_ssize_t i = 0; i < n; ++i)
-        if (keep[i]) add(PyList_GET_ITEM(lists[6], i), generators(i), source(i));
+        if (keep[i]) add(pi_of[static_cast<std::size_t>(i)].ptr(), generators(i), source(i));
     return out;
 }
 

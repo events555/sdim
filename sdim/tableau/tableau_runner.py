@@ -42,7 +42,6 @@ and O(G) for the compiled operations.
 """
 
 import bisect
-import copyreg
 import itertools
 import math
 import operator
@@ -54,7 +53,7 @@ from .._primes import isprime
 from .._jit import _kernel
 from ._draws import measurement_outcome, stock_getrandbits
 from .dataclasses import MeasurementResult
-from .tableau_prime import ExtendedTableau, PendingIdentity
+from .tableau_prime import ExtendedTableau, PendingIdentity, plain_copies
 from .. import _backend
 from .._backend import compile_operations, instruction_fields, is_store
 from ..circuit import CircuitInstruction, _OperationStore
@@ -531,6 +530,9 @@ class TableauRunner:
         Returns:
             TableauRunner | None: The compiled operations, or None if the gate-by-gate loop runs.
         """
+        # As at bc3bd5d, convert shots first: a NaN or infinite count raises ValueError or
+        # OverflowError whatever the tableau and the circuits are.
+        shot_work = max(int(shots), 1)
         if not cls.supports(tableau):
             return None
         d = tableau.dimension
@@ -539,13 +541,15 @@ class TableauRunner:
         store = parts[0] if len(parts) == 1 and is_store(parts[0]) else None
         arrays = store.block_arrays() if store is not None else None
         per_shot = arrays[4] if arrays is not None else sum(map(len, parts))
-        work = per_shot * max(int(shots), 1)
+        work = per_shot * shot_work
         # Each shot counts the X powers of n**2 entries, which a few operations do not pay back.
         if per_shot * _QUDITS_SQUARED_PER_OPERATION < n ** 2:
             return None
         if work < _MIN_WORK or per_shot < _MIN_PER_SHOT:
-            # compile_operations has already checked native availability for a store.
-            if int(shots) != 1 or len(parts) != 1 or not _NATIVE_RUN or not per_shot:
+            # compile_operations has already checked native availability for a store. A generator
+            # that is not stock runs its one shot in the gate loop (see _native_records).
+            if (int(shots) != 1 or len(parts) != 1 or not _NATIVE_RUN or not per_shot
+                    or stock_getrandbits(measurement_outcome) is None):
                 return None
             if store is None and (_backend._native() is None or type(parts[0]) is not list
                                   or not all(type(op) is CircuitInstruction for op in parts[0])):
@@ -772,9 +776,12 @@ class TableauRunner:
         The records go into `arrays` (of `record_arrays`) if given, in order: if a draw raises,
         those before it are there. With arrays, also finish the shot's reduction. A fresh
         identity and stock draws need neither reduction: the native loop preserves reduced
-        entries and the generator cannot run user code on the tableau.
+        entries and the generator cannot run user code on the tableau. None too for a generator
+        that is not stock: the native loop keeps each outcome as an int64, and `_chunks` keeps
+        whatever the draw returns.
         """
-        if (bool(noise_on) and self._has_noise) or not _NATIVE_RUN:
+        if ((bool(noise_on) and self._has_noise) or not _NATIVE_RUN
+                or stock_getrandbits(measurement_outcome) is None):
             return None
         native = _backend._native()
         if native is None or not self.accepts(tableau):
@@ -800,10 +807,12 @@ class TableauRunner:
     def lazy_shot(self, initial, noise_on):
         """
         Starts one noiseless shot in private native storage. For qubits the shot runs on
-        bit-packed rows; for odd primes only use a default identity, stock draws and a bounded
-        dense buffer. Returns None where the shot needs the ordinary copy of `initial`.
+        bit-packed rows; for odd primes only use a default identity and a bounded dense buffer.
+        Both need stock draws (see `_native_records`). Returns None where the shot needs the
+        ordinary copy of `initial`.
         """
         if (not _NATIVE_RUN or (bool(noise_on) and self._has_noise)
+                or stock_getrandbits(measurement_outcome) is None
                 or (type(initial) is not ExtendedTableau and type(initial) is not PendingIdentity)
                 or type(initial.dimension) is not int or initial.dimension != self.dimension
                 or initial.num_qudits != self.num_qudits):
@@ -811,8 +820,7 @@ class TableauRunner:
         if self.dimension == 2:
             if not _BIT_ROWS:
                 return None
-        elif (type(initial) is not PendingIdentity or not 1 <= self.num_qudits <= 1024
-              or stock_getrandbits(measurement_outcome) is None):
+        elif type(initial) is not PendingIdentity or not 1 <= self.num_qudits <= 1024:
             return None
         native = _backend._native()
         if native is None:
@@ -957,7 +965,10 @@ class TableauRunner:
                 q = int(self._qs[position])
                 first = bits.collapse(q)
                 outcome = measurement_outcome(2)
-                _after_random(*state, q, first, outcome, _RESET, _MEASURE_X, int(self._codes[position]))
+                # The phase (-outcome * po) % order of the gate loop (po = 2, order = 4), in Python as
+                # there, whatever the draw returns; the kernel reads only its bit.
+                _after_random(*state, q, first, int((-outcome * 2) % 4) >> 1, _RESET, _MEASURE_X,
+                              int(self._codes[position]))
                 yield position, outcome
                 position += 1
         finally:
@@ -1032,7 +1043,7 @@ class LazyTableau:
     @classmethod
     def of(cls, initial, native):
         """A LazyTableau for a qubit shot from `initial` (see TableauRunner.lazy_shot), or None."""
-        if copyreg.dispatch_table.get(ExtendedTableau) is not None:
+        if not plain_copies():
             return None
         items = []
         for key, value in initial.__getstate__().items():
@@ -1053,7 +1064,7 @@ class LazyTableau:
     @classmethod
     def identity(cls, initial, native):
         """A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, d)."""
-        if copyreg.dispatch_table.get(ExtendedTableau) is not None:
+        if not plain_copies():
             return None
         if _fresh_keys() is None:
             return None

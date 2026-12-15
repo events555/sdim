@@ -761,10 +761,14 @@ template <typename Record>
 I64 run_dense(Dense& t, const I64* prog, I64 g, const Codes& k, const Draw& draw, Record record) {
     for (I64 i = 0; i < g; ++i) {
         const I64* op = prog + 5 * i;
-        const I64 code = op[0], q = op[1];
+        const I64 code = op[0], q = op[1], tq = op[2];
+        // The caller checked every row, but draw(d) runs Python code that can change the program,
+        // and the program can share memory with the tableau or output arrays: each row's qudits are
+        // read once and checked here.
+        if (q < 0 || q >= t.n || tq < 0 || tq >= t.n) throw nb::value_error("qudit out of range");
         if (code == k.skip || code == k.noise) continue;
         if (code == k.cnot || code == k.cnot_inv) {
-            t.cnot(q, op[2], code == k.cnot_inv);
+            t.cnot(q, tq, code == k.cnot_inv);
         } else if (code == k.measure || code == k.reset || code == k.measure_x) {
             if (code == k.measure_x) t.hadamard(q, true);
             const I64* xq = t.row(t.x, q);
@@ -808,12 +812,10 @@ I64 run_dense(Dense& t, const I64* prog, I64 g, const Codes& k, const Draw& draw
         } else if (code == k.p || code == k.p_inv) {
             t.phase(q, code == k.p_inv);
         } else if (code == k.cz || code == k.cz_inv) {
-            const I64 tq = op[2];
             t.hadamard(tq, true);
             t.cnot(q, tq, code == k.cz_inv);
             t.hadamard(tq, false);
         } else if (code == k.swap) {
-            const I64 tq = op[2];
             t.cnot(q, tq, false);
             t.hadamard(q, false);
             t.hadamard(tq, false);
@@ -834,10 +836,12 @@ template <typename Record>
 void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, const Draw& draw, Record record) {
     for (I64 i = 0; i < g; ++i) {
         const I64* op = prog + 5 * i;
-        const I64 code = op[0], q = op[1];
+        const I64 code = op[0], q = op[1], tq = op[2];
+        // As in run_dense: draw(d) can change the program after the caller checked it.
+        if (q < 0 || q >= t.n || tq < 0 || tq >= t.n) throw nb::value_error("qudit out of range");
         if (code == k.skip || code == k.noise || code == k.multiply) continue;
         if (code == k.cnot || code == k.cnot_inv) {
-            t.cnot(q, op[2]);
+            t.cnot(q, tq);
         } else if (code == k.measure || code == k.reset || code == k.measure_x) {
             if (code == k.measure_x) t.h(q);
             I64 outcome = t.known_z.empty() ? -1 : t.known_z[q];
@@ -867,12 +871,10 @@ void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, const Draw& draw,
         } else if (code == k.p_inv) {
             t.p(q, true);
         } else if (code == k.cz || code == k.cz_inv) {
-            const I64 tq = op[2];
             t.h(tq);
             t.cnot(q, tq);
             t.h(tq);
         } else if (code == k.swap) {
-            const I64 tq = op[2];
             t.cnot(q, tq);
             t.h(q);
             t.h(tq);
@@ -999,9 +1001,9 @@ struct BitsShot {
 
     // tableau_run_reference with `bits` on this shot's packed tableau, which keeps the final state:
     // the run's records with room for `cap` measurements, as that function returns them.  A packed
-    // tableau holds reduced values, so its modulo() calls change nothing.
+    // tableau holds reduced values, so its modulo() calls change nothing.  `getrandbits` as in run.
     nb::object run_reference(Program program, ConstVector codes, I64 cap, ConstVector qudits,
-                             ConstVector record_qudit, nb::handle draw);
+                             ConstVector record_qudit, nb::handle draw, nb::handle getrandbits);
 
     void store(Matrix x, Matrix z, Vector ph, Matrix dx, Matrix dz, Vector dph) {
         check_shapes(x, z, ph, dx, dz, dph);
@@ -1080,13 +1082,13 @@ I64 shot_run(Shot& s, Program program, ConstVector codes, Vector out_ops, Vector
 using ConstBool = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 nb::object BitsShot::run_reference(Program program, ConstVector codes, I64 cap, ConstVector qudits,
-                                   ConstVector record_qudit, nb::handle draw) {
+                                   ConstVector record_qudit, nb::handle draw, nb::handle getrandbits) {
     if (cap < 0) throw nb::value_error("bad dimension, phase order or capacity");
     std::vector<I64> ops(static_cast<size_t>(cap)), values(static_cast<size_t>(cap));
     std::unique_ptr<bool[]> det(new bool[static_cast<size_t>(cap) + 1]);
     const size_t shape_cap[1] = {static_cast<size_t>(cap)};
     const I64 k = shot_run(*this, program, codes, Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
-                           BoolOut(det.get(), 1, shape_cap), draw, nb::none());
+                           BoolOut(det.get(), 1, shape_cap), draw, getrandbits);
     return reference_records(program, std::move(ops), std::move(values), det.get(), k, qudits, record_qudit, 2);
 }
 
@@ -1104,6 +1106,10 @@ template <typename Det>
 nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle table, const I64* op,
                    const I64* value, const Det* is_det, I64 count, nb::handle results, bool defer_rounds = false) {
     if (fast && !PyType_Check(cls.ptr())) throw nb::type_error("fast needs a class");
+    // object.__new__ called from C skips the check that refuses a class with another C base (a dict
+    // made so has no keys table): fast needs the class's own tp_new to be object.__new__.
+    if (fast && reinterpret_cast<PyTypeObject*>(cls.ptr())->tp_new != PyBaseObject_Type.tp_new)
+        throw nb::type_error("fast needs a class made by object.__new__");
     if (!PyDict_Check(measured.ptr())) throw nb::type_error("measured must be a dict");
     nb::object empty = nb::steal(PyTuple_New(0));
     if (!empty.is_valid()) throw nb::python_error();
@@ -1202,17 +1208,25 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
         if (plain) {
             nb::object flat = nb::steal(PyList_New(total));
             if (!flat.is_valid()) throw nb::python_error();
+            // On Python 3.11 PyList_New can run the cyclic GC, whose finalizers can change `results`:
+            // fill only while it keeps the shape counted above, else make the list as below.
             Py_ssize_t at = 0;
-            for (Py_ssize_t i = 0; i < PyList_GET_SIZE(res); ++i) {
+            bool same = true;
+            for (Py_ssize_t i = 0; same && i < PyList_GET_SIZE(res); ++i) {
                 PyObject* per = PyList_GET_ITEM(res, i);
+                if (!PyList_CheckExact(per)) { same = false; break; }
                 for (Py_ssize_t j = 0; j < PyList_GET_SIZE(per); ++j) {
                     PyObject* x = PyList_GET_ITEM(per, j);
-                    if (!defer_rounds) x = PyList_GET_ITEM(x, 0);
+                    if (!defer_rounds) {
+                        if (!PyList_CheckExact(x) || PyList_GET_SIZE(x) < 1) { same = false; break; }
+                        x = PyList_GET_ITEM(x, 0);
+                    }
+                    if (at == total) { same = false; break; }
                     Py_INCREF(x);
                     PyList_SET_ITEM(flat.ptr(), at++, x);
                 }
             }
-            return nb::steal<nb::list>(flat.release());
+            if (same && at == total) return nb::steal<nb::list>(flat.release());
         }
     }
     nb::list flat;
@@ -1278,10 +1292,11 @@ void reduce_entries(I64* a, size_t size, I64 m) {
 // tableau.modulo(), tableau_run with room for `cap` measurements, tableau.modulo() again (the
 // second one only when the run returns).  Returns (ops, values, deterministic, the program's qudit
 // of each measurement, qudits[op] of each, the values mod d when the program's qudits are
-// record_qudit, else None).
+// record_qudit, else None).  `getrandbits` as in tableau_run.
 nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, Matrix z, Vector ph, Matrix dx,
                                  Matrix dz, Vector dph, I64 d, I64 order, I64 po, bool bits, I64 cap,
-                                 ConstVector qudits, ConstVector record_qudit, nb::handle draw) {
+                                 ConstVector qudits, ConstVector record_qudit, nb::handle draw,
+                                 nb::handle getrandbits) {
     if (d < 2 || order < 2 || cap < 0) throw nb::value_error("bad dimension, phase order or capacity");
     const size_t n = x.shape(0);
     const size_t blocks = x.shape(0) * x.shape(1);
@@ -1299,7 +1314,8 @@ nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, M
     const size_t shape_n[1] = {n};
     const I64 count = tableau_run(program, codes, x, z, ph, dx, dz, dph, d, order, po, bits,
                                   Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
-                                  BoolOut(det.get(), 1, shape_cap), Vector(xcount.data(), 1, shape_n), draw, nb::none());
+                                  BoolOut(det.get(), 1, shape_cap), Vector(xcount.data(), 1, shape_n), draw,
+                                  getrandbits);
     reduce_entries(x.data(), blocks, d);
     reduce_entries(z.data(), blocks, d);
     reduce_entries(ph.data(), ph.shape(0), order);
@@ -1361,7 +1377,7 @@ void bind_tableau_run(nb::module_& m) {
     m.def("tableau_run_reference", &tableau_run_reference, "program"_a.noconvert(), "codes"_a.noconvert(),
           "x"_a.noconvert(), "z"_a.noconvert(), "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(),
           "dph"_a.noconvert(), "d"_a, "order"_a, "po"_a, "bits"_a, "cap"_a, "qudits"_a.noconvert(),
-          "record_qudit"_a.noconvert(), "draw"_a);
+          "record_qudit"_a.noconvert(), "draw"_a, "getrandbits"_a = nb::none());
     m.def("tableau_run", &tableau_run, "program"_a.noconvert(), "codes"_a.noconvert(), "x"_a.noconvert(),
           "z"_a.noconvert(), "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert(),
           "d"_a, "order"_a, "po"_a, "bits"_a, "ops"_a.noconvert(), "values"_a.noconvert(),
@@ -1381,7 +1397,7 @@ void bind_tableau_run(nb::module_& m) {
         .def(nb::init<Matrix, Matrix, Vector, Matrix, Matrix, Vector>(), "x"_a.noconvert(), "z"_a.noconvert(),
              "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert())
         .def("run_reference", &BitsShot::run_reference, "program"_a.noconvert(), "codes"_a.noconvert(), "cap"_a,
-             "qudits"_a.noconvert(), "record_qudit"_a.noconvert(), "draw"_a);
+             "qudits"_a.noconvert(), "record_qudit"_a.noconvert(), "draw"_a, "getrandbits"_a = nb::none());
     bind_shot(bits);
     nb::class_<DenseShot> dense(m, "DenseShot", "A noiseless shot on a private dense identity tableau.");
     dense.def(nb::init<I64, I64>(), "n"_a, "d"_a);

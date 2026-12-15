@@ -20,6 +20,10 @@ inline bool instruction_int64(PyObject* value, int64_t& out) {
     return true;
 }
 
+// A tuple of the items of the list `list`, or None when the list changed while the tuple was
+// allocated.  Unlike PySequence_Tuple it is safe when that allocation runs the cyclic GC (Python 3.11).
+nanobind::object list_items(nanobind::handle list);
+
 void bind_tableau_run(nanobind::module_& m);
 void bind_compile(nanobind::module_& m);
 void bind_dem_build(nanobind::module_& m);  // dem_build.cpp
@@ -38,5 +42,6 @@ void bind_store_checks(nanobind::module_& m);  // store_checks.cpp
 void bind_dem_edges(nanobind::module_& m);  // dem_edges.cpp
 void bind_frame_first(nanobind::module_& m);  // frame_first.cpp
 void bind_decode_presolve(nanobind::module_& m);  // decode_presolve.cpp
+void bind_decode_tables(nanobind::module_& m);    // decode_tables.cpp
 
 }  // namespace sdim_native

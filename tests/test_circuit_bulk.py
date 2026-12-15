@@ -177,6 +177,23 @@ def test_add_gates_refuses_what_add_gate_refuses(d, name, args, kwargs):
     assert len(bulk.operations) == 1          # nothing was appended
 
 
+def test_add_gates_leaves_the_collector_as_it_found_it():
+    """Enabled after a call and after a refused call, and still disabled when the caller disabled it."""
+    c = Circuit(4, 3)
+    assert gc.isenabled()
+    c.add_gates("H", [0, 1, 2])
+    assert gc.isenabled()
+    with pytest.raises(ValueError):
+        c.add_gates("CNOT", [0, 1], [0, 2])
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        c.add_gates("H", [0, 1, 2])
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+
+
 @pytest.mark.parametrize("initially_enabled", (True, False))
 def test_interrupted_bulk_allocation_leaves_gc_under_caller_control(monkeypatch, initially_enabled):
     c = Circuit(4, 3)
@@ -1068,3 +1085,35 @@ def test_a_gate_table_change_no_watched_dict_sees_is_checked_again(change, d):
     # The change shows: the calls on the changed circuit (after the other's 10 and its record)
     # differ from those on a fresh one.
     assert out[11:22] != out[22:33]
+
+
+@pytest.mark.parametrize("where", ["GateData", "the table"])
+@pytest.mark.parametrize("d", [2, 3, 65537])
+def test_a_get_gate_id_replaced_after_known_calls_is_asked(where, d):
+    """bc3bd5d asked gate_data.get_gate_id for every add_gate and add_gates: one replaced on GateData
+    or on the gate table is asked after the same calls were made (and kept), and only while it is."""
+    from sdim.gatedata import GateData
+
+    def scenario():
+        c = Circuit(2, d)
+        for _ in range(3):
+            c.add_gate("H", 0)
+            c.add_gates("H", [0, 1])
+        original = GateData.get_gate_id
+        with pytest.MonkeyPatch.context() as m:
+            if where == "GateData":
+                m.setattr(GateData, "get_gate_id", lambda self, name: original(self, "X" if name == "H" else name))
+            else:
+                c.gate_data.get_gate_id = lambda name: original(c.gate_data, "X" if name == "H" else name)
+            try:
+                c.add_gate("H", 0)
+                c.add_gates("H", [0, 1])
+                c.add_gate("R", 1)
+            finally:
+                c.gate_data.__dict__.pop("get_gate_id", None)
+        c.add_gate("H", 1)
+        return _ops(c)[9:]
+
+    x_id, h_id = GateData(d).get_gate_id("X"), GateData(d).get_gate_id("H")
+    ops = _on_both_paths(scenario)
+    assert [op[:3] for op in ops] == [("H", "X", x_id)] * 3 + [("R", "H", h_id), ("H", "H", h_id)]

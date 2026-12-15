@@ -47,7 +47,7 @@ struct StreamBuf {
     Rng snap[kBuf / kSnap];
     const LogTables* T;
     int want = kMin;
-    bool vec = false;  // the AVX-512 batches (the runner's instruction set is avx512)
+    int vec = 0;  // the batches: 0 scalar, 1 AVX2, 2 AVX-512 (as the runner's instruction set allows)
     alignas(64) uint64_t raw[kBuf];
     alignas(64) double ln[kBuf];
 
@@ -154,6 +154,55 @@ void ln_batch_avx512(const LogTables& T, const uint64_t* raw, double* ln, int n)
     }
     ln_batch_scalar(T, raw + i, ln + i, n - i);
 }
+
+// ln_fast four at a time with AVX2, which has neither lzcnt nor conversions of 64-bit integers:
+// the same values, through binary64 numbers that hold every step exactly.  skip_n(r) = 2 m with
+// m = 2**53 - (r >> 11) in [1, 2**53], which a double holds; it is made from its high and low 32
+// bits (each 2**52 + v - 2**52, and their sum exact).  Then x = n << lz is the double with m's
+// mantissa and the exponent of 2**63, i its top 8 mantissa bits, the centre the same double with
+// the mantissa i 2**44 + 2**43, and x - centre is exact (both lie in [2**63, 2**64)), as is the
+// integer x - centre of ln_fast (a multiple of 2**10 below 2**54 in magnitude).  9 - lz is the
+// exponent of m less 53.  The polynomial is ln_fast's operations in its order (no FMA: the
+// target has none, and the file is compiled with -ffp-contract=off).
+SDIM_FE_TARGET("avx2")
+void ln_batch_avx2(const LogTables& T, const uint64_t* raw, double* ln, int n) {
+    const __m256i two53 = _mm256_set1_epi64x(int64_t{1} << 53);
+    const __m256i low32 = _mm256_set1_epi64x(0xFFFFFFFFll);
+    const __m256i magic = _mm256_set1_epi64x(0x4330000000000000ll);  // the double 2**52
+    const __m256d magic_d = _mm256_set1_pd(4503599627370496.0);
+    const __m256d magic_e = _mm256_set1_pd(4503599627370496.0 + 1076.0);
+    const __m256d two32 = _mm256_set1_pd(4294967296.0);
+    const __m256i mant = _mm256_set1_epi64x(0x000FFFFFFFFFFFFFll);
+    const __m256i exp63 = _mm256_set1_epi64x(int64_t{1086} << 52);
+    const __m256i top8 = _mm256_set1_epi64x(~((int64_t{1} << 44) - 1));
+    const __m256i mid = _mm256_set1_epi64x(int64_t{1} << 43);
+    const __m256i k255 = _mm256_set1_epi64x(255);
+    const __m256d half = _mm256_set1_pd(-0.5), third = _mm256_set1_pd(0.3333333333333333),
+                  quarter = _mm256_set1_pd(-0.25), fifth = _mm256_set1_pd(0.2), ln2 = _mm256_set1_pd(T.ln2);
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const __m256i r = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(raw + i));
+        const __m256i m = _mm256_sub_epi64(two53, _mm256_srli_epi64(r, 11));
+        const __m256d mh = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_srli_epi64(m, 32), magic)), magic_d);
+        const __m256d ml = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_and_si256(m, low32), magic)), magic_d);
+        const __m256i mb = _mm256_castpd_si256(_mm256_add_pd(_mm256_mul_pd(mh, two32), ml));
+        const __m256i xb = _mm256_or_si256(_mm256_and_si256(mb, mant), exp63);
+        const __m256i idx = _mm256_and_si256(_mm256_srli_epi64(mb, 44), k255);
+        const __m256i cb = _mm256_or_si256(_mm256_and_si256(xb, top8), mid);
+        const __m256d d = _mm256_sub_pd(_mm256_castsi256_pd(xb), _mm256_castsi256_pd(cb));
+        const __m256d inv_c = _mm256_i64gather_pd(T.inv_c, idx, 8);
+        const __m256d t = _mm256_mul_pd(d, inv_c);
+        const __m256d t2 = _mm256_mul_pd(t, t);
+        const __m256d lo = _mm256_add_pd(t, _mm256_mul_pd(t2, half));
+        const __m256d hi = _mm256_add_pd(_mm256_add_pd(third, _mm256_mul_pd(t, quarter)), _mm256_mul_pd(t2, fifth));
+        const __m256d p = _mm256_add_pd(lo, _mm256_mul_pd(_mm256_mul_pd(t2, t), hi));
+        const __m256d e =
+            _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_srli_epi64(mb, 52), magic)), magic_e);
+        const __m256d ln_c = _mm256_i64gather_pd(T.ln_c, idx, 8);
+        _mm256_storeu_pd(ln + i, _mm256_add_pd(_mm256_mul_pd(e, ln2), _mm256_add_pd(ln_c, p)));
+    }
+    ln_batch_scalar(T, raw + i, ln + i, n - i);
+}
 #endif
 
 #if SDIM_FE_X86
@@ -172,7 +221,7 @@ void scramble_avx512(uint64_t* raw, int n) {
 // n is a multiple of kSnap.
 void StreamBuf::refill(int n) {
 #if SDIM_FE_X86
-    if (vec) {
+    if (vec == 2) {
         for (int c = 0; c < n; c += kSnap) {
             snap[c / kSnap] = gen;
             for (int i = c; i < c + kSnap; ++i) raw[i] = gen.step();
@@ -186,6 +235,12 @@ void StreamBuf::refill(int n) {
         snap[c / kSnap] = gen;
         for (int i = c; i < c + kSnap; ++i) raw[i] = gen.next();
     }
+#if SDIM_FE_X86
+    if (vec == 1) {
+        ln_batch_avx2(*T, raw, ln, n);
+        return;
+    }
+#endif
     ln_batch_scalar(*T, raw, ln, n);
 }
 
@@ -409,7 +464,9 @@ public:
                 r.n_inline = kList;
                 uint64_t start = static_cast<uint64_t>(row[4]);
                 uint64_t e = static_cast<uint64_t>(ends);
-                if (start + ((e >> 48) & 0xFFFF) > list_.size()) {
+                // toggle walks component i from end(i - 1) to end(i) of the list at start.
+                const uint64_t e0 = e & 0xFFFF, e1 = (e >> 16) & 0xFFFF, e2 = (e >> 32) & 0xFFFF, e3 = e >> 48;
+                if (e0 > e1 || e1 > e2 || e2 > e3 || start > list_.size() || e3 > list_.size() - start) {
                     throw nb::value_error("EventRunner: a gate's columns are out of range");
                 }
                 std::memcpy(&r.cols[0], &start, 8);
@@ -422,14 +479,14 @@ public:
                 }
                 int64_t off = table_offset.data()[k], size = table_size.data()[k];
                 if (off < 0 || size < 1 ||
-                    off + size > static_cast<int64_t>(table_cdf.shape(0)) ||
-                    off + size > static_cast<int64_t>(table_exponents.shape(0))) {
+                    off > static_cast<int64_t>(table_cdf.shape(0)) - size ||
+                    off > static_cast<int64_t>(table_exponents.shape(0)) - size) {
                     throw nb::value_error("EventRunner: a gate's table is out of range");
                 }
             }
             if (r.mode == kPerShot) {
                 if (k >= static_cast<int64_t>(cdf_offset.shape(0)) || cdf_len < 1 || cdf_offset.data()[k] < 0 ||
-                    cdf_offset.data()[k] + cdf_len > static_cast<int64_t>(cdf_data.shape(0))) {
+                    cdf_offset.data()[k] > static_cast<int64_t>(cdf_data.shape(0)) - cdf_len) {
                     throw nb::value_error("EventRunner: a gate's distribution is out of range");
                 }
             }
@@ -480,6 +537,12 @@ public:
         }
         uint64_t* state = rng_arr.data();
         int64_t* next = next_arr.data();
+        // A geometric gate's next hit is a row of this call or later (each call leaves it at last or past it).
+        for (int64_t k = 0; k < num_gates_; ++k) {
+            if (recs_[k].mode == kGeometric && next[k] < first) {
+                throw nb::value_error("EventRunner.run: a gate's next hit is before `first`");
+            }
+        }
         const uint64_t* pl = polys_last.data();
         std::unique_ptr<Scratch> sc = take();
         {
@@ -881,7 +944,7 @@ private:
         sbuf.gen = Rng{state[0], state[1], state[2], state[3]};
         sbuf.want = StreamBuf::kMin;
 #if SDIM_FE_X86
-        sbuf.vec = isa_ == Isa::avx512 && has_avx512_ln();
+        sbuf.vec = isa_ == Isa::avx512 && has_avx512_ln() ? 2 : (isa_ == Isa::avx2 || isa_ == Isa::avx512) ? 1 : 0;
 #endif
         sbuf.T = &T_;
         Stream rng{&sbuf};

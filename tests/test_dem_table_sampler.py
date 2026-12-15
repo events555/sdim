@@ -507,27 +507,33 @@ def test_compiled_batches_equal_one_sample_call_in_every_dtype(d):
 
 @pytest.mark.parametrize("threads", [2, 4])
 def test_threads_do_not_change_the_samples_of_a_table_model(monkeypatch, threads):
-    """One call on one thread against compiled batches on several, one batch above the parallel threshold."""
+    """One call on one thread against compiled batches on several, one batch above the parallel threshold.
+    The small batches (1000 and 7 shots) run on one thread, whether they reach `_run_tasks` (numba) or not
+    (the native walk runs a one-task call without it), so the threads of each call are recorded."""
     dem = hand_model(1000003)
     monkeypatch.setattr(dem_module, "_thread_count", lambda: 1)
     whole = dem.sample(300_000, seed=5)
     used = []
 
     def run_tasks(task, n_tasks, n_threads):
-        used.append(n_threads)
+        used[-1].append(n_threads)
         return real_run_tasks(task, n_tasks, n_threads)
 
     real_run_tasks = dem_module._run_tasks
     monkeypatch.setattr(dem_module, "_thread_count", lambda: threads)
     monkeypatch.setattr(dem_module, "_run_tasks", run_tasks)
     sampler = dem.compile_sampler(seed=5)
-    parts = [sampler.sample(n) for n in (1000, 250_000, 7, 48_993)]
-    # The small batches run on one thread (the native walk runs a one-task call without `_run_tasks`).
-    assert max(used) == threads and set(used) <= {1, threads}
+    parts = []
+    for n in (1000, 250_000, 7, 48_993):
+        used.append([])
+        parts.append(sampler.sample(n))
+    assert max(used[0] + used[2], default=1) == 1, used
+    assert threads in used[1] and set(sum(used, [])) <= {1, threads}, used
     assert (np.concatenate([p[0] for p in parts]) == whole[0]).all()
     assert (np.concatenate([p[1] for p in parts]) == whole[1]).all()
+    used.append([])
     again = dem.sample(300_000, seed=5)
-    assert used[-1] == threads
+    assert used[-1] and used[-1][-1] == threads, used
     assert (again[0] == whole[0]).all() and (again[1] == whole[1]).all()
 
 

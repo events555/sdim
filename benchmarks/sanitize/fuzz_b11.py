@@ -333,8 +333,14 @@ def run_invalid():
     big.add_gates("M", [0, 1])
     for name, circ in (("q2", c), ("q3", c3), ("q65537", big)):
         p = Program(circ)
+        # A valid call of each sampler first compiles the fallback's kernels: before their first
+        # compilation they raise other errors for shot counts outside int64.
+        call(f"invalid {name} warm", seeded(1, lambda: (p.sample_detectors(2), p.sample_measurements(2),
+                                                         list(p.iter_detectors(2)), list(p.iter_measurements(2)),
+                                                         p.sample_measurements(2, method="tableau"))))
         for shots in (-1, -(2 ** 63), 2 ** 63, 2 ** 64, 1.0, 2.5, True, False, "3", None,
-                      np.int64(5), np.uint64(5), np.int8(-1), np.float64(2.0), np.array(3), np.array([3])):
+                      np.int64(5), np.uint64(5), np.int8(-1), np.float64(2.0), np.array(3), np.array([3]),
+                      np.uint64(2 ** 63), np.uint64(2 ** 64 - 1)):
             for api in ("det", "meas", "tableau", "iter", "iter-meas"):
                 def fn(shots=shots, api=api):
                     if api == "det":
@@ -420,30 +426,33 @@ def run_threads(cases, seed0):
         errors = []
         start = threading.Barrier(4)
 
+        def op(t, j):
+            if j == 0:
+                det, obs = p.sample_detectors(65, bit_packed=q == 2)
+                assert det.shape[0] == obs.shape[0] == 65
+            elif j == 1:
+                r = p.sample_measurements(9, method="tableau")
+                assert r.shape[0] == 9
+            elif j == 2:
+                rows = [det.shape[0] for det, _ in p.iter_detectors(130, chunk_size=64)]
+                assert rows == [64, 64, 2], rows
+            elif j == 3:
+                program_state(p)
+            elif j == 4:
+                r = p.sample_measurements(64, bit_packed=q == 2)
+                assert r.shape[0] == 64
+            elif t == 0:
+                c.add_gate("X", 0)
+            else:
+                pickle.loads(pickle.dumps(p)).sample_detectors(3)
+
         def work(t):
-            try:
-                start.wait()
-                for k in range(6):
-                    j = (t + k) % 6
-                    if j == 0:
-                        r = p.sample_detectors(65, bit_packed=q == 2)
-                        assert r.shape[0] == 65
-                    elif j == 1:
-                        r = p.sample_measurements(9, method="tableau")
-                        assert r.shape[0] == 9
-                    elif j == 2:
-                        for chunk in p.iter_detectors(130, chunk_size=64):
-                            assert chunk.shape[0] in (64, 2)
-                    elif j == 3:
-                        program_state(p)
-                    elif j == 4:
-                        p.sample_measurements(64, bit_packed=q == 2)
-                    elif t == 0:
-                        c.add_gate("X", 0)
-                    else:
-                        pickle.loads(pickle.dumps(p)).sample_detectors(3)
-            except Exception as e:  # noqa: BLE001
-                errors.append(f"{type(e).__name__}: {e}")
+            start.wait()
+            for k in range(12):
+                try:
+                    op(t, (t + k) % 6)
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"{type(e).__name__}: {e}")
 
         threads = [threading.Thread(target=work, args=(t,)) for t in range(4)]
         for th in threads:

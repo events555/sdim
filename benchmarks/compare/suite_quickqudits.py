@@ -366,7 +366,7 @@ def report(data, out_dir) -> str:
         if body:
             parts.append(f"### {title}\n\n" + body)
 
-    parts.append("### First calls\n\nThe first call of each step, timed alone: it holds Numba compilation "
+    parts.append("### First calls in a warm process\n\nThe first call of each step, timed alone: it holds Numba compilation "
                  "(or loading Numba's on-disk cache), lazy imports (QuickQudits imports Matplotlib in its "
                  "first `add_noise_channel`) and first-touch allocation.\n\n"
                  + _first_tables(_select(records, "speed-L", quick), SPEED_STEPS, threads, note)
