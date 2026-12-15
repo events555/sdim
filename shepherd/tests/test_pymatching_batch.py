@@ -909,6 +909,15 @@ def test_a_long_first_call_learns_its_seconds_per_shot_from_small_blocks(monkeyp
     fresh = pickle.loads(pickle.dumps(compiled))
     assert blocks_of(fresh) == [probe, step, step, step - probe]
     assert fresh._certified is None
+    # Blocks that PyMatching refuses are decoded by the lift, each alone, and are not timed: the
+    # decoder still gets only two probes.
+    monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1.0)
+    fresh = pickle.loads(pickle.dumps(compiled))
+    refused = []
+    monkeypatch.setattr(fresh, "_decode_batch", lambda fired, out: refused.append(len(fired)) or False)
+    assert fresh.decode_shots(detections).tobytes() == expected.tobytes()
+    assert fresh.decode_shots(detections).tobytes() == expected.tobytes()
+    assert refused == [probe, probe, step, step, step - 2 * probe, step, step, step]
     monkeypatch.setattr(_decoders, "_native_tables", lambda: False)
     assert pickle.loads(pickle.dumps(compiled))._block_shots(step, 3 * step) == step
 

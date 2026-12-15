@@ -207,9 +207,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # Seconds per shot of the last blocks decoded by `_decode_certified` and by
         # `_decode_batch` alone, which `_certifies` weighs (None until measured), the blocks
         # seen, whether a block was decoded each way, the seconds `_decode_batch` took in all,
-        # whether the observables are a coboundary (None until `_worth_building` asks), and the
-        # seconds per shot of `_decode_batch`'s first block (`_block_shots`).
-        self._costs = [None, None, 0, False, False, 0.0, None, None]
+        # whether the observables are a coboundary (None until `_worth_building` asks), the
+        # seconds per shot of `_decode_batch`'s first block and the small blocks handed out
+        # (`_block_shots`).
+        self._costs = [None, None, 0, False, False, 0.0, None, None, 0]
 
     def _build_native(self, found=None) -> bool:
         """
@@ -401,9 +402,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 if done:
                     self._timed(certified, began, block.shape[0])
                     continue
-            for at in range(begin, min(stop, shots), step):
-                residuals = _residuals(detections[at:at + step], self.dimension)
-                self._match_and_lift(residuals, out[at:at + step], self.matching_passes)
+            stop = min(stop, shots)
+            for at in range(begin, stop, step):
+                residuals = _residuals(detections[at:min(at + step, stop)], self.dimension)
+                self._match_and_lift(residuals, out[at:min(at + step, stop)], self.matching_passes)
         return out
 
     def _decode_batch(self, fired: np.ndarray, out: np.ndarray) -> bool:
@@ -541,16 +543,17 @@ class CompiledMatchingDecoder(CompiledDecoder):
         per shot of the first, which bound them from above. The call so learns, after a small
         block rather than a whole one, whether the tables pay in its own remaining shots (a
         fresh decoder's one call of 200,000 shots at repetition L = 3 is two blocks, which
-        would otherwise both be decoded before it knows). The predictions are the same for
-        any blocks.
+        would otherwise both be decoded before it knows). A decoder gets at most two of them,
+        also when PyMatching refuses them (they are then not timed). The predictions are the
+        same for any blocks.
 
         Args:
             step: The shots of a whole block.
             remaining: The shots of this `decode_shots` call from the next block on.
         """
         costs = self._costs
-        if (remaining < step or self._certified is not None or costs[1] is not None or self.fast
-                or not self._batch or not _native_tables()):
+        if (remaining < step or self._certified is not None or costs[1] is not None or costs[8] >= 2
+                or self.fast or not self._batch or not _native_tables()):
             return step
         if costs[4]:
             bound = costs[7]
@@ -558,6 +561,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 return step
         elif not math.isfinite(self._build_cost(True)):
             return step
+        costs[8] += 1
         return max(1, step >> _PROBE_SHIFT)
 
     def _timed(self, certified: bool, began: float, shots: int) -> None:
