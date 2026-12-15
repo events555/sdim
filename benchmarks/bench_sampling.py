@@ -1067,6 +1067,8 @@ def reset_peak_rss() -> bool:
 
 def peak_rss_mb() -> float:
     """The process's peak RSS in MB, since the last `reset_peak_rss` where that works."""
+    if sys.platform == "win32":
+        return _windows_peak_working_set_mb()
     try:
         with open("/proc/self/status") as f:
             for line in f:
@@ -1077,6 +1079,41 @@ def peak_rss_mb() -> float:
     import resource
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak / 2 ** 20 if sys.platform == "darwin" else peak / 1024
+
+
+def _windows_peak_working_set_mb(pid: int | None = None) -> float | None:
+    """
+    The peak working set in MB of process `pid` (default: this process), from
+    GetProcessMemoryInfo. Windows has neither /proc nor the resource module.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+            (name, ctypes.c_size_t) for name in (
+                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+                "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    process_query_limited_information, process_vm_read = 0x1000, 0x0010
+    handle = (kernel32.GetCurrentProcess() if pid is None
+              else kernel32.OpenProcess(process_query_limited_information | process_vm_read, False, pid))
+    if not handle:
+        return None
+    try:
+        counters = Counters(cb=ctypes.sizeof(Counters))
+        if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return None
+        return counters.PeakWorkingSetSize / 2 ** 20
+    finally:
+        if pid is not None:
+            kernel32.CloseHandle(handle)
 
 
 def run_stage(r: Row, case: Case) -> dict:
@@ -1174,6 +1211,8 @@ def point_main(q: int, L: int, settings: Settings, keys: list[str], failures: di
 
 def _process_peak_rss_mb(pid: int) -> float | None:
     """The peak RSS of process `pid` in MB, from /proc, or None where that cannot be read."""
+    if sys.platform == "win32":
+        return _windows_peak_working_set_mb(pid)
     try:
         with open(f"/proc/{pid}/status") as f:
             for line in f:
