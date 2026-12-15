@@ -8,6 +8,7 @@ name: wp7-probe
 # (`probe.py matrix`): a matrix cannot read env.
 env:
   PROBE_MODE: quick
+  PROBE_QUICK_SUITE: all
 
 # A diagnostic run of the release candidate on the compilers Perlmutter does not have, made to
 # finish green whatever it finds: it reports, it does not judge. A branch wp7-probe-* holds this

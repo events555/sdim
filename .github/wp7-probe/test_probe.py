@@ -330,9 +330,12 @@ ERROR tests/test_gamma.py
                 quick_targets = probe.suite_targets(tests_dir)
             with patch.object(probe, "QUICK", False):
                 full_targets = probe.suite_targets(tests_dir)
+            with patch.object(probe, "QUICK", True), patch.object(probe, "SUITE_ALL", True):
+                quick_all_targets = probe.suite_targets(tests_dir)
         self.assertEqual([os.path.basename(t) for t in quick_targets],
                          ["test_dem_a.py", "test_dem_b.py", "test_native.py", "test_native_dem_args.py"])
         self.assertEqual(full_targets, [tests_dir, "--ignore=" + os.path.join(tests_dir, "test_tomography.py")])
+        self.assertEqual(quick_all_targets, full_targets)
 
         calls = {}
         with tempfile.TemporaryDirectory() as out_dir, patch.object(probe, "OUT", out_dir), \

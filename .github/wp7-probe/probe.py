@@ -62,6 +62,9 @@ MODE = os.environ.get("PROBE_MODE", "full").strip() or "full"
 QUICK = MODE == "quick"
 QUICK_FINGERPRINT_ARGS = ("--q", "2", "3", "--isa-q", "2")
 QUICK_SUITE = ("test_native.py", "test_native_dem_args.py", "test_dem*.py")
+# PROBE_QUICK_SUITE=all (the workflow's env): the quick probe's five legs and fingerprints, but the full suite.
+SUITE_ALL = QUICK and os.environ.get("PROBE_QUICK_SUITE", "").strip() == "all"
+SUITE_TEXT = "the full suite" if SUITE_ALL else " ".join(QUICK_SUITE)
 RUNNERS = {"windows-msvc": "windows-latest", "macos-arm64": "macos-15", "macos-intel": "macos-15-intel",
            "linux-x86_64": "ubuntu-latest", "linux-aarch64": "ubuntu-24.04-arm"}
 
@@ -538,7 +541,7 @@ def tests():
 
 def suite_targets(tests_dir):
     """The full suite (tests/, test_tomography.py ignored), or with PROBE_MODE=quick the QUICK_SUITE files."""
-    if QUICK:
+    if QUICK and not SUITE_ALL:
         return sorted({p for pattern in QUICK_SUITE for p in glob.glob(os.path.join(tests_dir, pattern))})
     return [tests_dir, "--ignore=" + os.path.join(tests_dir, "test_tomography.py")]
 
@@ -557,7 +560,7 @@ def suite():
     if not targets:
         print(f"PROBE-ERROR suite: no file of {QUICK_SUITE} in {tests_dir}", flush=True)
         return 1
-    if QUICK:
+    if QUICK and not SUITE_ALL:
         print(f"PROBE-SUITE-QUICK leg={LEG} files={len(targets)}: " + " ".join(map(os.path.basename, targets)),
               flush=True)
     cmd += targets
@@ -776,7 +779,7 @@ def leg_summary():
         st = "FAIL"
     detail = ""
     if r:
-        detail = f"{n['text']}, {round(r.get('seconds', 0) / 60, 1)} min" + (", quick: " + " ".join(QUICK_SUITE)
+        detail = f"{n['text']}, {round(r.get('seconds', 0) / 60, 1)} min" + (", quick: " + SUITE_TEXT
                                                                           if QUICK else "")
         if r.get("rc") not in (0, 1, None):
             detail += f", pytest rc={r['rc']}"
@@ -912,7 +915,7 @@ def aggregate(directory):
         print("PROBE-LEG leg=" + leg + " " + " ".join(f"{n}={p.get(n, ('NOT-RUN',))[0]}" for n in PHASES))
     text += ["", "fingerprints: changed keys in parentheses; tests and suite: passed/failed/errors in parentheses; "
                  "SKIP: not a phase of that leg."
-             + (f" Quick probe: fingerprints {' '.join(QUICK_FINGERPRINT_ARGS)}; suite = {' '.join(QUICK_SUITE)}."
+             + (f" Quick probe: fingerprints {' '.join(QUICK_FINGERPRINT_ARGS)}; suite = {SUITE_TEXT}."
                 if QUICK else ""), "",
              "### wall minutes per phase", "",
              "| leg | " + " | ".join(MINUTE_KEYS) + " | binary job estimate (timeout 120) |",
