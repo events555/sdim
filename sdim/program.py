@@ -5309,18 +5309,22 @@ class Program:
         # the run, modulo() again, in one call.
         num_qudits = self._tableau_size()[0]
         self.measurement_results = [[] for _ in range(num_qudits)]
+        # Stock draws run random.Random's own loop of getrandbits in the native code: the same
+        # calls, outcomes and generator state as draw(d).
+        draw = runner.measurement_outcome
+        bits = runner.stock_getrandbits(draw)
         if lazy is not None:
             self.stabilizer_tableau = None
             self.__dict__["_lazy_tableau"] = lazy
             ops, values, deterministic, slots, qudit_of, reference = lazy.shot.run_reference(
-                program, runner._BIT_CODES, k, arrays[5], out[8], runner.measurement_outcome)
+                program, runner._BIT_CODES, k, arrays[5], out[8], draw, bits)
         else:
             self.stabilizer_tableau = tableau
             fast_d, order, phase_order = tableau._fast_params()
             ops, values, deterministic, slots, qudit_of, reference = native.tableau_run_reference(
                 program, runner._BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
                 tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector, fast_d, order,
-                phase_order, d == 2 and runner._BIT_ROWS, k, arrays[5], out[8], runner.measurement_outcome)
+                phase_order, d == 2 and runner._BIT_ROWS, k, arrays[5], out[8], draw, bits)
         records = _ReferenceRecords(num_qudits, None, slots, ops, values, deterministic, qudit_of)
         self.__dict__["_reference_records"] = records
         self._pauli_samplers = None

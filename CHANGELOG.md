@@ -417,7 +417,8 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
   repeated call checks three bounds instead of every op and its apply pass reads only the ops that
   change a row; seeded outputs are unchanged.
   - The form is made when a call's plan and layout arrays are other objects (or other data or
-    lengths) than the kept ones: once per cached program. It holds those arrays, as exact ndarrays.
+    lengths) than the kept ones, on their second run or on a first run of more than one
+    super-block: once per cached program. It holds those arrays, as exact ndarrays.
     It is used only when every index fits 32 bits and the noise gates' kinds rise with the op, as in
     the plans sdim makes. Otherwise the arrays are checked and followed as before. Arrays written in
     place after a call are not read again; sdim never writes them.
@@ -430,6 +431,26 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     7 x 5, before / after / stim: rotated d = 11 0.436 / 0.296 / 0.139, rotated d = 17 1.16 /
     0.671 / 0.500, unrotated d = 11 0.698 / 0.448 / 0.246, unrotated d = 17 2.08 / 1.10 / 0.896.
     The q = 3 path and uncached calls are unchanged within noise.
+- Cheaper uncached q = 2 frame calls (a new `Program` per call, or `_SHARE_FRAME_CACHES = False`);
+  seeded outputs and random consumption are unchanged.
+  - A first run of a plan and layout within one super-block only marks them, so a drawer that runs
+    once (as an uncached call's does) no longer builds the compact form of the ops above. The run
+    checks and follows the arrays themselves, as for any arrays without the form. Evidence: the
+    compact-ops test now also runs each case twice: the first run of equal copies marks them (or
+    makes the form, past one super-block), the second makes it, and both equal the Python loop.
+  - The reference shot of the fused native path (`frame_reference_prep`, then the native
+    tableau reference run) draws its random measurement outcomes with the stock generator's
+    `getrandbits` from C++, as `random.Random` does (`getrandbits(d.bit_length())` until below
+    `d`), instead of calling `measurement_outcome` once per outcome. It does so only where
+    `stock_getrandbits` allows it (stock `measurement_outcome` and a stock generator); any other
+    draw function is still called. Evidence: a test runs uncached calls at q = 2 (lazy and
+    materialised identity tableau) and q = 3 with and without the fast draw and compares outputs,
+    records, final tableau and generator state.
+  - `packed_frame_setup` makes its slot count, shot capacity and rate checks before it builds
+    the plan's targets and layout, so a call that must first ask Python for the exact rate (as
+    every uncached unrotated d = 17 call does) no longer builds them twice. The replies and the
+    final setup are unchanged. Evidence: the existing bounded-versus-exact rate test (600 cases,
+    q = 2 and 3) still passes.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now

@@ -963,9 +963,9 @@ struct BitsShot {
 
     // tableau_run_reference with `bits` on this shot's packed tableau, which keeps the final state:
     // the run's records with room for `cap` measurements, as that function returns them.  A packed
-    // tableau holds reduced values, so its modulo() calls change nothing.
+    // tableau holds reduced values, so its modulo() calls change nothing.  `getrandbits` as in run.
     nb::object run_reference(Program program, ConstVector codes, I64 cap, ConstVector qudits,
-                             ConstVector record_qudit, nb::handle draw);
+                             ConstVector record_qudit, nb::handle draw, nb::handle getrandbits);
 
     void store(Matrix x, Matrix z, Vector ph, Matrix dx, Matrix dz, Vector dph) {
         check_shapes(x, z, ph, dx, dz, dph);
@@ -1044,13 +1044,13 @@ I64 shot_run(Shot& s, Program program, ConstVector codes, Vector out_ops, Vector
 using ConstBool = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 nb::object BitsShot::run_reference(Program program, ConstVector codes, I64 cap, ConstVector qudits,
-                                   ConstVector record_qudit, nb::handle draw) {
+                                   ConstVector record_qudit, nb::handle draw, nb::handle getrandbits) {
     if (cap < 0) throw nb::value_error("bad dimension, phase order or capacity");
     std::vector<I64> ops(static_cast<size_t>(cap)), values(static_cast<size_t>(cap));
     std::unique_ptr<bool[]> det(new bool[static_cast<size_t>(cap) + 1]);
     const size_t shape_cap[1] = {static_cast<size_t>(cap)};
     const I64 k = shot_run(*this, program, codes, Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
-                           BoolOut(det.get(), 1, shape_cap), draw, nb::none());
+                           BoolOut(det.get(), 1, shape_cap), draw, getrandbits);
     return reference_records(program, std::move(ops), std::move(values), det.get(), k, qudits, record_qudit, 2);
 }
 
@@ -1226,10 +1226,11 @@ void reduce_entries(I64* a, size_t size, I64 m) {
 // tableau.modulo(), tableau_run with room for `cap` measurements, tableau.modulo() again (the
 // second one only when the run returns).  Returns (ops, values, deterministic, the program's qudit
 // of each measurement, qudits[op] of each, the values mod d when the program's qudits are
-// record_qudit, else None).
+// record_qudit, else None).  `getrandbits` as in tableau_run.
 nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, Matrix z, Vector ph, Matrix dx,
                                  Matrix dz, Vector dph, I64 d, I64 order, I64 po, bool bits, I64 cap,
-                                 ConstVector qudits, ConstVector record_qudit, nb::handle draw) {
+                                 ConstVector qudits, ConstVector record_qudit, nb::handle draw,
+                                 nb::handle getrandbits) {
     if (d < 2 || order < 2 || cap < 0) throw nb::value_error("bad dimension, phase order or capacity");
     const size_t n = x.shape(0);
     const size_t blocks = x.shape(0) * x.shape(1);
@@ -1247,7 +1248,8 @@ nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, M
     const size_t shape_n[1] = {n};
     const I64 count = tableau_run(program, codes, x, z, ph, dx, dz, dph, d, order, po, bits,
                                   Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
-                                  BoolOut(det.get(), 1, shape_cap), Vector(xcount.data(), 1, shape_n), draw, nb::none());
+                                  BoolOut(det.get(), 1, shape_cap), Vector(xcount.data(), 1, shape_n), draw,
+                                  getrandbits);
     reduce_entries(x.data(), blocks, d);
     reduce_entries(z.data(), blocks, d);
     reduce_entries(ph.data(), ph.shape(0), order);
@@ -1309,7 +1311,7 @@ void bind_tableau_run(nb::module_& m) {
     m.def("tableau_run_reference", &tableau_run_reference, "program"_a.noconvert(), "codes"_a.noconvert(),
           "x"_a.noconvert(), "z"_a.noconvert(), "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(),
           "dph"_a.noconvert(), "d"_a, "order"_a, "po"_a, "bits"_a, "cap"_a, "qudits"_a.noconvert(),
-          "record_qudit"_a.noconvert(), "draw"_a);
+          "record_qudit"_a.noconvert(), "draw"_a, "getrandbits"_a = nb::none());
     m.def("tableau_run", &tableau_run, "program"_a.noconvert(), "codes"_a.noconvert(), "x"_a.noconvert(),
           "z"_a.noconvert(), "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert(),
           "d"_a, "order"_a, "po"_a, "bits"_a, "ops"_a.noconvert(), "values"_a.noconvert(),
@@ -1329,7 +1331,7 @@ void bind_tableau_run(nb::module_& m) {
         .def(nb::init<Matrix, Matrix, Vector, Matrix, Matrix, Vector>(), "x"_a.noconvert(), "z"_a.noconvert(),
              "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert())
         .def("run_reference", &BitsShot::run_reference, "program"_a.noconvert(), "codes"_a.noconvert(), "cap"_a,
-             "qudits"_a.noconvert(), "record_qudit"_a.noconvert(), "draw"_a);
+             "qudits"_a.noconvert(), "record_qudit"_a.noconvert(), "draw"_a, "getrandbits"_a = nb::none());
     bind_shot(bits);
     nb::class_<DenseShot> dense(m, "DenseShot", "A noiseless shot on a private dense identity tableau.");
     dense.def(nb::init<I64, I64>(), "n"_a, "d"_a);
