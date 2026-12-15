@@ -128,22 +128,6 @@ test-command = [
 ]
 
 [[tool.cibuildwheel.overrides]]
-# The fingerprints differed from Linux on macOS and Windows in the last bits of probabilities that
-# sdim.dem computed with the C library's log1p, expm1, log and pow. The fixes are merged:
-# test-wp7-xplat-exact-merge (merges of probabilities, line probabilities of rank 2 and more),
-# test-wp7-xplat-class-split (the class split of Pauli tables), test-wp7-xplat-det-log (the
-# logarithm of the geometric skips of the samplers) and test-wp7-xplat-text-io. macOS therefore
-# runs the failing check of the cp313-* override above. On Windows the check still runs and
-# uploads its values without failing the job, until the commit that drops this override.
-select = "cp313-win_amd64"
-test-command = [
-    'python -P -c "import sdim._backend as b; print(b.report())"',
-    "python -m pip install --no-deps {project}/shepherd",
-    "python -P {project}/benchmarks/fingerprints.py --check {project}/benchmarks/fingerprints.json --all-modes --dump {project}/fingerprint-dump --no-fail",
-    "python -P -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 {project}/tests --ignore={project}/tests/test_tomography.py",
-]
-
-[[tool.cibuildwheel.overrides]]
 # numba's newest releases have no macOS x86_64 wheels, and pip would build llvmlite from source
 # for them. Wheels only lets pip go back to the newest numba that has them.
 select = "*-macosx_x86_64"
